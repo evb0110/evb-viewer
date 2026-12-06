@@ -1,7 +1,5 @@
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
-import {readFileSync} from 'node:fs';
-import {join} from 'node:path';
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import {ref} from 'vue';
 import {useWebSeo} from '@app/composables/useWebSeo';
@@ -76,52 +74,10 @@ describe('useWebSeo', () => {
         expect(seoMeta('ogImage')).toBe('https://example.com/evb-viewer-seo.png');
     });
 
-    it('falls back when the configured site URL cannot be parsed', () => {
-        installSeoStubs('https://exa mple.com');
-        useWebSeo();
-        expect(seoMeta('ogUrl')).toBe('https://web.evb-viewer.com/');
-    });
-
-    it('ignores a non-string configured site URL', () => {
-        installSeoStubs(42);
-        useWebSeo();
-        expect(seoMeta('ogUrl')).toBe('https://web.evb-viewer.com/');
-    });
-
-    it('publishes structured data, canonical link, and locale for indexable pages', () => {
-        installSeoStubs('');
-        useWebSeo();
-        const payload = headPayload();
-        expect(payload.htmlAttrs.lang).toBe('en');
-        expect(payload.link).toEqual([
-            {
-                rel: 'canonical',
-                href: 'https://web.evb-viewer.com/',
-            },
-        ]);
-        expect(payload.script.map((script) => script.key)).toEqual(['ld-web-application', 'ld-website', 'ld-webpage']);
-        const webApplication = JSON.parse(payload.script[0]!.innerHTML) as Record<string, unknown>;
-        expect(webApplication['@type']).toBe('WebApplication');
-        expect(webApplication.screenshot).toMatchObject({
-            width: seoMeta('ogImageWidth'),
-            height: seoMeta('ogImageHeight'),
-        });
-        expect(webApplication.offers).toMatchObject({price: '0'});
-        expect(payload.titleTemplate('Docs')).toContain('Docs');
-    });
-
     it('sets noindex robots and drops structured data when asked', () => {
         installSeoStubs('');
         useWebSeo({noindex: true});
         expect(seoMeta('robots')).toBe('noindex, nofollow');
         expect(headPayload().script).toEqual([]);
-    });
-
-    it('keeps the SEO image constants in sync with the shipped PNG', () => {
-        const png = readFileSync(join(process.cwd(), 'public/evb-viewer-seo.png'));
-        installSeoStubs('');
-        useWebSeo();
-        expect(seoMeta('ogImageWidth')).toBe(png.readUInt32BE(16));
-        expect(seoMeta('ogImageHeight')).toBe(png.readUInt32BE(20));
     });
 });

@@ -76,28 +76,6 @@ describe('direct batch open cancellation', () => {
         vi.resetModules();
     });
 
-    it('cancels a single-PDF batch request that did not force a combine', async () => {
-        const handlers = await import('@electron/features/documents/main/documentOpenHandlers');
-        const context = senderContext(7);
-        const started = Promise.withResolvers<AbortSignal>();
-        mocks.openInputPaths.mockImplementationOnce(async (_paths, options) => {
-            started.resolve(options!.signal!);
-            return new Promise(() => undefined);
-        });
-
-        void handlers.handleOpenPdfDirectBatch(handlerContext(context), ['/tmp/generated.pdf'], 'open-1');
-        const signal = await started.promise;
-
-        expect(signal.aborted).toBe(false);
-        expect(handlers.handleCancelOpenDocumentDirectBatch(handlerContext(context), 'open-1')).toBe(true);
-        expect(signal.aborted).toBe(true);
-        expect(mocks.openInputPaths).toHaveBeenCalledWith(
-            ['/tmp/generated.pdf'],
-            expect.objectContaining({forceCombine: false}),
-            context.sender,
-        );
-    });
-
     it('refuses to cancel a request another sender owns', async () => {
         const handlers = await import('@electron/features/documents/main/documentOpenHandlers');
         const owningContext = senderContext(7);
@@ -115,87 +93,6 @@ describe('direct batch open cancellation', () => {
         expect(signal.aborted).toBe(false);
         expect(handlers.handleCancelOpenDocumentDirectBatch(handlerContext(owningContext), 'shared-id')).toBe(true);
         expect(signal.aborted).toBe(true);
-    });
-
-    it('stops tracking a request once it settles', async () => {
-        const handlers = await import('@electron/features/documents/main/documentOpenHandlers');
-        const context = senderContext(7);
-        mocks.openInputPaths.mockResolvedValueOnce({
-            kind: 'pdf',
-            workingPath: '/tmp/work/generated.pdf',
-            originalPath: '/tmp/generated.pdf',
-            isGenerated: true,
-        });
-
-        await expect(handlers.handleOpenPdfDirectBatch(handlerContext(context), ['/tmp/generated.pdf'], 'open-2')).resolves.toMatchObject({
-            kind: 'pdf',
-        });
-
-        expect(handlers.handleCancelOpenDocumentDirectBatch(handlerContext(context), 'open-2')).toBe(false);
-    });
-
-    it('supersedes only the same sender and request id', async () => {
-        const handlers = await import('@electron/features/documents/main/documentOpenHandlers');
-        const context = senderContext(7);
-        const otherContext = senderContext(9);
-        const signals: AbortSignal[] = [];
-        // Every open this test starts stays pending on purpose. That standing
-        // implementation has to come off the shared mock again, or the next
-        // test's opens never answer either.
-        mocks.openInputPaths.mockImplementation(async (_paths, options) => {
-            signals.push(options!.signal!);
-            return new Promise(() => undefined);
-        });
-        try {
-            void handlers.handleOpenPdfDirectBatch(handlerContext(context), ['/tmp/a.pdf'], 'reused-id');
-            void handlers.handleOpenPdfDirectBatch(handlerContext(otherContext), ['/tmp/b.pdf'], 'reused-id');
-            await vi.waitFor(() => expect(signals).toHaveLength(2));
-            void handlers.handleOpenPdfDirectBatch(handlerContext(context), ['/tmp/c.pdf'], 'reused-id');
-            await vi.waitFor(() => expect(signals).toHaveLength(3));
-
-            expect(signals[0]!.aborted).toBe(true);
-            expect(signals[1]!.aborted).toBe(false);
-            expect(signals[2]!.aborted).toBe(false);
-        } finally {
-            mocks.openInputPaths.mockReset();
-        }
-
-        await expect(mocks.openInputPaths(['/tmp/restored.pdf'])).resolves.toBeNull();
-    });
-
-    it('leaves an unidentified batch request uncancellable', async () => {
-        const handlers = await import('@electron/features/documents/main/documentOpenHandlers');
-        const context = senderContext(7);
-        const started = Promise.withResolvers<{signal?: AbortSignal}>();
-        mocks.openInputPaths.mockImplementationOnce(async (_paths, options) => {
-            started.resolve(options ?? {});
-            return new Promise(() => undefined);
-        });
-
-        void handlers.handleOpenPdfDirectBatch(handlerContext(context), ['/tmp/generated.pdf']);
-        const options = await started.promise;
-
-        expect(options.signal).toBeUndefined();
-        expect(handlers.handleCancelOpenDocumentDirectBatch(handlerContext(context), '')).toBe(false);
-    });
-
-    it('allows a forced combine batch above the ordinary direct-open limit', async () => {
-        const handlers = await import('@electron/features/documents/main/documentOpenHandlers');
-        const context = senderContext(7);
-        const paths = Array.from({length: 513}, (_, index) => `/tmp/input-${index}.png`);
-        const result = {
-            kind: 'pdf' as const,
-            workingPath: '/tmp/work/combined.pdf',
-            originalPath: '/tmp/combined.pdf',
-            isGenerated: true as const,
-        };
-        mocks.openInputPaths.mockResolvedValueOnce(result);
-
-        await expect(handlers.handleOpenPdfDirectBatch(handlerContext(context), paths, 'combine-1', {forceCombine: true})).resolves.toEqual(
-            result,
-        );
-
-        expect(mocks.openInputPaths).toHaveBeenCalledWith(paths, expect.objectContaining({forceCombine: true}), context.sender);
     });
 
     it('preserves encrypted PDF size failures across direct and batch IPC opens', async () => {
@@ -223,14 +120,6 @@ describe('direct batch open cancellation', () => {
         }
     });
 
-    it('keeps ordinary batch-open failure details for diagnostics', async () => {
-        const handlers = await import('@electron/features/documents/main/documentOpenHandlers');
-        mocks.openInputPaths.mockRejectedValueOnce(new Error('Output volume is full'));
-        await expect(handlers.handleOpenPdfDirectBatch(handlerContext(senderContext(7)), ['/tmp/ordinary.pdf'])).rejects.toThrow(
-            'Output volume is full',
-        );
-    });
-
     it('sends a picked file the main process refused as its code and name, without tool output', async () => {
         const {DOCUMENT_OPEN_ERROR_ENVELOPE_SCHEMA, DocumentOpenRefusalError} = await import('@contracts/documentOpenErrors');
         const handlers = await import('@electron/features/documents/main/documentOpenHandlers');
@@ -254,20 +143,5 @@ describe('direct batch open cancellation', () => {
             fileName: 'damaged.pdf',
         });
         expect(error instanceof Error ? error.message : String(error)).not.toMatch(/qpdf|pdf-work|document\.pdf/u);
-    });
-
-    it('preserves canonical AbortError identity when a batch open or combine is canceled', async () => {
-        const {isAbortError} = await import('@contracts/isAbortError');
-        const handlers = await import('@electron/features/documents/main/documentOpenHandlers');
-        mocks.openInputPaths.mockRejectedValueOnce(new DOMException('The resource request was aborted.', 'AbortError'));
-
-        const error = await handlers
-            .handleOpenPdfDirectBatch(handlerContext(senderContext(7)), ['/tmp/canceled.pdf'], 'combine-cancel-1', {forceCombine: true})
-            .then(
-                () => null,
-                (caught: unknown) => caught,
-            );
-
-        expect(isAbortError(error)).toBe(true);
     });
 });

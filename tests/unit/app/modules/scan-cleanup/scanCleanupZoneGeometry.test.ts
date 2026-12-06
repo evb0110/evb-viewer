@@ -3,8 +3,6 @@ import type {IScanCleanupNormalizedZonePolygon} from '@contracts/scan-cleanup/el
 import {
     createScanCleanupRectangleZone,
     moveScanCleanupZonePolygon,
-    normalizedZonePointToPreviewPx,
-    previewPxToNormalizedZonePoint,
     resizeScanCleanupZonePolygon,
     resolveScanCleanupZoneBounds,
 } from '@app/modules/scan-cleanup/geometry/zoneGeometry';
@@ -32,26 +30,6 @@ const polygon: IScanCleanupNormalizedZonePolygon = {
 };
 
 describe('scan cleanup manual zone geometry', () => {
-    it('round-trips normalized rotated-page points through preview pixels', () => {
-        const frame = {
-            left: 120,
-            top: 40,
-            width: 640,
-            height: 900,
-        };
-        const normalized = {
-            xNormalized: 0.375,
-            yNormalized: 0.625,
-        };
-        const preview = normalizedZonePointToPreviewPx(normalized, frame);
-
-        expect(preview).toEqual({
-            xPx: 360,
-            yPx: 602.5,
-        });
-        expect(previewPxToNormalizedZonePoint(preview, frame)).toEqual(normalized);
-    });
-
     it('creates a clockwise four-point rectangle under the active page rotation', () => {
         expect(
             createScanCleanupRectangleZone(

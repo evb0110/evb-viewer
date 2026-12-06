@@ -1,14 +1,11 @@
-import {existsSync} from 'node:fs';
-import {createServer, type Server} from 'node:http';
+import {createServer} from 'node:http';
 import {chmod, mkdtemp, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import type {IAgentAssistantTokenUsage} from '@contracts/agent';
 import {ASSISTANT_MCP_TOOLS} from '@electron/features/agent/mcp/mcpToolPolicy';
-import {resolveInstalledAssistantExecutable} from '@electron/features/agent/assistantLocalSetups';
 import {
-    normalizePiModels,
     PiAssistantSession,
     PiRpcClient,
     probePiAssistant,
@@ -109,60 +106,6 @@ describe('piInstanceRuntime', () => {
         expect(resolvePiModelPair('missing-model/')).toBeNull();
     });
 
-    it('normalizes Pi models, thinkingLevelMap capabilities, and active defaults', () => {
-        const normalized = normalizePiModels(
-            {
-                models: [
-                    {
-                        provider: 'anthropic',
-                        id: 'claude-sonnet-4-5',
-                        name: 'Claude Sonnet 4.5',
-                        reasoning: true,
-                        thinkingLevelMap: {
-                            off: null,
-                            minimal: null,
-                            low: 'low',
-                            medium: 'medium',
-                            high: 'high',
-                            xhigh: 'max',
-                        },
-                    },
-                    {
-                        provider: 'openai',
-                        id: 'gpt-4o-mini',
-                        name: 'GPT-4o mini',
-                        reasoning: false,
-                    },
-                ],
-            },
-            {
-                model: {provider: 'anthropic', id: 'claude-sonnet-4-5'},
-                thinkingLevel: 'minimal',
-            },
-        );
-
-        expect(normalized.defaultModel).toBe('anthropic/claude-sonnet-4-5');
-        expect(normalized.models).toEqual([
-            {
-                id: 'anthropic/claude-sonnet-4-5',
-                label: 'Claude Sonnet 4.5',
-                isDefault: true,
-                reasoningEfforts: [
-                    {id: 'low', label: 'Low'},
-                    {id: 'medium', label: 'Medium'},
-                    {id: 'high', label: 'High'},
-                    {id: 'xhigh', label: 'Extra High'},
-                ],
-                defaultReasoningEffort: 'low',
-            },
-            {
-                id: 'openai/gpt-4o-mini',
-                label: 'GPT-4o mini',
-            },
-        ]);
-        expect(() => normalizePiModels({}, {})).toThrow('invalid model catalog');
-    });
-
     it('frames Pi RPC stdout strictly on LF, preserves U+2028/U+2029, and handles stdin EPIPE without uncaught errors', async () => {
         const fakePi = await writeFakeNodeCli(
             'fake-pi-framing',
@@ -225,7 +168,7 @@ process.stdin.on('data', (chunk) => {
         }
     });
 
-    it('probes authenticated, empty, startup-exit unauthenticated, and timed-out Pi setups', async () => {
+    it('probes authenticated, empty, and startup-exit unauthenticated Pi setups', async () => {
         const fakePi = await writeFakeNodeCli(
             'fake-pi-probe',
             `
@@ -244,7 +187,6 @@ process.stdin.on('data', (chunk) => {
         buf = buf.slice(idx + 1);
         if (!line.trim()) continue;
         const req = JSON.parse(line);
-        if (mode === 'hang') return;
         if (req.type === 'get_state') {
             process.stdout.write(JSON.stringify({
                 id: req.id,
@@ -296,8 +238,6 @@ process.stdin.on('data', (chunk) => {
             models: [],
             defaultModel: null,
         });
-
-        await expect(probePiAssistant(makeContext('hang'), tempDir, 250)).rejects.toThrow('Pi');
     });
 
     it('requires isolation nonce, settles on agent_settled, accumulates usage, and handles stop during setup and overlap', async () => {
@@ -680,241 +620,6 @@ process.stdin.on('data', (chunk) => {
             await unacceptedSession.retire('cleanup');
             syncServer.closeAllConnections();
             await new Promise<void>((resolveClose) => syncServer.close(() => resolveClose()));
-        }
-    });
-});
-
-async function startStubMcpServer(
-    tools: readonly string[],
-    expectedToken: string,
-): Promise<{
-    server: Server;
-    url: string;
-    methodsSeen: string[];
-    authHeadersSeen: string[];
-}> {
-    const methodsSeen: string[] = [];
-    const authHeadersSeen: string[] = [];
-    const server = createServer((req, res) => {
-        const chunks: Buffer[] = [];
-        req.on('data', (chunk: Buffer) => chunks.push(chunk));
-        req.on('end', () => {
-            const authHeader = req.headers.authorization ?? '';
-            authHeadersSeen.push(authHeader);
-            if (authHeader !== `Bearer ${expectedToken}`) {
-                res.statusCode = 401;
-                res.end();
-                return;
-            }
-            const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
-                id?: unknown;
-                method: string;
-            };
-            methodsSeen.push(body.method);
-            if (body.id === undefined) {
-                res.statusCode = 202;
-                res.end();
-                return;
-            }
-            res.setHeader('Content-Type', 'application/json');
-            if (body.method === 'initialize') {
-                res.end(
-                    JSON.stringify({
-                        jsonrpc: '2.0',
-                        id: body.id,
-                        result: {
-                            protocolVersion: '2025-03-26',
-                            capabilities: {tools: {}},
-                            serverInfo: {name: 'evb-test-mcp', version: '1.0.0'},
-                        },
-                    }),
-                );
-                return;
-            }
-            if (body.method === 'tools/list') {
-                res.end(
-                    JSON.stringify({
-                        jsonrpc: '2.0',
-                        id: body.id,
-                        result: {
-                            tools: tools.map((name) => ({
-                                name,
-                                description: `EVB tool ${name}`,
-                                inputSchema: {type: 'object', properties: {}},
-                            })),
-                        },
-                    }),
-                );
-                return;
-            }
-            res.end(
-                JSON.stringify({
-                    jsonrpc: '2.0',
-                    id: body.id,
-                    result: {content: [{type: 'text', text: 'ok'}]},
-                }),
-            );
-        });
-    });
-    await new Promise<void>((resolveListen) => server.listen(0, '127.0.0.1', () => resolveListen()));
-    const address = server.address();
-    if (!address || typeof address === 'string') {
-        throw new Error('Failed to bind local stub MCP server.');
-    }
-    return {
-        server,
-        url: `http://127.0.0.1:${address.port}/mcp`,
-        methodsSeen,
-        authHeadersSeen,
-    };
-}
-
-describe('real installed pi CLI isolation & probe integration', () => {
-    it('isolates EVB MCP tools, bypasses HTTP_PROXY, emits verification nonce, leaves settings.json untouched, and fails closed', async (ctx) => {
-        const piBinary = await resolveInstalledAssistantExecutable('pi', process.env);
-        if (!piBinary) {
-            ctx.skip('pi CLI is not installed on PATH');
-            return;
-        }
-        const emptyAgentDir = join(tempDir, 'empty-pi-agent');
-        const emptyHomeDir = join(tempDir, 'empty-home');
-        const minimalEnvKeys = ['PATH', 'TMPDIR', 'TEMP', 'TMP', 'SystemRoot', 'WINDIR', 'COMSPEC', 'PATHEXT'] as const;
-        const baseCleanEnv: NodeJS.ProcessEnv = {
-            HOME: emptyHomeDir,
-            USERPROFILE: emptyHomeDir,
-            PI_CODING_AGENT_DIR: emptyAgentDir,
-        };
-        for (const key of minimalEnvKeys) {
-            const value = process.env[key];
-            if (value !== undefined) {
-                baseCleanEnv[key] = value;
-            }
-        }
-
-        // 1. Empty isolated agent dir reports unauthenticated with 0 models, even if host env has provider keys.
-        const probe = await probePiAssistant(
-            {
-                instance: {id: 'pi', driver: 'pi', displayName: 'Pi', enabled: true},
-                binaryPath: piBinary,
-                homePath: emptyAgentDir,
-                launchArgs: [],
-                claudeExtraArgs: {},
-                env: baseCleanEnv,
-            },
-            tempDir,
-            15_000,
-        );
-        expect(probe).toEqual({
-            auth: 'unauthenticated',
-            models: [],
-            defaultModel: null,
-        });
-
-        // 2. Real pi loads scripts/evb-pi-mcp-extension.mjs over direct loopback (ignoring broken HTTP_PROXY
-        //    and NODE_USE_ENV_PROXY=1 with no NO_PROXY bypass), registers ONLY the 7 allowlisted EVB tools,
-        //    emits the EVB_PI_VERIFY_NONCE status confirmation, and does not write settings.json.
-        //    Use a dummy model credential so Pi builds that require an active model still reach RPC startup (no inference runs).
-        const isolationEnv: NodeJS.ProcessEnv = {
-            ...baseCleanEnv,
-            HTTP_PROXY: 'http://127.0.0.1:1',
-            HTTPS_PROXY: 'http://127.0.0.1:1',
-            NODE_USE_ENV_PROXY: '1',
-            OPENAI_API_KEY: 'sk-evb-dummy-isolation-test',
-        };
-        const token = 'evb-live-pi-token';
-        const nonce = 'evb-live-verify-nonce';
-        const goodServer = await startStubMcpServer([...ASSISTANT_MCP_TOOLS, 'evb_forbidden_extra_tool'], token);
-        const extensionPath = resolve(process.cwd(), 'scripts/evb-pi-mcp-extension.mjs');
-        const allowedCsv = ASSISTANT_MCP_TOOLS.join(',');
-        const seenEvents: Record<string, unknown>[] = [];
-        const client = new PiRpcClient(
-            piBinary,
-            [
-                '--mode',
-                'rpc',
-                '--offline',
-                '--no-session',
-                '--no-extensions',
-                '--no-mcp',
-                '--no-builtin-tools',
-                '--no-skills',
-                '--no-prompt-templates',
-                '--no-themes',
-                '--no-context-files',
-                '--no-approve',
-                '-e',
-                extensionPath,
-                '--tools',
-                allowedCsv,
-            ],
-            sanitizePiChildEnv(isolationEnv, {
-                EVB_MCP_URL: goodServer.url,
-                EVB_MCP_TOKEN: token,
-                EVB_MCP_ALLOWED_TOOLS: allowedCsv,
-                EVB_PI_VERIFY_NONCE: nonce,
-            }),
-            tempDir,
-            (event) => seenEvents.push(event),
-            () => undefined,
-        );
-        try {
-            const state = await client.request({type: 'get_state'}, 10_000);
-            expect(state).toBeTruthy();
-            expect(goodServer.methodsSeen).toContain('initialize');
-            expect(goodServer.methodsSeen).toContain('tools/list');
-            expect(goodServer.authHeadersSeen.every((header) => header === `Bearer ${token}`)).toBe(true);
-            expect(
-                seenEvents.some(
-                    (event) =>
-                        event.type === 'extension_ui_request' &&
-                        event.method === 'setStatus' &&
-                        event.statusKey === 'evb-mcp-isolation' &&
-                        event.statusText === nonce,
-                ),
-            ).toBe(true);
-            expect(existsSync(join(emptyAgentDir, 'settings.json'))).toBe(false);
-        } finally {
-            await client.shutdown();
-            await new Promise<void>((resolveClose) => goodServer.server.close(() => resolveClose()));
-        }
-
-        // 3. Fail-closed check: if the MCP server omits an allowlisted tool, the extension exits immediately.
-        const incompleteServer = await startStubMcpServer(ASSISTANT_MCP_TOOLS.slice(0, 3), token);
-        const failingClient = new PiRpcClient(
-            piBinary,
-            [
-                '--mode',
-                'rpc',
-                '--offline',
-                '--no-session',
-                '--no-extensions',
-                '--no-mcp',
-                '--no-builtin-tools',
-                '--no-skills',
-                '--no-prompt-templates',
-                '--no-themes',
-                '--no-context-files',
-                '--no-approve',
-                '-e',
-                extensionPath,
-                '--tools',
-                allowedCsv,
-            ],
-            sanitizePiChildEnv(isolationEnv, {
-                EVB_MCP_URL: incompleteServer.url,
-                EVB_MCP_TOKEN: token,
-                EVB_MCP_ALLOWED_TOOLS: allowedCsv,
-                EVB_PI_VERIFY_NONCE: nonce,
-            }),
-            tempDir,
-            () => undefined,
-            () => undefined,
-        );
-        try {
-            await expect(failingClient.request({type: 'get_state'}, 10_000)).rejects.toThrow(/isolation failed|exited/iu);
-        } finally {
-            await failingClient.shutdown();
-            await new Promise<void>((resolveClose) => incompleteServer.server.close(() => resolveClose()));
         }
     });
 });

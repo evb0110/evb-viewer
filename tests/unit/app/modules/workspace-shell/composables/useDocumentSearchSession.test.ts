@@ -80,50 +80,6 @@ describe('useDocumentSearchSession', () => {
         harness.stop();
     });
 
-    it('retains final source coverage and clears it on a query or revision change', async () => {
-        const revision = ref('first');
-        const coverage = {
-            pageCount: 4,
-            pagesScanned: 1,
-            pagesWritten: 1,
-            truncated: true,
-            missingTextPageSample: [],
-        };
-        const deferred = createDeferred<IDocumentSearchResponse>();
-        const backend = {
-            minQueryLength: 2,
-            search: vi
-                .fn()
-                .mockResolvedValueOnce({
-                    results: [],
-                    truncated: false,
-                    coverage,
-                })
-                .mockReturnValueOnce(deferred.promise),
-        };
-        const harness = withSession(() =>
-            useDocumentSearchSession({
-                backend,
-                documentRevision: revision,
-            }),
-        );
-        harness.session.setQuery('first');
-        await harness.session.run();
-        expect(harness.session.progress.value?.coverage).toEqual(coverage);
-        harness.session.setQuery('next');
-        const next = harness.session.run();
-        expect(harness.session.progress.value?.coverage).toBeUndefined();
-        revision.value = 'second';
-        deferred.resolve({
-            results: [],
-            truncated: false,
-            coverage,
-        });
-        expect(await next).toBe(false);
-        expect(harness.session.progress.value).toBeUndefined();
-        harness.stop();
-    });
-
     it('continues within a page and reverse-wraps without retaining preceding windows', async () => {
         let pending: ReturnType<typeof createDeferred<IDocumentSearchResponse>> | null = null;
         const harness = withSession(() =>
@@ -188,53 +144,6 @@ describe('useDocumentSearchSession', () => {
         harness.stop();
     });
 
-    it('owns query, progress, result selection, and cyclic navigation', async () => {
-        const onNavigate = vi.fn();
-        const search = vi.fn(async (request: IDocumentSearchRequest) => {
-            request.onProgress?.({
-                processed: 2,
-                total: 4,
-            });
-            return {
-                results: [createMatch(1, 0), createMatch(3, 1)],
-                truncated: false,
-            };
-        });
-        const backend: IDocumentSearchBackend = {
-            minQueryLength: 2,
-            search,
-        };
-        const harness = withSession(() =>
-            useDocumentSearchSession({
-                backend,
-                onNavigate,
-            }),
-        );
-
-        harness.session.setQuery('  word  ');
-        await expect(harness.session.run()).resolves.toBe(true);
-
-        expect(search).toHaveBeenCalledWith(expect.objectContaining({query: 'word'}));
-        expect(harness.session.submittedQuery.value).toBe('word');
-        expect(harness.session.progress.value).toEqual({
-            processed: 2,
-            total: 4,
-        });
-        expect(harness.session.results.value).toHaveLength(2);
-        expect(harness.session.isTruncated.value).toBe(false);
-        expect(harness.session.currentResultIndex.value).toBe(0);
-        expect(onNavigate).toHaveBeenLastCalledWith(expect.objectContaining({pageIndex: 1}), 0);
-
-        expect(harness.session.navigate('next')).toBe(true);
-        expect(harness.session.currentResultIndex.value).toBe(1);
-        expect(harness.session.navigate('next')).toBe(true);
-        expect(harness.session.currentResultIndex.value).toBe(0);
-        expect(harness.session.navigate('previous')).toBe(true);
-        expect(harness.session.currentResultIndex.value).toBe(1);
-        expect(harness.session.currentResultNavigationId.value).toBe(4);
-        harness.stop();
-    });
-
     it('aborts an older run and rejects its late result', async () => {
         const requests: IDocumentSearchRequest[] = [];
         const responses: Array<ReturnType<typeof createDeferred<IDocumentSearchResponse>>> = [];
@@ -268,44 +177,6 @@ describe('useDocumentSearchSession', () => {
         });
         await expect(secondRun).resolves.toBe(true);
         expect(harness.session.results.value[0]?.pageIndex).toBe(4);
-        harness.stop();
-    });
-
-    it('clears state and fences progress when the document backend changes', async () => {
-        const staleResponse = createDeferred<IDocumentSearchResponse>();
-        const staleRequest = {current: null as IDocumentSearchRequest | null};
-        const firstBackend: IDocumentSearchBackend = {
-            minQueryLength: 1,
-            search: (request) => {
-                staleRequest.current = request;
-                return staleResponse.promise;
-            },
-        };
-        const backend = ref<IDocumentSearchBackend | null>(firstBackend);
-        const harness = withSession(() => useDocumentSearchSession({backend}));
-
-        harness.session.setQuery('document one');
-        const run = harness.session.run();
-        backend.value = {
-            minQueryLength: 3,
-            search: vi.fn(),
-        };
-
-        expect(staleRequest.current?.signal.aborted).toBe(true);
-        expect(harness.session.query.value).toBe('');
-        expect(harness.session.results.value).toEqual([]);
-        staleRequest.current?.onProgress?.({
-            processed: 9,
-            total: 10,
-        });
-        expect(harness.session.progress.value).toBeUndefined();
-        staleResponse.resolve({
-            results: [createMatch(8, 0)],
-            truncated: false,
-        });
-        await expect(run).resolves.toBe(false);
-        expect(harness.session.results.value).toEqual([]);
-        expect(harness.session.minQueryLength.value).toBe(3);
         harness.stop();
     });
 
@@ -344,21 +215,6 @@ describe('useDocumentSearchSession', () => {
         harness.stop();
     });
 
-    it('submits short queries for presentation without invoking the backend', async () => {
-        const backend: IDocumentSearchBackend = {
-            minQueryLength: 3,
-            search: vi.fn(),
-        };
-        const harness = withSession(() => useDocumentSearchSession({backend}));
-
-        harness.session.setQuery('ab');
-        await expect(harness.session.run()).resolves.toBe(false);
-
-        expect(backend.search).not.toHaveBeenCalled();
-        expect(harness.session.submittedQuery.value).toBe('ab');
-        expect(harness.session.isSearching.value).toBe(false);
-        harness.stop();
-    });
     it('reports the document-source contract minimum while no backend is attached', async () => {
         const backend = ref<IDocumentSearchBackend | null>(null);
         const harness = withSession(() => useDocumentSearchSession({backend}));

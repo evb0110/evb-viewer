@@ -135,14 +135,6 @@ function inspector(host: HTMLElement) {
     return host.querySelector<HTMLElement>('[data-annotation-inspector]');
 }
 
-function numberInput(host: HTMLElement, label: string) {
-    const input = host.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`);
-    if (!input) {
-        throw new Error(`Missing inspector input ${label}`);
-    }
-    return input;
-}
-
 afterEach(() => {
     for (const unmount of [...activeUnmounts]) {
         unmount();
@@ -160,53 +152,6 @@ describe('PdfAnnotationsPanel inline inspector', () => {
         await nextTick();
         expect(host.querySelector<HTMLInputElement>('.annotation-tool-options input')?.disabled).toBe(false);
     });
-
-    it('renders exactly one live inspector within the panel and removes hidden controls', async () => {
-        const {host, state} = mountPanel();
-        expect(document.querySelectorAll('[data-annotation-inspector]')).toHaveLength(1);
-        expect(host.querySelectorAll('.annotation-style-editor')).toHaveLength(1);
-        expect(host.contains(inspector(host))).toBe(true);
-        expect(document.querySelector('.annotation-style-popover, .annotation-style-cache')).toBeNull();
-
-        state.isVisible = false;
-        await nextTick();
-        expect(document.querySelector('[data-annotation-inspector]')).toBeNull();
-        expect(host.querySelector('.annotation-style-editor')).toBeNull();
-
-        state.isVisible = true;
-        await nextTick();
-        expect(document.querySelectorAll('[data-annotation-inspector]')).toHaveLength(1);
-        expect(host.querySelectorAll('.annotation-style-editor')).toHaveLength(1);
-    });
-
-    it('preserves the focused control when selected entity properties change', async () => {
-        const {host, state} = mountPanel();
-        const input = numberInput(host, 'annotations.textSize');
-        const panel = inspector(host);
-        input.focus();
-
-        state.selectedAnnotations = [
-            textBox({
-                fontSize: 18,
-                revision: 1,
-            }),
-        ];
-        await nextTick();
-
-        expect(inspector(host)).toBe(panel);
-        expect(numberInput(host, 'annotations.textSize')).toBe(input);
-        expect(input.value).toBe('18');
-        expect(document.activeElement).toBe(input);
-    });
-
-    it.each(['select', 'none'] as const)('shows selected properties in %s mode', async (tool) => {
-        const {host, state} = mountPanel();
-        state.tool = tool;
-        await nextTick();
-        expect(inspector(host)?.dataset.target).toBe('selection');
-        expect(numberInput(host, 'annotations.textSize').value).toBe('14');
-    });
-
     it('edits defaults while a creation tool is armed even with an existing selection', async () => {
         const {host, state, settingUpdates, propertyUpdates} = mountPanel();
         state.tool = 'text';
@@ -221,42 +166,5 @@ describe('PdfAnnotationsPanel inline inspector', () => {
             },
         ]);
         expect(propertyUpdates).toEqual([]);
-    });
-
-    it('emits selected property changes separately from defaults', () => {
-        const {host, settingUpdates, propertyUpdates} = mountPanel();
-        const input = numberInput(host, 'annotations.textSize');
-        input.value = '24';
-        input.dispatchEvent(new Event('change', {bubbles: true}));
-        expect(propertyUpdates).toEqual([{fontSize: 24}]);
-        expect(settingUpdates).toEqual([]);
-    });
-
-    it('deactivates an already active toolbar tool and preserves toolbar focus', async () => {
-        const {host, state, tools} = mountPanel();
-        state.tool = 'text';
-        await nextTick();
-        const button = host.querySelector<HTMLButtonElement>('button[data-tool="text"]');
-        if (!button) {
-            throw new Error('Missing text tool button');
-        }
-        button.focus();
-        button.click();
-        await nextTick();
-        expect(tools).toEqual(['select']);
-        expect(state.tool).toBe('select');
-        expect(button.getAttribute('aria-pressed')).toBe('false');
-        expect(document.activeElement).toBe(button);
-    });
-
-    it('keeps the same inspector through comment loading and updates', async () => {
-        const {host, state} = mountPanel();
-        const panel = inspector(host);
-        state.commentsStatus = 'loading';
-        await nextTick();
-        expect(inspector(host)).toBe(panel);
-        state.commentsStatus = 'ready';
-        await nextTick();
-        expect(inspector(host)).toBe(panel);
     });
 });

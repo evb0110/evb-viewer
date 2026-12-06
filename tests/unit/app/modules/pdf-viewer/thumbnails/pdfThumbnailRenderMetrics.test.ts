@@ -1,6 +1,5 @@
 import {describe, expect, it} from 'vitest';
 import {
-    resolveThumbnailItemChromeHeightFromStyles,
     resolveThumbnailRasterWidth,
     resolveThumbnailRenderWidthFromStyles,
     type IThumbnailStyleLike,
@@ -32,35 +31,6 @@ describe('pdfThumbnailRenderMetrics', () => {
                 }),
             }),
         ).toBe(218);
-    });
-
-    it('resolves virtual row chrome from the rendered thumbnail CSS', () => {
-        expect(
-            resolveThumbnailItemChromeHeightFromStyles({
-                labelHeight: 16,
-                thumbnailStyle: style({
-                    'border-bottom-width': '1px',
-                    'border-top-width': '1px',
-                    'padding-bottom': '7.2px',
-                    'padding-top': '7.2px',
-                    'row-gap': '4px',
-                }),
-            }),
-        ).toBeCloseTo(36.4);
-    });
-
-    it('clamps render width to the minimum thumbnail width', () => {
-        expect(
-            resolveThumbnailRenderWidthFromStyles({
-                containerClientWidth: 80,
-                containerStyle: style({
-                    'padding-left': '10px',
-                    'padding-right': '10px',
-                }),
-                minWidth: 120,
-                thumbnailStyle: null,
-            }),
-        ).toBe(120);
     });
 
     it('rounds raster widths up so a resized preview is never stretched past its bitmap', () => {

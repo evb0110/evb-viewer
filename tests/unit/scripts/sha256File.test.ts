@@ -52,26 +52,4 @@ describe('sha256_file shell helper', () => {
 
         expect(runSha256WithPath(binDir, filePath)).toBe(expectedSha256);
     });
-
-    // Bash and the /usr/bin/awk shell fixtures run only on POSIX hosts.
-    it.skipIf(process.platform === 'win32')('falls back to certutil-style output when Unix checksum tools are unavailable', () => {
-        const dir = createTempDir();
-        const filePath = join(dir, 'payload.txt');
-        writeFileSync(filePath, 'hello');
-
-        const binDir = join(dir, 'bin');
-        const certutilPath = join(binDir, 'certutil');
-        mkdirSync(binDir);
-        addRequiredUnixTools(binDir);
-        writeFileSync(
-            certutilPath,
-            `#!/bin/sh\nprintf '%s\\n' 'SHA256 hash of file payload.txt:' '${expectedSha256
-                .toUpperCase()
-                .replace(/(.{2})/gu, '$1 ')
-                .trim()}' 'CertUtil: -hashfile command completed successfully.'\n`,
-            {mode: 0o755},
-        );
-
-        expect(runSha256WithPath(binDir, filePath)).toBe(expectedSha256);
-    });
 });

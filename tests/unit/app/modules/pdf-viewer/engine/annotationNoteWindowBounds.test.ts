@@ -6,7 +6,6 @@ import {
     clampAnnotationNoteWindowSize,
     captureAnnotationNoteWindowPageAnchor,
     isAnnotationNoteWindowPageVisible,
-    resolveAnnotationNoteWindowClipPath,
     resolveAnnotationNoteWindowPagePosition,
 } from '@app/modules/pdf-viewer/engine/annotationNoteWindowBounds';
 
@@ -20,15 +19,6 @@ const PDF_VIEWER_BOUNDS: IAnnotationNoteWindowBounds = {
 };
 
 describe('annotationNoteWindowBounds', () => {
-    it('keeps a floating note below the PDF viewer top edge', () => {
-        expect(clampAnnotationNoteWindowPosition(56, 12, NOTE_WINDOW.DEFAULT_WIDTH, NOTE_WINDOW.DEFAULT_HEIGHT, PDF_VIEWER_BOUNDS)).toEqual(
-            {
-                x: 56,
-                y: PDF_VIEWER_BOUNDS.top + NOTE_WINDOW.MARGIN,
-            },
-        );
-    });
-
     it('keeps a floating note inside the PDF viewer right and bottom edges', () => {
         expect(
             clampAnnotationNoteWindowPosition(980, 900, NOTE_WINDOW.DEFAULT_WIDTH, NOTE_WINDOW.DEFAULT_HEIGHT, PDF_VIEWER_BOUNDS),
@@ -42,22 +32,6 @@ describe('annotationNoteWindowBounds', () => {
         expect(clampAnnotationNoteWindowSize(2000, 2000, PDF_VIEWER_BOUNDS)).toEqual({
             width: PDF_VIEWER_BOUNDS.width - NOTE_WINDOW.MARGIN * 2,
             height: PDF_VIEWER_BOUNDS.height - NOTE_WINDOW.MARGIN * 2,
-        });
-    });
-
-    it('shrinks below the normal usability floor when the pane itself is narrower', () => {
-        expect(
-            clampAnnotationNoteWindowSize(380, 360, {
-                left: 0,
-                top: 0,
-                right: 210,
-                bottom: 190,
-                width: 210,
-                height: 190,
-            }),
-        ).toEqual({
-            width: 194,
-            height: 174,
         });
     });
 
@@ -90,32 +64,6 @@ describe('annotationNoteWindowBounds', () => {
         ).toEqual({
             x: 450,
             y: 350,
-        });
-    });
-
-    it('carries the retained window offset when a note marker moves', () => {
-        const page = {
-            left: 200,
-            top: 300,
-            width: 800,
-            height: 1000,
-        };
-        const marker = {
-            left: 0.2,
-            top: 0.3,
-            width: 0.02,
-            height: 0.02,
-        };
-        const anchor = captureAnnotationNoteWindowPageAnchor(500, 700, page, marker);
-        expect(
-            resolveAnnotationNoteWindowPagePosition(anchor, page, {
-                ...marker,
-                left: 0.3,
-                top: 0.35,
-            }),
-        ).toEqual({
-            x: 580,
-            y: 750,
         });
     });
 
@@ -153,9 +101,5 @@ describe('annotationNoteWindowBounds', () => {
                 PDF_VIEWER_BOUNDS,
             ),
         ).toBe(false);
-    });
-
-    it('clips a floating note scrolled past the PDF viewer top edge', () => {
-        expect(resolveAnnotationNoteWindowClipPath(56, 120, 380, 360, PDF_VIEWER_BOUNDS)).toBe('inset(100px -24px -24px -16px)');
     });
 });

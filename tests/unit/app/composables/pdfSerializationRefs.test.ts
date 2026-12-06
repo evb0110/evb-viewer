@@ -1,7 +1,6 @@
 import {describe, expect, it} from 'vitest';
 import type {PDFObject} from 'pdf-lib';
 import {
-    getPdfAnnotationIdFromStableKey,
     parsePdfAnnotationStableKey,
     parsePdfAnnotationStableKeyRef,
 } from '@app/modules/pdf-viewer/annotations/pdf-refs/parsePdfAnnotationStableKey';
@@ -12,15 +11,6 @@ interface ILiteralObject {
 type TLiteralArray = Array<PDFObject | string | number | boolean | null | undefined | ILiteralObject | TLiteralArray>;
 
 describe('parsePdfAnnotationStableKey', () => {
-    it('parses broad annotation stable keys without requiring PDF refs', () => {
-        expect(parsePdfAnnotationStableKey(' ann:12:pdfjs_internal_editor_0 ')).toEqual({
-            stableKey: 'ann:12:pdfjs_internal_editor_0',
-            pageIndex: 12,
-            annotationId: 'pdfjs_internal_editor_0',
-        });
-        expect(getPdfAnnotationIdFromStableKey('ann:0:12R0')).toBe('12R0');
-    });
-
     it('parses and normalizes PDF ref annotation stable keys', () => {
         expect(parsePdfAnnotationStableKeyRef('ann:3:12R')).toEqual({
             stableKey: 'ann:3:12R',

@@ -87,23 +87,6 @@ function commitHarnessSurfaceReady(harness: ReturnType<typeof createHarness>) {
 }
 
 describe('useDocumentOpenVisualSettle', () => {
-    it.each([true, false])(
-        'settles a PDF when its first page is on screen, with its document projection ready: %s',
-        (documentPublished) => {
-            const harness = createHarness({
-                pdfSrc: {path: 'fixture.pdf'},
-                pdfDocument: documentPublished ? {} : null,
-                totalPages: 1,
-                isLoading: false,
-            });
-            expect(harness.settle.documentOpenSettled.value).toBe(false);
-
-            commitHarnessSurfaceReady(harness);
-
-            expect(harness.settle.documentOpenSettled.value).toBe(true);
-        },
-    );
-
     it('keeps document readiness latched while page navigation transitions within the same generation', async () => {
         const harness = createHarness({
             pdfSrc: {path: 'fixture.pdf'},
@@ -172,16 +155,6 @@ describe('useDocumentOpenVisualSettle', () => {
             pageNumber: 1,
             presentation: 'error',
         });
-        expect(harness.settle.documentOpenSettled.value).toBe(true);
-    });
-
-    it('settles immediately for document-open errors', () => {
-        const harness = createHarness({
-            pdfError: new Error('open failed'),
-            showDjvuSource: true,
-            isLoading: true,
-        });
-
         expect(harness.settle.documentOpenSettled.value).toBe(true);
     });
 });

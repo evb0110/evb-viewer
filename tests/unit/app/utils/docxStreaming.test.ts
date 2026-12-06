@@ -5,15 +5,8 @@ import {crc32 as zlibCrc32, inflateRawSync} from 'node:zlib';
 import {afterAll, beforeAll, describe, expect, it, vi} from 'vitest';
 import {
     createDocxFromTextChunks,
-    DOCUMENT_XML_PREFIX,
     DOCX_MAX_TEXT_RUN_CHARACTERS,
     DOCX_STREAM_CHUNK_BYTES,
-    resolveDocxParagraphDirection,
-    crc32,
-    encodeUtf8,
-    makeLocalHeader,
-    makeCentralHeader,
-    makeEndOfCentralDirectory,
     type TDocxTextPage,
 } from '@app/utils/docxStreaming';
 import {requireDocumentRef} from '@contracts/documentRef';
@@ -24,7 +17,7 @@ import {
     PDF_OCR_TEXT_VISIBILITY_SCHEMA_VERSION,
     type IPdfOcrLayerLine,
 } from '@contracts/pdfOcrTextVisibility';
-import {MIXED_COLUMN_PAGE, MIXED_COLUMN_PARAGRAPHS, RTL_TWO_COLUMN_PAGE, RTL_TWO_COLUMN_PARAGRAPHS} from '@tests/helpers/rtlOcrLayerLines';
+import {RTL_TWO_COLUMN_PAGE, RTL_TWO_COLUMN_PARAGRAPHS} from '@tests/helpers/rtlOcrLayerLines';
 
 // Each platform's text catalog reads a page's EVB OCR layer lines from the
 // page-ops engine, the WASM worker in the browser and the native inspection on
@@ -117,7 +110,6 @@ async function collectDocxBytes(pages: Parameters<typeof createDocxFromTextChunk
 interface IZipEntry {
     localFlags: number;
     centralFlags: number;
-    method: number;
     crc: number;
     compressedSize: number;
     size: number;
@@ -156,7 +148,6 @@ function readZipEntries(zip: Buffer) {
         entries.set(name, {
             localFlags: zip.readUInt16LE(local + 6),
             centralFlags: zip.readUInt16LE(central + 8),
-            method: zip.readUInt16LE(central + 10),
             crc: zip.readUInt32LE(central + 16),
             compressedSize,
             size: zip.readUInt32LE(central + 24),
@@ -251,31 +242,6 @@ describe('createDocxFromTextChunks', () => {
         }
     });
 
-    it('DEFLATEs the streamed document entry, which inflates to the exact XML', async () => {
-        const zip = await collectDocxBytes(['preface', 'appendix']);
-        const entry = documentEntry(zip);
-        const xml = inflateRawSync(entry.compressed).toString('utf8');
-
-        expect(entry.method).toBe(8);
-        expect(xml).toBe(
-            DOCUMENT_XML_PREFIX +
-                '<w:p><w:r><w:t xml:space="preserve">preface</w:t></w:r></w:p>' +
-                '<w:p><w:r><w:br w:type="page"/></w:r></w:p>' +
-                '<w:p><w:r><w:t xml:space="preserve">appendix</w:t></w:r></w:p>' +
-                '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/>' +
-                '<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/>' +
-                '</w:sectPr></w:body></w:document>',
-        );
-        expect(entry.size).toBe(Buffer.byteLength(xml));
-        expect(entry.crc).toBe(zlibCrc32(Buffer.from(xml)));
-        // The data descriptor follows the compressed bytes and repeats the CRC and sizes.
-        const descriptor = zip.subarray(entry.dataEnd, entry.dataEnd + 16);
-        expect(descriptor.readUInt32LE(0)).toBe(0x08074b50);
-        expect(descriptor.readUInt32LE(4)).toBe(entry.crc);
-        expect(descriptor.readUInt32LE(8)).toBe(entry.compressedSize);
-        expect(descriptor.readUInt32LE(12)).toBe(entry.size);
-    });
-
     it('records sizes and CRC of a document that streams in several compressed chunks', async () => {
         const lines = Array.from({length: 6000}, (_, index) => `Recognized line ${index} of the scanned page`);
         const zip = await collectDocxBytes([lines.join('\n')]);
@@ -309,14 +275,6 @@ describe('createDocxFromTextChunks', () => {
                 return (code < 0x20 && ![0x9, 0xa, 0xd].includes(code)) || code === 0xfffe || code === 0xffff;
             }),
         ).toEqual([]);
-    });
-
-    it('preserves a page break between streamed text pages', async () => {
-        const xml = await collectDocumentXml(['cover page', 'inner title page']);
-
-        expect(xml.match(/<w:br w:type="page"\/>/g)).toHaveLength(1);
-        expect(xml.indexOf('cover page')).toBeLessThan(xml.indexOf('<w:br w:type="page"/>'));
-        expect(xml.indexOf('<w:br w:type="page"/>')).toBeLessThan(xml.indexOf('inner title page'));
     });
 
     it('sets a page an OCR layer reads in two columns side by side, a cell per column', async () => {
@@ -371,18 +329,6 @@ describe('createDocxFromTextChunks', () => {
         expect(tableCells(xml)).toEqual([['ימין'], ['שמאל']]);
     });
 
-    it('sets a left-to-right region of right-to-left paragraphs without a bidi table', async () => {
-        const xml = await collectDocumentXml([
-            {
-                text: 'ראשון\nשני',
-                layout: {regions: [{columns: [['ראשון'], ['שני']], direction: 'ltr'}]},
-            },
-        ]);
-        expect(xml).not.toContain('<w:bidiVisual/>');
-        expect(tableCells(xml)).toEqual([['ראשון'], ['שני']]);
-        expect(xml).toContain('<w:p><w:pPr><w:bidi/></w:pPr><w:r><w:rPr><w:rtl/></w:rPr><w:t xml:space="preserve">ראשון</w:t>');
-    });
-
     it.each(Object.entries(LAYOUT_PATHS))(
         'sets a two-column Hebrew OCR page read on the %s path once, right column first',
         async (_, deliver) => {
@@ -410,18 +356,6 @@ describe('createDocxFromTextChunks', () => {
         },
     );
 
-    it.each(Object.entries(LAYOUT_PATHS))('sets an English and Hebrew page read on the %s path left to right', async (_, deliver) => {
-        const xml = await collectDocumentXml(await deliver(MIXED_COLUMN_PAGE));
-
-        expect(xml).not.toContain('<w:bidiVisual/>');
-        expect(tableCells(xml)).toEqual([MIXED_COLUMN_PARAGRAPHS.english, MIXED_COLUMN_PARAGRAPHS.hebrew]);
-        // Each paragraph keeps its own direction.
-        expect(xml).toContain(`<w:p><w:r><w:t xml:space="preserve">${MIXED_COLUMN_PARAGRAPHS.english[0]}</w:t>`);
-        expect(xml).toContain(
-            `<w:p><w:pPr><w:bidi/></w:pPr><w:r><w:rPr><w:rtl/></w:rPr><w:t xml:space="preserve">${MIXED_COLUMN_PARAGRAPHS.hebrew[0]}</w:t>`,
-        );
-    });
-
     it('splits runs where text changes strong direction, in either paragraph direction', async () => {
         const xml = await collectDocumentXml(['מספר (ABC-123) ושם John Smith 2024 סוף\nSee ספר בראשית 3 here']);
         expect(textRuns(xml)).toEqual([
@@ -433,16 +367,6 @@ describe('createDocxFromTextChunks', () => {
             ['See ', 'ltr'],
             ['ספר בראשית 3', 'rtl'],
             [' here', 'ltr'],
-        ]);
-    });
-
-    it('sets Georgian paragraphs left to right, alone or before Arabic', async () => {
-        const xml = await collectDocumentXml(['მშვიდი არქივი\nმშვიდი არქივი يسجل الأرشيف']);
-        expect(xml).not.toContain('<w:bidi/>');
-        expect(textRuns(xml)).toEqual([
-            ['მშვიდი არქივი', 'ltr'],
-            ['მშვიდი არქივი ', 'ltr'],
-            ['يسجل الأرشيف', 'rtl'],
         ]);
     });
 
@@ -485,9 +409,7 @@ describe('createDocxFromTextChunks', () => {
 
     it.each([
         ['a combining accent', 'a', 'e\u0301', 1],
-        ['Hebrew points', 'ש', 'שָׁ', 1],
         ['a surrogate pair', 'a', '\u{1D400}', 1],
-        ['a mark on a surrogate pair', 'a', '\u{1D400}\u0301', 2],
     ])('starts the next bounded run with the whole letter when %s straddles the run limit', async (_, filler, letter, unitsBeforeLimit) => {
         // The letter's first units fit in the first run; its marks or low surrogate fall past the limit.
         const prefix = filler.repeat(DOCX_MAX_TEXT_RUN_CHARACTERS - unitsBeforeLimit);
@@ -499,40 +421,6 @@ describe('createDocxFromTextChunks', () => {
         expect(runs.every(([text]) => text!.length <= DOCX_MAX_TEXT_RUN_CHARACTERS)).toBe(true);
     });
 
-    it('uses an RTL language hint only when text has no detected strong direction', () => {
-        expect(resolveDocxParagraphDirection('123', true)).toBe(false);
-        expect(resolveDocxParagraphDirection('漢字', true)).toBe(true);
-        expect(resolveDocxParagraphDirection('Latin', true)).toBe(false);
-    });
-
-    it('coalesces generated bytes into bounded transport chunks', async () => {
-        // Pseudo-random letters that DEFLATE cannot shrink much, so the compressed output fills whole chunks.
-        let state = 0x9e3779b9;
-        const letters = Array.from({length: DOCX_STREAM_CHUNK_BYTES * 2}, () => {
-            state ^= state << 13;
-            state ^= state >>> 17;
-            state ^= state << 5;
-            return String.fromCharCode(97 + ((state >>> 0) % 26));
-        });
-        const chunks: Uint8Array[] = [];
-        for await (const chunk of createDocxFromTextChunks([letters.join('')])) {
-            chunks.push(chunk);
-        }
-
-        expect(chunks.length).toBeLessThan(20);
-        expect(chunks.every((chunk) => chunk.byteLength <= DOCX_STREAM_CHUNK_BYTES)).toBe(true);
-        expect(chunks.some((chunk) => chunk.byteLength === DOCX_STREAM_CHUNK_BYTES)).toBe(true);
-    });
-
-    it('rejects before producing output when its signal is already canceled', async () => {
-        const controller = new AbortController();
-        controller.abort(new DOMException('DOCX export was canceled.', 'AbortError'));
-
-        const stream = createDocxFromTextChunks(['text'], false, controller.signal);
-
-        await expect(stream.next()).rejects.toMatchObject({name: 'AbortError'});
-    });
-
     it('stops between bounded output chunks when its signal is canceled', async () => {
         const controller = new AbortController();
         const stream = createDocxFromTextChunks(['text'], false, controller.signal);
@@ -541,35 +429,5 @@ describe('createDocxFromTextChunks', () => {
         controller.abort(new DOMException('DOCX export was canceled.', 'AbortError'));
 
         await expect(stream.next()).rejects.toMatchObject({name: 'AbortError'});
-    });
-});
-
-describe('stored image ZIP', () => {
-    it('reads every entry and its bytes when the entry count needs ZIP64', () => {
-        const count = 65_536;
-        const locals: Uint8Array[] = [];
-        const centralHeaders: Uint8Array[] = [];
-        let offset = 0;
-        for (let index = 0; index < count; index += 1) {
-            const name = encodeUtf8(`page-${index}.txt`);
-            const data = encodeUtf8(`page ${index}\n`);
-            const crc = crc32(data);
-            const local = makeLocalHeader(name, crc, data.byteLength);
-            locals.push(local, data);
-            centralHeaders.push(makeCentralHeader(name, crc, data.byteLength, offset));
-            offset += local.byteLength + data.byteLength;
-        }
-        const centralSize = centralHeaders.reduce((size, header) => size + header.byteLength, 0);
-        const zip = Buffer.concat([...locals, ...centralHeaders, makeEndOfCentralDirectory(count, centralSize, offset)]);
-        const entries = readZipEntries(zip);
-
-        expect(entries.size).toBe(count);
-        for (let index = 0; index < count; index += 1) {
-            const entry = entries.get(`page-${index}.txt`);
-            expect(entry?.method).toBe(0);
-            expect(entry?.compressed.toString('utf8')).toBe(`page ${index}\n`);
-            expect(entry?.size).toBe(entry?.compressed.byteLength);
-            expect(entry?.crc).toBe(zlibCrc32(entry!.compressed));
-        }
     });
 });

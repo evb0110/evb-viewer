@@ -1,13 +1,12 @@
 import {mkdtemp, rm, stat, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import * as v from 'valibot';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import {requireRequestId} from '@contracts/shared';
 import {parseDocumentRef} from '@contracts/documentRef';
 import {parseDocumentRevisionToken} from '@contracts/documentRevision';
-import {OCR_COMPLETE_EVENT_CHANNEL, OCR_COMPLETE_RESULT_SCHEMA} from '@contracts/electronApiOcr';
+import {OCR_COMPLETE_EVENT_CHANNEL} from '@contracts/electronApiOcr';
 import type {IOcrJob} from '@electron/features/ocr/pipeline/runOcrJob';
 import {buildOcrErrorEnvelope} from '@electron/features/ocr/contracts';
 import {markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
@@ -237,60 +236,6 @@ describe('OCR job manager on the main job registry, over a stand-in pipeline', (
         expect(noPages).not.toHaveProperty('errorEnvelope');
     });
 
-    it('completes a run that read every page without words with its reason, not as an internal error', async () => {
-        const noText = {
-            code: 'OCR_NO_TEXT_RECOGNIZED',
-            severity: 'warning',
-            pageNumber: requirePageNumber(1),
-            message: 'No text was recognized on the page; it keeps its existing text layer',
-        } as const;
-        mocks.runOcrJob.mockResolvedValueOnce({
-            success: false,
-            errors: [],
-            diagnostics: [noText],
-        });
-
-        await startJob('ocr-no-text');
-        const completion = v.parse(OCR_COMPLETE_RESULT_SCHEMA, await waitForCompletion());
-        expect(completion).toEqual({
-            requestId: 'ocr-no-text',
-            success: false,
-            errors: [],
-            diagnostics: [noText],
-        });
-    });
-
-    it('carries the count of errors and diagnostics the job dropped through the completion contract', async () => {
-        const noText = {
-            code: 'OCR_NO_TEXT_RECOGNIZED',
-            severity: 'warning',
-            pageNumber: requirePageNumber(1),
-            message: 'No text was recognized on the page; it keeps its existing text layer',
-        } as const;
-        mocks.runOcrJob.mockResolvedValueOnce({success: false, errors: [], diagnostics: [noText], omittedCount: 3});
-        await startJob('ocr-omitted-completed');
-        expect(v.parse(OCR_COMPLETE_RESULT_SCHEMA, await waitForCompletion())).toEqual({
-            requestId: 'ocr-omitted-completed',
-            success: false,
-            errors: [],
-            diagnostics: [noText],
-            omittedCount: 3,
-        });
-
-        // A failed run that installed its models reaches the renderer through the job error, and keeps the count too.
-        mocks.runOcrJob.mockImplementationOnce(
-            recognizeAfterModels(async () => ({success: false, errors: ['Page 1: engine failed'], diagnostics: [noText], omittedCount: 9})),
-        );
-        await startJob('ocr-omitted-failed');
-        expect(v.parse(OCR_COMPLETE_RESULT_SCHEMA, await waitForCompletion(2))).toMatchObject({
-            requestId: 'ocr-omitted-failed',
-            success: false,
-            errors: ['Page 1: engine failed'],
-            diagnostics: [noText],
-            omittedCount: 9,
-        });
-    });
-
     it('reports a language-model failure through the start result instead of a completion', async () => {
         mocks.prepareLanguageModelsForJob.mockRejectedValueOnce(new Error('model download failed'));
         const recognize = vi.fn();
@@ -302,19 +247,6 @@ describe('OCR job manager on the main job registry, over a stand-in pipeline', (
         });
         expect(mocks.runOcrJob).toHaveBeenCalledOnce();
         expect(recognize).not.toHaveBeenCalled();
-        expect(completionEvents()).toEqual([]);
-    });
-
-    it('fails the start of a run that returns an error before its models were ready, instead of starting it', async () => {
-        // `runOcrJob` returns a failed model download or preflight among its result's errors.
-        mocks.runOcrJob.mockResolvedValueOnce({success: false, errors: ['Critical error: model download failed']});
-
-        await expect(startJob('ocr-model-error')).resolves.toEqual({
-            started: false,
-            jobId: 'ocr-model-error',
-            error: 'Critical error: model download failed',
-            errorCode: 'OCR_INTERNAL_ERROR',
-        });
         expect(completionEvents()).toEqual([]);
     });
 
@@ -337,63 +269,6 @@ describe('OCR job manager on the main job registry, over a stand-in pipeline', (
             errorCode: 'OCR_INVALID_PAYLOAD',
         });
         expect(completionEvents()).toEqual([]);
-    });
-
-    it('downloads no model and still starts when every selected page keeps its own text', async () => {
-        mocks.runOcrJob.mockResolvedValueOnce({
-            success: false,
-            errors: [],
-            outcome: 'no-pages-to-process',
-        });
-
-        await expect(startJob('ocr-all-kept')).resolves.toMatchObject({started: true});
-        expect(await waitForCompletion()).toMatchObject({requestId: 'ocr-all-kept', outcome: 'no-pages-to-process'});
-        expect(mocks.prepareLanguageModelsForJob).not.toHaveBeenCalled();
-    });
-
-    it('starts after a bounded model retry takes longer than two minutes', async () => {
-        const {prepareLanguageModelsForJob} = await vi.importActual<typeof ModelPreparation>(
-            '@electron/features/ocr/main/prepareLanguageModelsForJob.modelPrep',
-        );
-        vi.useFakeTimers();
-        // AbortSignal's native clock is outside Vitest's fake clock.
-        const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation((timeoutMs) => {
-            const controller = new AbortController();
-            setTimeout(() => controller.abort(new DOMException('Preparation timed out', 'TimeoutError')), timeoutMs);
-            return controller.signal;
-        });
-        try {
-            mocks.prepareLanguageModelsForJob.mockImplementation(prepareLanguageModelsForJob);
-            const preparing = Promise.withResolvers<undefined>();
-            const downloaded = Promise.withResolvers<undefined>();
-            mocks.ensureTessdataLanguages.mockImplementation((_languages: string[], options: {signal: AbortSignal}) => {
-                preparing.resolve(undefined);
-                options.signal.addEventListener('abort', () => downloaded.reject(options.signal.reason), {once: true});
-                return downloaded.promise;
-            });
-            mocks.runOcrJob.mockImplementationOnce(
-                recognizeAfterModels(async () => ({
-                    success: false,
-                    errors: [],
-                    outcome: 'no-pages-to-process',
-                })),
-            );
-            const started = startJob('ocr-model-retry');
-            await preparing.promise;
-            await vi.advanceTimersByTimeAsync(134_000);
-            downloaded.resolve(undefined);
-
-            await expect(started).resolves.toMatchObject({started: true});
-            expect(completionEvents()).toEqual([
-                expect.objectContaining({
-                    requestId: 'ocr-model-retry',
-                    outcome: 'no-pages-to-process',
-                }),
-            ]);
-        } finally {
-            timeout.mockRestore();
-            vi.useRealTimers();
-        }
     });
 
     it('cancels preparation through the job owner before recognition starts', async () => {

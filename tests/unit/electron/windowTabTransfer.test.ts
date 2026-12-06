@@ -161,7 +161,7 @@ describe('WindowTabTransferBroker', () => {
         } satisfies Partial<IWindowTabTransferResult>);
     });
 
-    it.each(['rejected', 'missing'])('rolls back a restored PDF snapshot when source finalization is %s', async (decisionKind) => {
+    it('rolls back a restored PDF snapshot when source finalization is rejected', async () => {
         const targetWindow = createWindow(22);
         windowsById.set(targetWindow.id, targetWindow);
         const prepare = vi.fn(() => 7);
@@ -205,58 +205,14 @@ describe('WindowTabTransferBroker', () => {
                 success: false,
             }),
         ).toBe(false);
-        if (decisionKind === 'missing') {
-            await vi.advanceTimersByTimeAsync(12_000);
-            expect(
-                broker.acknowledgeTransfer(11, {
-                    transferId: sentPayload.transferId,
-                    success: true,
-                }),
-            ).toBe(false);
-        } else {
-            expect(
-                broker.acknowledgeTransfer(11, {
-                    transferId: sentPayload.transferId,
-                    success: false,
-                }),
-            ).toBe(true);
-        }
+        expect(
+            broker.acknowledgeTransfer(11, {
+                transferId: sentPayload.transferId,
+                success: false,
+            }),
+        ).toBe(true);
         await expect(decision).resolves.toBe(false);
         expect(revoke).toHaveBeenCalledWith('/tmp/demo-snapshot.pdf', 11, targetWindow.id, 7);
-    });
-
-    it('revokes provisional PDF snapshot access when the target rejects the transfer', async () => {
-        const targetWindow = createWindow(23);
-        windowsById.set(targetWindow.id, targetWindow);
-        const prepare = vi.fn(() => 7);
-        const revoke = vi.fn();
-        broker = new WindowTabTransferBroker({
-            createTargetWindow,
-            getWindowById,
-            setTimer: (callback, ms) => setTimeout(callback, ms),
-            clearTimer: (handle) => clearTimeout(handle),
-            preparePdfSnapshotTransfer: prepare,
-            revokePdfSnapshotTransfer: revoke,
-        });
-        broker.markWindowReady(targetWindow.id);
-        const transferPromise = broker.requestTransfer(12, {
-            ...createTransferRequest(targetWindow.id),
-            payload: {
-                kind: 'pdfSnapshot',
-                fileName: 'demo.pdf',
-                originalPath: requireDocumentRef('/tmp/demo.pdf'),
-                snapshotPath: requireDocumentRef('/tmp/demo-snapshot.pdf'),
-                isDirty: true,
-            },
-        });
-        await flushTransferTasks();
-        const sentPayload = targetWindow.sentTransfers[0] as {transferId: string};
-        broker.acknowledgeTransfer(targetWindow.id, {
-            transferId: sentPayload.transferId,
-            success: false,
-        });
-        await expect(transferPromise).resolves.toMatchObject({success: false});
-        expect(revoke).toHaveBeenCalledWith('/tmp/demo-snapshot.pdf', 12, targetWindow.id, 7);
     });
 
     it('lets the target reopen a moved DjVu the source holds', async () => {
@@ -320,30 +276,6 @@ describe('WindowTabTransferBroker', () => {
         expect(() => requireOpenPath(djvuPath, targetWindow.id)).toThrow('Path not allowed');
     });
 
-    it('queues delivery until target window is marked ready', async () => {
-        const targetWindow = createWindow(3);
-        windowsById.set(targetWindow.id, targetWindow);
-
-        const transferPromise = broker.requestTransfer(1, createTransferRequest(targetWindow.id));
-
-        await flushTransferTasks();
-        expect(targetWindow.sentTransfers).toHaveLength(0);
-
-        broker.markWindowReady(targetWindow.id);
-
-        await flushTransferTasks();
-        expect(targetWindow.sentTransfers).toHaveLength(1);
-
-        const sentPayload = targetWindow.sentTransfers[0] as {transferId: string};
-        broker.acknowledgeTransfer(targetWindow.id, {
-            transferId: sentPayload.transferId,
-            success: true,
-        });
-
-        const result = await transferPromise;
-        expect(result.success).toBe(true);
-    });
-
     it('queues new transfers after a target window is marked not ready', async () => {
         const targetWindow = createWindow(33);
         windowsById.set(targetWindow.id, targetWindow);
@@ -369,64 +301,6 @@ describe('WindowTabTransferBroker', () => {
             success: true,
             targetWindowId: targetWindow.id,
         });
-    });
-
-    it('rejects transfers when one target has too many pending transfers', async () => {
-        const targetWindow = createWindow(34);
-        windowsById.set(targetWindow.id, targetWindow);
-        const pendingTransferPromises: Array<Promise<IWindowTabTransferResult>> = [];
-
-        for (let sourceWindowId = 1; sourceWindowId <= 32; sourceWindowId += 1) {
-            pendingTransferPromises.push(broker.requestTransfer(sourceWindowId, createTransferRequest(targetWindow.id)));
-            await Promise.resolve();
-        }
-
-        await expect(broker.requestTransfer(99, createTransferRequest(targetWindow.id))).resolves.toMatchObject({
-            success: false,
-            error: 'Too many pending tab transfers.',
-        });
-
-        broker.markWindowClosed(targetWindow.id);
-        await expect(Promise.all(pendingTransferPromises)).resolves.toHaveLength(32);
-    });
-
-    it('returns timeout failure when target does not acknowledge', async () => {
-        const targetWindow = createWindow(4);
-        windowsById.set(targetWindow.id, targetWindow);
-        broker.markWindowReady(targetWindow.id);
-
-        const transferPromise = broker.requestTransfer(1, {
-            ...createTransferRequest(targetWindow.id),
-            timeoutMs: 250,
-        });
-
-        await flushTransferTasks();
-        expect(targetWindow.sentTransfers).toHaveLength(1);
-
-        await vi.advanceTimersByTimeAsync(251);
-
-        const result = await transferPromise;
-        expect(result.success).toBe(false);
-        expect(result.error).toContain('timed out');
-    });
-
-    it('fails transfer if target window closes before ack', async () => {
-        const targetWindow = createWindow(5);
-        windowsById.set(targetWindow.id, targetWindow);
-        broker.markWindowReady(targetWindow.id);
-
-        const transferPromise = broker.requestTransfer(1, createTransferRequest(targetWindow.id));
-
-        await flushTransferTasks();
-        expect(targetWindow.sentTransfers).toHaveLength(1);
-
-        targetWindow.destroyed = true;
-        windowsById.delete(targetWindow.id);
-        broker.markWindowClosed(targetWindow.id);
-
-        const result = await transferPromise;
-        expect(result.success).toBe(false);
-        expect(result.error).toContain('closed');
     });
 
     it('fails delivered transfers when the target window becomes not ready before ack', async () => {

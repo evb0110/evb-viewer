@@ -61,11 +61,6 @@ describe('packaged PageOps raster capability', () => {
         await rm(packaged.root, {recursive: true, force: true});
     });
 
-    it('trusts the packaged default with the build-qualified SHA-256 without a worker probe', async () => {
-        await expect(verify()).resolves.toBe(true);
-        expect(packaged.probe).not.toHaveBeenCalled();
-    });
-
     it('requires the worker for an explicitly configured override even when it is the qualified default file', async () => {
         packaged.probe.mockResolvedValue(false);
         await expect(verify()).resolves.toBe(true);

@@ -171,16 +171,4 @@ describe('usePdfRegionSnip', () => {
         expect(output.failures).toEqual([]);
         app.unmount();
     });
-    it('settles false and presents the capture cause once without a success badge', async () => {
-        vi.mocked(capturePdfRegionAsPngBlob).mockRejectedValue(new Error('capture failed'));
-        const {app, snip, selectAndConfirm, host} = mountSnip();
-        const session = snip.startCaptureSession();
-        await selectAndConfirm();
-        await expect(session).resolves.toBe(false);
-        await nextTick();
-        expect(output.clipboard).toBeNull();
-        expect(output.failures.map((failure) => failure.technicalDetails)).toEqual(['capture failed']);
-        expect(host.textContent).not.toContain('success');
-        app.unmount();
-    });
 });

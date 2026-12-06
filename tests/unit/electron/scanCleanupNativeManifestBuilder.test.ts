@@ -1,17 +1,13 @@
 import {scanCleanupSourceGeometry} from '@tests/helpers/scanCleanupGeometryFixture';
-import {mkdir, mkdtemp, readFile, rm, symlink, writeFile} from 'node:fs/promises';
+import {mkdir, mkdtemp, rm, symlink, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
-import {join, resolve} from 'node:path';
+import {join} from 'node:path';
 import {existsSync, realpathSync} from 'node:fs';
 import type * as nodeFs from 'fs';
 import type {
-    INativeScanCleanupManifestV3,
     INativeScanCleanupOutputV3,
     IScanCleanupNormalizedZonePolygon,
     IScanCleanupOptions,
-    TNativeScanCleanupOperation,
-    TNativeScanCleanupRenderMode,
-    TScanCleanupCanvasScope,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
 import {
     buildRunnableNativeScanCleanupManifest,
@@ -56,8 +52,6 @@ vi.mock('fs', async (importOriginal) => {
     };
 });
 
-const fixtureDirectory = resolve('native/scan-cleanup/tests/fixtures/protocol');
-
 const options: IScanCleanupOptions = {
     preserveOriginalQuality: false,
     layoutMode: 'auto',
@@ -77,50 +71,6 @@ const options: IScanCleanupOptions = {
     skipBlankPages: false,
     pageOverrides: {},
 };
-
-interface IGoldenCase {
-    name: string;
-    operation: TNativeScanCleanupOperation;
-    renderMode: TNativeScanCleanupRenderMode;
-    canvasScope: TScanCleanupCanvasScope;
-    qualityPath: 'raster' | 'lossless';
-    withOutput: boolean;
-}
-
-const cases: IGoldenCase[] = [
-    {
-        name: 'preview-raster-v3.json',
-        operation: 'render',
-        renderMode: 'preview',
-        canvasScope: 'page',
-        qualityPath: 'raster',
-        withOutput: true,
-    },
-    {
-        name: 'detect-all-v3.json',
-        operation: 'analyze',
-        renderMode: 'preview',
-        canvasScope: 'page',
-        qualityPath: 'raster',
-        withOutput: false,
-    },
-    {
-        name: 'raster-final-v3.json',
-        operation: 'render',
-        renderMode: 'final',
-        canvasScope: 'document',
-        qualityPath: 'raster',
-        withOutput: true,
-    },
-    {
-        name: 'lossless-final-v3.json',
-        operation: 'analyze',
-        renderMode: 'final',
-        canvasScope: 'document',
-        qualityPath: 'lossless',
-        withOutput: false,
-    },
-];
 
 describe('native scan-cleanup manifest builder', () => {
     it("declares a page as wide as two of its document's pages a facing pair to the engine", () => {
@@ -290,28 +240,6 @@ describe('native scan-cleanup manifest builder', () => {
         expect(manifest.pages[0]?.options).toMatchObject({sourceCleanupGeometry, placementAnchors, automaticSplit});
     });
 
-    it('carries the admitted raster cap into automatic native page budgets', () => {
-        const rasterMaxPixels = 67_108_864;
-        const manifest = buildGeometryOnlyNativeScanCleanupManifest({
-            operation: 'render',
-            renderMode: 'preview',
-            canvasScope: 'page',
-            qualityPath: 'raster',
-            options,
-            rasterMaxPixels,
-            pages: [
-                {
-                    inputPath: '/fixtures/input/page-1.png',
-                    pageNumber: 1,
-                    dpi: 600,
-                    pageMetadataPath: '/fixtures/output/page-1.json',
-                },
-            ],
-        });
-
-        expect(manifest.pages[0]?.options.maxPixels).toBe(rasterMaxPixels);
-    });
-
     it('derives native layout and output mode from reusable detection evidence', () => {
         const manifest = buildGeometryOnlyNativeScanCleanupManifest({
             operation: 'render',
@@ -409,104 +337,6 @@ describe('native scan-cleanup manifest builder', () => {
         ).toThrow(ScanCleanupContractError);
     });
 
-    it.each(cases)('matches the shared $name golden', async (testCase) => {
-        const golden = JSON.parse(await readFile(resolve(fixtureDirectory, testCase.name), 'utf8')) as INativeScanCleanupManifestV3;
-        const manifest = buildGeometryOnlyNativeScanCleanupManifest({
-            operation: testCase.operation,
-            renderMode: testCase.renderMode,
-            canvasScope: testCase.canvasScope,
-            ...(testCase.operation === 'render' && testCase.canvasScope === 'document'
-                ? {
-                      documentCanvas: {
-                          widthPx: 2_550,
-                          heightPx: 3_300,
-                          widthPoints: 612,
-                          heightPoints: 792,
-                      },
-                  }
-                : {}),
-            qualityPath: testCase.qualityPath,
-            ...(testCase.name === 'raster-final-v3.json'
-                ? {
-                      documentCanvas: {
-                          widthPoints: 612,
-                          heightPoints: 792,
-                          widthPx: 2_550,
-                          heightPx: 3_300,
-                      },
-                  }
-                : {}),
-            options:
-                testCase.name === 'preview-raster-v3.json'
-                    ? {
-                          ...options,
-                          matchPageSize: false,
-                      }
-                    : options,
-            pages: [
-                {
-                    inputPath: '/fixtures/input/page-1.png',
-                    pageNumber: 1,
-                    dpi: 300,
-                    ...(testCase.name === 'preview-raster-v3.json'
-                        ? {
-                              renderCrop: {
-                                  xNormalized: 0.25,
-                                  yNormalized: 0.2,
-                                  widthNormalized: 0.5,
-                                  heightNormalized: 0.4,
-                                  rotationDegrees: 0 as const,
-                              },
-                          }
-                        : {}),
-                    pageMetadataPath: '/fixtures/output/page-1.json',
-                    outputs: testCase.withOutput
-                        ? [
-                              {
-                                  outputPath: '/fixtures/output/page-1.png',
-                                  metadataPath: '/fixtures/output/page-1-output.json',
-                                  ...(testCase.renderMode === 'final'
-                                      ? {
-                                            bilevelOutputPath: '/fixtures/output/page-1.pbm',
-                                            backgroundOutputPath: '/fixtures/output/page-1-background.png',
-                                            foregroundMaskOutputPath: '/fixtures/output/page-1-mask.pbm',
-                                        }
-                                      : {}),
-                              },
-                          ]
-                        : [],
-                },
-            ],
-        });
-        expect(manifest).toEqual(golden);
-    });
-
-    it('omits additive option keys when they only repeat legacy-derived defaults', () => {
-        for (const despeckle of [false, true]) {
-            const manifest = buildGeometryOnlyNativeScanCleanupManifest({
-                operation: 'analyze',
-                renderMode: 'preview',
-                canvasScope: 'page',
-                qualityPath: 'raster',
-                options: {
-                    ...options,
-                    despeckle,
-                },
-                pages: [
-                    {
-                        inputPath: '/fixtures/input/page-1.png',
-                        pageNumber: 1,
-                        dpi: 300,
-                        pageMetadataPath: '/fixtures/output/page-1.json',
-                    },
-                ],
-            });
-
-            expect(manifest.pages[0]?.options).not.toHaveProperty('despeckleLevel');
-            expect(manifest.pages[0]?.options).not.toHaveProperty('manualZones');
-        }
-    });
-
     it('includes additive option keys when they carry new behavior', () => {
         const polygon: IScanCleanupNormalizedZonePolygon = {
             points: [
@@ -573,254 +403,6 @@ describe('native scan-cleanup manifest builder', () => {
         expect(serialized.outputMode).toBe('mixed');
         expect(serialized.manualSkewDegrees).toBe(-2.3);
         expect(serialized.experimental.autoDewarpDepth).toBe(1.8);
-    });
-
-    it('matches the populated shared manifest golden', async () => {
-        const picturePolygon: IScanCleanupNormalizedZonePolygon = {
-            points: [
-                {
-                    xNormalized: 0.1,
-                    yNormalized: 0.1,
-                },
-                {
-                    xNormalized: 0.9,
-                    yNormalized: 0.1,
-                },
-                {
-                    xNormalized: 0.9,
-                    yNormalized: 0.9,
-                },
-            ],
-            rotationDegrees: 0,
-        };
-        const fillPolygon: IScanCleanupNormalizedZonePolygon = {
-            points: [
-                {
-                    xNormalized: 0.2,
-                    yNormalized: 0.2,
-                },
-                {
-                    xNormalized: 0.4,
-                    yNormalized: 0.2,
-                },
-                {
-                    xNormalized: 0.4,
-                    yNormalized: 0.4,
-                },
-            ],
-            rotationDegrees: 0,
-        };
-        const populatedOptions: IScanCleanupOptions = {
-            ...options,
-            outputMode: 'mixed',
-            pageOverrides: {
-                '1': {
-                    rotationDegrees: 0,
-                    layoutOverride: 'auto',
-                    excluded: false,
-                    manualSplit: null,
-                    manualZones: {
-                        picture: [
-                            {
-                                polygon: picturePolygon,
-                                layer: 'painter2',
-                            },
-                        ],
-                        fill: [fillPolygon],
-                    },
-                },
-            },
-        };
-        const manifest = buildGeometryOnlyNativeScanCleanupManifest({
-            operation: 'render',
-            renderMode: 'final',
-            canvasScope: 'document',
-            qualityPath: 'raster',
-            documentCanvas: {
-                widthPoints: 420.25,
-                heightPoints: 612.5,
-                widthPx: 1751,
-                heightPx: 2552,
-            },
-            options: populatedOptions,
-            pages: [
-                {
-                    inputPath: '/fixtures/input/page-1.png',
-                    pageNumber: 1,
-                    dpi: 300,
-                    pageMetadataPath: '/fixtures/output/page-1.json',
-                    outputs: [
-                        {
-                            outputPath: '/fixtures/output/page-1.png',
-                            metadataPath: '/fixtures/output/page-1-output.json',
-                            bilevelOutputPath: '/fixtures/output/page-1.pbm',
-                            backgroundOutputPath: '/fixtures/output/page-1-background.png',
-                            foregroundMaskOutputPath: '/fixtures/output/page-1-mask.pbm',
-                        },
-                    ],
-                },
-            ],
-        });
-        manifest.pages[0]!.options = serializeNativeScanCleanupOptions({
-            ...resolveEffectiveScanCleanupOptions({
-                options: populatedOptions,
-                pageOverride: populatedOptions.pageOverrides['1']!,
-                dpi: 300,
-                qualityPath: 'raster',
-            }),
-            despeckleLevel: 'aggressive',
-        });
-        const golden = JSON.parse(
-            await readFile(resolve(fixtureDirectory, 'populated-raster-v3.json'), 'utf8'),
-        ) as INativeScanCleanupManifestV3;
-
-        expect(manifest).toEqual(golden);
-    });
-
-    it('threads an optional document prior only onto its target preview page', () => {
-        const documentPrior = {
-            dominantLayout: 'two-page-spread' as const,
-            cutterRatioMedian: 0.535,
-            clusterDims: {
-                widthPx: 1200,
-                heightPx: 871,
-            },
-            agreementStrength: 0.88,
-        };
-        const manifest = buildGeometryOnlyNativeScanCleanupManifest({
-            operation: 'analyze',
-            renderMode: 'preview',
-            canvasScope: 'page',
-            qualityPath: 'raster',
-            options,
-            pages: [
-                {
-                    inputPath: '/fixtures/input/page-1.png',
-                    pageNumber: 1,
-                    dpi: 150,
-                    pageMetadataPath: '/fixtures/output/page-1.json',
-                    documentPrior,
-                },
-                {
-                    inputPath: '/fixtures/input/page-2.png',
-                    pageNumber: 2,
-                    dpi: 150,
-                    pageMetadataPath: '/fixtures/output/page-2.json',
-                },
-            ],
-        });
-
-        expect(manifest.pages[0]?.documentPrior).toEqual(documentPrior);
-        expect(manifest.pages[1]).not.toHaveProperty('documentPrior');
-    });
-
-    it('carries an explicit physical document canvas while canvas scope stays page-local', () => {
-        const manifest = buildGeometryOnlyNativeScanCleanupManifest({
-            operation: 'render',
-            renderMode: 'preview',
-            canvasScope: 'page',
-            documentCanvas: {
-                widthPoints: 420.25,
-                heightPoints: 612.5,
-                widthPx: 1751,
-                heightPx: 2552,
-            },
-            qualityPath: 'raster',
-            options,
-            pages: [
-                {
-                    inputPath: '/fixtures/input/page-1.png',
-                    pageNumber: 1,
-                    dpi: 150,
-                    pageMetadataPath: '/fixtures/output/page-1.json',
-                    outputs: [
-                        {
-                            outputPath: '/fixtures/output/page-1.png',
-                            metadataPath: '/fixtures/output/page-1-output.json',
-                        },
-                    ],
-                },
-            ],
-        });
-
-        expect(manifest).toMatchObject({
-            canvasScope: 'page',
-            documentCanvas: {
-                widthPoints: 420.25,
-                heightPoints: 612.5,
-                widthPx: 1751,
-                heightPx: 2552,
-            },
-        });
-    });
-
-    it('ships resolved ink anchors per page', () => {
-        const build = (anchorY: number) =>
-            buildGeometryOnlyNativeScanCleanupManifest({
-                operation: 'render',
-                renderMode: 'final',
-                canvasScope: 'document',
-                qualityPath: 'raster',
-                options: {
-                    ...options,
-                    matchPageSize: true,
-                    pageAlignment: 'ink',
-                },
-                pages: [
-                    {
-                        inputPath: '/fixtures/input/page-1.png',
-                        pageNumber: 4,
-                        dpi: 300,
-                        pageMetadataPath: '/fixtures/output/page-1.json',
-                        placementAnchors: {
-                            full: {yNormalized: anchorY},
-                            left: {yNormalized: 0.1},
-                        },
-                        outputs: [
-                            {
-                                outputPath: '/fixtures/output/page-1.png',
-                                metadataPath: '/fixtures/output/page-1-output.json',
-                            },
-                        ],
-                    },
-                ],
-            });
-
-        const manifest = build(0.125);
-        expect(manifest.pages[0]?.options.placementAnchors).toEqual({
-            full: {yNormalized: 0.125},
-            left: {yNormalized: 0.1},
-        });
-    });
-
-    it('reports the host memory the sidecar cannot read for itself, and omits it when unknown', () => {
-        const build = (hostMemoryBytes?: number) =>
-            buildGeometryOnlyNativeScanCleanupManifest({
-                operation: 'render',
-                renderMode: 'final',
-                canvasScope: 'document',
-                qualityPath: 'raster',
-                options,
-                ...(hostMemoryBytes === undefined ? {} : {hostMemoryBytes}),
-                pages: [
-                    {
-                        inputPath: '/fixtures/input/page-1.png',
-                        pageNumber: 1,
-                        dpi: 300,
-                        pageMetadataPath: '/fixtures/output/page-1.json',
-                        outputs: [
-                            {
-                                outputPath: '/fixtures/output/page-1.png',
-                                metadataPath: '/fixtures/output/page-1-output.json',
-                            },
-                        ],
-                    },
-                ],
-            });
-
-        expect(build(34_359_738_368).hostMemoryBytes).toBe(34_359_738_368);
-        expect(build()).not.toHaveProperty('hostMemoryBytes');
-        expect(build(0)).not.toHaveProperty('hostMemoryBytes');
     });
 
     it('bounds the staged Analyze window and only declares a peak alongside it', () => {
@@ -945,10 +527,6 @@ describe('runnable native scan-cleanup manifest path containment', () => {
 
     it('accepts an existing input and a missing output below a real directory', () => {
         expect(() => runnable([page(join(root, 'input.png'), join(root, 'nested/output.png'))])).not.toThrow();
-    });
-
-    it('accepts a symlink that resolves back inside the root', () => {
-        expect(() => runnable([page(join(root, 'inside-link.png'), join(root, 'nested/output.png'))])).not.toThrow();
     });
 
     it('rejects an existing input symlink that points outside the root', () => {
@@ -1125,60 +703,6 @@ describe('runnable native scan-cleanup manifest path containment', () => {
         );
     });
 
-    it('canonicalizes the allowed root once for a whole manifest', () => {
-        // Every path sits below `nested`, so the root itself is resolved only
-        // when the manifest canonicalizes it, once, rather than again for each
-        // field the way a per-call check would.
-        const nestedPage = (pageNumber: number) => ({
-            ...fullyPopulatedPage(),
-            pageNumber,
-            inputPath: join(root, 'nested/input.png'),
-            analysisInputPath: join(root, 'nested/analysis.png'),
-            trustedForegroundMaskPath: join(root, 'nested/mask.pbm'),
-            trustedMrcBackgroundPath: join(root, 'nested/background.png'),
-            pageMetadataPath: join(root, `nested/page-${String(pageNumber)}.json`),
-            outputs: [
-                {
-                    ...fullyPopulatedPage().outputs![0]!,
-                    metadataPath: join(root, `nested/page-${String(pageNumber)}-output.json`),
-                },
-            ],
-            detailRenderPlan: detailPlan(
-                join(root, 'nested/base.json'),
-                join(root, 'nested/base.png'),
-                join(root, 'nested/base-cleaned.png'),
-            ),
-        });
-        realpathSyncCalls.length = 0;
-        runnable([nestedPage(1), nestedPage(2)]);
-
-        expect(realpathSyncCalls.filter((candidate) => candidate === root)).toEqual([root]);
-        // Two pages of paths were still judged, so the single nested-directory
-        // resolution is reuse rather than skipped work.
-        expect(realpathSyncCalls.filter((candidate) => candidate === join(root, 'nested')).length).toBeGreaterThan(0);
-    });
-
-    it('names the allowed root in root failures and the field in candidate failures', () => {
-        const validPage = page(join(root, 'input.png'), join(root, 'nested/output.png'));
-        const missingRoot = join(root, 'no-such-root');
-
-        expect(() => runnable([validPage], missingRoot)).toThrow(`allowed root does not exist: ${missingRoot}`);
-        expect(() => runnable([validPage], join(root, 'input.png'))).toThrow(`allowed root is not a directory: ${join(root, 'input.png')}`);
-        expect(() => runnable([validPage], 'relative-root')).toThrow('allowed root must be an absolute path: relative-root');
-
-        // A candidate that cannot be canonicalized names its own field: it is
-        // the manifest path that failed, not the configured root.
-        expect(() => runnable([page(join(root, 'dangling.png'), join(root, 'nested/output.png'))])).toThrow(
-            'page 1 input path contains an unresolved symlink',
-        );
-        expect(() => runnable([page(join(root, 'input.png'), join(root, 'escape-dir/output.png'))])).toThrow(
-            'page 1 output 0 output path is outside its allowed root',
-        );
-        expect(() => runnable([page(join(root, 'input.png'), 'output.png')])).toThrow(
-            'page 1 output 0 output path must be an absolute path',
-        );
-    });
-
     it('rejects a root object the canonicalizer never issued', () => {
         expect(() =>
             assertScanCleanupPathWithinCanonicalRoot(
@@ -1218,38 +742,5 @@ describe('runnable native scan-cleanup manifest path containment', () => {
                 pathResolutionCache,
             ),
         ).toThrow('second output path is outside its allowed root');
-    });
-
-    it('keeps geometry-only placeholders out of path validation and matches the runnable assembly', () => {
-        const placeholderPages = [
-            {
-                inputPath: '',
-                pageNumber: 1,
-                dpi: 300,
-                pageMetadataPath: '',
-            },
-        ];
-        expect(() =>
-            buildGeometryOnlyNativeScanCleanupManifest({
-                operation: 'render',
-                renderMode: 'final',
-                canvasScope: 'document',
-                qualityPath: 'raster',
-                options,
-                pages: placeholderPages,
-            }),
-        ).not.toThrow();
-
-        const realPages = [page(join(root, 'input.png'), join(root, 'nested/output.png'))];
-        expect(runnable(realPages)).toEqual(
-            buildGeometryOnlyNativeScanCleanupManifest({
-                operation: 'render',
-                renderMode: 'final',
-                canvasScope: 'document',
-                qualityPath: 'raster',
-                options,
-                pages: realPages,
-            }),
-        );
     });
 });

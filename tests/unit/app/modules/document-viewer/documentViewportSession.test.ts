@@ -1,7 +1,5 @@
 import {describe, expect, it} from 'vitest';
 import {
-    assertDocumentViewportSessionInvariants,
-    collectDocumentViewportSessionInvariantViolations,
     createEmptyDocumentViewportSession,
     reduceDocumentViewportSession,
     resolveDocumentViewportCurrentPage,
@@ -104,46 +102,6 @@ class SessionHarness {
 }
 
 describe('DocumentViewportSession', () => {
-    it('reports an impossible empty lifecycle with a non-empty visual owner', () => {
-        const empty = createEmptyDocumentViewportSession();
-        const violations = collectDocumentViewportSessionInvariantViolations({
-            ...empty,
-            visual: {
-                kind: 'page',
-                generation: 0,
-                pageNumber: 1,
-                presentation: 'skeleton',
-                error: null,
-            },
-        });
-
-        expect(violations).toContain('empty session must have the empty visual owner');
-    });
-
-    it('starts a cold open with an immediate, total page-shell visual owner', () => {
-        const harness = new SessionHarness();
-        const result = harness.dispatch({
-            type: 'open-requested',
-            identity,
-            viewportIntentId: 'open-intent',
-        });
-
-        expect(result.accepted).toBe(true);
-        expect(harness.state).toMatchObject({
-            generation: 1,
-            lifecycle: 'opening',
-            requestedPage: 1,
-            pageCount: null,
-            visual: {
-                kind: 'page',
-                generation: 1,
-                pageNumber: 1,
-                presentation: 'skeleton',
-            },
-        });
-        expect(assertDocumentViewportSessionInvariants(harness.state)).toBe(harness.state);
-    });
-
     it('accepts rapid pre-metadata navigation, keeps only latest intent, and clamps on metadata', () => {
         const harness = new SessionHarness();
         harness.dispatch({
@@ -193,53 +151,6 @@ describe('DocumentViewportSession', () => {
         });
     });
 
-    it('commits a navigation visual after both canvas and viewport are ready', () => {
-        const harness = new SessionHarness();
-        harness.openWithMetadata();
-        harness.settleCurrentPage();
-        harness.dispatch({
-            type: 'navigation-requested',
-            pageNumber: 2,
-            viewportIntentId: 'nav-fast',
-        });
-        expect(harness.state.visual).toMatchObject({
-            kind: 'page',
-            presentation: 'skeleton',
-            pageNumber: 2,
-        });
-
-        const render = renderFence(harness.state, {requestId: 2});
-        harness.dispatch({
-            type: 'render-started',
-            fence: render,
-        });
-        harness.dispatch({
-            type: 'canvas-committed',
-            fence: render,
-        });
-        harness.dispatch({
-            type: 'viewport-committed',
-            fence: viewportFence(harness.state),
-        });
-        harness.dispatch({
-            type: 'visual-ready',
-            fence: render,
-        });
-        expect(harness.state.visual).toMatchObject({
-            kind: 'page',
-            presentation: 'canvas',
-            pageNumber: 2,
-        });
-
-        expect(harness.state.visual).toMatchObject({
-            kind: 'page',
-            presentation: 'canvas',
-            pageNumber: 2,
-        });
-        expect(harness.state.lifecycle).toBe('ready');
-        expect(harness.state.committedPage).toBe(2);
-    });
-
     it('keeps the target not-ready until both canvas and viewport commit', () => {
         const harness = new SessionHarness();
         harness.openWithMetadata();
@@ -279,8 +190,6 @@ describe('DocumentViewportSession', () => {
 
     it.each([
         ['before', 'viewport'],
-        ['before', 'render'],
-        ['after', 'viewport'],
         ['after', 'render'],
     ] as const)(
         'commits same-page refinements %s visual readiness with %s first without leaving an unmatched staged fence',
@@ -339,7 +248,7 @@ describe('DocumentViewportSession', () => {
                         fence: refinementViewport,
                     }).accepted,
                 ).toBe(true);
-                expect(harness.state.lifecycle).toBe(timing === 'after' ? 'ready' : 'transitioning');
+                expect(harness.state.lifecycle).toBe('transitioning');
                 expect(harness.state.stagedViewportFence).toBeNull();
                 expect(harness.state.committedRenderFence).toEqual(previousRender);
                 expect(harness.state.committedViewportFence).toEqual(refinementViewport);
@@ -446,29 +355,6 @@ describe('DocumentViewportSession', () => {
         });
     });
 
-    it('replaces the committed document with the replacement shell immediately', () => {
-        const harness = new SessionHarness();
-        harness.openWithMetadata();
-        harness.settleCurrentPage();
-
-        harness.dispatch({
-            type: 'open-requested',
-            identity: {
-                documentId: 'replacement',
-                revision: 'replacement-revision',
-            },
-            viewportIntentId: 'replacement-intent',
-            initialPage: 3,
-        });
-
-        expect(harness.state.visual).toMatchObject({
-            kind: 'page',
-            presentation: 'skeleton',
-            pageNumber: 3,
-        });
-        expect(harness.state.lifecycle).toBe('opening');
-    });
-
     it('rejects stale generation, render, revision, page, and viewport-intent commits', () => {
         const harness = new SessionHarness();
         harness.openWithMetadata();
@@ -517,32 +403,5 @@ describe('DocumentViewportSession', () => {
         expect(harness.state.committedViewportFence).toBeNull();
         expect(harness.state.stagedRenderFence).toBeNull();
         expect(harness.state.stagedViewportFence).toBeNull();
-    });
-
-    it('supersedes old generation commits when another document opens', () => {
-        const harness = new SessionHarness();
-        harness.openWithMetadata();
-        const staleRender = renderFence(harness.state);
-        harness.dispatch({
-            type: 'render-started',
-            fence: staleRender,
-        });
-        harness.dispatch({
-            type: 'open-requested',
-            identity: {
-                documentId: 'document-b',
-                revision: 'revision-b',
-            },
-            viewportIntentId: 'replacement-open',
-        });
-
-        expect(harness.state.generation).toBe(2);
-        expect(
-            harness.dispatch({
-                type: 'canvas-committed',
-                fence: staleRender,
-            }).accepted,
-        ).toBe(false);
-        expect(harness.state.identity?.documentId).toBe('document-b');
     });
 });

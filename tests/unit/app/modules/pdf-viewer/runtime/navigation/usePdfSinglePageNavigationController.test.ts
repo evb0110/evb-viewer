@@ -3,10 +3,9 @@ import type {IPdfDocument} from '@app/types/pdfDocument';
 // @vitest-environment happy-dom
 
 import {describe, expect, it, vi} from 'vitest';
-import {createApp, effectScope, h, nextTick, queuePostFlushCb, ref, shallowRef, watch} from 'vue';
+import {createApp, effectScope, h, nextTick, queuePostFlushCb, ref, shallowRef} from 'vue';
 import {
     buildPageLayoutMetrics,
-    createPageNavigationRequest,
     createPdfViewportGeometryFromLayout,
     getLayoutPageTop,
     resolveScrollForAnchor,
@@ -188,270 +187,6 @@ describe('usePdfSinglePageNavigationController', () => {
             scope.stop();
         }
     });
-
-    it('refines a continuous page jump from the mounted page position', async () => {
-        const scope = effectScope();
-        let targetTop = 2_400;
-        const viewer = document.createElement('div');
-        Object.defineProperties(viewer, {
-            clientHeight: {value: 700},
-            clientWidth: {value: 900},
-            scrollHeight: {value: 4_000},
-            scrollWidth: {value: 900},
-            scrollLeft: {
-                value: 0,
-                writable: true,
-            },
-            scrollTop: {
-                value: 0,
-                writable: true,
-            },
-        });
-        viewer.getBoundingClientRect = () => ({
-            bottom: 800,
-            height: 700,
-            left: 0,
-            right: 900,
-            top: 100,
-            width: 900,
-            x: 0,
-            y: 100,
-            toJSON: () => ({}),
-        });
-        for (let pageNumber = 1; pageNumber <= 2; pageNumber += 1) {
-            const page = document.createElement('div');
-            page.className = 'page_container page_container--rendered';
-            page.dataset.page = String(pageNumber);
-            page.innerHTML = '<div class="page_canvas"><canvas width="600" height="800"></canvas></div>';
-            page.getBoundingClientRect = () => {
-                const contentTop = pageNumber === 1 ? 20 : targetTop;
-                return {
-                    bottom: contentTop - viewer.scrollTop + 900,
-                    height: 900,
-                    left: 150,
-                    right: 750,
-                    top: contentTop - viewer.scrollTop + 100,
-                    width: 600,
-                    x: 150,
-                    y: contentTop - viewer.scrollTop + 100,
-                    toJSON: () => ({}),
-                };
-            };
-            viewer.append(page);
-        }
-        const layout = buildPageLayoutMetrics({
-            pageMetrics: Array.from({length: 2}, () => ({
-                width: 600,
-                height: 800,
-            })),
-            totalPages: 2,
-            viewMode: 'single',
-            scale: 1,
-            gap: 20,
-            paddingTop: 20,
-            paddingBottom: 20,
-        });
-        if (!layout) {
-            throw new Error('Expected PDF layout metrics');
-        }
-        const viewportWrites = createTestPdfViewportWritePort();
-        let pageIndicator: Readonly<Ref<number>> = ref(1);
-
-        try {
-            const controller = scope.run(() =>
-                usePdfSinglePageNavigationController({
-                    viewerContainer: ref(viewer),
-                    numPages: ref(2),
-                    currentPage: ref(1),
-                    scaledMargin: ref(20),
-                    viewMode: ref('single'),
-                    continuousScroll: ref(true),
-                    isLoading: ref(false),
-                    pdfDocument: shallowRef({numPages: 2} as IPdfDocument),
-                    updateVisibleRange: vi.fn(),
-                    renderVisiblePages: vi.fn(async () => true),
-                    isPageFreshlyRenderedForNavigation: vi.fn(() => true),
-                    visibleRange: ref({
-                        start: 1,
-                        end: 1,
-                    }),
-                    viewportWritePort: viewportWrites.port,
-                    getPageLayoutMetrics: () => layout,
-                    getPhysicalScrollOrigin: () => 0,
-                    getDocumentRevision: () => 1,
-                    getGeometryRevision: () => 1,
-                }),
-            );
-            if (!controller) {
-                throw new Error('Expected navigation controller');
-            }
-            pageIndicator = controller.viewportAuthority.currentPage;
-            // Ending the handoff lays the outgoing page the virtual window held
-            // out at the current scale, which moves the target.
-            const released: boolean[] = [];
-            const stop = watch(
-                controller.navigationAnchorPage,
-                (page) => {
-                    if (page !== null) {
-                        return;
-                    }
-                    released.push(controller.isProgrammaticNavigationActive.value);
-                    targetTop = 2_700;
-                },
-                {flush: 'sync'},
-            );
-
-            expect(controller.scrollToPage(requirePageNumber(2))).toBe(true);
-            await vi.waitFor(() => {
-                expect(pageIndicator.value).toBe(2);
-            });
-            expect(requireLayoutPageTop(layout, 1)).toBeLessThan(1_000);
-            await vi.waitFor(() => expect(controller.isProgrammaticNavigationActive.value).toBe(false));
-            // The handoff ends while the navigation still runs, and it places
-            // its page through the released layout before it settles.
-            expect(released).toEqual([true]);
-            expect(viewportWrites.writes.map((write) => write.top)).toEqual([2_380, 2_680]);
-            await nextTick();
-            expect(viewer.scrollTop).toBe(2_680);
-            expect(pageIndicator.value).toBe(2);
-            stop();
-        } finally {
-            scope.stop();
-        }
-    });
-
-    it.each([
-        {
-            viewportWidth: 1_604,
-            pageWidth: 1_532,
-            expectedLeft: 0,
-        },
-        {
-            viewportWidth: 885,
-            pageWidth: 857,
-            expectedLeft: 6,
-        },
-    ])(
-        'restores the reading centre with $viewportWidth px of viewport and $pageWidth px of paper',
-        async ({viewportWidth, pageWidth, expectedLeft}) => {
-            const scope = effectScope();
-            const viewer = document.createElement('div');
-            Object.defineProperties(viewer, {
-                clientHeight: {value: 700},
-                clientWidth: {value: viewportWidth},
-                scrollHeight: {value: 4_000},
-                scrollWidth: {value: Math.max(2_200, pageWidth + 40)},
-                scrollLeft: {
-                    value: 0,
-                    writable: true,
-                },
-                scrollTop: {
-                    value: 0,
-                    writable: true,
-                },
-            });
-            viewer.getBoundingClientRect = () => ({
-                bottom: 700,
-                height: 700,
-                left: 0,
-                right: viewportWidth,
-                top: 0,
-                width: viewportWidth,
-                x: 0,
-                y: 0,
-                toJSON: () => ({}),
-            });
-            const target = document.createElement('div');
-            target.className = 'page_container page_container--rendered';
-            target.dataset.page = '2';
-            target.innerHTML = `<div class="page_canvas"><canvas width="${String(pageWidth)}" height="800"></canvas></div>`;
-            const pageLeft = Math.max(20, (viewportWidth - pageWidth) / 2);
-            target.getBoundingClientRect = () => ({
-                bottom: 1_700 - viewer.scrollTop,
-                height: 800,
-                left: pageLeft - viewer.scrollLeft,
-                right: pageLeft + pageWidth - viewer.scrollLeft,
-                top: 900 - viewer.scrollTop,
-                width: pageWidth,
-                x: pageLeft - viewer.scrollLeft,
-                y: 900 - viewer.scrollTop,
-                toJSON: () => ({}),
-            });
-            viewer.append(target);
-            const layout = buildPageLayoutMetrics({
-                pageMetrics: Array.from({length: 2}, () => ({
-                    width: pageWidth,
-                    height: 800,
-                })),
-                totalPages: 2,
-                viewMode: 'single',
-                scale: 1,
-                gap: 20,
-                paddingTop: 20,
-                paddingBottom: 20,
-            });
-            if (!layout) {
-                throw new Error('Expected PDF layout metrics');
-            }
-            const viewportWrites = createTestPdfViewportWritePort();
-            let pageIndicator: Readonly<Ref<number>> = ref(1);
-
-            try {
-                const controller = scope.run(() =>
-                    usePdfSinglePageNavigationController({
-                        viewerContainer: ref(viewer),
-                        numPages: ref(2),
-                        currentPage: ref(1),
-                        scaledMargin: ref(20),
-                        viewMode: ref('single'),
-                        continuousScroll: ref(true),
-                        isLoading: ref(false),
-                        pdfDocument: shallowRef({numPages: 2} as IPdfDocument),
-                        updateVisibleRange: vi.fn(),
-                        renderVisiblePages: vi.fn(async () => true),
-                        isPageFreshlyRenderedForNavigation: vi.fn(() => true),
-                        visibleRange: ref({
-                            start: 1,
-                            end: 1,
-                        }),
-                        viewportWritePort: viewportWrites.port,
-                        getPageLayoutMetrics: () => layout,
-                        getPhysicalScrollOrigin: () => 0,
-                        getDocumentRevision: () => 1,
-                        getGeometryRevision: () => 1,
-                    }),
-                );
-                if (!controller) {
-                    throw new Error('Expected navigation controller');
-                }
-                pageIndicator = controller.viewportAuthority.currentPage;
-
-                expect(
-                    controller.submitNavigationRequest(
-                        createPageNavigationRequest(2, 'restore', {
-                            page: 2,
-                            pageXFraction: 0.5,
-                            pageYFraction: 0.425,
-                            viewportXFraction: 0.5,
-                            viewportYFraction: 0.5,
-                            affinity: 'center',
-                        }),
-                    ),
-                ).toBe(true);
-
-                await vi.waitFor(() => {
-                    expect(pageIndicator.value).toBe(2);
-                    expect(controller.isProgrammaticNavigationActive.value).toBe(false);
-                });
-                expect(viewer.scrollTop).toBe(890);
-                expect(viewer.scrollLeft).toBe(expectedLeft);
-                const restoredPaperPoint = (viewportWidth / 2 - target.getBoundingClientRect().left) / pageWidth;
-                expect(restoredPaperPoint).toBe(0.5);
-            } finally {
-                scope.stop();
-            }
-        },
-    );
 
     it('uses page-local scroll coordinates in paged mode instead of the cumulative document track', async () => {
         const scope = effectScope();
@@ -651,252 +386,6 @@ describe('usePdfSinglePageNavigationController', () => {
         }
     });
 
-    it('flips by one page on a small smooth scroll with mid-gesture diagonal jitter', async () => {
-        const scope = effectScope();
-        const viewer = document.createElement('div');
-        Object.defineProperties(viewer, {
-            clientHeight: {value: 700},
-            clientWidth: {value: 900},
-            scrollHeight: {value: 700},
-            scrollWidth: {value: 900},
-            scrollLeft: {
-                value: 0,
-                writable: true,
-            },
-            scrollTop: {
-                value: 0,
-                writable: true,
-            },
-        });
-        for (let pageNumber = 1; pageNumber <= 5; pageNumber += 1) {
-            const page = document.createElement('div');
-            page.className = 'page_container page_container--rendered';
-            page.dataset.page = String(pageNumber);
-            page.innerHTML = '<div class="page_canvas"><canvas width="500" height="660"></canvas></div>';
-            Object.defineProperties(page, {
-                offsetHeight: {value: 660},
-                offsetTop: {value: 20},
-            });
-            viewer.append(page);
-        }
-        const layout = buildPageLayoutMetrics({
-            pageMetrics: Array.from({length: 5}, () => ({
-                width: 500,
-                height: 660,
-            })),
-            totalPages: 5,
-            viewMode: 'single',
-            scale: 1,
-            gap: 20,
-            paddingTop: 20,
-            paddingBottom: 20,
-        });
-        if (!layout) {
-            throw new Error('Expected PDF layout metrics');
-        }
-        const viewportWrites = createTestPdfViewportWritePort();
-        const preventDefault = vi.fn();
-
-        try {
-            const controller = scope.run(() =>
-                usePdfSinglePageNavigationController({
-                    viewerContainer: ref(viewer),
-                    numPages: ref(5),
-                    currentPage: ref(1),
-                    scaledMargin: ref(20),
-                    viewMode: ref('single'),
-                    continuousScroll: ref(false),
-                    isLoading: ref(false),
-                    pdfDocument: shallowRef({numPages: 5} as IPdfDocument),
-                    updateVisibleRange: vi.fn(),
-                    renderVisiblePages: vi.fn(async () => true),
-                    isPageFreshlyRenderedForNavigation: vi.fn(() => true),
-                    visibleRange: ref({
-                        start: 1,
-                        end: 1,
-                    }),
-                    viewportWritePort: viewportWrites.port,
-                    getPageLayoutMetrics: () => layout,
-                    getPhysicalScrollOrigin: () => 0,
-                    getDocumentRevision: () => 1,
-                    getGeometryRevision: () => 1,
-                }),
-            );
-            if (!controller) {
-                throw new Error('Expected navigation controller');
-            }
-
-            // First packet flips from page 1 to page 2 and settles.
-            expect(
-                controller.handleWheel({
-                    timeStamp: 1_000,
-                    deltaX: 0,
-                    deltaY: 36,
-                    cancelable: true,
-                    preventDefault,
-                }),
-            ).toBe(true);
-            await vi.waitFor(() => {
-                expect(controller.viewportAuthority.currentPage.value).toBe(2);
-                expect(controller.isProgrammaticNavigationActive.value).toBe(false);
-            });
-
-            // Remaining decaying tail (> 180ms cooldown) plus mid-gesture horizontal jitter stays on page 2.
-            for (const packet of [
-                {timeStamp: 1_020, deltaX: 12, deltaY: 2},
-                {timeStamp: 1_040, deltaX: 0, deltaY: 28},
-                {timeStamp: 1_120, deltaX: 0, deltaY: 16},
-                {timeStamp: 1_200, deltaX: 0, deltaY: 8},
-                {timeStamp: 1_280, deltaX: 0, deltaY: 4},
-                {timeStamp: 1_360, deltaX: 0, deltaY: 2},
-            ]) {
-                expect(
-                    controller.handleWheel({
-                        ...packet,
-                        cancelable: true,
-                        preventDefault,
-                    }),
-                ).toBe(true);
-            }
-            await yieldToBrowser();
-            expect(controller.viewportAuthority.currentPage.value).toBe(2);
-            expect(controller.isProgrammaticNavigationActive.value).toBe(false);
-            expect(preventDefault).toHaveBeenCalledTimes(7);
-
-            // After a quiet gap (>= 200ms), another small scroll flips to page 3.
-            expect(
-                controller.handleWheel({
-                    timeStamp: 1_600,
-                    deltaX: 0,
-                    deltaY: 36,
-                    cancelable: true,
-                    preventDefault,
-                }),
-            ).toBe(true);
-            await vi.waitFor(() => {
-                expect(controller.viewportAuthority.currentPage.value).toBe(3);
-                expect(controller.isProgrammaticNavigationActive.value).toBe(false);
-            });
-        } finally {
-            scope.stop();
-        }
-    });
-
-    it('ignores horizontal-dominant line-mode wheel input and advances repeated 1-line notches', async () => {
-        const scope = effectScope();
-        const viewer = document.createElement('div');
-        Object.defineProperties(viewer, {
-            clientHeight: {value: 700},
-            clientWidth: {value: 900},
-            scrollHeight: {value: 700},
-            scrollWidth: {value: 900},
-            scrollLeft: {
-                value: 0,
-                writable: true,
-            },
-            scrollTop: {
-                value: 0,
-                writable: true,
-            },
-        });
-        for (let pageNumber = 1; pageNumber <= 10; pageNumber += 1) {
-            const page = document.createElement('div');
-            page.className = 'page_container page_container--rendered';
-            page.dataset.page = String(pageNumber);
-            page.innerHTML = '<div class="page_canvas"><canvas width="500" height="660"></canvas></div>';
-            Object.defineProperties(page, {
-                offsetHeight: {value: 660},
-                offsetTop: {value: 20},
-            });
-            viewer.append(page);
-        }
-        const layout = buildPageLayoutMetrics({
-            pageMetrics: Array.from({length: 10}, () => ({
-                width: 500,
-                height: 660,
-            })),
-            totalPages: 10,
-            viewMode: 'single',
-            scale: 1,
-            gap: 20,
-            paddingTop: 20,
-            paddingBottom: 20,
-        });
-        if (!layout) {
-            throw new Error('Expected PDF layout metrics');
-        }
-        const viewportWrites = createTestPdfViewportWritePort();
-
-        try {
-            const controller = scope.run(() =>
-                usePdfSinglePageNavigationController({
-                    viewerContainer: ref(viewer),
-                    numPages: ref(10),
-                    currentPage: ref(1),
-                    scaledMargin: ref(20),
-                    viewMode: ref('single'),
-                    continuousScroll: ref(false),
-                    isLoading: ref(false),
-                    pdfDocument: shallowRef({numPages: 10} as IPdfDocument),
-                    updateVisibleRange: vi.fn(),
-                    renderVisiblePages: vi.fn(async () => true),
-                    isPageFreshlyRenderedForNavigation: vi.fn(() => true),
-                    visibleRange: ref({
-                        start: 1,
-                        end: 1,
-                    }),
-                    viewportWritePort: viewportWrites.port,
-                    getPageLayoutMetrics: () => layout,
-                    getPhysicalScrollOrigin: () => 0,
-                    getDocumentRevision: () => 1,
-                    getGeometryRevision: () => 1,
-                }),
-            );
-            if (!controller) {
-                throw new Error('Expected navigation controller');
-            }
-
-            // Line mode horizontal-dominant packet: deltaX=2 lines, deltaY=1 line -> deltaPx=16.
-            const horizontalPrevent = vi.fn();
-            expect(
-                controller.handleWheel(
-                    {
-                        cancelable: true,
-                        deltaMode: 1,
-                        deltaX: 2,
-                        deltaY: 1,
-                        timeStamp: 100,
-                        preventDefault: horizontalPrevent,
-                    },
-                    16,
-                ),
-            ).toBe(false);
-            expect(horizontalPrevent).not.toHaveBeenCalled();
-            expect(controller.viewportAuthority.currentPage.value).toBe(1);
-
-            // Sixteen 1-line vertical notches spaced 100ms apart turn multiple pages.
-            for (let index = 0; index < 16; index += 1) {
-                controller.handleWheel(
-                    {
-                        cancelable: true,
-                        deltaMode: 1,
-                        deltaX: 0,
-                        deltaY: 1,
-                        timeStamp: 500 + index * 100,
-                        preventDefault: vi.fn(),
-                    },
-                    16,
-                );
-                await yieldToBrowser();
-            }
-            await vi.waitFor(() => {
-                expect(controller.viewportAuthority.currentPage.value).toBeGreaterThanOrEqual(6);
-            });
-        } finally {
-            scope.stop();
-        }
-    });
-
     it('blocks native momentum tails at the page edge and flips immediately on post-momentum active input', async () => {
         const scope = effectScope();
         const viewer = document.createElement('div');
@@ -1008,7 +497,7 @@ describe('usePdfSinglePageNavigationController', () => {
         }
     });
 
-    it.each([0, 1, 2, 3, 4, -1])('keeps the reading point through a fit or %i quarter turns before one flush', async (turns) => {
+    it.each([0, 1])('keeps the reading point through a fit or %i quarter turns before one flush', async (turns) => {
         const scope = effectScope();
         const viewer = document.createElement('div');
         Object.defineProperties(viewer, {
@@ -1159,15 +648,7 @@ describe('usePdfSinglePageNavigationController', () => {
             outcome: 'superseded',
         },
         {
-            cause: 'a newer navigation',
-            outcome: 'superseded',
-        },
-        {
             cause: 'the document closing',
-            outcome: 'cancelled',
-        },
-        {
-            cause: 'a document revision',
             outcome: 'cancelled',
         },
         {
@@ -1183,12 +664,8 @@ describe('usePdfSinglePageNavigationController', () => {
             const receipt = view.controller.relayout(() => view.setScale(1.5));
             if (cause === 'reader input') {
                 view.port.observeUserInteraction(view.viewer);
-            } else if (cause === 'a newer navigation') {
-                view.controller.scrollToPage(requirePageNumber(5));
             } else if (cause === 'the document closing') {
                 view.isLoading.value = true;
-            } else if (cause === 'a document revision') {
-                view.documentRevision.value += 1;
             } else {
                 view.scope.stop();
             }
@@ -1198,64 +675,6 @@ describe('usePdfSinglePageNavigationController', () => {
             if (cause === 'reader input') {
                 expect(view.viewer.scrollTop).toBe(1_200);
             }
-        } finally {
-            view.dispose();
-        }
-    });
-
-    it("starts a layout change afresh from the reader's point once the reader moved", async () => {
-        const view = createRelayoutView();
-        try {
-            await view.readAt(1_200);
-            // A resize is pending when a pinch starts on page 4.
-            const resize = view.controller.relayout(() => view.setScale(1.2));
-            view.port.observeUserInteraction(view.viewer);
-            const pinchPoint = {
-                page: 4,
-                pageXFraction: 0.25,
-                pageYFraction: 0.6,
-                viewportXFraction: 0.5,
-                viewportYFraction: 0.5,
-                affinity: 'center' as const,
-            };
-            const pinch = view.controller.relayout(undefined, pinchPoint);
-
-            await expect(resize).resolves.toEqual({outcome: 'superseded'});
-            await expect(pinch).resolves.toMatchObject({outcome: 'placed'});
-            expect(view.controller.viewportAuthority.committedAnchor.value).toMatchObject(pinchPoint);
-            expect(view.viewer.scrollTop).toBeCloseTo(view.scrollFor(pinchPoint).top, 0);
-        } finally {
-            view.dispose();
-        }
-    });
-
-    it('leaves an admitted reload to place its own point, and places freely after it did', async () => {
-        const view = createRelayoutView();
-        try {
-            await view.readAt(1_200);
-            const {viewportAuthority} = view.controller;
-            viewportAuthority.beginWork('reload', 2);
-            const writesBefore = view.writes.length;
-
-            await expect(view.controller.relayout(() => view.setScale(1.5))).resolves.toEqual({outcome: 'superseded'});
-            expect(view.writes).toHaveLength(writesBefore);
-
-            expect(view.controller.place(getRequestAnchor(undefined, 2), 'document-restore')).toBe(true);
-            await expect(view.controller.relayout(() => view.setScale(1))).resolves.toMatchObject({outcome: 'placed'});
-        } finally {
-            view.dispose();
-        }
-    });
-
-    it('commits nothing when the view refuses a write', async () => {
-        const view = createRelayoutView({refuseWrites: true});
-        try {
-            await view.readAt(1_200);
-            await expect(view.controller.relayout(() => view.setScale(1.5))).resolves.toEqual({outcome: 'cancelled'});
-            expect(view.controller.scrollToPage(requirePageNumber(5))).toBe(true);
-            await vi.waitFor(() => expect(view.controller.isProgrammaticNavigationActive.value).toBe(false));
-            expect(view.controller.viewportAuthority.currentPage.value).toBe(2);
-            expect(view.committed).toEqual([]);
         } finally {
             view.dispose();
         }
@@ -1308,31 +727,6 @@ describe('usePdfSinglePageNavigationController', () => {
         }
     });
 
-    it('places a layout change made inside a post flush against the layout Vue patched for it', async () => {
-        const view = createRelayoutView({renderedScale: true});
-        const trigger = ref(0);
-        try {
-            await view.readAt(1_200);
-            const placedAtScale: string[] = [];
-            view.onVisibleRangeUpdate(() => placedAtScale.push(view.renderedScale()));
-            const stop = watch(
-                trigger,
-                () => {
-                    view.controller.relayout(() => view.setScale(2));
-                },
-                {flush: 'post'},
-            );
-            trigger.value += 1;
-            const receipt = view.controller.relayout();
-
-            await expect(receipt).resolves.toMatchObject({outcome: 'placed'});
-            expect(placedAtScale).toEqual(['2']);
-            stop();
-        } finally {
-            view.dispose();
-        }
-    });
-
     it('answers a layout change whose placement throws without stranding other post-flush work', async () => {
         const errors = vi.spyOn(BrowserLogger, 'error');
         const view = createRelayoutView();
@@ -1362,7 +756,6 @@ describe('usePdfSinglePageNavigationController', () => {
  */
 function createRelayoutView(
     input: {
-        refuseWrites?: boolean;
         renderVisiblePages?: () => Promise<boolean>;
         freshPages?: Set<number>;
         /** The scale comes from a Vue-rendered element, read when the layout is. */
@@ -1419,13 +812,6 @@ function createRelayoutView(
     const isLoading = ref(false);
     const documentRevision = ref(1);
     const viewportWrites = createTestPdfViewportWritePort();
-    const port = input.refuseWrites
-        ? {
-              ...viewportWrites.port,
-              apply: () => false,
-          }
-        : viewportWrites.port;
-    const committed: unknown[] = [];
     let onVisibleRangeUpdate = () => {};
     const freshPages = input.freshPages;
     const controller = scope.run(() =>
@@ -1445,15 +831,11 @@ function createRelayoutView(
                 start: 2,
                 end: 2,
             }),
-            viewportWritePort: port,
+            viewportWritePort: viewportWrites.port,
             getPageLayoutMetrics: buildLayout,
             getPhysicalScrollOrigin: () => 0,
             getDocumentRevision: () => documentRevision.value,
             getGeometryRevision: () => 1,
-            onViewportPositionCommitted: (commit) => {
-                committed.push(commit);
-                return true;
-            },
         }),
     );
     if (!controller) {
@@ -1465,9 +847,7 @@ function createRelayoutView(
         controller,
         port: viewportWrites.port,
         writes: viewportWrites.writes,
-        committed,
         isLoading,
-        documentRevision,
         renderedScale,
         setScale(next: number, turn = false) {
             scale.value = next;

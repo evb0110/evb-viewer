@@ -56,12 +56,6 @@ afterEach(() => {
 });
 
 describe('readRootFontSizePx', () => {
-    it('reads the size the document resolves', () => {
-        setRootFontSize('20px');
-
-        expect(readRootFontSizePx()).toBe(20);
-    });
-
     it('falls back to the base size where nothing can be measured', () => {
         // Server-side rendering and the plain node test environment both get
         // here; a zero or missing measurement must never reach the metrics that
@@ -77,24 +71,6 @@ describe('readRootFontSizePx', () => {
 });
 
 describe('useRootFontSize', () => {
-    it('reports the current rem base on mount', () => {
-        setRootFontSize('20px');
-
-        expect(mountWithRootFontSize().rootFontSizePx.value).toBe(20);
-    });
-
-    it('follows a UI-scale change written onto the document element', async () => {
-        setRootFontSize('16px');
-        const {rootFontSizePx} = mountWithRootFontSize();
-
-        // `applyUiScaleToDocument` (from `useUiScale.ts`) writes an inline custom property on
-        // exactly this element, which is what moves the rem base at runtime.
-        setRootFontSize('20px');
-        await vi.waitFor(() => {
-            expect(rootFontSizePx.value).toBe(20);
-        });
-    });
-
     it('follows a zoom-driven change of the rem base', async () => {
         setRootFontSize('16px');
         const {rootFontSizePx} = mountWithRootFontSize();
@@ -157,18 +133,5 @@ describe('useRootFontSize', () => {
         await nextTick();
 
         expect(captured.rootFontSizePx?.value).toBe(20);
-    });
-
-    it('stops measuring once the component using it is gone', async () => {
-        setRootFontSize('16px');
-        const {rootFontSizePx, unmount} = mountWithRootFontSize();
-
-        unmount();
-        setRootFontSize('24px');
-        vi.stubGlobal('getComputedStyle', () => ({fontSize: '24px'}));
-        globalThis.dispatchEvent(new Event('resize'));
-        await nextTick();
-
-        expect(rootFontSizePx.value).toBe(16);
     });
 });

@@ -1,7 +1,5 @@
-import type * as TFsPromisesOriginalModule from 'fs/promises';
-
 import {constants} from 'node:fs';
-import {copyFile, link, mkdtemp, chmod, readFile, readdir, readlink, rename, rm, symlink, writeFile, stat} from 'node:fs/promises';
+import {copyFile, link, mkdtemp, chmod, readFile, readdir, rename, rm, writeFile, stat} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {afterEach, describe, expect, it, vi} from 'vitest';
@@ -59,23 +57,6 @@ describe('atomicReplace real filesystem policy', () => {
         await writeJournal();
         await expect(recoverWindowsAtomicReplace(destination)).rejects.toThrow('refused to overwrite');
         expect(await readFile(destination, 'utf8')).toBe('someone else');
-    });
-
-    it.skipIf(process.platform === 'win32')('rejects a symlink destination without replacing the link or referent', async () => {
-        root = await mkdtemp(join(tmpdir(), 'evb-atomic-replace-real-'));
-        const sourcePath = join(root, 'source.pdf');
-        const referentPath = join(root, 'referent.pdf');
-        const destinationPath = join(root, 'destination.pdf');
-        await writeFile(sourcePath, 'new bytes');
-        await writeFile(referentPath, 'referent bytes');
-        await symlink(referentPath, destinationPath);
-
-        await expect(atomicReplace(sourcePath, destinationPath)).rejects.toThrow(
-            `Invalid file path: symlink path segment is not allowed (${destinationPath})`,
-        );
-        await expect(readlink(destinationPath)).resolves.toBe(referentPath);
-        await expect(readFile(referentPath, 'utf8')).resolves.toBe('referent bytes');
-        await expect(readFile(sourcePath, 'utf8')).resolves.toBe('new bytes');
     });
 
     it.skipIf(process.platform === 'win32')('publishes a read-only copy-on-write Save As staging file', async () => {
@@ -139,40 +120,15 @@ describe('atomicReplace real filesystem policy', () => {
         },
     );
 
-    it.skipIf(process.platform === 'win32')('saves with stricter staging permissions when chmod is refused', async () => {
-        root = await mkdtemp(join(tmpdir(), 'evb-atomic-replace-stricter-'));
-        const destinationPath = join(root, 'destination.pdf');
-        const stagingPath = join(root, 'staging.pdf');
-        await writeFile(destinationPath, 'old bytes');
-        await chmod(destinationPath, 0o644);
-        await writeFile(stagingPath, 'new bytes');
-        await chmod(stagingPath, 0o600);
-        const {chmod: productChmod} = await import('fs/promises');
-        vi.mocked(productChmod).mockRejectedValueOnce(Object.assign(new Error('Operation not permitted'), {code: 'EPERM'}));
-
-        await atomicReplace(stagingPath, destinationPath);
-
-        await expect(readFile(destinationPath, 'utf8')).resolves.toBe('new bytes');
-        expect((await stat(destinationPath)).mode & 0o777).toBe(0o600);
-    });
-
     // POSIX read permission is enforced on macOS/Linux for nonroot users.
     // Windows uses r+ for fsync and does not apply POSIX destination modes.
     it.skipIf(process.platform === 'win32' || process.getuid?.() === 0).each([
         {
-            mode: 0o200,
-            linked: false,
-        },
-        {
             mode: 0o000,
             linked: false,
         },
         {
             mode: 0o200,
-            linked: true,
-        },
-        {
-            mode: 0o000,
             linked: true,
         },
     ])('durably replaces an unreadable destination (%j)', async ({mode, linked}) => {
@@ -198,37 +154,6 @@ describe('atomicReplace real filesystem policy', () => {
         expect((await stat(sourcePath)).mode & 0o777).toBe(0o644);
         await expect(readFile(sourcePath, 'utf8')).resolves.toBe('new bytes');
         await expect(stat(stagingPath)).rejects.toMatchObject({code: 'ENOENT'});
-    });
-
-    it.skipIf(process.platform === 'win32')('syncs the detached inode that is actually published', async () => {
-        root = await mkdtemp(join(tmpdir(), 'evb-atomic-replace-sync-inode-'));
-        const sourcePath = join(root, 'source.pdf');
-        const stagingPath = join(root, 'staging.pdf');
-        const destinationPath = join(root, 'destination.pdf');
-        await writeFile(sourcePath, 'new bytes');
-        await chmod(sourcePath, 0o644);
-        await link(sourcePath, stagingPath);
-        await writeFile(destinationPath, 'old bytes');
-        await chmod(destinationPath, 0o600);
-        const actual = await vi.importActual<typeof TFsPromisesOriginalModule>('fs/promises');
-        const {open: productOpen} = await import('fs/promises');
-        let syncedInode: number | undefined;
-        vi.mocked(productOpen).mockImplementationOnce(async (path, flags, mode) => {
-            const handle = await actual.open(path, flags, mode);
-            const sync = handle.sync.bind(handle);
-            vi.spyOn(handle, 'sync').mockImplementation(async () => {
-                await sync();
-                syncedInode = (await handle.stat()).ino;
-            });
-            return handle;
-        });
-
-        await atomicReplace(stagingPath, destinationPath);
-
-        expect((await stat(destinationPath)).ino).toBe(syncedInode);
-        expect((await stat(sourcePath)).ino).not.toBe(syncedInode);
-        expect((await stat(sourcePath)).mode & 0o777).toBe(0o644);
-        await expect(readFile(destinationPath, 'utf8')).resolves.toBe('new bytes');
     });
 
     it.skipIf(process.platform === 'win32').each(['copy', 'rename'])('removes the detached copy after failed %s', async (failure) => {

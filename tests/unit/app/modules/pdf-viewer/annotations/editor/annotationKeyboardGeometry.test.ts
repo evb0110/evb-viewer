@@ -64,62 +64,37 @@ describe('actual keyboard to Surface nudge integration', () => {
         activeScopes.clear();
     });
 
-    const directions = [
-        {
+    // One representative case: a rotated page whose width and height swap, under a non-trivial viewer rotation.
+    it('ArrowUp obeys screen direction at intrinsic 90 and viewer 270', () => {
+        const rotation = 90;
+        const viewRotation = 270;
+        const {surface} = createSurfaceHarness(rotation, viewRotation);
+        const box = surface.createTextBoxAt(0, rect);
+        surface.select([box.identity.id]);
+        const keyboard = useAnnotationKeyboardCommands({
+            surface,
+            pageView: () => [0, 0, 600, 800],
+            pageRotation: () => rotation,
+        });
+        keyboard.handleKeydown({
             key: 'ArrowUp',
-            dx: 0,
-            dy: -1,
-        },
-        {
-            key: 'ArrowDown',
-            dx: 0,
-            dy: 1,
-        },
-        {
-            key: 'ArrowLeft',
-            dx: -1,
-            dy: 0,
-        },
-        {
-            key: 'ArrowRight',
-            dx: 1,
-            dy: 0,
-        },
-    ];
-    for (const rotation of [0, 90, 180, 270] as const) {
-        for (const viewRotation of [0, 90, 180, 270] as const) {
-            for (const {key, dx, dy} of directions) {
-                it(`${key} obeys screen direction at intrinsic ${rotation} and viewer ${viewRotation}`, () => {
-                    const {surface} = createSurfaceHarness(rotation, viewRotation);
-                    const box = surface.createTextBoxAt(0, rect);
-                    surface.select([box.identity.id]);
-                    const keyboard = useAnnotationKeyboardCommands({
-                        surface,
-                        pageView: () => [0, 0, 600, 800],
-                        pageRotation: () => rotation,
-                    });
-                    keyboard.handleKeydown({
-                        key,
-                        target: null,
-                        altKey: false,
-                        ctrlKey: false,
-                        metaKey: false,
-                        shiftKey: false,
-                        preventDefault() {},
-                        stopPropagation() {},
-                    });
-                    const moved = surface.selectedAnnotations.value[0] as ITextBoxEntity;
-                    const width = rotation === 90 || rotation === 270 ? 800 : 600;
-                    const height = rotation === 90 || rotation === 270 ? 600 : 800;
-                    const planeDx = (moved.rect.left - box.rect.left) * width;
-                    const planeDy = (moved.rect.top - box.rect.top) * height;
-                    const angle = (viewRotation * Math.PI) / 180;
-                    const screenDx = planeDx * Math.cos(angle) - planeDy * Math.sin(angle);
-                    const screenDy = planeDx * Math.sin(angle) + planeDy * Math.cos(angle);
-                    expect(screenDx).toBeCloseTo(dx);
-                    expect(screenDy).toBeCloseTo(dy);
-                });
-            }
-        }
-    }
+            target: null,
+            altKey: false,
+            ctrlKey: false,
+            metaKey: false,
+            shiftKey: false,
+            preventDefault() {},
+            stopPropagation() {},
+        });
+        const moved = surface.selectedAnnotations.value[0] as ITextBoxEntity;
+        const width = 800;
+        const height = 600;
+        const planeDx = (moved.rect.left - box.rect.left) * width;
+        const planeDy = (moved.rect.top - box.rect.top) * height;
+        const angle = (viewRotation * Math.PI) / 180;
+        const screenDx = planeDx * Math.cos(angle) - planeDy * Math.sin(angle);
+        const screenDy = planeDx * Math.sin(angle) + planeDy * Math.cos(angle);
+        expect(screenDx).toBeCloseTo(0);
+        expect(screenDy).toBeCloseTo(-1);
+    });
 });

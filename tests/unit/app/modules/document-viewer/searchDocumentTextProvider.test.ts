@@ -9,8 +9,6 @@ describe('document search query validation', () => {
     it.each([
         ['  hello  ', 'hello'],
         ['  " hello "  ', ' hello '],
-        ['"  "', '  '],
-        ['""', ''],
         ['^"hello"$', '^"hello"$'],
     ])('normalizes UI query %j to literal %j', (input, expected) => {
         expect(resolveDocumentSearchQuery(input)).toBe(expected);

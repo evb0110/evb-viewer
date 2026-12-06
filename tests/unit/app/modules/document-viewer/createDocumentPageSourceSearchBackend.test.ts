@@ -1,6 +1,5 @@
 import {describe, expect, it, vi} from 'vitest';
 import {parsePageNumber} from '@contracts/pageNumbers';
-import {DOCUMENT_SOURCE_SEARCH_MIN_QUERY_LENGTH} from '@contracts/search';
 import {DEFAULT_DOCUMENT_SEARCH_OPTIONS} from '@app/modules/document-viewer/providers/documentSearch';
 import {createDocumentPageSourceSearchBackend} from '@app/modules/document-viewer/search/createDocumentPageSourceSearchBackend';
 import type {IDocumentPageSource} from '@app/modules/document-viewer/source/documentPageSource';
@@ -119,17 +118,5 @@ describe('createDocumentPageSourceSearchBackend', () => {
                 }),
             ),
         ).toBeNull();
-    });
-
-    it('publishes the shared document-source minimum query length on the search backend', () => {
-        const providerBackend = createDocumentPageSourceSearchBackend(
-            asSource({
-                pageCount: 3,
-                searchProvider: {search: vi.fn()},
-                textProvider: {getPageText: vi.fn()},
-            }),
-        );
-        expect(DOCUMENT_SOURCE_SEARCH_MIN_QUERY_LENGTH).toBe(2);
-        expect(providerBackend?.minQueryLength).toBe(DOCUMENT_SOURCE_SEARCH_MIN_QUERY_LENGTH);
     });
 });

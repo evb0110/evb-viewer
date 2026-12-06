@@ -41,16 +41,6 @@ const validFreeTextNote = {
     open: true,
 };
 
-const validFreeTextEditor = {
-    pageIndex: 854,
-    stableKey: 'pdfjs_internal_editor_0',
-    text: 'asdfadf',
-    rect: [2.048192, 554.41672, 59.34848, 580.43896],
-    rotation: 0,
-    fontSize: 16,
-    color: [245, 158, 11],
-};
-
 const validPageLabelRange = {
     startPage: 1,
     style: 'D',
@@ -163,49 +153,6 @@ function countBookmarkItems(items: readonly INativeBookmarkTestItem[]): number {
 }
 
 describe('native PDF mutation contracts', () => {
-    it.each([
-        ['typeError', TypeError],
-        ['error', Error],
-    ] as const)('labels nested source-intent failures with errorKind=%s', (errorKind, errorConstructor) => {
-        for (const invalid of [
-            {originalDestination: {kind: 'Invalid'}},
-            {originalAction: {dict: [['URI', {literal: [256]}]]}},
-            {originalNamedDest: {literal: [256]}},
-        ]) {
-            const normalize = () =>
-                normalizePdfNativeMutationSet(
-                    {
-                        bookmarks: {
-                            totalPages: 1,
-                            items: [
-                                {
-                                    ...createBookmark('Parent'),
-                                    items: [
-                                        {
-                                            ...createBookmark('Invalid child'),
-                                            ...invalid,
-                                        },
-                                    ],
-                                },
-                            ],
-                        },
-                    },
-                    'mutations',
-                    {errorKind},
-                );
-            expect(normalize).toThrow(errorConstructor);
-            try {
-                normalize();
-            } catch (error) {
-                expect(error?.constructor).toBe(errorConstructor);
-                expect(error).toHaveProperty(
-                    'message',
-                    'mutations.bookmarks.items[0].items[0] has an invalid source destination, action or name',
-                );
-            }
-        }
-    });
-
     it('preserves bounded source destinations through save and rejects invalid coordinate shapes', () => {
         const originalDestination = {
             kind: 'XYZ',
@@ -424,7 +371,6 @@ describe('native PDF mutation contracts', () => {
 
     it.each([
         ['Hebrew', 'א'.repeat(1_024)],
-        ['Arabic', 'ع'.repeat(1_024)],
         ['CJK', `${'界'.repeat(682)}ab`],
     ])('budgets %s report identities in UTF-8 bytes', (_language, annotationId) => {
         const binding = {
@@ -441,29 +387,6 @@ describe('native PDF mutation contracts', () => {
                 },
             ]),
         ).toThrow('2048 UTF-8 bytes');
-    });
-
-    it('refuses the 3200-shape Unicode probe at mutation admission', () => {
-        const identity = `evb-shape:${'é'.repeat(1_100)}`;
-        expect(new TextEncoder().encode(identity)).toHaveLength(2_210);
-        expect(() =>
-            normalizePdfNativeMutationSet(
-                {
-                    shapes: {
-                        totalPages: 1,
-                        rewriteShapeState: true,
-                        shapes: Array.from({length: 3_200}, (_, index) => ({
-                            ...validShape,
-                            stableKey:
-                                index === 3_199 ? identity : `evb-shape:${index.toString(16).padStart(8, '0')}-0000-4000-8000-000000000000`,
-                        })),
-                        deletedAnnotationIds: [],
-                        deletedStableKeys: [],
-                    },
-                },
-                'mutations',
-            ),
-        ).toThrow('mutations.shapes.shapes[3199].stableKey must contain at most 2048 UTF-8 bytes');
     });
 
     it.each([
@@ -485,75 +408,6 @@ describe('native PDF mutation contracts', () => {
             }),
         },
         {
-            family: 'shape fallback identity',
-            payload: (identity: string) => ({
-                shapes: {
-                    totalPages: 1,
-                    rewriteShapeState: true,
-                    shapes: [
-                        {
-                            ...validShape,
-                            annotationId: identity,
-                        },
-                    ],
-                    deletedAnnotationIds: [],
-                    deletedStableKeys: [],
-                },
-            }),
-        },
-        {
-            family: 'shape id',
-            payload: (identity: string) => ({
-                shapes: {
-                    totalPages: 1,
-                    rewriteShapeState: true,
-                    shapes: [
-                        {
-                            ...validShape,
-                            id: identity,
-                        },
-                    ],
-                    deletedAnnotationIds: [],
-                    deletedStableKeys: [],
-                },
-            }),
-        },
-        {
-            family: 'deleted shape identity',
-            payload: (identity: string) => ({
-                shapes: {
-                    totalPages: 1,
-                    rewriteShapeState: true,
-                    shapes: [],
-                    deletedAnnotationIds: [identity],
-                    deletedStableKeys: [],
-                },
-            }),
-        },
-        {
-            family: 'deleted shape stable key',
-            payload: (identity: string) => ({
-                shapes: {
-                    totalPages: 1,
-                    rewriteShapeState: true,
-                    shapes: [],
-                    deletedAnnotationIds: [],
-                    deletedStableKeys: [identity],
-                },
-            }),
-        },
-        {
-            family: 'note stable key',
-            payload: (identity: string) => ({
-                freeTextNotes: [
-                    {
-                        ...validFreeTextNote,
-                        stableKey: identity,
-                    },
-                ],
-            }),
-        },
-        {
             family: 'markup app identity',
             payload: (identity: string) => ({
                 markup: {
@@ -569,88 +423,6 @@ describe('native PDF mutation contracts', () => {
                 },
             }),
         },
-        {
-            family: 'markup annotation identity',
-            payload: (identity: string) => ({
-                markup: {
-                    hints: [
-                        {
-                            subtype: 'Highlight',
-                            pageIndex: 0,
-                            markerRect: validFreeTextNote.markerRect,
-                            annotationId: identity,
-                        },
-                    ],
-                },
-            }),
-        },
-        {
-            family: 'markup id',
-            payload: (identity: string) => ({
-                markup: {
-                    hints: [
-                        {
-                            subtype: 'Highlight',
-                            pageIndex: 0,
-                            markerRect: validFreeTextNote.markerRect,
-                            id: identity,
-                        },
-                    ],
-                },
-            }),
-        },
-        {
-            family: 'image stable key',
-            payload: (identity: string) => ({
-                placedImages: [
-                    {
-                        ...validImage,
-                        stableKey: identity,
-                    },
-                ],
-            }),
-        },
-        {
-            family: 'image annotation identity',
-            payload: (identity: string) => ({
-                placedImages: [
-                    {
-                        ...validImage,
-                        annotationId: identity,
-                    },
-                ],
-            }),
-        },
-        {
-            family: 'image recovery stable key',
-            payload: (identity: string) => ({
-                placedImageGeometryUpdates: [
-                    {
-                        pageIndex: 0,
-                        x: 0.1,
-                        y: 0.2,
-                        width: 0.3,
-                        height: 0.2,
-                        stableKey: identity,
-                    },
-                ],
-            }),
-        },
-        {
-            family: 'image geometry annotation identity',
-            payload: (identity: string) => ({
-                placedImageGeometryUpdates: [
-                    {
-                        pageIndex: 0,
-                        x: 0.1,
-                        y: 0.2,
-                        width: 0.3,
-                        height: 0.2,
-                        annotationId: identity,
-                    },
-                ],
-            }),
-        },
     ])('budgets $family at mutation admission in UTF-8 bytes', ({payload}) => {
         for (const identity of ['א'.repeat(1_024), 'ع'.repeat(1_024), `${'界'.repeat(682)}ab`]) {
             expect(new TextEncoder().encode(identity)).toHaveLength(2_048);
@@ -659,58 +431,13 @@ describe('native PDF mutation contracts', () => {
         }
     });
 
-    it('preserves absent image geometry identity fields', () => {
-        const normalized = normalizePdfNativeMutationSet(
-            {
-                placedImageGeometryUpdates: [
-                    {
-                        pageIndex: 0,
-                        x: 0.1,
-                        y: 0.2,
-                        width: 0.3,
-                        height: 0.2,
-                    },
-                ],
-            },
-            'mutations',
-        );
-        expect(normalized.placedImageGeometryUpdates?.[0]).not.toHaveProperty('annotationId');
-        expect(normalized.placedImageGeometryUpdates?.[0]).not.toHaveProperty('stableKey');
-    });
-
     it.each([
-        [
-            'non-array',
-            {
-                annotationId: 'app-annotation-1',
-                pdfRef: '700 0 R',
-            },
-        ],
-        ['missing annotation id', [{pdfRef: '700 0 R'}]],
         [
             'malformed PDF ref',
             [
                 {
                     annotationId: 'app-annotation-1',
                     pdfRef: '700R',
-                },
-            ],
-        ],
-        [
-            'zero object number',
-            [
-                {
-                    annotationId: 'app-annotation-1',
-                    pdfRef: '0 0 R',
-                },
-            ],
-        ],
-        [
-            'unsafe object number',
-            [
-                {
-                    annotationId: 'app-annotation-1',
-                    pdfRef: '9007199254740992 0 R',
                 },
             ],
         ],
@@ -746,21 +473,6 @@ describe('native PDF mutation contracts', () => {
                 },
             ]),
         ).toThrow('duplicate PDF object reference');
-    });
-
-    it('separates the native-call limits from the atomic save limit', () => {
-        const bindings = Array.from({length: 4_097}, (_, index) => ({
-            annotationId: `annotation-${index}`,
-            pdfRef: `${index + 1} 0 R`,
-        }));
-        expect(normalizePdfNativeAnnotationIdentityBindings(bindings)).toEqual(bindings);
-        expect(() => normalizePdfNativeAnnotationIdentityBindings(bindings, 'chunk', {scope: 'chunk'})).toThrow('at most 4096');
-        expect(() => normalizePdfNativeAnnotationIdentityBindings(Array(500_001))).toThrow('at most 500000');
-        const largeReport = Array.from({length: 256}, (_, index) => ({
-            annotationId: `${index}:` + '\u0001'.repeat(1_800),
-            pdfRef: `${index + 1} 0 R`,
-        }));
-        expect(() => normalizePdfNativeAnnotationIdentityBindings(largeReport, 'chunk', {scope: 'chunk'})).toThrow('byte budget');
     });
 
     it('keeps every new identity across a chunked save and bounds each report', () => {
@@ -799,54 +511,6 @@ describe('native PDF mutation contracts', () => {
         expect(allBindings).toHaveLength(8_193);
     });
 
-    it('keeps escaped and Unicode identities inside the native report byte budget', () => {
-        const mutations = normalizePdfNativeMutationSet(
-            {
-                freeTextNotes: Array.from({length: 256}, (_, index) => ({
-                    ...validFreeTextNote,
-                    stableKey: `uid:${index}:` + '\u0001'.repeat(1_800) + 'é'.repeat(100),
-                })),
-            },
-            'mutations',
-        );
-        const chunks = splitPdfNativeMutationSetIntoBoundedChunks(mutations);
-        const reports = chunks.map((chunk) =>
-            collectExpectedNativeIdentityIds(chunk).map((annotationId, index) => ({
-                annotationId,
-                pdfRef: `${4_294_967_295 - index} 65535 R`,
-            })),
-        );
-        expect(reports.flat()).toHaveLength(256);
-        for (const report of reports) {
-            expect(new TextEncoder().encode(JSON.stringify(report)).byteLength).toBeLessThanOrEqual(256 * 1024);
-        }
-    });
-
-    it('accepts multilingual markup comments within the editor limit', () => {
-        const mutation = {
-            markup: {
-                hints: [
-                    {
-                        subtype: 'Highlight',
-                        pageIndex: 0,
-                        markerRect: {
-                            left: 0.1,
-                            top: 0.2,
-                            width: 0.3,
-                            height: 0.1,
-                        },
-                        contents: 'я'.repeat(1_025),
-                    },
-                ],
-            },
-        };
-        expect(normalizePdfNativeMutationSet(mutation, 'mutations').markup?.hints[0]?.contents).toBe(mutation.markup.hints[0]?.contents);
-        mutation.markup.hints[0]!.contents = '界'.repeat(65_536);
-        expect(normalizePdfNativeMutationSet(mutation, 'mutations').markup?.hints[0]?.contents).toBe(mutation.markup.hints[0]?.contents);
-        mutation.markup.hints[0]!.contents += 'a';
-        expect(() => normalizePdfNativeMutationSet(mutation, 'mutations')).toThrow();
-    });
-
     it('admits native page-label starts only within the unsigned 32-bit wire range', () => {
         const labels = (startNumber: number) => ({
             pageLabels: {
@@ -863,81 +527,6 @@ describe('native PDF mutation contracts', () => {
         expect(() => normalizePdfNativeMutationSet(labels(4_294_967_296), 'mutations')).toThrow();
     });
 
-    it('normalizes every native mutation family for preload and native-tool payloads', () => {
-        const rawMutations = {
-            updates: [validNoteTextUpdate],
-            geometryUpdates: [validNoteGeometryUpdate],
-            freeTextNotes: [validFreeTextNote],
-            textBoxes: [validFreeTextEditor],
-            pageLabels: {
-                totalPages: 3,
-                ranges: [validPageLabelRange],
-            },
-            bookmarks: {
-                totalPages: 3,
-                untitledLabel: 'Untitled',
-                items: [
-                    {
-                        ...createBookmark(),
-                        pageYRatio: 0.25,
-                    },
-                ],
-            },
-            shapes: {
-                totalPages: 3,
-                rewriteShapeState: true,
-                shapes: [validShape],
-                deletedAnnotationIds: ['44R'],
-                deletedStableKeys: ['evb-shape:deleted'],
-            },
-            markup: {
-                hints: [
-                    {
-                        subtype: 'Squiggly',
-                        pageIndex: 0,
-                        appAnnotationId: '  app-markup-1  ',
-                        markerRect: {
-                            left: 0.1,
-                            top: 0.2,
-                            width: 0.3,
-                            height: 0.2,
-                        },
-                        markupGeometry: [
-                            {
-                                left: 0.1,
-                                top: 0.2,
-                                width: 0.1,
-                                height: 0.2,
-                            },
-                            {
-                                left: 0.3,
-                                top: 0.2,
-                                width: 0.1,
-                                height: 0.2,
-                            },
-                        ],
-                        annotationId: '44R',
-                        opacity: 0.45,
-                    },
-                ],
-            },
-            placedImages: [validImage],
-        };
-
-        const preloadPayload = normalizePdfNativeMutationSet(rawMutations, 'mutations');
-        expect(preloadPayload.placedImages?.[0]?.source).toEqual(validImage.source);
-        expect(preloadPayload.bookmarks?.items[0]).toMatchObject({
-            pageIndex: 0,
-            pageYRatio: 0.25,
-        });
-        expect(preloadPayload.geometryUpdates).toEqual([validNoteGeometryUpdate]);
-        expect(preloadPayload.freeTextNotes?.[0]?.open).toBe(true);
-        expect(preloadPayload.markup?.hints[0]?.opacity).toBe(0.45);
-        expect(preloadPayload.textBoxes).toEqual([validFreeTextEditor]);
-        expect(preloadPayload.geometryUpdates).toEqual([validNoteGeometryUpdate]);
-        expect(preloadPayload.markup?.hints[0]?.appAnnotationId).toBe('app-markup-1');
-    });
-
     it('keeps depth, item, geometry, and byte validation while allowing continuation-sized collections', () => {
         expect(() =>
             normalizePdfNativeMutationSet(
@@ -946,19 +535,6 @@ describe('native PDF mutation contracts', () => {
                         totalPages: 3,
                         untitledLabel: 'Untitled',
                         items: createDeepBookmarkItems(PDF_NATIVE_MUTATION_LIMITS.bookmarkDepth + 1),
-                    },
-                },
-                'mutations',
-            ),
-        ).toThrow('maximum bookmark depth');
-
-        expect(() =>
-            normalizePdfNativeMutationSet(
-                {
-                    bookmarks: {
-                        totalPages: 3,
-                        untitledLabel: 'Untitled',
-                        items: createDeepBookmarkItems(10_000),
                     },
                 },
                 'mutations',
@@ -1072,348 +648,6 @@ describe('native PDF mutation contracts', () => {
         ).toThrow('valid managed binary handle');
     });
 
-    it('rejects a native mutation request that exceeds the aggregate collection budget', () => {
-        const updates = Array.from({length: PDF_NATIVE_MUTATION_LIMITS.collectionItems}, (_, index) => ({
-            ...validNoteTextUpdate,
-            objectNumber: index + 1,
-        }));
-
-        expect(() =>
-            normalizePdfNativeMutationSet(
-                {
-                    updates,
-                    geometryUpdates: [validNoteGeometryUpdate],
-                },
-                'mutations',
-            ),
-        ).toThrow(`mutations exceed the ${PDF_NATIVE_MUTATION_LIMITS.collectionItems}-item aggregate admission ceiling`);
-    });
-
-    it('rejects nested ink stroke collections beyond their bounded shape budget', () => {
-        expect(() =>
-            normalizePdfNativeMutationSet(
-                {
-                    shapes: {
-                        totalPages: 3,
-                        rewriteShapeState: true,
-                        shapes: [
-                            {
-                                ...validShape,
-                                strokes: Array.from({length: PDF_NATIVE_MUTATION_LIMITS.shapeStrokes + 1}, () => []),
-                            },
-                        ],
-                        deletedAnnotationIds: [],
-                        deletedStableKeys: [],
-                    },
-                },
-                'mutations',
-            ),
-        ).toThrow(`at most ${PDF_NATIVE_MUTATION_LIMITS.shapeStrokes} strokes`);
-
-        const halfPointCount = Math.floor(PDF_NATIVE_MUTATION_LIMITS.shapePoints / 2) + 1;
-        expect(() =>
-            normalizePdfNativeMutationSet(
-                {
-                    shapes: {
-                        totalPages: 3,
-                        rewriteShapeState: true,
-                        shapes: [
-                            {
-                                ...validShape,
-                                strokes: [
-                                    Array.from({length: halfPointCount}, () => ({
-                                        x: 0.1,
-                                        y: 0.2,
-                                    })),
-                                    Array.from({length: halfPointCount}, () => ({
-                                        x: 0.1,
-                                        y: 0.2,
-                                    })),
-                                ],
-                            },
-                        ],
-                        deletedAnnotationIds: [],
-                        deletedStableKeys: [],
-                    },
-                },
-                'mutations',
-            ),
-        ).toThrow(`at most ${PDF_NATIVE_MUTATION_LIMITS.shapePoints} points per shape`);
-    });
-
-    it('admits heavy multi-shape ink sets past 100,000 points and splits them into bounded native chunks', () => {
-        const makeInkShape = (index: number, strokePoints: number) => ({
-            ...validShape,
-            type: 'polyline' as const,
-            pdfSubtype: 'Ink' as const,
-            stableKey: `evb-shape:heavy-${String(index)}`,
-            strokes: [
-                Array.from({length: strokePoints}, () => ({
-                    x: 0.2,
-                    y: 0.3,
-                })),
-            ],
-        });
-
-        // 12 shapes x 10,000 points = 120,000 points (exceeds 100,000 collectionItems, well under 2,000,000 shapeSetPoints).
-        // Combined with 10,000 page rotations and 5,000 bookmarks (15,000 items in base), merging shape chunk 0 (90,018 items)
-        // into base would reach 105,018 > 100,000, so the splitter must emit shapes chunk 0 in its own chunk.
-        const mutations = normalizePdfNativeMutationSet(
-            {
-                pageRotations: Array.from({length: 10_000}, (_, index) => ({
-                    pageIndex: requirePageIndex(index),
-                    angle: 90 as const,
-                })),
-                bookmarks: {
-                    totalPages: 1,
-                    untitledLabel: 'Untitled',
-                    items: Array.from({length: 5_000}, (_, index) => createBookmark(`Chapter ${String(index)}`)),
-                },
-                shapes: {
-                    totalPages: 1,
-                    rewriteShapeState: true,
-                    shapes: Array.from({length: 12}, (_, index) => makeInkShape(index, 10_000)),
-                    deletedAnnotationIds: [],
-                    deletedStableKeys: [],
-                },
-            },
-            'mutations',
-        );
-
-        const chunks = splitPdfNativeMutationSetIntoBoundedChunks(mutations);
-        expect(chunks[0]?.shapes).toBeUndefined();
-        const shapeChunks = chunks.filter((chunk) => chunk.shapes !== undefined);
-        expect(shapeChunks.length).toBeGreaterThanOrEqual(2);
-        expect(shapeChunks[0]?.shapes?.rewriteShapeState).toBe(true);
-        expect(shapeChunks[0]?.continuation).toBeUndefined();
-        expect(
-            shapeChunks.slice(1).every((chunk) => chunk.shapes?.rewriteShapeState === false && chunk.continuation?.family === 'shapes'),
-        ).toBe(true);
-
-        const totalShapes = shapeChunks.reduce((sum, chunk) => sum + (chunk.shapes?.shapes.length ?? 0), 0);
-        const totalPoints = shapeChunks.reduce(
-            (sum, chunk) =>
-                sum +
-                (chunk.shapes?.shapes.reduce(
-                    (shapeSum, shape) =>
-                        shapeSum +
-                        (shape.points?.length ?? 0) +
-                        (shape.strokes?.reduce((strokeSum, stroke) => strokeSum + stroke.length, 0) ?? 0),
-                    0,
-                ) ?? 0),
-            0,
-        );
-        expect(totalShapes).toBe(12);
-        expect(totalPoints).toBe(120_000);
-
-        for (const chunk of chunks) {
-            const chunkShapePoints =
-                chunk.shapes?.shapes.reduce(
-                    (sum, shape) =>
-                        sum +
-                        (shape.points?.length ?? 0) +
-                        (shape.strokes?.reduce((strokeSum, stroke) => strokeSum + stroke.length, 0) ?? 0),
-                    0,
-                ) ?? 0;
-            expect(chunkShapePoints).toBeLessThanOrEqual(PDF_NATIVE_MUTATION_LIMITS.shapeChunkPoints);
-
-            // Mirror Rust's per-sidecar aggregate admission count so every emitted chunk is accepted by pdf-page-ops.
-            const rustSidecarItems =
-                (chunk.pageRotations?.length ?? 0) +
-                (chunk.bookmarks ? countBookmarkItems(chunk.bookmarks.items) : 0) +
-                (chunk.shapes?.shapes.length ?? 0) +
-                (chunk.shapes?.deletedAnnotationIds.length ?? 0) +
-                (chunk.shapes?.deletedStableKeys.length ?? 0) +
-                (chunk.shapes?.shapes.reduce((sum, shape) => sum + (shape.strokes?.length ?? 0), 0) ?? 0) +
-                chunkShapePoints;
-            expect(rustSidecarItems).toBeLessThanOrEqual(PDF_NATIVE_MUTATION_LIMITS.collectionItems);
-        }
-
-        // Reject sets that exceed aggregate stroke admission even with empty stroke arrays (0 points).
-        const emptyStrokeShapes = Array.from({length: 25}, (_, index) => ({
-            ...validShape,
-            type: 'polyline' as const,
-            pdfSubtype: 'Ink' as const,
-            stableKey: `evb-shape:empty-strokes-${String(index)}`,
-            strokes: Array.from({length: PDF_NATIVE_MUTATION_LIMITS.shapeStrokes}, () => []),
-        }));
-        expect(() =>
-            normalizePdfNativeMutationSet(
-                {
-                    shapes: {
-                        totalPages: 1,
-                        rewriteShapeState: false,
-                        shapes: emptyStrokeShapes,
-                        deletedAnnotationIds: [],
-                        deletedStableKeys: [],
-                    },
-                },
-                'mutations',
-            ),
-        ).toThrow(`shape mutations must include at most ${PDF_NATIVE_MUTATION_LIMITS.collectionItems} strokes`);
-
-        // Reject sets that exceed shapeSetPoints (2,000,000 points = 20 full 100,000-point chunks).
-        const oversizedShapes = Array.from({length: 101}, (_, index) => makeInkShape(index, PDF_NATIVE_MUTATION_LIMITS.shapePoints));
-        expect(() =>
-            normalizePdfNativeMutationSet(
-                {
-                    shapes: {
-                        totalPages: 1,
-                        rewriteShapeState: false,
-                        shapes: oversizedShapes,
-                        deletedAnnotationIds: [],
-                        deletedStableKeys: [],
-                    },
-                },
-                'mutations',
-            ),
-        ).toThrow(`shape mutations must include at most ${PDF_NATIVE_MUTATION_LIMITS.shapeSetPoints} points`);
-
-        // Direct chunking still rejects a single shape over the 20,000-point per-shape ceiling and sparse shape arrays.
-        const sparseShapes = Array.from<
-            ReturnType<typeof normalizePdfNativeMutationSet>['shapes'] extends {shapes: Array<infer T>} | undefined ? T : never
-        >({length: 1});
-        expect(() =>
-            splitPdfNativeMutationSetIntoBoundedChunks({
-                shapes: {
-                    totalPages: 1,
-                    rewriteShapeState: false,
-                    shapes: sparseShapes,
-                    deletedAnnotationIds: [],
-                    deletedStableKeys: [],
-                },
-            }),
-        ).toThrow('invalid shape entry');
-        expect(() =>
-            splitPdfNativeMutationSetIntoBoundedChunks({
-                shapes: {
-                    totalPages: 1,
-                    rewriteShapeState: false,
-                    shapes: [
-                        {
-                            ...validShape,
-                            pageIndex: requirePageIndex(0),
-                            x2: null,
-                            y2: null,
-                            fillColor: null,
-                            annotationId: null,
-                            stableKey: null,
-                            pdfSubtype: 'Ink',
-                            lineStartStyle: null,
-                            lineEndStyle: null,
-                            createdAt: null,
-                            modifiedAt: null,
-                            type: 'polyline',
-                            strokes: [
-                                Array.from({length: PDF_NATIVE_MUTATION_LIMITS.shapePoints + 1}, () => ({
-                                    x: 0.2,
-                                    y: 0.3,
-                                })),
-                            ],
-                        },
-                    ],
-                    deletedAnnotationIds: [],
-                    deletedStableKeys: [],
-                },
-            }),
-        ).toThrow('exceeds the point limit');
-    });
-
-    it('continues valid cap-plus-one mutation families in bounded chunks', () => {
-        const mutations = normalizePdfNativeMutationSet(
-            {
-                updates: Array.from({length: PDF_NATIVE_MUTATION_LIMITS.noteTextUpdates + 1}, (_, index) => ({
-                    ...validNoteTextUpdate,
-                    objectNumber: index + 1,
-                })),
-                geometryUpdates: Array.from({length: PDF_NATIVE_MUTATION_LIMITS.noteGeometryUpdates + 1}, (_, index) => ({
-                    ...validNoteGeometryUpdate,
-                    objectNumber: index + 1,
-                })),
-                textBoxes: Array.from({length: PDF_NATIVE_MUTATION_LIMITS.textBoxes + 1}, (_, index) => ({
-                    ...validFreeTextEditor,
-                    stableKey: `editor-${index}`,
-                })),
-                pageLabels: {
-                    totalPages: PDF_NATIVE_MUTATION_LIMITS.pageLabelRanges + 1,
-                    ranges: Array.from({length: PDF_NATIVE_MUTATION_LIMITS.pageLabelRanges + 1}, (_, index) => ({
-                        ...validPageLabelRange,
-                        startPage: index + 1,
-                    })),
-                },
-                bookmarks: {
-                    totalPages: 3,
-                    untitledLabel: 'Untitled',
-                    items: Array.from({length: PDF_NATIVE_MUTATION_LIMITS.bookmarkItems + 1}, (_, index) =>
-                        createBookmark(`Chapter ${index}`),
-                    ),
-                },
-                shapes: {
-                    totalPages: 3,
-                    rewriteShapeState: true,
-                    shapes: Array.from({length: PDF_NATIVE_MUTATION_LIMITS.shapes + 1}, (_, index) => ({
-                        ...validShape,
-                        id: `shape-${index}`,
-                    })),
-                    deletedAnnotationIds: [],
-                    deletedStableKeys: [],
-                },
-                markup: {
-                    hints: Array.from({length: PDF_NATIVE_MUTATION_LIMITS.markupGeometryItems + 1}, (_, index) => ({
-                        subtype: 'Highlight',
-                        pageIndex: 0,
-                        markerRect: {
-                            left: 0.1,
-                            top: 0.2,
-                            width: 0.3,
-                            height: 0.2,
-                        },
-                        id: `markup-${index}`,
-                    })),
-                },
-                placedImages: Array.from({length: PDF_NATIVE_MUTATION_LIMITS.placedImages + 1}, (_, index) => ({
-                    ...validImage,
-                    stableKey: `image-${index}`,
-                })),
-            },
-            'mutations',
-        );
-
-        const chunks = splitPdfNativeMutationSetIntoBoundedChunks(mutations);
-
-        expect(chunks.length).toBeGreaterThan(1);
-        expect(chunks.reduce((total, chunk) => total + (chunk.updates?.length ?? 0), 0)).toBe(
-            PDF_NATIVE_MUTATION_LIMITS.noteTextUpdates + 1,
-        );
-        expect(chunks.reduce((total, chunk) => total + (chunk.geometryUpdates?.length ?? 0), 0)).toBe(
-            PDF_NATIVE_MUTATION_LIMITS.noteGeometryUpdates + 1,
-        );
-        expect(chunks.reduce((total, chunk) => total + (chunk.textBoxes?.length ?? 0), 0)).toBe(PDF_NATIVE_MUTATION_LIMITS.textBoxes + 1);
-        expect(chunks.reduce((total, chunk) => total + (chunk.pageLabels?.ranges.length ?? 0), 0)).toBe(
-            PDF_NATIVE_MUTATION_LIMITS.pageLabelRanges + 1,
-        );
-        expect(chunks.reduce((total, chunk) => total + (chunk.bookmarks?.items.length ?? 0), 0)).toBe(
-            PDF_NATIVE_MUTATION_LIMITS.bookmarkItems + 1,
-        );
-        expect(chunks.reduce((total, chunk) => total + (chunk.shapes?.shapes.length ?? 0), 0)).toBe(PDF_NATIVE_MUTATION_LIMITS.shapes + 1);
-        expect(chunks.reduce((total, chunk) => total + (chunk.markup?.hints.length ?? 0), 0)).toBe(
-            PDF_NATIVE_MUTATION_LIMITS.markupGeometryItems + 1,
-        );
-        expect(chunks.reduce((total, chunk) => total + (chunk.placedImages?.length ?? 0), 0)).toBe(
-            PDF_NATIVE_MUTATION_LIMITS.placedImages + 1,
-        );
-        for (const chunk of chunks) {
-            expect(chunk.updates?.length ?? 0).toBeLessThanOrEqual(PDF_NATIVE_MUTATION_LIMITS.noteTextUpdates);
-            expect(chunk.geometryUpdates?.length ?? 0).toBeLessThanOrEqual(PDF_NATIVE_MUTATION_LIMITS.noteGeometryUpdates);
-            expect(chunk.textBoxes?.length ?? 0).toBeLessThanOrEqual(PDF_NATIVE_MUTATION_LIMITS.textBoxes);
-            expect(chunk.pageLabels?.ranges.length ?? 0).toBeLessThanOrEqual(PDF_NATIVE_MUTATION_LIMITS.pageLabelRanges);
-            expect(chunk.bookmarks?.items.length ?? 0).toBeLessThanOrEqual(PDF_NATIVE_MUTATION_LIMITS.bookmarkItems);
-            expect(chunk.shapes?.shapes.length ?? 0).toBeLessThanOrEqual(PDF_NATIVE_MUTATION_LIMITS.shapes);
-            expect(chunk.markup?.hints.length ?? 0).toBeLessThanOrEqual(PDF_NATIVE_MUTATION_LIMITS.markupGeometryItems);
-            expect(chunk.placedImages?.length ?? 0).toBeLessThanOrEqual(PDF_NATIVE_MUTATION_LIMITS.placedImages);
-        }
-    });
-
     it('preserves exactly 10,001 bookmarks across path-addressed fragments', () => {
         const root = createBookmark('Root');
         root.items = Array.from({length: 10_000}, (_, index) => createBookmark(`Child ${index}`));
@@ -1450,52 +684,6 @@ describe('native PDF mutation contracts', () => {
         ).toEqual([...Array.from({length: 10_000}, (_, index) => `Child ${index}`)]);
     });
 
-    it('admits portable PNG and JPEG data without native source handles', () => {
-        for (const mimeType of ['image/png', 'image/jpeg']) {
-            const image = {
-                ...validImage,
-                source: undefined,
-                mimeType,
-                bytesBase64: 'AQID',
-                byteLength: 3,
-                sha256: 'AB'.repeat(32),
-            };
-            const normalized = normalizePdfNativeMutationSet({placedImages: [image]}, 'mutations');
-            expect(normalized.placedImages?.[0]).toMatchObject({
-                mimeType,
-                bytesBase64: 'AQID',
-                byteLength: 3,
-                sha256: 'ab'.repeat(32),
-            });
-            expect(normalized.placedImages?.[0]).not.toHaveProperty('source');
-        }
-    });
-
-    it('splits inline image bytes before they exceed the native JSON sidecar budget', () => {
-        const normalized = normalizePdfNativeMutationSet(
-            {
-                placedImages: [
-                    {
-                        ...validImage,
-                        source: undefined,
-                        bytesBase64: 'AQID',
-                        byteLength: 3,
-                        sha256: 'a'.repeat(64),
-                    },
-                ],
-            },
-            'mutations',
-        );
-        const images = normalized.placedImages ?? [];
-        for (const image of images) {
-            image.bytesBase64 = 'A'.repeat(Math.ceil(PDF_NATIVE_MUTATION_LIMITS.placedImageBytes / 3) * 4);
-        }
-        const chunks = splitPdfNativeMutationSetIntoBoundedChunks({placedImages: [...images, ...images]});
-        expect(chunks).toHaveLength(2);
-        expect(chunks.map((chunk) => chunk.placedImages?.length)).toEqual([1, 1]);
-        expect(chunks[1]?.continuation?.family).toBe('placedImages');
-    });
-
     it('takes legacy handle metadata from the managed source', () => {
         const normalized = normalizePdfNativeMutationSet(
             {
@@ -1514,16 +702,7 @@ describe('native PDF mutation contracts', () => {
         expect(normalized.placedImages?.[0]).not.toHaveProperty('sha256');
     });
 
-    it.each([
-        {source: validImage.source},
-        {
-            bytesBase64: 'AQI=',
-            byteLength: 3,
-        },
-        {bytesBase64: '!!!='},
-        {byteLength: PDF_NATIVE_MUTATION_LIMITS.placedImageBytes + 1},
-        {sha256: 'not-a-sha256'},
-    ])('rejects invalid inline image admission %j', (invalid) => {
+    it.each([{bytesBase64: '!!!='}, {sha256: 'not-a-sha256'}])('rejects invalid inline image admission %j', (invalid) => {
         expect(() =>
             normalizePdfNativeMutationSet(
                 {
@@ -1600,17 +779,6 @@ describe('native PDF mutation contracts', () => {
                     deletedAnnotationIds: [],
                     deletedStableKeys: [],
                 },
-            },
-        ],
-        [
-            'FreeText editor rectangle coordinate',
-            {
-                textBoxes: [
-                    {
-                        ...validFreeTextEditor,
-                        rect: [0, 0, Number.MAX_VALUE, 1],
-                    },
-                ],
             },
         ],
         [

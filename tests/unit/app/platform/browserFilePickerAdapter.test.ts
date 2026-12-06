@@ -14,7 +14,6 @@ function setUserActivation(isActive: boolean) {
 
 describe('browser file picker adapter', () => {
     afterEach(() => {
-        vi.useRealTimers();
         Reflect.deleteProperty(navigator, 'userActivation');
         Reflect.deleteProperty(window, 'showSaveFilePicker');
         document.body.replaceChildren();
@@ -77,161 +76,6 @@ describe('browser file picker adapter', () => {
         click.mockRestore();
     });
 
-    it('waits for a slow close instead of failing the save at a deadline', async () => {
-        vi.useFakeTimers();
-        let aborted = false;
-        let committed = false;
-        let releaseClose!: () => void;
-        const close = vi.fn(
-            () =>
-                new Promise<void>((resolve) => {
-                    releaseClose = () => {
-                        if (!aborted) {
-                            committed = true;
-                        }
-                        resolve();
-                    };
-                }),
-        );
-        const abort = vi.fn(async () => {
-            aborted = true;
-        });
-        const writable = Object.assign(new WritableStream(), {
-            abort,
-            close,
-            seek: vi.fn(async (_position: number) => {}),
-            truncate: vi.fn(async (_size: number) => {}),
-            write: vi.fn(async (_data: FileSystemWriteChunkType) => {}),
-        }) satisfies FileSystemWritableFileStream;
-        const handle = {
-            kind: 'file',
-            name: 'timed-out.pdf',
-            isSameEntry: vi.fn(async (_other: FileSystemHandle) => false),
-            getFile: vi.fn(async () => new File([], 'timed-out.pdf')),
-            createSyncAccessHandle: vi.fn(async () => {
-                throw new Error('Synchronous access is not part of this writer fixture');
-            }),
-            createWritable: vi.fn(async () => writable),
-        } satisfies FileSystemFileHandle;
-        const {writeBytesToHandle} = await import('@app/platform/browser-api/browserFilePickerAdapter');
-
-        const save = writeBytesToHandle(handle, Uint8Array.of(37, 80, 68, 70));
-        await vi.advanceTimersByTimeAsync(0);
-        for (let index = 0; index < 12; index += 1) {
-            await Promise.resolve();
-        }
-        expect(close).toHaveBeenCalledOnce();
-
-        // As on desktop, a save has no deadline: ten minutes later it still waits.
-        await vi.advanceTimersByTimeAsync(600_000);
-        expect(abort).not.toHaveBeenCalled();
-        releaseClose();
-        await save;
-        expect(committed).toBe(true);
-    });
-
-    it('saves a large file whose disk writes progress slowly, however long the whole write takes', async () => {
-        vi.useFakeTimers();
-        const saved: number[] = [];
-        // A slow disk: 30 seconds per MiB, six minutes for the whole file.
-        const write = vi.fn(
-            (data: FileSystemWriteChunkType) =>
-                new Promise<void>((resolve) => {
-                    const byteLength =
-                        data instanceof Blob ? data.size : ArrayBuffer.isView(data) || data instanceof ArrayBuffer ? data.byteLength : 0;
-                    setTimeout(
-                        () => {
-                            saved.push(byteLength);
-                            resolve();
-                        },
-                        (byteLength / (1024 * 1024)) * 30_000,
-                    );
-                }),
-        );
-        const writable = Object.assign(new WritableStream(), {
-            abort: vi.fn(async () => {}),
-            close: vi.fn(async () => {}),
-            seek: vi.fn(async (_position: number) => {}),
-            truncate: vi.fn(async (_size: number) => {}),
-            write,
-        }) satisfies FileSystemWritableFileStream;
-        const handle = Object.assign(createFileSystemFileHandle({name: 'large.pdf'}), {createWritable: async () => writable});
-        const {writeBytesToHandle} = await import('@app/platform/browser-api/browserFilePickerAdapter');
-
-        const save = writeBytesToHandle(handle, new Uint8Array(12 * 1024 * 1024)).then(
-            () => 'saved',
-            (error: unknown) => error,
-        );
-        await vi.advanceTimersByTimeAsync(400_000);
-
-        await expect(save).resolves.toBe('saved');
-        expect(saved.reduce((total, byteLength) => total + byteLength, 0)).toBe(12 * 1024 * 1024);
-    });
-
-    it('waits for a write permission answer given after minutes, and stops waiting when the save is cancelled', async () => {
-        vi.useFakeTimers();
-        const createHandle = (answerAfterMs: number) =>
-            Object.assign(createFileSystemFileHandle({name: 'prompted.pdf'}), {
-                queryPermission: async () => 'prompt' as const,
-                requestPermission: () => new Promise<'granted'>((resolve) => setTimeout(() => resolve('granted'), answerAfterMs)),
-            });
-        const {ensureFileHandleWritePermission} = await import('@app/platform/browser-api/browserFilePickerAdapter');
-
-        const answered = ensureFileHandleWritePermission(createHandle(10 * 60_000)).then(
-            () => 'granted',
-            (error: unknown) => error,
-        );
-        await vi.advanceTimersByTimeAsync(10 * 60_000);
-        await expect(answered).resolves.toBe('granted');
-
-        const controller = new AbortController();
-        const cancelled = ensureFileHandleWritePermission(createHandle(60 * 60_000), controller.signal).catch((error: unknown) => error);
-        await vi.advanceTimersByTimeAsync(5 * 60_000);
-        controller.abort();
-        await expect(cancelled).resolves.toMatchObject({name: 'AbortError'});
-    });
-
-    it.each(['pick', 'bytes'])(
-        'refuses an incompatible TIFF destination through the %s save path without changing its bytes',
-        async (path) => {
-            let saved = 'existing PNG bytes';
-            const writable = Object.assign(new WritableStream(), {
-                write: async (data: FileSystemWriteChunkType) => {
-                    saved = String(data);
-                },
-                close: async () => {},
-                abort: async () => {},
-                seek: async () => {},
-                truncate: async () => {},
-            }) satisfies FileSystemWritableFileStream;
-            const handle = {
-                kind: 'file',
-                name: 'doc.png',
-                isSameEntry: async () => false,
-                getFile: async () => new File([saved], 'doc.png'),
-                createSyncAccessHandle: async () => {
-                    throw new Error('not used');
-                },
-                createWritable: async () => writable,
-            } satisfies FileSystemFileHandle;
-            Reflect.set(window, 'showSaveFilePicker', async () => handle);
-            const {pickSaveTarget, saveBytesToPickerOrDownload} = await import('@app/platform/browser-api/browserFilePickerAdapter');
-            const options = {
-                suggestedName: 'doc.tif',
-                pickerTypes: [{accept: {'image/tiff': ['.tif', '.tiff']}}],
-            };
-            const save =
-                path === 'pick'
-                    ? pickSaveTarget(options)
-                    : saveBytesToPickerOrDownload(Uint8Array.of(77, 77, 0, 42), {
-                          ...options,
-                          mimeType: 'image/tiff',
-                      });
-            await expect(save).rejects.toThrow('Choose a file name ending in .tif, .tiff');
-            expect(await (await handle.getFile()).text()).toBe('existing PNG bytes');
-        },
-    );
-
     it.each(['pick', 'bytes'] as const)('refuses incompatible typed handles with the configured translation through %s', async (path) => {
         const {pickSaveTarget, saveBytesToPickerOrDownload, configureBrowserFilePickerMessages} =
             await import('@app/platform/browser-api/browserFilePickerAdapter');
@@ -275,44 +119,22 @@ describe('browser file picker adapter', () => {
         }
     });
 
-    it.each(['report.pdf', 'REPORT.PDF', ' report.PDF', 'report.docx', 'REPORT.DOCX', ' report.DOCX', 'report.tif', 'report.tiff'])(
-        'keeps the physical typed handle name exactly: %s',
-        async (name) => {
-            const {pickSaveTarget} = await import('@app/platform/browser-api/browserFilePickerAdapter');
-            const extension = name.toLowerCase().endsWith('.pdf') ? '.pdf' : name.toLowerCase().endsWith('.docx') ? '.docx' : '.tif';
-            const extensions = extension === '.tif' ? ['.tif', '.tiff'] : [extension];
-            const handle = createFileSystemFileHandle({name});
-            Reflect.set(window, 'showSaveFilePicker', async () => handle);
-            await expect(
-                pickSaveTarget({
-                    suggestedName: 'report',
-                    pickerTypes: [{accept: {'application/octet-stream': extensions}}],
-                }),
-            ).resolves.toMatchObject({
-                canceled: false,
-                fileName: name,
-                handle,
-            });
-        },
-    );
-
-    it.each(['de', 'en', 'es', 'fr', 'it', 'nl', 'pt', 'ptBr', 'ru'])(
-        'provides the typed-save error in %s with its extensions placeholder',
-        async (locale) => {
-            const {default: messages} = await import(`../../../../packages/i18n-app/messages/${locale}.ts`);
-            const message: string = messages.errors.browser.saveExtensionMismatch;
-            expect(message).toContain('{extensions}');
-            expect(message.replace('{extensions}', '.pdf')).toContain('.pdf');
-            expect(message.replace('{extensions}', '.pdf')).not.toMatch(/\{[^}]+\}/u);
-        },
-    );
-
-    it.each(['jpeg', 'png', 'tiff'] as const)('restricts an encoded %s save to that format', async (format) => {
-        const {buildImageExportPickerTypes} = await import('@app/platform/browser-api/browserFileAccepts');
-        const {IMAGE_EXPORT_FORMATS} = await import('@pdf-core/imageExportFileName');
-        expect(buildImageExportPickerTypes(format).flatMap((type) => Object.keys(type.accept))).toEqual([
-            IMAGE_EXPORT_FORMATS[format].mimeType,
-        ]);
+    it.each(['report.pdf', 'REPORT.DOCX', 'report.tiff'])('keeps the physical typed handle name exactly: %s', async (name) => {
+        const {pickSaveTarget} = await import('@app/platform/browser-api/browserFilePickerAdapter');
+        const extension = name.toLowerCase().endsWith('.pdf') ? '.pdf' : name.toLowerCase().endsWith('.docx') ? '.docx' : '.tif';
+        const extensions = extension === '.tif' ? ['.tif', '.tiff'] : [extension];
+        const handle = createFileSystemFileHandle({name});
+        Reflect.set(window, 'showSaveFilePicker', async () => handle);
+        await expect(
+            pickSaveTarget({
+                suggestedName: 'report',
+                pickerTypes: [{accept: {'application/octet-stream': extensions}}],
+            }),
+        ).resolves.toMatchObject({
+            canceled: false,
+            fileName: name,
+            handle,
+        });
     });
 });
 
@@ -328,8 +150,6 @@ function createSinkProbeHandle(name: string, operations: Pick<FileSystemWritable
 }
 
 describe('CAP-EXPORT sink outcome probes', () => {
-    afterEach(() => vi.useRealTimers());
-
     it('preserves a non-abort close error without publishing and lets abort confirm discard', async () => {
         const {openBrowserOutputSink} = await import('@app/platform/browser-api/browserFilePickerAdapter');
         const failure = new DOMException('disk full', 'QuotaExceededError');

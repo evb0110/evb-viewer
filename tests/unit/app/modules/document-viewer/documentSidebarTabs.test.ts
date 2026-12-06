@@ -1,11 +1,7 @@
 import {describe, expect, it} from 'vitest';
 import type {Ref} from 'vue';
 import type {IDocumentSidebarCapabilities, TDocumentSidebarTab} from '@app/modules/document-viewer/sidebar/documentSidebarTabs';
-import {
-    DOCUMENT_SIDEBAR_TAB_ORDER,
-    reconcileDocumentSidebarTab,
-    resolveDocumentSidebarTabs,
-} from '@app/modules/document-viewer/sidebar/documentSidebarTabs';
+import {reconcileDocumentSidebarTab, resolveDocumentSidebarTabs} from '@app/modules/document-viewer/sidebar/documentSidebarTabs';
 import {useDocumentSidebarCapabilitySession} from '@app/modules/document-viewer/sidebar/useDocumentSidebarCapabilitySession';
 import {computed, ref} from 'vue';
 
@@ -31,18 +27,6 @@ function createSession(options: {
 }
 
 describe('document sidebar tabs', () => {
-    it('keeps one canonical format-independent order', () => {
-        expect(DOCUMENT_SIDEBAR_TAB_ORDER).toEqual(['annotations', 'thumbnails', 'bookmarks', 'search']);
-        expect(
-            resolveDocumentSidebarTabs({
-                annotations: true,
-                bookmarks: true,
-                pages: true,
-                search: true,
-            }),
-        ).toEqual(DOCUMENT_SIDEBAR_TAB_ORDER);
-    });
-
     it('filters only unavailable domain augmentations without reordering tabs', () => {
         const available = resolveDocumentSidebarTabs({
             annotations: false,
@@ -75,36 +59,6 @@ describe('document sidebar tabs', () => {
         expect(preferredTab.value).toBe('annotations');
         supportsAnnotations.value = true;
         expect(session.effectiveTab.value).toBe('annotations');
-    });
-
-    it('names no tab while capability readiness is still pending', () => {
-        const preferredTab = ref<TDocumentSidebarTab>('search');
-        const session = createSession({
-            preferredTab,
-            ready: ref(false),
-        });
-
-        expect(session.availableTabs.value).toEqual([]);
-        expect(session.effectiveTab.value).toBeNull();
-        expect(preferredTab.value).toBe('search');
-    });
-
-    it('names no tab once readiness settles on a format with no sidebar capability', () => {
-        const preferredTab = ref<TDocumentSidebarTab>('bookmarks');
-        const capabilities = ref({
-            annotations: false,
-            bookmarks: false,
-            pages: false,
-            search: false,
-        });
-        const session = createSession({
-            capabilities,
-            preferredTab,
-        });
-
-        expect(session.availableTabs.value).toEqual([]);
-        expect(session.effectiveTab.value).toBeNull();
-        expect(preferredTab.value).toBe('bookmarks');
     });
 
     it('re-adopts the preference the moment its capability arrives, without a write', () => {

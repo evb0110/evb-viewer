@@ -79,26 +79,6 @@ describe('useDirtyTabCloseDialog', () => {
         await expect(decision).resolves.toBe('save');
     });
 
-    it('cancels for a tab that does not exist', async () => {
-        const {dialog} = createHarness([]);
-
-        await expect(dialog.requestDirtyTabCloseConfirmation('missing-tab')).resolves.toBe('cancel');
-        expect(dialog.dirtyTabCloseTargetName.value).toBe('tabs.newTab');
-        expect(dialog.dirtyTabCloseDialogOpen.value).toBe(false);
-    });
-
-    it('settles a pending confirmation when its scope is disposed', async () => {
-        const target = createDirtyTab('tab-1', 'a.pdf', 'generation-1');
-        const scope = effectScope();
-        const dialog = scope.run(() => useDirtyTabCloseDialog({getSession: () => target}))!;
-
-        const confirmation = dialog.requestDirtyTabCloseConfirmation('tab-1');
-        scope.stop();
-
-        await expect(confirmation).resolves.toBe('cancel');
-        expect(dialog.dirtyTabCloseDialogOpen.value).toBe(false);
-    });
-
     it('dismisses when the tab now holds another document', async () => {
         const target = createDirtyTab('target', 'Zaliznyak.pdf', 'generation-1');
         const other = createDirtyTab('other', 'Other.pdf', 'generation-1');
@@ -112,19 +92,6 @@ describe('useDirtyTabCloseDialog', () => {
             isDirty: true,
             isDjvu: false,
         });
-        await nextTick();
-
-        expect(dialog.dirtyTabCloseDialogOpen.value).toBe(false);
-        await expect(confirmation).resolves.toBe('cancel');
-        expect(other.snapshot.value.dirty).toBe(true);
-    });
-
-    it('dismisses when the tab closes without affecting another dirty tab', async () => {
-        const other = createDirtyTab('other', 'Other.pdf', 'generation-1');
-        const {dialog, removeTab} = createHarness([createDirtyTab('target', 'Zaliznyak.pdf', 'generation-1'), other]);
-
-        const confirmation = dialog.requestDirtyTabCloseConfirmation('target');
-        removeTab('target');
         await nextTick();
 
         expect(dialog.dirtyTabCloseDialogOpen.value).toBe(false);

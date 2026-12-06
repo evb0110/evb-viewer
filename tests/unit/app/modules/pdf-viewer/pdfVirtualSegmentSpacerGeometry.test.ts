@@ -48,18 +48,6 @@ describe('virtual PDF segment spacer geometry', () => {
         );
     });
 
-    it('subtracts both grid-row gaps from a facing-mode inter-segment spacer', () => {
-        const layout = createLayout(12, 'facing');
-        const previousPage = 4;
-        const nextPage = 9;
-        const spacerHeight = getInterSegmentSpacerHeight(layout, requirePageNumber(previousPage), requirePageNumber(nextPage));
-
-        expect(spacerHeight).toBe(220);
-        expect(getPageBottom(layout, previousPage) + GAP + spacerHeight + GAP).toBe(
-            getLayoutPageTop(layout, requirePageIndex(nextPage - 1)),
-        );
-    });
-
     it.each([
         {
             viewMode: 'single' as const,

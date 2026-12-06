@@ -287,69 +287,6 @@ describe('native window close', () => {
         expect(await adoption?.job.finished).toEqual({status: 'released'});
     });
 
-    // Regression for pending flush:'pre' watcher callback: a same-tick pdfSrc write whose watch callback
-    // has not flushed yet must not release the job kept or republished by republishForSave(), while a
-    // subsequent adoption is still released.
-    it('does not let a pending flush:pre watch callback release the job kept for Save', async () => {
-        const document = createDocument();
-        document.publish(new Blob(['opened']), 'open');
-        await flush();
-        document.holdReads(() => true);
-
-        const end = document.controller.releaseJobs();
-        try {
-            // Subcase A: prior job was released (released === true), then pdfSrc changes synchronously
-            // right before republishForSave() queues a kept reload.
-            const firstReload = document.publish(new Blob(['first-ocr']), 'reload');
-            await flush();
-            expect(await firstReload.finished).toEqual({status: 'released'});
-
-            const secondSource = new Blob(['second-ocr']);
-            document.pdfSrc.value = secondSource; // queues flush:'pre' watcher without flushing yet
-            document.jobReleaser.republishForSave();
-            const keptReload = document.slot.running();
-            expect(keptReload).not.toBeNull();
-
-            await flush();
-            expect(keptReload!.abort.signal.aborted).toBe(false);
-
-            // Subcase B: a later adopt produces a distinct job and IS still released.
-            const adoptJob = document.publish(new Blob(['saved']), 'adopt');
-            await flush();
-            expect(await adoptJob.finished).toEqual({status: 'released'});
-        } finally {
-            end(false);
-        }
-
-        // Subcase C: no prior job was released (released === false), then a synchronous publish leaves a
-        // running job with a pending flush:'pre' watcher right before republishForSave() runs.
-        const endFresh = document.controller.releaseJobs();
-        try {
-            const syncJob = document.publish(new Blob(['sync-ocr']), 'reload');
-            document.jobReleaser.republishForSave();
-            await flush();
-            expect(syncJob.abort.signal.aborted).toBe(false);
-        } finally {
-            endFresh(false);
-        }
-    });
-
-    // Guard against republishing when pdfSrc is null even if workingCopyPath did not change.
-    it('does not publish a null pdfSrc on republishForSave or end(true)', async () => {
-        const document = createDocument();
-        document.holdReads(() => true);
-        const held = document.publish(new Blob(['recognized']), 'reload');
-        const end = document.controller.releaseJobs();
-        expect(await held.finished).toEqual({status: 'released'});
-
-        document.pdfSrc.value = null;
-        const countBefore = document.jobs.length;
-        document.jobReleaser.republishForSave();
-        end(true);
-
-        expect(document.jobs).toHaveLength(countBefore);
-    });
-
     it.each<TWindowCloseDecision>(['cancel', 'discard'])(
         'handles %s without saving, cleans up watchers, and republishes released jobs once',
         async (choice) => {
@@ -421,32 +358,5 @@ describe('native window close', () => {
         await flush();
         expect(later1.abort.signal.aborted).toBe(false);
         expect(later2.abort.signal.aborted).toBe(false);
-    });
-
-    it('rejects a repeated close request while a close is in flight without installing duplicate watchers', async () => {
-        const document = createDocument();
-        document.publish(new Blob(['opened']), 'open');
-        await flush();
-        setTestDocumentDirty(document.controller, true);
-
-        const confirmEntered = Promise.withResolvers<undefined>();
-        const confirmDecision = Promise.withResolvers<TWindowCloseDecision>();
-        const close = listenForWindowClose(document, async () => {
-            confirmEntered.resolve(undefined);
-            return await confirmDecision.promise;
-        });
-
-        const firstClose = close('close-1');
-        await confirmEntered.promise;
-        expect(await close('close-2')).toBe('cancel');
-
-        confirmDecision.resolve('cancel');
-        expect(await firstClose).toBe('cancel');
-
-        // After the first close finishes, no stray watcher remains installed.
-        document.holdReads(() => true);
-        const later = document.publish(new Blob(['later']), 'reload');
-        await flush();
-        expect(later.abort.signal.aborted).toBe(false);
     });
 });

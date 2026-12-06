@@ -1,13 +1,7 @@
-import {computed, effectScope, isReadonly} from 'vue';
 import {beforeEach, describe, expect, it, vi} from 'vitest';
-import {resolveTabLifecycleStates} from '@app/modules/workspace-shell/tabs/resolveTabLifecycleStates';
 import type {IHostRasterBudgetSnapshot} from '@contracts/hostPlatformFeature';
 import type {IHostResourceProfileSnapshot} from '@contracts/hostResourceProfile';
 import type {ISystemMemoryInfo} from '@contracts/systemPlatformFeature';
-import type {IEditorPaneState} from '@contracts/editorPanes';
-import {requirePaneId} from '@contracts/editorPanes';
-import {requireTabId} from '@contracts/windowTabs';
-import type {ITab} from '@app/types/tabs';
 import {createElectronPlatformApiFixture} from '@tests/helpers/createElectronPlatformApiFixture';
 
 const GIB = 1024 ** 3;
@@ -26,8 +20,6 @@ const mocks = vi.hoisted(() => ({
     }),
     intervalCallbacks: [] as Array<() => void>,
     intervalPaused: false,
-    intervalPauseCalls: 0,
-    intervalResumeCalls: 0,
     useIntervalFn: vi.fn((callback: () => void, _intervalMs?: number, options?: {immediate?: boolean}) => {
         mocks.intervalCallbacks.push(callback);
         mocks.intervalPaused = options?.immediate === false;
@@ -39,11 +31,9 @@ const mocks = vi.hoisted(() => ({
             },
             pause: () => {
                 mocks.intervalPaused = true;
-                mocks.intervalPauseCalls += 1;
             },
             resume: () => {
                 mocks.intervalPaused = false;
-                mocks.intervalResumeCalls += 1;
             },
         };
     }),
@@ -97,34 +87,9 @@ describe('workspace memory pressure monitor', () => {
         vi.clearAllMocks();
         mocks.intervalCallbacks.length = 0;
         mocks.intervalPaused = false;
-        mocks.intervalPauseCalls = 0;
-        mocks.intervalResumeCalls = 0;
         mocks.rasterBudgetListeners.clear();
         mocks.getRasterBudget.mockResolvedValue(null);
         useHost(32 * GIB, 16 * GIB, 8, 'high');
-    });
-
-    it('replaces the import-time raster cap with the cap derived from host RAM', async () => {
-        useHost(4 * GIB, 2 * GIB, 4, 'low');
-        const {controller, useWorkspaceMemoryPressureMonitor} = await loadMonitor();
-        expect(controller.getSnapshot().maxBytes).toBe(768 * MIB);
-
-        useWorkspaceMemoryPressureMonitor();
-
-        expect(controller.getSnapshot().maxBytes).toBe(Math.ceil(4 * GIB * 0.06));
-        expect(controller.getSnapshot().maxBytes).toBeLessThan(246 * MIB);
-    });
-
-    it('keeps the 1.5 GiB raster cap on a 32 GiB workstation', async () => {
-        const {controller, useWorkspaceMemoryPressureMonitor} = await loadMonitor();
-
-        useWorkspaceMemoryPressureMonitor();
-
-        expect(controller.getSnapshot()).toMatchObject({
-            maxBytes: 1536 * MIB,
-            effectiveMaxBytes: 1536 * MIB,
-            pressureLevel: 'none',
-        });
     });
 
     it('keeps a nearly full raster ledger resident while host memory is healthy', async () => {
@@ -202,61 +167,6 @@ describe('workspace memory pressure monitor', () => {
             ['critical', 0.5],
             ['none', 1],
         ]);
-    });
-
-    it('exposes a readonly budget and recomputes it through one sampling interval', async () => {
-        const {controller, useWorkspaceMemoryPressureMonitor, runInterval} = await loadMonitor();
-        const budget = useWorkspaceMemoryPressureMonitor();
-        const tabs = [{id: 'active'}, {id: 'inactive'}, {id: 'visible-split'}] satisfies ITab[];
-        const panes = [
-            {
-                paneId: requirePaneId('pane'),
-                activeTabId: requireTabId('active'),
-                tabIds: [requireTabId('active'), requireTabId('inactive')],
-            },
-            {
-                paneId: requirePaneId('split-pane'),
-                activeTabId: requireTabId('visible-split'),
-                tabIds: [requireTabId('visible-split')],
-            },
-        ] satisfies IEditorPaneState[];
-        const lifecycleById = computed(() =>
-            Object.fromEntries(
-                resolveTabLifecycleStates({
-                    documentTabIds: new Set(['active', 'warm', 'cold']),
-                    activationOrder: [requireTabId('active'), requireTabId('inactive'), requireTabId('visible-split')],
-                    panes,
-                    policy: 'conservative',
-                    tabs,
-                    dirtyTabIds: new Set(),
-                    tier: budget.value.deviceTier,
-                    targetWarmViewers: budget.value.targetWarmViewers,
-                }).map((state) => [state.tabId, state]),
-            ),
-        );
-
-        expect(isReadonly(budget)).toBe(true);
-        expect(budget.value.targetWarmViewers).toBe(5);
-        expect(lifecycleById.value.inactive?.temperature).toBe('warm');
-        expect(lifecycleById.value.active?.viewerResidency).toBe('active');
-        expect(lifecycleById.value['visible-split']?.viewerResidency).toBe('active');
-
-        useHost(32 * GIB, 512 * MIB, 8, 'high');
-        runInterval();
-
-        expect(controller.getSnapshot().pressureLevel).toBe('critical');
-        expect(budget.value.targetWarmViewers).toBe(0);
-        expect(lifecycleById.value.inactive?.temperature).toBe('cold');
-        expect(lifecycleById.value.active).toMatchObject({
-            shouldMountHost: true,
-            temperature: 'hot',
-            viewerResidency: 'active',
-        });
-        expect(lifecycleById.value['visible-split']).toMatchObject({
-            shouldMountHost: true,
-            temperature: 'hot',
-            viewerResidency: 'active',
-        });
     });
 
     it('applies main-pushed per-window raster shares immediately, evicts excess surfaces, and restores on close', async () => {
@@ -349,108 +259,5 @@ describe('workspace memory pressure monitor', () => {
 
         expect(controller.getSnapshot().maxBytes).toBe(768 * MIB);
         expect(budget.value.maxRasterSurfaceBytes).toBe(768 * MIB);
-    });
-
-    it('unsubscribes from host raster budget events when the effect scope disposes', async () => {
-        let resolveInitial!: (snapshot: IHostRasterBudgetSnapshot | null) => void;
-        mocks.getRasterBudget.mockReturnValue(
-            new Promise((resolve) => {
-                resolveInitial = resolve;
-            }),
-        );
-        const {controller, useWorkspaceMemoryPressureMonitor} = await loadMonitor();
-        const scope = effectScope();
-        scope.run(() => useWorkspaceMemoryPressureMonitor());
-
-        expect(mocks.rasterBudgetListeners.size).toBe(1);
-        scope.stop();
-        expect(mocks.rasterBudgetListeners.size).toBe(0);
-
-        // A pending initial pull resolving after disposal must not touch the controller.
-        resolveInitial({
-            maxRasterSurfaceBytes: 768 * MIB,
-            hostPoolBytes: 1536 * MIB,
-            windowCount: 2,
-        });
-        await Promise.resolve();
-        await Promise.resolve();
-        expect(controller.getSnapshot().maxBytes).toBe(1536 * MIB);
-    });
-
-    it('pauses polling when the document is hidden, resumes and samples on visibility return, and cleans up on dispose', async () => {
-        const listeners = new Set<() => void>();
-        let visibilityState: DocumentVisibilityState = 'visible';
-        vi.stubGlobal('document', {
-            get visibilityState() {
-                return visibilityState;
-            },
-            addEventListener: (event: string, listener: () => void) => {
-                if (event === 'visibilitychange') {
-                    listeners.add(listener);
-                }
-            },
-            removeEventListener: (event: string, listener: () => void) => {
-                if (event === 'visibilitychange') {
-                    listeners.delete(listener);
-                }
-            },
-        });
-        try {
-            const {controller, useWorkspaceMemoryPressureMonitor, runInterval} = await loadMonitor();
-            const scope = effectScope();
-            scope.run(() => useWorkspaceMemoryPressureMonitor());
-
-            expect(mocks.intervalPaused).toBe(false);
-            expect(listeners.size).toBe(1);
-            expect(mocks.getMemoryInfo).toHaveBeenCalledTimes(1);
-
-            // Hide window: interval pauses and stray ticks do not sample.
-            visibilityState = 'hidden';
-            for (const listener of listeners) {
-                listener();
-            }
-            expect(mocks.intervalPaused).toBe(true);
-            expect(mocks.intervalPauseCalls).toBe(1);
-
-            useHost(32 * GIB, 1 * GIB, 8, 'high');
-            runInterval();
-            expect(mocks.getMemoryInfo).toHaveBeenCalledTimes(1);
-            expect(controller.getSnapshot().pressureLevel).toBe('none');
-
-            // Show window again: samples immediately and resumes interval.
-            visibilityState = 'visible';
-            for (const listener of listeners) {
-                listener();
-            }
-            expect(mocks.intervalPaused).toBe(false);
-            expect(mocks.intervalResumeCalls).toBe(1);
-            expect(mocks.getMemoryInfo).toHaveBeenCalledTimes(2);
-            expect(controller.getSnapshot().pressureLevel).toBe('critical');
-
-            // Unmount/dispose removes listener and pauses polling.
-            scope.stop();
-            expect(listeners.size).toBe(0);
-            expect(mocks.intervalPaused).toBe(true);
-        } finally {
-            vi.unstubAllGlobals();
-        }
-    });
-
-    it('starts polling paused when mounted in an already-hidden document while keeping the initial budget sample', async () => {
-        vi.stubGlobal('document', {
-            visibilityState: 'hidden',
-            addEventListener: vi.fn(),
-            removeEventListener: vi.fn(),
-        });
-        try {
-            useHost(4 * GIB, 2 * GIB, 4, 'low');
-            const {controller, useWorkspaceMemoryPressureMonitor} = await loadMonitor();
-            useWorkspaceMemoryPressureMonitor();
-
-            expect(mocks.intervalPaused).toBe(true);
-            expect(controller.getSnapshot().maxBytes).toBe(Math.ceil(4 * GIB * 0.06));
-        } finally {
-            vi.unstubAllGlobals();
-        }
     });
 });

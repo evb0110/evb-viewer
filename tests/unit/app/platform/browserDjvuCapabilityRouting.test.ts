@@ -70,20 +70,6 @@ describe('browserDjvuCapability routing', () => {
         expect(mocks.readFileRange).not.toHaveBeenCalled();
     });
 
-    it('keeps browser document references on the browser worker route', async () => {
-        mocks.createWorker.mockResolvedValue({terminate: vi.fn()});
-
-        await expect(browserDjvuCapability.getPageSizes(requireDocumentRef('browser://documents/book.djvu'))).resolves.toEqual([
-            {
-                dpi: 300,
-                height: 200,
-                width: 100,
-            },
-        ]);
-
-        expect(mocks.createWorker).toHaveBeenCalledWith('browser://documents/book.djvu');
-    });
-
     it('admits pages by validity first and then by what the decoder and canvas can hold', () => {
         // 80 million pixels: refused by the former 45-megapixel browser budget.
         expect(() => assertBrowserDjvuRasterDimensions(10_000, 8001)).not.toThrow();

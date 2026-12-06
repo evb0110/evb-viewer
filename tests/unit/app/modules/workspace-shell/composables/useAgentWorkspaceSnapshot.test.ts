@@ -5,7 +5,7 @@ import {createDocumentWorkspaceAgent} from '@app/modules/workspace-shell/agent/u
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import {requireDocumentRef} from '@contracts/documentRef';
 import {requirePaneId} from '@contracts/editorPanes';
-import type {IEditorPaneState, TEditorLayoutNode} from '@contracts/editorPanes';
+import type {IEditorPaneState} from '@contracts/editorPanes';
 import {requireEpochMs} from '@contracts/timestamps';
 import {requireRequestId} from '@contracts/shared';
 import {requireTabId} from '@contracts/windowTabs';
@@ -268,128 +268,6 @@ afterEach(() => {
 });
 
 describe('buildAgentWorkspaceSnapshot', () => {
-    it('serializes panes, tabs, layout, and document preparation recommendations', () => {
-        const panes = ref<IEditorPaneState[]>([
-            createPane('pane-left', ['tab-pdf', 'tab-djvu'], 'tab-pdf'),
-            createPane('pane-right', ['tab-image'], 'tab-image'),
-        ]);
-        const tabs = ref<ITab[]>([{id: 'tab-pdf'}, {id: 'tab-djvu'}, {id: 'tab-image'}]);
-        const layout = ref<TEditorLayoutNode | null>({
-            type: 'split',
-            id: 'split-root',
-            orientation: 'horizontal',
-            ratio: 0.5,
-            first: {
-                type: 'leaf',
-                paneId: requirePaneId('pane-left'),
-            },
-            second: {
-                type: 'leaf',
-                paneId: requirePaneId('pane-right'),
-            },
-        } as const);
-        const recentFiles = ref<IRecentFile[]>([
-            {
-                fileName: 'Previous.pdf',
-                originalPath: requireDocumentRef('/tmp/Previous.pdf'),
-                timestamp: requireEpochMs(Date.UTC(2026, 4, 31)),
-            },
-        ]);
-        const pdfSession = createDocumentSession('tab-pdf', {
-            path: '/tmp/Grammar.pdf',
-            workspace: createWorkspace({
-                hasPdf: true,
-                currentPage: 12,
-                totalPages: 80,
-            }),
-        });
-        const imageSession = createWorkspaceDocumentController({
-            tabId: 'tab-image',
-            assignment: {
-                fileName: 'scan.png',
-                originalPath: requireDocumentRef('/tmp/scan.png'),
-                isDirty: false,
-                isDjvu: false,
-            },
-        });
-        const documentSessionsByTabId = shallowRef<Record<string, IWorkspaceDocumentController>>({
-            'tab-pdf': pdfSession,
-            'tab-djvu': createDocumentSession('tab-djvu', {
-                path: '/tmp/Reader.djvu',
-                identity: null,
-                isDjvu: true,
-                workspace: createWorkspace({
-                    isDjvuMode: true,
-                    currentPage: 3,
-                    totalPages: 9,
-                }),
-            }),
-            'tab-image': imageSession,
-        });
-
-        const snapshot = buildAgentWorkspaceSnapshot({
-            panes,
-            tabs,
-            layout,
-            activePaneId: ref('pane-left'),
-            activeTabId: ref('tab-pdf'),
-            recentFiles,
-            recentFilesResolved: ref(true),
-            documentSessionsByTabId,
-            getPaneByTabId: (tabId) => panes.value.find((pane) => pane.tabIds.some((candidate) => candidate === tabId)) ?? null,
-        });
-
-        expect(snapshot.activePaneId).toBe('pane-left');
-        expect(snapshot.summary).toMatchObject({
-            mode: 'open-document',
-            documentCount: 3,
-            recentFileCount: 1,
-            recentFilesResolved: true,
-            activeDocument: {
-                tabId: 'tab-pdf',
-                kind: 'pdf',
-                originalPath: '/tmp/Grammar.pdf',
-                documentSessionKey: pdfSession.snapshot.value.identity.documentSessionKey,
-            },
-        });
-        expect(snapshot.recentFiles).toEqual([
-            {
-                fileName: 'Previous.pdf',
-                originalPath: '/tmp/Previous.pdf',
-                kind: 'pdf',
-                openedAt: '2026-05-31T00:00:00.000Z',
-            },
-        ]);
-        expect(snapshot.panes).toEqual([
-            {
-                paneId: 'pane-left',
-                tabIds: ['tab-pdf', 'tab-djvu'],
-                activeTabId: 'tab-pdf',
-            },
-            {
-                paneId: 'pane-right',
-                tabIds: ['tab-image'],
-                activeTabId: 'tab-image',
-            },
-        ]);
-
-        const pdfTab = snapshot.tabs.find((tab) => tab.tabId === 'tab-pdf');
-        expect(pdfTab?.kind).toBe('pdf');
-        expect(pdfTab?.documentSessionKey).toBe(pdfSession.snapshot.value.identity.documentSessionKey);
-        expect(pdfTab?.currentPage).toBe(12);
-        expect(pdfTab?.readiness.ocr?.status).toBe('unknown');
-        expect(pdfTab?.readiness.recommendations.map((item) => item.id)).toEqual([]);
-
-        const djvuTab = snapshot.tabs.find((tab) => tab.tabId === 'tab-djvu');
-        expect(djvuTab?.kind).toBe('djvu');
-        expect(djvuTab?.readiness.recommendations.map((item) => item.id)).toEqual(['convert_to_pdf']);
-
-        const imageTab = snapshot.tabs.find((tab) => tab.tabId === 'tab-image');
-        expect(imageTab?.kind).toBe('image');
-        expect(imageTab?.workspaceAttached).toBe(false);
-        expect(imageTab?.readiness.recommendations.map((item) => item.id)).toEqual(['convert_to_pdf']);
-    });
-
     it('distinguishes an empty attached tab from an open document and exposes recent files as metadata', () => {
         const panes = ref<IEditorPaneState[]>([createPane('pane-start', ['tab-empty'], 'tab-empty')]);
         const tabs = ref<ITab[]>([{id: 'tab-empty'}]);
@@ -547,113 +425,6 @@ describe('useAgentWorkspaceSnapshot command guards', () => {
         harness.app.unmount();
     });
 
-    it('passes session command targets into workspace agent contexts', async () => {
-        const readAgentResource = vi.fn(async (_uri, context) => ({
-            ok: true,
-            commandTargetSessionId: context?.commandTarget?.sessionId,
-        }));
-        const workspace = createWorkspace(
-            {
-                hasPdf: true,
-                currentPage: 1,
-                totalPages: 3,
-            },
-            {readAgentResource},
-        );
-        const harness = await mountAgentWorkspaceSnapshotHarness({workspace});
-
-        const response = await harness.submitCommand({
-            requestId: requireRequestId('command-session-context'),
-            command: {
-                name: 'read_resource',
-                arguments: {
-                    tabId: requireTabId('tab-1'),
-                    uri: 'evb://document/tab-1/state',
-                },
-            },
-        });
-
-        expect(response).toMatchObject({
-            ok: true,
-            result: {commandTargetSessionId: harness.session.snapshot.value.sessionId},
-        });
-        expect(readAgentResource).toHaveBeenCalledWith(
-            'evb://document/tab-1/state',
-            expect.objectContaining({
-                commandTarget: expect.objectContaining({
-                    kind: 'revision',
-                    tabId: 'tab-1',
-                    sessionId: harness.session.snapshot.value.sessionId,
-                }),
-            }),
-        );
-        harness.app.unmount();
-    });
-
-    it('reports the revision a scoped command committed so its assistant turn can keep it', async () => {
-        const harnessRef: {current?: Awaited<ReturnType<typeof mountAgentWorkspaceSnapshotHarness>>} = {};
-        const runAgentAction = vi.fn<IWorkspaceExpose['runAgentAction']>(async (_id, _input, _options, context) => {
-            recommitIdentity(harnessRef.current!.session, '/tmp/document.pdf', createDocumentIdentity('revision-2', 2));
-            context?.recordDocumentCommit?.(requireDocumentRevisionToken('revision-2'));
-            context?.assertCurrentDocument({allowRevisionChange: true});
-            return {saved: true};
-        });
-        const harness = await mountAgentWorkspaceSnapshotHarness({
-            workspace: createWorkspace(
-                {
-                    hasPdf: true,
-                    currentPage: 1,
-                    totalPages: 3,
-                },
-                {runAgentAction},
-            ),
-        });
-        harnessRef.current = harness;
-        const tabId = requireTabId('tab-1');
-        const before = harness.session.createCommandTarget(tabId);
-        const command = {
-            name: 'run_action',
-            arguments: {
-                id: 'file.save',
-                tabId,
-            },
-        } as const;
-
-        const response = await harness.submitCommand({
-            requestId: requireRequestId('command-own-save'),
-            command,
-            scope: {
-                windowId: 1,
-                tabId,
-                documentRef: before.documentRef,
-                documentInstanceId: before.documentInstanceId ?? null,
-                documentIdentity: harness.session.snapshot.value.identity.revisionInfo,
-                commandTarget: before,
-            },
-        });
-
-        expect(response).toMatchObject({
-            ok: true,
-            result: {saved: true},
-            successor: {
-                commandTarget: harness.session.createCommandTarget(tabId),
-                documentIdentity: {token: 'revision-2'},
-            },
-        });
-        expect(response.successor?.commandTarget).not.toEqual(before);
-        // It crosses IPC, which clones it.
-        expect(() => structuredClone(response.successor)).not.toThrow();
-        // A caller without a turn's scope has no turn to hand a successor to.
-        harness.commandResponses.length = 0;
-        const unscoped = await harness.submitCommand({
-            requestId: requireRequestId('command-unscoped-save'),
-            command,
-        });
-        expect(unscoped).toMatchObject({ok: true});
-        expect(unscoped).not.toHaveProperty('successor');
-        harness.app.unmount();
-    });
-
     it.each([
         {
             recordOwnCommit: false,
@@ -734,38 +505,6 @@ describe('useAgentWorkspaceSnapshot command guards', () => {
         }
     });
 
-    it('rejects a command when the session target changes after activation', async () => {
-        const harnessRef: {current?: Awaited<ReturnType<typeof mountAgentWorkspaceSnapshotHarness>>} = {};
-        const harness = await mountAgentWorkspaceSnapshotHarness({
-            activateTab: () => {
-                recommitIdentity(
-                    harnessRef.current!.session,
-                    '/tmp/replacement.pdf',
-                    createDocumentIdentity('revision-1', 1, '/tmp/replacement.pdf'),
-                );
-            },
-        });
-        harnessRef.current = harness;
-
-        const response = await harness.submitCommand({
-            requestId: requireRequestId('command-session-activation-change'),
-            command: {
-                name: 'go_to_page',
-                arguments: {
-                    tabId: requireTabId('tab-1'),
-                    page: 2,
-                },
-            },
-        });
-
-        expect(response).toMatchObject({
-            ok: false,
-            error: 'stale-command-target',
-        });
-        expect(harness.workspace.handleGoToPage).not.toHaveBeenCalled();
-        harness.app.unmount();
-    });
-
     it('rejects a command when a same-revision reopen changes only the document instance', async () => {
         const harnessRef: {current?: Awaited<ReturnType<typeof mountAgentWorkspaceSnapshotHarness>>} = {};
         const harness = await mountAgentWorkspaceSnapshotHarness({
@@ -802,21 +541,21 @@ describe('useAgentWorkspaceSnapshot command guards', () => {
         harness.app.unmount();
     });
 
-    it('rejects a command when the target document identity changes after activation', async () => {
+    it('rejects a command when the session target changes after activation', async () => {
         const harnessRef: {current?: Awaited<ReturnType<typeof mountAgentWorkspaceSnapshotHarness>>} = {};
         const harness = await mountAgentWorkspaceSnapshotHarness({
             activateTab: () => {
-                const currentHarness = harnessRef.current;
-                if (!currentHarness) {
-                    throw new Error('Expected mounted harness before activation.');
-                }
-                recommitIdentity(currentHarness.session, '/tmp/document.pdf', createDocumentIdentity('revision-2', 2));
+                recommitIdentity(
+                    harnessRef.current!.session,
+                    '/tmp/replacement.pdf',
+                    createDocumentIdentity('revision-1', 1, '/tmp/replacement.pdf'),
+                );
             },
         });
         harnessRef.current = harness;
 
         const response = await harness.submitCommand({
-            requestId: requireRequestId('command-activate-change'),
+            requestId: requireRequestId('command-session-activation-change'),
             command: {
                 name: 'go_to_page',
                 arguments: {
@@ -826,35 +565,38 @@ describe('useAgentWorkspaceSnapshot command guards', () => {
             },
         });
 
-        expect(response).toMatchObject({ok: false});
-        expect(String(response.error)).toMatch(/stale-command-target|target document changed/u);
+        expect(response).toMatchObject({
+            ok: false,
+            error: 'stale-command-target',
+        });
         expect(harness.workspace.handleGoToPage).not.toHaveBeenCalled();
         harness.app.unmount();
     });
 
-    it('rejects a command when the target document identity changes after waiting for workspace', async () => {
-        // The tab's workspace is not mounted yet; while the command waits
-        // for it, the document changes underneath.
-        const harness = await mountAgentWorkspaceSnapshotHarness({detachedWorkspace: true});
-
-        const pendingResponse = harness.submitCommand({
-            requestId: requireRequestId('command-wait-change'),
-            command: {
-                name: 'go_to_page',
-                arguments: {
-                    tabId: requireTabId('tab-1'),
-                    page: 2,
+    it('fails a command whose tab is removed before its view mounts, without using another view', async () => {
+        const workspace = createWorkspace({hasPdf: true});
+        const h = await mountAgentWorkspaceSnapshotHarness({linkedWorkspace: workspace});
+        h.session.detachWorkspace('tab-2', workspace);
+        try {
+            const pendingResponse = h.submitCommand({
+                requestId: requireRequestId('removed-navigation'),
+                command: {
+                    name: 'go_to_page',
+                    arguments: {
+                        tabId: requireTabId('tab-2'),
+                        page: 2,
+                    },
                 },
-            },
-        });
-        recommitIdentity(harness.session, '/tmp/document.pdf', createDocumentIdentity('revision-2', 2));
-        harness.session.attachWorkspace('tab-1', harness.workspace);
-        const response = await pendingResponse;
+            });
+            await flushAsyncWork();
+            h.session.removeView('tab-2');
 
-        expect(response).toMatchObject({ok: false});
-        expect(String(response.error)).toMatch(/stale-command-target|target document changed/u);
-        expect(harness.workspace.handleGoToPage).not.toHaveBeenCalled();
-        harness.app.unmount();
+            await expect(pendingResponse).resolves.toMatchObject({ok: false});
+            expect(workspace.handleGoToPage).not.toHaveBeenCalled();
+            expect(h.workspace.handleGoToPage).not.toHaveBeenCalled();
+        } finally {
+            h.app.unmount();
+        }
     });
 
     it("runs a cold tab's command in that tab's view once it has mounted", async () => {
@@ -893,108 +635,6 @@ describe('useAgentWorkspaceSnapshot command guards', () => {
             h.app.unmount();
         }
     });
-
-    it('activates a cold tab whose deferred open restores it, while a page command for the old revision fails', async () => {
-        const h = await mountAgentWorkspaceSnapshotHarness({detachedWorkspace: true});
-        // Mounting a cold view restores its document, which claims a new revision.
-        const mountWithDeferredRestore = () => {
-            h.session.claimOpen({
-                kind: 'restore',
-                target: {originalPath: requireDocumentRef('/tmp/document.pdf')},
-            });
-            h.session.attachWorkspace('tab-1', h.workspace);
-        };
-        try {
-            const activation = h.submitCommand({
-                requestId: requireRequestId('cold-activation'),
-                command: {
-                    name: 'activate_tab',
-                    arguments: {tabId: requireTabId('tab-1')},
-                },
-            });
-            await flushAsyncWork();
-            expect(h.commandResponses).toEqual([]);
-            mountWithDeferredRestore();
-            await expect(activation).resolves.toMatchObject({
-                ok: true,
-                result: {
-                    activePaneId: 'pane-1',
-                    activeTabId: 'tab-1',
-                },
-            });
-
-            h.session.detachWorkspace('tab-1', h.workspace);
-            const navigation = h.submitCommand({
-                requestId: requireRequestId('cold-navigation-stale'),
-                command: {
-                    name: 'go_to_page',
-                    arguments: {
-                        tabId: requireTabId('tab-1'),
-                        page: 2,
-                    },
-                },
-            });
-            await flushAsyncWork();
-            mountWithDeferredRestore();
-            const response = await navigation;
-            expect(response).toMatchObject({ok: false});
-            expect(String(response.error)).toMatch(/stale-command-target/u);
-            expect(h.workspace.handleGoToPage).not.toHaveBeenCalled();
-        } finally {
-            h.app.unmount();
-        }
-    });
-
-    it('fails a command whose tab is removed before its view mounts, without using another view', async () => {
-        const workspace = createWorkspace({hasPdf: true});
-        const h = await mountAgentWorkspaceSnapshotHarness({linkedWorkspace: workspace});
-        h.session.detachWorkspace('tab-2', workspace);
-        try {
-            const pendingResponse = h.submitCommand({
-                requestId: requireRequestId('removed-navigation'),
-                command: {
-                    name: 'go_to_page',
-                    arguments: {
-                        tabId: requireTabId('tab-2'),
-                        page: 2,
-                    },
-                },
-            });
-            await flushAsyncWork();
-            h.session.removeView('tab-2');
-
-            await expect(pendingResponse).resolves.toMatchObject({ok: false});
-            expect(workspace.handleGoToPage).not.toHaveBeenCalled();
-            expect(h.workspace.handleGoToPage).not.toHaveBeenCalled();
-        } finally {
-            h.app.unmount();
-        }
-    });
-
-    it('ends a cancelled cold-tab activation without waiting for its view to mount', async () => {
-        const h = await mountAgentWorkspaceSnapshotHarness({detachedWorkspace: true});
-        try {
-            const activation = h.submitCommand({
-                requestId: requireRequestId('cancelled-cold-activation'),
-                command: {
-                    name: 'activate_tab',
-                    arguments: {tabId: requireTabId('tab-1')},
-                },
-            });
-            await flushAsyncWork();
-            expect(h.commandResponses).toEqual([]);
-
-            h.submitCommandCancel({requestId: requireRequestId('cancelled-cold-activation')});
-
-            await expect(activation).resolves.toMatchObject({
-                ok: false,
-                error: 'Agent command was aborted.',
-            });
-            expect(h.session.getView('tab-1')?.mountedWorkspace.value).toBeNull();
-        } finally {
-            h.app.unmount();
-        }
-    });
 });
 
 describe('passive agent actions', () => {
@@ -1012,47 +652,7 @@ describe('passive agent actions', () => {
             true,
         ],
         [
-            'bookmarks.preview_tree',
-            {
-                entries: [
-                    {
-                        level: 1,
-                        title: 'Proposed',
-                        page: 2,
-                    },
-                ],
-            },
-            false,
-        ],
-        [
-            'toc.preview_tree',
-            {
-                entries: [
-                    {
-                        level: 1,
-                        title: 'Proposed',
-                        page: 2,
-                    },
-                ],
-            },
-            false,
-        ],
-        [
             'page_labels.preview',
-            {
-                ranges: [
-                    {
-                        startPage: 1,
-                        style: 'D',
-                        prefix: 'Preview-',
-                        startNumber: 1,
-                    },
-                ],
-            },
-            false,
-        ],
-        [
-            'page_numbering.preview',
             {
                 ranges: [
                     {

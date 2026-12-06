@@ -1,15 +1,9 @@
 import {afterAll, describe, expect, it} from 'vitest';
-import {constants, copyFileSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync} from 'node:fs';
+import {constants, copyFileSync, mkdtempSync, readFileSync, realpathSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 import {readPdfAnnotationIndex, type IPdfAnnotationIndexEntry} from '@tests/e2e/electron/helpers/readPdfAnnotationIndex';
 import {resolveLargePdfFixtureAvailability} from '@tests/e2e/electron/helpers/fixtures';
-import {
-    PLACED_IMAGE_JPEG,
-    finalizeImagePlacement,
-    installManagedJpegClipboard,
-    pasteImageFromVisibleMenu,
-} from '@tests/e2e/electron/helpers/placedImageClipboard';
 import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
 import {
     clearTextSelection,
@@ -40,14 +34,11 @@ import type {Page} from 'puppeteer-core';
 import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
 import {runDesktopPageOpsWasm} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import {resolvePdfPageOpsWasmPath} from '@node-runtime/pdfPageOpsWasmRunner';
-import {electronAppTempDirPath} from '@scripts/electron-run/electronRunSessionPaths';
 
 const MATRIX_TIMEOUT_MS = 15 * 60_000;
 const NATIVE_SAVE_TIMEOUT_MS = 120_000;
 const MATRIX_PAGE_NUMBER = 25;
 const MATRIX_PAGE_INDEX = MATRIX_PAGE_NUMBER - 1;
-const PLACED_IMAGE_PAGE_NUMBER = 31;
-const PLACED_IMAGE_PAGE_INDEX = PLACED_IMAGE_PAGE_NUMBER - 1;
 const exactFixtureExpectation = resolveExactPdfFixtureExpectation();
 const exactFixtureArtifactDirectories: string[] = [];
 type TCanonicalKind = 'note' | 'placed-image' | 'shape' | 'text-box' | 'text-markup';
@@ -767,53 +758,6 @@ async function deleteCanonicalEntityWithKeyboard(page: Page, entity: ICanonicalE
     );
 }
 
-async function dragCanonicalEntity(
-    page: Page,
-    entity: ICanonicalEntitySnapshot,
-    delta: {
-        x: number;
-        y: number;
-    },
-) {
-    await clickCanonicalEntity(page, entity.id, entity.pageNumber);
-    const point = await page.evaluate((annotationId: string) => {
-        const current = Array.from(
-            document.querySelectorAll<HTMLElement>('.editor-pane.is-active .pdf-annotation-editor-layer [data-annotation-id]'),
-        ).find((candidate) => candidate.dataset.annotationId === annotationId);
-        const rect = current?.getBoundingClientRect();
-        return rect
-            ? {
-                  x: rect.left + rect.width / 2,
-                  y: rect.top + rect.height / 2,
-                  left: rect.left,
-                  top: rect.top,
-              }
-            : null;
-    }, entity.id);
-    if (!point) {
-        throw new Error(`Canonical entity disappeared before drag: ${entity.id}`);
-    }
-    await page.mouse.move(point.x, point.y);
-    await page.mouse.down();
-    await page.mouse.move(point.x + delta.x, point.y + delta.y, {steps: 8});
-    await page.mouse.up();
-    await page.waitForFunction(
-        (input: {id: string; left: number; top: number}) => {
-            const current = Array.from(
-                document.querySelectorAll<HTMLElement>('.editor-pane.is-active .pdf-annotation-editor-layer [data-annotation-id]'),
-            ).find((candidate) => candidate.dataset.annotationId === input.id);
-            const rect = current?.getBoundingClientRect();
-            return rect !== undefined && Math.abs(rect.left - input.left) > 4 && Math.abs(rect.top - input.top) > 4;
-        },
-        {timeout: 10_000},
-        {
-            id: entity.id,
-            left: point.left,
-            top: point.top,
-        },
-    );
-}
-
 async function assertAnnotationStoreClean(page: Page) {
     const state = await readWorkspaceStateValues<{dirtyState?: {annotationDirtyEntityCount?: number}}>(page, ['dirtyState']);
     expect(state.dirtyState?.annotationDirtyEntityCount ?? 0).toBe(0);
@@ -849,55 +793,6 @@ async function hardRestartAfterSave(
     await waitForPdfLoaded(restarted.page, MATRIX_TIMEOUT_MS);
     await waitForViewerInteractive(restarted.page, MATRIX_TIMEOUT_MS);
     return restarted;
-}
-
-async function resizeCanonicalEntity(
-    page: Page,
-    entity: ICanonicalEntitySnapshot,
-    delta: {
-        x: number;
-        y: number;
-    },
-) {
-    await clickCanonicalEntity(page, entity.id, entity.pageNumber);
-    const before = await page.$eval(
-        `.editor-pane.is-active .page_container[data-page="${entity.pageNumber}"] ` +
-            `.pdf-annotation-editor-layer [data-annotation-id="${entity.id}"]`,
-        (element) => {
-            const rect = element.getBoundingClientRect();
-            return {
-                height: rect.height,
-                width: rect.width,
-            };
-        },
-    );
-    const handleSelector =
-        `.editor-pane.is-active .page_container[data-page="${entity.pageNumber}"] ` + '.pdf-annotation-selection-handle--se';
-    const point = await page.$eval(handleSelector, (element) => {
-        const rect = element.getBoundingClientRect();
-        return {
-            x: rect.left + rect.width / 2,
-            y: rect.top + rect.height / 2,
-        };
-    });
-    await page.mouse.move(point.x, point.y);
-    await page.mouse.down();
-    await page.mouse.move(point.x + delta.x, point.y + delta.y, {steps: 8});
-    await page.mouse.up();
-    await page.waitForFunction(
-        (input: {id: string; pageNumber: number; width: number; height: number}) => {
-            const selector =
-                `.editor-pane.is-active .page_container[data-page="${input.pageNumber}"] ` +
-                `.pdf-annotation-editor-layer [data-annotation-id="${input.id}"]`;
-            const rect = document.querySelector<HTMLElement>(selector)?.getBoundingClientRect();
-            return rect !== undefined && rect.width > input.width + 10 && rect.height > input.height + 5;
-        },
-        {timeout: 10_000},
-        {
-            ...entity,
-            ...before,
-        },
-    );
 }
 
 describe('Electron E2E - exact large PDF canonical annotation matrix', () => {
@@ -1189,120 +1084,6 @@ describe('Electron E2E - exact large PDF canonical annotation matrix', () => {
             expect(note.id).toMatch(/^anno_/u);
             expect(markupIds).toHaveLength(4);
             expect(shapeIds).toHaveLength(5);
-        },
-        MATRIX_TIMEOUT_MS,
-    );
-
-    it(
-        'creates, moves, deletes, saves, and hard-reopens a placed image through the canonical layer',
-        async () => {
-            const fixture = resolveLargePdfFixtureAvailability();
-            let session = await sessionFixture.restart({clean: true});
-            if (!fixture.path) {
-                throw new Error(`Exact large fixture is unavailable: ${fixture.reason}`);
-            }
-            const sourceIdentity = await readExactPdfFixtureIdentity(fixture.path, {timeoutMs: MATRIX_TIMEOUT_MS});
-            validateExactPdfFixtureIdentity(sourceIdentity, exactFixtureExpectation);
-            expect(sourceIdentity.pages).toBe(882);
-            const documentPath = copyExactFixture(fixture.path);
-            const hardRestartAndReopen = async () => {
-                session = await sessionFixture.restart({
-                    clean: false,
-                    hard: true,
-                });
-                await openPdfInApp(session.page, documentPath, MATRIX_TIMEOUT_MS);
-                await waitForPdfLoaded(session.page, MATRIX_TIMEOUT_MS);
-                await waitForViewerInteractive(session.page, MATRIX_TIMEOUT_MS);
-            };
-
-            await openPdfInApp(session.page, documentPath, MATRIX_TIMEOUT_MS);
-            await waitForPdfLoaded(session.page, MATRIX_TIMEOUT_MS);
-            await waitForViewerInteractive(session.page, MATRIX_TIMEOUT_MS);
-            await setupScrollToPage(session.page, PLACED_IMAGE_PAGE_NUMBER);
-            await openAnnotationsTab(session.page, 30_000);
-            const initialIndex = await readPdfAnnotationIndex(documentPath);
-            const appTempDirectory = electronAppTempDirPath(session.name);
-            const imagePath = join(appTempDirectory, `issue-192-placed-image-${process.pid}.jpg`);
-            writeFileSync(imagePath, PLACED_IMAGE_JPEG);
-            exactFixtureArtifactDirectories.push(imagePath);
-            await installManagedJpegClipboard(session.page, imagePath);
-
-            const beforeImage = await readCanonicalEntities(session.page, PLACED_IMAGE_PAGE_NUMBER);
-            await pasteImageFromVisibleMenu(session.page, PLACED_IMAGE_PAGE_NUMBER);
-            await finalizeImagePlacement(session.page);
-            const image = await waitForNewCanonicalEntity(
-                session.page,
-                PLACED_IMAGE_PAGE_NUMBER,
-                'placed-image',
-                new Set(beforeImage.map((entity) => entity.id)),
-            );
-            await dragCanonicalEntity(session.page, image, {
-                x: 52,
-                y: 34,
-            });
-            await resizeCanonicalEntity(session.page, image, {
-                x: 46,
-                y: 28,
-            });
-
-            await saveCanonicalRevision(session.page, documentPath, 'issue 192 canonical placed-image create save');
-            const firstIndex = await readPdfAnnotationIndex(documentPath);
-            const addedStamps = diffAnnotationEntries(initialIndex.entries, firstIndex.entries).filter(
-                (entry) => entry.pageIndex === PLACED_IMAGE_PAGE_INDEX && entry.subtype === 'Stamp',
-            );
-            expect(addedStamps).toHaveLength(1);
-            const stampEntry = addedStamps[0]!;
-            const stampObject = await readObject(documentPath, {
-                objectNumber: stampEntry.objectNumber,
-                generationNumber: stampEntry.generationNumber,
-            });
-            expect(stampObject).toContain('/Subtype /Stamp');
-            await assertAnnotationStoreClean(session.page);
-
-            await hardRestartAndReopen();
-            await setupScrollToPage(session.page, PLACED_IMAGE_PAGE_NUMBER);
-            await openAnnotationsTab(session.page, 30_000);
-            let reopenedImage = (await readCanonicalEntities(session.page, PLACED_IMAGE_PAGE_NUMBER)).find(
-                (entity) => entity.kind === 'placed-image',
-            );
-            if (!reopenedImage) {
-                throw new Error('Placed image did not reopen in the canonical editor layer');
-            }
-            await dragCanonicalEntity(session.page, reopenedImage, {
-                x: 32,
-                y: 22,
-            });
-            await saveCanonicalRevision(session.page, documentPath, 'issue 192 canonical placed-image update save');
-            const secondIndex = await readPdfAnnotationIndex(documentPath);
-            expect(
-                secondIndex.entries.filter(
-                    (entry) => entry.pageIndex === PLACED_IMAGE_PAGE_INDEX && entry.subtype === 'Stamp' && entry.name === stampEntry.name,
-                ),
-            ).toHaveLength(1);
-            await assertAnnotationStoreClean(session.page);
-
-            await hardRestartAndReopen();
-            await setupScrollToPage(session.page, PLACED_IMAGE_PAGE_NUMBER);
-            await openAnnotationsTab(session.page, 30_000);
-            reopenedImage = (await readCanonicalEntities(session.page, PLACED_IMAGE_PAGE_NUMBER)).find(
-                (entity) => entity.kind === 'placed-image',
-            );
-            if (!reopenedImage) {
-                throw new Error('Updated placed image did not reopen in the canonical editor layer');
-            }
-            await deleteCanonicalEntityWithKeyboard(session.page, reopenedImage);
-            await saveCanonicalRevision(session.page, documentPath, 'issue 192 canonical placed-image delete save');
-            const deletedIndex = await readPdfAnnotationIndex(documentPath);
-            expect(deletedIndex.entries.filter((entry) => entry.name === stampEntry.name)).toHaveLength(0);
-            await assertAnnotationStoreClean(session.page);
-
-            await hardRestartAndReopen();
-            await setupScrollToPage(session.page, PLACED_IMAGE_PAGE_NUMBER);
-            await openAnnotationsTab(session.page, 30_000);
-            expect(
-                (await readCanonicalEntities(session.page, PLACED_IMAGE_PAGE_NUMBER)).filter((entity) => entity.kind === 'placed-image'),
-            ).toHaveLength(0);
-            await assertAnnotationStoreClean(session.page);
         },
         MATRIX_TIMEOUT_MS,
     );

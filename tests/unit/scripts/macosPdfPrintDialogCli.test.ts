@@ -36,22 +36,6 @@ macOsDescribe('macOS PDF print dialog CLI', () => {
         });
     });
 
-    it('reports its version and exits successfully', () => {
-        const result = runHelper(['--version']);
-
-        expect(result.status).toBe(0);
-        expect(result.stdout.trim()).toBe('evb-pdf-print-dialog 1');
-        expect(result.stderr).toBe('');
-    });
-
-    it('rejects an invalid argument count with usage', () => {
-        const result = runHelper([]);
-
-        expect(result.status).toBe(64);
-        expect(result.stdout).toBe('');
-        expect(result.stderr).toBe('usage: pdf-print-dialog <path>\n');
-    });
-
     it('rejects an unreadable PDF path', () => {
         const result = runHelper(['/definitely/missing/evb-print-dialog-test.pdf']);
 

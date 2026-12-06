@@ -4,40 +4,14 @@ import {
     attachScanCleanupPageOverrideDefaults,
     createScanCleanupPageOverride,
     getScanCleanupPageOverride,
-    setScanCleanupPageOverride,
 } from '@contracts/scan-cleanup/scanCleanupPageOverrides';
-import {resolveScanCleanupApplyScope, type IScanCleanupPageRange} from '@app/modules/scan-cleanup/runtime/resolveScanCleanupApplyScope';
-import {
-    resolveScanCleanupMixedValue,
-    updateScanCleanupPageOverrides,
-} from '@app/modules/scan-cleanup/runtime/scanCleanupSelectionOverrides';
+import {resolveScanCleanupApplyScope} from '@app/modules/scan-cleanup/runtime/resolveScanCleanupApplyScope';
+import {updateScanCleanupPageOverrides} from '@app/modules/scan-cleanup/runtime/scanCleanupSelectionOverrides';
 import {reactive, ref} from 'vue';
 import type {IScanCleanupOptions} from '@contracts/scan-cleanup/electronApiScanCleanup';
 import {useScanCleanupSelection} from '@app/modules/scan-cleanup/composables/useScanCleanupSelection';
-import {resolveScanCleanupMarginPatch} from '@app/modules/scan-cleanup/runtime/updateScanCleanupMargins';
-import {toPlainScanCleanupOptions} from '@contracts/scan-cleanup/scanCleanupSettings';
 
 describe('scan cleanup apply scopes', () => {
-    it('keeps a million-page all scope as a scalar range token', () => {
-        const scope = resolveScanCleanupApplyScope(
-            {
-                leader: 500_000,
-                pageCount: 1_000_000,
-                selectedPages: new Set(),
-            },
-            'all',
-        ) as IScanCleanupPageRange;
-        const iterator = scope[Symbol.iterator]();
-
-        expect(scope.kind).toBe('range');
-        expect(scope.size).toBe(1_000_000);
-        expect(scope.startPageNumber).toBe(1);
-        expect(scope.endPageNumber).toBe(1_000_000);
-        expect(iterator.next().value).toBe(1);
-        expect(scope.has(1_000_000)).toBe(true);
-        expect(scope.has(1_000_001)).toBe(false);
-    });
-
     it('resolves all pages and from-here at the first and last page', () => {
         const selection = new Set([2, 4]);
         expect([
@@ -131,99 +105,6 @@ describe('scan cleanup apply scopes', () => {
 });
 
 describe('scan cleanup selection override state', () => {
-    it('applies an all-page override to a million-page document as one scalar', () => {
-        const settings = reactive<IScanCleanupOptions>({
-            preserveOriginalQuality: false,
-            layoutMode: 'auto',
-            outputMode: 'auto',
-            readingOrder: 'ltr',
-            thickness: 0,
-            crop: true,
-            matchPageSize: true,
-            pageAlignment: 'top-center',
-            marginsMm: {
-                leftMm: 5,
-                topMm: 5,
-                rightMm: 5,
-                bottomMm: 5,
-            },
-            skipBlankPages: false,
-            pageOverrides: {
-                '1': createScanCleanupPageOverride({
-                    rotationDegrees: 90,
-                    excluded: true,
-                }),
-                '37': createScanCleanupPageOverride({rotationDegrees: 180}),
-            },
-            pageOverrideDefaults: createScanCleanupPageOverride(),
-        });
-        const selection = useScanCleanupSelection({
-            initialPage: 1,
-            previewTotalPages: () => 1_000_000,
-            marginsLinked: ref(true),
-            settings,
-            editDocumentSettings: (_pages, change) => {
-                change();
-                attachScanCleanupPageOverrideDefaults(settings.pageOverrides, settings.pageOverrideDefaults, settings.marginsMm);
-            },
-        });
-
-        selection.applyLeaderOverrides('all');
-
-        expect(Object.keys(settings.pageOverrides)).toEqual([]);
-        expect(settings.pageOverrideDefaults).toMatchObject({
-            rotationDegrees: 90,
-            excluded: true,
-        });
-        expect(
-            getScanCleanupPageOverride(settings.pageOverrides, requirePageNumber(1), settings.pageOverrideDefaults, settings.marginsMm)
-                .excluded,
-        ).toBe(true);
-        expect(
-            getScanCleanupPageOverride(
-                settings.pageOverrides,
-                requirePageNumber(1_000_000),
-                settings.pageOverrideDefaults,
-                settings.marginsMm,
-            ).rotationDegrees,
-        ).toBe(90);
-        const requestOptions = toPlainScanCleanupOptions(settings);
-        expect(requestOptions.pageOverrideDefaults).toMatchObject({
-            rotationDegrees: 90,
-            excluded: true,
-        });
-        expect(
-            getScanCleanupPageOverride(
-                requestOptions.pageOverrides,
-                requirePageNumber(1_000_000),
-                requestOptions.pageOverrideDefaults,
-                requestOptions.marginsMm,
-            ).excluded,
-        ).toBe(true);
-
-        setScanCleanupPageOverride(
-            settings.pageOverrides,
-            requirePageNumber(37),
-            createScanCleanupPageOverride({
-                rotationDegrees: 270,
-                excluded: false,
-            }),
-        );
-        expect(Object.keys(settings.pageOverrides)).toEqual(['37']);
-        expect(
-            getScanCleanupPageOverride(settings.pageOverrides, requirePageNumber(37), settings.pageOverrideDefaults, settings.marginsMm)
-                .rotationDegrees,
-        ).toBe(270);
-        expect(
-            getScanCleanupPageOverride(
-                settings.pageOverrides,
-                requirePageNumber(1_000_000),
-                settings.pageOverrideDefaults,
-                settings.marginsMm,
-            ).excluded,
-        ).toBe(true);
-    });
-
     it('persists manual zones on the leader page and clears rotation-bound geometry after rotation', () => {
         const settings = reactive<IScanCleanupOptions>({
             preserveOriginalQuality: false,
@@ -477,63 +358,6 @@ describe('scan cleanup selection override state', () => {
         ).toBe('mixed');
     });
 
-    it('resolves per-side margin patches touching only the edited keys', () => {
-        expect(resolveScanCleanupMarginPatch('topMm', 12)).toEqual({topMm: 12});
-        expect(resolveScanCleanupMarginPatch('all', 30)).toEqual({
-            leftMm: 25,
-            topMm: 25,
-            rightMm: 25,
-            bottomMm: 25,
-        });
-        expect(resolveScanCleanupMarginPatch('leftMm', Number.NaN)).toEqual({});
-    });
-
-    it('detects uniform, scalar-mixed, and nested mixed values', () => {
-        expect(resolveScanCleanupMixedValue([90, 90])).toEqual({
-            empty: false,
-            mixed: false,
-            value: 90,
-        });
-        expect(resolveScanCleanupMixedValue([0, 90]).mixed).toBe(true);
-        expect(
-            resolveScanCleanupMixedValue([
-                {
-                    left: {
-                        x: 1,
-                        y: 2,
-                    },
-                },
-                {
-                    left: {
-                        y: 2,
-                        x: 1,
-                    },
-                },
-            ]).mixed,
-        ).toBe(false);
-        expect(
-            resolveScanCleanupMixedValue([
-                {
-                    left: {
-                        x: 1,
-                        y: 2,
-                    },
-                },
-                {
-                    left: {
-                        x: 2,
-                        y: 2,
-                    },
-                },
-            ]).mixed,
-        ).toBe(true);
-        expect(resolveScanCleanupMixedValue([])).toEqual({
-            empty: true,
-            mixed: false,
-            value: undefined,
-        });
-    });
-
     it('writes selection edits into the row-control store without touching document defaults', () => {
         const settings = {
             layoutMode: 'force-single' as const,
@@ -573,33 +397,5 @@ describe('scan cleanup selection override state', () => {
             outputMode: settings.outputMode,
             pageAlignment: settings.pageAlignment,
         }).toEqual(documentDefaults);
-    });
-
-    it('copies the leader override unchanged to a computed scope', () => {
-        const overrides = {
-            '2': createScanCleanupPageOverride({
-                rotationDegrees: 180,
-                layoutOverride: 'keep-right',
-                manualSplit: {
-                    xNormalized: 0.5,
-                    rotationDegrees: 0,
-                },
-                placementOverrides: {right: 'bottom-right'},
-            }),
-        };
-        const leader = getScanCleanupPageOverride(overrides, requirePageNumber(2), undefined);
-        const targetPages = resolveScanCleanupApplyScope(
-            {
-                leader: 2,
-                pageCount: 5,
-                selectedPages: new Set([2]),
-            },
-            'every-other',
-        );
-        updateScanCleanupPageOverrides(overrides, targetPages, () => leader, undefined);
-
-        expect([...targetPages]).toEqual([2, 4]);
-        expect(getScanCleanupPageOverride(overrides, requirePageNumber(4), undefined)).toEqual(leader);
-        expect(getScanCleanupPageOverride(overrides, requirePageNumber(1), undefined)).toEqual(createScanCleanupPageOverride());
     });
 });

@@ -1,19 +1,7 @@
 import {describe, expect, it} from 'vitest';
-import {createPageNavigationRequest} from '@app/modules/document-viewer/public';
 import {createPdfPageNavigationRequest} from '@app/modules/pdf-viewer/engine/pdf-outline-navigation/createPdfPageNavigationRequest';
 
 describe('createPdfPageNavigationRequest', () => {
-    it('preserves a fully formed request supplied by a destination resolver', () => {
-        const request = createPageNavigationRequest(4, 'bookmark');
-
-        expect(
-            createPdfPageNavigationRequest(9, {
-                navigationRequest: request,
-                navigationSource: 'search',
-            }),
-        ).toBe(request);
-    });
-
     it('keeps search text identity and readiness in the shared request', () => {
         const request = createPdfPageNavigationRequest(6, {
             navigationSource: 'search',

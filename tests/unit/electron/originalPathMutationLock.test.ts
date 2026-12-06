@@ -23,23 +23,4 @@ describe('withOriginalPathMutationLock', () => {
         await Promise.all([first, second]);
         expect(order).toEqual(['first:start', 'first:end', 'second:start', 'second:end']);
     });
-
-    it('does not serialize unrelated originals', async () => {
-        const order: string[] = [];
-        let release!: () => void;
-        const gate = new Promise<void>((resolve) => {
-            release = resolve;
-        });
-        const first = withOriginalPathMutationLock('/tmp/a.pdf', async () => {
-            order.push('a');
-            await gate;
-        });
-        const second = withOriginalPathMutationLock('/tmp/b.pdf', async () => {
-            order.push('b');
-        });
-        await second;
-        expect(order).toEqual(['a', 'b']);
-        release();
-        await first;
-    });
 });

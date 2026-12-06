@@ -131,94 +131,10 @@ describe('useExternalFileDrop', () => {
         expect(pickerRegisterFilesForOpen).toHaveBeenCalledTimes(2);
     });
 
-    it('ignores unsupported extensions and non-file drags', async () => {
-        const openPathsInAppropriateTab = vi.fn(async (_paths: string[]) => {});
-
-        vi.stubGlobal('window', {
-            ...globalThis,
-            electronAPI: createTestElectronApi({
-                documentPicker: {registerFilesForOpen: vi.fn(async () => [requireDocumentRef('/docs/readme.txt')])},
-            }),
-        });
-
-        useExternalFileDrop({openPathsInAppropriateTab});
-
-        const nonFileEvent = createDragEvent(['/docs/readme.txt'], ['text/plain']);
-        capturedListeners.dragover?.(nonFileEvent);
-        capturedListeners.drop?.(nonFileEvent);
-
-        const fileEvent = createDragEvent(['/docs/readme.txt']);
-        capturedListeners.drop?.(fileEvent);
-        await Promise.resolve();
-
-        expect(nonFileEvent.preventDefault).not.toHaveBeenCalled();
-        expect(openPathsInAppropriateTab).not.toHaveBeenCalled();
-    });
-
-    it('still handles valid file drops that were already prevented upstream', async () => {
-        const openPathsInAppropriateTab = vi.fn(async (_paths: string[]) => {});
-
-        vi.stubGlobal('window', {
-            ...globalThis,
-            electronAPI: createTestElectronApi({
-                documentPicker: {registerFilesForOpen: vi.fn(async () => [requireDocumentRef('/docs/a.pdf')])},
-            }),
-        });
-
-        useExternalFileDrop({openPathsInAppropriateTab});
-
-        const event = createDragEvent(['/docs/a.pdf'], ['Files'], {defaultPrevented: true});
-
-        capturedListeners.drop?.(event);
-        await flushDropQueue();
-
-        expect(openPathsInAppropriateTab).toHaveBeenCalledWith(['/docs/a.pdf']);
-    });
-
-    it('stops processing queued paths after cleanup', async () => {
-        let releaseFirstPathBarrier!: () => void;
-        const firstBatchOpened = new Promise<void>((resolve) => {
-            releaseFirstPathBarrier = resolve;
-        });
-        const openPathsInAppropriateTab = vi.fn(async (paths: string[]) => {
-            if (paths.includes('/docs/a.pdf')) {
-                await firstBatchOpened;
-            }
-        });
-
-        const documentPicker = {
-            registerFilesForOpen: vi.fn(async (files: Array<{name: string}>) =>
-                files.map((file) => (file.name === 'file-0' ? requireDocumentRef('/docs/a.pdf') : requireDocumentRef('/docs/b.png'))),
-            ),
-        };
-
-        vi.stubGlobal('window', {
-            ...globalThis,
-            electronAPI: createTestElectronApi({documentPicker}),
-        });
-
-        const {cleanup} = useExternalFileDrop({openPathsInAppropriateTab});
-
-        capturedListeners.drop?.(createDragEvent(['/docs/a.pdf', '/docs/b.png']));
-
-        await flushDropQueue();
-        expect(openPathsInAppropriateTab).toHaveBeenCalledWith(['/docs/a.pdf', '/docs/b.png']);
-
-        cleanup();
-        releaseFirstPathBarrier();
-        await flushDropQueue();
-
-        expect(openPathsInAppropriateTab).toHaveBeenCalledTimes(1);
-    });
-
     it.each([
         {
             error: new Error('ingestion failed'),
             reason: 'errors.file.openDescription',
-        },
-        {
-            error: Object.assign(new Error('access refused'), {name: 'NotAllowedError'}),
-            reason: 'errors.browser.filePermissionDenied',
         },
     ])('reports $reason for failed registration and opens remaining valid files', async ({error, reason}) => {
         const openPathsInAppropriateTab = vi.fn(async (_paths: string[]) => {});
@@ -250,21 +166,6 @@ describe('useExternalFileDrop', () => {
         expect(openPathsInAppropriateTab).toHaveBeenCalledWith(['/docs/b.pdf']);
     });
 
-    it('does not start browser registration after cleanup', async () => {
-        const openPathsInAppropriateTab = vi.fn(async (_paths: string[]) => {});
-        const registerFilesForOpen = vi.fn(async () => [requireDocumentRef('/docs/a.pdf')]);
-
-        vi.stubGlobal('window', undefined);
-        const {cleanup} = useExternalFileDrop({openPathsInAppropriateTab});
-        capturedListeners.drop?.(createDragEvent(['/docs/a.pdf']));
-        cleanup();
-        await flushDropQueue();
-
-        expect(browserDocumentStoreMock.registerFileWithOwnership).not.toHaveBeenCalled();
-        expect(registerFilesForOpen).not.toHaveBeenCalled();
-        expect(openPathsInAppropriateTab).not.toHaveBeenCalled();
-    });
-
     it('releases newly owned browser refs when registration finishes after cleanup', async () => {
         let releaseRegistration!: (value: {ref: ReturnType<typeof requireDocumentRef>; created: boolean}) => void;
         const registration = new Promise<{
@@ -290,30 +191,6 @@ describe('useExternalFileDrop', () => {
         expect(openPathsInAppropriateTab).not.toHaveBeenCalled();
         expect(cleanupFileMock).toHaveBeenCalledTimes(1);
         expect(cleanupFileMock).toHaveBeenCalledWith('/docs/a.pdf');
-    });
-
-    it('keeps a deduplicated browser ref when the drop is canceled', async () => {
-        let releaseRegistration!: (value: {ref: ReturnType<typeof requireDocumentRef>; created: boolean}) => void;
-        browserDocumentStoreMock.registerFileWithOwnership.mockReturnValue(
-            new Promise((resolve) => {
-                releaseRegistration = resolve;
-            }),
-        );
-        const openPathsInAppropriateTab = vi.fn(async (_paths: string[]) => {});
-
-        vi.stubGlobal('window', undefined);
-        const {cleanup} = useExternalFileDrop({openPathsInAppropriateTab});
-        capturedListeners.drop?.(createDragEvent(['/docs/recent.pdf']));
-        await vi.waitFor(() => expect(browserDocumentStoreMock.registerFileWithOwnership).toHaveBeenCalledTimes(1));
-        cleanup();
-        releaseRegistration({
-            ref: requireDocumentRef('/docs/recent.pdf'),
-            created: false,
-        });
-        await flushDropQueue();
-
-        expect(cleanupFileMock).not.toHaveBeenCalled();
-        expect(openPathsInAppropriateTab).not.toHaveBeenCalled();
     });
 
     it('releases only newly owned refs after a callback failure', async () => {

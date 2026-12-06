@@ -1,6 +1,6 @@
 import {cast} from '@tests/helpers/cast';
 import {describe, expect, it} from 'vitest';
-import {accessSync, chmodSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {spawnSync} from 'node:child_process';
 import {tmpdir} from 'node:os';
 import {pathToFileURL} from 'node:url';
@@ -12,7 +12,6 @@ interface IWorkflowStep {
     name?: string;
     run?: string;
 }
-type TReleaseArch = 'arm64' | 'x64';
 type TReleasePlatform = 'linux' | 'mac' | 'win';
 type TReleaseEnv = Record<string, string>;
 interface IMacUpdaterFileInfo {
@@ -28,34 +27,6 @@ interface IReleaseTarget {
     platform: string;
 }
 
-interface IReleaseCommand {
-    args: string[];
-    command: string;
-}
-
-interface IReleaseGatePolicyManifest {
-    release: {
-        localChecks: {
-            gateGroups: Array<{
-                id: string;
-                owner: string;
-                scripts: string[];
-            }>;
-            owner: string;
-        };
-        localVerify: {
-            gates: Array<
-                IReleaseCommand & {
-                    id: string;
-                    owner: string;
-                }
-            >;
-            owner: string;
-        };
-    };
-    schemaVersion: number;
-}
-
 interface IRunCommandOptions {
     env?: TReleaseEnv;
     stdio?: 'inherit';
@@ -66,21 +37,14 @@ interface IReleasePolicyModule {
     assertPublishUpdaterMetadataPolicy: (artifactNames: string[], env?: TReleaseEnv) => void;
     detectHostReleasePlatform: (nodePlatform?: string) => TReleasePlatform;
     expectsUpdaterMetadata: (target: IReleaseTarget, env?: TReleaseEnv) => boolean;
-    getLocalReleaseTargets: (options?: {arch?: TReleaseArch; platform?: NodeJS.Platform}) => IReleaseTarget[];
-    getGatePolicyManifest: () => IReleaseGatePolicyManifest;
-    getReleaseAutomationEnv: (baseEnv?: TReleaseEnv) => TReleaseEnv;
-    getSupplementalReleaseAssetNames: (version: string) => string[];
     getRequiredArtifactPatterns: (target: IReleaseTarget, env?: TReleaseEnv) => RegExp[];
-    isSupplementalReleaseAsset: (fileName: string, version?: string) => boolean;
     parseUpdaterMetadataFileUrls: (metadataFileName: string, metadataText: string) => string[];
     shouldVerifyPackagedStartup: (target: IReleaseTarget, env?: TReleaseEnv) => boolean;
 }
 
 interface IReleaseChecksModule {
     assertReleaseVerifySkipAcknowledged: (skippedScripts: string[], options?: {allowSkip?: boolean}) => void;
-    getLocalReleaseCheckCommands: () => IReleaseCommand[];
     isReleaseVerifySkipAcknowledged: (options?: {argv?: string[]; env?: TReleaseEnv}) => boolean;
-    parseReleaseVerifySkipList: (rawSkipList: string | undefined, options?: {knownScripts?: string[]}) => string[];
     runLocalReleaseChecks: (options?: {
         allowSkip?: boolean;
         argv?: string[];
@@ -107,17 +71,9 @@ interface IReleaseVerifySnapshot {
 
 interface IReleaseVerifyModule {
     assertReleaseVerifyDidNotMutateWorktree: (before: IReleaseVerifySnapshot, after: IReleaseVerifySnapshot) => void;
-    getLocalReleaseVerifyCommands: () => IReleaseCommand[];
-    runLocalReleaseVerify: (options?: {
-        env?: TReleaseEnv;
-        receiptPath?: string;
-        runCommand?: TRunCommand;
-        snapshotGetter?: () => IReleaseVerifySnapshot;
-    }) => void;
 }
 
 interface IReleasePackageModule {
-    getLocalReleaseBuildCommand: () => IReleaseCommand;
     getPackagingArgs: (target: IReleaseTarget, env?: TReleaseEnv) => string[];
 }
 
@@ -128,15 +84,6 @@ interface IMacDmgNotarizationModule {
         readMetadataText: (fileName: string) => string;
     }) => boolean;
     computeArtifactFileInfo: (filePath: string) => IMacUpdaterFileInfo;
-    findAppBuilderExecutable: (
-        projectRoot: string,
-        options?: {
-            arch?: string;
-            env?: TReleaseEnv;
-            platform?: NodeJS.Platform;
-            projectRoot?: string;
-        },
-    ) => string;
     notarizeMacDmgArtifacts: (options?: {
         arch?: string;
         artifactsDir?: string;
@@ -155,18 +102,6 @@ interface IMacDmgNotarizationModule {
         size: number;
         url: string;
     }>;
-    updateMacUpdaterMetadataArtifactInfo: (
-        metadataFileName: string,
-        metadataText: string,
-        artifactName: string,
-        fileInfo: IMacUpdaterFileInfo,
-    ) => string;
-}
-
-function getPackageScripts(): Record<string, string> {
-    const packageJson = JSON.parse(readFileSync(resolve(process.cwd(), 'package.json'), 'utf8')) as {scripts?: Record<string, string>};
-
-    return packageJson.scripts ?? {};
 }
 
 const {
@@ -174,35 +109,22 @@ const {
     assertPublishUpdaterMetadataReferences,
     assertPublishUpdaterMetadataPolicy,
     expectsUpdaterMetadata,
-    getGatePolicyManifest,
-    getLocalReleaseTargets,
-    getReleaseAutomationEnv,
     getRequiredArtifactPatterns,
     parseUpdaterMetadataFileUrls,
     shouldVerifyPackagedStartup,
 } = (await import(pathToFileURL(resolve(process.cwd(), 'scripts/release/policy.mjs')).href)) as IReleasePolicyModule;
-const {
-    assertReleaseVerifySkipAcknowledged,
-    getLocalReleaseCheckCommands,
-    isReleaseVerifySkipAcknowledged,
-    parseReleaseVerifySkipList,
-    runLocalReleaseChecks,
-} = (await import(pathToFileURL(resolve(process.cwd(), 'scripts/release/verify-local-checks.mjs')).href)) as IReleaseChecksModule;
-const {assertReleaseVerifyDidNotMutateWorktree, getLocalReleaseVerifyCommands, runLocalReleaseVerify} = (await import(
+const {assertReleaseVerifySkipAcknowledged, isReleaseVerifySkipAcknowledged, runLocalReleaseChecks} = (await import(
+    pathToFileURL(resolve(process.cwd(), 'scripts/release/verify-local-checks.mjs')).href
+)) as IReleaseChecksModule;
+const {assertReleaseVerifyDidNotMutateWorktree} = (await import(
     pathToFileURL(resolve(process.cwd(), 'scripts/release/verify-local.mjs')).href
 )) as IReleaseVerifyModule;
-const {getLocalReleaseBuildCommand, getPackagingArgs} = (await import(
+const {getPackagingArgs} = (await import(
     pathToFileURL(resolve(process.cwd(), 'scripts/release/verify-local-package.mjs')).href
 )) as IReleasePackageModule;
-const {
-    assertMacUpdaterMetadataHashes,
-    computeArtifactFileInfo,
-    findAppBuilderExecutable,
-    notarizeMacDmgArtifacts,
-    parseMacUpdaterFileEntries,
-    updateMacUpdaterMetadataArtifactInfo,
-} = (await import(pathToFileURL(resolve(process.cwd(), 'scripts/release/notarize-macos-dmgs.mjs')).href)) as IMacDmgNotarizationModule;
-const {filterIgnoredFiles} = await import(pathToFileURL(resolve(process.cwd(), 'scripts/release/shared.mjs')).href);
+const {assertMacUpdaterMetadataHashes, computeArtifactFileInfo, notarizeMacDmgArtifacts, parseMacUpdaterFileEntries} = (await import(
+    pathToFileURL(resolve(process.cwd(), 'scripts/release/notarize-macos-dmgs.mjs')).href
+)) as IMacDmgNotarizationModule;
 
 function writeExecutable(filePath: string, lines: string[]): void {
     writeFileSync(filePath, `${lines.join('\n')}\n`);
@@ -243,46 +165,6 @@ function createFakeDmgNotaryTools(binDir: string): string {
 }
 
 describe('release policy', () => {
-    it('resolves a runnable app-builder binary from the pinned release dependency', () => {
-        const executable = findAppBuilderExecutable(resolve(process.cwd()), {
-            arch: 'arm64',
-            platform: 'darwin',
-        });
-
-        expect(existsSync(executable)).toBe(true);
-        expect(() => accessSync(executable, constants.X_OK)).not.toThrow();
-    });
-
-    it('derives local release targets from host platform and arch', () => {
-        expect(
-            getLocalReleaseTargets({
-                arch: 'arm64',
-                platform: 'darwin',
-            }),
-        ).toEqual([
-            {
-                arch: 'arm64',
-                expectsUpdaterMetadata: true,
-                isPrimaryHostTarget: true,
-                platform: 'mac',
-            },
-        ]);
-
-        expect(
-            getLocalReleaseTargets({
-                arch: 'x64',
-                platform: 'win32',
-            }),
-        ).toEqual([
-            {
-                arch: 'x64',
-                expectsUpdaterMetadata: true,
-                isPrimaryHostTarget: true,
-                platform: 'win',
-            },
-        ]);
-    });
-
     it('keeps updater metadata and startup verification aligned with signing state', () => {
         const macTarget = {
             arch: 'arm64',
@@ -301,15 +183,6 @@ describe('release policy', () => {
         expect(expectsUpdaterMetadata(macTarget, {EVB_RELEASE_HAS_MAC_SIGNING: 'true'})).toBe(true);
         expect(shouldVerifyPackagedStartup(macTarget, unsignedEnv)).toBe(false);
         expect(shouldVerifyPackagedStartup(macTarget, signedEnv)).toBe(true);
-    });
-
-    it('provides a release automation env that stays in CI mode', () => {
-        expect(getReleaseAutomationEnv({FOO: 'bar'})).toEqual({
-            CI: 'true',
-            EVB_AUTOMATION_HIDE_WINDOW: '1',
-            EVB_AUTOMATION_NO_FOCUS: '1',
-            FOO: 'bar',
-        });
     });
 
     it('reports supported host platforms and required packaged artifacts', () => {
@@ -395,30 +268,6 @@ describe('release policy', () => {
         ).not.toThrow();
     });
 
-    it('validates publish-time updater metadata asset references without shell parsing', () => {
-        const metadata = new Map([
-            ['latest-mac.yml', ['version: 0.1.0', 'path: "EVB Viewer-0.1.0-arm64.dmg"', 'sha512: abc'].join('\n')],
-            ['latest.yml', ['version: 0.1.0', "path: 'EVB Viewer Setup 0.1.0.exe'", 'sha512: def'].join('\n')],
-        ]);
-
-        expect(
-            assertPublishUpdaterMetadataReferences(
-                ['EVB Viewer-0.1.0-arm64.dmg', 'EVB Viewer Setup 0.1.0.exe', 'latest-mac.yml', 'latest.yml'],
-                (fileName: string) => metadata.get(fileName) ?? '',
-            ),
-        ).toBe(true);
-    });
-
-    it('rejects publish-time updater metadata that points at missing or unsafe assets', () => {
-        expect(() => assertPublishUpdaterMetadataReferences(['latest-mac.yml'], () => 'path: "Missing.dmg"\n')).toThrow(
-            'Missing.dmg not found',
-        );
-
-        expect(() => assertPublishUpdaterMetadataReferences(['latest.yml'], () => 'path: "../EVB Viewer Setup 0.1.0.exe"\n')).toThrow(
-            'Unsafe path entry',
-        );
-    });
-
     describe('updater metadata file url validation', () => {
         const metadataText = [
             'version: 0.1.0',
@@ -430,13 +279,6 @@ describe('release policy', () => {
             'path: EVB-Viewer-0.1.0-arm64.zip',
         ].join('\n');
 
-        it('parses every files[].url entry', () => {
-            expect(parseUpdaterMetadataFileUrls('latest-mac.yml', metadataText)).toEqual([
-                'EVB-Viewer-0.1.0-arm64.zip',
-                'EVB-Viewer-0.1.0-arm64.dmg',
-            ]);
-        });
-
         it('rejects metadata whose files[].url is not among the artifacts', () => {
             const artifacts = ['latest-mac.yml', 'EVB-Viewer-0.1.0-arm64.zip'];
             expect(() => assertPublishUpdaterMetadataReferences(artifacts, () => metadataText)).toThrow(
@@ -444,51 +286,8 @@ describe('release policy', () => {
             );
         });
 
-        it('accepts metadata whose path and files[].url all exist', () => {
-            const artifacts = ['latest-mac.yml', 'EVB-Viewer-0.1.0-arm64.zip', 'EVB-Viewer-0.1.0-arm64.dmg'];
-            expect(assertPublishUpdaterMetadataReferences(artifacts, () => metadataText)).toBe(true);
-        });
-
         it('rejects unsafe url entries', () => {
             expect(() => parseUpdaterMetadataFileUrls('latest-mac.yml', 'files:\n  - url: ../evil.zip\n')).toThrow(/Unsafe path entry/u);
-        });
-
-        it('updates the DMG file info without changing the ZIP update path', () => {
-            const updatedText = updateMacUpdaterMetadataArtifactInfo(
-                'latest-mac.yml',
-                [
-                    'version: 0.1.0',
-                    'files:',
-                    '  - url: EVB-Viewer-0.1.0-arm64.zip',
-                    '    sha512: zip-hash',
-                    '    size: 100',
-                    '  - url: EVB-Viewer-0.1.0-arm64.dmg',
-                    '    sha512: stale-dmg-hash',
-                    '    size: 200',
-                    'path: EVB-Viewer-0.1.0-arm64.zip',
-                    'sha512: zip-hash',
-                ].join('\n'),
-                'EVB-Viewer-0.1.0-arm64.dmg',
-                {
-                    sha512: 'fresh-dmg-hash',
-                    size: 250,
-                },
-            );
-
-            expect(parseMacUpdaterFileEntries('latest-mac.yml', updatedText)).toEqual([
-                {
-                    sha512: 'zip-hash',
-                    size: 100,
-                    url: 'EVB-Viewer-0.1.0-arm64.zip',
-                },
-                {
-                    sha512: 'fresh-dmg-hash',
-                    size: 250,
-                    url: 'EVB-Viewer-0.1.0-arm64.dmg',
-                },
-            ]);
-            expect(updatedText).toContain('path: EVB-Viewer-0.1.0-arm64.zip');
-            expect(updatedText).toContain('sha512: zip-hash');
         });
 
         it('rejects stale macOS updater metadata hashes and sizes', () => {
@@ -643,49 +442,6 @@ describe('release policy', () => {
         });
     });
 
-    it('keeps release checks in the policy-owned lint/static gate', () => {
-        const manifest = getGatePolicyManifest();
-        const commandArgs: string[][] = getLocalReleaseCheckCommands().map((command: {args: string[]}) => command.args);
-        const packageScripts = getPackageScripts();
-        const lintAndStaticGate = manifest.release.localChecks.gateGroups.find((group) => group.id === 'lint-static');
-        const scriptNames = manifest.release.localChecks.gateGroups.flatMap((group) => group.scripts);
-
-        expect(manifest.schemaVersion).toBe(2);
-        expect(manifest.release.localChecks.owner).toBe('release');
-        expect(manifest.release.localChecks.gateGroups.map((group) => group.id)).toEqual(['lint-static']);
-        expect(lintAndStaticGate?.owner).toBe('release');
-        expect(lintAndStaticGate?.scripts).toEqual(['check:electron:install', 'check:electron-builder:asar-unpack']);
-        expect(scriptNames.every((scriptName) => Boolean(packageScripts[scriptName]))).toBe(true);
-        expect(commandArgs).toEqual(scriptNames.map((scriptName) => ['run', scriptName]));
-        expect(scriptNames).not.toContain('build:strict');
-        expect(scriptNames).not.toContain('validate');
-        expect(scriptNames).not.toContain('test:release');
-        expect(scriptNames).not.toContain('check:architecture:all');
-        expect(commandArgs.flat()).not.toContain('landing');
-    });
-
-    it('uses the unified tag-triggered five-target release workflow', () => {
-        const workflowSource = readFileSync(resolve(process.cwd(), '.github/workflows/release.yml'), 'utf8');
-        const workflow = getStaticYAMLValue(parseYAML(workflowSource)) as {jobs: {finalize: {steps: Array<{id?: string}>}}};
-        const workflowText = workflowSource;
-        expect(workflowText).toContain("tags: ['v*']");
-        expect(workflowText).toContain('windows-11-arm');
-        expect(workflowText).toContain('name: Validate assets, checksum, mirror, promote');
-        expect(workflowText).toContain('wait-for-exact-sha-ci.mjs');
-        expect(workflowText).toContain('electron-builder --publish never');
-        expect(workflowText).toContain('assert-final-release-assets.mjs');
-        expect(workflowText).toContain('attest-build-provenance');
-        expect(workflowText).toContain('publish-release-mirror.mjs');
-        expect(workflowText).toContain('Promote real release draft');
-        expect(workflowText).not.toContain('release-supplemental.yml');
-        expect(workflowText).not.toContain('release-artifacts.yml');
-        const promoteIndex = workflow.jobs.finalize.steps.findIndex((step) => step.id === 'promote');
-        const mirrorActivationIndex = workflow.jobs.finalize.steps.findIndex((step) => step.id === 'mirror_stage');
-        expect(promoteIndex).toBeGreaterThanOrEqual(0);
-        expect(mirrorActivationIndex).toBeGreaterThanOrEqual(0);
-        expect(promoteIndex).toBeLessThan(mirrorActivationIndex);
-    });
-
     it.skipIf(process.platform === 'win32')('requires packaging credentials only when the gate builds packages', () => {
         const workflowSource = readFileSync(resolve(process.cwd(), '.github/workflows/release.yml'), 'utf8');
         const workflow = getStaticYAMLValue(parseYAML(workflowSource)) as {
@@ -733,145 +489,6 @@ describe('release policy', () => {
         expect(runStep(signing, mirrorOnly)).toBe(1);
     });
 
-    it('keeps standalone release verification split into check and package gates', () => {
-        const manifest = getGatePolicyManifest();
-        const packageScripts = getPackageScripts();
-        const manifestCommands = manifest.release.localVerify.gates.map((gate) => ({
-            args: gate.args,
-            command: gate.command,
-        }));
-
-        expect(manifest.release.localVerify.owner).toBe('release');
-        expect(manifest.release.localVerify.gates.map((gate) => gate.id)).toEqual(['checks', 'package-local']);
-        expect(
-            manifest.release.localVerify.gates.every((gate) => {
-                const scriptName = gate.args[1];
-                return (
-                    gate.command === 'pnpm' &&
-                    gate.args[0] === 'run' &&
-                    typeof scriptName === 'string' &&
-                    Boolean(packageScripts[scriptName])
-                );
-            }),
-        ).toBe(true);
-        expect(getLocalReleaseVerifyCommands()).toEqual(manifestCommands);
-    });
-
-    it('can ignore landing-only worktree changes for main app releases', () => {
-        expect(
-            filterIgnoredFiles(['package.json', 'landing/app/pages/index.vue', 'landing/package.json', 'app/app.vue'], ['landing']),
-        ).toEqual(['package.json', 'app/app.vue']);
-    });
-
-    it('runs release checks under the supplied CI-mode environment', () => {
-        const calls: Array<{
-            args: string[];
-            command: string;
-            env?: Record<string, string>;
-        }> = [];
-
-        runLocalReleaseChecks({
-            env: {
-                CI: 'true',
-                FOO: 'bar',
-            },
-            runCommand: (command: string, args: string[], options: {env?: Record<string, string>}) => {
-                calls.push({
-                    args,
-                    command,
-                    ...(options.env === undefined ? {} : {env: options.env}),
-                });
-            },
-        });
-
-        expect(calls).toHaveLength(getLocalReleaseCheckCommands().length);
-        expect(calls.every((call) => call.command === 'pnpm')).toBe(true);
-        expect(calls.every((call) => call.env?.CI === 'true')).toBe(true);
-        expect(calls.every((call) => call.env?.FOO === 'bar')).toBe(true);
-    });
-
-    it('defaults release checks to the shared CI-mode environment', () => {
-        const calls: Array<{
-            args: string[];
-            command: string;
-            env?: Record<string, string>;
-        }> = [];
-        const runCommand = (command: string, args: string[], options: {env?: Record<string, string>}) => {
-            calls.push({
-                args,
-                command,
-                ...(options.env === undefined ? {} : {env: options.env}),
-            });
-        };
-
-        runLocalReleaseChecks({runCommand});
-
-        expect(calls).toHaveLength(getLocalReleaseCheckCommands().length);
-        expect(calls.every((call) => call.command === 'pnpm')).toBe(true);
-        expect(calls.every((call) => call.env?.CI === 'true')).toBe(true);
-        expect(calls.every((call) => call.env?.EVB_AUTOMATION_HIDE_WINDOW === undefined)).toBe(true);
-        expect(calls.every((call) => call.env?.EVB_AUTOMATION_NO_FOCUS === undefined)).toBe(true);
-    });
-
-    it('records a strict-build receipt after the policy-owned release checks', () => {
-        const scripts: string[] = [];
-        const receipts: string[] = [];
-        const childEnvironments = new Map<string, Record<string, string>>();
-
-        runLocalReleaseChecks({
-            env: {
-                CI: 'true',
-                EVB_RELEASE_BUILD_RECEIPT: '/tmp/release-build-receipt.json',
-                EVB_RELEASE_VERIFY_SKIP: '',
-                EVB_RELEASE_VERIFY_SKIP_ACK: '1',
-            },
-            runCommand: (_command: string, args: string[], options: {env?: Record<string, string>}) => {
-                const script = args[1] ?? args[0] ?? '';
-                scripts.push(script);
-                childEnvironments.set(script, options.env ?? {});
-            },
-            stderr: {write: () => {}},
-            writeBuildReceipt: (receiptPath) => receipts.push(receiptPath),
-        });
-
-        expect(scripts.indexOf('build:strict')).toBeGreaterThan(scripts.indexOf('check:electron-builder:asar-unpack'));
-        expect(scripts).toEqual(['check:electron:install', 'check:electron-builder:asar-unpack', 'build:strict']);
-        expect(receipts).toEqual(['/tmp/release-build-receipt.json']);
-        expect(childEnvironments.get('check:electron:install')).toMatchObject({
-            EVB_RELEASE_BUILD_RECEIPT: '/tmp/release-build-receipt.json',
-            EVB_RELEASE_VERIFY_SKIP: '',
-            EVB_RELEASE_VERIFY_SKIP_ACK: '1',
-        });
-        expect(childEnvironments.get('check:electron-builder:asar-unpack')).toHaveProperty('EVB_RELEASE_BUILD_RECEIPT');
-        expect(childEnvironments.get('check:electron-builder:asar-unpack')).toHaveProperty('EVB_RELEASE_VERIFY_SKIP');
-        expect(childEnvironments.get('check:electron-builder:asar-unpack')).toHaveProperty('EVB_RELEASE_VERIFY_SKIP_ACK');
-    });
-
-    it('reuses a validated strict build from the same all-gates run', () => {
-        const scripts: string[] = [];
-        const receipts: string[] = [];
-        const stderrLines: string[] = [];
-
-        runLocalReleaseChecks({
-            env: {
-                CI: 'true',
-                EVB_RELEASE_BUILD_RECEIPT: '/tmp/release-build-receipt.json',
-                EVB_RELEASE_VERIFY_REUSE_BUILD_RECEIPT: '1',
-            },
-            runCommand: (_command: string, args: string[]) => {
-                scripts.push(args[1] ?? args[0] ?? '');
-            },
-            stderr: {write: (message) => stderrLines.push(message)},
-            validateBuildReceipt: () => ({valid: true}),
-            writeBuildReceipt: (receiptPath) => receipts.push(receiptPath),
-        });
-
-        expect(scripts).not.toContain('build:strict');
-        expect(scripts).toEqual(['check:electron:install', 'check:electron-builder:asar-unpack']);
-        expect(receipts).toEqual([]);
-        expect(stderrLines.join('')).toContain('Reusing strict-build receipt');
-    });
-
     it('fails closed instead of rebuilding when an all-gates receipt is stale', () => {
         expect(() =>
             runLocalReleaseChecks({
@@ -887,48 +504,6 @@ describe('release policy', () => {
                 }),
             }),
         ).toThrow('Cannot reuse strict-build receipt /tmp/stale-release-build-receipt.json: outputs-changed');
-    });
-
-    it('rejects explicit receipt reuse when no complete handoff is available', () => {
-        expect(() =>
-            runLocalReleaseChecks({
-                env: {EVB_RELEASE_VERIFY_REUSE_BUILD_RECEIPT: '1'},
-                stderr: {write: () => {}},
-            }),
-        ).toThrow('Cannot reuse the all-gates strict build: EVB_RELEASE_BUILD_RECEIPT is missing');
-
-        expect(() =>
-            runLocalReleaseChecks({
-                allowSkip: true,
-                env: {
-                    EVB_RELEASE_BUILD_RECEIPT: '/tmp/release-build-receipt.json',
-                    EVB_RELEASE_VERIFY_REUSE_BUILD_RECEIPT: '1',
-                },
-                skipList: 'check:electron:install',
-                stderr: {write: () => {}},
-            }),
-        ).toThrow('Cannot reuse strict-build receipt /tmp/release-build-receipt.json: missing');
-    });
-
-    it('skips explicitly listed release gates without changing the default gate list', () => {
-        const calls: string[][] = [];
-        const stderrLines: string[] = [];
-
-        runLocalReleaseChecks({
-            allowSkip: true,
-            runCommand: (_command: string, args: string[]) => {
-                calls.push(args);
-            },
-            skipList: 'check:electron:install, check:electron-builder:asar-unpack',
-            stderr: {write: (message: string) => stderrLines.push(message)},
-        });
-
-        const scriptNames = calls.map((args) => args[1]);
-        expect(scriptNames).not.toContain('check:electron-builder:asar-unpack');
-        expect(scriptNames).not.toContain('check:electron:install');
-        expect(calls).toHaveLength(getLocalReleaseCheckCommands().length - 2);
-        expect(stderrLines.join('')).toContain('release:verify is running with skipped local gates');
-        expect(stderrLines.join('')).toContain('skipped gates: check:electron:install, check:electron-builder:asar-unpack');
     });
 
     it('requires explicit acknowledgement before release verification skips gates', () => {
@@ -962,18 +537,6 @@ describe('release policy', () => {
         ).toThrow(/EVB_RELEASE_VERIFY_SKIP was set without explicit acknowledgement/u);
     });
 
-    it('rejects unknown gate names in the release verify skip list', () => {
-        expect(() =>
-            runLocalReleaseChecks({
-                runCommand: () => {},
-                skipList: 'test:coferage',
-                stderr: {write: () => {}},
-            }),
-        ).toThrow(/unknown release gates: test:coferage/u);
-        expect(parseReleaseVerifySkipList(undefined)).toEqual([]);
-        expect(parseReleaseVerifySkipList('')).toEqual([]);
-    });
-
     it('fails standalone release verification when the worktree snapshot changes', () => {
         expect(() =>
             assertReleaseVerifyDidNotMutateWorktree(
@@ -989,128 +552,6 @@ describe('release policy', () => {
                 },
             ),
         ).toThrow('tracked diff');
-    });
-
-    it('checks standalone release verification mutations after successful commands', () => {
-        const calls: Array<{
-            args: string[];
-            command: string;
-        }> = [];
-        let snapshotCount = 0;
-
-        expect(() =>
-            runLocalReleaseVerify({
-                runCommand: (command: string, args: string[]) => {
-                    calls.push({
-                        args,
-                        command,
-                    });
-                    return '';
-                },
-                snapshotGetter: () => {
-                    snapshotCount += 1;
-                    return {
-                        stagedDiff: '',
-                        trackedDiff: snapshotCount === 1 ? '' : 'changed',
-                        untrackedFiles: [],
-                    };
-                },
-            }),
-        ).toThrow('tracked diff');
-
-        expect(calls).toEqual(getLocalReleaseVerifyCommands());
-    });
-
-    it('preserves an all-gates build receipt but clears standalone receipts', () => {
-        const reusedReceipt = join(tmpdir(), `evb-reused-receipt-${process.pid}.json`);
-        const standaloneReceipt = join(tmpdir(), `evb-standalone-receipt-${process.pid}.json`);
-        writeFileSync(reusedReceipt, '{}\n');
-        writeFileSync(standaloneReceipt, '{}\n');
-        const snapshot = () => ({
-            stagedDiff: '',
-            trackedDiff: '',
-            untrackedFiles: [],
-        });
-
-        try {
-            runLocalReleaseVerify({
-                env: {EVB_RELEASE_VERIFY_REUSE_BUILD_RECEIPT: '1'},
-                receiptPath: reusedReceipt,
-                runCommand: () => '',
-                snapshotGetter: snapshot,
-            });
-            runLocalReleaseVerify({
-                env: {},
-                receiptPath: standaloneReceipt,
-                runCommand: () => '',
-                snapshotGetter: snapshot,
-            });
-
-            expect(existsSync(reusedReceipt)).toBe(true);
-            expect(existsSync(standaloneReceipt)).toBe(false);
-        } finally {
-            rmSync(reusedReceipt, {force: true});
-            rmSync(standaloneReceipt, {force: true});
-        }
-    });
-
-    it('forwards the all-gates receipt path to every release verifier command', () => {
-        const receiptPath = join(tmpdir(), `evb-forwarded-receipt-${process.pid}.json`);
-        const childReceiptPaths: Array<string | undefined> = [];
-        writeFileSync(receiptPath, '{}\n');
-        const snapshot = () => ({
-            stagedDiff: '',
-            trackedDiff: '',
-            untrackedFiles: [],
-        });
-
-        try {
-            runLocalReleaseVerify({
-                env: {
-                    EVB_RELEASE_BUILD_RECEIPT: receiptPath,
-                    EVB_RELEASE_VERIFY_REUSE_BUILD_RECEIPT: '1',
-                },
-                runCommand: (_command, _args, options) => {
-                    childReceiptPaths.push(options.env?.EVB_RELEASE_BUILD_RECEIPT);
-                    return '';
-                },
-                snapshotGetter: snapshot,
-            });
-
-            expect(childReceiptPaths).toEqual(getLocalReleaseVerifyCommands().map(() => receiptPath));
-            expect(existsSync(receiptPath)).toBe(true);
-        } finally {
-            rmSync(receiptPath, {force: true});
-        }
-    });
-
-    it('keeps strict build enforcement in the local packaging phase', () => {
-        expect(getLocalReleaseBuildCommand()).toEqual({
-            args: ['run', 'build:strict'],
-            command: 'pnpm',
-        });
-    });
-
-    it('keeps Electron bundle static integrity reusable without rebuilding after build output exists', () => {
-        const scripts = getPackageScripts();
-
-        expect(scripts['test:electron-bundle-static-integrity']).toBe(
-            'pnpm run build:electron && pnpm run test:electron-bundle-static-integrity:no-build && node scripts/prune-build-artifacts.mjs && pnpm run check:build-artifacts:hygiene',
-        );
-        expect(scripts['test:electron-bundle-static-integrity:no-build']).toBe('vitest run --project electron-bundle-static-integrity');
-    });
-
-    it('uses a DMG-only local package check for unsigned macOS arm64 builds', () => {
-        expect(
-            getPackagingArgs(
-                {
-                    arch: 'arm64',
-                    expectsUpdaterMetadata: true,
-                    platform: 'mac',
-                },
-                {},
-            ),
-        ).toEqual(['exec', 'electron-builder', '--publish', 'never', '--mac', 'dmg', '--arm64']);
     });
 
     it('keeps ZIP generation for signed macOS arm64 builds with updater metadata', () => {

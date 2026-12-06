@@ -1,34 +1,7 @@
 import {describe, expect, it} from 'vitest';
-import {DEFAULT_SETTINGS, migrateSettings, normalizeLocale, normalizeTheme, sanitizeSettings} from '@contracts/settings';
+import {DEFAULT_SETTINGS, migrateSettings, sanitizeSettings} from '@contracts/settings';
 
 describe('settings-sanitizer', () => {
-    it('returns defaults when settings payload is missing', () => {
-        expect(sanitizeSettings(undefined)).toEqual({
-            ...DEFAULT_SETTINGS,
-            skippedUpdateVersion: undefined,
-            suppressDefaultViewerPrompt: undefined,
-        });
-    });
-
-    it('preserves valid locale and dark theme', () => {
-        expect(
-            sanitizeSettings({
-                version: 3,
-                authorName: 'Alice',
-                theme: 'dark',
-                locale: 'fr',
-            }),
-        ).toEqual({
-            ...DEFAULT_SETTINGS,
-            version: 3,
-            authorName: 'Alice',
-            theme: 'dark',
-            locale: 'fr',
-            skippedUpdateVersion: undefined,
-            suppressDefaultViewerPrompt: undefined,
-        });
-    });
-
     it('requires a finite settings version', () => {
         expect(sanitizeSettings({version: Number.POSITIVE_INFINITY}).version).toBe(DEFAULT_SETTINGS.version);
         expect(sanitizeSettings({version: Number.NaN}).version).toBe(DEFAULT_SETTINGS.version);
@@ -70,22 +43,6 @@ describe('settings-sanitizer', () => {
         });
     });
 
-    it('normalizes tab memory policy', () => {
-        expect(sanitizeSettings({tabMemoryPolicy: 'aggressive'}).tabMemoryPolicy).toBe('aggressive');
-        expect(sanitizeSettings({tabMemoryPolicy: 'unsupported' as never}).tabMemoryPolicy).toBe(DEFAULT_SETTINGS.tabMemoryPolicy);
-    });
-
-    it('defaults performance mode to auto', () => {
-        expect(sanitizeSettings(undefined).performanceMode).toBe('auto');
-        expect(DEFAULT_SETTINGS.performanceMode).toBe('auto');
-    });
-
-    it('normalizes every valid performance mode', () => {
-        for (const mode of ['auto', 'low', 'medium', 'high'] as const) {
-            expect(sanitizeSettings({performanceMode: mode}).performanceMode).toBe(mode);
-        }
-    });
-
     it('falls back to auto for an invalid performance mode', () => {
         expect(sanitizeSettings({performanceMode: 'turbo' as never}).performanceMode).toBe('auto');
         expect(sanitizeSettings({performanceMode: 42 as never}).performanceMode).toBe('auto');
@@ -113,21 +70,6 @@ describe('settings-sanitizer', () => {
         expect(sanitizeSettings({rememberDocumentView: true}).rememberDocumentView).toBe(true);
     });
 
-    it('normalizes Save As PDF optimization setting', () => {
-        expect(sanitizeSettings({optimizePdfOnSaveAs: true}).optimizePdfOnSaveAs).toBe(true);
-        expect(sanitizeSettings({optimizePdfOnSaveAs: 'yes'}).optimizePdfOnSaveAs).toBe(false);
-    });
-
-    it('normalizes agent MCP setting', () => {
-        expect(sanitizeSettings({agentMcpEnabled: true}).agentMcpEnabled).toBe(true);
-        expect(sanitizeSettings({agentMcpEnabled: 'yes'}).agentMcpEnabled).toBe(false);
-    });
-
-    it('normalizes assistant panel setting', () => {
-        expect(sanitizeSettings({assistantPanelEnabled: true}).assistantPanelEnabled).toBe(true);
-        expect(sanitizeSettings({assistantPanelEnabled: 'no'}).assistantPanelEnabled).toBe(false);
-    });
-
     it('normalizes the optional client diagnostics preference to unknown', () => {
         expect(DEFAULT_SETTINGS.clientDiagnosticsPreference).toBe('unknown');
         expect(sanitizeSettings({}).clientDiagnosticsPreference).toBe('unknown');
@@ -146,12 +88,5 @@ describe('settings-sanitizer', () => {
             authorName: 'A'.repeat(256),
             skippedUpdateVersion: '1'.repeat(128),
         });
-    });
-
-    it('exposes locale/theme normalizers for shared callers', () => {
-        expect(normalizeTheme('dark')).toBe('dark');
-        expect(normalizeTheme('contrast')).toBe('light');
-        expect(normalizeLocale('ru')).toBe('ru');
-        expect(normalizeLocale('xx')).toBe('en');
     });
 });

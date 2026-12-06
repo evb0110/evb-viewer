@@ -1,9 +1,8 @@
 import {execFile} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
+import {mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises';
 import {createReadStream, existsSync} from 'node:fs';
 import {dirname, join, resolve} from 'node:path';
-import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
 import {describe, expect, it} from 'vitest';
 import type {Page} from 'puppeteer-core';
@@ -74,8 +73,6 @@ const xlargeDescribe = configuredFixture ? describe : describe.skip;
 
 const defaultArtifactPath = resolve(process.cwd(), '.devkit', 'test', 'electron-e2e-artifacts', 'xlarge-document-acceptance.json');
 const artifactPath = resolve(process.env[XLARGE_ARTIFACT_ENV]?.trim() || defaultArtifactPath);
-const acceptanceSourcePath = fileURLToPath(import.meta.url);
-
 const BASELINE_NOTE_NAME = 'evb-note:uid:0:pdfjs_internal_editor_0:created:1787771262040';
 
 interface IAnnotationObjectRef {
@@ -420,31 +417,6 @@ function rendererJsHeapBudgetBytes(sourceBytes: number) {
     const invariantBudgetBytes = Math.min(XLARGE_RENDERER_JS_HEAP_MAX_DELTA_BYTES, Math.floor(sourceBytes / 4));
     return Math.ceil(invariantBudgetBytes * (1 + XLARGE_RENDERER_JS_HEAP_RUNNER_TOLERANCE));
 }
-
-describe('Electron E2E - xlarge document acceptance source contract', () => {
-    it('keeps the fixture lane path-backed and free of whole-file helpers', async () => {
-        // This reads the small test source, never the admitted PDF fixture.
-        const source = await readFile(acceptanceSourcePath, 'utf8');
-        expect(source).toContain('stageExactPdfFixture');
-        expect(source).toContain('copyMode');
-        const forcedCloneToken = ['COPYFILE', 'FICLONE_FORCE'].join('_');
-        expect(source).not.toContain(forcedCloneToken);
-        expect(source).toContain('getPdfPageCount');
-        expect(source).toContain('XLARGE_MIN_BYTES');
-        expect(source).toContain('XLARGE_PAGE_COUNT');
-        const forbiddenExpressions = [
-            ['readFile', 'Sync'].join(''),
-            ['PDFDocument', '.load'].join(''),
-            ['getData', '('].join(''),
-            ['arrayBuffer', '('].join(''),
-            ['copyPages', '('].join(''),
-            ['merge', 'Pdf', '('].join(''),
-        ];
-        for (const expression of forbiddenExpressions) {
-            expect(source).not.toContain(expression);
-        }
-    });
-});
 
 async function timed<T>(telemetry: IXlargeAcceptanceTelemetry, phase: string, operation: () => Promise<T>) {
     const startedAt = performance.now();

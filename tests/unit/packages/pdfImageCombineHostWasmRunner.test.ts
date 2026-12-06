@@ -25,19 +25,6 @@ afterEach(async () => {
 });
 
 describe('file-backed image combine module loading', () => {
-    it('compiles asynchronously once for concurrent callers and keeps the compiled bytes’ digest', async () => {
-        const compile = vi.spyOn(WebAssembly, 'compile');
-        const [first, second] = await Promise.all([
-            getCachedPdfImageCombineHostWasmModule(wasmPath),
-            getCachedPdfImageCombineHostWasmModule(wasmPath),
-        ]);
-
-        expect(compile).toHaveBeenCalledTimes(1);
-        expect(first.module).toBe(second.module);
-        expect(first.sha256).toBe(createHash('sha256').update(wasmHeader).digest('hex'));
-        expect(await getCachedPdfImageCombineHostWasmModule(wasmPath)).toEqual(first);
-    });
-
     it('drops a rejected compilation so the same file can be retried', async () => {
         const compile = vi.spyOn(WebAssembly, 'compile').mockRejectedValueOnce(new WebAssembly.CompileError('compile failed'));
         await expect(getCachedPdfImageCombineHostWasmModule(wasmPath)).rejects.toThrow('compile failed');

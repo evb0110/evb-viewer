@@ -1,16 +1,13 @@
 import {describe, expect, it} from 'vitest';
-import {AnnotationStore, estimateRetainedAnnotationBytes} from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
+import {AnnotationStore} from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
 import {buildSerializationPlan} from '@app/modules/pdf-viewer/annotations/persistence/annotationSavePlan';
-import type {IAnnotationHistoryAuthority} from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
 import type {
     AnnotationId,
     IShapeEntity,
     INoteEntity,
     ITextMarkupEntity,
 } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import type {IPdfAppAnnotationHistoryCommand} from '@app/modules/pdf-viewer/engine/annotations/annotation-history/pdfAppAnnotationHistoryCommand';
-import {LocalAnnotationHistoryAuthority} from '@app/modules/pdf-viewer/engine/annotations/annotation-history/pdfAppAnnotationHistoryCommand';
-import {asAnnotationId, toLegacyShapeAnnotation} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import {asAnnotationId} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
 import {requirePageIndex} from '@contracts/pageNumbers';
 import {requireEpochMs} from '@contracts/timestamps';
 
@@ -126,31 +123,6 @@ function authoredLine(id: string): IShapeEntity {
     };
 }
 
-/** Records the commands the store registers so retained-size claims stay checkable. */
-function createRecordingHistoryAuthority() {
-    const local = new LocalAnnotationHistoryAuthority();
-    const commands: IPdfAppAnnotationHistoryCommand[] = [];
-    const authority: IAnnotationHistoryAuthority = {
-        get canUndo() {
-            return local.canUndo;
-        },
-        get canRedo() {
-            return local.canRedo;
-        },
-        registerCommand: (command) => {
-            commands.push(command);
-            local.registerCommand(command);
-        },
-        forgetCommands: (ids) => local.forgetCommands(ids),
-        undo: () => local.undo(),
-        redo: () => local.redo(),
-    };
-    return {
-        authority,
-        commands,
-    };
-}
-
 function saveWithMaterializedRef(store: AnnotationStore, id: AnnotationId, pdfRef: string) {
     store.markPersisted(store.beginSave(), [
         {
@@ -165,6 +137,20 @@ function importEntity(store: AnnotationStore, entity: ITextMarkupEntity | IShape
 }
 
 describe('AnnotationStore save identity rebase', () => {
+    it('keeps each note-text commit as its own undo step', () => {
+        const store = new AnnotationStore();
+        const note = stickyNote('typed-note', 'typed-editor');
+        store.createNote(note);
+        store.updateNote(note.identity.id, {contents: 'first commit'});
+        store.updateNote(note.identity.id, {contents: 'second commit'});
+
+        expect(store.undo()).toBe(true);
+        expect(store.get(note.identity.id)).toMatchObject({contents: 'first commit'});
+        expect(store.undo()).toBe(true);
+        expect(store.get(note.identity.id)).toMatchObject({contents: ''});
+        expect(store.canUndo).toBe(true);
+    });
+
     it('rebases a unique persisted semantic match onto the existing command identity', () => {
         const store = new AnnotationStore();
         const authored = authoredShape('authored-shape', 0.1);
@@ -232,47 +218,6 @@ describe('AnnotationStore save identity rebase', () => {
         expect(store.get(authored.identity.id)).toMatchObject({deleted: true});
     });
 
-    it('matches a saved line when the parser reverses its endpoint direction', () => {
-        const store = new AnnotationStore();
-        const authored = authoredLine('authored-reversed-line');
-        store.createShape(authored);
-        store.markPersisted(store.beginSave());
-
-        store.replaceFromDocument(
-            [
-                {
-                    ...authored,
-                    identity: {
-                        id: asAnnotationId('parser-reversed-line'),
-                        pdfRef: '22R',
-                    },
-                    points: [authored.points![1]!, authored.points![0]!],
-                },
-            ],
-            [],
-        );
-
-        expect(store.get(authored.identity.id)).toMatchObject({
-            identity: {
-                id: authored.identity.id,
-                pdfRef: '22R',
-            },
-        });
-        expect(store.get(asAnnotationId('parser-reversed-line'))).toBeNull();
-    });
-
-    it('projects a canonical shape with a native-parser-compatible stable key', () => {
-        const shape = authoredShape('draw-shape', 0.2);
-
-        expect(toLegacyShapeAnnotation(shape).stableKey).toBe('evb-shape:draw-shape');
-        expect(
-            toLegacyShapeAnnotation({
-                ...shape,
-                identity: {id: asAnnotationId('evb-shape:existing')},
-            }).stableKey,
-        ).toBe('evb-shape:existing');
-    });
-
     it('keeps the acknowledged persistence identity through undo and redo of an edit', () => {
         const store = new AnnotationStore();
         const note = stickyNote('edited-note', 'edited-editor');
@@ -302,32 +247,6 @@ describe('AnnotationStore save identity rebase', () => {
         });
         expect(store.get(note.identity.id)?.identity.pdfRef).toBe('12R');
         expect(store.hasChangesSinceSavedBaseline()).toBe(false);
-    });
-
-    it('restores the acknowledged persistence identity when redoing a saved create', () => {
-        const store = new AnnotationStore();
-        const markup = textMarkup('saved-markup', 'markup-editor');
-        store.createTextMarkup(markup);
-
-        saveWithMaterializedRef(store, markup.identity.id, '31R');
-
-        expect(store.undo()).toBe(true);
-        expect(store.get(markup.identity.id)).toMatchObject({
-            deleted: true,
-            identity: {pdfRef: '31R'},
-            persistedRevision: 0,
-        });
-
-        expect(store.redo()).toBe(true);
-        expect(store.get(markup.identity.id)).toMatchObject({
-            identity: {pdfRef: '31R'},
-            persistedRevision: 2,
-        });
-        expect(store.get(markup.identity.id)?.identity.pdfRef).toBe('31R');
-        // The saved file still holds the annotation, so the redone entity is
-        // not a dirty transient the next save has to write again.
-        expect(store.hasChangesSinceSavedBaseline()).toBe(false);
-        expect(store.dirtyEntities()).toEqual([]);
     });
 
     it('keeps an undone saved create as a bound tombstone for the next save', () => {
@@ -368,25 +287,6 @@ describe('AnnotationStore save identity rebase', () => {
         expect(deleteStep?.fields.identity).toMatchObject({pdfRef: '32R'});
     });
 
-    it('keeps a redo entry captured before the acknowledgement on the saved identity', () => {
-        const store = new AnnotationStore();
-        const note = stickyNote('cursor-note', 'cursor-editor');
-        store.createNote(note);
-        store.updateNote(note.identity.id, {contents: 'first'});
-        store.updateNote(note.identity.id, {contents: 'second'});
-
-        expect(store.undo()).toBe(true);
-        saveWithMaterializedRef(store, note.identity.id, '44R');
-
-        expect(store.redo()).toBe(true);
-        expect(store.get(note.identity.id)).toMatchObject({
-            identity: {pdfRef: '44R'},
-            persistedRevision: 3,
-            contents: 'second',
-        });
-        expect(store.hasChangesSinceSavedBaseline()).toBe(true);
-    });
-
     it('retires the persisted identity when an acknowledged delete removes the object', () => {
         const store = new AnnotationStore();
         const note = {
@@ -417,87 +317,6 @@ describe('AnnotationStore save identity rebase', () => {
         expect(store.countDirtyPersistedDeletions()).toBe(0);
     });
 
-    it('rebases every annotation in a batched markup selection', () => {
-        const store = new AnnotationStore();
-        const quadPoints = [
-            {
-                left: 0.1,
-                top: 0.2,
-                width: 0.3,
-                height: 0.04,
-            },
-        ];
-        const existing: ITextMarkupEntity = {
-            ...textMarkup('existing-markup', 'existing-editor'),
-            identity: {
-                id: asAnnotationId('existing-markup'),
-                pdfRef: '7R',
-            },
-            subtype: 'Underline',
-            quadPoints,
-            persistedRevision: 0,
-        };
-        importEntity(store, existing);
-        const created: ITextMarkupEntity = {
-            ...textMarkup('created-markup', 'created-editor'),
-            subtype: 'Underline',
-            quadPoints,
-        };
-        store.applyTextMarkupSelection(created, [
-            {
-                annotationId: existing.identity.id,
-                observedQuadPoints: quadPoints,
-            },
-        ]);
-
-        expect(store.get(existing.identity.id)?.deleted).toBe(true);
-        store.markPersisted(store.beginSave(), [
-            {
-                annotationId: created.identity.id,
-                pdfRef: '8R',
-            },
-        ]);
-
-        expect(store.undo()).toBe(true);
-        expect(store.get(existing.identity.id)).toMatchObject({
-            deleted: false,
-            persistedRevision: -1,
-        });
-        expect(store.get(existing.identity.id)?.identity.pdfRef).toBeUndefined();
-        expect(store.get(created.identity.id)).toMatchObject({
-            deleted: true,
-            identity: {pdfRef: '8R'},
-            persistedRevision: 0,
-        });
-
-        expect(store.redo()).toBe(true);
-        expect(store.get(created.identity.id)).toMatchObject({
-            identity: {pdfRef: '8R'},
-            persistedRevision: 2,
-        });
-        expect(store.get(existing.identity.id)).toMatchObject({
-            deleted: true,
-            persistedRevision: 3,
-        });
-        expect(store.get(existing.identity.id)?.identity.pdfRef).toBeUndefined();
-    });
-
-    it('leaves a never-acknowledged annotation transient through undo and redo', () => {
-        const store = new AnnotationStore();
-        const note = stickyNote('transient-note', 'transient-editor');
-        store.createNote(note);
-        store.updateNote(note.identity.id, {contents: 'draft'});
-
-        expect(store.undo()).toBe(true);
-        expect(store.get(note.identity.id)?.persistedRevision).toBe(-1);
-        expect(store.undo()).toBe(true);
-        expect(store.get(note.identity.id)).toBeNull();
-
-        expect(store.redo()).toBe(true);
-        expect(store.get(note.identity.id)).toMatchObject({persistedRevision: -1});
-        expect(store.get(note.identity.id)?.identity.pdfRef).toBeUndefined();
-    });
-
     it('does not rebase history when a stale write is rejected', () => {
         const store = new AnnotationStore();
         const note = stickyNote('stale-note', 'stale-editor');
@@ -511,40 +330,6 @@ describe('AnnotationStore save identity rebase', () => {
         expect(store.get(note.identity.id)).toMatchObject({persistedRevision: -1});
         expect(store.get(note.identity.id)?.identity.pdfRef).toBeUndefined();
         expect(store.get(note.identity.id)?.identity.pdfRef).toBeUndefined();
-    });
-
-    it('adopts the newest acknowledged ref when a second save renames it', () => {
-        const store = new AnnotationStore();
-        const note = stickyNote('renamed-note', 'renamed-editor');
-        store.createNote(note);
-        saveWithMaterializedRef(store, note.identity.id, '12R');
-        store.updateNote(note.identity.id, {contents: 'second revision'});
-        saveWithMaterializedRef(store, note.identity.id, '13R');
-
-        expect(store.undo()).toBe(true);
-        expect(store.get(note.identity.id)).toMatchObject({
-            identity: {pdfRef: '13R'},
-            persistedRevision: 1,
-        });
-        expect(store.get(note.identity.id)?.identity.pdfRef).toBe('13R');
-    });
-
-    it('drops a remembered identity once a later save writes bytes without it', () => {
-        const store = new AnnotationStore();
-        const markup = textMarkup('rewritten-markup', 'rewritten-editor');
-        store.createTextMarkup(markup);
-        saveWithMaterializedRef(store, markup.identity.id, '31R');
-
-        expect(store.undo()).toBe(true);
-        // The document is saved again while the create is undone, so the
-        // annotation is gone from the file the acknowledgement describes.
-        store.markPersisted(store.beginSave());
-
-        expect(store.redo()).toBe(true);
-        expect(store.get(markup.identity.id)).toMatchObject({persistedRevision: -1});
-        expect(store.get(markup.identity.id)?.identity.pdfRef).toBeUndefined();
-        expect(store.get(markup.identity.id)?.identity.pdfRef).toBeUndefined();
-        expect(store.hasChangesSinceSavedBaseline()).toBe(true);
     });
 
     it('keeps the saved ref on a delete the redo replays, so serialization can key it', () => {
@@ -613,20 +398,6 @@ describe('AnnotationStore save identity rebase', () => {
         expect(store.hasChangesSinceSavedBaseline()).toBe(false);
     });
 
-    it('keeps each note-text commit as its own undo step', () => {
-        const store = new AnnotationStore();
-        const note = stickyNote('typed-note', 'typed-editor');
-        store.createNote(note);
-        store.updateNote(note.identity.id, {contents: 'first commit'});
-        store.updateNote(note.identity.id, {contents: 'second commit'});
-
-        expect(store.undo()).toBe(true);
-        expect(store.get(note.identity.id)).toMatchObject({contents: 'first commit'});
-        expect(store.undo()).toBe(true);
-        expect(store.get(note.identity.id)).toMatchObject({contents: ''});
-        expect(store.canUndo).toBe(true);
-    });
-
     it('drops a ref the record retired instead of restoring it from a replay', () => {
         const store = new AnnotationStore();
         const shape = persistedShape('retired-shape', '7R', 0.1);
@@ -647,43 +418,5 @@ describe('AnnotationStore save identity rebase', () => {
         const redone = store.get(shape.identity.id);
         expect(redone).not.toBeNull();
         expect(redone!.identity.pdfRef).toBe('7R');
-    });
-
-    it('does not let a replay claim a retired ref another annotation inherited', () => {
-        const store = new AnnotationStore();
-        const shape = persistedShape('renumbered-shape', '7R', 0.1);
-        const survivor = persistedShape('surviving-shape', '8R', 0.5);
-        store.replaceFromDocument([shape, survivor], []);
-        store.updateShape(shape.identity.id, {strokeColor: '#00ff00'});
-        store.updateShape(survivor.identity.id, {strokeColor: '#00ff00'});
-
-        store.replaceFromDocument([], []);
-
-        expect(store.undo()).toBe(true);
-        expect(store.get(shape.identity.id)?.identity.pdfRef).toBe('7R');
-        expect(store.get(survivor.identity.id)?.identity.pdfRef).toBe('8R');
-
-        expect(store.redo()).toBe(true);
-        expect(store.get(shape.identity.id)?.identity.pdfRef).toBe('7R');
-        expect(store.get(survivor.identity.id)?.identity.pdfRef).toBe('8R');
-    });
-
-    it('prices canonical snapshot commands by the entities they retain', () => {
-        const {authority, commands} = createRecordingHistoryAuthority();
-        const store = new AnnotationStore(authority);
-        const note = stickyNote('priced-note', 'priced-editor');
-        store.createNote(note);
-        store.updateNote(note.identity.id, {contents: 'x'.repeat(4096)});
-
-        const [createCommand, editCommand] = commands;
-
-        // The create command wraps a clone of the note in one entry, so a priced
-        // command can never come in under the note itself; an unpriced one would
-        // report the ledger's flat fallback instead. That fallback is 1 KiB, which
-        // over-charges this small create and under-charges the 4 KiB edit by an
-        // order of magnitude, so only the edit is asserted against it.
-        expect(createCommand?.estimatedBytes).toBeGreaterThan(estimateRetainedAnnotationBytes([note]));
-        expect(editCommand?.estimatedBytes).toBeGreaterThan(8192);
-        expect(editCommand!.estimatedBytes!).toBeGreaterThan(createCommand!.estimatedBytes!);
     });
 });

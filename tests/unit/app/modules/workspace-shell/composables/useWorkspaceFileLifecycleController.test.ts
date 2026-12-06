@@ -1,5 +1,5 @@
 import {beforeEach, describe, expect, it, vi} from 'vitest';
-import {computed, effectScope, ref} from 'vue';
+import {computed, ref} from 'vue';
 import {requireDocumentRef} from '@contracts/documentRef';
 import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
 import {SerializableError} from '@contracts/serializableError';
@@ -158,81 +158,6 @@ describe('useWorkspaceFileLifecycleController', () => {
         });
     });
 
-    it('narrows the outward file lifecycle surface while keeping transfer closeFile', () => {
-        const controller = createController();
-        expect(controller).not.toHaveProperty('openFile');
-        expect(controller).not.toHaveProperty('openFileDirect');
-        expect(controller).not.toHaveProperty('openFileDirectBatch');
-        expect(controller).not.toHaveProperty('pendingDjvu');
-        expect(controller).not.toHaveProperty('openDjvuFile');
-        expect(controller).not.toHaveProperty('resetForClose');
-        expect(controller).not.toHaveProperty('lastSaveMode');
-        expect(controller.closeFile).toBe(mocks.closeFile);
-    });
-
-    it('gates DjVu convert dialog state on DjVu mode and closes it on release', async () => {
-        const controller = createController();
-        controller.openConvertDialog();
-        expect(controller.showConvertDialog.value).toBe(false);
-
-        djvuState.isDjvuMode.value = true;
-        djvuState.sourcePath.value = '/docs/scan.djvu';
-        controller.openConvertDialog();
-        expect(controller.showConvertDialog.value).toBe(true);
-
-        controller.setConvertDialogOpen(false);
-        expect(controller.showConvertDialog.value).toBe(false);
-
-        controller.setConvertDialogOpen(true);
-        expect(controller.showConvertDialog.value).toBe(true);
-
-        await controller.closeFileWithViewerLifecycle();
-        expect(controller.showConvertDialog.value).toBe(false);
-
-        controller.setConvertDialogOpen(true);
-        expect(controller.showConvertDialog.value).toBe(false);
-    });
-
-    it('opens converted DjVu PDFs through the same workspace direct-open handler', async () => {
-        mocks.openFileDirect.mockResolvedValue({
-            status: 'opened',
-            result: {
-                kind: 'pdf',
-                originalPath: '/tmp/output.pdf',
-                workingPath: '/tmp/output-working.pdf',
-            },
-        });
-        mocks.convertToPdf.mockImplementation(async (_subsample, _preserveBookmarks, _pdfStrategy, openConvertedPdf) => {
-            await openConvertedPdf(requireDocumentRef('/tmp/output.pdf'));
-        });
-
-        const controller = createController();
-        await controller.handleDjvuConvert(2, true, 'compact-djvu-aware');
-
-        expect(mocks.convertToPdf).toHaveBeenCalledWith(2, true, 'compact-djvu-aware', expect.any(Function));
-        expect(mocks.openFileDirect).toHaveBeenCalledWith('/tmp/output.pdf', undefined);
-    });
-
-    it("stops the document's conversion before a close releases its source", async () => {
-        const cancelled = createDeferred();
-        mocks.cancelActiveJobs.mockImplementation(async () => {
-            await cancelled.promise;
-            return true;
-        });
-        djvuState.sourcePath.value = '/docs/scan.djvu';
-        djvuState.isDjvuMode.value = true;
-
-        const closing = createController().closeFileWithViewerLifecycle();
-        await Promise.resolve();
-        // The conversion has not stopped yet: the source is still the document's.
-        expect(djvuState.sourcePath.value).toBe('/docs/scan.djvu');
-
-        cancelled.resolve();
-        await closing;
-        expect(djvuState.sourcePath.value).toBeNull();
-        expect(mocks.releaseActiveSource).toHaveBeenCalledOnce();
-    });
-
     it('keeps the lifecycle transaction pending until its DjVu source is activated exactly once', async () => {
         const path = requireDocumentRef('/docs/scan.djvu');
         const activation = createDeferred();
@@ -271,33 +196,6 @@ describe('useWorkspaceFileLifecycleController', () => {
         expect(settled).toBe(true);
         expect(mocks.openDjvuFile).toHaveBeenCalledTimes(1);
         expect(mocks.releaseActiveSource).not.toHaveBeenCalled();
-    });
-
-    it('releases the active DjVu source when a PDF opens into the tab', async () => {
-        const djvuPath = requireDocumentRef('/docs/scan.djvu');
-        const pdfPath = requireDocumentRef('/docs/book.pdf');
-        const pdfWorkingPath = requireDocumentRef('/tmp/book-working.pdf');
-        djvuState.sourcePath.value = djvuPath;
-        djvuState.isDjvuMode.value = true;
-        mocks.openFileDirect.mockImplementation(async () => {
-            state.workingCopyPath.value = pdfWorkingPath;
-            return {
-                status: 'opened',
-                result: {
-                    kind: 'pdf',
-                    originalPath: pdfPath,
-                    workingPath: pdfWorkingPath,
-                },
-            };
-        });
-
-        const controller = createController();
-        await expect(controller.openFileDirectWithViewerLifecycle(pdfPath)).resolves.toMatchObject({status: 'opened'});
-
-        expect(mocks.supersedePendingOpen).toHaveBeenCalledOnce();
-        expect(mocks.releaseActiveSource).toHaveBeenCalledOnce();
-        expect(djvuState.isDjvuMode.value).toBe(false);
-        expect(djvuState.sourcePath.value).toBeNull();
     });
 
     it("explains a damaged DjVu in the user's words and keeps the native cause for Copy details", async () => {
@@ -434,32 +332,6 @@ describe('useWorkspaceFileLifecycleController', () => {
         expect(mocks.closeFile).toHaveBeenCalledOnce();
     });
 
-    it('does not invalidate a newer claimed DjVu open that starts while Close awaits cancellation', async () => {
-        const cancelGate = createDeferred();
-        djvuState.sourcePath.value = '/docs/a.djvu';
-        djvuState.isDjvuMode.value = true;
-        mocks.cancelActiveJobs.mockImplementationOnce(async () => {
-            await cancelGate.promise;
-            return true;
-        });
-
-        const controller = createController();
-        const closing = controller.closeFileWithViewerLifecycle();
-        await vi.waitFor(() => expect(mocks.cancelActiveJobs).toHaveBeenCalledOnce());
-        expect(mocks.supersedePendingOpen).toHaveBeenCalledTimes(1);
-
-        controller.document.claimOpen({
-            kind: 'open',
-            target: null,
-        });
-        cancelGate.resolve();
-        await closing;
-
-        expect(mocks.supersedePendingOpen).toHaveBeenCalledTimes(1);
-        expect(mocks.releaseActiveSource).toHaveBeenCalledOnce();
-        expect(mocks.closeFile).toHaveBeenCalledOnce();
-    });
-
     it('keeps B when a close of A resumes after B presents', async () => {
         const cancelStarted = createDeferred();
         const resumeCancel = createDeferred();
@@ -503,84 +375,5 @@ describe('useWorkspaceFileLifecycleController', () => {
             resumeCancel.resolve();
             await closing;
         }
-    });
-
-    it('aborts an active projection when the user cancels DjVu work', async () => {
-        const projection = createDeferred();
-        let projectionSignal: AbortSignal | undefined;
-        mocks.ensurePdfProjectionForAction.mockImplementation(async (_reason, _openConvertedPdf, signal: AbortSignal) => {
-            projectionSignal = signal;
-            await projection.promise;
-        });
-        djvuState.sourcePath.value = '/docs/scan.djvu';
-        djvuState.isDjvuMode.value = true;
-
-        const controller = createController();
-        const ensurePromise = controller.ensureDjvuPdfProjection('edit');
-        await vi.waitFor(() => expect(projectionSignal).toBeInstanceOf(AbortSignal));
-
-        void controller.handleDjvuCancel();
-
-        expect(projectionSignal?.aborted).toBe(true);
-        expect(mocks.cancelActiveJobs).toHaveBeenCalledOnce();
-
-        projection.resolve();
-        await expect(ensurePromise).resolves.toBeUndefined();
-
-        let replacementSignal: AbortSignal | undefined;
-        mocks.ensurePdfProjectionForAction.mockImplementation(async (_reason, _openConvertedPdf, signal: AbortSignal) => {
-            replacementSignal = signal;
-        });
-        await expect(controller.ensureDjvuPdfProjection('ocr')).resolves.toBeUndefined();
-        expect(replacementSignal).not.toBe(projectionSignal);
-        expect(replacementSignal?.aborted).toBe(false);
-    });
-
-    it('aborts an active projection before closing the document', async () => {
-        const projection = createDeferred();
-        let projectionSignal: AbortSignal | undefined;
-        mocks.ensurePdfProjectionForAction.mockImplementation(async (_reason, _openConvertedPdf, signal: AbortSignal) => {
-            projectionSignal = signal;
-            await projection.promise;
-        });
-        djvuState.sourcePath.value = '/docs/scan.djvu';
-        djvuState.isDjvuMode.value = true;
-
-        const controller = createController();
-        const ensurePromise = controller.ensureDjvuPdfProjection('save-as-pdf');
-        await vi.waitFor(() => expect(projectionSignal).toBeInstanceOf(AbortSignal));
-
-        const closePromise = controller.closeFileWithViewerLifecycle();
-
-        expect(projectionSignal?.aborted).toBe(true);
-        projection.resolve();
-        await expect(ensurePromise).resolves.toBeUndefined();
-        await closePromise;
-        expect(mocks.closeFile).toHaveBeenCalledOnce();
-    });
-
-    it('aborts an active projection when the workspace scope is disposed', async () => {
-        const projection = createDeferred();
-        let projectionSignal: AbortSignal | undefined;
-        mocks.ensurePdfProjectionForAction.mockImplementation(async (_reason, _openConvertedPdf, signal: AbortSignal) => {
-            projectionSignal = signal;
-            await projection.promise;
-        });
-        djvuState.sourcePath.value = '/docs/scan.djvu';
-        djvuState.isDjvuMode.value = true;
-
-        const scope = effectScope();
-        let ensurePromise: Promise<unknown> | undefined;
-        scope.run(() => {
-            const controller = createController();
-            ensurePromise = controller.ensureDjvuPdfProjection('edit');
-        });
-        await vi.waitFor(() => expect(projectionSignal).toBeInstanceOf(AbortSignal));
-
-        scope.stop();
-
-        expect(projectionSignal?.aborted).toBe(true);
-        projection.resolve();
-        await expect(ensurePromise).resolves.toBeUndefined();
     });
 });

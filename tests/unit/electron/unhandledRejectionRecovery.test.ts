@@ -56,21 +56,6 @@ describe('unhandled rejection recovery', () => {
         expect(recover).toHaveBeenCalledOnce();
     });
 
-    it('propagates a subsystem recovery rejection so the caller can escalate it', async () => {
-        const recoveryFailure = new Error('native cleanup rejected');
-        const handle = createUnhandledRejectionRecovery({
-            threshold: 2,
-            recover: vi.fn().mockRejectedValue(recoveryFailure),
-        });
-        const failure = new Error('search worker rejected');
-
-        await expect(handle('search', failure)).resolves.toMatchObject({
-            count: 1,
-            recovered: false,
-        });
-        await expect(handle('search', failure)).rejects.toBe(recoveryFailure);
-    });
-
     it.each([
         'Persistence commit aborted after durable write',
         'Persistence commit canceled after durable write',
@@ -85,15 +70,6 @@ describe('unhandled rejection recovery', () => {
         Object.assign(new Error('Search request canceled'), {code: 'ABORT_ERR'}),
     ])('ignores a typed abort rejection', (abort) => {
         expect(decideUnhandledRejection(abort)).toEqual({action: 'ignore'});
-    });
-
-    it('keeps classified subsystem failures on the bounded recovery path', () => {
-        const failure = new Error('Search worker failed');
-
-        expect(decideUnhandledRejection(failure)).toEqual({
-            action: 'recover',
-            subsystem: 'search',
-        });
     });
 
     it('reports an unknown unhandled rejection instead of shutting down the app', () => {

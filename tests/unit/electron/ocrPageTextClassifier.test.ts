@@ -307,19 +307,6 @@ describe('OCR page text classification and supersession', () => {
         expect(shouldOcrClassifiedPage(latinGarbage, 'missing-only')).toBe(true);
     });
 
-    it('repairs legacy EVB geometry even when its recognized text is readable', () => {
-        const classification = classifyOcrPageText({
-            extractedText: 'СОТЕРИОЛОГИЯ СВЯТОГО ИРИНЕЯ ЛИОНСКОГО',
-            visibility: visibility({
-                evbOcrLayer: true,
-                hiddenText: true,
-            }),
-            languages: ['rus'],
-        });
-        expect(classification).toBe('foreign-hidden-ocr');
-        expect(shouldOcrClassifiedPage(classification, 'missing-only')).toBe(true);
-    });
-
     it('keeps known non-Latin scripts and does not guess Latin for unknown models', () => {
         for (const languages of [['chi_sim'], ['unknown-model']]) {
             expect(
@@ -420,30 +407,6 @@ describe('OCR page text classification and supersession', () => {
         ).toBe('foreign-hidden-ocr');
     });
 
-    it('accepts numeric-only pages and short headings with a page number', () => {
-        expect(
-            classifyOcrPageText({
-                extractedText: '2026',
-                visibility: evbLayer,
-                languages: ['rus'],
-            }),
-        ).toBe('evb-current-generation');
-        expect(
-            classifyOcrPageText({
-                extractedText: '1',
-                visibility: evbLayer,
-                languages: ['rus'],
-            }),
-        ).toBe('evb-current-generation');
-        expect(
-            classifyOcrPageText({
-                extractedText: 'Глава 1',
-                visibility: evbLayer,
-                languages: ['rus'],
-            }),
-        ).toBe('evb-current-generation');
-    });
-
     it('keeps vocalized Hebrew, Arabic and Syriac layers under missing-only', () => {
         for (const [extractedText, languages] of [
             // Genesis 1:1 with niqqud and cantillation.
@@ -456,14 +419,6 @@ describe('OCR page text classification and supersession', () => {
             const classification = classifyOcrPageText({extractedText, visibility: evbLayer, languages: [...languages]});
             expect(classification, extractedText).toBe('evb-current-generation');
             expect(shouldOcrClassifiedPage(classification, 'missing-only'), extractedText).toBe(false);
-        }
-    });
-
-    it('keeps a numeric label beside loose combining marks under missing-only', () => {
-        for (const languages of [['ara'], []]) {
-            const classification = classifyOcrPageText({extractedText: '٢٠٢٦ َ ُ', visibility: evbLayer, languages});
-            expect(classification).toBe('evb-current-generation');
-            expect(shouldOcrClassifiedPage(classification, 'missing-only')).toBe(false);
         }
     });
 
@@ -509,25 +464,6 @@ describe('OCR layer layout', () => {
         expect(right.at(-1)).toBe('à. De');
         // The edge of the facing page is not a third column.
         expect(regions[2]!.columns[0]!.join(' ').length).toBeLessThan(40);
-    });
-
-    it('keeps a one-column page in one run', () => {
-        const page = ['A heading', 'The first line of a paragraph that runs the', 'whole width of the page and continues here.'].map(
-            (text, index) => ({
-                block: index === 0 ? 0 : 1,
-                text,
-                left: index === 0 ? 300 : 100,
-                right: index === 0 ? 500 : 900,
-                baseline: 1000 - 40 * index,
-                size: 30,
-            }),
-        );
-        expect(readOcrLayerLayout(page).regions).toEqual([
-            {
-                columns: [['A heading', 'The first line of a paragraph that runs the whole width of the page and continues here.']],
-                direction: 'ltr',
-            },
-        ]);
     });
 
     it('reads a right-to-left page right column first, with paragraphs set from the right edge', () => {

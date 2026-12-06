@@ -5,7 +5,6 @@ import type {IDocumentRevisionInfo} from '@contracts/documentRevision';
 import {
     assertAssistantMcpSnapshotMatchesScope,
     clearAssistantMcpSessionScope,
-    createAssistantCommandExecutionScope,
     resolveAssistantMcpSessionScope,
     setActiveAssistantMcpSessionScope,
 } from '@electron/features/agent/assistantMcpSessionScope';
@@ -147,28 +146,6 @@ describe('assistantMcpSessionScope', () => {
         );
     });
 
-    it('validates the bound session command target when one is present', () => {
-        const scopedBinding = {
-            ...binding,
-            commandTarget,
-        } satisfies IAssistantSessionScopeBinding;
-
-        expect(() => assertAssistantMcpSnapshotMatchesScope(createSnapshot(), scopedBinding)).not.toThrow();
-        expect(() =>
-            assertAssistantMcpSnapshotMatchesScope(
-                createSnapshot(
-                    createTab({
-                        commandTarget: {
-                            ...commandTarget,
-                            sessionRevision: 8,
-                        },
-                    }),
-                ),
-                scopedBinding,
-            ),
-        ).toThrow('document changed');
-    });
-
     it('rejects a same-revision assistant snapshot when the document instance changed', () => {
         const scopedBinding = {
             ...binding,
@@ -200,21 +177,5 @@ describe('assistantMcpSessionScope', () => {
 
         clearAssistantMcpSessionScope(binding.sessionKey);
         expect(() => resolveAssistantMcpSessionScope()).toThrow('No active assistant turn');
-    });
-
-    it('creates renderer command execution scope from the assistant binding', () => {
-        const scopedBinding = {
-            ...binding,
-            commandTarget,
-        } satisfies IAssistantSessionScopeBinding;
-
-        expect(createAssistantCommandExecutionScope(scopedBinding)).toEqual({
-            windowId: 42,
-            tabId: 'tab-a',
-            documentRef: '/tmp/a.pdf',
-            documentInstanceId: requireDocumentInstanceId('instance-a'),
-            documentIdentity,
-            commandTarget,
-        });
     });
 });

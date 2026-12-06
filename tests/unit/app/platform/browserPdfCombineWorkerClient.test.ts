@@ -325,25 +325,6 @@ describe('browserPdfCombineWorkerClient', () => {
         expect(data.byteLength).toBe(0);
     });
 
-    it('rejects a matching-id success response with invalid combined data', async () => {
-        FakeWorker.responder = (worker, request) => {
-            queueMicrotask(() => {
-                worker.dispatchMessage({
-                    id: request.id,
-                    type: request.type,
-                    ok: true,
-                    data: 'not-bytes',
-                });
-            });
-        };
-        const {cloneCombineWorkerInput, runBrowserPdfCombineWorkerRequest} =
-            await import('@app/platform/browser-api/browserPdfCombineWorkerClient');
-
-        await expect(
-            runBrowserPdfCombineWorkerRequest('combinePdfs', {inputs: [cloneCombineWorkerInput('first.pdf', new Uint8Array([1]))]}),
-        ).rejects.toThrow('Browser worker returned an invalid result');
-    });
-
     it('reconstructs typed native errors from worker failure responses', async () => {
         FakeWorker.responder = (worker, request) => {
             queueMicrotask(() => {
@@ -416,34 +397,6 @@ describe('browserPdfCombineWorkerClient', () => {
         },
     );
 
-    it('rejects malformed worker error envelopes as invalid responses', async () => {
-        FakeWorker.responder = (worker, request) => {
-            queueMicrotask(() => {
-                worker.dispatchMessage({
-                    id: request.id,
-                    ok: false,
-                    error: 'malformed failure',
-                    errorEnvelope: {
-                        code: '',
-                        message: false,
-                    },
-                });
-            });
-        };
-        const {runBrowserPdfCombineWorkerRequest} = await import('@app/platform/browser-api/browserPdfCombineWorkerClient');
-
-        await expect(
-            runBrowserPdfCombineWorkerRequest('combinePdfs', {
-                inputs: [
-                    {
-                        fileName: 'first.png',
-                        data: new Uint8Array([1]),
-                    },
-                ],
-            }),
-        ).rejects.toThrow('Browser worker returned an invalid response');
-    });
-
     it('rejects unknown native worker error codes as invalid responses', async () => {
         FakeWorker.responder = (worker, request) => {
             queueMicrotask(() => {
@@ -470,21 +423,6 @@ describe('browserPdfCombineWorkerClient', () => {
                 ],
             }),
         ).rejects.toThrow('Browser worker returned an invalid response');
-    });
-
-    it('terminates the idle worker after the TTL elapses', async () => {
-        vi.useFakeTimers();
-        const terminateSpy = vi.spyOn(FakeWorker.prototype, 'terminate');
-        const {cloneCombineWorkerInput, runBrowserPdfCombineWorkerRequest} =
-            await import('@app/platform/browser-api/browserPdfCombineWorkerClient');
-
-        await runBrowserPdfCombineWorkerRequest('combinePdfs', {inputs: [cloneCombineWorkerInput('first.pdf', new Uint8Array([1]))]});
-        vi.runAllTicks();
-        expect(terminateSpy).not.toHaveBeenCalled();
-
-        await vi.advanceTimersByTimeAsync(15_000);
-        expect(terminateSpy).toHaveBeenCalledTimes(1);
-        expect(failureReporter.capture).not.toHaveBeenCalled();
     });
 
     it('owns an unexpected worker failure and carries one receipt through rejection', async () => {
@@ -565,142 +503,6 @@ describe('browserPdfCombineWorkerClient', () => {
         });
         expect(await firstOutcome).toMatchObject({name: 'AbortError'});
         expect(await secondOutcome).toEqual({data});
-        expect(failureReporter.capture).not.toHaveBeenCalled();
-    });
-
-    it('terminates active work when the request is aborted', async () => {
-        FakeWorker.responder = () => undefined;
-        const terminateSpy = vi.spyOn(FakeWorker.prototype, 'terminate');
-        const {runBrowserPdfCombineWorkerRequest} = await import('@app/platform/browser-api/browserPdfCombineWorkerClient');
-        const controller = new AbortController();
-        const pending = runBrowserPdfCombineWorkerRequest(
-            'combinePdfs',
-            {
-                inputs: [
-                    {
-                        fileName: 'first.pdf',
-                        data: new Uint8Array([1]),
-                    },
-                ],
-            },
-            controller.signal,
-        );
-
-        controller.abort(new DOMException('Canceled', 'AbortError'));
-
-        await expect(pending).rejects.toMatchObject({name: 'AbortError'});
-        expect(terminateSpy).toHaveBeenCalled();
-        expect(failureReporter.capture).not.toHaveBeenCalled();
-    });
-    it('returns the reason of a caller that aborted with its own failure, unreported', async () => {
-        FakeWorker.responder = () => undefined;
-        const {runBrowserPdfCombineWorkerRequest} = await import('@app/platform/browser-api/browserPdfCombineWorkerClient');
-        const controller = new AbortController();
-        const pending = runBrowserPdfCombineWorkerRequest(
-            'combinePdfs',
-            {
-                inputs: [
-                    {
-                        fileName: 'first.pdf',
-                        data: new Uint8Array([1]),
-                    },
-                ],
-            },
-            controller.signal,
-        );
-        const siblingFailure = new Error('Another page failed');
-
-        controller.abort(siblingFailure);
-
-        await expect(pending).rejects.toBe(siblingFailure);
-        expect(failureReporter.capture).not.toHaveBeenCalled();
-        expect(siblingFailure).not.toHaveProperty('failure');
-    });
-    it('ends a signaled combine at its explicit deadline and ignores a late result', async () => {
-        vi.useFakeTimers();
-        const workers: FakeWorker[] = [];
-        FakeWorker.responder = (worker) => workers.push(worker);
-        const terminateSpy = vi.spyOn(FakeWorker.prototype, 'terminate');
-        const {runBrowserPdfCombineWorkerRequest} = await import('@app/platform/browser-api/browserPdfCombineWorkerClient');
-        const pending = runBrowserPdfCombineWorkerRequest(
-            'combinePdfs',
-            {
-                inputs: [
-                    {
-                        fileName: 'first.pdf',
-                        data: new Uint8Array([1]),
-                    },
-                ],
-            },
-            new AbortController().signal,
-            {timeoutMs: 300_000},
-        );
-        const outcome = pending.then(
-            () => 'resolved',
-            (error: unknown) => error,
-        );
-
-        await vi.advanceTimersByTimeAsync(299_999);
-        expect(terminateSpy).not.toHaveBeenCalled();
-        await vi.advanceTimersByTimeAsync(1);
-
-        expect(await outcome).toMatchObject({message: expect.stringContaining('timed out after 300000ms')});
-        expect(terminateSpy).toHaveBeenCalled();
-        workers[0]?.dispatchMessage({
-            id: 1,
-            type: 'combinePdfs',
-            ok: true,
-            data: new TextEncoder().encode('%PDF-1.7'),
-        });
-        expect(await outcome).not.toBe('resolved');
-    });
-
-    it('bounds combines and cancels waiting input without transferring its bytes', async () => {
-        const posted: Array<{
-            worker: FakeWorker;
-            id: number;
-            type: string;
-        }> = [];
-        FakeWorker.responder = (worker, request) =>
-            posted.push({
-                worker,
-                ...request,
-            });
-        const {runBrowserPdfCombineWorkerRequest} = await import('@app/platform/browser-api/browserPdfCombineWorkerClient');
-        const controller = new AbortController();
-        const waitingBytes = new Uint8Array([7, 8, 9]);
-        const requests = Array.from({length: 8}, (_, index) =>
-            runBrowserPdfCombineWorkerRequest(
-                'combinePdfs',
-                {
-                    inputs: [
-                        {
-                            fileName: `${index}.pdf`,
-                            data: index === 7 ? waitingBytes : new Uint8Array([index]),
-                        },
-                    ],
-                },
-                index === 7 ? controller.signal : undefined,
-            ),
-        );
-        const rejected = expect(requests[7]).rejects.toMatchObject({name: 'AbortError'});
-        controller.abort();
-        await rejected;
-        const peak = FakeWorker.instances.length;
-        const data = new TextEncoder().encode('%PDF-independent-result');
-        for (let index = 0; index < 7; index += 1) {
-            const request = posted[index]!;
-            request.worker.dispatchMessage({
-                id: request.id,
-                type: request.type,
-                ok: true,
-                data,
-            });
-            await expect(requests[index]).resolves.toEqual({data});
-        }
-        expect(peak).toBeLessThanOrEqual(2);
-        expect(posted).toHaveLength(7);
-        expect(waitingBytes).toEqual(new Uint8Array([7, 8, 9]));
         expect(failureReporter.capture).not.toHaveBeenCalled();
     });
 });

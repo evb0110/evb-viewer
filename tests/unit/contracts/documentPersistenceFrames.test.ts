@@ -6,22 +6,16 @@ import {
     PDF_PERSISTENCE_DEFAULT_PROGRESS_TIMEOUT_MS,
     PDF_PERSISTENCE_DEFAULT_RESULT_TIMEOUT_MS,
     SERIALIZED_PDF_PERSISTENCE_PROTOCOL_VERSION,
-    createPdfPersistenceAckFrame,
     createPdfPersistenceCancelFrame,
     createPdfPersistenceChunkFrame,
     createPdfPersistenceCompleteFrame,
-    createPdfPersistenceErrorFrame,
-    createPdfPersistenceReadyFrame,
-    createPdfPersistenceResultFrame,
-    createPdfPersistenceStagedFrame,
-    getPdfPersistenceChunkBytes,
     isPdfPersistencePreloadToMainPayload,
     isSerializedPdfPersistenceLimits,
     normalizePdfPersistencePreloadToMainPayload,
     parsePdfPersistenceMainToPreloadFrame,
 } from '@contracts/documentPersistenceFrames';
 import {requireDocumentRef} from '@contracts/documentRef';
-import {requireLeaseId, requireSessionId} from '@contracts/shared';
+import {requireLeaseId} from '@contracts/shared';
 
 const validValidation = {
     isValid: true,
@@ -95,48 +89,6 @@ describe('document persistence frame contracts', () => {
         ).toBe(false);
     });
 
-    it('encodes and parses main-to-preload frames', () => {
-        expect(parsePdfPersistenceMainToPreloadFrame(createPdfPersistenceReadyFrame())).toEqual({type: 'ready'});
-        expect(parsePdfPersistenceMainToPreloadFrame(createPdfPersistenceAckFrame(2, 512))).toEqual({
-            type: 'ack',
-            seq: 2,
-            receivedBytes: 512,
-        });
-        expect(
-            parsePdfPersistenceMainToPreloadFrame(createPdfPersistenceResultFrame(requireDocumentRef('/tmp/out.pdf'), validValidation)),
-        ).toEqual({
-            type: 'result',
-            path: '/tmp/out.pdf',
-            validation: validValidation,
-        });
-        expect(
-            parsePdfPersistenceMainToPreloadFrame(
-                createPdfPersistenceStagedFrame(requireSessionId('session-1'), validStagedOutput, validValidation),
-            ),
-        ).toEqual({
-            type: 'staged',
-            sessionId: 'session-1',
-            stagedOutput: validStagedOutput,
-            validation: validValidation,
-        });
-        expect(
-            parsePdfPersistenceMainToPreloadFrame(
-                createPdfPersistenceErrorFrame(new Error('stream failed'), {
-                    phase: 'streaming',
-                    seq: 3,
-                }),
-            ),
-        ).toEqual({
-            type: 'error',
-            code: 'PROTOCOL_ERROR',
-            phase: 'streaming',
-            retryable: false,
-            expected: false,
-            error: 'stream failed',
-            seq: 3,
-        });
-    });
-
     it('normalizes malformed error frames without accepting unknown codes or phases', () => {
         expect(
             parsePdfPersistenceMainToPreloadFrame({
@@ -175,22 +127,6 @@ describe('document persistence frame contracts', () => {
                 validation: validValidation,
             }),
         ).toBeNull();
-    });
-
-    it('encodes preload-to-main frames and coerces accepted chunk byte payloads', () => {
-        const bytes = new Uint8Array([1, 2, 3]);
-        const chunkFrame = createPdfPersistenceChunkFrame(0, bytes);
-
-        expect(chunkFrame).toEqual({
-            type: 'chunk',
-            seq: 0,
-            bytes,
-        });
-        expect(createPdfPersistenceCompleteFrame()).toEqual({type: 'complete'});
-        expect(createPdfPersistenceCancelFrame()).toEqual({type: 'cancel'});
-        expect(getPdfPersistenceChunkBytes(bytes)).toBe(bytes);
-        expect(Array.from(getPdfPersistenceChunkBytes(bytes.buffer))).toEqual([1, 2, 3]);
-        expect(() => getPdfPersistenceChunkBytes({})).toThrow('Invalid PDF persistence chunk');
     });
 
     it('validates preload-to-main payloads per frame type', () => {

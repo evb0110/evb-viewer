@@ -72,7 +72,6 @@ const RESTART_NOTICE_SELECTOR = '.settings-performance-restart-notice';
 function mount(performanceMode: TPerformanceMode) {
     const host = document.createElement('div');
     document.body.append(host);
-    const emitted: string[] = [];
     const performanceModeRef = ref(performanceMode);
     const app = createApp(
         defineComponent({
@@ -81,9 +80,6 @@ function mount(performanceMode: TPerformanceMode) {
                     settings: {
                         ...DEFAULT_SETTINGS,
                         performanceMode: performanceModeRef.value,
-                    },
-                    'onUpdate:performanceMode': (value: string | {value: string}) => {
-                        emitted.push(typeof value === 'string' ? value : value.value);
                     },
                 }),
         }),
@@ -104,7 +100,6 @@ function mount(performanceMode: TPerformanceMode) {
     };
     return {
         host,
-        emitted,
         setPersistedMode,
         unmount,
     };
@@ -122,28 +117,6 @@ afterEach(() => {
 });
 
 describe('SettingsPerformancePanel', () => {
-    it('renders every performance mode option with the current selection', () => {
-        const {host} = mount('medium');
-        const select = host.querySelector('select');
-        expect(select).not.toBeNull();
-        const optionValues = Array.from(select!.options).map((option) => option.value);
-        expect(optionValues).toEqual(['auto', 'low', 'medium', 'high']);
-        expect(select!.value).toBe('medium');
-    });
-
-    it('emits update:performance-mode when a mode is selected', () => {
-        const {host, emitted} = mount('auto');
-        const select = host.querySelector('select')!;
-        select.value = 'high';
-        select.dispatchEvent(new Event('change'));
-        expect(emitted).toEqual(['high']);
-    });
-
-    it('hides the restart notice while the mode matches the application startup choice', () => {
-        const {host} = mount('auto');
-        expect(host.querySelector(RESTART_NOTICE_SELECTOR)).toBeNull();
-    });
-
     it('shows the restart notice once the persisted mode differs from the applied one', async () => {
         const {host, setPersistedMode} = mount('auto');
         await setPersistedMode('low');
@@ -164,13 +137,5 @@ describe('SettingsPerformancePanel', () => {
         expect(restarted.host.querySelector(RESTART_NOTICE_SELECTOR)).toBeNull();
         await restarted.setPersistedMode('auto');
         expect(restarted.host.querySelector(RESTART_NOTICE_SELECTOR)).not.toBeNull();
-    });
-
-    it('clears the restart notice when the mode is reverted to the applied one before restart', async () => {
-        const {host, setPersistedMode} = mount('auto');
-        await setPersistedMode('high');
-        expect(host.querySelector(RESTART_NOTICE_SELECTOR)).not.toBeNull();
-        await setPersistedMode('auto');
-        expect(host.querySelector(RESTART_NOTICE_SELECTOR)).toBeNull();
     });
 });

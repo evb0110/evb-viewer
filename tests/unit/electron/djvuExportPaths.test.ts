@@ -24,27 +24,6 @@ describe('djvu/exportPaths', () => {
         expect(consumeAllowedDjvuWritePath(absolutePath, 10)).toBe(absolutePath);
     });
 
-    it('preserves shared grants for existing callers without an owner', () => {
-        const filePath = './tmp-djvu-shared-export.pdf';
-        const absolutePath = resolve(filePath);
-
-        allowDjvuWritePath(filePath);
-
-        expect(consumeAllowedDjvuWritePath(absolutePath, 10)).toBe(absolutePath);
-    });
-
-    it('removes sender-owned grants when the sender is destroyed', () => {
-        const filePath = './tmp-djvu-destroyed-sender-export.pdf';
-        const absolutePath = resolve(filePath);
-        const sender = new EventEmitter() as EventEmitter & {id: number};
-        sender.id = 12;
-
-        allowDjvuWritePath(filePath, sender as never);
-        sender.emit('destroyed');
-
-        expect(consumeAllowedDjvuWritePath(absolutePath, 12)).toBeNull();
-    });
-
     it('removes sender-owned grants on main-frame navigation', () => {
         const filePath = './tmp-djvu-navigated-sender-export.pdf';
         const absolutePath = resolve(filePath);

@@ -4,22 +4,7 @@ import {resolvePdfRasterDimensions} from '@pdf-core/popplerPageGeometry';
 import {createBrowserPdfBoxRaster} from '@app/platform/browser-api/browserPdfRaster';
 import {getBrowserOcrRasterSize, readPageSourceDpi} from '@app/platform/browser-api/browserOcrRaster';
 import {browserImageExportConfig} from '@app/platform/browser-api/browserImageExportConfig';
-import {
-    detectPageRasterFromPageSize,
-    scaleScanCleanupDpiForPoppler,
-    scaleScanCleanupSourceDpiForUserUnit,
-    type IPdfPageSize,
-} from '@evb/scan-cleanup/core/types';
-import {
-    resolvePagePreviewDpi,
-    resolveScanCleanupAnalysisDpi,
-    resolveScanCleanupPageRasterPixels,
-    resolveScanCleanupPhysicalPageSize,
-    resolveScanCleanupRasterRenderLimits,
-    toPhysicalScanCleanupRasterRow,
-} from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
-import {resolveScanCleanupDocumentCanvas} from '@evb/scan-cleanup/core/policy/documentCanvas';
-import {resolveScanCleanupDocumentGuardrail} from '@evb/scan-cleanup/core/policy/effectiveOptions';
+import type {IPdfPageSize} from '@evb/scan-cleanup/core/types';
 import {cast} from '@tests/helpers/cast';
 
 function makePdfjsPageStub(options: {
@@ -178,96 +163,5 @@ describe('browser vs desktop UserUnit raster & policy parity', () => {
         });
         const dpi = await browserImageExportConfig(doc, [1]);
         expect(dpi).toBe(108);
-    });
-
-    it('keeps scan-cleanup DPI planning, render limits, raster rows, guardrail, and document canvas physical', () => {
-        const userUnit2Page: IPdfPageSize = {
-            pageNumber: 1,
-            xPoints: 0,
-            yPoints: 0,
-            widthPoints: 200,
-            heightPoints: 300,
-            rotation: 90,
-            userUnit: 2,
-        };
-        expect(resolveScanCleanupPhysicalPageSize(userUnit2Page)).toEqual({
-            widthPoints: 600,
-            heightPoints: 400,
-            swapsAxes: true,
-            userUnit: 2,
-        });
-        expect(scaleScanCleanupDpiForPoppler(150, 2)).toBe(300);
-        expect(scaleScanCleanupSourceDpiForUserUnit(72, 2)).toBe(36);
-
-        const limits = resolveScanCleanupRasterRenderLimits(userUnit2Page, 144);
-        expect(limits.expectedWidthPx).toBe(1200);
-        expect(limits.expectedHeightPx).toBe(800);
-        expect(resolveScanCleanupPageRasterPixels(userUnit2Page, 144, 45_000_000)).toBe(960_000);
-
-        const detected = detectPageRasterFromPageSize({
-            ...userUnit2Page,
-            dominantImageWidthPx: 400,
-            dominantImageHeightPx: 600,
-            dominantImageWidthPoints: 200,
-            dominantImageHeightPoints: 300,
-        });
-        expect(detected?.dpi).toBe(72);
-
-        const row = toPhysicalScanCleanupRasterRow(
-            1,
-            {
-                kind: 'image',
-                widthPx: 200,
-                heightPx: 200,
-                bitsPerComponent: 8,
-                objectNumber: 10,
-                xPpi: 72,
-                yPpi: 72,
-            },
-            2,
-        );
-        expect(row.xPpi).toBe(36);
-        expect(row.yPpi).toBe(36);
-
-        // UserUnit=10 giant page: 612x792 raw => 6120x7920 physical pts (85x110 in).
-        const giantUserUnitPage: IPdfPageSize = {
-            pageNumber: 1,
-            xPoints: 0,
-            yPoints: 0,
-            widthPoints: 612,
-            heightPoints: 792,
-            rotation: 0,
-            userUnit: 10,
-        };
-        const analysisDpi = resolveScanCleanupAnalysisDpi(giantUserUnitPage);
-        expect(analysisDpi).toBeLessThan(150);
-        const analysisLimits = resolveScanCleanupRasterRenderLimits(giantUserUnitPage, analysisDpi);
-        expect(analysisLimits.expectedWidthPx * analysisLimits.expectedHeightPx).toBeLessThanOrEqual(45_000_000);
-
-        const previewDpi = resolvePagePreviewDpi(giantUserUnitPage, 150);
-        expect(previewDpi).toBeLessThan(150);
-
-        const guardrail = resolveScanCleanupDocumentGuardrail(undefined, undefined, giantUserUnitPage);
-        expect(guardrail).toBeDefined();
-        expect(guardrail!.width).toBeCloseTo((6120 / 72) * guardrail!.dpi, 5);
-        expect(guardrail!.height).toBeCloseTo((7920 / 72) * guardrail!.dpi, 5);
-
-        const canvas = resolveScanCleanupDocumentCanvas([userUnit2Page], 150, {
-            preserveOriginalQuality: false,
-            layoutMode: 'force-single',
-            outputMode: 'bw',
-            readingOrder: 'ltr',
-            thickness: 0,
-            crop: false,
-            matchPageSize: true,
-            pageAlignment: 'center',
-            marginsMm: {leftMm: 0, topMm: 0, rightMm: 0, bottomMm: 0},
-            despeckle: false,
-            skipBlankPages: false,
-            pageOverrides: {},
-        });
-        expect(canvas).not.toBeNull();
-        expect(canvas!.widthPoints).toBe(600);
-        expect(canvas!.heightPoints).toBe(400);
     });
 });

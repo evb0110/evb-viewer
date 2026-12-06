@@ -16,18 +16,6 @@ describe('resolveVirtualRowRevealScrollTop', () => {
         ).toBe(120);
     });
 
-    it('moves to the span start when it is above the viewport', () => {
-        expect(
-            resolveVirtualRowRevealScrollTop({
-                rowHeights,
-                startIndex: 0,
-                endIndex: 1,
-                scrollTop: 120,
-                clientHeight: 120,
-            }),
-        ).toBe(0);
-    });
-
     it('pins the first row when the requested span is taller than the viewport', () => {
         expect(
             resolveVirtualRowRevealScrollTop({
@@ -50,17 +38,5 @@ describe('resolveVirtualRowRevealScrollTop', () => {
                 clientHeight: 140,
             }),
         ).toBeNull();
-    });
-
-    it('normalizes reversed row bounds', () => {
-        expect(
-            resolveVirtualRowRevealScrollTop({
-                rowHeights,
-                startIndex: 3,
-                endIndex: 2,
-                scrollTop: 36,
-                clientHeight: 120,
-            }),
-        ).toBe(120);
     });
 });

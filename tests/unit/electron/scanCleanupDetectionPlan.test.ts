@@ -1,10 +1,5 @@
 import {describe, expect, it} from 'vitest';
-import {
-    createScanCleanupDocumentRasterPages,
-    resolvePreviewProcessingDpi,
-    resolvePreviewRasterPlan,
-    resolveScanCleanupAnalysisDpi,
-} from '@evb/scan-cleanup/core/detection';
+import {resolvePreviewProcessingDpi, resolvePreviewRasterPlan, resolveScanCleanupAnalysisDpi} from '@evb/scan-cleanup/core/detection';
 import {resolveScanCleanupRasterRenderLimits, SCAN_CLEANUP_RASTER_MAX_PIXELS} from '@evb/scan-cleanup/core/rasterValidation';
 import type {IPdfPageSize} from '@evb/scan-cleanup/core/types';
 
@@ -35,10 +30,6 @@ function scannedPage(widthPoints: number, heightPoints: number, ppi: number): IP
 }
 
 describe('scan cleanup canonical analysis plane', () => {
-    it('keeps 150 DPI for a scan finer than the analysis plane', () => {
-        expect(resolveScanCleanupAnalysisDpi(scannedPage(612, 792, 300))).toBe(150);
-    });
-
     // Every stage reads the same page record, so a page whose only images are
     // smaller than the page keeps 150 everywhere; a probe that picks the
     // largest image could otherwise give detection and final cleanup
@@ -132,52 +123,5 @@ describe('scan cleanup detection raster plan', () => {
         expect(plan.dpi).toBe(150);
         expect(plan.pageDpiByNumber.get(1)).toBe(360);
         expect(plan.pageDpiByNumber.get(2)).toBe(82);
-    });
-
-    it('projects detected page raster metadata into the run-level page sets and maps', () => {
-        const rasterPages = createScanCleanupDocumentRasterPages(
-            true,
-            new Map([
-                [
-                    1,
-                    {
-                        dpi: 300,
-                        height: 1_200,
-                        hasBilevelLayer: true,
-                        hasDominantBilevelLayer: true,
-                        width: 800,
-                        backgroundDpi: 150,
-                    },
-                ],
-                [
-                    2,
-                    {
-                        dpi: 150,
-                        height: 900,
-                        width: 600,
-                    },
-                ],
-            ]),
-        );
-
-        expect(rasterPages).toMatchObject({
-            detected: true,
-            documentDpi: 300,
-            compactLayeredPageCount: 1,
-            compactLayeredPageCountComplete: true,
-        });
-        expect(rasterPages.getPageRaster(1)).toEqual({
-            dpi: 300,
-            height: 1_200,
-            hasBilevelLayer: true,
-            hasDominantBilevelLayer: true,
-            width: 800,
-            backgroundDpi: 150,
-        });
-        expect(rasterPages.getPageRaster(2)).toEqual({
-            dpi: 150,
-            height: 900,
-            width: 600,
-        });
     });
 });

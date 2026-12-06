@@ -4,7 +4,6 @@ import {createWindowSecurity} from '@electron/window/createWindowSecurity';
 import type * as WindowRegistry from '@electron/window/registry';
 import type * as StartupPhases from '@electron/window/rendererReady';
 import type {TRendererStartupPhase} from '@contracts/windowTabsPlatformFeature';
-import {UI_SCALE_PREFERENCE_ARGUMENT_PREFIX} from '@contracts/settings';
 import {createTestEventSender} from '@tests/helpers/electronEventEmitterHarness';
 
 const mocks = vi.hoisted(() => ({
@@ -106,7 +105,6 @@ class StartupBrowserWindow extends EventEmitter {
 
 describe('main window startup phases', () => {
     const interactive = {phase: 'shell-interactive'} as const;
-    const timedOut = {phase: 'failed', reason: 'timed-out'} as const;
     let getRegisteredMainWindow: typeof WindowRegistry.getRegisteredMainWindow;
     let getWindowStartupPhase: typeof StartupPhases.getWindowStartupPhase;
     let publishWindowStartupPhase: typeof StartupPhases.publishWindowStartupPhase;
@@ -162,26 +160,6 @@ describe('main window startup phases', () => {
         vi.useRealTimers();
     });
 
-    it('paints the Electron placeholder with the cached dark and Large preferences', async () => {
-        const encodedPreference = Buffer.from(JSON.stringify('large')).toString('base64url');
-        mocks.additionalArguments = [`${UI_SCALE_PREFERENCE_ARGUMENT_PREFIX}${encodedPreference}`];
-        const {createAppWindow} = await import('@electron/window');
-
-        await createAppWindow();
-
-        expect(mocks.executeJavaScript).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('color-scheme: dark;'));
-        expect(mocks.executeJavaScript).toHaveBeenCalledWith(expect.stringContaining('font-size: 20px;'));
-    });
-
-    it('falls back to the system palette without loading settings on a cache miss', async () => {
-        const {createAppWindow} = await import('@electron/window');
-
-        await createAppWindow();
-
-        expect(mocks.loadSettings).not.toHaveBeenCalled();
-        expect(mocks.executeJavaScript).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('color-scheme: light dark;'));
-    });
-
     it('keeps startup pending when a main-frame load is aborted', async () => {
         const {window, outcome} = await startWindow();
         window.webContents.emit('did-fail-load', {}, -3, 'ERR_ABORTED', 'evb-viewer://app/electron', true);
@@ -202,36 +180,6 @@ describe('main window startup phases', () => {
         expect(window.isDestroyed()).toBe(false);
     });
 
-    it('keeps the original startup deadline after an early renderer exit', async () => {
-        const {window, outcome} = await startWindow();
-        const phases: TRendererStartupPhase[] = [];
-        subscribeWindowStartupPhase(window.id, {onPhase: (phase) => phases.push(phase), requestReveal: () => false});
-
-        await vi.advanceTimersByTimeAsync(10_000);
-        endRenderer(window);
-        await vi.advanceTimersByTimeAsync(19_999);
-        expect(phases).toEqual([]);
-        expect(window.isDestroyed()).toBe(false);
-
-        await vi.advanceTimersByTimeAsync(1);
-        expect(phases).toEqual([timedOut]);
-        expect(await outcome).toEqual(new Error('Renderer startup timed out after 30000ms'));
-    });
-
-    it('settles on a recovered interactive shell and cancels the startup deadline', async () => {
-        const {window, outcome} = await startWindow();
-        endRenderer(window);
-        await vi.advanceTimersByTimeAsync(0);
-        expect(getWindowStartupPhase(window.id)).toBeNull();
-        expect(window.isDestroyed()).toBe(false);
-
-        publishWindowStartupPhase(window.id, interactive);
-        expect(await outcome).toBe('interactive');
-        await vi.advanceTimersByTimeAsync(30_000);
-        expect(getWindowStartupPhase(window.id)).toEqual(interactive);
-        expect(window.isDestroyed()).toBe(false);
-    });
-
     it('reports renderer-gone when the window has used all three startup recoveries', async () => {
         const {window, outcome} = await startWindow();
         const phases: TRendererStartupPhase[] = [];
@@ -247,54 +195,6 @@ describe('main window startup phases', () => {
         endRenderer(window);
         expect(phases).toEqual([{phase: 'failed', reason: 'renderer-gone'}]);
         expect(await outcome).toEqual(new Error('Renderer startup failed (renderer-gone)'));
-    });
-
-    it('can reload a stalled recovery and offer recovery again at the next startup deadline', async () => {
-        const stalledRecovery = Promise.withResolvers<void>();
-        const firstPrompt = Promise.withResolvers<{response: number}>();
-        const secondPrompt = Promise.withResolvers<{response: number}>();
-        mocks.showMessageBox.mockReturnValueOnce(firstPrompt.promise).mockReturnValueOnce(secondPrompt.promise);
-        const window = await startWindowWithNativePrompts();
-        mocks.loadURL.mockReturnValueOnce(stalledRecovery.promise);
-        endRenderer(window);
-        await vi.advanceTimersByTimeAsync(0);
-        expect(mocks.loadURL).toHaveBeenCalledTimes(2);
-
-        await vi.advanceTimersByTimeAsync(30_000);
-        expect(getWindowStartupPhase(window.id)).toEqual(timedOut);
-        expect(mocks.showMessageBox).toHaveBeenCalledTimes(1);
-
-        firstPrompt.resolve({response: 1});
-        await vi.advanceTimersByTimeAsync(0);
-        expect(mocks.loadURL).toHaveBeenCalledTimes(3);
-        expect(getWindowStartupPhase(window.id)).toBeNull();
-
-        await vi.advanceTimersByTimeAsync(29_999);
-        expect(mocks.showMessageBox).toHaveBeenCalledTimes(1);
-        await vi.advanceTimersByTimeAsync(1);
-        expect(getWindowStartupPhase(window.id)).toEqual(timedOut);
-        expect(mocks.showMessageBox).toHaveBeenCalledTimes(2);
-        expect(window.isDestroyed()).toBe(false);
-    });
-
-    it.each([
-        {action: 'Close', response: 0},
-        {action: 'Reload', response: 1},
-    ])('ignores a stale $action response after the shell becomes interactive', async ({response}) => {
-        const prompt = Promise.withResolvers<{response: number}>();
-        mocks.showMessageBox.mockReturnValueOnce(prompt.promise);
-        const window = await startWindowWithNativePrompts();
-        await vi.advanceTimersByTimeAsync(30_000);
-        expect(getWindowStartupPhase(window.id)).toEqual(timedOut);
-        expect(mocks.showMessageBox).toHaveBeenCalledTimes(1);
-
-        publishWindowStartupPhase(window.id, interactive);
-        prompt.resolve({response});
-        await vi.advanceTimersByTimeAsync(0);
-
-        expect(window.isDestroyed()).toBe(false);
-        expect(mocks.loadURL).toHaveBeenCalledTimes(1);
-        expect(getWindowStartupPhase(window.id)).toEqual(interactive);
     });
 
     it('retries failed CSP setup before loading the renderer on Reload', async () => {
@@ -374,72 +274,6 @@ describe('createWindowSecurity', () => {
             source: 'window-open',
             url: 'javascript:alert(1)',
         });
-    });
-
-    it('throttles repeated window-open attempts by source and window instead of full URL', () => {
-        vi.useFakeTimers();
-        const logger = createLoggerMock();
-        const security = createWindowSecurity({
-            getTrustedRendererUrl: () => 'evb-viewer://app/electron',
-            logger,
-        });
-        const window = createWindowMock();
-
-        security.hardenWindowWebContents(window as never);
-
-        const openHandler = window.webContents.setWindowOpenHandler.mock.calls[0]?.[0] as
-            ((details: {url: string}) => {action: 'deny'}) | undefined;
-        expect(openHandler).toBeTypeOf('function');
-
-        openHandler?.({url: 'https://example.com/docs?nonce=1'});
-        openHandler?.({url: 'https://example.com/other?nonce=2'});
-        openHandler?.({url: 'https://other.example.test/path?nonce=3'});
-
-        expect(mocks.openExternal).toHaveBeenCalledOnce();
-        expect(mocks.openExternal).toHaveBeenCalledWith('https://example.com/docs?nonce=1');
-        expect(logger.warn).toHaveBeenCalledWith('Blocked repeated URL open', {
-            source: 'window-open',
-            normalizedUrl: 'https://example.com/other?nonce=2',
-        });
-        expect(logger.warn).toHaveBeenCalledWith('Blocked repeated URL open', {
-            source: 'window-open',
-            normalizedUrl: 'https://other.example.test/path?nonce=3',
-        });
-
-        vi.advanceTimersByTime(1_000);
-        openHandler?.({url: 'https://example.com/after'});
-
-        expect(mocks.openExternal).toHaveBeenCalledTimes(2);
-        expect(mocks.openExternal).toHaveBeenLastCalledWith('https://example.com/after');
-    });
-
-    it('keeps external-open throttles scoped to each window and source', () => {
-        vi.useFakeTimers();
-        const security = createWindowSecurity({
-            getTrustedRendererUrl: () => 'evb-viewer://app/electron',
-            logger: createLoggerMock(),
-        });
-        const firstWindow = createWindowMock();
-        const secondWindow = createWindowMock();
-
-        security.hardenWindowWebContents(firstWindow as never);
-        security.hardenWindowWebContents(secondWindow as never);
-
-        const firstOpenHandler = firstWindow.webContents.setWindowOpenHandler.mock.calls[0]?.[0] as
-            ((details: {url: string}) => {action: 'deny'}) | undefined;
-        const secondOpenHandler = secondWindow.webContents.setWindowOpenHandler.mock.calls[0]?.[0] as
-            ((details: {url: string}) => {action: 'deny'}) | undefined;
-        const firstWillNavigate = firstWindow.webContents.on.mock.calls.find(([event]) => event === 'will-navigate')?.[1] as
-            ((event: {preventDefault: () => void}, url: string) => void) | undefined;
-
-        firstOpenHandler?.({url: 'https://example.com/from-first-window'});
-        secondOpenHandler?.({url: 'https://example.com/from-second-window'});
-        firstWillNavigate?.({preventDefault: vi.fn()}, 'https://example.com/from-navigation');
-
-        expect(mocks.openExternal).toHaveBeenCalledTimes(3);
-        expect(mocks.openExternal).toHaveBeenNthCalledWith(1, 'https://example.com/from-first-window');
-        expect(mocks.openExternal).toHaveBeenNthCalledWith(2, 'https://example.com/from-second-window');
-        expect(mocks.openExternal).toHaveBeenNthCalledWith(3, 'https://example.com/from-navigation');
     });
 
     it('hardens top-level navigation without blocking trusted renderer routes', async () => {

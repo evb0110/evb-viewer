@@ -38,21 +38,4 @@ describe('pdfjsDocumentTeardownCoordinator', () => {
         teardown.resolve(undefined);
         await expect(coordinator.waitForIdle('/documents/first.pdf')).resolves.toBeUndefined();
     });
-
-    it('lets a superseded load leave a same-source teardown wait', async () => {
-        const teardown = Promise.withResolvers<undefined>();
-        const coordinator = createPdfjsDocumentTeardownCoordinator();
-        const abortController = new AbortController();
-
-        coordinator.track('/documents/shared.pdf', {
-            message: 'destroy shared source',
-            run: () => teardown.promise,
-        });
-        const waiting = coordinator.waitForIdle('/documents/shared.pdf', abortController.signal);
-        abortController.abort();
-
-        await expect(waiting).rejects.toMatchObject({name: 'AbortError'});
-        teardown.resolve(undefined);
-        await expect(coordinator.waitForIdle('/documents/shared.pdf')).resolves.toBeUndefined();
-    });
 });

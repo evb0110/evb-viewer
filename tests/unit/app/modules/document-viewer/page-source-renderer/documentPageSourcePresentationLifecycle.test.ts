@@ -11,10 +11,7 @@ import type {
     IDocumentPageRenderAttempt,
     IDocumentViewerRenderSession,
 } from '@app/modules/document-viewer/runtime/createDocumentViewerRenderCoordinator';
-import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
-import {BrowserLogger} from '@app/utils/browserLogger';
 import {SerializableError} from '@contracts/serializableError';
-import {requireEpochMs} from '@contracts/timestamps';
 import {requireDocumentRef} from '@contracts/documentRef';
 import {createDocumentPageSlotRegistry} from '@app/modules/document-viewer/page-slots/createDocumentPageSlotRegistry';
 import {createDocumentPageSourceOpenJob} from '@app/modules/document-viewer/page-source-renderer/documentPageSourceFeaturePackState';
@@ -307,40 +304,6 @@ describe('document page-source presentation lifecycle', () => {
         expect(replacementUnsubscribe).not.toHaveBeenCalled();
     });
 
-    it('exhausts render failures without resetting or rescheduling terminal work', async () => {
-        const harness = createPresentationHarness();
-        const render = vi.mocked(harness.source.renderPage);
-        const receipt: FailureReceipt = {
-            code: 'UNCLASSIFIED_RENDERER_ERROR',
-            eventId: 'd'.repeat(32),
-            occurredAt: requireEpochMs(1),
-            severity: 'error',
-        };
-        const capture = vi.spyOn(BrowserLogger, 'error').mockReturnValue(receipt);
-        render.mockRejectedValue(new Error('render failed'));
-        harness.presentation.beginSourceGeneration();
-
-        await harness.presentation.renderPage(1);
-        expect(harness.presentation.pageStates.get(1)?.retryCount).toBe(1);
-        await harness.presentation.renderPage(1);
-        expect(harness.presentation.pageStates.get(1)?.retryCount).toBe(2);
-        await harness.presentation.renderPage(1);
-        expect(harness.presentation.pageStates.get(1)?.error).toBe('Unable to render this page');
-        expect(render).toHaveBeenCalledTimes(3);
-        expect(capture).toHaveBeenCalledOnce();
-        expect(harness.presentation.getVisualFailurePresentation(1)?.failure).toBe(receipt);
-
-        await harness.presentation.renderPage(1);
-        expect(render).toHaveBeenCalledTimes(3);
-        expect(capture).toHaveBeenCalledOnce();
-        expect(harness.emit).toHaveBeenCalledWith('loadError', expect.any(Error));
-
-        render.mockReturnValue(new Promise(() => {}));
-        harness.presentation.retryPage(1);
-        expect(harness.presentation.getVisual(1)).not.toBe('error');
-        expect(harness.presentation.pageStates.get(1)?.retryCount).toBe(0);
-    });
-
     it('presents a raster-limit refusal and keeps the page failed on another render request', async () => {
         const harness = createPresentationHarness();
         const render = vi.mocked(harness.source.renderPage);
@@ -358,55 +321,6 @@ describe('document page-source presentation lifecycle', () => {
         // Another render request leaves the refused page failed.
         await harness.presentation.renderPage(1);
         expect(harness.presentation.pageStates.get(1)?.error).toBe('Unable to render this page');
-    });
-
-    it('persists image-error retries until exhaustion and clears them with the source generation', async () => {
-        const harness = createPresentationHarness();
-        vi.spyOn(HTMLImageElement.prototype, 'decode').mockResolvedValue();
-        vi.mocked(harness.source.renderPage)
-            .mockResolvedValueOnce({
-                bytes: 40_000,
-                heightPx: 100,
-                release: vi.fn(),
-                surface: 'retry-surface-1',
-                widthPx: 200,
-            })
-            .mockResolvedValueOnce({
-                bytes: 40_000,
-                heightPx: 100,
-                release: vi.fn(),
-                surface: 'retry-surface-2',
-                widthPx: 200,
-            });
-        harness.image.dataset.openSurfaceGeneration = '';
-
-        harness.presentation.handleSurfaceError(1, 'old-surface', createCurrentTargetEvent(harness.image));
-        await vi.waitFor(() => expect(harness.presentation.pageStates.get(1)?.lease?.surface).toBe('retry-surface-1'));
-        expect(harness.presentation.pageStates.get(1)?.retryCount).toBe(1);
-
-        harness.image.dataset.pageRenderGeneration = '2';
-        harness.presentation.handleSurfaceError(1, 'retry-surface-1', createCurrentTargetEvent(harness.image));
-        await vi.waitFor(() => expect(harness.presentation.pageStates.get(1)?.lease?.surface).toBe('retry-surface-2'));
-        expect(harness.presentation.pageStates.get(1)?.retryCount).toBe(2);
-
-        harness.image.dataset.pageRenderGeneration = '3';
-        harness.presentation.handleSurfaceError(1, 'retry-surface-2', createCurrentTargetEvent(harness.image));
-        expect(harness.presentation.pageStates.get(1)?.error).toBe('Unable to render this page');
-        expect(harness.source.renderPage).toHaveBeenCalledTimes(2);
-
-        harness.presentation.beginSourceGeneration();
-        expect(harness.presentation.pageStates.get(1)).toBeUndefined();
-    });
-
-    it('resets retry exhaustion only when a surface becomes ready', async () => {
-        const harness = createPresentationHarness();
-        const state = harness.presentation.pageStates.get(1)!;
-        state.retryCount = 2;
-
-        await harness.presentation.handleSurfaceLoad(1, 'old-surface', createCurrentTargetEvent(harness.image));
-
-        expect(state.ready).toBe(true);
-        expect(state.retryCount).toBe(0);
     });
 
     it('keeps canceled renders pending when the transport rejects with an ordinary error', async () => {

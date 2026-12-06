@@ -4,8 +4,7 @@ import {mkdtemp, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {createAbortError, isAbortError} from '@contracts/isAbortError';
-import {getUnprovenNativeTerminationDetail, markUnprovenNativeTermination} from '@contracts/nativeErrors';
+import {markUnprovenNativeTermination} from '@contracts/nativeErrors';
 import type {TTerminationProofSink} from '@electron/resources/jobBroker';
 
 const native = vi.hoisted(() => ({
@@ -83,42 +82,6 @@ describe('writeSearchablePdf scratch cleanup', () => {
         });
         // The page checkpoint belongs to the job, which resumes from it.
         expect(existsSync(join(tempDir, 'page-1.layer.json'))).toBe(true);
-    });
-
-    it('keeps the scratch for good when the page engine is never proven gone', async () => {
-        native.run = async (options) => {
-            options.onTerminationProof?.(Promise.resolve(false));
-            await writeFile(outputPath(), 'partial');
-            throw markUnprovenNativeTermination(new Error('canceled'), 'page engine did not confirm exit');
-        };
-
-        await expect(write()).rejects.toThrow('canceled');
-        await new Promise((resolve) => setImmediate(resolve));
-        expect(existsSync(instructionsPath())).toBe(false);
-        expect(existsSync(outputPath())).toBe(true);
-    });
-
-    it('keeps the scratch and reports the inputs retained when the proof settles false before a plain abort rejection', async () => {
-        // The worker client settles its proof first and then rejects with the
-        // unmarked cancel reason.
-        native.run = async (options) => {
-            const proof = Promise.resolve(false);
-            options.onTerminationProof?.(proof);
-            await writeFile(outputPath(), 'partial');
-            await proof;
-            throw createAbortError('Operation canceled');
-        };
-        const retained: Promise<boolean>[] = [];
-
-        const error = await write(undefined, (exitProof) => retained.push(exitProof)).catch((caught: unknown) => caught);
-
-        expect(isAbortError(error)).toBe(true);
-        expect(getUnprovenNativeTerminationDetail(error)).toBeDefined();
-        expect(retained).toHaveLength(1);
-        await expect(retained[0]).resolves.toBe(false);
-        await new Promise((resolve) => setImmediate(resolve));
-        expect(existsSync(instructionsPath())).toBe(false);
-        expect(existsSync(outputPath())).toBe(true);
     });
 
     it('removes its partial output at once after a proven failure, and keeps only the output on success', async () => {

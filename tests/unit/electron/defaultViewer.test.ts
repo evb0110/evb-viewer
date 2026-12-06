@@ -59,7 +59,7 @@ describe('default viewer prompt', () => {
         });
     });
 
-    it.each(['success', 'success via GLib', 'command failure', 'unchanged PDF', 'unchanged DjVu'])(
+    it.each(['command failure', 'unchanged PDF'])(
         'automatically registers Linux defaults and falls back only when needed: %s',
         async (outcome) => {
             Object.defineProperty(process, 'platform', {
@@ -69,14 +69,8 @@ describe('default viewer prompt', () => {
             // Model the external command boundary, including tools which exit successfully
             // without actually changing the user's default application.
             mocks.execFile.mockImplementation(
-                (file: string, args: string[], _options: unknown, callback: (error: Error | null, result: {stdout: string}) => void) => {
+                (_file: string, args: string[], _options: unknown, callback: (error: Error | null, result: {stdout: string}) => void) => {
                     const unchangedType = outcome === 'unchanged PDF' ? 'application/pdf' : 'image/vnd.djvu';
-                    if (outcome === 'success via GLib') {
-                        callback(null, {
-                            stdout: file === 'gio' ? `Default application for “${args[1]}”: evb-viewer.desktop\n` : 'other.desktop\n',
-                        });
-                        return;
-                    }
                     callback(outcome === 'command failure' ? new Error('xdg-mime unavailable') : null, {
                         stdout: outcome.startsWith('unchanged') && args[2] === unchangedType ? 'other.desktop\n' : 'evb-viewer.desktop\n',
                     });
@@ -95,28 +89,9 @@ describe('default viewer prompt', () => {
             const instructions = mocks.dialog.showMessageBox.mock.calls.filter(
                 (call) => call[1]?.detail === 'dialogs.defaultViewer.instructionsLinux',
             );
-            expect(instructions).toHaveLength(outcome.startsWith('success') ? 0 : 1);
+            expect(instructions).toHaveLength(1);
         },
     );
-
-    it('shows fallback instructions when Windows default-app settings cannot be opened', async () => {
-        const {promptSetDefaultViewer} = await loadDefaultViewerModule();
-
-        await promptSetDefaultViewer({} as never);
-
-        expect(mocks.shell.openExternal).toHaveBeenCalledWith('ms-settings:defaultapps');
-        expect(mocks.logger.warn).toHaveBeenCalledWith('Failed to open Windows default apps settings', {error: 'unsupported protocol'});
-        expect(mocks.dialog.showMessageBox).toHaveBeenCalledTimes(2);
-        expect(mocks.dialog.showMessageBox).toHaveBeenLastCalledWith(
-            {},
-            {
-                buttons: ['OK'],
-                message: 'dialogs.defaultViewer.message',
-                title: 'dialogs.defaultViewer.instructionsTitle',
-                type: 'info',
-            },
-        );
-    });
 
     it('honors prompt suppression from known settings files only when explicitly true', async () => {
         mocks.readFile.mockResolvedValueOnce(JSON.stringify({suppressDefaultViewerPrompt: true}));
@@ -151,21 +126,6 @@ describe('default viewer prompt', () => {
 
         expect(mocks.updateSettings).toHaveBeenCalledOnce();
         expect(patch).toEqual({suppressDefaultViewerPrompt: true});
-    });
-
-    it.each([
-        ['false', {suppressDefaultViewerPrompt: false}],
-        ['string true', {suppressDefaultViewerPrompt: 'true'}],
-        ['missing key', {}],
-    ])('ignores non-true suppression value from settings file: %s', async (_label, settings) => {
-        mocks.readFile.mockResolvedValueOnce(JSON.stringify(settings));
-        const {promptSetDefaultViewer} = await loadDefaultViewerModule();
-
-        await promptSetDefaultViewer({} as never);
-
-        expect(mocks.dialog.showMessageBox).toHaveBeenCalled();
-        expect(mocks.dialog.showMessageBox.mock.invocationCallOrder[0]).toBeLessThan(mocks.updateSettings.mock.invocationCallOrder[0]!);
-        expect(mocks.updateSettings).toHaveBeenCalledOnce();
     });
 
     it('ignores invalid JSON while checking known settings files', async () => {

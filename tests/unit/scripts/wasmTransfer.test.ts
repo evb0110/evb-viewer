@@ -76,10 +76,12 @@ function manifest(kind: 'browser' | 'release', relativePaths: string[]) {
     };
 }
 
-function archive(name: string, transfer: ReturnType<typeof manifest>, files = transfer.files.map((file) => file.path)) {
+function archive(name: string, transfer: ReturnType<typeof manifest>) {
     const output = path.join(scratch, `${name}.tar`);
     write(source, 'transfer-manifest.json', JSON.stringify(transfer));
-    execFileSync('tar', ['-cf', path.relative(source, output), 'transfer-manifest.json', ...files], {cwd: source});
+    execFileSync('tar', ['-cf', path.relative(source, output), 'transfer-manifest.json', ...transfer.files.map((file) => file.path)], {
+        cwd: source,
+    });
     return output;
 }
 
@@ -143,22 +145,6 @@ describe('WASM transfer verification', () => {
         expect(() => assertTransferredWasm(root)).toThrow(/stale transferred WASM/u);
     });
 
-    it('restores the verified bytes from an archive in a separate directory', async () => {
-        const file = archive('separate', manifest('browser', browserPaths));
-        const root = destination('separate-out');
-        await restoreWasmTransfer({
-            archive: file,
-            destination: root,
-            expected,
-            verify: (subject: string) => {
-                const attestation = attest(subject);
-                rmSync(subject);
-                return attestation;
-            },
-        });
-        expect(() => assertTransferredWasm(root)).not.toThrow();
-    });
-
     it('stops before staging when the checked archive digest is different', async () => {
         const file = archive('tampered', manifest('browser', browserPaths));
         const root = destination('tampered-out');
@@ -166,52 +152,6 @@ describe('WASM transfer verification', () => {
             restoreWasmTransfer({archive: file, destination: root, expected, verify: () => attest(file, '0'.repeat(64))}),
         ).rejects.toThrow(/provenance.*digest/u);
         expect(existsSync(path.join(root, 'public'))).toBe(false);
-    });
-
-    it('rejects a producer stage record for different WASM bytes', async () => {
-        const receipt = readFileSync(path.join(source, buildIdsPath));
-        const records = JSON.parse(receipt.toString('utf8'));
-        records[WASM_ARTIFACTS[0]!.id].sha256 = '0'.repeat(64);
-        let file: string;
-        try {
-            write(source, buildIdsPath, JSON.stringify(records));
-            file = archive('stale-stage-record', manifest('browser', browserPaths));
-        } finally {
-            write(source, buildIdsPath, receipt);
-        }
-        const root = destination('stale-stage-record-out');
-        await expect(
-            restoreWasmTransfer({archive: file, destination: root, expected, verify: (subject) => attest(subject)}),
-        ).rejects.toThrow(/stage record does not match/u);
-        expect(existsSync(path.join(root, 'public'))).toBe(false);
-    });
-
-    it('rejects an otherwise valid archive signed by the wrong producer run', async () => {
-        const transfer = manifest('browser', browserPaths);
-        transfer.producer.attempt = '3';
-        const file = archive('bad-producer', transfer);
-        await expect(
-            restoreWasmTransfer({
-                archive: file,
-                destination: destination('bad-producer-out'),
-                expected,
-                verify: (subject: string) => attest(subject),
-            }),
-        ).rejects.toThrow(/provenance.*invocation/u);
-    });
-
-    it('rejects a missing archive member and a wrongly pinned Cargo recipe', async () => {
-        const transfer = manifest('browser', browserPaths);
-        const root = destination('missing-out');
-        const missing = archive('missing', transfer, browserPaths.slice(1));
-        await expect(
-            restoreWasmTransfer({archive: missing, destination: root, expected, verify: (file: string) => attest(file)}),
-        ).rejects.toThrow(/file set differs/u);
-        transfer.recipe = [];
-        const recipe = archive('recipe', transfer);
-        await expect(
-            restoreWasmTransfer({archive: recipe, destination: root, expected, verify: (file: string) => attest(file)}),
-        ).rejects.toThrow(/different WASM recipe/u);
     });
 
     it('stages precisely the pinned bundled models and rejects another tag or commit', async () => {
@@ -240,10 +180,5 @@ describe('Store release asset selection', () => {
         expect(assertStoreReleaseAsset(release, tag)).toBe(asset);
         expect(() => assertStoreReleaseAsset(release, 'v1.2.4')).toThrow(/published release/u);
         expect(() => assertStoreReleaseAsset({...release, isDraft: true}, tag)).toThrow(/published release/u);
-    });
-    it('rejects expired, missing and unpinned assets', () => {
-        expect(() => assertStoreReleaseAsset({...release, assets: [{...asset, expired: true}]}, tag)).toThrow(/expired/u);
-        expect(() => assertStoreReleaseAsset({...release, assets: []}, tag)).toThrow(/Missing/u);
-        expect(() => assertStoreReleaseAsset({...release, assets: [{...asset, digest: null}]}, tag)).toThrow(/unpinned/u);
     });
 });

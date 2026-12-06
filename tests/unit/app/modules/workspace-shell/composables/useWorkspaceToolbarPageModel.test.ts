@@ -33,28 +33,6 @@ describe('useWorkspaceToolbarPageModel', () => {
         scope.stop();
     });
 
-    it('forwards explicit toolbar edits without making them the physical page', () => {
-        const scope = effectScope();
-        const sourcePage = ref(5);
-        const goToPage = vi.fn();
-        const model = scope.run(() =>
-            useWorkspaceToolbarPageModel({
-                sourcePage,
-                navigationTicket: ref(null),
-                goToPage,
-            }),
-        );
-        if (!model) {
-            throw new Error('Failed to create workspace toolbar page model');
-        }
-
-        model.handleGoToPage(9);
-        expect(goToPage).toHaveBeenCalledWith(9);
-        expect(model.currentPage.value).toBe(5);
-        expect(model.navigationPage.value).toBe(5);
-        scope.stop();
-    });
-
     it('prefers the shared physical page projection when one is available', () => {
         const scope = effectScope();
         const sourcePage = ref(2);

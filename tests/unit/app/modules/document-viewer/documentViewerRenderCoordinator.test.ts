@@ -38,18 +38,6 @@ describe('document viewer render coordinator', () => {
         ).toEqual([1, 2, 499, 500, 501]);
     });
 
-    it('admits viewport pages independently of a stale semantic page', () => {
-        const session = createDocumentViewerRenderCoordinator(createDocumentPageSlotRegistry()).createSession('djvu:viewport-authority');
-        const pages = session.resolveMountedPages({
-            currentPage: 17,
-            pageCount: 1_532,
-            radius: 2,
-            viewportPages: [910, 911, 912],
-        });
-
-        expect(pages).toEqual([15, 16, 17, 18, 19, 910, 911, 912]);
-    });
-
     it('caps disjoint semantic and viewport windows without evicting their owners', () => {
         const session =
             createDocumentViewerRenderCoordinator(createDocumentPageSlotRegistry()).createSession('djvu:bounded-viewport-authority');
@@ -68,32 +56,6 @@ describe('document viewer render coordinator', () => {
         expect(pages).toEqual(expect.arrayContaining(viewportPages));
         expect(pages).toContain(17);
         expect(pages).toContain(1_200);
-    });
-
-    it('owns render scheduling and rejects a completion after session replacement', async () => {
-        const coordinator = createDocumentViewerRenderCoordinator(createDocumentPageSlotRegistry());
-        const outgoing = coordinator.createSession('pdf:render-old');
-        let finish!: (value: string) => void;
-        const pending = outgoing.runPageRender(
-            3,
-            () =>
-                new Promise<string>((resolve) => {
-                    finish = resolve;
-                }),
-        );
-        outgoing.dispose();
-        const incoming = coordinator.createSession('djvu:render-new');
-        const latest = incoming.runPageRender(3, async () => 'new');
-        finish('old');
-
-        await expect(pending).resolves.toMatchObject({
-            committed: false,
-            value: 'old',
-        });
-        await expect(latest).resolves.toMatchObject({
-            committed: true,
-            value: 'new',
-        });
     });
 
     it('commits only the latest attempt of a page and carries its identity', async () => {

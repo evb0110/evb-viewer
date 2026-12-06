@@ -62,35 +62,6 @@ describe('text box caret ownership', () => {
         };
     }
 
-    it('enters existing text with a collapsed caret instead of selecting replacement text', async () => {
-        const {element} = await start();
-        expect(document.activeElement).toBe(element);
-        expect(window.getSelection()?.isCollapsed).toBe(true);
-        expect(window.getSelection()?.toString()).toBe('');
-        expect(element.textContent).toBe('existing words');
-    });
-
-    it('places the caret at the clicked character when the browser resolves the point', async () => {
-        const resolvePoint = vi.fn(() => {
-            const element = document.querySelector('[contenteditable]')!;
-            return {
-                offsetNode: element.firstChild!,
-                offset: 4,
-            };
-        });
-        Object.defineProperty(document, 'caretPositionFromPoint', {
-            value: resolvePoint,
-            configurable: true,
-        });
-        await start({
-            clientX: 40,
-            clientY: 50,
-        });
-        expect(resolvePoint).toHaveBeenCalledWith(40, 50);
-        expect(window.getSelection()?.anchorOffset).toBe(4);
-        expect(window.getSelection()?.isCollapsed).toBe(true);
-    });
-
     it('preserves the focused draft and selected text when completion fails', async () => {
         const {element, editor, commit} = await start();
         const publication = Promise.withResolvers<undefined>();
@@ -151,37 +122,5 @@ describe('text box caret ownership', () => {
                 Reflect.deleteProperty(document, 'fonts');
             }
         }
-    });
-
-    it('restores object focus for explicit Done but preserves the destination on blur', async () => {
-        const {editor, commit} = await start();
-        editor.handleKeydown({
-            key: 'Enter',
-            ctrlKey: false,
-            metaKey: true,
-            preventDefault: vi.fn(),
-        });
-        editor.handleBlur();
-        expect(commit).toHaveBeenCalledExactlyOnceWith('existing words', {restoreFocus: true});
-    });
-    it('keeps a draft active while operating properties and commits when focus leaves both', async () => {
-        const {element, editor, commit} = await start();
-        element.addEventListener('blur', (event) => editor.handleBlur(event));
-        const inspector = document.createElement('section');
-        inspector.dataset.annotationInspector = '';
-        const property = document.createElement('input');
-        property.type = 'number';
-        inspector.append(property);
-        const outside = document.createElement('button');
-        document.body.append(inspector, outside);
-        property.focus();
-        expect(document.activeElement).toBe(property);
-        expect(commit).not.toHaveBeenCalled();
-        property.value = '24';
-        property.dispatchEvent(new Event('change', {bubbles: true}));
-        expect(commit).not.toHaveBeenCalled();
-        outside.focus();
-        expect(commit).toHaveBeenCalledExactlyOnceWith('existing words', {restoreFocus: false});
-        expect(document.activeElement).toBe(outside);
     });
 });

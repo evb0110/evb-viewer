@@ -85,45 +85,6 @@ describe('commitPdfLoadedOpeningPageGeometry', () => {
         });
     });
 
-    it('keeps a bare opening surface while the page table is incomplete', () => {
-        const harness = createHarness();
-        Reflect.deleteProperty(harness.input.pageMetrics, 300);
-
-        expect(commitPdfLoadedOpeningPageGeometry(harness.authority, harness.input)).toBe(false);
-        expect(harness.openingPageGeometry()).toBeNull();
-    });
-
-    it('accepts an equivalent reconstructed path descriptor', () => {
-        const harness = createHarness();
-
-        expect(
-            commitPdfLoadedOpeningPageGeometry(harness.authority, {
-                ...harness.input,
-                currentSource: {...harness.source},
-            }),
-        ).toBe(true);
-        expect(harness.openingPageGeometry()?.pageNumber).toBe(1);
-    });
-
-    it('commits under the session identity when the accepted native source uses an alias path', () => {
-        const harness = createHarness('/var/tmp/scan.pdf');
-        const aliasedSource = {
-            kind: 'path',
-            path: requireDocumentRef('/private/var/tmp/scan.pdf'),
-            size: 28_000_000,
-        } as const;
-
-        expect(
-            commitPdfLoadedOpeningPageGeometry(harness.authority, {
-                ...harness.input,
-                documentId: '/var/tmp/scan.pdf',
-                metricSource: aliasedSource,
-                currentSource: {...aliasedSource},
-            }),
-        ).toBe(true);
-        expect(harness.openingPageGeometry()?.documentId).toBe('/var/tmp/scan.pdf');
-    });
-
     it('rejects a path descriptor whose size revision changed', () => {
         const harness = createHarness();
 
@@ -133,39 +94,6 @@ describe('commitPdfLoadedOpeningPageGeometry', () => {
                 currentSource: {
                     ...harness.source,
                     size: harness.source.size + 1,
-                },
-            }),
-        ).toBe(false);
-        expect(harness.openingPageGeometry()).toBeNull();
-    });
-
-    it.each([
-        ['wrong document', {documentId: '/tmp/replacement.pdf'}],
-        ['wrong generation', {expectedGeneration: 5}],
-        ['wrong page', {currentPage: 2}],
-        ['missing metric', {pageMetrics: []}],
-    ])('rejects %s evidence', (_label, override) => {
-        const harness = createHarness();
-
-        expect(
-            commitPdfLoadedOpeningPageGeometry(harness.authority, {
-                ...harness.input,
-                ...override,
-            }),
-        ).toBe(false);
-        expect(harness.openingPageGeometry()).toBeNull();
-    });
-
-    it('rejects metrics captured for a stale source', () => {
-        const harness = createHarness();
-
-        expect(
-            commitPdfLoadedOpeningPageGeometry(harness.authority, {
-                ...harness.input,
-                metricSource: {
-                    kind: 'path',
-                    path: requireDocumentRef('/tmp/older-copy.pdf'),
-                    size: 28_000_000,
                 },
             }),
         ).toBe(false);

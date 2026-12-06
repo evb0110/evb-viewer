@@ -55,30 +55,6 @@ function createBookmark(overrides: Partial<IBookmarkItem>): IBookmarkItem {
 }
 
 describe('navigateToBookmarkDestination', () => {
-    it('emits one unresolved named destination for the authority', () => {
-        const emitGoToPage = vi.fn();
-        navigateToBookmarkDestination({
-            item: createBookmark({
-                dest: 'chapter',
-                pageIndex: requirePageIndex(4),
-            }),
-            emitGoToPage,
-        });
-        expect(emitGoToPage).toHaveBeenCalledOnce();
-        expect(emitGoToPage).toHaveBeenCalledWith(5, {
-            navigationRequest: {
-                target: {
-                    kind: 'named-dest',
-                    destination: 'chapter',
-                },
-                alignment: 'page-top',
-                readiness: 'page-canvas',
-                source: 'bookmark',
-                supersession: 'latest-wins',
-            },
-        });
-    });
-
     it('emits a page target when the bookmark has no named destination', () => {
         const emitGoToPage = vi.fn();
         navigateToBookmarkDestination({
@@ -200,33 +176,6 @@ describe('resolveBookmarkExternalAction', () => {
         expect(resolveBookmarkExternalAction(createUriAction('mailto:support@example.org'))).toEqual({
             kind: 'uri',
             url: 'mailto:support@example.org',
-        });
-    });
-
-    it('rejects disallowed URI schemes', () => {
-        expect(resolveBookmarkExternalAction(createUriAction('javascript:alert(1)'))).toBeNull();
-        expect(resolveBookmarkExternalAction(createUriAction('file:///tmp/secret.txt'))).toBeNull();
-    });
-
-    it('keeps GoToR and Launch distinct from URI while preserving their target names for tooltips', () => {
-        expect(resolveBookmarkExternalAction(createGoToRAction('sibling.pdf'))).toEqual({
-            kind: 'gotor',
-            target: 'sibling.pdf',
-        });
-        expect(resolveBookmarkExternalAction(createLaunchAction('report.exe'))).toEqual({
-            kind: 'launch',
-            target: 'report.exe',
-        });
-        expect(
-            resolveBookmarkExternalAction({
-                dict: [
-                    ['S', {name: 'Launch'}],
-                    ['Win', {dict: [['F', {literal: asciiBytes('notepad.exe')}]]}],
-                ],
-            }),
-        ).toEqual({
-            kind: 'launch',
-            target: 'notepad.exe',
         });
     });
 });

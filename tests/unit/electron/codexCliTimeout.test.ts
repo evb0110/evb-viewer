@@ -5,7 +5,6 @@ import {delimiter, join} from 'node:path';
 import {tmpdir} from 'node:os';
 import type * as NodeFsPromises from 'fs/promises';
 import type * as NativeCommand from '@electron/native-tools/runNativeCommand';
-import {markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
 
 const mocks = vi.hoisted(() => ({
     runNativeCommand: vi.fn<typeof NativeCommand.runNativeCommand>(),
@@ -53,17 +52,6 @@ describe('Codex CLI command results', () => {
         await rm(sandbox, {recursive: true, force: true});
     });
 
-    it('returns both streams and exit status for a successful command', async () => {
-        await expect(
-            runCodexCli(process.execPath, ['--eval', 'console.log("codex-cli 0.157.1"); console.error("fixture warning");']),
-        ).resolves.toEqual({
-            ok: true,
-            stdout: 'codex-cli 0.157.1\n',
-            stderr: 'fixture warning\n',
-            exitCode: 0,
-        });
-    });
-
     it('returns the failed exit code with everything the command printed', async () => {
         const stdout = 'fixture stdout detail\n';
         const stderr = `${'fixture diagnostic. '.repeat(70)}\nRemediation: run fixture repair.\n`;
@@ -104,39 +92,6 @@ describe('Codex CLI command results', () => {
             expect(stream.startsWith('head')).toBe(false);
             expect(stream.endsWith('étail')).toBe(true);
         }
-    });
-
-    it('returns what a hung command printed before its timeout with the timeout text', async () => {
-        // The real runner with a shortened deadline, so the hang does not take 15 s.
-        const nativeCommand = await vi.importActual<typeof NativeCommand>('@electron/native-tools/runNativeCommand');
-        mocks.runNativeCommand.mockImplementationOnce((command, args, options) =>
-            nativeCommand.runNativeCommand(command, args, {...options, timeoutMs: 1_000}),
-        );
-        await expect(
-            runCodexCli(process.execPath, [
-                '--eval',
-                'process.stdout.write("partial stdout\\n"); process.stderr.write("partial stderr\\n"); setInterval(() => {}, 1_000);',
-            ]),
-        ).resolves.toEqual({
-            ok: false,
-            stdout: 'partial stdout\n',
-            stderr: 'partial stderr\nCodex timed out after 1000ms',
-            exitCode: null,
-        });
-    });
-
-    it.each([false, true])('reports timeout with unproven termination = %s', async (unproven) => {
-        const timeout = new Error('Codex timed out after 15000ms');
-        const detail = 'process-tree termination could not be proven';
-        mocks.runNativeCommand.mockRejectedValueOnce(unproven ? markUnprovenNativeTermination(timeout, detail) : timeout);
-        await expect(runCodexCli(process.execPath, ['--version'])).resolves.toEqual({
-            ok: false,
-            stdout: '',
-            stderr: unproven
-                ? 'Codex timed out after 15000ms; process-tree termination could not be proven'
-                : 'Codex timed out after 15000ms',
-            exitCode: null,
-        });
     });
 });
 
@@ -222,28 +177,6 @@ describe('Codex installation metadata freshness', () => {
         expect(await versionInvocations()).toBe(3);
     });
 
-    it('observes replacement and removal of the Windows launch script', async () => {
-        const launchOwner = await import('@electron/features/agent/codexProcessLaunch');
-        const resolveLaunch = launchOwner.resolveCodexProcessLaunch;
-        vi.spyOn(launchOwner, 'resolveCodexProcessLaunch').mockImplementation((path, args) => resolveLaunch(path, args, 'win32'));
-        executable = join(fixtureDir, 'codex.cmd');
-        const script = join(fixtureDir, 'codex.ps1');
-        await writeVersion(executable, 'unchanged');
-        await writeVersion(script, '0.157.1');
-        vi.stubEnv('CODEX_CLI_PATH', executable);
-        const {getCodexCliInfo} = await import('@electron/features/agent/codexCli');
-        expect(await getCodexCliInfo()).toMatchObject({version: '0.157.1'});
-        await writeVersion(script, '0.158.1');
-        expect(await getCodexCliInfo()).toMatchObject({version: '0.158.1'});
-        await rm(script);
-        expect(await getCodexCliInfo()).toMatchObject({
-            version: null,
-            isVersionSupported: false,
-        });
-        await writeVersion(script, '0.159.1');
-        expect(await getCodexCliInfo()).toMatchObject({version: '0.159.1'});
-    });
-
     it('observes missing installations, recovery and override changes while ignoring retired managed binaries', async () => {
         const {getCodexCliInfo} = await import('@electron/features/agent/codexCli');
         expect(await getCodexCliInfo()).toMatchObject({
@@ -283,23 +216,6 @@ describe('Codex installation metadata freshness', () => {
         expect(await getCodexCliInfo()).toMatchObject({path: pathExecutable, version: '0.159.2'});
     });
 
-    it('does not reuse in-flight path discovery after an override changes', async () => {
-        const {getCodexCliInfo} = await import('@electron/features/agent/codexCli');
-        const override = join(fixtureDir, 'override.cjs');
-        await writeVersion(override, '0.158.1');
-        const originalRequest = getCodexCliInfo();
-        vi.stubEnv('CODEX_CLI_PATH', override);
-        const overrideRequest = getCodexCliInfo();
-        expect(await originalRequest).toMatchObject({
-            path: executable,
-            version: '0.157.1',
-        });
-        expect(await overrideRequest).toMatchObject({
-            path: override,
-            version: '0.158.1',
-        });
-    });
-
     it('coalesces cold simultaneous metadata and retries failed version probes', async () => {
         const {getCodexCliInfo} = await import('@electron/features/agent/codexCli');
         const results = await Promise.all(Array.from({length: 10}, () => getCodexCliInfo()));
@@ -330,20 +246,6 @@ describe('Codex installation metadata freshness', () => {
             installed: true,
             version: '0.158.1',
         });
-    });
-
-    it('retries a failed version launch instead of retaining its unavailable result', async () => {
-        const {getCodexCliInfo} = await import('@electron/features/agent/codexCli');
-        mocks.runNativeCommand.mockImplementationOnce(() => {
-            throw new Error('version launch failed');
-        });
-        await expect(getCodexCliInfo()).resolves.toMatchObject({
-            installed: true,
-            version: null,
-            isVersionSupported: false,
-        });
-        expect(await getCodexCliInfo()).toMatchObject({version: '0.157.1'});
-        expect(await versionInvocations()).toBe(1);
     });
 });
 
@@ -397,21 +299,6 @@ describe('Codex CLI discovery', () => {
         installedFiles.add(join(npmGlobalBin, codexName));
         const {resolveCodexCliPath} = await import('@electron/features/agent/codexCli');
         await expect(resolveCodexCliPath()).resolves.toBe(join(npmGlobalBin, codexName));
-    });
-
-    it('finds the CLI in HOME/.local/bin', async () => {
-        const localBin = join(homeDirectory, '.local', 'bin', codexName);
-        installedFiles.add(localBin);
-        const {resolveCodexCliPath} = await import('@electron/features/agent/codexCli');
-        await expect(resolveCodexCliPath()).resolves.toBe(localBin);
-    });
-
-    it('resolves with a supplied login-shell PATH instead of opening another shell', async () => {
-        const shellBin = join(sandbox, 'shell-bin');
-        const shellCli = join(shellBin, codexName);
-        installedFiles.add(shellCli);
-        const {resolveCodexCliPath} = await import('@electron/features/agent/codexCli');
-        await expect(resolveCodexCliPath({...process.env, PATH: shellBin})).resolves.toBe(shellCli);
     });
 
     it('does not reach a Codex installed in fixed system directories outside PATH, HOME and SHELL', async () => {

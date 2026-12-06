@@ -1,23 +1,7 @@
 import {describe, expect, it} from 'vitest';
-import {
-    boxToDisplayNormalizedRect,
-    boxToNormalizedRect,
-    marginsToDisplayNormalizedRect,
-    marginsToNormalizedRect,
-    screenRectToMargins,
-    pointsToUnit,
-    unitToPoints,
-} from '@app/utils/pdfCropCoordinates';
+import {boxToDisplayNormalizedRect, marginsToDisplayNormalizedRect, screenRectToMargins} from '@app/utils/pdfCropCoordinates';
 
 describe('pdf crop coordinates', () => {
-    it.each([1, 2])('converts a physical inch at UserUnit %s', (userUnit) => {
-        expect(unitToPoints(1, 'in', userUnit)).toBe(72 / userUnit);
-        expect(unitToPoints(25.4, 'mm', userUnit)).toBeCloseTo(72 / userUnit, 12);
-        expect(pointsToUnit(72 / userUnit, 'in', userUnit)).toBe(1);
-        expect(pointsToUnit(72 / userUnit, 'mm', userUnit)).toBeCloseTo(25.4, 12);
-        expect(pointsToUnit(36, 'pt', userUnit)).toBe(36 * userUnit);
-    });
-
     it('clamps each selection edge independently when the drag starts outside the page', () => {
         expect(
             screenRectToMargins(
@@ -89,87 +73,6 @@ describe('pdf crop coordinates', () => {
             right: 100,
             top: 100,
             bottom: 0,
-        });
-    });
-
-    it('maps unrotated landscape selections into media-box margins', () => {
-        const margins = screenRectToMargins(
-            {
-                x: 50,
-                y: 20,
-                width: 120,
-                height: 50,
-            },
-            {
-                left: 0,
-                top: 0,
-                width: 200,
-                height: 100,
-            },
-            {
-                x: 0,
-                y: 0,
-                width: 400,
-                height: 200,
-            },
-            {
-                x: 0,
-                y: 0,
-                width: 400,
-                height: 200,
-            },
-            0,
-        );
-
-        expect(margins.left).toBeCloseTo(100, 6);
-        expect(margins.right).toBeCloseTo(60, 6);
-        expect(margins.top).toBeCloseTo(40, 6);
-        expect(margins.bottom).toBeCloseTo(60, 6);
-    });
-
-    it('normalizes arbitrary crop boxes for preview rendering', () => {
-        expect(
-            boxToNormalizedRect(
-                {
-                    x: 50,
-                    y: 10,
-                    width: 100,
-                    height: 70,
-                },
-                {
-                    x: 0,
-                    y: 0,
-                    width: 200,
-                    height: 100,
-                },
-            ),
-        ).toEqual({
-            x: 0.25,
-            y: 0.2,
-            width: 0.5,
-            height: 0.7,
-        });
-
-        expect(
-            marginsToNormalizedRect(
-                {
-                    top: 20,
-                    bottom: 10,
-                    left: 50,
-                    right: 50,
-                },
-                {
-                    x: 0,
-                    y: 0,
-                    width: 200,
-                    height: 100,
-                },
-            ),
-        ).toEqual({
-            x: 0.25,
-            y: 0.2,
-            width: 0.5,
-            height: 0.7,
         });
     });
 

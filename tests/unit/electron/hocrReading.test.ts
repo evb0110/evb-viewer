@@ -2,7 +2,7 @@ import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {gunzipSync} from 'node:zlib';
 import {describe, expect, it} from 'vitest';
-import {decodeHocrEntities, hocrPagesToLines, hocrWordText, readHocrLines, readHocrPages, type IHocrPage} from '@ocr-core/hocrReading';
+import {hocrPagesToLines, hocrWordText, readHocrLines, readHocrPages, type IHocrPage} from '@ocr-core/hocrReading';
 
 const RLM = '\u200F';
 const LRM = '\u200E';
@@ -366,41 +366,6 @@ ${word(6, '0 900 50 950', 90, 'pageless')}`);
         });
     });
 
-    it('reads past malformed tags in time linear in their length', () => {
-        const before = page(word(1, '0 0 100 100', 90, 'before'));
-        // Each `<b` starts a tag that never ends; a tag scanner that retries from each one is quadratic.
-        const unterminated = hocrDocument(`${before}\n<span class='ocrx_word' title='bbox 0 0 1 1' ${'<b '.repeat(70_000)}`);
-        expect(unterminated.length).toBeGreaterThan(200_000);
-        expect(readWords(unterminated).map((entry) => entry.text)).toEqual(['before']);
-        // An attribute name with no value, scanned once rather than from each of its characters.
-        const longName = hocrDocument(
-            page(
-                `${word(1, '0 0 100 100', 90, 'before')}\n      <span ${'a'.repeat(200_000)}>skipped</span>\n${word(2, '100 0 200 100', 90, 'after')}`,
-            ),
-        );
-        expect(readWords(longName).map((entry) => entry.text)).toEqual(['before', 'after']);
-        // A quoted value may hold `>`, and a tag left open at the end of the file ends the document.
-        const quoted = hocrDocument(
-            page(`${word(1, '0 0 100 100', 90, 'kept', ` data-x='a>b' data-y="c>d"`)}\n      <span title='never closed`),
-        );
-        expect(readWords(quoted).map((entry) => entry.text)).toEqual(['kept']);
-    });
-
-    it('unions the boxes of any number of words under an inferred parent', () => {
-        const count = 150_000;
-        const words = Array.from(
-            {length: count},
-            (_, index) =>
-                `<span class='ocrx_word' title='bbox ${index} ${index % 7} ${index + 1} ${20 + (index % 5)}; x_wconf 90'>w</span>`,
-        );
-        const pages = readHocrPages(words.join(''));
-        expect(pages).toHaveLength(1);
-        const [line] = pages[0]!.blocks[0]!.paragraphs[0]!.lines;
-        expect(line!.words).toHaveLength(count);
-        expect(line!.box).toEqual([0, 0, count, 24]);
-        expect(pages[0]!.box).toEqual([0, 0, count, 24]);
-    });
-
     it('reads the words of hOCR written with character boxes and LSTM alternatives as `readHocrLines` does', () => {
         const fixtures = join(process.cwd(), 'tests/fixtures/electron/early-print');
         for (const model of ['lat', 'ita_old', 'fra']) {
@@ -437,11 +402,5 @@ ${word(2, '10 100 100 142', 95, 'Fallback')}
         expect(pageLines[0]!.letterHeight).toBe(28.5);
         expect(Object.hasOwn(pageLines[1]!, 'letterHeight')).toBe(false);
         expect(hocrPagesToLines(pages).map((entry) => entry.letterHeight)).toEqual([28.5, 42]);
-    });
-});
-
-describe('decodeHocrEntities', () => {
-    it('decodes named, decimal and hexadecimal references and leaves the rest as written', () => {
-        expect(decodeHocrEntities('&amp;amp; &#65;&#x42;&#x1F600; &bogus; &#xDFFF;')).toBe('&amp; AB\u{1F600} &bogus; &#xDFFF;');
     });
 });

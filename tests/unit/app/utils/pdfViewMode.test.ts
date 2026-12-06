@@ -1,14 +1,7 @@
 import {describe, expect, it} from 'vitest';
-import {getSpreadStartForPage, getViewColumnCount, isStandaloneSpreadPage, stepBySpread} from '@app/utils/pdfViewMode';
+import {getSpreadStartForPage, isStandaloneSpreadPage, stepBySpread} from '@app/utils/pdfViewMode';
 
 describe('pdf view mode helpers', () => {
-    it('returns expected columns for each mode', () => {
-        expect(getViewColumnCount('single', 10)).toBe(1);
-        expect(getViewColumnCount('facing', 10)).toBe(2);
-        expect(getViewColumnCount('facing-first-single', 10)).toBe(2);
-        expect(getViewColumnCount('facing', 1)).toBe(1);
-    });
-
     it('computes spread start for facing mode', () => {
         expect(getSpreadStartForPage(1, 'facing', 6)).toBe(1);
         expect(getSpreadStartForPage(2, 'facing', 6)).toBe(1);

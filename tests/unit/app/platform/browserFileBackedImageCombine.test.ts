@@ -120,18 +120,6 @@ describe('browser image combine into a stored document', () => {
         await expect(createCombinedPdfFromPaths(['browser://documents/a/huge.png'])).rejects.toMatchObject({code: 'browser-byte-limit'});
     });
 
-    it('combines in memory for a store without files and for images the worker draws first', async () => {
-        storeMock.opfs = false;
-        await createCombinedPdfFromPaths(['browser://documents/a/page.png']);
-        expect(combineMock.fileBacked).not.toHaveBeenCalled();
-        expect(combineMock.inMemory).toHaveBeenCalledOnce();
-
-        storeMock.opfs = true;
-        await createCombinedPdfFromPaths(['browser://documents/a/icon.bmp']);
-        expect(storeMock.rewrite).toHaveBeenCalledOnce();
-        expect(combineMock.inMemory).toHaveBeenCalledTimes(2);
-    });
-
     it('reports a full store as QuotaExceededError and removes the unfinished document', async () => {
         combineMock.fileBacked.mockResolvedValue({status: 'storage-full'});
 

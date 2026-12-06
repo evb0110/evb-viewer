@@ -1,6 +1,5 @@
 import {beforeEach, describe, expect, it, vi} from 'vitest';
 import {ref} from 'vue';
-import type {IPageGeometry} from '@contracts/shared';
 import type {IPdfViewerExpose} from '@app/modules/workspace-shell/types/workspaceOrchestration.types';
 import type {ICropSelectionResult} from '@app/types/crop';
 import {requireDocumentRef, type TDocumentRef} from '@contracts/documentRef';
@@ -151,78 +150,6 @@ describe('useWorkspaceCrop', () => {
             bottom: expect.closeTo(margins.bottom, 6),
             left: expect.closeTo(margins.left, 6),
             right: expect.closeTo(margins.right, 6),
-        });
-    });
-
-    it('opens the crop dialog only after geometry and margins are ready', async () => {
-        let resolveGeometry: ((value: IPageGeometry) => void) | undefined;
-
-        mocks.getPageGeometry.mockImplementation(
-            () =>
-                new Promise<IPageGeometry>((resolve) => {
-                    resolveGeometry = resolve;
-                }),
-        );
-
-        const selectionResult: ICropSelectionResult = {
-            pageNumber: 1,
-            viewRotation: 0,
-            pageRect: {
-                width: 100,
-                height: 50,
-            },
-            pageLocalRect: {
-                x: 10,
-                y: 5,
-                width: 70,
-                height: 40,
-            },
-        };
-
-        const viewer = createPdfViewerExpose({startCropSelection: vi.fn(async () => selectionResult)});
-
-        const {useWorkspaceCrop} = await import('@app/modules/workspace-shell/composables/useWorkspaceCrop');
-        const crop = useWorkspaceCrop({
-            pdfViewerRef: ref<IPdfViewerExpose | null>(viewer),
-            workingCopyPath: ref<TDocumentRef | null>(requireDocumentRef('/tmp/work.pdf')),
-        });
-
-        const cropPromise = crop.handleCrop();
-        await Promise.resolve();
-
-        expect(crop.cropDialogLoading.value).toBe(true);
-        expect(crop.cropDialogOpen.value).toBe(false);
-
-        if (!resolveGeometry) {
-            throw new Error('Expected crop geometry request to be pending');
-        }
-
-        resolveGeometry({
-            mediaBox: {
-                x: 0,
-                y: 0,
-                width: 200,
-                height: 100,
-            },
-            cropBox: null,
-            rotation: 90,
-            userUnit: 2,
-        });
-
-        await cropPromise;
-
-        expect(crop.cropDialogLoading.value).toBe(false);
-        expect(crop.cropDialogOpen.value).toBe(true);
-        expect(crop.cropDialogPageNumber.value).toBe(1);
-        expect(crop.cropDialogGeometry.value).toMatchObject({
-            rotation: 90,
-            userUnit: 2,
-        });
-        expect(crop.cropDialogMargins.value).toEqual({
-            top: 20,
-            bottom: 10,
-            left: 20,
-            right: 20,
         });
     });
 

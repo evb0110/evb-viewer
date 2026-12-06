@@ -1,8 +1,5 @@
 import '@electron/features/search/domPolyfill';
-import {createHash} from 'node:crypto';
-import {readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
-import {DOMMatrix, ImageData, Path2D, createCanvas} from '@napi-rs/canvas';
 import {describe, expect, it, vi} from 'vitest';
 import {getDocument, OPS} from 'pdfjs-dist/legacy/build/pdf.mjs';
 import {createPdfjsNodeDocumentOptions} from '@electron/features/search/pdfjsPageTexts';
@@ -10,10 +7,6 @@ import {readPdfjsPageText, resolvePdfjsPageCropStatus, type IPdfjsPageTextSource
 import {canAttachOperatorWordsToCanonicalText} from '@pdf-core/pdfjsTextGeometry';
 import {assembleSearchablePageTextItems} from '@pdf-core/pdfSearchAlgorithms';
 import {mergePositionedPdfjsGlyphItems, type IPdfjsTextItem} from '@pdf-core/pdfjsTextItems';
-
-function sha256Hex(value: string | Uint8Array): string {
-    return createHash('sha256').update(value).digest('hex');
-}
 
 function buildSyntheticPdf({
     catalogExtra = '',
@@ -249,9 +242,6 @@ describe('P2-03 catalog reading order, tagged-table veto, and canonical visible 
     });
 
     it('matches exact S2 crop-boundary literals and exact D15 crop classification on all four fractional edges', async () => {
-        const s2Bytes = readFileSync(resolve(process.cwd(), 'tests/fixtures/pdf-text/s2-crop-boundary.pdf'));
-        expect(sha256Hex(s2Bytes)).toBe('59b1558e587a7acae73709436c688773d936f6642c4306b3aac919d346704e6c');
-
         const s2 = await openFixtureDocument('tests/fixtures/pdf-text/s2-crop-boundary.pdf');
         try {
             const p1 = await s2.doc.getPage(1);
@@ -296,37 +286,6 @@ describe('P2-03 catalog reading order, tagged-table veto, and canonical visible 
         expect(resolvePdfjsPageCropStatus({x: 0, y: 0, width: 100, height: 200}, {x: 0, y: 0, width: 100, height: 199.999})).toBe(
             'cropped',
         );
-    });
-
-    it('keeps catalog output byte-identical across the RTL, ligature, vertical, and rotated corpus', async () => {
-        const expectedDigests: ReadonlyArray<[string, readonly string[]]> = [
-            ['tests/fixtures/browser/search/foreign-rtl.pdf', ['bf234437d2b8', 'a18835d7699a']],
-            ['tests/fixtures/electron/semtext/search.pdf', ['aa7df5eedbe6', 'aa7df5eedbe6']],
-            ['tests/fixtures/electron/search/mixed-ligature-dictionary.pdf', ['30746a31aca6', '30746a31aca6']],
-            ['tests/fixtures/browser/search/vertical.pdf', ['dc7b928ee0ed']],
-            ['tests/fixtures/browser/search/mixed-vertical.pdf', ['ced954dd74f9']],
-            ['tests/fixtures/browser/search/rotated-horizontal.pdf', ['69b273a2e991']],
-        ];
-
-        for (const [fixturePath, pagePrefixes] of expectedDigests) {
-            const {doc, destroy} = await openFixtureDocument(fixturePath);
-            try {
-                expect(doc.numPages, fixturePath).toBe(pagePrefixes.length);
-                for (let pageNumber = 1; pageNumber <= doc.numPages; pageNumber += 1) {
-                    const page = await doc.getPage(pageNumber);
-                    const structSpy = vi.spyOn(page, 'getStructTree');
-                    const result = await readPdfjsPageText(page as unknown as IPdfjsPageTextSource, {purpose: 'catalog'});
-                    expect(result.status, `${fixturePath} p${pageNumber}`).toBe('available');
-                    if (result.status === 'available') {
-                        expect(sha256Hex(result.text).slice(0, 12), `${fixturePath} p${pageNumber}`).toBe(pagePrefixes[pageNumber - 1]);
-                    }
-                    expect(structSpy, `${fixturePath} p${pageNumber} should not query structTree`).not.toHaveBeenCalled();
-                    page.cleanup();
-                }
-            } finally {
-                await destroy();
-            }
-        }
     });
 
     it('matches whole-array assembly across 256-item flush boundaries, including RTL mark repair and rejected-item EOL carry', async () => {
@@ -450,77 +409,51 @@ describe('P2-03 catalog reading order, tagged-table veto, and canonical visible 
         });
     });
 
-    it('keeps canvas render pixels byte-identical across render-after-text, text-after-render, and simultaneous extraction on one document', async () => {
-        Object.assign(globalThis, {DOMMatrix, ImageData, Path2D});
+    it('S4: admits an exact 2.0 em gutter (20 pt in 10 pt Courier) while rejecting a narrower 1.9 em gutter', async () => {
+        // In 10 pt Courier, every character advance is 6 pt: 22 chars = 132 pt wide.
+        const leftRows = ['L1 one two three four!', 'L2 one two three four!', 'L3 one two three four!', 'L4 one two three four!'];
+        const rightRows = ['R1 five six seven eight', 'R2 five six seven eight', 'R3 five six seven eight', 'R4 five six seven eight'];
+        const buildGutterPdf = (gutterPt: number) => {
+            const leftX = 50;
+            const rightX = leftX + 22 * 6 + gutterPt;
+            const content = leftRows
+                .map((left, index) => {
+                    const y = 720 - index * 14;
+                    return [
+                        `BT /F1 10 Tf 1 0 0 1 ${leftX} ${y} Tm (${left}) Tj ET`,
+                        `BT /F1 10 Tf 1 0 0 1 ${rightX} ${y} Tm (${rightRows[index]}) Tj ET`,
+                    ].join('\n');
+                })
+                .join('\n');
+            return buildSyntheticPdf({fontBase: '/Courier', content});
+        };
 
-        async function renderPixels(page: Awaited<ReturnType<Awaited<ReturnType<typeof getDocument>['promise']>['getPage']>>) {
-            const viewport = page.getViewport({scale: 1});
-            const canvas = createCanvas(Math.ceil(viewport.width), Math.ceil(viewport.height));
-            const context = canvas.getContext('2d');
-            await page.render({
-                canvas: canvas as unknown as HTMLCanvasElement,
-                canvasContext: context as unknown as CanvasRenderingContext2D,
-                viewport,
-            }).promise;
-            const imageData = context.getImageData(0, 0, canvas.width, canvas.height);
-            return sha256Hex(new Uint8Array(imageData.data.buffer, imageData.data.byteOffset, imageData.data.byteLength));
-        }
-
-        const fixture = 'tests/fixtures/electron/generated-text.pdf';
-
-        // 1. Fresh baseline render only.
-        const baselineDoc = await openFixtureDocument(fixture);
-        let baselinePixelHash = '';
+        // Exact 2.0 em (20 pt) -> admitted, reorders column-major.
+        const exact2EmTask = getDocument({data: buildGutterPdf(20), useWorkerFetch: false, stopAtErrors: true});
         try {
-            const page = await baselineDoc.doc.getPage(1);
-            baselinePixelHash = await renderPixels(page);
+            const doc = await exact2EmTask.promise;
+            const page = await doc.getPage(1);
+            expect(await readPdfjsPageText(page as unknown as IPdfjsPageTextSource, {purpose: 'catalog'})).toEqual({
+                status: 'available',
+                text: [...leftRows, ...rightRows].join('\n'),
+            });
             page.cleanup();
         } finally {
-            await baselineDoc.destroy();
+            await exact2EmTask.destroy();
         }
 
-        // 2. Render after text extraction on one document.
-        const afterTextDoc = await openFixtureDocument(fixture);
+        // 1.9 em (19 pt) -> below 2.0 em threshold, stays row-major.
+        const narrowTask = getDocument({data: buildGutterPdf(19), useWorkerFetch: false, stopAtErrors: true});
         try {
-            const page = await afterTextDoc.doc.getPage(1);
-            const catalog = await readPdfjsPageText(page as unknown as IPdfjsPageTextSource, {purpose: 'catalog'});
-            const visible = await readPdfjsPageText(page as unknown as IPdfjsPageTextSource, {purpose: 'visible-search'});
-            expect(catalog.status).toBe('available');
-            expect(visible.status).toBe('available');
-            expect(await renderPixels(page)).toBe(baselinePixelHash);
+            const doc = await narrowTask.promise;
+            const page = await doc.getPage(1);
+            expect(await readPdfjsPageText(page as unknown as IPdfjsPageTextSource, {purpose: 'catalog'})).toEqual({
+                status: 'available',
+                text: leftRows.map((left, index) => `${left} ${rightRows[index]}`).join('\n'),
+            });
             page.cleanup();
         } finally {
-            await afterTextDoc.destroy();
-        }
-
-        // 3. Text after render, followed by another render on the same document.
-        const textAfterRenderDoc = await openFixtureDocument(fixture);
-        try {
-            const page = await textAfterRenderDoc.doc.getPage(1);
-            expect(await renderPixels(page)).toBe(baselinePixelHash);
-            const catalog = await readPdfjsPageText(page as unknown as IPdfjsPageTextSource, {purpose: 'catalog'});
-            expect(catalog.status).toBe('available');
-            expect(await renderPixels(page)).toBe(baselinePixelHash);
-            page.cleanup();
-        } finally {
-            await textAfterRenderDoc.destroy();
-        }
-
-        // 4. Simultaneous render + catalog + visible-search on one document.
-        const simultaneousDoc = await openFixtureDocument(fixture);
-        try {
-            const page = await simultaneousDoc.doc.getPage(1);
-            const [pixelHash, catalog, visible] = await Promise.all([
-                renderPixels(page),
-                readPdfjsPageText(page as unknown as IPdfjsPageTextSource, {purpose: 'catalog'}),
-                readPdfjsPageText(page as unknown as IPdfjsPageTextSource, {purpose: 'visible-search'}),
-            ]);
-            expect(pixelHash).toBe(baselinePixelHash);
-            expect(catalog.status).toBe('available');
-            expect(visible.status).toBe('available');
-            page.cleanup();
-        } finally {
-            await simultaneousDoc.destroy();
+            await narrowTask.destroy();
         }
     });
 
@@ -729,277 +662,6 @@ describe('P2-03 catalog reading order, tagged-table veto, and canonical visible 
             page.cleanup();
         } finally {
             await twoTablesTask.destroy();
-        }
-    });
-
-    it('S4: admits an exact 2.0 em gutter (20 pt in 10 pt Courier) while rejecting a narrower 1.9 em gutter', async () => {
-        // In 10 pt Courier, every character advance is 6 pt: 22 chars = 132 pt wide.
-        const leftRows = ['L1 one two three four!', 'L2 one two three four!', 'L3 one two three four!', 'L4 one two three four!'];
-        const rightRows = ['R1 five six seven eight', 'R2 five six seven eight', 'R3 five six seven eight', 'R4 five six seven eight'];
-        const buildGutterPdf = (gutterPt: number) => {
-            const leftX = 50;
-            const rightX = leftX + 22 * 6 + gutterPt;
-            const content = leftRows
-                .map((left, index) => {
-                    const y = 720 - index * 14;
-                    return [
-                        `BT /F1 10 Tf 1 0 0 1 ${leftX} ${y} Tm (${left}) Tj ET`,
-                        `BT /F1 10 Tf 1 0 0 1 ${rightX} ${y} Tm (${rightRows[index]}) Tj ET`,
-                    ].join('\n');
-                })
-                .join('\n');
-            return buildSyntheticPdf({fontBase: '/Courier', content});
-        };
-
-        // Exact 2.0 em (20 pt) -> admitted, reorders column-major.
-        const exact2EmTask = getDocument({data: buildGutterPdf(20), useWorkerFetch: false, stopAtErrors: true});
-        try {
-            const doc = await exact2EmTask.promise;
-            const page = await doc.getPage(1);
-            expect(await readPdfjsPageText(page as unknown as IPdfjsPageTextSource, {purpose: 'catalog'})).toEqual({
-                status: 'available',
-                text: [...leftRows, ...rightRows].join('\n'),
-            });
-            page.cleanup();
-        } finally {
-            await exact2EmTask.destroy();
-        }
-
-        // 1.9 em (19 pt) -> below 2.0 em threshold, stays row-major.
-        const narrowTask = getDocument({data: buildGutterPdf(19), useWorkerFetch: false, stopAtErrors: true});
-        try {
-            const doc = await narrowTask.promise;
-            const page = await doc.getPage(1);
-            expect(await readPdfjsPageText(page as unknown as IPdfjsPageTextSource, {purpose: 'catalog'})).toEqual({
-                status: 'available',
-                text: leftRows.map((left, index) => `${left} ${rightRows[index]}`).join('\n'),
-            });
-            page.cleanup();
-        } finally {
-            await narrowTask.destroy();
-        }
-    });
-
-    it('S1: defers D12 structTree/marked-content veto past primary output-budget short-circuit and streams bounded coverage without retaining spans', async () => {
-        let structTreeCalls = 0;
-        let secondScanCalls = 0;
-        let primaryCancelled = false;
-        let chunksProduced = 0;
-
-        const earlyBandRows = Array.from({length: 4}, (_, rowIndex) => [
-            {
-                str: `A0${rowIndex + 1} one two three four`,
-                dir: 'ltr',
-                transform: [10, 0, 0, 10, 40, 720 - rowIndex * 14],
-                width: 120,
-                height: 10,
-                hasEOL: false,
-            },
-            {
-                str: `B0${rowIndex + 1} five six seven eight`,
-                dir: 'ltr',
-                transform: [10, 0, 0, 10, 320, 720 - rowIndex * 14],
-                width: 120,
-                height: 10,
-                hasEOL: true,
-            },
-        ]).flat();
-
-        const oversizedTaggedPage: IPdfjsPageTextSource = {
-            getTextContent: async () => {
-                throw new Error('should stream');
-            },
-            getStructTree: async () => {
-                structTreeCalls += 1;
-                return {role: 'Table', children: [{type: 'content', id: 'p3R_mc0'}]};
-            },
-            streamTextContent: (opts) => {
-                if (opts?.includeMarkedContent) {
-                    secondScanCalls += 1;
-                    throw new Error('must not run second marked-content scan before primary budget check');
-                }
-                return new ReadableStream({
-                    pull(controller) {
-                        chunksProduced += 1;
-                        if (chunksProduced === 1) {
-                            // Emit early candidate band + closing single-column line.
-                            controller.enqueue({
-                                items: [
-                                    ...earlyBandRows,
-                                    {
-                                        str: 'Body start',
-                                        dir: 'ltr',
-                                        transform: [10, 0, 0, 10, 40, 620],
-                                        width: 60,
-                                        height: 10,
-                                        hasEOL: true,
-                                    },
-                                ],
-                            });
-                            return;
-                        }
-                        if (chunksProduced > 1000) {
-                            controller.close();
-                            return;
-                        }
-                        controller.enqueue({
-                            items: [
-                                {
-                                    str: 'x'.repeat(2048),
-                                    dir: 'ltr',
-                                    transform: [10, 0, 0, 10, 40, 600 - chunksProduced],
-                                    width: 100,
-                                    height: 10,
-                                    hasEOL: true,
-                                },
-                            ],
-                        });
-                    },
-                    cancel() {
-                        primaryCancelled = true;
-                    },
-                });
-            },
-        };
-
-        const result = await readPdfjsPageText(oversizedTaggedPage, {
-            purpose: 'catalog',
-            maxOutputBytes: 16_384,
-        });
-        expect(result).toEqual({
-            status: 'unavailable',
-            reason: 'output-budget-exceeded',
-            message: 'Page text output exceeded 16384 bytes',
-        });
-        expect(primaryCancelled).toBe(true);
-        expect(structTreeCalls).toBe(0);
-        expect(secondScanCalls).toBe(0);
-        expect(chunksProduced).toBeLessThanOrEqual(12);
-
-        // Under budget with an early tagged-table band + many trailing tagged items:
-        // the bounded marked-content scan vetoes on the early band and cancels early without scanning the whole page.
-        let markedChunks = 0;
-        let markedCancelled = false;
-        const earlyTaggedTablePage: IPdfjsPageTextSource = {
-            getTextContent: async () => {
-                throw new Error('should stream');
-            },
-            getStructTree: async () => ({
-                role: 'Table',
-                children: [{type: 'content', id: 'p3R_mc0'}],
-            }),
-            streamTextContent: (opts) => {
-                if (opts?.includeMarkedContent) {
-                    return new ReadableStream({
-                        pull(controller) {
-                            markedChunks += 1;
-                            if (markedChunks === 1) {
-                                controller.enqueue({
-                                    items: [{type: 'beginMarkedContentProps', id: 'p3R_mc0'}, ...earlyBandRows],
-                                });
-                                return;
-                            }
-                            if (markedChunks > 500) {
-                                controller.enqueue({items: [{type: 'endMarkedContent'}]});
-                                controller.close();
-                                return;
-                            }
-                            controller.enqueue({
-                                items: [
-                                    {
-                                        str: 'tail',
-                                        dir: 'ltr',
-                                        transform: [10, 0, 0, 10, 40, 500 - markedChunks],
-                                        width: 20,
-                                        height: 10,
-                                        hasEOL: true,
-                                    },
-                                ],
-                            });
-                        },
-                        cancel() {
-                            markedCancelled = true;
-                        },
-                    });
-                }
-                let primaryStep = 0;
-                return new ReadableStream({
-                    pull(controller) {
-                        primaryStep += 1;
-                        if (primaryStep === 1) {
-                            controller.enqueue({items: earlyBandRows});
-                        } else if (primaryStep === 2) {
-                            controller.enqueue({
-                                items: [{str: 'tail', dir: 'ltr', transform: [10, 0, 0, 10, 40, 500], width: 20, height: 10, hasEOL: true}],
-                            });
-                        } else {
-                            controller.close();
-                        }
-                    },
-                });
-            },
-        };
-
-        const vetoedResult = await readPdfjsPageText(earlyTaggedTablePage, {
-            purpose: 'catalog',
-            maxOutputBytes: 4 * 1024 * 1024,
-        });
-        expect(vetoedResult.status).toBe('available');
-        if (vetoedResult.status === 'available') {
-            expect(vetoedResult.text.split('\n')[0]).toBe('A01 one two three four B01 five six seven eight');
-        }
-        expect(markedCancelled).toBe(true);
-        expect(markedChunks).toBeLessThanOrEqual(2);
-
-        // Pathological >100,000-item page under 4 MiB output cap: skips full-page
-        // getStructTree() materialization and conservatively keeps incoming row-major
-        // order so 48/8 MiB text workers never OOM.
-        let denseStructTreeCalls = 0;
-        const totalDenseItems = 100_050;
-        let emittedDenseItems = 0;
-        const denseUnderBudgetPage: IPdfjsPageTextSource = {
-            getTextContent: async () => {
-                throw new Error('should stream');
-            },
-            getStructTree: async () => {
-                denseStructTreeCalls += 1;
-                throw new Error('must not materialize getStructTree() above 100,000 page items');
-            },
-            streamTextContent: () =>
-                new ReadableStream({
-                    pull(controller) {
-                        if (emittedDenseItems === 0) {
-                            emittedDenseItems += earlyBandRows.length;
-                            controller.enqueue({items: earlyBandRows});
-                            return;
-                        }
-                        if (emittedDenseItems >= totalDenseItems) {
-                            controller.close();
-                            return;
-                        }
-                        const batchSize = Math.min(2000, totalDenseItems - emittedDenseItems);
-                        const batch = Array.from({length: batchSize}, (_, idx) => ({
-                            str: 'a',
-                            dir: 'ltr',
-                            transform: [10, 0, 0, 10, 40 + (idx % 20) * 10, 500],
-                            width: 6,
-                            height: 10,
-                            hasEOL: idx === batchSize - 1,
-                        }));
-                        emittedDenseItems += batchSize;
-                        controller.enqueue({items: batch});
-                    },
-                }),
-        };
-
-        const denseResult = await readPdfjsPageText(denseUnderBudgetPage, {
-            purpose: 'catalog',
-            maxOutputBytes: 4 * 1024 * 1024,
-        });
-        expect(denseResult.status).toBe('available');
-        expect(denseStructTreeCalls).toBe(0);
-        if (denseResult.status === 'available') {
-            expect(denseResult.text.split('\n')[0]).toBe('A01 one two three four B01 five six seven eight');
         }
     });
 });

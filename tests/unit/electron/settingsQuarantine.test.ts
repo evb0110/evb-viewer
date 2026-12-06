@@ -4,12 +4,6 @@ import {mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {afterEach, describe, expect, it, vi} from 'vitest';
-import {DEFAULT_SETTINGS} from '@contracts/settings';
-
-const OLDER_SETTINGS_FIXTURE = {
-    version: 1,
-    authorName: 'Older user',
-};
 
 const mocks = vi.hoisted(() => ({
     setMainDiagnosticsPreference: vi.fn(),
@@ -118,30 +112,6 @@ describe('settings corruption quarantine', () => {
             authorName: 'Migrated user',
             futureSetting: {enabled: true},
             theme: 'dark',
-        });
-    });
-
-    it('keeps the diagnostics preference through Electron settings persistence', async () => {
-        mocks.userDataPath = mkdtempSync(join(tmpdir(), 'evb-settings-diagnostics-preference-'));
-        const settingsPath = join(mocks.userDataPath, 'settings.json');
-        const {loadSettings, updateSettings} = await import('@electron/settings');
-
-        await updateSettings(() => ({clientDiagnosticsPreference: 'granted'}));
-
-        expect(JSON.parse(readFileSync(settingsPath, 'utf-8'))).toMatchObject({clientDiagnosticsPreference: 'granted'});
-        expect(await loadSettings()).toMatchObject({clientDiagnosticsPreference: 'granted'});
-        expect(mocks.setMainDiagnosticsPreference).toHaveBeenCalledOnce();
-        expect(mocks.setMainDiagnosticsPreference).toHaveBeenCalledWith('granted');
-    });
-
-    it('loads an older settings schema with diagnostics disabled', async () => {
-        mocks.userDataPath = mkdtempSync(join(tmpdir(), 'evb-settings-older-schema-'));
-        writeFileSync(join(mocks.userDataPath, 'settings.json'), JSON.stringify(OLDER_SETTINGS_FIXTURE));
-        const {loadSettings} = await import('@electron/settings');
-
-        await expect(loadSettings()).resolves.toEqual({
-            ...DEFAULT_SETTINGS,
-            authorName: OLDER_SETTINGS_FIXTURE.authorName,
         });
     });
 

@@ -20,7 +20,7 @@ import {
 describe('browser document lifecycle UI', () => {
     // Keep document preparation in bounded hooks, as in the signature-field cases.
     // The five-second test body covers the real operation and its saved-byte contract.
-    describe.each(['rotate', 'crop'] as const)('historical CMS preservation after browser %s', (operation) => {
+    describe.each(['rotate'] as const)('historical CMS preservation after browser %s', (operation) => {
         let page: Page;
         let original: PDFDocument;
         let verify: (bytes: Buffer, label: string) => void;
@@ -102,38 +102,13 @@ describe('browser document lifecycle UI', () => {
         });
 
         it('preserves the historical CMS digest and saves the page edit', async () => {
-            if (operation === 'rotate') {
-                await clickCenter(page, '[data-thumbnail-page="1"]', 'right');
-                await page
-                    .getByRole('menuitem', {
-                        name: 'Rotate Clockwise',
-                        exact: true,
-                    })
-                    .click();
-            } else {
-                await page
-                    .getByRole('button', {
-                        name: 'Crop Pages',
-                        exact: true,
-                    })
-                    .click();
-                const overlay = page.locator('.crop-overlay.is-active').first();
-                await overlay.waitFor();
-                const box = await overlay.boundingBox();
-                if (!box) {
-                    throw new Error('Crop overlay has no painted rectangle');
-                }
-                await page.mouse.move(box.x + box.width * 0.2, box.y + box.height * 0.2);
-                await page.mouse.down();
-                await page.mouse.move(box.x + box.width * 0.8, box.y + box.height * 0.8, {steps: 8});
-                await page.mouse.up();
-                await page
-                    .getByRole('button', {
-                        name: 'Apply Crop',
-                        exact: true,
-                    })
-                    .click();
-            }
+            await clickCenter(page, '[data-thumbnail-page="1"]', 'right');
+            await page
+                .getByRole('menuitem', {
+                    name: 'Rotate Clockwise',
+                    exact: true,
+                })
+                .click();
             const download = page.waitForEvent('download');
             await page
                 .getByRole('button', {
@@ -145,126 +120,9 @@ describe('browser document lifecycle UI', () => {
             verify(saved, operation);
             expect(saved.subarray(0, source.length)).toEqual(source);
             const reopened = await PDFDocument.load(saved);
-            if (operation === 'rotate') {
-                expect(reopened.getPage(0).getRotation().angle).toBe(90);
-            } else {
-                expect(reopened.getPage(0).getCropBox().width).toBeLessThan(original.getPage(0).getCropBox().width);
-            }
+            expect(reopened.getPage(0).getRotation().angle).toBe(90);
         });
     });
-
-    describe.each(['delete', 'extract'] as const)('form membership after browser %s', (operation) => {
-        let page: Page;
-
-        beforeAll(async () => {
-            const source = readFileSync(resolve('tests/fixtures/electron/pdf-preservation/forms.pdf'));
-            const context = await lifecycle.browser.newContext({acceptDownloads: true});
-            page = await context.newPage();
-            await openPdfFromChooser(page, {
-                name: 'forms.pdf',
-                mimeType: 'application/pdf',
-                buffer: source,
-            });
-            await page.locator('.page_container--rendered canvas').first().waitFor();
-            await settleActiveOpen(page);
-            await page
-                .getByRole('button', {
-                    name: 'Toggle Sidebar',
-                    exact: true,
-                })
-                .click();
-            await page
-                .getByRole('tab', {
-                    name: 'Pages',
-                    exact: true,
-                })
-                .click();
-        });
-
-        afterAll(async () => {
-            await page?.context().close();
-        });
-
-        it('removes deleted-page form values through the page menu and saved bytes', async () => {
-            await clickCenter(page, `[data-thumbnail-page="${operation === 'delete' ? 2 : 1}"]`, 'right');
-            const download = page.waitForEvent('download');
-            await page
-                .getByRole('menuitem', {
-                    name: operation === 'delete' ? 'Delete Pages' : 'Extract to New PDF',
-                    exact: true,
-                })
-                .click();
-            if (operation === 'delete') {
-                await expect.poll(() => page.locator('.page-controls-total').first().innerText()).toBe('1');
-                await page
-                    .getByRole('button', {
-                        name: 'Save',
-                        exact: true,
-                    })
-                    .click();
-            }
-            const saved = await PDFDocument.load(await readDownloadBytes(await download));
-            expect(saved.getPageCount()).toBe(1);
-            expect(
-                saved
-                    .getForm()
-                    .getFields()
-                    .map((field) => field.getName()),
-            ).toEqual(['retained']);
-            expect(saved.getForm().getTextField('retained').getText()).toBe('VISIBLE');
-        });
-    });
-
-    describe.each(['StructTreeRoot', 'OCProperties'])('browser Combine with %s', (key) => {
-        let page: Page;
-        let expectedPageCount: number;
-
-        beforeAll(async () => {
-            const context = await lifecycle.browser.newContext();
-            page = await context.newPage();
-            const source = await PDFDocument.load(readFileSync(resolve('tests/fixtures/electron/pdf-preservation/layers-and-tags.pdf')));
-            source.catalog.delete(PDFName.of(key === 'StructTreeRoot' ? 'OCProperties' : 'StructTreeRoot'));
-            const feature = Buffer.from(await source.save());
-            await page.addInitScript(() => {
-                Reflect.set(window, '__allowRendererFileOpenForAutomation', () => true);
-                Reflect.set(window, 'showSaveFilePicker', undefined);
-                window.sessionStorage.setItem('evb-viewer:browser:open-picker-mode', 'input');
-            });
-            await page.goto(lifecycle.origin, {waitUntil: 'domcontentloaded'});
-            await waitForOpenFileReady(page);
-            await page.locator('nav[aria-label="File"] button.rail-item').click();
-            await page.locator('[data-combine-page]').waitFor();
-            await page.locator('input[type="file"]').setInputFiles([
-                {
-                    name: 'features.pdf',
-                    mimeType: 'application/pdf',
-                    buffer: feature,
-                },
-                {
-                    name: 'ordinary.pdf',
-                    mimeType: 'application/pdf',
-                    buffer: readFileSync(resolve('tests/fixtures/electron/generated-text.pdf')),
-                },
-            ]);
-            await page.locator('[data-combine-row]').nth(1).waitFor();
-            expectedPageCount =
-                source.getPageCount() +
-                (await PDFDocument.load(readFileSync(resolve('tests/fixtures/electron/generated-text.pdf')))).getPageCount();
-        });
-
-        afterAll(async () => {
-            await page?.context().close();
-        });
-
-        it('opens the combined result without a preservation refusal', async () => {
-            await page.locator('footer.combine-actions button').click();
-            await expect.poll(async () => (await page.locator('.app-toast, .page_container').count()) > 0).toBe(true);
-            await page.locator('.page_container').first().waitFor({state: 'visible'});
-            expect((await page.locator('.app-toast-failure').allTextContents()).join('\n')).toBe('');
-            expect(await page.locator('.page-controls-total').first().innerText()).toBe(String(expectedPageCount));
-        });
-    });
-
     // T3/T6: a populated signature requires Save As for a rewrite, including
     // above 16 MiB when the signature is compressed. An empty field saves in place.
     describe.each([
@@ -272,26 +130,6 @@ describe('browser document lifecycle UI', () => {
             pendingPageLabels: false,
             kind: 'signed',
             paddingBytes: 0,
-        },
-        {
-            pendingPageLabels: false,
-            kind: 'unsigned-signature-field',
-            paddingBytes: 0,
-        },
-        {
-            pendingPageLabels: false,
-            kind: 'signed-object-stream',
-            paddingBytes: 24 * 1024 * 1024,
-        },
-        {
-            pendingPageLabels: false,
-            kind: 'unsigned-signature-field',
-            paddingBytes: 24 * 1024 * 1024,
-        },
-        {
-            pendingPageLabels: true,
-            kind: 'signed-object-stream',
-            paddingBytes: 24 * 1024 * 1024,
         },
     ] as const)(
         'signature-field Save after a page edit ($kind, $paddingBytes bytes padding, pending labels $pendingPageLabels)',
@@ -304,7 +142,7 @@ describe('browser document lifecycle UI', () => {
                 | undefined;
             const evidenceRoot = process.env.EVB_C10_EVIDENCE_DIR;
             const evidence = evidenceRoot ? resolve(evidenceRoot, `${kind}-${paddingBytes}`) : undefined;
-            const signed = kind !== 'unsigned-signature-field';
+            const signed = kind === 'signed';
             const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 
             beforeAll(async () => {

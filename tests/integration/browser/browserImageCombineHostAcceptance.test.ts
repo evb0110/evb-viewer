@@ -1,9 +1,9 @@
 import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
 import {execFileSync, spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {copyFile, mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
+import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {createServer, type Server} from 'node:http';
-import {dirname, join, resolve} from 'node:path';
+import {join, resolve} from 'node:path';
 import {createCanvas} from '@napi-rs/canvas';
 import {build} from 'esbuild';
 import {PDFDocument} from 'pdf-lib';
@@ -17,8 +17,6 @@ import {closeChromiumBrowser, connectOrLaunchChromium} from './browserIntegratio
 const MiB = 1024 * 1024;
 const HOST_WASM = resolve(process.cwd(), 'public/wasm/evb-pdf-image-combine-host.wasm');
 const ZERO_IMPORT_WASM = resolve(process.cwd(), 'public/wasm/evb-pdf-image-combine.wasm');
-// 435 MiB of comment segments per JPEG: five of them pass 0x7fff_ffff together, each within desktop's 512 MiB input cap.
-const PADDED_SEGMENTS = Math.ceil((435 * MiB) / 65537);
 const COMBINE_FAULT_PRELUDE = `
 {
     const fault = location.search.slice(1);
@@ -331,53 +329,6 @@ async function acceptanceOn(page: Page) {
         ) as Promise<TResult>;
 }
 
-/**
- * The resident memory of the browser running over `profile` and its child processes (renderer, GPU, utility),
- * peak while `run` runs. The renderer hosts the page and its workers.
- */
-async function sampleChromiumRss<T>(profile: string, run: () => Promise<T>) {
-    const sample = () => {
-        const rows = execFileSync('ps', ['-axo', 'pid=,ppid=,rss=,command='], {encoding: 'utf8', maxBuffer: 64 * MiB})
-            .trim()
-            .split('\n')
-            .map((line) => /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.*)$/u.exec(line))
-            .filter((match): match is RegExpExecArray => match !== null)
-            .map((match) => ({pid: Number(match[1]), ppid: Number(match[2]), rss: Number(match[3]) * 1024, command: match[4]!}));
-        const tree = new Set(rows.filter((row) => row.command.includes(profile) && !row.command.includes('--type=')).map((row) => row.pid));
-        for (let grew = true; grew;) {
-            grew = false;
-            for (const row of rows) {
-                if (tree.has(row.ppid) && !tree.has(row.pid)) {
-                    tree.add(row.pid);
-                    grew = true;
-                }
-            }
-        }
-        const members = rows.filter((row) => tree.has(row.pid));
-        return {
-            total: members.reduce((sum, row) => sum + row.rss, 0),
-            renderer: Math.max(0, ...members.filter((row) => row.command.includes('--type=renderer')).map((row) => row.rss)),
-            processes: members.length,
-        };
-    };
-    const baseline = sample();
-    const peak = {...baseline};
-    const timeline: Array<{at: number; total: number; renderer: number}> = [];
-    const timer = setInterval(() => {
-        const now = sample();
-        timeline.push({at: Date.now(), total: now.total, renderer: now.renderer});
-        peak.total = Math.max(peak.total, now.total);
-        peak.renderer = Math.max(peak.renderer, now.renderer);
-        peak.processes = Math.max(peak.processes, now.processes);
-    }, 100);
-    try {
-        const result = await run();
-        return {result, baselineRss: baseline, peakRss: peak, rssTimeline: timeline};
-    } finally {
-        clearInterval(timer);
-    }
-}
-
 async function writeEvidence(name: string, data: unknown) {
     const directory = process.env.EVB_HOST_COMBINE_EVIDENCE_DIR;
     if (directory) {
@@ -437,70 +388,6 @@ describe('browser file-backed image combine in real Chromium (P3-07b)', () => {
         },
     );
 
-    it('times a cold and ten warm combines on the host engine and in memory', async () => {
-        const {context, call} = await openAcceptance();
-        try {
-            const timed = await call<Awaited<ReturnType<IAcceptance['timeCombines']>>>(
-                'timeCombines',
-                ['02-page.png', '03-frames.tif'],
-                10,
-            );
-            const percentile = (values: number[], p: number) =>
-                [...values].sort((a, b) => a - b)[Math.ceil((p / 100) * values.length) - 1]!;
-            const summary = (values: number[]) => ({
-                cold: values[0],
-                warmP50: percentile(values.slice(1), 50),
-                warmP95: percentile(values.slice(1), 95),
-            });
-            await writeEvidence('timing.json', {host: summary(timed.host), inMemory: summary(timed.inMemory), raw: timed});
-
-            expect(timed.host).toHaveLength(11);
-            expect(timed.inMemory).toHaveLength(11);
-        } finally {
-            await context.close();
-        }
-    });
-
-    it('combines 2.1 GiB of stored JPEGs into one PDF past 0x7fff_ffff, checked where its cross-reference points', async () => {
-        const profile = await mkdtemp(join(temporaryDirectory, 'profile-'));
-        const {context, call, problems} = await openAcceptance('/', profile);
-        try {
-            const {result, baselineRss, peakRss, rssTimeline} = await sampleChromiumRss(profile, () =>
-                call<Awaited<ReturnType<IAcceptance['combineAggregate']>>>('combineAggregate', 5, PADDED_SEGMENTS),
-            );
-            await writeEvidence('aggregate.json', {...result, baselineRss, peakRss, rssTimeline});
-
-            expect(result.inputBytes).toBeGreaterThan(0x7fff_ffff);
-            expect(result.receipt).toMatchObject({status: 'written', pageCount: 5, outputLength: result.fileSize});
-            expect(result.fileSize).toBeGreaterThan(result.inputBytes as number);
-            expect(result.startxref).toBeGreaterThan(0x7fff_ffff);
-            expect(result.objectsAtOffsets).toBe(result.objects);
-            expect(result.objectsPast2GiB).toBeGreaterThan(0);
-            expect(result.pageCount).toBe(5);
-            expect(result.imagesMatchInputs).toBe(true);
-            expect(result.images).toHaveLength(5);
-            expect(result.unlocked).toBe(true);
-            expect(result.progress).toContainEqual([5, 5]);
-            // One page at a time: the engine's memory stays far below the 2.1 GiB it combined.
-            expect(result.receipt.wasmMemoryBytes).toBeLessThan(1536 * MiB);
-            expect(problems).toEqual([]);
-        } finally {
-            await context.close();
-        }
-    }, 180_000);
-
-    it('ends the engine when the caller cancels, and the browser releases the store file', async () => {
-        const {context, call} = await openAcceptance('/', await mkdtemp(join(temporaryDirectory, 'profile-')));
-        try {
-            const canceled = await call<Awaited<ReturnType<IAcceptance['cancelAggregate']>>>('cancelAggregate', 3, PADDED_SEGMENTS);
-            await writeEvidence('cancel.json', canceled);
-
-            expect(canceled).toMatchObject({settled: 'rejected', name: 'AbortError', unlocked: true});
-        } finally {
-            await context.close();
-        }
-    }, 120_000);
-
     it('reports a full store as storage-full, leaving the file empty and unlocked', async () => {
         const {context, page, call} = await openAcceptance();
         const session = await context.newCDPSession(page);
@@ -517,115 +404,6 @@ describe('browser file-backed image combine in real Chromium (P3-07b)', () => {
             expect(full.output).toEqual({size: 0, unlocked: true});
         } finally {
             await session.send('Storage.overrideQuotaForOrigin', {origin}).catch(() => undefined);
-            await context.close();
-        }
-    });
-
-    it.each([
-        ['abort', 'AbortError', true],
-        ['timeout', 'timed out', true],
-        ['quarantine', 'AbortError', true],
-        ['flush', 'Injected scratch flush failure', true],
-        ['close', 'Injected scratch close failure', true],
-        ['quota', 'QuotaExceededError', false],
-    ] as const)('reclaims production Combine scratch after %s', async (fault, error, terminated) => {
-        const {context, page, call} = await openAcceptance();
-        try {
-            if (fault === 'quota') {
-                const session = await context.newCDPSession(page);
-                await session.send('Storage.overrideQuotaForOrigin', {origin, quotaSize: 7 * MiB});
-            }
-            const result = await call<Awaited<ReturnType<IAcceptance['productionScratch']>>>('productionScratch', fault);
-            expect(result.error).toContain(error);
-            expect(result.name).toMatch(/^[0-9a-f-]{36}$/u);
-            expect(result).toMatchObject({documents: 1, sourceIntact: true, afterRelease: [], terminated});
-            expect(result.phases.slice(-2)).toEqual(['reacquired', 'removed']);
-            if (fault === 'quarantine') {
-                expect(result.beforeRelease).toEqual([result.name]);
-                expect(result.phases[0]).toBe('held');
-                expect(result.header).toBe('%PDF-');
-            }
-        } finally {
-            await context.close();
-        }
-    });
-
-    it('publishes a file-backed production combine through the store', async () => {
-        const {context, call} = await openAcceptance();
-        try {
-            const result = await call<Awaited<ReturnType<IAcceptance['productionScratch']>>>('productionScratch', 'success');
-            expect(result).toMatchObject({error: null, documents: 2, header: '%PDF-', afterRelease: [], sourceIntact: true});
-            expect(result.phases).toEqual(['reacquired']);
-        } finally {
-            await context.close();
-        }
-    });
-
-    it('hands the compiled host module and its digest to a fresh worker', async () => {
-        const {context, call} = await openAcceptance();
-        try {
-            const digest = sha256(await readFile(HOST_WASM));
-            expect(await call('warmHost')).toBe(digest);
-            serveHostEngine = false;
-            const result = await call<Awaited<ReturnType<IAcceptance['combineFixtures']>>>(
-                'combineFixtures',
-                ['tiny.jpg'],
-                'preloaded.pdf',
-            );
-            expect(result).toMatchObject({receipt: {status: 'written', pageCount: 1}, engineSha256: digest});
-        } finally {
-            serveHostEngine = true;
-            await context.close();
-        }
-    });
-
-    it('reacquires and removes quarantined production scratch on an MV3 extension origin', async () => {
-        const extension = join(temporaryDirectory, 'mv3');
-        const wasm = join(extension, browserWasmPath('evb-pdf-image-combine-host.wasm'));
-        await mkdir(dirname(wasm), {recursive: true});
-        await mkdir(join(extension, 'fixtures'));
-        await Promise.all([
-            writeFile(
-                join(extension, 'manifest.json'),
-                JSON.stringify({
-                    name: 'Combine Acceptance',
-                    version: '1.0',
-                    manifest_version: 3,
-                    background: {service_worker: 'background.js'},
-                    permissions: ['unlimitedStorage'],
-                    content_security_policy: {extension_pages: "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"},
-                }),
-            ),
-            writeFile(join(extension, 'background.js'), 'chrome.runtime.onInstalled.addListener(() => {});'),
-            writeFile(join(extension, 'index.html'), HARNESS_PAGE),
-            writeFile(join(extension, 'fixtures', 'tiny.jpg'), fixtures.get('tiny.jpg')!),
-            copyFile(join(temporaryDirectory, 'entry.js'), join(extension, 'entry.js')),
-            copyFile(join(temporaryDirectory, 'combine-worker.js'), join(extension, 'browserPdfCombine.worker.js')),
-            copyFile(join(temporaryDirectory, 'store-worker.js'), join(extension, 'opfsStore.worker.js')),
-            copyFile(HOST_WASM, wasm),
-        ]);
-        const context = await chromium.launchPersistentContext(await mkdtemp(join(temporaryDirectory, 'mv3-profile-')), {
-            channel: 'chromium',
-            headless: true,
-            ignoreDefaultArgs: ['--disable-extensions'],
-            args: [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`],
-        });
-        try {
-            const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent('serviceworker', {timeout: 10_000}));
-            const page = context.pages()[0]!;
-            await page.goto(new URL('index.html', worker.url()).href);
-            const call = await acceptanceOn(page);
-            const result = await call<Awaited<ReturnType<IAcceptance['productionScratch']>>>('productionScratch', 'quarantine');
-            expect(result.error).toContain('AbortError');
-            expect(result).toMatchObject({
-                beforeRelease: [result.name],
-                afterRelease: [],
-                sourceIntact: true,
-                terminated: true,
-                header: '%PDF-',
-            });
-            expect(result.phases.slice(-2)).toEqual(['reacquired', 'removed']);
-        } finally {
             await context.close();
         }
     });

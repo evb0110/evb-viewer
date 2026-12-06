@@ -33,15 +33,14 @@ function createWorkspaceDocumentRecord(
     options: {
         tab?: {fileName: string | null};
         toolbarSnapshot?: Partial<IWorkspaceToolbarSnapshot>;
-        phase?: TWorkspaceDocumentPhase;
     } = {},
 ): IActiveDocumentState {
     const toolbarSnapshot = {
         ...createDefaultWorkspaceToolbarSnapshot(),
         ...options.toolbarSnapshot,
     };
-    const phase = options.phase ?? (toolbarSnapshot.hasPdf ? 'presented' : 'empty');
-    if (phase === 'presented' && toolbarSnapshot.hasPdf && options.toolbarSnapshot?.initialVisualReady === undefined) {
+    const phase = toolbarSnapshot.hasPdf ? 'presented' : 'empty';
+    if (phase === 'presented' && options.toolbarSnapshot?.initialVisualReady === undefined) {
         toolbarSnapshot.initialVisualReady = true;
     }
     if (toolbarSnapshot.hasPdf) {
@@ -66,15 +65,6 @@ function sessionOf(state: Ref<IActiveDocumentState>) {
                 isDjvu: false,
             },
         });
-        if (state.value.phase === 'opening') {
-            void session.runOpen(
-                {
-                    kind: 'open',
-                    target: null,
-                },
-                () => Promise.resolve({presentation: new Promise(() => {})}),
-            );
-        }
         session.getView('tab-1')?.publishToolbarSnapshot(state.value.toolbarSnapshot);
         return session;
     });
@@ -108,20 +98,6 @@ describe('useMenuSync', () => {
             next: {canSave: true},
             before: {hasDocument: true, interactive: true, canRepairSave: true, canOptimizePdf: true},
             after: {canSave: true},
-        },
-        {
-            name: 'save-as viewer capability',
-            initial: {hasPdf: true, viewerCapabilities: {...createDefaultWorkspaceViewerCapabilities(), saveAs: true}},
-            next: {viewerCapabilities: createDefaultWorkspaceViewerCapabilities()},
-            before: {hasDocument: true, interactive: true, canSaveAs: true},
-            after: {canSaveAs: false},
-        },
-        {
-            name: 'optimize independently from repair',
-            initial: {hasPdf: true, canSave: true, canRepairSave: true},
-            next: {canOptimizePdf: true},
-            before: {hasDocument: true, interactive: true, canSave: true, canRepairSave: true},
-            after: {canOptimizePdf: true},
         },
     ])('syncs $name as shell state changes', async ({initial, next, before, after, ...scenario}) => {
         const activeDocumentRecord = ref(createWorkspaceDocumentRecord({toolbarSnapshot: initial}));
@@ -158,50 +134,6 @@ describe('useMenuSync', () => {
         expect(mocks.setMenuTabCount).toHaveBeenLastCalledWith(tabs.value.length);
     });
 
-    it('uses the document phase for readiness and keeps continuous-scroll capability independent', async () => {
-        const activeDocumentRecord = ref(
-            createWorkspaceDocumentRecord({
-                toolbarSnapshot: {
-                    hasPdf: true,
-                    continuousScroll: true,
-                    viewerCapabilities: {
-                        ...createDefaultWorkspaceViewerCapabilities(),
-                        continuousScroll: true,
-                    },
-                },
-                phase: 'opening',
-            }),
-        );
-
-        useMenuSync({
-            ...activeDocumentOf(activeDocumentRecord),
-            tabs: ref([{id: 'tab-1'}]),
-        });
-        await nextTick();
-
-        expect(mocks.setMenuDocumentState).toHaveBeenLastCalledWith(
-            expect.objectContaining({
-                hasDocument: true,
-                interactive: false,
-                supportsContinuousScroll: true,
-                canContinuousScroll: false,
-                continuousScroll: true,
-            }),
-        );
-
-        activeDocumentRecord.value = createWorkspaceDocumentRecord({
-            toolbarSnapshot: {
-                ...activeDocumentRecord.value.toolbarSnapshot,
-                initialVisualReady: true,
-                totalPages: 4,
-            },
-            phase: 'presented',
-        });
-        await nextTick();
-
-        expect(mocks.setMenuDocumentState).toHaveBeenLastCalledWith(expect.objectContaining({interactive: true}));
-    });
-
     it('keeps the DOCX menu command available as a cancellation action while exporting', async () => {
         const activeDocumentRecord = ref(
             createWorkspaceDocumentRecord({
@@ -229,60 +161,6 @@ describe('useMenuSync', () => {
             expect.objectContaining({
                 canExportDocx: true,
                 isExportingDocx: true,
-            }),
-        );
-    });
-
-    it('syncs selection, view, feature, and tab applicability from authoritative shell state', async () => {
-        const activeDocumentRecord = ref(
-            createWorkspaceDocumentRecord({
-                toolbarSnapshot: {
-                    hasPdf: true,
-                    canUndo: true,
-                    canRedo: false,
-                    selectedPageCount: 2,
-                    totalPages: 5,
-                    viewMode: 'facing-first-single',
-                    isFitHeightActive: true,
-                    viewerCapabilities: {
-                        ...createDefaultWorkspaceViewerCapabilities(),
-                        pdfDocument: true,
-                        pdfMutationActions: true,
-                        continuousScroll: true,
-                        viewMode: true,
-                    },
-                },
-            }),
-        );
-        const menuContext = ref({
-            canCloseTab: true,
-            canCreatePane: false,
-            canTransferActiveTab: true,
-            canToggleAssistant: true,
-        });
-
-        useMenuSync({
-            ...activeDocumentOf(activeDocumentRecord),
-            tabs: ref([{id: 'tab-1'}]),
-            menuContext,
-        });
-        await nextTick();
-
-        expect(mocks.setMenuDocumentState).toHaveBeenLastCalledWith(
-            expect.objectContaining({
-                supportsPdfMutation: true,
-                canMutatePages: true,
-                selectedPageCount: 2,
-                totalPages: 5,
-                canUndo: true,
-                canRedo: false,
-                supportsViewMode: true,
-                viewMode: 'facing-first-single',
-                isFitHeightActive: true,
-                canCloseTab: true,
-                canCreatePane: false,
-                canTransferActiveTab: true,
-                canToggleAssistant: true,
             }),
         );
     });

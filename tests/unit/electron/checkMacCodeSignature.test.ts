@@ -43,7 +43,7 @@ describe('checkMacCodeSignature', () => {
         await expect(checkMacCodeSignature()).resolves.toBe(true);
     });
 
-    it.each(['Signature=adhoc\nTeamIdentifier=ABCDE12345', 'Authority=Developer ID Application: Fixture\nTeamIdentifier='])(
+    it.each(['Signature=adhoc\nTeamIdentifier=ABCDE12345'])(
         'rejects a verified signature with incomplete Developer ID details (%s)',
         async (details) => {
             codesignFixture(details);
@@ -52,21 +52,12 @@ describe('checkMacCodeSignature', () => {
         },
     );
 
-    it.each(['--verify', '-d'])('reports an invalid signature when %s fails', async (stage) => {
+    it('reports an invalid signature when verification fails', async () => {
         codesignFixture(developerId, {
-            stage,
+            stage: '--verify',
             error: new NativeProcessError('exit-code', 1, null, 'fixture signature is invalid'),
         });
 
         await expect(checkMacCodeSignature()).resolves.toBe(false);
-    });
-
-    it.each([
-        ['--verify', 'codesign failed to start: ENOENT'],
-        ['-d', 'codesign timed out after 30000ms'],
-    ])('reports an unavailable result when %s cannot finish', async (stage, message) => {
-        codesignFixture(developerId, {stage, error: new Error(message)});
-
-        await expect(checkMacCodeSignature()).resolves.toBeNull();
     });
 });

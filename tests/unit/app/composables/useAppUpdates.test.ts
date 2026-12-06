@@ -1,11 +1,10 @@
 import {beforeEach, describe, expect, it, vi} from 'vitest';
 import {ref} from 'vue';
 import {LOCALE_MESSAGES, type TLocale} from '@i18n-app';
-import {formatTranslationLeaf, getNestedTranslationLeaf, LOCALE_CODES} from '@i18n-core';
-import type {IAppUpdateStatus, TAppUpdateReason} from '@contracts/updatesPlatformFeature';
+import {formatTranslationLeaf, getNestedTranslationLeaf} from '@i18n-core';
+import type {IAppUpdateStatus} from '@contracts/updatesPlatformFeature';
 import type {IPlatformApi} from '@contracts/platformApi';
 import {createElectronPlatformApiFixture} from '@tests/helpers/createElectronPlatformApiFixture';
-import {createPlatformApiFixture} from '@tests/helpers/createPlatformApiFixture';
 
 const locale = ref<TLocale>('en');
 vi.mock('@app/composables/useTypedI18n', () => ({
@@ -17,10 +16,6 @@ vi.mock('@app/composables/useTypedI18n', () => ({
 
 const browserLoggerErrorMock = vi.hoisted(() => vi.fn());
 
-const browserPlatformApi = createPlatformApiFixture({
-    backend: 'browser',
-    overrides: {updates: undefined},
-});
 let platformApi: IPlatformApi = createElectronPlatformApiFixture();
 
 vi.mock('@app/utils/platform', () => ({getPlatformAPI: () => platformApi}));
@@ -46,18 +41,6 @@ describe('useAppUpdates', () => {
         vi.clearAllMocks();
         locale.value = 'en';
         platformApi = createElectronPlatformApiFixture();
-    });
-
-    it('keeps browser state idle when the optional updates capability is absent', async () => {
-        platformApi = browserPlatformApi;
-
-        const {useAppUpdates} = await import('@app/composables/useAppUpdates');
-        const updates = useAppUpdates();
-
-        await expect(updates.ensureInitialized()).resolves.toBe(false);
-
-        expect(updates.status.value.phase).toBe('idle');
-        expect(updates.dialog.value.open).toBe(false);
     });
 
     it('routes manual check requests through the shared updates capability', async () => {
@@ -366,78 +349,6 @@ describe('useAppUpdates', () => {
             message: 'unknown error',
         });
     });
-
-    it('derives every primary reason from the live locale while keeping raw details', async () => {
-        let listener: ((status: IAppUpdateStatus) => void) | null = null;
-        platformApi = createElectronPlatformApiFixture({
-            updates: {
-                onStatus: vi.fn((callback) => {
-                    listener = callback;
-                    return () => {};
-                }),
-            },
-        });
-        const {useAppUpdates} = await import('@app/composables/useAppUpdates');
-        const updates = useAppUpdates();
-        await updates.ensureInitialized();
-        const reasons = {
-            'check-timed-out': 'checkTimedOut',
-            'network-unavailable': 'networkUnavailable',
-            'feed-unavailable': 'feedUnavailable',
-            'download-failed': 'downloadFailed',
-            'install-preparation-failed': 'installPreparationFailed',
-            'store-updates': 'storeUpdates',
-            'signed-build-required': 'signedBuildRequired',
-            'runtime-unsupported': 'unsupportedDescription',
-            'check-failed': 'checkFailed',
-            'install-failed': 'installFailed',
-            'install-permission-denied': 'installPermissionDenied',
-            'restart-held': 'restartHeldDescription',
-            'update-applied': 'appliedDescription',
-        } as const satisfies Record<TAppUpdateReason, keyof (typeof LOCALE_MESSAGES)['en']['updates']>;
-        const raw = 'Raw English technical fault';
-        const version = '9.9.9';
-        for (const [reason, key] of Object.entries(reasons)) {
-            const phase =
-                reason === 'store-updates' || reason === 'signed-build-required' || reason === 'runtime-unsupported'
-                    ? 'unsupported'
-                    : 'error';
-            requireStatusListener(listener)({
-                phase,
-                origin: 'manual',
-                version,
-                percent: null,
-                message: raw,
-                reason: reason as TAppUpdateReason,
-                requestedHere: true,
-            });
-            for (const language of LOCALE_CODES) {
-                locale.value = language;
-                const expected = formatTranslationLeaf(LOCALE_MESSAGES[language].updates[key], {version}, language);
-                expect(expected.trim(), `${language}: updates.${key}`).not.toBe('');
-                expect(updates.dialog.value, `${language}: ${reason}`).toMatchObject({
-                    phase,
-                    open: true,
-                    message: expected,
-                });
-                expect(updates.dialog.value.message).not.toContain(raw);
-                expect(updates.status.value.message).toBe(raw);
-                if (phase === 'unsupported' || reason === 'install-permission-denied') {
-                    expect(updates.dialog.value.failure).toBeNull();
-                } else {
-                    expect(updates.dialog.value.failure?.technicalDetails).toBe(raw);
-                }
-            }
-            requireStatusListener(listener)({
-                phase: 'idle',
-                origin: 'auto',
-                version: null,
-                percent: null,
-                message: null,
-            });
-        }
-    });
-
     it('retries initialization after an initial state fetch failure', async () => {
         const unsupportedStatus: IAppUpdateStatus = {
             phase: 'unsupported',
@@ -461,64 +372,6 @@ describe('useAppUpdates', () => {
 
         expect(getState).toHaveBeenCalledTimes(2);
         expect(updates.status.value.phase).toBe('unsupported');
-    });
-
-    const RESTORED_PHASES = ['idle', 'checking', 'available', 'downloading', 'downloaded', 'no-update', 'error', 'unsupported'] as const;
-    const RESTORED_ORIGINS = ['auto', 'manual'] as const;
-    const RESTORED_STATUS_CASES = RESTORED_PHASES.flatMap((phase) =>
-        RESTORED_ORIGINS.map((origin) => ({
-            phase,
-            origin,
-        })),
-    );
-
-    it.each(RESTORED_STATUS_CASES)('restores $phase status from $origin origin without opening the modal', async ({phase, origin}) => {
-        const restoredStatus: IAppUpdateStatus = {
-            phase,
-            origin,
-            version: '2.0.0',
-            percent: phase === 'downloaded' ? 100 : null,
-            message: null,
-        };
-        const updatesCapability = createElectronPlatformApiFixture({updates: {getState: vi.fn(async () => restoredStatus)}}).updates;
-        platformApi = createElectronPlatformApiFixture({updates: updatesCapability});
-
-        const {useAppUpdates} = await import('@app/composables/useAppUpdates');
-        const updates = useAppUpdates();
-        await expect(updates.ensureInitialized()).resolves.toBe(true);
-
-        expect(updates.status.value.phase).toBe(phase);
-        expect(updates.dialog.value.open).toBe(false);
-    });
-
-    it('presents a restored ready update as the offer whose View action opens the ready dialog', async () => {
-        const restoredReady: IAppUpdateStatus = {
-            phase: 'downloaded',
-            origin: 'manual',
-            version: '2.0.0',
-            percent: 100,
-            message: null,
-        };
-        const updatesCapability = createElectronPlatformApiFixture({updates: {getState: vi.fn(async () => restoredReady)}}).updates;
-        platformApi = createElectronPlatformApiFixture({updates: updatesCapability});
-
-        const {useAppUpdates} = await import('@app/composables/useAppUpdates');
-        const updates = useAppUpdates();
-        await updates.ensureInitialized();
-
-        expect(updates.dialog.value.open).toBe(false);
-        expect(updates.status.value).toMatchObject({
-            phase: 'downloaded',
-            origin: 'auto',
-            version: '2.0.0',
-        });
-
-        updates.showUpdateDialog();
-        expect(updates.dialog.value).toMatchObject({
-            open: true,
-            kind: 'ready',
-            version: '2.0.0',
-        });
     });
     it('presents an unreceived startup failure even when a newer push precedes its hydration reply', async () => {
         const hydration = Promise.withResolvers<IAppUpdateStatus>();

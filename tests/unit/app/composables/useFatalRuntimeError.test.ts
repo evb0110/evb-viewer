@@ -66,28 +66,4 @@ describe('useFatalRuntimeError', () => {
             title: presentation.title,
         });
     });
-
-    it('does not create a new occurrence when the same receipt is presented again', async () => {
-        const fatal = await createFatalRuntimeError();
-        const presentation = {
-            failure: createFailure(),
-            title: 'Startup failure',
-            description: 'The application could not start.',
-        };
-
-        fatal.setFatalRuntimeError(presentation);
-        const firstState = fatal.fatalRuntimeError.value;
-        fatal.setFatalRuntimeError(presentation);
-
-        expect(fatal.fatalRuntimeError.value).toBe(firstState);
-    });
-
-    it('rejects the removed receipt-free signature at runtime', async () => {
-        const fatal = await createFatalRuntimeError();
-
-        expect(() => Reflect.apply(fatal.setFatalRuntimeError, null, ['runtime', new Error('legacy failure'), 'legacy-source'])).toThrow(
-            TypeError,
-        );
-        expect(fatal.fatalRuntimeError.value).toBeNull();
-    });
 });

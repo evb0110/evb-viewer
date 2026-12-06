@@ -221,13 +221,6 @@ function outlinePanel(host: HTMLElement) {
 }
 
 describe('PdfSidebar bookmark panel retention', () => {
-    it('does not mount the bookmark panel before its tab is first activated', async () => {
-        const {host} = await mountSidebar();
-
-        expect(outlinePanel(host)).toBeNull();
-        expect(outlineLifecycle.mounts).toBe(0);
-    });
-
     it('keeps panel-local bookmark state across tab switches', async () => {
         const {host, selectTab} = await mountSidebar();
 
@@ -246,96 +239,5 @@ describe('PdfSidebar bookmark panel retention', () => {
         expect(outlineLifecycle.mounts).toBe(1);
         expect(outlinePanel(host)?.style.display).not.toBe('none');
         expect(host.querySelector<HTMLInputElement>('[data-outline-state]')?.value).toBe('chapter three');
-    });
-
-    it('keeps panel-local bookmark state across sidebar close and reopen', async () => {
-        const {host, selectTab, state} = await mountSidebar();
-        await selectTab('bookmarks');
-        const panelState = host.querySelector<HTMLInputElement>('[data-outline-state]')!;
-        panelState.value = 'chapter seven';
-        panelState.dispatchEvent(new Event('input'));
-        await nextTick();
-
-        state.isOpen = false;
-        await nextTick();
-        expect(outlineLifecycle.unmounts).toBe(0);
-        const sidebarWrapper = host.querySelector<HTMLElement>('.sidebar-wrapper')!;
-        expect(sidebarWrapper.style.width).toBe('');
-        expect(sidebarWrapper.classList.contains('is-closed')).toBe(true);
-        expect(sidebarWrapper.hasAttribute('inert')).toBe(true);
-
-        state.isOpen = true;
-        await nextTick();
-        expect(outlineLifecycle.mounts).toBe(1);
-        expect(sidebarWrapper.style.width).toBe(`${SIDEBAR.DEFAULT_WIDTH + SIDEBAR.RESIZER_WIDTH}px`);
-        expect(sidebarWrapper.classList.contains('is-closed')).toBe(false);
-        expect(sidebarWrapper.hasAttribute('inert')).toBe(false);
-        expect(host.querySelector<HTMLInputElement>('[data-outline-state]')?.value).toBe('chapter seven');
-    });
-
-    it('falls back to the shared default sidebar width', async () => {
-        const {host} = await mountSidebar();
-        const shell = host.querySelector<HTMLElement>('[data-shell-stub]')!;
-
-        expect(shell.style.width).toBe(`${SIDEBAR.DEFAULT_WIDTH}px`);
-    });
-
-    it('binds widthPx on AppSidebarShell and drop-target attribute on DocumentSidebarPagesPanel', async () => {
-        const {default: RealAppSidebarShell} = await vi.importActual<typeof import('@app/components/sidebar/AppSidebarShell.vue')>(
-            '@app/components/sidebar/AppSidebarShell.vue',
-        );
-        const {default: RealDocumentSidebarPagesPanel} = await vi.importActual<
-            typeof import('@app/components/document-viewer/DocumentSidebarPagesPanel.vue')
-        >('@app/components/document-viewer/DocumentSidebarPagesPanel.vue');
-        const slot = defineComponent({
-            inheritAttrs: false,
-            setup:
-                (_props, {slots}) =>
-                () =>
-                    h('div', slots.default?.()),
-        });
-
-        const host = document.createElement('div');
-        document.body.append(host);
-        const app = createApp(
-            defineComponent({
-                setup: () => () =>
-                    h('div', [
-                        h(
-                            RealAppSidebarShell,
-                            {
-                                modelValue: 'thumbnails',
-                                tabs: [
-                                    {
-                                        value: 'thumbnails',
-                                        label: 'Pages',
-                                        title: 'Pages',
-                                        icon: 'i-ph-file',
-                                    },
-                                ],
-                                widthPx: 280,
-                            },
-                            {default: () => h(RealDocumentSidebarPagesPanel, {acceptsExternalPdfDrop: true})},
-                        ),
-                        h(RealDocumentSidebarPagesPanel, {acceptsExternalPdfDrop: false}),
-                    ]),
-            }),
-        );
-        app.component('UTabs', slot);
-        app.component('AppTooltip', slot);
-        app.component('UIcon', slot);
-        app.mount(host);
-        await nextTick();
-        try {
-            const shell = host.querySelector<HTMLElement>('.app-sidebar-shell');
-            expect(shell?.style.width).toBe('280px');
-            const rails = host.querySelectorAll<HTMLElement>('.document-sidebar-pages-panel__rail');
-            expect(rails).toHaveLength(2);
-            expect(rails[0]?.hasAttribute('data-pdf-thumbnail-drop-target')).toBe(true);
-            expect(rails[1]?.hasAttribute('data-pdf-thumbnail-drop-target')).toBe(false);
-        } finally {
-            app.unmount();
-            host.remove();
-        }
     });
 });

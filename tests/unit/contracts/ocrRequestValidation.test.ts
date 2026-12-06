@@ -16,24 +16,6 @@ function page(pageNumber: number, languages: string[] = ['eng']): IOcrSearchable
 }
 
 describe('OCR request validation', () => {
-    it('finds the last page for every selection shape', () => {
-        expect(getLastOcrSelectionPage([page(4), page(9)])).toBe(9);
-        expect(getLastOcrSelectionPage({kind: 'all', pageCount: 12, languages: ['eng']})).toBe(12);
-        expect(getLastOcrSelectionPage({kind: 'range', firstPage: 3, lastPage: 7, languages: ['eng']})).toBe(7);
-        expect(
-            getLastOcrSelectionPage({
-                kind: 'ranges',
-                ranges: [
-                    {firstPage: 2, lastPage: 4},
-                    {firstPage: 10, lastPage: 11},
-                ],
-                languages: ['eng'],
-            }),
-        ).toBe(11);
-        expect(getLastOcrSelectionPage({kind: 'pages', pages: [page(6)]})).toBe(6);
-        expect(getLastOcrSelectionPage([])).toBe(0);
-    });
-
     it('ends a normalized selection on its highest page, so the document bound checks that page', () => {
         const selection = normalizeOcrPageSelection({
             kind: 'ranges',

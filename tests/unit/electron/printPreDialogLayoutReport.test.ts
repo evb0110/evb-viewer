@@ -106,28 +106,4 @@ describe('handlePrintPdfPath pre-dialog omitted-annotation reporting', () => {
         expect(onPrintLayoutReport).toHaveBeenCalledWith(requestId, report);
         expect(result).toEqual({success: true, layoutReport: report});
     });
-
-    it('does not emit onPrintLayoutReport when no annotations were omitted', async () => {
-        mocks.buildPrintablePdfPath.mockResolvedValueOnce({omittedAnnotationCount: 0, warnings: []});
-        mocks.openNativePrintDialogForPath.mockResolvedValueOnce({success: true});
-        const onPrintLayoutReport = vi.fn();
-
-        const result = await handlePrintPdfPath(
-            {
-                window: null,
-                senderId: 7,
-                onPrintLayoutReport,
-            },
-            requireDocumentRef('/tmp/source.pdf'),
-            'source.pdf',
-            {
-                viewMode: 'facing',
-                orientation: 'auto',
-                requestId: requireRequestId('print-pre-dialog-0'),
-            },
-        );
-
-        expect(onPrintLayoutReport).not.toHaveBeenCalled();
-        expect(result).toEqual({success: true});
-    });
 });

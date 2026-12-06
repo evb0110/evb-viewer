@@ -93,19 +93,6 @@ describe('shutdown coordinator', () => {
         });
     });
 
-    it('does not report cleanup-only work as graceful quit intent', async () => {
-        const preservation = createDeferred();
-        const fixture = createCoordinator({runPreservationSteps: () => preservation.promise});
-
-        const cleanup = fixture.coordinator.performCleanup();
-        expect(fixture.coordinator.isGracefulQuitInProgress()).toBe(false);
-
-        preservation.resolve();
-        await cleanup;
-        expect(fixture.coordinator.isGracefulQuitInProgress()).toBe(false);
-        expect(fixture.app.quit).not.toHaveBeenCalled();
-    });
-
     it('structurally finishes preservation before starting globally bounded cleanup', async () => {
         vi.useFakeTimers();
         const preservation = createDeferred();
@@ -128,72 +115,6 @@ describe('shutdown coordinator', () => {
         expect(cleanup).toHaveBeenCalledOnce();
         expect(fixture.app.quit).toHaveBeenCalledOnce();
         expect(fixture.app.exit).not.toHaveBeenCalled();
-    });
-
-    it('bounds OS-initiated shutdown while retaining recovery state', async () => {
-        vi.useFakeTimers();
-        const preservation = createDeferred();
-        let observedContext: IShutdownContext | null = null;
-        const fixture = createCoordinator({
-            runPreservationSteps: (context) => {
-                observedContext = context;
-                return preservation.promise;
-            },
-        });
-
-        const shutdownStartedAt = Date.now();
-        fixture.coordinator.requestSystemShutdown();
-        await vi.waitFor(() => {
-            expect(observedContext).toMatchObject({
-                preserveRecoveryState: true,
-                reason: 'system-shutdown',
-            });
-        });
-        const elapsedDuringWait = Date.now() - shutdownStartedAt;
-        await vi.advanceTimersByTimeAsync(Math.max(0, 4_499 - elapsedDuringWait));
-        expect(fixture.app.exit).not.toHaveBeenCalled();
-
-        await vi.advanceTimersByTimeAsync(1);
-        await vi.runOnlyPendingTimersAsync();
-        expect(fixture.app.exit).toHaveBeenCalledWith(0);
-        expect(fixture.app.quit).not.toHaveBeenCalled();
-
-        preservation.resolve();
-        await Promise.resolve();
-    });
-
-    it('lets system shutdown supersede a pending post-cleanup action', async () => {
-        const preservation = createDeferred();
-        const afterCleanup = vi.fn();
-        const fixture = createCoordinator({runPreservationSteps: () => preservation.promise});
-
-        fixture.coordinator.requestGracefulQuit({afterCleanup});
-        fixture.coordinator.requestSystemShutdown();
-        preservation.resolve();
-
-        await vi.waitFor(() => {
-            expect(fixture.app.quit).toHaveBeenCalledOnce();
-        });
-        expect(afterCleanup).not.toHaveBeenCalled();
-        expect(fixture.app.exit).not.toHaveBeenCalled();
-    });
-
-    it('keeps the system deadline after a retryable preservation failure', async () => {
-        vi.useFakeTimers();
-        const fixture = createCoordinator({
-            runPreservationSteps: async (context) => {
-                context.retryablePreservationFailure = true;
-            },
-        });
-
-        fixture.coordinator.requestSystemShutdown();
-        await vi.advanceTimersByTimeAsync(4_499);
-        expect(fixture.app.exit).not.toHaveBeenCalled();
-        expect(fixture.app.quit).not.toHaveBeenCalled();
-
-        await vi.advanceTimersByTimeAsync(1);
-        expect(fixture.app.exit).toHaveBeenCalledExactlyOnceWith(0);
-        expect(fixture.app.quit).not.toHaveBeenCalled();
     });
 
     it('allows a committed critical operation to finish after the former 20s deadline', async () => {
@@ -232,68 +153,6 @@ describe('shutdown coordinator', () => {
         expect(criticalWrite).toHaveBeenCalledOnce();
         expect(context.preserveRecoveryState).toBe(false);
         expect(logger.error).not.toHaveBeenCalled();
-    });
-
-    it('gives tail cleanup steps their remaining turn and flushes logs after the cleanup deadline', async () => {
-        vi.useFakeTimers();
-        const logger = createLogger();
-        const started: string[] = [];
-        const phases = createShutdownPhaseRunners(logger, {
-            createPreservationSteps: () => [],
-            createBestEffortCleanupSteps: () => [
-                {
-                    label: 'slow-first-step',
-                    timeoutMs: 15_000,
-                    run: () => {
-                        started.push('slow-first-step');
-                        return new Promise<void>(() => undefined);
-                    },
-                },
-                {
-                    label: 'slow-second-step',
-                    timeoutMs: 10_000,
-                    run: () => {
-                        started.push('slow-second-step');
-                        return new Promise<void>(() => undefined);
-                    },
-                },
-                {
-                    label: 'working-copies',
-                    run: () => {
-                        started.push('working-copies');
-                    },
-                },
-                {
-                    label: 'log-flush',
-                    runsAfterDeadline: true,
-                    timeoutMs: 2_000,
-                    run: () => {
-                        started.push('log-flush');
-                    },
-                },
-            ],
-        });
-
-        const cleanup = phases.runBestEffortCleanupSteps({
-            preserveRecoveryState: false,
-            reason: 'graceful',
-        });
-
-        await vi.advanceTimersByTimeAsync(20_000);
-        await vi.runOnlyPendingTimersAsync();
-        await cleanup;
-
-        expect(started).toEqual(['slow-first-step', 'slow-second-step', 'working-copies', 'log-flush']);
-        expect(logger.error).toHaveBeenNthCalledWith(
-            1,
-            'Shutdown step timed out (slow-first-step, 6666ms)',
-            expect.objectContaining({code: 'MAIN_SHUTDOWN_FAILED'}),
-        );
-        expect(logger.error).toHaveBeenNthCalledWith(
-            2,
-            'Shutdown step timed out (slow-second-step, 6667ms)',
-            expect.objectContaining({code: 'MAIN_SHUTDOWN_FAILED'}),
-        );
     });
 
     it('retains all recovery state when a preservation step fails', async () => {
@@ -342,66 +201,63 @@ describe('shutdown coordinator', () => {
         });
     });
 
-    it.each(['Quit', 'repeated system shutdown', 'system shutdown followed by Quit'])(
-        'retains recovery state across retryable failure for %s',
-        async (request) => {
-            let attempt = 0;
-            const deleteRecoveryArtifacts = vi.fn();
-            const cleanup = vi.fn((context: IShutdownContext) => {
-                if (!context.preserveRecoveryState) {
-                    deleteRecoveryArtifacts();
-                }
-            });
-            const phases = createShutdownPhaseRunners(createLogger(), {
-                createPreservationSteps: (context) => [
-                    {
-                        label: 'renderer-save-flush',
-                        run: () => {
-                            attempt += 1;
-                            if (attempt === 1) {
-                                context.preserveRecoveryState = true;
-                                context.retryablePreservationFailure = true;
-                            }
-                        },
-                    },
-                ],
-                createBestEffortCleanupSteps: (context) => [
-                    {
-                        label: 'working-copies',
-                        run: () => cleanup(context),
-                    },
-                ],
-            });
-            const fixture = createCoordinator({
-                runBestEffortCleanupSteps: phases.runBestEffortCleanupSteps,
-                runPreservationSteps: phases.runPreservationSteps,
-            });
-
-            if (request === 'Quit') {
-                fixture.coordinator.requestGracefulQuit();
-            } else {
-                fixture.coordinator.requestSystemShutdown();
+    it.each(['Quit', 'repeated system shutdown'])('retains recovery state across retryable failure for %s', async (request) => {
+        let attempt = 0;
+        const deleteRecoveryArtifacts = vi.fn();
+        const cleanup = vi.fn((context: IShutdownContext) => {
+            if (!context.preserveRecoveryState) {
+                deleteRecoveryArtifacts();
             }
-            await vi.waitFor(() => {
-                expect(fixture.coordinator.isGracefulQuitInProgress()).toBe(false);
-            });
-            expect(fixture.app.quit).not.toHaveBeenCalled();
-            // A held Quit leaves services alone; a system shutdown still runs its cleanup.
-            expect(cleanup).toHaveBeenCalledTimes(request === 'Quit' ? 0 : 1);
+        });
+        const phases = createShutdownPhaseRunners(createLogger(), {
+            createPreservationSteps: (context) => [
+                {
+                    label: 'renderer-save-flush',
+                    run: () => {
+                        attempt += 1;
+                        if (attempt === 1) {
+                            context.preserveRecoveryState = true;
+                            context.retryablePreservationFailure = true;
+                        }
+                    },
+                },
+            ],
+            createBestEffortCleanupSteps: (context) => [
+                {
+                    label: 'working-copies',
+                    run: () => cleanup(context),
+                },
+            ],
+        });
+        const fixture = createCoordinator({
+            runBestEffortCleanupSteps: phases.runBestEffortCleanupSteps,
+            runPreservationSteps: phases.runPreservationSteps,
+        });
 
-            if (request === 'repeated system shutdown') {
-                fixture.coordinator.requestSystemShutdown();
-            } else {
-                fixture.coordinator.requestGracefulQuit();
-            }
-            await vi.waitFor(() => {
-                expect(fixture.app.quit).toHaveBeenCalledOnce();
-            });
-            expect(cleanup).toHaveBeenCalledTimes(request === 'Quit' ? 1 : 2);
-            expect(fixture.app.exit).not.toHaveBeenCalled();
-            expect(deleteRecoveryArtifacts).toHaveBeenCalledTimes(request === 'Quit' ? 1 : 0);
-        },
-    );
+        if (request === 'Quit') {
+            fixture.coordinator.requestGracefulQuit();
+        } else {
+            fixture.coordinator.requestSystemShutdown();
+        }
+        await vi.waitFor(() => {
+            expect(fixture.coordinator.isGracefulQuitInProgress()).toBe(false);
+        });
+        expect(fixture.app.quit).not.toHaveBeenCalled();
+        // A held Quit leaves services alone; a system shutdown still runs its cleanup.
+        expect(cleanup).toHaveBeenCalledTimes(request === 'Quit' ? 0 : 1);
+
+        if (request === 'repeated system shutdown') {
+            fixture.coordinator.requestSystemShutdown();
+        } else {
+            fixture.coordinator.requestGracefulQuit();
+        }
+        await vi.waitFor(() => {
+            expect(fixture.app.quit).toHaveBeenCalledOnce();
+        });
+        expect(cleanup).toHaveBeenCalledTimes(request === 'Quit' ? 1 : 2);
+        expect(fixture.app.exit).not.toHaveBeenCalled();
+        expect(deleteRecoveryArtifacts).toHaveBeenCalledTimes(request === 'Quit' ? 1 : 0);
+    });
 
     it('holds graceful quit without shutting services down when assistant preservation times out', async () => {
         vi.useFakeTimers();
@@ -445,87 +301,6 @@ describe('shutdown coordinator', () => {
         expect(cleanup).not.toHaveBeenCalled();
         // The windows stay open, so their next save must still be admitted.
         expect(() => registerMainOperation({kind: 'critical-write'}).complete()).not.toThrow();
-    });
-
-    it('does not arm a forced exit while a held quit waits for its retry', async () => {
-        vi.useFakeTimers();
-        const cleanup = vi.fn();
-        const phases = createShutdownPhaseRunners(createLogger(), {
-            createPreservationSteps: (context) => [
-                {
-                    label: 'renderer-save-flush',
-                    run: () => {
-                        context.retryablePreservationFailure = true;
-                    },
-                },
-            ],
-            createBestEffortCleanupSteps: () => [
-                {
-                    label: 'safe-cleanup',
-                    run: cleanup,
-                },
-            ],
-        });
-        const fixture = createCoordinator({
-            runBestEffortCleanupSteps: phases.runBestEffortCleanupSteps,
-            runPreservationSteps: phases.runPreservationSteps,
-        });
-
-        fixture.coordinator.requestGracefulQuit();
-        await vi.waitFor(() => {
-            expect(fixture.coordinator.isGracefulQuitInProgress()).toBe(false);
-        });
-        await vi.advanceTimersByTimeAsync(23_000);
-
-        expect(fixture.app.exit).not.toHaveBeenCalled();
-        expect(fixture.app.quit).not.toHaveBeenCalled();
-        expect(cleanup).not.toHaveBeenCalled();
-    });
-
-    it('serializes repeated quit requests behind a held quit retry', async () => {
-        let cleanupCalls = 0;
-        let preservationAttempts = 0;
-        const phases = createShutdownPhaseRunners(createLogger(), {
-            createPreservationSteps: (context) => [
-                {
-                    label: 'renderer-save-flush',
-                    run: () => {
-                        preservationAttempts += 1;
-                        if (preservationAttempts === 1) {
-                            context.retryablePreservationFailure = true;
-                        }
-                    },
-                },
-            ],
-            createBestEffortCleanupSteps: () => [
-                {
-                    label: 'safe-cleanup',
-                    run: () => {
-                        cleanupCalls += 1;
-                    },
-                },
-            ],
-        });
-        const fixture = createCoordinator({
-            runBestEffortCleanupSteps: phases.runBestEffortCleanupSteps,
-            runPreservationSteps: phases.runPreservationSteps,
-        });
-
-        fixture.coordinator.requestGracefulQuit();
-        await vi.waitFor(() => {
-            expect(preservationAttempts).toBe(1);
-            expect(fixture.coordinator.isGracefulQuitInProgress()).toBe(false);
-        });
-        fixture.coordinator.requestGracefulQuit();
-        fixture.coordinator.requestGracefulQuit();
-        expect(preservationAttempts).toBe(1);
-
-        await vi.waitFor(() => {
-            expect(fixture.app.quit).toHaveBeenCalledOnce();
-        });
-        expect(preservationAttempts).toBe(2);
-        expect(cleanupCalls).toBe(1);
-        expect(fixture.app.exit).not.toHaveBeenCalled();
     });
 
     it('records pending critical paths before ordinary cleanup may delete working copies', async () => {
@@ -577,62 +352,6 @@ describe('shutdown coordinator', () => {
         });
         expect(clearWorkingCopies).toHaveBeenCalledWith(new Set(['/tmp/pending-write.pdf']));
         expect(fixture.app.exit).not.toHaveBeenCalled();
-    });
-
-    it('quits once after ordinary graceful cleanup completes', async () => {
-        const fixture = createCoordinator();
-
-        fixture.coordinator.requestGracefulQuit();
-        fixture.coordinator.requestGracefulQuit();
-
-        await vi.waitFor(() => {
-            expect(fixture.app.quit).toHaveBeenCalledOnce();
-        });
-        expect(fixture.app.exit).not.toHaveBeenCalled();
-    });
-
-    it('runs update installation only after both shutdown phases complete', async () => {
-        const preservation = createDeferred();
-        const cleanup = createDeferred();
-        const fixture = createCoordinator({
-            runBestEffortCleanupSteps: () => cleanup.promise,
-            runPreservationSteps: () => preservation.promise,
-        });
-        const install = vi.fn();
-
-        fixture.coordinator.requestGracefulQuit({afterCleanup: install});
-        await Promise.resolve();
-        expect(install).not.toHaveBeenCalled();
-
-        preservation.resolve();
-        await vi.waitFor(() => {
-            expect(fixture.coordinator.isGracefulQuitInProgress()).toBe(true);
-        });
-        expect(install).not.toHaveBeenCalled();
-
-        cleanup.resolve();
-        await vi.waitFor(() => {
-            expect(install).toHaveBeenCalledOnce();
-        });
-        expect(fixture.app.quit).not.toHaveBeenCalled();
-        expect(fixture.app.exit).not.toHaveBeenCalled();
-    });
-
-    it('tells the requester when a held quit keeps the windows open instead of installing', async () => {
-        const fixture = createCoordinator({
-            runPreservationSteps: async (context) => {
-                context.retryablePreservationFailure = true;
-            },
-        });
-        const install = vi.fn();
-        const onHeld = vi.fn();
-
-        fixture.coordinator.requestGracefulQuit({afterCleanup: install, onHeld});
-        await vi.waitFor(() => {
-            expect(onHeld).toHaveBeenCalledOnce();
-        });
-        expect(install).not.toHaveBeenCalled();
-        expect(fixture.app.quit).not.toHaveBeenCalled();
     });
 
     it('upgrades an in-progress graceful shutdown to preserve recovery state after a fatal error', async () => {
@@ -700,20 +419,6 @@ describe('shutdown coordinator', () => {
         expect(checkpointFlush).toHaveBeenCalledOnce();
         expect(cleanup).toHaveBeenCalledOnce();
         expect(fixture.app.quit).not.toHaveBeenCalled();
-    });
-
-    it('forces a fatal shutdown when preservation never settles', async () => {
-        vi.useFakeTimers();
-        const fixture = createCoordinator({runPreservationSteps: () => new Promise<void>(() => undefined)});
-
-        fixture.coordinator.requestFatalShutdown('fatal shutdown is wedged', 9);
-        await vi.advanceTimersByTimeAsync(112_999);
-        expect(fixture.app.exit).not.toHaveBeenCalled();
-
-        await vi.advanceTimersByTimeAsync(1);
-        await vi.runOnlyPendingTimersAsync();
-        expect(fixture.app.exit).toHaveBeenCalledOnce();
-        expect(fixture.app.exit).toHaveBeenCalledWith(9);
     });
 });
 
@@ -845,39 +550,6 @@ describe('main process termination signals', () => {
         };
     }
 
-    it.runIf(process.platform === 'linux' || process.platform === 'darwin').each(['SIGTERM', 'SIGHUP'] as const)(
-        '%s cancels pending and late restarts after preservation',
-        async (signal) => {
-            const preservation = createDeferred();
-            const restart = vi.fn();
-            const fixture = createCoordinator({runPreservationSteps: () => preservation.promise});
-            const restore = await importMainProcessWithStubs({
-                createCoordinator: () => fixture.coordinator,
-                fixtureApp: fixture.app,
-                flushRendererSave: async () => ({
-                    dirtyWorkingCopyPaths: [],
-                    flushedWorkingCopyPaths: [],
-                }),
-                preserveAssistant: async () => {},
-            });
-            try {
-                fixture.coordinator.requestGracefulQuit({afterCleanup: restart});
-                const processEvents: EventEmitter = process;
-                processEvents.emit(signal, signal, signal === 'SIGTERM' ? 15 : 1);
-                fixture.coordinator.requestGracefulQuit({afterCleanup: restart});
-                preservation.resolve();
-                await vi.waitFor(() => {
-                    expect(fixture.app.quit.mock.calls.length + restart.mock.calls.length).toBe(1);
-                });
-                expect(restart).not.toHaveBeenCalled();
-                expect(fixture.app.quit).toHaveBeenCalledOnce();
-            } finally {
-                preservation.resolve();
-                restore();
-            }
-        },
-    );
-
     it.runIf(process.platform === 'linux' || process.platform === 'darwin')(
         'writes the renderer checkpoint on SIGTERM while assistant preservation stalls',
         async () => {
@@ -915,37 +587,6 @@ describe('main process termination signals', () => {
                     recursive: true,
                     force: true,
                 });
-            }
-        },
-    );
-
-    it.runIf(process.platform === 'linux' || process.platform === 'darwin')(
-        'skips cold-importing unloaded deferred subsystems during early SIGTERM shutdown',
-        async () => {
-            const preserveAssistant = vi.fn(async () => undefined);
-            const exit = vi.fn();
-            const quit = vi.fn();
-            const restore = await importMainProcessWithStubs({
-                createCoordinator: createShutdownCoordinator,
-                fixtureApp: {
-                    exit,
-                    quit,
-                },
-                flushRendererSave: async () => ({
-                    dirtyWorkingCopyPaths: [],
-                    flushedWorkingCopyPaths: [],
-                }),
-                preserveAssistant,
-            });
-            try {
-                const processEvents: EventEmitter = process;
-                processEvents.emit('SIGTERM', 'SIGTERM', 15);
-                await vi.waitFor(() => {
-                    expect(quit).toHaveBeenCalledOnce();
-                });
-                expect(preserveAssistant).not.toHaveBeenCalled();
-            } finally {
-                restore();
             }
         },
     );

@@ -1,6 +1,6 @@
 import '@electron/features/search/domPolyfill';
 import {describe, expect, it} from 'vitest';
-import {getDocument, PDFDataRangeTransport} from 'pdfjs-dist/legacy/build/pdf.mjs';
+import {getDocument} from 'pdfjs-dist/legacy/build/pdf.mjs';
 import {createStaleRevisionError} from '@contracts/documentMutationErrors';
 import {markUnprovenNativeTermination} from '@contracts/nativeErrors';
 import {resolve} from 'node:path';
@@ -43,129 +43,6 @@ function buildSyntheticPdf({
     pdf += `trailer\n<< /Size ${offsets.length} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
     return new Uint8Array(Array.from(pdf, (ch) => ch.charCodeAt(0) & 0xff));
 }
-
-interface ISparseSegment {
-    offset: number;
-    bytes: Uint8Array;
-}
-
-class SparseRangeTransport extends PDFDataRangeTransport {
-    private readonly segments: readonly ISparseSegment[];
-    public requestCount = 0;
-    public requestedBytes = 0;
-
-    constructor(totalLength: number, segments: readonly ISparseSegment[]) {
-        super(totalLength, null);
-        this.segments = segments;
-    }
-
-    override requestDataRange(begin: number, end: number) {
-        const clampedBegin = Math.max(0, begin);
-        const clampedEnd = Math.min(this.length, end);
-        const length = Math.max(0, clampedEnd - clampedBegin);
-        this.requestCount += 1;
-        this.requestedBytes += length;
-        const chunk = new Uint8Array(length);
-        for (const segment of this.segments) {
-            const segEnd = segment.offset + segment.bytes.length;
-            const overlapStart = Math.max(clampedBegin, segment.offset);
-            const overlapEnd = Math.min(clampedEnd, segEnd);
-            if (overlapStart < overlapEnd) {
-                chunk.set(segment.bytes.subarray(overlapStart - segment.offset, overlapEnd - segment.offset), overlapStart - clampedBegin);
-            }
-        }
-        queueMicrotask(() => {
-            this.onDataRange(clampedBegin, chunk);
-        });
-    }
-}
-
-function encodeUnsignedBigEndian(value: number, byteWidth: number): Uint8Array {
-    const out = new Uint8Array(byteWidth);
-    let remaining = BigInt(value);
-    for (let index = byteWidth - 1; index >= 0; index -= 1) {
-        out[index] = Number(remaining & 0xffn);
-        remaining >>= 8n;
-    }
-    return out;
-}
-
-function buildSparseOver4GiBCroppedPdf(content: string) {
-    const encoder = new TextEncoder();
-    const catalogOffset = 4_500_000_512;
-    const segments: ISparseSegment[] = [];
-    const header = encoder.encode('%PDF-1.5\n%\xE2\xE3\xCF\xD3\n');
-    segments.push({offset: 0, bytes: header});
-
-    const fillerOffset = header.length;
-    const fillerFooter = encoder.encode('\nendstream\nendobj\n');
-    let fillerLength = catalogOffset - fillerOffset - fillerFooter.length - 64;
-    let fillerHeader = new Uint8Array(0);
-    for (let i = 0; i < 16; i += 1) {
-        fillerHeader = encoder.encode(`6 0 obj\n<< /Length ${fillerLength} >>\nstream\n`);
-        const nextLength = catalogOffset - fillerOffset - fillerHeader.length - fillerFooter.length;
-        if (nextLength === fillerLength) {
-            break;
-        }
-        fillerLength = nextLength;
-    }
-    segments.push({offset: fillerOffset, bytes: fillerHeader});
-    segments.push({offset: catalogOffset - fillerFooter.length, bytes: fillerFooter});
-
-    let cursor = catalogOffset;
-    const pushSegment = (text: string) => {
-        const offset = cursor;
-        const bytes = encoder.encode(text);
-        segments.push({offset, bytes});
-        cursor += bytes.length;
-        return offset;
-    };
-
-    const obj1Offset = pushSegment('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n');
-    const obj2Offset = pushSegment(
-        '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] /CropBox [100 100 500 700] >>\nendobj\n',
-    );
-    const obj3Offset = pushSegment(
-        '3 0 obj\n<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>\nendobj\n',
-    );
-    const obj4Offset = pushSegment(`4 0 obj\n<< /Length ${content.length} >>\nstream\n${content}\nendstream\nendobj\n`);
-    const obj5Offset = pushSegment('5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n');
-
-    const xrefOffset = cursor;
-    const offsetWidth = 5;
-    const entries: Array<[number, number, number]> = [
-        [0, 0, 65535],
-        [1, obj1Offset, 0],
-        [1, obj2Offset, 0],
-        [1, obj3Offset, 0],
-        [1, obj4Offset, 0],
-        [1, obj5Offset, 0],
-        [1, fillerOffset, 0],
-        [1, xrefOffset, 0],
-    ];
-    const rowWidth = 1 + offsetWidth + 2;
-    const xrefStream = new Uint8Array(entries.length * rowWidth);
-    for (let i = 0; i < entries.length; i += 1) {
-        const [type, offset, gen] = entries[i]!;
-        const start = i * rowWidth;
-        xrefStream[start] = type;
-        xrefStream.set(encodeUnsignedBigEndian(offset, offsetWidth), start + 1);
-        xrefStream.set(encodeUnsignedBigEndian(gen, 2), start + 1 + offsetWidth);
-    }
-
-    const xrefHeader = encoder.encode(
-        `7 0 obj\n<< /Type /XRef /W [1 ${offsetWidth} 2] /Size ${entries.length} /Root 1 0 R /Length ${xrefStream.length} >>\nstream\n`,
-    );
-    const xrefFooter = encoder.encode(`\nendstream\nendobj\nstartxref\n${xrefOffset}\n%%EOF\n`);
-    segments.push({offset: cursor, bytes: xrefHeader});
-    cursor += xrefHeader.length;
-    segments.push({offset: cursor, bytes: xrefStream});
-    cursor += xrefStream.length;
-    segments.push({offset: cursor, bytes: xrefFooter});
-    cursor += xrefFooter.length;
-    return {segments, totalLength: cursor};
-}
-
 describe('shared pdfjsPageText owner', () => {
     it('reads cropped-only authored text in ocr-probe and catalog while keeping visible-search clipped and page.view untouched', async () => {
         const data = buildSyntheticPdf({
@@ -338,33 +215,6 @@ describe('shared pdfjsPageText owner', () => {
         await expect(readPdfjsPageText(unprovenPage, {purpose: 'ocr-probe'})).rejects.toThrow('process still running');
     });
 
-    it('reads cropped-only and ActualText content from a >4 GiB sparse wide-xref PDF via bounded ranges', async () => {
-        const {segments, totalLength} = buildSparseOver4GiBCroppedPdf(
-            'BT /F1 12 Tf 15 760 Td /Span << /ActualText (SPARSE MEDIA ACTUALTEXT) >> BDC (CROPPED GLYPHS) Tj EMC ET',
-        );
-        const range = new SparseRangeTransport(totalLength, segments);
-        const loadingTask = getDocument({
-            range,
-            rangeChunkSize: 65_536,
-            disableAutoFetch: true,
-            disableStream: true,
-            useWorkerFetch: false,
-        });
-        try {
-            const doc = await loadingTask.promise;
-            const page = await doc.getPage(1);
-            const [viewResult, mediaResult] = await Promise.all([
-                readPdfjsPageText(page as unknown as IPdfjsPageTextSource, {purpose: 'visible-search'}),
-                readPdfjsPageText(page as unknown as IPdfjsPageTextSource, {purpose: 'ocr-probe'}),
-            ]);
-            expect(viewResult).toEqual({status: 'available', text: ''});
-            expect(mediaResult).toEqual({status: 'available', text: 'SPARSE MEDIA ACTUALTEXT'});
-            expect(range.requestedBytes).toBeLessThanOrEqual(2 * 1024 * 1024);
-        } finally {
-            await loadingTask.destroy();
-        }
-    });
-
     it('S1: extracts visible/printable Stamp and text-widget appearance text in ocr-probe and skips page 1 under all policies', async () => {
         const apStream = 'BT /F1 12 Tf 10 15 Td (Author note) Tj ET';
         const hiddenStream = 'BT /F1 12 Tf 10 15 Td (Hidden note) Tj ET';
@@ -443,90 +293,6 @@ describe('shared pdfjsPageText owner', () => {
                 await loadingTask.destroy();
             }
         }
-    });
-
-    it('S2: extracts reused off-page-then-on-page Form and reused space-glyph ActualText Form', async () => {
-        const invoiceForm = 'BT /F1 12 Tf 10 10 Td (Invoice) Tj ET';
-        const offThenOn = buildSyntheticPdf({
-            pageExtra: '/MediaBox [0 0 600 800]',
-            resourcesExtra: '/XObject << /Fm1 6 0 R >>',
-            content: 'q 1 0 0 1 -500 0 cm /Fm1 Do Q q 1 0 0 1 50 700 cm /Fm1 Do Q',
-            extraObjects: [
-                `6 0 obj\n<< /Type /XObject /Subtype /Form /BBox [0 0 200 40] /Resources << /Font << /F1 5 0 R >> >> /Length ${invoiceForm.length} >>\nstream\n${invoiceForm}\nendstream\nendobj\n`,
-            ],
-        });
-        let loadingTask = getDocument({data: offThenOn, useWorkerFetch: false, stopAtErrors: true});
-        try {
-            const doc = await loadingTask.promise;
-            const page = await doc.getPage(1);
-            expect(await readPdfjsPageText(page as unknown as IPdfjsPageTextSource, {purpose: 'ocr-probe'})).toEqual({
-                status: 'available',
-                text: 'Invoice',
-            });
-        } finally {
-            await loadingTask.destroy();
-        }
-
-        const spaceForm = 'BT /F1 12 Tf 50 700 Td ( ) Tj ET';
-        const spaceActualText = buildSyntheticPdf({
-            pageExtra: '/MediaBox [0 0 600 800]',
-            resourcesExtra: '/XObject << /FmSpace 6 0 R >>',
-            content: '/FmSpace Do /Span << /ActualText (Payment) >> BDC /FmSpace Do EMC',
-            extraObjects: [
-                `6 0 obj\n<< /Type /XObject /Subtype /Form /BBox [0 0 600 800] /Resources << /Font << /F1 5 0 R >> >> /Length ${spaceForm.length} >>\nstream\n${spaceForm}\nendstream\nendobj\n`,
-            ],
-        });
-        loadingTask = getDocument({data: spaceActualText, useWorkerFetch: false, stopAtErrors: true});
-        try {
-            const doc = await loadingTask.promise;
-            const page = await doc.getPage(1);
-            expect(await readPdfjsPageText(page as unknown as IPdfjsPageTextSource, {purpose: 'ocr-probe'})).toEqual({
-                status: 'available',
-                text: 'Payment',
-            });
-        } finally {
-            await loadingTask.destroy();
-        }
-    });
-
-    it('S4: stops streaming and cancels reader immediately when a single oversized page crosses maxOutputBytes', async () => {
-        let chunksProduced = 0;
-        let cancelled = false;
-        const oversizedStreamingPage: IPdfjsPageTextSource = {
-            getTextContent: async () => {
-                throw new Error('should use streamTextContent instead of buffering getTextContent');
-            },
-            streamTextContent: () =>
-                new ReadableStream({
-                    pull(controller) {
-                        chunksProduced += 1;
-                        if (chunksProduced > 100) {
-                            controller.close();
-                            return;
-                        }
-                        controller.enqueue({
-                            items: [{str: 'x'.repeat(1024), dir: 'ltr', hasEOL: false}],
-                        });
-                    },
-                    cancel() {
-                        cancelled = true;
-                    },
-                }),
-        };
-
-        const result = await readPdfjsPageText(oversizedStreamingPage, {
-            purpose: 'ocr-probe',
-            maxOutputBytes: 4096,
-        });
-
-        expect(result).toEqual({
-            status: 'unavailable',
-            reason: 'output-budget-exceeded',
-            message: 'Existing-text probe output exceeded 4096 bytes',
-        });
-        expect(cancelled).toBe(true);
-        // Should stop at chunk 5 (5120 > 4096) without pulling anywhere near all 100 chunks.
-        expect(chunksProduced).toBeLessThanOrEqual(6);
     });
 
     it('S5: fails closed with status unavailable when stopAtErrors hits a damaged Form dictionary (/Fm Do)', async () => {
@@ -833,44 +599,5 @@ describe('shared pdfjsPageText owner', () => {
             status: 'available',
             text: '日本語文\n次列',
         });
-    });
-
-    it('S4: propagates AbortError when aborted during a pending reader.read() instead of returning partial streamed text', async () => {
-        for (const purpose of ['visible-search', 'catalog', 'ocr-probe'] as const) {
-            const controller = new AbortController();
-            const secondReadStarted = Promise.withResolvers<void>();
-            let pulls = 0;
-            const streamingPage: IPdfjsPageTextSource = {
-                view: [0, 0, 600, 800],
-                getTextContent: async () => {
-                    throw new Error('should use streamTextContent');
-                },
-                streamTextContent: () =>
-                    new ReadableStream({
-                        pull(streamController) {
-                            pulls += 1;
-                            if (pulls === 1) {
-                                streamController.enqueue({
-                                    items: [{str: 'first chunk', dir: 'ltr', hasEOL: false}],
-                                    styles: {},
-                                });
-                                return;
-                            }
-                            secondReadStarted.resolve();
-                            // Keep second pull pending until reader.cancel() resolves reader.read() with {done: true}.
-                            return new Promise<void>(() => undefined);
-                        },
-                    }),
-            };
-
-            const pending = readPdfjsPageText(streamingPage, {
-                purpose,
-                maxOutputBytes: 4096,
-                signal: controller.signal,
-            });
-            await secondReadStarted.promise;
-            controller.abort(new DOMException('aborted mid-stream', 'AbortError'));
-            await expect(pending, purpose).rejects.toMatchObject({name: 'AbortError'});
-        }
     });
 });

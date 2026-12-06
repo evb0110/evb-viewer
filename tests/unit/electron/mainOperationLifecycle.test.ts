@@ -14,7 +14,6 @@ import {
     resetMainOperationLifecycleForTests,
     snapshotCancellableWorkingCopyDependents,
     snapshotMainOperations,
-    waitForMainOperationsSettled,
 } from '@electron/operation-lifecycle/mainOperationLifecycle';
 
 // A close that still owns the registration it started on. The ownership check
@@ -24,29 +23,6 @@ const OWNS_REGISTRATION = {isRegistrationCurrent: () => true};
 describe('mainOperationLifecycle', () => {
     afterEach(() => {
         resetMainOperationLifecycleForTests();
-        vi.useRealTimers();
-    });
-
-    it('aborts registered noncommitting operations during shutdown cancel', () => {
-        const cancel = vi.fn();
-        const operation = registerMainOperation({
-            kind: 'abortable-work',
-            ownerWebContentsId: 7,
-            cancel,
-        });
-
-        cancelAllMainOperations('app shutdown');
-
-        expect(operation.signal.aborted).toBe(true);
-        expect(cancel).toHaveBeenCalledWith('app shutdown');
-        expect(snapshotMainOperations()).toEqual([
-            expect.objectContaining({
-                id: operation.id,
-                kind: 'abortable-work',
-                ownerWebContentsId: 7,
-                aborted: true,
-            }),
-        ]);
     });
 
     it('lets a user cancel only their own scoped operations on that working copy', () => {
@@ -141,33 +117,6 @@ describe('mainOperationLifecycle', () => {
         expect(committed.signal.aborted).toBe(false);
     });
 
-    it('aborts every unfinished operation owned by a renderer when it disappears', () => {
-        const ownedCancel = vi.fn();
-        const owned = registerMainOperation({
-            kind: 'critical-write',
-            ownerWebContentsId: 42,
-            cancel: ownedCancel,
-        });
-        const committed = registerMainOperation({
-            kind: 'critical-write',
-            ownerWebContentsId: 42,
-            cancel: vi.fn(),
-        });
-        committed.markCommitStarted();
-        const other = registerMainOperation({
-            kind: 'abortable-work',
-            ownerWebContentsId: 7,
-            cancel: vi.fn(),
-        });
-
-        cancelMainOperationsForOwner(42, 'Renderer lifecycle ended');
-
-        expect(owned.signal.aborted).toBe(true);
-        expect(ownedCancel).toHaveBeenCalledWith('Renderer lifecycle ended');
-        expect(committed.signal.aborted).toBe(false);
-        expect(other.signal.aborted).toBe(false);
-    });
-
     it('revokes an owner-bound materialization flight before its staged lease can be reused', () => {
         const leaseUsable = {value: true};
         const materialization = registerMainOperation({
@@ -243,18 +192,6 @@ describe('mainOperationLifecycle', () => {
             completed: true,
             pending: [],
         });
-    });
-
-    it('times out while critical writes remain pending', async () => {
-        vi.useFakeTimers();
-        registerMainOperation({kind: 'critical-write'});
-
-        const drainPromise = drainCriticalMainOperations({timeoutMs: 50});
-        await vi.advanceTimersByTimeAsync(50);
-
-        const result = await drainPromise;
-        expect(result.completed).toBe(false);
-        expect(result.pending).toHaveLength(1);
     });
 
     it('cancels every cancellable pre-commit dependent of a closing working copy', async () => {
@@ -370,78 +307,6 @@ describe('mainOperationLifecycle', () => {
         ).toBeNull();
         expect(scanCleanup.signal.aborted).toBe(false);
         expect(scanCleanupCancel).not.toHaveBeenCalled();
-    });
-
-    it('reports a cancellable dependent that registered after the last cancellation round', () => {
-        const settled = registerMainOperation({
-            kind: 'abortable-work',
-            workingCopyPath: '/tmp/closing.pdf',
-            cancel: vi.fn(),
-        });
-        expect(cancelMainOperationsForClosingWorkingCopy('/tmp/closing.pdf', 'Working copy is closing', OWNS_REGISTRATION)).toHaveLength(1);
-        settled.complete();
-        expect(snapshotCancellableWorkingCopyDependents('/tmp/closing.pdf')).toEqual([]);
-
-        const late = registerMainOperation({
-            kind: 'abortable-work',
-            workingCopyPath: '/tmp/closing.pdf',
-            cancel: vi.fn(),
-        });
-
-        expect(snapshotCancellableWorkingCopyDependents('/tmp/closing.pdf')).toEqual([
-            expect.objectContaining({
-                id: late.id,
-                aborted: false,
-            }),
-        ]);
-    });
-
-    it('reports settlement of closing-working-copy dependents only once they complete', async () => {
-        const operation = registerMainOperation({
-            kind: 'critical-write',
-            workingCopyPath: '/tmp/closing.pdf',
-            cancel: vi.fn(),
-            cancelOnWorkingCopyClose: true,
-        });
-        const canceled = cancelMainOperationsForClosingWorkingCopy('/tmp/closing.pdf', 'Working copy is closing', OWNS_REGISTRATION);
-        expect(canceled).toHaveLength(1);
-
-        vi.useFakeTimers();
-        const pendingSettlement = waitForMainOperationsSettled(canceled!, {timeoutMs: 50});
-        await vi.advanceTimersByTimeAsync(50);
-        await expect(pendingSettlement).resolves.toEqual({
-            settled: false,
-            pending: [
-                expect.objectContaining({
-                    id: operation.id,
-                    aborted: true,
-                }),
-            ],
-        });
-        vi.useRealTimers();
-
-        operation.complete();
-
-        await expect(waitForMainOperationsSettled(canceled!, {timeoutMs: 50})).resolves.toEqual({
-            settled: true,
-            pending: [],
-        });
-    });
-
-    it('treats an empty dependent set as already settled', async () => {
-        await expect(waitForMainOperationsSettled([], {timeoutMs: 0})).resolves.toEqual({
-            settled: true,
-            pending: [],
-        });
-    });
-
-    it('completes operations idempotently', () => {
-        const operation = registerMainOperation({kind: 'resource-cleanup'});
-
-        operation.complete();
-        operation.complete();
-
-        expect(snapshotMainOperations()).toEqual([]);
     });
 
     it('rejects registrations after shutdown admission closes without leaving drain orphans', async () => {

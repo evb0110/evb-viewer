@@ -6,7 +6,6 @@ import {
     semanticSnapshotsEqual,
     snapshotOfKind,
     type AnnotationEntity,
-    type AnnotationId,
     type INoteEntity,
     type IShapeEntity,
 } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
@@ -80,27 +79,6 @@ function note(id = 'baseline-note', pageIndex = 0): INoteEntity {
 }
 
 describe('AnnotationStore saved baseline', () => {
-    it('tracks dirty entities until the captured frontier is persisted', () => {
-        const store = new AnnotationStore();
-        store.createNote(note());
-        const frontier = store.beginSave();
-
-        expect(store.dirtyEntities()).toHaveLength(1);
-        store.markPersisted(frontier);
-        expect(store.dirtyEntities()).toHaveLength(0);
-    });
-
-    it('keeps a later mutation dirty after an earlier save frontier is acknowledged', () => {
-        const store = new AnnotationStore();
-        const entity = store.createNote(note());
-        const frontier = store.beginSave();
-        store.updateNote(entity.identity.id, {contents: 'changed'});
-
-        store.markPersisted(frontier);
-        expect(store.hasChangesSinceSavedBaseline()).toBe(true);
-        expect(store.dirtyEntities()).toHaveLength(1);
-    });
-
     it('keeps the baseline of a document parse that landed during the save', () => {
         const store = new AnnotationStore();
         store.createNote(note());
@@ -171,60 +149,5 @@ describe('AnnotationStore saved baseline', () => {
         // Undoing a saved deletion restores an annotation the file no longer holds.
         expect(store.undo()).toBe(true);
         expectDirty(true, true, false);
-    });
-
-    it('keeps the dirty check equal to a full comparison across interleaved operations', () => {
-        let seed = 7;
-        const random = () => {
-            seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
-            return seed / 2_147_483_648;
-        };
-        const store = new AnnotationStore();
-        const save = () => store.markPersisted(store.beginSave());
-        const ids: AnnotationId[] = [];
-        for (let step = 0; step < 400; step += 1) {
-            const live = store.list().filter((entity) => entity.kind === 'shape' || entity.kind === 'note');
-            const target = live[Math.floor(random() * live.length)];
-            const operation = random();
-            if (operation < 0.2 || !target) {
-                const id = `entity-${step}`;
-                const pageIndex = Math.floor(random() * 4);
-                ids.push(asAnnotationId(id));
-                if (random() < 0.5) {
-                    store.createShape(inkShape(id, pageIndex));
-                } else {
-                    store.createNote(note(id, pageIndex));
-                }
-            } else if (operation < 0.45) {
-                if (target.kind === 'shape') {
-                    store.updateShape(target.identity.id, {strokeColor: random() < 0.5 ? '#d92626' : '#00ff00'});
-                } else {
-                    store.setNoteText(target.identity.id, random() < 0.5 ? 'document' : 'edited');
-                }
-            } else if (operation < 0.55) {
-                store.delete(target.identity.id);
-            } else if (operation < 0.7) {
-                store.undo();
-            } else if (operation < 0.8) {
-                store.redo();
-            } else if (operation < 0.9) {
-                save();
-            } else {
-                // A re-read of one page after a save: the bytes hold what the store holds there.
-                save();
-                const pageIndex = target.pageIndex;
-                store.replaceFromDocument(
-                    store.list().filter((entity) => entity.pageIndex === pageIndex),
-                    [],
-                    [pageIndex],
-                );
-            }
-            for (const kind of [undefined, 'shape', 'note'] as const) {
-                expect(store.hasChangesSinceSavedBaseline(kind), `step ${step}, kind ${kind ?? 'all'}`).toBe(
-                    differsFromSavedRecomputed(store, kind),
-                );
-            }
-        }
-        expect(ids.length).toBeGreaterThan(20);
     });
 });

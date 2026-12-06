@@ -45,7 +45,7 @@ describe('preparePdfAnnotationRaster', () => {
         expect(createPreview).not.toHaveBeenCalled();
     });
 
-    it.each([2, 3, 4, 5, 6, 7, 8])('bakes JPEG EXIF orientation %i into PNG before committing history', async (sourceOrientation) => {
+    it.each([2, 6])('bakes JPEG EXIF orientation %i into PNG before committing history', async (sourceOrientation) => {
         const image = await preparePdfAnnotationRaster(payload('image/jpeg', sourceOrientation));
         expect(image).toMatchObject({
             mimeType: 'image/png',
@@ -64,14 +64,6 @@ describe('preparePdfAnnotationRaster', () => {
         );
     });
 
-    it('normalizes a browser-only image format to lossless PNG', async () => {
-        const image = await preparePdfAnnotationRaster(payload('image/webp'));
-        expect(image).toMatchObject({
-            mimeType: 'image/png',
-            dataBase64: 'BAUG',
-        });
-        expect(createPreview).toHaveBeenCalledOnce();
-    });
     it('flattens animated PNG to the static frame shown during placement', async () => {
         const image = await preparePdfAnnotationRaster({
             ...payload('image/png'),

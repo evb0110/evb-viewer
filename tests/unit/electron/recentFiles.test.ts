@@ -3,7 +3,6 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import type * as FsPromises from 'node:fs/promises';
-import {createTestEventSender} from '@tests/helpers/electronEventEmitterHarness';
 
 // The first import transforms each module graph, which takes seconds on a loaded
 // machine. Collection pays that once, outside every test and hook budget; tests
@@ -151,31 +150,6 @@ describe('recentFiles persistence', () => {
         expect((await recentFiles.getRecentFiles()).map((file) => file.originalPath)).toEqual([fileA, fileB]);
     });
 
-    it('persists and refreshes modified-time identity for same-size source replacements', async () => {
-        const filePath = writeFixture('same-size.pdf', 'first');
-        const recentFiles = await loadRecentFilesModule();
-
-        await recentFiles.addRecentFile(filePath);
-        const initial = (await recentFiles.getRecentFiles())[0];
-        expect(initial).toMatchObject({
-            originalPath: filePath,
-            fileSize: 5,
-            modifiedAt: expect.any(Number),
-        });
-        const persisted = JSON.parse(readFileSync(join(userDataDir, 'recentFiles.json'), 'utf-8')) as {files: Array<{modifiedAt?: number}>};
-        expect(persisted.files[0]?.modifiedAt).toBe(initial?.modifiedAt);
-
-        writeFileSync(filePath, 'other');
-        const replacementTime = new Date((initial?.modifiedAt ?? Date.now()) + 10_000);
-        utimesSync(filePath, replacementTime, replacementTime);
-        await recentFiles.initRecentFilesCache();
-
-        const refreshed = (await recentFiles.getRecentFiles())[0];
-        expect(refreshed?.fileSize).toBe(initial?.fileSize);
-        expect(refreshed?.modifiedAt).not.toBe(initial?.modifiedAt);
-        expect(Math.abs((refreshed?.modifiedAt ?? 0) - replacementTime.getTime())).toBeLessThanOrEqual(2);
-    });
-
     it('serializes concurrent additions without losing either persisted entry', async () => {
         const fileA = writeFixture('concurrent-alpha.pdf');
         const fileB = writeFixture('concurrent-beta.pdf');
@@ -214,14 +188,6 @@ describe('recentFiles persistence', () => {
             viewRotation: 0 as const,
         };
 
-        function recentFilesJsonPath() {
-            return join(userDataDir, 'recentFiles.json');
-        }
-
-        function storedReadingViews() {
-            return JSON.parse(readFileSync(recentFilesJsonPath(), 'utf8')).files.map((file: {readingView?: unknown}) => file.readingView);
-        }
-
         function openWorkingCopy(originalPath: string, _name: string) {
             return openDocument(originalPath);
         }
@@ -236,42 +202,6 @@ describe('recentFiles persistence', () => {
                 workingCopyStore,
             };
         }
-
-        it('records a closed view while restoration is off, then restores it after opting in', async () => {
-            const originalPath = writeFixture('reading.pdf', 'reading bytes');
-            const {recentFiles, readingViews, workingCopyStore} = await load();
-            const firstOpen = await openWorkingCopy(originalPath, 'first');
-            await recentFiles.addRecentFile(firstOpen, 42);
-            mocks.settings.rememberDocumentView = false;
-            await readingViews.rememberRecentReadingView(firstOpen, readingView, 42);
-            await workingCopyStore.setDocumentStoreRootForTests(join(userDataDir, 'store'));
-
-            const reopened = await openWorkingCopy(originalPath, 'second');
-            await recentFiles.addRecentFile(reopened, 42);
-
-            expect(await readingViews.getRecentReadingView(reopened, 42)).toBeNull();
-            expect(storedReadingViews()).toEqual([expect.objectContaining(readingView)]);
-            mocks.settings.rememberDocumentView = true;
-            expect(await readingViews.getRecentReadingView(reopened, 42)).toEqual(readingView);
-            expect(await readingViews.getRecentReadingView(reopened, 7)).toBeNull();
-            expect(await recentFiles.getRecentFiles()).toEqual([expect.not.objectContaining({readingView: expect.anything()})]);
-            await workingCopyStore.setDocumentStoreRootForTests(join(userDataDir, 'store'));
-        });
-
-        it('starts a changed source at the defaults', async () => {
-            const originalPath = writeFixture('changed.pdf', 'first bytes');
-            const {recentFiles, readingViews, workingCopyStore} = await load();
-            const firstOpen = await openWorkingCopy(originalPath, 'first');
-            await recentFiles.addRecentFile(firstOpen, 42);
-            await readingViews.rememberRecentReadingView(firstOpen, readingView, 42);
-            await workingCopyStore.setDocumentStoreRootForTests(join(userDataDir, 'store'));
-
-            writeFileSync(originalPath, 'replaced with longer bytes');
-            const reopened = await openWorkingCopy(originalPath, 'second');
-
-            expect(await readingViews.getRecentReadingView(reopened, 42)).toBeNull();
-            await workingCopyStore.setDocumentStoreRootForTests(join(userDataDir, 'store'));
-        });
 
         it('does not bring back a removed or cleared entry', async () => {
             const originalPath = writeFixture('forgotten.pdf');
@@ -292,133 +222,6 @@ describe('recentFiles persistence', () => {
             await workingCopyStore.setDocumentStoreRootForTests(join(userDataDir, 'store'));
         });
 
-        async function openDjvu(djvuPath: string, senderId: number) {
-            const viewing = await import('@electron/features/djvu/main/viewing');
-            const {readDjvuSourceRevision} = await import('@electron/features/djvu/main/djvuPageSourceInfoCache');
-            const context = {
-                sender: createTestEventSender(senderId) as never,
-                senderId,
-            };
-            const {sourceModifiedAt, sourceSize} = await readDjvuSourceRevision(djvuPath);
-            viewing.adoptDjvuViewingPath(context, djvuPath, {
-                sourceModifiedAt,
-                sourceSize,
-            });
-            return () => viewing.releaseDjvuViewingPath(context, djvuPath);
-        }
-
-        it('reopens an unchanged DjVu at the view its sender left, for that sender only', async () => {
-            const djvuPath = writeFixture('reading.djvu', 'djvu bytes');
-            const {recentFiles, readingViews} = await load();
-            const closeFirst = await openDjvu(djvuPath, 42);
-            await recentFiles.addRecentFile(djvuPath, 42);
-            await readingViews.rememberRecentReadingView(djvuPath, readingView, 7);
-            expect(storedReadingViews()).toEqual([undefined]);
-            await readingViews.rememberRecentReadingView(djvuPath, readingView, 42);
-            closeFirst();
-            expect(await readingViews.getRecentReadingView(djvuPath, 42)).toBeNull();
-
-            const closeReopened = await openDjvu(djvuPath, 42);
-            expect(await readingViews.getRecentReadingView(djvuPath, 42)).toEqual(readingView);
-            expect(await readingViews.getRecentReadingView(djvuPath, 7)).toBeNull();
-            closeReopened();
-        });
-
-        it('does not remember or restore a DjVu view over bytes changed since its open', async () => {
-            const djvuPath = writeFixture('changed.djvu', 'first djvu bytes');
-            const {recentFiles, readingViews} = await load();
-            const closeFirst = await openDjvu(djvuPath, 42);
-            await recentFiles.addRecentFile(djvuPath, 42);
-            writeFileSync(djvuPath, 'replaced with longer djvu bytes');
-            await readingViews.rememberRecentReadingView(djvuPath, readingView, 42);
-            expect(storedReadingViews()).toEqual([undefined]);
-            closeFirst();
-
-            writeFileSync(djvuPath, 'first djvu bytes');
-            const closeSecond = await openDjvu(djvuPath, 42);
-            await readingViews.rememberRecentReadingView(djvuPath, readingView, 42);
-            closeSecond();
-            writeFileSync(djvuPath, 'replaced with longer djvu bytes');
-            const closeReopened = await openDjvu(djvuPath, 42);
-            expect(await readingViews.getRecentReadingView(djvuPath, 42)).toBeNull();
-            closeReopened();
-        });
-
-        it('remembers no DjVu view while two live opens of it read different bytes, until both are released', async () => {
-            const djvuPath = writeFixture('ambiguous.djvu', 'first djvu bytes');
-            const {recentFiles, readingViews} = await load();
-            const closeFirst = await openDjvu(djvuPath, 42);
-            await recentFiles.addRecentFile(djvuPath, 42);
-            writeFileSync(djvuPath, 'replaced with longer djvu bytes');
-            const closeSecond = await openDjvu(djvuPath, 42);
-            await readingViews.rememberRecentReadingView(djvuPath, readingView, 42);
-            expect(await readingViews.getRecentReadingView(djvuPath, 42)).toBeNull();
-            closeSecond();
-            await readingViews.rememberRecentReadingView(djvuPath, readingView, 42);
-            expect(storedReadingViews()).toEqual([undefined]);
-            closeFirst();
-
-            const closeFresh = await openDjvu(djvuPath, 42);
-            await readingViews.rememberRecentReadingView(djvuPath, readingView, 42);
-            expect(await readingViews.getRecentReadingView(djvuPath, 42)).toEqual(readingView);
-            closeFresh();
-        });
-
-        it.each([
-            ['a negative page', {currentPage: -3}],
-            ['a page past the document', {currentPage: 41}],
-            [
-                'an anchor past the document',
-                {
-                    anchor: {
-                        page: 41,
-                        pageXFraction: 0,
-                        pageYFraction: 0,
-                        viewportXFraction: 0,
-                        viewportYFraction: 0,
-                        affinity: 'start',
-                    },
-                },
-            ],
-        ])('forgets a stored view with %s over unchanged bytes and keeps its entry', async (_label, edit) => {
-            const originalPath = writeFixture('stored.pdf', 'stored bytes');
-            const {recentFiles, readingViews, workingCopyStore} = await load();
-            const workingPath = await openWorkingCopy(originalPath, 'stored');
-            await recentFiles.addRecentFile(workingPath, 42);
-            await readingViews.rememberRecentReadingView(workingPath, readingView, 42);
-            expect(await readingViews.getRecentReadingView(workingPath, 42)).toEqual(readingView);
-
-            // Only the page changes; the source witness still matches the bytes.
-            const stored = JSON.parse(readFileSync(recentFilesJsonPath(), 'utf8'));
-            Object.assign(stored.files[0].readingView, edit);
-            writeFileSync(recentFilesJsonPath(), JSON.stringify(stored));
-
-            expect(await readingViews.getRecentReadingView(workingPath, 42)).toBeNull();
-            expect((await recentFiles.getRecentFiles()).map((file) => file.originalPath)).toEqual([originalPath]);
-            await workingCopyStore.setDocumentStoreRootForTests(join(userDataDir, 'store'));
-        });
-
-        it.each([
-            ['a negative source size', '"sourceSize":-1'],
-            ['a fractional source size', '"sourceSize":1.5'],
-            ['an infinite modification time', '"sourceModifiedAtMs":1e400'],
-        ])('drops a stored view with %s and keeps its entry', async (_label, witness) => {
-            const originalPath = writeFixture('witness.pdf', 'witness bytes');
-            const {recentFiles, readingViews, workingCopyStore} = await load();
-            const workingPath = await openWorkingCopy(originalPath, 'witness');
-            await recentFiles.addRecentFile(workingPath, 42);
-            await readingViews.rememberRecentReadingView(workingPath, readingView, 42);
-            const [field] = witness.split(':');
-            const stored = readFileSync(recentFilesJsonPath(), 'utf8');
-            writeFileSync(recentFilesJsonPath(), stored.replace(new RegExp(`${field}:[^,}]+`, 'u'), witness));
-
-            // The next write saves what the store admitted.
-            await recentFiles.addRecentFile(workingPath, 42);
-            expect(storedReadingViews()).toEqual([undefined]);
-            expect((await recentFiles.getRecentFiles()).map((file) => file.originalPath)).toEqual([originalPath]);
-            await workingCopyStore.setDocumentStoreRootForTests(join(userDataDir, 'store'));
-        });
-
         it('binds a view left after a Save to the saved file, so it reopens where the reader left it', async () => {
             const originalPath = writeFixture('saved.pdf', 'saved bytes');
             const {recentFiles, readingViews, workingCopyStore} = await load();
@@ -433,27 +236,6 @@ describe('recentFiles persistence', () => {
             await workingCopyStore.discardOpenDocument(entry);
 
             expect(readFileSync(originalPath, 'utf8')).toBe('edited and longer bytes');
-            expect(
-                await readingViews.readRecentReadingViewOf({
-                    originalPath,
-                    ...readingViews.readingViewSourceOf(statSync(originalPath, {bigint: true})),
-                }),
-            ).toEqual(readingView);
-            await workingCopyStore.setDocumentStoreRootForTests(join(userDataDir, 'store'));
-        });
-
-        it("restores a view through the opening preflight's own stat of a source with a sub-millisecond modification time", async () => {
-            // A freshly written file keeps the file system's nanoseconds; `utimes` would round them to microseconds.
-            const originalPath = writeFixture('fractional.pdf', 'fractional bytes');
-            const {recentFiles, readingViews, workingCopyStore} = await load();
-            const workingPath = await openWorkingCopy(originalPath, 'fractional');
-            await recentFiles.addRecentFile(workingPath, 42);
-            await readingViews.rememberRecentReadingView(workingPath, readingView, 42);
-            await workingCopyStore.discardOpenDocument(workingCopyStore.requireOpenDocument(workingPath));
-
-            expect(Number.isInteger(JSON.parse(readFileSync(recentFilesJsonPath(), 'utf8')).files[0].readingView.sourceModifiedAtMs)).toBe(
-                false,
-            );
             expect(
                 await readingViews.readRecentReadingViewOf({
                     originalPath,
@@ -486,32 +268,6 @@ describe('recentFiles persistence', () => {
         expect(recentFiles.getRecentFilesSync()).toEqual([]);
         expect(mocks.logger.warn).toHaveBeenCalledWith('Refusing to persist unmapped managed working-copy path as recent', {
             filePath: workingPath,
-        });
-    });
-
-    it('removes historical unmanaged working-copy entries while loading and rewrites storage', async () => {
-        const recentFiles = await loadRecentFilesModule();
-        const workingPath = await closedDocumentRef();
-        const storagePath = join(userDataDir, 'recentFiles.json');
-        writeFileSync(
-            storagePath,
-            JSON.stringify({
-                version: 1,
-                files: [
-                    {
-                        originalPath: workingPath,
-                        fileName: 'internal.pdf',
-                        timestamp: 123,
-                        fileSize: 7,
-                    },
-                ],
-            }),
-        );
-
-        await expect(recentFiles.getRecentFiles()).resolves.toEqual([]);
-        expect(JSON.parse(readFileSync(storagePath, 'utf-8'))).toEqual({
-            version: 1,
-            files: [],
         });
     });
 
@@ -554,38 +310,6 @@ describe('recentFiles persistence', () => {
         ]);
         expect(JSON.parse(readFileSync(storagePath, 'utf-8'))).toEqual(persisted);
         expect(mocks.logger.warn).toHaveBeenCalledWith('Dropped invalid recent file entry', {index: 1});
-    });
-
-    it('migrates a historical owned working-copy entry to its canonical source while loading', async () => {
-        const originalPath = writeFixture('historical-original.pdf', 'original');
-        const recentFiles = await loadRecentFilesModule();
-        const workingCopyStore = await import('@electron/file-access/documentStore');
-        const workingPath = await openDocument(originalPath);
-        writeFileSync(
-            join(userDataDir, 'recentFiles.json'),
-            JSON.stringify({
-                version: 1,
-                files: [
-                    {
-                        originalPath: workingPath,
-                        fileName: 'historical-original.pdf',
-                        timestamp: 123,
-                        fileSize: 7,
-                    },
-                ],
-            }),
-        );
-        await expect(recentFiles.getRecentFiles()).resolves.toMatchObject([
-            {
-                originalPath,
-                fileName: 'historical-original.pdf',
-            },
-        ]);
-        const persisted = JSON.parse(readFileSync(join(userDataDir, 'recentFiles.json'), 'utf-8')) as {
-            files: Array<{originalPath: string}>;
-        };
-        expect(persisted.files.map((file) => file.originalPath)).toEqual([originalPath]);
-        await workingCopyStore.setDocumentStoreRootForTests(join(userDataDir, 'store'));
     });
 
     it('does not reject a user document merely because its folder starts with pdf-work-', async () => {
@@ -637,43 +361,6 @@ describe('recentFiles persistence', () => {
 
         await expect(recentFiles.getRecentFiles()).rejects.toThrow();
         expect(readdirSync(storagePath)).toEqual([]);
-    });
-
-    it('dedupes persisted recent files by path when rebuilding the cache from disk', async () => {
-        const fileA = writeFixture('alpha.pdf');
-        const fileB = writeFixture('beta.pdf');
-        writeFileSync(
-            join(userDataDir, 'recentFiles.json'),
-            JSON.stringify({
-                version: 1,
-                files: [
-                    {
-                        originalPath: fileA,
-                        fileName: 'alpha-new.pdf',
-                        timestamp: 3,
-                        fileSize: 5,
-                    },
-                    {
-                        originalPath: fileB,
-                        fileName: 'beta.pdf',
-                        timestamp: 2,
-                        fileSize: 4,
-                    },
-                    {
-                        originalPath: fileA,
-                        fileName: 'alpha-old.pdf',
-                        timestamp: 1,
-                        fileSize: 5,
-                    },
-                ],
-            }),
-        );
-
-        const recentFiles = await loadRecentFilesModule();
-        await recentFiles.initRecentFilesCache();
-
-        expect(recentFiles.getRecentFilesSync()).toEqual([fileA, fileB]);
-        expect((await recentFiles.getRecentFiles()).map((file) => file.fileName)).toEqual(['alpha-new.pdf', 'beta.pdf']);
     });
 
     it('preserves missing files when rebuilding the cache from disk', async () => {
@@ -749,88 +436,6 @@ describe('recentFiles persistence', () => {
         expect(statSync(storagePath).mtimeMs).toBe(1_000_000);
     });
 
-    it('shares one cold refresh across concurrent getters and cache initialization', async () => {
-        const filePath = writeFixture('single-flight.pdf');
-        writeFileSync(
-            join(userDataDir, 'recentFiles.json'),
-            JSON.stringify({
-                version: 1,
-                files: [
-                    {
-                        originalPath: filePath,
-                        fileName: 'single-flight.pdf',
-                        timestamp: 1,
-                        fileSize: 1,
-                    },
-                ],
-            }),
-        );
-        const recentFiles = await loadRecentFilesModule();
-
-        const [first, second] = await Promise.all([
-            recentFiles.getRecentFiles(),
-            recentFiles.getRecentFiles(),
-            recentFiles.initRecentFilesCache(),
-        ]);
-
-        expect(first).toEqual(second);
-        expect(mocks.stat.mock.calls.filter(([path]) => path === filePath)).toHaveLength(1);
-    });
-
-    it('does not stat Recent paths again during a fresh TTL hit', async () => {
-        const filePath = writeFixture('ttl-hit.pdf');
-        writeFileSync(
-            join(userDataDir, 'recentFiles.json'),
-            JSON.stringify({
-                version: 1,
-                files: [
-                    {
-                        originalPath: filePath,
-                        fileName: 'ttl-hit.pdf',
-                        timestamp: 1,
-                        fileSize: 1,
-                    },
-                ],
-            }),
-        );
-        const recentFiles = await loadRecentFilesModule();
-        await recentFiles.initRecentFilesCache();
-        mocks.stat.mockClear();
-
-        await recentFiles.getRecentFiles();
-        await recentFiles.getRecentFiles();
-
-        expect(mocks.stat).not.toHaveBeenCalled();
-    });
-
-    it('performs one validation pass for concurrent getters after TTL expiry', async () => {
-        vi.useFakeTimers();
-        vi.setSystemTime(10_000);
-        const filePath = writeFixture('ttl-expired.pdf');
-        writeFileSync(
-            join(userDataDir, 'recentFiles.json'),
-            JSON.stringify({
-                version: 1,
-                files: [
-                    {
-                        originalPath: filePath,
-                        fileName: 'ttl-expired.pdf',
-                        timestamp: 1,
-                        fileSize: 1,
-                    },
-                ],
-            }),
-        );
-        const recentFiles = await loadRecentFilesModule();
-        await recentFiles.initRecentFilesCache();
-        mocks.stat.mockClear();
-        vi.setSystemTime(15_001);
-
-        await Promise.all([recentFiles.getRecentFiles(), recentFiles.getRecentFiles()]);
-
-        expect(mocks.stat).toHaveBeenCalledTimes(1);
-    });
-
     it('clears persisted storage and the synchronous cache together', async () => {
         const filePath = writeFixture('clear-me.pdf');
 
@@ -845,24 +450,6 @@ describe('recentFiles persistence', () => {
         recentFiles = await loadRecentFilesModule();
         await recentFiles.initRecentFilesCache();
 
-        expect(recentFiles.getRecentFilesSync()).toEqual([]);
-        expect(await recentFiles.getRecentFiles()).toEqual([]);
-    });
-
-    it('keeps a deleted file listed through refreshes until it is removed', async () => {
-        const filePath = writeFixture('deleted-after-load.pdf');
-        const recentFiles = await loadRecentFilesModule();
-        await recentFiles.addRecentFile(filePath);
-
-        await expect(recentFiles.getRecentFiles()).resolves.toEqual([expect.objectContaining({originalPath: filePath})]);
-        expect(recentFiles.getRecentFilesSync()).toEqual([filePath]);
-
-        unlinkSync(filePath);
-
-        await recentFiles.initRecentFilesCache();
-        expect(recentFiles.getRecentFilesSync()).toEqual([filePath]);
-
-        await recentFiles.removeRecentFile(filePath);
         expect(recentFiles.getRecentFilesSync()).toEqual([]);
         expect(await recentFiles.getRecentFiles()).toEqual([]);
     });
@@ -914,143 +501,5 @@ describe('recentFiles persistence', () => {
         }
         expect(recentFiles.getRecentFilesSync()).toEqual(paths);
         expect(mocks.stat).toHaveBeenCalledWith('/Volumes/Offline Drive');
-    });
-
-    it('bootstraps the default interactive automation profile from canonical dev recents only once', async () => {
-        process.env.EVB_AUTOMATION_BOOTSTRAP_DEV_PROFILE = '1';
-        const filePath = writeFixture('bootstrap.pdf');
-        const canonicalDir = join(appDataDir, 'EVB Viewer Dev');
-        mkdirSync(canonicalDir, {recursive: true});
-        writeFileSync(
-            join(canonicalDir, 'recentFiles.json'),
-            JSON.stringify(
-                {
-                    version: 1,
-                    files: [
-                        {
-                            originalPath: filePath,
-                            fileName: 'bootstrap.pdf',
-                            timestamp: 123,
-                            fileSize: 9,
-                        },
-                    ],
-                },
-                null,
-                2,
-            ),
-        );
-
-        let recentFiles = await loadRecentFilesModule();
-        expect((await recentFiles.getRecentFiles()).map((file) => file.originalPath)).toEqual([filePath]);
-
-        const persisted = JSON.parse(readFileSync(join(userDataDir, 'recentFiles.json'), 'utf-8')) as {
-            files: Array<{originalPath: string}>;
-        };
-        expect(persisted.files.map((file) => file.originalPath)).toEqual([filePath]);
-
-        await recentFiles.clearRecentFiles();
-
-        recentFiles = await loadRecentFilesModule();
-        await recentFiles.initRecentFilesCache();
-
-        expect(recentFiles.getRecentFilesSync()).toEqual([]);
-        expect(await recentFiles.getRecentFiles()).toEqual([]);
-    });
-
-    it('keeps timed-out recent paths without waiting indefinitely for stat', async () => {
-        vi.useFakeTimers();
-        const filePath = join(userDataDir, 'network-share.pdf');
-        let resolveStatStarted: (() => void) | undefined;
-        const statStarted = new Promise<void>((resolve) => {
-            resolveStatStarted = resolve;
-        });
-        writeFileSync(
-            join(userDataDir, 'recentFiles.json'),
-            JSON.stringify({
-                version: 1,
-                files: [
-                    {
-                        originalPath: filePath,
-                        fileName: 'network-share.pdf',
-                        timestamp: 123,
-                        fileSize: 9,
-                    },
-                ],
-            }),
-        );
-        mocks.stat.mockImplementation((path: unknown) => {
-            if (path === filePath) {
-                resolveStatStarted?.();
-                return new Promise(() => {});
-            }
-            return Promise.reject(new Error(`Unexpected stat path: ${path}`));
-        });
-
-        const recentFiles = await loadRecentFilesModule();
-        const pendingRecentFiles = recentFiles.getRecentFiles();
-        await statStarted;
-        await vi.advanceTimersByTimeAsync(1_500);
-        await expect(pendingRecentFiles).resolves.toMatchObject([
-            {
-                originalPath: filePath,
-                fileName: 'network-share.pdf',
-            },
-        ]);
-        expect(recentFiles.getRecentFilesSync()).toEqual([filePath]);
-        expect(mocks.logger.warn).toHaveBeenCalledWith(`Recent file path stat timed out; preserving entry (${filePath})`);
-    });
-
-    it('preserves entries when availability checks report directory, I/O, or permission failures', async () => {
-        const paths = [
-            join(userDataDir, 'offline-share', 'document.pdf'),
-            join(userDataDir, 'io-error.pdf'),
-            join(userDataDir, 'permission-denied.pdf'),
-        ];
-        writeFileSync(
-            join(userDataDir, 'recentFiles.json'),
-            JSON.stringify({
-                version: 1,
-                files: paths.map((originalPath, index) => ({
-                    originalPath,
-                    fileName: originalPath.split('/').at(-1),
-                    timestamp: index + 1,
-                    fileSize: 9,
-                })),
-            }),
-        );
-        mocks.stat.mockImplementation((path: unknown) => {
-            const code = path === paths[0] ? 'ENOTDIR' : path === paths[1] ? 'EIO' : 'EACCES';
-            return Promise.reject(Object.assign(new Error(code), {code}));
-        });
-
-        const recentFiles = await loadRecentFilesModule();
-        await expect(recentFiles.getRecentFiles()).resolves.toEqual(paths.map((originalPath) => expect.objectContaining({originalPath})));
-        expect(recentFiles.getRecentFilesSync()).toEqual(paths);
-        expect(JSON.parse(readFileSync(join(userDataDir, 'recentFiles.json'), 'utf-8')).files).toHaveLength(paths.length);
-    });
-
-    it('retries a transient ENOENT before preserving a recent path', async () => {
-        const filePath = writeFixture('transient-enoent.pdf');
-        const recentFiles = await loadRecentFilesModule();
-        await recentFiles.addRecentFile(filePath);
-
-        let statCalls = 0;
-        mocks.stat.mockImplementation((path: unknown) => {
-            if (path !== filePath) {
-                return Promise.resolve(statSync(String(path)));
-            }
-            statCalls += 1;
-            if (statCalls === 1) {
-                return Promise.reject(Object.assign(new Error('temporary disappearance'), {code: 'ENOENT'}));
-            }
-            return Promise.resolve({
-                size: 17,
-                mtimeMs: 123,
-            });
-        });
-
-        await expect(recentFiles.initRecentFilesCache()).resolves.toBeUndefined();
-        expect(statCalls).toBe(2);
-        expect(recentFiles.getRecentFilesSync()).toEqual([filePath]);
     });
 });

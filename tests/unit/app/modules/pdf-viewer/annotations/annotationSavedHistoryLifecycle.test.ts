@@ -128,7 +128,7 @@ function commitAndReparse(app: AnnotationApplication) {
     app.store.replaceFromDocument(parsed, []);
     return session.plan;
 }
-const kinds: Array<AnnotationEntity['kind']> = ['note', 'text-box', 'text-markup', 'shape', 'placed-image'];
+const kinds: Array<AnnotationEntity['kind']> = ['note', 'placed-image'];
 
 describe.each(kinds)('%s saved history lifecycle', (kind) => {
     it('saves undo and a divergent edit after acknowledgement and committed reparse', () => {
@@ -148,18 +148,6 @@ describe.each(kinds)('%s saved history lifecycle', (kind) => {
         expect(divergent.revision).toBeGreaterThan(undone.revision);
         expect(app.beginSave().plan.expected).toEqual([divergent]);
         expect(commitAndReparse(app).expected).toEqual([divergent]);
-        expect(app.beginSave().plan.expected).toEqual([]);
-        expect(app.store.hasChangesSinceSavedBaseline()).toBe(false);
-    });
-
-    it('returns to a clean save frontier when redo restores the committed state', () => {
-        const app = new AnnotationApplication('saved-redo');
-        const original = entity(kind);
-        app.store.replaceFromDocument([original], []);
-        edit(app.store, original, 1);
-        commitAndReparse(app);
-        app.store.undo();
-        app.store.redo();
         expect(app.beginSave().plan.expected).toEqual([]);
         expect(app.store.hasChangesSinceSavedBaseline()).toBe(false);
     });

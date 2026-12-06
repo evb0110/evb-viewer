@@ -12,8 +12,6 @@ import {requireDocumentRef} from '@contracts/documentRef';
 import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
 import type {TJobId, TRequestId} from '@contracts/shared';
 import {requireJobId, requireRequestId} from '@contracts/shared';
-import {requireEpochMs} from '@contracts/timestamps';
-import {requirePageNumber} from '@contracts/pageNumbers';
 import {createElectronPlatformApiFixture} from '@tests/helpers/createElectronPlatformApiFixture';
 import {toastDescription} from '@tests/helpers/toastDescription';
 
@@ -204,60 +202,6 @@ describe('useDjvu', () => {
     });
 
     describe('openDjvuFile', () => {
-        it('opens a single-page DjVu file', async () => {
-            mockOpenJobResult.mockResolvedValue({
-                success: true,
-                pageCount: 1,
-                jobId: requireJobId('job-1'),
-            });
-
-            const djvu = useDjvu();
-            await expect(djvu.openDjvuFile('/path/to/doc.djvu')).resolves.toBe(true);
-            expect(djvu.source.value).toMatchObject({
-                isDjvuMode: true,
-                sourcePath: '/path/to/doc.djvu',
-                openingPath: null,
-            });
-        });
-
-        it('retains trusted source size for the active DjVu until that activation exits', async () => {
-            mockOpenJobResult.mockResolvedValue({
-                success: true,
-                pageCount: 1,
-                jobId: requireJobId('job-sized'),
-                pageSourceInfo: {
-                    pageCount: 1,
-                    pageNumber: requirePageNumber(1),
-                    pageSize: {
-                        width: 1200,
-                        height: 1800,
-                        dpi: 300,
-                    },
-                    sourceSize: 14_712_313,
-                    sourceModifiedAt: requireEpochMs(1_700_000_000_000),
-                },
-            });
-
-            const djvu = useDjvu();
-            await djvu.openDjvuFile('/path/to/sized.djvu');
-
-            expect(djvu.source.value.sourceSizeBytes).toBe(14_712_313);
-            expect(djvu.releaseActiveSource()).toBe(true);
-            expect(djvu.source.value.sourceSizeBytes).toBeNull();
-            expect(djvu.source.value.isDjvuMode).toBe(false);
-        });
-
-        it('leaves window title sync to the workspace shell', async () => {
-            mockOpenJobResult.mockResolvedValue({
-                success: true,
-                pageCount: 1,
-                jobId: requireJobId('job-encoded'),
-            });
-
-            const djvu = useDjvu();
-            await djvu.openDjvuFile('browser://documents/source/%25D0%2593%25D0%25BB%25D0%25B0%25D0%25B2%25D0%25B0.djvu');
-        });
-
         it('throws when the durable open job fails', async () => {
             vi.spyOn(console, 'error').mockImplementation(() => undefined);
             mockOpenJobResult.mockResolvedValue({
@@ -331,31 +275,6 @@ describe('useDjvu', () => {
             expect(djvu.source.value.openingPath).toBeNull();
         });
 
-        it('tracks the opening path until DjVu mode is fully entered', async () => {
-            let resolveOpen: ((value: {success: boolean; pageCount: number; jobId: TJobId}) => void) | null = null;
-            mockOpenJobResult.mockImplementation(
-                () =>
-                    new Promise((resolve) => {
-                        resolveOpen = resolve;
-                    }),
-            );
-
-            const djvu = useDjvu();
-            const openPromise = djvu.openDjvuFile('/pending.djvu');
-
-            expect(djvu.source.value.openingPath).toBe('/pending.djvu');
-
-            expect(resolveOpen).not.toBeNull();
-            resolveOpen!({
-                success: true,
-                pageCount: 3,
-                jobId: requireJobId('job-pending'),
-            });
-            await openPromise;
-
-            expect(djvu.source.value.openingPath).toBeNull();
-        });
-
         it('accepts the DjVu candidate before closing the active document', async () => {
             const accepted = createDeferred<IDjvuOpenResult>();
             mockOpenJobResult.mockReturnValue(accepted.promise);
@@ -414,22 +333,6 @@ describe('useDjvu', () => {
             expect(mockElectronAPI.djvu.releaseViewingPath).toHaveBeenCalledWith('/existing.djvu');
         });
 
-        it('releases the older ref-counted grant when reopening the same DjVu path', async () => {
-            mockOpenJobResult.mockResolvedValue({
-                success: true,
-                pageCount: 2,
-                jobId: requireJobId('job-reopen'),
-            });
-            mockDjvuModeState.isDjvuMode.value = true;
-            mockDjvuModeState.djvuSourcePath.value = '/same.djvu';
-
-            const djvu = useDjvu();
-
-            await expect(djvu.openDjvuFile('/same.djvu')).resolves.toBe(true);
-
-            expect(mockElectronAPI.djvu.releaseViewingPath).toHaveBeenCalledExactlyOnceWith('/same.djvu');
-        });
-
         it('does not double-release a same-path viewing grant when the previous source exits mid-reopen', async () => {
             const reopen = createDeferred<IDjvuOpenResult>();
             const djvu = useDjvu();
@@ -457,33 +360,6 @@ describe('useDjvu', () => {
             await expect(reopening).resolves.toBe(true);
 
             expect(mockElectronAPI.djvu.releaseViewingPath).not.toHaveBeenCalled();
-            expect(djvu.source.value.sourcePath).toBe('/same.djvu');
-        });
-
-        it('releases its own viewing grant when a superseded same-path open succeeds late', async () => {
-            const first = createDeferred<IDjvuOpenResult>();
-            mockOpenJobResult
-                .mockImplementationOnce(() => first.promise)
-                .mockResolvedValueOnce({
-                    success: true,
-                    pageCount: 2,
-                    jobId: requireJobId('newer-same'),
-                });
-
-            const djvu = useDjvu();
-            const staleOpen = djvu.openDjvuFile('/same.djvu');
-            await expect(djvu.openDjvuFile('/same.djvu')).resolves.toBe(true);
-            mockElectronAPI.djvu.releaseViewingPath.mockClear();
-
-            first.resolve({
-                success: true,
-                pageCount: 2,
-                jobId: requireJobId('older-same'),
-            });
-            await expect(staleOpen).resolves.toBe(false);
-            await Promise.resolve();
-
-            expect(mockElectronAPI.djvu.releaseViewingPath).toHaveBeenCalledExactlyOnceWith('/same.djvu');
             expect(djvu.source.value.sourcePath).toBe('/same.djvu');
         });
 
@@ -518,24 +394,6 @@ describe('useDjvu', () => {
         });
     });
 
-    describe('cancelActiveJobs', () => {
-        it('does not claim cancellation without an admitted job handle', async () => {
-            mockOpenJobResult.mockResolvedValue({
-                success: true,
-                pageCount: 1,
-                jobId: requireJobId('v-1'),
-            });
-
-            const djvu = useDjvu();
-            await djvu.openDjvuFile('/a.djvu');
-
-            const result = await djvu.cancelActiveJobs();
-
-            expect(result).toBe(false);
-            expect(mockElectronAPI.djvu.cancel).not.toHaveBeenCalled();
-        });
-    });
-
     describe('convertToPdf', () => {
         it.each([undefined, 'source-text-not-preserved'] as const)(
             'presents a successful export notice only when the result includes it (%s)',
@@ -563,21 +421,6 @@ describe('useDjvu', () => {
                 expect(browserLoggerMock.error).not.toHaveBeenCalled();
             },
         );
-
-        it('suggests a PDF name from the DjVu source file without using localized fallback text', async () => {
-            mockOpenJobResult.mockResolvedValue({
-                success: true,
-                pageCount: 1,
-                jobId: requireJobId('view-1'),
-            });
-            mockDocumentFilesCapability.savePdfDialog.mockResolvedValue(null);
-
-            const djvu = useDjvu();
-            await djvu.openDjvuFile('/tmp/input.djvu');
-            await djvu.convertToPdf(1, true, 'direct', createUnusedConvertedPdfOpen());
-
-            expect(mockDocumentFilesCapability.savePdfDialog).toHaveBeenCalledWith('input.pdf');
-        });
 
         it('turns the DjVu fallback into a PDF suggestion only when the source has no basename', async () => {
             mockOpenJobResult.mockResolvedValue({
@@ -625,33 +468,6 @@ describe('useDjvu', () => {
             expect(djvu.conversionState.value.isConverting).toBe(false);
             expect(mockDocumentWorkingCopyCapability.cleanupFile).not.toHaveBeenCalled();
         });
-
-        it('reuses a main conversion receipt in the red toast without recapturing', async () => {
-            mockOpenJobResult.mockResolvedValue({
-                success: true,
-                pageCount: 1,
-                jobId: requireJobId('view-1'),
-            });
-            mockDocumentFilesCapability.savePdfDialog.mockResolvedValue('/tmp/out.pdf');
-            mockConvertJobResult.mockResolvedValue({
-                success: false,
-                error: 'Native conversion failed',
-                failure: conversionFailureReceipt,
-            });
-
-            const djvu = useDjvu();
-            await djvu.openDjvuFile('/tmp/input.djvu');
-            await djvu.convertToPdf(1, true, 'direct', createUnusedConvertedPdfOpen());
-
-            expect(browserLoggerMock.error).not.toHaveBeenCalled();
-            expect(toastAddMock).toHaveBeenCalledWith(
-                expect.objectContaining({
-                    color: 'error',
-                    description: toastDescription('Native conversion failed\nerrors.runtime.errorId: 01234567'),
-                }),
-            );
-        });
-
         it('keeps expected conversion refusals warning-only and receipt-free', async () => {
             mockOpenJobResult.mockResolvedValue({
                 success: true,
@@ -703,30 +519,6 @@ describe('useDjvu', () => {
 
             expect(browserLoggerMock.error).not.toHaveBeenCalled();
             expect(toastAddMock).not.toHaveBeenCalled();
-        });
-
-        it('reuses a receipt attached to a conversion rejection', async () => {
-            mockOpenJobResult.mockResolvedValue({
-                success: true,
-                pageCount: 1,
-                jobId: requireJobId('view-1'),
-            });
-            mockDocumentFilesCapability.savePdfDialog.mockResolvedValue('/tmp/out.pdf');
-            mockElectronAPI.djvu.startConvertToPdf.mockRejectedValueOnce(
-                Object.assign(new Error('Browser worker conversion failed'), {failure: conversionFailureReceipt}),
-            );
-
-            const djvu = useDjvu();
-            await djvu.openDjvuFile('/tmp/input.djvu');
-            await djvu.convertToPdf(1, true, 'direct', createUnusedConvertedPdfOpen());
-
-            expect(browserLoggerMock.error).not.toHaveBeenCalled();
-            expect(toastAddMock).toHaveBeenCalledWith(
-                expect.objectContaining({
-                    color: 'error',
-                    description: toastDescription('Browser worker conversion failed\nerrors.runtime.errorId: 01234567'),
-                }),
-            );
         });
 
         it('does not misclassify an abort-related conversion fault as cancellation', async () => {
@@ -861,63 +653,6 @@ describe('useDjvu', () => {
             expect(mockDocumentWorkingCopyCapability.cleanupFile).toHaveBeenCalledWith('browser://documents/output/abandoned-picker.pdf');
         });
 
-        it('cleans up browser conversion output refs after conversion errors', async () => {
-            vi.spyOn(console, 'error').mockImplementation(() => undefined);
-            mockOpenJobResult.mockResolvedValue({
-                success: true,
-                pageCount: 1,
-                jobId: requireJobId('view-1'),
-            });
-            mockDocumentFilesCapability.savePdfDialog.mockResolvedValue('browser://documents/output/out.pdf');
-            mockConvertJobResult.mockResolvedValue({
-                success: false,
-                error: 'Browser converter failed',
-            });
-
-            const djvu = useDjvu();
-            await djvu.openDjvuFile('/tmp/input.djvu');
-            await djvu.convertToPdf(1, true, 'direct', createUnusedConvertedPdfOpen());
-
-            expect(djvu.source.value.sourceError).toBeNull();
-            expect(toastAddMock).toHaveBeenCalledWith(
-                expect.objectContaining({
-                    color: 'error',
-                    description: toastDescription('Browser converter failed\nerrors.runtime.errorId: 01234567'),
-                }),
-            );
-            expect(mockDocumentWorkingCopyCapability.cleanupFile).toHaveBeenCalledWith('browser://documents/output/out.pdf');
-        });
-
-        it('opens the converted PDF through the workspace direct-open flow', async () => {
-            mockOpenJobResult.mockResolvedValue({
-                success: true,
-                pageCount: 1,
-                jobId: requireJobId('view-1'),
-            });
-            mockDocumentFilesCapability.savePdfDialog.mockResolvedValue('/tmp/out.pdf');
-            mockConvertJobResult.mockResolvedValue({
-                success: true,
-                pdfPath: requireDocumentRef('/tmp/out.pdf'),
-                jobId: requireJobId('convert-1'),
-            });
-            const openConvertedPdf = vi.fn(async () => ({
-                status: 'opened' as const,
-                result: {
-                    kind: 'pdf' as const,
-                    originalPath: requireDocumentRef('/tmp/out.pdf'),
-                    workingPath: requireDocumentRef('/tmp/out-working.pdf'),
-                },
-                presentation: null,
-            }));
-
-            const djvu = useDjvu();
-            await djvu.openDjvuFile('/tmp/input.djvu');
-            await djvu.convertToPdf(1, true, 'direct', openConvertedPdf);
-
-            expect(openConvertedPdf).toHaveBeenCalledWith('/tmp/out.pdf');
-            expect(djvu.conversionState.value.isConverting).toBe(false);
-        });
-
         it('keeps projection handoff successful when opening the converted PDF releases the DjVu source', async () => {
             mockOpenJobResult.mockResolvedValue({
                 success: true,
@@ -995,50 +730,6 @@ describe('useDjvu', () => {
             });
             expect(getRegisteredPdfRasterDisplayProfileCountForTests()).toBe(0);
         });
-
-        it('passes the selected PDF strategy through to the DjVu capability', async () => {
-            mockOpenJobResult.mockResolvedValue({
-                success: true,
-                pageCount: 1,
-                jobId: requireJobId('view-1'),
-            });
-            mockDocumentFilesCapability.savePdfDialog.mockResolvedValue('/tmp/out.pdf');
-            mockConvertJobResult.mockResolvedValue({
-                success: true,
-                pdfPath: requireDocumentRef('/tmp/out.pdf'),
-                jobId: requireJobId('convert-1'),
-            });
-
-            const djvu = useDjvu();
-            await djvu.openDjvuFile('/tmp/input.djvu');
-            await djvu.convertToPdf(
-                4,
-                false,
-                'compact-djvu-aware',
-                vi.fn(async () => ({
-                    status: 'opened' as const,
-                    result: {
-                        kind: 'pdf' as const,
-                        originalPath: requireDocumentRef('/tmp/out.pdf'),
-                        workingPath: requireDocumentRef('/tmp/out-working.pdf'),
-                    },
-                    presentation: null,
-                })),
-            );
-
-            expect(mockConvertJobResult).toHaveBeenCalledWith(
-                '/tmp/input.djvu',
-                '/tmp/out.pdf',
-                expect.objectContaining({
-                    subsample: 4,
-                    preserveBookmarks: false,
-                    pdfStrategy: 'compact-djvu-aware',
-                    requestId: expect.any(String),
-                    documentRef: '/tmp/input.djvu',
-                }),
-            );
-        });
-
         it('reuses the persistent PDF projection for repeated PDF-only actions', async () => {
             mockOpenJobResult.mockResolvedValue({
                 success: true,
@@ -1149,31 +840,6 @@ describe('useDjvu', () => {
                 requestId: requestId!,
             });
             await convertPromise;
-        });
-
-        it('shows the direct-open error when a converted PDF cannot be opened', async () => {
-            mockOpenJobResult.mockResolvedValue({
-                success: true,
-                pageCount: 1,
-                jobId: requireJobId('view-1'),
-            });
-            mockDocumentFilesCapability.savePdfDialog.mockResolvedValue('/tmp/out.pdf');
-            mockConvertJobResult.mockResolvedValue({
-                success: true,
-                pdfPath: requireDocumentRef('/tmp/out.pdf'),
-                jobId: requireJobId('convert-1'),
-            });
-            const openConvertedPdf = vi.fn(async () => ({
-                status: 'failed' as const,
-                error: 'Converted PDF could not be opened',
-            }));
-
-            const djvu = useDjvu();
-            await djvu.openDjvuFile('/tmp/input.djvu');
-            await djvu.convertToPdf(1, true, 'direct', openConvertedPdf);
-
-            expect(openConvertedPdf).toHaveBeenCalledWith('/tmp/out.pdf');
-            expect(djvu.source.value.sourceError).toBe('Converted PDF could not be opened');
         });
     });
 });

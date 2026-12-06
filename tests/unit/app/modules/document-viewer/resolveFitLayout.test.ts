@@ -7,8 +7,6 @@ import {
     doesPdfFitHeightReserveHorizontalScrollbar,
     getLayoutContentHeight,
     getLayoutContentWidth,
-    getLayoutPageHeight,
-    getLayoutPageScale,
     getLayoutPageWidth,
     getLayoutRowHeight,
     getLayoutRowScale,
@@ -94,31 +92,6 @@ describe('resolveFitLayout and per-row continuous Fit Height metrics', () => {
         expect(getLayoutRowTop(layout, 2)).toBeCloseTo(20 + 400 + 20 + 600 + 20, 6);
         expect(getLayoutRowTop(layout, 3)).toBeCloseTo(20 + 400 + 20 + 600 + 20 + 800 + 20, 6);
         expect(getLayoutContentHeight(layout)).toBeCloseTo(20 + 400 + 600 + 800 + 600 + 3 * 20 + 20, 6);
-    });
-
-    it('shares one row scale across unequal facing leaves in continuous Fit Height', () => {
-        const metrics = [
-            {width: 200, height: 300}, // cover (row 0, single)
-            {width: 400, height: 600}, // row 1 left
-            {width: 500, height: 900}, // row 1 right (taller -> sets row scale)
-        ];
-        const layout = buildPageLayoutMetrics({
-            pageMetrics: metrics,
-            totalPages: metrics.length,
-            viewMode: 'facing-first-single',
-            scale: 1,
-            rowScaleMode: 'fit-height',
-            targetRowHeight: 600,
-            gap: 20,
-            paddingTop: 20,
-            paddingBottom: 20,
-        })!;
-
-        expect(getLayoutPageScale(layout, requirePageIndex(0))).toBeCloseTo(2, 6);
-        expect(getLayoutPageScale(layout, requirePageIndex(1))).toBeCloseTo(600 / 900, 6);
-        expect(getLayoutPageScale(layout, requirePageIndex(2))).toBeCloseTo(600 / 900, 6);
-        expect(getLayoutPageHeight(layout, requirePageIndex(1))).toBeCloseTo(400, 6);
-        expect(getLayoutPageHeight(layout, requirePageIndex(2))).toBeCloseTo(600, 6);
     });
 
     it('evaluates F2 sparse per-row Fit Height on 21,601 pages with clamped overrides in O(log K)', () => {

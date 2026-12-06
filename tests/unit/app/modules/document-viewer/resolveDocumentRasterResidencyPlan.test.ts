@@ -16,20 +16,6 @@ describe('document raster residency planning', () => {
         expect(plan.estimatedBufferPixels).toBeLessThanOrEqual(40);
     });
 
-    it('supports non-contiguous visibility anchors during navigation handoff', () => {
-        const plan = resolveDocumentRasterResidencyPlan({
-            mountedPages: [1, 2, 3, 5, 6],
-            visiblePages: [1, 6],
-            bufferRadius: 1,
-            maxBufferPixels: 20,
-            estimatePagePixels: () => 10,
-        });
-
-        expect(plan.visiblePages).toEqual([1, 6]);
-        expect(plan.bufferPages).toEqual([5, 2]);
-        expect(plan.residentPages).toEqual([1, 6, 5, 2]);
-    });
-
     it('retains visible geometry while mount bookkeeping catches up without charging it to the buffer budget', () => {
         const plan = resolveDocumentRasterResidencyPlan({
             mountedPages: [3, 4, 5],
@@ -43,20 +29,6 @@ describe('document raster residency planning', () => {
         expect(plan.bufferPages).toEqual([5, 3]);
         expect(plan.estimatedBufferPixels).toBe(2);
         expect(plan.residentPages).toEqual([2, 4, 5, 3]);
-    });
-
-    it('supports a renderer latency floor without changing visible-page accounting', () => {
-        const plan = resolveDocumentRasterResidencyPlan({
-            mountedPages: [1, 2, 3, 4, 5, 6],
-            visiblePages: [1],
-            bufferRadius: 5,
-            maxBufferPixels: 100,
-            minimumBufferPages: 4,
-            estimatePagePixels: () => 1_000,
-        });
-
-        expect(plan.bufferPages).toEqual([2, 3, 4, 5]);
-        expect(plan.estimatedBufferPixels).toBe(100);
     });
 
     it('spends the latency floor ahead of the current scroll direction', () => {

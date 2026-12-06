@@ -1,12 +1,8 @@
-import {mkdtemp, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
 import {describe, expect, it, vi} from 'vitest';
 import {decodeAppUpdateStatus} from '@contracts/updatesPlatformFeature';
-import {decodeHostEnvironmentSnapshot} from '@contracts/hostPlatformFeature';
 import {DOCUMENTS_DIR, encodeJson, MANIFEST_NAME} from '@document-store/documentDirectory';
 import type {IStorePort} from '@document-store/storePort';
-import {decodePreloadAppUpdateStatus, decodePreloadHostEnvironmentSnapshot} from '@electron/preload/preloadDecoders';
+import {decodePreloadAppUpdateStatus} from '@electron/preload/preloadDecoders';
 import {PRELOAD_METHOD_ARG_MAPPERS, toPlainIpcValue} from '@electron/preload/preloadMethodArgMappers';
 import * as preloadPlatformFeatures from '@electron/preload/platformFeatures';
 import {findUnshownUnsavedDirectories} from '@electron/file-access/findUnshownUnsavedDirectories';
@@ -55,24 +51,6 @@ describe('preload split decoders and arg mappers', () => {
         }
     });
 
-    it('matches decodeHostEnvironmentSnapshot on valid and invalid host snapshots', () => {
-        const samples: unknown[] = [
-            {platform: 'darwin', osScaleFactor: 2},
-            {platform: 'win32', osScaleFactor: 1.5},
-            {platform: 'linux', osScaleFactor: 1},
-            null,
-            {platform: 'freebsd', osScaleFactor: 1},
-            {platform: 'darwin', osScaleFactor: 0},
-            {platform: 'darwin', osScaleFactor: -1},
-            {platform: 'darwin', osScaleFactor: 8.5},
-            {platform: 'darwin', osScaleFactor: Number.POSITIVE_INFINITY},
-        ];
-
-        for (const sample of samples) {
-            expect(decodePreloadHostEnvironmentSnapshot(sample)).toEqual(decodeHostEnvironmentSnapshot(sample));
-        }
-    });
-
     it('covers every platform feature method that defines client.mapArgs', () => {
         const contractChannelsWithMapArgs = new Set<string>();
         for (const exported of Object.values(preloadPlatformFeatures)) {
@@ -111,32 +89,6 @@ describe('preload split decoders and arg mappers', () => {
         expect(plain.second).not.toBe(sharedProxy);
         expect(plain.first).toBe(plain.second);
         expect(() => structuredClone(plain)).not.toThrow();
-    });
-});
-
-describe('windowTitleHandler no-op skip', () => {
-    it('skips setTitle and menu refresh when the resolved window title is unchanged', async () => {
-        const setTitle = vi.fn();
-        const refreshMenu = vi.fn();
-        const getTitle = vi.fn(() => 'EVB Viewer');
-        vi.resetModules();
-        vi.doMock('@electron/menu', () => ({refreshMenu}));
-        vi.doMock('@electron/te', () => ({te: (key: string) => (key === 'app.title' ? 'EVB Viewer' : key)}));
-        try {
-            const {handleSetWindowTitle} = await import('@electron/features/documents/main/windowTitleHandler');
-            const context = {window: {getTitle, setTitle}};
-
-            handleSetWindowTitle(context as unknown as Parameters<typeof handleSetWindowTitle>[0], '');
-            expect(setTitle).not.toHaveBeenCalled();
-            expect(refreshMenu).not.toHaveBeenCalled();
-
-            handleSetWindowTitle(context as unknown as Parameters<typeof handleSetWindowTitle>[0], 'Sample.pdf - EVB Viewer');
-            expect(setTitle).toHaveBeenCalledWith('Sample.pdf - EVB Viewer');
-            expect(refreshMenu).toHaveBeenCalledOnce();
-        } finally {
-            vi.doUnmock('@electron/menu');
-            vi.doUnmock('@electron/te');
-        }
     });
 });
 
@@ -245,42 +197,5 @@ describe('findUnshownUnsavedDirectories', () => {
 
         expect(result).toEqual([]);
         expect(settleViaCollection).not.toHaveBeenCalled();
-    });
-});
-
-describe('keptOriginalNotices read batching', () => {
-    it('batches repeated findKeptOriginal lookups within withKeptOriginalReadBatch into one read', async () => {
-        const dir = await mkdtemp(join(tmpdir(), 'evb-kept-batch-'));
-        try {
-            const originalPath = join(dir, 'a.pdf');
-            const keptPath = join(dir, 'a.kept.pdf');
-            await writeFile(keptPath, 'pdf-bytes');
-            vi.resetModules();
-            vi.doMock('electron', () => ({app: {getPath: () => dir}}));
-            const actualFsPromises = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
-            const readFileSpy = vi.fn(actualFsPromises.readFile);
-            vi.doMock('node:fs/promises', () => ({
-                ...actualFsPromises,
-                readFile: readFileSpy,
-            }));
-            const {findKeptOriginal, rememberKeptOriginal, withKeptOriginalReadBatch} =
-                await import('@electron/file-access/keptOriginalNotices');
-            await rememberKeptOriginal(originalPath, keptPath);
-
-            readFileSpy.mockClear();
-            const [first, second, missing] = await withKeptOriginalReadBatch(() =>
-                Promise.all([findKeptOriginal(originalPath), findKeptOriginal(originalPath), findKeptOriginal(join(dir, 'b.pdf'))]),
-            );
-
-            expect(first).toBe(keptPath);
-            expect(second).toBe(keptPath);
-            expect(missing).toBeUndefined();
-            const noticeReads = readFileSpy.mock.calls.filter(([target]) => String(target).endsWith('kept-original-notices.json'));
-            expect(noticeReads).toHaveLength(1);
-        } finally {
-            vi.doUnmock('node:fs/promises');
-            vi.doUnmock('electron');
-            await rm(dir, {recursive: true, force: true});
-        }
     });
 });

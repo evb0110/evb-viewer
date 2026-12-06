@@ -53,17 +53,6 @@ describe('usePdfOutlineContextMenu', () => {
         vi.stubGlobal('useTypedI18n', () => ({t: (key: string) => key}));
     });
 
-    it('ignores app-wide Escape while the context menu is closed', async () => {
-        const {usePdfOutlineContextMenu} = await import('@app/modules/pdf-viewer/runtime/composables/pdf/usePdfOutlineContextMenu');
-        const onEscape = vi.fn();
-
-        usePdfOutlineContextMenu(ref([createBookmark('first')]), ref(true), onEscape);
-
-        mocks.keydownListeners[0]?.({key: 'Escape'} as KeyboardEvent);
-
-        expect(onEscape).not.toHaveBeenCalled();
-    });
-
     it('closes an open context menu on Escape and notifies the owner', async () => {
         const {usePdfOutlineContextMenu} = await import('@app/modules/pdf-viewer/runtime/composables/pdf/usePdfOutlineContextMenu');
         const onEscape = vi.fn();

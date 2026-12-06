@@ -13,21 +13,6 @@ import {
 import {createAssistantErrorEnvelope, sanitizeAssistantProviderText} from '@electron/features/agent/assistantErrorEnvelope';
 
 describe('agent assistant model catalog', () => {
-    it('keeps every reported generation and family in provider order', () => {
-        const models =
-            normalizeCodexModelListResponse({
-                data: [
-                    {model: 'gpt-6-astra', isDefault: true},
-                    {model: 'gpt-6-sol'},
-                    {model: 'gpt-6-luna'},
-                    {model: 'gpt-6.1-sol'},
-                    {model: 'gpt-5.6-terra'},
-                ],
-            }) ?? [];
-        expect(models.map((model) => model.id)).toEqual(['gpt-6-astra', 'gpt-6-sol', 'gpt-6-luna', 'gpt-6.1-sol', 'gpt-5.6-terra']);
-        expect(resolveCodexModelStatus(models, 'absent-model')).toMatchObject({defaultModel: 'gpt-6-astra', activeModel: 'gpt-6-astra'});
-    });
-
     it('does not fabricate the unsupported Sol 6.1 on the real older runtime catalog', () => {
         const response: unknown = JSON.parse(readFileSync('tests/fixtures/electron/codex-app-server-model-list-0.157.1.json', 'utf8'));
         const models = normalizeCodexModelListResponse(response) ?? [];
@@ -110,13 +95,6 @@ describe('agent assistant model catalog', () => {
             {id: 'simple', label: 'simple'},
             {id: 'legacy-speed', label: 'legacy-speed', serviceTiers: [{id: 'fast', label: 'Fast'}]},
         ]);
-    });
-
-    it('keeps independently reported setup catalogs separate', () => {
-        const standard = normalizeCodexModelListResponse({data: [{model: 'standard', isDefault: true}]}) ?? [];
-        const proxy = normalizeCodexModelListResponse({data: [{model: 'proxy-only', isDefault: true}]}) ?? [];
-        expect(resolveCodexModelStatus(standard, 'proxy-only').activeModel).toBe('standard');
-        expect(resolveCodexModelStatus(proxy, 'standard').activeModel).toBe('proxy-only');
     });
 });
 

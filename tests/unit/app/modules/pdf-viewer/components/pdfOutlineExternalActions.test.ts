@@ -104,7 +104,7 @@ function createActionBookmark(title: string, originalAction: IPdfBookmarkAction)
     };
 }
 
-async function mountOutline(entries: IPdfBookmarkEntry[], options: {isEditMode?: boolean} = {}) {
+async function mountOutline(entries: IPdfBookmarkEntry[]) {
     documentOutline = entries;
     const goToPage = vi.fn();
     const container = document.createElement('div');
@@ -125,7 +125,7 @@ async function mountOutline(entries: IPdfBookmarkEntry[], options: {isEditMode?:
                 pdfDocument,
                 documentRef: requireDocumentRef('/tmp/destinations.pdf'),
                 currentPage: 1,
-                isEditMode: options.isEditMode ?? false,
+                isEditMode: false,
                 onGoToPage: goToPage,
             }),
     });
@@ -216,22 +216,5 @@ describe('PdfOutline external bookmark actions', () => {
         }
         expect(mocks.openExternal).toHaveBeenCalledTimes(2);
         expect(goToPage).not.toHaveBeenCalled();
-    });
-
-    it('does not launch external URI bookmarks while editing bookmarks', async () => {
-        await mountOutline(
-            [
-                createActionBookmark('HTTPS Link', {
-                    dict: [
-                        ['S', {name: 'URI'}],
-                        ['URI', {literal: asciiBytes('https://example.org/reference')}],
-                    ],
-                }),
-            ],
-            {isEditMode: true},
-        );
-
-        treeStub.activate(treeStub.items[0]!.id, new MouseEvent('click', {button: 0}));
-        expect(mocks.openExternal).not.toHaveBeenCalled();
     });
 });

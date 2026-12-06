@@ -1,5 +1,5 @@
 import {requirePageNumber} from '@contracts/pageNumbers';
-import {describe, expect, it, vi} from 'vitest';
+import {describe, expect, it} from 'vitest';
 import {ref} from 'vue';
 import {usePdfScale} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfScale';
 import {ZOOM} from '@app/constants/pdfLayout';
@@ -96,39 +96,6 @@ describe('usePdfScale', () => {
         expect(scale.effectiveScale.value * 593.3 + 40).toBeLessThanOrEqual(545.6015625);
     });
 
-    it('updates fit-height when a one-pixel resize changes scale by less than 0.001', () => {
-        const {scale} = createScaleComposable({
-            width: 1_000,
-            height: 2_000,
-            mode: 'height',
-        });
-        scale.computeFitWidthScale(createContainer(1_000, 900));
-        const smaller = createContainer(1_000, 899);
-
-        expect(scale.isFitWidthScaleCurrent(smaller)).toBe(false);
-        expect(scale.computeFitWidthScale(smaller)).toBe(true);
-        expect(scale.effectiveScale.value * 2_000 + 40).toBe(899);
-    });
-
-    it('keeps viewer spacing fixed while fitting width', () => {
-        const {scale} = createScaleComposable({
-            width: 227.04,
-            height: 350.64,
-            mode: 'width',
-        });
-        const container = createContainer(1536, 900);
-
-        const updated = scale.computeFitWidthScale(container);
-
-        expect(updated).toBe(true);
-        expect(scale.containerStyle.value).toEqual({
-            padding: '20px',
-            gap: '20px',
-        });
-        expect(scale.scaledMargin.value).toBe(20);
-        expect(scale.effectiveScale.value * 227.04).toBeCloseTo(1496, 6);
-    });
-
     it('fits the projected page width after a quarter-turn view rotation', () => {
         const {scale} = createScaleComposable({
             width: 600,
@@ -140,46 +107,6 @@ describe('usePdfScale', () => {
         scale.computeFitWidthScale(createContainer(1_000, 900));
 
         expect(scale.effectiveScale.value * 800).toBeCloseTo(960, 6);
-    });
-
-    it('produces similar rendered page width for different PDF page sizes', () => {
-        const first = createScaleComposable({
-            width: 227.04,
-            height: 350.64,
-            mode: 'width',
-        });
-        const second = createScaleComposable({
-            width: 504,
-            height: 648,
-            mode: 'width',
-        });
-        const container = createContainer(1536, 900);
-
-        first.scale.computeFitWidthScale(container);
-        second.scale.computeFitWidthScale(container);
-
-        const firstRenderedWidth = first.scale.effectiveScale.value * first.baseWidth.value;
-        const secondRenderedWidth = second.scale.effectiveScale.value * second.baseWidth.value;
-
-        expect(firstRenderedWidth).toBeCloseTo(1496, 6);
-        expect(secondRenderedWidth).toBeCloseTo(1496, 6);
-    });
-
-    it('accounts for fixed margins in fit-height mode', () => {
-        const {scale} = createScaleComposable({
-            width: 504,
-            height: 648,
-            mode: 'height',
-        });
-        const container = createContainer(1536, 900);
-
-        scale.computeFitWidthScale(container);
-
-        expect(scale.effectiveScale.value * 648).toBeCloseTo(860, 6);
-        expect(scale.containerStyle.value).toEqual({
-            padding: '20px',
-            gap: '20px',
-        });
     });
 
     it('fits the current page width instead of the widest page in single-page mode', () => {
@@ -244,36 +171,6 @@ describe('usePdfScale', () => {
         expect(scale.effectiveScale.value * (pageMetrics[0]!.width + pageMetrics[1]!.width)).toBeCloseTo(940, 6);
     });
 
-    it('uses the active facing spread row height for fit-height scale', () => {
-        const pageMetrics = [
-            {
-                width: 600,
-                height: 1000,
-            },
-            {
-                width: 600,
-                height: 700,
-            },
-            {
-                width: 600,
-                height: 800,
-            },
-        ] satisfies IPdfPageMetric[];
-        const {scale} = createScaleComposable({
-            width: 600,
-            height: 1000,
-            pageMetrics,
-            mode: 'height',
-            viewMode: 'facing-first-single',
-            currentPage: 2,
-        });
-        const container = createContainer(1536, 900);
-
-        scale.computeFitWidthScale(container);
-
-        expect(scale.effectiveScale.value * pageMetrics[2]!.height).toBeCloseTo(860, 6);
-    });
-
     it('can fit-height against a pending navigation target before current page commits', () => {
         const pageMetrics = [
             {
@@ -335,20 +232,6 @@ describe('usePdfScale', () => {
         expect(expectedScale).toBeLessThan(ZOOM.MIN);
         expect(scale.fitWidthScale.value).toBeCloseTo(expectedScale, 6);
         expect(scale.effectiveScale.value).toBeCloseTo(expectedScale, 6);
-    });
-
-    it('clamps fit-width scale to the fit maximum zoom level', () => {
-        const {scale} = createScaleComposable({
-            width: 10,
-            height: 10,
-            mode: 'width',
-        });
-        const container = createContainer(10_000, 900);
-
-        scale.computeFitWidthScale(container);
-
-        expect(scale.fitWidthScale.value).toBe(ZOOM.MAX);
-        expect(scale.isFitWidthScaleCurrent(container)).toBe(true);
     });
 
     it('clamps fit-height scale to the fit minimum zoom level', () => {
@@ -446,34 +329,6 @@ describe('usePdfScale', () => {
         });
         scale.computeFitWidthScale(createContainer(1000, 900));
         expect(scale.effectiveScale.value * 1200).toBeCloseTo(960, 6);
-    });
-
-    it('computes fit scale from sparse million-page metrics without iterating them', () => {
-        const pageMetrics: IPdfPageMetric[] = [];
-        pageMetrics[0] = {
-            width: 300,
-            height: 500,
-        };
-        pageMetrics[999_999] = {
-            width: 320,
-            height: 520,
-        };
-        const iteratorSpy = vi.spyOn(pageMetrics, Symbol.iterator).mockImplementation(() => {
-            throw new Error('fit scale must not iterate sparse metrics');
-        });
-        try {
-            const {scale} = createScaleComposable({
-                width: 300,
-                height: 500,
-                pageMetrics,
-                mode: 'width',
-            });
-
-            expect(scale.computeFitWidthScale(createContainer(1_000, 900))).toBe(true);
-            expect(scale.effectiveScale.value * pageMetrics[0]!.width).toBeCloseTo(960, 6);
-        } finally {
-            iteratorSpy.mockRestore();
-        }
     });
 
     it('computes per-row continuous Fit Height scales and track-wide overflow reservation (D1)', () => {

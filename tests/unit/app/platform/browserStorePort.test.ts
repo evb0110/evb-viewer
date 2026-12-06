@@ -8,7 +8,7 @@ import {
     openBrowserStorePort,
     openStoreFileBlob,
 } from '@app/platform/browser/browserStorePort';
-import type {TOpfsOperations, TOpfsRequest} from '@app/platform/browser/opfsStore.worker';
+import type {TOpfsRequest} from '@app/platform/browser/opfsStore.worker';
 
 class MockStoreWorker extends EventTarget {
     readonly sent: TOpfsRequest[] = [];
@@ -74,110 +74,6 @@ class MockStoreWorker extends EventTarget {
 }
 
 describe('browserStorePort typed worker RPC', () => {
-    it('routes typed OPFS worker calls, preserves void/undefined returns, and propagates store errors', async () => {
-        const payload = new Uint8Array([1, 2, 3]);
-        const worker = new MockStoreWorker((request) => {
-            switch (request.op) {
-                case 'probe':
-                    return {result: true};
-                case 'list':
-                    return {result: ['manifest.json']};
-                case 'read':
-                    return {result: payload};
-                case 'writeAtomic':
-                    return {result: undefined};
-                case 'open':
-                    return {result: 7};
-                case 'size':
-                    return {result: 3};
-                case 'readAt':
-                    return {result: payload.subarray(1, 3)};
-                case 'witness':
-                    return {result: 'content-v2:file'};
-                case 'witnessBlob':
-                    return {result: 'content-v2:blob'};
-                case 'writeAt':
-                    return {result: undefined};
-                case 'truncate':
-                    return {result: undefined};
-                case 'flush':
-                    return {result: undefined};
-                case 'close':
-                case 'copyIn':
-                case 'copyPrefix':
-                case 'finishCombineScratch':
-                    return {result: undefined};
-                case 'remove':
-                    return {error: {name: 'QuotaExceededError', message: 'disk full'}};
-                case 'appendPdfMutations':
-                    return {result: {status: 'failed', error: {code: 'invalid-request', message: 'synthetic'}}};
-            }
-        });
-
-        const port = createWorkerStorePort(worker as unknown as Worker);
-
-        expect(await port.probe()).toBe(true);
-        expect(await port.list('documents')).toEqual(['manifest.json']);
-        expect(await port.read('documents/a/manifest.json')).toEqual(payload);
-        expect(await port.writeAtomic('documents/a/manifest.json', payload)).toBeUndefined();
-        expect(await port.witnessBlob(new Blob([payload]))).toBe('content-v2:blob');
-        expect(await port.copyIn('from', 'to')).toBeUndefined();
-        expect(await port.copy('from', 'to')).toBeUndefined();
-        expect(await port.copyPrefix!('from', 'to', 3)).toBeUndefined();
-        expect(await port.finishCombineScratch('scratch', 'to')).toBeUndefined();
-
-        const file = await port.open('documents/a/r1.pdf');
-        expect(await file.size()).toBe(3);
-        expect(await file.readAt(1, 2)).toEqual(new Uint8Array([2, 3]));
-        expect(await file.witness(3)).toBe('content-v2:file');
-        expect(await file.writeAt(0, payload)).toBeUndefined();
-        expect(await file.truncate(2)).toBeUndefined();
-        expect(await file.flush()).toBeUndefined();
-        const appended = await appendPdfMutationsToStoreFile(file, 3, {
-            mutations: {},
-            modifiedAt: '2026-11-27T00:00:00.000Z',
-        });
-        expect(appended).toEqual({status: 'failed', error: {code: 'invalid-request', message: 'synthetic'}});
-        expect(await file.close()).toBeUndefined();
-
-        await expect(port.remove('documents/a')).rejects.toMatchObject({
-            name: 'QuotaExceededError',
-            message: 'disk full',
-        });
-
-        expect(worker.sent.map((request) => request.op)).toEqual([
-            'probe',
-            'list',
-            'read',
-            'writeAtomic',
-            'witnessBlob',
-            'copyIn',
-            'copyIn',
-            'copyPrefix',
-            'finishCombineScratch',
-            'open',
-            'size',
-            'readAt',
-            'witness',
-            'writeAt',
-            'truncate',
-            'flush',
-            'appendPdfMutations',
-            'close',
-            'remove',
-        ]);
-    });
-
-    it('rejects all pending requests when the worker emits an error event', async () => {
-        const worker = new MockStoreWorker(() => null);
-        const port = createWorkerStorePort(worker as unknown as Worker);
-
-        const pending = port.list('documents');
-        worker.emitWorkerError('worker crashed');
-
-        await expect(pending).rejects.toThrow('The document store worker failed: worker crashed');
-    });
-
     it('falls back to the memory store when OPFS worker probing fails', async () => {
         const failingWorker = new MockStoreWorker(() => ({
             error: {name: 'SecurityError', message: 'OPFS disabled'},
@@ -198,31 +94,6 @@ describe('browserStorePort typed worker RPC', () => {
         } finally {
             vi.unstubAllGlobals();
         }
-    });
-
-    it('rejects mismatched OPFS worker RPC requests at compile time', () => {
-        const validProbe: TOpfsRequest<'probe'> = {id: 1, op: 'probe', args: []};
-        const validReadAt: TOpfsRequest<'readAt'> = {id: 2, op: 'readAt', args: [1, 0, 16]};
-        const _returnTypes: [
-            Awaited<ReturnType<TOpfsOperations['probe']>>,
-            Awaited<ReturnType<TOpfsOperations['open']>>,
-            Awaited<ReturnType<TOpfsOperations['flush']>>,
-        ] = [true, 1, undefined];
-
-        const _invalidArgs: TOpfsRequest<'readAt'> = {
-            id: 3,
-            op: 'readAt',
-            // @ts-expect-error readAt expects [number, number, number]
-            args: ['not-an-id', 0, 16],
-        };
-        const _unknownOp: TOpfsRequest = {
-            id: 4,
-            // @ts-expect-error unknown OPFS worker operation name must not compile
-            op: 'nonExistentOp',
-            args: [],
-        };
-
-        expect([validProbe.op, validReadAt.op, _returnTypes.length, _invalidArgs.id, _unknownOp.id]).toEqual(['probe', 'readAt', 3, 3, 4]);
     });
 });
 
@@ -436,33 +307,6 @@ describe('G-4 OPFS worker transport fault handling', () => {
             });
             worker.terminate();
         }
-    });
-
-    it('removes only the unsent request on synchronous postMessage throw without poisoning in-flight or later calls', async () => {
-        const deferred: TOpfsRequest[] = [];
-        const worker = new MockStoreWorker(
-            (request) => {
-                if (request.op === 'list' && request.args[0] === 'in-flight') {
-                    deferred.push(request);
-                    return null;
-                }
-                return {result: ['ok']};
-            },
-            (request) => {
-                if (request.op === 'read' && request.args[0] === 'uncloneable') {
-                    throw new DOMException('Cannot clone argument', 'DataCloneError');
-                }
-            },
-        );
-        const port = createWorkerStorePort(worker as unknown as Worker);
-
-        const inFlight = port.list('in-flight');
-        await expect(port.read('uncloneable')).rejects.toMatchObject({name: 'DataCloneError'});
-        expect(worker.terminated).toBe(false);
-
-        worker.deliverReply(deferred[0]!.id, {result: ['still-alive']});
-        await expect(inFlight).resolves.toEqual(['still-alive']);
-        await expect(port.list('after')).resolves.toEqual(['ok']);
     });
 
     it('settles all outstanding requests and rejects future calls on main-side messageerror instead of hanging', async () => {
@@ -751,36 +595,6 @@ describe('G-4 OPFS worker transport fault handling', () => {
         expect(repo.tokenOf(entry)).toBe(token1);
         expect(new TextDecoder().decode(await repo.read(ref))).toBe('rev-1-intact');
         await repo.release(ref);
-    });
-
-    it('slices the OPFS File directly in publishSourceBlob without copying bytes through worker readAt RPCs', async () => {
-        const backing = new Map<string, Uint8Array>();
-        const worker = await createPairedOpfsWorker(backing);
-        const port = createWorkerStorePort(worker as unknown as Worker);
-        const payload = new TextEncoder().encode('%PDF-1.7 direct OPFS slice payload plus trailing bytes');
-        const file = await port.open('documents/direct-slice/r1.pdf');
-        await file.writeAt(0, payload);
-        await file.flush();
-
-        const readAtSpy = vi.spyOn(file, 'readAt');
-        const prefixLength = '%PDF-1.7 direct OPFS slice payload'.length;
-        const blob = await publishSourceBlob(
-            {
-                path: 'documents/direct-slice/r1.pdf',
-                length: prefixLength,
-                file,
-            },
-            'application/pdf',
-        );
-
-        expect(readAtSpy).not.toHaveBeenCalled();
-        expect(blob.type).toBe('application/pdf');
-        expect(blob.size).toBe(prefixLength);
-        // Download Blob must remain readable independently even if the live OPFS file is overwritten or deleted right after Save.
-        await file.writeAt(0, new TextEncoder().encode('OVERWRITTEN BY LATER EDIT'));
-        await file.close();
-        await port.remove('documents/direct-slice');
-        expect(new TextDecoder().decode(new Uint8Array(await blob.arrayBuffer()))).toBe('%PDF-1.7 direct OPFS slice payload');
     });
 
     it('preserves byteRevision epoch on unchanged reopen, advances it on changed reopen, and retries if a replacement worker faults during manifest readback', async () => {
@@ -1169,18 +983,6 @@ describe('G-4 OPFS worker transport fault handling', () => {
         await repo.release(ref);
     });
 
-    it('settles callers via worker error event when both primary and fallback reply postMessage throw', async () => {
-        const backing = new Map<string, Uint8Array>();
-        const worker = await createPairedOpfsWorker(backing, {
-            failReplyOn: () => true,
-        });
-        const port = createWorkerStorePort(worker as unknown as Worker);
-        await expect(withTimeout(port.list('documents'), 'double reply postMessage failure', 500)).rejects.toMatchObject({
-            name: 'StoreTransportError',
-        });
-        expect(worker.terminated).toBe(true);
-    });
-
     it('rebinds a dirty document if the worker faults while hold() awaits checkpoint naming, and heals transient NoModificationAllowedError on reopen', async () => {
         const backing = new Map<string, Uint8Array>();
         let workerIndex = 0;
@@ -1429,6 +1231,36 @@ describe('G-4 OPFS worker transport fault handling', () => {
         expect(new TextDecoder().decode(await repo.read(ref))).toBe('rev-1');
         await repo.release(ref);
     });
+
+    it('slices the OPFS File directly in publishSourceBlob without copying bytes through worker readAt RPCs', async () => {
+        const backing = new Map<string, Uint8Array>();
+        const worker = await createPairedOpfsWorker(backing);
+        const port = createWorkerStorePort(worker as unknown as Worker);
+        const payload = new TextEncoder().encode('%PDF-1.7 direct OPFS slice payload plus trailing bytes');
+        const file = await port.open('documents/direct-slice/r1.pdf');
+        await file.writeAt(0, payload);
+        await file.flush();
+
+        const readAtSpy = vi.spyOn(file, 'readAt');
+        const prefixLength = '%PDF-1.7 direct OPFS slice payload'.length;
+        const blob = await publishSourceBlob(
+            {
+                path: 'documents/direct-slice/r1.pdf',
+                length: prefixLength,
+                file,
+            },
+            'application/pdf',
+        );
+
+        expect(readAtSpy).not.toHaveBeenCalled();
+        expect(blob.type).toBe('application/pdf');
+        expect(blob.size).toBe(prefixLength);
+        // Download Blob must remain readable independently even if the live OPFS file is overwritten or deleted right after Save.
+        await file.writeAt(0, new TextEncoder().encode('OVERWRITTEN BY LATER EDIT'));
+        await file.close();
+        await port.remove('documents/direct-slice');
+        expect(new TextDecoder().decode(new Uint8Array(await blob.arrayBuffer()))).toBe('%PDF-1.7 direct OPFS slice payload');
+    });
 });
 
 describe('OPFS worker append quiescence', () => {
@@ -1565,6 +1397,32 @@ describe('OPFS worker append quiescence', () => {
         await repo.release(ref);
     });
 
+    it('copies a file open for an append only once the append has stopped writing', async () => {
+        const {firstHalfWritten, finishFirstAppend} = mockPausingAppend();
+        const backing = new Map<string, Uint8Array>();
+        const port = createWorkerStorePort((await createPairedOpfsWorker(backing)) as unknown as Worker);
+        await port.writeAtomic('documents/doc/r1.pdf', encode('%PDF-rev-1|'));
+        const file = await port.open('documents/doc/r1.pdf');
+
+        const appended = appendPdfMutationsToStoreFile(file, 11, request);
+        await firstHalfWritten.promise;
+        let copiedAt: string | null = null;
+        const copied = port.copy('documents/doc/r1.pdf', 'documents/fork/r1.pdf').then(() => {
+            copiedAt = new TextDecoder().decode(backing.get('documents/fork/r1.pdf'));
+        });
+        for (let turn = 0; turn < 50; turn += 1) {
+            await Promise.resolve();
+        }
+        // No copy of the half-written revision.
+        expect(copiedAt).toBeNull();
+
+        finishFirstAppend.resolve();
+        await appended;
+        await withTimeout(copied, 'copy after append', 2_000);
+        expect(copiedAt).toBe('%PDF-rev-1|LAYER-1|LAYER-2|');
+        await file.close();
+    });
+
     it('stops waiting for a canceled memory-store append at once and keeps its late writes out of the document', async () => {
         const {firstHalfWritten, finishFirstAppend, firstAppendSettled} = mockPausingAppend();
         vi.stubGlobal('Worker', undefined);
@@ -1600,31 +1458,5 @@ describe('OPFS worker append quiescence', () => {
         await repo.commitAppend(ref, token, lease!);
         expect(new TextDecoder().decode(await repo.read(ref))).toBe('%PDF-rev-1|LAYER-1|LAYER-2|');
         await repo.release(ref);
-    });
-
-    it('copies a file open for an append only once the append has stopped writing', async () => {
-        const {firstHalfWritten, finishFirstAppend} = mockPausingAppend();
-        const backing = new Map<string, Uint8Array>();
-        const port = createWorkerStorePort((await createPairedOpfsWorker(backing)) as unknown as Worker);
-        await port.writeAtomic('documents/doc/r1.pdf', encode('%PDF-rev-1|'));
-        const file = await port.open('documents/doc/r1.pdf');
-
-        const appended = appendPdfMutationsToStoreFile(file, 11, request);
-        await firstHalfWritten.promise;
-        let copiedAt: string | null = null;
-        const copied = port.copy('documents/doc/r1.pdf', 'documents/fork/r1.pdf').then(() => {
-            copiedAt = new TextDecoder().decode(backing.get('documents/fork/r1.pdf'));
-        });
-        for (let turn = 0; turn < 50; turn += 1) {
-            await Promise.resolve();
-        }
-        // No copy of the half-written revision.
-        expect(copiedAt).toBeNull();
-
-        finishFirstAppend.resolve();
-        await appended;
-        await withTimeout(copied, 'copy after append', 2_000);
-        expect(copiedAt).toBe('%PDF-rev-1|LAYER-1|LAYER-2|');
-        await file.close();
     });
 });

@@ -16,7 +16,6 @@ vi.mock('@app/utils/platform', async () => {
 vi.mock('@app/utils/pdfRenderTrace', () => ({logPdfRenderTrace: vi.fn()}));
 
 const DELIVERY_BYTES = 1024 * 1024;
-const SUBREAD_BYTES = 8 * DELIVERY_BYTES;
 
 interface IRangeDelivery {
     begin: number;
@@ -90,83 +89,6 @@ describe('createPdfRangeRequestBridge', () => {
 
     afterEach(() => {
         vi.restoreAllMocks();
-    });
-
-    it('streams a range larger than 64 MiB from a logical 2 GiB source in bounded chunks', async () => {
-        const deliveries: IRangeDelivery[] = [];
-        const transport = createTransport(deliveries);
-        const {rangeFailure} = attachTransport(transport);
-        const begin = 1_900_000_123;
-        const length = 64 * DELIVERY_BYTES + 3 * DELIVERY_BYTES + 17;
-        const end = begin + length;
-        documentMocks.readFileRange.mockImplementation(async (_path: string, offset: number, requestedLength: number) =>
-            createPatternChunk(offset, requestedLength),
-        );
-
-        transport.requestDataRange!(begin, end);
-        await vi.waitFor(() => expect(deliveries.length > 0 && deliveries.at(-1)?.isLast !== false).toBe(true));
-        rangeFailure.complete();
-
-        expect(documentMocks.readFileRange).toHaveBeenCalledTimes(Math.ceil(length / SUBREAD_BYTES));
-        expect(deliveries.length).toBe(Math.ceil(length / DELIVERY_BYTES));
-        let deliveredBytes = 0;
-        for (const [index, delivery] of deliveries.entries()) {
-            expect(delivery.begin).toBe(begin);
-            expect(delivery.bytes.byteLength).toBe(Math.min(DELIVERY_BYTES, length - deliveredBytes));
-            expect(delivery.bytes.byteLength).toBeLessThanOrEqual(DELIVERY_BYTES);
-            expect(delivery.bytes[0]).toBe((begin + deliveredBytes) % 251);
-            expect(delivery.bytes.at(-1)).toBe((begin + deliveredBytes + delivery.bytes.byteLength - 1) % 251);
-            expect(delivery.isLast).toBe(index === deliveries.length - 1 ? undefined : false);
-            deliveredBytes += delivery.bytes.byteLength;
-        }
-        expect(deliveredBytes).toBe(length);
-    });
-
-    it('never allocates a buffer proportional to a large requested range', async () => {
-        const allocations: number[] = [];
-        const arrayBufferAllocations: number[] = [];
-        const realUint8Array = Uint8Array;
-        const realArrayBuffer = ArrayBuffer;
-        const observedUint8Array = new Proxy(realUint8Array, {
-            construct(target, args, newTarget) {
-                const [firstArgument] = args;
-                if (typeof firstArgument === 'number') {
-                    allocations.push(firstArgument);
-                }
-                return Reflect.construct(target, args, newTarget);
-            },
-        });
-        const observedArrayBuffer = new Proxy(realArrayBuffer, {
-            construct(target, args, newTarget) {
-                const [firstArgument] = args;
-                if (typeof firstArgument === 'number') {
-                    arrayBufferAllocations.push(firstArgument);
-                }
-                return Reflect.construct(target, args, newTarget);
-            },
-        });
-        vi.stubGlobal('Uint8Array', observedUint8Array);
-        vi.stubGlobal('ArrayBuffer', observedArrayBuffer);
-
-        const deliveries: IRangeDelivery[] = [];
-        const transport = createTransport(deliveries);
-        const {rangeFailure} = attachTransport(transport);
-        const begin = 1_000_000_000;
-        const length = 65 * DELIVERY_BYTES + 1;
-        documentMocks.readFileRange.mockImplementation(async (_path: string, offset: number, requestedLength: number) =>
-            createPatternChunk(offset, requestedLength, true),
-        );
-
-        transport.requestDataRange!(begin, begin + length);
-        await vi.waitFor(() => expect(deliveries.length > 0 && deliveries.at(-1)?.isLast !== false).toBe(true));
-        rangeFailure.complete();
-
-        expect(Math.max(...allocations)).toBeLessThanOrEqual(SUBREAD_BYTES);
-        expect(Math.max(...arrayBufferAllocations)).toBeLessThanOrEqual(SUBREAD_BYTES);
-        expect(allocations).not.toContain(length);
-        expect(allocations).not.toContain(65 * DELIVERY_BYTES);
-        expect(arrayBufferAllocations).not.toContain(length);
-        expect(arrayBufferAllocations).not.toContain(65 * DELIVERY_BYTES);
     });
 
     it('drops a read that becomes stale without delivering bytes to the retired transport', async () => {

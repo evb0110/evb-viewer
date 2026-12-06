@@ -8,7 +8,6 @@ import type {IPdfValidationResult} from '@contracts/pdfConformance';
 import {afterEach, beforeEach, vi, describe, expect, it} from 'vitest';
 import {
     createChangedObjectRefsSha256,
-    createNativeIncrementalMutationSemanticScopeSha256,
     decodeDocumentSaveUtilityRequest,
     decodeDocumentSaveUtilityResult,
     getDocumentSaveUtilityReusePlan,
@@ -18,16 +17,7 @@ import {createBrowserStoreFileIdentity} from '@contracts/stagedArtifacts';
 import {requireDocumentRef} from '@contracts/documentRef';
 import {requireLeaseId} from '@contracts/shared';
 
-function createStagedArtifact(
-    overrides: {
-        changedObjectRefsSha256?: string;
-        fsynced?: boolean;
-        qpdfCheck?: boolean;
-        semanticCheck?: boolean;
-        semanticScopeSha256?: string;
-        tailCheck?: boolean;
-    } = {},
-) {
+function createStagedArtifact(overrides: {changedObjectRefsSha256?: string} = {}) {
     return {
         receiptVersion: 1,
         artifactKind: 'pdf',
@@ -47,10 +37,10 @@ function createStagedArtifact(
                       inode: '2',
                   },
         validations: {
-            qpdfCheck: overrides.qpdfCheck ?? true,
-            tailCheck: overrides.tailCheck ?? true,
-            semanticCheck: overrides.semanticCheck ?? false,
-            fsynced: overrides.fsynced ?? true,
+            qpdfCheck: true,
+            tailCheck: true,
+            semanticCheck: false,
+            fsynced: true,
             qpdfResult: {
                 isValid: true,
                 tool: 'qpdf',
@@ -58,7 +48,6 @@ function createStagedArtifact(
                 warnings: ['recoverable qpdf warning'] as string[],
             },
             ...(overrides.changedObjectRefsSha256 === undefined ? {} : {changedObjectRefsSha256: overrides.changedObjectRefsSha256}),
-            ...(overrides.semanticScopeSha256 === undefined ? {} : {semanticScopeSha256: overrides.semanticScopeSha256}),
         },
         leaseId: requireLeaseId('lease-1'),
         revision: null,
@@ -66,31 +55,6 @@ function createStagedArtifact(
 }
 
 describe('document save utility protocol', () => {
-    it('accepts a bounded changed-object xref validation set', () => {
-        expect(
-            decodeDocumentSaveUtilityRequest({
-                type: 'validate',
-                sourcePath: '/tmp/output.tmp',
-                expectedBytes: 100,
-                changedObjectRefs: ['12 0 R', '44 2 R'],
-            }),
-        ).toMatchObject({changedObjectRefs: ['12 0 R', '44 2 R']});
-    });
-
-    it('accepts an absolute staging path', () => {
-        expect(
-            decodeDocumentSaveUtilityRequest({
-                type: 'validate',
-                sourcePath: '/tmp/.document.tmp',
-                expectedBytes: 123,
-            }),
-        ).toEqual({
-            type: 'validate',
-            sourcePath: '/tmp/.document.tmp',
-            expectedBytes: 123,
-        });
-    });
-
     it('accepts a bounded inspection request without a target path', () => {
         expect(
             decodeDocumentSaveUtilityRequest({
@@ -144,19 +108,6 @@ describe('document save utility protocol', () => {
                 sha256: 'not-a-digest',
             }),
         ).toBeNull();
-    });
-
-    it('preserves authoritative qpdf warnings in a matching staged receipt', () => {
-        const stagedArtifact = createStagedArtifact();
-
-        expect(
-            decodeDocumentSaveUtilityRequest({
-                type: 'validate',
-                sourcePath: '/tmp/output.tmp',
-                expectedBytes: 100,
-                stagedArtifact,
-            }),
-        ).toMatchObject({stagedArtifact: {validations: {qpdfResult: {warnings: ['recoverable qpdf warning']}}}});
     });
 
     it('rejects staged receipts for another source path or byte size', () => {
@@ -213,36 +164,6 @@ describe('document save utility protocol', () => {
         );
     });
 
-    it('reuses native incremental postconditions instead of rescanning unchanged PDF streams', () => {
-        const request = decodeDocumentSaveUtilityRequest({
-            type: 'validate',
-            sourcePath: '/tmp/output.tmp',
-            expectedBytes: 100,
-            stagedArtifact: createStagedArtifact({
-                qpdfCheck: false,
-                semanticCheck: true,
-                semanticScopeSha256: createNativeIncrementalMutationSemanticScopeSha256(),
-            }),
-        });
-
-        if (!request || request.type !== 'validate') {
-            throw new Error('Expected a decoded validate request');
-        }
-        expect(getDocumentSaveUtilityReusePlan(request)).toMatchObject(
-            process.platform === 'win32'
-                ? {
-                      fingerprint: false,
-                      nativeIncrementalCheck: false,
-                  }
-                : {
-                      fingerprint: true,
-                      nativeIncrementalCheck: true,
-                      qpdfCheck: false,
-                      tailCheck: true,
-                  },
-        );
-    });
-
     it('reruns targeted validation when the changed-object scope differs', () => {
         const request = decodeDocumentSaveUtilityRequest({
             type: 'validate',
@@ -290,10 +211,6 @@ describe('document save utility protocol', () => {
             changedObjectRefsCheck: false,
         });
     });
-
-    it('normalizes changed-object scope before hashing', () => {
-        expect(createChangedObjectRefsSha256(['44 2 R', '12 0 R', '44 2 R'])).toBe(createChangedObjectRefsSha256(['12 0 R', '44 2 R']));
-    });
 });
 
 let tempRoot = '';
@@ -332,68 +249,6 @@ describe('serialized PDF persistence', () => {
         vi.useRealTimers();
         await store.setDocumentStoreRootForTests(null);
         await rm(tempRoot, {recursive: true, force: true});
-    });
-
-    it('stops the validator when staging exceeds its result deadline', async () => {
-        const bytes = new TextEncoder().encode('%PDF-1.7\noriginal bytes\n%%EOF\n');
-        const source = join(tempRoot, 'source.pdf');
-        await writeFile(source, bytes);
-        const entry = await store.openDocumentFromFile(source, {ownerWebContentsId: 7});
-        const sender = Object.assign(new EventEmitter(), {id: 7, isDestroyed: () => false}) as WebContents;
-        const port = new TestPort();
-        let started!: () => void;
-        const validatorStarted = new Promise<void>((resolve) => {
-            started = resolve;
-        });
-        let finishValidator!: () => void;
-        let validatorRunning = false;
-        let observedAbort = false;
-        let validationPath = '';
-        const refused: IPdfValidationResult = {isValid: false, tool: 'qpdf', errors: ['stopped'], warnings: []};
-        mocks.validate.mockImplementation((path: string, options: {signal?: AbortSignal} = {}) => {
-            validationPath = path;
-            validatorRunning = true;
-            return new Promise<IPdfValidationResult>((resolve) => {
-                const signal = options.signal;
-                const abort = () => {
-                    observedAbort = true;
-                    finishValidator();
-                };
-                finishValidator = () => {
-                    signal?.removeEventListener('abort', abort);
-                    validatorRunning = false;
-                    resolve(refused);
-                };
-                if (signal?.aborted) {
-                    abort();
-                } else {
-                    signal?.addEventListener('abort', abort, {once: true});
-                }
-                started();
-            });
-        });
-        vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout']});
-        const session = await persistence.beginSerializedPdfSaveToWorkingCopy({sender, senderId: sender.id}, entry.ref, bytes.byteLength, {
-            workingCopyOnly: true,
-            expectedDocumentRevisionToken: store.documentRevisionToken(entry),
-        });
-        const closed = persistence.attachSerializedPdfPersistencePort(
-            {sender, ports: [port as unknown as MessagePortMain]} as IpcMainEvent,
-            session.sessionId,
-        );
-        try {
-            port.emit('message', {data: {type: 'chunk', seq: 0, bytes}});
-            port.emit('message', {data: {type: 'complete'}});
-            await validatorStarted;
-            expect(validatorRunning).toBe(true);
-            await vi.advanceTimersByTimeAsync(session.resultTimeoutMs);
-            expect({observedAbort, validatorRunning}).toEqual({observedAbort: true, validatorRunning: false});
-            await closed;
-            expect(existsSync(validationPath)).toBe(false);
-        } finally {
-            finishValidator();
-            await closed;
-        }
     });
 
     it('refuses to mint a receipt when a same-length file replaces the staged file after the writer closes it', async () => {

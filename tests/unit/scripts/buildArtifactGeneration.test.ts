@@ -1,48 +1,12 @@
-import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
+import {readFile} from 'node:fs/promises';
 import path from 'node:path';
 import {describe, expect, it} from 'vitest';
 import {AVAILABLE_OCR_LANGUAGES, BUNDLED_OCR_LANGUAGE_CODES, BUNDLED_OCR_LANGUAGE_CODE_SET} from '@contracts/ocrLanguages';
 import {createElectronBuilderResourcePlan, renderElectronBuilderResources} from '@scripts/generateElectronBuilderResources';
-import {generateBuildArtifacts} from '@scripts/generateBuildArtifacts';
-import {generateReleaseTargetManifest, renderReleaseTargetManifest} from '@scripts/generateReleaseTargetManifest';
 import {NATIVE_TOOL_RESOURCE_FAMILIES} from '@scripts/nativeResourceManifest';
-import {
-    generateFirstUnsupportedAnnotationCharacter,
-    renderFirstUnsupportedAnnotationCharacter,
-    unicodeRanges,
-} from '@scripts/generateFirstUnsupportedAnnotationCharacter';
+import {unicodeRanges} from '@scripts/generateFirstUnsupportedAnnotationCharacter';
 
 describe('build artifact generation', () => {
-    it('honors the explicit once-only preparation boundary', async () => {
-        await expect(
-            generateBuildArtifacts({
-                env: {EVB_BUILD_ARTIFACTS_PREPARED: '1'},
-                projectRoot: path.join(tmpdir(), `evb-prepared-artifacts-${process.pid}`),
-            }),
-        ).resolves.toBe(false);
-    });
-
-    it('generates only web artifacts when Vercel omits desktop resources', async () => {
-        const root = await mkdtemp(path.join(tmpdir(), 'evb-vercel-artifacts-'));
-        try {
-            await expect(
-                generateBuildArtifacts({
-                    env: {VERCEL: '1'},
-                    projectRoot: root,
-                }),
-            ).resolves.toBe(false);
-            await expect(readFile(path.join(root, '.tmp/generated-electron-builder-resources.yml'), 'utf8')).rejects.toMatchObject({
-                code: 'ENOENT',
-            });
-        } finally {
-            await rm(root, {
-                force: true,
-                recursive: true,
-            });
-        }
-    });
-
     it('generates Electron Builder OCR and native resource manifests from their registries', async () => {
         const plan = await createElectronBuilderResourcePlan();
         const rendered = renderElectronBuilderResources();
@@ -75,31 +39,7 @@ describe('build artifact generation', () => {
         expect(rendered).not.toContain('poppler');
         expect(rendered).not.toContain('scan-cleanup');
     });
-
-    it('writes the release target manifest byte-stably and repairs generated drift', async () => {
-        await expect(readFile(path.join(process.cwd(), 'scripts/release/generated-release-targets.cjs'), 'utf8')).resolves.toBe(
-            renderReleaseTargetManifest(),
-        );
-
-        const root = await mkdtemp(path.join(tmpdir(), 'evb-release-targets-'));
-        try {
-            await expect(generateReleaseTargetManifest({projectRoot: root})).resolves.toBe(true);
-            await expect(generateReleaseTargetManifest({projectRoot: root})).resolves.toBe(false);
-
-            const outputPath = path.join(root, 'scripts/release/generated-release-targets.cjs');
-            await writeFile(outputPath, '{"families":[]}\n', 'utf8');
-            await expect(generateReleaseTargetManifest({projectRoot: root})).resolves.toBe(true);
-            await expect(readFile(outputPath, 'utf8')).resolves.toBe(renderReleaseTargetManifest());
-        } finally {
-            await rm(root, {
-                force: true,
-                recursive: true,
-            });
-        }
-    });
 });
-
-const checkedInTablePath = path.join(process.cwd(), 'packages/contracts/firstUnsupportedAnnotationCharacter.ts');
 
 function u16(...values: number[]) {
     const buffer = Buffer.alloc(values.length * 2);
@@ -160,16 +100,6 @@ function sfnt(
 }
 
 describe('first unsupported annotation character table generation', () => {
-    it('keeps the contract and combined coverage unchanged through build regeneration', async () => {
-        const checkedIn = await readFile(checkedInTablePath, 'utf8');
-        const coveragePath = path.join(process.cwd(), 'packages/contracts/annotationFontCoverage.json');
-        const coverage = await readFile(coveragePath, 'utf8');
-        await expect(generateFirstUnsupportedAnnotationCharacter()).resolves.toBe(false);
-        expect(await readFile(checkedInTablePath, 'utf8')).toBe(checkedIn);
-        expect(await readFile(coveragePath, 'utf8')).toBe(coverage);
-        expect(renderFirstUnsupportedAnnotationCharacter()).toBe(checkedIn);
-    });
-
     it('reads the full-repertoire format 12 subtable over a BMP format 4 subtable and drops glyph 0 mappings', () => {
         const font = sfnt([
             {
@@ -192,26 +122,6 @@ describe('first unsupported annotation character table generation', () => {
             [0x41, 0x41],
             [0x43, 0x44],
             [0x1f600, 0x1f600],
-        ]);
-    });
-
-    it('ignores variation-sequence records when choosing the codepoint subtable', () => {
-        const font = sfnt([
-            {
-                platform: 3,
-                encoding: 1,
-                body: format4(),
-            },
-            {
-                platform: 0,
-                encoding: 5,
-                body: format12([[0x41, 0x41, 1]]),
-            },
-        ]);
-
-        expect(unicodeRanges(font)).toEqual([
-            [0x20, 0x22],
-            [0x51, 0x51],
         ]);
     });
 

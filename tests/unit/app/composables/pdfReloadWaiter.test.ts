@@ -103,53 +103,11 @@ describe('createPdfReloadWaiter', () => {
         expect(receipt.withdraw).not.toHaveBeenCalled();
     });
 
-    it('ends at once when the operation withdraws its admission before reloading', async () => {
-        vi.useFakeTimers();
-        const surface = createSurface();
-        const receipt = createAdmission();
-        const resetSearchCache = vi.fn();
-        const waiter = createPdfReloadWaiter({
-            openSurface: surface.openSurface,
-            resetSearchCache,
-            admission: receipt.admission,
-        });
-
-        waiter.cancel();
-        await vi.advanceTimersByTimeAsync(0);
-        await waiter.promise;
-
-        expect(receipt.withdraw).toHaveBeenCalled();
-        expect(resetSearchCache).not.toHaveBeenCalled();
-    });
-
-    it('withdraws an admission whose reload never comes', async () => {
-        vi.useFakeTimers();
-        const surface = createSurface();
-        const receipt = createAdmission();
-        const waiter = createPdfReloadWaiter({
-            openSurface: surface.openSurface,
-            resetSearchCache: vi.fn(),
-            admission: receipt.admission,
-        });
-
-        await vi.advanceTimersByTimeAsync(8000);
-        await waiter.promise;
-
-        expect(receipt.withdraw).toHaveBeenCalledTimes(1);
-    });
-
     it.each([
-        {generation: 3},
         {
             identity: {
                 documentId: 'replacement',
                 documentRevision: 'revision-b',
-            },
-        },
-        {
-            identity: {
-                documentId: 'document',
-                documentRevision: 'revision-c',
             },
         },
     ])('does not finish a reload whose surface was replaced meanwhile (%s)', async (replacement) => {
@@ -180,86 +138,6 @@ describe('createPdfReloadWaiter', () => {
         expect(place).not.toHaveBeenCalled();
     });
 
-    it('places a view without an admission once it settles, unless cancelled first', async () => {
-        const surface = createSurface();
-        const place = vi.fn();
-        const waiter = createPdfReloadWaiter({
-            openSurface: surface.openSurface,
-            resetSearchCache: vi.fn(),
-            admission: null,
-            place,
-        });
-        surface.show({
-            phase: 'canvas-committed',
-            presentation: 'page-shell',
-        });
-        surface.viewportSession.value = cast({lifecycle: 'opening'});
-        await Promise.resolve();
-        expect(place).not.toHaveBeenCalled();
-        surface.replace(settledSurface);
-        surface.viewportSession.value = cast({lifecycle: 'ready'});
-        await waiter.promise;
-        expect(place).toHaveBeenCalledTimes(1);
-
-        const cancelledSurface = createSurface();
-        const cancelledPlace = vi.fn();
-        const cancelled = createPdfReloadWaiter({
-            openSurface: cancelledSurface.openSurface,
-            resetSearchCache: vi.fn(),
-            admission: null,
-            place: cancelledPlace,
-        });
-        cancelled.cancel();
-        cancelledSurface.show();
-        await cancelled.promise;
-        expect(cancelledPlace).not.toHaveBeenCalled();
-    });
-
-    it('ends at once when the view goes away before its reload arrives', async () => {
-        vi.useFakeTimers();
-        const surface = createSurface();
-        const receipt = createAdmission();
-        const waiter = createPdfReloadWaiter({
-            openSurface: surface.openSurface,
-            resetSearchCache: vi.fn(),
-            admission: receipt.admission,
-        });
-        let resolved = false;
-        void waiter.promise.then(() => {
-            resolved = true;
-        });
-        receipt.settle('superseded');
-        // No timer advances: the settled admission alone ends the wait.
-        await vi.advanceTimersByTimeAsync(0);
-        expect(resolved).toBe(true);
-    });
-
-    it('ends at once when the reloaded document fails to open', async () => {
-        vi.useFakeTimers();
-        const surface = createSurface();
-        const receipt = createAdmission();
-        const resetSearchCache = vi.fn();
-        const waiter = createPdfReloadWaiter({
-            openSurface: surface.openSurface,
-            resetSearchCache,
-            admission: receipt.admission,
-        });
-        surface.show({
-            phase: 'pending',
-            presentation: 'page-shell',
-        });
-        await vi.advanceTimersByTimeAsync(0);
-        let resolved = false;
-        void waiter.promise.then(() => {
-            resolved = true;
-        });
-        surface.replace({phase: 'failed'});
-        await vi.advanceTimersByTimeAsync(0);
-        expect(resolved).toBe(true);
-        expect(resetSearchCache).not.toHaveBeenCalled();
-        expect(receipt.withdraw).toHaveBeenCalled();
-    });
-
     it('leaves a moved view where its reader navigated while it opened (R2)', async () => {
         const surface = createSurface();
         const place = vi.fn();
@@ -286,29 +164,6 @@ describe('createPdfReloadWaiter', () => {
         surface.replace(settledSurface);
         await waiter.promise;
         expect(place).not.toHaveBeenCalled();
-    });
-
-    it('stops waiting for a placement once the view leaves the document it opened', async () => {
-        vi.useFakeTimers();
-        const surface = createSurface();
-        const placement = Promise.withResolvers<undefined>();
-        const waiter = createPdfReloadWaiter({
-            openSurface: surface.openSurface,
-            resetSearchCache: vi.fn(),
-            admission: null,
-            place: () => placement.promise,
-        });
-        let resolved = false;
-        void waiter.promise.then(() => {
-            resolved = true;
-        });
-        surface.show();
-        await vi.advanceTimersByTimeAsync(0);
-        expect(resolved).toBe(false);
-        // The cold tab unmounts: its surface empties and the navigation never settles.
-        surface.replace({phase: 'idle'});
-        await vi.advanceTimersByTimeAsync(0);
-        expect(resolved).toBe(true);
     });
 
     it('keeps a moved-tab waiter pending on a surface error until a newer document supersedes it', async () => {

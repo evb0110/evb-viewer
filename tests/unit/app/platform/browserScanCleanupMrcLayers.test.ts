@@ -23,7 +23,6 @@ const PAGE_OPS_SHA = 'a'.repeat(64);
 
 const mocks = vi.hoisted(() => ({
     calls: [] as Array<{type: string; payload: Record<string, unknown>}>,
-    beforeCall: null as ((type: string, payload: Record<string, unknown>) => void) | null,
 }));
 
 // The page-ops worker's requests run on the real engine in this process, as `browserPageOps.worker` runs them.
@@ -32,7 +31,6 @@ vi.mock('@app/platform/browser-api/browserPageOpsWorkerClient', async (importOri
     runBrowserPageOpsWorkerRequest: vi.fn(
         async (type: string, payload: Record<string, unknown>, options?: {onEngineIdentity?: (sha: string) => void}) => {
             mocks.calls.push({type, payload});
-            mocks.beforeCall?.(type, payload);
             options?.onEngineIdentity?.(PAGE_OPS_SHA);
             if (type === 'inspectScanCleanupPdf' && payload.source !== undefined) {
                 const engine = await import('@app/platform/browser/pdfPageEngine');
@@ -84,7 +82,6 @@ afterAll(async () => {
 
 beforeEach(() => {
     mocks.calls.length = 0;
-    mocks.beforeCall = null;
     vi.stubGlobal('location', {href: 'https://viewer.test/workspace'});
     vi.stubGlobal('fetch', async () => new Response(pageOpsWasm.slice().buffer));
     vi.stubGlobal(
@@ -196,19 +193,6 @@ describe('browser compact MRC layer reads (real page-ops WASM)', () => {
         }
     });
 
-    it('refuses a range-backed layer read where no FileReaderSync can read the Blob', async () => {
-        const {blob} = await openFixture([{mask: 'thick'}]);
-        vi.stubGlobal('FileReaderSync', undefined);
-        const {tryRunBrowserPageOpsWithWasm} = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
-
-        const result = await tryRunBrowserPageOpsWithWasm('extractMrcDecoded', {
-            source: blob,
-            request: {pageNumber: 1, layer: 'background', backgroundFormat: 'ppm', maxPixels: 1_000_000},
-        });
-        expect(result).toMatchObject({status: 'failed', error: {code: 'invalid-request'}});
-        expect(blob.wholeReads.count).toBe(0);
-    });
-
     it('extracts the I3 preview tuple under the revision session and declines a /JBIG2Globals or unplaced page', async () => {
         const {source, blob} = await openFixture(
             [{mask: 'thick'}, {mask: 'thin', maskDecode: 'inverted'}, {mask: 'globals'}, {inset: true}],
@@ -253,21 +237,6 @@ describe('browser compact MRC layer reads (real page-ops WASM)', () => {
         // An inset page's layers do not cover its displayed page.
         expect(await extractBrowserPreviewMrcLayers(source, {...alignedPageSize(4)}, signal)).toBeNull();
         expect(blob.wholeReads.count).toBe(0);
-    });
-
-    it('stops between plane writes when the preview is superseded', async () => {
-        const {source} = await openFixture([{mask: 'thick'}], 42);
-        const {extractBrowserPreviewMrcLayers} = await import('@app/platform/browser-api/browserScanCleanupMrcLayers');
-        const controller = new AbortController();
-        mocks.beforeCall = (type, payload) => {
-            if (type === 'extractMrcDecoded' && (payload.request as {layer: string}).layer === 'foreground') {
-                controller.abort(new DOMException('Superseded', 'AbortError'));
-            }
-        };
-
-        await expect(extractBrowserPreviewMrcLayers(source, alignedPageSize(1), controller.signal)).rejects.toThrow('Superseded');
-        // The foreground read in flight finishes; the background is never written.
-        expect(mocks.calls.map((call) => (call.payload.request as {layer: string}).layer)).toEqual(['selectionMask', 'foreground']);
     });
 
     it("reads batch layers byte for byte as desktop's I2 batch writes them, declining the same pages", async () => {

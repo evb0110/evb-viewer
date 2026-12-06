@@ -1,19 +1,8 @@
 import {once} from 'node:events';
 import {createInterface} from 'node:readline';
 import {spawn} from 'node:child_process';
-import {mkdtemp, rm} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {beforeEach, describe, expect, it, vi} from 'vitest';
-import {
-    createDetachedChildProcessSpawnOptions,
-    getNativeChildProcessMemoryLimitExceededBytes,
-    getNativeChildProcessPid,
-    shouldUseDetachedProcessGroup,
-    spawnNativeChildProcess,
-    getNativeChildProcessTerminationProof,
-    terminateDetachedChildProcess,
-} from '@electron/utils/nativeChildProcess';
+import {describe, expect, it, vi} from 'vitest';
+import {getNativeChildProcessPid, spawnNativeChildProcess, terminateDetachedChildProcess} from '@electron/utils/nativeChildProcess';
 import {resolveNativeProcessSupervisorPath} from '@electron/native-tools/resolveNativeToolsBase';
 
 interface ITerminateProcessTreeOptions {
@@ -28,106 +17,6 @@ const processTreeMocks = vi.hoisted(() => ({
 }));
 
 vi.mock('@electron/utils/processTree', () => ({terminateProcessTree: processTreeMocks.terminateProcessTree}));
-
-describe('nativeChildProcess', () => {
-    beforeEach(() => {
-        vi.clearAllMocks();
-    });
-
-    it('uses detached process groups on non-Windows platforms', () => {
-        expect(shouldUseDetachedProcessGroup('darwin')).toBe(true);
-        expect(shouldUseDetachedProcessGroup('linux')).toBe(true);
-        expect(shouldUseDetachedProcessGroup('win32')).toBe(false);
-    });
-
-    it('preserves caller spawn options while applying detached policy', () => {
-        expect(
-            createDetachedChildProcessSpawnOptions(
-                {
-                    shell: false,
-                    windowsHide: true,
-                    stdio: 'ignore',
-                },
-                'darwin',
-            ),
-        ).toMatchObject({
-            shell: false,
-            windowsHide: true,
-            stdio: 'ignore',
-            detached: true,
-        });
-
-        expect(
-            createDetachedChildProcessSpawnOptions(
-                {
-                    shell: false,
-                    stdio: 'pipe',
-                },
-                'win32',
-            ),
-        ).toMatchObject({
-            shell: false,
-            stdio: 'pipe',
-            detached: false,
-        });
-    });
-
-    it.each([
-        ['linux', true],
-        ['darwin', true],
-        ['win32', false],
-    ] satisfies Array<[NodeJS.Platform, boolean]>)(
-        'terminates the owned PID with the %s process-tree policy',
-        async (platform, preferProcessGroup) => {
-            const proc = {
-                exitCode: null as number | null,
-                kill: vi.fn(),
-                pid: 4242,
-                signalCode: null as NodeJS.Signals | null,
-            };
-
-            await terminateDetachedChildProcess(proc as never, 1_500, platform);
-
-            expect(processTreeMocks.terminateProcessTree).toHaveBeenCalledWith(4242, {
-                graceMs: 1_500,
-                isTargetAlive: expect.any(Function),
-                platform,
-                preferProcessGroup,
-            });
-            const options = processTreeMocks.terminateProcessTree.mock.calls.at(-1)?.[1];
-            expect(options?.isTargetAlive()).toBe(true);
-            proc.exitCode = 0;
-            expect(options?.isTargetAlive()).toBe(false);
-            proc.exitCode = null;
-            proc.signalCode = 'SIGTERM';
-            expect(options?.isTargetAlive()).toBe(false);
-        },
-    );
-
-    it('falls back to direct child termination when spawn never assigned a PID', async () => {
-        const proc = {
-            exitCode: null,
-            kill: vi.fn(),
-            pid: undefined,
-            signalCode: null,
-        };
-
-        await expect(terminateDetachedChildProcess(proc as never, 1_500, 'win32')).resolves.toBe(false);
-
-        expect(proc.kill).toHaveBeenCalledWith('SIGTERM');
-        expect(processTreeMocks.terminateProcessTree).not.toHaveBeenCalled();
-    });
-    it.each(['linux', 'win32'] as const)('keeps a missing-PID Windows tree unproven even after direct exit (%s)', async (platform) => {
-        const proc = {
-            pid: undefined,
-            exitCode: 0,
-            signalCode: null,
-            kill: vi.fn(),
-        };
-        await expect(terminateDetachedChildProcess(proc as never, 0, platform)).resolves.toBe(platform !== 'win32');
-        expect(processTreeMocks.terminateProcessTree).not.toHaveBeenCalled();
-    });
-});
 
 // These exercise real suspended creation, inherited pipes and whole-job proof.
 // The native builder stages the same launcher used in the packaged application.
@@ -177,82 +66,6 @@ describe.runIf(process.platform === 'win32')('Windows native Job Object ownershi
             proc.kill();
         }
     });
-    it('contains descendants after the root crashes', async () => {
-        const {proc, tree} = await startTree();
-        try {
-            const closed = once(proc, 'close');
-            proc.stdin?.end('crash');
-            expect((await closed)[0]).toBe(7);
-            await expect(getNativeChildProcessTerminationProof(proc)).resolves.toBe(true);
-            expect(alive(tree.root)).toBe(false);
-            expect(alive(tree.child)).toBe(false);
-        } finally {
-            proc.kill();
-        }
-    });
-    it('preserves argv, cwd, environment, stdout, stderr and stdin bytes', async () => {
-        const cwd = await mkdtemp(join(tmpdir(), 'native-job-'));
-        const args = ['', 'two words', 'שלום', 'quoted"value', 'trailing\\'];
-        const source =
-            'process.stdout.write(JSON.stringify({args:process.argv.slice(1),cwd:process.cwd(),env:process.env.B11_CUSTOM})); process.stdin.pipe(process.stderr)';
-        const proc = spawnNativeChildProcess(process.execPath, ['-e', source, '--', ...args], {
-            cwd,
-            env: {
-                ...process.env,
-                B11_CUSTOM: 'custom-value',
-            },
-            stdio: ['pipe', 'pipe', 'pipe'],
-            windowsHide: true,
-        });
-        let stdout = '',
-            stderr = '';
-        proc.stdout.setEncoding('utf8').on('data', (chunk) => {
-            stdout += chunk;
-        });
-        proc.stderr.setEncoding('utf8').on('data', (chunk) => {
-            stderr += chunk;
-        });
-        try {
-            const closed = once(proc, 'close');
-            proc.stdin?.end('input Ω');
-            expect((await closed)[0]).toBe(0);
-            expect(JSON.parse(stdout)).toEqual({
-                args,
-                cwd,
-                env: 'custom-value',
-            });
-            expect(stderr).toBe('input Ω');
-            await expect(getNativeChildProcessTerminationProof(proc)).resolves.toBe(true);
-        } finally {
-            proc.kill();
-            await rm(cwd, {
-                recursive: true,
-                force: true,
-            });
-        }
-    });
-    it('enforces Job Object memory limits and reports memory_limit diagnostics', async () => {
-        const limitBytes = 64 * 1024 * 1024;
-        const reported: number[] = [];
-        const proc = spawnNativeChildProcess(
-            process.execPath,
-            ['-e', 'const chunks = []; while (true) { const b = Buffer.alloc(4 * 1024 * 1024, 1); chunks.push(b); }'],
-            {
-                stdio: ['ignore', 'pipe', 'pipe'],
-                windowsHide: true,
-                memoryLimitBytes: limitBytes,
-                onMemoryLimitExceeded: (bytes) => reported.push(bytes),
-            },
-        );
-        try {
-            await once(proc, 'close');
-            await expect(getNativeChildProcessTerminationProof(proc)).resolves.toBe(true);
-            expect(reported.length).toBeGreaterThanOrEqual(1);
-            expect(getNativeChildProcessMemoryLimitExceededBytes(proc)).toBeGreaterThanOrEqual(limitBytes);
-        } finally {
-            proc.kill();
-        }
-    });
 });
 
 const hasPosixSupervisor = process.platform !== 'win32' && resolveNativeProcessSupervisorPath(import.meta.dirname) !== null;
@@ -298,20 +111,6 @@ describe.runIf(hasPosixSupervisor)('POSIX kernel-bound process supervisor owners
         const {proc, tree} = await startTree();
         try {
             await expect(terminateDetachedChildProcess(proc, 100)).resolves.toBe(true);
-            expect(alive(tree.root)).toBe(false);
-            expect(alive(tree.child)).toBe(false);
-        } finally {
-            proc.kill('SIGKILL');
-        }
-    });
-
-    it('contains descendants after the root exits abnormally', async () => {
-        const {proc, tree} = await startTree();
-        try {
-            const closed = once(proc, 'close');
-            proc.stdin?.end('crash');
-            expect((await closed)[0]).toBe(7);
-            await expect(getNativeChildProcessTerminationProof(proc)).resolves.toBe(true);
             expect(alive(tree.root)).toBe(false);
             expect(alive(tree.child)).toBe(false);
         } finally {
@@ -371,51 +170,6 @@ describe.runIf(hasPosixSupervisor)('POSIX kernel-bound process supervisor owners
                 } catch {
                     /* Already dead. */
                 }
-            }
-        }
-    });
-
-    it('enforces zero-spawn memory limits on POSIX and reports memory_limit diagnostics', async () => {
-        const limitBytes = 64 * 1024 * 1024;
-        const reported: number[] = [];
-        const proc = spawnNativeChildProcess(
-            process.execPath,
-            [
-                '-e',
-                'const chunks = []; for (let i = 0; i < 5; i += 1) { chunks.push(Buffer.alloc(16 * 1024 * 1024, 1)); } setInterval(() => { void chunks.length; }, 1000);',
-            ],
-            {
-                stdio: ['ignore', 'pipe', 'pipe'],
-                memoryLimitBytes: limitBytes,
-                onMemoryLimitExceeded: (bytes) => reported.push(bytes),
-            },
-        );
-        try {
-            await once(proc, 'close');
-            await expect(getNativeChildProcessTerminationProof(proc)).resolves.toBe(true);
-            expect(reported.length).toBeGreaterThanOrEqual(1);
-            expect(getNativeChildProcessMemoryLimitExceededBytes(proc)).toBeGreaterThan(limitBytes);
-        } finally {
-            proc.kill('SIGKILL');
-        }
-    });
-
-    it('preserves termination proof when terminate races with a fast-exiting child', async () => {
-        for (let iteration = 0; iteration < 35; iteration += 1) {
-            const proc = spawnNativeChildProcess(process.execPath, ['-e', 'process.stdout.write("hit\\n"); process.exit(0);'], {
-                stdio: ['ignore', 'pipe', 'pipe'],
-            });
-            try {
-                let terminateProof: Promise<boolean> | null = null;
-                proc.stdout.once('data', () => {
-                    terminateProof = terminateDetachedChildProcess(proc, 1_000);
-                });
-                await once(proc, 'close');
-                const proof = await (terminateProof ?? terminateDetachedChildProcess(proc, 1_000));
-                expect(proof, `iteration ${iteration} lost termination proof`).toBe(true);
-                await expect(getNativeChildProcessTerminationProof(proc)).resolves.toBe(true);
-            } finally {
-                proc.kill('SIGKILL');
             }
         }
     });

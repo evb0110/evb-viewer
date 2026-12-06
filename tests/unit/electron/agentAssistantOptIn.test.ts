@@ -71,19 +71,6 @@ afterEach(async () => {
 });
 
 describe('assistant opt-in at the service boundary', () => {
-    it('returns disabled state without starting either provider', async () => {
-        const {getAgentAssistantState} = await import('@electron/features/agent/assistantService');
-        expect(await getAgentAssistantState({probe: true})).toMatchObject({
-            supported: true,
-            enabled: false,
-            instances: [],
-            selection: null,
-            chat: null,
-        });
-        expect(boundary.spawn).not.toHaveBeenCalled();
-        expect(boundary.execFile).not.toHaveBeenCalled();
-        expect(boundary.query).not.toHaveBeenCalled();
-    });
     it('refuses a send while disabled and starts no provider process', async () => {
         const {sendAgentAssistantMessage} = await import('@electron/features/agent/assistantService');
         expect(

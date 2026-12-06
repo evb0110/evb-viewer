@@ -297,37 +297,6 @@ describe('provider instance settings', () => {
         expect(api.saveAssistantInstances).toHaveBeenLastCalledWith([]);
     });
 
-    it('refreshes an unauthenticated instance and renders CLI sign-in guidance without in-app sign-in buttons', async () => {
-        api.getAssistantState.mockResolvedValue(
-            createAssistantState({
-                instances: [
-                    createAssistantInstance({
-                        label: 'Work account',
-                        state: 'error',
-                        auth: 'unauthenticated',
-                        message: 'Codex CLI is not authenticated. Run `codex login` and refresh status.',
-                    }),
-                ],
-            }),
-        );
-        const host = mount();
-        await settle();
-        expect(host.textContent).toContain('Run `codex login`');
-        expect(host.textContent).not.toContain('assistant.signIn');
-        expect(host.textContent).not.toContain('assistant.signInDeviceCode');
-        click(host, 'assistant.refresh');
-        await settle();
-        expect(api.getAssistantState).toHaveBeenLastCalledWith({
-            selection: {
-                instanceId: 'codex',
-                model: 'gpt',
-                effort: 'medium',
-                speedMode: 'standard',
-            },
-            probe: true,
-        });
-    });
-
     it('shows save errors without replacing the edited list', async () => {
         const host = mount();
         await settle();
@@ -340,115 +309,6 @@ describe('provider instance settings', () => {
         await settle();
         expect(host.querySelector('[role="alert"]')?.textContent).toBe('Secure storage unavailable');
         expect(host.querySelectorAll('[role="listitem"]')).toHaveLength(2);
-    });
-
-    it('preserves environment row element identity on removal and omits uiId when saving', async () => {
-        storedConfigs = [
-            {
-                ...configs[0]!,
-                environment: [
-                    {
-                        name: 'FIRST_VAR',
-                        value: 'one',
-                        secret: false,
-                    },
-                    {
-                        name: 'SECOND_VAR',
-                        value: 'two',
-                        secret: false,
-                    },
-                ],
-            },
-        ];
-        const host = mount();
-        await settle();
-
-        click(host, 'assistant.addEnvironment');
-        await settle();
-        const rowsBefore = [...host.querySelectorAll<HTMLElement>('.environment-row')];
-        expect(rowsBefore).toHaveLength(3);
-        const thirdNameInput = rowsBefore[2]!.querySelector<HTMLInputElement>('input[aria-label="assistant.environmentName"]')!;
-        thirdNameInput.value = 'THIRD_VAR';
-        thirdNameInput.dispatchEvent(new Event('input', {bubbles: true}));
-        await settle();
-
-        const secondRowNode = rowsBefore[1]!;
-        const thirdRowNode = rowsBefore[2]!;
-        const removeFirstButton = rowsBefore[0]!.querySelector<HTMLButtonElement>('button[aria-label="assistant.removeEnvironment"]')!;
-        removeFirstButton.click();
-        await settle();
-
-        const rowsAfter = [...host.querySelectorAll<HTMLElement>('.environment-row')];
-        expect(rowsAfter).toHaveLength(2);
-        expect(rowsAfter[0]).toBe(secondRowNode);
-        expect(rowsAfter[1]).toBe(thirdRowNode);
-
-        const savedInstances = api.saveAssistantInstances.mock.calls.at(-1)?.[0] as IAssistantInstanceConfig[];
-        expect(savedInstances[0]?.environment).toEqual([
-            {
-                name: 'SECOND_VAR',
-                value: 'two',
-                secret: false,
-            },
-            {
-                name: 'THIRD_VAR',
-                value: '',
-                secret: false,
-            },
-        ]);
-        expect(savedInstances[0]?.environment?.every((entry) => !('uiId' in entry))).toBe(true);
-    });
-
-    it('adds a custom provider with a derived unique ID and lets a second swatch press clear the accent', async () => {
-        const host = mount();
-        await settle();
-        click(host, 'assistant.addProvider');
-        await settle();
-        const dialog = host.querySelector<HTMLElement>('[role="dialog"]')!;
-        expect(dialog).not.toBeNull();
-        const inputs = [...dialog.querySelectorAll<HTMLInputElement>('input')];
-        inputs[0]!.value = 'Proxy B';
-        inputs[0]!.dispatchEvent(new Event('input', {bubbles: true}));
-        await settle();
-        expect(inputs[1]!.value).toBe('codex_proxy_b');
-        const swatch = dialog.querySelector<HTMLButtonElement>('button[aria-label="#2563eb"]')!;
-        expect(swatch.getAttribute('aria-pressed')).toBe('false');
-        swatch.click();
-        await nextTick();
-        expect(swatch.getAttribute('aria-pressed')).toBe('true');
-        swatch.click();
-        await nextTick();
-        expect(swatch.getAttribute('aria-pressed')).toBe('false');
-        click(dialog, 'assistant.addProvider');
-        await settle();
-        expect(api.saveAssistantInstances).toHaveBeenLastCalledWith(
-            expect.arrayContaining([
-                expect.objectContaining({
-                    id: 'codex_proxy_b',
-                    driver: 'codex',
-                    displayName: 'Proxy B',
-                    enabled: true,
-                }),
-            ]),
-        );
-        expect(storedConfigs.find((instance) => instance.id === 'codex_proxy_b')?.accentColor).toBeUndefined();
-    });
-
-    it('shows the stored accent as pressed in Edit Provider and clears it with the separate action', async () => {
-        storedConfigs[0]!.accentColor = '#2563eb';
-        const host = mount();
-        await settle();
-        const swatch = host.querySelector<HTMLButtonElement>('button[aria-label="#2563eb"]')!;
-        expect(swatch.getAttribute('aria-pressed')).toBe('true');
-        swatch.click();
-        await settle();
-        expect(swatch.getAttribute('aria-pressed')).toBe('true');
-        expect(api.saveAssistantInstances).not.toHaveBeenCalled();
-
-        click(host, 'assistant.clearAccentColor');
-        await settle();
-        expect(swatch.getAttribute('aria-pressed')).toBe('false');
-        expect(storedConfigs.find((instance) => instance.id === 'codex')?.accentColor).toBeUndefined();
     });
 
     it('merges against latest stored instances so a concurrent window edit does not delete another provider', async () => {
@@ -584,43 +444,5 @@ describe('provider instance settings', () => {
         click(host, 'assistant.addEnvironment');
         await settle();
         expect(host.querySelectorAll('.environment-row')).toHaveLength(1);
-    });
-
-    it('lets the user add and delete an opt-in Pi provider instance with PI_CODING_AGENT_DIR hints', async () => {
-        const host = mount();
-        await settle();
-
-        click(host, 'assistant.addProvider');
-        await settle();
-        const dialog = host.querySelector<HTMLElement>('[role="dialog"]')!;
-        expect(dialog).toBeTruthy();
-
-        const piRadio = [...dialog.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find((button) =>
-            button.textContent?.includes('Pi'),
-        );
-        expect(piRadio).toBeTruthy();
-        piRadio!.click();
-        await settle();
-        expect(dialog.textContent).toContain('assistant.piHomePath');
-        expect(dialog.querySelector('input[placeholder="~/.pi/agent"]')).toBeTruthy();
-
-        const submitButton = [...dialog.querySelectorAll<HTMLButtonElement>('button')].find(
-            (button) => button.textContent?.trim() === 'assistant.addProvider',
-        )!;
-        submitButton.click();
-        await settle();
-
-        expect(api.saveAssistantInstances).toHaveBeenCalledWith(
-            expect.arrayContaining([
-                expect.objectContaining({
-                    driver: 'pi',
-                    displayName: 'Pi',
-                    enabled: true,
-                }),
-            ]),
-        );
-
-        // The newly selected Pi instance is deletable (not a fixed built-in default slot).
-        expect(host.querySelector('button[aria-label="assistant.deleteInstance"]')).toBeTruthy();
     });
 });

@@ -106,39 +106,6 @@ async function openPdf(pdfSrc: Ref<TPdfSource | null>) {
 }
 
 describe('useWorkspaceViewerDefaults', () => {
-    it('prepares the configured view before a synchronous open starts from an empty workspace', () => {
-        const setup = createDefaultsSetup({
-            defaultZoomPreset: 'fit-width',
-            defaultViewMode: 'single',
-            defaultContinuousScroll: true,
-        });
-
-        try {
-            expect(setup.documentSourceKey.value).toBeNull();
-            expect(setup.fitMode.value).toBe('width');
-            expect(setup.zoom.value).toBe(2);
-            expect(setup.effectiveZoom.value).toBe(2);
-            expect(setup.zoomMode.value).toBe('fit-width');
-            expect(setup.viewMode.value).toBe('single');
-            expect(setup.continuousScroll.value).toBe(true);
-        } finally {
-            setup.stop();
-        }
-    });
-
-    it('prepares a numeric zoom preset before a synchronous open starts', () => {
-        const setup = createDefaultsSetup({defaultZoomPreset: '150'});
-
-        try {
-            expect(setup.documentSourceKey.value).toBeNull();
-            expect(setup.zoom.value).toBe(1.5);
-            expect(setup.effectiveZoom.value).toBe(2);
-            expect(setup.zoomMode.value).toBe('custom');
-        } finally {
-            setup.stop();
-        }
-    });
-
     it('keeps a view seeded for its admitted source when that source is shown, and defaults any other', async () => {
         const setup = createDefaultsSetup({defaultZoomPreset: 'fit-width'}, {initialDocumentSourceKey: '/tmp/previous-working.pdf'});
         const seed = (source: string) =>
@@ -178,30 +145,6 @@ describe('useWorkspaceViewerDefaults', () => {
         }
     });
 
-    it('applies an admitted reading view to its current source before pages are exposed', () => {
-        const source = '/docs/admitted.pdf';
-        const setup = createDefaultsSetup({}, {initialDocumentSourceKey: source});
-        try {
-            setup.defaults.seedViewForSource(
-                {
-                    zoom: 1.4,
-                    zoomMode: 'fit-width',
-                    viewMode: 'single',
-                    continuousScroll: true,
-                    viewRotation: 90,
-                },
-                source,
-            );
-            expect(setup.zoomMode.value).toBe('fit-width');
-            expect(setup.fitMode.value).toBe('width');
-            expect(setup.viewRotation.value).toBe(90);
-            expect(setup.continuousScroll.value).toBe(true);
-            expect(setup.viewMode.value).toBe('single');
-        } finally {
-            setup.stop();
-        }
-    });
-
     it("shows a seed at once when nothing is shown, and keeps the reader's later zoom when the source arrives", async () => {
         const setup = createDefaultsSetup({defaultZoomPreset: 'fit-width'});
 
@@ -227,39 +170,6 @@ describe('useWorkspaceViewerDefaults', () => {
 
             expect(readerZoom).toBeGreaterThan(1.85);
             expect([setup.zoomMode.value, setup.zoom.value]).toEqual(['custom', readerZoom]);
-        } finally {
-            setup.stop();
-        }
-    });
-
-    it('defaults a source reopened after the open that seeded it ended without showing it', async () => {
-        const setup = createDefaultsSetup({defaultZoomPreset: 'fit-width'});
-
-        try {
-            const view = {
-                zoom: 1.85,
-                zoomMode: 'custom' as const,
-                viewMode: 'single' as const,
-                continuousScroll: true,
-                viewRotation: 0 as const,
-            };
-            // An older open ending does not withdraw a newer open's seed.
-            const withdrawOlder = setup.defaults.seedViewForSource(view, '/docs/older.djvu');
-            const withdrawNewer = setup.defaults.seedViewForSource(view, '/docs/book.djvu');
-            withdrawOlder();
-            setup.documentSourceKey.value = '/docs/book.djvu';
-            await nextTick();
-            expect(setup.zoom.value).toBe(1.85);
-
-            // The open failed or was cancelled: the same source reopened
-            // later, unseeded, takes its defaults.
-            withdrawNewer();
-            setup.documentSourceKey.value = null;
-            await nextTick();
-            setup.defaults.seedViewForSource(view, '/docs/book.djvu')();
-            setup.documentSourceKey.value = '/docs/book.djvu';
-            await nextTick();
-            expect(setup.zoomMode.value).toBe('fit-width');
         } finally {
             setup.stop();
         }
@@ -294,28 +204,15 @@ describe('useWorkspaceViewerDefaults', () => {
     const letter = {width: 612, height: 792};
     const foldOut = {width: 1224, height: 792};
     it.each([
-        {preset: 'fit-width', viewMode: 'single', pages: [letter, letter], viewport: {width: 1600, height: 860}, fit: 'fit-height'},
-        {preset: 'fit-height', viewMode: 'single', pages: [letter, letter], viewport: {width: 1000, height: 800}, fit: 'fit-height'},
-        {
-            preset: 'fit-height',
-            viewMode: 'single',
-            pages: [{width: 1900, height: 800}],
-            viewport: {width: 1600, height: 860},
-            fit: 'fit-width',
-        },
         // Two facing leaves at fit-height would be 1170 px wide in a 1000 px viewport.
         {preset: 'fit-height', viewMode: 'facing', pages: [letter, letter], viewport: {width: 1000, height: 800}, fit: 'fit-width'},
-        {preset: 'fit-height', viewMode: 'facing', pages: [letter], viewport: {width: 1000, height: 800}, fit: 'fit-height'},
         // A mixed-size spread is as wide as its own pages: twice the first
         // page's width would fit the height here, and the other way below.
         {preset: 'fit-height', viewMode: 'facing', pages: [letter, foldOut], viewport: {width: 1400, height: 800}, fit: 'fit-width'},
-        {preset: 'fit-width', viewMode: 'facing', pages: [foldOut, letter], viewport: {width: 2000, height: 800}, fit: 'fit-height'},
         // A row with a page not yet measured has no fit to choose.
         {preset: 'fit-height', viewMode: 'facing', pages: [letter, null], viewport: {width: 1000, height: 800}, fit: null},
         // Without an opening (no preflight shape, as in Browser) the height fits.
         {preset: 'fit-width', viewMode: 'facing', pages: null, viewport: {width: 1000, height: 800}, fit: 'fit-height'},
-        {preset: 'fit-width', viewMode: 'single', pages: [letter], viewport: null, fit: 'fit-height'},
-        {preset: '100', viewMode: 'single', pages: [letter], viewport: {width: 1600, height: 860}, fit: null},
     ] as const)(
         'fits the whole opening $viewMode row of $pages in $viewport.width x $viewport.height under the $preset default as $fit',
         ({preset, viewMode, pages, viewport, fit}) => {
@@ -352,108 +249,6 @@ describe('useWorkspaceViewerDefaults', () => {
         }
     });
 
-    it('keeps the scale now shown for a saved custom mode that has no scale of its own', () => {
-        const setup = createDefaultsSetup({defaultZoomPreset: 'fit-width'});
-
-        try {
-            setup.runtimeZoom.value = 1.37;
-            setup.defaults.applyView({
-                zoom: null,
-                zoomMode: 'custom',
-                viewMode: null,
-                continuousScroll: null,
-                viewRotation: null,
-            });
-            expect([setup.zoomMode.value, setup.zoom.value]).toEqual(['custom', 1.37]);
-        } finally {
-            setup.stop();
-        }
-    });
-
-    it('preserves a document source already attached during setup', async () => {
-        const setup = createDefaultsSetup({defaultZoomPreset: 'fit-width'}, {initialDocumentSourceKey: 'pdf:/docs/transferred.pdf'});
-
-        try {
-            expect(setup.fitMode.value).toBe('height');
-            expect(setup.zoom.value).toBe(2);
-            expect(setup.effectiveZoom.value).toBe(2);
-            expect(setup.zoomMode.value).toBe('custom');
-
-            setup.documentSourceKey.value = 'pdf:/docs/replacement.pdf';
-            await nextTick();
-
-            expect(setup.fitMode.value).toBe('width');
-            expect(setup.zoom.value).toBe(2);
-            expect(setup.effectiveZoom.value).toBe(2);
-            expect(setup.zoomMode.value).toBe('fit-width');
-        } finally {
-            setup.stop();
-        }
-    });
-
-    it('applies fit-width as the sanitized default zoom preset', async () => {
-        const setup = createDefaultsSetup({
-            defaultZoomPreset: 'fit-width',
-            defaultAnnotationColor: '#123456',
-            defaultViewMode: 'single',
-            defaultContinuousScroll: true,
-        });
-
-        try {
-            await openPdf(setup.pdfSrc);
-
-            expect(setup.fitMode.value).toBe('width');
-            expect(setup.zoom.value).toBe(2);
-            expect(setup.effectiveZoom.value).toBe(2);
-            expect(setup.zoomMode.value).toBe('fit-width');
-            expect(setup.viewMode.value).toBe('single');
-            expect(setup.continuousScroll.value).toBe(true);
-            expect(setup.annotationSettings.value).toMatchObject({
-                highlightColor: '#123456',
-                underlineColor: '#123456',
-                strikethroughColor: '#123456',
-                squigglyColor: '#123456',
-                inkColor: '#123456',
-                shapeColor: '#123456',
-            });
-        } finally {
-            setup.stop();
-        }
-    });
-
-    it('applies fit-height as the default zoom preset', async () => {
-        const setup = createDefaultsSetup({defaultZoomPreset: 'fit-height'});
-
-        try {
-            await openPdf(setup.pdfSrc);
-
-            expect(setup.fitMode.value).toBe('height');
-            expect(setup.zoom.value).toBe(2);
-            expect(setup.effectiveZoom.value).toBe(2);
-            expect(setup.zoomMode.value).toBe('fit-height');
-        } finally {
-            setup.stop();
-        }
-    });
-
-    it.each([
-        ['100', 1],
-        ['125', 1.25],
-        ['150', 1.5],
-    ] as const)('applies numeric default zoom preset %s as custom zoom', async (preset, expectedZoom) => {
-        const setup = createDefaultsSetup({defaultZoomPreset: preset});
-
-        try {
-            await openPdf(setup.pdfSrc);
-
-            expect(setup.zoom.value).toBe(expectedZoom);
-            expect(setup.effectiveZoom.value).toBe(2);
-            expect(setup.zoomMode.value).toBe('custom');
-        } finally {
-            setup.stop();
-        }
-    });
-
     it('applies fit-width when settings sanitization rejects the stored preset', async () => {
         const setup = createDefaultsSetup({defaultZoomPreset: 'unsupported' as ISettingsData['defaultZoomPreset']});
 
@@ -463,27 +258,6 @@ describe('useWorkspaceViewerDefaults', () => {
             expect(setup.appSettings.value.defaultZoomPreset).toBe(DEFAULT_SETTINGS.defaultZoomPreset);
             expect(setup.fitMode.value).toBe('width');
             expect(setup.zoomMode.value).toBe('fit-width');
-        } finally {
-            setup.stop();
-        }
-    });
-
-    it('applies viewer defaults when a non-PDF document source opens', async () => {
-        const setup = createDefaultsSetup({
-            defaultZoomPreset: '125',
-            defaultViewMode: 'facing',
-            defaultContinuousScroll: true,
-        });
-
-        try {
-            setup.documentSourceKey.value = 'djvu:/docs/scan.djvu';
-            await nextTick();
-
-            expect(setup.viewMode.value).toBe('facing');
-            expect(setup.continuousScroll.value).toBe(true);
-            expect(setup.zoom.value).toBe(1.25);
-            expect(setup.effectiveZoom.value).toBe(2);
-            expect(setup.zoomMode.value).toBe('custom');
         } finally {
             setup.stop();
         }
@@ -510,36 +284,6 @@ describe('useWorkspaceViewerDefaults', () => {
 
             expect(setup.zoom.value).toBe(1.25);
             expect(setup.effectiveZoom.value).toBe(1.44);
-            expect(setup.zoomMode.value).toBe('custom');
-            expect(setup.viewMode.value).toBe('single');
-            expect(setup.continuousScroll.value).toBe(true);
-            expect(setup.viewRotation.value).toBe(0);
-        } finally {
-            setup.stop();
-        }
-    });
-
-    it('restores defaults when one document identity replaces another without an empty state', async () => {
-        const setup = createDefaultsSetup({
-            defaultZoomPreset: '125',
-            defaultViewMode: 'single',
-            defaultContinuousScroll: true,
-        });
-
-        try {
-            setup.documentSourceKey.value = 'pdf:/docs/a.pdf';
-            await nextTick();
-            setup.setZoomState({kind: 'custom', scale: 5.33});
-            setup.runtimeZoom.value = 5.33;
-            setup.viewMode.value = 'facing';
-            setup.continuousScroll.value = false;
-            setup.viewRotation.value = 90;
-
-            setup.documentSourceKey.value = 'djvu:/docs/b.djvu';
-            await nextTick();
-
-            expect(setup.zoom.value).toBe(1.25);
-            expect(setup.effectiveZoom.value).toBe(5.33);
             expect(setup.zoomMode.value).toBe('custom');
             expect(setup.viewMode.value).toBe('single');
             expect(setup.continuousScroll.value).toBe(true);

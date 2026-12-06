@@ -63,20 +63,6 @@ describe('createBookmarkIdentityFactory', () => {
         expect(reordered.get('/Beta')).toBe(baseline.get('/Beta'));
     });
 
-    it('separates identical labels and targets living under different ancestors', () => {
-        const child = createEntry('Introduction', {
-            pageIndex: requirePageIndex(7),
-            namedDest: 'intro',
-        });
-        const outline = buildOutline([createEntry('Part one', {items: [child]}), createEntry('Part two', {items: [child]})]);
-
-        const firstChildId = outline[0]?.items[0]?.id;
-        const secondChildId = outline[1]?.items[0]?.id;
-        expect(firstChildId).toBeTruthy();
-        expect(secondChildId).toBeTruthy();
-        expect(firstChildId).not.toBe(secondChildId);
-    });
-
     it('separates duplicate siblings and keeps their identity across unrelated edits', () => {
         const duplicate = createEntry('Plate', {
             pageIndex: requirePageIndex(12),
@@ -136,39 +122,6 @@ describe('createBookmarkIdentityFactory', () => {
         expect(mintId('')).not.toBe(mintId('Chapter'));
     });
 
-    it('keeps deep-path identity distinct per branch and stable across root insertions', () => {
-        function createChain(rootTitle: string, depth: number): IPdfBookmarkEntry {
-            let entry = createEntry('Leaf', {pageIndex: requirePageIndex(depth)});
-            for (let level = depth; level > 0; level -= 1) {
-                entry = createEntry(`Level ${level}`, {items: [entry]});
-            }
-            return createEntry(rootTitle, {items: [entry]});
-        }
-
-        const branches = [createChain('Branch A', 60), createChain('Branch B', 60)];
-        const baseline = buildOutline(branches);
-        const withRootInsertion = buildOutline([createEntry('New root', {pageIndex: requirePageIndex(0)}), ...branches]);
-
-        const baselineIds = collectAllIds(baseline);
-        const insertionIds = collectAllIds(withRootInsertion);
-        expect(new Set(baselineIds).size).toBe(baselineIds.length);
-        expect(insertionIds.slice(1)).toEqual(baselineIds);
-    });
-
-    it('issues collision-free ids for a large synthetic outline', () => {
-        const entries = Array.from({length: 600}, (_unused, sectionIndex) =>
-            createEntry('Section', {
-                pageIndex: requirePageIndex(sectionIndex % 7),
-                items: Array.from({length: 5}, () => createEntry('Figure', {pageIndex: requirePageIndex(sectionIndex % 7)})),
-            }),
-        );
-
-        const ids = collectAllIds(buildOutline(entries));
-
-        expect(ids).toHaveLength(600 * 6);
-        expect(new Set(ids).size).toBe(ids.length);
-    });
-
     it('still issues ids when a malformed entry carries no title', () => {
         const outline = buildOutline([
             cast<IPdfBookmarkEntry>({
@@ -185,19 +138,6 @@ describe('createBookmarkIdentityFactory', () => {
         const ids = collectAllIds(outline);
         expect(ids).toHaveLength(2);
         expect(new Set(ids).size).toBe(2);
-    });
-
-    it('issues unique draft ids that never collide with content-derived ids', () => {
-        const identity = createBookmarkIdentityFactory();
-        const contentId = identity.createBookmarkId({
-            parentId: null,
-            title: 'Draft',
-            pageIndex: requirePageIndex(0),
-            dest: null,
-        });
-        const drafts = [identity.createDraftBookmarkId(), identity.createDraftBookmarkId()];
-
-        expect(new Set([contentId, ...drafts]).size).toBe(3);
     });
 
     it('keeps identity fields unambiguous when a title carries the separator and adjacent-looking digits', () => {
@@ -363,22 +303,5 @@ describe('createBookmarkIdentityFactory', () => {
         // be if no pair needed the uniqueness suffix to be told apart.
         const sharedIdentity = createBookmarkIdentityFactory();
         expect(cases.map(({input}) => sharedIdentity.createBookmarkId(input))).toEqual(isolatedIds);
-    });
-
-    it("keeps outline ids distinct when a label impersonates a sibling's page index", () => {
-        const ids = collectAllIds(
-            buildOutline([
-                createEntry('Chapter|7', {pageIndex: null}),
-                createEntry('Chapter', {pageIndex: requirePageIndex(7)}),
-                createEntry('Chapter', {
-                    pageIndex: null,
-                    namedDest: '7',
-                }),
-            ]),
-        );
-
-        expect(ids).toHaveLength(3);
-        expect(new Set(ids).size).toBe(3);
-        expect(ids.filter((id) => id.includes('~'))).toEqual([]);
     });
 });

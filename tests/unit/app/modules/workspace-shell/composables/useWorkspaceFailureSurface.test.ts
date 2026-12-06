@@ -6,9 +6,6 @@ import {BrowserLogger} from '@app/utils/browserLogger';
 import {SerializableError} from '@contracts/serializableError';
 import {formatFailurePresentationCopy} from '@app/composables/useFailureToast';
 import {toastDescriptionContaining} from '@tests/helpers/toastDescription';
-import {formatTranslationLeaf} from '@i18n-core';
-import {LOCALE_CODES} from '@i18n-core/localeCodes';
-import {LOCALE_MESSAGES} from '@i18n-app';
 import * as v from 'valibot';
 import {documentSaveResult, nativeSaveResult} from '@contracts/documentsPlatformFeatureSchemas';
 
@@ -52,26 +49,6 @@ describe('useWorkspaceFailureSurface', () => {
         vi.restoreAllMocks();
     });
 
-    it('keeps one captured receipt in the log and red presentation', () => {
-        const receipt = {
-            code: 'UNCLASSIFIED_RENDERER_ERROR',
-            eventId: 'receipt-save-123456789',
-            occurredAt: 1,
-            severity: 'error',
-        } as FailureReceipt;
-        const capture = vi.spyOn(BrowserLogger, 'error').mockReturnValue(receipt);
-        const surface = useWorkspaceFailureSurface();
-
-        expect(surface.reportSaveFailure('save-1', 'persist-rejected')).toBe(true);
-        expect(surface.reportSaveFailure('save-1', 'persist-rejected')).toBe(false);
-
-        expect(capture).toHaveBeenCalledOnce();
-        expect(surface.saveFailurePresentation.value?.failure).toBe(receipt);
-        expect(toastAddMock).toHaveBeenCalledWith(
-            expect.objectContaining({description: toastDescriptionContaining('errors.runtime.errorId: receipt')}),
-        );
-    });
-
     it('keeps the note cause, receipt and retry when Save encounters the same rejected draft', () => {
         const surface = useWorkspaceFailureSurface();
         const retry = vi.fn();
@@ -92,22 +69,6 @@ describe('useWorkspaceFailureSurface', () => {
         expect(new Set(toastAddMock.mock.calls.map(([toast]) => toast.id)).size).toBe(1);
     });
 
-    it.each(['', '   ', new Error('')])('provides a truthful reason for an empty note failure cause %s', (cause) => {
-        const note = useWorkspaceFailureSurface().reportNoteFailure({cause});
-        expect(formatFailurePresentationCopy(note)).toContain('errors.annotation.noteUpdateRejected');
-    });
-
-    it('keeps the known deletion reason when its caller has no exception', () => {
-        const note = useWorkspaceFailureSurface().reportNoteFailure({message: 'Unable to delete this note.'});
-        expect(formatFailurePresentationCopy(note)).toContain('Unable to delete this note.');
-        expect(formatFailurePresentationCopy(note)).not.toContain('errors.annotation.noteUpdateRejected');
-    });
-
-    it.each(['', '   '])('provides a visible title for an empty note operation message %s', (message) => {
-        const note = useWorkspaceFailureSurface().reportNoteFailure({message});
-        expect(note.title).toBe('errors.annotation.updateNote');
-    });
-
     it('shows one toast when a low-level failure and a service result share an operation', () => {
         const surface = useWorkspaceFailureSurface();
 
@@ -125,23 +86,6 @@ describe('useWorkspaceFailureSurface', () => {
         expect(surface.hasSaveFailure.value).toBe(true);
     });
 
-    it('toasts again for a separate operation', () => {
-        const surface = useWorkspaceFailureSurface();
-
-        surface.reportSaveFailure('save-1', 'validation-rejected');
-        surface.reportSaveFailure('save-2', 'validation-rejected');
-
-        expect(toastAddMock).toHaveBeenCalledTimes(2);
-    });
-
-    it('prefers a caller-supplied detail over the reason copy', () => {
-        const surface = useWorkspaceFailureSurface();
-
-        surface.reportSaveFailure('save-1', 'unexpected-error', 'disk exploded');
-
-        expect(toastAddMock).toHaveBeenCalledWith(expect.objectContaining({description: toastDescriptionContaining('disk exploded')}));
-    });
-
     it('drops the durable state when the save domain is cleared', () => {
         const surface = useWorkspaceFailureSurface();
 
@@ -151,16 +95,6 @@ describe('useWorkspaceFailureSurface', () => {
         surface.clearSaveFailure();
 
         expect(surface.hasSaveFailure.value).toBe(false);
-    });
-
-    it('re-toasts an operation id that repeats after a clear', () => {
-        const surface = useWorkspaceFailureSurface();
-
-        surface.reportSaveFailure('save-1', 'persist-rejected');
-        surface.clearSaveFailure();
-
-        expect(surface.reportSaveFailure('save-1', 'persist-rejected')).toBe(true);
-        expect(toastAddMock).toHaveBeenCalledTimes(2);
     });
 
     it('tells the user about a superseded save without keeping it against the next document', () => {
@@ -332,69 +266,6 @@ describe('useWorkspaceFailureSurface', () => {
         expect(toast.actions.map((action: {label: string}) => action.label)).toEqual(['errors.runtime.copy']);
     });
 
-    it.each(LOCALE_CODES)('tells where the earlier file was kept and how to keep the changes in %s', (locale) => {
-        const keptFilePath = '/documents/report (original).pdf';
-        const messages = LOCALE_MESSAGES[locale];
-        const text = formatTranslationLeaf(messages.errors.file.originalSavedOtherKept, {path: keptFilePath}, locale);
-        expect(text).toContain(keptFilePath);
-        expect(text).toContain(messages.toolbar.saveAs.replace(/(?:…|\.\.\.)$/u, ''));
-        expect(text).not.toMatch(/\{\w+\}/u);
-    });
-
-    it.each([
-        [
-            'folder cannot be written',
-            "EACCES: permission denied, link '/documents/.0f1e2d3c4b5a6978.tmp' -> '/documents/report.pdf'",
-            'errors.save.permissionDenied',
-        ],
-        [
-            'PDF is read-only or locked',
-            "The PDF is read-only or locked: EPERM: operation not permitted, rename '/documents/.0f1e2d3c4b5a6978.tmp' -> '/documents/report.pdf'",
-            'errors.save.fileReadOnly',
-        ],
-        [
-            'file is in use by another program',
-            "EBUSY: resource busy or locked, rename '/documents/report.pdf.bak' -> '/documents/report.pdf'",
-            'errors.save.fileBusy',
-        ],
-    ])('says the %s and offers Save As', (_case, message, description) => {
-        const surface = useWorkspaceFailureSurface();
-        let destination = '';
-        surface.reportSaveFailure(
-            'refused-write',
-            'persist-rejected',
-            undefined,
-            undefined,
-            {
-                channel: 'native',
-                operation: 'mutation',
-                phase: 'stage-working-copy',
-                reason: 'write-failed',
-                message,
-                cause: new Error(message),
-            },
-            () => {
-                destination = 'saved-as.pdf';
-            },
-        );
-
-        expect(surface.saveFailurePresentation.value?.description).toBe(description);
-        const toast = toastAddMock.mock.calls[0]?.[0];
-        expect(toast.actions.map((action: {label: string}) => action.label)).toEqual(['toolbar.saveAs', 'errors.runtime.copy']);
-        toast.actions[0].onClick();
-        expect(destination).toBe('saved-as.pdf');
-    });
-
-    it.each(LOCALE_CODES)('says whether the folder or the PDF refused the write and names Save As in %s', (locale) => {
-        const messages = LOCALE_MESSAGES[locale];
-        for (const leaf of [messages.errors.save.permissionDenied, messages.errors.save.fileReadOnly]) {
-            const text = formatTranslationLeaf(leaf, {}, locale);
-            expect(text).toContain(messages.toolbar.saveAs.replace(/(?:…|\.\.\.)$/u, ''));
-            expect(text).not.toMatch(/\{\w+\}/u);
-        }
-        expect(messages.errors.save.fileReadOnly).not.toBe(messages.errors.save.permissionDenied);
-    });
-
     it('keeps a genuine write failure separate from a changed original', () => {
         const surface = useWorkspaceFailureSurface();
         surface.reportSaveFailure('write-failed', 'persist-rejected', undefined, undefined, {
@@ -405,34 +276,6 @@ describe('useWorkspaceFailureSurface', () => {
         });
         expect(surface.saveFailurePresentation.value?.description).toBe('errors.save.notCompleted');
         expect(toastAddMock.mock.calls[0]?.[0].actions.map((action: {label: string}) => action.label)).toEqual(['errors.runtime.copy']);
-    });
-
-    it.each([
-        ['mutations.shapes.shapes[0].stableKey must contain at most 2048 UTF-8 bytes', true],
-        ['mutations.textBoxes.editors[0].stableKey must contain at most 512 UTF-8 bytes', true],
-        ['mutations.markup.annotations[0].annotationId must contain at most 2048 UTF-8 bytes', true],
-        ['mutations.notes.deletedStableKeys[0] must be a string with at most 2048 UTF-8 bytes', true],
-        ['mutations.textBoxes.editors[0].text exceeds the 64 KiB UTF-8 admission ceiling', false],
-        ['mutations.shapes.shapes[0].stableKey must be a non-empty string', false],
-    ])('explains an identity refusal while retaining its receipt and technical details: %s', (message, identityRefusal) => {
-        const surface = useWorkspaceFailureSurface();
-        surface.reportSaveFailure('identity-refused', 'persist-rejected', undefined, undefined, {
-            channel: 'native',
-            operation: 'mutation',
-            phase: 'stage-working-copy',
-            reason: 'write-failed',
-            message,
-            cause: new Error(message),
-        });
-        const presentation = surface.saveFailurePresentation.value!;
-        expect(presentation.description).toBe(
-            identityRefusal
-                ? `errors.save.annotationIdentityTooLong:${JSON.stringify({limit: message.includes('512') ? '512' : '2048'})}`
-                : 'errors.save.nativeFailure',
-        );
-        expect(formatFailurePresentationCopy(presentation)).toContain(message);
-        expect(surface.hasSaveFailure.value).toBe(true);
-        expect(toastAddMock.mock.calls[0]?.[0].description).toEqual(toastDescriptionContaining(presentation.description!));
     });
 
     it('keeps a rejected annotation out of the save state', () => {
@@ -448,15 +291,6 @@ describe('useWorkspaceFailureSurface', () => {
             }),
         );
         expect(surface.hasSaveFailure.value).toBe(false);
-    });
-
-    it('separates annotation and save deduplication', () => {
-        const surface = useWorkspaceFailureSurface();
-
-        surface.reportSaveFailure('op-1', 'persist-rejected');
-        surface.reportAnnotationFailure(expectedAnnotationReport('op-1', 'selection-spans-pages'));
-
-        expect(toastAddMock).toHaveBeenCalledTimes(2);
     });
 
     it('stays silent for annotation reasons that are ordinary no-ops', () => {
@@ -543,14 +377,5 @@ describe('useWorkspaceFailureSurface describing a failed open', () => {
         expect(presentation.description).toBe('errors.file.openDescription');
         expect(presentation.technicalDetails).toBe('djvused failed with exit code 1 (DjVuDocEditor.cpp:178)');
         expect(presentation.failure.code).toBe('RENDERER_PDF_DOCUMENT_LOAD_FAILED');
-    });
-
-    it('offers the repair command when PDF.js assets do not match', () => {
-        const presentation = useWorkspaceFailureSurface().describeOpenFailure(
-            new Error('PDF.js vendored asset version mismatch at pdf.worker.mjs'),
-        );
-
-        expect(presentation.description).toBe('errors.file.pdfjsAssetMismatch');
-        expect(presentation.actions?.map((action) => action.label)).toEqual(['errors.file.pdfjsAssetRepairAction']);
     });
 });

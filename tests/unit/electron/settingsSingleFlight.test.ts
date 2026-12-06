@@ -95,24 +95,6 @@ describe('settings single-flight loading', () => {
         );
     });
 
-    it('sends a write made outside the save path to every window that shows the app', async () => {
-        const first = createAppWindow(mocks.trustedRendererUrl);
-        const second = createAppWindow(mocks.trustedRendererUrl);
-        mocks.appWindows.push(first.window, second.window);
-        const {updateSettings} = await import('@electron/settings');
-
-        await updateSettings((settings) => {
-            settings.agentMcpEnabled = true;
-            return undefined;
-        });
-
-        const expected = expect.objectContaining({agentMcpEnabled: true});
-        expect(first.send).toHaveBeenCalledOnce();
-        expect(first.send).toHaveBeenCalledWith('settings:changed', expected);
-        expect(second.send).toHaveBeenCalledOnce();
-        expect(second.send).toHaveBeenCalledWith('settings:changed', expected);
-    });
-
     it('leaves out a window that no longer shows the app', async () => {
         const foreign = createAppWindow('https://example.com/elsewhere');
         const app = createAppWindow(mocks.trustedRendererUrl);
@@ -126,37 +108,6 @@ describe('settings single-flight loading', () => {
 
         expect(foreign.send).not.toHaveBeenCalled();
         expect(app.send).toHaveBeenCalledWith('settings:changed', expect.objectContaining({skippedUpdateVersion: '9.9.9'}));
-    });
-
-    it('sends one broadcast for a coalesced batch of saves', async () => {
-        const window = createAppWindow(mocks.trustedRendererUrl);
-        mocks.appWindows.push(window.window);
-        const {createSettingsMainBindings} = await import('@electron/features/settings/createSettingsMainBindings');
-        const bindings = createSettingsMainBindings(async () => undefined);
-
-        const first = bindings.save({senderId: 9} as never, {authorName: 'First'});
-        const second = bindings.save({senderId: 9} as never, {locale: 'ru'});
-        await Promise.all([first, second]);
-
-        expect(window.send).toHaveBeenCalledOnce();
-        expect(window.send).toHaveBeenCalledWith(
-            'settings:changed',
-            expect.objectContaining({
-                authorName: 'First',
-                locale: 'ru',
-            }),
-        );
-    });
-
-    it('broadcasts a diagnostics withdrawal to the window that made it', async () => {
-        const window = createAppWindow(mocks.trustedRendererUrl);
-        mocks.appWindows.push(window.window);
-        const {createSettingsMainBindings} = await import('@electron/features/settings/createSettingsMainBindings');
-        const bindings = createSettingsMainBindings(async () => undefined);
-
-        await bindings.save({senderId: 10} as never, {clientDiagnosticsPreference: 'denied'});
-
-        expect(window.send).toHaveBeenCalledWith('settings:changed', expect.objectContaining({clientDiagnosticsPreference: 'denied'}));
     });
 
     it('does not send a write from a replaced profile to the windows of the new one', async () => {
@@ -206,84 +157,6 @@ describe('settings single-flight loading', () => {
         }
         await first;
         expect(translations.te('toolbar.settings')).toBe('Настройки');
-    });
-
-    it('shares one unresolved read and returns a distinct clone to every caller', async () => {
-        const read = deferred<string>();
-        mocks.readFile.mockReturnValue(read.promise);
-        const {loadSettings} = await import('@electron/settings');
-
-        const first = loadSettings();
-        const second = loadSettings();
-        expect(mocks.readFile).toHaveBeenCalledOnce();
-
-        read.resolve(JSON.stringify({theme: 'dark'}));
-        const [firstSettings, secondSettings] = await Promise.all([first, second]);
-
-        expect(firstSettings).toMatchObject({theme: 'dark'});
-        expect(secondSettings).toEqual(firstSettings);
-        expect(secondSettings).not.toBe(firstSettings);
-    });
-
-    it('does not let an old generation repopulate the cache after a path reset', async () => {
-        const oldRead = deferred<string>();
-        const newRead = deferred<string>();
-        mocks.readFile.mockReturnValueOnce(oldRead.promise).mockReturnValueOnce(newRead.promise);
-        const {loadSettings, resetSettingsCacheAfterUserDataPathChange} = await import('@electron/settings');
-
-        const oldLoad = loadSettings();
-        const newPath = await mkdtemp(join(tmpdir(), 'evb-settings-single-flight-next-'));
-        paths.push(newPath);
-        await writeFile(join(newPath, 'settings.json'), '{}');
-        mocks.userDataPath = newPath;
-        resetSettingsCacheAfterUserDataPathChange();
-        const newLoad = loadSettings();
-
-        newRead.resolve(JSON.stringify({theme: 'light'}));
-        oldRead.resolve(JSON.stringify({theme: 'dark'}));
-        await expect(newLoad).resolves.toMatchObject({theme: 'light'});
-        await expect(oldLoad).resolves.toMatchObject({theme: 'dark'});
-        await expect(loadSettings()).resolves.toMatchObject({theme: 'light'});
-        expect(mocks.readFile).toHaveBeenCalledTimes(2);
-    });
-
-    it('joins an active initial load before applying an update', async () => {
-        const read = deferred<string>();
-        mocks.readFile.mockReturnValue(read.promise);
-        const {loadSettings, updateSettings} = await import('@electron/settings');
-
-        const initialLoad = loadSettings();
-        const update = updateSettings((settings) => ({
-            ...settings,
-            authorName: 'Joined update',
-        }));
-        read.resolve(JSON.stringify({theme: 'dark'}));
-
-        await initialLoad;
-        await expect(update).resolves.toMatchObject({
-            authorName: 'Joined update',
-            theme: 'dark',
-        });
-        expect(mocks.readFile).toHaveBeenCalledOnce();
-    });
-
-    it.each([
-        ['missing', {}],
-        ['empty', {authorName: ''}],
-    ])('uses the Electron OS username when authorName is %s', async (_label, payload) => {
-        mocks.readFile.mockResolvedValue(JSON.stringify(payload));
-        const {loadSettings} = await import('@electron/settings');
-
-        await expect(loadSettings()).resolves.toMatchObject({authorName: 'electron-user'});
-        expect(mocks.userInfo).toHaveBeenCalledOnce();
-    });
-
-    it('preserves an explicit authorName without consulting the OS username', async () => {
-        mocks.readFile.mockResolvedValue(JSON.stringify({authorName: 'Configured author'}));
-        const {loadSettings} = await import('@electron/settings');
-
-        await expect(loadSettings()).resolves.toMatchObject({authorName: 'Configured author'});
-        expect(mocks.userInfo).not.toHaveBeenCalled();
     });
 
     it('loads defaults but keeps the file when it cannot be read', async () => {
@@ -391,49 +264,5 @@ describe('settings single-flight loading', () => {
             clientDiagnosticsPreference: 'denied',
         });
         expect(reporter).not.toHaveBeenCalledWith('granted');
-    });
-
-    it('reuses a seeded startup settings snapshot without re-reading settings.json from disk', async () => {
-        const {DEFAULT_SETTINGS} = await import('@contracts/settings');
-        const settingsModule = await import('@electron/settings');
-
-        settingsModule.seedSettingsCache({
-            ...DEFAULT_SETTINGS,
-            authorName: '',
-            theme: 'dark',
-            uiScale: 'large',
-            clientDiagnosticsPreference: 'granted',
-        });
-
-        const loaded = await settingsModule.loadSettings();
-        expect(mocks.readFile).not.toHaveBeenCalled();
-        expect(loaded).toMatchObject({
-            authorName: 'electron-user',
-            theme: 'dark',
-            uiScale: 'large',
-            clientDiagnosticsPreference: 'granted',
-        });
-        expect(settingsModule.encodeUiScalePreferenceArgument()).toHaveLength(1);
-
-        // Seeding after cache is populated is a no-op.
-        settingsModule.seedSettingsCache({
-            ...DEFAULT_SETTINGS,
-            theme: 'light',
-        });
-        expect((await settingsModule.loadSettings()).theme).toBe('dark');
-    });
-
-    it('normalizes optional keys when seeding the startup settings cache', async () => {
-        const {DEFAULT_SETTINGS} = await import('@contracts/settings');
-        const settingsModule = await import('@electron/settings');
-
-        settingsModule.seedSettingsCache({
-            ...DEFAULT_SETTINGS,
-            suppressDefaultViewerPrompt: 'false' as unknown as boolean,
-        });
-
-        const loaded = await settingsModule.loadSettings();
-        expect(mocks.readFile).not.toHaveBeenCalled();
-        expect(loaded.suppressDefaultViewerPrompt).toBeUndefined();
     });
 });

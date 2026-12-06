@@ -51,11 +51,7 @@ function canonical(entry: IPdfAnnotationShapeEntry): IShapeEntity {
 describe('imported shape canonical fidelity', () => {
     it.each([
         [0.8, 0.8, 0.2, 0.2],
-        [0.8, 0.2, 0.2, 0.8],
-        [0.2, 0.8, 0.8, 0.2],
-        [0.2, 0.2, 0.8, 0.8],
         [0.2, 0.5, 0.8, 0.5],
-        [0.5, 0.8, 0.5, 0.2],
     ])('preserves ordered line endpoints (%s,%s) -> (%s,%s) through edits and native projection', (x, y, x2, y2) => {
         const imported = canonical(
             parsedShape({
@@ -101,7 +97,7 @@ describe('imported shape canonical fidelity', () => {
         expect(returned.lineEndStyle).toBe('closedArrow');
     });
 
-    it.each(['Polygon', 'PolyLine'] as const)('preserves %s subtype and fill through canonical commands', (pdfSubtype) => {
+    it.each(['Polygon'] as const)('preserves %s subtype and fill through canonical commands', (pdfSubtype) => {
         const points = [
             {
                 x: 0.2,

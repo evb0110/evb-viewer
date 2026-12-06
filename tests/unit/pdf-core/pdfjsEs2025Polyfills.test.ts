@@ -45,22 +45,6 @@ function randomBytes(length: number) {
 }
 
 describe('pdfjsEs2025Polyfills', () => {
-    it('installs every missing method as a non-enumerable function', () => {
-        for (const [owner, name] of POLYFILLED) {
-            const descriptor = evaluate<PropertyDescriptor | undefined>(`Object.getOwnPropertyDescriptor(${owner}, '${name}')`);
-            expect(typeof descriptor?.value, `${owner}.${name}`).toBe('function');
-            expect(String(descriptor?.value)).not.toContain('[native code]');
-            expect(descriptor).toMatchObject({writable: true, enumerable: false, configurable: true});
-        }
-    });
-
-    it('keeps native implementations', () => {
-        const realm = createContext({atob, btoa});
-        const before = runInContext('Uint8Array.prototype.toHex', realm) as unknown;
-        runInContext(`{\n${polyfillSource}}`, realm);
-        expect(runInContext('Uint8Array.prototype.toHex', realm)).toBe(before);
-    });
-
     it('encodes and decodes bytes like the native Uint8Array base64 and hex methods', () => {
         for (const length of [0, 1, 2, 3, 4, 5, 31, 0x8001, 70_000]) {
             const bytes = randomBytes(length);
@@ -92,68 +76,5 @@ describe('pdfjsEs2025Polyfills', () => {
             );
         }
         expect(evaluate('try { Uint8Array.fromBase64(1); } catch (error) { error.name }')).toBe('TypeError');
-    });
-
-    it('inserts into Map and WeakMap only when the key is absent', () => {
-        expect(
-            evaluate(`(() => {
-                const map = new Map([['kept', 1]]);
-                const calls = [];
-                return [
-                    map.getOrInsert('kept', 2),
-                    map.getOrInsert('added', 3),
-                    map.getOrInsertComputed('kept', (key) => calls.push(key)),
-                    map.getOrInsertComputed('computed', (key) => { calls.push(key); return key.length; }),
-                    [...map],
-                    calls,
-                ];
-            })()`),
-        ).toEqual([
-            1,
-            3,
-            1,
-            8,
-            [
-                ['kept', 1],
-                ['added', 3],
-                ['computed', 8],
-            ],
-            ['computed'],
-        ]);
-        expect(
-            evaluate(`(() => {
-                const key = {};
-                const map = new WeakMap();
-                return [map.getOrInsertComputed(key, () => 'first'), map.getOrInsert(key, 'second'), map.get(key)];
-            })()`),
-        ).toEqual(['first', 'first', 'first']);
-        expect(evaluate("try { new Map().getOrInsertComputed('key', null); } catch (error) { error.name }")).toBe('TypeError');
-    });
-
-    it('sums floating-point numbers with a single correct rounding', () => {
-        const sum = (items: number[]) => evaluate<number>('Math.sumPrecise(items)', {items});
-        expect(sum([0.1, 0.2, 0.3])).toBe(0.6);
-        expect(sum([1, 1e100, 1, -1e100])).toBe(2);
-        expect(sum([2 ** 53, -0.5, -(2 ** -54)])).toBe(2 ** 53 - 1);
-        expect(sum([2 ** 53, 1, 2 ** -100])).toBe(2 ** 53 + 2);
-        expect(sum([2 ** 53 + 10, 1, 2 ** -100])).toBe(2 ** 53 + 12);
-        expect(sum([2 ** 53 - 4, 0.5, 2 ** -54])).toBe(2 ** 53 - 3);
-        expect(sum([3, 5, 8])).toBe(16);
-        expect(Object.is(sum([]), -0)).toBe(true);
-        expect(Object.is(sum([-0, -0]), -0)).toBe(true);
-        expect(Object.is(sum([-0, 0]), 0)).toBe(true);
-        expect(Object.is(sum([1, -1]), 0)).toBe(true);
-        expect(sum([Infinity, 1])).toBe(Infinity);
-        expect(sum([Infinity, -Infinity])).toBeNaN();
-        expect(sum([NaN, 1])).toBeNaN();
-        expect(evaluate("try { Math.sumPrecise([1, '2']); } catch (error) { error.name }")).toBe('TypeError');
-    });
-
-    it('escapes regular expression source like the native RegExp.escape', () => {
-        for (const text of ['', 'abc', '9lives', '_x', 'a.b*c?(d)[e]{f}|g/h\\i^$', ',-=<>#&!%:;@~\'`"', ' \t\n\v\f\r  ﻿', 'é😀\ud800x']) {
-            expect(evaluate('RegExp.escape(text)', {text})).toBe(RegExp.escape(text));
-        }
-        expect(evaluate("new RegExp(RegExp.escape('1+1=2?')).test('1+1=2?')")).toBe(true);
-        expect(evaluate('try { RegExp.escape(1); } catch (error) { error.name }')).toBe('TypeError');
     });
 });

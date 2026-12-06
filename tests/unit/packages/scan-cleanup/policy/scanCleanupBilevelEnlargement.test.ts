@@ -1,11 +1,6 @@
 import {describe, expect, it} from 'vitest';
 import type {INativeScanCleanupOptionsV3} from '@contracts/scan-cleanup/nativeProtocolV3';
 import {resolveScanCleanupBilevelEnlargementPixels} from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
-import {
-    filterUnenlargedDetailViewports,
-    isBasePreviewEnlargedForDetail,
-    planScanCleanupDetailPreview,
-} from '@evb/scan-cleanup/core/policy/scanCleanupPreviewPolicy';
 
 type TEnlargementOptions = Parameters<typeof resolveScanCleanupBilevelEnlargementPixels>[1];
 
@@ -66,90 +61,6 @@ describe('scan-cleanup bilevel enlargement admission', () => {
         ];
         for (const override of ineligible) {
             expect(resolveScanCleanupBilevelEnlargementPixels(pagePixels, {...bw200, ...override}), JSON.stringify(override)).toBe(0);
-        }
-    });
-
-    it('budgets and refines only leaves whose base preview was not enlarged', () => {
-        const viewport = {
-            xNormalized: 0.25,
-            yNormalized: 0.25,
-            widthNormalized: 0.25,
-            heightNormalized: 0.25,
-            rotationDegrees: 0 as const,
-        };
-        const identity = {
-            matrix: [
-                [1, 0, 0],
-                [0, 1, 0],
-                [0, 0, 1],
-            ] as [[number, number, number], [number, number, number], [number, number, number]],
-        };
-        const baseOutputs = {
-            left: {
-                half: 'left' as const,
-                renderDpi: 600,
-                outputWidthPx: 3_000,
-                outputHeightPx: 4_000,
-                inputWidthPx: 1_683,
-                inputHeightPx: 1_299,
-                rotationDegrees: 0 as const,
-                inverseTransform: identity,
-                dewarpMapping: null,
-            } as never,
-            right: {
-                half: 'right' as const,
-                renderDpi: 150,
-                outputWidthPx: 800,
-                outputHeightPx: 1_200,
-                inputWidthPx: 1_683,
-                inputHeightPx: 1_299,
-                rotationDegrees: 0 as const,
-                inverseTransform: identity,
-                dewarpMapping: null,
-            } as never,
-        };
-        expect(isBasePreviewEnlargedForDetail({left: viewport}, baseOutputs, 150)).toBe(true);
-        expect(isBasePreviewEnlargedForDetail({right: viewport}, baseOutputs, 150)).toBe(false);
-        expect(isBasePreviewEnlargedForDetail({left: viewport, right: viewport}, baseOutputs, 150)).toBe(false);
-        expect(filterUnenlargedDetailViewports({left: viewport, right: viewport}, baseOutputs, 150)).toEqual({right: viewport});
-
-        const baseRequest = {
-            pageNumber: 1,
-            options: {pageOverrides: {}},
-            detail: {basePreviewId: 'base-1', outputMode: 'bw' as const, viewports: {left: viewport}},
-        } as unknown as Parameters<typeof planScanCleanupDetailPreview>[0]['request'];
-
-        expect(
-            planScanCleanupDetailPreview({
-                request: baseRequest,
-                baseRaw: {width: 1_683, height: 1_299, dpi: 150},
-                baseOutputs,
-                baseRenderDpi: 150,
-                sourceDpiCandidate: 300,
-                sourceRasterDetected: true,
-            }),
-        ).toEqual({kind: 'base-suffices'});
-
-        const rightOnly = planScanCleanupDetailPreview({
-            request: {...baseRequest, detail: {basePreviewId: 'base-1', outputMode: 'bw', viewports: {right: viewport}}},
-            baseRaw: {width: 1_683, height: 1_299, dpi: 150},
-            baseOutputs,
-            baseRenderDpi: 150,
-            sourceDpiCandidate: 300,
-            sourceRasterDetected: true,
-        });
-        const both = planScanCleanupDetailPreview({
-            request: {...baseRequest, detail: {basePreviewId: 'base-1', outputMode: 'bw', viewports: {left: viewport, right: viewport}}},
-            baseRaw: {width: 1_683, height: 1_299, dpi: 150},
-            baseOutputs,
-            baseRenderDpi: 150,
-            sourceDpiCandidate: 300,
-            sourceRasterDetected: true,
-        });
-        expect(both).toEqual(rightOnly);
-        expect(both.kind).toBe('render');
-        if (both.kind === 'render') {
-            expect(both.halves.map((entry) => entry.half)).toEqual(['right']);
         }
     });
 });

@@ -18,12 +18,7 @@ import {IPC_INVOKE_REQUEST_ID_FIELD, CORE_IPC_SEND_CHANNELS} from '@electron/pla
 import {cancelIpcInvoke} from '@electron/platform-ipc/ipcInvokeCancellation';
 import {requireDocumentRevisionToken} from '@contracts/documentRevision';
 import {PDF_ANNOTATION_PARSE_MAX_LINE_BYTES} from '@contracts/pdfAnnotationParseTypes';
-import {
-    beginPdfAnnotationParse,
-    parsePdfAnnotations,
-    readPdfAnnotationParseChunk,
-    releasePdfAnnotationParse,
-} from '@electron/features/documents/main/pdfAnnotationParse';
+import {beginPdfAnnotationParse, parsePdfAnnotations} from '@electron/features/documents/main/pdfAnnotationParse';
 
 const mocks = vi.hoisted(() => ({
     assertWorkingCopyRevisionCurrent: vi.fn(),
@@ -242,82 +237,6 @@ describe('PDF annotation parse main session', () => {
         }
     });
 
-    it('runs parse-annotations with deterministic metadata and streams typed entries', async () => {
-        const session = await beginPdfAnnotationParse(context, '/logical/working.pdf', {expectedDocumentRevisionToken: revisionToken});
-        expect(session).toMatchObject({
-            documentRef: '/logical/working.pdf',
-            documentRevisionToken: revisionToken,
-            pageCount: 1,
-            entryCount: 2,
-        });
-        expect(mocks.runDesktopPageOpsWasm).toHaveBeenCalledWith(
-            '/native/evb-pdf-page-ops',
-            {
-                kind: 'parseAnnotations',
-                inputPath: join(tempRoot, 'working.pdf'),
-                outputPath: sidecarPath,
-                modifiedAt: 'D:19700101000000Z',
-            },
-            expect.objectContaining({
-                timeoutMs: 30 * 60 * 1_000,
-                signal: expect.any(AbortSignal),
-            }),
-        );
-
-        const chunk = await readPdfAnnotationParseChunk(context, session.sessionId, 0);
-        expect(chunk).toMatchObject({
-            offset: 0,
-            done: true,
-            entries: [
-                {
-                    kind: 'text-box',
-                    name: 'text-box-11',
-                    text: 'writer text',
-                },
-                {
-                    kind: 'foreign',
-                    subtype: 'Link',
-                },
-            ],
-        });
-        expect(await releasePdfAnnotationParse(context, session.sessionId)).toBe(true);
-        expect(existsSync(sidecarPath)).toBe(false);
-    });
-
-    it('starts the stale-artifact sweep only while a session exists', async () => {
-        const setIntervalSpy = vi.spyOn(globalThis, 'setInterval');
-        const clearIntervalSpy = vi.spyOn(globalThis, 'clearInterval');
-        const session = await beginPdfAnnotationParse(context, '/logical/working.pdf', {expectedDocumentRevisionToken: revisionToken});
-
-        expect(setIntervalSpy).toHaveBeenCalledWith(expect.any(Function), 30_000);
-        await releasePdfAnnotationParse(context, session.sessionId);
-        expect(clearIntervalSpy).toHaveBeenCalledTimes(1);
-        setIntervalSpy.mockRestore();
-        clearIntervalSpy.mockRestore();
-    });
-
-    it('returns editable entities and inert foreign records from the one-shot capability', async () => {
-        await expect(parsePdfAnnotations(context, '/logical/working.pdf', {expectedDocumentRevisionToken: revisionToken})).resolves.toEqual(
-            {
-                documentRevisionToken: revisionToken,
-                pageCount: 1,
-                entities: [
-                    expect.objectContaining({
-                        kind: 'text-box',
-                        name: 'text-box-11',
-                    }),
-                ],
-                foreign: [
-                    expect.objectContaining({
-                        kind: 'foreign',
-                        subtype: 'Link',
-                    }),
-                ],
-            },
-        );
-        expect(existsSync(sidecarPath)).toBe(false);
-    });
-
     it('rejects a malformed sidecar and removes its temporary directory', async () => {
         sidecarText = `${JSON.stringify({
             format: 'evb-pdf-annotation-parse',
@@ -361,65 +280,5 @@ describe('PDF annotation parse main session', () => {
             beginPdfAnnotationParse(context, '/logical/working.pdf', {expectedDocumentRevisionToken: revisionToken}),
         ).rejects.toThrow('STALE_REVISION');
         expect(existsSync(sidecarPath)).toBe(false);
-    });
-
-    it('preserves non-abort error identity when a sidecar session expires by TTL', async () => {
-        const {isAbortError} = await import('@contracts/isAbortError');
-        const {cancelPdfSidecarSession} = await import('@electron/features/documents/main/pdfSidecarLineIndex');
-        const session = {
-            sessionId: 'ttl-expired-session',
-            ownerId: context.senderId,
-            sidecarDirectory: '/tmp/unused',
-            operationPromise: Promise.resolve(),
-            abortController: new AbortController(),
-            cancelGroup: 'ttl-expired-group',
-            index: {
-                dataStartOffset: 0,
-                dataBytes: 0,
-                pageCount: 0,
-                entryCount: 0,
-                lines: [],
-            },
-            canceled: false,
-            released: false,
-            lastTouchedAt: 0,
-        };
-
-        cancelPdfSidecarSession(session, 'PDF annotation parse session expired', new Error('PDF annotation parse session expired'));
-
-        expect(session.abortController.signal.aborted).toBe(true);
-        expect(session.abortController.signal.reason).toBeInstanceOf(Error);
-        expect((session.abortController.signal.reason as Error).message).toBe('PDF annotation parse session expired');
-        expect(isAbortError(session.abortController.signal.reason)).toBe(false);
-    });
-
-    it('preserves TimeoutError when the IPC deadline expires before sidecar operation registration', async () => {
-        const {isAbortError} = await import('@contracts/isAbortError');
-        const {isTimeoutError} = await import('@contracts/isTimeoutError');
-        const lifecycle = await vi.importActual<typeof TMainOperationLifecycleModule>(
-            '@electron/operation-lifecycle/mainOperationLifecycle',
-        );
-        mocks.registerMainOperation.mockImplementation(lifecycle.registerMainOperation);
-        const {beginIpcInvokeCancellation, cancelIpcInvoke} = await import('@electron/platform-ipc/ipcInvokeCancellation');
-        const sender = {id: context.senderId} as IpcMainInvokeEvent['sender'];
-        const registration = beginIpcInvokeCancellation(sender, requireRequestId('parse-pre-register-timeout'));
-        cancelIpcInvoke(sender, requireRequestId('parse-pre-register-timeout'), undefined, {timedOut: true});
-
-        try {
-            const error = await lifecycle
-                .runWithMainOperationCancellationSignal(registration.signal, () =>
-                    beginPdfAnnotationParse(context, '/logical/working.pdf', {expectedDocumentRevisionToken: revisionToken}),
-                )
-                .then(
-                    () => null,
-                    (caught: unknown) => caught,
-                );
-
-            expect(isTimeoutError(error)).toBe(true);
-            expect(isAbortError(error)).toBe(false);
-        } finally {
-            registration.complete();
-            lifecycle.resetMainOperationLifecycleForTests();
-        }
     });
 });

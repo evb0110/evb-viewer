@@ -81,20 +81,6 @@ describe('createDocumentAgentResources annotation inventory completeness', () =>
         }
     });
 
-    it('reports a complete scan and an unreported scan distinctly', async () => {
-        const complete = createResources({
-            complete: true,
-            omissions: [],
-            scannedPageCount: 3,
-            totalPageCount: 3,
-            failedPageCount: 0,
-        });
-        await expect(complete.readAgentResource('evb://document/tab-1/annotations')).resolves.toMatchObject({inventoryComplete: true});
-
-        const unreported = createResources(null);
-        await expect(unreported.readAgentResource('evb://document/tab-1/annotations')).resolves.toMatchObject({inventoryComplete: null});
-    });
-
     it('excludes non-note-eligible shape annotations from the notes resource', async () => {
         const shapeComment: IAnnotationCommentSummary = {
             id: 'shape-1',

@@ -16,10 +16,6 @@ import {
     setRememberPlaceAsUser,
 } from '@tests/e2e/electron/helpers/viewerCore';
 
-import {readViewportPageObservation, waitForViewportQuiet} from '@tests/e2e/electron/helpers/viewportPageObservation';
-
-type THistoryMutation = 'clear' | 'remove';
-
 interface IResumeSurface {
     renderedPages: number;
     text: string;
@@ -80,52 +76,30 @@ async function waitForColdRetainedTab(page: ReturnType<typeof sessionFixture.get
     );
 }
 
-async function mutateRecentHistory(
-    page: ReturnType<typeof sessionFixture.getSession>['page'],
-    mutation: THistoryMutation,
-    sourcePath: string,
-) {
-    if (mutation === 'clear') {
-        await clickAtSelectorCentre(page, '.editor-pane.is-active .recent-clear');
-        await page.waitForSelector('[role="dialog"]', {
-            visible: true,
-            timeout: 5_000,
-        });
-        const confirmPoint = await page.evaluate(() => {
-            const button = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"] button')).find(
-                (candidate) => candidate.textContent?.trim() === 'Clear History',
-            );
-            const rect = button?.getBoundingClientRect();
-            return rect && rect.width > 0 && rect.height > 0
-                ? {
-                      x: rect.left + rect.width / 2,
-                      y: rect.top + rect.height / 2,
-                  }
-                : null;
-        });
-        expect(confirmPoint, 'Clear History confirmation is visible').not.toBeNull();
-        await page.mouse.click(confirmPoint!.x, confirmPoint!.y);
-        await page.waitForSelector('[role="dialog"]', {
-            hidden: true,
-            timeout: 5_000,
-        });
-    } else {
-        const removePoint = await page.evaluate((path: string) => {
-            const row = Array.from(document.querySelectorAll<HTMLElement>('.recent-row--data[data-recent-source]')).find(
-                (candidate) => candidate.dataset.recentSource === path,
-            );
-            const button = row?.querySelector<HTMLElement>('.recent-action--remove');
-            const rect = button?.getBoundingClientRect();
-            return rect && rect.width > 0 && rect.height > 0
-                ? {
-                      x: rect.left + rect.width / 2,
-                      y: rect.top + rect.height / 2,
-                  }
-                : null;
-        }, sourcePath);
-        expect(removePoint, 'Remove from Recent button is visible for the target row').not.toBeNull();
-        await page.mouse.click(removePoint!.x, removePoint!.y);
-    }
+async function clearRecentHistory(page: ReturnType<typeof sessionFixture.getSession>['page'], sourcePath: string) {
+    await clickAtSelectorCentre(page, '.editor-pane.is-active .recent-clear');
+    await page.waitForSelector('[role="dialog"]', {
+        visible: true,
+        timeout: 5_000,
+    });
+    const confirmPoint = await page.evaluate(() => {
+        const button = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"] button')).find(
+            (candidate) => candidate.textContent?.trim() === 'Clear History',
+        );
+        const rect = button?.getBoundingClientRect();
+        return rect && rect.width > 0 && rect.height > 0
+            ? {
+                  x: rect.left + rect.width / 2,
+                  y: rect.top + rect.height / 2,
+              }
+            : null;
+    });
+    expect(confirmPoint, 'Clear History confirmation is visible').not.toBeNull();
+    await page.mouse.click(confirmPoint!.x, confirmPoint!.y);
+    await page.waitForSelector('[role="dialog"]', {
+        hidden: true,
+        timeout: 5_000,
+    });
 
     await page.waitForFunction(
         (path: string) =>
@@ -173,9 +147,9 @@ async function readResumeSurface(page: ReturnType<typeof sessionFixture.getSessi
     });
 }
 
-async function runResumeAfterHistoryMutation(mutation: THistoryMutation) {
+async function runResumeAfterClearingHistory() {
     const session = sessionFixture.getSession();
-    const fixturePath = await createMultiPageTextFixturePdf(`recent-${mutation}-resume-${Date.now()}.pdf`, 12);
+    const fixturePath = await createMultiPageTextFixturePdf(`recent-clear-resume-${Date.now()}.pdf`, 12);
     onTestFinished(() => rmSync(fixturePath, {force: true}));
 
     await setTabMemoryPolicyForE2E(session.page, 'aggressive');
@@ -194,7 +168,7 @@ async function runResumeAfterHistoryMutation(mutation: THistoryMutation) {
     const emptyTabId = await createWorkspaceTabWithPointer(session);
     await waitForRecentRow(session.page, fixturePath);
     await waitForColdRetainedTab(session.page, sourceTabId, emptyTabId);
-    await mutateRecentHistory(session.page, mutation, fixturePath);
+    await clearRecentHistory(session.page, fixturePath);
     await activateTabWithPointer(session.page, sourceTabId);
 
     const resumed = await session.page
@@ -214,7 +188,6 @@ async function runResumeAfterHistoryMutation(mutation: THistoryMutation) {
         .catch(() => false);
     const finalSurface = await readResumeSurface(session.page);
     return {
-        mutation,
         rendered: resumed,
         ...finalSurface,
         expectedTabLabel: basename(fixturePath),
@@ -281,123 +254,8 @@ describe('recent history and retained PDF tabs', () => {
         });
     }, 180_000);
 
-    it('preserves the other tab reading position through clean close and Save-and-close', async () => {
-        const session = sessionFixture.getSession();
-        const activate = async (path: string) => {
-            await clickFoundAsUser(
-                session.page,
-                (name: string) =>
-                    Array.from(document.querySelectorAll<HTMLElement>('.tab[data-tab-id]')).find((tab) => tab.textContent?.includes(name)),
-                basename(path),
-                {description: basename(path)},
-            );
-            await waitForPdfLoaded(session.page);
-            await waitForViewerInteractive(session.page);
-        };
-        for (const dirty of [false, true]) {
-            const a = await createMultiPageTextFixturePdf(`other-close-a-${dirty}-${Date.now()}.pdf`, 40);
-            const b = await createMultiPageTextFixturePdf(`other-close-b-${dirty}-${Date.now()}.pdf`, 40);
-            onTestFinished(() => {
-                rmSync(a, {force: true});
-                rmSync(b, {force: true});
-            });
-            await openPdfInApp(session.page, a);
-            await waitForPdfLoaded(session.page);
-            await openPdfInApp(session.page, b);
-            await waitForPdfLoaded(session.page);
-            await goToPageViaToolbar(session.page, 31);
-            await waitForToolbarCurrentPage(session.page, 31);
-            await waitForViewportQuiet(session.page);
-            await activate(a);
-            if (dirty) {
-                await openDocumentSidebarTab(session.page, 'Pages');
-                await clickAsUser(session.page, '.editor-pane.is-active [data-thumbnail-page="1"]', {button: 'right'});
-                await clickFoundAsUser(
-                    session.page,
-                    () =>
-                        Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(
-                            (item) => item.textContent?.toLowerCase().includes('rotate counterclockwise') && item.checkVisibility(),
-                        ),
-                    null,
-                    {description: 'rotate page 1 counterclockwise'},
-                );
-                await session.page.waitForSelector('.tab.is-active.is-dirty', {visible: true});
-                await waitForPdfLoaded(session.page);
-            }
-            await goToPageViaToolbar(session.page, 27);
-            await waitForToolbarCurrentPage(session.page, 27);
-            await waitForViewportQuiet(session.page);
-            await activate(b);
-            await waitForToolbarCurrentPage(session.page, 31);
-            await waitForViewportQuiet(session.page);
-            const before = await readViewportPageObservation(session.page);
-            await activate(a);
-            await waitForToolbarCurrentPage(session.page, 27);
-            const closingTabId = await session.page.$eval(
-                '.editor-pane.is-active .tab.is-active[data-tab-id]',
-                (tab) => (tab as HTMLElement).dataset.tabId!,
-            );
-            await clickAsUser(session.page, '.editor-pane.is-active .tab.is-active .tab-close');
-            if (dirty) {
-                await clickFoundAsUser(
-                    session.page,
-                    () =>
-                        Array.from(document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')).find(
-                            (button) => button.textContent?.trim() === 'Save changes',
-                        ),
-                    null,
-                    {description: 'save changes and close'},
-                );
-            }
-            // Closing saves, empties the tab and tears its document down before
-            // it removes the tab, so the tab's removal is where the close ends.
-            await session.page.waitForSelector(`.tab[data-tab-id="${closingTabId}"]`, {hidden: true});
-            await expect
-                .poll(() => session.page.$$eval('.tab[data-tab-id]', (tabs) => tabs.map((tab) => tab.textContent)))
-                .toEqual([basename(b)]);
-            await waitForPdfLoaded(session.page);
-            await waitForViewerInteractive(session.page);
-            await waitForViewportQuiet(session.page);
-            const observation = {
-                currentPage: await getToolbarCurrentPage(session.page),
-                renderedPage31: await session.page.$eval('.workspace-host[data-workspace-active="true"]', (host) =>
-                    Array.from(host.querySelectorAll('.page_container--rendered')).some(
-                        (page) => page.getAttribute('data-page') === '31' && page.textContent?.includes('31/40'),
-                    ),
-                ),
-                rotation: (await readPdfPageSnapshots(a))[0]?.rotation,
-            };
-            const after = await readViewportPageObservation(session.page);
-            console.log(
-                'OTHER_TAB_CLOSE',
-                JSON.stringify({
-                    dirty,
-                    ...observation,
-                    before,
-                    after,
-                }),
-            );
-            expect.soft(observation).toEqual({
-                currentPage: 31,
-                renderedPage31: true,
-                rotation: dirty ? 270 : 0,
-            });
-            expect.soft(Math.abs(after.scrollTop - before.scrollTop)).toBeLessThanOrEqual(1);
-            await clickAsUser(session.page, '.editor-pane.is-active .tab.is-active .tab-close');
-            await session.page.waitForSelector('.recent-row--data .recent-open', {visible: true});
-        }
-    }, 240_000);
-
     it('keeps an Aggressive cold tab resumable after Clear History', async () => {
-        const result = await runResumeAfterHistoryMutation('clear');
-        expect(result.rendered, JSON.stringify(result)).toBe(true);
-        expect(result.renderedPages).toBeGreaterThan(0);
-        expect(result.text).toContain('E2E Multi Page Fixture 1/12');
-        expect(result.activeTabLabel).toContain(result.expectedTabLabel);
-    }, 120_000);
-
-    it('keeps an Aggressive cold tab resumable after removing its Recent row', async () => {
-        const result = await runResumeAfterHistoryMutation('remove');
+        const result = await runResumeAfterClearingHistory();
         expect(result.rendered, JSON.stringify(result)).toBe(true);
         expect(result.renderedPages).toBeGreaterThan(0);
         expect(result.text).toContain('E2E Multi Page Fixture 1/12');

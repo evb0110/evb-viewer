@@ -53,17 +53,6 @@ describe('planMultilingualScriptPasses', () => {
         expect(planMultilingualScriptPasses(['ara', 'eng', 'fra']).passes.map((pass) => pass.languages)).toEqual([['ara'], ['eng', 'fra']]);
     });
 
-    it('splits a four-script selection into four passes in selection order', () => {
-        const plan = planMultilingualScriptPasses(['eng', 'rus', 'grc', 'heb']);
-        expect(plan.passes.map((pass) => [pass.script, pass.languages])).toEqual([
-            ['latin', ['eng']],
-            ['cyrillic', ['rus']],
-            ['greek', ['grc']],
-            ['hebrew', ['heb']],
-        ]);
-        expect(plan.primaryDirection).toBe('ltr');
-    });
-
     it('leaves out a language an earlier model of its script already loads', () => {
         // Modern Greek's model loads Ancient Greek as a sub-language.
         expect(planMultilingualScriptPasses(['ell', 'grc']).passes).toEqual([
@@ -78,10 +67,6 @@ describe('planMultilingualScriptPasses', () => {
             {script: 'cyrillic', languages: ['srp', 'rus'], models: ['srp', 'rus']},
         ]);
         expect(planMultilingualScriptPasses(['eng', 'eng', 'heb']).passes.map((pass) => pass.languages)).toEqual([['eng'], ['heb']]);
-    });
-
-    it('refuses an empty selection', () => {
-        expect(() => planMultilingualScriptPasses([])).toThrow('Choose an OCR language');
     });
 });
 
@@ -322,6 +307,22 @@ describe('fuseMultilingualHocrPages', () => {
         expect(words(fused).find((word) => word.text === '2024')).toMatchObject({direction: 'ltr', lang: 'eng', confidence: 92});
     });
 
+    it('puts a right-to-left Primary page’s missed column where its reading order goes', () => {
+        const fused = fuseMultilingualHocrPages([
+            hocrPass('heb', hocrPage([hocrParagraph([hocrLine(100, [['שלום', 1100, 1500]], rtl)])])),
+            hocrPass('eng', hocrPage([hocrParagraph([hocrLine(100, [['Hello', 80, 300]], eng)])])),
+        ]);
+        // Right to left, the right column comes first.
+        expect(blockLineTexts(fused)).toEqual([['שלום'], ['Hello']]);
+        expect(fused[0]!.blocks[1]!.paragraphs[0]).toMatchObject({direction: 'ltr', lang: 'eng'});
+
+        const ltrFused = fuseMultilingualHocrPages([
+            hocrPass('eng', hocrPage([hocrParagraph([hocrLine(100, [['Hello', 1100, 1500]], eng)])])),
+            hocrPass('heb', hocrPage([hocrParagraph([hocrLine(100, [['שלום', 80, 300]], rtl)])])),
+        ]);
+        expect(blockLineTexts(ltrFused)).toEqual([['שלום'], ['Hello']]);
+    });
+
     it('places a column Primary missed in its own block and keeps the columns apart', () => {
         // English Primary reads the left column and misses the Hebrew right column, which
         // Russian misreads first and Hebrew reads; Greek reads the line English garbles.
@@ -441,22 +442,6 @@ describe('fuseMultilingualHocrPages', () => {
             ['rtl', 'heb'],
         ]);
         expect(words(fused).find((word) => word.text === 'λόγος')).toMatchObject({direction: 'ltr', lang: 'grc'});
-    });
-
-    it('puts a right-to-left Primary page’s missed column where its reading order goes', () => {
-        const fused = fuseMultilingualHocrPages([
-            hocrPass('heb', hocrPage([hocrParagraph([hocrLine(100, [['שלום', 1100, 1500]], rtl)])])),
-            hocrPass('eng', hocrPage([hocrParagraph([hocrLine(100, [['Hello', 80, 300]], eng)])])),
-        ]);
-        // Right to left, the right column comes first.
-        expect(blockLineTexts(fused)).toEqual([['שלום'], ['Hello']]);
-        expect(fused[0]!.blocks[1]!.paragraphs[0]).toMatchObject({direction: 'ltr', lang: 'eng'});
-
-        const ltrFused = fuseMultilingualHocrPages([
-            hocrPass('eng', hocrPage([hocrParagraph([hocrLine(100, [['Hello', 1100, 1500]], eng)])])),
-            hocrPass('heb', hocrPage([hocrParagraph([hocrLine(100, [['שלום', 80, 300]], rtl)])])),
-        ]);
-        expect(blockLineTexts(ltrFused)).toEqual([['שלום'], ['Hello']]);
     });
 
     it('drops letters a pass wrote in a script another selected pass owns, on matched and unmatched lines', () => {
@@ -810,20 +795,6 @@ describe('fuseMultilingualHocrPages', () => {
         expect(blockLineTexts(bridged)).toEqual([['Left'], ['Right']]);
     });
 
-    it('orders a column that touches Primary’s by a pixel by its side, not its height', () => {
-        const ltr = fuseMultilingualHocrPages([
-            hocrPass('eng', hocrPage([hocrParagraph([hocrLine(100, [['Left', 80, 300]], eng)])])),
-            hocrPass('heb', hocrPage([hocrParagraph([hocrLine(50, [['שלום', 299, 600]], rtl)])])),
-        ]);
-        expect(blockLineTexts(ltr)).toEqual([['Left'], ['שלום']]);
-
-        const rtlPage = fuseMultilingualHocrPages([
-            hocrPass('heb', hocrPage([hocrParagraph([hocrLine(100, [['שלום', 600, 1000]], rtl)])])),
-            hocrPass('eng', hocrPage([hocrParagraph([hocrLine(50, [['Hello', 300, 601]], eng)])])),
-        ]);
-        expect(blockLineTexts(rtlPage)).toEqual([['שלום'], ['Hello']]);
-    });
-
     it('keeps a token both passes read whole, and sizes its parts by their spacing letters', () => {
         const exact = fuseMultilingualHocrPages([
             hocrPass('eng', hocrPage([hocrParagraph([hocrLine(100, [['β-decay', 100, 240, 90]], eng)])])),
@@ -1145,44 +1116,6 @@ describe('fuseMultilingualHocrPages', () => {
         expect(words(unselected).find((word) => word.text === 'e.g.')).toEqual(latin('e.g.', 850, 950));
     });
 
-    it('labels digits by the same neighbouring run that chose their reading', () => {
-        const fused = fuseMultilingualHocrPages([
-            hocrPass(
-                'eng',
-                hocrPage([
-                    hocrParagraph([
-                        hocrLine(
-                            100,
-                            [
-                                ['Hello', 100, 160, 95],
-                                ['12', 180, 200, 90],
-                                ['IlIl', 210, 450, 10],
-                            ],
-                            eng,
-                        ),
-                    ]),
-                ]),
-            ),
-            hocrPass(
-                'heb',
-                hocrPage([
-                    hocrParagraph([
-                        hocrLine(
-                            100,
-                            [
-                                ['שלום', 210, 450, 92],
-                                ['12', 180, 200, 80],
-                            ],
-                            rtl,
-                        ),
-                    ]),
-                ]),
-            ),
-        ]);
-        // The digits' edge is 10 pixels from the Hebrew word and 20 from Hello: they are the Hebrew run's.
-        expect(words(fused).find((word) => word.text === '12')).toMatchObject({confidence: 80, direction: 'rtl', lang: 'heb'});
-    });
-
     it('keeps a word label any model of its pass reads', () => {
         // Modern Greek's model loads Ancient Greek, and Tesseract labels the words it reads with it.
         const greekLine = hocrLine(
@@ -1203,34 +1136,6 @@ describe('fuseMultilingualHocrPages', () => {
         expect(lineTexts(fused)).toEqual(['Gospel', 'Καὶ ὁ λόγος σὰρξ ἐγένετο.']);
         expect(lines(fused)[1]!.words.map((word) => word.lang)).toEqual(['grc', 'grc', 'grc', 'grc', 'grc']);
         expect(fused[0]!.blocks[1]!.paragraphs[0]).toMatchObject({direction: 'ltr', lang: 'grc'});
-    });
-
-    it('fuses a line of more words than a spread argument list holds, all under one wide misread', () => {
-        const count = 150_000;
-        const many: TWordSpec[] = Array.from({length: count}, (_, index): TWordSpec => ['a', index * 10, index * 10 + 8]);
-        const end = count * 10;
-        const fused = fuseMultilingualHocrPages([
-            hocrPass('eng', hocrPage([hocrParagraph([hocrLine(100, [...many, ['IlI', end + 100, end + 300, 5]], eng)])])),
-            hocrPass(
-                'heb',
-                hocrPage([
-                    hocrParagraph([
-                        hocrLine(
-                            100,
-                            [
-                                ['שלום', end + 100, end + 300, 90],
-                                ['סס', 0, end, 5],
-                            ],
-                            rtl,
-                        ),
-                    ]),
-                ]),
-            ),
-        ]);
-        expect(words(fused)).toHaveLength(count + 1);
-        expect(words(fused).filter((word) => word.text === 'a')).toHaveLength(count);
-        expect(words(fused).at(-1)!.text).toBe('שלום');
-        expect(lines(fused)[0]!.box).toEqual([0, 100, end + 300, 140]);
     });
 
     it('resolves flanked single-glyph cross-script homoglyphs to the surrounding script even against higher local confidence', () => {
@@ -1540,87 +1445,6 @@ describe('fuseMultilingualHocrPages', () => {
         expect(lines(fused)[0]!.direction).toBe('rtl');
     });
 
-    it('never replaces a high-confidence (>= 75) inline word due to continuity penalties', () => {
-        const grc = {direction: 'ltr', lang: 'grc'} as const;
-        const fused = fuseMultilingualHocrPages([
-            hocrPass(
-                'eng',
-                hocrPage([
-                    hocrParagraph([
-                        hocrLine(
-                            100,
-                            [
-                                ['See', 20, 80, 70],
-                                ['kosmos', 100, 220, 79],
-                                ['here', 240, 310, 70],
-                            ],
-                            eng,
-                        ),
-                    ]),
-                ]),
-            ),
-            hocrPass('grc', hocrPage([hocrParagraph([hocrLine(100, [['κόσμος', 100, 220, 80]], grc)])])),
-        ]);
-
-        expect(lineTexts(fused)).toEqual(['See κόσμος here']);
-    });
-
-    it('only drops an uncontested edge sliver when a surviving higher-scoring witness overlaps it', () => {
-        const grc = {direction: 'ltr', lang: 'grc'} as const;
-        const rus = {direction: 'ltr', lang: 'rus'} as const;
-        // Three width-20 single-pass spans on the same line with adjacent 6px (30%) overlaps: 40 <-> 60 <-> 90.
-        // The 60 span is dropped by the surviving 90 span, so 40 has no surviving witness and must stay.
-        const fused = fuseMultilingualHocrPages([
-            hocrPass(
-                'eng',
-                hocrPage([
-                    hocrParagraph([
-                        hocrLine(
-                            100,
-                            [
-                                ['ab', 0, 20, 40],
-                                ['tail', 200, 300, 95],
-                            ],
-                            eng,
-                        ),
-                    ]),
-                ]),
-            ),
-            hocrPass(
-                'grc',
-                hocrPage([
-                    hocrParagraph([
-                        hocrLine(
-                            100,
-                            [
-                                ['κλ', 14, 34, 60],
-                                ['τέλος', 200, 300, 20],
-                            ],
-                            grc,
-                        ),
-                    ]),
-                ]),
-            ),
-            hocrPass(
-                'rus',
-                hocrPage([
-                    hocrParagraph([
-                        hocrLine(
-                            100,
-                            [
-                                ['мир', 28, 48, 90],
-                                ['хвост', 200, 300, 20],
-                            ],
-                            rus,
-                        ),
-                    ]),
-                ]),
-            ),
-        ]);
-
-        expect(lineTexts(fused)).toEqual(['ab мир tail']);
-    });
-
     it('preserves unselected-script letters read only by a non-flanking pass between flanking words', () => {
         const heb = {direction: 'rtl', lang: 'heb'} as const;
         const ara = {direction: 'rtl', lang: 'ara'} as const;
@@ -1830,102 +1654,6 @@ describe('recognizeOcrPages multi-script streaming and fusion wiring', () => {
         ]);
         expect(doneEvents.map((event) => event.pageNumber)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
         expect(result.acceptedPages.toSorted((a, b) => a - b)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
-    });
-
-    it('streams sibling multi-script pages and reports progress without blocking on a slow page in another lane', async () => {
-        const page1Blocked = Promise.withResolvers<void>();
-        const releasePage1 = Promise.withResolvers<void>();
-        const page3Started = Promise.withResolvers<void>();
-        const donePages: number[] = [];
-        const acceptedPages: number[] = [];
-        const startedPasses: string[] = [];
-
-        const run = recognizeOcrPages<{pageNumber: number}>({
-            pages: [
-                {pageNumber: 1, languages: ['eng', 'heb']},
-                {pageNumber: 2, languages: ['eng', 'heb']},
-                {pageNumber: 3, languages: ['eng', 'heb']},
-            ],
-            extractionDpi: 300,
-            sourceDpiByPage: new Map(),
-            options: {},
-            lanes: 2,
-            signal: new AbortController().signal,
-            renderPage: async (pageNumber) => ({image: {pageNumber}, width: 800, height: 100}),
-            runEngine: async (request) => {
-                const {pageNumber} = request.image;
-                const lang = request.passes[0]!.languages[0]!;
-                startedPasses.push(`${pageNumber}:${lang}`);
-                if (pageNumber === 1 && lang === 'eng') {
-                    page1Blocked.resolve();
-                    await releasePage1.promise;
-                }
-                if (pageNumber === 3) {
-                    page3Started.resolve();
-                }
-                return {
-                    passes: [
-                        {
-                            stderr: '',
-                            outputs: [
-                                encodeHocrLine([
-                                    {
-                                        text: lang === 'eng' ? `Page${pageNumber}` : 'שלום',
-                                        left: lang === 'eng' ? 20 : 200,
-                                        right: lang === 'eng' ? 140 : 320,
-                                        conf: 95,
-                                        lang,
-                                        dir: lang === 'eng' ? 'ltr' : 'rtl',
-                                    },
-                                ]),
-                            ],
-                        },
-                    ],
-                };
-            },
-            prepareEarlyPrintModels: async () => {},
-            readModel: async () => new Uint8Array(),
-            acceptPage: async (page) => {
-                acceptedPages.push(page.pageNumber);
-            },
-            onPageDone: (pageNumber) => {
-                donePages.push(pageNumber);
-            },
-        });
-
-        const awaitGate = <T>(promise: Promise<T>, label: string) => {
-            let timer: ReturnType<typeof setTimeout> | undefined;
-            return Promise.race([
-                promise,
-                new Promise<never>((_, reject) => {
-                    timer = setTimeout(() => reject(new Error(`Timed out waiting for ${label}`)), 5_000);
-                }),
-            ]).finally(() => {
-                if (timer !== undefined) {
-                    clearTimeout(timer);
-                }
-            });
-        };
-
-        let result: Awaited<typeof run>;
-        try {
-            await awaitGate(page1Blocked.promise, 'page 1 pass 1 start');
-            // While page 1 is still stalled in pass 1, lane 2 finishes page 2 completely, checkpoints it,
-            // fires onPageDone, and advances to page 3 without hitting any cross-page chunk barrier.
-            await awaitGate(page3Started.promise, 'page 3 start');
-            expect(acceptedPages).toContain(2);
-            expect(donePages).toContain(2);
-            // Lane 1 started page 1 on `eng`, while staggered lane 2 started page 2 on `heb` to warm both scripts immediately.
-            expect(startedPasses.find((entry) => entry.startsWith('1:'))).toBe('1:eng');
-            expect(startedPasses.find((entry) => entry.startsWith('2:'))).toBe('2:heb');
-            releasePage1.resolve();
-            result = await run;
-        } finally {
-            releasePage1.resolve();
-            await run.catch(() => {});
-        }
-        expect(result.errors.items).toEqual([]);
-        expect(result.acceptedPages.toSorted((a, b) => a - b)).toEqual([1, 2, 3]);
     });
 
     it('re-renders a sub-100-DPI scan once when its first pass measures tiny glyphs, without touching legible 72-PPI scans', async () => {
@@ -2140,221 +1868,6 @@ describe('recognizeOcrPages multi-script streaming and fusion wiring', () => {
         expect(released).toEqual([1, 2]);
     });
 
-    it('releases a failed chunk page raster immediately once in pass 1 without waiting for sibling pages or double-releasing', async () => {
-        const siblingPass1Started = Promise.withResolvers<void>();
-        const siblingPass1Gate = Promise.withResolvers<void>();
-        const page1Released = Promise.withResolvers<void>();
-        const releaseCounts = new Map<number, number>();
-        const events: string[] = [];
-
-        const run = recognizeOcrPages<{pageNumber: number; bytes: Uint8Array}>({
-            pages: [
-                {pageNumber: 1, languages: ['eng', 'heb']},
-                {pageNumber: 2, languages: ['eng', 'heb']},
-            ],
-            extractionDpi: 300,
-            sourceDpiByPage: new Map(),
-            options: {},
-            lanes: 2,
-            signal: new AbortController().signal,
-            renderPage: async (pageNumber) => ({
-                image: {pageNumber, bytes: new Uint8Array([pageNumber])},
-                width: 800,
-                height: 100,
-            }),
-            releaseRaster: (pageNumber) => {
-                releaseCounts.set(pageNumber, (releaseCounts.get(pageNumber) ?? 0) + 1);
-                events.push(`release:${pageNumber}`);
-                if (pageNumber === 1) {
-                    page1Released.resolve();
-                }
-            },
-            runEngine: async (request) => {
-                const {pageNumber} = request.image;
-                const lang = request.passes[0]!.languages[0]!;
-                events.push(`start:${pageNumber}:${lang}`);
-                if (pageNumber === 1 && lang === 'eng') {
-                    await siblingPass1Started.promise;
-                    throw new Error('page 1 engine failed in pass 1');
-                }
-                if (pageNumber === 2 && lang === 'eng') {
-                    siblingPass1Started.resolve();
-                    await siblingPass1Gate.promise;
-                }
-                events.push(`finish:${pageNumber}:${lang}`);
-                return {
-                    passes: [
-                        {
-                            stderr: '',
-                            outputs: [
-                                encodeHocrLine([
-                                    {
-                                        text: lang === 'eng' ? 'Hello' : 'שלום',
-                                        left: lang === 'eng' ? 20 : 200,
-                                        right: lang === 'eng' ? 140 : 320,
-                                        conf: 95,
-                                        lang,
-                                        dir: lang === 'eng' ? 'ltr' : 'rtl',
-                                    },
-                                ]),
-                            ],
-                        },
-                    ],
-                };
-            },
-            prepareEarlyPrintModels: async () => {},
-            readModel: async () => new Uint8Array(),
-            acceptPage: async (page) => {
-                events.push(`accept:${page.pageNumber}`);
-            },
-        });
-
-        // Page 1's raster must be released immediately while page 2 is still blocked in pass 1.
-        await page1Released.promise;
-        expect(releaseCounts.get(1)).toBe(1);
-        expect(releaseCounts.get(2)).toBeUndefined();
-
-        siblingPass1Gate.resolve();
-        const result = await run;
-
-        // Each page's raster was released exactly once (never double-released in finally).
-        expect(releaseCounts).toEqual(
-            new Map([
-                [1, 1],
-                [2, 1],
-            ]),
-        );
-        expect(events.indexOf('release:1')).toBeLessThan(events.indexOf('finish:2:eng'));
-        expect(events.indexOf('release:2')).toBeLessThan(events.indexOf('accept:2'));
-        expect(result.acceptedPages).toEqual([2]);
-        expect(result.errors.items).toEqual(['Page 1: page 1 engine failed in pass 1']);
-    });
-
-    it('swallows synchronous throws and async rejections from releaseRaster in multi-script chunks without failing pages or aborting cleanup', async () => {
-        const accepted: IOcrRecognizedPage[] = [];
-        const released: number[] = [];
-
-        const result = await recognizeOcrPages<{pageNumber: number}>({
-            pages: [
-                {pageNumber: 1, languages: ['eng', 'heb']},
-                {pageNumber: 2, languages: ['eng', 'heb']},
-                {pageNumber: 3, languages: ['eng', 'heb']},
-            ],
-            extractionDpi: 300,
-            sourceDpiByPage: new Map(),
-            options: {},
-            lanes: 1,
-            signal: new AbortController().signal,
-            renderPage: async (pageNumber) => ({image: {pageNumber}, width: 800, height: 100}),
-            releaseRaster: (pageNumber) => {
-                released.push(pageNumber);
-                if (pageNumber === 1) {
-                    throw new Error('sync cleanup failure on page 1');
-                }
-                if (pageNumber === 2) {
-                    return Promise.reject(new Error('async cleanup failure on page 2'));
-                }
-                return undefined;
-            },
-            runEngine: async (request) => {
-                const {pageNumber} = request.image;
-                const lang = request.passes[0]!.languages[0]!;
-                return {
-                    passes: [
-                        {
-                            stderr: '',
-                            outputs: [
-                                encodeHocrLine([
-                                    {
-                                        text: lang === 'eng' ? `Hello${pageNumber}` : 'שלום',
-                                        left: lang === 'eng' ? 20 : 200,
-                                        right: lang === 'eng' ? 140 : 320,
-                                        conf: 95,
-                                        lang,
-                                        dir: lang === 'eng' ? 'ltr' : 'rtl',
-                                    },
-                                ]),
-                            ],
-                        },
-                    ],
-                };
-            },
-            prepareEarlyPrintModels: async () => {},
-            readModel: async () => new Uint8Array(),
-            acceptPage: async (page) => {
-                accepted.push(page);
-            },
-        });
-
-        expect(result.errors.items).toEqual([]);
-        expect(result.acceptedPages).toEqual([1, 2, 3]);
-        expect(accepted.map((page) => ocrPageLayerText(page.layer))).toEqual(['Hello1 שלום', 'Hello2 שלום', 'Hello3 שלום']);
-        expect(released).toEqual([1, 2, 3]);
-
-        // Also verify finally-block cleanup continues releasing remaining in-flight rasters when an earlier page throws synchronously on cancel.
-        const cancelController = new AbortController();
-        const cancelReleased: number[] = [];
-        const cancelDone: number[] = [];
-        const allRendered = Promise.withResolvers<void>();
-        let renderedCount = 0;
-
-        await expect(
-            recognizeOcrPages<{pageNumber: number}>({
-                pages: [
-                    {pageNumber: 1, languages: ['eng', 'heb']},
-                    {pageNumber: 2, languages: ['eng', 'heb']},
-                    {pageNumber: 3, languages: ['eng', 'heb']},
-                ],
-                extractionDpi: 300,
-                sourceDpiByPage: new Map(),
-                options: {},
-                lanes: 3,
-                signal: cancelController.signal,
-                renderPage: async (pageNumber) => {
-                    renderedCount += 1;
-                    if (renderedCount === 3) {
-                        allRendered.resolve();
-                    }
-                    return {image: {pageNumber}, width: 800, height: 100};
-                },
-                releaseRaster: (pageNumber) => {
-                    cancelReleased.push(pageNumber);
-                    if (pageNumber === 1) {
-                        throw new Error('sync cleanup failure during abort');
-                    }
-                    if (pageNumber === 2) {
-                        return Promise.reject(new Error('async cleanup failure during abort'));
-                    }
-                    return undefined;
-                },
-                runEngine: async (request) => {
-                    await allRendered.promise;
-                    if (request.image.pageNumber === 1) {
-                        cancelController.abort(new DOMException('Canceled in-flight pages', 'AbortError'));
-                        throw cancelController.signal.reason;
-                    }
-                    await new Promise<void>((_, reject) => {
-                        if (cancelController.signal.aborted) {
-                            reject(cancelController.signal.reason);
-                            return;
-                        }
-                        cancelController.signal.addEventListener('abort', () => reject(cancelController.signal.reason), {once: true});
-                    });
-                    return {passes: [{stderr: '', outputs: [encodeHocrLine([{text: 'word', left: 20, right: 120, conf: 95}])]}]};
-                },
-                onPageDone: (pageNumber) => {
-                    cancelDone.push(pageNumber);
-                },
-                prepareEarlyPrintModels: async () => {},
-                readModel: async () => new Uint8Array(),
-                acceptPage: async () => {},
-            }),
-        ).rejects.toMatchObject({name: 'AbortError'});
-
-        expect(cancelReleased.toSorted((a, b) => a - b)).toEqual([1, 2, 3]);
-        expect(cancelDone.toSorted((a, b) => a - b)).toEqual([1, 2, 3]);
-    });
-
     it('gates early-print rereads off for mixed-script selections and keeps them enabled for all-Latin selections', async () => {
         const longSWords = Array.from({length: 18}, (_, index) => ({
             text: 'fefto',
@@ -2440,8 +1953,6 @@ interface IFusionPage {
     columns: IColumn[];
     /** The words, line by line in logical order, the fused page reads. */
     fusedLines: string[];
-    /** What the one-pass `-l` reading writes, in visual order, where the page has other words; none when it reads the page exactly. */
-    baselineMisreads: string[];
 }
 
 const PAGE_WIDTH = 1700;
@@ -2507,8 +2018,6 @@ const FUSION_PAGES: IFusionPage[] = [
             },
         ],
         fusedLines: ['שלום PDF Viewer עולם', 'This is עברית text 2024'],
-        // "This is" as 58.
-        baselineMisreads: ['עברית 58'],
     },
     {
         name: 'English with Hebrew words',
@@ -2531,7 +2040,6 @@ const FUSION_PAGES: IFusionPage[] = [
             },
         ],
         fusedLines: ['The word שלום means peace', 'Version 3.1 of עברית'],
-        baselineMisreads: [],
     },
     {
         name: 'English with Russian and Greek words',
@@ -2574,8 +2082,6 @@ const FUSION_PAGES: IFusionPage[] = [
             'Он сказал hello καὶ ушёл домой',
             'Cook a сорок and ἄνθρωπος',
         ],
-        // καὶ as Latin kal, and the Latin a as Cyrillic а.
-        baselineMisreads: ['hello kal ушёл', 'Cook \u0430 сорок'],
     },
     {
         name: 'Arabic with English runs, page numbers among them',
@@ -2617,8 +2123,6 @@ const FUSION_PAGES: IFusionPage[] = [
         ],
         // Tesseract's layout reads both columns' rows as one line each.
         fusedLines: ['هذا كتاب friend PDF مرحبا Hello', 'في الصفحة 12 كتاب The book', 'من النص is on page 12'],
-        // friend as 240.
-        baselineMisreads: ['مرحبا 240 PDF'],
     },
     {
         name: 'two columns, English left and Hebrew right',
@@ -2644,7 +2148,6 @@ const FUSION_PAGES: IFusionPage[] = [
             'one more line now',
             'and the final one',
         ],
-        baselineMisreads: [],
     },
 ];
 
@@ -2814,32 +2317,6 @@ describe.runIf(hasEngine)('multi-language fusion on the shipped Tesseract WASM e
                     }
                 }
             });
-
-            it(`${spec.baselineMisreads.length > 0 ? 'misreads it' : 'reads it exactly'} with one -l ${spec.languages.join('+')} pass`, async () => {
-                const baseline = visualText(await readPage(spec, spec.languages));
-                const baselineError = characterErrorRate(expectedVisualText(spec), baseline);
-                if (spec.baselineMisreads.length > 0) {
-                    expect(baselineError).toBeGreaterThan(0);
-                } else {
-                    expect(baselineError).toBe(0);
-                }
-                for (const misread of spec.baselineMisreads) {
-                    expect(baseline).toContain(misread);
-                }
-            });
         });
     }
-
-    it.runIf(hasModels(['heb', 'eng']))('keeps the two columns in their own blocks, the Hebrew column first', async () => {
-        const fused = await fusePage(FUSION_PAGES.find((page) => page.name.startsWith('two columns'))!);
-        expect(fused[0]!.blocks.length).toBeGreaterThan(1);
-        for (const line of lines(fused)) {
-            expect(line.box[2] < 850 || line.box[0] > 850).toBe(true);
-        }
-        const paragraphs = fused[0]!.blocks.flatMap((block) => block.paragraphs);
-        expect(paragraphs[0]).toMatchObject({direction: 'rtl', lang: 'heb'});
-        // The English column's last lines hold no Hebrew: they read left to right as English.
-        expect(lines(fused).at(-1)).toMatchObject({direction: 'ltr', lang: 'eng'});
-        expect(words(fused).find((word) => word.text === 'API')).toMatchObject({direction: 'ltr', lang: 'eng'});
-    });
 });

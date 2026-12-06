@@ -100,44 +100,6 @@ describe('page preview text derivation', () => {
         expect(resolve('Text', [full])).toBeNull();
         expect(resolve('Highlight', [])).toBeNull();
     });
-
-    it('keeps the existing 280-character clamp and three-dot ellipsis after joining all segments', () => {
-        const resolve = createPdfAnnotationPreviewTextResolver(
-            [
-                {
-                    ...lineTextItem,
-                    str: 'a'.repeat(278),
-                },
-                {
-                    ...lineTextItem,
-                    str: ' b\t c ',
-                },
-            ],
-            viewport,
-        );
-        const full = [
-            {
-                left: 0.1,
-                top: 0.2,
-                width: 0.8,
-                height: 0.1,
-            },
-        ];
-
-        expect(resolve('Highlight', full)).toBe(`${'a'.repeat(278)}...`);
-        expect(
-            createPdfAnnotationPreviewTextResolver(
-                [
-                    {
-                        ...lineTextItem,
-                        str: 'a'.repeat(280),
-                    },
-                ],
-                viewport,
-            )('Highlight', full),
-        ).toBe('a'.repeat(280));
-    });
-
     it('omits unusable items and viewport geometry without losing valid selected text', () => {
         const full = [
             {

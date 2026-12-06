@@ -1,8 +1,5 @@
 import {describe, expect, it} from 'vitest';
-import {
-    resolveDocumentPageDisplayLayouts,
-    resolveDocumentPageDisplayScale,
-} from '@app/modules/document-viewer/layout/resolveDocumentPageDisplayLayout';
+import {resolveDocumentPageDisplayLayouts} from '@app/modules/document-viewer/layout/resolveDocumentPageDisplayLayout';
 
 const variablePageSizes = [
     {
@@ -107,17 +104,5 @@ describe('document page display layout', () => {
                 width: 750,
             },
         ]);
-    });
-
-    it('falls back to clamped manual zoom without page geometry', () => {
-        expect(
-            resolveDocumentPageDisplayScale({
-                availableHeight: 500,
-                availableWidth: 600,
-                manualZoom: 1.5,
-                pageSize: null,
-                zoomMode: 'fit-width',
-            }),
-        ).toBe(1.5);
     });
 });

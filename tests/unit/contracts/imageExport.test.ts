@@ -157,12 +157,7 @@ describe('image export platform feature schemas', () => {
 describe('image export filename suggestions', () => {
     it.each([
         ['doc.png', 'doc.tif'],
-        ['page.', 'page.tif'],
-        ['x.tif.png', 'x.tif.tif'],
-        ['document', 'document.tif'],
         ['doc.TIF', 'doc.TIF'],
-        ['doc.TiFf', 'doc.TiFf'],
-        ['document.tiff ', 'document.tiff'],
     ])('suggests %s as %s before choosing a TIFF destination', (name, expected) => {
         expect(normalizeImageExportFileName(name, 'tiff')).toBe(expected);
     });

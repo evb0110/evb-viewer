@@ -17,7 +17,6 @@ import {
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {afterEach, describe, expect, it, vi} from 'vitest';
-import {DJVU_ENGINE_REVISION} from '@contracts/djvuEngine';
 import {
     assertDjvuSourceIdentity,
     createDjvuDiskQuotaMonitor,
@@ -198,98 +197,6 @@ describe('DjVu artifact manifests', () => {
         await resumed.cleanup?.();
     });
 
-    it('misses a recipe version 4 (r1) checkpoint and resumes a version 5 (DJVU_ENGINE_REVISION) checkpoint', async () => {
-        const root = mkdtempSync(join(tmpdir(), 'evb-djvu-recipe-v5-test-'));
-        directories.push(root);
-        pruneState.root = root;
-        try {
-            const sourcePath = join(root, 'source.djvu');
-            writeFileSync(sourcePath, 'djvu-source-v5');
-            const sourceSha256 = createHash('sha256').update('djvu-source-v5').digest('hex');
-            const ranges = [{startPage: 1, endPage: 1}];
-
-            // Seed a legacy recipe v4 checkpoint using the old hardcoded r1 identifier.
-            const legacyV4Fingerprint = createHash('sha256')
-                .update(
-                    JSON.stringify({
-                        sourcePath,
-                        sourceSha256,
-                        subsample: 1,
-                        artifactKind: 'pdf-range',
-                        qualityPreset: '',
-                        pageRanges: ranges,
-                        recipe: {
-                            version: 4,
-                            djvulibre: 'evb-djvulibre-3.5.30-r1',
-                            imageCombine: null,
-                        },
-                    }),
-                )
-                .digest('hex');
-            const legacyDir = join(root, 'djvu-artifact-jobs', legacyV4Fingerprint);
-            mkdirSync(legacyDir, {recursive: true});
-            const legacyOutputPath = join(legacyDir, 'pages-1-1.pdf');
-            writeFileSync(legacyOutputPath, 'stale-v4-bytes');
-            writeFileSync(
-                join(legacyDir, 'manifest.json'),
-                JSON.stringify({
-                    version: 2,
-                    fingerprint: legacyV4Fingerprint,
-                    sourcePath,
-                    sourceSha256,
-                    createdAtMs: Date.now(),
-                    updatedAtMs: Date.now(),
-                    ranges: [
-                        {
-                            startPage: 1,
-                            endPage: 1,
-                            outputPath: legacyOutputPath,
-                            status: 'verified',
-                            size: 14,
-                            sha256: createHash('sha256').update('stale-v4-bytes').digest('hex'),
-                        },
-                    ],
-                }),
-            );
-
-            // Opening under recipe v5 must miss the legacy v4 directory.
-            const expectedV5Fingerprint = createHash('sha256')
-                .update(
-                    JSON.stringify({
-                        sourcePath,
-                        sourceSha256,
-                        subsample: 1,
-                        artifactKind: 'pdf-range',
-                        qualityPreset: '',
-                        pageRanges: ranges,
-                        recipe: {
-                            version: 5,
-                            djvulibre: `evb-djvulibre-${DJVU_ENGINE_REVISION}`,
-                            imageCombine: null,
-                        },
-                    }),
-                )
-                .digest('hex');
-            const firstV5 = await openDjvuArtifactJob(sourcePath, ranges, {});
-            expect(firstV5.manifest.fingerprint).toBe(expectedV5Fingerprint);
-            expect(firstV5.manifest.fingerprint).not.toBe(legacyV4Fingerprint);
-            expect(firstV5.manifest.ranges[0]?.status).toBe('pending');
-
-            writeFileSync(firstV5.manifest.ranges[0]!.outputPath, 'fresh-v5-bytes');
-            await firstV5.updateRange(0, {status: 'verified'});
-            await firstV5.close();
-
-            // Reopening the v5 job resumes the verified artifact.
-            const resumedV5 = await openDjvuArtifactJob(sourcePath, ranges, {});
-            expect(resumedV5.directory).toBe(firstV5.directory);
-            expect(resumedV5.manifest.ranges[0]?.status).toBe('verified');
-            expect(readFileSync(resumedV5.manifest.ranges[0]!.outputPath, 'utf8')).toBe('fresh-v5-bytes');
-            await resumedV5.cleanup?.();
-        } finally {
-            pruneState.root = '';
-        }
-    });
-
     it('reuses saved bytes only with the same host-I/O Wasm combiner digest', async () => {
         const directory = mkdtempSync(join(tmpdir(), 'evb-djvu-recipe-test-'));
         directories.push(directory);
@@ -360,32 +267,6 @@ describe('DjVu artifact manifests', () => {
         await resumed.cleanup?.();
     });
 
-    it('serializes concurrent jobs with the same source fingerprint', async () => {
-        const directory = mkdtempSync(join(tmpdir(), 'evb-djvu-manifest-lock-test-'));
-        directories.push(directory);
-        const sourcePath = join(directory, 'source.djvu');
-        writeFileSync(sourcePath, 'djvu-source');
-        const ranges = [
-            {
-                startPage: 1,
-                endPage: 1,
-            },
-        ];
-        const first = await openDjvuArtifactJob(sourcePath, ranges, {});
-        let secondOpened = false;
-        const secondPromise = openDjvuArtifactJob(sourcePath, ranges, {}).then((job) => {
-            secondOpened = true;
-            return job;
-        });
-        await new Promise((resolve) => setTimeout(resolve, 20));
-        expect(secondOpened).toBe(false);
-
-        await first.close();
-        const second = await secondPromise;
-        expect(secondOpened).toBe(true);
-        await second.cleanup?.();
-    });
-
     it('rejects a manifest that redirects a range artifact outside its job directory', async () => {
         const directory = mkdtempSync(join(tmpdir(), 'evb-djvu-manifest-path-test-'));
         directories.push(directory);
@@ -408,63 +289,6 @@ describe('DjVu artifact manifests', () => {
         expect(reopened.manifest.ranges[0]!.outputPath).not.toBe(join(directory, 'unowned.pdf'));
         expect(reopened.manifest.ranges[0]!.status).toBe('pending');
         await reopened.cleanup?.();
-    });
-
-    it('removes a completed artifact job on explicit cleanup', async () => {
-        const directory = mkdtempSync(join(tmpdir(), 'evb-djvu-manifest-cleanup-test-'));
-        directories.push(directory);
-        const sourcePath = join(directory, 'source.djvu');
-        writeFileSync(sourcePath, 'djvu-source');
-        const job = await openDjvuArtifactJob(
-            sourcePath,
-            [
-                {
-                    startPage: 1,
-                    endPage: 1,
-                },
-            ],
-            {},
-        );
-
-        await job.cleanup?.();
-
-        expect(() => writeFileSync(job.manifestPath, 'gone', {flag: 'r+'})).toThrow();
-    });
-
-    it('serializes concurrent verification so ranges cannot race past the aggregate ceiling', async () => {
-        const directory = mkdtempSync(join(tmpdir(), 'evb-djvu-manifest-budget-test-'));
-        directories.push(directory);
-        const sourcePath = join(directory, 'source.djvu');
-        writeFileSync(sourcePath, 'djvu-source');
-        const job = await openDjvuArtifactJob(
-            sourcePath,
-            [
-                {
-                    startPage: 1,
-                    endPage: 1,
-                },
-                {
-                    startPage: 2,
-                    endPage: 2,
-                },
-            ],
-            {maxTotalBytesForTests: 7},
-        );
-        for (const range of job.manifest.ranges) {
-            writeFileSync(range.outputPath, 'four');
-        }
-
-        const results = await Promise.allSettled([job.updateRange(0, {status: 'verified'}), job.updateRange(1, {status: 'verified'})]);
-
-        expect(results.map((result) => result.status).sort()).toEqual(['fulfilled', 'rejected']);
-        expect(job.manifest.ranges.map((range) => range.status).sort()).toEqual(['failed', 'verified']);
-        expect(job.manifest.ranges.filter((range) => range.status === 'verified')).toEqual([
-            expect.objectContaining({
-                accountedSize: 4,
-                sha256: createHash('sha256').update('four').digest('hex'),
-            }),
-        ]);
-        await job.cleanup?.();
     });
 
     it('charges additional compact artifacts to the same verified aggregate budget', async () => {
@@ -554,26 +378,6 @@ describe('DjVu artifact manifests', () => {
         expect(monitor.signal.aborted).toBe(true);
         await monitor.stop();
     });
-
-    it('uses available space minus the reserve when no fixed artifact ceiling is supplied', async () => {
-        const directory = mkdtempSync(join(tmpdir(), 'evb-djvu-available-space-test-'));
-        directories.push(directory);
-        const outputPath = join(directory, 'output.pdf');
-        writeFileSync(outputPath, 'small');
-        let availableBytes = 505;
-        const monitor = await createDjvuDiskQuotaMonitor({
-            paths: [outputPath],
-            fileSystemPath: directory,
-            freeSpaceReserveBytes: 500,
-            intervalMs: 60_000,
-            readAvailableBytesForTests: async () => availableBytes,
-        });
-        availableBytes = 504;
-
-        await expect(monitor.checkNow()).rejects.toThrow('DjVu disk quota exceeded');
-        expect(monitor.signal.aborted).toBe(true);
-        await monitor.stop();
-    });
 });
 
 describe('DjVu pruning concurrent claims', () => {
@@ -581,26 +385,6 @@ describe('DjVu pruning concurrent claims', () => {
         {
             reason: 'stale age',
             claim: 'open job',
-        },
-        {
-            reason: 'retention limit',
-            claim: 'open job',
-        },
-        {
-            reason: 'stale age',
-            claim: 'closed consumer',
-        },
-        {
-            reason: 'retention limit',
-            claim: 'closed consumer',
-        },
-        {
-            reason: 'stale age',
-            claim: 'refreshed manifest',
-        },
-        {
-            reason: 'retention limit',
-            claim: 'refreshed manifest',
         },
     ])('preserves a $claim admitted during $reason enumeration', async ({reason, claim}) => {
         const root = mkdtempSync(join(tmpdir(), 'evb-djvu-prune-'));

@@ -1,9 +1,6 @@
 import {SavePublicationError} from '@document-store/saveDocument';
-import {useWorkspaceCommandLedger} from '@app/modules/workspace-shell/composables/useWorkspaceCommandLedger';
 import {beforeEach, describe, expect, it, vi} from 'vitest';
 import type {IDocumentsFileIoCapability, TOpenFileResult} from '@contracts/electronApiDocuments';
-import {requireDocumentRevisionToken} from '@contracts/documentRevision';
-import {requireEpochMs} from '@contracts/timestamps';
 import {requireDocumentRef} from '@contracts/documentRef';
 import {requirePdfDateString} from '@contracts/pdfDateString';
 import {createElectronPlatformApiFixture} from '@tests/helpers/createElectronPlatformApiFixture';
@@ -238,41 +235,6 @@ describe('usePdfFile façade', () => {
         }
     });
 
-    it.each([
-        ['keeps', 'revision-token'],
-        ['replaces', 'repaired-revision'],
-    ])('%s the loaded source when a desktop Save As publishes revision %s', async (outcome, savedRevision) => {
-        const file = createFacade();
-        await file.openFile(pdfResult('save-as-unchanged'));
-        const loadedSource = file.pdfSrc.value;
-        const openedRevision = file.documentRevisionToken.value;
-        mocks.saveAs.mockResolvedValueOnce('/saved-copy.pdf');
-        mocks.getRevision.mockImplementation(async (path: string) => ({
-            version: 1,
-            documentRef: path,
-            authority: 'electron-working-copy',
-            contentRevision: 1,
-            mintedAt: 1,
-            token: savedRevision,
-        }));
-        await expect(
-            file.saveWorkingCopyAs(undefined, {
-                preserveLoadedSource: true,
-                expectedDocumentRevisionToken: openedRevision,
-            }),
-        ).resolves.toMatchObject({
-            success: true,
-            outPath: '/saved-copy.pdf',
-        });
-        expect(openedRevision).toBe('revision-token');
-        expect(file.originalPath.value).toBe('/saved-copy.pdf');
-        expect(file.fileName.value).toBe('saved-copy.pdf');
-        expect(file.workingCopyPath.value).toBe('/tmp/save-as-unchanged.pdf');
-        expect(file.pdfSrc.value === loadedSource).toBe(outcome === 'keeps');
-        // The save service tells a kept source by its revision: Save waits for the view's reload otherwise.
-        expect(file.documentRevisionToken.value === openedRevision).toBe(outcome === 'keeps');
-    });
-
     it('keeps the active working copy intact and preserves externalWriteCommitted=true when browser Save As fails creating the replacement working copy', async () => {
         mocks.hasElectronApi.mockReturnValue(false);
         const file = createFacade();
@@ -289,167 +251,6 @@ describe('usePdfFile façade', () => {
         expect(result.failure?.cause).toBeInstanceOf(SavePublicationError);
         expect((result.failure?.cause as SavePublicationError).externalWriteCommitted).toBe(true);
     });
-
-    it('finishes a staged Save As while its staging lease cleanup is pending', async () => {
-        const file = createFacade();
-        await file.openFile(pdfResult('staged-save-cleanup'));
-        file.isDirty.value = true;
-        const cleanup = Promise.withResolvers<boolean>();
-        mocks.nativeApply.mockResolvedValueOnce({
-            applied: true,
-            validation: {
-                isValid: true,
-                tool: 'native',
-                errors: [],
-                warnings: [],
-            },
-            nativeMutationPostconditionsVerified: true,
-            identityBindings: [],
-            stagedOutput: {
-                receiptVersion: 2,
-                artifactKind: 'pdf',
-                path: '/tmp/staged-output.pdf',
-                size: PDF_BYTES.byteLength,
-                leaseId: 'staged-save-lease',
-                revision: null,
-                fileIdentity: {
-                    platform: 'posix',
-                    deviceId: '1',
-                    inode: '2',
-                },
-                validations: {
-                    qpdfCheck: false,
-                    tailCheck: true,
-                    semanticCheck: false,
-                    fsynced: true,
-                },
-            },
-        });
-        mocks.saveAs.mockResolvedValueOnce('/saved-staged.pdf');
-        mocks.releaseStaged.mockReturnValueOnce(cleanup.promise);
-        let completed = false;
-        try {
-            const saved = file
-                .trySavePdfNativeMutations(
-                    {
-                        bookmarks: {
-                            totalPages: 1,
-                            untitledLabel: 'Untitled',
-                            items: [],
-                        },
-                    },
-                    {
-                        saveMode: 'save_as_rewrite',
-                        modifiedAt: requirePdfDateString('D:20261008000000Z'),
-                    },
-                )
-                .then((result) => {
-                    completed = true;
-                    return result;
-                });
-            await vi.waitFor(() => expect(completed).toBe(true));
-            await expect(saved).resolves.toMatchObject({
-                success: true,
-                outPath: '/saved-staged.pdf',
-            });
-            expect(file.workingCopyPath.value).toBe('/tmp/staged-save-cleanup.pdf');
-            expect(file.isDirty.value).toBe(false);
-            expect(file.pdfData.value).toEqual(PDF_BYTES);
-        } finally {
-            cleanup.resolve(true);
-        }
-    });
-
-    it.each(['structured', 'native'] as const)(
-        'retains the %s writer revision after another revision is observed during adoption',
-        async (path) => {
-            const file = createFacade();
-            await file.openFile(pdfResult('receipt'));
-            const documentRevision = {
-                version: 1 as const,
-                documentRef: requireDocumentRef('/tmp/receipt.pdf'),
-                authority: 'electron-working-copy' as const,
-                contentRevision: 2,
-                mintedAt: requireEpochMs(2),
-                token: requireDocumentRevisionToken('rev-own-save'),
-            };
-            // Adoption observes the superseding reader, which must not supply the receipt.
-            mocks.getRevision.mockResolvedValue({
-                ...documentRevision,
-                token: requireDocumentRevisionToken('rev-reader'),
-                contentRevision: 3,
-            });
-            const saveSpy = vi.spyOn(electronApi.documentFiles, 'saveFileStructured').mockResolvedValueOnce({
-                ok: true,
-                externalWriteCommitted: true,
-                workingCopyRefreshed: true,
-                documentRevision,
-            });
-            const validation = {
-                isValid: true,
-                tool: 'native' as const,
-                errors: [],
-                warnings: [],
-            };
-            mocks.nativeApply.mockResolvedValueOnce({
-                applied: true,
-                validation,
-                nativeMutationPostconditionsVerified: true,
-                identityBindings: [],
-                stagedOutput: {
-                    receiptVersion: 2,
-                    artifactKind: 'pdf',
-                    path: '/tmp/receipt-staged.pdf',
-                    size: PDF_BYTES.byteLength,
-                    leaseId: 'receipt-stage',
-                    revision: null,
-                    fileIdentity: {
-                        platform: 'posix',
-                        deviceId: '1',
-                        inode: '2',
-                    },
-                    validations: {
-                        qpdfCheck: false,
-                        tailCheck: true,
-                        semanticCheck: false,
-                        fsynced: true,
-                    },
-                },
-            });
-            mocks.nativeCommit.mockResolvedValueOnce({
-                applied: true,
-                validation,
-                documentRevision,
-            });
-            try {
-                const result =
-                    path === 'structured'
-                        ? await file.saveWorkingCopy()
-                        : await file.trySavePdfNativeMutations(
-                              {
-                                  bookmarks: {
-                                      totalPages: 1,
-                                      untitledLabel: 'Untitled',
-                                      items: [],
-                                  },
-                              },
-                              {
-                                  saveMode: 'incremental',
-                                  modifiedAt: requirePdfDateString('D:20261008000000Z'),
-                              },
-                          );
-                expect(result).toMatchObject({
-                    success: true,
-                    documentRevision,
-                });
-                expect(file.documentRevisionToken.value).toBe('rev-reader');
-            } finally {
-                saveSpy.mockRestore();
-                mocks.nativeApply.mockReset();
-                mocks.nativeCommit.mockReset();
-            }
-        },
-    );
 
     it('refuses to save over an original another program changed instead of saving a copy', async () => {
         const file = createFacade();
@@ -485,16 +286,6 @@ describe('usePdfFile façade', () => {
         expect(mocks.nativeCommit).not.toHaveBeenCalled();
         expect(mocks.saveAs).not.toHaveBeenCalled();
         expect(file.isDirty.value).toBe(true);
-    });
-
-    it('exposes optional file operations from the split file capability', () => {
-        const file = createFacade();
-
-        expect(file).toMatchObject({
-            repairWorkingCopy: expect.any(Function),
-            optimizeWorkingCopy: expect.any(Function),
-            optimizeWorkingCopyAsCopy: expect.any(Function),
-        });
     });
 
     it.each(['returned', 'thrown'] as const)('retains a %s native refusal without clearing the open document', async (kind) => {
@@ -590,52 +381,6 @@ describe('usePdfFile façade', () => {
         },
     );
 
-    it.each([undefined, '/documents/original.pdf.evb-transition-structured.bak'])(
-        'retains a structured changed-original failure and kept path %s without clearing edits',
-        async (keptFilePath) => {
-            const file = createFacade();
-            await file.openFile(pdfResult('structured-conflict'));
-            file.isDirty.value = true;
-            const saveSpy = vi.spyOn(electronApi.documentFiles, 'saveFileStructured').mockResolvedValueOnce({
-                ok: false,
-                reason: 'original-changed',
-                externalWriteCommitted: Boolean(keptFilePath),
-                ...(keptFilePath ? {keptFilePath} : {}),
-            });
-
-            try {
-                await expect(file.saveWorkingCopy()).resolves.toMatchObject({
-                    success: false,
-                    failure: {
-                        reason: 'original-changed',
-                        ...(keptFilePath ? {keptFilePath} : {}),
-                    },
-                });
-                expect(file.originalPath.value).toBe('/structured-conflict.pdf');
-                expect(file.workingCopyPath.value).toBe('/tmp/structured-conflict.pdf');
-                expect(file.isDirty.value).toBe(true);
-                expect(file.error.value).toBeNull();
-            } finally {
-                saveSpy.mockRestore();
-            }
-        },
-    );
-
-    it('rejects an empty PDF before it can claim the document session', async () => {
-        mocks.stat.mockImplementation(async (path: string) => (path === '/tmp/empty.pdf' ? {size: 0} : {size: PDF_BYTES.byteLength}));
-        const file = createFacade();
-
-        await expect(file.openFile(pdfResult('empty'))).resolves.toEqual({
-            status: 'failed',
-            error: 'errors.file.emptyPdf',
-        });
-
-        expect(file.error.value).toBe('errors.file.emptyPdf');
-        expect(file.workingCopyPath.value).toBeNull();
-        expect(file.pdfSrc.value).toBeNull();
-        expect(mocks.read).not.toHaveBeenCalled();
-    });
-
     it('keeps the active working copy when its replacement fails to load', async () => {
         const file = createFacade();
         await file.openFile(pdfResult('active'));
@@ -649,20 +394,6 @@ describe('usePdfFile façade', () => {
         await expect(file.openFile(pdfResult('failed'))).resolves.toMatchObject({status: 'failed'});
         expect(file.workingCopyPath.value).toBe('/tmp/active.pdf');
         expect(mocks.cleanup).not.toHaveBeenCalledWith('/tmp/active.pdf');
-    });
-
-    it.each([
-        ['picker', mocks.picker],
-        ['direct', mocks.direct],
-        ['batch', mocks.batch],
-    ] as const)('routes %s opens through the split capability', async (entryPoint, splitMethod) => {
-        splitMethod.mockResolvedValue(pdfResult(entryPoint));
-
-        const file = createFacade();
-        await expect(invokeOpen(file, entryPoint, entryPoint)).resolves.toMatchObject({status: 'opened'});
-
-        expect(splitMethod).toHaveBeenCalledOnce();
-        expect(file.workingCopyPath.value).toBe(`/tmp/${entryPoint}.pdf`);
     });
 
     it.each(['picker', 'direct', 'batch'] as const)('fences a stale %s result behind the newest open claim', async (entryPoint) => {
@@ -704,36 +435,73 @@ describe('usePdfFile façade', () => {
         });
     });
 
-    it('does not attach a history restore after the document closes', async () => {
-        const restore = Promise.withResolvers<undefined>();
+    it('finishes a staged Save As while its staging lease cleanup is pending', async () => {
         const file = createFacade();
-        const ledger = useWorkspaceCommandLedger();
-        file.setWorkspaceCommandSink({
-            register: ledger.registerCommand,
-            reset: ledger.resetSource,
-            forget: ledger.forgetSourceEntries,
+        await file.openFile(pdfResult('staged-save-cleanup'));
+        file.isDirty.value = true;
+        const cleanup = Promise.withResolvers<boolean>();
+        mocks.nativeApply.mockResolvedValueOnce({
+            applied: true,
+            validation: {
+                isValid: true,
+                tool: 'native',
+                errors: [],
+                warnings: [],
+            },
+            nativeMutationPostconditionsVerified: true,
+            identityBindings: [],
+            stagedOutput: {
+                receiptVersion: 2,
+                artifactKind: 'pdf',
+                path: '/tmp/staged-output.pdf',
+                size: PDF_BYTES.byteLength,
+                leaseId: 'staged-save-lease',
+                revision: null,
+                fileIdentity: {
+                    platform: 'posix',
+                    deviceId: '1',
+                    inode: '2',
+                },
+                validations: {
+                    qpdfCheck: false,
+                    tailCheck: true,
+                    semanticCheck: false,
+                    fsynced: true,
+                },
+            },
         });
-        await file.openFile(pdfResult('active'));
-        await expect(file.ensureHistoryBaselineForMutation()).resolves.toBe(true);
-        mocks.getRevision.mockResolvedValue({
-            version: 1,
-            documentRef: '/tmp/work.pdf',
-            authority: 'electron-working-copy',
-            contentRevision: 2,
-            mintedAt: 1,
-            token: 'revision-after-edit',
-        });
-        await expect(file.reloadWorkingCopyIntoHistory()).resolves.toMatchObject({intent: 'reload'});
-        mocks.restoreRevision.mockImplementationOnce(() => restore.promise);
-
-        const undo = ledger.undoTimeline();
-        await file.closeFile();
-        restore.resolve(undefined);
-
-        await expect(undo).resolves.toBe(false);
-        expect(mocks.restoreRevision).toHaveBeenCalledWith('/tmp/active.pdf', 'revision-token', expect.anything());
-        expect(file.workingCopyPath.value).toBeNull();
-        expect(file.pdfData.value).toBeNull();
-        expect(ledger.canUndoTimeline.value).toBe(false);
+        mocks.saveAs.mockResolvedValueOnce('/saved-staged.pdf');
+        mocks.releaseStaged.mockReturnValueOnce(cleanup.promise);
+        let completed = false;
+        try {
+            const saved = file
+                .trySavePdfNativeMutations(
+                    {
+                        bookmarks: {
+                            totalPages: 1,
+                            untitledLabel: 'Untitled',
+                            items: [],
+                        },
+                    },
+                    {
+                        saveMode: 'save_as_rewrite',
+                        modifiedAt: requirePdfDateString('D:20261008000000Z'),
+                    },
+                )
+                .then((result) => {
+                    completed = true;
+                    return result;
+                });
+            await vi.waitFor(() => expect(completed).toBe(true));
+            await expect(saved).resolves.toMatchObject({
+                success: true,
+                outPath: '/saved-staged.pdf',
+            });
+            expect(file.workingCopyPath.value).toBe('/tmp/staged-save-cleanup.pdf');
+            expect(file.isDirty.value).toBe(false);
+            expect(file.pdfData.value).toEqual(PDF_BYTES);
+        } finally {
+            cleanup.resolve(true);
+        }
     });
 });

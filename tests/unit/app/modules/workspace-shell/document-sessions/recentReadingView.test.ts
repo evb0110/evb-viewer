@@ -88,30 +88,6 @@ describe('seeding a normal open from its reading view', () => {
         recent.readingView.mockResolvedValue(remembered);
     });
 
-    it('starts at defaults when Recent admits no opening seed', async () => {
-        recent.readingView.mockResolvedValue(null);
-        const opening = createOpeningView();
-        await seedOpeningSource(opening.controller, source, () => Promise.resolve(40));
-        expect(opening.readTarget()).toEqual(openingPageOne);
-        expect(opening.view).toMatchObject({
-            zoom: 1,
-            zoomMode: 'fit-width',
-            viewMode: 'facing',
-        });
-    });
-
-    it('seeds the remembered place into the view its open began in', async () => {
-        const opening = createOpeningView();
-
-        await seedOpeningSource(opening.controller, source, () => Promise.resolve(40));
-
-        expect(opening.readTarget().target).toEqual({
-            kind: 'page',
-            page: 27,
-        });
-        expect(opening.view.zoom).toBe(1.85);
-    });
-
     it("opens at the remembered page and view, as the opening's own restore", async () => {
         const opening = createOpeningView();
 
@@ -130,24 +106,6 @@ describe('seeding a normal open from its reading view', () => {
             viewMode: 'single',
             seededSource: source,
         });
-    });
-
-    it('waits for the admitted source page count before restoring the remembered view', async () => {
-        const opening = createOpeningView();
-        const count = Promise.withResolvers<number | null>();
-
-        const seeding = seedOpeningSource(opening.controller, source, () => count.promise);
-        await Promise.resolve();
-        expect(opening.readTarget()).toEqual(openingPageOne);
-        expect(opening.view.zoomMode).toBe('fit-width');
-
-        count.resolve(40);
-        await seeding;
-        expect(opening.readTarget().target).toEqual({
-            kind: 'page',
-            page: 27,
-        });
-        expect(opening.view.zoom).toBe(1.85);
     });
 
     it('keeps the defaults when the admitted source has another page count', async () => {

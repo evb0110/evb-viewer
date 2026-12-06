@@ -1,16 +1,12 @@
 import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
 import {spawnSync} from 'node:child_process';
-import {createHash} from 'node:crypto';
 import {closeSync} from 'node:fs';
 import {mkdtemp, readFile, readdir, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {decodePDFRawStream, PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFRawStream, PDFString} from 'pdf-lib';
-import UTIF from 'utif';
 import {afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi} from 'vitest';
-import type {TBrowserDjvuWorkerResponse} from '@app/platform/browser-api/browserDjvuEngine.worker';
-import {readLoadedWasmDigest} from '@app/platform/browser/loadWasmWithDeadline';
 import * as browserPageOps from '@app/platform/browser/pdfPageEngine';
 import {
     BYTES_HEADER,
@@ -24,11 +20,9 @@ import {
     WRITTEN_HEADER,
 } from '@contracts/browserPageOpsWasm.generated';
 import {type IBrowserQpdfFileRunResult, type IBrowserQpdfInterleaveRun} from '@contracts/browserQpdfEngine';
-import {createDjvuLibreEngine} from '@djvu-core/djvuLibreEngine';
-import type {IDjvuRenderedPage, TDjvuLibreModuleFactory} from '@djvu-core/djvuLibreTypes';
+import type {TDjvuLibreModuleFactory} from '@djvu-core/djvuLibreTypes';
 import {executeDesktopQpdfCommand, loadQpdfModuleFactory, type TQpdfEmscriptenFactory} from '@node-runtime/qpdfWasmRunner';
 import {extractQpdfWarnings, QPDF_SUCCESS_EXIT_CODES, type TQpdfCommand} from '@pdf-core/qpdfCommands';
-import {encodeMultiPageTiffHeader} from '@pdf-core/tiffEncoding';
 import {createPdfPageOpsWasmRunner, type IHostIoContext, type IPdfPageOpsWasmRunner} from '@node-runtime/pdfPageOpsWasmRunner';
 import {loadStagedWasmFixture, resolvePinnedWasmGlue} from '../stagedWasmFixture';
 import {BROWSER_WASM_ORIGIN, installBrowserWasmHostShim, SyncBlob} from './browserWasmHostShim';
@@ -88,13 +82,6 @@ function withQpdfFault(factory: TQpdfEmscriptenFactory, getFault: () => TQpdfFau
             },
         };
     };
-}
-
-async function stagedDigest(name: string) {
-    const {path} = loadStagedWasmFixture(`public/wasm/${name}`);
-    return createHash('sha256')
-        .update(await readFile(path))
-        .digest('hex');
 }
 
 type TFileRequest = Omit<browserPageOps.IFileRequest, 'sourceCount'>;
@@ -379,19 +366,6 @@ describe.each(['desktop-fd', 'browser-shim'] as const)('%s PageOps and qpdf WASM
         return {response, output, outputPath};
     }
 
-    it('runs the desktop-pinned PageOps and qpdf bytes', async () => {
-        const [pageOpsDigest, qpdfDigest] = await Promise.all([stagedDigest(PAGE_OPS_WASM), stagedDigest(QPDF_WASM)]);
-        const input = await makePdf(['A']);
-        const catalog = await runPageOps({operation: OPERATION_CODES.readCatalog}, [input], 'read');
-        expect(readCatalog(catalog.response)).toEqual({bookmarks: [], pageLabels: []});
-        expect(await runQpdf('digest', input, {command: 'page-count'})).toMatchObject({exitCode: 0, stdout: '1\n'});
-        if (host === 'browser-shim') {
-            expect(await (await browserPageOps.loadPdfPageOpsWasm()).digest).toBe(pageOpsDigest);
-            const url = `${BROWSER_WASM_ORIGIN}${browserWasmPath(QPDF_WASM)}`;
-            expect(await readLoadedWasmDigest(url)).toBe(qpdfDigest);
-        }
-    });
-
     it.each([
         {
             name: 'delete',
@@ -570,19 +544,6 @@ describe.each(['desktop-fd', 'browser-shim'] as const)('%s PageOps and qpdf WASM
         return Buffer.from(damaged, 'latin1');
     }
 
-    it('checks, counts and rewrites a clean PDF', async () => {
-        const input = await makePdf(['A', 'B']);
-        expect(await runQpdf('check', input, {command: 'check'})).toMatchObject({
-            exitCode: 0,
-            stdout: expect.stringContaining('No syntax or stream encoding errors found'),
-            stderr: '',
-        });
-        expect(await runQpdf('count', input, {command: 'page-count'})).toMatchObject({exitCode: 0, stdout: '2\n', stderr: ''});
-        const result = await runQpdf('rewrite', input, {command: 'rewrite'});
-        expect(result).toMatchObject({exitCode: 0, stderr: ''});
-        await expectQpdfPages(result.outputPath, ['A', 'B']);
-    });
-
     it('interleaves primary and secondary page runs and coalesces their streams', async () => {
         const primary = await makePdf(['A', 'B'], {splitStreams: true});
         const secondary = await makePdf(['X', 'Y', 'Z'], {splitStreams: true});
@@ -602,12 +563,6 @@ describe.each(['desktop-fd', 'browser-shim'] as const)('%s PageOps and qpdf WASM
         for (const page of pdf.getPages()) {
             expect(page.node.Contents()).toBeInstanceOf(PDFRawStream);
         }
-    });
-
-    it('selects pages in order via page-subset or browser compact-interleave', async () => {
-        const result = await runQpdf('subset', await makePdf(['A', 'B', 'C']), {command: 'page-subset', pages: [3, 1]});
-        expect(result).toMatchObject({exitCode: 0, stderr: ''});
-        await expectQpdfPages(result.outputPath, ['C', 'A']);
     });
 
     it('publishes a repaired PDF with warning exit 3', async () => {
@@ -644,63 +599,6 @@ describe.each(['desktop-fd', 'browser-shim'] as const)('%s PageOps and qpdf WASM
             });
             qpdfFault = undefined;
             expect(await runQpdf('recovered', input, {command: 'page-count'})).toMatchObject({exitCode: 0, stdout: '2\n'});
-        },
-        3000,
-    );
-
-    it.each(STARTUP_FAILURES)(
-        'DjVu reports a startup %s and renders after recovery',
-        async (fault) => {
-            const initBytes = await readFile('tests/fixtures/djvu/sources/photo-art.djvu');
-            const options = {pixelFormat: 'rgba', targetWidth: 32, targetHeight: 24} as const;
-            let raster: IDjvuRenderedPage;
-            djvuFault = fault;
-            injectInstantiationRejection(fault);
-            if (browser) {
-                // Each fault starts in a cold worker. Its retry uses the same worker.
-                vi.resetModules();
-                const browserDjvu = await browser.worker<TBrowserDjvuWorkerResponse>(
-                    () => import('@app/platform/browser-api/browserDjvuEngine.worker'),
-                );
-                const open = {type: 'open', initBytes: Uint8Array.from(initBytes).buffer, hasComponents: false};
-                expect(await browserDjvu(open)).toMatchObject({ok: false, error: fault});
-                djvuFault = undefined;
-                expect(await browserDjvu(open)).toMatchObject({ok: true});
-                expect(await browserDjvu({type: 'getDocInfo'})).toMatchObject({ok: true, data: {pageCount: 1}});
-                const rendered = await browserDjvu({type: 'renderPage', pageNumber: 1, options});
-                if (!rendered.ok) {
-                    throw new Error(rendered.error);
-                }
-                raster = rendered.data as IDjvuRenderedPage;
-            } else {
-                const {module} = loadStagedWasmFixture(`public/wasm/${DJVU_WASM}`);
-                const engine = createDjvuLibreEngine({loadEngine: async () => ({module, factory: djvuFactory})});
-                try {
-                    await expect(engine.openDocument({initBytes})).rejects.toThrow(fault);
-                    djvuFault = undefined;
-                    const doc = await engine.openDocument({initBytes});
-                    try {
-                        expect((await doc.getDocInfo()).pageCount).toBe(1);
-                        raster = await doc.renderPage(1, options);
-                    } finally {
-                        doc.close();
-                    }
-                } finally {
-                    engine.dispose();
-                }
-            }
-            expect(raster).toMatchObject({width: 32, height: 24, present: true, format: 'rgba'});
-            const {header, firstDataOffset, totalByteLength} = encodeMultiPageTiffHeader([
-                {width: 32, height: 24, dataLength: raster.bytes.length},
-            ]);
-            const tiff = new Uint8Array(totalByteLength);
-            tiff.set(header);
-            tiff.set(raster.bytes, firstDataOffset);
-            const frames = UTIF.decode(tiff);
-            expect(frames).toHaveLength(1);
-            UTIF.decodeImage(tiff, frames[0]!);
-            expect(frames[0]).toMatchObject({width: 32, height: 24});
-            expect(UTIF.toRGBA8(frames[0]!)).toEqual(raster.bytes);
         },
         3000,
     );

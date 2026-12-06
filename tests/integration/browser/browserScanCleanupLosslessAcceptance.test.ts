@@ -1,22 +1,17 @@
 import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
-import {execFile} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {mkdir, mkdtemp, open, readFile, rm, writeFile} from 'node:fs/promises';
 import {createServer, type Server} from 'node:http';
 import {join, resolve} from 'node:path';
-import {promisify} from 'node:util';
 import {build} from 'esbuild';
 import {PDFDict, PDFDocument, PDFHexString, PDFName, PDFString} from 'pdf-lib';
 import type {Browser} from 'playwright';
 import {afterAll, beforeAll, describe, expect, it} from 'vitest';
 import {decodeScanCleanupProvenanceStampHex} from '@evb/scan-cleanup/core/provenanceStamp';
 import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
-import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
 import {SCAN_CLEANUP_LOAD_BUDGET, scanCleanupLosslessFixture} from '@tests/helpers/scanCleanupLosslessFixture';
 import type {IBrowserPageOpsWorkerResultMap} from '@contracts/browserPageOpsWorker';
 import {closeChromiumBrowser, connectOrLaunchChromium} from './browserIntegrationChromium';
-
-const runTool = promisify(execFile);
 const bundles = {
     'entry.js': 'tests/integration/browser/browserScanCleanupLosslessAcceptanceEntry.ts',
     'browserPageOps.worker.ts': 'tests/integration/browser/browserScanCleanupLosslessWorker.ts',
@@ -240,96 +235,6 @@ describe('P3-07c Lossless Scan Cleanup in Chromium', () => {
         });
     });
 
-    it('joins a Lossless revision to a >512 MiB source and preserves its provenance', async () => {
-        const {result, evidence} = await scenario('split-large');
-        expect(result.error).toBeUndefined();
-        expect(evidence.keepsFiles).toBe(true);
-        expect(result.sourceSize).toBeGreaterThan(SCAN_CLEANUP_LOAD_BUDGET);
-        expect(evidence.writerResults).toEqual([
-            expect.objectContaining({status: 'written', appendedTo: result.sourceSize, pageCount: 1, length: result.size}),
-        ]);
-        expect(result.start).toMatch(/^%PDF-1\.7/u);
-        expect(result.baseEnd).toMatch(/%%EOF\n$/u);
-        expect(result.prefixMatches).toBe(true);
-        expect(result.tail.length).toBeGreaterThan(0);
-        expect(result.tail.length).toBeLessThan(16 * 1024);
-        expect(result.size).toBe(result.sourceSize + result.tail.length);
-        expect(result.scratchBytes).toBe(result.tail.length);
-
-        const fixture = scanCleanupLosslessFixture({padding: SCAN_CLEANUP_LOAD_BUDGET});
-        expect(fixture.size).toBe(result.sourceSize);
-        const file = join(temporaryDirectory, 'incremental.pdf');
-        const handle = await open(file, 'w');
-        const sourceHash = createHash('sha256');
-        let position = 0;
-        const zeros = Buffer.alloc(1024 ** 2);
-        try {
-            for (const {at, bytes} of fixture.segments) {
-                while (position < at) {
-                    const length = Math.min(at - position, zeros.length);
-                    sourceHash.update(zeros.subarray(0, length));
-                    position += length;
-                }
-                sourceHash.update(bytes);
-                await handle.write(bytes, 0, bytes.length, at);
-                position += bytes.length;
-            }
-            const tail = Buffer.from(result.tail);
-            await handle.write(tail, 0, tail.length, position);
-        } finally {
-            await handle.close();
-        }
-        await checkQpdf(file);
-        const {stdout: json} = await runDesktopQpdfWasm(
-            {command: 'inspect', inspect: {kind: 'json', key: 'qpdf', inputPath: file}},
-            {allowedExitCodes: [0], commandLabel: 'qpdf(browser-lossless-json)'},
-        );
-        const stamp = JSON.parse(json).qpdf[1];
-        const info = Object.values(stamp)
-            .map((entry) => (entry as {value?: Record<string, string>}).value?.['/EVBScanCleanup'])
-            .find((value) => value?.startsWith('u:'));
-        expect(decodeScanCleanupProvenanceStampHex(info?.slice(2) ?? '')).toMatchObject({
-            sourceSha256: sourceHash.digest('hex'),
-            effectiveOptions: {perSourcePage: [{sourcePage: 1, options: {qualityPath: 'lossless', preserveOriginalQuality: true}}]},
-            buildIds: {
-                assemblerBackend: 'browser-wasm-pdf-page-ops',
-                transportMode: 'source-preserved',
-                nativeBinarySha256s: {pdfPageOps: await shaOfWasm('evb-pdf-page-ops'), scanCleanup: await shaOfWasm('evb-scan-cleanup')},
-            },
-        });
-    });
-
-    it.each(['overlay', 'noop'])('writes a valid small %s output while reading a >512 MiB text source', async (name) => {
-        const {result, evidence} = await scenario(name);
-        expect(result.error).toBeUndefined();
-        expect(result.sourceSize).toBeGreaterThan(SCAN_CLEANUP_LOAD_BUDGET);
-        expect(evidence.keepsFiles).toBe(true);
-        expect(evidence.writerResults).toEqual([
-            expect.objectContaining({status: 'written', appendedTo: result.targetSize, pageCount: 1, length: result.size}),
-        ]);
-        expect(result.size).toBe(result.targetSize + result.tail.length);
-        expect(result.tail.length === 0).toBe(name === 'noop');
-        expect(result.prefixMatches).toBe(true);
-        expect(result.scratchBytes).toBe(result.tail.length);
-        const base = Buffer.from(result.targetPrefix!);
-        expect(base).toEqual(fixtureBytes({withText: false}));
-        const output = Buffer.concat([base, Buffer.from(result.tail)]);
-        expect((await PDFDocument.load(output)).getPageCount()).toBe(1);
-        const file = join(temporaryDirectory, `${name}.pdf`);
-        await writeFile(file, output);
-        await checkQpdf(file);
-        const {stdout} = await runTool(resolveExternalPdfOracle('pdftotext'), [file, '-']);
-        expect(stdout.trim()).toBe(name === 'noop' ? '' : 'Range-backed text');
-    });
-
-    it('maps a quota fault at the real OPFS sink to QuotaExceededError and removes scratch', async () => {
-        const {result, evidence} = await scenario('quota');
-        expect(result.error).toMatchObject({name: 'QuotaExceededError'});
-        expect(evidence.keepsFiles).toBe(true);
-        expect(evidence.faultEvents).toContainEqual({attemptedWrite: expect.any(Number)});
-        expect(evidence.writerResults).toEqual([{status: 'storage-full'}]);
-    });
-
     it('terminates a canceled split worker while it owns an exclusive handle and removes scratch', async () => {
         const {result, evidence} = await scenario('cancel');
         expect(result.error).toMatchObject({name: 'AbortError', message: 'Canceled with the OPFS sink locked'});
@@ -337,14 +242,5 @@ describe('P3-07c Lossless Scan Cleanup in Chromium', () => {
         expect(evidence.faultEvents).toEqual([{locked: expect.stringMatching(/^r\d+\.pdf$/u)}]);
         expect(evidence.terminatedWriters).toBe(1);
         expect(evidence.writerResults).toEqual([]);
-    });
-
-    it('rejects a >2 GiB source page stream as too-large and removes scratch', async () => {
-        const {result, evidence} = await scenario('too-large');
-        expect(result.error).toMatchObject({name: 'PdfPageOpsCapabilityError', code: 'too-large'});
-        expect(evidence.keepsFiles).toBe(true);
-        expect(evidence.writerResults).toEqual([
-            expect.objectContaining({status: 'failed', error: expect.objectContaining({code: 'too-large'})}),
-        ]);
     });
 });

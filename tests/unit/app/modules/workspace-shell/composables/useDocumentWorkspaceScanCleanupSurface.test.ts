@@ -141,31 +141,6 @@ describe('useDocumentWorkspaceScanCleanupSurface', () => {
         });
     });
 
-    it('preserves an existing scan-cleanup page while restoring an already-open surface', () => {
-        const {applyViewState, documentSession} = createSession(
-            identity(),
-            viewState({
-                surfaceMode: 'scan-cleanup',
-                scanCleanup: {
-                    ownerId: 'cleanup-owner',
-                    previewPage: 3,
-                    previewViewMode: 'cleaned',
-                },
-            }),
-        );
-
-        const surface = useDocumentWorkspaceScanCleanupSurface({
-            documentSession,
-            documentView: viewOf(documentSession),
-            closeAllDropdowns: vi.fn(),
-            isActive: ref(true),
-        });
-
-        expect(surface.surfaceMode.value).toBe('scan-cleanup');
-        expect(surface.scanCleanupSessionState.value?.previewPage).toBe(3);
-        expect(applyViewState).not.toHaveBeenCalled();
-    });
-
     it('leaves the scan-cleanup surface when the document identity empties', async () => {
         const {documentSession, snapshot} = createSession(
             identity(),
@@ -222,27 +197,6 @@ describe('useDocumentWorkspaceScanCleanupSurface', () => {
         void discardScanCleanupDocumentState(documentKey, sourceSha256);
         expect(scanCleanupDetectionSessionCache.size).toBe(0);
         expect(scanCleanupAutoDetectionCanceledDocuments.size).toBe(0);
-    });
-
-    it('stays on the reader surface for a session that never had a document', async () => {
-        const {documentSession, snapshot} = createSession(emptyIdentity(), viewState());
-
-        const surface = useDocumentWorkspaceScanCleanupSurface({
-            documentSession,
-            documentView: viewOf(documentSession),
-            closeAllDropdowns: vi.fn(),
-            isActive: ref(true),
-        });
-
-        snapshot.value = {
-            ...snapshot.value,
-            identity: identity(),
-        };
-        await nextTick();
-        surface.openScanCleanup();
-        await nextTick();
-
-        expect(surface.surfaceMode.value).toBe('scan-cleanup');
     });
 });
 

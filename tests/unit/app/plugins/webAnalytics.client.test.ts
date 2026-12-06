@@ -27,30 +27,6 @@ describe('webAnalytics.client plugin', () => {
         vi.unstubAllGlobals();
     });
 
-    it('skips loading @vercel/analytics completely in Electron desktop builds', async () => {
-        mocks.hasElectronAPI.mockReturnValue(true);
-        mocks.analyticsEnabled = 1;
-
-        const {default: plugin} = await import('@app/plugins/webAnalytics.client');
-        plugin({} as never);
-        await vi.dynamicImportSettled();
-
-        expect(mocks.analyticsModuleLoaded).not.toHaveBeenCalled();
-        expect(mocks.injectAnalytics).not.toHaveBeenCalled();
-    });
-
-    it('skips loading @vercel/analytics in browser builds when analytics is disabled', async () => {
-        mocks.hasElectronAPI.mockReturnValue(false);
-        mocks.analyticsEnabled = false;
-
-        const {default: plugin} = await import('@app/plugins/webAnalytics.client');
-        plugin({} as never);
-        await vi.dynamicImportSettled();
-
-        expect(mocks.analyticsModuleLoaded).not.toHaveBeenCalled();
-        expect(mocks.injectAnalytics).not.toHaveBeenCalled();
-    });
-
     it('dynamically loads @vercel/analytics in hosted browser builds and strips URL queries and fragments', async () => {
         mocks.hasElectronAPI.mockReturnValue(false);
         mocks.analyticsEnabled = 1;

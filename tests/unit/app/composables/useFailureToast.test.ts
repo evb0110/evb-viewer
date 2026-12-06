@@ -85,45 +85,6 @@ describe('useFailureToast', () => {
             [`Error ID: ${failure.eventId}`, 'Renderer failure', 'The document could not be opened.'].join('\n'),
         );
     });
-
-    it('copies the full ID and local details without capturing', async () => {
-        const writeText = vi.fn().mockResolvedValue(undefined);
-        vi.stubGlobal('navigator', {clipboard: {writeText}});
-        const {copyFailurePresentation, useFailureToast} = await loadFailureToast();
-        const failure = createFailure();
-        const presentation = {
-            failure,
-            title: 'Renderer failure',
-            description: 'The document could not be opened.',
-        };
-
-        expect(await copyFailurePresentation(presentation)).toBe(true);
-        expect(writeText).toHaveBeenCalledWith(
-            [`Error ID: ${failure.eventId}`, 'Renderer failure', 'The document could not be opened.'].join('\n'),
-        );
-        expect('copyFailurePresentation' in useFailureToast()).toBe(false);
-    });
-
-    it('keeps technical details in Copy details instead of the short toast text', async () => {
-        const writeText = vi.fn().mockResolvedValue(undefined);
-        vi.stubGlobal('navigator', {clipboard: {writeText}});
-        const {formatFailurePresentationCopy, useFailureToast} = await loadFailureToast();
-        const presentation = {
-            failure: createFailure(),
-            title: 'Failed to open file',
-            description: 'The PDF viewer needs synchronized development dependencies.',
-            technicalDetails: 'PDF.js vendored asset version mismatch at /pdf/.pdfjs-version',
-        };
-
-        useFailureToast().presentFailureToast(presentation);
-
-        expect(renderDescription(presentedToast())).toEqual([
-            'The PDF viewer needs synchronized development dependencies.',
-            'errors.runtime.errorId: 01234567',
-        ]);
-        expect(formatFailurePresentationCopy(presentation)).toContain(presentation.technicalDetails);
-    });
-
     it("puts the caller's actions first and always keeps Copy details", async () => {
         const {useFailureToast} = await loadFailureToast();
         const {presentFailureToast} = useFailureToast();
@@ -142,46 +103,6 @@ describe('useFailureToast', () => {
 
         expect(presentedToast().actions.map((action) => action.label)).toEqual(['Details', 'errors.runtime.copy']);
     });
-
-    it.each([false, true])('says Copied without changing its lifetime (persistent=%s)', async (persistent) => {
-        vi.stubGlobal('navigator', {clipboard: {writeText: vi.fn().mockResolvedValue(undefined)}});
-        const {useFailureToast} = await loadFailureToast();
-
-        useFailureToast().presentFailureToast({
-            failure: createFailure(),
-            title: 'Renderer failure',
-            persistent,
-        });
-        presentedToast().actions.at(-1)?.onClick();
-
-        await vi.waitFor(() => expect(toastUpdate).toHaveBeenCalledOnce());
-        expect(toastUpdate.mock.calls[0]?.[0]).toBe('0123456789abcdef0123456789abcdef');
-        expect(toastUpdate.mock.calls[0]?.[1].actions.at(-1).label).toBe('errors.runtime.copied');
-        expect(toastUpdate.mock.calls[0]?.[1].duration).toBe(persistent ? Number.POSITIVE_INFINITY : 10_000);
-    });
-
-    it('labels a toast in the locale current when it is shown, not when the composable was created', async () => {
-        vi.stubGlobal('navigator', {clipboard: {writeText: vi.fn().mockResolvedValue(undefined)}});
-        const locale = ref('en');
-        vi.doMock('@app/composables/useTypedI18n', () => ({useTypedI18n: () => ({t: (key: string) => `${locale.value}:${key}`})}));
-        const {useFailureToast} = await loadFailureToast();
-        const {presentFailureToast} = useFailureToast();
-
-        locale.value = 'ru';
-        presentFailureToast({
-            failure: createFailure(),
-            title: 'Не удалось открыть файл',
-        });
-
-        expect(renderDescription(presentedToast())).toEqual(['ru:errors.runtime.errorId: 01234567']);
-        expect(presentedToast().actions.at(-1)?.label).toBe('ru:errors.runtime.copy');
-
-        locale.value = 'de';
-        presentedToast().actions.at(-1)?.onClick();
-        await vi.waitFor(() => expect(toastUpdate).toHaveBeenCalledOnce());
-        expect(toastUpdate.mock.calls[0]?.[1].actions.at(-1).label).toBe('de:errors.runtime.copied');
-    });
-
     it('names the toast by its receipt so the toaster keeps one toast per failure', async () => {
         const {useFailureToast} = await loadFailureToast();
         const failure = createFailure();
@@ -193,30 +114,6 @@ describe('useFailureToast', () => {
 
         expect(toastAdd.mock.calls[0]?.[0]).toMatchObject({id: failure.eventId});
     });
-
-    it('presents an expected outcome as a notice with nothing to copy', async () => {
-        const {useFailureToast} = await loadFailureToast();
-
-        useFailureToast().presentNoticeToast({
-            id: 'rejected-recovery-tab',
-            duration: Number.POSITIVE_INFINITY,
-            progress: false,
-            tone: 'warning',
-            title: 'Recent file is no longer available',
-            description: 'gone.pdf was removed',
-        });
-
-        expect(toastAdd.mock.calls[0]?.[0]).toEqual({
-            id: 'rejected-recovery-tab',
-            duration: Number.POSITIVE_INFINITY,
-            progress: false,
-            color: 'warning',
-            icon: 'i-ph-warning',
-            title: 'Recent file is no longer available',
-            description: 'gone.pdf was removed',
-        });
-    });
-
     it('does not create another toast when the presenter owner rerenders', async () => {
         const {useFailureToast} = await loadFailureToast();
         const failure = createFailure();

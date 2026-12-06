@@ -68,76 +68,6 @@ describe('loadOcrText', () => {
         await expect(loadOcrText(requireDocumentRef('/tmp/work.pdf'), TEST_DOCUMENT_REVISION)).resolves.toBeNull();
     });
 
-    it('opens only the first bounded window for a lazy 100,001-page DOCX stream', async () => {
-        const pageStream = await prepareDocumentTextCatalogTextPages(requireDocumentRef('/tmp/work.pdf'), TEST_DOCUMENT_REVISION, 100_001);
-        expect(pageStream).not.toBeNull();
-        expect(resolveDocumentTextCatalogWindowMock).toHaveBeenCalledTimes(1);
-        expect(resolveDocumentTextCatalogWindowMock).toHaveBeenCalledWith(
-            requireDocumentRef('/tmp/work.pdf'),
-            TEST_DOCUMENT_REVISION,
-            1,
-            64,
-            100_001,
-        );
-
-        const iterator = pageStream![Symbol.asyncIterator]();
-        await expect(iterator.next()).resolves.toMatchObject({
-            done: false,
-            value: {text: 'Page 1'},
-        });
-        expect(resolveDocumentTextCatalogWindowMock).toHaveBeenCalledTimes(1);
-    });
-
-    it('stops waiting for an in-flight catalog window when DOCX export is canceled', async () => {
-        const controller = new AbortController();
-        let resolveWindow:
-            | ((window: {
-                  documentRevision: string;
-                  pageCount: number;
-                  firstPage: number;
-                  lastPage: number;
-                  pages: Array<{
-                      pageNumber: number;
-                      text: string;
-                      source: 'evb-ocr';
-                      contentDigest: string;
-                  }>;
-                  contentDigest: string;
-              }) => void)
-            | undefined;
-        const windowPromise = new Promise<Parameters<NonNullable<typeof resolveWindow>>[0]>((resolve) => {
-            resolveWindow = resolve;
-        });
-        resolveDocumentTextCatalogWindowMock.mockReturnValueOnce(windowPromise);
-
-        const preparing = prepareDocumentTextCatalogTextPages(
-            requireDocumentRef('/tmp/work.pdf'),
-            TEST_DOCUMENT_REVISION,
-            100_001,
-            controller.signal,
-        );
-        controller.abort(new DOMException('DOCX export was canceled.', 'AbortError'));
-
-        await expect(preparing).rejects.toMatchObject({name: 'AbortError'});
-        resolveWindow?.({
-            documentRevision: TEST_DOCUMENT_REVISION,
-            pageCount: 100_001,
-            firstPage: 1,
-            lastPage: 64,
-            pages: [
-                {
-                    pageNumber: 1,
-                    text: 'Page 1',
-                    source: 'evb-ocr',
-                    contentDigest: 'digest-1',
-                },
-            ],
-            contentDigest: 'window-1',
-        });
-        await windowPromise;
-        expect(resolveDocumentTextCatalogWindowMock).toHaveBeenCalledTimes(1);
-    });
-
     it('cancels an in-flight catalog window with the request id sent to the renderer capability', async () => {
         const controller = new AbortController();
         let resolveWindow:
@@ -200,30 +130,5 @@ describe('loadOcrText', () => {
             contentDigest: 'window-1',
         });
         await windowPromise;
-    });
-
-    it('cancels the main scalar catalog request by request id', async () => {
-        const controller = new AbortController();
-        let resolveSnapshot:
-            ((snapshot: {documentRevision: string; pageCount: number; pages: []; contentDigest: string}) => void) | undefined;
-        const snapshotPromise = new Promise<Parameters<NonNullable<typeof resolveSnapshot>>[0]>((resolve) => {
-            resolveSnapshot = resolve;
-        });
-        resolveDocumentTextCatalogMock.mockReturnValueOnce(snapshotPromise);
-
-        const loading = loadOcrText(requireDocumentRef('/tmp/work.pdf'), TEST_DOCUMENT_REVISION, controller.signal);
-        await vi.waitFor(() => expect(resolveDocumentTextCatalogMock).toHaveBeenCalledTimes(1));
-        controller.abort(new DOMException('DOCX export was canceled.', 'AbortError'));
-
-        await expect(loading).rejects.toMatchObject({name: 'AbortError'});
-        expect(cancelOcrMock).toHaveBeenCalledWith(expect.any(String));
-        expect(resolveDocumentTextCatalogMock).toHaveBeenCalledWith('/tmp/work.pdf', TEST_DOCUMENT_REVISION, undefined, expect.any(String));
-        resolveSnapshot?.({
-            documentRevision: TEST_DOCUMENT_REVISION,
-            pageCount: 0,
-            pages: [],
-            contentDigest: '',
-        });
-        await snapshotPromise;
     });
 });

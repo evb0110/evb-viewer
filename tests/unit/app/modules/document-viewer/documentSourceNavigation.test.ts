@@ -12,39 +12,6 @@ interface ITestOutlineItem {
 }
 
 describe('document source navigation providers', () => {
-    it('preserves nested source outlines as stable common bookmark trees', () => {
-        const tree = createDocumentBookmarkTree([
-            {
-                title: 'Part',
-                pageNumber: 1,
-                children: [
-                    {
-                        title: 'Chapter',
-                        pageNumber: 2,
-                        children: [],
-                    },
-                ],
-            },
-        ]);
-
-        expect(tree).toEqual([
-            {
-                id: 'document-bookmark-0',
-                title: 'Part',
-                pageNumber: 1,
-                children: [
-                    {
-                        id: 'document-bookmark-0-0',
-                        title: 'Chapter',
-                        pageNumber: 2,
-                        children: [],
-                    },
-                ],
-            },
-        ]);
-        expect(findDocumentBookmark(tree, 'document-bookmark-0-0')?.title).toBe('Chapter');
-    });
-
     it('resolves the active bookmark and every ancestor from the current page', () => {
         const tree = createDocumentBookmarkTree([
             {

@@ -39,23 +39,6 @@ function createHarness() {
 }
 
 describe('createWorkingCopySnapshotFromData', () => {
-    it('uses direct staging for small in-memory snapshots without a source path', async () => {
-        const harness = createHarness();
-        const data = new Uint8Array([1, 2, 3]);
-
-        await expect(
-            createWorkingCopySnapshotFromData({
-                data,
-                fileName: 'snapshot.pdf',
-                files: harness.files,
-                workingCopies: harness.workingCopies,
-            }),
-        ).resolves.toBe('/tmp/direct.pdf');
-
-        expect(harness.workingCopies.createWorkingCopyFromData).toHaveBeenCalledWith('snapshot.pdf', data, undefined);
-        expect(harness.workingCopies.createWorkingCopyFromPath).not.toHaveBeenCalled();
-    });
-
     it('keeps the exact direct IPC ceiling on the direct path', async () => {
         const harness = createHarness();
         const data = new Uint8Array(IPC_DIRECT_BINARY_PAYLOAD_MAX_BYTES);

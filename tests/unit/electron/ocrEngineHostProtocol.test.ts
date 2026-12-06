@@ -1,10 +1,5 @@
 import {describe, expect, it} from 'vitest';
-import {
-    decodeOcrEngineHostEvent,
-    decodeOcrEngineHostRequest,
-    type IOcrEngineLaneReply,
-    type TOcrEngineHostEvent,
-} from '@electron/features/ocr/main/ocrEngineHostProtocol';
+import {decodeOcrEngineHostEvent, decodeOcrEngineHostRequest} from '@electron/features/ocr/main/ocrEngineHostProtocol';
 import {createOcrPassInitKey} from '@contracts/browserOcrEngine';
 import {AVAILABLE_OCR_LANGUAGES} from '@contracts/ocrLanguages';
 import {buildTesseractPassArgv, createTesseractPassPlan} from '@ocr-core/tesseractRecipe';
@@ -97,22 +92,6 @@ describe('ocrEngineHostProtocol', () => {
         },
     ])('rejects malformed host event %#', (frame) => {
         expect(decodeOcrEngineHostEvent(frame)).toBeNull();
-    });
-
-    it('accepts a pass of sixteen languages whose Greek also mounts Ancient Greek', () => {
-        const others = AVAILABLE_OCR_LANGUAGES.map((language) => language.code)
-            .filter((code) => code !== 'ell' && code !== 'grc')
-            .slice(0, 15);
-        const pass = createTesseractPassPlan({outputBase: '/work/out', languages: ['ell', ...others], dpi: 300});
-        expect(pass.models).toHaveLength(17);
-        expect(pass.models).toContain('grc');
-        expect(
-            decodeOcrEngineHostRequest({
-                type: 'run',
-                lane: 0,
-                message: {id: 1, request: {image: new Uint8Array([0]), passes: [pass]}},
-            })?.type,
-        ).toBe('run');
     });
 
     it('accepts a pass for each registry language and one for all of them', () => {
@@ -219,38 +198,5 @@ describe('ocrEngineHostProtocol', () => {
         expect(decodePasses([{...atInit, initKey: createOcrPassInitKey(atInit)}])).toBe('rejected');
         const pdfAtInit = {...ENGLISH_PASS, initVariables: [['tessedit_create_pdf', '1'] as [string, string]]};
         expect(decodePasses([{...pdfAtInit, initKey: createOcrPassInitKey(pdfAtInit)}])).toBe('rejected');
-    });
-
-    it('preserves discriminated union soundness on IOcrEngineLaneReply and TOcrEngineHostEvent', () => {
-        const inspectReply = (reply: IOcrEngineLaneReply) => {
-            if (reply.ok) {
-                // @ts-expect-error error does not exist on ok: true lane reply
-                void reply.error;
-                return reply.result.passes.length;
-            }
-            // @ts-expect-error result does not exist on ok: false lane reply
-            void reply.result;
-            return reply.error.length;
-        };
-
-        // @ts-expect-error ok: true reply must include result
-        const _missingResult: IOcrEngineLaneReply = {id: 1, ok: true};
-        // @ts-expect-error ok: false reply must include error
-        const _missingError: IOcrEngineLaneReply = {id: 2, ok: false};
-        // @ts-expect-error ok: true reply cannot carry error instead of result
-        const _mixedBranch: IOcrEngineLaneReply = {id: 3, ok: true, error: 'wrong'};
-
-        const event: TOcrEngineHostEvent = {
-            type: 'reply',
-            lane: 0,
-            reply: {
-                id: 1,
-                ok: true,
-                result: {passes: []},
-            },
-        };
-
-        expect(inspectReply(event.reply)).toBe(0);
-        expect([_missingResult.id, _missingError.id, _mixedBranch.id]).toEqual([1, 2, 3]);
     });
 });

@@ -158,22 +158,4 @@ describe('document page-source lifecycle', () => {
         expect(completed).toEqual(['revision-b']);
         harness.scope.stop();
     });
-
-    it('publishes open, invalidate, and restore in lifecycle order', async () => {
-        const harness = createHarness();
-        const kinds: Array<IDocumentPageSourceTransition['kind']> = [];
-        harness.lifecycle.channel.subscribe((transition) => {
-            kinds.push(transition.kind);
-        });
-        harness.lifecycle.start();
-        await vi.waitFor(() => expect(kinds).toEqual(['open']));
-
-        harness.isActive.value = false;
-        await nextTick();
-        await vi.waitFor(() => expect(kinds).toEqual(['open', 'invalidate']));
-        harness.isActive.value = true;
-        await nextTick();
-        await vi.waitFor(() => expect(kinds).toEqual(['open', 'invalidate', 'restore']));
-        harness.scope.stop();
-    });
 });

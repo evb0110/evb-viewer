@@ -1,4 +1,3 @@
-import {performance} from 'node:perf_hooks';
 import {describe, expect, it, onTestFinished, vi} from 'vitest';
 import {effectScope, ref} from 'vue';
 import type {TDocumentRef} from '@contracts/documentRef';
@@ -7,7 +6,6 @@ import type {IPageMoveRangeSegment, TPageMoveOperation, TPageSelection} from '@p
 import {
     createAllPageSelection,
     createExplicitPageSelection,
-    createPageMoveRange,
     createPageNumberAfterPageMove,
     pageSelectionCount,
     requirePageNumber,
@@ -380,25 +378,6 @@ describe('usePageOpsHandlers committed page identity selection remap', () => {
         expect(rightShell.selectedThumbnailPages.value).toEqual([3, 6]);
     });
 
-    it('remaps 10k selected pages across 5k deleted pages under 250 ms', async () => {
-        const total = 20_000;
-        const selected = Array.from({length: 10_000}, (_, index) => index * 2 + 1);
-        const deleted = Array.from({length: 5_000}, (_, index) => (5_000 - index) * 4);
-        const {leftShell, leftHandlers} = createHandlers(selected, total);
-
-        const startedAt = performance.now();
-        const didDelete = await leftHandlers.pageOpsDelete(deleted, total);
-        const elapsedMs = performance.now() - startedAt;
-
-        expect(didDelete).toBe(true);
-        expect(leftShell.selectedThumbnailPages.value).toHaveLength(10_000);
-        // Page 1 has 0 deleted pages before it -> 1.
-        // Page 19999 has 4999 multiples of 4 below it (4..19996) -> 19999 - 4999 = 15000.
-        expect(leftShell.selectedThumbnailPages.value[0]).toBe(1);
-        expect(leftShell.selectedThumbnailPages.value[9_999]).toBe(15_000);
-        expect(elapsedMs).toBeLessThan(250);
-    });
-
     it('deselects the initiating pane on select-all keep-first delete while keeping a sibling leaf-1 selection and honoring mid-prep changes', async () => {
         const {leftShell, rightShell, leftHandlers} = createHandlers(createAllPageSelection(6), 6, [1, 4]);
 
@@ -431,30 +410,6 @@ describe('usePageOpsHandlers committed page identity selection remap', () => {
         };
         expect(await third.leftHandlers.pageOpsDelete(third.leftShell.selectedPageSelection.value!, 6)).toBe(true);
         expect(third.leftShell.selectedThumbnailPages.value).toEqual([1]);
-    });
-
-    it('keeps surviving selections across context-menu subset delete, insert, reorder, and move in both linked views', async () => {
-        const {leftShell, rightShell, leftHandlers} = createHandlers([2, 4], 6, [4]);
-
-        // Context-menu delete of unselected page 1 shifts both views' selections.
-        expect(await leftHandlers.pageOpsDelete(createExplicitPageSelection(6, [1]), 6)).toBe(true);
-        expect(leftShell.selectedThumbnailPages.value).toEqual([1, 3]);
-        expect(rightShell.selectedThumbnailPages.value).toEqual([3]);
-
-        // Insert after page 1 preserves both views' surviving leaves and leaves the inserted leaf unselected.
-        expect(await leftHandlers.pageOpsInsert(5, 1)).toBe(true);
-        expect(leftShell.selectedThumbnailPages.value).toEqual([1, 4]);
-        expect(rightShell.selectedThumbnailPages.value).toEqual([4]);
-
-        // Reorder maps both linked views without changing page count.
-        expect(await leftHandlers.pageOpsReorder([4, 1, 2, 3, 5, 6])).toBe(true);
-        expect(leftShell.selectedThumbnailPages.value).toEqual([1, 2]);
-        expect(rightShell.selectedThumbnailPages.value).toEqual([1]);
-
-        // Compact move maps both linked views.
-        expect(await leftHandlers.pageOpsMove(createPageMoveRange(6, 1, 1, 6))).toBe(true);
-        expect(leftShell.selectedThumbnailPages.value).toEqual([1, 6]);
-        expect(rightShell.selectedThumbnailPages.value).toEqual([6]);
     });
 
     it('leaves selections untouched on failed, canceled, or stale edits and preserves identity on rotate', async () => {

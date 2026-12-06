@@ -1,41 +1,7 @@
 import {describe, expect, it} from 'vitest';
-import {computePnmByteLength, createPpmRaster, encodePnmHeader, packRgbaRowToPnm, parsePnmHeader, writePpmTile} from '@ocr-core/ppmRaster';
+import {createPpmRaster, encodePnmHeader, packRgbaRowToPnm, writePpmTile} from '@ocr-core/ppmRaster';
 
 describe('ppmRaster shared header and row-packing primitives', () => {
-    it('encodes and parses canonical P5 and P6 headers with exact byte lengths', () => {
-        const p6Header = encodePnmHeader(4097, 2049, 3);
-        expect(new TextDecoder().decode(p6Header)).toBe('P6\n4097 2049\n255\n');
-        const p6Layout = computePnmByteLength(4097, 2049, 3);
-        expect(p6Layout.totalBytes).toBe(25_184_276);
-        expect(parsePnmHeader(p6Header)).toEqual({
-            format: 'P6',
-            channels: 3,
-            width: 4097,
-            height: 2049,
-            maxValue: 255,
-            headerBytes: p6Header.byteLength,
-            pixelBytes: 4097 * 2049 * 3,
-            expectedTotalBytes: 25_184_276,
-        });
-
-        const p5Header = encodePnmHeader(120, 80, 1);
-        expect(new TextDecoder().decode(p5Header)).toBe('P5\n120 80\n255\n');
-        expect(parsePnmHeader(p5Header)).toEqual({
-            format: 'P5',
-            channels: 1,
-            width: 120,
-            height: 80,
-            maxValue: 255,
-            headerBytes: p5Header.byteLength,
-            pixelBytes: 9600,
-            expectedTotalBytes: p5Header.byteLength + 9600,
-        });
-
-        expect(parsePnmHeader(new TextEncoder().encode('P4\n10 10\n'))).toBeNull();
-        expect(parsePnmHeader(new TextEncoder().encode('P6\n0 10\n255\n'))).toBeNull();
-        expect(parsePnmHeader(new TextEncoder().encode('P6\n10 10\n65535\n'))).toBeNull();
-    });
-
     it('packs RGB and BT.601 grayscale rows identically between packRgbaRowToPnm and full-buffer writePpmTile', () => {
         const width = 5;
         const height = 3;

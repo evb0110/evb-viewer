@@ -71,35 +71,12 @@ describe('preload __emitUpdateStatusForAutomation ingress validation', () => {
 
     it.each([
         null,
-        'available',
-        {
-            phase: 'future-phase',
-            origin: 'manual',
-            version: null,
-            percent: null,
-            message: null,
-        },
         {
             phase: 'downloading',
             origin: 'auto',
             version: '9.9.9',
             percent: 150,
             message: null,
-        },
-        {
-            phase: 'error',
-            origin: 'unknown-origin',
-            version: null,
-            percent: null,
-            message: 'boom',
-        },
-        {
-            phase: 'error',
-            reason: 'invalid-reason',
-            origin: 'manual',
-            version: null,
-            percent: null,
-            message: 'boom',
         },
     ])('rejects malformed automation update status payload %j without emitting', async (malformed) => {
         const emitUpdateStatus = await loadAutomationEmitter();

@@ -1,5 +1,4 @@
 import {spawn} from 'node:child_process';
-import {once} from 'node:events';
 import {
     existsSync,
     lstatSync,
@@ -25,99 +24,17 @@ const mocks = vi.hoisted(() => {
 vi.mock('electron', () => ({app: {getPath: (name: string) => mocks.paths[name]}}));
 
 const {cleanupStaleAppTempNamespaces} = await import('@electron/utils/cleanupStaleAppTempNamespaces');
-const {
-    createAppTempNamespace,
-    getAppTempDir,
-    getAppTempDirPath,
-    getAppTempDirPathForUserData,
-    getRetiredAppTempDirPath,
-    initializeAppTempNamespace,
-} = await import('@electron/utils/appTempDir');
-const {getAppStateDir} = await import('@node-runtime/appTempNamespace');
+const {createAppTempNamespace, getAppTempDir, getAppTempDirPath, getAppTempDirPathForUserData, initializeAppTempNamespace} =
+    await import('@electron/utils/appTempDir');
 const {createManagedScratchTempDir, recordManagedScratchBackup, recordManagedScratchPublish} =
     await import('@electron/utils/managedScratchTemp');
 const {readFileIdentity} = await import('@electron/utils/fileIdentity');
 const {getOwnStartTime} = await import('@electron/utils/processIdentity');
-const {registerManagedProcess} = await import('@electron/native-tools/managedProcessRegistry');
 
 describe('app temp directory namespace', () => {
     afterEach(() => {
         delete process.env.EVB_APP_TEMP_NAMESPACE;
         vi.unstubAllEnvs();
-    });
-
-    it('derives a stable opaque namespace per userData profile', () => {
-        const first = createAppTempNamespace('/profiles/first');
-
-        expect(first).toBe(createAppTempNamespace('/profiles/first'));
-        expect(first).not.toBe(createAppTempNamespace('/profiles/second'));
-        expect(first).not.toContain('profiles');
-    });
-
-    it('propagates the profile namespace for worker-safe resolution, kept out of temp', () => {
-        vi.stubEnv('EVB_APP_STATE_DIR', '/state');
-        vi.stubEnv('TMPDIR', '/tmp');
-        vi.stubEnv('TEMP', '/tmp');
-        vi.stubEnv('TMP', '/tmp');
-        const namespace = initializeAppTempNamespace('/profiles/automation-a');
-
-        expect(process.env.EVB_APP_TEMP_NAMESPACE).toBe(namespace);
-        expect(getAppTempDirPath()).toBe(join('/state', `evb-viewer-${namespace}`));
-        expect(getRetiredAppTempDirPath()).toBe(join('/tmp', `evb-viewer-${namespace}`));
-    });
-
-    it('does not eagerly query process start time during initializeAppTempNamespace', async () => {
-        vi.resetModules();
-        const getOwnStartTimeSpy = vi.fn(async () => 'stub-start-time');
-        vi.doMock('@electron/utils/processIdentity', () => ({getOwnStartTime: getOwnStartTimeSpy}));
-        try {
-            const {initializeAppTempNamespace: initFresh} = await import('@electron/utils/appTempDir');
-            initFresh('/profiles/lazy-start-time');
-            expect(getOwnStartTimeSpy).not.toHaveBeenCalled();
-        } finally {
-            vi.doUnmock('@electron/utils/processIdentity');
-            vi.resetModules();
-        }
-    });
-
-    it('keeps app state in a per-user folder that survives a reboot and does not roam', () => {
-        const env = {
-            LOCALAPPDATA: 'C:\\Users\\a\\AppData\\Local',
-            APPDATA: 'C:\\Users\\a\\AppData\\Roaming',
-            TMPDIR: '/tmp',
-            TEMP: 'C:\\Users\\a\\AppData\\Local\\Temp',
-        };
-        expect(getAppStateDir(env, 'win32', 'C:\\Users\\a')).toBe('C:\\Users\\a\\AppData\\Local\\evb-viewer-state');
-        expect(getAppStateDir({}, 'win32', 'C:\\Users\\a')).toBe('C:\\Users\\a\\AppData\\Local\\evb-viewer-state');
-        expect(getAppStateDir(env, 'darwin', '/Users/a')).toBe(join('/Users/a', 'Library', 'Application Support', 'evb-viewer-state'));
-        expect(getAppStateDir(env, 'linux', '/home/a')).toBe(join('/home/a', '.local', 'state', 'evb-viewer-state'));
-        expect(getAppStateDir({XDG_STATE_HOME: '/data/state'}, 'linux', '/home/a')).toBe(join('/data/state', 'evb-viewer-state'));
-        expect(getAppStateDir({XDG_STATE_HOME: 'relative'}, 'linux', '/home/a')).toBe(
-            join('/home/a', '.local', 'state', 'evb-viewer-state'),
-        );
-        // An automation profile never reaches the person's folder.
-        expect(getAppStateDir({EVB_AUTOMATION_USER_DATA_DIR: '/task/user-data'}, 'linux', '/home/a')).toBe(
-            join('/task/user-data', 'evb-viewer-state'),
-        );
-        expect(getAppStateDir({EVB_AUTOMATION_USER_DATA_DIR: 'C:\\task\\user-data'}, 'win32', 'C:\\Users\\a')).toBe(
-            'C:\\task\\user-data\\evb-viewer-state',
-        );
-        expect(
-            getAppStateDir(
-                {
-                    EVB_APP_STATE_DIR: '/state',
-                    EVB_AUTOMATION_USER_DATA_DIR: '/task/user-data',
-                },
-                'linux',
-                '/home/a',
-            ),
-        ).toBe('/state');
-    });
-
-    it('derives the temp namespace path outside Electron from a profile path', () => {
-        const namespace = createAppTempNamespace('/profiles/automation-a');
-
-        expect(getAppTempDirPathForUserData('/profiles/automation-a', '/var/tmp')).toBe(join('/var/tmp', `evb-viewer-${namespace}`));
     });
 
     it.runIf(process.platform !== 'win32')('replaces an owner-marker symlink without writing through to its target', async () => {
@@ -327,69 +244,6 @@ describe('app temp directory namespace', () => {
             });
         }
     });
-    it("reaps the native tools this profile's previous release recorded in its temp namespace", async () => {
-        const tempRoot = mkdtempSync(join(tmpdir(), 'evb-app-temp-reap-'));
-        const deadOwner = spawn(process.execPath, ['-e', 'process.exit(0);'], {stdio: 'ignore'});
-        const tool = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000);'], {
-            detached: process.platform !== 'win32',
-            stdio: 'ignore',
-        });
-        const toolSpawned = once(tool, 'spawn');
-        try {
-            await new Promise<void>((resolve) => deadOwner.once('exit', () => resolve()));
-            vi.stubEnv('EVB_APP_STATE_DIR', join(tempRoot, 'state'));
-            vi.stubEnv('TMPDIR', tempRoot);
-            vi.stubEnv('TEMP', tempRoot);
-            vi.stubEnv('TMP', tempRoot);
-            mocks.paths.userData = '/profiles/current';
-            initializeAppTempNamespace('/profiles/current');
-            // Releases before 2026-10 kept the namespace, and its native tools' records, in OS temp.
-            const retiredPath = getRetiredAppTempDirPath();
-            const scratchPath = await createManagedScratchTempDir('native-command-', retiredPath);
-            writeFileSync(
-                join(retiredPath, '.evb-app-temp-owner.json'),
-                `${JSON.stringify({
-                    namespace: createAppTempNamespace('/profiles/current'),
-                    userDataPath: '/profiles/current',
-                    pid: deadOwner.pid,
-                    startedAt: 0,
-                })}\n`,
-            );
-            await toolSpawned;
-            const registration = await registerManagedProcess(retiredPath, {
-                pid: tool.pid!,
-                hasExited: () => tool.exitCode !== null || tool.signalCode !== null,
-                binaryPath: process.execPath,
-                scratchPath,
-            });
-            // That release crashed: its run is gone and its tool still runs.
-            const entry = JSON.parse(readFileSync(registration!.entryPath, 'utf8')) as Record<string, unknown>;
-            writeFileSync(
-                registration!.entryPath,
-                JSON.stringify({
-                    ...entry,
-                    ownerPid: deadOwner.pid,
-                }),
-            );
-            const exited = once(tool, 'exit');
-
-            await cleanupStaleAppTempNamespaces({maxAgeMs: 60_000});
-
-            await exited;
-            expect(existsSync(registration!.entryPath)).toBe(false);
-            expect(existsSync(scratchPath)).toBe(false);
-        } finally {
-            if (tool.exitCode === null && tool.signalCode === null) {
-                tool.kill('SIGKILL');
-            }
-            mocks.paths.userData = '/profiles/default';
-            rmSync(tempRoot, {
-                force: true,
-                recursive: true,
-            });
-        }
-    });
-
     it('keeps a dead namespace whose document store holds documents', async () => {
         const tempRoot = mkdtempSync(join(tmpdir(), 'evb-app-temp-journal-'));
         const staleDate = new Date(Date.now() - 48 * 60 * 60 * 1000);

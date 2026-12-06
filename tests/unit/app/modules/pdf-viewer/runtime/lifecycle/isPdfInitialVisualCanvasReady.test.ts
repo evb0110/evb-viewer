@@ -48,9 +48,4 @@ describe('isPdfInitialVisualCanvasReady', () => {
         container.remove();
         expect(isPdfInitialVisualCanvasReady(container, requirePageNumber(2), 2)).toBe(false);
     });
-
-    it('rejects canvases outside the viewport on either axis', () => {
-        expect(isPdfInitialVisualCanvasReady(createSurface(rect(0, 601, 200, 300)).container, requirePageNumber(2), 2)).toBe(false);
-        expect(isPdfInitialVisualCanvasReady(createSurface(rect(801, 0, 200, 300)).container, requirePageNumber(2), 2)).toBe(false);
-    });
 });

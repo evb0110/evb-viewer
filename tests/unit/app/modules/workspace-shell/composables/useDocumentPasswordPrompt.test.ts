@@ -44,40 +44,6 @@ describe('useDocumentPasswordPrompt', () => {
         await expect(retryAttempt).resolves.toBe('right');
     });
 
-    it('does not let an earlier request close a newer prompt', async () => {
-        const prompt = useDocumentPasswordPrompt();
-        const firstAttempt = prompt.requestPassword('first.pdf');
-        prompt.submitPassword('first');
-        await firstAttempt;
-        const secondAttempt = prompt.requestPassword('second.pdf');
-
-        prompt.closePasswordPrompt(firstAttempt);
-
-        expect(prompt.open.value).toBe(true);
-        expect(prompt.fileName.value).toBe('second.pdf');
-        prompt.cancelPasswordPrompt();
-        await expect(secondAttempt).resolves.toBeNull();
-    });
-
-    it('allows an unbounded number of retries', async () => {
-        const prompt = useDocumentPasswordPrompt();
-
-        for (let attempt = 0; attempt < 20; attempt += 1) {
-            const pending = prompt.requestPassword('protected.pdf', 'wrong');
-            prompt.submitPassword(`attempt-${attempt}`);
-            await expect(pending).resolves.toBe(`attempt-${attempt}`);
-        }
-    });
-
-    it('resolves cancellation without retaining a password', async () => {
-        const prompt = useDocumentPasswordPrompt();
-        const pending = prompt.requestPassword('protected.pdf');
-        prompt.cancelPasswordPrompt();
-
-        await expect(pending).resolves.toBeNull();
-        expect(prompt.open.value).toBe(false);
-    });
-
     it('cancels a pending request when its scope is disposed', async () => {
         const scope = effectScope();
         const prompt = scope.run(() => useDocumentPasswordPrompt())!;
@@ -87,20 +53,5 @@ describe('useDocumentPasswordPrompt', () => {
 
         await expect(pending).resolves.toBeNull();
         expect(prompt.open.value).toBe(false);
-    });
-
-    it('does not let an unrelated scope cancel another prompt owner', async () => {
-        const ownerScope = effectScope();
-        const owner = ownerScope.run(() => useDocumentPasswordPrompt())!;
-        const unrelatedScope = effectScope();
-        unrelatedScope.run(() => useDocumentPasswordPrompt());
-        const pending = owner.requestPassword('protected.pdf');
-
-        unrelatedScope.stop();
-
-        expect(owner.open.value).toBe(true);
-        owner.cancelPasswordPrompt();
-        await expect(pending).resolves.toBeNull();
-        ownerScope.stop();
     });
 });

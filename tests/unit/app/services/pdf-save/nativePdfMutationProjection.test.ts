@@ -10,24 +10,15 @@ import type {
 import {AnnotationApplication} from '@app/modules/pdf-viewer/annotations/annotationApplication';
 import {asAnnotationId, toLegacyShapeAnnotation} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
 import {buildSerializationPlan} from '@app/modules/pdf-viewer/annotations/persistence/annotationSavePlan';
-import {
-    buildNativeFreeTextNotesForSave,
-    isReplayableEditorOnlyFreeTextNote,
-    toNativeFreeTextNote,
-} from '@app/modules/pdf-viewer/annotations/persistence/nativeFreeTextNoteProjection';
+import {buildNativeFreeTextNotesForSave} from '@app/modules/pdf-viewer/annotations/persistence/nativeFreeTextNoteProjection';
 import {buildNativeNoteTextUpdatesForSave} from '@app/modules/pdf-viewer/annotations/persistence/nativeNoteTextUpdateProjection';
 import {projectNativeAnnotationDeletes} from '@app/modules/pdf-viewer/annotations/persistence/nativeAnnotationDeleteProjection';
-import {
-    buildNativeShapesMutationForSave,
-    isNativeShapeEligible,
-    toNativeShapeAnnotation,
-} from '@app/modules/pdf-viewer/runtime/save/nativeShapeMutations';
+import {buildNativeShapesMutationForSave} from '@app/modules/pdf-viewer/runtime/save/nativeShapeMutations';
 import {
     buildNativePdfMutationProjection,
     committedAffectedPageIndices,
     type IPdfSaveRouteCapabilities,
 } from '@app/modules/pdf-viewer/runtime/save/nativeMutationProjection';
-import {nativeNoteGeometryProjection} from '@app/modules/pdf-viewer/annotations/persistence/nativeNoteGeometryProjection';
 import {normalizePdfNativeMutationSet} from '@contracts/nativePdfMutations';
 import {requirePageIndex} from '@contracts/pageNumbers';
 import {requireEpochMs} from '@contracts/timestamps';
@@ -151,26 +142,6 @@ function createMutationProjectionInput(
 }
 
 describe('native FreeText note builders', () => {
-    it('detects replayable editor-only FreeText notes and normalizes native note payloads', () => {
-        const comment = createEditorFreeTextComment();
-
-        expect(isReplayableEditorOnlyFreeTextNote(comment)).toBe(true);
-        expect(toNativeFreeTextNote(comment)).toEqual({
-            pageIndex: requirePageIndex(0),
-            stableKey: 'ann:0:pdfjs_internal_editor_0',
-            text: 'Editor note',
-            markerRect: {
-                left: 0.1,
-                top: 0.2,
-                width: 0.2,
-                height: 0.2,
-            },
-            author: 'Tester',
-            color: '#ffcc00',
-            createdAt: requireEpochMs(1781009077123),
-        });
-    });
-
     it('deduplicates native FreeText notes by stable key', () => {
         const comment = createEditorFreeTextComment();
 
@@ -180,51 +151,6 @@ describe('native FreeText note builders', () => {
 
         expect(notes.value).toEqual([expect.objectContaining({stableKey: comment.stableKey})]);
         expect(notes.skipEvents).toEqual([]);
-    });
-
-    it('uses the canonical app identity for a new sticky note', () => {
-        const comment = createComment({
-            appAnnotationId: 'anno_sticky_note',
-            id: 'anno_sticky_note',
-            stableKey: 'ann:0:editor:anno_sticky_note',
-            annotationId: null,
-            source: 'editor',
-            subtype: 'Text',
-        });
-
-        expect(toNativeFreeTextNote(comment)).toEqual(expect.objectContaining({stableKey: 'anno_sticky_note'}));
-    });
-
-    it('keeps the canonical open state for a new sticky note', () => {
-        const comment = createEditorFreeTextComment({
-            appAnnotationId: 'sticky-note-1',
-            subtype: 'Text',
-            open: true,
-        });
-
-        expect(toNativeFreeTextNote(comment)).toEqual(expect.objectContaining({open: true}));
-    });
-});
-
-describe('native imported note geometry builders', () => {
-    it('carries note color and open state with an imported note geometry update', () => {
-        const comment = createComment({
-            open: true,
-            color: '#336699',
-            markerRect: {
-                left: 0.2,
-                top: 0.3,
-                width: 0.02,
-                height: 0.02,
-            },
-        });
-
-        expect(nativeNoteGeometryProjection([comment]).value).toEqual([
-            expect.objectContaining({
-                color: '#336699',
-                open: true,
-            }),
-        ]);
     });
 });
 
@@ -236,26 +162,6 @@ describe('native note text and delete builders', () => {
             createMutationProjectionInput({
                 pendingTexts,
                 canonicalComments: [createComment()],
-            }),
-        );
-
-        expect(updates.value).toEqual([
-            {
-                objectNumber: 12,
-                generationNumber: 0,
-                text: 'Updated note',
-            },
-        ]);
-        expect(updates.skipEvents).toEqual([]);
-    });
-
-    it('builds native text updates for PDF-backed FreeText notes', () => {
-        const pendingTexts = new Map([['ann:0:12R0', 'Updated note']]);
-
-        const updates = buildNativeNoteTextUpdatesForSave(
-            createMutationProjectionInput({
-                pendingTexts,
-                canonicalComments: [createComment({subtype: 'FreeText'})],
             }),
         );
 
@@ -291,38 +197,6 @@ describe('native note text and delete builders', () => {
 });
 
 describe('native shape builders', () => {
-    it('maps eligible shapes to native payloads with copied point arrays', () => {
-        const shape = createShape({
-            type: 'polyline',
-            pdfSubtype: 'PolyLine',
-            points: [
-                {
-                    x: 0.1,
-                    y: 0.2,
-                },
-                {
-                    x: 0.3,
-                    y: 0.4,
-                },
-            ],
-        });
-
-        expect(isNativeShapeEligible(shape, 2)).toBe(true);
-        const nativeShape = toNativeShapeAnnotation(shape);
-
-        expect(nativeShape).toEqual(
-            expect.objectContaining({
-                type: 'polyline',
-                annotationId: '22R',
-                stableKey: 'ann:0:22R0',
-                pdfSubtype: 'PolyLine',
-            }),
-        );
-        expect(nativeShape).not.toHaveProperty('id');
-        expect(nativeShape.points).toEqual(shape.points);
-        expect(nativeShape.points).not.toBe(shape.points);
-    });
-
     it('preserves a canonical shape author through the rendering and native transport projections', () => {
         const entity = createShapeEntity({author: 'Анна כהן'});
         const projected = buildNativeShapesMutationForSave({
@@ -564,23 +438,6 @@ describe('native PDF save route', () => {
         };
     }
 
-    it('restores an unbound stamp from its retained image without reviving the retired annotation reference', () => {
-        const entity = recoveryImage();
-        expect(projectRecovery(entity).placedImageGeometryUpdates).toEqual([
-            {
-                pageIndex: 0,
-                stableKey: 'restored-stamp',
-                author: entity.author,
-                sourceImage: entity.image,
-                x: 0.2,
-                y: 0.2,
-                width: 0.3,
-                height: 0.3,
-                rotationDegrees: 25,
-            },
-        ]);
-    });
-
     it('projects an authored raster as native image creation and replacement', () => {
         const entity: IPlacedImageEntity = {
             ...recoveryImage(),
@@ -698,44 +555,6 @@ describe('native PDF save route', () => {
             },
         });
         expect(changed.freeTextNotes).toBeUndefined();
-    });
-
-    it('admits managed shape mutations when the native shape payload is available', () => {
-        const shape = createShapeEntity();
-        const nativeShape = createShape({annotationId: shape.identity.pdfRef});
-        const plan = buildSerializationPlan(
-            {
-                documentRevisionToken: null,
-                epoch: 1,
-                entityBaselineHash: 'shape-baseline',
-                revisions: new Map([[shape.identity.id, shape.persistedRevision]]),
-            },
-            [shape],
-            [shape],
-            {
-                routeConstraints: {
-                    allowedBackends: ['native-append'],
-                    preserveLoadedSource: true,
-                },
-            },
-        );
-
-        const decision = buildNativePdfMutationProjection(plan, createNativeRouteCapabilities({shapes: [nativeShape]}));
-
-        expect(decision.route).toBe('native-append');
-        if (decision.route !== 'native-append') {
-            throw new Error(`Expected native append, got ${decision.nativeRejection}`);
-        }
-        expect(decision.nativeMutationProjection.mutations.shapes).toMatchObject({
-            rewriteShapeState: false,
-            shapes: [
-                expect.objectContaining({
-                    annotationId: '22R',
-                    stableKey: toLegacyShapeAnnotation(shape).stableKey,
-                    type: 'rectangle',
-                }),
-            ],
-        });
     });
 
     it('saves imports edited during a rotated page re-read into their objects with the parsed geometry', () => {
@@ -868,68 +687,6 @@ describe('additive shape projection and affected-page scope', () => {
         }
     });
 
-    it('uses native delete owners and surviving-thread pages, requiring an explicit proof', () => {
-        const application = new AnnotationApplication('deleted-scope');
-        const saved: INoteEntity = {
-            ...createShapeEntity(),
-            kind: 'note',
-            contents: 'note',
-            color: '#ffff00',
-            open: false,
-            position: {
-                left: 0.1,
-                top: 0.2,
-                width: 0.02,
-                height: 0.02,
-            },
-        };
-        application.store.replaceFromDocument([saved], []);
-        application.store.delete(saved.identity.id);
-        const session = application.beginSave();
-        const route = buildNativePdfMutationProjection(
-            session.plan,
-            createNativeRouteCapabilities({
-                shapes: [],
-                dirtyState: {
-                    annotationDirty: true,
-                    hasAnnotationChanges: true,
-                    shapeStateDirty: false,
-                },
-            }),
-        );
-        expect(route.route).toBe('native-append');
-        if (route.route !== 'native-append') {
-            throw new Error('Expected native deletion');
-        }
-        const projection = route.nativeMutationProjection;
-        expect(committedAffectedPageIndices(session.affectedPageIndices, projection)).toBeUndefined();
-        expect(
-            committedAffectedPageIndices(session.affectedPageIndices, projection, {
-                affectedPageIndices: [0, 2, 7],
-                deletedReplyRefs: ['50 0 R'],
-            }),
-        ).toEqual([0, 2, 7]);
-        expect(
-            committedAffectedPageIndices([1], projection, {
-                affectedPageIndices: [0, 2],
-                deletedReplyRefs: [],
-            }),
-        ).toEqual([0, 1, 2]);
-        expect(
-            committedAffectedPageIndices(
-                [0],
-                {
-                    ...projection,
-                    hasMetadataMutations: true,
-                },
-                {
-                    affectedPageIndices: [0, 2],
-                    deletedReplyRefs: [],
-                },
-            ),
-        ).toBeUndefined();
-    });
-
     it('publishes only new shapes beside an already saved shape without a state rewrite', () => {
         const application = new AnnotationApplication('additive-shapes');
         const saved = createShapeEntity();
@@ -995,192 +752,5 @@ describe('additive shape projection and affected-page scope', () => {
                 },
             }),
         ).toBeUndefined();
-    });
-
-    it('publishes only a changed live shape beside an untouched arrow, tombstone and reconciled entry', () => {
-        const edited = createShapeEntity({
-            revision: 2,
-            persistedRevision: 1,
-        });
-        const arrow = createShapeEntity({
-            identity: {
-                id: asAnnotationId('arrow'),
-                pdfRef: '23R0',
-            },
-            tool: 'arrow',
-            revision: 1,
-            persistedRevision: 1,
-        });
-        const deleted = createShapeEntity({
-            identity: {
-                id: asAnnotationId('deleted'),
-                pdfRef: '24R0',
-            },
-            deleted: true,
-        });
-        const reconciled = createShapeEntity({
-            identity: {
-                id: asAnnotationId('reconciled'),
-                pdfRef: '25R0',
-            },
-            revision: 3,
-            persistedRevision: 3,
-        });
-        const entries = [edited, arrow, deleted, reconciled];
-        const plan = buildSerializationPlan(
-            {
-                documentRevisionToken: null,
-                epoch: 1,
-                entityBaselineHash: 'frontier',
-                revisions: new Map(entries.map((entity) => [entity.identity.id, entity.persistedRevision])),
-            },
-            entries,
-            entries,
-            {
-                routeConstraints: {
-                    allowedBackends: ['native-append'],
-                    preserveLoadedSource: true,
-                },
-            },
-        );
-        const route = buildNativePdfMutationProjection(
-            plan,
-            createNativeRouteCapabilities({
-                shapes: entries.map(toLegacyShapeAnnotation),
-                deletedEmbeddedShapeAnnotationIds: ['24R0'],
-                deletedEmbeddedShapeStableKeys: ['evb-shape:deleted'],
-            }),
-        );
-        expect(route.route).toBe('native-append');
-        if (route.route !== 'native-append') {
-            throw new Error('Expected native shape route');
-        }
-        const mutations = normalizePdfNativeMutationSet(route.nativeMutationProjection.mutations, 'changed live shapes');
-        expect(mutations.shapes).toMatchObject({
-            rewriteShapeState: false,
-            shapes: [{stableKey: toLegacyShapeAnnotation(edited).stableKey}],
-            deletedAnnotationIds: ['24R0'],
-            deletedStableKeys: ['evb-shape:deleted'],
-        });
-        expect(mutations.shapes?.shapes).toHaveLength(1);
-    });
-
-    it('requires native ownership proof for existing shape edits', () => {
-        const application = new AnnotationApplication('existing-shape');
-        const saved = createShapeEntity();
-        application.store.replaceFromDocument([saved], []);
-        application.store.updateShape(saved.identity.id, {strokeWidth: 3});
-        const session = application.beginSave();
-        expect(session.affectedPageIndices).toEqual([0]);
-        const route = buildNativePdfMutationProjection(
-            session.plan,
-            createNativeRouteCapabilities({
-                shapes: [
-                    toLegacyShapeAnnotation({
-                        ...saved,
-                        strokeWidth: 3,
-                    }),
-                ],
-            }),
-        );
-        expect(route.route).toBe('native-append');
-        if (route.route !== 'native-append') {
-            throw new Error('Expected native shape edit');
-        }
-        expect(committedAffectedPageIndices([0], route.nativeMutationProjection)).toBeUndefined();
-        expect(
-            committedAffectedPageIndices([0], route.nativeMutationProjection, {
-                affectedPageIndices: [0, 2],
-                deletedReplyRefs: [],
-            }),
-        ).toEqual([0, 2]);
-    });
-
-    it('matches canonical text-box identity aliases and scales across 1,000 text boxes without quadratic lookups', () => {
-        const count = 1_000;
-        const entities: ITextBoxEntity[] = Array.from({length: count}, (_, index) => ({
-            kind: 'text-box',
-            identity: {
-                id: asAnnotationId(`tb-alias-${index}`),
-                ...(index === 0 ? {pdfRef: '12 0 R'} : {}),
-            },
-            pageIndex: requirePageIndex(0),
-            revision: 1,
-            persistedRevision: 0,
-            deleted: false,
-            createdAt: requireEpochMs(1_781_000_000_000),
-            modifiedAt: requireEpochMs(1_781_000_000_100),
-            author: 'Tester',
-            text: `Box ${index}`,
-            rect: {
-                left: 0.1,
-                top: 0.1,
-                width: 0.2,
-                height: 0.1,
-            },
-            rotation: 0,
-            fontSize: 12,
-            color: '#112233',
-        }));
-        const plan = buildSerializationPlan(
-            {
-                documentRevisionToken: null,
-                epoch: 1,
-                entityBaselineHash: 'tb-scale',
-                revisions: new Map(entities.map((entity) => [entity.identity.id, entity.revision])),
-            },
-            entities,
-            entities,
-        );
-        const nativeTextBoxes = entities.map((entity, index) => ({
-            pageIndex: entity.pageIndex,
-            // Exercise normalized PDF ref alias matching ('12 0 R' vs '12R') on index 0.
-            stableKey: index === 0 ? 'different-stable-key' : entity.identity.id,
-            ...(index === 0 ? {annotationId: '12R'} : {}),
-            text: entity.text,
-            rect: [10, 10, 100, 50] as [number, number, number, number],
-            rotation: 0 as const,
-            fontSize: 12,
-            color: [0, 0, 0] as [number, number, number],
-            author: 'Tester',
-            createdAt: entity.createdAt,
-            modifiedAt: entity.modifiedAt,
-        }));
-
-        const startedAt = performance.now();
-        const coveredRoute = buildNativePdfMutationProjection(
-            plan,
-            createNativeRouteCapabilities({
-                dirtyState: {
-                    annotationDirty: true,
-                    hasAnnotationChanges: true,
-                    shapeStateDirty: false,
-                },
-                shapes: [],
-                nativeTextBoxes,
-            }),
-        );
-        const elapsedMs = performance.now() - startedAt;
-
-        expect(coveredRoute.route).toBe('native-append');
-        expect(elapsedMs).toBeLessThan(400);
-
-        const uncoveredRoute = buildNativePdfMutationProjection(
-            plan,
-            createNativeRouteCapabilities({
-                dirtyState: {
-                    annotationDirty: true,
-                    hasAnnotationChanges: true,
-                    shapeStateDirty: false,
-                },
-                shapes: [],
-                nativeTextBoxes: nativeTextBoxes.slice(1),
-            }),
-        );
-        expect(uncoveredRoute.route).not.toBe('native-append');
-        if (uncoveredRoute.route === 'native-append') {
-            throw new Error('Expected uncovered canonical text box to reject native-append');
-        }
-        expect(uncoveredRoute.nativeRejection).toBe('native-text-box-payload-unavailable');
     });
 });

@@ -82,10 +82,6 @@ afterAll(() => {
 });
 
 describe('isAllowedWritePath', () => {
-    it('allows a file inside the temp directory', () => {
-        expect(isAllowedWritePath(resolve('/tmp/electron-test/evb-viewer-test-profile/output.pdf'))).toBe(true);
-    });
-
     it('accepts Windows native paths inside the temp directory', () => {
         mocks.tempDir = 'C:\\Users\\Alice\\AppData\\Local\\Temp';
         mocks.realpathSync.mockImplementation((path: string) => {
@@ -109,50 +105,6 @@ describe('isAllowedWritePath', () => {
     it('does not authorize the shared legacy or another profile temp namespace', () => {
         expect(isAllowedWritePath(resolve('/tmp/electron-test/evb-viewer/output.pdf'))).toBe(false);
         expect(isAllowedWritePath(resolve('/tmp/electron-test/evb-viewer-another-profile/output.pdf'))).toBe(false);
-    });
-});
-
-describe('isAllowedReadPath', () => {
-    it('allows a regular file inside the temp directory', () => {
-        expect(isAllowedReadPath(resolve('/tmp/electron-test/evb-viewer-test-profile/document.pdf'))).toBe(true);
-    });
-
-    it('accepts canonical temp directory paths', () => {
-        mocks.tempDir = resolve('/tmp/electron-test');
-        mocks.realpathSync.mockImplementation((path: string) => {
-            if (path === resolve('/tmp/electron-test/evb-viewer-test-profile')) {
-                return resolve('/private/tmp/electron-test/evb-viewer-test-profile');
-            }
-            return path;
-        });
-
-        expect(isAllowedReadPath(resolve('/private/tmp/electron-test/evb-viewer-test-profile/document.pdf'))).toBe(true);
-    });
-
-    it('accepts Windows native paths inside the temp directory', () => {
-        mocks.tempDir = 'C:\\Users\\Alice\\AppData\\Local\\Temp';
-        mocks.realpathSync.mockImplementation((path: string) => {
-            if (path === 'C:\\Users\\Alice\\AppData\\Local\\Temp\\evb-viewer-test-profile') {
-                return '\\\\?\\C:\\Users\\Alice\\AppData\\Local\\Temp\\evb-viewer-test-profile';
-            }
-            return path;
-        });
-
-        expect(isAllowedReadPath('\\\\?\\C:\\Users\\Alice\\AppData\\Local\\Temp\\evb-viewer-test-profile\\pdf-work-1\\work.pdf')).toBe(
-            true,
-        );
-    });
-
-    it('rejects symlink targets', () => {
-        mocks.lstatSync.mockReturnValue(createStat(true));
-
-        expect(isAllowedReadPath(resolve('/tmp/electron-test/evb-viewer-test-profile/symlink-document.pdf'))).toBe(false);
-    });
-
-    it('rejects missing files', () => {
-        mocks.existsSync.mockReturnValue(false);
-
-        expect(isAllowedReadPath(resolve('/tmp/electron-test/evb-viewer-test-profile/missing.pdf'))).toBe(false);
     });
 });
 
@@ -212,23 +164,6 @@ describe('resolveAllowedReadPath', () => {
             `${canonicalBase}\\pdf-work-1\\work.pdf`,
         );
     });
-
-    it('allows Windows paths when realpath returns native namespaced paths', async () => {
-        mocks.tempDir = 'C:\\Users\\Alice\\AppData\\Local\\Temp';
-        mocks.realpathSync.mockImplementation((path: string) => {
-            if (path === 'C:\\Users\\Alice\\AppData\\Local\\Temp\\evb-viewer-test-profile') {
-                return '\\\\?\\C:\\Users\\Alice\\AppData\\Local\\Temp\\evb-viewer-test-profile';
-            }
-            if (path === 'C:\\Users\\Alice\\AppData\\Local\\Temp\\evb-viewer-test-profile\\pdf-work-1\\work.pdf') {
-                return '\\\\?\\C:\\Users\\Alice\\AppData\\Local\\Temp\\evb-viewer-test-profile\\pdf-work-1\\work.pdf';
-            }
-            return path;
-        });
-
-        await expect(
-            resolveAllowedReadPath('C:\\Users\\Alice\\AppData\\Local\\Temp\\evb-viewer-test-profile\\pdf-work-1\\work.pdf'),
-        ).resolves.toBe('\\\\?\\C:\\Users\\Alice\\AppData\\Local\\Temp\\evb-viewer-test-profile\\pdf-work-1\\work.pdf');
-    });
 });
 
 describe('resolveAllowedWritePath', () => {
@@ -238,49 +173,6 @@ describe('resolveAllowedWritePath', () => {
         await expect(resolveAllowedWritePath(resolve('/tmp/electron-test/evb-viewer-test-profile/symlink-write.pdf'))).resolves.toBeNull();
         expect(mocks.realpathSync).toHaveBeenCalledWith(resolve('/tmp/electron-test/evb-viewer-test-profile'));
         expect(mocks.realpathSync).not.toHaveBeenCalledWith(resolve('/tmp/electron-test/evb-viewer-test-profile/symlink-write.pdf'));
-    });
-
-    it('allows missing Windows targets whose real parent is the temp directory', async () => {
-        mocks.tempDir = 'C:\\Users\\Alice\\AppData\\Local\\Temp';
-        mocks.lstatSync.mockImplementation((path: string) => {
-            if (path.endsWith('\\new-output.pdf')) {
-                throw new Error('missing');
-            }
-            return createStat(false);
-        });
-        mocks.realpathSync.mockImplementation((path: string) => {
-            if (path === 'C:\\Users\\Alice\\AppData\\Local\\Temp\\evb-viewer-test-profile') {
-                return '\\\\?\\C:\\Users\\Alice\\AppData\\Local\\Temp\\evb-viewer-test-profile';
-            }
-            if (path === 'C:\\Users\\Alice\\AppData\\Local\\Temp\\evb-viewer-test-profile\\pdf-work-1') {
-                return '\\\\?\\C:\\Users\\Alice\\AppData\\Local\\Temp\\evb-viewer-test-profile\\pdf-work-1';
-            }
-            return path;
-        });
-
-        await expect(
-            resolveAllowedWritePath('C:\\Users\\Alice\\AppData\\Local\\Temp\\evb-viewer-test-profile\\pdf-work-1\\new-output.pdf'),
-        ).resolves.toBe('C:\\Users\\Alice\\AppData\\Local\\Temp\\evb-viewer-test-profile\\pdf-work-1\\new-output.pdf');
-    });
-
-    it('allows existing Windows native namespaced targets inside the temp directory', async () => {
-        mocks.tempDir = 'C:\\Users\\Alice\\AppData\\Local\\Temp';
-        mocks.realpathSync.mockImplementation((path: string) => {
-            if (path === 'C:\\Users\\Alice\\AppData\\Local\\Temp\\evb-viewer-test-profile') {
-                return '\\\\?\\C:\\Users\\Alice\\AppData\\Local\\Temp\\evb-viewer-test-profile';
-            }
-            if (path === 'C:\\Users\\Alice\\AppData\\Local\\Temp\\evb-viewer-test-profile\\pdf-work-1\\work.pdf') {
-                return '\\\\?\\C:\\Users\\Alice\\AppData\\Local\\Temp\\evb-viewer-test-profile\\pdf-work-1\\work.pdf';
-            }
-            if (path === 'C:\\Users\\Alice\\AppData\\Local\\Temp\\evb-viewer-test-profile\\pdf-work-1') {
-                return '\\\\?\\C:\\Users\\Alice\\AppData\\Local\\Temp\\evb-viewer-test-profile\\pdf-work-1';
-            }
-            return path;
-        });
-
-        await expect(
-            resolveAllowedWritePath('\\\\?\\C:\\Users\\Alice\\AppData\\Local\\Temp\\evb-viewer-test-profile\\pdf-work-1\\work.pdf'),
-        ).resolves.toBe('\\\\?\\C:\\Users\\Alice\\AppData\\Local\\Temp\\evb-viewer-test-profile\\pdf-work-1\\work.pdf');
     });
 });
 

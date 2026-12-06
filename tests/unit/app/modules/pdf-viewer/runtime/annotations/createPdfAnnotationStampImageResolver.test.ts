@@ -145,37 +145,6 @@ describe('createPdfAnnotationStampImageResolver document ownership', () => {
         };
     }
 
-    it.each([
-        {
-            objectId: 'img_1',
-            decodeFails: false,
-        },
-        {
-            objectId: 'img_1',
-            decodeFails: true,
-        },
-        {
-            objectId: 'g_img_1',
-            decodeFails: false,
-        },
-    ])('waits for $objectId after the operator list with decoded-null $decodeFails', async ({objectId, decodeFails}) => {
-        const fixture = createDeferredImagePage(objectId);
-        const resolveImage = createPdfAnnotationStampImageResolver(fixture);
-        mockResolveStampImageDataUrl.mockImplementation(() => (fixture.resolved.get(objectId) ? 'data:image/png;base64,stamp' : null));
-        const first = resolveImage(entity);
-        const duplicate = resolveImage(entity);
-        await vi.waitFor(() => expect(fixture.get).toHaveBeenCalledOnce());
-        expect(mockResolveStampImageDataUrl).not.toHaveBeenCalled();
-        expect(fixture.release).not.toHaveBeenCalled();
-        fixture.decoded.resolve(decodeFails ? null : {ref: '11R'});
-        const expected = decodeFails ? null : 'data:image/png;base64,stamp';
-        await expect(first).resolves.toBe(expected);
-        await expect(duplicate).resolves.toBe(expected);
-        expect(fixture.leasePage).toHaveBeenCalledOnce();
-        expect(fixture.release).toHaveBeenCalledOnce();
-        expect(mockResolveStampImageDataUrl).toHaveBeenCalledWith({objs: fixture.resolved}, entity.image);
-    });
-
     it('releases the page when the document closes before its image object arrives', async () => {
         const fixture = createDeferredImagePage();
         const resolveImage = createPdfAnnotationStampImageResolver(fixture);

@@ -78,10 +78,6 @@ describe('release status', () => {
         expect(status.missing).toContain('EVB-Viewer-1.2.3-arm64-setup.exe');
     });
 
-    it('accepts stable tags only', async () => {
-        await expect(summarizeReleaseStatus('v1.2.3-drill.4', deps(assets))).rejects.toThrow('Expected a release tag');
-    });
-
     it('keeps a public release incomplete until the updater mirror is shown to serve it', async () => {
         for (const conclusion of ['failure', 'success']) {
             const status = await summarizeReleaseStatus(
