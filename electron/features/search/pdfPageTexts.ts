@@ -21,6 +21,7 @@ import {WORKER_BUNDLES_BY_ID} from '@electron-worker-bundles/electronWorkerBundl
 import {streamItems} from '@electron/features/search/streamItems';
 import {mainJobBroker} from '@electron/resources/jobBroker';
 import type {IPageText} from '@electron/features/search/pageText';
+import {formatExistingTextProbeFailure} from '@ocr-core/ocrPageSelection';
 import {readOcrLayerLayout} from '@ocr-core/readOcrLayerLayout';
 import {
     isPureEvbOcrVisibility,
@@ -1097,16 +1098,6 @@ export async function probePdfjsOcrPageBatches(input: {
 
     const workerPath = input.workerPath ?? resolvePdfTextWorkerPath();
     const pdfjsAssetRoot = getBundledPdfjsSnapshot().assetRoot;
-    const failClosed = (firstPage: number, lastPage: number, reason: string) => {
-        for (let pageNumber = firstPage; pageNumber <= lastPage; pageNumber += 1) {
-            probeResults.set(pageNumber, {
-                status: 'unavailable',
-                reason: 'extraction-failed',
-                message: reason,
-            });
-        }
-        input.onWarning(`Existing-text probe failed for pages ${firstPage}-${lastPage}; they were left untouched: ${reason}`);
-    };
 
     for (const batch of input.batches) {
         if (input.signal.aborted) {
@@ -1143,7 +1134,11 @@ export async function probePdfjsOcrPageBatches(input: {
             if (isPropagatedOcrProbeError(err, input.signal)) {
                 throw err;
             }
-            failClosed(batch.firstPage, batch.lastPage, getErrorMessage(err));
+            const reason = getErrorMessage(err);
+            for (let pageNumber = batch.firstPage; pageNumber <= batch.lastPage; pageNumber += 1) {
+                probeResults.set(pageNumber, {status: 'unavailable', reason: 'extraction-failed', message: reason});
+            }
+            input.onWarning(formatExistingTextProbeFailure(batch.firstPage, batch.lastPage, reason));
         }
     }
 

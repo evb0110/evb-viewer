@@ -358,6 +358,26 @@ describe('OCR supersession page selection', () => {
         expect(selection.warnings.some((warning) => warning.includes('PDF.js open failed'))).toBe(true);
     });
 
+    // The reported run: a 500-page scan under replace-all whose text probe failed still OCRs every page.
+    it('reports a failed probe under replace-all once per page span without claiming the pages were left untouched', async () => {
+        const sourcePdfPath = await createSourcePdf(500);
+        probe.state.numPages = 500;
+        probe.state.failOpen = 'probe-ocr-batch failed';
+        const logs: Array<[string, string]> = [];
+        const pageNumbers = Array.from({length: 500}, (_, index) => index + 1);
+
+        const selection = await runSelection(sourcePdfPath, pageNumbers, logs, 'replace-all');
+
+        expect(selection.pages).toHaveLength(500);
+        expect(selection.diagnostics).toEqual([]);
+        expect(selection.warnings).toEqual([
+            'Existing-text probe failed for pages 1-256: probe-ocr-batch failed',
+            'Existing-text probe failed for pages 257-500: probe-ocr-batch failed',
+            'Scheduled pages 1-500: existing-text probe was unavailable under replace-all policy',
+        ]);
+        expect(logs.filter(([level]) => level === 'warn').map(([, message]) => message)).toEqual(selection.warnings);
+    });
+
     it('fails closed on unsupported ActualText without affecting sibling pages', async () => {
         const sourcePdfPath = await createSourcePdf(2);
         probe.state.numPages = 2;
@@ -374,7 +394,7 @@ describe('OCR supersession page selection', () => {
                 code: 'OCR_EXISTING_TEXT_SKIPPED',
             }),
         ]);
-        expect(logs.some(([level, message]) => level === 'warn' && message.includes('pages 1-1'))).toBe(true);
+        expect(logs.some(([level, message]) => level === 'warn' && message.includes('Existing-text probe failed for page 1:'))).toBe(true);
     });
 
     it('preserves known native and uncertain text when extraction fails', async () => {

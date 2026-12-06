@@ -452,10 +452,6 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
                               message: 'Page could not be opened by PDF.js',
                           };
                     throwIfAborted(probeSignal);
-                    const pageTexts = new Map<number, string>();
-                    if (textProbe.status === 'available') {
-                        pageTexts.set(request.pageNumber, textProbe.text);
-                    }
                     const pageVisibility = visibility.visibility.get(request.pageNumber);
                     let paintedBoxes: TPdfOcrNormalizedBox[] | undefined;
                     if (pageVisibility?.paintedText === true && pageVisibility.unsupported === null) {
@@ -471,23 +467,9 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
                             probeSignal,
                         );
                     }
-                    const selection = selectOcrPagesByExistingText({
-                        pages: [request],
-                        supersessionPolicy: input.options.supersessionPolicy ?? 'missing-only',
-                        visibility: visibility.visibility,
-                        texts: pageTexts,
-                        textBoxes: new Map([[request.pageNumber, paintedBoxes]]),
-                    });
-                    let pageArea = 0;
-                    if (page && selection.pages.length > 0) {
-                        const viewport = page.getViewport({scale: 1});
-                        pageArea = viewport.width * viewport.height;
-                    }
-                    return {
-                        pageNumber: request.pageNumber,
-                        selection,
-                        pageArea,
-                    };
+                    const viewport = page?.getViewport({scale: 1});
+                    pageAreas.set(request.pageNumber, viewport ? viewport.width * viewport.height : 0);
+                    return {request, text: textProbe.status === 'available' ? textProbe.text : undefined, paintedBoxes};
                 } finally {
                     page?.cleanup();
                 }
@@ -495,15 +477,17 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
         } finally {
             await strippedPdf?.loadingTask.destroy().catch(() => {});
         }
-        for (const probed of probedPages) {
-            errors.push(...probed.selection.warnings);
-            diagnostics.push(...probed.selection.diagnostics);
-            queue.push(...probed.selection.pages);
-            if (probed.selection.pages.length === 0) {
-                continue;
-            }
-            pageAreas.set(probed.pageNumber, probed.pageArea);
-        }
+        // One selection over every page reports runs of pages once, not page by page.
+        const selection = selectOcrPagesByExistingText({
+            pages,
+            supersessionPolicy: input.options.supersessionPolicy ?? 'missing-only',
+            visibility: visibility.visibility,
+            texts: new Map(probedPages.flatMap(({request, text}) => (text === undefined ? [] : [[request.pageNumber, text] as const]))),
+            textBoxes: new Map(probedPages.map(({request, paintedBoxes}) => [request.pageNumber, paintedBoxes])),
+        });
+        errors.push(...selection.warnings);
+        diagnostics.push(...selection.diagnostics);
+        queue.push(...selection.pages);
     } finally {
         await probePdf.loadingTask.destroy().catch(() => {});
     }
@@ -566,9 +550,9 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
         // Each page renders at its own resolution, so the largest raster is the
         // largest area times its own DPI squared, not the job's.
         let maxPagePixels = 0;
-        for (const [pageNumber, area] of pageAreas) {
+        for (const {pageNumber} of queue) {
             const pageDpi = resolveOcrPageDpi(extractionDpi, sourceDpiByPage.get(pageNumber));
-            maxPagePixels = Math.max(maxPagePixels, area * (pageDpi / 72) ** 2);
+            maxPagePixels = Math.max(maxPagePixels, (pageAreas.get(pageNumber) ?? 0) * (pageDpi / 72) ** 2);
         }
         // A lane may read an all-Latin early-print page again with its rereading
         // models; each lane holds at most one page-owned raster across all of

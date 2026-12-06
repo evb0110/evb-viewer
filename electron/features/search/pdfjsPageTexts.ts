@@ -13,6 +13,7 @@ import type {TPdfOcrNormalizedBox} from '@contracts/pdfOcrTextVisibility';
 import {abortErrorFromSignal, isAbortError} from '@electron/utils/abort';
 import {getErrorMessage} from '@electron/utils/error';
 import {readCheckoutPdfjsAssetRoot, resolvePdfjsNodeAssetUrls} from '@electron/pdf/pdfjsSnapshot';
+import {formatExistingTextProbeFailure} from '@ocr-core/ocrPageSelection';
 import {probePdfjsPageTextAndBoxes} from '@ocr-core/paintedTextBoxes';
 import {readPdfjsPageText, type IPdfjsPageTextSource, type TPdfjsPageTextPurpose, type TPdfjsPageTextResult} from '@pdf-core/pdfjsPageText';
 import type {IPageText} from '@electron/features/search/pageText';
@@ -235,7 +236,7 @@ export async function probePdfjsOcrPageBatchInWorker(input: {
                 message: reason,
             });
         }
-        warnings.push(`Existing-text probe failed for pages ${firstPage}-${lastPage}; they were left untouched: ${reason}`);
+        warnings.push(formatExistingTextProbeFailure(firstPage, lastPage, reason));
     };
 
     throwIfAborted(input.signal);
@@ -264,7 +265,7 @@ export async function probePdfjsOcrPageBatchInWorker(input: {
                     reason: 'extraction-failed',
                     message: reason,
                 });
-                warnings.push(`Existing-text probe failed for pages ${pageNumber}-${pageNumber}; they were left untouched: ${reason}`);
+                warnings.push(formatExistingTextProbeFailure(pageNumber, pageNumber, reason));
                 continue;
             }
 
@@ -281,7 +282,7 @@ export async function probePdfjsOcrPageBatchInWorker(input: {
                     reason: 'extraction-failed',
                     message: reason,
                 });
-                warnings.push(`Existing-text probe failed for pages ${pageNumber}-${pageNumber}; they were left untouched: ${reason}`);
+                warnings.push(formatExistingTextProbeFailure(pageNumber, pageNumber, reason));
                 continue;
             }
 
@@ -303,9 +304,7 @@ export async function probePdfjsOcrPageBatchInWorker(input: {
                     break;
                 }
                 results.set(pageNumber, result);
-                warnings.push(
-                    `Existing-text probe failed for pages ${pageNumber}-${pageNumber}; they were left untouched: ${result.message}`,
-                );
+                warnings.push(formatExistingTextProbeFailure(pageNumber, pageNumber, result.message));
                 continue;
             }
 

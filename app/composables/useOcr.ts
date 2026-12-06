@@ -66,7 +66,7 @@ export const useOcr = () => {
     const progress = ref<IOcrUiProgress>({
         isRunning: false,
         status: 'idle',
-        phase: 'preparing',
+        phase: null,
         currentPage: 0,
         totalPages: 0,
         processedCount: 0,
@@ -98,6 +98,7 @@ export const useOcr = () => {
     function resetRunProgress(status: 'idle' | 'cancelled' = 'idle') {
         progress.value.isRunning = false;
         progress.value.status = status;
+        progress.value.phase = null;
         activeRunSettings.value = null;
     }
 
@@ -137,18 +138,6 @@ export const useOcr = () => {
     }
 
     function cloneOcrSettings(source: IOcrSettings): IOcrSettings {
-        return {
-            pageRange: source.pageRange,
-            customRange: source.customRange,
-            selectedLanguages: [...source.selectedLanguages],
-            qualityProfile: source.qualityProfile,
-            preprocessingMode: source.preprocessingMode,
-            pageSegmentationMode: source.pageSegmentationMode,
-            supersessionPolicy: source.supersessionPolicy,
-        };
-    }
-
-    function createRunSettingsSnapshot(source: IOcrSettings): IOcrSettings {
         return {
             pageRange: source.pageRange,
             customRange: source.customRange,
@@ -324,8 +313,10 @@ export const useOcr = () => {
             return;
         }
 
-        // Page errors and warnings show together, a line each.
-        const localizedErrors = response.errors.map((err) => localizeOcrError(err, 'errors.ocr.createSearchablePdf'));
+        // Page errors and warnings show together, a line each; only a failed run says creating the PDF failed.
+        const localizedErrors = response.success
+            ? response.errors
+            : response.errors.map((err) => localizeOcrError(err, 'errors.ocr.createSearchablePdf'));
         const localizedWarnings = diagnosticWarnings.map((diagnostic) => localizeOcrDiagnostic(diagnostic) ?? diagnostic.message);
         error.value = uniq([...localizedErrors, ...localizedWarnings]).join('\n');
     }
@@ -520,7 +511,7 @@ export const useOcr = () => {
 
         error.value = null;
         lastRunReport.value = null;
-        const runSettings = createRunSettingsSnapshot(settings.value);
+        const runSettings = cloneOcrSettings(settings.value);
         const selection = getSelectedOcrPages(currentPage, totalPages, runSettings);
         clearResults();
 

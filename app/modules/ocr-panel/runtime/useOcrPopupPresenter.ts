@@ -496,6 +496,9 @@ export const useOcrPopupPresenter = ({context, applyResult}: IOcrPopupPresenterO
 
     const showCustomRange = computed(() => settings.value.pageRange === 'custom');
     const progressStatusText = computed(() => {
+        if (progress.value.phase === null) {
+            return '';
+        }
         if (progress.value.phase === 'processing') {
             return t('ocr.processingPages', {
                 processed: progress.value.processedCount,

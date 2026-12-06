@@ -27,7 +27,8 @@ export interface IOcrSettings {
 export interface IOcrUiProgress {
     isRunning: boolean;
     status?: 'idle' | 'running' | 'cancel-requested' | 'cancelled';
-    phase: TOcrProgressPhase;
+    /** The running job's stage; `null` once no run is active. */
+    phase: TOcrProgressPhase | null;
     currentPage: number;
     totalPages: number;
     processedCount: number;
