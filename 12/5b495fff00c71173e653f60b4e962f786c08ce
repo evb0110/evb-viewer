@@ -1,0 +1,88 @@
+electron/features/scan-cleanup/scanCleanupPreviewRenderer.ts
+  s_26073eaa0145c2::t_291785f7cb644d 256-265,348
+  s_26073eaa0145c2::t_8fbec8ff3ad80f 45
+packages/scan-cleanup/core/sourceDpiDetection.ts
+  s_26073eaa0145c2::t_92db375a4a5c97 152,364-373,390,396
+  ai_agent 391-395
+app/modules/scan-cleanup/components/preview/PreviewShell.vue
+  s_26073eaa0145c2::t_a5440a0e00ad06 499-500,502,505-506,580,816-818,823-825,827-828,831-839,842,847,2064
+app/modules/scan-cleanup/composables/useScanCleanupPreviewFrameOwner.ts
+  s_26073eaa0145c2::t_bac9301fbc82de 174-213,216-221,226-228,230,232-234,245-248,250,253-257,261-271,275-277,280-282,285-289,293-302,304-305,307-308,311-319,321-323,326-329,331-332,335-338,340-341,344-353,356-360,364-367,369,372-378,396,398-399,401,404-406,417,422,432,451-452,459-464,468-476,480,495-496,517-529,535-537,539-540
+electron/features/scan-cleanup/scanCleanupHostRaster.ts
+  s_26073eaa0145c2::t_f71b92fbefb370 1389
+app/modules/scan-cleanup/runtime/createScanCleanupPreviewCache.ts
+  s_26073eaa0145c2::t_222ddecaacd428 75
+app/platform/browser-api/createBrowserScanCleanupDetectionOwner.ts
+  s_26073eaa0145c2::t_222ddecaacd428 411
+app/modules/scan-cleanup/components/preview/PlacementOverlay.vue
+  s_26073eaa0145c2::t_a5440a0e00ad06 36
+electron/features/scan-cleanup/worker/runScanCleanupPipeline.ts
+  s_26073eaa0145c2::t_68f36adc9baf23 656
+electron/features/scan-cleanup/scanCleanupPreviewRenderingPipeline.ts
+  s_26073eaa0145c2::t_b3a0890881b451 17
+  s_26073eaa0145c2::t_68f36adc9baf23 181
+packages/scan-cleanup/core/rasterValidation.ts
+  s_26073eaa0145c2::t_68f36adc9baf23 93
+electron/features/scan-cleanup/scanCleanupRasterMeasurement.ts
+  s_26073eaa0145c2::t_6f28e9c9075405 269
+  s_26073eaa0145c2::t_dda7e242f8c898 8-10,272-280
+  s_26073eaa0145c2::t_1c0a399c9d0769 270-271,331
+app/modules/scan-cleanup/components/preview/CleanedCanvas.vue
+  s_26073eaa0145c2::t_a5440a0e00ad06 44-45,47
+packages/scan-cleanup/core/policy/scanCleanupPopplerRenderPlan.ts
+  s_26073eaa0145c2::t_68f36adc9baf23 412,472-473
+packages/scan-cleanup/core/scanCleanupConversionPlan.ts
+  ai_agent 227-228
+  s_26073eaa0145c2::t_713bb5d12b5533 9-11
+  s_26073eaa0145c2::t_4ff7b0dcc5e473 204-226,229-237,259-260,263,267-275,277-278,282-283,285,291,294,436
+  s_26073eaa0145c2::t_dda7e242f8c898 238-258
+app/modules/scan-cleanup/components/preview/OriginalCanvas.vue
+  s_26073eaa0145c2::t_a5440a0e00ad06 40
+packages/scan-cleanup/core/types.ts
+  s_26073eaa0145c2::t_92db375a4a5c97 241-245
+electron/features/scan-cleanup/scanCleanupRasterRetentionIo.ts
+  s_26073eaa0145c2::t_68f36adc9baf23 378
+packages/scan-cleanup/core/policy/documentCanvas.ts
+  s_26073eaa0145c2::t_42d7cc96224433 848-878,886-912
+  ai_agent 879-885
+packages/scan-cleanup/core/runLosslessScanCleanup.ts
+  s_26073eaa0145c2::t_68f36adc9baf23 271
+tests/unit/electron/scanCleanupDocumentCanvas.test.ts
+  s_26073eaa0145c2::t_abcffdc83f53a8 17,22-28,705-707,710-712,714,720-752,754-755,758-784,789-798
+  s_26073eaa0145c2::t_770758dfa16ffb 20,715-716,718-719,753,787
+  ai_agent 788
+  s_26073eaa0145c2::t_626a69a407904f 708-709,713,785-786
+  s_26073eaa0145c2::t_d0a435a1dd3a66 717,756-757
+app/modules/scan-cleanup/composables/useScanCleanupPreviewSession.ts
+  s_26073eaa0145c2::t_222ddecaacd428 578-580
+app/modules/scan-cleanup/runtime/scanCleanupPreviewPresentation.ts
+  s_26073eaa0145c2::t_a5440a0e00ad06 19-20
+app/platform/browser-api/browserScanCleanupJob.ts
+  s_26073eaa0145c2::t_13dcbad5007b2b 90
+  s_26073eaa0145c2::t_ac3f93399807a1 380-387,416
+  s_26073eaa0145c2::t_dda7e242f8c898 58-60,373-378
+electron/features/scan-cleanup/scanCleanupDetectionLifecycle.ts
+  s_26073eaa0145c2::t_68f36adc9baf23 447
+tests/unit/app/modules/scan-cleanup/scanCleanupPreviewFrameOwner.test.ts
+  s_26073eaa0145c2::t_47d1aea696dc92 1-125
+electron/features/scan-cleanup/scanCleanupPreviewShared.ts
+  s_26073eaa0145c2::t_222ddecaacd428 95
+packages/scan-cleanup/core/runScanCleanupConversion.ts
+  s_26073eaa0145c2::t_68f36adc9baf23 2331
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "125b495fff00c71173e653f60b4e962f786c08ce",
+  "prompts": {},
+  "sessions": {
+    "s_26073eaa0145c2": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "8e711e81-102b-4336-bffa-e8265ae19fee",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
