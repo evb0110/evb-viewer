@@ -2,7 +2,7 @@ import {describe, expect, it} from 'vitest';
 import {effectScope, shallowRef, watch} from 'vue';
 import {DEFAULT_ANNOTATION_SETTINGS} from '@app/constants/annotationDefaults';
 import {usePdfShapeTool} from '@app/modules/pdf-viewer/tools/usePdfShapeTool';
-import {createDrawingShape, finishDrawingShape, updateDrawingShapeForPoint} from '@app/modules/pdf-viewer/tools/annotationShapeDrawing';
+import {beginShapeDrawing, finishDrawingShape} from '@app/modules/pdf-viewer/tools/annotationShapeDrawing';
 import {AnnotationApplication, toCanonicalShapeEntity} from '@app/modules/pdf-viewer/annotations/annotationApplication';
 import type {IShapeAnnotation} from '@app/types/annotations';
 import {asAnnotationId, type AnnotationEntity} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
@@ -100,8 +100,7 @@ function drawLocalShape(projection: ReturnType<typeof createShapeProjection>) {
         x: 0.1,
         y: 0.2,
     };
-    let draft = createDrawingShape(requirePageIndex(0), 'draw', origin.x, origin.y, DEFAULT_ANNOTATION_SETTINGS);
-    let previous = origin;
+    const drawing = beginShapeDrawing(requirePageIndex(0), 'draw', origin.x, origin.y, DEFAULT_ANNOTATION_SETTINGS);
     for (const point of [
         {
             x: 0.15,
@@ -112,10 +111,9 @@ function drawLocalShape(projection: ReturnType<typeof createShapeProjection>) {
             y: 0.35,
         },
     ]) {
-        draft = updateDrawingShapeForPoint(draft, origin, point.x, point.y, previous);
-        previous = point;
+        drawing.extend(point.x, point.y);
     }
-    const created = finishDrawingShape(draft);
+    const created = finishDrawingShape(drawing.shape());
     expect(created).not.toBeNull();
     projection.application.value.store.createShape(toCanonicalShapeEntity(created!, asAnnotationId(created!.id)));
     return created!;

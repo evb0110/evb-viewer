@@ -14,11 +14,11 @@ function drawThrough(
         y: number;
     }>,
 ) {
-    let draft = tools.beginShape(0, tool, origin!)!;
+    const drawing = tools.beginShape(0, tool, origin!);
     for (const point of points) {
-        draft = tools.updateShape(draft, point, origin!);
+        drawing.extend(point.x, point.y);
     }
-    return draft;
+    return drawing;
 }
 
 describe('useAnnotationCreationTools', () => {
@@ -28,18 +28,11 @@ describe('useAnnotationCreationTools', () => {
             x: 0.8,
             y: 0.8,
         };
-        let draft = tools.beginShape(0, tool, origin)!;
+        const drawing = tools.beginShape(0, tool, origin);
         for (const value of [0.6, 0.4, 0.4]) {
-            draft = tools.updateShape(
-                draft,
-                {
-                    x: value,
-                    y: value,
-                },
-                origin,
-            );
+            drawing.extend(value, value);
         }
-        const created = tools.finishShape(draft);
+        const created = tools.finishShape(drawing);
         expect(created?.rect).toEqual({
             left: 0.4,
             top: 0.4,

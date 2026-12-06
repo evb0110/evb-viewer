@@ -6,10 +6,10 @@ import type {
 } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
 import {asAnnotationId} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
 import type {IAnnotationEditorSurface} from '@app/modules/pdf-viewer/runtime/annotations/usePdfAnnotationEditorSurface';
-import type {IAnnotationMarkerRect, IShapeAnnotation, TAnnotationTool, TDrawableShapeType} from '@app/types/annotations';
+import type {IAnnotationMarkerRect, TAnnotationTool, TDrawableShapeType} from '@app/types/annotations';
 import {DEFAULT_ANNOTATION_SETTINGS} from '@app/constants/annotationDefaults';
 import {requirePageIndex} from '@contracts/pageNumbers';
-import {createDrawingShape, finishDrawingShape, updateDrawingShapeForPoint} from '@app/modules/pdf-viewer/tools/annotationShapeDrawing';
+import {beginShapeDrawing, finishDrawingShape, type IShapeDrawing} from '@app/modules/pdf-viewer/tools/annotationShapeDrawing';
 import {toCanonicalShapeEntity} from '@app/modules/pdf-viewer/annotations/annotationApplication';
 
 interface IUseAnnotationCreationToolsOptions {
@@ -31,31 +31,11 @@ export interface IAnnotationCreationTools {
             x: number;
             y: number;
         },
-    ): IShapeAnnotation | null;
-    updateShape(
-        draft: IShapeAnnotation,
-        point: {
-            x: number;
-            y: number;
-        },
-        origin: {
-            x: number;
-            y: number;
-        },
-    ): IShapeAnnotation;
-    finishShape(draft: IShapeAnnotation): IShapeEntity | null;
+    ): IShapeDrawing;
+    finishShape(drawing: IShapeDrawing): IShapeEntity | null;
 }
 
 export const useAnnotationCreationTools = (options: IUseAnnotationCreationToolsOptions): IAnnotationCreationTools => {
-    // The unclamped pointer position each draft last took. A freehand stroke
-    // needs it to find where the pointer crossed the page edge.
-    const lastPointerPoints = new WeakMap<
-        IShapeAnnotation,
-        {
-            x: number;
-            y: number;
-        }
-    >();
     return {
         create(tool, pageIndex, rect, stampImage, rotation) {
             if (tool === 'text') {
@@ -83,19 +63,11 @@ export const useAnnotationCreationTools = (options: IUseAnnotationCreationToolsO
         },
         beginShape(pageIndex, tool, point) {
             const settings = options.surface.settings.value ?? DEFAULT_ANNOTATION_SETTINGS;
-            const draft = createDrawingShape(requirePageIndex(pageIndex), tool, point.x, point.y, settings);
-            lastPointerPoints.set(draft, point);
-            return draft;
+            return beginShapeDrawing(requirePageIndex(pageIndex), tool, point.x, point.y, settings);
         },
-        updateShape(draft, point, origin) {
-            const rawDraft = toRaw(draft);
-            const updated = updateDrawingShapeForPoint(rawDraft, origin, point.x, point.y, lastPointerPoints.get(rawDraft) ?? origin);
-            lastPointerPoints.set(updated, point);
-            return updated;
-        },
-        finishShape(draft) {
-            const finished = finishDrawingShape(toRaw(draft));
-            return finished ? toCanonicalShapeEntity(finished, asAnnotationId(draft.id)) : null;
+        finishShape(drawing) {
+            const finished = finishDrawingShape(drawing.shape());
+            return finished ? toCanonicalShapeEntity(finished, asAnnotationId(finished.id)) : null;
         },
     };
 };
