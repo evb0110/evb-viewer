@@ -56,7 +56,7 @@ describe('configured Sentry error envelope privacy', () => {
             vi.stubGlobal('__EVB_SENTRY_DSN__', dsn);
             const main = await import('@electron/features/diagnostics/sentry');
             main.setMainDiagnosticsPreference('granted');
-            await main.waitForMainDiagnosticsReady();
+            await vi.dynamicImportSettled();
             client = sink.mainClient;
             bodies = sink.mainBodies;
         } else {

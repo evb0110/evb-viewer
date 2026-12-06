@@ -2,6 +2,8 @@ import {afterEach, describe, expect, it, vi} from 'vitest';
 import {createShutdownCoordinator} from '@electron/bootstrap/shutdown';
 import {createShutdownPhaseRunners} from '@electron/bootstrap/createShutdownPhaseRunners';
 import type {IShutdownContext} from '@electron/bootstrap/shutdown';
+import type {IRunInitSequenceOptions} from '@electron/bootstrap/runInitSequence';
+import {DEFAULT_SETTINGS} from '@contracts/settings';
 import {EventEmitter} from 'node:events';
 import {existsSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
@@ -434,12 +436,14 @@ describe('main process termination signals', () => {
             flushedWorkingCopyPaths: string[];
         }>;
         preserveAssistant: () => Promise<void>;
+        runStartup?: (options: IRunInitSequenceOptions) => Promise<void>;
+        userDataPath?: string;
     }
 
     async function importMainProcessWithStubs(stubs: IMainProcessStubs) {
         const app = Object.assign(new EventEmitter(), stubs.fixtureApp, {
             name: 'EVB Viewer Dev',
-            getPath: () => tmpdir(),
+            getPath: () => stubs.userDataPath ?? tmpdir(),
             setPath: vi.fn(),
             setName: vi.fn(),
             commandLine: {
@@ -463,22 +467,13 @@ describe('main process termination signals', () => {
             ...(await vi.importActual<Record<string, unknown>>('@electron/bootstrap/shutdown')),
             createShutdownCoordinator: stubs.createCoordinator,
         }));
-        vi.doMock('@electron/bootstrap/runInitSequence', () => ({runInitSequence: () => new Promise<void>(() => undefined)}));
+        vi.doMock('@electron/bootstrap/runInitSequence', () => ({
+            runInitSequence: stubs.runStartup ?? (() => new Promise<void>(() => undefined)),
+        }));
         vi.doMock('@electron/utils/createLogger', () => ({
             createLogger,
             configureLogDirectory: vi.fn(),
             flushPendingLogWrites: vi.fn(),
-        }));
-        vi.doMock('@electron/features/diagnostics/public', () => ({
-            captureMainFailure: vi.fn(),
-            consumeStartupCrashMarker: vi.fn(),
-            installStartupCrashMarker: () => vi.fn(),
-            isStartupSettingsSnapshotCurrent: vi.fn(() => false),
-            readCompleteSettingsSync: vi.fn(() => null),
-            readDiagnosticsPreferenceSync: vi.fn(),
-            readStartupSettingsSnapshotSync: vi.fn(() => null),
-            setMainDiagnosticsPreference: vi.fn(),
-            waitForMainDiagnosticsReady: vi.fn(() => Promise.resolve()),
         }));
         vi.doMock('@electron/utils/appTempDir', () => ({
             getAppTempDir: vi.fn(),
@@ -532,7 +527,6 @@ describe('main process termination signals', () => {
                 '@electron/bootstrap/shutdown',
                 '@electron/bootstrap/runInitSequence',
                 '@electron/utils/createLogger',
-                '@electron/features/diagnostics/public',
                 '@electron/utils/appTempDir',
                 '@electron/utils/cleanupStaleAppTempNamespaces',
                 '@electron/updates',
@@ -549,6 +543,45 @@ describe('main process termination signals', () => {
             vi.resetModules();
         };
     }
+
+    it('reaches window creation while the consented diagnostics import is pending and survives its failure', async () => {
+        const userDataPath = mkdtempSync(join(tmpdir(), 'evb-startup-diagnostics-'));
+        const sdk = Promise.withResolvers<Record<string, never>>();
+        const sdkImportStarted = Promise.withResolvers<void>();
+        const createWindow = vi.fn();
+        writeFileSync(join(userDataPath, 'settings.json'), JSON.stringify({...DEFAULT_SETTINGS, clientDiagnosticsPreference: 'granted'}));
+        vi.stubGlobal('__EVB_SENTRY_DSN__', 'https://public@sentry.invalid/1');
+        vi.doMock('@sentry/electron/main', () => {
+            sdkImportStarted.resolve();
+            return sdk.promise;
+        });
+        const restore = await importMainProcessWithStubs({
+            createCoordinator: createShutdownCoordinator,
+            fixtureApp: {exit: vi.fn(), quit: vi.fn()},
+            flushRendererSave: async () => ({dirtyWorkingCopyPaths: [], flushedWorkingCopyPaths: []}),
+            preserveAssistant: async () => {},
+            userDataPath,
+            runStartup: async (options) => {
+                options.onPrimaryInstanceReady();
+                await options.initializeResourceRuntime();
+                createWindow();
+            },
+        });
+        try {
+            await sdkImportStarted.promise;
+            await vi.waitFor(() => expect(createWindow).toHaveBeenCalledOnce());
+            sdk.reject(new Error('simulated Sentry import failure'));
+            await vi.dynamicImportSettled();
+            expect(createWindow).toHaveBeenCalledOnce();
+        } finally {
+            sdk.reject(new Error('simulated Sentry import failure'));
+            await vi.dynamicImportSettled();
+            restore();
+            vi.doUnmock('@sentry/electron/main');
+            vi.unstubAllGlobals();
+            rmSync(userDataPath, {recursive: true, force: true});
+        }
+    });
 
     it.runIf(process.platform === 'linux' || process.platform === 'darwin')(
         'writes the renderer checkpoint on SIGTERM while assistant preservation stalls',
