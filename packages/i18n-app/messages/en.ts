@@ -288,6 +288,8 @@ export default {
         docxSavedDescription: '{name}',
         documentBusyTitle: 'Document is busy',
         closingAfterPageProcessing: 'Closing after page processing finishes.',
+        closingWhenFinished: 'Closing once this finishes.',
+        cancelBlockingActivity: 'Cancel {activity}',
         switchingAfterPageProcessing: 'This action will continue after page processing finishes.',
     },
     tabs: {
@@ -1908,6 +1910,10 @@ export default {
             one: '+{count} more',
             other: '+{count} more',
         }),
+        operationHistory: 'Updating history',
+        operationRecoverySnapshot: 'Saving recovery copy',
+        operationSplitCapture: 'Preparing split view',
+        operationClose: 'Closing document',
     },
     about: {
         eyebrow: 'Application',

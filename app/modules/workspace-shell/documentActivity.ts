@@ -8,6 +8,8 @@ import type {IPdfOptimizeProgress} from '@contracts/electronApiDocuments';
 import type {Ref} from 'vue';
 import type {IWorkspaceRunningExport} from '@app/modules/workspace-shell/composables/useWorkspaceExport';
 import type {TOcrPopupPresenter} from '@app/modules/ocr-panel/public/runtime';
+import type {IWorkspaceDocumentController} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
+import type {TDocumentOperationKind} from '@app/types/documentOperationKind';
 import {displayProcessedCount, formatEtaDuration} from '@app/utils/progressFormatting';
 
 export type TDocumentActivityKind =
@@ -45,6 +47,173 @@ export interface IDocumentActivity {
 /** Whether the document has a job still running, as the tab's busy mark shows it. */
 export function hasRunningDocumentActivity(activity: readonly IDocumentActivity[]) {
     return activity.some((item) => !item.settled);
+}
+
+const CLOSE_BLOCKING_EXPORT_KINDS: ReadonlySet<TDocumentActivityKind> = new Set<TDocumentActivityKind>(['raster-export', 'docx-export']);
+
+/**
+ * Whether the document has a running export that tab/window close must wait for,
+ * even when the export renders from a pinned revision without holding the lease.
+ */
+export function hasBlockingExportActivity(activity: readonly IDocumentActivity[]) {
+    return activity.some((item) => !item.settled && CLOSE_BLOCKING_EXPORT_KINDS.has(item.kind));
+}
+
+export interface IDocumentActivityHolder {
+    documentActivity: Readonly<Ref<readonly IDocumentActivity[]>>;
+}
+
+export interface IBlockingDocumentActivity {
+    label: string;
+    cancel?: () => void;
+}
+
+const LEASE_KIND_TO_ACTIVITY_KIND: Partial<Record<TDocumentOperationKind, TDocumentActivityKind>> = {
+    'page-operation': 'page-op',
+    'raster-export': 'raster-export',
+    'docx-export': 'docx-export',
+    'ocr-apply': 'ocr',
+    'print-materialize': 'print-prep',
+    'optimize-pdf': 'optimize',
+};
+
+function describeOperationLeaseKind(kind: TDocumentOperationKind, t: TTranslateFn) {
+    switch (kind) {
+        case 'save':
+        case 'save-as':
+        case 'repair-save':
+            return t('status.savingChanges');
+        case 'optimize-pdf':
+            return t('optimizePdf.title');
+        case 'page-operation':
+            return t('pageOps.operationInProgress');
+        case 'history':
+            return t('activity.operationHistory');
+        case 'docx-export':
+            return t('export.statusDocx');
+        case 'print-materialize':
+            return t('print.preparing');
+        case 'ocr-apply':
+            return t('ocr.progressStage.applying');
+        case 'raster-export':
+            return t('export.statusImages');
+        case 'recovery-snapshot':
+            return t('activity.operationRecoverySnapshot');
+        case 'split-capture':
+            return t('activity.operationSplitCapture');
+        case 'tab-transfer':
+            return t('tabs.moving');
+        case 'close':
+            return t('activity.operationClose');
+    }
+}
+
+/**
+ * Describes what is currently holding close on a document: the active (non-settled)
+ * activity row of that document, or a localized fallback label for the held lease
+ * turn when that lease holder has no activity row.
+ */
+export function describeBlockingActivity(
+    session: Pick<IWorkspaceDocumentController, 'operationLease'> | null | undefined,
+    documentActivity: readonly IDocumentActivity[] | null | undefined,
+    t: TTranslateFn,
+): IBlockingDocumentActivity | null {
+    const activeItems = documentActivity?.filter((item) => !item.settled) ?? [];
+    const activeKind = session?.operationLease.activeKind.value ?? null;
+    if (activeKind) {
+        const matchedKind = LEASE_KIND_TO_ACTIVITY_KIND[activeKind];
+        const matchedItem = matchedKind ? activeItems.find((item) => item.kind === matchedKind) : null;
+        if (matchedItem) {
+            return matchedItem;
+        }
+    }
+    const firstActive = activeItems[0];
+    if (firstActive) {
+        return firstActive;
+    }
+    if (!activeKind) {
+        return null;
+    }
+    return {
+        label: describeOperationLeaseKind(activeKind, t),
+    };
+}
+
+interface IBlockingCloseToastAction {
+    label: string;
+    color: 'neutral';
+    variant: 'outline';
+    onClick: () => void;
+}
+
+export interface IBlockingCloseToastOptions {
+    color: 'info';
+    title: string;
+    description: string;
+    duration: number;
+    progress: false;
+    actions?: IBlockingCloseToastAction[];
+}
+
+export function createBlockingCloseToastOptions(blocking: IBlockingDocumentActivity | null, t: TTranslateFn): IBlockingCloseToastOptions {
+    const title = blocking?.label ?? t('notifications.documentBusyTitle');
+    const cancel = blocking?.cancel;
+    return {
+        color: 'info',
+        title,
+        description: t('notifications.closingWhenFinished'),
+        duration: Number.POSITIVE_INFINITY,
+        progress: false,
+        ...(cancel
+            ? {
+                  actions: [
+                      {
+                          label: t('notifications.cancelBlockingActivity', {activity: title}),
+                          color: 'neutral',
+                          variant: 'outline',
+                          onClick: () => {
+                              cancel();
+                          },
+                      },
+                  ],
+              }
+            : {}),
+    };
+}
+
+interface IBlockingCloseToastUpdater {
+    update?: (id: string | number, options: IBlockingCloseToastOptions & {actions: IBlockingCloseToastAction[]}) => void;
+}
+
+/** Keeps an open close-wait toast aligned as the blocking job transitions phases or switches documents. */
+export function syncBlockingCloseToast(
+    toast: IBlockingCloseToastUpdater,
+    toastId: string | number,
+    readBlocking: () => IBlockingDocumentActivity | null,
+    t: TTranslateFn,
+) {
+    if (typeof toast.update !== 'function') {
+        return () => undefined;
+    }
+    return watch(
+        () => {
+            const blocking = readBlocking();
+            return {
+                label: blocking?.label ?? null,
+                cancel: blocking?.cancel,
+            };
+        },
+        (next, previous) => {
+            if (!next.label || (next.label === previous.label && next.cancel === previous.cancel)) {
+                return;
+            }
+            const options = createBlockingCloseToastOptions({label: next.label, ...(next.cancel ? {cancel: next.cancel} : {})}, t);
+            toast.update?.(toastId, {
+                ...options,
+                actions: options.actions ?? [],
+            });
+        },
+    );
 }
 
 /** The view a chip belongs to; owners whose dialog is per view reveal it there. */

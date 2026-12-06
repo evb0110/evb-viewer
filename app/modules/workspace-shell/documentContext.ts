@@ -748,15 +748,22 @@ export const useDocumentContext = () => {
     return context;
 };
 
-type TDocumentContextRegistry = Map<IWorkspaceDocumentController, TDocumentContext>;
+export type TDocumentContextRegistry = Map<IWorkspaceDocumentController, TDocumentContext>;
 const documentContextRegistryKey: InjectionKey<TDocumentContextRegistry> = Symbol('documentContextRegistry');
 
 /** The document contexts the editor panes host, by controller; views find theirs here. */
 export const provideDocumentContextRegistry = () => {
+    const existing = getCurrentInstance() ? inject(documentContextRegistryKey, null) : null;
+    if (existing) {
+        return existing;
+    }
     const registry: TDocumentContextRegistry = shallowReactive(new Map());
     provide(documentContextRegistryKey, registry);
     return registry;
 };
+
+export const useOptionalDocumentContextRegistry = (): ReadonlyMap<IWorkspaceDocumentController, TDocumentContext> | null =>
+    getCurrentInstance() ? inject(documentContextRegistryKey, null) : null;
 
 export const useDocumentContextRegistry = () => {
     const registry = inject(documentContextRegistryKey);

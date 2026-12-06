@@ -296,6 +296,8 @@ export default {
         docxSavedDescription: '{name}',
         documentBusyTitle: 'Документ занят',
         closingAfterPageProcessing: 'Закрытие продолжится после завершения обработки страниц.',
+        closingWhenFinished: 'Закрытие продолжится после завершения этой операции.',
+        cancelBlockingActivity: 'Отменить: {activity}',
         switchingAfterPageProcessing: 'Действие продолжится после завершения обработки страниц.',
     },
     tabs: {
@@ -1988,6 +1990,10 @@ export default {
             many: '+{count} ещё',
             other: '+{count} ещё',
         }),
+        operationHistory: 'Обновление истории',
+        operationRecoverySnapshot: 'Сохранение копии для восстановления',
+        operationSplitCapture: 'Подготовка разделённого вида',
+        operationClose: 'Закрытие документа',
     },
     about: {
         eyebrow: 'Приложение',

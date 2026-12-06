@@ -834,6 +834,8 @@ export default {
         docxSavedDescription: '{name}',
         documentBusyTitle: 'El documento está ocupado',
         closingAfterPageProcessing: 'El cierre continuará cuando termine el procesamiento de las páginas.',
+        closingWhenFinished: 'Se cerrará cuando termine esta tarea.',
+        cancelBlockingActivity: 'Cancelar {activity}',
         switchingAfterPageProcessing: 'Esta acción continuará cuando termine el procesamiento de las páginas.',
     },
     tabs: {
@@ -1925,6 +1927,10 @@ export default {
             one: '+{count} más',
             other: '+{count} más',
         }),
+        operationHistory: 'Actualizando historial',
+        operationRecoverySnapshot: 'Guardando copia de recuperación',
+        operationSplitCapture: 'Preparando vista dividida',
+        operationClose: 'Cerrando documento',
     },
     about: {
         eyebrow: 'Aplicación',

@@ -1,13 +1,25 @@
 // @vitest-environment happy-dom
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {computed, createApp, nextTick, ref, shallowRef, type App, type Ref} from 'vue';
+import {computed, createApp, h, nextTick, ref, shallowRef, type App, type Ref} from 'vue';
 import {requireDocumentRef} from '@contracts/documentRef';
 import {requireDocumentRevisionToken} from '@contracts/documentRevision';
 import {requireEpochMs} from '@contracts/timestamps';
 import {createWorkspaceDocumentController} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
 import {EMPTY_SOURCE_CAPABILITIES} from '@app/modules/workspace-shell/document-sessions/useDocumentSourceSession';
-import {createDocumentContext} from '@app/modules/workspace-shell/documentContext';
-import {describeOptimizeActivity, hasRunningDocumentActivity} from '@app/modules/workspace-shell/documentActivity';
+import {
+    createDocumentContext,
+    provideDocumentContextRegistry,
+    useOptionalDocumentContextRegistry,
+} from '@app/modules/workspace-shell/documentContext';
+import {
+    createBlockingCloseToastOptions,
+    describeBlockingActivity,
+    describeOptimizeActivity,
+    hasBlockingExportActivity,
+    hasRunningDocumentActivity,
+    syncBlockingCloseToast,
+    type IDocumentActivity,
+} from '@app/modules/workspace-shell/documentActivity';
 import type {IOptimizedPdfCandidateSession} from '@app/modules/workspace-shell/composables/file-operations/useWorkspaceSaveService';
 import type {IPdfOptimizeDialogNotice} from '@app/modules/workspace-shell/composables/useDocumentWorkspaceOptimizeDialog';
 import type {IPdfOptimizeProgress} from '@contracts/electronApiDocuments';
@@ -394,7 +406,7 @@ describe('the Optimize activity', () => {
         expect(hasRunningDocumentActivity([activity])).toBe(true);
         activity.cancel!();
         expect(owner.handleCancelOptimize).toHaveBeenCalledOnce();
-        activity.open!();
+        activity.open!({openDropdown: vi.fn()});
         expect(owner.openOptimizeDialog).toHaveBeenCalledOnce();
 
         owner.isOptimizeDialogCancelling.value = true;
@@ -419,7 +431,7 @@ describe('the Optimize activity', () => {
         });
         expect(activity.cancel).toBeUndefined();
         expect(hasRunningDocumentActivity([activity])).toBe(false);
-        activity.open!();
+        activity.open!({openDropdown: vi.fn()});
         expect(owner.openOptimizeDialog).toHaveBeenCalledOnce();
     });
 
@@ -440,7 +452,197 @@ describe('the Optimize activity', () => {
             settled: 'warning',
         });
         expect(activity.cancel).toBeUndefined();
-        activity.open!();
+        activity.open!({openDropdown: vi.fn()});
         expect(owner.openOptimizeDialog).toHaveBeenCalledOnce();
+    });
+});
+
+describe('describeBlockingActivity and hasBlockingExportActivity', () => {
+    const t = cast<TTranslateFn>((key: string, params?: unknown) => (params === undefined ? key : `${key}:${JSON.stringify(params)}`));
+
+    function createSessionWithLease(activeKind: 'save' | 'page-operation' | 'history' | null) {
+        return {
+            operationLease: {
+                activeKind: computed(() => activeKind),
+                isBusy: computed(() => activeKind !== null),
+                isForegroundBusy: computed(() => activeKind !== null),
+                runExclusive: vi.fn(),
+            },
+        };
+    }
+
+    it('returns the first running activity and ignores settled Optimize rows', () => {
+        const cancelExport = vi.fn();
+        const settledOptimize: IDocumentActivity = {
+            id: 'optimize',
+            kind: 'optimize',
+            label: 'optimizePdf.title',
+            detail: 'optimizePdf.ready.title',
+            surface: 'chip',
+            settled: 'success',
+        };
+        const runningRaster: IDocumentActivity = {
+            id: 'raster-export',
+            kind: 'raster-export',
+            label: 'export.statusImages',
+            cancel: cancelExport,
+            surface: 'chip',
+        };
+
+        expect(describeBlockingActivity(createSessionWithLease(null), [settledOptimize], t)).toBeNull();
+        expect(hasBlockingExportActivity([settledOptimize])).toBe(false);
+
+        const blocking = describeBlockingActivity(createSessionWithLease(null), [settledOptimize, runningRaster], t);
+        expect(blocking).toBe(runningRaster);
+        expect(blocking?.cancel).toBe(cancelExport);
+        expect(hasBlockingExportActivity([settledOptimize, runningRaster])).toBe(true);
+    });
+
+    it('prefers the activity matching the active lease turn when concurrent jobs exist', () => {
+        const ocr: IDocumentActivity = {
+            id: 'ocr',
+            kind: 'ocr',
+            label: 'ocr.button',
+            surface: 'chip',
+        };
+        const pageOp: IDocumentActivity = {
+            id: 'page-op',
+            kind: 'page-op',
+            label: 'Delete Pages · 12 pages',
+            cancel: vi.fn(),
+            surface: 'chip',
+        };
+
+        expect(describeBlockingActivity(createSessionWithLease('page-operation'), [ocr, pageOp], t)).toBe(pageOp);
+    });
+
+    it('falls back to a localized label for operationLease.activeKind when no running activity exists', () => {
+        const settledOptimize: IDocumentActivity = {
+            id: 'optimize',
+            kind: 'optimize',
+            label: 'optimizePdf.title',
+            detail: 'optimizePdf.ready.title',
+            surface: 'chip',
+            settled: 'warning',
+        };
+
+        expect(describeBlockingActivity(createSessionWithLease('save'), [settledOptimize], t)).toEqual({
+            label: 'status.savingChanges',
+        });
+        expect(describeBlockingActivity(createSessionWithLease('history'), [], t)).toEqual({
+            label: 'activity.operationHistory',
+        });
+        expect(describeBlockingActivity(createSessionWithLease('page-operation'), undefined, t)).toEqual({
+            label: 'pageOps.operationInProgress',
+        });
+    });
+
+    it('treats only active raster and DOCX exports as close-blocking exports', () => {
+        expect(
+            hasBlockingExportActivity([
+                {id: 'ocr', kind: 'ocr', label: 'ocr.button', surface: 'chip'},
+                {id: 'optimize', kind: 'optimize', label: 'optimizePdf.title', surface: 'chip'},
+            ]),
+        ).toBe(false);
+        expect(
+            hasBlockingExportActivity([{id: 'raster-export', kind: 'raster-export', label: 'export.statusImages', surface: 'chip'}]),
+        ).toBe(true);
+        expect(hasBlockingExportActivity([{id: 'docx-export', kind: 'docx-export', label: 'export.statusDocx', surface: 'chip'}])).toBe(
+            true,
+        );
+        expect(
+            hasBlockingExportActivity([
+                {id: 'raster-export', kind: 'raster-export', label: 'export.statusImages', surface: 'chip', settled: 'success'},
+            ]),
+        ).toBe(false);
+    });
+
+    it('updates the busy toast when a blocking activity gains or loses its Cancel action', async () => {
+        const cancelExport = vi.fn();
+        const activity = ref<readonly IDocumentActivity[]>([
+            {
+                id: 'raster-export',
+                kind: 'raster-export',
+                label: 'Exporting images...',
+                detail: 'Saving before export…',
+                surface: 'chip',
+            },
+        ]);
+        const update = vi.fn();
+        const session = createSessionWithLease('save');
+        const initial = createBlockingCloseToastOptions(describeBlockingActivity(session, activity.value, t), t);
+        expect(initial.title).toBe('Exporting images...');
+        expect(initial.actions).toBeUndefined();
+
+        const stop = syncBlockingCloseToast({update}, 'busy-1', () => describeBlockingActivity(session, activity.value, t), t);
+        try {
+            activity.value = [
+                {
+                    id: 'raster-export',
+                    kind: 'raster-export',
+                    label: 'Exporting images...',
+                    cancel: cancelExport,
+                    surface: 'chip',
+                },
+            ];
+            await nextTick();
+            expect(update).toHaveBeenLastCalledWith(
+                'busy-1',
+                expect.objectContaining({
+                    title: 'Exporting images...',
+                    actions: [expect.objectContaining({label: 'notifications.cancelBlockingActivity:{"activity":"Exporting images..."}'})],
+                }),
+            );
+
+            activity.value = [
+                {
+                    id: 'raster-export',
+                    kind: 'raster-export',
+                    label: 'Exporting images...',
+                    detail: 'Canceling…',
+                    surface: 'chip',
+                },
+            ];
+            await nextTick();
+            expect(update).toHaveBeenLastCalledWith(
+                'busy-1',
+                expect.objectContaining({
+                    title: 'Exporting images...',
+                    actions: [],
+                }),
+            );
+        } finally {
+            stop();
+        }
+    });
+
+    it('reuses an ancestor document context registry so AppShellRoot and EditorPanesHost share one map', () => {
+        let parentRegistry: ReturnType<typeof provideDocumentContextRegistry> | null = null;
+        let childRegistry: ReturnType<typeof provideDocumentContextRegistry> | null = null;
+        let optionalRegistry: ReturnType<typeof useOptionalDocumentContextRegistry> = null;
+        const Child = {
+            setup() {
+                optionalRegistry = useOptionalDocumentContextRegistry();
+                childRegistry = provideDocumentContextRegistry();
+                return () => null;
+            },
+        };
+        const mountHost = document.createElement('div');
+        document.body.append(mountHost);
+        const testApp = createApp({
+            setup() {
+                parentRegistry = provideDocumentContextRegistry();
+                return () => h(Child);
+            },
+        });
+        testApp.mount(mountHost);
+        try {
+            expect(parentRegistry).not.toBeNull();
+            expect(optionalRegistry).toBe(parentRegistry);
+            expect(childRegistry).toBe(parentRegistry);
+        } finally {
+            testApp.unmount();
+            mountHost.remove();
+        }
     });
 });

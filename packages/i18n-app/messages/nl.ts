@@ -838,6 +838,8 @@ export default {
         docxSavedDescription: '{name}',
         documentBusyTitle: 'Document is bezig',
         closingAfterPageProcessing: 'Sluiten gaat verder zodra de paginaverwerking is voltooid.',
+        closingWhenFinished: 'Sluiten gaat verder zodra dit is voltooid.',
+        cancelBlockingActivity: '{activity} annuleren',
         switchingAfterPageProcessing: 'Deze actie gaat verder zodra de paginaverwerking is voltooid.',
     },
     tabs: {
@@ -1935,6 +1937,10 @@ export default {
             one: '+{count} meer',
             other: '+{count} meer',
         }),
+        operationHistory: 'Geschiedenis bijwerken',
+        operationRecoverySnapshot: 'Herstelkopie opslaan',
+        operationSplitCapture: 'Gesplitste weergave voorbereiden',
+        operationClose: 'Document sluiten',
     },
     about: {
         eyebrow: 'Toepassing',

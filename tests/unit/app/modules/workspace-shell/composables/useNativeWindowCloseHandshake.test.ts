@@ -1,14 +1,18 @@
 import {describe, expect, it, vi} from 'vitest';
-import {shallowRef, type ShallowRef} from 'vue';
+import {ref, shallowRef, type ShallowRef} from 'vue';
 import {requireDocumentRef} from '@contracts/documentRef';
 import type {IWindowCloseRequest, TWindowCloseDecision, TWindowCloseRequestHandler} from '@contracts/systemPlatformFeature';
 import type {TPdfSource} from '@app/types/pdfUi';
 import type * as TRecentReadingViewModule from '@app/modules/workspace-shell/document-sessions/recentReadingView';
 import {createPdfDocumentSessionSlot, type IPdfSourceJob, type TPdfSourceJobIntent} from '@app/modules/pdf-viewer/public';
 import {settlePdfSourceJob} from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSessionSlot';
-import {createWorkspaceDocumentController} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
+import {
+    createWorkspaceDocumentController,
+    type IWorkspaceDocumentController,
+} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
 import {createDocumentJobReleaser} from '@app/modules/workspace-shell/document-sessions/documentJobRelease';
 import {useNativeWindowCloseHandshake} from '@app/modules/workspace-shell/composables/useNativeWindowCloseHandshake';
+import type {IDocumentActivity, IDocumentActivityHolder} from '@app/modules/workspace-shell/documentActivity';
 import {
     bindTestDocumentFrontier,
     createWorkspaceExposeFixture,
@@ -21,11 +25,17 @@ vi.mock('@app/modules/workspace-shell/document-sessions/recentReadingView', asyn
     ...(await importOriginal<typeof TRecentReadingViewModule>()),
     rememberReadingView: vi.fn(async () => undefined),
 }));
+const toastAdd = vi.hoisted(() => vi.fn((_options?: Record<string, unknown>) => ({id: 'toast'})));
+const toastRemove = vi.hoisted(() => vi.fn());
+const toastUpdate = vi.hoisted(() => vi.fn());
 vi.stubGlobal('useToast', () => ({
-    add: vi.fn(() => ({id: 'toast'})),
-    remove: vi.fn(),
+    add: toastAdd,
+    remove: toastRemove,
+    update: toastUpdate,
 }));
-vi.stubGlobal('useTypedI18n', () => ({t: (key: string) => key}));
+vi.stubGlobal('useTypedI18n', () => ({
+    t: (key: string, params?: Record<string, unknown>) => (params === undefined ? key : `${key}:${JSON.stringify(params)}`),
+}));
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -157,12 +167,14 @@ function createDocument(
 function listenForWindowClose(
     documents: ReturnType<typeof createDocument> | ReturnType<typeof createDocument>[],
     requestDirtyCloseConfirmation: () => Promise<TWindowCloseDecision> = async () => 'save',
+    documentContexts?: ReadonlyMap<IWorkspaceDocumentController, IDocumentActivityHolder>,
 ) {
     const list = Array.isArray(documents) ? documents : [documents];
     const entries = Object.fromEntries(list.map((doc) => [doc.tabId, doc.controller]));
     let handler: TWindowCloseRequestHandler | null = null;
     useNativeWindowCloseHandshake({
         documentSessionsByTabId: shallowRef(entries),
+        documentContexts,
         requestDirtyCloseConfirmation,
         systemCapability: {
             onWindowCloseRequest: (callback) => {
@@ -358,5 +370,136 @@ describe('native window close', () => {
         await flush();
         expect(later1.abort.signal.aborted).toBe(false);
         expect(later2.abort.signal.aborted).toBe(false);
+    });
+
+    it('shows the busy toast with Cancel during a raster export at the initial window close wait', async () => {
+        toastAdd.mockClear();
+        toastRemove.mockClear();
+        toastUpdate.mockClear();
+        const document = createDocument();
+        const cancelExport = vi.fn(() => {
+            activity.value = [];
+        });
+        const activity = ref<readonly IDocumentActivity[]>([
+            {
+                id: 'raster-export',
+                kind: 'raster-export',
+                label: 'Exporting images...',
+                cancel: cancelExport,
+                surface: 'chip',
+            },
+        ]);
+        const documentContexts = new Map([[document.controller, {documentActivity: activity}]]);
+
+        let resolved: TWindowCloseDecision | null = null;
+        const closePromise = Promise.resolve(listenForWindowClose(document, async () => 'save', documentContexts)()).then((decision) => {
+            resolved = decision;
+            return decision;
+        });
+        await flush();
+
+        expect(document.controller.operationLease.isBusy.value).toBe(false);
+        expect(resolved).toBeNull();
+        expect(toastAdd).toHaveBeenCalledOnce();
+        const toastOptions = toastAdd.mock.calls[0]?.[0] as {
+            title?: string;
+            description?: string;
+            actions?: Array<{label: string; onClick: () => void}>;
+        };
+        expect(toastOptions.title).toBe('Exporting images...');
+        expect(toastOptions.description).toBe('notifications.closingWhenFinished');
+        expect(toastOptions.actions?.[0]?.label).toBe('notifications.cancelBlockingActivity:{"activity":"Exporting images..."}');
+
+        toastOptions.actions![0]!.onClick();
+        const decision = await closePromise;
+
+        expect(cancelExport).toHaveBeenCalledOnce();
+        expect(toastRemove).toHaveBeenCalledWith('toast');
+        expect(decision).toBe('save');
+    });
+
+    it('shows the busy toast with Cancel around the post-confirmation closeWith wait when a page operation starts mid-close', async () => {
+        toastAdd.mockClear();
+        toastRemove.mockClear();
+        toastUpdate.mockClear();
+        const document = createDocument();
+        setTestDocumentDirty(document.controller, true);
+        const releasePageOp = Promise.withResolvers<undefined>();
+        const pageOpStarted = Promise.withResolvers<undefined>();
+        const cancelPageOp = vi.fn(() => {
+            activity.value = [];
+            releasePageOp.resolve(undefined);
+        });
+        const activity = ref<readonly IDocumentActivity[]>([]);
+        const documentContexts = new Map([[document.controller, {documentActivity: activity}]]);
+        let runningOp: Promise<void> | null = null;
+
+        let resolved: TWindowCloseDecision | null = null;
+        const closePromise = Promise.resolve(
+            listenForWindowClose(
+                document,
+                async () => {
+                    activity.value = [
+                        {
+                            id: 'page-op',
+                            kind: 'page-op',
+                            label: 'Delete Pages · 5 pages',
+                            cancel: cancelPageOp,
+                            surface: 'chip',
+                        },
+                    ];
+                    runningOp = document.controller.operationLease.runExclusive('page-operation', async () => {
+                        pageOpStarted.resolve(undefined);
+                        await releasePageOp.promise;
+                    });
+                    await pageOpStarted.promise;
+                    return 'discard';
+                },
+                documentContexts,
+            )(),
+        ).then((decision) => {
+            resolved = decision;
+            return decision;
+        });
+        await pageOpStarted.promise;
+        await flush();
+
+        expect(resolved).toBeNull();
+        expect(toastAdd).toHaveBeenCalledOnce();
+        const toastOptions = toastAdd.mock.calls[0]?.[0] as {
+            title?: string;
+            actions?: Array<{label: string; onClick: () => void}>;
+        };
+        expect(toastOptions.title).toBe('Delete Pages · 5 pages');
+        expect(toastOptions.actions?.[0]?.label).toBe('notifications.cancelBlockingActivity:{"activity":"Delete Pages · 5 pages"}');
+
+        toastOptions.actions![0]!.onClick();
+        const [decision] = await Promise.all([closePromise, runningOp!]);
+
+        expect(cancelPageOp).toHaveBeenCalledOnce();
+        expect(toastRemove).toHaveBeenCalledWith('toast');
+        expect(decision).toBe('discard');
+    });
+
+    it('does not wait or show a busy toast for a settled Optimize row during window close', async () => {
+        toastAdd.mockClear();
+        toastRemove.mockClear();
+        const document = createDocument();
+        const activity = ref<readonly IDocumentActivity[]>([
+            {
+                id: 'optimize',
+                kind: 'optimize',
+                label: 'Optimize PDF',
+                detail: 'Optimized copy ready',
+                surface: 'chip',
+                settled: 'success',
+            },
+        ]);
+        const documentContexts = new Map([[document.controller, {documentActivity: activity}]]);
+
+        const decision = await listenForWindowClose(document, async () => 'save', documentContexts)();
+
+        expect(decision).toBe('save');
+        expect(toastAdd).not.toHaveBeenCalled();
     });
 });

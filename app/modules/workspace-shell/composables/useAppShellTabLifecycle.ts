@@ -15,6 +15,14 @@ import {
 } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
 import {rememberReadingView} from '@app/modules/workspace-shell/document-sessions/recentReadingView';
 import type {TChangeWorkspaceLayout} from '@app/modules/workspace-shell/composables/workspaceLayoutChange';
+import {useOptionalDocumentContextRegistry} from '@app/modules/workspace-shell/documentContext';
+import {
+    createBlockingCloseToastOptions,
+    describeBlockingActivity,
+    hasBlockingExportActivity,
+    syncBlockingCloseToast,
+    type IDocumentActivityHolder,
+} from '@app/modules/workspace-shell/documentActivity';
 
 interface IUseAppShellTabLifecycleOptions {
     panes: Ref<IEditorPaneState[]>;
@@ -22,6 +30,7 @@ interface IUseAppShellTabLifecycleOptions {
     activePaneId: Ref<string | null>;
     activeTabId: Ref<string | null>;
     documentSessionsByTabId: Ref<Record<string, IWorkspaceDocumentController>>;
+    documentContexts?: ReadonlyMap<IWorkspaceDocumentController, IDocumentActivityHolder> | undefined;
     workspaceRestoreTracker: IWorkspaceRestoreTrackerLike;
     getPaneById: (paneId: string | null | undefined) => IEditorPaneState | null;
     getTabById: (tabId: string | null | undefined) => ITab | null;
@@ -96,6 +105,7 @@ export const useAppShellTabLifecycle = (options: IUseAppShellTabLifecycleOptions
     const {reportRuntimeError} = useRuntimeErrorReports();
     const {t} = useTypedI18n();
     const toast = useToast();
+    const documentContexts = options.documentContexts ?? useOptionalDocumentContextRegistry();
     const activeTabTransitions: Ref<number> = ref(0);
     const pendingCloseTransitions = new Map<string, Promise<unknown>>();
     const busyFeedbackToastIds = new Map<string, string | number>();
@@ -168,12 +178,17 @@ export const useAppShellTabLifecycle = (options: IUseAppShellTabLifecycleOptions
         return session !== null && snapshotOccupiesTab(session.snapshot.value);
     }
 
+    function getDocumentActivity(session: IWorkspaceDocumentController | null) {
+        return session ? (documentContexts?.get(session)?.documentActivity.value ?? []) : [];
+    }
+
     function hasTabBusyOperation(tabId: string) {
         const session = getDocumentSession(tabId);
         const view = session?.getView(tabId);
         const toolbarSnapshot = view?.mountedWorkspace.value ? view.toolbarSnapshot.value : null;
         return (
             session?.operationLease.isBusy.value === true ||
+            hasBlockingExportActivity(getDocumentActivity(session)) ||
             Boolean(
                 toolbarSnapshot &&
                 (toolbarSnapshot.isAnySaving ||
@@ -184,16 +199,17 @@ export const useAppShellTabLifecycle = (options: IUseAppShellTabLifecycleOptions
         );
     }
 
+    function describeTabBlockingActivity(tabId: string) {
+        const session = getDocumentSession(tabId);
+        return describeBlockingActivity(session, getDocumentActivity(session), t);
+    }
+
     function notifyTabBusy(tabId: string) {
         if (busyFeedbackToastIds.has(tabId)) {
             return;
         }
 
-        const busyToast = toast.add({
-            color: 'info',
-            title: t('notifications.documentBusyTitle'),
-            description: t('notifications.closingAfterPageProcessing'),
-        });
+        const busyToast = toast.add(createBlockingCloseToastOptions(describeTabBlockingActivity(tabId), t));
         busyFeedbackToastIds.set(tabId, busyToast.id);
     }
 
@@ -215,9 +231,12 @@ export const useAppShellTabLifecycle = (options: IUseAppShellTabLifecycleOptions
             return;
         }
         notifyTabBusy(tabId);
+        const toastId = busyFeedbackToastIds.get(tabId);
+        const stopSync = toastId === undefined ? null : syncBlockingCloseToast(toast, toastId, () => describeTabBlockingActivity(tabId), t);
         try {
             await until(() => hasTabBusyOperation(tabId)).toBe(false);
         } finally {
+            stopSync?.();
             clearTabBusyFeedback(tabId);
         }
     }
