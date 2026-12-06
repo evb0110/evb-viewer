@@ -633,20 +633,6 @@ export async function estimateScanCleanupConversionPlanMetrics(input: {
     };
 }
 
-export async function estimateScanCleanupConversionPlannedPeakPixels(input: {
-    sourcePdfPath: string;
-    options: IScanCleanupStartRequest['options'];
-    sourcePageNumbers?: readonly number[];
-    sourcePageRange?: {startPageNumber: number; endPageNumber: number};
-    fallbackMaxPixels: number;
-    pdfPageOpsBinary: string | null;
-    tempDir: string;
-    signal?: AbortSignal;
-}): Promise<number> {
-    const metrics = await estimateScanCleanupConversionPlanMetrics(input);
-    return metrics.peakPixels;
-}
-
 function resolveScanCleanupRuntimePolicy(
     profile: IHostResourceProfileSnapshot,
     options: IScanCleanupStartRequest['options'],

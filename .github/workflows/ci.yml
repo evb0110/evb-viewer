@@ -671,15 +671,12 @@ jobs:
       - name: Unpack build
         run: tar -xf electron-e2e-build.tar && rm electron-e2e-build.tar
 
-      - name: Build pdf-image-combine oracle
-        run: pnpm run build:pdf-image-combine
-
       - name: Preview, export, and word-loss gates
         run: scripts/ci/scan-cleanup-oracles.sh export "$RUNNER_TEMP/scan-cleanup-oracles"
 
-      - name: Native-backed detection, large output, and diagnostics checks
+      - name: WASM-backed detection, large output, and diagnostics checks
         env:
-          EVB_REQUIRE_SCAN_CLEANUP_NATIVE_TESTS: '1'
+          EVB_REQUIRE_SCAN_CLEANUP_WASM_TESTS: '1'
           PYTHON: /usr/bin/python3
         run: >-
           pnpm exec vitest run --project unit-electron --project unit-scripts

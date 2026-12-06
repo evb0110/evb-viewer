@@ -12,67 +12,38 @@ run_catastrophe_oracle() {
     --out "$output_root/native"
 }
 
-build_scan_cleanup_tool() {
-  pnpm run build:scan-cleanup
+prepare_export_oracles() {
   node scripts/ensure-wasm-artifacts.mjs
-}
-
-resolve_scan_cleanup_tool() {
-  node --input-type=module -e '
-    import path from "node:path";
-    import { getRequestedNativeRustTarget } from "./scripts/native-rust-targets.mjs";
-    const target = getRequestedNativeRustTarget();
-    process.stdout.write(path.join(
-      ".tmp",
-      "scan-cleanup",
-      target.platformArch,
-      "bin",
-      `evb-scan-cleanup${target.binaryExtension}`,
-    ));
-  '
+  if [ ! -f dist-electron/scan-cleanup-engine-worker.js ]; then
+    pnpm run build:electron
+  fi
+  export TSX_TSCONFIG_PATH=tsconfig.scripts.json
 }
 
 run_stroke_weight_oracle() {
   stroke_output="$output_root/stroke-weight"
-  scan_cleanup_tool=$(resolve_scan_cleanup_tool)
   mkdir -p "$stroke_output"
-  mkdir -p .devkit/tmp/stroke-weight-oracle
   node --test scripts/diagnostics/stroke-weight-oracle/stroke-weight-oracle.test.mjs
-  node --input-type=module -e '
-    import { readFileSync, writeFileSync } from "node:fs";
-    import path from "node:path";
-    const manifest = JSON.parse(readFileSync("scripts/diagnostics/stroke-weight-oracle/calibration/render-manifest.json", "utf8"));
-    const absolute = value => path.resolve(value);
-    for (const page of manifest.pages) {
-      page.inputPath = absolute(page.inputPath);
-      page.pageMetadataPath = absolute(page.pageMetadataPath);
-      for (const output of page.outputs) {
-        output.outputPath = absolute(output.outputPath);
-        output.metadataPath = absolute(output.metadataPath);
-      }
-    }
-    writeFileSync(".devkit/tmp/stroke-weight-oracle/render-manifest.json", JSON.stringify(manifest));
-  '
-  "$scan_cleanup_tool" \
-    --manifest "$PWD/.devkit/tmp/stroke-weight-oracle/render-manifest.json"
+  node --import tsx scripts/diagnostics/run-scan-cleanup-stroke-calibration.ts "$stroke_output"
   stroke_render_dpi=$(node --input-type=module -e '
     import { readFileSync } from "node:fs";
+    import { join } from "node:path";
     const paths = [
-      ".devkit/tmp/stroke-weight-oracle/diyarbakir-clean.json",
-      ".devkit/tmp/stroke-weight-oracle/wahrscheinlich-clean.json",
-      ".devkit/tmp/stroke-weight-oracle/handschrift-clean.json",
+      "diyarbakir-clean.json",
+      "wahrscheinlich-clean.json",
+      "handschrift-clean.json",
     ];
-    const dpis = paths.map((p) => JSON.parse(readFileSync(p, "utf8")).renderDpi);
+    const dpis = paths.map((p) => JSON.parse(readFileSync(join(process.argv[1], p), "utf8")).renderDpi);
     const first = dpis[0];
     if (!Number.isFinite(first) || dpis.some((d) => Math.abs(d - first) > 1e-6)) {
       throw new Error(`inconsistent stroke-weight renderDpi values: ${JSON.stringify(dpis)}`);
     }
     process.stdout.write(String(first));
-  ')
+  ' "$stroke_output")
   "${EVB_PYTHON:-python3}" scripts/diagnostics/stroke-weight-oracle/stroke_weight_oracle.py \
-    --image .devkit/tmp/stroke-weight-oracle/diyarbakir-clean.png \
-    --image .devkit/tmp/stroke-weight-oracle/wahrscheinlich-clean.png \
-    --image .devkit/tmp/stroke-weight-oracle/handschrift-clean.png \
+    --image "$stroke_output/diyarbakir-clean.png" \
+    --image "$stroke_output/wahrscheinlich-clean.png" \
+    --image "$stroke_output/handschrift-clean.png" \
     --dpi "$stroke_render_dpi" \
     --out "$stroke_output/report.json"
   node scripts/diagnostics/stroke-weight-oracle/assert-calibration.mjs \
@@ -186,7 +157,7 @@ EOF
     printf '%s\n' "No scan-cleanup export oracle inputs changed relative to $upstream_ref; native catastrophe oracle complete."
     return
   fi
-  build_scan_cleanup_tool
+  prepare_export_oracles
   run_stroke_weight_oracle
   run_export_oracles
 }
@@ -200,7 +171,7 @@ case "$mode" in
       printf '%s\n' 'scan-cleanup export oracles require Node >= 22.18 for TypeScript stripping.' >&2
       exit 1
     fi
-    build_scan_cleanup_tool
+    prepare_export_oracles
     run_stroke_weight_oracle
     run_export_oracles
     ;;

@@ -214,7 +214,7 @@ describe('runLosslessScanCleanup', () => {
                 vi.fn<TScanCleanupLog>(),
                 policy,
                 dependencies,
-                {onRecoveryPending},
+                {documentCanvas: null, onRecoveryPending},
             ),
         ).rejects.toThrow('split-pages still alive');
 
@@ -311,6 +311,7 @@ describe('runLosslessScanCleanup', () => {
             () => undefined,
             policy,
             dependencies,
+            {documentCanvas: null},
         );
 
         expect(renderedSources).toHaveLength(1);
@@ -405,6 +406,7 @@ describe('runLosslessScanCleanup', () => {
                 () => undefined,
                 policy,
                 dependencies,
+                {documentCanvas: null},
             ),
         ).rejects.toThrow('qpdf failed: disk full');
         expect(renderPage).not.toHaveBeenCalled();

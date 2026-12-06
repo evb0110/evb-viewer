@@ -1,8 +1,11 @@
 import type {
     INativeScanCleanupAnalysisOutputV3,
     INativeScanCleanupOptionsV3,
+    INativeScanCleanupOutputMetadataV3,
     INativeScanCleanupPageMetadataV3,
+    IScanCleanupSourceCleanupGeometry,
     TScanCleanupOutputHalf,
+    TScanCleanupOutputMode,
     TScanCleanupProgress,
     TScanCleanupSummary,
     TScanCleanupWarningEvent,
@@ -23,9 +26,24 @@ import {
     planScanCleanupRunQuality,
     readDetectionResultsForPageNumbers,
     withBoundedDetectionFields,
+    type TScanCleanupBoundedDetectionRequestFields,
     type TScanCleanupDocumentCanvas,
 } from '@evb/scan-cleanup/core/scanCleanupConversionPlan';
-import {reportScanCleanupNativeWarnings, type IScanCleanupRenderedOutput} from '@evb/scan-cleanup/core/scanCleanupOutputComposition';
+import {
+    collectScanCleanupPageScopeBatch,
+    iterateScanCleanupPageBatches,
+    type IScanCleanupPageBatch,
+} from '@evb/scan-cleanup/core/pageBatches';
+import {
+    collectScanCleanupPageOutputs,
+    describeScanCleanupMixedLayerMismatch,
+    reportScanCleanupNativeWarnings,
+    resolveCompactSourcePreservation,
+    resolveFullSourcePagePreservation,
+    resolveScanCleanupMixedLayerExpectation,
+    type IScanCleanupPreservedSource,
+    type IScanCleanupRenderedOutput,
+} from '@evb/scan-cleanup/core/scanCleanupOutputComposition';
 import {
     buildScanCleanupPagePlanDigest,
     buildScanCleanupProvenanceStamp,
@@ -34,9 +52,11 @@ import {
     type TScanCleanupStampBuildIds,
 } from '@evb/scan-cleanup/core/provenanceStamp';
 import {mapScanCleanupPageScope, resolveScanCleanupPageScopeLazy, type TScanCleanupPageScope} from '@evb/scan-cleanup/core/pageScope';
-import {ScanCleanupContractError} from '@evb/scan-cleanup/core/errors';
+import {ScanCleanupContractError, ScanCleanupMissingOutputError} from '@evb/scan-cleanup/core/errors';
+import {buildScanCleanupPageOpsInstructions} from '@evb/scan-cleanup/core/compactManifest';
 import type {IPdfPageSizeStore} from '@evb/scan-cleanup/core/pdfPageSizes';
 import type {
+    IDetectedPageRaster,
     IPdfPageSize,
     IRunScanCleanupPipelineRequest,
     IScanCleanupOutputMapping,
@@ -50,6 +70,47 @@ export interface IScanCleanupCoordinatedQualityPlan {
     documentCanvas: TScanCleanupDocumentCanvas | null;
     options: IRunScanCleanupPipelineRequest['options'];
     losslessRun: boolean;
+}
+
+/** One bounded batch of a run's page scope, with the detection evidence its pages plan against. */
+export interface IScanCleanupConversionBatch extends IScanCleanupPageBatch {
+    pageNumbers: number[];
+    /** The batch's evidence, read from the detection store or sliced from the request's own maps. */
+    boundedDetectionFields: TScanCleanupBoundedDetectionRequestFields;
+    /** The run's request with the batch's store evidence materialized; the run's own request when it has no store. */
+    request: IRunScanCleanupPipelineRequest;
+}
+
+export type TForEachScanCleanupConversionBatch = (executeBatch: (batch: IScanCleanupConversionBatch) => Promise<void>) => Promise<void>;
+
+/**
+ * The run's one batch scheduler. A run past one streaming batch executes in
+ * ordered windows of that many pages on every host, and each window
+ * calibrates ink and plans its pages from its own evidence alone, so the
+ * window boundary is part of the output and has this single owner.
+ */
+function createScanCleanupBatchScheduler(
+    request: IRunScanCleanupPipelineRequest,
+    pageNumbers: TScanCleanupPageScope,
+    signal: AbortSignal,
+): TForEachScanCleanupConversionBatch {
+    return async (executeBatch) => {
+        for (const batch of iterateScanCleanupPageBatches(pageNumbers.length, SCAN_CLEANUP_STREAMING_BATCH_PAGES)) {
+            signal.throwIfAborted();
+            const batchPageNumbers = collectScanCleanupPageScopeBatch(pageNumbers, batch);
+            const boundedDetectionFields = buildBoundedDetectionRequestFields(
+                request,
+                await readDetectionResultsForPageNumbers(request.detectionResultStore, batchPageNumbers, signal),
+                batchPageNumbers,
+            );
+            await executeBatch({
+                ...batch,
+                pageNumbers: batchPageNumbers,
+                boundedDetectionFields,
+                request: request.detectionResultStore === undefined ? request : withBoundedDetectionFields(request, boundedDetectionFields),
+            });
+        }
+    };
 }
 
 export interface IScanCleanupCoordinatedConversionContext<
@@ -78,6 +139,8 @@ export interface IScanCleanupCoordinatedConversionContext<
     readonly pageSizeStore: TPageSizeStore;
     readonly rasterSource: TRasterSource;
     readonly qualityPlan: IScanCleanupCoordinatedQualityPlan;
+    /** Executes the run's page scope one bounded batch at a time, in page order. */
+    readonly forEachBatch: TForEachScanCleanupConversionBatch;
 }
 
 export interface IScanCleanupGeometryAndProbeResult<
@@ -285,6 +348,7 @@ export async function coordinateScanCleanupConversion<
             pageSizeStore: probed.pageSizeStore,
             rasterSource: probed.rasterSource,
             qualityPlan,
+            forEachBatch: createScanCleanupBatchScheduler(request, pageNumbers, signal),
         };
         const execution = await host.executeConversion(context);
         signal.throwIfAborted();
@@ -469,6 +533,25 @@ export function finalizeScanCleanupLosslessOutputs(input: {
     };
 }
 
+/** The page-ops split that places every analyzed lossless output from the source page itself. */
+export function buildScanCleanupLosslessPageOpsInstructions(
+    analyzedPages: readonly IScanCleanupAnalyzedLosslessPage[],
+    provenanceStampHex: string,
+) {
+    return buildScanCleanupPageOpsInstructions(
+        analyzedPages.map((page) => ({
+            sourcePageIndex: page.sourcePageIndex,
+            rotationQuarterTurns: page.rotationQuarterTurns,
+            outputs: page.outputs.map(({placement}) => ({
+                cropRect: placement.cropRect,
+                ...(placement.contentTransform ? {contentTransform: placement.contentTransform} : {}),
+                ...(placement.sourceClipRect ? {sourceClipRect: placement.sourceClipRect} : {}),
+            })),
+        })),
+        provenanceStampHex,
+    );
+}
+
 /**
  * Builds the canonical scan-cleanup provenance stamp and its encoded hex payload
  * for both lossless and raster runs on desktop and browser.
@@ -518,53 +601,219 @@ export function buildScanCleanupConversionProvenanceStamp(input: {
     };
 }
 
-/**
- * Commits one rendered page's counters and native warnings in document order.
- */
-export function commitScanCleanupRenderedPageSummary<TPath>(input: {
-    summary: TScanCleanupSummary;
+/** A plane a rendered output may have produced, by its role in the engine's output. */
+export type TScanCleanupProducedPlaneRole = 'composite' | 'bilevel' | 'background' | 'foreground-mask' | 'foreground-alpha';
+
+/** One output a page produced, as its host reads it back: Desktop from scratch files, Browser from encoded planes. */
+export interface IScanCleanupProducedOutput<TPlane> {
+    metadata: INativeScanCleanupOutputMetadataV3;
+    /** How the output names its composite when nothing requires the composite itself. */
+    compositePath: TPlane;
+    /** The produced plane of `role`; fails, naming `description`, when the output did not produce it. */
+    requirePlane: (role: TScanCleanupProducedPlaneRole, description: string) => Promise<TPlane>;
+    /** A produced layer's raster size, and for a background whether it is color. */
+    readLayerDimensions: (
+        plane: TPlane,
+        role: TScanCleanupProducedPlaneRole,
+    ) => Promise<{width: number; height: number; isColor?: boolean}>;
+    /** Stands in for a missing composite when the whole source page replaces the output; absent where none can. */
+    writeSourceFallbackComposite?: () => Promise<TPlane>;
+}
+
+/** One rendered page reduced to the outputs it publishes and the counters it reports. */
+export interface IScanCleanupRenderedPage<TPlane> {
     pageNumber: number;
     pageMetadata: INativeScanCleanupPageMetadataV3;
-    pageOutputs: readonly IScanCleanupRenderedOutput<TPath>[];
+    pageOutputs: IScanCleanupRenderedOutput<TPlane>[];
+    pageEmptyOutputMappings: IScanCleanupOutputMapping[];
+    mixedLayerMismatchWarnings: string[];
     deskewSkipped: number;
     cropSkipped: number;
-    mixedLayerMismatchWarnings: readonly string[];
-    pageEmptyOutputMappings: readonly IScanCleanupOutputMapping[];
-    emptyOutputMappings: IScanCleanupOutputMapping[];
-    fittedMarginBoxPages: Set<number>;
-    warn: (message: string, level?: 'warn' | 'error') => void;
-}) {
-    const {
-        summary,
+}
+
+/**
+ * Reduces one rendered page's produced outputs to the pages it publishes, on
+ * Desktop and Browser alike: which layers each output keeps, whether its
+ * source page is retained instead, and what it reports. Only reading the
+ * outputs back is host I/O.
+ */
+export async function resolveScanCleanupRenderedPage<TPlane>(input: {
+    request: IRunScanCleanupPipelineRequest;
+    pageNumber: number;
+    pageMetadata: INativeScanCleanupPageMetadataV3;
+    /** The page's produced outputs in order, and how many it skipped as blank; read only for a page that is not excluded. */
+    readOutputs: () => Promise<{outputs: readonly IScanCleanupProducedOutput<TPlane>[]; intentionallyBlankOutputCount: number}>;
+    /** The DPI the page was planned at, for an output whose metadata names none. */
+    plannedDpi: number;
+    resolvePageOutputMode: (pageNumber: number) => TScanCleanupOutputMode | undefined;
+    pageGeometry: IPdfPageSize | undefined;
+    detectedRaster: IDetectedPageRaster | undefined;
+    plannedSourceCleanupGeometry?: IScanCleanupSourceCleanupGeometry | null | undefined;
+}): Promise<IScanCleanupRenderedPage<TPlane>> {
+    const {request, pageNumber, pageMetadata} = input;
+    const page: IScanCleanupRenderedPage<TPlane> = {
         pageNumber,
         pageMetadata,
-        pageOutputs,
-        deskewSkipped,
-        cropSkipped,
-        mixedLayerMismatchWarnings,
-        pageEmptyOutputMappings,
-        emptyOutputMappings,
-        fittedMarginBoxPages,
-        warn,
-    } = input;
-    emptyOutputMappings.push(...pageEmptyOutputMappings);
+        pageOutputs: [],
+        pageEmptyOutputMappings: [],
+        mixedLayerMismatchWarnings: [],
+        deskewSkipped: 0,
+        cropSkipped: 0,
+    };
     if (pageMetadata.excluded) {
-        summary.excludedPages += 1;
-        return;
+        page.pageEmptyOutputMappings.push({
+            sourcePage: pageNumber,
+            half: 'full',
+            outputOrdinal: null,
+            rotationDegrees: pageMetadata.rotationDegrees,
+            excluded: true,
+            blank: false,
+        });
+        return page;
     }
-    summary.blankPagesSkipped += pageMetadata.blankOutputsSkipped;
-    summary.deskewSkipped += deskewSkipped;
-    summary.cropSkipped += cropSkipped;
-    for (const warning of mixedLayerMismatchWarnings) {
-        warn(warning, 'error');
+    const {outputs, intentionallyBlankOutputCount} = await input.readOutputs();
+    for (const output of outputs) {
+        const {metadata} = output;
+        const dpi = metadata.renderDpi ?? input.plannedDpi;
+        let layers: Pick<
+            IScanCleanupRenderedOutput<TPlane>,
+            'bilevelPath' | 'backgroundPath' | 'foregroundMaskPath' | 'foregroundAlphaPath' | 'backgroundIsColor'
+        > = {};
+        let path = output.compositePath;
+        let sourceFallback: IScanCleanupPreservedSource | undefined;
+        if (metadata.layeredWritten) {
+            const background = await output.requirePlane('background', 'mixed background layer');
+            const foregroundRole = metadata.layeredForegroundKind === 'soft-alpha' ? 'foreground-alpha' : 'foreground-mask';
+            const foreground = await output.requirePlane(
+                foregroundRole,
+                foregroundRole === 'foreground-alpha' ? 'mixed soft foreground alpha' : 'mixed foreground mask',
+            );
+            const [backgroundSize, foregroundSize] = await Promise.all([
+                output.readLayerDimensions(background, 'background'),
+                output.readLayerDimensions(foreground, foregroundRole),
+            ]);
+            const mismatch = describeScanCleanupMixedLayerMismatch(
+                resolveScanCleanupMixedLayerExpectation(metadata, dpi, pageNumber),
+                backgroundSize,
+                foregroundSize,
+            );
+            if (mismatch === null) {
+                layers = {
+                    backgroundPath: background,
+                    ...(foregroundRole === 'foreground-alpha' ? {foregroundAlphaPath: foreground} : {foregroundMaskPath: foreground}),
+                    ...(backgroundSize.isColor === undefined ? {} : {backgroundIsColor: backgroundSize.isColor}),
+                };
+            } else {
+                try {
+                    path = await output.requirePlane('composite', 'non-MRC composite fallback after invalid mixed layers');
+                } catch (error) {
+                    sourceFallback =
+                        error instanceof ScanCleanupMissingOutputError && output.writeSourceFallbackComposite !== undefined
+                            ? resolveFullSourcePagePreservation(
+                                  pageNumber,
+                                  input.pageGeometry,
+                                  pageMetadata,
+                                  metadata.half,
+                                  input.plannedSourceCleanupGeometry,
+                              )
+                            : undefined;
+                    if (sourceFallback === undefined) {
+                        throw error;
+                    }
+                    path = await output.writeSourceFallbackComposite!();
+                }
+                page.mixedLayerMismatchWarnings.push(
+                    `Page ${String(pageNumber)} mixed layer dimensions do not match metadata ${mismatch}; ` +
+                        `using ${sourceFallback === undefined ? 'the non-MRC composite path' : 'the original source page'}`,
+                );
+            }
+        } else if (metadata.bilevelWritten) {
+            layers = {bilevelPath: await output.requirePlane('bilevel', 'bilevel output')};
+        } else {
+            path = await output.requirePlane('composite', 'composite output');
+        }
+        const renderedOutput: IScanCleanupRenderedOutput<TPlane> = {
+            sourcePageNumber: pageNumber,
+            path,
+            ...layers,
+            dpi,
+            // The engine reports the mode it actually rendered with, which is
+            // the only authority once `auto` resolves natively.
+            resolvedOutputMode:
+                (metadata.outputMode === 'auto' ? undefined : metadata.outputMode) ?? input.resolvePageOutputMode(pageNumber) ?? 'color',
+            metadata,
+        };
+        const preservedSource =
+            sourceFallback ??
+            resolveCompactSourcePreservation(request, pageNumber, pageMetadata, renderedOutput, input.pageGeometry, input.detectedRaster);
+        page.pageOutputs.push(preservedSource === undefined ? renderedOutput : {...renderedOutput, preservedSource});
+        if (!metadata.skewApplied) {
+            page.deskewSkipped += 1;
+        }
+        if (request.options.crop && metadata.contentBox == null) {
+            page.cropSkipped += 1;
+        }
     }
-    for (const output of pageOutputs) {
-        reportScanCleanupNativeWarnings(summary, output.metadata, pageNumber, fittedMarginBoxPages, warn);
-    }
-    if (pageMetadata.layoutClassification === 'two-page-spread') {
-        summary.spreadsSplit += 1;
-    }
-    if (pageMetadata.layoutClassification === 'page-with-offcut') {
-        summary.offcutsDiscarded += 1;
-    }
+    collectScanCleanupPageOutputs({
+        request,
+        sourcePageNumber: pageNumber,
+        pageMetadata,
+        pageOutputPages: page.pageOutputs,
+        intentionallyBlankOutputCount,
+        emptyOutputMappings: page.pageEmptyOutputMappings,
+    });
+    return page;
+}
+
+/**
+ * The run's one commit reducer for rendered pages: commits each page's
+ * counters and native warnings in document order, then reports the run's
+ * fitted pages once.
+ */
+export function createScanCleanupRenderedPageReducer(
+    summary: TScanCleanupSummary,
+    warn: (message: string, level?: 'warn' | 'error') => void,
+) {
+    const emptyOutputMappings: IScanCleanupOutputMapping[] = [];
+    const fittedMarginBoxPages = new Set<number>();
+    return {
+        emptyOutputMappings,
+        commit<TPlane>(page: IScanCleanupRenderedPage<TPlane>) {
+            const {pageNumber, pageMetadata} = page;
+            emptyOutputMappings.push(...page.pageEmptyOutputMappings);
+            if (pageMetadata.excluded) {
+                summary.excludedPages += 1;
+                return;
+            }
+            summary.blankPagesSkipped += pageMetadata.blankOutputsSkipped;
+            summary.deskewSkipped += page.deskewSkipped;
+            summary.cropSkipped += page.cropSkipped;
+            for (const warning of page.mixedLayerMismatchWarnings) {
+                warn(warning, 'error');
+            }
+            for (const output of page.pageOutputs) {
+                reportScanCleanupNativeWarnings(summary, output.metadata, pageNumber, fittedMarginBoxPages, warn);
+            }
+            if (pageMetadata.layoutClassification === 'two-page-spread') {
+                summary.spreadsSplit += 1;
+            }
+            if (pageMetadata.layoutClassification === 'page-with-offcut') {
+                summary.offcutsDiscarded += 1;
+            }
+        },
+        finish() {
+            if (fittedMarginBoxPages.size > 0) {
+                reportScanCleanupSummaryWarningEvent(
+                    summary,
+                    {
+                        event: {
+                            code: 'matched-canvas-content-fitted-pages',
+                            pages: [...fittedMarginBoxPages].map((pageNumber) => requirePageNumber(pageNumber)),
+                        },
+                    },
+                    warn,
+                );
+            }
+        },
+    };
 }

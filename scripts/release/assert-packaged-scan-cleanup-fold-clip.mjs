@@ -1,4 +1,3 @@
-import {spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -9,8 +8,7 @@ import {getCliErrorMessage} from '../lib/cli-error.mjs';
 // A packaged cleanup module that is merely stale reports the same protocol
 // version as a fresh one: the batch manifest stays v3 across schema-additive
 // changes and the crate version is not bumped per change. This smoke runs the
-// packaged scan-cleanup Wasm module through its unpacked worker (or the legacy
-// native CLI while verify-packaged-native-tools.sh transitions in P2-17) on a
+// packaged scan-cleanup Wasm module through its unpacked worker on a
 // synthesized spread and asserts the exact fold-clip terms in both leaves'
 // metadata.
 //
@@ -100,35 +98,6 @@ function buildDocumentCanvas() {
 // (~79 px) side margins leaves a 162 px inner width below each 200 px leaf,
 // yielding foldClipRightPx === 37 on the left leaf and foldClipLeftPx === 37 on
 // the right leaf.
-/** @param {string} workDir @param {string} inputPath */
-function buildManifest(workDir, inputPath) {
-    return {
-        version: 3,
-        operation: 'render',
-        renderMode: 'final',
-        canvasScope: 'document',
-        documentCanvas: buildDocumentCanvas(),
-        pages: [
-            {
-                inputPath,
-                sourcePageIndex: 0,
-                pageMetadataPath: join(workDir, 'page.json'),
-                options: buildSpreadOptions(),
-                outputs: [
-                    {
-                        outputPath: join(workDir, 'left.png'),
-                        metadataPath: join(workDir, 'left.json'),
-                    },
-                    {
-                        outputPath: join(workDir, 'right.png'),
-                        metadataPath: join(workDir, 'right.json'),
-                    },
-                ],
-            },
-        ],
-    };
-}
-
 /** @param {unknown} metadata @param {string} field @param {string} label */
 function assertExpectedFoldClip(metadata, field, label) {
     const value = metadata && typeof metadata === 'object' ? /** @type {Record<string, unknown>} */ (metadata)[field] : undefined;
@@ -242,43 +211,15 @@ async function runWasmWorkerSmoke(workerPath, wasmPath, workDir, inputPath) {
     }
 }
 
-/** @param {string} toolPath @param {string} workDir @param {string} inputPath */
-function runLegacyNativeSmoke(toolPath, workDir, inputPath) {
-    const manifestPath = join(workDir, 'manifest.json');
-    writeFileSync(manifestPath, JSON.stringify(buildManifest(workDir, inputPath)));
-
-    const run = spawnSync(toolPath, ['--manifest', manifestPath], {
-        encoding: 'utf8',
-        timeout: WORKER_TIMEOUT_MS,
-    });
-    if (run.error) {
-        throw new Error(`Packaged evb-scan-cleanup could not be executed: ${run.error.message}`);
-    }
-    if (run.status !== 0) {
-        throw new Error(
-            `Packaged evb-scan-cleanup exited ${run.status} on the fold-clip smoke manifest:\n` + `${run.stdout ?? ''}${run.stderr ?? ''}`,
-        );
-    }
-    if (!(run.stdout ?? '').includes('"status":"success"')) {
-        throw new Error(`Packaged evb-scan-cleanup reported no success envelope:\n${run.stdout ?? ''}`);
-    }
-
-    assertExpectedFoldClip(JSON.parse(readFileSync(join(workDir, 'left.json'), 'utf8')), 'foldClipRightPx', 'Packaged evb-scan-cleanup');
-    assertExpectedFoldClip(JSON.parse(readFileSync(join(workDir, 'right.json'), 'utf8')), 'foldClipLeftPx', 'Packaged evb-scan-cleanup');
-}
-
 /**
  * @param {string[]} argv
- * @returns {{mode: 'native'; toolPath: string} | {mode: 'wasm'; workerPath: string; wasmPath: string}}
+ * @returns {{workerPath: string; wasmPath: string}}
  */
 function parseArgs(argv) {
     const first = argv[0];
     const second = argv[1];
-    if (argv.length === 1 && first !== undefined && !first.startsWith('--')) {
-        return {mode: 'native', toolPath: first};
-    }
     if (argv.length === 2 && first !== undefined && second !== undefined && !first.startsWith('--') && !second.startsWith('--')) {
-        return {mode: 'wasm', workerPath: first, wasmPath: second};
+        return {workerPath: first, wasmPath: second};
     }
     /** @type {string | null} */
     let workerPath = null;
@@ -296,11 +237,9 @@ function parseArgs(argv) {
         }
     }
     if (workerPath !== null && wasmPath !== null) {
-        return {mode: 'wasm', workerPath, wasmPath};
+        return {workerPath, wasmPath};
     }
-    throw new Error(
-        'Usage: node scripts/release/assert-packaged-scan-cleanup-fold-clip.mjs <worker-path> <wasm-module-path> | <legacy-tool-path>',
-    );
+    throw new Error('Usage: node scripts/release/assert-packaged-scan-cleanup-fold-clip.mjs <worker-path> <wasm-module-path>');
 }
 
 /** @returns {Promise<void>} */
@@ -310,11 +249,7 @@ async function main() {
     try {
         const inputPath = join(workDir, 'spread.ppm');
         writeSyntheticSpread(inputPath);
-        if (parsed.mode === 'wasm') {
-            await runWasmWorkerSmoke(parsed.workerPath, parsed.wasmPath, workDir, inputPath);
-        } else {
-            runLegacyNativeSmoke(parsed.toolPath, workDir, inputPath);
-        }
+        await runWasmWorkerSmoke(parsed.workerPath, parsed.wasmPath, workDir, inputPath);
     } finally {
         rmSync(workDir, {
             recursive: true,

@@ -1344,7 +1344,7 @@ describe('scan-cleanup-core conversion coverage', () => {
                 ),
             ).rejects.toThrow('sidecar termination was not proven');
 
-            const manifestName = preserveOriginalQuality ? 'lossless-analysis-manifest-0.json' : 'cleanup-manifest-0.json';
+            const manifestName = preserveOriginalQuality ? 'lossless-analysis-manifest.json' : 'cleanup-manifest-0.json';
             const manifestPath = findScratchFile(root, manifestName);
             expect(manifestPath).not.toBeNull();
             const manifest = JSON.parse(await readFile(manifestPath!, 'utf8')) as {

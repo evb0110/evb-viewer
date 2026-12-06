@@ -1,6 +1,6 @@
 import {describe, expect, it, vi} from 'vitest';
+import {mapScanCleanupRasterPages} from '@evb/scan-cleanup/core/pageBatches';
 import {
-    mapScanCleanupRasterPages,
     readAvailableScratchBytes,
     resolveRasterHandoff,
     resolveScanCleanupScratchAdmission,

@@ -5,7 +5,7 @@ import {resolve} from 'node:path';
  *
  * A diagnostics harness builds product manifests and launches the real
  * sidecar, so it is part of the runnable inventory: the directory a manifest's
- * paths are constrained to and the root the native launch is told about must
+ * paths are constrained to and the root the WASM runner receives must
  * be the same value. Both come from this scope, so the two cannot drift apart
  * as a harness grows extra manifests or extra launches.
  *
@@ -21,7 +21,7 @@ export function createScanCleanupDiagnosticsManifestScope(allowedPathRoot, build
         throw new Error('Scan-cleanup diagnostics manifest scope requires the runnable manifest builder');
     }
     // Resolved once, here: the builder judges paths against an absolute root and
-    // the native flag names one, so a harness that passes a relative root must
+    // the WASM runner receives that root, so a harness that passes a relative root must
     // not leave those two sides reading it against different directories.
     const resolvedAllowedPathRoot = resolve(allowedPathRoot);
     return {
@@ -38,13 +38,6 @@ export function createScanCleanupDiagnosticsManifestScope(allowedPathRoot, build
                 ...input,
                 allowedPathRoot: resolvedAllowedPathRoot,
             });
-        },
-        /** Sidecar argv for a manifest this scope built. */
-        sidecarArgv(manifestPath) {
-            if (typeof manifestPath !== 'string' || manifestPath === '') {
-                throw new Error('Scan-cleanup diagnostics sidecar argv requires a manifest path');
-            }
-            return ['--manifest', manifestPath, '--allowed-path-root', resolvedAllowedPathRoot];
         },
     };
 }
