@@ -925,8 +925,13 @@ export const useWorkspaceSaveService = (deps: IWorkspaceSaveDependencies) => {
     }
 
     // The document lease is the one queue. The target is captured when the
-    // Save is requested and checked when the lease admits it.
+    // Save is requested and checked when the lease admits it. A Save the user
+    // asks for while a job owns the document is refused here, before it queues;
+    // one a lease holder runs is part of that holder's turn.
     function save(request: TWorkspaceSaveRequest, onCommitted?: TDocumentCommitReceipt, holder?: IDocumentOperationOwnership) {
+        if (!holder && deps.isMutationLocked?.value === true) {
+            return Promise.resolve(false);
+        }
         return executeSave(
             request,
             {

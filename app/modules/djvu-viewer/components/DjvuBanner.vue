@@ -1,31 +1,33 @@
 <template>
     <div class="djvu-banner-anchor">
         <div class="djvu-banner">
-            <UIcon
-                name="i-ph-info"
-                class="djvu-banner-icon"
-            />
-            <span class="djvu-banner-text">
-                {{ t('djvu.bannerHint') }}
-            </span>
-            <div class="djvu-banner-actions">
-                <UButton
-                    :label="t('djvu.convertToPdf')"
-                    data-focus-restore="djvu-convert"
-                    variant="soft"
-                    color="primary"
-                    size="xs"
-                    @click="convert"
+            <div class="djvu-banner-content">
+                <UIcon
+                    name="i-ph-info"
+                    class="djvu-banner-icon"
                 />
-                <UButton
-                    icon="i-ph-x"
-                    variant="ghost"
-                    color="neutral"
-                    size="xs"
-                    :aria-label="t('common.close')"
-                    class="djvu-banner-close"
-                    @click="dismiss"
-                />
+                <span class="djvu-banner-text">
+                    {{ t('djvu.bannerHint') }}
+                </span>
+                <div class="djvu-banner-actions">
+                    <UButton
+                        :label="t('djvu.convertToPdf')"
+                        data-focus-restore="djvu-convert"
+                        variant="soft"
+                        color="primary"
+                        size="xs"
+                        @click="convert"
+                    />
+                    <UButton
+                        icon="i-ph-x"
+                        variant="ghost"
+                        color="neutral"
+                        size="xs"
+                        :aria-label="t('common.close')"
+                        class="djvu-banner-close"
+                        @click="dismiss"
+                    />
+                </div>
             </div>
         </div>
     </div>
@@ -60,10 +62,20 @@ function dismiss() {
     top: var(--app-space-lg);
     left: 50%;
     transform: translateX(-50%);
+    container-name: djvu-banner;
+    container-type: inline-size;
+    inline-size: min(90%, 40rem);
+    pointer-events: none;
+}
+
+.djvu-banner-content {
     display: flex;
     align-items: center;
     gap: var(--app-space-xl);
-    max-width: min(90%, 40rem);
+    inline-size: fit-content;
+    max-inline-size: 100%;
+    margin-inline: auto;
+    pointer-events: auto;
     padding: var(--app-space-sm) var(--app-space-lg);
     background: color-mix(in srgb, var(--ui-bg-elevated) 88%, transparent);
     backdrop-filter: blur(var(--app-backdrop-blur-md));
@@ -75,7 +87,7 @@ function dismiss() {
     white-space: nowrap;
 }
 
-html.app-low-graphics .djvu-banner {
+html.app-low-graphics .djvu-banner-content {
     backdrop-filter: none;
 }
 
@@ -106,5 +118,26 @@ html.app-low-graphics .djvu-banner {
 
 .djvu-banner-close {
     flex-shrink: 0;
+}
+
+@container djvu-banner (max-width: 19rem) {
+    .djvu-banner-content {
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr);
+        row-gap: var(--app-space-sm);
+        border-radius: var(--app-radius-xl);
+        white-space: normal;
+    }
+
+    .djvu-banner-text {
+        white-space: normal;
+        overflow: visible;
+        overflow-wrap: anywhere;
+    }
+
+    .djvu-banner-actions {
+        grid-column: 2;
+        flex-wrap: wrap;
+    }
 }
 </style>

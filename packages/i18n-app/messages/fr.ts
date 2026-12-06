@@ -1669,6 +1669,7 @@ export default {
             other: '{count} fichiers non pris en charge ont été ignorés.',
         }),
         discardPending: 'Ignorer le résultat en attente',
+        leaveWhileRunning: 'Annulez la combinaison ou attendez qu’elle se termine.',
     },
     viewerInvariants: {
         bugReportSaved: 'Rapport de bogue enregistré',

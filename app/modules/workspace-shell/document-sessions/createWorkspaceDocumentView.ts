@@ -12,7 +12,7 @@ import {
 /** The document's edit state: whatever view shows the document shows it alike. */
 export type TDocumentEditState = Pick<
     IWorkspaceToolbarSnapshot,
-    'canSave' | 'canUndo' | 'canRedo' | 'isSaving' | 'isSavingAs' | 'isAnySaving' | 'isHistoryBusy'
+    'canSave' | 'canUndo' | 'canRedo' | 'isMutationLocked' | 'isSaving' | 'isSavingAs' | 'isAnySaving' | 'isHistoryBusy'
 >;
 
 /**

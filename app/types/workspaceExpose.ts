@@ -39,6 +39,8 @@ export interface IWorkspaceToolbarSnapshot {
     isPreparingPrint: boolean;
     isPreparingCurrentPagePrint: boolean;
     canSave: boolean;
+    /** A job owns the document's bytes (OCR, DjVu conversion, a long export): commits wait, reading stays live. */
+    isMutationLocked: boolean;
     canRepairSave: boolean;
     canOptimizePdf: boolean;
     canUndo: boolean;
@@ -129,6 +131,7 @@ export function createDefaultWorkspaceToolbarSnapshot(): IWorkspaceToolbarSnapsh
         isPreparingPrint: false,
         isPreparingCurrentPagePrint: false,
         canSave: false,
+        isMutationLocked: false,
         canRepairSave: false,
         canOptimizePdf: false,
         canUndo: false,

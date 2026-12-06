@@ -98,4 +98,22 @@ describe('tab session memory policy', () => {
             shouldMountHost: true,
         });
     });
+
+    it('keeps an inactive Start tab mounted while its combine runs, and lets it go after', () => {
+        const resolve = (startBusyTabIds: ReadonlySet<string>) =>
+            resolveTabLifecycleStates({
+                tabs: [tab('combine'), tab('settings')],
+                dirtyTabIds: new Set(),
+                startBusyTabIds,
+                documentTabIds: new Set(),
+                panes: [pane('pane-1', 'settings', ['combine', 'settings'])],
+                activationOrder: ['settings', 'combine'],
+                policy: 'aggressive',
+                tier: 'low',
+                targetWarmViewers: 0,
+            }).find((state) => state.tabId === 'combine');
+
+        expect(resolve(new Set(['combine']))).toMatchObject({temperature: 'warm', shouldMountHost: true});
+        expect(resolve(new Set())).toMatchObject({temperature: 'cold', shouldMountHost: false});
+    });
 });

@@ -14,6 +14,7 @@ export const useViewAnnotationTool = (deps: {
     showSidebar: Ref<boolean>;
     sidebarTab: Ref<TDocumentSidebarTab>;
     annotationKeepActive: Readonly<Ref<boolean>>;
+    isMutationLocked?: Readonly<Ref<boolean>>;
     closeAnnotationContextMenu: () => void;
 }) => {
     const annotationTool = ref<TAnnotationTool>('none');
@@ -30,6 +31,9 @@ export const useViewAnnotationTool = (deps: {
             sidebarTab?: TDocumentSidebarTab;
         } = {},
     ) {
+        if (deps.isMutationLocked?.value && tool !== 'none') {
+            return false;
+        }
         const apply = () => {
             annotationTool.value = tool;
             deps.dragMode.value = interaction.dragMode === true;

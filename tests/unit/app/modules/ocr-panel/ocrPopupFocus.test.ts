@@ -2,13 +2,18 @@
 
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
+import {readFileSync} from 'node:fs';
 import {requireDocumentRef} from '@contracts/documentRef';
-import type {IOcrLanguage} from '@contracts/shared';
+import {requireDocumentRevisionToken} from '@contracts/documentRevision';
+import {requireRequestId, type IOcrLanguage} from '@contracts/shared';
 import {LOCALE_MESSAGES} from '@i18n-app';
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import {computed, createApp, defineComponent, effectScope, h, nextTick, ref, type EffectScope} from 'vue';
+import {createI18n} from 'vue-i18n';
 import type {IOcrResults, IOcrRunReport, IOcrSettings, IOcrUiProgress} from '@app/utils/ocr/ocrTypes';
 import {createElectronPlatformApiFixture} from '@tests/helpers/createElectronPlatformApiFixture';
+
+const popupSource = readFileSync('app/modules/ocr-panel/components/OcrPopup.vue', 'utf8');
 
 const useOcrMock = vi.hoisted(() => vi.fn());
 
@@ -29,6 +34,7 @@ function resolveEnglishMessage(key: string, params?: Record<string, unknown>): s
 }
 
 vi.mock('@app/composables/useOcr', () => ({useOcr: useOcrMock}));
+vi.mock('vue-i18n', async (importOriginal) => importOriginal());
 vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
     useTypedI18n: () => ({
@@ -54,11 +60,21 @@ const {useOcrPopupPresenter} = await import('@app/modules/ocr-panel/runtime/useO
 const {default: OcrPopup} = await import('@app/modules/ocr-panel/components/OcrPopup.vue');
 
 const ModalStub = defineComponent({
-    props: {open: {type: Boolean, default: false}},
+    props: {
+        open: {type: Boolean, default: false},
+        ui: {type: Object, required: true},
+    },
     setup:
         (props, {slots}) =>
         () =>
-            props.open ? h('div', {role: 'dialog'}, [slots.description?.(), slots.default?.(), slots.body?.(), slots.footer?.()]) : null,
+            props.open
+                ? h('div', {role: 'dialog', class: props.ui.content}, [
+                      slots.description?.(),
+                      slots.default?.(),
+                      h('div', {class: props.ui.body}, slots.body?.()),
+                      h('div', {class: props.ui.footer}, slots.footer?.()),
+                  ])
+                : null,
 });
 
 const SlotPassthroughStub = defineComponent({
@@ -67,6 +83,20 @@ const SlotPassthroughStub = defineComponent({
         (_props, {slots}) =>
         () =>
             h('div', [slots.legend?.(), slots.label?.(), slots.default?.({open: false}), slots.content?.()]),
+});
+
+const RadioGroupStub = defineComponent({
+    props: {
+        name: {type: String, required: true},
+        items: {type: Array<{label: string}>, required: true},
+        ui: {type: Object, required: true},
+    },
+    setup: (props) => () =>
+        h(
+            'fieldset',
+            {'data-name': props.name},
+            props.items.map((item) => h('label', {class: props.ui.label}, item.label)),
+        ),
 });
 
 const ButtonStub = defineComponent({
@@ -110,6 +140,7 @@ function mountPopup() {
         processedCount: 0,
         phaseProgress: null,
     });
+    const applyResult = Promise.withResolvers<boolean>();
 
     useOcrMock.mockReturnValue({
         availableLanguages: languages,
@@ -143,7 +174,7 @@ function mountPopup() {
                 workingCopyPath,
                 busy: ref(false),
             },
-            applyResult: vi.fn(async () => true),
+            applyResult: () => applyResult.promise,
         }),
     )!;
 
@@ -158,21 +189,27 @@ function mountPopup() {
                     totalPages: 3,
                     workingCopyPath: workingCopyPath.value,
                     open: true,
-                    hideTrigger: true,
                 }),
+        }),
+    );
+    app.use(
+        createI18n<[{ocr: {processingPages: string}}], 'en', false>({
+            legacy: false,
+            locale: 'en',
+            messages: {en: {ocr: {processingPages: LOCALE_MESSAGES.en.ocr.processingPages}}},
         }),
     );
     app.component('UModal', ModalStub);
     app.component('UButton', ButtonStub);
     app.component('UIcon', SlotPassthroughStub);
-    app.component('URadioGroup', SlotPassthroughStub);
+    app.component('URadioGroup', RadioGroupStub);
     app.component('UInput', SlotPassthroughStub);
     app.component('UCollapsible', SlotPassthroughStub);
     app.component('UCheckbox', SlotPassthroughStub);
     app.component('UFormField', SlotPassthroughStub);
     app.component('USelect', SlotPassthroughStub);
     app.component('AppTooltip', SlotPassthroughStub);
-    app.component('AppProgressBar', SlotPassthroughStub);
+    app.component('UProgress', SlotPassthroughStub);
     app.component('AppSearchInput', SlotPassthroughStub);
     app.component('OcrSettingHelpTooltip', SlotPassthroughStub);
     app.mount(host);
@@ -191,6 +228,9 @@ function mountPopup() {
     return {
         host,
         settings,
+        progress,
+        results,
+        applyResult,
         chipToggle,
         promoteButton,
     };
@@ -204,6 +244,30 @@ afterEach(() => {
 });
 
 describe('OcrPopup language picker keyboard focus and accessible controls', () => {
+    it('keeps the pointer scroll offset and the list ahead of the multilingual note when a second language moves groups', async () => {
+        const {host, chipToggle, settings} = mountPopup();
+        await nextTick();
+        const list = host.querySelector<HTMLElement>('.language-picker-list')!;
+        Object.defineProperties(list, {
+            clientHeight: {value: 100},
+            scrollHeight: {value: 400},
+        });
+        list.scrollTop = 160;
+
+        const hebrewBefore = chipToggle('heb')!;
+        hebrewBefore.focus();
+        hebrewBefore.dispatchEvent(new MouseEvent('click', {bubbles: true, detail: 1}));
+        // Model the browser adjusting the offset when the clicked chip leaves the list group.
+        list.scrollTop = 130;
+        await nextTick();
+
+        expect(settings.value.selectedLanguages).toEqual(['eng', 'heb']);
+        expect(chipToggle('heb')).not.toBe(hebrewBefore);
+        expect(document.activeElement).not.toBe(chipToggle('heb'));
+        expect(list.scrollTop).toBe(160);
+        expect(list.nextElementSibling?.getAttribute('role')).toBe('note');
+    });
+
     it('restores focus to the affected language checkbox after toggling and after clicking Make primary', async () => {
         const {chipToggle, promoteButton, settings} = mountPopup();
         await nextTick();
@@ -241,5 +305,76 @@ describe('OcrPopup language picker keyboard focus and accessible controls', () =
         const hebrewAfterUnselect = chipToggle('heb')!;
         expect(hebrewAfterUnselect.getAttribute('aria-checked')).toBe('false');
         expect(document.activeElement).toBe(hebrewAfterUnselect);
+    });
+});
+
+describe('OcrPopup layout', () => {
+    it('anchors only Configure and reserves a button row from Running through Applying to Results', async () => {
+        const {host, progress, results, applyResult} = mountPopup();
+        const dialog = host.querySelector('[role="dialog"]')!;
+        const footer = dialog.querySelector('.ocr-dialog-footer')!;
+        expect(dialog.classList.contains('is-configuring')).toBe(true);
+        expect(popupSource.match(/\.ocr-dialog-content \{([^}]+)\}/u)?.[1]).not.toMatch(/\b(?:top|translate):/u);
+        expect(popupSource).toMatch(
+            /\.ocr-dialog-content\.is-configuring \{[^}]*top: var\(--app-ocr-dialog-top\);[^}]*translate: -50% 0;/u,
+        );
+        expect(popupSource).toMatch(/\.ocr-dialog-footer \{[^}]*min-block-size:\s*calc\(var\(--app-control-height-sm\)/u);
+
+        Array.from(footer.querySelectorAll('button'))
+            .find((button) => button.textContent === 'Start OCR')!
+            .click();
+        progress.value.isRunning = true;
+        await nextTick();
+        expect(dialog.classList.contains('is-configuring')).toBe(false);
+        expect(footer.querySelector('button')?.textContent).toBe('Cancel OCR');
+
+        progress.value.isRunning = false;
+        results.value.searchablePdfResult = {
+            requestId: requireRequestId('ocr-layout'),
+            pdfPath: requireDocumentRef('/tmp/ocr-layout-result.pdf'),
+            sourceDocumentRevisionToken: requireDocumentRevisionToken('ocr-layout-source'),
+            requiresCleanupAck: true,
+        };
+        await nextTick();
+        expect(dialog.classList.contains('is-configuring')).toBe(false);
+        expect(dialog.querySelector('.ocr-dialog-footer')).toBe(footer);
+        expect(footer.querySelector('button')).toBeNull();
+
+        applyResult.resolve(true);
+        await applyResult.promise;
+        await nextTick();
+        expect(dialog.classList.contains('is-configuring')).toBe(false);
+        expect(dialog.querySelector('.ocr-results-panel')).not.toBeNull();
+    });
+
+    it('stacks the settings row and allows the Recognition mode labels to wrap at narrow dialog widths', () => {
+        const {host} = mountPopup();
+        const row = host.querySelector('.section-row')!;
+        expect(row.querySelector('[data-name="ocrPreprocessingMode"]')).not.toBeNull();
+        expect(row.querySelectorAll('.section')).toHaveLength(2);
+
+        const labels = host.querySelectorAll('[data-name="ocrQualityProfile"] .ocr-segmented-label');
+        expect(Array.from(labels, (label) => label.textContent)).toEqual(Object.values(LOCALE_MESSAGES.en.ocr.qualityProfile.options));
+        expect(popupSource).toMatch(
+            /@container ocr-dialog \(width <= 28rem\) \{\s*\.section-row \{\s*grid-template-columns: minmax\(0, 1fr\)/u,
+        );
+        expect(popupSource).toMatch(/:deep\(\.ocr-segmented-label\) \{\s*white-space: normal;\s*overflow-wrap: anywhere;/u);
+        expect(popupSource).toMatch(/@media \(width <= 30rem\) \{\s*\.ocr-dialog-content \{\s*width: var\(--app-overlay-viewport-width\)/u);
+    });
+
+    it('announces the complete progress phrase and preserves the counter width through a digit boundary', async () => {
+        const {host, progress} = mountPopup();
+        progress.value = {...progress.value, isRunning: true, phase: 'processing', processedCount: 9, totalPages: 500};
+        await nextTick();
+        const status = host.querySelector('[role="status"][aria-live="polite"]')!;
+        const counter = status.querySelector<HTMLElement>('.progress-page-count')!;
+        expect(status.textContent).toBe('Processing pages: 9/500 completed');
+        expect(counter.style.minInlineSize).toBe('3ch');
+        expect(popupSource).toMatch(/\.progress-page-count \{[^}]*font-variant-numeric: tabular-nums;/u);
+
+        progress.value.processedCount = 10;
+        await nextTick();
+        expect(status.textContent).toBe('Processing pages: 10/500 completed');
+        expect(counter.style.minInlineSize).toBe('3ch');
     });
 });

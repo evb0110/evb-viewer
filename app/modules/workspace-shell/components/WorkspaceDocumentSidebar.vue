@@ -56,11 +56,11 @@
         @update:annotation-keep-active="annotations.annotationKeepActive.value = $event"
         @annotation-setting="annotations.handleAnnotationSettingChange"
         @annotation-edit-text-box="editTextBox"
-        @annotation-properties="pdfViewer?.updateSelectedAnnotationProperties?.($event)"
+        @annotation-properties="handleAnnotationProperties"
         @update:selected-page-selection="view.setSelectedPageSelection"
         @annotation-focus-comment="annotationActions.handleAnnotationFocusComment"
         @annotation-open-note="annotationActions.handleOpenAnnotationNote"
-        @annotation-delete-comment="annotationActions.handleDeleteAnnotationComment"
+        @annotation-delete-comment="handleDeleteAnnotationComment"
         @bookmarks-change="bookmarkState.handleBookmarksChange"
         @update:bookmark-edit-mode="bookmarkState.bookmarkEditMode.value = $event"
         @page-context-menu="handlePageContextMenu"
@@ -132,8 +132,24 @@ const thumbnailPageGeometry = computed<IPdfThumbnailPageGeometry | null>(() => {
     };
 });
 
+function handleAnnotationProperties(
+    payload: Parameters<NonNullable<NonNullable<typeof pdfViewer.value>['updateSelectedAnnotationProperties']>>[0],
+) {
+    if (document.isMutationLocked.value) {
+        return;
+    }
+    pdfViewer.value?.updateSelectedAnnotationProperties?.(payload);
+}
+
+function handleDeleteAnnotationComment(comment: IAnnotationCommentSummary) {
+    if (document.isMutationLocked.value) {
+        return;
+    }
+    return annotationActions.handleDeleteAnnotationComment(comment);
+}
+
 async function editTextBox(comment: IAnnotationCommentSummary) {
-    if ((await annotationToolState.handleAnnotationToolChange('select')) === false) {
+    if (document.isMutationLocked.value || (await annotationToolState.handleAnnotationToolChange('select')) === false) {
         return;
     }
     try {

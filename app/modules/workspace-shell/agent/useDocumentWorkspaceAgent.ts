@@ -166,6 +166,7 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
         hasPdf,
         isAnySaving,
         isDjvuMode,
+        isMutationLocked,
         ocrPopupOpen,
         ocr,
         openConvertDialog,
@@ -470,7 +471,8 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
         },
         {
             ids: ['ocr.cancel'],
-            policy: {mutatesDocument: true},
+            // Cancelling the job that holds the document is what the lock leaves open.
+            policy: {mutatesDocument: true, refusedWhileMutationLocked: false},
             parse: parseEmptyAgentActionInput,
             async run(_input, _actionId, context) {
                 context?.assertCurrentDocument();
@@ -852,6 +854,7 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
         },
         {
             ids: ['export.docx'],
+            policy: {refusedWhileMutationLocked: true},
             parse: parseEmptyAgentActionInput,
             async run(_input, _actionId, context) {
                 context?.assertCurrentDocument();
@@ -861,6 +864,7 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
         },
         {
             ids: ['export.images'],
+            policy: {refusedWhileMutationLocked: true},
             parse: parseEmptyAgentActionInput,
             async run(_input, _actionId, context) {
                 context?.assertCurrentDocument();
@@ -870,6 +874,7 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
         },
         {
             ids: ['export.multi_page_tiff'],
+            policy: {refusedWhileMutationLocked: true},
             parse: parseEmptyAgentActionInput,
             async run(_input, _actionId, context) {
                 context?.assertCurrentDocument();
@@ -1069,6 +1074,15 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
         };
         const parsedAction = await handler.parse(input, actionId, guardedContext, Boolean(actionOptions.dryRun));
         assertAgentCommandContext(context, parsedAction.policy);
+        // A job owns the document (OCR, DjVu conversion, a long export): the change is refused, as the toolbar refuses it.
+        if (parsedAction.policy.refusedWhileMutationLocked && isMutationLocked.value) {
+            return createAgentActionResult(actionId, {
+                ok: false,
+                blocked: true,
+                reason: 'document-busy',
+                retryable: true,
+            });
+        }
         if (actionOptions.dryRun) {
             return createAgentActionResult(actionId, {
                 dryRun: true,
@@ -1120,6 +1134,7 @@ export const useDocumentWorkspaceAgent = (
         ...viewContext.pageOps,
         ...viewContext.print,
         documentIdentity: document.file.documentRevisionInfo,
+        isMutationLocked: document.isMutationLocked,
         viewerCapabilities,
         ocr: document.ocr,
         tabId: viewContext.tabId,

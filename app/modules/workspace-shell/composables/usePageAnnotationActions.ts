@@ -53,6 +53,7 @@ interface IPageAnnotationActionsDeps {
     setAnnotationNoteWindowError: (annotationId: string, error: string | null) => void;
     invalidateThumbnailPages?: (pages: number[]) => void;
     getAnnotationCommentsSnapshot?: () => IAnnotationCommentSummary[];
+    isMutationLocked?: Readonly<Ref<boolean>>;
     discardAnnotationNote?: (annotationId: string) => Promise<void>;
     handleAnnotationModified?: (payload?: IAnnotationModifiedPayload) => void;
 }
@@ -103,7 +104,10 @@ export const usePageAnnotationActions = (deps: IPageAnnotationActionsDeps) => {
     }
 
     async function handleAnnotationFocusComment(comment: IAnnotationCommentSummary) {
-        if (!pdfViewerRef.value || (await handleAnnotationToolChange('select', {sidebarTab: 'annotations'})) === false) {
+        if (!pdfViewerRef.value) {
+            return;
+        }
+        if (!deps.isMutationLocked?.value && (await handleAnnotationToolChange('select', {sidebarTab: 'annotations'})) === false) {
             return;
         }
         annotationActiveCommentStableKey.value = annotationIdForSummary(comment);

@@ -21,6 +21,7 @@ import {shouldCloseSourceWindowAfterTransfer} from '@app/modules/workspace-shell
 import {useWindowTabTransfers} from '@app/modules/workspace-shell/composables/useWindowTabTransfers';
 import {useWorkspaceRestoreTracker} from '@app/modules/workspace-shell/composables/useWorkspaceRestoreTracker';
 import {useAppShellToolPages} from '@app/modules/workspace-shell/composables/useAppShellToolPages';
+import type {TStartSection} from '@app/types/startSection';
 import {
     createWorkspaceDocumentController,
     snapshotOccupiesTab,
@@ -292,21 +293,22 @@ describe('window tab transfer orchestration helpers', () => {
             ['source', source],
             ['survivor', survivor],
         ]);
-        const sections = new Map<string, string>();
+        const sections = new Map<string, TStartSection>();
         const handoffStarted = Promise.withResolvers<undefined>();
         const finishHandoff = Promise.withResolvers<undefined>();
         const settings = useAppShellToolPages({
             activePaneId,
-            activeToolPage: ref(null),
             activateTabById: (id) => {
                 activeTabId.value = id;
             },
             createTab: () => {
                 throw new Error('The surviving empty tab should receive Settings');
             },
-            findEmptyTab: () =>
-                tabs.value.find((tab) => !tracker.has(tab.id) && !snapshotOccupiesTab(sessions.get(tab.id)!.snapshot.value)) ?? null,
-            openResultInAppropriateTab: async () => undefined,
+            findEmptyTab: (isReusable) =>
+                tabs.value.find(
+                    (tab) => !tracker.has(tab.id) && !snapshotOccupiesTab(sessions.get(tab.id)!.snapshot.value) && isReusable(tab),
+                ) ?? null,
+            getTabStartSection: (id) => sections.get(id) ?? 'recent',
             setTabStartSection: (id, section) => {
                 sections.set(id, section);
             },

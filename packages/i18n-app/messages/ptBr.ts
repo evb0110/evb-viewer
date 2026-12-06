@@ -1662,6 +1662,7 @@ export default {
             other: '{count} arquivos não suportados foram ignorados.',
         }),
         discardPending: 'Descartar resultado pendente',
+        leaveWhileRunning: 'Cancele a combinação ou aguarde até que ela termine.',
     },
     viewerInvariants: {
         bugReportSaved: 'Relatório de erro salvo',

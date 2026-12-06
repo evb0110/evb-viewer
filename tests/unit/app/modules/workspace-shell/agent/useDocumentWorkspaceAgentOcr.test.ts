@@ -44,6 +44,7 @@ function createAgentOptions(overrides: Partial<IUseDocumentWorkspaceAgentOptions
         canSave: ref(false),
         canUndo: ref(false),
         canRedo: ref(false),
+        isMutationLocked: ref(false),
         closeAllDropdowns: vi.fn(),
         continuousScroll: ref(false),
         currentPage: ref(1),

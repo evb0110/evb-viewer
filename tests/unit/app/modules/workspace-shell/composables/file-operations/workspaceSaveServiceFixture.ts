@@ -72,6 +72,7 @@ type TFileOperationsSaveControllerTestDeps = IWorkspaceSaveDependencies['status'
     acceptAdoption?: IWorkspaceSaveDependencies['lifecycle']['acceptAdoption'];
     commitDrafts?: IWorkspaceSaveDependencies['lifecycle']['commitDrafts'];
     runWithDocumentOperationLease?: IWorkspaceSaveDependencies['runWithDocumentOperationLease'];
+    isMutationLocked?: IWorkspaceSaveDependencies['isMutationLocked'];
     canonicalAnnotationComments: Ref<IAnnotationCommentSummary[]>;
     captureCanonicalPendingTextUpdates: () => Map<string, string> | null;
     captureCanonicalPendingAnnotationDeletes: () => IAnnotationCommentSummary[] | null;
@@ -166,6 +167,7 @@ function createSaveDependencies(deps: TFileOperationsSaveControllerTestDeps): IW
         },
         runWithDocumentOperationLease:
             deps.runWithDocumentOperationLease ?? createWorkspaceDocumentController({tabId: 'save-tab'}).operationLease.runExclusive,
+        ...(deps.isMutationLocked ? {isMutationLocked: deps.isMutationLocked} : {}),
     };
 }
 

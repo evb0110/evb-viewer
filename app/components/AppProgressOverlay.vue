@@ -12,40 +12,43 @@
         @keydown="handleKeydown"
     >
         <div class="app-progress-overlay-card">
-            <AppSpinner
-                size="lg"
-                tone="primary"
-            />
-            <div
-                :id="titleId"
-                class="app-progress-overlay-title"
-            >
-                {{ title }}
-            </div>
-            <div
-                v-if="detail"
-                :id="detailId"
-                class="app-progress-overlay-detail"
-            >
-                {{ detail }}
-            </div>
-            <AppProgressBar
-                v-if="value !== null || showIndeterminateBar"
-                :value="value"
-                class="app-progress-overlay-bar"
-            />
-            <div
-                v-if="formattedPercent"
-                class="app-progress-overlay-percent"
-            >
-                {{ formattedPercent }}
-            </div>
-            <div
-                v-if="subDetail"
-                :id="subDetailId"
-                class="app-progress-overlay-sub-detail"
-            >
-                {{ subDetail }}
+            <div class="app-progress-overlay-body">
+                <AppSpinner
+                    size="lg"
+                    tone="primary"
+                />
+                <div
+                    :id="titleId"
+                    class="app-progress-overlay-title"
+                >
+                    {{ title }}
+                </div>
+                <div
+                    v-if="detail"
+                    :id="detailId"
+                    class="app-progress-overlay-detail"
+                >
+                    {{ detail }}
+                </div>
+                <AppProgressBar
+                    v-if="value !== null || showIndeterminateBar"
+                    :value="value"
+                    class="app-progress-overlay-bar"
+                />
+                <div
+                    v-if="formattedPercent"
+                    class="app-progress-overlay-percent"
+                >
+                    {{ formattedPercent }}
+                </div>
+                <div
+                    v-if="subDetail || reserveSubDetail"
+                    :id="subDetail ? subDetailId : undefined"
+                    :aria-hidden="subDetail ? undefined : 'true'"
+                    class="app-progress-overlay-sub-detail"
+                >
+                    {{ subDetail }}
+                </div>
             </div>
             <UButton
                 v-if="cancelLabel"
@@ -72,8 +75,10 @@ interface IAppProgressOverlayProps {
     value: number | null;
     detail?: string;
     subDetail?: string;
+    reserveSubDetail?: boolean;
     cancelLabel?: string;
     cancelDisabled?: boolean;
+    inertPane?: boolean;
     modal?: boolean;
     /** An animated bar with no value reads as fake progress next to the spinner. */
     showIndeterminateBar?: boolean;
@@ -83,8 +88,10 @@ const {
     cancelDisabled = false,
     cancelLabel = '',
     detail = '',
+    inertPane = false,
     modal = false,
     open,
+    reserveSubDetail = false,
     showIndeterminateBar = true,
     subDetail = '',
     value,
@@ -141,13 +148,6 @@ function focusModalEntry() {
     (focusableElements[0] ?? overlayElement.value)?.focus({preventScroll: true});
 }
 
-function containOverlayFocus(event: FocusEvent) {
-    const target = event.target;
-    if (open && modal && target instanceof Node && !overlayElement.value?.contains(target)) {
-        focusModalEntry();
-    }
-}
-
 function isFocusableFallback(element: HTMLElement) {
     const style = window.getComputedStyle(element);
     return (
@@ -177,16 +177,16 @@ function restoreFocus() {
     const element = previouslyFocusedElement;
     previouslyFocusedElement = null;
     void nextTick(() => {
+        const activeElement = document.activeElement;
+        if (activeElement && activeElement !== document.body && !overlayElement.value?.contains(activeElement)) {
+            return;
+        }
         const target = element?.isConnected ? element : findFocusFallback();
         target?.focus({preventScroll: true});
     });
 }
 
-function releaseModal() {
-    if (typeof document !== 'undefined') {
-        document.removeEventListener('focusin', containOverlayFocus);
-    }
-    restoreModalInert();
+function releaseModalFocus() {
     if (heldModalFocus) {
         heldModalFocus = false;
         restoreFocus();
@@ -229,10 +229,29 @@ function handleKeydown(event: KeyboardEvent) {
 }
 
 watch(
+    () => open && (modal || inertPane),
+    (blockPane) => {
+        if (!blockPane) {
+            restoreModalInert();
+            return;
+        }
+        void nextTick(() => {
+            if (open && (modal || inertPane)) {
+                applyModalInert();
+            }
+        });
+    },
+    {
+        flush: 'post',
+        immediate: true,
+    },
+);
+
+watch(
     [() => open, () => modal],
     ([isOpen, isModal]) => {
         if (!isOpen || !isModal) {
-            releaseModal();
+            releaseModalFocus();
             return;
         }
         heldModalFocus = true;
@@ -241,11 +260,9 @@ watch(
             if (activeElement instanceof HTMLElement && activeElement !== overlayElement.value) {
                 previouslyFocusedElement = activeElement;
             }
-            document.addEventListener('focusin', containOverlayFocus);
         }
         void nextTick(() => {
             if (open && modal) {
-                applyModalInert();
                 focusModalEntry();
             }
         });
@@ -256,7 +273,10 @@ watch(
     },
 );
 
-onBeforeUnmount(releaseModal);
+onBeforeUnmount(() => {
+    restoreModalInert();
+    releaseModalFocus();
+});
 
 const formattedPercent = computed(() =>
     typeof value === 'number' && Number.isFinite(value) ? `${clamp(Math.round(value), 0, 100)}%` : '',
@@ -271,6 +291,7 @@ const formattedPercent = computed(() =>
     display: flex;
     align-items: center;
     justify-content: center;
+    container: progress-overlay / size;
     background: transparent;
     background: color-mix(in oklab, var(--ui-bg-elevated) 42%, transparent);
 }
@@ -287,7 +308,35 @@ const formattedPercent = computed(() =>
     box-shadow: var(--shadow-popup);
     inline-size: min(var(--app-content-width-xs), calc(100% - (2 * var(--app-space-9xl))));
     max-inline-size: calc(100% - (2 * var(--app-space-9xl)));
+    max-block-size: 100%;
     box-sizing: border-box;
+}
+
+.app-progress-overlay-body {
+    display: grid;
+    grid-auto-rows: max-content;
+    justify-items: center;
+    align-self: stretch;
+    gap: inherit;
+    min-inline-size: 0;
+    min-block-size: 0;
+    overflow: auto;
+}
+
+/* Keep the inline page-operation controls in the card's existing flex row. */
+.workspace-page-op-progress-overlay .app-progress-overlay-body {
+    display: contents;
+}
+
+.app-progress-overlay-cancel {
+    flex-shrink: 0;
+}
+
+@container progress-overlay (max-height: 12rem) {
+    .app-progress-overlay-card {
+        gap: var(--app-space-sm);
+        padding: var(--app-space-sm) var(--app-space-lg);
+    }
 }
 
 .app-progress-overlay-title {
@@ -307,6 +356,7 @@ const formattedPercent = computed(() =>
 
 .app-progress-overlay-sub-detail {
     color: var(--ui-text-dimmed);
+    min-block-size: 1lh;
 }
 
 .app-progress-overlay-bar {

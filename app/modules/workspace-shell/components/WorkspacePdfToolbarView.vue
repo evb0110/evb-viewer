@@ -29,6 +29,7 @@
         :is-crop-selecting="snapshot.isCropSelecting"
         :is-placing-page-note="snapshot.isPlacingPageNote"
         :document-busy="toolbarDocumentBusy"
+        :mutation-locked="snapshot.isMutationLocked"
         :surface="toolbarSurface"
         :is-fullscreen="isFullscreen"
         :fullscreen-supported="fullscreenSupported"
@@ -124,7 +125,6 @@
                 :is-exporting-docx="ocrIsExportingDocx"
                 :external-error="ocrExternalError"
                 :disabled="snapshot.ocrActionDisabled"
-                hide-trigger
                 @update:open="emit('update:ocrPopupOpen', $event)"
                 @export-docx="emit('ocr-export-docx', $event)"
                 @cancel-docx-export="emit('ocr-cancel-docx-export')"

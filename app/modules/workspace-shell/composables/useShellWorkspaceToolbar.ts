@@ -63,6 +63,7 @@ export const useShellWorkspaceToolbar = (options: IUseShellWorkspaceToolbarOptio
     });
     const shellToolbarHasPdf = computed(() => shellToolbarSnapshot.value.toolbarHasPdf || isActiveTabOpening.value);
     const shellToolbarDocumentBusy = computed(() => shellToolbarSnapshot.value.documentBusy || isActiveTabOpening.value);
+    const shellToolbarMutationLocked = computed(() => shellToolbarSnapshot.value.isMutationLocked);
     const shellToolbarOcrWorkingCopyPath = computed<TDocumentRef | null>(
         () => options.activeDocumentSession.value?.snapshot.value.identity.revisionInfo?.documentRef ?? null,
     );
@@ -156,6 +157,7 @@ export const useShellWorkspaceToolbar = (options: IUseShellWorkspaceToolbarOptio
         shellToolbarCollapseTier,
         shellToolbarNavigationHistoryCollapsed,
         shellToolbarDocumentBusy,
+        shellToolbarMutationLocked,
         shellToolbarHasPdf,
         shellToolbarOcrWorkingCopyPath,
         shellToolbarOverflowMenuOpen: computed({

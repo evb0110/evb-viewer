@@ -41,7 +41,6 @@
              reader toolbar the active document shows, so they stay open while
              the workspace mounts and tabs change. -->
         <div
-            v-show="!activeToolPage"
             class="editor-global-toolbar-shell"
             :data-collapse-tier="shellToolbarCollapseTier"
         >
@@ -66,7 +65,7 @@
                     :is-preparing-print="shellToolbarSnapshot.isPreparingPrint"
                     :is-preparing-current-page-print="shellToolbarSnapshot.isPreparingCurrentPagePrint"
                     :is-djvu-mode="shellToolbarSnapshot.viewerCapabilities.conversionBanner"
-                    :document-busy="shellToolbarDocumentBusy"
+                    :document-busy="shellToolbarDocumentBusy || shellToolbarMutationLocked"
                     @combine-files="openCombinePage"
                     @convert-to-pdf="windowMenuListeners['convert-to-pdf']"
                 />
@@ -129,6 +128,7 @@
                     :is-crop-selecting="shellToolbarSnapshot.isCropSelecting"
                     :is-placing-page-note="shellToolbarSnapshot.isPlacingPageNote"
                     :document-busy="shellToolbarDocumentBusy"
+                    :mutation-locked="shellToolbarMutationLocked"
                     :surface="readerToolbarSurface"
                     :show-document-section="isDesktopRuntime"
                     can-combine-files
@@ -160,10 +160,7 @@
             </div>
         </div>
 
-        <div
-            v-show="!activeToolPage"
-            class="workspace-main-shell"
-        >
+        <div class="workspace-main-shell">
             <EditorPanesHost
                 :layout="layout"
                 :panes="panes"
@@ -172,6 +169,7 @@
                 :is-tab-transition-busy="isTabTransitionBusy"
                 :tab-context-availability-by-pane="tabContextAvailabilityByPane"
                 :start-section-by-tab-id="startSectionByTabId"
+                :start-busy-tab-ids="startBusyTabIds"
                 :tab-lifecycle-by-id="tabLifecycleById"
                 :document-sessions-by-tab-id="documentSessionsByTabId"
                 :zen-mode="isFullscreen"
@@ -185,6 +183,7 @@
                 @move-tab-direction="handleTabMoveDirection"
                 @tab-context-command="handleTabContextCommand"
                 @update-tab-start-section="setTabStartSection"
+                @update-tab-start-busy="setTabStartBusy"
                 @open-in-new-tab="handleOpenInNewTab"
                 @request-close-tab="handleCloseTab"
                 @update-split-ratio="setSplitRatio"
@@ -205,17 +204,10 @@
             />
         </div>
 
-        <CombinePdfPage
-            v-if="activeToolPage === 'combine'"
-            :open-result="handleCombineOpenResult"
-            @close="closeToolPage"
-        />
-
         <!-- The window, not the active document, owns update progress, so it
-             stays in place across tabs and on tool pages. -->
+             stays in place across tabs. -->
         <div class="editor-global-status-row">
             <div
-                v-show="!activeToolPage"
                 id="editor-global-status-host"
                 class="editor-global-status-host"
             />
@@ -324,6 +316,7 @@ import {resolveTabLifecycleStates} from '@app/modules/workspace-shell/tabs/resol
 import {useScanCleanupRunCoordinator} from '@app/modules/workspace-shell/composables/useScanCleanupRunCoordinator';
 import {pruneStartSectionByTabId} from '@app/modules/workspace-shell/tabs/pruneStartSectionByTabId';
 import type {TStartSection} from '@app/types/startSection';
+import type {ITab} from '@app/types/tabs';
 import type {IHostZenModeState} from '@contracts/hostPlatformFeature';
 import {getHostCapability} from '@app/utils/getHostCapability';
 import {getDocumentWindowCapability} from '@app/utils/platformDocuments';
@@ -333,8 +326,9 @@ useDirectOpenAutomationDispatcherShell();
 const AgentAssistantPanel = defineAsyncComponent(() =>
     import('@app/modules/agent-panel/public/component-exports/agentAssistantPanel').then((module) => module.AgentAssistantPanel),
 );
-const CombinePdfPage = defineAsyncComponent(() => import('@app/modules/combine/public').then((module) => module.CombinePdfPage));
-const editorPanesManager = useEditorPanesManager({isTabEmpty: (tabId) => isTabEmpty(tabId)});
+const editorPanesManager = useEditorPanesManager({
+    isTabEmpty: (tabId) => isTabEmpty(tabId) && !startBusyTabIds.value.has(tabId),
+});
 const {
     panes,
     tabs,
@@ -387,7 +381,6 @@ function handleUnencryptedSaveNoticeOpenUpdate(open: boolean) {
 function handleUnencryptedSaveNoticeDontShowAgainUpdate(value: boolean) {
     unencryptedSaveNoticeDontShowAgain.value = value;
 }
-const activeToolPage = ref<'combine' | null>(null);
 const isShellActive = ref(true);
 onActivated(() => {
     isShellActive.value = true;
@@ -396,6 +389,8 @@ onDeactivated(() => {
     isShellActive.value = false;
 });
 const startSectionByTabId = ref<Record<string, TStartSection>>({});
+// Start tabs running a combine: unmounting one would cancel the run.
+const startBusyTabIds = ref<ReadonlySet<string>>(new Set());
 const isStartupOpenClaimPending = ref(true);
 const {isBrowserRuntime, isDesktopRuntime} = useRuntimeEnvironment();
 const {browserInstallUrl, dismissBrowserInstallHint, handleBrowserInstallHintClick, showBrowserInstallHint} = useBrowserInstallHint({
@@ -433,6 +428,9 @@ watch(
             if (nextStartSectionByTabId !== startSectionByTabId.value) {
                 startSectionByTabId.value = nextStartSectionByTabId;
             }
+            if ([...startBusyTabIds.value].some((tabId) => !tabIds.has(tabId))) {
+                startBusyTabIds.value = new Set([...startBusyTabIds.value].filter((tabId) => tabIds.has(tabId)));
+            }
         }
         if (nextOrder !== tabActivationOrder.value) {
             tabActivationOrder.value = nextOrder;
@@ -462,6 +460,7 @@ const tabLifecycleById = computed(() =>
                     return tx !== null && tx.kind !== 'close' ? [tabId] : [];
                 }),
             ),
+            startBusyTabIds: startBusyTabIds.value,
             tier: workspaceMemoryBudget.value.deviceTier,
             targetWarmViewers: workspaceMemoryBudget.value.targetWarmViewers,
         }).map((state) => [state.tabId, state]),
@@ -709,6 +708,7 @@ const {
     shellToolbarCollapseTier,
     shellToolbarNavigationHistoryCollapsed,
     shellToolbarDocumentBusy,
+    shellToolbarMutationLocked,
     shellToolbarHasPdf,
     shellToolbarOcrWorkingCopyPath,
     shellToolbarOverflowMenuOpen,
@@ -722,7 +722,7 @@ const {
     activeDocumentView,
     readerToolbar: computed(() => readerToolbarRef.value?.$el ?? null),
     assistantToggleShown,
-    isToolbarHidden: () => !isShellActive.value || activeToolPage.value !== null || isFullscreen.value,
+    isToolbarHidden: () => !isShellActive.value || isFullscreen.value,
 });
 const canUseOcr = useCanUseOcr();
 const canUseScanCleanup = useCanUseScanCleanup();
@@ -795,7 +795,6 @@ const {
     createTabInPane,
     handleFallbackToolbarOpenFile,
     handleOpenInNewTab,
-    openResultInAppropriateTab,
     openPathInAppropriateTab,
     openPathsInAppropriateTab,
     beginOpenPathsInAppropriateTab,
@@ -807,6 +806,7 @@ const {
     tabLifecycleById,
     createTab,
     getTabById,
+    isTabStartBusy: (tabId) => startBusyTabIds.value.has(tabId),
     removeTabFromState,
     resolveTabForAction,
     handleCloseTab,
@@ -821,15 +821,26 @@ function setTabStartSection(tabId: string, section: TStartSection) {
     };
 }
 
+function setTabStartBusy(tabId: string, busy: boolean) {
+    const next = new Set(startBusyTabIds.value);
+    if (busy) {
+        next.add(tabId);
+    } else {
+        next.delete(tabId);
+    }
+    startBusyTabIds.value = next;
+}
+
 function isTabEmpty(tabId: string) {
     const session = getDocumentSession(tabId);
     return !session || !snapshotOccupiesTab(session.snapshot.value);
 }
 
-function findEmptyTab() {
+function findEmptyTab(isReusable: (tab: ITab) => boolean) {
     return (
-        [getTabById(activeTabId.value), ...tabs.value].find((tab) => tab && !workspaceRestoreTracker.has(tab.id) && isTabEmpty(tab.id)) ??
-        null
+        [getTabById(activeTabId.value), ...tabs.value].find(
+            (tab) => tab && !workspaceRestoreTracker.has(tab.id) && isTabEmpty(tab.id) && isReusable(tab),
+        ) ?? null
     );
 }
 function activateTabById(tabId: string) {
@@ -875,13 +886,12 @@ useScanCleanupRunCoordinator(
     editorPanesManager.captureForeground,
 );
 
-const {closeToolPage, handleCombineOpenResult, openCombinePage, openSettingsPage} = useAppShellToolPages({
+const {openCombinePage, openSettingsPage} = useAppShellToolPages({
     activePaneId,
-    activeToolPage,
     activateTabById,
     createTab,
     findEmptyTab,
-    openResultInAppropriateTab,
+    getTabStartSection: (tabId) => startSectionByTabId.value[tabId] ?? 'recent',
     setTabStartSection,
 });
 const {
@@ -922,7 +932,6 @@ useMenuSync({
 
 const {cleanup: cleanupExternalFileDrop} = useExternalFileDrop({
     openPathsInAppropriateTab,
-    isEnabled: computed(() => activeToolPage.value === null),
 });
 
 const windowTitle = computed(() =>

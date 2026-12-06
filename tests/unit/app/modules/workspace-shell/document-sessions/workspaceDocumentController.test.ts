@@ -608,6 +608,7 @@ describe('linked views of one document', () => {
             canSave: false,
             canUndo: false,
             canRedo: false,
+            isMutationLocked: false,
             isSaving: false,
             isSavingAs: false,
             isAnySaving: false,

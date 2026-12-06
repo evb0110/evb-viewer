@@ -1639,6 +1639,7 @@ export default {
             other: '{count} unsupported files were skipped.',
         }),
         discardPending: 'Discard pending result',
+        leaveWhileRunning: 'Cancel the combine or wait for it to finish first.',
     },
     viewerInvariants: {
         bugReportSaved: 'Bug report saved',

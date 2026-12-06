@@ -83,6 +83,19 @@ describe('useShellWorkspaceToolbar', () => {
         expect(toolbar.readerToolbarListeners.value).toEqual({});
     });
 
+    it('exposes the document mutation lock separately from documentBusy so More tools keeps reading controls live', () => {
+        const session = createSession('tab-1', {hasPdf: true, toolbarHasPdf: true, totalPages: 8});
+        const toolbar = useToolbar(shallowRef({session, tabId: 'tab-1'}));
+        expect(toolbar.shellToolbarDocumentBusy.value).toBe(false);
+        expect(toolbar.shellToolbarMutationLocked.value).toBe(false);
+
+        session
+            .getView('tab-1')
+            ?.publishToolbarSnapshot(createSnapshot({hasPdf: true, toolbarHasPdf: true, totalPages: 8, isMutationLocked: true}));
+        expect(toolbar.shellToolbarDocumentBusy.value).toBe(false);
+        expect(toolbar.shellToolbarMutationLocked.value).toBe(true);
+    });
+
     it('rebinds the one toolbar to whichever view becomes active and closes the popovers of the view it leaves', async () => {
         const first = createSession('tab-1');
         const second = createSession('tab-2');

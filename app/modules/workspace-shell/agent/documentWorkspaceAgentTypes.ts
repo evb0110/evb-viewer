@@ -41,6 +41,7 @@ export interface IUseDocumentWorkspaceAgentOptions extends Record<
     | 'hasPdf'
     | 'isAnySaving'
     | 'isDjvuMode'
+    | 'isMutationLocked'
     | 'ocrPopupOpen'
     | 'pageLabelsDirty'
     | 'showConvertDialog'

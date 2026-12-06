@@ -27,6 +27,7 @@ interface IUseAppShellWorkspaceRoutingOptions {
     tabLifecycleById: Readonly<Ref<Record<string, ITabLifecycleState>>>;
     createTab: (options: ICreateTabOptions) => ITab;
     getTabById: (tabId: string | null | undefined) => ITab | null;
+    isTabStartBusy?: (tabId: string) => boolean;
     removeTabFromState: (tabId: string) => void;
     resolveTabForAction: (tabId: string | undefined) => {
         tab: ITab;
@@ -50,6 +51,9 @@ export const useAppShellWorkspaceRouting = (options: IUseAppShellWorkspaceRoutin
     }
 
     function canReuseTab(tabId: string | null) {
+        if (tabId && options.isTabStartBusy?.(tabId)) {
+            return false;
+        }
         const session = documentSessions.getSession(tabId);
         return session !== null && !snapshotOccupiesTab(session.snapshot.value);
     }
@@ -218,7 +222,11 @@ export const useAppShellWorkspaceRouting = (options: IUseAppShellWorkspaceRoutin
     }
 
     async function handleFallbackToolbarOpenFile() {
-        const workspace = (await documentSessions.activeDocumentView.value?.whenMounted()) ?? null;
+        const activeId = activeTabId.value;
+        const workspace =
+            activeId && options.isTabStartBusy?.(activeId)
+                ? null
+                : ((await documentSessions.activeDocumentView.value?.whenMounted()) ?? null);
         if (workspace) {
             await workspace.handleOpenFileFromUi();
             return;
@@ -232,7 +240,10 @@ export const useAppShellWorkspaceRouting = (options: IUseAppShellWorkspaceRoutin
             options.removeTabFromState(fallbackTab.id);
             return;
         }
-        await fallbackWorkspace.handleOpenFileFromUi();
+        const opened = await fallbackWorkspace.handleOpenFileFromUi();
+        if (!opened && canReuseTab(fallbackTab.id)) {
+            options.removeTabFromState(fallbackTab.id);
+        }
     }
 
     // The new tab shows its own opening, as an open in the current tab does.
@@ -302,10 +313,6 @@ export const useAppShellWorkspaceRouting = (options: IUseAppShellWorkspaceRoutin
             return openInTab(tabId, target);
         }
         return handleOpenInNewTab(target, activePaneId.value ?? undefined);
-    }
-
-    async function openResultInAppropriateTab(result: TOpenFileResult) {
-        return openDocumentInAppropriateTab(result);
     }
 
     async function openPathInAppropriateTab(path: TDocumentRef) {
@@ -426,7 +433,6 @@ export const useAppShellWorkspaceRouting = (options: IUseAppShellWorkspaceRoutin
         createTabInPane,
         handleFallbackToolbarOpenFile,
         handleOpenInNewTab,
-        openResultInAppropriateTab,
         openPathInAppropriateTab,
         openPathsInAppropriateTab,
         beginOpenPathsInAppropriateTab,

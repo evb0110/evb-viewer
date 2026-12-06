@@ -46,6 +46,7 @@
                 can-combine-files
                 :open-combine-result="(result) => withWorkspace((workspace) => workspace.handleOpenFileWithResult(result))"
                 @update:start-section="emit('update:start-section', $event)"
+                @update:busy="emit('update:start-busy', $event)"
                 @open-file="openPicked(() => platformDocuments.getDocumentPickerCapability().openDocumentDialog())"
                 @press-recent="pressRecentFile"
                 @open-recent="openRecentFile"
@@ -145,6 +146,7 @@ const {documentSession, tabId} = defineProps<{
 }>();
 const emit = defineEmits<{
     'update:start-section': [section: TStartSection];
+    'update:start-busy': [busy: boolean];
     'open-in-new-tab': [result: TDocumentRef | TOpenFileResult];
     'request-close-tab': [];
 }>();

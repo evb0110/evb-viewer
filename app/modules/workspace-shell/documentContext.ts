@@ -45,6 +45,10 @@ import type {TDocumentEditState} from '@app/modules/workspace-shell/document-ses
 import {createReadingViewLifecycleHooks} from '@app/modules/workspace-shell/document-sessions/recentReadingView';
 import {createDocumentJobReleaser} from '@app/modules/workspace-shell/document-sessions/documentJobRelease';
 import {beginOpenSurfaceWithPageShape} from '@app/modules/workspace-shell/composables/document-session/resolvePdfOpeningGeometry';
+import type {TDocumentOperationKind} from '@app/types/documentOperationKind';
+
+/** Jobs that hold the document's lease for their whole run, so a commit queued behind them would wait out the job. */
+const LONG_LEASE_KINDS: ReadonlySet<TDocumentOperationKind> = new Set<TDocumentOperationKind>(['raster-export', 'docx-export']);
 
 /**
  * One document's context: the controller, the working copy and its
@@ -106,6 +110,15 @@ export const createDocumentContext = ({controller}: {controller: IWorkspaceDocum
             return pdfDocumentSessionSlot.admit(intent);
         },
         resetDocumentPresentation: () => resetDocumentPresentation(),
+    });
+    // Commits on this document wait while a job owns its bytes: OCR from recognition through applying its result, a
+    // DjVu conversion, and the exports that hold the lease for their whole run. Reading stays live. The lock is a flag
+    // each owner's state sets, never a lease turn: OCR apply takes its own turn. It is checked where Save, Undo, Redo
+    // and page operations are admitted, never inside a lease turn, so a job's own saves are not refused by it. OCR's
+    // run is created further down; nothing reads the lock before then.
+    const isMutationLocked = computed(() => {
+        const leaseKind = controller.operationLease.activeKind.value;
+        return ocr.isActive.value || file.conversionState.value.isConverting || (leaseKind !== null && LONG_LEASE_KINDS.has(leaseKind));
     });
     // Scan Cleanup's source hash, acquired while a view shows it and kept until the revision changes.
     const scanCleanupSource = useScanCleanupSourceSha256({
@@ -313,6 +326,7 @@ export const createDocumentContext = ({controller}: {controller: IWorkspaceDocum
                 commitDrafts: recovery.commitDrafts,
             },
             runWithDocumentOperationLease: runExclusive,
+            isMutationLocked,
             failureSurface: failure,
         }),
     };
@@ -433,6 +447,7 @@ export const createDocumentContext = ({controller}: {controller: IWorkspaceDocum
         clearOcrCache,
         undoHistory: metadata.workspaceUndoTimeline.undoTimeline,
         redoHistory: metadata.workspaceUndoTimeline.redoTimeline,
+        isMutationLocked,
     });
     const hasOpenDocument = computed(
         () =>
@@ -468,7 +483,7 @@ export const createDocumentContext = ({controller}: {controller: IWorkspaceDocum
         // Every view shows this document's thumbnails.
         invalidateThumbnailPages: (...args) => views.forEachView((port) => port.view.requestThumbnailInvalidation(...args)),
         onExportPages: (pages) => void exportWorkflow.handleExportImages(pages),
-        canMutatePages: computed(() => sourceCapabilities.value.pageEdits),
+        canMutatePages: computed(() => sourceCapabilities.value.pageEdits && !isMutationLocked.value),
         ensureHistoryBaselineForMutation: file.ensureHistoryBaselineForMutation,
         saveAnnotationsForPageMutation: preparePageOperationWorkingCopy,
         reloadWorkingCopyIntoHistory: file.reloadWorkingCopyIntoHistory,
@@ -581,9 +596,10 @@ export const createDocumentContext = ({controller}: {controller: IWorkspaceDocum
 
     // Every view of the document shows this, whether or not its workspace is mounted.
     const editState = computed<TDocumentEditState>(() => ({
-        canSave: save.canSave.value,
-        canUndo: !isMoving.value && pdfHistory.canUndo.value,
-        canRedo: !isMoving.value && pdfHistory.canRedo.value,
+        canSave: !isMutationLocked.value && save.canSave.value,
+        canUndo: !isMoving.value && !isMutationLocked.value && pdfHistory.canUndo.value,
+        canRedo: !isMoving.value && !isMutationLocked.value && pdfHistory.canRedo.value,
+        isMutationLocked: isMutationLocked.value,
         isSaving: isSaving.value,
         isSavingAs: isSavingAs.value,
         isAnySaving: saveService.isAnySaving.value,
@@ -646,6 +662,7 @@ export const createDocumentContext = ({controller}: {controller: IWorkspaceDocum
     return {
         controller,
         isMoving,
+        isMutationLocked,
         isOpeningDocument,
         pendingDocumentPath,
         pendingDjvuDocumentOpen,

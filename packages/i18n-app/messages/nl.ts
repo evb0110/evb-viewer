@@ -1664,6 +1664,7 @@ export default {
             other: '{count} niet-ondersteunde bestanden zijn overgeslagen.',
         }),
         discardPending: 'Wachtend resultaat verwijderen',
+        leaveWhileRunning: 'Annuleer het samenvoegen of wacht tot het klaar is.',
     },
     viewerInvariants: {
         bugReportSaved: 'Foutrapport opgeslagen',

@@ -45,6 +45,7 @@
                     :is-workspace-layout-resizing="isWorkspaceLayoutResizing"
                     :start-section="startSectionByTabId[tab.id] ?? 'recent'"
                     @update:start-section="emit('update-tab-start-section', tab.id, $event)"
+                    @update:start-busy="emit('update-tab-start-busy', tab.id, $event)"
                     @open-in-new-tab="emit('open-in-new-tab', $event, pane.paneId)"
                     @request-close-tab="emit('request-close-tab', pane.paneId, tab.id)"
                 />
@@ -75,6 +76,7 @@ const {
     inPlace = false,
     pane,
     paneCount,
+    startBusyTabIds,
     tabLifecycleById,
     tabs,
     zenActiveTabId,
@@ -88,6 +90,7 @@ const {
     isTabTransitionBusy: boolean;
     tabContextAvailability: ITabContextAvailability | null;
     startSectionByTabId: Record<string, TStartSection>;
+    startBusyTabIds?: ReadonlySet<string> | undefined;
     tabLifecycleById: Record<string, ITabLifecycleState>;
     documentSessionsByTabId: Record<string, IWorkspaceDocumentController>;
     zenMode: boolean;
@@ -104,6 +107,7 @@ const emit = defineEmits<{
     'move-tab-direction': [paneId: string, tabId: string, direction: 'left' | 'right', targetIndex?: number | null];
     'tab-context-command': [paneId: string, tabId: string, command: TTabContextCommand];
     'update-tab-start-section': [tabId: string, section: TStartSection];
+    'update-tab-start-busy': [tabId: string, busy: boolean];
     'open-in-new-tab': [result: TDocumentRef | TOpenFileResult, paneId: string];
     'request-close-tab': [paneId: string, tabId: string];
 }>();
@@ -120,7 +124,7 @@ const visibleTabs = computed<TTabView[]>(() =>
     pane.tabIds.flatMap((tabId) => {
         const tab = tabById.value.get(tabId);
         const session = documentSessionsByTabId[tabId];
-        if (!tab || !session || (zenMode && zenActiveTabId !== tab.id && stagedTabId.value !== tab.id)) {
+        if (!tab || !session || (zenMode && zenActiveTabId !== tab.id && stagedTabId.value !== tab.id && !startBusyTabIds?.has(tab.id))) {
             return [];
         }
         return [

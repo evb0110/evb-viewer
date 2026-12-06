@@ -17,7 +17,7 @@
                 class="space-y-4"
                 @submit.prevent="handleSubmit"
             >
-                <p class="text-sm text-muted">
+                <p class="wrap-anywhere text-sm text-muted">
                     {{ t('errors.file.passwordPromptDescription', {name: fileName}) }}
                 </p>
                 <!--

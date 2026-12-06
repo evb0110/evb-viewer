@@ -120,6 +120,7 @@ export function bindTestDocumentFrontier(
                 'canSave',
                 'canUndo',
                 'canRedo',
+                'isMutationLocked',
                 'isSaving',
                 'isSavingAs',
                 'isAnySaving',

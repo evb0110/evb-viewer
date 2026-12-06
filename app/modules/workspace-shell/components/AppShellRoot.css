@@ -133,7 +133,6 @@
 }
 
 .editor-global-status-row {
-    /* Collapses to nothing on a tool page unless an update shows its item. */
     display: flex;
     flex: 0 0 auto;
     min-width: 0;

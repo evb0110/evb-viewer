@@ -220,7 +220,7 @@
                         :icon="getReaderCommandToolbarIcon('quick-note')"
                         :active="isPlacingPageNote"
                         :tooltip="isPlacingPageNote ? t('annotations.placeHint') : t('annotations.stickyDescription')"
-                        :disabled="isPdfOnlyCommandDisabled"
+                        :disabled="isPdfEditCommandDisabled"
                         grouped
                         @click="handleToolbarCommand('quick-note')"
                     />
@@ -276,7 +276,7 @@
                         :icon="getReaderCommandToolbarIcon('crop')"
                         :active="isCropSelecting"
                         :tooltip="t('toolbar.crop')"
-                        :disabled="isPdfOnlyCommandDisabled"
+                        :disabled="isPdfEditCommandDisabled"
                         @click="handleToolbarCommand('crop')"
                     />
                 </div>
@@ -359,6 +359,7 @@ const {
     hasPdf,
     surface = undefined,
     documentBusy = false,
+    mutationLocked = false,
     isOpeningDocument = false,
     isFullscreen = false,
     fullscreenSupported = true,
@@ -379,6 +380,8 @@ const {
 } = defineProps<{
     hasPdf: boolean;
     documentBusy?: boolean;
+    /** A job owns the document: commands that change it are off, reading commands stay on. */
+    mutationLocked?: boolean;
     isFullscreen?: boolean;
     fullscreenSupported?: boolean;
     canToggleSidebar?: boolean;
@@ -462,8 +465,9 @@ const {t} = useTypedI18n();
 
 const shortcutLabels = useShortcutLabels();
 const hasInteractiveDocument = computed(() => hasPdf && !documentBusy && !isOpeningDocument);
-const isDocumentWorkDisabled = computed(() => !hasInteractiveDocument.value || isAnySaving || isHistoryBusy);
+const isDocumentWorkDisabled = computed(() => !hasInteractiveDocument.value || isAnySaving || isHistoryBusy || mutationLocked);
 const isPdfOnlyCommandDisabled = computed(() => !hasInteractiveDocument.value || isDjvuMode);
+const isPdfEditCommandDisabled = computed(() => isPdfOnlyCommandDisabled.value || mutationLocked);
 const isPdfMutationDisabled = computed(() => isDocumentWorkDisabled.value || isDjvuMode);
 const isSaveCommandDisabled = computed(() => isPdfMutationDisabled.value || !canSave);
 const isSaveAsCommandDisabled = computed(() => isPdfMutationDisabled.value || !canSaveAs);
@@ -474,7 +478,7 @@ const isNavigateForwardCommandDisabled = computed(() => !hasInteractiveDocument.
 const isExportDocxCommandDisabled = computed(() => !isExportingDocx && (isDocumentWorkDisabled.value || !canExportDocx));
 const isPrintCommandDisabled = computed(() =>
     isReaderPrintCommandDisabled({
-        hasInteractiveDocument: hasInteractiveDocument.value,
+        hasInteractiveDocument: hasInteractiveDocument.value && !mutationLocked,
         canPrint,
         isPreparingPrint,
         isAnySaving,

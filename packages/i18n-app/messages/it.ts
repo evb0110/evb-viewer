@@ -1666,6 +1666,7 @@ export default {
             other: '{count} file non supportati sono stati ignorati.',
         }),
         discardPending: 'Scarta il risultato in attesa',
+        leaveWhileRunning: 'Annulla l’unione o attendi che termini.',
     },
     viewerInvariants: {
         bugReportSaved: 'Segnalazione di errore salvata',
