@@ -753,27 +753,23 @@ fn feather_binary_mask(mask: &BinaryImage, radius: usize) -> GrayImage {
         }
         return output;
     }
-    let mut horizontal = vec![0u32; width.saturating_mul(height)];
+    // The vertical pass only ever reads the horizontal box sums of the rows
+    // inside its window, so they live in a ring of 2r+1 rows instead of a
+    // full-page u32 plane (18 MB on a 4.5 MP analysis grid). Row `y` occupies
+    // slot `y % ring_rows`; a row is overwritten only after it has left the
+    // window.
+    let ring_rows = radius.saturating_mul(2).saturating_add(1).min(height);
+    let mut ring = vec![0u32; width * ring_rows];
     let mut prefix = vec![0u32; width + 1];
-    for y in 0..height {
-        prefix[0] = 0;
-        for x in 0..width {
-            prefix[x + 1] = prefix[x] + u32::from(mask.get(x, y));
-        }
-        let target_row = &mut horizontal[y * width..(y + 1) * width];
-        for (x, target) in target_row.iter_mut().enumerate() {
-            let left = x.saturating_sub(radius);
-            let right = (x + radius + 1).min(width);
-            *target = prefix[right] - prefix[left];
-        }
-    }
+    let slot = |y: usize| (y % ring_rows) * width..(y % ring_rows + 1) * width;
     let mut output = GrayImage::new(width, height, 0);
     let stride = output.stride();
     let out_data = output.data_mut();
     let mut col_sum = vec![0u32; width];
     let initial_bottom = (radius + 1).min(height);
     for ry in 0..initial_bottom {
-        let src_row = &horizontal[ry * width..(ry + 1) * width];
+        let src_row = &mut ring[slot(ry)];
+        horizontal_box_sums(mask, ry, radius, &mut prefix, src_row);
         for (sum, &val) in col_sum.iter_mut().zip(src_row.iter()) {
             *sum += val;
         }
@@ -785,13 +781,14 @@ fn feather_binary_mask(mask: &BinaryImage, radius: usize) -> GrayImage {
             let prev_top = (y - 1).saturating_sub(radius);
             let prev_bottom = (y + radius).min(height);
             if top > prev_top {
-                let leaving = &horizontal[prev_top * width..(prev_top + 1) * width];
+                let leaving = &ring[slot(prev_top)];
                 for (sum, &val) in col_sum.iter_mut().zip(leaving.iter()) {
                     *sum -= val;
                 }
             }
             if bottom > prev_bottom {
-                let entering = &horizontal[prev_bottom * width..(prev_bottom + 1) * width];
+                let entering = &mut ring[slot(prev_bottom)];
+                horizontal_box_sums(mask, prev_bottom, radius, &mut prefix, entering);
                 for (sum, &val) in col_sum.iter_mut().zip(entering.iter()) {
                     *sum += val;
                 }
@@ -807,6 +804,28 @@ fn feather_binary_mask(mask: &BinaryImage, radius: usize) -> GrayImage {
         }
     }
     output
+}
+
+/// Writes row `y`'s clamped horizontal box sums (window `x-radius..=x+radius`
+/// cut at the image edges) into `target`. `prefix` is caller-owned scratch of
+/// `width + 1` entries.
+fn horizontal_box_sums(
+    mask: &BinaryImage,
+    y: usize,
+    radius: usize,
+    prefix: &mut [u32],
+    target: &mut [u32],
+) {
+    let width = target.len();
+    prefix[0] = 0;
+    for x in 0..width {
+        prefix[x + 1] = prefix[x] + u32::from(mask.get(x, y));
+    }
+    for (x, target) in target.iter_mut().enumerate() {
+        let left = x.saturating_sub(radius);
+        let right = (x + radius + 1).min(width);
+        *target = prefix[right] - prefix[left];
+    }
 }
 
 fn estimate_page_noise_sigma(source: &GrayImage, tile_edge: usize) -> f64 {
@@ -3121,6 +3140,152 @@ mod tests {
                     feather_binary_mask(&mask, radius),
                     naive(&mask, radius),
                     "feather_binary_mask diverged for {width}x{height} radius={radius}"
+                );
+            }
+        }
+    }
+
+    fn mask_from_fn(
+        width: usize,
+        height: usize,
+        mut black: impl FnMut(usize, usize) -> bool,
+    ) -> BinaryImage {
+        let mut mask = BinaryImage::new(width, height);
+        for y in 0..height {
+            for x in 0..width {
+                if black(x, y) {
+                    mask.set(x, y, true);
+                }
+            }
+        }
+        mask
+    }
+
+    /// Independent reference for `feather_binary_mask`: a 2D summed-area
+    /// table in u64 with the same clamped window and round-half-up division,
+    /// sharing no code or buffers with the rolling implementation.
+    fn summed_area_feather(mask: &BinaryImage, radius: usize) -> GrayImage {
+        let width = mask.width();
+        let height = mask.height();
+        let mut table = vec![0u64; (width + 1) * (height + 1)];
+        for y in 0..height {
+            for x in 0..width {
+                table[(y + 1) * (width + 1) + x + 1] = u64::from(mask.get(x, y))
+                    + table[y * (width + 1) + x + 1]
+                    + table[(y + 1) * (width + 1) + x]
+                    - table[y * (width + 1) + x];
+            }
+        }
+        let mut out = GrayImage::new(width, height, 0);
+        for y in 0..height {
+            let top = y.saturating_sub(radius);
+            let bottom = (y + radius + 1).min(height);
+            for x in 0..width {
+                let left = x.saturating_sub(radius);
+                let right = (x + radius + 1).min(width);
+                let sum = table[bottom * (width + 1) + right] + table[top * (width + 1) + left]
+                    - table[top * (width + 1) + right]
+                    - table[bottom * (width + 1) + left];
+                let samples = ((right - left) * (bottom - top)) as u64;
+                out.set(x, y, ((sum * 255 + samples / 2) / samples) as u8);
+            }
+        }
+        out
+    }
+
+    fn lcg_mask(width: usize, height: usize, seed: u64, density_per_256: u64) -> BinaryImage {
+        let mut state = seed;
+        mask_from_fn(width, height, |_x, _y| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 56) < density_per_256
+        })
+    }
+
+    #[test]
+    fn rolling_feather_is_byte_exact_against_summed_area_reference() {
+        let mut cases = Vec::new();
+        // Odd/even sizes, sizes below/at/above the 2r+1 ring, and one-pixel strips.
+        for &(width, height) in &[
+            (1, 1),
+            (1, 40),
+            (40, 1),
+            (2, 2),
+            (7, 9),
+            (8, 8),
+            (9, 10),
+            (10, 9),
+            (17, 3),
+            (3, 17),
+            (31, 32),
+            (64, 65),
+            (127, 33),
+        ] {
+            for (seed, density) in [(1u64, 128u64), (2, 16), (3, 240)] {
+                cases.push((
+                    format!("random{seed}"),
+                    lcg_mask(width, height, seed, density),
+                ));
+            }
+            cases.push((
+                "solid".to_owned(),
+                mask_from_fn(width, height, |_x, _y| true),
+            ));
+            cases.push(("empty".to_owned(), BinaryImage::new(width, height)));
+            // Border rows/columns only: exercises every clamped window edge.
+            cases.push((
+                "border".to_owned(),
+                mask_from_fn(width, height, |x, y| {
+                    x == 0 || y == 0 || x + 1 == width || y + 1 == height
+                }),
+            ));
+            cases.push((
+                "checker".to_owned(),
+                mask_from_fn(width, height, |x, y| (x + y) % 2 == 0),
+            ));
+            // Tiled mask: a coarse detector grid upscaled with the production
+            // nearest resampler, so tile seams fall at uneven offsets.
+            let coarse = lcg_mask(width.div_ceil(5).max(1), height.div_ceil(7).max(1), 9, 128);
+            cases.push((
+                "tiled".to_owned(),
+                resample_binary_mask_nearest(&coarse, width, height),
+            ));
+        }
+        for (label, mask) in &cases {
+            for radius in [1, 2, 3, TONE_PRESERVATION_FEATHER_RADIUS, 5, 8, 32, 200] {
+                assert_eq!(
+                    feather_binary_mask(mask, radius),
+                    summed_area_feather(mask, radius),
+                    "{label} {}x{} radius={radius}",
+                    mask.width(),
+                    mask.height()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn rolling_feather_is_byte_exact_on_wide_tiled_pages() {
+        // Rows wider than the 2,400 px analysis edge and a 16,000 px panorama
+        // strip, each with a tiled picture block, random speckle and a
+        // full-height edge column.
+        for &(width, height, tile) in &[
+            (4000usize, 96usize, 50usize),
+            (4001, 37, 33),
+            (16000, 12, 64),
+        ] {
+            let coarse = lcg_mask(width.div_ceil(tile), height.div_ceil(tile).max(2), 17, 100);
+            let tiled = resample_binary_mask_nearest(&coarse, width, height);
+            let speckle = lcg_mask(width, height, 23, 8);
+            let mask = mask_from_fn(width, height, |x, y| {
+                tiled.get(x, y) || speckle.get(x, y) || x == width - 1
+            });
+            for radius in [TONE_PRESERVATION_FEATHER_RADIUS, 32] {
+                assert_eq!(
+                    feather_binary_mask(&mask, radius),
+                    summed_area_feather(&mask, radius),
+                    "{width}x{height} radius={radius}"
                 );
             }
         }
