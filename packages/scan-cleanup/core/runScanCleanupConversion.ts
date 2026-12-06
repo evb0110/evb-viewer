@@ -49,6 +49,7 @@ import {type TScanCleanupPageScope} from '@evb/scan-cleanup/core/pageScope';
 import {
     collectScanCleanupPageScopeBatch,
     iterateScanCleanupPageBatches,
+    mapScanCleanupRasterPages,
     SCAN_CLEANUP_STREAMING_BATCH_PAGES,
 } from '@evb/scan-cleanup/core/pageBatches';
 import {
@@ -119,12 +120,14 @@ import {
 } from '@evb/scan-cleanup/core/createScanCleanupProgressReporter';
 import {
     buildScanCleanupConversionProvenanceStamp,
-    commitScanCleanupRenderedPageSummary,
     coordinateScanCleanupConversion,
+    createScanCleanupRenderedPageReducer,
+    resolveScanCleanupRenderedPage,
+    type IScanCleanupProducedOutput,
+    type TForEachScanCleanupConversionBatch,
 } from '@evb/scan-cleanup/core/coordinateScanCleanupConversion';
 import {
     logRasterHandoff,
-    mapScanCleanupRasterPages,
     estimateRawRasterBytes,
     resolveCombineOutputByteCap,
     resolveScanCleanupCombineEnv,
@@ -137,13 +140,11 @@ import {preserveScanCleanupJsonEvidence} from '@evb/scan-cleanup/core/preserveSc
 import {runLosslessScanCleanup} from '@evb/scan-cleanup/core/runLosslessScanCleanup';
 import {DETECTION_DPI} from '@evb/scan-cleanup/core/detection';
 import {
-    buildBoundedDetectionRequestFields,
     createEmptyPageRasterSource,
     createPageGeometryRasterSource,
     describeScanCleanupFinalPage,
     planScanCleanupFinalPages,
     resolveScanCleanupSourceMrcCandidacy,
-    readDetectionResultsForPageNumbers,
     withBoundedDetectionFields,
     type TScanCleanupDocumentCanvas,
     type TScanCleanupFinalPagePlan,
@@ -159,12 +160,7 @@ import {
 import {
     buildScanCleanupOutputMappings,
     buildScanCleanupRepresentationPage,
-    collectScanCleanupPageOutputs,
-    describeScanCleanupMixedLayerMismatch,
     planScanCleanupCombinePage,
-    resolveCompactSourcePreservation,
-    resolveFullSourcePagePreservation,
-    resolveScanCleanupMixedLayerExpectation,
     serializeScanCleanupCombinePage,
 } from '@evb/scan-cleanup/core/scanCleanupOutputComposition';
 import {overlayScanCleanupTextLayerAndMeasure} from '@evb/scan-cleanup/core/overlayScanCleanupTextLayerAndMeasure';
@@ -731,7 +727,7 @@ async function runStreamingScanCleanupConversion({
     summary,
     geometrySidecarPath,
     dpiDetails,
-    detectionResultStore,
+    forEachBatch,
     documentCanvas,
     options,
     provenance,
@@ -743,7 +739,7 @@ async function runStreamingScanCleanupConversion({
 }: Omit<IScanCleanupBatchExecution, 'pageSizeStore'> & {
     pageCount: number;
     geometrySidecarPath: string;
-    detectionResultStore?: NonNullable<IRunScanCleanupPipelineRequest['detectionResultStore']>;
+    forEachBatch: TForEachScanCleanupConversionBatch;
     provenance: IScanCleanupProvenanceInputs;
 }) {
     if (documentPageCount <= SCAN_CLEANUP_STREAMING_BATCH_PAGES) {
@@ -795,15 +791,9 @@ async function runStreamingScanCleanupConversion({
     let batchCount = 0;
     let outputBatchCount = 0;
     try {
-        for (const batch of iterateScanCleanupPageBatches(pageCount, SCAN_CLEANUP_STREAMING_BATCH_PAGES)) {
-            signal.throwIfAborted();
-            const batchPageNumbers = collectScanCleanupPageScopeBatch(pageNumbers, batch);
-            if (batchPageNumbers.length === 0) {
-                continue;
-            }
-            const batchDetectionResults = await readDetectionResultsForPageNumbers(detectionResultStore, batchPageNumbers, signal);
+        await forEachBatch(async (batch) => {
+            const {pageNumbers: batchPageNumbers, boundedDetectionFields} = batch;
             const batchOutputPath = join(scratch, `scan-cleanup-batch-${String(batch.batchIndex)}.pdf`);
-            const boundedDetectionFields = buildBoundedDetectionRequestFields(request, batchDetectionResults, batchPageNumbers);
             const batchGeometry =
                 checkpoint === undefined
                     ? null
@@ -1003,7 +993,7 @@ async function runStreamingScanCleanupConversion({
                 `Scan cleanup completed bounded output batch ${String(batch.batchIndex)} ` +
                     `(${String(childSummary.outputPages)} output page(s))`,
             );
-        }
+        });
         await Promise.all([mappingHandle.close(), pageHandle.close()]);
         if (batchCount === 0 || summary.outputPages === 0) {
             throw new ScanCleanupContractError('evb-scan-cleanup produced no output pages');
@@ -1488,9 +1478,7 @@ export async function runScanCleanupConversion(
                         summary,
                         geometrySidecarPath,
                         dpiDetails,
-                        ...(inputRequest.detectionResultStore === undefined
-                            ? {}
-                            : {detectionResultStore: inputRequest.detectionResultStore}),
+                        forEachBatch: context.forEachBatch,
                         documentCanvas,
                         options,
                         provenance,
@@ -1719,12 +1707,10 @@ async function collectRenderedCleanupOutputs(
     warn: (message: string) => void,
 ) {
     const {request, paths, scratch, summary, emitProgress, pageNumbers} = batch;
-    const {documentDpi, pageGeometryByNumber, detectedRasterByPage, resolvePageOutputMode} = plan;
     const pageCount = pageNumbers.length;
     const outputPages: IRenderedCleanupOutputPage[] = [];
     const pageMetadataBySource = new Map<number, INativeScanCleanupPageMetadataV3>();
-    const emptyOutputMappings: IScanCleanupOutputMapping[] = [];
-    const fittedMarginBoxPages = new Set<number>();
+    const pages = createScanCleanupRenderedPageReducer(summary, warn);
     const collectedPageNumbers = new Set<number>();
     emitProgress('collecting', 0, pageCount, collectedPageNumbers);
     for (const [pageIndex, page] of allManifestPages.entries()) {
@@ -1733,223 +1719,86 @@ async function collectRenderedCleanupOutputs(
         collectedPageNumbers.add(sourcePageNumber);
         pageMetadataBySource.set(sourcePageNumber, pageMetadata);
         emitProgress('collecting', pageIndex + 1, pageCount, collectedPageNumbers);
-        if (pageMetadata.excluded) {
-            commitScanCleanupRenderedPageSummary({
-                summary,
-                pageNumber: sourcePageNumber,
-                pageMetadata,
-                pageOutputs: [],
-                deskewSkipped: 0,
-                cropSkipped: 0,
-                mixedLayerMismatchWarnings: [],
-                pageEmptyOutputMappings: [
-                    {
-                        sourcePage: sourcePageNumber,
-                        half: 'full',
-                        outputOrdinal: null,
-                        rotationDegrees: pageMetadata.rotationDegrees,
-                        excluded: true,
-                        blank: false,
-                    },
-                ],
-                emptyOutputMappings,
-                fittedMarginBoxPages,
-                warn,
-            });
-            continue;
-        }
-        const pageOutputPages: IRenderedCleanupOutputPage[] = [];
-        let intentionallyBlankOutputCount = 0;
-        let pageDeskewSkipped = 0;
-        let pageCropSkipped = 0;
-        const pageMixedLayerWarnings: string[] = [];
-        for (const [outputIndex, output] of page.outputs.entries()) {
-            // The sidecar publishes one raster per output and writes this
-            // metadata beside it, so its absence means the output half was
-            // never produced.
-            let metadataJson: string;
-            try {
-                metadataJson = await readFile(output.metadataPath, 'utf8');
-            } catch (error) {
-                if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-                    throw error;
-                }
-                // Native resolves only the first output_count destinations
-                // for this page. The remaining plan entries are not produced
-                // outputs; when native also reports blank outputs, retain
-                // their explicit empty mapping below.
-                if (outputIndex >= pageMetadata.outputCount) {
-                    if (pageMetadata.blankOutputsSkipped > 0) {
-                        intentionallyBlankOutputCount += 1;
-                    }
-                    continue;
-                }
-                throw new ScanCleanupMissingOutputError(sourcePageNumber, output.metadataPath, 'output metadata', getErrorMessage(error));
-            }
-            const metadata = decodeNativeScanCleanupOutputMetadataJson(metadataJson);
-            const effectiveDpi = metadata.renderDpi ?? pageDpi.get(sourcePageNumber) ?? documentDpi;
-            let bilevelPath: string | undefined;
-            let backgroundPath: string | undefined;
-            let foregroundMaskPath: string | undefined;
-            let foregroundAlphaPath: string | undefined;
-            let backgroundIsColor: boolean | undefined;
-            let compositePath = output.outputPath;
-            let validationFallbackSource: IRenderedCleanupOutputPage['preservedSource'];
-            if (metadata.layeredWritten) {
-                const candidateBackgroundPath = await requireProducedRasterFile(
-                    requirePublishedRaster,
-                    output.backgroundOutputPath ?? undefined,
-                    requirePageNumber(sourcePageNumber),
-                    'mixed background layer',
-                );
-                if (metadata.layeredForegroundKind === 'soft-alpha') {
-                    foregroundAlphaPath = await requireProducedRasterFile(
-                        requirePublishedRaster,
-                        output.foregroundAlphaOutputPath ?? undefined,
-                        sourcePageNumber,
-                        'mixed soft foreground alpha',
-                    );
-                } else {
-                    foregroundMaskPath = await requireProducedRasterFile(
-                        requirePublishedRaster,
-                        output.foregroundMaskOutputPath ?? undefined,
-                        sourcePageNumber,
-                        'mixed foreground mask',
-                    );
-                }
-                const [backgroundHeader, foregroundHeader] = await Promise.all([
-                    readPpmDimensions(candidateBackgroundPath),
-                    foregroundAlphaPath === undefined ? readPbmDimensions(foregroundMaskPath!) : readPgmDimensions(foregroundAlphaPath),
-                ]);
-                const layerMismatch = describeScanCleanupMixedLayerMismatch(
-                    resolveScanCleanupMixedLayerExpectation(metadata, effectiveDpi, sourcePageNumber),
-                    backgroundHeader,
-                    foregroundHeader,
-                );
-                if (layerMismatch !== null) {
-                    backgroundPath = undefined;
-                    foregroundMaskPath = undefined;
-                    foregroundAlphaPath = undefined;
-                    backgroundIsColor = undefined;
-                    try {
-                        compositePath = await requireProducedRasterFile(
-                            requirePublishedRaster,
-                            output.outputPath,
-                            sourcePageNumber,
-                            'non-MRC composite fallback after invalid mixed layers',
-                        );
-                    } catch (error) {
-                        if (!(error instanceof ScanCleanupMissingOutputError)) {
-                            throw error;
-                        }
-                        validationFallbackSource = resolveFullSourcePagePreservation(
-                            sourcePageNumber,
-                            pageGeometryByNumber.get(sourcePageNumber),
-                            pageMetadata,
-                            metadata.half,
-                            page.options.sourceCleanupGeometry,
-                        );
-                        if (validationFallbackSource === undefined || paths.pdfPageOpsBinary === undefined) {
-                            throw error;
-                        }
-                        compositePath = join(scratch, `mixed-layer-fallback-${String(sourcePageNumber)}-${String(outputIndex)}.ppm`);
-                        await writeFile(compositePath, FALLBACK_MIXED_LAYER_PPM);
-                    }
-                    const fallbackDescription = validationFallbackSource ? 'the original source page' : 'the non-MRC composite path';
-                    pageMixedLayerWarnings.push(
-                        `Page ${sourcePageNumber} mixed layer dimensions do not match metadata ` +
-                            `${layerMismatch}; using ${fallbackDescription}`,
-                    );
-                } else {
-                    backgroundPath = candidateBackgroundPath;
-                    backgroundIsColor = backgroundHeader.isColor;
-                }
-            } else if (metadata.bilevelWritten) {
-                bilevelPath = await requireProducedRasterFile(
-                    requirePublishedRaster,
-                    output.bilevelOutputPath ?? undefined,
-                    sourcePageNumber,
-                    'bilevel output',
-                );
-            } else {
-                await requireProducedRasterFile(requirePublishedRaster, output.outputPath, sourcePageNumber, 'composite output');
-            }
-            const renderedOutput: Omit<IRenderedCleanupOutputPage, 'preservedSource'> = {
-                sourcePageNumber,
-                path: compositePath,
-                ...(bilevelPath === undefined ? {} : {bilevelPath}),
-                ...(backgroundPath === undefined ? {} : {backgroundPath}),
-                ...(foregroundMaskPath === undefined ? {} : {foregroundMaskPath}),
-                ...(foregroundAlphaPath === undefined ? {} : {foregroundAlphaPath}),
-                ...(backgroundIsColor === undefined ? {} : {backgroundIsColor}),
-                dpi: effectiveDpi,
-                // The engine reports the mode it actually rendered with,
-                // which is the only authority once `auto` resolves natively.
-                resolvedOutputMode:
-                    (metadata.outputMode === 'auto' ? undefined : metadata.outputMode) ??
-                    resolvePageOutputMode(sourcePageNumber) ??
-                    'color',
-                metadata,
-            };
-            const preservedSource =
-                validationFallbackSource ??
-                resolveCompactSourcePreservation(
-                    request,
-                    sourcePageNumber,
-                    pageMetadata,
-                    renderedOutput,
-                    pageGeometryByNumber.get(sourcePageNumber),
-                    detectedRasterByPage.get(sourcePageNumber),
-                );
-            pageOutputPages.push({
-                ...renderedOutput,
-                ...(preservedSource === undefined ? {} : {preservedSource}),
-            });
-            if (!metadata.skewApplied) {
-                pageDeskewSkipped += 1;
-            }
-            if (request.options.crop && metadata.contentBox == null) {
-                pageCropSkipped += 1;
-            }
-        }
-        const pageEmptyOutputMappings: IScanCleanupOutputMapping[] = [];
-        outputPages.push(
-            ...collectScanCleanupPageOutputs({
-                request,
-                sourcePageNumber,
-                pageMetadata,
-                pageOutputPages,
-                intentionallyBlankOutputCount,
-                emptyOutputMappings: pageEmptyOutputMappings,
-            }),
-        );
-        commitScanCleanupRenderedPageSummary({
-            summary,
+        const renderedPage = await resolveScanCleanupRenderedPage<string>({
+            request,
             pageNumber: sourcePageNumber,
             pageMetadata,
-            pageOutputs: pageOutputPages,
-            deskewSkipped: pageDeskewSkipped,
-            cropSkipped: pageCropSkipped,
-            mixedLayerMismatchWarnings: pageMixedLayerWarnings,
-            pageEmptyOutputMappings,
-            emptyOutputMappings,
-            fittedMarginBoxPages,
-            warn,
-        });
-    }
-    if (fittedMarginBoxPages.size > 0) {
-        reportScanCleanupSummaryWarningEvent(
-            summary,
-            {
-                event: {
-                    code: 'matched-canvas-content-fitted-pages',
-                    pages: [...fittedMarginBoxPages].map((pageNumber) => requirePageNumber(pageNumber)),
-                },
+            readOutputs: async () => {
+                const outputs: IScanCleanupProducedOutput<string>[] = [];
+                let intentionallyBlankOutputCount = 0;
+                for (const [outputIndex, output] of page.outputs.entries()) {
+                    // The sidecar publishes one raster per output and writes this
+                    // metadata beside it, so its absence means the output half was
+                    // never produced.
+                    let metadataJson: string;
+                    try {
+                        metadataJson = await readFile(output.metadataPath, 'utf8');
+                    } catch (error) {
+                        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+                            throw error;
+                        }
+                        // Native resolves only the first output_count destinations
+                        // for this page. The remaining plan entries are not produced
+                        // outputs; when native also reports blank outputs, retain
+                        // their explicit empty mapping.
+                        if (outputIndex >= pageMetadata.outputCount) {
+                            if (pageMetadata.blankOutputsSkipped > 0) {
+                                intentionallyBlankOutputCount += 1;
+                            }
+                            continue;
+                        }
+                        throw new ScanCleanupMissingOutputError(
+                            sourcePageNumber,
+                            output.metadataPath,
+                            'output metadata',
+                            getErrorMessage(error),
+                        );
+                    }
+                    const planePaths = {
+                        composite: output.outputPath,
+                        bilevel: output.bilevelOutputPath ?? undefined,
+                        background: output.backgroundOutputPath ?? undefined,
+                        'foreground-mask': output.foregroundMaskOutputPath ?? undefined,
+                        'foreground-alpha': output.foregroundAlphaOutputPath ?? undefined,
+                    };
+                    outputs.push({
+                        metadata: decodeNativeScanCleanupOutputMetadataJson(metadataJson),
+                        compositePath: output.outputPath,
+                        requirePlane: (role, description) =>
+                            requireProducedRasterFile(requirePublishedRaster, planePaths[role], sourcePageNumber, description),
+                        readLayerDimensions: (path, role) =>
+                            role === 'background'
+                                ? readPpmDimensions(path)
+                                : role === 'foreground-alpha'
+                                  ? readPgmDimensions(path)
+                                  : readPbmDimensions(path),
+                        ...(paths.pdfPageOpsBinary === undefined
+                            ? {}
+                            : {
+                                  writeSourceFallbackComposite: async () => {
+                                      const fallbackPath = join(
+                                          scratch,
+                                          `mixed-layer-fallback-${String(sourcePageNumber)}-${String(outputIndex)}.ppm`,
+                                      );
+                                      await writeFile(fallbackPath, FALLBACK_MIXED_LAYER_PPM);
+                                      return fallbackPath;
+                                  },
+                              }),
+                    });
+                }
+                return {outputs, intentionallyBlankOutputCount};
             },
-            warn,
-        );
+            plannedDpi: pageDpi.get(sourcePageNumber) ?? plan.documentDpi,
+            resolvePageOutputMode: plan.resolvePageOutputMode,
+            pageGeometry: plan.pageGeometryByNumber.get(sourcePageNumber),
+            detectedRaster: plan.detectedRasterByPage.get(sourcePageNumber),
+            plannedSourceCleanupGeometry: page.options.sourceCleanupGeometry,
+        });
+        outputPages.push(...renderedPage.pageOutputs);
+        pages.commit(renderedPage);
     }
-    return {outputPages, pageMetadataBySource, emptyOutputMappings};
+    pages.finish();
+    return {outputPages, pageMetadataBySource, emptyOutputMappings: pages.emptyOutputMappings};
 }
 
 // Executes an admitted page batch in the job's scratch. The caller owns geometry,

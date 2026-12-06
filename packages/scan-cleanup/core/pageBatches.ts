@@ -38,10 +38,6 @@ export function* iterateScanCleanupPageBatches(
     }
 }
 
-export function collectScanCleanupPageBatch<T>(values: readonly T[], batch: IScanCleanupPageBatch) {
-    return values.slice(batch.startOffset, batch.endOffsetExclusive);
-}
-
 export function collectScanCleanupPageScopeBatch(pageScope: TScanCleanupPageScope, batch: IScanCleanupPageBatch) {
     if (!('startPageNumber' in pageScope)) {
         return pageScope.slice(batch.startOffset, batch.endOffsetExclusive);
@@ -50,18 +46,25 @@ export function collectScanCleanupPageScopeBatch(pageScope: TScanCleanupPageScop
     return Array.from({length: batch.endOffsetExclusive - batch.startOffset}, (_, index) => startPageNumber + index);
 }
 
-export async function runScanCleanupPageBatches(
-    totalItems: number,
-    task: (batch: IScanCleanupPageBatch) => Promise<void>,
-    options: {
-        batchSize?: number;
-        signal?: AbortSignal;
-        onBatchComplete?: (batch: IScanCleanupPageBatch) => void;
-    } = {},
+/** Maps `values` at most `concurrency` at a time; the first failure rejects once every lane settled. */
+export async function mapScanCleanupRasterPages<T, R>(
+    values: readonly T[],
+    concurrency: number,
+    task: (value: T, index: number) => Promise<R>,
 ) {
-    for (const batch of iterateScanCleanupPageBatches(totalItems, options.batchSize)) {
-        options.signal?.throwIfAborted();
-        await task(batch);
-        options.onBatchComplete?.(batch);
+    const results = new Array<R>(values.length);
+    let nextIndex = 0;
+    const workers = Array.from({length: Math.min(Math.max(1, concurrency), values.length)}, async () => {
+        while (nextIndex < values.length) {
+            const index = nextIndex;
+            nextIndex += 1;
+            results[index] = await task(values[index]!, index);
+        }
+    });
+    const settled = await Promise.allSettled(workers);
+    const rejected = settled.find((result): result is PromiseRejectedResult => result.status === 'rejected');
+    if (rejected) {
+        throw rejected.reason;
     }
+    return results;
 }

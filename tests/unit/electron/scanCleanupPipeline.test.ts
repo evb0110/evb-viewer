@@ -3987,6 +3987,7 @@ describe('scan cleanup pipeline', () => {
                 vi.fn(),
                 highTierPolicy,
                 pipelineDependencies,
+                {documentCanvas: null},
             );
             return {
                 run,
