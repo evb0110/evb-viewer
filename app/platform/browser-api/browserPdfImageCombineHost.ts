@@ -11,26 +11,23 @@ import {createNativeWasmToolLoader, type INativeWasmTool} from '@app/platform/br
 import {opfsFileHandle} from '@app/platform/browser/opfsFileHandle';
 import {getErrorMessage} from '@app/utils/error';
 import type {IBrowserPdfCombineFileInput, TBrowserPdfCombineImageFilesResult} from '@contracts/browserPdfCombineWorker';
-import {getCheckedWasmMemoryView} from '@contracts/getCheckedWasmMemoryView';
 import type {INativeErrorEnvelope} from '@contracts/nativeErrors';
 import {
     parseHostBuildPdfResponseJson,
     PDF_IMAGE_COMBINE_HOST_ABI_VERSION,
     PDF_IMAGE_COMBINE_HOST_DEFAULT_LIMITS,
-    PDF_IMAGE_COMBINE_HOST_PROGRESS_POLL,
-    PDF_IMAGE_COMBINE_HOST_STATUS,
 } from '@contracts/pdfImageCombineHostAbi';
+import {
+    createImageCombineHostBinder,
+    ImageCombineHostRefusal,
+    type IImageCombineHostInputs,
+    type IImageCombineHostSink,
+} from '@contracts/pdfImageCombineHostImports';
 import type {HostCombineRequest} from '@contracts/pdfImageCombineHostWire.generated';
 import {SerializableError} from '@contracts/serializableError';
 
 export const PDF_IMAGE_COMBINE_HOST_WASM_PATH = browserWasmPath('evb-pdf-image-combine-host.wasm');
 
-const {
-    io: HOST_ERR_IO,
-    tooLarge: HOST_ERR_TOO_LARGE,
-    invalidRequest: HOST_ERR_INVALID_REQUEST,
-    cancelled: HOST_ERR_CANCELLED,
-} = PDF_IMAGE_COMBINE_HOST_STATUS;
 const LIMITS = PDF_IMAGE_COMBINE_HOST_DEFAULT_LIMITS;
 // The engine reads an input whole into its own memory; one read call copies at most this much through JavaScript.
 const MAX_INPUT_READ_BYTES = 8 * 1024 * 1024;
@@ -42,7 +39,7 @@ const MAX_REQUEST_BYTES = 16 * 1024 * 1024;
 const MAX_RESPONSE_BYTES = 64 * 1024 * 1024;
 
 /** The output file as the engine writes it: a `FileSystemSyncAccessHandle`. */
-export interface IImageCombineHostSink {
+export interface IImageCombineHostStoreSink {
     write(buffer: Uint8Array, options: {at: number}): number;
     truncate(size: number): void;
     getSize(): number;
@@ -53,7 +50,7 @@ export interface IImageCombineHostSession {
     sources: readonly Blob[];
     reader: {readAsArrayBuffer(blob: Blob): ArrayBuffer};
     /** Absent for calls that write nothing, such as a range read. */
-    sink?: IImageCombineHostSink;
+    sink?: IImageCombineHostStoreSink;
     /** Inputs larger than this are refused at open; null leaves only the engine's own limits. */
     maxInputBytes?: number | null;
     onProgress?: (processed: number, total: number) => void;
@@ -66,33 +63,6 @@ interface IInputReadBlock {
     bytes: Uint8Array;
 }
 
-interface IActiveCall {
-    session: IImageCombineHostSession;
-    handles: Map<number, Blob>;
-    readCache: IInputReadBlock[];
-    nextHandle: number;
-    lastError: string;
-    /** The output's first failure. Once set, every later write is refused, so nothing is written past a gap. */
-    sinkError: unknown;
-}
-
-let active: IActiveCall | null = null;
-
-function fail(call: IActiveCall, status: number, message: string) {
-    call.lastError = message;
-    return status;
-}
-
-function isCancelled(call: IActiveCall) {
-    return call.session.isCancelled?.() === true;
-}
-
-function isValidRange(offset: number, length: number) {
-    return (
-        Number.isSafeInteger(offset) && Number.isSafeInteger(length) && offset >= 0 && length >= 0 && Number.isSafeInteger(offset + length)
-    );
-}
-
 /** The store refused bytes: a full store (Chromium) or one that kept fewer of them (Firefox). */
 function storageFullError(message: string) {
     return new DOMException(`The browser's storage is full: ${message}`, 'QuotaExceededError');
@@ -102,217 +72,87 @@ export function isStorageFullError(error: unknown) {
     return error instanceof DOMException && error.name === 'QuotaExceededError';
 }
 
-/**
- * The engine's `evb_host` imports over the call running now. Every failure answers a negative status with its
- * message kept for `evb_host_last_error`; none throws into the engine.
- */
-export function createImageCombineHostImports(memory: () => WebAssembly.Memory): WebAssembly.Imports {
-    const textEncoder = new TextEncoder();
-    const sinkFailure = (call: IActiveCall, error: unknown, action: string) => {
-        call.sinkError ??= error;
-        return fail(call, HOST_ERR_IO, `${action} failed: ${getErrorMessage(error)}`);
+/** Each Blob read through bounded blocks. Blobs are immutable snapshots, so reopening one within a call reuses its blocks. */
+function blobHostInputs(session: IImageCombineHostSession): IImageCombineHostInputs {
+    const cache: IInputReadBlock[] = [];
+    const maxInputBytes = session.maxInputBytes === undefined ? LIMITS.maxInputBytes : session.maxInputBytes;
+    return {
+        count: session.sources.length,
+        maxOpen: LIMITS.maxOpenInputs,
+        open(sourceIndex) {
+            const blob = session.sources[sourceIndex]!;
+            if (maxInputBytes !== null && blob.size > maxInputBytes) {
+                throw new ImageCombineHostRefusal('tooLarge', `Input ${sourceIndex} is too large to combine safely: ${blob.size} bytes`);
+            }
+            const readBlock = (blockOffset: number) => {
+                const index = cache.findIndex((block) => block.blob === blob && block.offset === blockOffset);
+                if (index >= 0) {
+                    return cache.splice(index, 1)[0]!;
+                }
+                if (cache.length === INPUT_READ_CACHE_BLOCKS) {
+                    cache.pop();
+                }
+                const size = Math.min(INPUT_READ_BLOCK_BYTES, blob.size - blockOffset);
+                const bytes = session.reader.readAsArrayBuffer(blob.slice(blockOffset, blockOffset + size));
+                if (bytes.byteLength !== size) {
+                    throw new Error(`Input ${sourceIndex} ended at ${blockOffset + bytes.byteLength} bytes, not ${blob.size}`);
+                }
+                return {blob, offset: blockOffset, bytes: new Uint8Array(bytes)};
+            };
+            return {
+                byteLength: blob.size,
+                read(into, offset) {
+                    // The engine reads an input whole into its own memory; one read copies at most a bounded span.
+                    const count = Math.min(into.byteLength, Math.max(0, blob.size - offset), MAX_INPUT_READ_BYTES);
+                    for (let copied = 0; copied < count;) {
+                        const at = offset + copied;
+                        const withinBlock = at % INPUT_READ_BLOCK_BYTES;
+                        const block = readBlock(at - withinBlock);
+                        cache.unshift(block);
+                        const take = Math.min(count - copied, block.bytes.byteLength - withinBlock);
+                        into.set(block.bytes.subarray(withinBlock, withinBlock + take), copied);
+                        copied += take;
+                    }
+                    return count;
+                },
+                close() {},
+            };
+        },
     };
-    const writeSink = (sink: IImageCombineHostSink, bytes: Uint8Array, at: number) => {
+}
+
+/** The store file as the engine writes it: every byte stored, and a gap past its end a truncation. */
+function storeHostSink(sink: IImageCombineHostStoreSink): IImageCombineHostSink {
+    const write = (bytes: Uint8Array, at: number) => {
         const written = sink.write(bytes, {at});
         if (written !== bytes.byteLength) {
             throw storageFullError(`it stored ${written} of ${bytes.byteLength} bytes`);
         }
     };
     return {
-        evb_host: {
-            evb_host_input_open(sourceIndex: number): number {
-                const call = active;
-                if (!call) {
-                    return HOST_ERR_INVALID_REQUEST;
+        write,
+        zeroFill(offset, length) {
+            const end = offset + length;
+            const size = sink.getSize();
+            // The store extends a file with zeros without writing them; zeros inside it are written.
+            if (end > size) {
+                sink.truncate(end);
+                if (sink.getSize() !== end) {
+                    throw storageFullError(`the file grew to ${sink.getSize()} of ${end} bytes`);
                 }
-                if (isCancelled(call)) {
-                    return fail(call, HOST_ERR_CANCELLED, 'PDF image combine was cancelled');
-                }
-                const blob = call.session.sources[sourceIndex];
-                if (blob === undefined) {
-                    return fail(call, HOST_ERR_INVALID_REQUEST, `Out-of-range host source index: ${sourceIndex}`);
-                }
-                if (call.handles.size >= LIMITS.maxOpenInputs) {
-                    return fail(call, HOST_ERR_TOO_LARGE, `Open inputs reached the ${LIMITS.maxOpenInputs}-input host ceiling`);
-                }
-                const maxInputBytes = call.session.maxInputBytes === undefined ? LIMITS.maxInputBytes : call.session.maxInputBytes;
-                if (maxInputBytes !== null && blob.size > maxInputBytes) {
-                    return fail(call, HOST_ERR_TOO_LARGE, `Input ${sourceIndex} is too large to combine safely: ${blob.size} bytes`);
-                }
-                const handle = call.nextHandle;
-                call.nextHandle += 1;
-                call.handles.set(handle, blob);
-                return handle;
-            },
-
-            evb_host_input_len(handle: number): number {
-                const blob = active?.handles.get(handle);
-                return blob === undefined ? -1 : blob.size;
-            },
-
-            evb_host_input_read(handle: number, offset: number, pointer: number, length: number): number {
-                const call = active;
-                if (!call) {
-                    return HOST_ERR_INVALID_REQUEST;
-                }
-                if (isCancelled(call)) {
-                    return fail(call, HOST_ERR_CANCELLED, 'PDF image combine was cancelled');
-                }
-                const blob = call.handles.get(handle);
-                if (blob === undefined) {
-                    return fail(call, HOST_ERR_INVALID_REQUEST, `Invalid host input handle: ${handle}`);
-                }
-                const requested = length >>> 0;
-                if (!isValidRange(offset, requested)) {
-                    return fail(call, HOST_ERR_INVALID_REQUEST, `Invalid host input read range: offset=${offset}, len=${requested}`);
-                }
-                // A short read is a read: the engine asks again for the rest.
-                const count = Math.min(requested, Math.max(0, blob.size - offset), MAX_INPUT_READ_BYTES);
-                if (count === 0) {
-                    return 0;
-                }
-                try {
-                    const destination = getCheckedWasmMemoryView(memory(), pointer, count, 'evb_host_input_read');
-                    // Blobs are immutable snapshots. Reopening one within this call can reuse its blocks.
-                    const cache = call.readCache;
-                    for (let copied = 0; copied < count;) {
-                        const at = offset + copied;
-                        const withinBlock = at % INPUT_READ_BLOCK_BYTES;
-                        const blockOffset = at - withinBlock;
-                        const index = cache.findIndex((block) => block.blob === blob && block.offset === blockOffset);
-                        let block: IInputReadBlock;
-                        if (index >= 0) {
-                            block = cache.splice(index, 1)[0]!;
-                        } else {
-                            if (cache.length === INPUT_READ_CACHE_BLOCKS) {
-                                cache.pop();
-                            }
-                            const size = Math.min(INPUT_READ_BLOCK_BYTES, blob.size - blockOffset);
-                            const bytes = call.session.reader.readAsArrayBuffer(blob.slice(blockOffset, blockOffset + size));
-                            if (bytes.byteLength !== size) {
-                                return fail(
-                                    call,
-                                    HOST_ERR_IO,
-                                    `Input ${handle} ended at ${blockOffset + bytes.byteLength} bytes, not ${blob.size}`,
-                                );
-                            }
-                            block = {blob, offset: blockOffset, bytes: new Uint8Array(bytes)};
-                        }
-                        cache.unshift(block);
-                        const take = Math.min(count - copied, block.bytes.byteLength - withinBlock);
-                        destination.set(block.bytes.subarray(withinBlock, withinBlock + take), copied);
-                        copied += take;
-                    }
-                    return count;
-                } catch (error) {
-                    return fail(call, HOST_ERR_IO, `Reading input ${handle} failed: ${getErrorMessage(error)}`);
-                }
-            },
-
-            evb_host_input_close(handle: number): number {
-                active?.handles.delete(handle);
-                return 0;
-            },
-
-            evb_host_sink_write(offset: number, pointer: number, length: number): number {
-                const call = active;
-                const sink = call?.session.sink;
-                if (!call || !sink) {
-                    return HOST_ERR_INVALID_REQUEST;
-                }
-                if (isCancelled(call)) {
-                    return fail(call, HOST_ERR_CANCELLED, 'PDF image combine was cancelled');
-                }
-                const count = length >>> 0;
-                if (!isValidRange(offset, count)) {
-                    return fail(call, HOST_ERR_TOO_LARGE, `Invalid host sink write range: offset=${offset}, len=${count}`);
-                }
-                if (call.sinkError !== null) {
-                    return fail(call, HOST_ERR_IO, `Writing the combined PDF already failed: ${getErrorMessage(call.sinkError)}`);
-                }
-                if (count === 0) {
-                    return 0;
-                }
-                try {
-                    writeSink(sink, getCheckedWasmMemoryView(memory(), pointer, count, 'evb_host_sink_write'), offset);
-                    return 0;
-                } catch (error) {
-                    return sinkFailure(call, error, 'Writing the combined PDF');
-                }
-            },
-
-            evb_host_sink_zero_fill(offset: number, length: number): number {
-                const call = active;
-                const sink = call?.session.sink;
-                if (!call || !sink) {
-                    return HOST_ERR_INVALID_REQUEST;
-                }
-                if (isCancelled(call)) {
-                    return fail(call, HOST_ERR_CANCELLED, 'PDF image combine was cancelled');
-                }
-                if (!isValidRange(offset, length)) {
-                    return fail(
-                        call,
-                        HOST_ERR_TOO_LARGE,
-                        `Host sink zero fill exceeds the safe integer range: offset=${offset}, len=${length}`,
-                    );
-                }
-                if (call.sinkError !== null) {
-                    return fail(call, HOST_ERR_IO, `Writing the combined PDF already failed: ${getErrorMessage(call.sinkError)}`);
-                }
-                if (length === 0) {
-                    return 0;
-                }
-                try {
-                    const end = offset + length;
-                    const size = sink.getSize();
-                    // The store extends a file with zeros without writing them; zeros inside it are written.
-                    if (end > size) {
-                        sink.truncate(end);
-                        if (sink.getSize() !== end) {
-                            throw storageFullError(`the file grew to ${sink.getSize()} of ${end} bytes`);
-                        }
-                    }
-                    const zeros = new Uint8Array(Math.min(ZERO_FILL_CHUNK_BYTES, Math.max(0, Math.min(size, end) - offset)));
-                    for (let at = offset; at < Math.min(size, end); at += zeros.byteLength) {
-                        writeSink(sink, zeros.subarray(0, Math.min(zeros.byteLength, Math.min(size, end) - at)), at);
-                    }
-                    return 0;
-                } catch (error) {
-                    return sinkFailure(call, error, 'Extending the combined PDF');
-                }
-            },
-
-            evb_host_progress(processed: number, total: number): number {
-                const call = active;
-                if (!call) {
-                    return HOST_ERR_INVALID_REQUEST;
-                }
-                if (isCancelled(call)) {
-                    return fail(call, HOST_ERR_CANCELLED, 'PDF image combine was cancelled');
-                }
-                // The engine passes u32 counts, which arrive signed.
-                const done = processed >>> 0;
-                const of = total >>> 0;
-                if (done !== PDF_IMAGE_COMBINE_HOST_PROGRESS_POLL && of > 0) {
-                    call.session.onProgress?.(Math.min(done, of), of);
-                }
-                return 0;
-            },
-
-            evb_host_last_error(pointer: number, maxLength: number): number {
-                const call = active;
-                const capacity = maxLength >>> 0;
-                if (!call || capacity === 0 || call.lastError.length === 0) {
-                    return 0;
-                }
-                const encoded = textEncoder.encode(call.lastError).subarray(0, capacity);
-                getCheckedWasmMemoryView(memory(), pointer, encoded.byteLength, 'evb_host_last_error').set(encoded);
-                return encoded.byteLength;
-            },
+            }
+            const zeros = new Uint8Array(Math.min(ZERO_FILL_CHUNK_BYTES, Math.max(0, Math.min(size, end) - offset)));
+            for (let at = offset; at < Math.min(size, end); at += zeros.byteLength) {
+                write(zeros.subarray(0, Math.min(zeros.byteLength, Math.min(size, end) - at)), at);
+            }
         },
     };
 }
+
+const host = createImageCombineHostBinder();
+
+/** The engine's `evb_host` imports, bound to whichever call `callImageCombineHost` runs. */
+export const imageCombineHostImports = host.imports;
 
 const imageCombineHostWasm = createNativeWasmToolLoader({
     path: PDF_IMAGE_COMBINE_HOST_WASM_PATH,
@@ -321,7 +161,7 @@ const imageCombineHostWasm = createNativeWasmToolLoader({
     label: 'browser file-backed image combine',
     maxRequestBytes: MAX_REQUEST_BYTES,
     maxOutputBytes: MAX_RESPONSE_BYTES,
-    imports: createImageCombineHostImports,
+    imports: () => host.imports,
     abiVersion: {export: 'evb_pdf_image_combine_host_abi_version', version: PDF_IMAGE_COMBINE_HOST_ABI_VERSION},
     trapErrorCode: 'too-large',
 });
@@ -348,28 +188,18 @@ export function callImageCombineHost(
     request: HostCombineRequest,
     session: IImageCombineHostSession,
 ): TImageCombineHostCallResult {
-    if (active !== null) {
-        throw new Error('The file-backed image combine engine is already running a call');
-    }
-    const call: IActiveCall = {
-        session,
-        handles: new Map(),
-        readCache: [],
-        nextHandle: 1,
-        lastError: '',
-        sinkError: null,
-    };
-    active = call;
-    let result;
-    try {
-        result = imageCombineHostWasm.callLoaded(tool, new TextEncoder().encode(JSON.stringify(request)), undefined, memoryObservation);
-    } finally {
-        active = null;
-        call.handles.clear();
-        call.readCache.length = 0;
-    }
-    if (call.sinkError !== null) {
-        return {status: 'sink-failed', error: call.sinkError};
+    const {value: result, sinkFailure} = host.run(
+        tool.memory,
+        {
+            inputs: blobHostInputs(session),
+            sink: session.sink && storeHostSink(session.sink),
+            isCancelled: session.isCancelled,
+            onProgress: session.onProgress,
+        },
+        () => imageCombineHostWasm.callLoaded(tool, new TextEncoder().encode(JSON.stringify(request)), undefined, memoryObservation),
+    );
+    if (sinkFailure) {
+        return {status: 'sink-failed', error: sinkFailure.error};
     }
     return result.status === 'succeeded' ? {status: 'succeeded', output: result.output} : result;
 }

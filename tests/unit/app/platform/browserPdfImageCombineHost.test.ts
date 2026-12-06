@@ -189,7 +189,7 @@ describe('browser evb_host imports', () => {
         const module = await import('@app/platform/browser-api/browserPdfImageCombineHost');
         // Room for one bounded 8 MiB read at 64 KiB.
         const memory = new WebAssembly.Memory({initial: 160});
-        const host = module.createImageCombineHostImports(() => memory).evb_host as THost;
+        const host = module.imageCombineHostImports.evb_host;
         const RESULT = 3 * 65536;
         let outputLength = 0;
         let errorLength = 0;
@@ -254,7 +254,7 @@ describe('browser evb_host imports', () => {
         await runScripted({sources: [source], reader: {readAsArrayBuffer}}, (host, memory) => {
             const handle = host.evb_host_input_open(0);
             expect(host.evb_host_input_read(handle, 0, 1024, 2)).toBe(io);
-            expect(lastError(host, memory)).toBe('Input 1 ended at 1 bytes, not 2');
+            expect(lastError(host, memory)).toBe('Input 0 ended at 1 bytes, not 2');
             expect(host.evb_host_input_read(handle, 0, 1024, 2)).toBe(2);
             expect([...new Uint8Array(memory.buffer, 1024, 2)]).toEqual([41, 42]);
             return {code: 0, output: new TextEncoder().encode('{}')};
