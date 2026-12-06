@@ -1941,7 +1941,9 @@ export async function runScanCleanupEngineCall(
     if (wasmPath === null) {
         throw new ScanCleanupEngineError('ENGINE_UNAVAILABLE', 'Scan-cleanup WASM engine module is unavailable');
     }
-    const wasmSha256 = readExpectedDesktopWasmSha256(wasmRole);
+    const wasmSha256 = readExpectedDesktopWasmSha256(wasmRole, {
+        stagedArtifactId: isPackagedElectronRuntime(moduleDir) ? undefined : wasmRole,
+    });
     let singleWorkerPath: string | null = null;
     let threadsControllerWorkerPath: string | null = null;
     let threadWorkerPath: string | null = null;

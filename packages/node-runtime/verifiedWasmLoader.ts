@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto';
 import {readFileSync, statSync, type BigIntStats} from 'node:fs';
 import {readFile, stat} from 'node:fs/promises';
 import {resolve, sep} from 'node:path';
+import {readWasmStageRecords} from './wasmStageRecords.mjs';
 
 export type TDesktopWasmRole =
     'page-ops' | 'qpdf' | 'search' | 'djvu' | 'ocr' | 'scan-cleanup' | 'scan-cleanup-threads' | 'pdf-image-combine-host';
@@ -21,9 +22,15 @@ export function isWasmIntegrityError(error: unknown): error is WasmIntegrityErro
     return error instanceof WasmIntegrityError || (error instanceof Error && Reflect.get(error, 'code') === 'wasm-integrity');
 }
 
-export function readExpectedDesktopWasmSha256(role: TDesktopWasmRole, explicit?: string) {
+export function readExpectedDesktopWasmSha256(
+    role: TDesktopWasmRole,
+    {explicit, stagedArtifactId}: {explicit?: string | undefined; stagedArtifactId?: string | undefined} = {},
+) {
     const manifest = typeof __EVB_DESKTOP_WASM_SHA256__ === 'undefined' ? undefined : __EVB_DESKTOP_WASM_SHA256__;
-    const expected = manifest === undefined ? explicit : manifest[role];
+    let expected = manifest === undefined ? explicit : manifest[role];
+    if (expected === undefined && manifest === undefined && stagedArtifactId !== undefined) {
+        expected = readWasmStageRecords(resolve(import.meta.dirname, '../..'))[stagedArtifactId]?.sha256;
+    }
     if (typeof expected !== 'string' || !/^[0-9a-f]{64}$/u.test(expected)) {
         throw new WasmIntegrityError(role, 'missing or invalid expected SHA-256');
     }
@@ -87,7 +94,7 @@ function verifyDigest(role: TDesktopWasmRole, bytes: Buffer, expected: string) {
 }
 
 export function readVerifiedWasmBytesSync({role, filePath, expectedSha256, expectedFileIdentity}: IVerifiedWasmLoadOptions) {
-    const sha256 = readExpectedDesktopWasmSha256(role, expectedSha256);
+    const sha256 = readExpectedDesktopWasmSha256(role, {explicit: expectedSha256});
     const identity = readWasmFileIdentitySync(filePath);
     assertFileIdentity(role, identity, expectedFileIdentity);
     const bytes = readFileSync(filePath);
@@ -117,7 +124,7 @@ export async function loadVerifiedWasmModule({
     expectedFileIdentity,
     cache = true,
 }: IVerifiedWasmLoadOptions) {
-    const sha256 = readExpectedDesktopWasmSha256(role, expectedSha256);
+    const sha256 = readExpectedDesktopWasmSha256(role, {explicit: expectedSha256});
     const path = resolve(filePath);
     const identity = await readWasmFileIdentity(path);
     assertFileIdentity(role, identity, expectedFileIdentity);

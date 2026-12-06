@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
-import {readWasmStageRecords} from './wasmStageRecords.mjs';
+import {readWasmStageRecords} from '../packages/node-runtime/wasmStageRecords.mjs';
 import {PREBUILT_WASM_FILES, WASM_ARTIFACTS} from './wasm-artifacts.mjs';
 
 /** @type {Record<import('../packages/node-runtime/verifiedWasmLoader.ts').TDesktopWasmRole, [string, string?]>} */

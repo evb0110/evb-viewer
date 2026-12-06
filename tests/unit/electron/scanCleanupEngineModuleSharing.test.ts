@@ -194,6 +194,7 @@ describe('scan-cleanup verified module sharing (PW-01b)', () => {
     });
 
     afterEach(async () => {
+        vi.unstubAllGlobals();
         compileSpy.mockRestore();
         setScanCleanupEngineWorkerFactoryForTests(null);
         setScanCleanupEngineThreadsWorkerFactoriesForTests(null);
@@ -204,6 +205,35 @@ describe('scan-cleanup verified module sharing (PW-01b)', () => {
         await shutdownScanCleanupEngineClient();
         expect(getScanCleanupEngineStatsForTests().liveWorkers).toBe(0);
         await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, {recursive: true, force: true})));
+    });
+
+    it('uses the staged pin only without an embedded manifest and rejects changed WASM bytes', async () => {
+        const dir = await makeTempDir();
+        const {singlePath, inputPath} = await stageCopies(dir);
+        await withBrokerRun((brokerRun) =>
+            withScanCleanupEngineSession(brokerRun, async (sessionBrokerRun) => {
+                for (const manifest of [{}, {'scan-cleanup': 'invalid'}]) {
+                    vi.stubGlobal('__EVB_DESKTOP_WASM_SHA256__', manifest);
+                    await expect(singleCall(sessionBrokerRun, inputPath, join(dir, 'blocked.pnm'))).rejects.toMatchObject({
+                        code: 'wasm-integrity',
+                        message: 'WASM integrity check failed for scan-cleanup: missing or invalid expected SHA-256',
+                    });
+                }
+
+                vi.stubGlobal('__EVB_DESKTOP_WASM_SHA256__', undefined);
+                const outputPath = join(dir, 'healthy.pnm');
+                await singleCall(sessionBrokerRun, inputPath, outputPath);
+                expect(existsSync(outputPath)).toBe(true);
+
+                await writeFile(singlePath, appendInertCustomSection(await readFile(singlePath)));
+                const tamperedOutputPath = join(dir, 'tampered.pnm');
+                await expect(singleCall(sessionBrokerRun, inputPath, tamperedOutputPath)).rejects.toMatchObject({
+                    code: 'wasm-integrity',
+                    message: 'WASM integrity check failed for scan-cleanup: SHA-256 mismatch',
+                });
+                expect(existsSync(tamperedOutputPath)).toBe(false);
+            }),
+        );
     });
 
     it('verifies and compiles each variant once across concurrent and repeated worker spawns without cross-variant reuse', async () => {
