@@ -1,4 +1,4 @@
-import packageJson from '@root-package';
+import {version as applicationVersion} from '@root-package';
 import type {IHostBugReportWriteResult} from '@contracts/hostPlatformFeature';
 import {BrowserLogger} from '@app/utils/browserLogger';
 import {captureViewerBugReport} from '@app/modules/viewer-invariants/captureViewerBugReport';
@@ -132,7 +132,7 @@ export function installViewerInvariantMonitor(options: IViewerInvariantMonitorOp
 
     async function captureBugReport() {
         try {
-            const result = await captureViewerBugReport(packageJson.version);
+            const result = await captureViewerBugReport(applicationVersion);
             options.announceBugReport?.(result);
         } catch (error) {
             BrowserLogger.warn('viewer-invariants', 'Bug report capture failed', {error});
