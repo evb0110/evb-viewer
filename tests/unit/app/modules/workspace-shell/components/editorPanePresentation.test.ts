@@ -127,8 +127,6 @@ async function mountEditorPane({
                         documentSessionsByTabId,
                         zenMode,
                         zenActiveTabId,
-                        isFullscreen: false,
-                        fullscreenSupported: false,
                         isWorkspaceLayoutResizing: false,
                     });
             },

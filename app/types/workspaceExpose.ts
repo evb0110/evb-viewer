@@ -13,7 +13,8 @@ import type {IAnnotationCommentSummary, IAnnotationInventoryCompleteness, TAnnot
 import type {IAnnotationNoteWindowViewModel} from '@app/types/annotationNoteWindow';
 import type {IWorkspaceDocumentRecoveryPort} from '@app/types/workspaceDocumentRecovery';
 import type {TFitMode, TPdfViewRotation, TPdfViewMode, TZoomMode} from '@contracts/shared';
-import type {IDocumentNavigationTicket, TDocumentSidebarTab} from '@app/modules/document-viewer/public';
+import type {IDocumentNavigationTicket, TDocumentPageLabelLookup, TDocumentSidebarTab} from '@app/modules/document-viewer/public';
+import type {TOcrPopupPresenter} from '@app/modules/ocr-panel/public/runtime';
 import type {IPdfSemanticAnchor, IScrollToPageOptions} from '@app/modules/pdf-viewer/public';
 import type {TDocumentOpenOutcome} from '@app/types/documentOpenOutcome';
 import type {IDocumentOperationOwnership} from '@app/types/documentOperationKind';
@@ -241,6 +242,38 @@ export interface IWorkspaceAutomationStateSnapshot {
 }
 
 /** The command and state surface a mounted DocumentWorkspace publishes to its tab controller. */
+/** The reader toolbar's presentation that its snapshot does not carry. */
+export interface IReaderToolbarState {
+    snapshot: IWorkspaceToolbarSnapshot;
+    hasPdf: boolean;
+    isOpeningDocument: boolean;
+    canToggleSidebar?: boolean;
+    documentBusy?: boolean;
+    controlsDisabled?: boolean;
+    pageDropdownTotalPages?: number;
+    pageLabels?: TDocumentPageLabelLookup;
+    navigationTicket?: IDocumentNavigationTicket | null;
+    physicalPage?: number;
+    ocr?: TOcrPopupPresenter;
+    ocrWorkingCopyPath: TDocumentRef | null;
+    ocrExternalError?: string | null;
+    ocrIsExportingDocx?: boolean;
+    ocrPopupOpen: boolean;
+    zoomDropdownOpen: boolean;
+    pageDropdownOpen: boolean;
+}
+
+/**
+ * What a reader lends the window's one reader toolbar: its presentation and
+ * the handlers for the toolbar's events. The window keeps the toolbar mounted
+ * and rebinds it when another view becomes active.
+ */
+export interface IReaderToolbarBinding {
+    /** Reactive: a computed that reads it tracks the reader's state. */
+    readState(): IReaderToolbarState;
+    readonly listeners: Readonly<Record<string, (...args: never[]) => void>>;
+}
+
 export interface IWorkspaceExpose extends IWorkspaceDocumentRecoveryPort {
     hasPdf: {value: boolean} | boolean;
     handleSave: () => Promise<boolean>;
@@ -316,6 +349,8 @@ export interface IWorkspaceExpose extends IWorkspaceDocumentRecoveryPort {
     ) => Promise<TDocumentOpenOutcome>;
     closeAllDropdowns: () => void;
     getToolbarSnapshot: () => IWorkspaceToolbarSnapshot;
+    /** What this reader lends the window's one reader toolbar while it is the active view. */
+    readerToolbar: IReaderToolbarBinding;
     getOpenFailure: () => IWorkspaceOpenFailure | null;
     waitForDocumentOpenSettled: () => Promise<void>;
     runAgentAction: (
