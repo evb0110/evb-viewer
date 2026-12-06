@@ -131,6 +131,25 @@ describe('PdfAnnotationEditorLayer pointer capture and draft events', () => {
                 surface.beginTextEditing(entity.identity.id);
             }
         }
+        // Animation frames run only when the test calls `runFrame`.
+        const frames = new Map<number, FrameRequestCallback>();
+        let lastFrame = 0;
+        const requestFrame = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
+            lastFrame += 1;
+            frames.set(lastFrame, callback);
+            return lastFrame;
+        });
+        const cancelFrame = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation((handle) => {
+            frames.delete(handle);
+        });
+        async function runFrame() {
+            const callbacks = [...frames.values()];
+            frames.clear();
+            for (const callback of callbacks) {
+                callback(performance.now());
+            }
+            await nextTick();
+        }
         const host = document.createElement('div');
         document.body.append(host);
         const app = createApp({
@@ -144,6 +163,8 @@ describe('PdfAnnotationEditorLayer pointer capture and draft events', () => {
             app.unmount();
             scope.stop();
             host.remove();
+            requestFrame.mockRestore();
+            cancelFrame.mockRestore();
         });
         await nextTick();
         await nextTick();
@@ -227,7 +248,7 @@ describe('PdfAnnotationEditorLayer pointer capture and draft events', () => {
         const originalRect = entityRect(original);
         const commitGesture = vi.spyOn(surface, 'commitGesture');
         layer.dispatchEvent(pointer('pointermove'));
-        await nextTick();
+        await runFrame();
         const preview = rect(kind === 'create' ? '.pdf-annotation-editor-text-box-preview' : undefined)!;
         expect(preview).not.toBeNull();
         if (original) {
@@ -257,6 +278,8 @@ describe('PdfAnnotationEditorLayer pointer capture and draft events', () => {
             preview,
             commitGesture,
             finishAfterCaptureLoss,
+            frames,
+            runFrame,
         };
     }
 
@@ -343,6 +366,80 @@ describe('PdfAnnotationEditorLayer pointer capture and draft events', () => {
         expect(gesture.surface.getEntitiesForPage(0)[0]).toEqual(gesture.original);
         expect(gesture.rect()).toEqual(gesture.originalRect);
         expect(gesture.commitGesture).not.toHaveBeenCalled();
+    });
+
+    function inkPreviewPoints(layer: HTMLElement) {
+        return layer.querySelector('[data-annotation-visual] polyline')?.getAttribute('points') ?? null;
+    }
+
+    function formatInkPoints(points: ReadonlyArray<{x: number; y: number}>) {
+        return points.map((point) => `${point.x},${point.y}`).join(' ');
+    }
+
+    function inkBurst(from: number, count: number) {
+        return Array.from({length: count}, (_, index) => ({
+            x: 600 + 3 * (from + index + 1),
+            y: 350 + 2 * (from + index + 1),
+        }));
+    }
+
+    it.each(['pointerup', 'lostpointercapture'] as const)(
+        'previews a freehand burst once per frame and commits every sample through %s',
+        async (release) => {
+            const gesture = await startCapturedGesture('draw');
+            const firstFrame = inkPreviewPoints(gesture.layer)!;
+            expect(firstFrame.split(' ')).toHaveLength(2);
+
+            for (const point of inkBurst(0, 24)) {
+                gesture.layer.dispatchEvent(gesture.pointer('pointermove', point));
+            }
+            await nextTick();
+            expect(inkPreviewPoints(gesture.layer)).toBe(firstFrame);
+            expect(gesture.frames.size).toBe(1);
+
+            await gesture.runFrame();
+            const framed = inkPreviewPoints(gesture.layer)!;
+            expect(framed.split(' ')).toHaveLength(26);
+            expect(framed.startsWith(`${firstFrame} `)).toBe(true);
+
+            for (const point of inkBurst(24, 10)) {
+                gesture.layer.dispatchEvent(gesture.pointer('pointermove', point));
+            }
+            gesture.layer.dispatchEvent(
+                gesture.pointer(release, {
+                    x: 700,
+                    y: 420,
+                }),
+            );
+            await vi.waitFor(() => expect(gesture.surface.getEntitiesForPage(0)).toHaveLength(1));
+
+            expect(gesture.frames.size).toBe(0);
+            const created = gesture.surface.getEntitiesForPage(0)[0]!;
+            const committed = created.kind === 'shape' ? (created.points ?? []) : [];
+            expect(committed).toHaveLength(26 + 10 + 1);
+            expect(formatInkPoints(committed).startsWith(`${framed} `)).toBe(true);
+            expect(committed.at(-1)).toEqual({
+                x: 0.7,
+                y: 0.42,
+            });
+            await nextTick();
+            expect(inkPreviewPoints(gesture.layer)).toBe(formatInkPoints(committed));
+        },
+    );
+
+    it('drops a freehand stroke and its pending frame on pointercancel', async () => {
+        const gesture = await startCapturedGesture('draw');
+        for (const point of inkBurst(0, 12)) {
+            gesture.layer.dispatchEvent(gesture.pointer('pointermove', point));
+        }
+        expect(gesture.frames.size).toBe(1);
+
+        gesture.layer.dispatchEvent(gesture.pointer('pointercancel'));
+        await gesture.runFrame();
+
+        expect(gesture.frames.size).toBe(0);
+        expect(inkPreviewPoints(gesture.layer)).toBeNull();
+        expect(gesture.surface.getEntitiesForPage(0)).toEqual([]);
     });
 
     it('commits an existing inline text draft with measured height and its manual width through the viewer save hook', async () => {
