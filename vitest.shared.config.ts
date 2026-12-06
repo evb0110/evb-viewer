@@ -1,6 +1,5 @@
 import type {TestProjectConfiguration} from 'vitest/config';
 import type {Reporter, TestCase, TestModule} from 'vitest/node';
-import {fileURLToPath} from 'node:url';
 import AutoImport from 'unplugin-auto-import/vite';
 import Vue from '@vitejs/plugin-vue';
 import {vitestResolveAlias} from './scripts/vitestResolveAlias.ts';
@@ -25,14 +24,6 @@ export default class BrowserIntegrationProgressReporter implements Reporter {
 }
 
 const vitestResolveConfig = {alias: vitestResolveAlias};
-
-// Mirrors `css.preprocessorOptions.scss.additionalData` in `nuxt.config.ts`, with
-// the `~` alias spelled out, so a component's `<style lang="scss">` block compiles
-// under Vitest exactly as it does in the app build. Sass reads the path out of a
-// quoted string, where a Windows separator would be an escape, so keep it posix.
-const scssPreprocessorOptions = {
-    additionalData: `@use "${fileURLToPath(new URL('app/assets/css/transitions', import.meta.url)).replaceAll('\\', '/')}" as *;\n`,
-};
 
 const desktopWasmPinsSetup = 'tests/setupDesktopWasmPins.ts';
 const unitTestSetupFiles = ['tests/setup.ts', desktopWasmPinsSetup];
@@ -69,7 +60,6 @@ function createUnitTestProject(
     {
         autoImport = false,
         vueComponents = false,
-        processCss = false,
         exclude = [],
         setupFiles,
         // Policy specs run process-changing CLI checks in child processes.
@@ -79,7 +69,6 @@ function createUnitTestProject(
     }: {
         autoImport?: boolean;
         vueComponents?: boolean;
-        processCss?: boolean;
         exclude?: string[];
         setupFiles?: string[];
         isolate?: boolean;
@@ -93,7 +82,6 @@ function createUnitTestProject(
     return {
         plugins: [...(vueComponents ? [Vue()] : []), ...(autoImport ? [createUnitAutoImportPlugin()] : [])],
         resolve: vitestResolveConfig,
-        ...(processCss ? {css: {preprocessorOptions: {scss: scssPreprocessorOptions}}} : {}),
         test: {
             name,
             include,
@@ -120,7 +108,6 @@ function createUnitTestProject(
                       globalSetup: ['scripts/run-browser-integration.mjs'],
                   }
                 : {}),
-            ...(processCss ? {css: true} : {}),
             ...(sourceRunImageCombine ? {globalSetup: ['tests/helpers/stageImageCombineWorkers.ts']} : {}),
             setupFiles: [
                 ...(setupFiles ?? unitTestSetupFiles),
@@ -204,14 +191,8 @@ export const vitestProjects = [
         maxWorkers: 1,
     }),
     createUnitTestProject(vitestProjectNames.browserIntegration, browserIntegrationTestFiles, {
-        // Browser-integration specs mount real SFCs in a DOM environment and
-        // hand the component's own rendered markup and its own compiled
-        // styles to Chromium, so this project needs the app unit project's
-        // Vue/auto-import/setup pipeline plus real CSS compilation.
-        autoImport: true,
-        vueComponents: true,
-        processCss: true,
-        setupFiles: appUnitTestSetupFiles,
+        // Nuxt builds the app served to browsers. Vitest only loads the Node-side specs.
+        setupFiles: unitTestSetupFiles,
     }),
     createUnitTestProject(vitestProjectNames.unitApp, ['tests/unit/app/**/*.test.ts'], {
         autoImport: true,

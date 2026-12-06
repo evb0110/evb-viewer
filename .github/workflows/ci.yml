@@ -92,6 +92,7 @@ jobs:
       browser_specs: ${{ steps.classify.outputs.browser_specs }}
       changed_electron_tests: ${{ steps.classify.outputs.changed_electron_tests }}
       changed_browser_tests: ${{ steps.classify.outputs.changed_browser_tests }}
+      burn_in_landing: ${{ steps.classify.outputs.burn_in_landing }}
       rust_crates: ${{ steps.classify.outputs.rust_crates }}
       rust_catastrophe: ${{ steps.classify.outputs.rust_catastrophe }}
 
@@ -575,20 +576,19 @@ jobs:
         run: pnpm exec vitest run --project native-integration tests/integration/native/windowsAtomicPdfReplacement.test.ts
 
   browser_integration:
-    name: Browser Integration (${{ matrix.shard }}/6)
+    name: Browser Integration (${{ matrix.shard }}/4)
     if: ${{ contains(fromJSON(needs.changed_areas.outputs.selected), 'browser_integration') }}
     needs: [changed_areas, build_wasm]
     runs-on: ubuntu-26.04
     # Reuse build_wasm's artifact instead of waiting on unit or compiling WASM
-    # in every shard. Heavy browser specs contend on the shared Chromium server
-    # and four-CPU runner under maxWorkers=2, so run files one at a time across
-    # six shards to save two runners while keeping every shard well inside limit.
+    # in every shard. Run files one at a time per Chromium server and balance
+    # the four shards by measured spec duration.
     # Allow time for the normal shard and an admission burn-in pass.
     timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6]
+        shard: [1, 2, 3, 4]
 
     steps:
       - name: Checkout
@@ -620,15 +620,18 @@ jobs:
 
       - name: Browser integration tests
         timeout-minutes: 12
+        env:
+          EVB_BROWSER_INTEGRATION_SPECS: ${{ needs.changed_areas.outputs.browser_specs }}
+          EVB_BROWSER_INTEGRATION_SHARD: ${{ matrix.shard }}
         # Vitest reports the other store-port engines as not selected. Their
         # acceptance cases run with their installed engines in CI Nightly.
         run: >-
-          pnpm run test:integration:browser --shard=${{ matrix.shard }}/6 --maxWorkers=1
+          pnpm run test:integration:browser --maxWorkers=1
           --testNamePattern '^(?!.*browser store port on the origin private file system.*(?:firefox|webkit)).*$'
 
-      - name: Admission burn-in (one extra pass on each of the first four shards)
+      - name: Admission burn-in (one extra pass per shard)
         if: >-
-          ${{ matrix.shard <= 4 && github.event_name == 'pull_request' && !github.event.pull_request.draft
+          ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft
           && contains(github.event.pull_request.labels.*.name, 'land')
           && needs.changed_areas.outputs.changed_browser_tests != '[]' }}
         timeout-minutes: 20
@@ -711,6 +714,12 @@ jobs:
         run: pnpm --dir landing run build
 
       - name: Landing browser entry test
+        env:
+          EVB_BROWSER_INTEGRATION_SKIP_APP_SERVER: '1'
+        run: pnpm exec vitest run --project browser-integration tests/integration/browser/landingBrowserEntry.test.ts
+
+      - name: Landing browser entry admission burn-in
+        if: ${{ needs.changed_areas.outputs.burn_in_landing == 'true' }}
         env:
           EVB_BROWSER_INTEGRATION_SKIP_APP_SERVER: '1'
         run: pnpm exec vitest run --project browser-integration tests/integration/browser/landingBrowserEntry.test.ts

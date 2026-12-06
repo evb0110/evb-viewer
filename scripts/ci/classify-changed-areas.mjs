@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 
-import {appendFileSync, globSync, readFileSync, statSync} from 'node:fs';
+import {appendFileSync, readFileSync, statSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
 import path from 'node:path';
 import process from 'node:process';
 import {fileURLToPath} from 'node:url';
 import {listRequiredElectronE2ELanes} from '../electron-e2e-lanes.mjs';
+import {BROWSER_SPECS_PATTERN, LANDING_BROWSER_ENTRY_TEST, listBrowserSpecs} from '../lib/browser-integration-shards.mjs';
 
 const diffNameOnlyArguments = ['--no-renames', '--name-only', '--diff-filter=ACDMRT', '-z'];
 
@@ -42,8 +43,6 @@ const WASM_CONSUMERS = Object.freeze([
 ]);
 
 const DOCS_PATTERNS = Object.freeze(['docs/**', '**/*.md']);
-
-const LANDING_BROWSER_ENTRY_TEST = 'tests/integration/browser/landingBrowserEntry.test.ts';
 
 const LANDING_PATTERNS = Object.freeze([
     'landing/**',
@@ -155,7 +154,7 @@ const BUILD_AND_PACKAGING_PATTERNS = Object.freeze([
 
 const WASM_ARTIFACT_PATTERNS = Object.freeze(['public/wasm/**', 'resources/wasm/**']);
 
-const SCOPED_SCRIPT_BROWSER_PATTERNS = Object.freeze(['scripts/run-browser-integration.mjs']);
+const SCOPED_SCRIPT_BROWSER_PATTERNS = Object.freeze(['scripts/run-browser-integration.mjs', 'scripts/lib/browser-integration-shards.mjs']);
 
 const SCOPED_SCRIPT_ELECTRON_RUN_PATTERNS = Object.freeze([
     'scripts/electron-run/**',
@@ -230,17 +229,7 @@ const PRESENTATION_LEAVES = new Map([
     ],
 ]);
 
-const BROWSER_SPECS_PATTERN = 'tests/integration/browser/**/*.test.ts';
-const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
-
-function listBrowserSpecs() {
-    return globSync(BROWSER_SPECS_PATTERN, {cwd: REPO_ROOT})
-        .map(normalizePath)
-        .filter((file) => file !== LANDING_BROWSER_ENTRY_TEST && statSync(path.resolve(REPO_ROOT, file), {throwIfNoEntry: false})?.isFile())
-        .sort();
-}
-
-/** @typedef {{changed_electron_tests: Record<string, string[]>, changed_browser_tests: string[]}} IChangedRealAppTests */
+/** @typedef {{changed_electron_tests: Record<string, string[]>, changed_browser_tests: string[], burn_in_landing: boolean}} IChangedRealAppTests */
 /** @typedef {{rust_crates: string[], rust_catastrophe: boolean}} IRustTestSelection */
 /** @typedef {IChangedRealAppTests & IRustTestSelection & {browser_specs: string[], docsOnly: boolean, lanes: string[], selected: string[], verifiedTree: boolean}} IChangedAreaSelection */
 /** @typedef {{event?: string, fastGateOnly?: boolean, fileExists?: (file: string) => boolean, hasBurnInChanges?: (file: string) => boolean, lanes?: Array<{directory: string, name: string}>, readCargoWorkspace?: () => ICargoWorkspacePackage[], verifiedTree?: boolean}} IClassifyOptions */
@@ -442,7 +431,7 @@ export function classifyChangedFiles(files, options = {}) {
         options.verifiedTree !== true &&
         Boolean(normalizedFiles?.length && normalizedFiles.every((file) => matchesAny(file, DOCS_PATTERNS) && isDocsPath(file)));
     /** @type {IChangedRealAppTests} */
-    const changedTests = {changed_electron_tests: {}, changed_browser_tests: []};
+    const changedTests = {changed_electron_tests: {}, changed_browser_tests: [], burn_in_landing: false};
     if (docsOnly || (event === 'pull_request' && options.fastGateOnly === true)) {
         const selected = new Set(['lint']);
         if (includePublicationPolicy) {
@@ -522,6 +511,7 @@ export function classifyChangedFiles(files, options = {}) {
     const fileExists = options.fileExists ?? ((file) => statSync(file, {throwIfNoEntry: false})?.isFile() ?? false);
     // The job classifier keeps deletions. Burn-in runs surviving tests with added or changed code.
     if (event === 'pull_request') {
+        changedTests.burn_in_landing = normalizedFiles.some((file) => !isDocsPath(file) && matchesAny(file, LANDING_PATTERNS));
         const hasBurnInChanges = options.hasBurnInChanges ?? (() => true);
         for (const file of [...new Set(normalizedFiles)].sort()) {
             if (file.endsWith('.e2e.test.ts') && !file.startsWith('tests/e2e/electron/nightly/')) {
@@ -690,7 +680,10 @@ export function classifyChangedFiles(files, options = {}) {
         ...(event === 'pull_request' && selected.has('rust')
             ? selectRustTests(normalizedFiles, options.readCargoWorkspace ?? readCargoWorkspace)
             : fullRustTests),
-        browser_specs: allBrowserSpecsRequired ? listBrowserSpecs() : [...selectedBrowserSpecs].sort(),
+        browser_specs:
+            allBrowserSpecsRequired || (event !== 'pull_request' && selected.has('browser_integration'))
+                ? listBrowserSpecs()
+                : [...selectedBrowserSpecs].sort(),
         docsOnly,
         lanes: [...selectedLanes].sort(),
         selected: finalizeSelectedJobs(selected),
@@ -1168,6 +1161,7 @@ export function runChangedAreaClassifier({argv = process.argv.slice(2), outputFi
         `browser_specs=${JSON.stringify(selection.browser_specs)}`,
         `changed_electron_tests=${JSON.stringify(selection.changed_electron_tests)}`,
         `changed_browser_tests=${JSON.stringify(selection.changed_browser_tests)}`,
+        `burn_in_landing=${JSON.stringify(selection.burn_in_landing)}`,
         `rust_crates=${JSON.stringify(selection.rust_crates)}`,
         `rust_catastrophe=${JSON.stringify(selection.rust_catastrophe)}`,
     ];
