@@ -1,6 +1,7 @@
 import {writeFile} from 'node:fs/promises';
 import {createCanvas} from '@napi-rs/canvas';
 import {PDFDocument, PDFName, StandardFonts} from 'pdf-lib';
+import {extractTextWithPdfjs} from '@electron/features/search/pdfjsPageTexts';
 
 /**
  * Three pages matching scanned books that typeset vector folios or footnotes beside scans:
@@ -55,4 +56,25 @@ export async function writeHybridScannedFolioFixturePdf(filePath: string) {
 
     await writeFile(filePath, await doc.save());
     return filePath;
+}
+
+/**
+ * Counts, per page of an OCR result of {@link writeHybridScannedFolioFixturePdf},
+ * the native text kept, each scanned body recognized, and each painted folio
+ * and footnote. Every count is 1 when OCR kept the painted text exactly once.
+ */
+export async function readHybridScannedFolioWordCounts(pdfPath: string) {
+    const pages = await extractTextWithPdfjs(pdfPath);
+    const countWord = (index: number, word: string) => (pages[index]?.text ?? '').toLocaleLowerCase().split(word).length - 1;
+    return {
+        counts: {
+            nativePageKeptOnce: countWord(0, 'beacon'),
+            folioScanBodyRecognized: countWord(1, 'meadow'),
+            folioNumberNotDuplicated: countWord(1, '8'),
+            footnoteScanBodyRecognized: countWord(2, 'lantern'),
+            footnoteNumberNotDuplicated: countWord(2, '22'),
+            footnoteTextNotDuplicated: countWord(2, 'footnote'),
+        },
+        pages,
+    };
 }

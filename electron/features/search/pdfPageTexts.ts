@@ -3,6 +3,7 @@ import {mkdtemp, open, rm, stat, type FileHandle} from 'node:fs/promises';
 import {dirname, join} from 'path';
 import {range} from 'es-toolkit/math';
 import {getPdfPageCount} from '@electron/pdf/pdfPageCount';
+import {getBundledPdfjsSnapshot} from '@electron/pdf/pdfjsAssets';
 import {createPdfPageSizeStore, type IPdfPageSize, type IPdfPageSizeStore} from '@electron/pdf/pdfPageSizes';
 import {normalizeExtractedPageText} from '@pdf-core/pdfSearchAlgorithms';
 import {fileURLToPath} from 'url';
@@ -246,6 +247,7 @@ export function streamPdfjsPageTexts(
                 return;
             }
             const workerPath = resolvePdfTextWorkerPath();
+            const pdfjsAssetRoot = getBundledPdfjsSnapshot().assetRoot;
             const isPackaged = dirname(fileURLToPath(import.meta.url)).includes('app.asar');
             let emittedAny = false;
             let lastPageNumber = 0;
@@ -320,6 +322,7 @@ export function streamPdfjsPageTexts(
                                 workerPath,
                                 workerData: {
                                     pdfPath,
+                                    pdfjsAssetRoot,
                                     firstPage: sliceFirstPage,
                                     lastPage: sliceLastPage,
                                     visiblePageOnly,
@@ -433,6 +436,7 @@ export function streamPdfjsPageTexts(
                                                 : {}),
                                             ...(options.maxPageBytes === undefined ? {} : {maxPageBytes: options.maxPageBytes}),
                                             maxBatchBytes: workerMaxBatchBytes,
+                                            pdfjsAssetRoot,
                                         },
                                     );
                                     if (options.assertSource) {
@@ -1092,6 +1096,7 @@ export async function probePdfjsOcrPageBatches(input: {
     }
 
     const workerPath = input.workerPath ?? resolvePdfTextWorkerPath();
+    const pdfjsAssetRoot = getBundledPdfjsSnapshot().assetRoot;
     const failClosed = (firstPage: number, lastPage: number, reason: string) => {
         for (let pageNumber = firstPage; pageNumber <= lastPage; pageNumber += 1) {
             probeResults.set(pageNumber, {
@@ -1113,6 +1118,7 @@ export async function probePdfjsOcrPageBatches(input: {
                 workerData: {
                     op: 'probe-ocr-batch',
                     pdfPath: input.pdfPath,
+                    pdfjsAssetRoot,
                     firstPage: batch.firstPage,
                     lastPage: batch.lastPage,
                     maxOutputBytes: input.maxOutputBytes,

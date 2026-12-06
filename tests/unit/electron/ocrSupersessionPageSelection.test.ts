@@ -172,6 +172,7 @@ vi.mock('@electron/utils/workerTask', async (importOriginal) => {
             workerData: {
                 op?: string;
                 pdfPath: string;
+                pdfjsAssetRoot: string;
                 firstPage: number;
                 lastPage: number;
                 maxOutputBytes: number;
@@ -188,9 +189,14 @@ vi.mock('@electron/utils/workerTask', async (importOriginal) => {
             if (options.workerData.op !== 'probe-ocr-batch') {
                 throw new Error(`Unexpected worker op: ${String(options.workerData.op)}`);
             }
+            // The bundled worker cannot locate PDF.js on its own; main must pass the snapshot root.
+            if (typeof options.workerData.pdfjsAssetRoot !== 'string' || options.workerData.pdfjsAssetRoot.length === 0) {
+                throw new Error('PDF text worker payload has no pdfjsAssetRoot');
+            }
             const {probePdfjsOcrPageBatchInWorker} = await import('@electron/features/search/pdfjsPageTexts');
             const data = await probePdfjsOcrPageBatchInWorker({
                 pdfPath: options.workerData.pdfPath,
+                pdfjsAssetRoot: options.workerData.pdfjsAssetRoot,
                 firstPage: options.workerData.firstPage,
                 lastPage: options.workerData.lastPage,
                 maxOutputBytes: options.workerData.maxOutputBytes,

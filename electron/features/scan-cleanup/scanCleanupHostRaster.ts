@@ -16,8 +16,7 @@ import {hasNativeErrorCode, type TNativeErrorCode} from '@contracts/nativeErrors
 import {isErrnoException, isRecord} from '@contracts/runtimeGuards';
 import {SCAN_CLEANUP_MAX_BILEVEL_PIXELS, SCAN_CLEANUP_MAX_DIMENSION_PX} from '@contracts/scan-cleanup/inputLimits';
 import {normalizePdfPageRotation, normalizePdfUserUnit, resolvePdfRasterDimensions} from '@pdf-core/popplerPageGeometry';
-import {config} from '@electron/config';
-import {resolvePdfjsSnapshotFile, resolvePdfjsSnapshotInDir} from '@electron/pdf/pdfjsAssets';
+import {getBundledPdfjsSnapshot, type IPdfjsSnapshot} from '@electron/pdf/pdfjsAssets';
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/public';
 import {runDesktopPageOpsWasm, type TRunDesktopPageOps} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import {createPdfDerivedView, PdfDerivedViewError, type IPdfDerivedView} from '@electron/pdf/pdfDerivedView';
@@ -160,22 +159,6 @@ async function hashFilesDeterministically(filePaths: readonly string[]): Promise
     return digest;
 }
 
-function resolveDefaultPdfjsAssetsDir(): string | null {
-    const moduleDir = dirname(fileURLToPath(import.meta.url));
-    const candidates = [
-        join(config.renderer.staticRoot, 'pdf'),
-        join(moduleDir, '..', '..', '..', 'public', 'pdf'),
-        join(moduleDir, '..', '..', 'public', 'pdf'),
-        join(process.cwd(), 'public', 'pdf'),
-    ];
-    for (const candidate of candidates) {
-        if (existsSync(join(candidate, 'assets.json'))) {
-            return candidate;
-        }
-    }
-    return null;
-}
-
 export function resolveDefaultRasterHostBundleDir(
     moduleDir: string = dirname(fileURLToPath(import.meta.url)),
     cwd: string = process.cwd(),
@@ -210,7 +193,7 @@ export function resolveDefaultRasterHostBundleDir(
 export async function resolveScanCleanupHostRasterProducerIdentity(options?: {
     pageOpsWasmPath?: string | null | undefined;
     paintPolicy?: Partial<IScanCleanupRasterPaintPolicy> | undefined;
-    pdfjsAssetsDir?: string | undefined;
+    pdfjsSnapshot?: IPdfjsSnapshot | undefined;
     rasterAssetsDir?: string | undefined;
 }): Promise<IScanCleanupRasterProducerIdentity> {
     const paintPolicy: IScanCleanupRasterPaintPolicy = {
@@ -218,32 +201,13 @@ export async function resolveScanCleanupHostRasterProducerIdentity(options?: {
         ...options?.paintPolicy,
         whiteRgb: [255, 255, 255],
     };
-    const pdfjsDir = options?.pdfjsAssetsDir ?? resolveDefaultPdfjsAssetsDir();
-    let pdfjsVersion: string | null = null;
-    let pdfjsAssetDigest: string | null = null;
-    if (pdfjsDir !== null) {
-        const snapshot = resolvePdfjsSnapshotInDir(pdfjsDir);
-        const versionPath = resolvePdfjsSnapshotFile(snapshot, '.pdfjs-version');
-        if (versionPath !== null) {
-            const rawVersion = (await readFile(versionPath, 'utf8').catch(() => '')).trim();
-            pdfjsVersion = rawVersion.length > 0 ? rawVersion : null;
-        }
-        const pdfjsFiles: string[] = [];
-        const manifestPath = join(pdfjsDir, 'assets.json');
-        if (existsSync(manifestPath)) {
-            pdfjsFiles.push(manifestPath);
-        }
-        if (versionPath !== null) {
-            pdfjsFiles.push(versionPath);
-        }
-        const workerPath = resolvePdfjsSnapshotFile(snapshot, 'pdf.worker.min.mjs');
-        if (workerPath !== null) {
-            pdfjsFiles.push(workerPath);
-        }
-        if (pdfjsFiles.length > 0) {
-            pdfjsAssetDigest = await hashFilesDeterministically(pdfjsFiles);
-        }
-    }
+    const pdfjsSnapshot = options?.pdfjsSnapshot ?? getBundledPdfjsSnapshot();
+    const pdfjsVersion = pdfjsSnapshot.version;
+    const pdfjsAssetDigest = await hashFilesDeterministically([
+        join(pdfjsSnapshot.baseDir, 'assets.json'),
+        join(pdfjsSnapshot.assetRoot, '.pdfjs-version'),
+        join(pdfjsSnapshot.assetRoot, 'pdf.worker.min.mjs'),
+    ]);
 
     const rasterDir = options?.rasterAssetsDir ?? resolveDefaultRasterHostBundleDir();
     let rasterHostBundleDigest: string | null = null;

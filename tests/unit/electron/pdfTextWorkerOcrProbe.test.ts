@@ -4,6 +4,7 @@ import {join, resolve} from 'node:path';
 import {afterEach, describe, expect, it} from 'vitest';
 import {probePdfjsOcrPageBatches, streamPdfjsPageTexts} from '@electron/features/search/pdfPageTexts';
 import {extractPdfjsPageTexts, probePdfjsOcrPageBatchInWorker} from '@electron/features/search/pdfjsPageTexts';
+import {getBundledPdfjsSnapshot} from '@electron/pdf/pdfjsAssets';
 
 function buildSyntheticPdf({
     pagesExtra = '',
@@ -113,6 +114,7 @@ parentPort.postMessage({
         );
         const damaged = await probePdfjsOcrPageBatchInWorker({
             pdfPath: damagedPath,
+            pdfjsAssetRoot: getBundledPdfjsSnapshot().assetRoot,
             firstPage: 1,
             lastPage: 1,
             maxOutputBytes: 64 * 1024 * 1024,
@@ -135,6 +137,7 @@ parentPort.postMessage({
         );
         const stamp = await probePdfjsOcrPageBatchInWorker({
             pdfPath: stampPath,
+            pdfjsAssetRoot: getBundledPdfjsSnapshot().assetRoot,
             firstPage: 1,
             lastPage: 1,
             maxOutputBytes: 64 * 1024 * 1024,

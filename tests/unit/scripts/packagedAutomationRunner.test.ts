@@ -146,6 +146,34 @@ describe.skipIf(process.platform === 'win32')('packaged automation runner lifecy
         expect((await readdir(run.workDirectory)).filter((name) => name.startsWith('hidden-packaged-app-'))).toEqual([]);
     });
 
+    it('starts the payload in an empty task-owned directory, never the checkout that runs it', async () => {
+        const run = await launch(
+            'pwd -P > "$EVB_AUTOMATION_USER_DATA_DIR.cwd"\nls -A > "$EVB_AUTOMATION_USER_DATA_DIR.cwd-entries"\nexit 0\n',
+        );
+        expect(await run.exited).toBe(0);
+        const launchCwd = join(await realpath(run.workDirectory), 'launch-cwd');
+        expect((await readFile(join(run.workDirectory, 'user-data.cwd'), 'utf8')).trim()).toBe(launchCwd);
+        expect((await readFile(join(run.workDirectory, 'user-data.cwd-entries'), 'utf8')).trim()).toBe('');
+        expect(launchCwd).not.toBe(await realpath(process.cwd()));
+    });
+
+    it('starts the payload in / as Finder and desktop launchers do', async () => {
+        const run = await launch('pwd -P > "$EVB_AUTOMATION_USER_DATA_DIR.cwd"\nexit 0\n', {}, undefined, {
+            scriptArguments: (root) => ['--work-directory', join(root, 'run'), '--cwd', '/'],
+        });
+        expect(await run.exited).toBe(0);
+        expect((await readFile(join(run.workDirectory, 'user-data.cwd'), 'utf8')).trim()).toBe('/');
+    });
+
+    it('rejects a relative payload cwd before claiming the task root', async () => {
+        const run = await launch('exit 0\n', {}, undefined, {
+            scriptArguments: (root) => ['--work-directory', join(root, 'run'), '--cwd', 'relative-dir'],
+        });
+        expect(await run.exited).toBe(1);
+        expect(run.output()).toContain('cwd must be absolute');
+        await expect(readdir(run.workDirectory)).rejects.toMatchObject({code: 'ENOENT'});
+    });
+
     it('ignores an inherited log directory outside the owned work directory', async () => {
         const sharedRoot = await mkdtemp(join(tmpdir(), 'evb-runner-shared-root-'));
         roots.push(sharedRoot);

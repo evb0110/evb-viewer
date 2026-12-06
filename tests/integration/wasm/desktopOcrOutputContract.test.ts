@@ -10,8 +10,9 @@ import {encodeOcrStructuredPageLayer} from '@contracts/ocrStructuredPageLayer';
 import {selectOcrPagesForSupersession} from '@electron/features/ocr/pipeline/selectOcrPagesForSupersession';
 import {prepareOcrPageRaster} from '@electron/features/ocr/pipeline/tryPreprocessOcrImage';
 import {writeSearchablePdf} from '@electron/features/ocr/pipeline/writeSearchablePdf';
-import {extractTextWithPdfjs, probePdfjsOcrPageBatchInWorker} from '@electron/features/search/pdfjsPageTexts';
+import {probePdfjsOcrPageBatchInWorker} from '@electron/features/search/pdfjsPageTexts';
 import * as search from '@electron/features/search/public';
+import {getBundledPdfjsSnapshot} from '@electron/pdf/pdfjsAssets';
 import {shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import {createTesseractEngine, type TTesseractModuleFactory} from '@ocr-core/tesseractEngine';
 import {recognizeOcrPages} from '@ocr-core/recognizeOcrPages';
@@ -19,7 +20,7 @@ import {resolveOcrExtractionDpi} from '@ocr-core/ocrRenderDpi';
 import {assertOcrPdfSemanticOutput} from '@tests/e2e/electron/helpers/electronApiHelpers';
 import {createScannedTextFixturePdf} from '@tests/e2e/electron/helpers/fixtures';
 import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
-import {writeHybridScannedFolioFixturePdf} from '@tests/helpers/ocrOutputFixtures';
+import {readHybridScannedFolioWordCounts, writeHybridScannedFolioFixturePdf} from '@tests/helpers/ocrOutputFixtures';
 import {loadStagedWasmFixture, resolvePinnedWasmGlue} from '../stagedWasmFixture';
 
 const SCANNED_TEXT = 'Harbor lantern signal';
@@ -49,6 +50,7 @@ beforeAll(async () => {
             const {entries, warnings} = await probePdfjsOcrPageBatchInWorker({
                 ...batch,
                 pdfPath,
+                pdfjsAssetRoot: getBundledPdfjsSnapshot().assetRoot,
                 maxOutputBytes,
                 ...(signal === undefined ? {} : {signal}),
             });
@@ -168,19 +170,8 @@ describe('hybrid OCR assembly', () => {
         [3, 203],
     ]);
     const assertExpectedCounts = async (pdf: string) => {
-        const savedPages = await extractTextWithPdfjs(pdf);
-        const countWord = (index: number, word: string) => (savedPages[index]?.text ?? '').toLocaleLowerCase().split(word).length - 1;
-        expect(
-            {
-                nativePageKeptOnce: countWord(0, 'beacon'),
-                folioScanBodyRecognized: countWord(1, 'meadow'),
-                folioNumberNotDuplicated: countWord(1, '8'),
-                footnoteScanBodyRecognized: countWord(2, 'lantern'),
-                footnoteNumberNotDuplicated: countWord(2, '22'),
-                footnoteTextNotDuplicated: countWord(2, 'footnote'),
-            },
-            JSON.stringify(savedPages),
-        ).toEqual({
+        const {counts, pages} = await readHybridScannedFolioWordCounts(pdf);
+        expect(counts, JSON.stringify(pages)).toEqual({
             nativePageKeptOnce: 1,
             folioScanBodyRecognized: 1,
             folioNumberNotDuplicated: 1,

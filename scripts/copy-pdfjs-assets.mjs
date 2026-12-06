@@ -81,8 +81,11 @@ export async function writePdfjsVersionStamp({root = pdfjsRoot, targetRoot = pub
 export async function copyPdfjsAssets({root = pdfjsRoot, targetRoot = publicPdfRoot} = {}) {
     await mkdir(targetRoot, {recursive: true});
     // EVB patches the readable worker bundle to keep path-backed PDFs sparse.
-    // The stable root also serves packaged Node search. The renderer binds to
-    // the retained snapshot below, including lazy worker and companion loads.
+    // Build tools read these flat copies (native-build-id.mjs and the Rust
+    // pdf-page-ops build embed standard fonts from here). Packaged desktop apps
+    // drop them and ship only assets.json and the snapshot it names first, which
+    // the renderer and every desktop Node consumer (through
+    // electron/pdf/pdfjsAssets.ts) read, so no runtime code may use this root.
     const workerSource = await readFile(join(root, 'build', 'pdf.worker.mjs'), 'utf8');
     await writeFile(join(targetRoot, 'pdf.worker.min.mjs'), await minifyPdfjsWorker(workerSource));
 

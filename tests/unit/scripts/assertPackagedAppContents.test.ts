@@ -1,13 +1,15 @@
 import {spawnSync} from 'node:child_process';
 import {mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
-import {join, resolve} from 'node:path';
+import {join, resolve, sep} from 'node:path';
 import {pathToFileURL} from 'node:url';
 
 import {describe, expect, it} from 'vitest';
 
 interface IAssertPackagedAppContentsModule {
     EXPECTED_UNPACKED_DIST_ELECTRON: string[];
+    REQUIRED_PDFJS_SNAPSHOT_ENTRIES: string[];
+    collectPdfjsSnapshotEntryViolations: (entries: string[], activePdf: string, snapshotFiles: string[]) => string[];
     FORBIDDEN_EXACT_ENTRIES: string[];
     REQUIRED_ASAR_ENTRIES: string[];
     REQUIRED_ASAR_PREFIXES: string[];
@@ -125,6 +127,43 @@ describe('assert-packaged-app-contents', () => {
                 recursive: true,
             });
         }
+    });
+
+    it('requires every active PDF.js snapshot entry, including .pdfjs-version, and nothing else under pdf/', async () => {
+        const {REQUIRED_PDFJS_SNAPSHOT_ENTRIES, collectPdfjsSnapshotEntryViolations} = await loadPackagedContentsModule();
+        const activePdf = 'b'.repeat(64);
+        const snapshot = `/nuxt-output/public/pdf/${activePdf}`;
+        const sourceFiles = [...REQUIRED_PDFJS_SNAPSHOT_ENTRIES, join('cmaps', '78-H.bcmap')];
+        const complete = [
+            '/nuxt-output/public/pdf/assets.json',
+            snapshot,
+            ...sourceFiles.map((file) => `${snapshot}/${file.split(sep).join('/')}`),
+        ];
+
+        expect(collectPdfjsSnapshotEntryViolations(complete, activePdf, sourceFiles)).toEqual([]);
+        // The version stamp is a dotfile; packaging must still carry it.
+        expect(
+            collectPdfjsSnapshotEntryViolations(
+                complete.filter((entry) => !entry.endsWith('/.pdfjs-version')),
+                activePdf,
+                sourceFiles,
+            ),
+        ).toEqual([`Missing active PDF.js entry: ${snapshot}/.pdfjs-version`]);
+        // Required runtime entries are enforced even when the source snapshot lacks them.
+        expect(
+            collectPdfjsSnapshotEntryViolations(
+                complete.filter((entry) => !entry.endsWith('/iccs')),
+                activePdf,
+                [],
+            ),
+        ).toEqual([`Missing active PDF.js entry: ${snapshot}/iccs`]);
+        expect(
+            collectPdfjsSnapshotEntryViolations(
+                [...complete, '/nuxt-output/public/pdf/standard_fonts/FoxitSans.pfb'],
+                activePdf,
+                sourceFiles,
+            ),
+        ).toEqual(['Redundant PDF.js entry: /nuxt-output/public/pdf/standard_fonts/FoxitSans.pfb']);
     });
 
     it('rejects source maps and bundle metafiles', async () => {

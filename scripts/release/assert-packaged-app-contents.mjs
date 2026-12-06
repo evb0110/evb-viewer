@@ -267,6 +267,45 @@ export function collectUnpackedViolations(asarPath) {
     return problems;
 }
 
+const PACKAGED_PDFJS_ROOT = '/nuxt-output/public/pdf';
+// The runtime entries the main-process PDF.js owner validates before any Node
+// consumer reads them (PDFJS_SNAPSHOT_REQUIRED_ENTRIES in electron/pdf/pdfjsSnapshot.ts).
+export const REQUIRED_PDFJS_SNAPSHOT_ENTRIES = ['standard_fonts', 'cmaps', 'wasm', 'iccs', 'pdf.worker.min.mjs', '.pdfjs-version'];
+
+/**
+ * Checks that app.asar carries every file of the active PDF.js snapshot,
+ * dotfiles such as `.pdfjs-version` included, and nothing else under `pdf/`
+ * besides `assets.json`.
+ * @param {string[]} entries normalized `/a/b` ASAR entries
+ * @param {string} activePdf active snapshot digest
+ * @param {string[]} snapshotFiles snapshot-relative paths from the source tree, in platform form
+ * @returns {string[]}
+ */
+export function collectPdfjsSnapshotEntryViolations(entries, activePdf, snapshotFiles) {
+    const problems = [];
+    const entrySet = new Set(entries);
+    const manifestEntry = `${PACKAGED_PDFJS_ROOT}/assets.json`;
+    const snapshotEntry = `${PACKAGED_PDFJS_ROOT}/${activePdf}`;
+    const requiredRelatives = new Set([...REQUIRED_PDFJS_SNAPSHOT_ENTRIES, ...snapshotFiles.map((file) => file.split(path.sep).join('/'))]);
+    for (const relative of requiredRelatives) {
+        const required = `${snapshotEntry}/${relative}`;
+        if (!entrySet.has(required)) {
+            problems.push(`Missing active PDF.js entry: ${required}`);
+        }
+    }
+    for (const entry of entries) {
+        if (
+            entry.startsWith(`${PACKAGED_PDFJS_ROOT}/`) &&
+            entry !== manifestEntry &&
+            entry !== snapshotEntry &&
+            !entry.startsWith(`${snapshotEntry}/`)
+        ) {
+            problems.push(`Redundant PDF.js entry: ${entry}`);
+        }
+    }
+    return problems;
+}
+
 /** @returns {Promise<void>} */
 export async function main() {
     const asar = await import('@electron/asar');
@@ -281,9 +320,7 @@ export async function main() {
     const wasmManifest = readDesktopWasmManifest(process.cwd());
     const publicRoot = path.join(process.cwd(), 'public');
     const activePdf = readActivePdfjsSnapshot(publicRoot);
-    const pdfRoot = '/nuxt-output/public/pdf';
-    const manifestEntry = `${pdfRoot}/assets.json`;
-    const snapshotEntry = `${pdfRoot}/${activePdf}`;
+    const manifestEntry = `${PACKAGED_PDFJS_ROOT}/assets.json`;
     const snapshotFiles = readdirSync(path.join(publicRoot, 'pdf', activePdf), {recursive: true, encoding: 'utf8'});
     for (const asarPath of archives) {
         assertPackagedDesktopWasm(asarPath, wasmManifest, asar);
@@ -312,22 +349,7 @@ export async function main() {
         ) {
             problems.push('Packaged PDF.js manifest must name only the active snapshot');
         }
-        for (const relative of snapshotFiles.filter((file) => !path.basename(file).startsWith('.'))) {
-            const required = `${snapshotEntry}/${relative.split(path.sep).join('/')}`;
-            if (!entrySet.has(required)) {
-                problems.push(`Missing active PDF.js entry: ${required}`);
-            }
-        }
-        for (const entry of entries) {
-            if (
-                entry.startsWith(`${pdfRoot}/`) &&
-                entry !== manifestEntry &&
-                entry !== snapshotEntry &&
-                !entry.startsWith(`${snapshotEntry}/`)
-            ) {
-                problems.push(`Redundant PDF.js entry: ${entry}`);
-            }
-        }
+        problems.push(...collectPdfjsSnapshotEntryViolations(entries, activePdf, snapshotFiles));
         if (problems.length > 0) {
             failures.push({
                 asarPath,
