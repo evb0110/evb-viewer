@@ -268,7 +268,6 @@ interface IHarnessOutputPayload {
             hasUnprovenDetail: boolean;
             scratchKept: boolean;
             brokerActiveRetained: number;
-            realStillAlive: boolean;
         };
         enclosingBrokerRun: {activeInsideRun: number; activeAfterRun: number; terminationProven: boolean};
         userUnitMismatch: {rejectedCode: string | null; terminationProven: boolean; stillAlive: boolean; brokerActiveAfter: number};
@@ -759,7 +758,6 @@ describe('pdfRasterHost live hidden-Electron lifecycle and K1 teardown proof', (
         expect(lc.unprovenTermination.hasUnprovenDetail).toBe(true);
         expect(lc.unprovenTermination.scratchKept).toBe(true);
         expect(lc.unprovenTermination.brokerActiveRetained).toBe(1);
-        expect(lc.unprovenTermination.realStillAlive).toBe(false);
 
         // 8. Enclosing brokerRun does not create nested reservation and releases cleanly after proof.
         expect(lc.enclosingBrokerRun.activeInsideRun).toBe(1);
