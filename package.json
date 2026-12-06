@@ -121,7 +121,7 @@
     "fast-png": "^8.0.0",
     "h3": "1.15.11",
     "marked": "17.0.6",
-    "pdfjs-dist": "file:vendor/pdfjs-dist/pdfjs-dist-6.3.321-5a5d644d.tgz",
+    "pdfjs-dist": "file:vendor/pdfjs-dist/pdfjs-dist-6.3.322-0c920571.tgz",
     "valibot": "1.5.0",
     "vue": "3.5.43"
   },

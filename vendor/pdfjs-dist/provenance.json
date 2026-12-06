@@ -1,15 +1,15 @@
 {
   "schemaVersion": 1,
   "artifact": {
-    "path": "file:vendor/pdfjs-dist/pdfjs-dist-6.3.321-5a5d644d.tgz",
-    "filename": "pdfjs-dist-6.3.321-5a5d644d.tgz",
+    "path": "file:vendor/pdfjs-dist/pdfjs-dist-6.3.322-0c920571.tgz",
+    "filename": "pdfjs-dist-6.3.322-0c920571.tgz",
     "published": false
   },
   "source": {
     "repository": "https://github.com/evb0110/pdf.js.git",
-    "branch": "evb-p2-03-extraction-string-cache",
-    "commit": "5a5d644d5e54ed1f87e7596dd5abe268e0e8976a",
-    "tree": "4aeb0d15e8637acb1886413156a3ccee4d7c735d",
+    "branch": "evb-fl19-idle-chunk-purge",
+    "commit": "0c9205710baae7457effa18445fa9f60785ee928",
+    "tree": "85a53f74084b4e1973e2d046d20b6a3f0dd56677",
     "upstreamTag": "v6.3.289",
     "upstreamCommit": "1c8020a7d4e43668ac287a3ecf9a8dbea17e4c56",
     "upstreamTree": "df7e37b2ed4ab43bf3cee8c96348993459e2c457",
@@ -28,41 +28,41 @@
       "node scripts/verify_fork_artifacts.mjs",
       "npm pack ./build/dist --ignore-scripts --json"
     ],
-    "os": "Darwin-27.0.0-arm64",
-    "kernel": "27.0.0",
+    "os": "Darwin-27.2.0-arm64",
+    "kernel": "27.2.0",
     "arch": "arm64",
     "node": "v26.13.1",
     "npm": "11.20.0",
     "environment": "PUPPETEER_SKIP_DOWNLOAD=1",
     "packageLockSha256": "cd9b0ce997a442b17335976706b2fa64707bfb6b8b7d83cfe332acdc5498b6a2",
-    "reproduciblePackSha256": "80a13fbf9571f1063ffba752799f409946243f15287dca3246e81ee2df8da330"
+    "reproduciblePackSha256": "ebcb24cccf601d817f5e8f002427956b0322323e4ff3e278acc7a2819646b2a1"
   },
   "package": {
     "name": "pdfjs-dist",
-    "version": "6.3.321",
+    "version": "6.3.322",
     "entryCount": 559,
-    "unpackedByteSize": 35161981,
-    "manifest": "pdfjs-dist-6.3.321-5a5d644d.files.sha256",
-    "manifestSha256": "493fec5f6abb2ab8f224f094900a2842772dc7d795e26ec73612bddaaa81fb27",
+    "unpackedByteSize": 35186560,
+    "manifest": "pdfjs-dist-6.3.322-0c920571.files.sha256",
+    "manifestSha256": "43da5abb0256f133c42f816809f06761e85d4d19f857267f7231a4fb90c90392",
     "manifestFormat": "file<TAB>size<TAB>sha256<TAB>path",
     "sourceMapPolicy": "source maps retained; local absolute paths forbidden",
     "sourceMapCount": 10
   },
   "archive": {
-    "byteSize": 8584498,
-    "sha256": "80a13fbf9571f1063ffba752799f409946243f15287dca3246e81ee2df8da330",
-    "sha512": "f28b6432434971bd519e7a373fd14c7d04583ca6d6631f7b996a17d8bcfd5d85b24d74f8b7a59a7eddda6e47e418b191be2e5b28d0dc4e085a0db639f4e50dbc",
-    "sri": "sha512-8otkMkNJcb1Rnno3P9FMfQRYPKbWYx97mWoX2Lz9XYWyTXT4t6Waft3abkfkGLGRvi5bKNDcTghaDbY59OUNvA==",
+    "byteSize": 8593528,
+    "sha256": "ebcb24cccf601d817f5e8f002427956b0322323e4ff3e278acc7a2819646b2a1",
+    "sha512": "b52d496d6663422599af404e31bffe09dbbafdd4c272ed106c9b9c75b997b2be289bc39d15861adffae7c6f308795b0046ade5978a504d8713459e0dd5815ac9",
+    "sri": "sha512-tS1JbWZjQiWZr0BOMb/+Cdu6/dTCcu0QbJucdbmXsr4om8OdFYYa3/rnxvMIeVsARq3ll4pQTYcTRZ4N1YFayQ==",
     "entryCount": 559,
-    "unpackedByteSize": 35161981,
-    "pack1Sha256": "80a13fbf9571f1063ffba752799f409946243f15287dca3246e81ee2df8da330",
-    "pack2Sha256": "80a13fbf9571f1063ffba752799f409946243f15287dca3246e81ee2df8da330",
+    "unpackedByteSize": 35186560,
+    "pack1Sha256": "ebcb24cccf601d817f5e8f002427956b0322323e4ff3e278acc7a2819646b2a1",
+    "pack2Sha256": "ebcb24cccf601d817f5e8f002427956b0322323e4ff3e278acc7a2819646b2a1",
     "reproducible": true
   },
   "evb": {
-    "dependencyKey": "file:vendor/pdfjs-dist/pdfjs-dist-6.3.321-5a5d644d.tgz",
+    "dependencyKey": "file:vendor/pdfjs-dist/pdfjs-dist-6.3.322-0c920571.tgz",
     "pnpm": "10.34.5",
-    "lockfilePdfjsIntegrity": "sha512-8otkMkNJcb1Rnno3P9FMfQRYPKbWYx97mWoX2Lz9XYWyTXT4t6Waft3abkfkGLGRvi5bKNDcTghaDbY59OUNvA==",
+    "lockfilePdfjsIntegrity": "sha512-tS1JbWZjQiWZr0BOMb/+Cdu6/dTCcu0QbJucdbmXsr4om8OdFYYa3/rnxvMIeVsARq3ll4pQTYcTRZ4N1YFayQ==",
     "publicVersionStamp": "public/pdf/.pdfjs-version",
     "previewDependency": "npm:pdfjs-dist@5.4.296",
     "noNpmPublication": true,
@@ -71,10 +71,10 @@
   "verifier": {
     "path": "scripts/verify-pdfjs-provenance.mjs",
     "version": "1",
-    "sourceSha256": "b2e2152a5f7d156948e1e57f6ce187d5d59afeffb5ffbc5cfaa9d56f8ea77258"
+    "sourceSha256": "258a044d8d16e455f0da693d75ffdd005c9ef6361572ca08475702266d0d1fef"
   },
   "verification": {
-    "requiredForkMarkers": 21,
+    "requiredForkMarkers": 23,
     "forkMarkerFiles": [
       "NOTICE",
       "gulpfile.mjs",
@@ -84,6 +84,8 @@
       "src/core/document.js",
       "src/core/evaluator.js",
       "src/core/fonts.js",
+      "src/core/object_loader.js",
+      "src/core/pdf_manager.js",
       "src/core/worker.js",
       "src/core/xref.js",
       "src/display/api.js",
@@ -111,6 +113,8 @@
       "webpack://pdf.js/./src/core/document.js",
       "webpack://pdf.js/./src/core/evaluator.js",
       "webpack://pdf.js/./src/core/fonts.js",
+      "webpack://pdf.js/./src/core/object_loader.js",
+      "webpack://pdf.js/./src/core/pdf_manager.js",
       "webpack://pdf.js/./src/core/xref.js",
       "webpack://pdf.js/./src/core/worker.js"
     ],

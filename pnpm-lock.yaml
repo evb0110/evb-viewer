@@ -202,8 +202,8 @@ importers:
         specifier: 17.0.6
         version: 17.0.6
       pdfjs-dist:
-        specifier: file:vendor/pdfjs-dist/pdfjs-dist-6.3.321-5a5d644d.tgz
-        version: file:vendor/pdfjs-dist/pdfjs-dist-6.3.321-5a5d644d.tgz
+        specifier: file:vendor/pdfjs-dist/pdfjs-dist-6.3.322-0c920571.tgz
+        version: file:vendor/pdfjs-dist/pdfjs-dist-6.3.322-0c920571.tgz
       valibot:
         specifier: 1.5.0
         version: 1.5.0(typescript@6.0.3)
@@ -7289,9 +7289,9 @@ packages:
     resolution: {integrity: sha512-DlOzet0HO7OEnmUmB6wWGJrrdvbyJKftI1bhMitK7O2N8W2gc757yyYBbINy9IDafXAV9wmKr9t7xsTaNKRG5Q==}
     engines: {node: '>=20.16.0 || >=22.3.0'}
 
-  pdfjs-dist@file:vendor/pdfjs-dist/pdfjs-dist-6.3.321-5a5d644d.tgz:
-    resolution: {integrity: sha512-8otkMkNJcb1Rnno3P9FMfQRYPKbWYx97mWoX2Lz9XYWyTXT4t6Waft3abkfkGLGRvi5bKNDcTghaDbY59OUNvA==, tarball: file:vendor/pdfjs-dist/pdfjs-dist-6.3.321-5a5d644d.tgz}
-    version: 6.3.321
+  pdfjs-dist@file:vendor/pdfjs-dist/pdfjs-dist-6.3.322-0c920571.tgz:
+    resolution: {integrity: sha512-tS1JbWZjQiWZr0BOMb/+Cdu6/dTCcu0QbJucdbmXsr4om8OdFYYa3/rnxvMIeVsARq3ll4pQTYcTRZ4N1YFayQ==, tarball: file:vendor/pdfjs-dist/pdfjs-dist-6.3.322-0c920571.tgz}
+    version: 6.3.322
     engines: {node: '>=22.13.0 || >=24'}
 
   pe-library@0.4.1:
@@ -17730,7 +17730,7 @@ snapshots:
     optionalDependencies:
       '@napi-rs/canvas': 0.1.100
 
-  pdfjs-dist@file:vendor/pdfjs-dist/pdfjs-dist-6.3.321-5a5d644d.tgz:
+  pdfjs-dist@file:vendor/pdfjs-dist/pdfjs-dist-6.3.322-0c920571.tgz:
     optionalDependencies:
       '@napi-rs/canvas': 1.0.9
 
