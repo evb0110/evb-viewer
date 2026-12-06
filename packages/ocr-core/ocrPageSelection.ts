@@ -9,6 +9,19 @@ export interface IOcrPageRange extends IOcrSearchablePdfPageRange {
     lastPage: number;
 }
 
+/** `page 3` for one page, `pages 3-7` for a span, as OCR reports name pages. */
+export function formatOcrPageSpan(firstPage: number, lastPage: number) {
+    return firstPage === lastPage ? `page ${firstPage}` : `pages ${firstPage}-${lastPage}`;
+}
+
+/**
+ * The existing-text probe only reports that it could not read the pages; the
+ * supersession policy decides whether they are then recognized or kept.
+ */
+export function formatExistingTextProbeFailure(firstPage: number, lastPage: number, reason: string) {
+    return `Existing-text probe failed for ${formatOcrPageSpan(firstPage, lastPage)}: ${reason}`;
+}
+
 export function getOcrPageSelectionCount(selection: TOcrSearchablePdfPages) {
     if (Array.isArray(selection)) {
         return selection.length;

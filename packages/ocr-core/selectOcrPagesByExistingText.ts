@@ -1,6 +1,7 @@
 import type {IOcrDiagnostic, TOcrTextSupersessionPolicy} from '@contracts/electronApiOcr';
 import type {IPdfOcrPageTextVisibility, TPdfOcrNormalizedBox} from '@contracts/pdfOcrTextVisibility';
 import {requirePageNumber} from '@contracts/pageNumbers';
+import {formatOcrPageSpan} from '@ocr-core/ocrPageSelection';
 import {classifyOcrPageText, shouldOcrClassifiedPage} from '@ocr-core/pageTextClassifier';
 
 interface IOcrSelectablePage {
@@ -35,12 +36,48 @@ function resolveHybridPaintedTextBoxes(
     return {status: 'ready', boxes: [...paintedBoxes]};
 }
 
+interface IOcrPageSelectionNotice {
+    pageNumber: number;
+    outcome: 'Scheduled' | 'Skipped';
+    detail: string;
+    level: 'warn' | 'debug';
+}
+
+/**
+ * Collapses notices for consecutive pages that share an outcome, detail and
+ * level into one line, so a 500-page run whose probe failed reports
+ * `Scheduled pages 1-500: ...` once instead of 500 times.
+ */
+function coalesceNotices(notices: readonly IOcrPageSelectionNotice[]) {
+    const spans: Array<{firstPage: number; lastPage: number; notice: IOcrPageSelectionNotice}> = [];
+    for (const notice of notices) {
+        const previous = spans.at(-1);
+        if (
+            previous !== undefined &&
+            previous.lastPage + 1 === notice.pageNumber &&
+            previous.notice.outcome === notice.outcome &&
+            previous.notice.detail === notice.detail &&
+            previous.notice.level === notice.level
+        ) {
+            previous.lastPage = notice.pageNumber;
+            continue;
+        }
+        spans.push({firstPage: notice.pageNumber, lastPage: notice.pageNumber, notice});
+    }
+    return spans.map(({firstPage, lastPage, notice}) => ({
+        level: notice.level,
+        message: `${notice.outcome} ${formatOcrPageSpan(firstPage, lastPage)}: ${notice.detail}`,
+    }));
+}
+
 /**
  * Which requested pages OCR recognizes, given what each already shows: the
  * writer's visibility report and the page's extracted text (absent from
  * `texts` when extraction failed; any present string — including `""` — is
  * treated as available text verbatim). A page whose text the writer cannot
  * replace safely is skipped rather than failing the run after recognition.
+ * Warnings and log lines name runs of consecutive pages once; diagnostics
+ * stay per page.
  */
 export function selectOcrPagesByExistingText<TPage extends IOcrSelectablePage>(input: {
     pages: readonly TPage[];
@@ -51,20 +88,27 @@ export function selectOcrPagesByExistingText<TPage extends IOcrSelectablePage>(i
     log?: (level: 'debug' | 'warn', message: string) => void;
 }) {
     const pages: TPage[] = [];
-    const warnings: string[] = [];
+    const notices: IOcrPageSelectionNotice[] = [];
     const diagnostics: IOcrDiagnostic[] = [];
-    // The writer refuses a page whose text it cannot replace safely, and that
-    // refusal would fail the whole run after recognition; skip the page instead.
-    const skipUnsupportedPage = (pageNumber: number, reason: string) => {
-        const message = `Skipped page ${pageNumber}: its existing text cannot be replaced safely (${reason})`;
-        warnings.push(message);
+    const schedule = (page: TPage, detail: string) => {
+        notices.push({pageNumber: page.pageNumber, outcome: 'Scheduled', detail, level: 'warn'});
+        pages.push(page);
+    };
+    // Keeping a page's own text because the policy asked for it is information
+    // about the run (`info`, `debug`), not a warning that it fell short.
+    const skip = (pageNumber: number, detail: string, severity: 'warning' | 'info' = 'warning') => {
+        notices.push({pageNumber, outcome: 'Skipped', detail, level: severity === 'warning' ? 'warn' : 'debug'});
         diagnostics.push({
             code: 'OCR_EXISTING_TEXT_SKIPPED',
-            severity: 'warning',
+            severity,
             pageNumber: requirePageNumber(pageNumber),
-            message,
+            message: `Skipped page ${pageNumber}: ${detail}`,
         });
     };
+    // The writer refuses a page whose text it cannot replace safely, and that
+    // refusal would fail the whole run after recognition; skip the page instead.
+    const skipUnsupportedPage = (pageNumber: number, reason: string) =>
+        skip(pageNumber, `its existing text cannot be replaced safely (${reason})`);
 
     for (const page of input.pages) {
         const pageVisibility = input.visibility.get(page.pageNumber);
@@ -78,21 +122,12 @@ export function selectOcrPagesByExistingText<TPage extends IOcrSelectablePage>(i
                 skipUnsupportedPage(page.pageNumber, unsupported);
                 continue;
             }
+            const probeUnavailable = `existing-text probe was unavailable under ${input.supersessionPolicy} policy`;
             if (canReplaceWithoutTextProbe && !pageVisibility?.paintedText && (pageVisibility?.uncertain ?? null) === null) {
-                const message = `Scheduled page ${page.pageNumber}: existing-text probe was unavailable under ${input.supersessionPolicy} policy`;
-                input.log?.('warn', message);
-                warnings.push(message);
-                pages.push(page);
+                schedule(page, probeUnavailable);
                 continue;
             }
-            const message = `Skipped page ${page.pageNumber}: existing-text probe was unavailable under ${input.supersessionPolicy} policy`;
-            warnings.push(message);
-            diagnostics.push({
-                code: 'OCR_EXISTING_TEXT_SKIPPED',
-                severity: 'warning',
-                pageNumber: requirePageNumber(page.pageNumber),
-                message,
-            });
+            skip(page.pageNumber, probeUnavailable);
             continue;
         }
         const classification = classifyOcrPageText({
@@ -107,15 +142,7 @@ export function selectOcrPagesByExistingText<TPage extends IOcrSelectablePage>(i
             }
             const paintedBoxes = resolveHybridPaintedTextBoxes(pageVisibility, extractedText, input.textBoxes?.get(page.pageNumber));
             if (paintedBoxes.status === 'unavailable') {
-                const message = `Skipped page ${page.pageNumber}: visible painted text could not be deduplicated safely (${paintedBoxes.reason})`;
-                input.log?.('warn', message);
-                warnings.push(message);
-                diagnostics.push({
-                    code: 'OCR_EXISTING_TEXT_SKIPPED',
-                    severity: 'warning',
-                    pageNumber: requirePageNumber(page.pageNumber),
-                    message,
-                });
+                skip(page.pageNumber, `visible painted text could not be deduplicated safely (${paintedBoxes.reason})`);
                 continue;
             }
             pages.push(
@@ -123,20 +150,15 @@ export function selectOcrPagesByExistingText<TPage extends IOcrSelectablePage>(i
             );
             continue;
         }
-        // Keeping a page's own text is what the policy asked for, so it is
-        // information about the run, not a warning that it fell short.
-        const message = `Skipped page ${page.pageNumber}: classified ${classification} under ${input.supersessionPolicy} policy`;
-        input.log?.('debug', message);
-        diagnostics.push({
-            code: 'OCR_EXISTING_TEXT_SKIPPED',
-            severity: 'info',
-            pageNumber: requirePageNumber(page.pageNumber),
-            message,
-        });
+        skip(page.pageNumber, `classified ${classification} under ${input.supersessionPolicy} policy`, 'info');
+    }
+    const lines = coalesceNotices(notices);
+    for (const line of lines) {
+        input.log?.(line.level, line.message);
     }
     return {
         pages,
-        warnings,
+        warnings: lines.filter((line) => line.level === 'warn').map((line) => line.message),
         diagnostics,
     };
 }

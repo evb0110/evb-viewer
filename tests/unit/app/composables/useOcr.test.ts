@@ -8,6 +8,7 @@ import {requireDocumentRef} from '@contracts/documentRef';
 import {requireDocumentRevisionToken} from '@contracts/documentRevision';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import type {TRequestId} from '@contracts/shared';
+import {requireEpochMs} from '@contracts/timestamps';
 import {MAX_OCR_RUN_REPORT_ITEMS} from '@app/utils/ocr/ocrTypes';
 import {cast} from '@tests/helpers/cast';
 
@@ -143,11 +144,67 @@ describe('useOcr run state', () => {
             diagnostics: [warning(3)],
             omittedCount: 0,
         });
-        // The page error and the preprocessing warning both show, a line each.
+        // The page error and the preprocessing warning both show, a line each,
+        // and neither claims the searchable PDF the run created failed.
         expect(state.error.value!.split('\n')).toEqual([
-            'errors.ocr.createSearchablePdf: Page 7: Tesseract did not finish within its time limit',
+            'Page 7: Tesseract did not finish within its time limit',
             'ocr.diagnostic.preprocessingFailed:{"page":3}',
         ]);
+    });
+
+    it('settles the last backend stage when a run that created its PDF ends', async () => {
+        const state = mountOcr();
+        const {run, requestId} = await startRun(state);
+        emitProgress({
+            requestId,
+            phase: 'indexing',
+            status: 'running',
+            currentPage: 10,
+            processedCount: 10,
+            totalPages: 10,
+            phaseProgress: 100,
+        });
+        expect(state.progress.value.phase).toBe('indexing');
+
+        emitComplete({
+            requestId,
+            success: true,
+            pdfPath: requireDocumentRef('browser://documents/ocr/book.pdf#ocr-result=1'),
+            sourceDocumentRevisionToken: requireDocumentRevisionToken('drt1:browser:doc:1'),
+            resultSha256: 'a'.repeat(64),
+            requiresCleanupAck: true,
+            errors: ['Scheduled pages 1-10: existing-text probe was unavailable under replace-all policy'],
+            diagnostics: [],
+        });
+        await run;
+
+        expect(state.progress.value).toMatchObject({isRunning: false, status: 'idle', phase: null});
+        expect(state.error.value).toBe('Scheduled pages 1-10: existing-text probe was unavailable under replace-all policy');
+    });
+
+    it('says creating the searchable PDF failed only for a run that did not create it', async () => {
+        const state = mountOcr();
+        const failed = await startRun(state);
+        emitComplete({requestId: failed.requestId, success: false, errors: ['Page 2: failed'], diagnostics: []});
+        await failed.run;
+        expect(state.error.value).toBe('errors.ocr.createSearchablePdf: Page 2: failed');
+        expect(state.progress.value.phase).toBeNull();
+
+        const rejected = await startRun(state);
+        emitComplete({
+            requestId: rejected.requestId,
+            success: false,
+            errors: [],
+            errorEnvelope: {
+                code: 'OCR_WORKER_UNAVAILABLE',
+                message: 'Worker exited',
+                retryable: true,
+                details: {timestamp: requireEpochMs(1234)},
+            },
+            diagnostics: [],
+        });
+        await rejected.run;
+        expect(state.error.value).toBe('errors.ocr.errorCode.workerUnavailable: Worker exited');
     });
 
     it('keeps a bounded number of errors and diagnostics and counts the rest', async () => {
