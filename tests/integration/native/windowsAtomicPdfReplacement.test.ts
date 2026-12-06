@@ -1,4 +1,6 @@
-import {execFile} from 'node:child_process';
+import {execFile, spawn} from 'node:child_process';
+import {once} from 'node:events';
+import {existsSync, fstatSync, writeSync} from 'node:fs';
 import {
     access,
     mkdir,
@@ -10,21 +12,35 @@ import {
     writeFile,
 } from 'node:fs/promises';
 import {
+    basename,
     join,
     resolve,
 } from 'node:path';
 import {
+    PDFDict,
     PDFDocument,
+    PDFHexString,
+    PDFName,
+    PDFString,
     StandardFonts,
 } from 'pdf-lib';
 import {
+    afterAll,
     afterEach,
     beforeAll,
+    beforeEach,
     describe,
     expect,
     it,
+    vi,
 } from 'vitest';
+import {requirePageIndex} from '@contracts/pageNumbers';
+import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
+import {runDesktopPageOpsWasm, shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import {atomicReplace} from '@electron/utils/atomicReplace';
+import {WORKER_BUNDLES_BY_ID} from '@electron-worker-bundles/electronWorkerBundles.js';
+
+vi.mock('node:fs', {spy: true});
 
 const holdFileHandleScript = resolve('tests/integration/native/hold-file-handle.ps1');
 const publicationHarness = resolve('tests/integration/native/windowsAtomicPdfPublicationHarness.cjs');
@@ -117,6 +133,126 @@ async function runPublicationHarness(
     });
     return child;
 }
+
+async function withAppendReader(path: string, run: () => Promise<void>) {
+    if (process.platform !== 'win32') {
+        await run();
+        return;
+    }
+
+    const reader = spawn('powershell.exe', [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        `
+        $ErrorActionPreference = 'Stop'
+        $reader = [System.IO.File]::Open(
+            $env:EVB_APPEND_READER_PATH, [System.IO.FileMode]::Open,
+            [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+        try {
+            [Console]::WriteLine('ready')
+            [void][Console]::ReadLine()
+        } finally {
+            $reader.Dispose()
+        }
+        `,
+    ], {
+        env: {...process.env, EVB_APPEND_READER_PATH: path},
+        stdio: ['pipe', 'pipe', 'inherit'],
+        windowsHide: true,
+    });
+    const closed = once(reader, 'close');
+    try {
+        await Promise.race([
+            once(reader.stdout, 'data'),
+            closed.then(([code]) => { throw new Error(`PDF reader exited before opening the file (${String(code)})`); }),
+        ]);
+        await run();
+        expect(reader.exitCode).toBeNull();
+    } finally {
+        reader.stdin.end();
+        await closed;
+    }
+}
+
+describe('desktop in-place PDF mutation', () => {
+    const noteText = 'Note saved by desktop WASM';
+    let root: string;
+    let pdfPath: string;
+    let original: Buffer;
+
+    beforeAll(async () => { await mkdir(runtimeRoot, {recursive: true}); });
+
+    beforeEach(async () => {
+        root = await mkdtemp(join(runtimeRoot, 'evb-desktop-append-'));
+        pdfPath = join(root, 'document.pdf');
+        original = Buffer.from(await makePdf('Original PDF body'));
+        await writeFile(pdfPath, original);
+    });
+
+    afterEach(async () => { await rm(root, {force: true, recursive: true}); });
+    afterAll(() => { shutdownPdfPageOpsWorkers(); });
+
+    function saveNote() {
+        const wasmPath = resolveNativePageOpsPath();
+        if (!wasmPath) {
+            throw new Error('PDF page ops WASM is missing');
+        }
+        return runDesktopPageOpsWasm(wasmPath, {
+            kind: 'saveMutations',
+            mode: 'in-place',
+            inputPath: pdfPath,
+            outputPath: pdfPath,
+            modifiedAt: 'D:20261206000000Z',
+            mutations: {freeTextNotes: [{
+                pageIndex: requirePageIndex(0),
+                stableKey: 'desktop-append-note',
+                text: noteText,
+                markerRect: {left: 0.25, top: 0.25, width: 0.25, height: 0.1},
+            }]},
+        });
+    }
+
+    it('appends a readable note with its original bytes intact while a Windows reader denies delete sharing', async () => {
+        await withAppendReader(pdfPath, async () => {
+            await saveNote();
+
+            const saved = await readFile(pdfPath);
+            expect(saved.subarray(0, original.length)).toEqual(original);
+            expect(saved.length).toBeGreaterThan(original.length);
+            const document = await PDFDocument.load(saved);
+            const annotation = document.getPage(0).node.Annots()?.lookup(0, PDFDict);
+            expect(annotation?.lookup(PDFName.of('Contents'), PDFString, PDFHexString).decodeText()).toBe(noteText);
+        });
+    });
+
+    it('truncates a failed partial append back to its exact original bytes', async () => {
+        await withAppendReader(pdfPath, async () => {
+            const fs = await vi.importActual<typeof import('node:fs')>('node:fs');
+            const workerFile = WORKER_BUNDLES_BY_ID['pdf-page-ops'].fileName;
+            // Use the client's inline WASM path so this process can intercept the host write even with a built bundle.
+            const exists = vi.mocked(existsSync).mockImplementation(path => basename(String(path)) !== workerFile && fs.existsSync(path));
+            let lengthAtFailure: number | undefined;
+            const write = vi.mocked(writeSync)
+                .mockImplementationOnce(((fd: number, bytes: Uint8Array, offset: number, length: number, position: number) =>
+                    fs.writeSync(fd, bytes, offset, Math.min(length, 7), position)) as typeof writeSync)
+                .mockImplementationOnce((fd: number) => {
+                    lengthAtFailure = fstatSync(fd).size;
+                    throw Object.assign(new Error('Injected disk full during PDF append'), {code: 'ENOSPC'});
+                });
+            try {
+                await expect(saveNote()).rejects.toMatchObject({code: 'io'});
+            } finally {
+                write.mockRestore();
+                exists.mockRestore();
+            }
+            expect(lengthAtFailure).toBe(original.length + 7);
+            const rolledBack = await readFile(pdfPath);
+            expect(rolledBack.length).toBe(original.length);
+            expect(rolledBack).toEqual(original);
+        });
+    });
+});
 
 describe.skipIf(process.platform !== 'win32')('Windows atomic PDF replacement', () => {
     const rootPaths: string[] = [];
