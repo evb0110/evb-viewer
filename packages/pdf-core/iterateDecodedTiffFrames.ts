@@ -63,9 +63,36 @@ export interface ITiffFrameDimensions {
 /** Reads `length` bytes at `offset`, or fewer at the end of the file. */
 export type TTiffByteReader = (offset: number, length: number) => Promise<Uint8Array>;
 
-interface ITiffByteRange {
+export interface IImageByteRange {
     offset: number;
     length: number;
+}
+
+/**
+ * A header parser that asks for byte ranges and returns its result, so one
+ * parser serves bytes in memory, a synchronous file descriptor and an async
+ * file handle alike. A read past the end returns the bytes that exist.
+ */
+export type TImageByteWalker<T> = Generator<IImageByteRange, T, Uint8Array>;
+
+export function runImageByteWalker<T>(walker: TImageByteWalker<T>, read: (offset: number, length: number) => Uint8Array): T {
+    let step = walker.next();
+    while (!step.done) {
+        step = walker.next(read(step.value.offset, step.value.length));
+    }
+    return step.value;
+}
+
+export async function runImageByteWalkerAsync<T>(walker: TImageByteWalker<T>, read: TTiffByteReader): Promise<T> {
+    let step = walker.next();
+    while (!step.done) {
+        step = walker.next(await read(step.value.offset, step.value.length));
+    }
+    return step.value;
+}
+
+export function readImageBytesInMemory(bytes: Uint8Array) {
+    return (offset: number, length: number) => bytes.subarray(offset, offset + length);
 }
 
 interface ITiffLayout {
@@ -150,7 +177,7 @@ function createTiffDirectoryDamagedError(options: IIterateDecodedTiffFramesOptio
  * caller holding the whole file and one reading a file handle share this parser.
  * A chain that points outside the file or back into itself is damaged.
  */
-function* walkTiffDirectories(options: IIterateDecodedTiffFramesOptions): Generator<ITiffByteRange, TTiffDirectorySizes, Uint8Array> {
+function* walkTiffDirectories(options: IIterateDecodedTiffFramesOptions): TImageByteWalker<TTiffDirectorySizes> {
     const frames: TTiffDirectorySizes = [];
     const header = yield {
         offset: 0,
@@ -228,28 +255,16 @@ function checkTiffFrameSizes(sizes: TTiffDirectorySizes, options: IIterateDecode
     });
 }
 
-/**
- * Reads every TIFF frame's dimensions from its page directory and enforces the
- * frame and pixel caps, reading only directory bytes.
- */
-export async function readTiffFrameDimensions(
-    read: TTiffByteReader,
-    options: IIterateDecodedTiffFramesOptions,
-): Promise<ITiffFrameDimensions[]> {
-    const walker = walkTiffDirectories(options);
-    let step = walker.next();
-    while (!step.done) {
-        step = walker.next(await read(step.value.offset, step.value.length));
-    }
-    return checkTiffFrameSizes(step.value, options);
+/** Walks every TIFF frame's page directory and enforces the frame and pixel caps, reading only directory bytes. */
+export function* walkTiffFrameDimensions(options: IIterateDecodedTiffFramesOptions): TImageByteWalker<ITiffFrameDimensions[]> {
+    return checkTiffFrameSizes(yield* walkTiffDirectories(options), options);
+}
+
+export function readTiffFrameDimensions(read: TTiffByteReader, options: IIterateDecodedTiffFramesOptions): Promise<ITiffFrameDimensions[]> {
+    return runImageByteWalkerAsync(walkTiffFrameDimensions(options), read);
 }
 
 /** The in-memory form of readTiffFrameDimensions: sizes and caps without decoding pixels. */
 export function readTiffFrameDimensionsFromBytes(bytes: Uint8Array, options: IIterateDecodedTiffFramesOptions): ITiffFrameDimensions[] {
-    const walker = walkTiffDirectories(options);
-    let step = walker.next();
-    while (!step.done) {
-        step = walker.next(bytes.subarray(step.value.offset, step.value.offset + step.value.length));
-    }
-    return checkTiffFrameSizes(step.value, options);
+    return runImageByteWalker(walkTiffFrameDimensions(options), readImageBytesInMemory(bytes));
 }

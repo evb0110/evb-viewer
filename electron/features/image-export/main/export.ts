@@ -72,10 +72,10 @@ import {
 import {resolveOutputPathConflict, type IStagedImageFile} from '@electron/features/image-export/main/imageExportPathPlanning';
 import {assertExportRenderDimensionsWithinLimit, resolveExportRenderDpi, selectDpiProbePages} from '@pdf-core/imageExportResolution';
 import {
-    normalizePdfPageRotation,
-    normalizePdfUserUnit,
+    isFinitePositivePdfBox,
     resolvePdfPhysicalPageSize,
     resolvePdfRasterDimensions,
+    resolvePdfRasterRequest,
     scalePdfSourceDpiForUserUnit,
 } from '@pdf-core/popplerPageGeometry';
 import {splitTiffPageDescriptorsForClassicLimit} from '@pdf-core/tiffEncoding';
@@ -125,7 +125,6 @@ const IMAGE_EXPORT_RENDER_TIMEOUT_MS = 3 * 60 * 1000;
 const QPDF_TIMEOUT_MS = 2 * 60 * 1000;
 const DEFAULT_RENDER_DPI = 300;
 const PDF_EXPORT_JPEG_QUALITY = 75;
-const BOX_EQUALITY_EPSILON = 1e-4;
 const PDF_DERIVED_VIEW_REMOVE_CROP_MIN_MEMORY_BYTES = 128 * 1024 * 1024;
 const PDF_EXPORT_PPM_CONVERT_MAX_CONCURRENCY = 12;
 const PDF_EXPORT_RENDER_CHUNK_PAGES = 25;
@@ -688,8 +687,8 @@ async function readExportPhysicalPageGeometrySummary(
     await pageSizeStore.forEachChunk((chunk) => {
         throwIfAborted(signal);
         for (const page of chunk.pages) {
-            const box = hasFinitePositiveBox(page.xPoints, page.yPoints, page.widthPoints, page.heightPoints)
-                ? resolvePlannedExportRasterBox(page)
+            const box = isFinitePositivePdfBox(page.xPoints, page.yPoints, page.widthPoints, page.heightPoints)
+                ? resolveExportRasterRequest(page).box
                 : {widthPoints: page.widthPoints, heightPoints: page.heightPoints};
             const physical = resolvePdfPhysicalPageSize({
                 widthPoints: box.widthPoints,
@@ -927,26 +926,6 @@ function nativeCancelOptions(signal?: AbortSignal, cancelGroup?: string) {
     };
 }
 
-function hasFinitePositiveBox(
-    x: number | undefined,
-    y: number | undefined,
-    width: number | undefined,
-    height: number | undefined,
-): boolean {
-    return (
-        typeof x === 'number' &&
-        typeof y === 'number' &&
-        typeof width === 'number' &&
-        typeof height === 'number' &&
-        Number.isFinite(x) &&
-        Number.isFinite(y) &&
-        Number.isFinite(width) &&
-        Number.isFinite(height) &&
-        width > 0 &&
-        height > 0
-    );
-}
-
 interface IPlannedExportRasterPage {
     pageNumber: number;
     box: IPdfRasterBox;
@@ -959,51 +938,9 @@ interface IPlannedExportRasterPage {
     complexity?: IPdfRasterPageComplexity;
 }
 
-function resolvePlannedExportRasterBox(pageSize: IPdfPageSize): IPdfRasterBox {
-    const hasMediaBox = hasFinitePositiveBox(
-        pageSize.mediaXPoints,
-        pageSize.mediaYPoints,
-        pageSize.mediaWidthPoints,
-        pageSize.mediaHeightPoints,
-    );
-    if (pageSize.renderBox === 'mediabox' && hasMediaBox) {
-        return {
-            xPoints: pageSize.mediaXPoints!,
-            yPoints: pageSize.mediaYPoints!,
-            widthPoints: pageSize.mediaWidthPoints!,
-            heightPoints: pageSize.mediaHeightPoints!,
-        };
-    }
-    if (hasMediaBox) {
-        const mx0 = pageSize.mediaXPoints!;
-        const my0 = pageSize.mediaYPoints!;
-        const mx1 = mx0 + pageSize.mediaWidthPoints!;
-        const my1 = my0 + pageSize.mediaHeightPoints!;
-        const cx0 = Math.max(mx0, pageSize.xPoints);
-        const cy0 = Math.max(my0, pageSize.yPoints);
-        const cx1 = Math.min(mx1, pageSize.xPoints + pageSize.widthPoints);
-        const cy1 = Math.min(my1, pageSize.yPoints + pageSize.heightPoints);
-        if (cx1 <= cx0 + BOX_EQUALITY_EPSILON || cy1 <= cy0 + BOX_EQUALITY_EPSILON) {
-            return {
-                xPoints: mx0,
-                yPoints: my0,
-                widthPoints: pageSize.mediaWidthPoints!,
-                heightPoints: pageSize.mediaHeightPoints!,
-            };
-        }
-        return {
-            xPoints: cx0,
-            yPoints: cy0,
-            widthPoints: cx1 - cx0,
-            heightPoints: cy1 - cy0,
-        };
-    }
-    return {
-        xPoints: pageSize.xPoints,
-        yPoints: pageSize.yPoints,
-        widthPoints: pageSize.widthPoints,
-        heightPoints: pageSize.heightPoints,
-    };
+/** The raster host request for a page; a MediaBox render without a MediaBox exports the page box. */
+function resolveExportRasterRequest(pageSize: IPdfPageSize) {
+    return resolvePdfRasterRequest(pageSize) ?? resolvePdfRasterRequest({...pageSize, renderBox: 'cropbox'})!;
 }
 
 function planExportRasterPage(
@@ -1011,65 +948,12 @@ function planExportRasterPage(
     renderDpi: number,
     probedComplexityByPage?: ReadonlyMap<number, IProbedPageComplexity>,
 ): IPlannedExportRasterPage {
-    if (!hasFinitePositiveBox(pageSize.xPoints, pageSize.yPoints, pageSize.widthPoints, pageSize.heightPoints)) {
+    if (!isFinitePositivePdfBox(pageSize.xPoints, pageSize.yPoints, pageSize.widthPoints, pageSize.heightPoints)) {
         throw new Error(`PDF image export is missing valid page dimensions for page ${pageSize.pageNumber}`);
     }
-    const rotation = normalizePdfPageRotation(pageSize.rotation);
-    const userUnit = normalizePdfUserUnit(pageSize.userUnit);
-    const hasMediaBox = hasFinitePositiveBox(
-        pageSize.mediaXPoints,
-        pageSize.mediaYPoints,
-        pageSize.mediaWidthPoints,
-        pageSize.mediaHeightPoints,
-    );
-    const hasCropBox = hasFinitePositiveBox(
-        pageSize.cropXPoints,
-        pageSize.cropYPoints,
-        pageSize.cropWidthPoints,
-        pageSize.cropHeightPoints,
-    );
-
-    const box = resolvePlannedExportRasterBox(pageSize);
-
-    let needsRemoveCrop = false;
-    if (hasCropBox) {
-        let cropX0 = pageSize.cropXPoints!;
-        let cropY0 = pageSize.cropYPoints!;
-        let cropX1 = cropX0 + pageSize.cropWidthPoints!;
-        let cropY1 = cropY0 + pageSize.cropHeightPoints!;
-        let cropIntersectsMedia = true;
-        if (hasMediaBox) {
-            cropX0 = Math.max(cropX0, pageSize.mediaXPoints!);
-            cropY0 = Math.max(cropY0, pageSize.mediaYPoints!);
-            cropX1 = Math.min(cropX1, pageSize.mediaXPoints! + pageSize.mediaWidthPoints!);
-            cropY1 = Math.min(cropY1, pageSize.mediaYPoints! + pageSize.mediaHeightPoints!);
-            cropIntersectsMedia = cropX1 > cropX0 + BOX_EQUALITY_EPSILON && cropY1 > cropY0 + BOX_EQUALITY_EPSILON;
-        }
-        if (cropIntersectsMedia) {
-            const reqX0 = box.xPoints;
-            const reqY0 = box.yPoints;
-            const reqX1 = reqX0 + box.widthPoints;
-            const reqY1 = reqY0 + box.heightPoints;
-            if (
-                reqX0 < cropX0 - BOX_EQUALITY_EPSILON ||
-                reqY0 < cropY0 - BOX_EQUALITY_EPSILON ||
-                reqX1 > cropX1 + BOX_EQUALITY_EPSILON ||
-                reqY1 > cropY1 + BOX_EQUALITY_EPSILON
-            ) {
-                needsRemoveCrop = true;
-            }
-        }
-    }
-
-    const dimensions = resolvePdfRasterDimensions(
-        {
-            widthPoints: box.widthPoints,
-            heightPoints: box.heightPoints,
-            rotation,
-            userUnit,
-        },
-        renderDpi,
-    );
+    const {box, requiresRemoveCrop: needsRemoveCrop} = resolveExportRasterRequest(pageSize);
+    const dimensions = resolvePdfRasterDimensions({...box, rotation: pageSize.rotation, userUnit: pageSize.userUnit}, renderDpi);
+    const {rotation, userUnit} = dimensions;
     const preset = PDF_RASTER_LIMIT_PRESETS.imageExport;
     assertExportRenderDimensionsWithinLimit(
         dimensions.widthPx,

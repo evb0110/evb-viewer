@@ -26,11 +26,8 @@ import {
 import {handlePrecompiledWasmModuleMessage} from '@app/platform/browser/loadWasmWithDeadline';
 import {toTransferableUint8Array} from '@app/platform/browser/toTransferableUint8Array';
 import {getErrorMessage} from '@app/utils/error';
-import {
-    classifyBrowserDirectWasmImage,
-    exifOrientationRotationDegrees,
-    readBrowserRasterImageMetadata,
-} from '@app/platform/browser-api/browserRasterImageMetadata';
+import {classifyBrowserDirectWasmImage, readBrowserRasterImageMetadata} from '@app/platform/browser-api/browserRasterImageMetadata';
+import {exifOrientationRotationDegrees} from '@pdf-core/rasterImageMetadata';
 import {findSerializableErrorEnvelope, SerializableError} from '@contracts/serializableError';
 import {NATIVE_ERROR_ENVELOPE_SCHEMA} from '@contracts/nativeErrors';
 import {createBrowserPdfCombineOutputError} from '@app/platform/browser-api/browserPdfCombineLimits';

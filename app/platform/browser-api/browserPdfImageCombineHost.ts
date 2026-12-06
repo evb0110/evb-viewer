@@ -5,7 +5,7 @@
 // (`packages/node-runtime/pdfImageCombineHostWasmRunner.ts`).
 import {BrowserWasmIdentityError, type TObserveWasmIdentity} from '@app/platform/browser/wasmEngineIdentity';
 import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
-import {exifOrientationRotationDegrees, readBrowserJpegOrientationByRange} from '@app/platform/browser-api/browserRasterImageMetadata';
+import {exifOrientationRotationDegrees, readRasterImageMetadataByRange} from '@pdf-core/rasterImageMetadata';
 import {getBrowserFileExtension} from '@app/platform/browser-api/browserPlatformHelpers';
 import {createNativeWasmToolLoader, type INativeWasmTool} from '@app/platform/browser/nativeWasmTool';
 import {opfsFileHandle} from '@app/platform/browser/opfsFileHandle';
@@ -259,11 +259,11 @@ function readRotations(inputs: readonly IBrowserPdfCombineFileInput[], reader: I
         if (extension !== '.jpg' && extension !== '.jpeg') {
             return 0;
         }
-        const orientation = readBrowserJpegOrientationByRange(
+        const metadata = readRasterImageMetadataByRange(
             blob.size,
             (at, length) => new Uint8Array(reader.readAsArrayBuffer(blob.slice(at, at + length))),
         );
-        return exifOrientationRotationDegrees(orientation);
+        return exifOrientationRotationDegrees(metadata?.orientation ?? 1);
     });
 }
 

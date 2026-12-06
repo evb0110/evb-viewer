@@ -94,8 +94,10 @@ for (const [source, allowed] of [
         [
             'node-runtime',
             'contracts',
+            'pdf-core/iterateDecodedTiffFrames.ts',
             'pdf-core/qpdfCommands.ts',
             'pdf-core/qpdfPositionalFileSystem.ts',
+            'pdf-core/rasterImageMetadata.ts',
             'wasm-runtime/wasmJobTelemetry.ts',
         ],
     ],

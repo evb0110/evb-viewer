@@ -153,24 +153,33 @@ export function resolvePdfRasterDimensions(
     };
 }
 
+export function isFinitePositivePdfBox(
+    x: number | undefined,
+    y: number | undefined,
+    width: number | undefined,
+    height: number | undefined,
+) {
+    return (
+        typeof x === 'number' &&
+        typeof y === 'number' &&
+        typeof width === 'number' &&
+        typeof height === 'number' &&
+        Number.isFinite(x) &&
+        Number.isFinite(y) &&
+        Number.isFinite(width) &&
+        Number.isFinite(height) &&
+        width > 0 &&
+        height > 0
+    );
+}
+
 function hasMediaBox(page: IPdfPageBoxGeometry): page is IPdfPageBoxGeometry & {
     mediaXPoints: number;
     mediaYPoints: number;
     mediaWidthPoints: number;
     mediaHeightPoints: number;
 } {
-    return (
-        typeof page.mediaXPoints === 'number' &&
-        typeof page.mediaYPoints === 'number' &&
-        typeof page.mediaWidthPoints === 'number' &&
-        typeof page.mediaHeightPoints === 'number' &&
-        Number.isFinite(page.mediaXPoints) &&
-        Number.isFinite(page.mediaYPoints) &&
-        Number.isFinite(page.mediaWidthPoints) &&
-        Number.isFinite(page.mediaHeightPoints) &&
-        page.mediaWidthPoints > 0 &&
-        page.mediaHeightPoints > 0
-    );
+    return isFinitePositivePdfBox(page.mediaXPoints, page.mediaYPoints, page.mediaWidthPoints, page.mediaHeightPoints);
 }
 
 function boxesEqual(ax0: number, ay0: number, ax1: number, ay1: number, bx0: number, by0: number, bx1: number, by1: number): boolean {
@@ -360,4 +369,123 @@ export function resolvePopplerPageRenderPlan(page: IPdfPageBoxGeometry, physical
             height: Math.min(effectiveHeightPx, Math.max(1, mediaHeightPx - flooredY)),
         },
     };
+}
+
+export interface IPdfRasterRequestBox {
+    xPoints: number;
+    yPoints: number;
+    widthPoints: number;
+    heightPoints: number;
+}
+
+export interface IPdfRasterRequest {
+    box: IPdfRasterRequestBox;
+    /** True when the box extends past an intersecting CropBox, so PDF.js must render a `remove-crop` derived view. */
+    requiresRemoveCrop: boolean;
+}
+
+export type TPdfRasterRequestProbeReason = 'unprovable-user-unit' | 'unprovable-box';
+
+export type TPdfRasterRequestPlan =
+    | (IPdfRasterRequest & {
+          kind: 'render';
+          rotation: TPdfPageQuarterRotation;
+          userUnit: number;
+          widthPx: number;
+          heightPx: number;
+      })
+    | {kind: 'probe'; probeReason: TPdfRasterRequestProbeReason};
+
+/**
+ * The page box a PDF.js raster host draws: MediaBox for a MediaBox render,
+ * otherwise `CropBox ∩ MediaBox`, falling back to MediaBox for a disjoint
+ * CropBox as page-ops and PDF.js both do. Null when a MediaBox render has no
+ * MediaBox.
+ */
+export function resolvePdfRasterRequest(page: IPdfPageBoxGeometry): IPdfRasterRequest | null {
+    let box: IPdfRasterRequestBox = {
+        xPoints: page.xPoints,
+        yPoints: page.yPoints,
+        widthPoints: page.widthPoints,
+        heightPoints: page.heightPoints,
+    };
+    if (hasMediaBox(page)) {
+        const media = {
+            xPoints: page.mediaXPoints,
+            yPoints: page.mediaYPoints,
+            widthPoints: page.mediaWidthPoints,
+            heightPoints: page.mediaHeightPoints,
+        };
+        const x0 = Math.max(media.xPoints, page.xPoints);
+        const y0 = Math.max(media.yPoints, page.yPoints);
+        const x1 = Math.min(media.xPoints + media.widthPoints, page.xPoints + page.widthPoints);
+        const y1 = Math.min(media.yPoints + media.heightPoints, page.yPoints + page.heightPoints);
+        const disjoint = x1 <= x0 + BOX_EQUALITY_EPSILON || y1 <= y0 + BOX_EQUALITY_EPSILON;
+        box = page.renderBox === 'mediabox' || disjoint ? media : {xPoints: x0, yPoints: y0, widthPoints: x1 - x0, heightPoints: y1 - y0};
+    } else if (page.renderBox === 'mediabox') {
+        return null;
+    }
+
+    // PDF.js clips page drawing to CropBox ∩ MediaBox; a request extending past
+    // an intersecting CropBox renders through a job-scoped `remove-crop` view.
+    let requiresRemoveCrop = false;
+    if (isFinitePositivePdfBox(page.cropXPoints, page.cropYPoints, page.cropWidthPoints, page.cropHeightPoints)) {
+        let cropX0 = page.cropXPoints!;
+        let cropY0 = page.cropYPoints!;
+        let cropX1 = cropX0 + page.cropWidthPoints!;
+        let cropY1 = cropY0 + page.cropHeightPoints!;
+        if (hasMediaBox(page)) {
+            cropX0 = Math.max(cropX0, page.mediaXPoints);
+            cropY0 = Math.max(cropY0, page.mediaYPoints);
+            cropX1 = Math.min(cropX1, page.mediaXPoints + page.mediaWidthPoints);
+            cropY1 = Math.min(cropY1, page.mediaYPoints + page.mediaHeightPoints);
+        }
+        const cropIntersectsMedia =
+            !hasMediaBox(page) || (cropX1 > cropX0 + BOX_EQUALITY_EPSILON && cropY1 > cropY0 + BOX_EQUALITY_EPSILON);
+        requiresRemoveCrop =
+            cropIntersectsMedia &&
+            (box.xPoints < cropX0 - BOX_EQUALITY_EPSILON ||
+                box.yPoints < cropY0 - BOX_EQUALITY_EPSILON ||
+                box.xPoints + box.widthPoints > cropX1 + BOX_EQUALITY_EPSILON ||
+                box.yPoints + box.heightPoints > cropY1 + BOX_EQUALITY_EPSILON);
+    }
+    return {box, requiresRemoveCrop};
+}
+
+/**
+ * Plans one page on the isolated PDF.js raster host at physical `physicalDpi`:
+ * the request box and its rotated, UserUnit-scaled pixel size, or a bounded
+ * geometry probe when the page's UserUnit or boxes cannot be proven.
+ */
+export function planPdfRasterRequest(page: IPdfPageBoxGeometry, physicalDpi: number): TPdfRasterRequestPlan {
+    if (typeof page.userUnit !== 'number' || !Number.isFinite(page.userUnit) || page.userUnit <= 0) {
+        return {kind: 'probe', probeReason: 'unprovable-user-unit'};
+    }
+    const request =
+        isFinitePositivePdfBox(page.xPoints, page.yPoints, page.widthPoints, page.heightPoints) && Number.isFinite(page.rotation)
+            ? resolvePdfRasterRequest(page)
+            : null;
+    if (request === null) {
+        return {kind: 'probe', probeReason: 'unprovable-box'};
+    }
+    const dimensions = resolvePdfRasterDimensions({...request.box, rotation: page.rotation, userUnit: page.userUnit}, physicalDpi);
+    return {
+        kind: 'render',
+        ...request,
+        rotation: dimensions.rotation,
+        userUnit: dimensions.userUnit,
+        widthPx: dimensions.widthPx,
+        heightPx: dimensions.heightPx,
+    };
+}
+
+export function isPdfRasterWithinLimits(widthPx: number, heightPx: number, limits: {maxPixels: number; maxDimensionPx: number}) {
+    const pixels = widthPx * heightPx;
+    return (
+        Number.isSafeInteger(pixels) &&
+        pixels > 0 &&
+        widthPx <= limits.maxDimensionPx &&
+        heightPx <= limits.maxDimensionPx &&
+        pixels <= limits.maxPixels
+    );
 }

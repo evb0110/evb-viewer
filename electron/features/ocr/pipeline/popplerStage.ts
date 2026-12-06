@@ -23,6 +23,9 @@ import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminat
 import type {IJobBrokerRunContext, JobBroker} from '@electron/resources/jobBroker';
 import type {IScanCleanupRasterRenderLimits} from '@evb/scan-cleanup/core/types';
 import {
+    isFinitePositivePdfBox,
+    isPdfRasterWithinLimits,
+    planPdfRasterRequest,
     resolvePdfRasterDimensions,
     resolvePopplerPageRenderPlan,
     scalePdfDpiForPoppler,
@@ -32,7 +35,6 @@ import {
 const OCR_RASTER_PAGE_TIMEOUT_MS = 2 * 60 * 1000;
 const OCR_MAX_RASTER_PIXELS = PDF_RASTER_LIMIT_PRESETS.ocr.maxPixels;
 const OCR_MAX_RASTER_DIMENSION_PX = PDF_RASTER_LIMIT_PRESETS.ocr.maxDimensionPx;
-const BOX_EQUALITY_EPSILON = 1e-4;
 const PPM_RGB_CHANNELS = 3;
 
 export const OCR_RASTER_POLICY_VERSION = 1;
@@ -88,17 +90,6 @@ function formatOcrRasterTooLargeMessage(widthPx: number, heightPx: number) {
     return `OCR raster ${widthPx}x${heightPx} exceeds limits (${OCR_MAX_RASTER_PIXELS} pixels, ${OCR_MAX_RASTER_DIMENSION_PX} px max dimension)`;
 }
 
-function isWithinOcrRasterLimits(widthPx: number, heightPx: number) {
-    const pixels = widthPx * heightPx;
-    return (
-        Number.isSafeInteger(pixels) &&
-        pixels > 0 &&
-        widthPx <= OCR_MAX_RASTER_DIMENSION_PX &&
-        heightPx <= OCR_MAX_RASTER_DIMENSION_PX &&
-        pixels <= OCR_MAX_RASTER_PIXELS
-    );
-}
-
 export function createOcrRasterRenderLimits(pageSize: IOcrPageSizeInches, dpi: number): IScanCleanupRasterRenderLimits {
     return {
         expectedWidthPx: Math.max(1, Math.ceil(pageSize.width * dpi)),
@@ -145,26 +136,6 @@ export interface IOcrPageRasterPlan {
     };
 }
 
-function hasFinitePositiveBox(
-    x: number | undefined,
-    y: number | undefined,
-    width: number | undefined,
-    height: number | undefined,
-): boolean {
-    return (
-        typeof x === 'number' &&
-        typeof y === 'number' &&
-        typeof width === 'number' &&
-        typeof height === 'number' &&
-        Number.isFinite(x) &&
-        Number.isFinite(y) &&
-        Number.isFinite(width) &&
-        Number.isFinite(height) &&
-        width > 0 &&
-        height > 0
-    );
-}
-
 /**
  * Resolves how an OCR page runs on the isolated hidden-renderer PDF.js raster
  * host under D26: direct render (optionally via a job-scoped D20 `remove-crop`
@@ -179,130 +150,26 @@ export function resolveOcrPdfRasterHostPagePlan(
     | {kind: 'render'; hostPlan: IOcrPdfRasterHostPagePlan}
     | {kind: 'probe'; probeReason: TOcrPdfRasterProbeReason}
     | {kind: 'refuse'; refusalReason: TOcrPdfRasterRefusalReason; widthPx: number; heightPx: number; message: string} {
-    const geom = pageSize?.geometry;
-    if (geom === undefined) {
+    if (pageSize?.geometry === undefined) {
         return {kind: 'probe', probeReason: 'missing-geometry'};
     }
-    if (typeof geom.userUnit !== 'number' || !Number.isFinite(geom.userUnit) || geom.userUnit <= 0) {
-        return {kind: 'probe', probeReason: 'unprovable-user-unit'};
+    const request = planPdfRasterRequest(pageSize.geometry, dpi);
+    if (request.kind === 'probe') {
+        return request;
     }
-    if (!hasFinitePositiveBox(geom.xPoints, geom.yPoints, geom.widthPoints, geom.heightPoints) || !Number.isFinite(geom.rotation)) {
-        return {kind: 'probe', probeReason: 'unprovable-box'};
-    }
-
-    const hasMediaBox = hasFinitePositiveBox(geom.mediaXPoints, geom.mediaYPoints, geom.mediaWidthPoints, geom.mediaHeightPoints);
-    const hasCropBox = hasFinitePositiveBox(geom.cropXPoints, geom.cropYPoints, geom.cropWidthPoints, geom.cropHeightPoints);
-
-    let effectiveBox: IPdfRasterBox;
-    if (geom.renderBox === 'mediabox') {
-        if (!hasMediaBox) {
-            return {kind: 'probe', probeReason: 'unprovable-box'};
-        }
-        effectiveBox = {
-            xPoints: geom.mediaXPoints!,
-            yPoints: geom.mediaYPoints!,
-            widthPoints: geom.mediaWidthPoints!,
-            heightPoints: geom.mediaHeightPoints!,
-        };
-    } else if (hasMediaBox) {
-        const mx0 = geom.mediaXPoints!;
-        const my0 = geom.mediaYPoints!;
-        const mx1 = mx0 + geom.mediaWidthPoints!;
-        const my1 = my0 + geom.mediaHeightPoints!;
-        const cx0 = Math.max(mx0, geom.xPoints);
-        const cy0 = Math.max(my0, geom.yPoints);
-        const cx1 = Math.min(mx1, geom.xPoints + geom.widthPoints);
-        const cy1 = Math.min(my1, geom.yPoints + geom.heightPoints);
-        if (cx1 <= cx0 + BOX_EQUALITY_EPSILON || cy1 <= cy0 + BOX_EQUALITY_EPSILON) {
-            // Disjoint CropBox falls back to MediaBox in both page-ops and PDF.js.
-            effectiveBox = {
-                xPoints: mx0,
-                yPoints: my0,
-                widthPoints: geom.mediaWidthPoints!,
-                heightPoints: geom.mediaHeightPoints!,
-            };
-        } else {
-            effectiveBox = {
-                xPoints: cx0,
-                yPoints: cy0,
-                widthPoints: cx1 - cx0,
-                heightPoints: cy1 - cy0,
-            };
-        }
-    } else {
-        effectiveBox = {
-            xPoints: geom.xPoints,
-            yPoints: geom.yPoints,
-            widthPoints: geom.widthPoints,
-            heightPoints: geom.heightPoints,
-        };
-    }
-
-    // PDF.js clips page drawing to CropBox ∩ MediaBox; any request extending outside
-    // a valid intersecting CropBox renders through a job-scoped D20 `remove-crop` view.
-    let requiresRemoveCrop = false;
-    if (hasCropBox) {
-        let cropX0 = geom.cropXPoints!;
-        let cropY0 = geom.cropYPoints!;
-        let cropX1 = cropX0 + geom.cropWidthPoints!;
-        let cropY1 = cropY0 + geom.cropHeightPoints!;
-        let cropIntersectsMedia = true;
-        if (hasMediaBox) {
-            cropX0 = Math.max(cropX0, geom.mediaXPoints!);
-            cropY0 = Math.max(cropY0, geom.mediaYPoints!);
-            cropX1 = Math.min(cropX1, geom.mediaXPoints! + geom.mediaWidthPoints!);
-            cropY1 = Math.min(cropY1, geom.mediaYPoints! + geom.mediaHeightPoints!);
-            cropIntersectsMedia = cropX1 > cropX0 + BOX_EQUALITY_EPSILON && cropY1 > cropY0 + BOX_EQUALITY_EPSILON;
-        }
-        if (cropIntersectsMedia) {
-            const reqX0 = effectiveBox.xPoints;
-            const reqY0 = effectiveBox.yPoints;
-            const reqX1 = reqX0 + effectiveBox.widthPoints;
-            const reqY1 = reqY0 + effectiveBox.heightPoints;
-            if (
-                reqX0 < cropX0 - BOX_EQUALITY_EPSILON ||
-                reqY0 < cropY0 - BOX_EQUALITY_EPSILON ||
-                reqX1 > cropX1 + BOX_EQUALITY_EPSILON ||
-                reqY1 > cropY1 + BOX_EQUALITY_EPSILON
-            ) {
-                requiresRemoveCrop = true;
-            }
-        }
-    }
-
-    const hostDimensions = resolvePdfRasterDimensions(
-        {
-            widthPoints: effectiveBox.widthPoints,
-            heightPoints: effectiveBox.heightPoints,
-            rotation: geom.rotation,
-            userUnit: geom.userUnit,
-        },
-        dpi,
-    );
-    if (!isWithinOcrRasterLimits(hostDimensions.widthPx, hostDimensions.heightPx)) {
+    if (!isPdfRasterWithinLimits(request.widthPx, request.heightPx, PDF_RASTER_LIMIT_PRESETS.ocr)) {
         return {
             kind: 'refuse',
             refusalReason: 'raster-too-large',
-            widthPx: hostDimensions.widthPx,
-            heightPx: hostDimensions.heightPx,
-            message: formatOcrRasterTooLargeMessage(hostDimensions.widthPx, hostDimensions.heightPx),
+            widthPx: request.widthPx,
+            heightPx: request.heightPx,
+            message: formatOcrRasterTooLargeMessage(request.widthPx, request.heightPx),
         };
     }
 
-    const pnmBytes = computePnmByteLength(hostDimensions.widthPx, hostDimensions.heightPx, PPM_RGB_CHANNELS).totalBytes;
-    return {
-        kind: 'render',
-        hostPlan: {
-            dpi,
-            box: effectiveBox,
-            rotation: hostDimensions.rotation,
-            userUnit: hostDimensions.userUnit,
-            widthPx: hostDimensions.widthPx,
-            heightPx: hostDimensions.heightPx,
-            pnmBytes,
-            requiresRemoveCrop,
-        },
-    };
+    const {box, rotation, userUnit, widthPx, heightPx, requiresRemoveCrop} = request;
+    const pnmBytes = computePnmByteLength(widthPx, heightPx, PPM_RGB_CHANNELS).totalBytes;
+    return {kind: 'render', hostPlan: {dpi, box, rotation, userUnit, widthPx, heightPx, pnmBytes, requiresRemoveCrop}};
 }
 
 /**
@@ -368,7 +235,7 @@ export function planOcrPageRaster(pageSize: IOcrPageSizeInches | undefined, dpi:
     }
     const popplerDpi = scalePdfDpiForPoppler(dpi, pageSize.userUnit);
     const limits = createOcrRasterRenderLimits(pageSize, dpi);
-    if (!isWithinOcrRasterLimits(limits.expectedWidthPx, limits.expectedHeightPx)) {
+    if (!isPdfRasterWithinLimits(limits.expectedWidthPx, limits.expectedHeightPx, PDF_RASTER_LIMIT_PRESETS.ocr)) {
         return {
             popplerDpi,
             limits,
@@ -645,7 +512,7 @@ export async function renderOcrPagesWithPdfRasterHost(input: IRenderOcrPagesWith
                         const widthPoints = probed.view[2] - probed.view[0];
                         const heightPoints = probed.view[3] - probed.view[1];
                         if (
-                            !hasFinitePositiveBox(xPoints, yPoints, widthPoints, heightPoints) ||
+                            !isFinitePositivePdfBox(xPoints, yPoints, widthPoints, heightPoints) ||
                             !Number.isFinite(probed.userUnit) ||
                             probed.userUnit <= 0
                         ) {
@@ -665,7 +532,7 @@ export async function renderOcrPagesWithPdfRasterHost(input: IRenderOcrPagesWith
                             },
                             target.dpi,
                         );
-                        if (!isWithinOcrRasterLimits(probedDims.widthPx, probedDims.heightPx)) {
+                        if (!isPdfRasterWithinLimits(probedDims.widthPx, probedDims.heightPx, PDF_RASTER_LIMIT_PRESETS.ocr)) {
                             failedPages.push({
                                 pageNumber: target.pageNumber,
                                 code: 'RASTER_TOO_LARGE',
