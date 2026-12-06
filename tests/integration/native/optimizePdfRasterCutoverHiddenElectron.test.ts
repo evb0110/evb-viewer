@@ -303,7 +303,6 @@ interface IPreparedOptimizeHarness {
 let preparedOptimizeHarness: IPreparedOptimizeHarness | null = null;
 let workRoot = '';
 let outputsDir = '';
-
 const NOLDEKE_SCAN_FIXTURE = join(REPO_ROOT, 'landing', 'recorder', 'documents', 'noldeke-1880-raw-scan.pdf');
 
 async function ensureOptimizeHarnessPrepared(): Promise<IPreparedOptimizeHarness> {

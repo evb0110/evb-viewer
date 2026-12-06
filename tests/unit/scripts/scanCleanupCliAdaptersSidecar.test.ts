@@ -1,11 +1,14 @@
 import type * as TChildProcess from 'node:child_process';
 import {EventEmitter, on} from 'node:events';
 import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
-import {existsSync} from 'node:fs';
+import {existsSync, readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {delimiter, isAbsolute, join} from 'node:path';
 import {PassThrough} from 'node:stream';
 import {decode as decodePng} from 'fast-png';
+import {requirePageNumber} from '@contracts/pageNumbers';
+import {NATIVE_SCAN_CLEANUP_ENVELOPE_SCHEMA} from '@contracts/scan-cleanup/nativeProtocolV3';
+import {parse} from 'valibot';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -51,9 +54,33 @@ describe('CLI scan cleanup sidecar protocol failures', () => {
     });
 
     it.each([
-        ['malformed NDJSON', '{'],
-        ['schema-invalid NDJSON', JSON.stringify({version: 3, type: 'progress', progress: {}})],
-    ] as const)('closes stdout and terminates the process group on %s', async (_label, line) => {
+        ['malformed NDJSON', '{', undefined],
+        [
+            'schema-invalid NDJSON',
+            JSON.stringify({
+                version: 3,
+                type: 'progress',
+                progress: {},
+            }),
+            undefined,
+        ],
+        [
+            'progress callback failure',
+            JSON.stringify({
+                version: 3,
+                type: 'progress',
+                progress: {
+                    stage: 'page-complete',
+                    completedPages: 1,
+                    totalPages: 1,
+                    pageNumber: requirePageNumber(1),
+                    classification: 'single-uncut-page',
+                    confidence: 0.9,
+                },
+            }),
+            new Error('CLI progress consumer failed'),
+        ],
+    ] as const)('closes stdout and terminates the process group on %s', async (_label, line, progressError) => {
         const child = new MockCliSidecarProcess();
         const lines = new MockLineReader();
         const processKill = vi.spyOn(process, 'kill').mockReturnValue(true);
@@ -65,7 +92,11 @@ describe('CLI scan cleanup sidecar protocol failures', () => {
             '/scratch/manifest.json',
             new AbortController().signal,
             vi.fn(),
-            () => undefined,
+            () => {
+                if (progressError !== undefined) {
+                    throw progressError;
+                }
+            },
         );
 
         lines.emit('line', line);
@@ -79,7 +110,19 @@ describe('CLI scan cleanup sidecar protocol failures', () => {
         }
         child.exitCode = 1;
         child.emit('exit', null, 'SIGTERM');
-        await expect(run).rejects.toBeInstanceOf(Error);
+        if (progressError === undefined) {
+            await expect(run).rejects.toBeInstanceOf(Error);
+        } else {
+            await expect(run).rejects.toBe(progressError);
+        }
+    });
+});
+
+describe('CLI scan cleanup sidecar protocol compatibility', () => {
+    it.each(['analysis-progress-v3', 'page-complete-progress-v3'])('accepts the Rust golden envelope %s', (fixture) => {
+        const json = readFileSync(`native/scan-cleanup/tests/fixtures/protocol/${fixture}.json`, 'utf8');
+        const envelope: unknown = JSON.parse(json);
+        expect(parse(NATIVE_SCAN_CLEANUP_ENVELOPE_SCHEMA, envelope, {abortEarly: true})).toEqual(envelope);
     });
 });
 

@@ -36,7 +36,7 @@ async function openCleanup(session: ReturnType<typeof sessionFixture.getSession>
 }
 
 describe('scan cleanup required page ops', () => {
-    it.each(['Black and white'])(
+    it.each(['Black and white', 'Grayscale', 'Color'])(
         'completes a %s run with preserve quality and match size unchecked',
         async (mode) => {
             const session = sessionFixture.getSession();

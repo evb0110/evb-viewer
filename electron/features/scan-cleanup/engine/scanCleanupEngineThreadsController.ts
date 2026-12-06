@@ -1,5 +1,4 @@
-import {createHash} from 'node:crypto';
-import {closeSync, fstatSync, lstatSync, openSync, readFileSync, readSync, realpathSync, statSync, unlinkSync, writeSync} from 'node:fs';
+import {closeSync, fstatSync, lstatSync, openSync, readSync, realpathSync, statSync, unlinkSync, writeSync} from 'node:fs';
 import {basename, dirname, join, resolve} from 'node:path';
 import {parentPort, workerData} from 'worker_threads';
 import {admitNativeWasmTool, type INativeWasmStandardExports} from '@contracts/admitNativeWasmTool';
@@ -124,10 +123,9 @@ interface IInputFileRecord {
 function isValidControllerWorkerData(value: unknown): value is IScanCleanupEngineThreadsControllerWorkerData {
     if (
         !isRecord(value) ||
-        typeof value.wasmPath !== 'string' ||
-        value.wasmPath.length === 0 ||
-        typeof value.expectedSha256 !== 'string' ||
-        value.expectedSha256.length === 0 ||
+        !(value.module instanceof WebAssembly.Module) ||
+        typeof value.moduleSha256 !== 'string' ||
+        !/^[\da-f]{64}$/u.test(value.moduleSha256) ||
         typeof value.threads !== 'number' ||
         !Number.isSafeInteger(value.threads) ||
         value.threads < 1 ||
@@ -704,7 +702,7 @@ function startControllerWorker(): void {
 
     let exports: INativeWasmStandardExports | null = null;
     let faultPointer = 0;
-    let compiledSha256 = '';
+    let moduleSha256 = '';
     let activeCallId: number | null = null;
 
     port.on('message', (message: unknown) => {
@@ -712,7 +710,7 @@ function startControllerWorker(): void {
             return;
         }
         try {
-            const result = executeCall(exports, faultPointer, compiledSha256, message.callId, message.request, (id) => {
+            const result = executeCall(exports, faultPointer, moduleSha256, message.callId, message.request, (id) => {
                 activeCallId = id;
             });
             port.postMessage({
@@ -746,19 +744,7 @@ function startControllerWorker(): void {
     }
 
     try {
-        const wasmBytes = readFileSync(workerData.wasmPath);
-        compiledSha256 = createHash('sha256').update(wasmBytes).digest('hex');
-        if (compiledSha256 !== workerData.expectedSha256) {
-            // Report the exact compiled digest so main detects the mismatch as `ENGINE_UNAVAILABLE`.
-            port.postMessage({
-                type: 'ready',
-                moduleSha256: compiledSha256,
-                linearMemoryBytes: 0,
-            } satisfies TScanCleanupEngineThreadsControllerReply);
-            return;
-        }
-
-        const compiledModule = new WebAssembly.Module(wasmBytes);
+        moduleSha256 = workerData.moduleSha256;
         const memory = createNativeWasmThreadMemory(workerData.maximumMemoryPages);
         const pendingSpawns: IScanCleanupEngineThreadSpawnDescriptor[] = [];
         const writeOutput = createNativeWasmLineWriter((line) => {
@@ -766,7 +752,7 @@ function startControllerWorker(): void {
         });
 
         const instance = new WebAssembly.Instance(
-            compiledModule,
+            workerData.module,
             createNativeWasmThreadImports({
                 memory,
                 writeOutput,
@@ -821,8 +807,8 @@ function startControllerWorker(): void {
 
         port.postMessage({
             type: 'spawn-threads',
-            moduleSha256: compiledSha256,
-            module: compiledModule,
+            moduleSha256,
+            module: workerData.module,
             memory,
             faultPointer: resolvedFaultPointer,
             spawns: pendingSpawns,

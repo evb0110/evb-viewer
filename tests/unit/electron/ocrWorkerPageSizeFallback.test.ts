@@ -4,6 +4,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import {createOcrPageSizeSource} from '@electron/features/ocr/pipeline/pdfPageSizeProbe';
+import {pageOpsPort, type TPageOpsTestDouble} from '@tests/helpers/scanCleanupTestPorts';
 
 let tempDir: string | null = null;
 
@@ -18,14 +19,12 @@ afterEach(async () => {
 });
 
 function nativePageSizesCommand(pageSizes: unknown[]) {
-    return vi.fn(async (_command: string, args: string[]) => {
-        const outputIndex = args.indexOf('--output');
-        const outputPath = args[outputIndex + 1];
-        if (outputPath === undefined) {
-            throw new Error('test native command did not receive an output path');
+    return vi.fn<TPageOpsTestDouble>(async (_wasmPath, request) => {
+        if (request.kind !== 'pageSizes') {
+            throw new Error(`unexpected PageOps request ${request.kind}`);
         }
         await writeFile(
-            outputPath,
+            request.outputPath,
             `${JSON.stringify({
                 format: 'evb-pdf-page-sizes',
                 schemaVersion: 1,
@@ -37,11 +36,7 @@ function nativePageSizesCommand(pageSizes: unknown[]) {
                 pages: pageSizes,
             })}\n`,
         );
-        return {
-            stdout: '',
-            stderr: '',
-            exitCode: 0,
-        };
+        return {written: true} as never;
     });
 }
 
@@ -52,10 +47,12 @@ describe('OCR worker native page-size probe', () => {
         const source = createOcrPageSizeSource({
             pdfPageOpsBinary: '/native/evb-pdf-page-ops',
             tempDir,
-            runCommand: async (_command, args) => {
-                await writeFile(args[args.indexOf('--output') + 1]!, 'native partial geometry');
+            runPageOps: pageOpsPort(async (_wasmPath, request) => {
+                if (request.kind === 'pageSizes') {
+                    await writeFile(request.outputPath, 'native partial geometry');
+                }
                 throw error;
-            },
+            }),
         });
         await expect(source.read(join(tempDir, 'source.pdf'), [1])).rejects.toBe(error);
         await source.close();
@@ -66,7 +63,7 @@ describe('OCR worker native page-size probe', () => {
         const probeTempDir = await mkdtemp(join(tmpdir(), 'evb-ocr-page-size-probe-'));
         tempDir = probeTempDir;
         const sourcePdfPath = join(probeTempDir, 'huge.pdf');
-        const runCommand = nativePageSizesCommand(
+        const runPageOps = nativePageSizesCommand(
             Array.from({length: 6}, (_, index) => ({
                 pageNumber: index + 1,
                 widthInches: 8.5 + index,
@@ -76,7 +73,7 @@ describe('OCR worker native page-size probe', () => {
         const source = createOcrPageSizeSource({
             pdfPageOpsBinary: '/native/evb-pdf-page-ops',
             tempDir: probeTempDir,
-            runCommand,
+            runPageOps: pageOpsPort(runPageOps),
         });
 
         const firstBatch = await source.read(sourcePdfPath, [2, 1]);
@@ -113,16 +110,14 @@ describe('OCR worker native page-size probe', () => {
                 ],
             ]),
         });
-        expect(runCommand).toHaveBeenCalledOnce();
-        expect(runCommand.mock.calls[0]?.[0]).toBe('/native/evb-pdf-page-ops');
-        expect(runCommand.mock.calls[0]?.[1]).toEqual([
-            'page-sizes',
-            '--input',
-            sourcePdfPath,
-            '--output',
-            expect.any(String),
-            '--metadata-only',
-        ]);
+        expect(runPageOps).toHaveBeenCalledOnce();
+        expect(runPageOps.mock.calls[0]?.[0]).toBe('/native/evb-pdf-page-ops');
+        expect(runPageOps.mock.calls[0]?.[1]).toEqual({
+            kind: 'pageSizes',
+            inputPath: sourcePdfPath,
+            outputPath: expect.any(String),
+            metadataOnly: true,
+        });
 
         await source.close();
         expect(await readdir(probeTempDir)).toEqual([]);
@@ -130,14 +125,14 @@ describe('OCR worker native page-size probe', () => {
 
     it('keeps OCR running with conservative defaults when native inspection fails', async () => {
         tempDir = await mkdtemp(join(tmpdir(), 'evb-ocr-page-size-probe-'));
-        const runCommand = vi.fn(async () => {
+        const runPageOps = vi.fn<TPageOpsTestDouble>(async () => {
             throw new Error('page-size helper unavailable');
         });
 
         const result = await createOcrPageSizeSource({
             pdfPageOpsBinary: '/native/evb-pdf-page-ops',
             tempDir,
-            runCommand,
+            runPageOps: pageOpsPort(runPageOps),
         }).read(join(tempDir, 'huge.pdf'), [1]);
 
         expect(result).toMatchObject({

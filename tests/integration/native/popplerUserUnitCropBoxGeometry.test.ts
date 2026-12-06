@@ -267,6 +267,7 @@ const {createOcrPageSizeSource} = await import('@electron/features/ocr/pipeline/
 const {planOcrPageRaster} = await import('@electron/features/ocr/pipeline/popplerStage');
 const {writeSearchablePdf} = await import('@electron/features/ocr/pipeline/writeSearchablePdf');
 
+
 try {
     configureMainJobBroker(getHostResourceProfileSnapshot());
 } catch {

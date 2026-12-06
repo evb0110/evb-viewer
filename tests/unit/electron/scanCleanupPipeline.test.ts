@@ -57,6 +57,9 @@ import {
 } from '@evb/scan-cleanup/core/policy/scanCleanupRepresentationPolicy';
 import {ScanCleanupMissingOutputError, ScanCleanupPdfValidationError} from '@evb/scan-cleanup/core/errors';
 import type {ScanCleanupContractError} from '@evb/scan-cleanup/core/errors';
+import type {TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
+import type {TQpdfCommand} from '@contracts/qpdfCommand';
+import {type TPageOpsTestDouble, pageOpsPort, writingPageOps, writingQpdf} from '@tests/helpers/scanCleanupTestPorts';
 
 const dirs: string[] = [];
 const PNG = Uint8Array.from(
@@ -155,85 +158,48 @@ async function setup() {
 
 // These conversion controls are rasters; the native read must not write an
 // assembler output or invent positioned source text on their refused pages.
-async function rasterSourceInspectionResult(args: readonly string[]) {
-    if (args[0] === 'overlay-text') {
-        await writeFile(args[args.indexOf('--output') + 1]!, await readFile(args[args.indexOf('--input') + 1]!));
-        return {
-            exitCode: 0,
-            stderr: '',
-            stdout: '',
-        };
+async function rasterSourceInspectionResult(request: TDesktopPageOpsRequest) {
+    if (request.kind === 'overlayText') {
+        await writeFile(request.outputPath, await readFile(request.inputPath));
+        return {written: true, report: {textOmittedSourcePages: []}} as never;
     }
-    if (args[0] === '--empty') {
-        await writeFile(args.at(-1)!, await readFile(args[args.indexOf('--pages') + 1]!));
-        return {
-            exitCode: 0,
-            stderr: '',
-            stdout: '',
-        };
+    if (request.kind === 'annotationNameIndex' || request.kind === 'ocrTextVisibility') {
+        return writingPageOps()('/page-ops', request);
     }
-    if (args[0] === 'annotation-index') {
-        await writeFile(
-            args[args.indexOf('--output') + 1]!,
-            `${JSON.stringify({
-                format: 'evb-pdf-annotation-name-index',
-                schemaVersion: 1,
-                pageCount: 200_000,
-                chunkBytes: 4 * 1024 * 1024,
-            })}\n`,
-        );
-        return {
-            exitCode: 0,
-            stderr: '',
-            stdout: '',
-        };
-    }
-    if (args[0] !== 'ocr-text-visibility') {
-        return null;
-    }
-    const pages = (await readFile(args[args.indexOf('--pages-file') + 1]!, 'utf8')).trim().split('\n').map(Number);
-    return {
-        exitCode: 0,
-        stderr: '',
-        stdout: JSON.stringify({
-            format: 'evb-pdf-ocr-text-visibility',
-            schemaVersion: 4,
-            pages: pages.map((pageNumber) => ({
-                pageNumber,
-                evbOcrLayer: false,
-                paintedText: false,
-                hiddenText: false,
-                uncertain: null,
-                unsupported: null,
-                evbOcrLines: null,
-                imageCoverage: 0,
-                bitonalImageCoverage: 0,
-                rotation: 0,
-            })),
-        }),
-    };
+    return null;
 }
 
-// Every matched run measures the document through `page-sizes` before it
-// renders, so a harness that replaces runCommand still has to answer it.
-async function answerPageSizesCommand(args: readonly string[], pageCount = 4) {
-    if (args[0] !== 'page-sizes') {
-        return false;
-    }
-    await writeFile(
-        args[args.indexOf('--output') + 1]!,
-        JSON.stringify({
-            pages: Array.from({length: pageCount}, (_, index) => index + 1).map((pageNumber) => ({
-                pageNumber: requirePageNumber(pageNumber),
-                xPoints: 0,
-                yPoints: 0,
-                widthPoints: 240,
-                heightPoints: 336,
-                rotation: 0,
-            })),
-        }),
-    );
-    return true;
+/**
+ * The harness PageOps: raster-only inspections, `page-sizes` answered with
+ * `geometry` (a count of default pages or explicit page records), and a
+ * minimal PDF for every other written output. Every matched run measures the
+ * document through `page-sizes` before it renders, so a harness that replaces
+ * runPageOps still has to answer it.
+ */
+function pageOpsAnswering(geometry: number | readonly object[] = 4, onRequest?: (request: TDesktopPageOpsRequest) => Promise<void> | void) {
+    return pageOpsPort(async (wasmPath, request) => {
+        await onRequest?.(request);
+        const visibility = await rasterSourceInspectionResult(request);
+        if (visibility) {
+            return visibility;
+        }
+        if (request.kind === 'pageSizes') {
+            const pages =
+                typeof geometry === 'number'
+                    ? Array.from({length: geometry}, (_, index) => ({
+                          pageNumber: requirePageNumber(index + 1),
+                          xPoints: 0,
+                          yPoints: 0,
+                          widthPoints: 240,
+                          heightPoints: 336,
+                          rotation: 0,
+                      }))
+                    : geometry;
+            await writeFile(request.outputPath, JSON.stringify({pages}));
+            return {written: true} as never;
+        }
+        return writingPageOps()(wasmPath, request);
+    });
 }
 
 // The document's own geometry in whatever order a producer hands it over.
@@ -274,9 +240,9 @@ function dependencies(
         getPageCount: vi.fn(async () => 2),
         getPageSizeStore: vi.fn(async (_pdfPath, pageSizeOptions) => {
             const outputPath = join(pageSizeOptions.tempDir, 'test-page-sizes.json');
-            await pipelineDependencies.runCommand(
+            await pipelineDependencies.runPageOps(
                 pageSizeOptions.pdfPageOpsBinary,
-                ['page-sizes', '--output', outputPath],
+                {kind: 'pageSizes', inputPath: _pdfPath, outputPath},
                 pageSizeOptions,
             );
             const decoded = JSON.parse(await readFile(outputPath, 'utf8')) as {pages: ReturnType<typeof documentGeometry>};
@@ -298,42 +264,42 @@ function dependencies(
         getAvailableScratchBytes: vi.fn(async () => null),
         hashNativeBinary: vi.fn(async (path: string) => createHash('sha256').update(path, 'utf8').digest('hex')),
         runCommand: vi.fn(async (_command, args) => {
-            const visibility = await rasterSourceInspectionResult(args);
-            if (visibility) {
-                return visibility;
-            }
-            if (args[0] === '--check') {
-                return {
-                    exitCode: 0,
-                    stdout: '',
-                    stderr: '',
-                };
-            }
-            const outputIndex = args.indexOf('--output');
-            // Matching measures the document through page-sizes, so the tool
-            // answers geometry for however many pages this harness renders.
-            const pageCount = await pipelineDependencies.getPageCount('');
-            await writeFile(
-                args[outputIndex + 1]!,
-                args[0] === 'page-sizes'
-                    ? JSON.stringify({
-                          pages: Array.from({length: pageCount}, (_value, index) => index + 1).map((pageNumber) => ({
-                              pageNumber,
-                              xPoints: 0,
-                              yPoints: 0,
-                              widthPoints: pageSize.widthPoints,
-                              heightPoints: pageSize.heightPoints,
-                              rotation: 0,
-                          })),
-                      })
-                    : '%PDF-1.7\n%%EOF\n',
-            );
+            await writeFile(args[args.indexOf('--output') + 1]!, '%PDF-1.7\n%%EOF\n');
             return {
                 exitCode: 0,
                 stdout: '',
                 stderr: '',
             };
         }),
+        runQpdf: vi.fn<IRunScanCleanupPipelineDependencies['runQpdf']>(writingQpdf),
+        runPageOps: pageOpsPort(
+            vi.fn<TPageOpsTestDouble>(async (wasmPath, request) => {
+                const visibility = await rasterSourceInspectionResult(request);
+                if (visibility) {
+                    return visibility;
+                }
+                if (request.kind === 'pageSizes') {
+                    // Matching measures the document through page-sizes, so the tool
+                    // answers geometry for however many pages this harness renders.
+                    const pageCount = await pipelineDependencies.getPageCount('');
+                    await writeFile(
+                        request.outputPath,
+                        JSON.stringify({
+                            pages: Array.from({length: pageCount}, (_value, index) => index + 1).map((pageNumber) => ({
+                                pageNumber,
+                                xPoints: 0,
+                                yPoints: 0,
+                                widthPoints: pageSize.widthPoints,
+                                heightPoints: pageSize.heightPoints,
+                                rotation: 0,
+                            })),
+                        }),
+                    );
+                    return {written: true} as never;
+                }
+                return writingPageOps()(wasmPath, request);
+            }),
+        ),
     };
     return pipelineDependencies;
 }
@@ -454,58 +420,61 @@ describe('scan cleanup pipeline', () => {
         await writeFile(raster, 'unpublished raster');
         const inspectedPageCounts: number[] = [];
         const deps = dependencies(vi.fn());
-        deps.runCommand = async (_binary, args) => {
-            if (args[0] === '--empty') {
-                const subset = await PDFDocument.create();
-                const original = await PDFDocument.load(await readFile(args[args.indexOf('--pages') + 1]!));
-                const selected = args[args.indexOf('--pages') + 2]!.split(',').map((value) => Number(value) - 1);
-                for (const selectedPage of await subset.copyPages(original, selected)) {
-                    subset.addPage(selectedPage);
-                }
-                await writeFile(args.at(-1)!, await subset.save());
-            } else if (args[0] === 'annotation-index') {
-                // The index lists every /Annots entry, links included.
-                const parsed = await PDFDocument.load(await readFile(args[args.indexOf('--input') + 1]!));
-                inspectedPageCounts.push(parsed.getPageCount());
-                const entries = parsed.getPages().flatMap((candidate, pageIndex) =>
-                    candidate.node.Annots() === undefined
-                        ? []
-                        : [
-                              {
-                                  pageIndex,
-                                  objectNumber: 1,
-                                  generationNumber: 0,
-                                  subtype: 'Link',
-                                  name: null,
-                                  popupRef: null,
-                                  parentRef: null,
-                              },
-                          ],
-                );
-                await writeFile(
-                    args[args.indexOf('--output') + 1]!,
-                    [
-                        {
-                            format: 'evb-pdf-annotation-name-index',
-                            schemaVersion: 1,
-                            pageCount: parsed.getPageCount(),
-                            chunkBytes: 4 * 1024 * 1024,
-                        },
-                        {
-                            chunkIndex: 0,
-                            entries,
-                        },
-                    ]
-                        .map((value) => JSON.stringify(value))
-                        .join('\n') + '\n',
-                );
+        deps.runQpdf = async (_qpdfBinary, command) => {
+            const selection = command.command === 'assemble-pages' ? command.pages[0] : undefined;
+            if (selection?.source !== 'file' || selection.range === undefined || command.command !== 'assemble-pages') {
+                throw new Error(`Unexpected qpdf command ${command.command}`);
             }
-            return {
-                exitCode: 0,
-                stderr: '',
-                stdout: '',
-            };
+            const subset = await PDFDocument.create();
+            const original = await PDFDocument.load(await readFile(selection.inputPath));
+            const selected = selection.range.split(',').map((value) => Number(value) - 1);
+            for (const selectedPage of await subset.copyPages(original, selected)) {
+                subset.addPage(selectedPage);
+            }
+            await writeFile(command.outputPath, await subset.save());
+            return {exitCode: 0, stderr: '', stdout: ''};
         };
+        deps.runPageOps = pageOpsPort(async (_wasmPath, request) => {
+            if (request.kind !== 'annotationNameIndex') {
+                throw new Error(`Unexpected PageOps request ${request.kind}`);
+            }
+            // The index lists every /Annots entry, links included.
+            const parsed = await PDFDocument.load(await readFile(request.inputPath));
+            inspectedPageCounts.push(parsed.getPageCount());
+            const entries = parsed.getPages().flatMap((candidate, pageIndex) =>
+                candidate.node.Annots() === undefined
+                    ? []
+                    : [
+                          {
+                              pageIndex,
+                              objectNumber: 1,
+                              generationNumber: 0,
+                              subtype: 'Link',
+                              name: null,
+                              popupRef: null,
+                              parentRef: null,
+                          },
+                      ],
+            );
+            await writeFile(
+                request.outputPath,
+                [
+                    {
+                        format: 'evb-pdf-annotation-name-index',
+                        schemaVersion: 1,
+                        pageCount: parsed.getPageCount(),
+                        chunkBytes: 4 * 1024 * 1024,
+                    },
+                    {
+                        chunkIndex: 0,
+                        entries,
+                    },
+                ]
+                    .map((value) => JSON.stringify(value))
+                    .join('\n') + '\n',
+            );
+            return {written: true} as never;
+        });
         await expect(
             assembleWithCompactSourcePages(
                 [],
@@ -564,16 +533,13 @@ describe('scan cleanup pipeline', () => {
                         ...override,
                     };
         const deps = dependencies(vi.fn());
-        deps.runCommand = async (_binary, args) => {
-            if (args[0] === 'annotation-index') {
-                await writeFile(args[args.indexOf('--output') + 1]!, `${JSON.stringify(header)}\n`);
+        deps.runQpdf = writingQpdf;
+        deps.runPageOps = pageOpsPort(async (_wasmPath, request) => {
+            if (request.kind === 'annotationNameIndex') {
+                await writeFile(request.outputPath, `${JSON.stringify(header)}\n`);
             }
-            return {
-                exitCode: 0,
-                stderr: '',
-                stdout: '',
-            };
-        };
+            return {written: true} as never;
+        });
         const assemble = assembleWithCompactSourcePages(
             [],
             pipelinePaths(fixture.dir),
@@ -1137,54 +1103,21 @@ describe('scan cleanup pipeline', () => {
             },
         );
         const pipelineDependencies = dependencies(runSidecar);
-        pipelineDependencies.runCommand = vi.fn(async (_command, args) => {
-            const visibility = await rasterSourceInspectionResult(args);
-            if (visibility) {
-                return visibility;
-            }
-            if (args[0] === '--check') {
-                return {
-                    exitCode: 0,
-                    stdout: '',
-                    stderr: '',
-                };
-            }
-            const outputPath = args[args.indexOf('--output') + 1]!;
-            if (args[0] === 'page-sizes') {
-                await writeFile(
-                    outputPath,
-                    JSON.stringify({
-                        pages: [
-                            {
-                                pageNumber: 1,
-                                xPoints: 0,
-                                yPoints: 0,
-                                widthPoints: 200,
-                                heightPoints: 100,
-                                rotation: 0,
-                            },
-                            {
-                                pageNumber: 2,
-                                xPoints: 0,
-                                yPoints: 0,
-                                widthPoints: 200,
-                                heightPoints: 100,
-                                rotation: 0,
-                            },
-                        ],
-                    }),
-                );
-            } else {
-                const instructionsPath = args[args.indexOf('--instructions-file') + 1]!;
-                splitInstructions = JSON.parse(await readFile(instructionsPath, 'utf8')) as typeof splitInstructions;
-                await writeFile(outputPath, '%PDF-1.7\n%%EOF\n');
-            }
-            return {
-                exitCode: 0,
-                stdout: '',
-                stderr: '',
-            };
-        });
+        pipelineDependencies.runPageOps = pageOpsAnswering(
+            [1, 2].map((pageNumber) => ({
+                pageNumber,
+                xPoints: 0,
+                yPoints: 0,
+                widthPoints: 200,
+                heightPoints: 100,
+                rotation: 0,
+            })),
+            (request) => {
+                if (request.kind === 'splitPages') {
+                    splitInstructions = request.instructions as typeof splitInstructions;
+                }
+            },
+        );
 
         const summary = await runScanCleanupPipeline(
             {
@@ -1381,39 +1314,18 @@ describe('scan cleanup pipeline', () => {
             },
         );
         const pipelineDependencies = dependencies(runSidecar);
+        pipelineDependencies.runPageOps = pageOpsAnswering(
+            [1, 2].map((pageNumber) => ({
+                pageNumber,
+                xPoints: 0,
+                yPoints: 0,
+                widthPoints: 612,
+                heightPoints: 792,
+                rotation: 0,
+            })),
+        );
         pipelineDependencies.runCommand = vi.fn(async (_command, args) => {
-            const visibility = await rasterSourceInspectionResult(args);
-            if (visibility) {
-                return visibility;
-            }
-            if (args[0] === '--check') {
-                return {
-                    exitCode: 0,
-                    stdout: '',
-                    stderr: '',
-                };
-            }
             const outputIndex = args.indexOf('--output');
-            if (args[0] === 'page-sizes') {
-                await writeFile(
-                    args[outputIndex + 1]!,
-                    JSON.stringify({
-                        pages: [1, 2].map((pageNumber) => ({
-                            pageNumber,
-                            xPoints: 0,
-                            yPoints: 0,
-                            widthPoints: 612,
-                            heightPoints: 792,
-                            rotation: 0,
-                        })),
-                    }),
-                );
-                return {
-                    exitCode: 0,
-                    stdout: '',
-                    stderr: '',
-                };
-            }
             const manifestIndex = args.indexOf('--compact-manifest');
             combineManifest = await readFile(args[manifestIndex + 1]!, 'utf8');
             await writeFile(args[outputIndex + 1]!, '%PDF-1.7\n%%EOF\n');
@@ -1513,7 +1425,7 @@ describe('scan cleanup pipeline', () => {
         const fixture = await setup();
         const evidenceDir = join(fixture.dir, 'evidence');
         let pageOpsInstructions: unknown = null;
-        let qpdfArgs: readonly string[] = [];
+        let qpdfCommand: TQpdfCommand | null = null;
         const runSidecar: IRunScanCleanupPipelineDependencies['runSidecar'] = vi.fn(async (_binary, manifestPath) => {
             const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {
                 pages: Array<{
@@ -1606,33 +1518,31 @@ describe('scan cleanup pipeline', () => {
             ]),
         );
         pipelineDependencies.runCommand = vi.fn(async (command, args) => {
-            const visibility = await rasterSourceInspectionResult(args);
-            if (visibility) {
-                return visibility;
-            }
-            if (args[0] === '--check') {
-                return {
-                    exitCode: 0,
-                    stdout: '',
-                    stderr: '',
-                };
-            }
-            const outputIndex = args.indexOf('--output');
-            if (command === '/combine') {
-                await writeFile(args[outputIndex + 1]!, '%PDF-1.7\nRASTER\n%%EOF\n');
-            } else if (command === '/page-ops') {
-                if (args[0] === 'split-pages') {
-                    pageOpsInstructions = JSON.parse(await readFile(args[args.indexOf('--instructions-file') + 1]!, 'utf8'));
-                    await writeFile(args[outputIndex + 1]!, '%PDF-1.7\nPRESERVED\n%%EOF\n');
-                } else {
-                    // The text overlay is not under test here: it passes the staged PDF through.
-                    await writeFile(args[outputIndex + 1]!, await readFile(args[args.indexOf('--input') + 1]!));
-                }
-            } else if (command === '/qpdf') {
-                qpdfArgs = args;
-                await writeFile(args.at(-1)!, '%PDF-1.7\nHYBRID\n%%EOF\n');
-            } else {
+            if (command !== '/combine') {
                 throw new Error(`Unexpected command ${command}`);
+            }
+            await writeFile(args[args.indexOf('--output') + 1]!, '%PDF-1.7\nRASTER\n%%EOF\n');
+            return {
+                exitCode: 0,
+                stdout: '',
+                stderr: '',
+            };
+        });
+        pipelineDependencies.runPageOps = pageOpsPort(
+            vi.fn(async (wasmPath, request) => {
+                if (request.kind === 'splitPages') {
+                    pageOpsInstructions = request.instructions;
+                    await writeFile(request.outputPath, '%PDF-1.7\nPRESERVED\n%%EOF\n');
+                    return {written: true, report: {textOmittedSourcePages: []}} as never;
+                }
+                // The text overlay is not under test here: it passes the staged PDF through.
+                return (await rasterSourceInspectionResult(request)) ?? writingPageOps()(wasmPath, request);
+            }),
+        );
+        pipelineDependencies.runQpdf = vi.fn(async (_qpdfBinary, command) => {
+            if (command.command === 'assemble-pages') {
+                qpdfCommand = command;
+                await writeFile(command.outputPath, '%PDF-1.7\nHYBRID\n%%EOF\n');
             }
             return {
                 exitCode: 0,
@@ -1698,7 +1608,10 @@ describe('scan cleanup pipeline', () => {
                 },
             ],
         });
-        expect(qpdfArgs.some((argument) => argument.endsWith(`${sep}preserved-source-pages.pdf`))).toBe(true);
+        expect(qpdfCommand).toMatchObject({command: 'assemble-pages', coalesceContents: true});
+        expect((qpdfCommand as {primaryInputPath?: string} | null)?.primaryInputPath?.endsWith(`${sep}preserved-source-pages.pdf`)).toBe(
+            true,
+        );
         expect(await readFile(fixture.outputPdfPath, 'utf8')).toContain('HYBRID');
         expect(JSON.parse(await readFile(join(evidenceDir, 'scan-cleanup-representation-report.json'), 'utf8'))).toMatchObject({
             compactSourceBudget: {compactLayeredPages: 1},
@@ -1945,25 +1858,8 @@ describe('scan cleanup pipeline', () => {
             renderedSourcePages.push(pageNumber);
             await writeFile(outputPath, PPM);
         });
+        pipelineDependencies.runPageOps = pageOpsAnswering();
         pipelineDependencies.runCommand = vi.fn(async (_command, args) => {
-            const visibility = await rasterSourceInspectionResult(args);
-            if (visibility) {
-                return visibility;
-            }
-            if (args[0] === '--check') {
-                return {
-                    exitCode: 0,
-                    stdout: '',
-                    stderr: '',
-                };
-            }
-            if (await answerPageSizesCommand(args)) {
-                return {
-                    exitCode: 0,
-                    stdout: '',
-                    stderr: '',
-                };
-            }
             const manifestIndex = args.indexOf('--compact-manifest');
             combineManifest = await readFile(args[manifestIndex + 1]!, 'utf8');
             const outputIndex = args.indexOf('--output');
@@ -2102,25 +1998,8 @@ describe('scan cleanup pipeline', () => {
                 Array.from({length: pageCount}, (_value, index) => [index + 1, 300]),
             ),
         );
+        pipelineDependencies.runPageOps = pageOpsAnswering();
         pipelineDependencies.runCommand = vi.fn(async (_command, args) => {
-            const visibility = await rasterSourceInspectionResult(args);
-            if (visibility) {
-                return visibility;
-            }
-            if (args[0] === '--check') {
-                return {
-                    exitCode: 0,
-                    stdout: '',
-                    stderr: '',
-                };
-            }
-            if (await answerPageSizesCommand(args)) {
-                return {
-                    exitCode: 0,
-                    stdout: '',
-                    stderr: '',
-                };
-            }
             const manifestIndex = args.indexOf('--compact-manifest');
             if (manifestIndex !== -1) {
                 combineManifest = await readFile(args[manifestIndex + 1]!, 'utf8');
@@ -2187,25 +2066,8 @@ describe('scan cleanup pipeline', () => {
             }
         });
         const pipelineDependencies = dependencies(runSidecar);
+        pipelineDependencies.runPageOps = pageOpsAnswering(2);
         pipelineDependencies.runCommand = vi.fn(async (_command, args) => {
-            const visibility = await rasterSourceInspectionResult(args);
-            if (visibility) {
-                return visibility;
-            }
-            if (args[0] === '--check') {
-                return {
-                    exitCode: 0,
-                    stdout: '',
-                    stderr: '',
-                };
-            }
-            if (await answerPageSizesCommand(args, 2)) {
-                return {
-                    exitCode: 0,
-                    stdout: '',
-                    stderr: '',
-                };
-            }
             combineManifest = await readFile(args[args.indexOf('--compact-manifest') + 1]!, 'utf8');
             await writeFile(args[args.indexOf('--output') + 1]!, '%PDF-1.7\n%%EOF\n');
             return {
@@ -2360,22 +2222,17 @@ describe('scan cleanup pipeline', () => {
             }
         });
         const pipelineDependencies = dependencies(runSidecar);
-        const baseRunCommand = pipelineDependencies.runCommand;
         let stagedPdfPath: string | undefined;
-        pipelineDependencies.runCommand = vi.fn(async (command, args, commandOptions) => {
-            const visibility = await rasterSourceInspectionResult(args);
-            if (visibility) {
-                return visibility;
-            }
-            if (args[0] === '--check') {
-                stagedPdfPath = args[1];
+        pipelineDependencies.runQpdf = vi.fn(async (qpdfBinary, command, commandOptions) => {
+            if (command.command === 'check') {
+                stagedPdfPath = command.inputPath;
                 return {
                     exitCode: 2,
                     stdout: '',
                     stderr: 'malformed xref',
                 };
             }
-            return baseRunCommand(command, args, commandOptions);
+            return writingQpdf(qpdfBinary, command, commandOptions);
         });
 
         let caught: unknown;
@@ -2405,9 +2262,9 @@ describe('scan cleanup pipeline', () => {
         expect(stagedPdfPath).toBeDefined();
         expect((await readFile(stagedPdfPath!)).toString('utf8')).toContain('%PDF-1.7');
         await expect(readFile(fixture.outputPdfPath)).rejects.toMatchObject({code: 'ENOENT'});
-        expect(pipelineDependencies.runCommand).toHaveBeenCalledWith(
+        expect(pipelineDependencies.runQpdf).toHaveBeenCalledWith(
             '/qpdf',
-            ['--check', stagedPdfPath],
+            {command: 'check', inputPath: stagedPdfPath},
             expect.objectContaining({allowedExitCodes: [0, 3]}),
         );
     });
@@ -2448,25 +2305,8 @@ describe('scan cleanup pipeline', () => {
             }
         });
         const pipelineDependencies = dependencies(runSidecar);
+        pipelineDependencies.runPageOps = pageOpsAnswering(2);
         pipelineDependencies.runCommand = vi.fn(async (_command, args) => {
-            const visibility = await rasterSourceInspectionResult(args);
-            if (visibility) {
-                return visibility;
-            }
-            if (args[0] === '--check') {
-                return {
-                    exitCode: 0,
-                    stdout: '',
-                    stderr: '',
-                };
-            }
-            if (await answerPageSizesCommand(args, 2)) {
-                return {
-                    exitCode: 0,
-                    stdout: '',
-                    stderr: '',
-                };
-            }
             combineManifest = await readFile(args[args.indexOf('--compact-manifest') + 1]!, 'utf8');
             await writeFile(args[args.indexOf('--output') + 1]!, '%PDF-1.7\n%%EOF\n');
             return {
@@ -2624,17 +2464,6 @@ describe('scan cleanup pipeline', () => {
             return layers;
         });
         pipelineDependencies.runCommand = vi.fn(async (_command, args) => {
-            const visibility = await rasterSourceInspectionResult(args);
-            if (visibility) {
-                return visibility;
-            }
-            if (args[0] === '--check') {
-                return {
-                    exitCode: 0,
-                    stdout: '',
-                    stderr: '',
-                };
-            }
             const manifestIndex = args.indexOf('--compact-manifest');
             if (manifestIndex !== -1) {
                 combineManifest = await readFile(args[manifestIndex + 1]!, 'utf8');
@@ -2776,17 +2605,6 @@ describe('scan cleanup pipeline', () => {
                 return layers;
             });
             pipelineDependencies.runCommand = vi.fn(async (_command, args) => {
-                const visibility = await rasterSourceInspectionResult(args);
-                if (visibility) {
-                    return visibility;
-                }
-                if (args[0] === '--check') {
-                    return {
-                        exitCode: 0,
-                        stdout: '',
-                        stderr: '',
-                    };
-                }
                 const manifestIndex = args.indexOf('--compact-manifest');
                 if (manifestIndex !== -1) {
                     combineManifest = await readFile(args[manifestIndex + 1]!, 'utf8');
@@ -2878,17 +2696,6 @@ describe('scan cleanup pipeline', () => {
         pipelineDependencies.getPageCount = vi.fn(async () => 1);
         pipelineDependencies.detectSourceDpi = vi.fn(async () => dpiDetails(300, [[1, 300]]));
         pipelineDependencies.runCommand = vi.fn(async (_command, args) => {
-            const visibility = await rasterSourceInspectionResult(args);
-            if (visibility) {
-                return visibility;
-            }
-            if (args[0] === '--check') {
-                return {
-                    exitCode: 0,
-                    stdout: '',
-                    stderr: '',
-                };
-            }
             const manifestIndex = args.indexOf('--compact-manifest');
             if (manifestIndex !== -1) {
                 combineManifest = await readFile(args[manifestIndex + 1]!, 'utf8');
@@ -2980,20 +2787,15 @@ describe('scan cleanup pipeline', () => {
         pipelineDependencies.getPageCount = vi.fn(async () => 1);
         pipelineDependencies.detectSourceDpi = vi.fn(async () => dpiDetails(300, [[1, 300]]));
         let retainedSourceInAssembly = false;
+        pipelineDependencies.runPageOps = pageOpsAnswering(4, (request) => {
+            if (request.kind === 'splitPages' && request.inputPath === fixture.sourcePdfPath) {
+                retainedSourceInAssembly = true;
+            }
+        });
         pipelineDependencies.runCommand = vi.fn(async (_command, args) => {
-            const visibility = await rasterSourceInspectionResult(args);
-            if (visibility) {
-                return visibility;
-            }
-            if (args[0] === '--check') {
-                return {exitCode: 0, stdout: '', stderr: ''};
-            }
             const manifestIndex = args.indexOf('--compact-manifest');
             if (manifestIndex !== -1) {
                 combineManifest = await readFile(args[manifestIndex + 1]!, 'utf8');
-            }
-            if (args[0] === 'split-pages' && args.includes(fixture.sourcePdfPath)) {
-                retainedSourceInAssembly = true;
             }
             const outputIndex = args.indexOf('--output');
             const outputPath = outputIndex >= 0 ? args[outputIndex + 1]! : args.at(-1)!;
@@ -3082,25 +2884,8 @@ describe('scan cleanup pipeline', () => {
                 [2, 640],
             ]),
         );
+        pipelineDependencies.runPageOps = pageOpsAnswering(2);
         pipelineDependencies.runCommand = vi.fn(async (_command, args) => {
-            const visibility = await rasterSourceInspectionResult(args);
-            if (visibility) {
-                return visibility;
-            }
-            if (args[0] === '--check') {
-                return {
-                    exitCode: 0,
-                    stdout: '',
-                    stderr: '',
-                };
-            }
-            if (await answerPageSizesCommand(args, 2)) {
-                return {
-                    exitCode: 0,
-                    stdout: '',
-                    stderr: '',
-                };
-            }
             combineManifest = await readFile(args[args.indexOf('--compact-manifest') + 1]!, 'utf8');
             await writeFile(args[args.indexOf('--output') + 1]!, '%PDF-1.7\n%%EOF\n');
             return {
@@ -3311,25 +3096,8 @@ describe('scan cleanup pipeline', () => {
         );
         pipelineDependencies.getPageCount = vi.fn(async () => 4);
         pipelineDependencies.detectSourceDpi = vi.fn(async () => dpiDetails(300, [[3, 300]]));
+        pipelineDependencies.runPageOps = pageOpsAnswering();
         pipelineDependencies.runCommand = vi.fn(async (_command, args) => {
-            const visibility = await rasterSourceInspectionResult(args);
-            if (visibility) {
-                return visibility;
-            }
-            if (args[0] === '--check') {
-                return {
-                    exitCode: 0,
-                    stdout: '',
-                    stderr: '',
-                };
-            }
-            if (await answerPageSizesCommand(args)) {
-                return {
-                    exitCode: 0,
-                    stdout: '',
-                    stderr: '',
-                };
-            }
             combineManifest = await readFile(args[args.indexOf('--compact-manifest') + 1]!, 'utf8');
             await writeFile(args[args.indexOf('--output') + 1]!, '%PDF-1.7\n%%EOF\n');
             return {
@@ -3452,24 +3220,15 @@ describe('scan cleanup pipeline', () => {
             const runSidecar: IRunScanCleanupPipelineDependencies['runSidecar'] = vi.fn();
             const pipelineDependencies = dependencies(runSidecar);
             if (breakPageOps) {
-                const baseRunCommand = pipelineDependencies.runCommand;
-                pipelineDependencies.runCommand = vi.fn(async (command, args, commandOptions) => {
-                    const visibility = await rasterSourceInspectionResult(args);
-                    if (visibility) {
-                        return visibility;
-                    }
-                    if (args[0] === '--check') {
-                        return {
-                            exitCode: 0,
-                            stdout: '',
-                            stderr: '',
-                        };
-                    }
-                    if (args[0] === 'page-sizes') {
-                        throw new Error('evb-pdf-page-ops crashed');
-                    }
-                    return baseRunCommand(command, args, commandOptions);
-                });
+                const baseRunPageOps = pipelineDependencies.runPageOps;
+                pipelineDependencies.runPageOps = pageOpsPort(
+                    vi.fn(async (wasmPath, request, commandOptions) => {
+                        if (request.kind === 'pageSizes') {
+                            throw new Error('evb-pdf-page-ops crashed');
+                        }
+                        return baseRunPageOps(wasmPath, request, commandOptions);
+                    }),
+                );
             }
 
             await expect(
@@ -3599,41 +3358,15 @@ describe('scan cleanup pipeline', () => {
         if (sourceDpiByPage) {
             pipelineDependencies.detectSourceDpi = scopedDetector(pageGeometry, sourceDpiByPage);
         }
-        pipelineDependencies.runCommand = vi.fn(async (_command, args) => {
-            const visibility = await rasterSourceInspectionResult(args);
-            if (visibility) {
-                return visibility;
-            }
-            if (args[0] === '--check') {
-                return {
-                    exitCode: 0,
-                    stdout: '',
-                    stderr: '',
-                };
-            }
-            const outputPath = args[args.indexOf('--output') + 1]!;
-            if (args[0] === 'page-sizes') {
-                await writeFile(
-                    outputPath,
-                    JSON.stringify({
-                        pages: pageGeometry.map((geometry, index) => ({
-                            pageNumber: index + 1,
-                            xPoints: 0,
-                            yPoints: 0,
-                            ...geometry,
-                            rotation: 0,
-                        })),
-                    }),
-                );
-            } else {
-                await writeFile(outputPath, '%PDF-1.7\n%%EOF\n');
-            }
-            return {
-                exitCode: 0,
-                stdout: '',
-                stderr: '',
-            };
-        });
+        pipelineDependencies.runPageOps = pageOpsAnswering(
+            pageGeometry.map((geometry, index) => ({
+                pageNumber: index + 1,
+                xPoints: 0,
+                yPoints: 0,
+                ...geometry,
+                rotation: 0,
+            })),
+        );
 
         const summary = await runScanCleanupPipeline(
             {
@@ -3914,46 +3647,21 @@ describe('scan cleanup pipeline', () => {
             },
         );
         const pipelineDependencies = dependencies(runSidecar);
-        pipelineDependencies.runCommand = vi.fn(async (_command, args) => {
-            const visibility = await rasterSourceInspectionResult(args);
-            if (visibility) {
-                return visibility;
-            }
-            if (args[0] === '--check') {
-                return {
-                    exitCode: 0,
-                    stdout: '',
-                    stderr: '',
-                };
-            }
-            const outputPath = args[args.indexOf('--output') + 1]!;
-            if (args[0] === 'page-sizes') {
-                await writeFile(
-                    outputPath,
-                    JSON.stringify({
-                        pages: pageGeometry.map((geometry, index) => ({
-                            pageNumber: index + 1,
-                            xPoints: 0,
-                            yPoints: 0,
-                            widthPoints: geometry.widthPoints,
-                            heightPoints: geometry.heightPoints,
-                            rotation: geometry.rotation ?? 0,
-                        })),
-                    }),
-                );
-            } else if (args[0] === 'split-pages') {
-                const instructionsPath = args[args.indexOf('--instructions-file') + 1]!;
-                splitInstructions = JSON.parse(await readFile(instructionsPath, 'utf8')) as typeof splitInstructions;
-                await writeFile(outputPath, '%PDF-1.7\n%%EOF\n');
-            } else {
-                await writeFile(outputPath, '%PDF-1.7\n%%EOF\n');
-            }
-            return {
-                exitCode: 0,
-                stdout: '',
-                stderr: '',
-            };
-        });
+        pipelineDependencies.runPageOps = pageOpsAnswering(
+            pageGeometry.map((geometry, index) => ({
+                pageNumber: index + 1,
+                xPoints: 0,
+                yPoints: 0,
+                widthPoints: geometry.widthPoints,
+                heightPoints: geometry.heightPoints,
+                rotation: geometry.rotation ?? 0,
+            })),
+            (request) => {
+                if (request.kind === 'splitPages') {
+                    splitInstructions = request.instructions as typeof splitInstructions;
+                }
+            },
+        );
         return {
             pipelineDependencies,
             readSplitInstructions: () => splitInstructions,

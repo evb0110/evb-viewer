@@ -8,8 +8,12 @@ import {promisify} from 'node:util';
 import {decode as decodePng} from 'fast-png';
 import {PDFDocument, PDFName, PDFNumber, PDFRawStream} from 'pdf-lib';
 import {afterEach, describe, expect, it} from 'vitest';
-import {createPdfPageOpsWasmRunner, loadPdfPageOpsWasmModule, resolvePdfPageOpsWasmPath} from '@node-runtime/pdfPageOpsWasmRunner';
-import {executeDesktopPageOpsCommand} from '@node-runtime/pdfPageOpsLegacyArgv';
+import {
+    createPdfPageOpsWasmRunner,
+    executeDesktopPageOpsRequest,
+    loadPdfPageOpsWasmModule,
+    resolvePdfPageOpsWasmPath,
+} from '@node-runtime/pdfPageOpsWasmRunner';
 import {detectSourceDpiDetails} from '@evb/scan-cleanup/core/sourceDpiDetection';
 import {reduceScanCleanupRasterRows, toScanCleanupPageRasterSource} from '@evb/scan-cleanup/core/sourceRasterFacts';
 import {extractPdfMrcLayersBatch} from '@evb/scan-cleanup/adapters/extractPdfMrcLayers';
@@ -22,7 +26,9 @@ import {resolveScanCleanupCompactSourceBudget} from '@evb/scan-cleanup/core/poli
 import {scalePdfSourceDpiForUserUnit} from '@pdf-core/popplerPageGeometry';
 import {resolveExternalPdfOracle} from '../../helpers/externalPdfOracle';
 import type {IScanCleanupOptions} from '@contracts/scan-cleanup/electronApiScanCleanup';
-import type {TScanCleanupRunCommand} from '@evb/scan-cleanup/core/types';
+import type {TScanCleanupRunCommand, TScanCleanupRunPageOps} from '@evb/scan-cleanup/core/types';
+import type {TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
+import {pageOpsPort} from '@tests/helpers/scanCleanupTestPorts';
 
 const execFileAsync = promisify(execFile);
 
@@ -152,25 +158,17 @@ function sha256Hex(bytes: Uint8Array) {
     return createHash('sha256').update(bytes).digest('hex');
 }
 
-function createDirectWasmAndNativeRunner(
-    wasmRunner: ReturnType<typeof createPdfPageOpsWasmRunner>,
-    wasmPath: string,
-    calls: Array<{command: string; args: string[]}>,
-): TScanCleanupRunCommand {
-    return async (command, args) => {
-        calls.push({command, args: [...args]});
-        if (command === wasmPath) {
-            return executeDesktopPageOpsCommand(wasmRunner, args);
-        }
-        const {stdout, stderr} = await execFileAsync(command, args, {
-            maxBuffer: 32 * 1024 * 1024,
-        });
-        return {
-            stdout,
-            stderr,
-            exitCode: 0,
-        };
-    };
+/** Typed PageOps on the in-process runner, recording each request. */
+function createDirectPageOps(wasmRunner: ReturnType<typeof createPdfPageOpsWasmRunner>, requests: TDesktopPageOpsRequest[] = []) {
+    return pageOpsPort(async (_wasmPath, request) => {
+        requests.push(request);
+        return executeDesktopPageOpsRequest(wasmRunner, request);
+    });
+}
+
+/** The receipt a Scan Cleanup write resolves with, and the kept partial when the request asked for one. */
+function receiptOf(result: {report: Readonly<Record<string, unknown>>; partialPath?: string}) {
+    return {...result.report, ...(result.partialPath === undefined ? {} : {partialPath: result.partialPath})};
 }
 
 /** Minimal valid JP2 (JPEG 2000) codestream header bytes (1x1 grayscale) so Poppler pdfimages -list / -all accepts it. */
@@ -478,13 +476,15 @@ describe('W05 range-backed pdfimages replacement (I1 inventory + I2 raw MRC extr
         const pdfPath = join(scratch, 'complex-parity.pdf');
         await writeFile(pdfPath, await doc.save({useObjectStreams: false}));
 
-        const i1Calls: Array<{command: string; args: string[]}> = [];
-        const i1Runner = createDirectWasmAndNativeRunner(wasmRunner, WASM_PATH!, i1Calls);
+        const i1Calls: TDesktopPageOpsRequest[] = [];
+        const i1Runner = createDirectPageOps(wasmRunner, i1Calls);
         const i1Result = await detectSourceDpiDetails(pdfPath, () => undefined, undefined, undefined, undefined, i1Runner, {
             pdfPageOpsBinary: WASM_PATH!,
         });
 
-        expect(i1Calls.every((call) => call.command === WASM_PATH)).toBe(true);
+        expect(i1Calls.every((request) => request.kind === 'inspectScanCleanupPdf' || request.kind === 'closeScanCleanupSession')).toBe(
+            true,
+        );
         expect(i1Result.documentDpi).toBe(300);
         expect(await i1Result.getPageRaster(1)).toEqual({dpi: 300, width: 600, height: 900});
         expect(scalePdfSourceDpiForUserUnit((await i1Result.getPageRaster(1))!.dpi, 2.5)).toBe(120);
@@ -524,8 +524,8 @@ describe('W05 range-backed pdfimages replacement (I1 inventory + I2 raw MRC extr
             const pdfPath = join(scratch, `majority-${scenario.name}.pdf`);
             await writeFile(pdfPath, pdfBytes);
 
-            const i1Calls: Array<{command: string; args: string[]}> = [];
-            const i1Runner = createDirectWasmAndNativeRunner(wasmRunner, WASM_PATH!, i1Calls);
+            const i1Calls: TDesktopPageOpsRequest[] = [];
+            const i1Runner = createDirectPageOps(wasmRunner, i1Calls);
             const i1Result = await detectSourceDpiDetails(pdfPath, () => undefined, undefined, undefined, undefined, i1Runner, {
                 pdfPageOpsBinary: WASM_PATH!,
             });
@@ -595,9 +595,6 @@ describe('W05 range-backed pdfimages replacement (I1 inventory + I2 raw MRC extr
         const calls: Array<{command: string; args: string[]}> = [];
         const runCommand: TScanCleanupRunCommand = async (command, args) => {
             calls.push({command, args: [...args]});
-            if (command === WASM_PATH) {
-                return executeDesktopPageOpsCommand(wasmRunner, args);
-            }
             if (command === '/combine') {
                 const dashDash = args.indexOf('--');
                 extractedBgInputs.push(...args.slice(dashDash + 1));
@@ -616,6 +613,7 @@ describe('W05 range-backed pdfimages replacement (I1 inventory + I2 raw MRC extr
             targets,
             pdfPageOpsBinary: WASM_PATH!,
             pdfImageCombineBinary: '/combine',
+            runPageOps: createDirectPageOps(wasmRunner),
             runCommand,
             log: () => undefined,
             rasterConcurrency: 1,
@@ -709,12 +707,12 @@ describe('W05 range-backed pdfimages replacement (I1 inventory + I2 raw MRC extr
         const pdfPath = join(scratch, 'incomplete-smaskindata.pdf');
         await writeFile(pdfPath, await doc.save({useObjectStreams: false}));
 
-        const calls: Array<{command: string; args: string[]}> = [];
-        const runner = createDirectWasmAndNativeRunner(wasmRunner, WASM_PATH!, calls);
+        const calls: TDesktopPageOpsRequest[] = [];
+        const runner = createDirectPageOps(wasmRunner, calls);
         const partial = await detectSourceDpiDetails(pdfPath, () => undefined, undefined, undefined, undefined, runner, {
             pdfPageOpsBinary: WASM_PATH!,
         });
-        expect(calls.every((call) => call.command === WASM_PATH)).toBe(true);
+        expect(calls.every((request) => request.kind === 'inspectScanCleanupPdf' || request.kind === 'closeScanCleanupSession')).toBe(true);
         expect(partial.compactLayeredPageCountComplete).toBe(false);
         expect(await partial.getPageRaster(1)).toBeUndefined();
         expect(await partial.getPageRaster(2)).toEqual({dpi: 300, width: 1200, height: 1800});
@@ -849,9 +847,11 @@ describe('P2-04 page-ops: ExtGState groups, I3 decoded MRC, JBIG2Globals verdict
             const pdfPath = join(scratch, `${s.id}.pdf`);
             await writeFile(pdfPath, pdfBytes);
 
-            const inspected = JSON.parse(
-                executeDesktopPageOpsCommand(wasmRunner, ['inspect-scan-cleanup-pdf', '--input', pdfPath, '--pages', '1']).stdout,
-            ) as {
+            const inspected = executeDesktopPageOpsRequest(wasmRunner, {
+                kind: 'inspectScanCleanupPdf',
+                inputPath: pdfPath,
+                selector: {kind: 'pages', pages: [1]},
+            }) as unknown as {
                 pages: Array<{
                     rasterInventoryComplete: boolean;
                     rasterUses: Array<{
@@ -930,20 +930,15 @@ describe('P2-04 page-ops: ExtGState groups, I3 decoded MRC, JBIG2Globals verdict
             const fgOut = join(scratch, `i3-${variant.name}-fg.jp2`);
             const maskOut = join(scratch, `i3-${variant.name}-mask.png`);
 
-            const res = executeDesktopPageOpsCommand(wasmRunner, [
-                'extract-mrc-decoded',
-                '--input',
-                pdfPath,
-                '--page',
-                '1',
-                '--background-output',
-                bgOut,
-                '--foreground-output',
-                fgOut,
-                '--selection-mask-output',
-                maskOut,
-            ]);
-            const receipt = JSON.parse(res.stdout) as {
+            const res = executeDesktopPageOpsRequest(wasmRunner, {
+                kind: 'extractMrcDecodedTuple',
+                inputPath: pdfPath,
+                pageNumber: 1,
+                backgroundOutputPath: bgOut,
+                foregroundOutputPath: fgOut,
+                selectionMaskOutputPath: maskOut,
+            });
+            const receipt = receiptOf(res) as unknown as {
                 status: string;
                 selectionMaskDecode: string;
                 sourceDecodePolarity: string;
@@ -1031,19 +1026,14 @@ describe('P2-04 page-ops: ExtGState groups, I3 decoded MRC, JBIG2Globals verdict
 
         const stdPdfPath = join(scratch, 'i3-std.pdf');
         expect(() =>
-            executeDesktopPageOpsCommand(wasmRunner, [
-                'extract-mrc-decoded',
-                '--input',
-                stdPdfPath,
-                '--page',
-                '1',
-                '--background-output',
-                existingBgPath,
-                '--foreground-output',
-                invalidFgDirPath,
-                '--selection-mask-output',
-                maskPath,
-            ]),
+            executeDesktopPageOpsRequest(wasmRunner, {
+                kind: 'extractMrcDecodedTuple',
+                inputPath: stdPdfPath,
+                pageNumber: 1,
+                backgroundOutputPath: existingBgPath,
+                foregroundOutputPath: invalidFgDirPath,
+                selectionMaskOutputPath: maskPath,
+            }),
         ).toThrow(/EISDIR/u);
         expect(await readFile(existingBgPath, 'utf8')).toBe('existing-destination-sentinel');
         // No leftover runner partial files after failure.
@@ -1051,20 +1041,15 @@ describe('P2-04 page-ops: ExtGState groups, I3 decoded MRC, JBIG2Globals verdict
 
         // Even with all three targets valid, pre-existing bg.png stays untouched because publication is the caller's job.
         const validFgPath = join(s1Dir, 'fg.jp2');
-        const okRes = executeDesktopPageOpsCommand(wasmRunner, [
-            'extract-mrc-decoded',
-            '--input',
-            stdPdfPath,
-            '--page',
-            '1',
-            '--background-output',
-            existingBgPath,
-            '--foreground-output',
-            validFgPath,
-            '--selection-mask-output',
-            maskPath,
-        ]);
-        const okReceipt = JSON.parse(okRes.stdout) as {
+        const okRes = executeDesktopPageOpsRequest(wasmRunner, {
+            kind: 'extractMrcDecodedTuple',
+            inputPath: stdPdfPath,
+            pageNumber: 1,
+            backgroundOutputPath: existingBgPath,
+            foregroundOutputPath: validFgPath,
+            selectionMaskOutputPath: maskPath,
+        });
+        const okReceipt = receiptOf(okRes) as unknown as {
             status: string;
             background: {partialPath: string};
             foreground: {partialPath: string};
@@ -1152,14 +1137,11 @@ describe('P2-04 page-ops: ExtGState groups, I3 decoded MRC, JBIG2Globals verdict
         for (const m of pagesMeta) {
             // I2 must return unsupported: jbig2-globals and write NO file.
             const i2Out = join(scratch, `i2-globals-p${String(m.pageNumber)}.jb2e`);
-            const i2Res = executeDesktopPageOpsCommand(wasmRunner, [
-                'extract-mrc-layer',
-                '--input',
-                pdfPath,
-                '--output',
-                i2Out,
-                '--request-json',
-                JSON.stringify({
+            const i2Res = executeDesktopPageOpsRequest(wasmRunner, {
+                kind: 'extractMrcLayer',
+                inputPath: pdfPath,
+                outputPath: i2Out,
+                instructions: {
                     pageNumber: m.pageNumber,
                     role: 'selectionMask',
                     objectNumber: m.maskObjNum,
@@ -1171,29 +1153,24 @@ describe('P2-04 page-ops: ExtGState groups, I3 decoded MRC, JBIG2Globals verdict
                     expectedStreamLength: m.maskLen,
                     parentObjectNumber: m.fgObjNum,
                     parentGenerationNumber: 0,
-                }),
-            ]);
-            expect(JSON.parse(i2Res.stdout)).toEqual({status: 'unsupported', reason: 'jbig2-globals'});
+                },
+            });
+            expect(receiptOf(i2Res)).toEqual({status: 'unsupported', reason: 'jbig2-globals'});
             expect(existsSync(i2Out)).toBe(false);
 
             // I3 tuple mode must return unsupported: jbig2-globals and write NO files.
             const bgOut = join(scratch, `i3-globals-p${String(m.pageNumber)}-bg.png`);
             const fgOut = join(scratch, `i3-globals-p${String(m.pageNumber)}-fg.jp2`);
             const maskOut = join(scratch, `i3-globals-p${String(m.pageNumber)}-mask.png`);
-            const i3Res = executeDesktopPageOpsCommand(wasmRunner, [
-                'extract-mrc-decoded',
-                '--input',
-                pdfPath,
-                '--page',
-                String(m.pageNumber),
-                '--background-output',
-                bgOut,
-                '--foreground-output',
-                fgOut,
-                '--selection-mask-output',
-                maskOut,
-            ]);
-            expect(JSON.parse(i3Res.stdout)).toEqual({status: 'unsupported', reason: 'jbig2-globals'});
+            const i3Res = executeDesktopPageOpsRequest(wasmRunner, {
+                kind: 'extractMrcDecodedTuple',
+                inputPath: pdfPath,
+                pageNumber: m.pageNumber,
+                backgroundOutputPath: bgOut,
+                foregroundOutputPath: fgOut,
+                selectionMaskOutputPath: maskOut,
+            });
+            expect(receiptOf(i3Res)).toEqual({status: 'unsupported', reason: 'jbig2-globals'});
             expect(existsSync(bgOut)).toBe(false);
             expect(existsSync(fgOut)).toBe(false);
             expect(existsSync(maskOut)).toBe(false);
@@ -1221,42 +1198,34 @@ describe('P2-04 page-ops: ExtGState groups, I3 decoded MRC, JBIG2Globals verdict
         await writeFile(sentinelMask, 'unowned-mask-sentinel', 'utf8');
         await writeFile(sentinelSingle, 'unowned-single-sentinel', 'utf8');
 
-        const tupleRes = executeDesktopPageOpsCommand(
+        const tupleRes = executeDesktopPageOpsRequest(
             wasmRunner,
-            [
-                'extract-mrc-decoded',
-                '--input',
-                plainPdfPath,
-                '--page',
-                '1',
-                '--background-output',
-                join(scratch, 'dest-bg.png'),
-                '--foreground-output',
-                join(scratch, 'dest-fg.jp2'),
-                '--selection-mask-output',
-                join(scratch, 'dest-mask.png'),
-            ],
-            {stagedOutputPaths: [sentinelBg, sentinelFg, sentinelMask]},
+            {
+                kind: 'extractMrcDecodedTuple',
+                inputPath: plainPdfPath,
+                pageNumber: 1,
+                backgroundOutputPath: join(scratch, 'dest-bg.png'),
+                foregroundOutputPath: join(scratch, 'dest-fg.jp2'),
+                selectionMaskOutputPath: join(scratch, 'dest-mask.png'),
+            },
+            {stagedOutputPaths: [sentinelBg, sentinelFg, sentinelMask] as const},
         );
-        expect(JSON.parse(tupleRes.stdout)).toMatchObject({status: 'unsupported'});
+        expect(receiptOf(tupleRes)).toMatchObject({status: 'unsupported'});
         expect(await readFile(sentinelBg, 'utf8')).toBe('unowned-bg-sentinel');
         expect(await readFile(sentinelFg, 'utf8')).toBe('unowned-fg-sentinel');
         expect(await readFile(sentinelMask, 'utf8')).toBe('unowned-mask-sentinel');
 
-        const singleRes = executeDesktopPageOpsCommand(
+        const singleRes = executeDesktopPageOpsRequest(
             wasmRunner,
-            [
-                'extract-mrc-decoded',
-                '--input',
-                plainPdfPath,
-                '--output',
-                join(scratch, 'dest-single.png'),
-                '--request-json',
-                JSON.stringify({pageNumber: 1, layer: 'selectionMask'}),
-            ],
+            {
+                kind: 'extractMrcDecoded',
+                inputPath: plainPdfPath,
+                outputPath: join(scratch, 'dest-single.png'),
+                instructions: {pageNumber: 1, layer: 'selectionMask'},
+            },
             {stagedOutputPath: sentinelSingle},
         );
-        expect(JSON.parse(singleRes.stdout)).toMatchObject({status: 'unsupported'});
+        expect(receiptOf(singleRes)).toMatchObject({status: 'unsupported'});
         expect(await readFile(sentinelSingle, 'utf8')).toBe('unowned-single-sentinel');
 
         // 2. Valid MRC PDF where a pre-existing staging path triggers O_EXCL failure:
@@ -1314,23 +1283,17 @@ describe('P2-04 page-ops: ExtGState groups, I3 decoded MRC, JBIG2Globals verdict
         const freshMaskStage = join(scratch, 'fresh-mask-stage.part');
         const freshBgStage = join(scratch, 'fresh-bg-stage.part');
         expect(() =>
-            executeDesktopPageOpsCommand(
+            executeDesktopPageOpsRequest(
                 wasmRunner,
-                [
-                    'extract-mrc-decoded',
-                    '--input',
-                    validMrcPath,
-                    '--page',
-                    '1',
-                    '--background-output',
-                    join(scratch, 'mrc-dest-bg.png'),
-                    '--foreground-output',
-                    join(scratch, 'mrc-dest-fg.jp2'),
-                    '--selection-mask-output',
-                    join(scratch, 'mrc-dest-mask.png'),
-                ],
-                // Layer 1 (selectionMask) creates freshMaskStage; layer 2 (foreground) collides with sentinelFg!
-                {stagedOutputPaths: [freshBgStage, sentinelFg, freshMaskStage]},
+                {
+                    kind: 'extractMrcDecodedTuple',
+                    inputPath: validMrcPath,
+                    pageNumber: 1,
+                    backgroundOutputPath: join(scratch, 'mrc-dest-bg.png'),
+                    foregroundOutputPath: join(scratch, 'mrc-dest-fg.jp2'),
+                    selectionMaskOutputPath: join(scratch, 'mrc-dest-mask.png'),
+                }, // Layer 1 (selectionMask) creates freshMaskStage; layer 2 (foreground) collides with sentinelFg!
+                {stagedOutputPaths: [freshBgStage, sentinelFg, freshMaskStage] as const},
             ),
         ).toThrow();
         expect(await readFile(sentinelFg, 'utf8')).toBe('unowned-fg-sentinel');
@@ -1338,17 +1301,14 @@ describe('P2-04 page-ops: ExtGState groups, I3 decoded MRC, JBIG2Globals verdict
         expect(existsSync(freshBgStage)).toBe(false);
 
         expect(() =>
-            executeDesktopPageOpsCommand(
+            executeDesktopPageOpsRequest(
                 wasmRunner,
-                [
-                    'extract-mrc-decoded',
-                    '--input',
-                    validMrcPath,
-                    '--output',
-                    join(scratch, 'mrc-dest-single.png'),
-                    '--request-json',
-                    JSON.stringify({pageNumber: 1, layer: 'selectionMask'}),
-                ],
+                {
+                    kind: 'extractMrcDecoded',
+                    inputPath: validMrcPath,
+                    outputPath: join(scratch, 'mrc-dest-single.png'),
+                    instructions: {pageNumber: 1, layer: 'selectionMask'},
+                },
                 {stagedOutputPath: sentinelSingle},
             ),
         ).toThrow();
@@ -1378,14 +1338,14 @@ describe('P2-04 page-ops: ExtGState groups, I3 decoded MRC, JBIG2Globals verdict
         const pdfPath = join(scratch, 'user-unit-parity.pdf');
         await writeFile(pdfPath, await doc.save({useObjectStreams: false}));
 
-        const i1Calls: Array<{command: string; args: string[]}> = [];
+        const i1Calls: TDesktopPageOpsRequest[] = [];
         const i1Result = await detectSourceDpiDetails(
             pdfPath,
             () => undefined,
             undefined,
             undefined,
             undefined,
-            createDirectWasmAndNativeRunner(wasmRunner, WASM_PATH!, i1Calls),
+            createDirectPageOps(wasmRunner, i1Calls),
             {pdfPageOpsBinary: WASM_PATH!},
         );
         const {stdout: oracleStdout} = await execFileAsync(ORACLE_PDFIMAGES, ['-list', pdfPath]);
@@ -1412,7 +1372,7 @@ describe('P2-04 page-ops: ExtGState groups, I3 decoded MRC, JBIG2Globals verdict
         const scratch = await createScratchDir();
         const wasmModule = await loadPdfPageOpsWasmModule(WASM_PATH!);
         const wasmRunner = createPdfPageOpsWasmRunner(wasmModule);
-        const directRunner = createDirectWasmAndNativeRunner(wasmRunner, WASM_PATH!, []);
+        const directRunner = createDirectPageOps(wasmRunner);
 
         const plainDoc = await PDFDocument.create();
         addPlainImagePage(plainDoc, 288, 432, 1200, 1800);
@@ -1721,7 +1681,7 @@ describe('P2-04 page-ops: ExtGState groups, I3 decoded MRC, JBIG2Globals verdict
         const scratch = await createScratchDir();
         const wasmModule = await loadPdfPageOpsWasmModule(WASM_PATH!);
         const wasmRunner = createPdfPageOpsWasmRunner(wasmModule);
-        const directRunner = createDirectWasmAndNativeRunner(wasmRunner, WASM_PATH!, []);
+        const directRunner = createDirectPageOps(wasmRunner);
 
         // S1: resolveOcrPipelinePaths() does not invoke Poppler resolver or carry pdftoppm/pdfimages fields.
         const ocrPaths = resolveOcrPipelinePaths();
@@ -1814,11 +1774,11 @@ describe('P2-04 page-ops: ExtGState groups, I3 decoded MRC, JBIG2Globals verdict
 
         // S5: Unproven worker termination during I1 `--close-session` escapes instead of being swallowed.
         {
-            const failingCloseRunner: TScanCleanupRunCommand = async (command, args, opts) => {
-                if (args[0] === 'inspect-scan-cleanup-pdf' && args.includes('--close-session')) {
+            const failingCloseRunner: TScanCleanupRunPageOps = async (wasmPath, request, opts) => {
+                if (request.kind === 'closeScanCleanupSession') {
                     throw markUnprovenNativeTermination(new Error('I1 close worker hung'), 'i1 close unproven');
                 }
-                return directRunner(command, args, opts);
+                return directRunner(wasmPath, request, opts);
             };
             await expect(
                 detectSourceDpiDetails(plainPath, () => undefined, undefined, [1], undefined, failingCloseRunner, {

@@ -11,11 +11,8 @@ const mocks = vi.hoisted(() => ({
     readPpmDimensions: vi.fn(),
     rm: vi.fn(),
     stat: vi.fn(),
-    runCommand: vi.fn(),
     writePngFromPpm: vi.fn(),
 }));
-
-vi.mock('@electron/native-tools/runNativeToolCommand', () => ({runNativeToolCommand: mocks.runCommand}));
 
 vi.mock('@evb/scan-cleanup/core/rasterLayerDimensions', () => ({
     readPngDimensions: mocks.readPngDimensions,

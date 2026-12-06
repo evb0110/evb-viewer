@@ -28,6 +28,7 @@ import {
 } from '@evb/scan-cleanup/core/runScanCleanupConversion';
 import {runBoundedRasterProducerConsumer} from '@evb/scan-cleanup/core/streamingRasterHandoff';
 import type {IPdfPageSize, IScanCleanupStreamingHandoffLimits} from '@evb/scan-cleanup/core/types';
+import {type TPageOpsTestDouble, pageOpsPort, writingPageOps, writingQpdf} from '@tests/helpers/scanCleanupTestPorts';
 import {loadScanCleanupPipelineWithBatchPages} from '@tests/helpers/loadScanCleanupPipelineWithBatchPages';
 
 const roots: string[] = [];
@@ -275,57 +276,7 @@ async function createStreamingFixture(config: {
             const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {pages: ITestManifestPage[]};
             await writeDefaultSidecarOutputs(manifest, onProgress);
         }),
-        runCommand: vi.fn(async (_binary, args) => {
-            if (args[0] === 'annotation-index') {
-                await writeFile(
-                    args[args.indexOf('--output') + 1]!,
-                    `${JSON.stringify({
-                        format: 'evb-pdf-annotation-name-index',
-                        schemaVersion: 1,
-                        pageCount: config.pageCount,
-                        chunkBytes: 4 * 1024 * 1024,
-                    })}\n`,
-                );
-                return {
-                    exitCode: 0,
-                    stdout: '',
-                    stderr: '',
-                };
-            }
-            if (args[0] === 'ocr-text-visibility') {
-                const pages = (await readFile(args[args.indexOf('--pages-file') + 1]!, 'utf8'))
-                    .trim()
-                    .split('\n')
-                    .filter(Boolean)
-                    .map(Number);
-                return {
-                    exitCode: 0,
-                    stderr: '',
-                    stdout: JSON.stringify({
-                        format: 'evb-pdf-ocr-text-visibility',
-                        schemaVersion: 4,
-                        pages: pages.map((pageNumber) => ({
-                            pageNumber,
-                            evbOcrLayer: false,
-                            paintedText: false,
-                            hiddenText: false,
-                            uncertain: null,
-                            unsupported: null,
-                            evbOcrLines: null,
-                            imageCoverage: 0,
-                            bitonalImageCoverage: 0,
-                            rotation: 0,
-                        })),
-                    }),
-                };
-            }
-            if (args[0] === '--check') {
-                return {
-                    exitCode: 0,
-                    stdout: '',
-                    stderr: '',
-                };
-            }
+        runCommand: vi.fn<IRunScanCleanupPipelineDependencies['runCommand']>(async (_binary, args) => {
             const outputIndex = args.indexOf('--output');
             const output = outputIndex >= 0 ? args[outputIndex + 1]! : args.at(-1)!;
             await writeFile(output, '%PDF-1.7\n%%EOF\n');
@@ -335,6 +286,8 @@ async function createStreamingFixture(config: {
                 stderr: '',
             };
         }),
+        runPageOps: pageOpsPort(vi.fn<TPageOpsTestDouble>(writingPageOps())),
+        runQpdf: vi.fn<IRunScanCleanupPipelineDependencies['runQpdf']>(writingQpdf),
         ...(config.streamingHandoff === undefined ? {} : {streamingHandoff: config.streamingHandoff}),
     };
 

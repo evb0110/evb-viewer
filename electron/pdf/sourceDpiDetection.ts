@@ -5,8 +5,11 @@ import {dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {hasNativeErrorCode} from '@contracts/nativeErrors';
 import {readPdfPageOpsWasmIdentity, resolvePdfPageOpsWasmPath} from '@node-runtime/pdfPageOpsWasmRunner';
-import {probeDesktopPageOpsRasterCapabilities} from '@electron/native-tools/pdfPageOpsWorkerClient';
-import {runNativeToolCommand} from '@electron/native-tools/runNativeToolCommand';
+import {
+    probeDesktopPageOpsRasterCapabilities,
+    runDesktopPageOpsWasm,
+    type TRunDesktopPageOps,
+} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import {createPdfDerivedView, PdfDerivedViewError, type IPdfDerivedView} from '@electron/pdf/pdfDerivedView';
 import {chainJobBrokerRunContext, type IJobBrokerRunContext, type JobBroker} from '@electron/resources/jobBroker';
 import {runtimeConfig} from '@electron/runtimeConfig';
@@ -19,7 +22,7 @@ import {
     type IDetectSourceDpiOptions,
     type TSourceDpiLog,
 } from '@evb/scan-cleanup/core/sourceDpiDetection';
-import {type ISourceDpiDetectionResult, type TPdfEncryptedAccessOutcome, type TScanCleanupRunCommand} from '@evb/scan-cleanup/core/types';
+import {type ISourceDpiDetectionResult, type TPdfEncryptedAccessOutcome, type TScanCleanupRunPageOps} from '@evb/scan-cleanup/core/types';
 export {detectSourceDpiFromPageSizes} from '@evb/scan-cleanup/core/types';
 export type {IDetectSourceDpiOptions, TPdfEncryptedAccessOutcome, TSourceDpiLog};
 
@@ -143,7 +146,7 @@ export interface IPdfJobDecryptScopeOptions {
     getBrokerRun?: (() => IJobBrokerRunContext | undefined) | undefined;
     broker?: JobBroker | undefined;
     pageOpsBinaryPath?: string | null | undefined;
-    runCommand?: typeof runNativeToolCommand | undefined;
+    runPageOps?: TRunDesktopPageOps | undefined;
     createDerivedView?: typeof createPdfDerivedView | undefined;
     log?: TSourceDpiLog | undefined;
 }
@@ -292,7 +295,7 @@ export function createPdfJobDecryptScope(options: IPdfJobDecryptScopeOptions): I
                     ...(effectiveBrokerRun === undefined ? {} : {brokerRun: effectiveBrokerRun}),
                     ...(options.broker === undefined ? {} : {broker: options.broker}),
                     ...(options.pageOpsBinaryPath === undefined ? {} : {pageOpsBinaryPath: options.pageOpsBinaryPath}),
-                    ...(options.runCommand === undefined ? {} : {runCommand: options.runCommand}),
+                    ...(options.runPageOps === undefined ? {} : {runPageOps: options.runPageOps}),
                     ...(signal === undefined ? {} : {signal}),
                 });
                 if (disposed) {
@@ -485,18 +488,18 @@ function resolveElectronPageOpsWasmPath(options?: IDetectSourceDpiOptions): IDet
     return wasmPath === null ? undefined : {pdfPageOpsBinary: wasmPath};
 }
 
-function createBrokerBoundRunCommand(
+function createBrokerBoundRunPageOps(
     brokerRun: IJobBrokerRunContext | undefined,
-    runCommand?: TScanCleanupRunCommand,
+    runPageOps?: TScanCleanupRunPageOps,
     extraProofSink?: (proof: Promise<boolean>) => void,
-): TScanCleanupRunCommand {
-    if (runCommand !== undefined) {
+): TScanCleanupRunPageOps {
+    if (runPageOps !== undefined) {
         if (extraProofSink === undefined) {
-            return runCommand;
+            return runPageOps;
         }
-        return (command, args, options) => {
+        return (wasmPath, request, options) => {
             const {onTerminationProof: innerProof, ...restOptions} = options ?? {};
-            return runCommand(command, args, {
+            return runPageOps(wasmPath, request, {
                 ...restOptions,
                 onTerminationProof: (proof) => {
                     extraProofSink(proof);
@@ -507,11 +510,11 @@ function createBrokerBoundRunCommand(
     }
     if (brokerRun === undefined) {
         if (extraProofSink === undefined) {
-            return runNativeToolCommand;
+            return runDesktopPageOpsWasm;
         }
-        return (command, args, options) => {
+        return (wasmPath, request, options) => {
             const {onTerminationProof: innerProof, ...restOptions} = options ?? {};
-            return runNativeToolCommand(command, args, {
+            return runDesktopPageOpsWasm(wasmPath, request, {
                 ...restOptions,
                 onTerminationProof: (proof) => {
                     extraProofSink(proof);
@@ -522,7 +525,7 @@ function createBrokerBoundRunCommand(
     }
     const maxConcurrency = Math.floor(brokerRun.lease.resources.nativeProcesses);
     if (maxConcurrency < 1) {
-        return runNativeToolCommand;
+        return runDesktopPageOpsWasm;
     }
     let active = 0;
     let unprovenFailure: unknown = null;
@@ -578,7 +581,7 @@ function createBrokerBoundRunCommand(
         }
         waiters.shift()?.grant();
     };
-    return async (command, args, options) => {
+    return async (wasmPath, request, options) => {
         const {onTerminationProof: innerProof, ...restOptions} = options ?? {};
         await acquireSlot(restOptions.signal);
         let slotUnproven = false;
@@ -587,7 +590,7 @@ function createBrokerBoundRunCommand(
                 extraProofSink?.(proof);
                 innerProof?.(proof);
             };
-            return await runNativeToolCommand(command, args, {
+            return await runDesktopPageOpsWasm(wasmPath, request, {
                 ...restOptions,
                 brokerRun: chainJobBrokerRunContext(brokerRun, combinedProof),
             });
@@ -663,7 +666,7 @@ export async function detectSourceDpiDetails(
     signal?: AbortSignal,
     pages?: readonly number[],
     onProgress?: (completedPages: number, totalPages: number) => void,
-    runCommand?: TScanCleanupRunCommand,
+    runPageOps?: TScanCleanupRunPageOps,
     brokerRun?: IJobBrokerRunContext,
     options?: IElectronDetectSourceDpiOptions,
 ): Promise<ISourceDpiDetectionResult> {
@@ -692,7 +695,7 @@ export async function detectSourceDpiDetails(
                     signal,
                     pages,
                     onProgress,
-                    createBrokerBoundRunCommand(brokerRun, runCommand, trackProof),
+                    createBrokerBoundRunPageOps(brokerRun, runPageOps, trackProof),
                     coreOptions,
                 ),
             {

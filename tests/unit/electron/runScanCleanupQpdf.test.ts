@@ -1,16 +1,28 @@
 import {beforeEach, describe, expect, it, vi} from 'vitest';
-import {runNativeToolCommand} from '@electron/native-tools/runNativeToolCommand';
-import type {TQpdfCommand} from '@pdf-core/qpdfCommands';
+import type {TQpdfCommand} from '@contracts/qpdfCommand';
+import {runScanCleanupQpdf} from '@electron/features/scan-cleanup/runScanCleanupQpdf';
 
 const {runDesktopQpdfWasm} = vi.hoisted(() => ({runDesktopQpdfWasm: vi.fn()}));
 vi.mock('@electron/native-tools/qpdfWasmWorkerClient', () => ({runDesktopQpdfWasm}));
 
 const wasmPath = '/tools/evb-qpdf.wasm';
 const result = {exitCode: 0, stdout: '', stderr: ''};
-const cases: Array<[string, string[], TQpdfCommand]> = [
+const commands: Array<[string, TQpdfCommand]> = [
+    ['check', {command: 'check', inputPath: 'in.pdf'}],
+    [
+        'assemble the batch in supplied order',
+        {
+            command: 'assemble-pages',
+            pages: [
+                {source: 'file', inputPath: 'b.pdf'},
+                {source: 'file', inputPath: 'a.pdf'},
+                {source: 'file', inputPath: 'b.pdf'},
+            ],
+            outputPath: 'out.pdf',
+        },
+    ],
     [
         'coalesce with the primary catalog',
-        ['a.pdf', '--coalesce-contents', '--pages', 'b.pdf', '2', '.', '1', 'b.pdf', '1', '--', 'out.pdf'],
         {
             command: 'assemble-pages',
             primaryInputPath: 'a.pdf',
@@ -18,14 +30,12 @@ const cases: Array<[string, string[], TQpdfCommand]> = [
             pages: [
                 {source: 'file', inputPath: 'b.pdf', range: '2'},
                 {source: 'primary', range: '1'},
-                {source: 'file', inputPath: 'b.pdf', range: '1'},
             ],
             outputPath: 'out.pdf',
         },
     ],
     [
         'rotate in supplied order',
-        ['in.pdf', '--rotate=270:1-z:odd', '--rotate=0:2', 'out.pdf'],
         {
             command: 'rotate',
             inputPath: 'in.pdf',
@@ -38,16 +48,14 @@ const cases: Array<[string, string[], TQpdfCommand]> = [
     ],
 ];
 
-describe('native-tool qpdf compatibility port', () => {
+describe('Scan Cleanup qpdf port', () => {
     beforeEach(() => {
         runDesktopQpdfWasm.mockReset().mockResolvedValue(result);
     });
 
-    it.each(cases)('translates the incumbent argv to %s', async (_name, args, expected) => {
-        const onClose = vi.fn();
+    it.each(commands)('runs the named %s command in the qpdf WASM worker at the selected binary', async (_name, command) => {
         const options = {
             signal: new AbortController().signal,
-            cwd: '/tmp/work',
             timeoutMs: 42,
             allowedExitCodes: [0, 3],
             commandLabel: 'qpdf-port-test',
@@ -58,18 +66,13 @@ describe('native-tool qpdf compatibility port', () => {
             onTerminationProof: vi.fn(),
         };
 
-        await expect(runNativeToolCommand(wasmPath, args, {...options, onClose})).resolves.toEqual(result);
-        expect(runDesktopQpdfWasm).toHaveBeenCalledExactlyOnceWith(expected, {...options, wasmPath});
-        expect(onClose).toHaveBeenCalledOnce();
+        await expect(runScanCleanupQpdf(wasmPath, command, {...options, log: vi.fn()})).resolves.toEqual(result);
+        expect(runDesktopQpdfWasm).toHaveBeenCalledExactlyOnceWith(command, {...options, wasmPath});
     });
 
-    it.each([
-        ['--show-object=4,g', 'in.pdf'],
-        ['in.pdf', '--rotate=90:--check', 'out.pdf'],
-    ])('refuses malformed legacy argv and calls onClose', async (...args) => {
-        const onClose = vi.fn();
-        await expect(runNativeToolCommand(wasmPath, args, {onClose})).rejects.toMatchObject({code: 'invalid-request'});
-        expect(runDesktopQpdfWasm).not.toHaveBeenCalled();
-        expect(onClose).toHaveBeenCalledOnce();
+    it('returns the worker rejection', async () => {
+        const fault = new Error('worker failed');
+        runDesktopQpdfWasm.mockRejectedValueOnce(fault);
+        await expect(runScanCleanupQpdf(wasmPath, {command: 'check', inputPath: 'in.pdf'})).rejects.toBe(fault);
     });
 });

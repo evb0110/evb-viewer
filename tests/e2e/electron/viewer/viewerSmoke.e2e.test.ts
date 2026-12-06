@@ -42,7 +42,6 @@ import {
     waitForWorkspaceToolbarSnapshot,
 } from '@tests/e2e/electron/helpers/workspaceExpose';
 import {getErrorMessage} from '@contracts/getErrorMessage';
-
 import {createCanonicalTextBoxWithPointer} from '@tests/e2e/electron/helpers/viewerAnnotations';
 
 interface IViewerSmokeSnapshot {
@@ -70,6 +69,7 @@ const DJVU_VIDEO_LIKE_VIEWPORT = {
     height: 949,
     width: 1459,
 };
+
 const SIDEBAR_SEARCH_RUN_BUTTON = '.editor-pane.is-active [data-testid="document-sidebar"] .search-run-button:not(:disabled)';
 
 async function clickEnabledDialogButton(page: IElectronE2ESession['page'], label: string) {

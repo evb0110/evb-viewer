@@ -334,6 +334,14 @@ boundaryRules.push(
         to: {path: '^packages/wasm-runtime/', pathNot: '^packages/wasm-runtime/wasmJobTelemetry\\.ts$'},
     },
 );
+
+// The retired `evb-pdf-page-ops` argv grammar belongs to its diagnostic CLI alone; every other caller sends typed requests.
+boundaryRules.push({
+    name: 'page-ops-argv-cli-only',
+    severity: 'error',
+    from: {path: '^(app|electron|landing|packages|scripts|server)/', pathNot: '^scripts/runPdfPageOpsWasmCli\\.ts$'},
+    to: {path: '^scripts/desktopPageOpsCliAdapter\\.ts$'},
+});
 module.exports = {
     forbidden: [
         ...boundaryRules,

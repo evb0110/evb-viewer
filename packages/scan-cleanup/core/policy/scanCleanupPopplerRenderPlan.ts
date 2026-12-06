@@ -15,8 +15,9 @@ import {
     type TScanCleanupRasterLimitPreset,
     type TScanCleanupRenderPage,
     type TScanCleanupRenderPageStructured,
-    type TScanCleanupRunCommand,
+    type TScanCleanupRunQpdf,
 } from '@evb/scan-cleanup/core/types';
+import type {IQpdfRotation} from '@contracts/qpdfCommand';
 import {readPngDimensions, readPpmDimensions} from '@evb/scan-cleanup/core/rasterLayerDimensions';
 import type {IPdfPageSizeStore} from '@evb/scan-cleanup/core/pdfPageSizes';
 import type {TScanCleanupPageScope} from '@evb/scan-cleanup/core/pageScope';
@@ -72,9 +73,9 @@ function formatPageRanges(pageNumbers: readonly number[]): string {
     return ranges.join(',');
 }
 
-function buildCanonicalRotationArgsFromGeometry(
+function buildCanonicalRotationsFromGeometry(
     pages: ReadonlyArray<{pageNumber: number; rotation: number; popplerRotation?: number | null | undefined}>,
-): string[] {
+): IQpdfRotation[] {
     const pagesByRotation = new Map<TQuarterRotation, number[]>();
     for (const page of pages) {
         if (page.popplerRotation === undefined) {
@@ -92,14 +93,14 @@ function buildCanonicalRotationArgsFromGeometry(
             pagesByRotation.set(expected, [page.pageNumber]);
         }
     }
-    const args: string[] = [];
-    for (const rotation of [0, 90, 180, 270] as const) {
-        const mismatched = pagesByRotation.get(rotation);
+    const rotations: IQpdfRotation[] = [];
+    for (const degrees of [0, 90, 180, 270] as const) {
+        const mismatched = pagesByRotation.get(degrees);
         if (mismatched !== undefined && mismatched.length > 0) {
-            args.push(`--rotate=${String(rotation)}:${formatPageRanges(mismatched)}`);
+            rotations.push({degrees, range: formatPageRanges(mismatched)});
         }
     }
-    return args;
+    return rotations;
 }
 
 export interface IScanCleanupPopplerPixelSlice {
@@ -156,24 +157,28 @@ export async function prepareScanCleanupPopplerRotationPdf(input: {
     pages: ReadonlyArray<{pageNumber: number; rotation: number; popplerRotation?: number | null | undefined}>;
     pdftoppmBinary?: string | undefined;
     qpdfBinary: string;
-    runCommand: TScanCleanupRunCommand;
+    runQpdf: TScanCleanupRunQpdf;
     signal: AbortSignal;
     log: TScanCleanupLog;
 }): Promise<string> {
     if (input.pages.length === 0) {
         return input.sourcePdfPath;
     }
-    const rotationArgs = buildCanonicalRotationArgsFromGeometry(input.pages);
-    if (rotationArgs.length === 0) {
+    const rotations = buildCanonicalRotationsFromGeometry(input.pages);
+    if (rotations.length === 0) {
         return input.sourcePdfPath;
     }
     const stagedPdfPath = join(input.scratchDir, `canonical-rotation-${randomUUID()}.pdf`);
     try {
-        await input.runCommand(input.qpdfBinary, [input.sourcePdfPath, ...rotationArgs, stagedPdfPath], {
-            signal: input.signal,
-            allowedExitCodes: [...QPDF_OUTPUT_SUCCESS_EXIT_CODES],
-            commandLabel: 'qpdf(scan-cleanup-canonical-rotation)',
-        });
+        await input.runQpdf(
+            input.qpdfBinary,
+            {command: 'rotate', inputPath: input.sourcePdfPath, outputPath: stagedPdfPath, rotations},
+            {
+                signal: input.signal,
+                allowedExitCodes: [...QPDF_OUTPUT_SUCCESS_EXIT_CODES],
+                commandLabel: 'qpdf(scan-cleanup-canonical-rotation)',
+            },
+        );
         return stagedPdfPath;
     } catch (error) {
         if (getUnprovenNativeTerminationDetail(error) === undefined) {
@@ -191,7 +196,7 @@ export async function prepareScanCleanupBatchPopplerPdf(input: {
     pdftoppmBinary?: string | undefined;
     skipPopplerRotationCorrection?: boolean | undefined;
     qpdfBinary: string;
-    runCommand: TScanCleanupRunCommand;
+    runQpdf: TScanCleanupRunQpdf;
     signal: AbortSignal;
     log: TScanCleanupLog;
 }): Promise<string> {
@@ -209,7 +214,7 @@ export async function prepareScanCleanupBatchPopplerPdf(input: {
         scratchDir: input.scratchDir,
         pages,
         qpdfBinary: input.qpdfBinary,
-        runCommand: input.runCommand,
+        runQpdf: input.runQpdf,
         signal: input.signal,
         log: input.log,
     });

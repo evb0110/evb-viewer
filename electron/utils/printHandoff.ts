@@ -30,7 +30,7 @@ import {
     resolvePdfRasterOpenLimits,
     type IPdfRasterJob,
 } from '@electron/pdf/pdfRasterHost';
-import {runNativeToolCommand} from '@electron/native-tools/runNativeToolCommand';
+import {runDesktopPageOpsWasm} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import {includesAsciiToken} from '@electron/utils/includesAsciiToken';
 import {openMacOsPdfPrintDialog} from '@electron/utils/openMacOsPdfPrintDialog';
 import {getPrintRuntimePlatform} from '@electron/utils/getPrintRuntimePlatform';
@@ -526,7 +526,7 @@ async function readPdfPrintLayout(path: string, workDir: string, signal?: AbortS
         nativeMetadataOnly: true,
         ...(signal ? {signal} : {}),
         log: (level, message) => (level === 'error' ? logger.warn(message) : logger[level](message)),
-        runCommand: runNativeToolCommand,
+        runPageOps: runDesktopPageOpsWasm,
     })) {
         pageCount = chunk.pageCount;
         if (pageCount > PRINT_RASTER_MAX_PAGES) {

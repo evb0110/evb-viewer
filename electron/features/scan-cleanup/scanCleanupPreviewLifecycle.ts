@@ -15,7 +15,8 @@ import {getPdfPageCount} from '@electron/pdf/pdfPageCount';
 import {createPdfPageSizeStore} from '@electron/pdf/pdfPageSizes';
 import {estimatePdfRasterPageResources, resolvePdfRasterOpenLimits, type IPdfRasterPageComplexity} from '@electron/pdf/pdfRasterHost';
 import {atomicReplace} from '@electron/utils/atomicReplace';
-import {runNativeToolCommand} from '@electron/native-tools/runNativeToolCommand';
+import {runDesktopPageOpsWasm, type TRunDesktopPageOps} from '@electron/native-tools/pdfPageOpsWorkerClient';
+import {runScanCleanupQpdf} from '@electron/features/scan-cleanup/runScanCleanupQpdf';
 import {runScanCleanupEngineManifest} from '@electron/features/scan-cleanup/public/scanCleanupEngine';
 import {createScanCleanupHostRasterBatchRenderer} from '@electron/features/scan-cleanup/public/createScanCleanupRasterBatchRenderer';
 import {
@@ -201,7 +202,7 @@ export const defaultDependencies: IScanCleanupPreviewDependencies = {
     getTempDir: getAppTempDir,
     getPdftoppmBinary: () => SCAN_CLEANUP_HOST_RASTER_SENTINEL,
     getQpdfBinary: resolveDesktopQpdfPath,
-    runCommand: runNativeToolCommand,
+    runQpdf: runScanCleanupQpdf,
     detectSourceDpi: async (sourcePdfPath, pageNumber, signal, brokerRun, decryptScope) => {
         const result = await detectSourceDpiDetails(
             sourcePdfPath,
@@ -253,13 +254,13 @@ export const defaultDependencies: IScanCleanupPreviewDependencies = {
         try {
             const outcome = await decryptScope.run(
                 (effectivePdfPath, trackProof) => {
-                    const runCommand: typeof runNativeToolCommand = (command, args, options) => {
+                    const runPageOps: TRunDesktopPageOps = (wasmPath, request, options) => {
                         const {onTerminationProof: innerProof, ...restOptions} = options ?? {};
                         const combinedProof = (proof: Promise<boolean>) => {
                             trackProof(proof);
                             innerProof?.(proof);
                         };
-                        return runNativeToolCommand(command, args, {
+                        return runDesktopPageOpsWasm(wasmPath, request, {
                             ...restOptions,
                             ...(brokerRun === undefined
                                 ? {onTerminationProof: combinedProof}
@@ -273,7 +274,7 @@ export const defaultDependencies: IScanCleanupPreviewDependencies = {
                         backgroundOutputPath,
                         foregroundOutputPath: `${backgroundOutputPath}.foreground.jp2`,
                         pdfPageOpsBinary: pageOpsBinary,
-                        runCommand,
+                        runPageOps,
                         log,
                         signal,
                     });

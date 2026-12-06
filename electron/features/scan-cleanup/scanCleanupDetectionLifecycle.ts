@@ -486,7 +486,7 @@ export function scanCleanupDetectionOwner(
                                         ...(!usesHostRaster && dependencies.getQpdfBinary !== undefined
                                             ? {getQpdfBinary: dependencies.getQpdfBinary}
                                             : {}),
-                                        ...(dependencies.runCommand === undefined ? {} : {runCommand: dependencies.runCommand}),
+                                        ...(dependencies.runQpdf === undefined ? {} : {runQpdf: dependencies.runQpdf}),
                                         resolveBinary: dependencies.resolveBinary,
                                         renderPage: hostDetectionRenderers?.renderPage ?? dependencies.renderPage,
                                         renderPagePpm: hostDetectionRenderers?.renderPagePpm ?? dependencies.renderPagePpm,

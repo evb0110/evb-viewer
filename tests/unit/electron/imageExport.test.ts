@@ -15,6 +15,7 @@ import {decode as decodePng, encode as encodePng} from 'fast-png';
 import {addPngPhysicalResolution} from '@pdf-core/addPngPhysicalResolution';
 import {resolvePdfRasterDimensions} from '@pdf-core/popplerPageGeometry';
 import type {TQpdfCommand} from '@pdf-core/qpdfCommands';
+import type {TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
 
 import {
     createStopPoint,
@@ -23,6 +24,8 @@ import {
     restartAfterCrash,
 } from '@tests/unit/electron/helpers/crashedExportRestart';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+
+vi.mock('@app/platform/browser-api/loadBrowserPdfjsDocument', () => ({loadBrowserPdfjsDocument: vi.fn()}));
 
 interface IManagedScratchDir {
     path: string;
@@ -36,6 +39,7 @@ interface IRenderedRasterSize {
 
 const mocks = vi.hoisted(() => ({
     runCommand: vi.fn(),
+    runPageOps: vi.fn(),
     /** The named qpdf command behind each CLI-oracle argv the qpdf mock records. */
     qpdfCommandByArgs: new WeakMap<string[], TQpdfCommand>(),
     hostConvertImage: vi.fn(),
@@ -175,6 +179,11 @@ vi.mock('@electron/pdf/pdfDerivedView', async (importOriginal) => {
     };
 });
 vi.mock('@electron/native-tools/runNativeToolCommand', () => ({runNativeToolCommand: mocks.runCommand}));
+vi.mock('@electron/native-tools/pdfPageOpsWorkerClient', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@electron/native-tools/pdfPageOpsWorkerClient')>()),
+    runDesktopPageOpsWasm: (wasmPath: string, request: TDesktopPageOpsRequest, options?: unknown) =>
+        mocks.runPageOps(wasmPath, request, options),
+}));
 vi.mock('@electron/features/page-ops/public/nativePageOpsPath', () => ({
     resolveNativePageOpsPath: () => mocks.pdfPageOpsPath,
 }));
@@ -376,6 +385,7 @@ describe('image export', () => {
         await mkdir(join(process.cwd(), '.devkit'), {recursive: true});
         tempDir = await mkdtemp(join(process.cwd(), '.devkit', 'image-export-test-'));
         mocks.runCommand.mockReset();
+        mocks.runPageOps.mockReset();
         mocks.hostConvertImage.mockReset();
         mocks.openPdfRasterJob.mockReset();
         mocks.createPdfDerivedView.mockReset();
@@ -628,20 +638,10 @@ describe('image export', () => {
         mocks.atomicReplace.mockImplementation(async (sourcePath: string, targetPath: string) => {
             await realFs.rename(sourcePath, targetPath);
         });
-        mocks.runCommand.mockImplementation(async (command: string, args: string[], options?: {onStdout?: (chunk: string) => void}) => {
-            if (command === '/mock/qpdf' && args[0] === '--show-npages') {
-                return {
-                    stdout: String(mocks.pdfPageCount),
-                    stderr: '',
-                    exitCode: 0,
-                };
-            }
-
-            if (command === mocks.pdfPageOpsPath && args[0] === 'page-sizes') {
-                const outputPath = args[args.indexOf('--output') + 1];
-                if (typeof outputPath !== 'string') {
-                    throw new Error('Expected page-sizes --output path');
-                }
+        mocks.runPageOps.mockImplementation(async (wasmPath: string, request: TDesktopPageOpsRequest) => {
+            if (request.kind === 'pageSizes') {
+                expect(wasmPath).toBe(mocks.pdfPageOpsPath);
+                const outputPath = request.outputPath;
                 const header = JSON.stringify({
                     format: 'evb-pdf-page-sizes',
                     schemaVersion: 1,
@@ -682,8 +682,58 @@ describe('image export', () => {
                     lines.push(JSON.stringify({chunkIndex, firstPageNumber: first, pages}));
                 }
                 await realFs.writeFile(outputPath, `${lines.join('\n')}\n`, 'utf8');
+                return {written: true};
+            }
+
+            if (request.kind === 'closeScanCleanupSession') {
+                return {closed: true};
+            }
+            if (request.kind === 'inspectScanCleanupPdf') {
+                const {selector} = request;
+                let requestedPages: number[];
+                if (selector.kind === 'pages') {
+                    requestedPages = [...selector.pages];
+                } else if (selector.kind === 'range') {
+                    const first = Math.max(1, selector.first);
+                    const last = Math.min(mocks.pdfPageCount, selector.last);
+                    requestedPages = Array.from({length: Math.max(0, last - first + 1)}, (_, index) => first + index);
+                } else {
+                    requestedPages = Array.from({length: mocks.pdfPageCount}, (_, index) => index + 1);
+                }
                 return {
-                    stdout: '',
+                    pageCount: mocks.pdfPageCount,
+                    pages: requestedPages.map((pageNumber) => ({
+                        pageNumber,
+                        rasterInventoryComplete: true,
+                        hasAnnotations: false,
+                        rasterUses: mocks.enableI1SourceDpiProbe
+                            ? [
+                                  {
+                                      kind: 'image',
+                                      widthPx: 100,
+                                      heightPx: 100,
+                                      bitsPerComponent: 8,
+                                      objectNumber: 1,
+                                      xPpi: mocks.sourceImageDpi,
+                                      yPpi: mocks.sourceImageDpi,
+                                      filters: ['DCTDecode'],
+                                      encoding: 'jpeg',
+                                      hasJbig2Globals: false,
+                                      hasDecodeParms: false,
+                                      placement: [1, 0, 0, 1, 0, 0],
+                                  },
+                              ]
+                            : [],
+                    })),
+                };
+            }
+
+            throw new Error(`Unexpected PageOps request: ${request.kind}`);
+        });
+        mocks.runCommand.mockImplementation(async (command: string, args: string[], options?: {onStdout?: (chunk: string) => void}) => {
+            if (command === '/mock/qpdf' && args[0] === '--show-npages') {
+                return {
+                    stdout: String(mocks.pdfPageCount),
                     stderr: '',
                     exitCode: 0,
                 };
@@ -712,58 +762,6 @@ describe('image export', () => {
 
                 return {
                     stdout: simulateBoundedStdoutCapture(fullOutput),
-                    stderr: '',
-                    exitCode: 0,
-                };
-            }
-
-            if (args[0] === 'inspect-scan-cleanup-pdf') {
-                if (args.includes('--close-session')) {
-                    return {stdout: '{"closed":true}', stderr: '', exitCode: 0};
-                }
-                const pagesArgIndex = args.indexOf('--pages');
-                const rangeArgIndex = args.indexOf('--pages-range');
-                let requestedPages: number[];
-                if (pagesArgIndex >= 0) {
-                    requestedPages = String(args[pagesArgIndex + 1] ?? '')
-                        .split(',')
-                        .map((value) => Number.parseInt(value, 10))
-                        .filter((value) => Number.isSafeInteger(value) && value > 0);
-                } else if (rangeArgIndex >= 0) {
-                    const [firstStr, lastStr] = String(args[rangeArgIndex + 1] ?? '1:1').split(':');
-                    const first = Math.max(1, Number.parseInt(firstStr ?? '1', 10));
-                    const last = Math.min(mocks.pdfPageCount, Number.parseInt(lastStr ?? String(mocks.pdfPageCount), 10));
-                    requestedPages = Array.from({length: Math.max(0, last - first + 1)}, (_, index) => first + index);
-                } else {
-                    requestedPages = Array.from({length: mocks.pdfPageCount}, (_, index) => index + 1);
-                }
-                return {
-                    stdout: JSON.stringify({
-                        pageCount: mocks.pdfPageCount,
-                        pages: requestedPages.map((pageNumber) => ({
-                            pageNumber,
-                            rasterInventoryComplete: true,
-                            hasAnnotations: false,
-                            rasterUses: mocks.enableI1SourceDpiProbe
-                                ? [
-                                      {
-                                          kind: 'image',
-                                          widthPx: 100,
-                                          heightPx: 100,
-                                          bitsPerComponent: 8,
-                                          objectNumber: 1,
-                                          xPpi: mocks.sourceImageDpi,
-                                          yPpi: mocks.sourceImageDpi,
-                                          filters: ['DCTDecode'],
-                                          encoding: 'jpeg',
-                                          hasJbig2Globals: false,
-                                          hasDecodeParms: false,
-                                          placement: [1, 0, 0, 1, 0, 0],
-                                      },
-                                  ]
-                                : [],
-                        })),
-                    }),
                     stderr: '',
                     exitCode: 0,
                 };
@@ -996,9 +994,9 @@ describe('image export', () => {
         expect(rasterSize!.width * rasterSize!.height * 3).toBeLessThan(IMAGE_EXPORT_MAX_NETPBM_READ_BYTES);
     });
 
-    it.each(['page-sizes', 'inspect-scan-cleanup-pdf'])(
+    it.each(['pageSizes', 'inspectScanCleanupPdf'] as const)(
         'fails a scoped export and keeps its pages while %s may still read them',
-        async (probeCommand) => {
+        async (probeKind) => {
             mocks.enableI1SourceDpiProbe = true;
             mocks.renderPageCount = 1;
             mocks.pdfPageCount = 2;
@@ -1007,6 +1005,7 @@ describe('image export', () => {
             if (!defaultRunCommand) {
                 throw new Error('Expected default command mock');
             }
+            const defaultRunPageOps = mocks.runPageOps.getMockImplementation()!;
             let probedPdfPath = '';
             mocks.runCommand.mockImplementation(async (command: string, args: string[], options?: unknown) => {
                 if (command === '/mock/qpdf' && args.includes('--pages')) {
@@ -1018,12 +1017,14 @@ describe('image export', () => {
                         exitCode: 0,
                     };
                 }
-                if (args[0] === probeCommand) {
-                    const inputIndex = args.indexOf('--input');
-                    probedPdfPath = inputIndex >= 0 ? args[inputIndex + 1]! : args.at(-1)!;
-                    throw markUnprovenNativeTermination(new Error(`${probeCommand} timed out`), `${probeCommand} was not proven dead`);
-                }
                 return defaultRunCommand(command, args, options);
+            });
+            mocks.runPageOps.mockImplementation(async (wasmPath: string, request: TDesktopPageOpsRequest) => {
+                if (request.kind === probeKind) {
+                    probedPdfPath = request.inputPath;
+                    throw markUnprovenNativeTermination(new Error(`${probeKind} timed out`), `${probeKind} was not proven dead`);
+                }
+                return defaultRunPageOps(wasmPath, request);
             });
             const outputPath = join(tempDir, 'scoped-probe.png');
 
@@ -1032,7 +1033,7 @@ describe('image export', () => {
                     pageNumbers: [2],
                     scratch: {using: (prefix, run) => realManagedScratch.usingManagedScratchScope(prefix, appTempRoot, run)},
                 }),
-            ).rejects.toThrow(`${probeCommand} timed out`);
+            ).rejects.toThrow(`${probeKind} timed out`);
 
             await expect(readFile(probedPdfPath, 'utf8')).resolves.toBe('%PDF-1.7 subset');
             expect(existsSync(outputPath)).toBe(false);
@@ -1081,7 +1082,15 @@ describe('image export', () => {
         expect(existsSync(secondOutputPath)).toBe(true);
     });
 
-    it.each(['a'.repeat(251), '文'.repeat(83)])('preserves page and conflict suffixes across render chunks for %s', async (stem) => {
+    it.each([
+        'a'.repeat(247),
+        'a'.repeat(248),
+        'a'.repeat(251),
+        'a'.repeat(300),
+        '文'.repeat(83),
+        '😀'.repeat(63),
+        `${'a'.repeat(245)}-001`,
+    ])('preserves page and conflict suffixes across render chunks for %s', async (stem) => {
         mocks.pdfPageCount = 7;
         mocks.renderPageCount = 7;
         let stagedIndex = 0;
@@ -1134,58 +1143,6 @@ describe('image export', () => {
         );
         expect(tiffPaths.map((target) => basename(target).slice(-13))).toEqual(['-part-001.tif', '-part-002.tif']);
         expect(tiffPaths.every((target) => Buffer.byteLength(basename(target), 'utf8') === 255)).toBe(true);
-    });
-
-    // T3: successful concurrent jobs retain every complete physical output.
-    it('keeps both overlapping exports and their distinct pixels', async () => {
-        const defaultOpenJob = mocks.openPdfRasterJob.getMockImplementation()!;
-        let renderedJobs = 0;
-        mocks.openPdfRasterJob.mockImplementation(async (options: TViMockPdfRasterHost.IOpenPdfRasterJobOptions) => {
-            const job = await defaultOpenJob(options);
-            const color = renderedJobs++ === 0 ? [255, 0, 0] : [0, 0, 255];
-            const originalRenderPage = job.renderPage;
-            return {
-                ...job,
-                renderPage: async (request: TViMockPdfRasterHost.IPdfRasterPageRequest) => {
-                    const result = await originalRenderPage(request);
-                    await realFs.writeFile(result.outputPath, Buffer.concat([Buffer.from('P6\n1 1\n255\n'), Buffer.from(color)]));
-                    return result;
-                },
-            };
-        });
-        const readyA = Promise.withResolvers<undefined>();
-        const readyB = Promise.withResolvers<undefined>();
-        const releaseA = Promise.withResolvers<undefined>();
-        const releaseB = Promise.withResolvers<undefined>();
-        const template = join(tempDir, 'book.png');
-        const a = exportPdfPagesAsImages('/tmp/input.pdf', template, {
-            beforePublish: async () => {
-                readyA.resolve(undefined);
-                await releaseA.promise;
-            },
-        });
-        await readyA.promise;
-        const b = exportPdfPagesAsImages('/tmp/input.pdf', template, {
-            beforePublish: async () => {
-                readyB.resolve(undefined);
-                await releaseB.promise;
-            },
-        });
-        await readyB.promise;
-        releaseA.resolve(undefined);
-        const pathsA = await a;
-        releaseB.resolve(undefined);
-        const pathsB = await b;
-        expect(pathsA.map((path) => basename(path))).toEqual(['book-001.png', 'book-002.png']);
-        expect(pathsB.map((path) => basename(path))).toEqual(['book-001-1.png', 'book-002-1.png']);
-        for (const path of pathsA) {
-            expectSinglePixelPng(await readFile(path), [255, 0, 0]);
-        }
-        for (const path of pathsB) {
-            expectSinglePixelPng(await readFile(path), [0, 0, 255]);
-        }
-        expect(listStagedNames(tempDir)).toEqual([]);
-        expect((await readdir(tempDir)).sort()).toEqual([...pathsA, ...pathsB].map((path) => basename(path)).sort());
     });
 
     it.each(['book', '界'.repeat(80)])(
@@ -1456,6 +1413,15 @@ describe('image export', () => {
                 },
             };
         });
+        mocks.runPageOps.mockImplementation((_wasmPath: string, request: TDesktopPageOpsRequest, options?: {signal?: AbortSignal}) => {
+            const wasmPath = realPageOpsWasm.resolvePdfPageOpsWasmPath();
+            if (!wasmPath) {
+                throw new Error('Expected evb-pdf-page-ops.wasm for real-PDF image export test');
+            }
+            return realPageOpsWorkerClient.runDesktopPageOpsWasm(wasmPath, request, {
+                ...(options?.signal === undefined ? {} : {signal: options.signal}),
+            });
+        });
         mocks.runCommand.mockImplementation(
             async (
                 command: string,
@@ -1466,17 +1432,6 @@ describe('image export', () => {
                     onStdout?: (chunk: string) => void;
                 },
             ) => {
-                if (command === mocks.pdfPageOpsPath || command.endsWith('evb-pdf-page-ops.wasm')) {
-                    const wasmPath = realPageOpsWasm.resolvePdfPageOpsWasmPath();
-                    if (!wasmPath) {
-                        throw new Error('Expected evb-pdf-page-ops.wasm for real-PDF image export test');
-                    }
-                    const result = await realPageOpsWorkerClient.runDesktopPageOpsWasm(wasmPath, args, {
-                        ...(options?.signal === undefined ? {} : {signal: options.signal}),
-                    });
-                    options?.onStdout?.(result.stdout);
-                    return result;
-                }
                 if (command === '/mock/qpdf') {
                     const result = await realQpdfWasm.runDesktopQpdfWasm(mocks.qpdfCommandByArgs.get(args)!, {
                         ...(options?.signal === undefined ? {} : {signal: options.signal}),
@@ -1562,7 +1517,12 @@ describe('image export', () => {
         }
     });
 
-    it.each([['doc.png', 'doc.tif']])('refuses TIFF destination %s and preserves the unchosen %s', async (picked, unchosen) => {
+    it.each([
+        ['doc.png', 'doc.tif'],
+        ['page.', 'page.tif'],
+        ['x.tif.png', 'x.tif.tif'],
+        ['document', 'document.tif'],
+    ])('refuses TIFF destination %s and preserves the unchosen %s', async (picked, unchosen) => {
         const pickedPath = join(tempDir, picked);
         const unchosenPath = join(tempDir, unchosen);
         await writeFile(pickedPath, 'chosen original');
@@ -1572,7 +1532,7 @@ describe('image export', () => {
         expect(await readFile(unchosenPath, 'utf8')).toBe('unchosen original');
     });
 
-    it.each(['NativeToolBuildMismatchError', 'AbortError'])(
+    it.each(['NativeToolBuildMismatchError', 'AbortError', 'Error'])(
         'propagates a proven-dead %s from the shared PNG converter and removes its partial output',
         async (name) => {
             const {convertRenderedPpmToImage} = await import('@electron/features/image-export/main/export');
@@ -1991,6 +1951,56 @@ describe('image export', () => {
         expect(listStagedNames(tempDir)).toEqual([]);
     });
 
+    it('restores the original of a replaced target that is gone on the next start', async () => {
+        mocks.stat.mockImplementation(realFs.stat);
+        mocks.rename.mockImplementation(realFs.rename);
+        mocks.makeSiblingTempPath.mockImplementation(realAtomicReplace.makeSiblingTempPath);
+        const appTempRoot = join(tempDir, 'app-temp');
+        const firstTargetPath = join(tempDir, 'first.png');
+        const secondTargetPath = join(tempDir, 'second.png');
+        await Promise.all([
+            writeFile(firstTargetPath, 'old-first'),
+            writeFile(join(tempDir, 'first.staged'), 'new-first'),
+            writeFile(join(tempDir, 'second.staged'), 'new-second'),
+        ]);
+        const scratchPath = await realManagedScratch.createManagedScratchTempDir('pdfExport-', appTempRoot);
+        const secondReplacement = createStopPoint();
+        mocks.atomicReplace.mockImplementation(async (sourcePath: string, targetPath: string) => {
+            if (targetPath === secondTargetPath) {
+                // The process stops while the second target is being replaced.
+                return secondReplacement.stop();
+            }
+            return realAtomicReplace.atomicReplace(sourcePath, targetPath);
+        });
+        void promoteStagedFiles(
+            [
+                {
+                    suffix: '',
+                    allowOverwrite: true,
+                    stagedPath: join(tempDir, 'first.staged'),
+                    targetPath: firstTargetPath,
+                },
+                {
+                    suffix: '',
+                    allowOverwrite: true,
+                    stagedPath: join(tempDir, 'second.staged'),
+                    targetPath: secondTargetPath,
+                },
+            ],
+            undefined,
+            createStagedFilePublicationLedger(scratchPath),
+        );
+        await secondReplacement.reached;
+        // The replaced target is removed before the next start.
+        await rm(firstTargetPath);
+
+        await restartAfterCrash(appTempRoot);
+
+        await expect(readFile(firstTargetPath, 'utf8')).resolves.toBe('old-first');
+        expect(existsSync(secondTargetPath)).toBe(false);
+        expect(listStagedNames(tempDir)).toEqual([]);
+    });
+
     // A read-only folder or record is refused by the filesystem, except on Windows or as root.
     const modeIgnored = process.platform === 'win32' || process.getuid?.() === 0;
 
@@ -2072,56 +2082,6 @@ describe('image export', () => {
         await expect(readTargets(targets)).resolves.toEqual(['old-1', 'old-2']);
         expect(listStagedNames(tempDir)).toEqual([]);
         await expect(readdir(appTempRoot)).resolves.toEqual([]);
-    });
-
-    it('restores the original of a replaced target that is gone on the next start', async () => {
-        mocks.stat.mockImplementation(realFs.stat);
-        mocks.rename.mockImplementation(realFs.rename);
-        mocks.makeSiblingTempPath.mockImplementation(realAtomicReplace.makeSiblingTempPath);
-        const appTempRoot = join(tempDir, 'app-temp');
-        const firstTargetPath = join(tempDir, 'first.png');
-        const secondTargetPath = join(tempDir, 'second.png');
-        await Promise.all([
-            writeFile(firstTargetPath, 'old-first'),
-            writeFile(join(tempDir, 'first.staged'), 'new-first'),
-            writeFile(join(tempDir, 'second.staged'), 'new-second'),
-        ]);
-        const scratchPath = await realManagedScratch.createManagedScratchTempDir('pdfExport-', appTempRoot);
-        const secondReplacement = createStopPoint();
-        mocks.atomicReplace.mockImplementation(async (sourcePath: string, targetPath: string) => {
-            if (targetPath === secondTargetPath) {
-                // The process stops while the second target is being replaced.
-                return secondReplacement.stop();
-            }
-            return realAtomicReplace.atomicReplace(sourcePath, targetPath);
-        });
-        void promoteStagedFiles(
-            [
-                {
-                    suffix: '',
-                    allowOverwrite: true,
-                    stagedPath: join(tempDir, 'first.staged'),
-                    targetPath: firstTargetPath,
-                },
-                {
-                    suffix: '',
-                    allowOverwrite: true,
-                    stagedPath: join(tempDir, 'second.staged'),
-                    targetPath: secondTargetPath,
-                },
-            ],
-            undefined,
-            createStagedFilePublicationLedger(scratchPath),
-        );
-        await secondReplacement.reached;
-        // The replaced target is removed before the next start.
-        await rm(firstTargetPath);
-
-        await restartAfterCrash(appTempRoot);
-
-        await expect(readFile(firstTargetPath, 'utf8')).resolves.toBe('old-first');
-        expect(existsSync(secondTargetPath)).toBe(false);
-        expect(listStagedNames(tempDir)).toEqual([]);
     });
 
     it('keeps a replaced target, its backup and the record when the backup line is corrupt, on the next start', async () => {

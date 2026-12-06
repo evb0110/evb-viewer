@@ -11,7 +11,7 @@ import {parsePnmHeader} from '@ocr-core/ppmRaster';
 import {readJpegJfifDensity} from '@pdf-core/addJpegJfifDensity';
 import {resolvePdfPhysicalPageSize} from '@pdf-core/popplerPageGeometry';
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
-import {runNativeToolCommand} from '@electron/native-tools/runNativeToolCommand';
+import {runDesktopPageOpsWasm} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import {readPdfPageSizeChunks} from '@evb/scan-cleanup/core/pdfPageSizes';
 import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
 import {
@@ -384,7 +384,7 @@ async function readAllPageSizes(pdfPath: string, tempDir: string) {
         tempDir,
         nativeMetadataOnly: true,
         log: () => undefined,
-        runCommand: runNativeToolCommand,
+        runPageOps: runDesktopPageOpsWasm,
     })) {
         pages.push(...chunk.pages);
     }

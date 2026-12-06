@@ -12,7 +12,8 @@ import {isQpdfSuccessExitCode, QPDF_SUCCESS_EXIT_CODES} from '@pdf-core/qpdfComm
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
 import {shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import {runDesktopQpdfWasm, shutdownQpdfWasmWorkers} from '@electron/native-tools/qpdfWasmWorkerClient';
-import {runNativeToolCommand} from '@electron/native-tools/runNativeToolCommand';
+import {runDesktopPageOpsWasm} from '@electron/native-tools/pdfPageOpsWorkerClient';
+import type {TDesktopPageOpsMutations} from '@contracts/desktopPdfPageOps';
 import {analyzePdfConformancePath} from '@electron/features/documents/main/pdfConformancePathAnalysis';
 import type {IDocumentSessionState} from '@app/modules/workspace-shell/composables/document-session/documentSessionState';
 import {createDocumentConformance} from '@app/modules/workspace-shell/composables/document-session/createDocumentConformance';
@@ -526,12 +527,15 @@ describe('WS-08a signed-original publication safety across desktop and browser o
             // Appending a note to the healthy signed PDF keeps the original signature valid.
             const pageOpsPath = resolveNativePageOpsPath();
             expect(pageOpsPath).not.toBeNull();
-            const mutationsPath = join(tempRoot, 'note-mutation.json');
             const appendedSignedPath = join(tempRoot, 'signed-healthy-appended.pdf');
             await writeFile(appendedSignedPath, signedHealthyBytes);
-            await writeFile(
-                mutationsPath,
-                JSON.stringify({
+            await runDesktopPageOpsWasm(
+                pageOpsPath!,
+                {
+                    kind: 'saveMutations',
+                    inputPath: appendedSignedPath,
+                    outputPath: appendedSignedPath,
+                    mutations: {
                     freeTextNotes: [
                         {
                             author: 'ws08a-test',
@@ -543,23 +547,10 @@ describe('WS-08a signed-original publication safety across desktop and browser o
                             text: 'Appended note',
                         },
                     ],
-                }),
-            );
-            await runNativeToolCommand(
-                pageOpsPath!,
-                [
-                    'save-mutations',
-                    '--input',
-                    appendedSignedPath,
-                    '--output',
-                    appendedSignedPath,
-                    '--mutations-file',
-                    mutationsPath,
-                    '--modified-at',
-                    'D:20261202120000Z',
-                    '--append',
-                    '--append-in-place',
-                ],
+                    } as TDesktopPageOpsMutations,
+                    modifiedAt: 'D:20261202120000Z',
+                    mode: 'in-place',
+                },
                 {timeoutMs: TIMEOUT_MS},
             );
             if (HAS_PDFSIG) {

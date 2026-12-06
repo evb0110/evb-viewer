@@ -1,5 +1,5 @@
 import {createReadStream} from 'fs';
-import {copyFile, open, writeFile} from 'fs/promises';
+import {copyFile, open} from 'fs/promises';
 import {join} from 'path';
 import {SCAN_CLEANUP_STREAMING_BATCH_PAGES} from '@contracts/scan-cleanup/inputLimits';
 import {getErrorMessage} from '@contracts/getErrorMessage';
@@ -7,7 +7,7 @@ import {SCAN_CLEANUP_ASSEMBLY_STEP_TIMEOUT_MS} from '@evb/scan-cleanup/core/asse
 import type {IScanCleanupTextLayerInstruction} from '@evb/scan-cleanup/core/compactManifest';
 import {ScanCleanupStreamingEvidenceError} from '@evb/scan-cleanup/core/errors';
 import {inspectScanCleanupSourceTextOmission, type IScanCleanupTextLayerPlan} from '@evb/scan-cleanup/core/sourceTextLayer';
-import type {IRunScanCleanupPipelineDependencies, TScanCleanupLog, TScanCleanupRunCommand} from '@evb/scan-cleanup/core/types';
+import type {TScanCleanupLog, TScanCleanupRunPageOps, TScanCleanupRunQpdf} from '@evb/scan-cleanup/core/types';
 import type {TScanCleanupSummary} from '@contracts/scan-cleanup/electronApiScanCleanup';
 
 type TJsonlFileHandle = Awaited<ReturnType<typeof open>>;
@@ -67,7 +67,7 @@ async function mergeScanCleanupPdfPathSidecarUnchecked({
     qpdfBinary,
     signal,
     log,
-    runCommand,
+    runQpdf,
 }: {
     inputPath: string;
     inputCount: number;
@@ -76,7 +76,7 @@ async function mergeScanCleanupPdfPathSidecarUnchecked({
     qpdfBinary: string;
     signal: AbortSignal;
     log: TScanCleanupLog;
-    runCommand: IRunScanCleanupPipelineDependencies['runCommand'];
+    runQpdf: TScanCleanupRunQpdf;
 }) {
     let currentPath = inputPath;
     let currentCount = inputCount;
@@ -95,13 +95,16 @@ async function mergeScanCleanupPdfPathSidecarUnchecked({
             }
             signal.throwIfAborted();
             const mergedPath = join(scratch, `scan-cleanup-merge-${String(level)}-${String(groupIndex)}.pdf`);
-            const qpdfArgs = ['--empty', '--pages', ...group, '--', mergedPath];
-            await runCommand(qpdfBinary, qpdfArgs, {
-                signal,
-                commandLabel: 'qpdf(scan-cleanup:merge-bounded-batches)',
-                timeoutMs: SCAN_CLEANUP_ASSEMBLY_STEP_TIMEOUT_MS,
-                log,
-            });
+            await runQpdf(
+                qpdfBinary,
+                {command: 'assemble-pages', pages: group.map((inputPath) => ({source: 'file', inputPath})), outputPath: mergedPath},
+                {
+                    signal,
+                    commandLabel: 'qpdf(scan-cleanup:merge-bounded-batches)',
+                    timeoutMs: SCAN_CLEANUP_ASSEMBLY_STEP_TIMEOUT_MS,
+                    log,
+                },
+            );
             await appendJsonLine(nextHandle, {path: mergedPath});
             nextCount += 1;
             groupIndex += 1;
@@ -183,33 +186,22 @@ export function collectSourceText(sink: IScanCleanupSourceTextSink, plan: IScanC
     sink.skippedNonAffine.push(...plan.skippedNonAffine);
 }
 
-/**
- * Inspects the source pages whose text no overlay could place, one-based. The
- * pages file is the native inspection's input, so nothing is written when
- * every page was placed.
- */
+/** Inspects the source pages whose text no overlay could place, one-based; nothing runs when every page was placed. */
 export async function inspectSkippedScanCleanupSourceText(input: {
     pages: readonly number[];
     pdfPath: string;
-    scratch: string;
     pdfPageOpsBinary: string | undefined;
-    qpdfBinary: string;
     signal: AbortSignal;
-    runCommand: TScanCleanupRunCommand;
-    log: TScanCleanupLog;
+    runPageOps: TScanCleanupRunPageOps;
 }): Promise<TScanCleanupSummary['sourceTextOmission']> {
     if (input.pages.length === 0 || input.pdfPageOpsBinary === undefined) {
         return undefined;
     }
-    const pagesPath = join(input.scratch, 'source-text-omission-pages.txt');
-    await writeFile(pagesPath, `${input.pages.join('\n')}\n`);
     return inspectScanCleanupSourceTextOmission({
         pdfPath: input.pdfPath,
-        pagesPath,
+        pages: input.pages,
         pdfPageOpsBinary: input.pdfPageOpsBinary,
-        qpdfBinary: input.qpdfBinary,
         signal: input.signal,
-        runCommand: input.runCommand,
-        log: input.log,
+        runPageOps: input.runPageOps,
     });
 }

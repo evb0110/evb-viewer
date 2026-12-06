@@ -7,6 +7,7 @@ import {sortBy, uniq} from 'es-toolkit/array';
 import {clamp} from 'es-toolkit/math';
 import {createAbortError} from '@contracts/isAbortError';
 import {PDF_RASTER_LIMIT_PRESETS, type IPdfRasterBox, type TPdfRasterQuarterRotation} from '@contracts/pdfRasterJob';
+import type {IDesktopPageOpsReplyMap} from '@contracts/desktopPdfPageOps';
 import {isErrnoException, isRecord} from '@contracts/runtimeGuards';
 import type {TImageExportProgressPhase} from '@contracts/imageExportPlatformFeature';
 import {computePnmByteLength} from '@ocr-core/ppmRaster';
@@ -28,7 +29,7 @@ import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativ
 import {createPdfJobDecryptScope, detectSourceDpiDetails, runWithOwnedDecryptScope} from '@electron/pdf/sourceDpiDetection';
 import {getAppTempDir} from '@electron/utils/appTempDir';
 import {isReservedTempPath} from '@electron/utils/pathValidator';
-import {runNativeToolCommand} from '@electron/native-tools/runNativeToolCommand';
+import {runDesktopPageOpsWasm, type TRunDesktopPageOps} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import {tryGetHostResourceProfileSnapshot} from '@electron/resources/hostResourceProfile';
 import {chainJobBrokerRunContext, mainJobBroker, type IJobBrokerRunContext} from '@electron/resources/jobBroker';
 import {resolvePdfImageCombineResidentBytes, runWithAdmittedExecutionTimeout} from '@electron/native-tools/pdfImageCombineBudget';
@@ -671,7 +672,7 @@ function createExportPageSizeStore(pdfPath: string, tempDir: string, signal?: Ab
         ...(signal ? {signal} : {}),
         ...(cancelGroup ? {cancelGroup} : {}),
         log: logImageExportMessage,
-        runCommand: runNativeToolCommand,
+        runPageOps: runDesktopPageOpsWasm,
     });
 }
 
@@ -738,14 +739,8 @@ function insertTopTwoDecodedBytes(current: readonly [number, number], candidate:
     return [current[0], current[1]];
 }
 
-function collectInspectScanCleanupPageComplexity(stdout: string, target: Map<number, IProbedPageComplexity>) {
-    let parsed: unknown;
-    try {
-        parsed = JSON.parse(stdout);
-    } catch {
-        return;
-    }
-    if (!isRecord(parsed) || !Array.isArray(parsed.pages)) {
+function collectInspectScanCleanupPageComplexity(parsed: Readonly<Record<string, unknown>>, target: Map<number, IProbedPageComplexity>) {
+    if (!Array.isArray(parsed.pages)) {
         return;
     }
     for (const page of parsed.pages) {
@@ -825,10 +820,10 @@ async function detectExportRenderDpi(
         };
     const probePages = selectDpiProbePages(pageCount);
     const probedComplexityByPage = new Map<number, IProbedPageComplexity>();
-    const observingRunCommand: typeof runNativeToolCommand = async (command, args, commandOptions) => {
-        const result = await runNativeToolCommand(command, args, commandOptions);
-        if (args[0] === 'inspect-scan-cleanup-pdf' && !args.includes('--close-session')) {
-            collectInspectScanCleanupPageComplexity(result.stdout, probedComplexityByPage);
+    const observingRunPageOps: TRunDesktopPageOps = async (wasmPath, request, commandOptions) => {
+        const result = await runDesktopPageOpsWasm(wasmPath, request, commandOptions);
+        if (request.kind === 'inspectScanCleanupPdf') {
+            collectInspectScanCleanupPageComplexity(result as IDesktopPageOpsReplyMap['inspectScanCleanupPdf'], probedComplexityByPage);
         }
         return result;
     };
@@ -849,7 +844,7 @@ async function detectExportRenderDpi(
                         probeUserUnitByPage: new Map<number, number>(),
                     }),
                 ),
-                detectSourceDpiDetails(pdfPath, logImageExportMessage, signal, probePages, undefined, observingRunCommand, undefined, {
+                detectSourceDpiDetails(pdfPath, logImageExportMessage, signal, probePages, undefined, observingRunPageOps, undefined, {
                     decryptScope,
                 }).catch(fallBack(null)),
             ]);

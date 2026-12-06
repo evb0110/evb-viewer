@@ -108,15 +108,17 @@ describe('scan-cleanup detection cache', () => {
                 '--no-match-page-size',
             ];
             vi.spyOn(cliAdapters, 'resolveCliNativeToolPath').mockImplementation((binary) => `/native/${binary}`);
-            vi.spyOn(cliAdapters, 'runCliNativeToolCommand').mockImplementation(async (_command, args) => {
-                if (args[0] === 'overlay-text') {
-                    await copyFile(args[args.indexOf('--source') + 1]!, args[args.indexOf('--output') + 1]!);
+            vi.spyOn(cliAdapters, 'runCliNativeToolCommand').mockResolvedValue({
+                exitCode: 0,
+                stdout: '1',
+                stderr: '',
+            });
+            vi.spyOn(cliAdapters, 'runCliPageOps').mockImplementation(async (_wasmPath, request) => {
+                if (request.kind !== 'overlayText') {
+                    throw new Error(`unexpected PageOps request ${request.kind}`);
                 }
-                return {
-                    exitCode: 0,
-                    stdout: '1',
-                    stderr: '',
-                };
+                await copyFile(request.sourcePath, request.outputPath);
+                return {written: true, report: {textOmittedSourcePages: []}} as never;
             });
             vi.spyOn(detectionCache, 'runScanCleanupDetectionWithCache').mockResolvedValue({results: [result]});
             vi.spyOn(conversion, 'runScanCleanupConversion').mockImplementation(

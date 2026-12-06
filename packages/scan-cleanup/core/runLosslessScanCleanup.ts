@@ -1,4 +1,4 @@
-import {decodeScanCleanupPageOpsResult, decodeNativeScanCleanupPageMetadataJson} from '@contracts/scan-cleanup/nativeArtifactCodecs';
+import {decodeNativeScanCleanupPageMetadataJson} from '@contracts/scan-cleanup/nativeArtifactCodecs';
 import {readFile, rm, stat, writeFile} from 'fs/promises';
 import {join} from 'path';
 import type {
@@ -36,8 +36,7 @@ import {SCAN_CLEANUP_ASSEMBLY_STEP_TIMEOUT_MS} from '@evb/scan-cleanup/core/asse
 import {
     buildScanCleanupPageOpsInstructions,
     isScanCleanupCliFallbackSentinel,
-    serializeLegacyScanCleanupPageOpsInstructions,
-    serializeScanCleanupPageOpsInstructions,
+    toLegacyScanCleanupPageOpsInstructions,
 } from '@evb/scan-cleanup/core/compactManifest';
 import {buildScanCleanupStampBuildIds} from '@evb/scan-cleanup/core/buildManifest';
 import {sha256ScanCleanupFile} from '@evb/scan-cleanup/core/sha256ScanCleanupFile';
@@ -220,7 +219,7 @@ export async function runLosslessScanCleanup(
         pageSizeStore,
         pdftoppmBinary: paths.pdftoppmBinary,
         qpdfBinary: paths.qpdfBinary,
-        runCommand: dependencies.runCommand,
+        runQpdf: dependencies.runQpdf,
         signal,
         log,
     });
@@ -481,37 +480,35 @@ export async function runLosslessScanCleanup(
         );
         return summary;
     }
-    const instructionsPath = join(scratch, 'split-pages.json');
-    await writeFile(
-        instructionsPath,
-        (paths.provenanceStampSupport === false ? serializeLegacyScanCleanupPageOpsInstructions : serializeScanCleanupPageOpsInstructions)(
-            buildScanCleanupPageOpsInstructions(
-                analyzedPages.map((page) => ({
-                    sourcePageIndex: page.sourcePageIndex,
-                    rotationQuarterTurns: page.rotationQuarterTurns,
-                    outputs: page.outputs.map(({placement}) => ({
-                        cropRect: placement.cropRect,
-                        ...(placement.contentTransform ? {contentTransform: placement.contentTransform} : {}),
-                        ...(placement.sourceClipRect ? {sourceClipRect: placement.sourceClipRect} : {}),
-                    })),
-                })),
-                stampHex,
-            ),
-        ),
+    const instructions = buildScanCleanupPageOpsInstructions(
+        analyzedPages.map((page) => ({
+            sourcePageIndex: page.sourcePageIndex,
+            rotationQuarterTurns: page.rotationQuarterTurns,
+            outputs: page.outputs.map(({placement}) => ({
+                cropRect: placement.cropRect,
+                ...(placement.contentTransform ? {contentTransform: placement.contentTransform} : {}),
+                ...(placement.sourceClipRect ? {sourceClipRect: placement.sourceClipRect} : {}),
+            })),
+        })),
+        stampHex,
     );
     emitProgress('assembling', 0, allOutputs.length, []);
-    const pageOps = await dependencies.runCommand(
+    const {report} = await dependencies.runPageOps(
         paths.pdfPageOpsBinary,
-        ['split-pages', '--input', preparedPdfPath, '--output', stagedPdfPath, '--instructions-file', instructionsPath],
+        {
+            kind: 'splitPages',
+            inputPath: preparedPdfPath,
+            outputPath: stagedPdfPath,
+            instructions: paths.provenanceStampSupport === false ? toLegacyScanCleanupPageOpsInstructions(instructions) : instructions,
+        },
         {
             signal,
             commandLabel: 'evb-pdf-page-ops(split-pages:scan-cleanup)',
             timeoutMs: SCAN_CLEANUP_ASSEMBLY_STEP_TIMEOUT_MS,
-            log,
             ...(context.onRecoveryPending === undefined ? {} : {onTerminationProof: context.onRecoveryPending}),
         },
     );
-    summary.accessibilityTagsRemoved = decodeScanCleanupPageOpsResult(pageOps.stdout).accessibilityTagsRemoved;
+    summary.accessibilityTagsRemoved = report.accessibilityTagsRemoved;
     if (context.streamingChildSourceText !== undefined) {
         // A merge drops this batch's catalog; each page it placed stays a
         // link target, positioned by its content transform, for the overlay.

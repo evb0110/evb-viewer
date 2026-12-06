@@ -11,6 +11,7 @@ import {
     readPdfPageSizeChunks,
     readPdfPageSizeSidecarChunks,
 } from '@evb/scan-cleanup/core/pdfPageSizes';
+import {pageOpsPort, type TPageOpsTestDouble} from '@tests/helpers/scanCleanupTestPorts';
 
 let tempDir: string | null = null;
 
@@ -69,11 +70,11 @@ describe('page-size sidecar reader', () => {
         const outputPaths: string[] = [];
         const release = Promise.withResolvers<undefined>();
         let commandCalls = 0;
-        const runCommand = async (_command: string, args: string[]) => {
-            const outputPath = args[args.indexOf('--output') + 1];
-            if (outputPath === undefined) {
-                throw new Error('native output path is missing');
+        const runPageOps: TPageOpsTestDouble = async (_wasmPath, request) => {
+            if (request.kind !== 'pageSizes') {
+                throw new Error(`unexpected PageOps request ${request.kind}`);
             }
+            const outputPath = request.outputPath;
             outputPaths.push(outputPath);
             commandCalls += 1;
             if (commandCalls === 2) {
@@ -93,11 +94,7 @@ describe('page-size sidecar reader', () => {
                     pages: [page(1)],
                 })}\n`,
             );
-            return {
-                exitCode: 0,
-                stdout: '',
-                stderr: '',
-            };
+            return {written: true} as never;
         };
         const read = async () => {
             const chunks = [];
@@ -105,7 +102,7 @@ describe('page-size sidecar reader', () => {
                 pdfPageOpsBinary: '/tmp/evb-pdf-page-ops',
                 tempDir: nativeTempDir,
                 log: () => undefined,
-                runCommand,
+                runPageOps: pageOpsPort(runPageOps),
             })) {
                 chunks.push(chunk);
             }

@@ -683,27 +683,22 @@ describe('WASM worker JobBroker admission and settlement', () => {
         }
     });
 
-    it('sizes a padded legacy raster sidecar as a typed request before broker admission', async () => {
+    it('sizes a typed raster request before broker admission', async () => {
         const {JobBroker} = await import('@electron/resources/jobBroker');
         const {runDesktopPageOpsWasm} = await import('@electron/native-tools/pdfPageOpsWorkerClient');
-        const root = await fsPromises.mkdtemp(join(tmpdir(), 'page-ops-legacy-resources-'));
+        const root = await fsPromises.mkdtemp(join(tmpdir(), 'page-ops-typed-resources-'));
         const wasmPath = '/fake/evb-pdf-page-ops.wasm';
-        const instructions = {pageNumber: 1, dpi: 72, renderBox: 'cropBox', maxPixels: 80_000_000};
-        const sidecar = join(root, 'raster.json');
+        const instructions = {pageNumber: 1, dpi: 72, renderBox: 'cropBox' as const, maxPixels: 80_000_000};
         const mib = 1024 * 1024;
-        const args = [
-            'render-scan-cleanup-raster',
-            '--input',
-            join(root, 'input.pdf'),
-            '--output',
-            join(root, 'output.ppm'),
-            '--instructions-file',
-            sidecar,
-        ];
+        const request = {
+            kind: 'renderScanCleanupRaster' as const,
+            inputPath: join(root, 'input.pdf'),
+            outputPath: join(root, 'output.ppm'),
+            instructions,
+        };
         const broker = new JobBroker({cpuTokens: 2, estimatedResidentBytes: 2048 * mib, nativeProcesses: 2, ioWeight: 2});
         mocks.configuredBroker = broker;
         try {
-            await fsPromises.writeFile(sidecar, ` ${' '.repeat(300 * 1024)}${JSON.stringify(instructions)}`);
             await broker.run(
                 {
                     ownerId: 'small-parent',
@@ -712,26 +707,22 @@ describe('WASM worker JobBroker admission and settlement', () => {
                     resources: {cpuTokens: 1, estimatedResidentBytes: 512 * mib, nativeProcesses: 1, ioWeight: 1},
                 },
                 async (brokerRun) => {
-                    await expect(runDesktopPageOpsWasm(wasmPath, args, {brokerRun})).rejects.toThrow(
+                    await expect(runDesktopPageOpsWasm(wasmPath, request, {brokerRun})).rejects.toThrow(
                         /insufficient for renderScanCleanupRaster/u,
                     );
                     expect(mocks.workers).toHaveLength(0);
                 },
             );
 
-            const result = runDesktopPageOpsWasm(wasmPath, args);
+            const result = runDesktopPageOpsWasm(wasmPath, request);
             await vi.waitFor(() => expect(mocks.workers[0]?.messages).toHaveLength(1));
             const worker = mocks.workers[0]!;
-            const {id, request} = worker.messages[0]!;
-            expect(request).toMatchObject({kind: 'renderScanCleanupRaster', instructions});
+            const {id, request: posted} = worker.messages[0]!;
+            expect(posted).toMatchObject({kind: 'renderScanCleanupRaster', instructions});
             expect(broker.getSnapshot().used.estimatedResidentBytes).toBe(787_108_864);
             worker.reply(id, '{"written":true,"report":{"status":"rendered"}}');
-            await expect(result).resolves.toMatchObject({stdout: '{"status":"rendered"}'});
+            await expect(result).resolves.toMatchObject({written: true, report: {status: 'rendered'}});
             expect(broker.getSnapshot().used.estimatedResidentBytes).toBe(64 * 1024 * 1024);
-
-            await fsPromises.writeFile(sidecar, '{not-json');
-            await expect(runDesktopPageOpsWasm(wasmPath, args)).rejects.toThrow(/Invalid scan raster request JSON/u);
-            expect(worker.messages).toHaveLength(1);
         } finally {
             await fsPromises.rm(root, {recursive: true, force: true});
         }

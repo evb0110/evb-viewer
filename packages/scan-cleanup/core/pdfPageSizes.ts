@@ -35,7 +35,6 @@ export type {
 } from '@evb/scan-cleanup/core/types';
 
 const PAGE_SIZES_TIMEOUT_MS = 60 * 1000;
-const PDF_PAGE_OPS_STDOUT_BYTES = 64 * 1024;
 export const PDF_PAGE_SIZE_SIDECAR_MAX_CHUNK_BYTES = 4 * 1024 * 1024;
 const PDF_PAGE_SIZE_SIDECAR_MAX_LINE_BYTES = PDF_PAGE_SIZE_SIDECAR_MAX_CHUNK_BYTES;
 export const PDF_PAGE_SIZE_SIDECAR_READ_WINDOW_BYTES = 512 * 1024;
@@ -301,19 +300,16 @@ export async function* readPdfPageSizeChunks(pdfPath: string, options: IReadPdfP
     const outputPath = join(options.tempDir, `page-sizes-${String(process.pid)}-${randomUUID()}.jsonl`);
     let failure: unknown;
     try {
-        const args = ['page-sizes', '--input', pdfPath, '--output', outputPath];
-        if (options.nativeMetadataOnly) {
-            args.push('--metadata-only');
-        }
-        await options.runCommand(options.pdfPageOpsBinary, args, {
-            timeoutMs: PAGE_SIZES_TIMEOUT_MS,
-            commandLabel: 'evb-pdf-page-ops(page-sizes)',
-            maxStdoutBytes: PDF_PAGE_OPS_STDOUT_BYTES,
-            rejectOnStdoutTruncation: true,
-            ...(options.signal ? {signal: options.signal} : {}),
-            ...(options.cancelGroup ? {cancelGroup: options.cancelGroup} : {}),
-            log: options.log,
-        });
+        await options.runPageOps(
+            options.pdfPageOpsBinary,
+            {kind: 'pageSizes', inputPath: pdfPath, outputPath, ...(options.nativeMetadataOnly ? {metadataOnly: true} : {})},
+            {
+                timeoutMs: PAGE_SIZES_TIMEOUT_MS,
+                commandLabel: 'evb-pdf-page-ops(page-sizes)',
+                ...(options.signal ? {signal: options.signal} : {}),
+                ...(options.cancelGroup ? {cancelGroup: options.cancelGroup} : {}),
+            },
+        );
         if (options.signal?.aborted) {
             throw options.signal.reason instanceof Error ? options.signal.reason : new Error('Page-size read aborted');
         }

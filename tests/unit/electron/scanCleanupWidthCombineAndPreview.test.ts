@@ -42,6 +42,7 @@ import {
 import {scanCleanupPreviewLifecycle} from '@electron/features/scan-cleanup/scanCleanupPreviewLifecycle';
 import {createArrayBackedPdfPageSizeStore} from '@evb/scan-cleanup/core/pdfPageSizes';
 import {runScanCleanupConversion, type IRunScanCleanupPipelineDependencies} from '@evb/scan-cleanup/core/runScanCleanupConversion';
+import {pageOpsPort, type TPageOpsTestDouble, writingPageOps, writingQpdf} from '@tests/helpers/scanCleanupTestPorts';
 import {
     createScanCleanupPreviewTestContext,
     PNG,
@@ -126,10 +127,6 @@ async function createConversionHarness(input: {
     const sidecarMaxThreadsCalls: Array<number | undefined> = [];
 
     const runCommand: IRunScanCleanupPipelineDependencies['runCommand'] = vi.fn(async (command, args) => {
-        if (command === '/qpdf' && args[0] === '--check') {
-            qpdfChecks.push(args[1] ?? '');
-            return {exitCode: 0, stdout: '', stderr: ''};
-        }
         if (command === '/combine') {
             combineCalls.push({command, args: [...args]});
             const outputIndex = args.indexOf('--output');
@@ -138,26 +135,29 @@ async function createConversionHarness(input: {
             }
             return {exitCode: 0, stdout: '', stderr: ''};
         }
-        if (command === '/page-ops' || command === '/page-ops.wasm') {
-            const outputIndex = args.indexOf('--output');
-            if (outputIndex >= 0 && args[outputIndex + 1]) {
-                if (args[0] === 'annotation-index') {
-                    await writeFile(
-                        args[outputIndex + 1]!,
-                        `${JSON.stringify({
-                            format: 'evb-pdf-annotation-name-index',
-                            schemaVersion: 1,
-                            pageCount: input.pageCount,
-                            chunkBytes: 65536,
-                        })}\n`,
-                    );
-                } else {
-                    await writeFile(args[outputIndex + 1]!, Buffer.from('%PDF-1.4\n%pageops\n%%EOF\n'));
-                }
-            }
-            return {exitCode: 0, stdout: JSON.stringify({textOmittedSourcePages: [], accessibilityTagsRemoved: false}), stderr: ''};
-        }
         return {exitCode: 0, stdout: '', stderr: ''};
+    });
+    const runQpdf: IRunScanCleanupPipelineDependencies['runQpdf'] = vi.fn(async (qpdfBinary, command) => {
+        if (qpdfBinary === '/qpdf' && command.command === 'check') {
+            qpdfChecks.push(command.inputPath);
+            return {exitCode: 0, stdout: '', stderr: ''};
+        }
+        return writingQpdf(qpdfBinary, command);
+    });
+    const runPageOps = vi.fn<TPageOpsTestDouble>(async (wasmPath, request, options) => {
+        if (request.kind === 'annotationNameIndex') {
+            await writeFile(
+                request.outputPath,
+                `${JSON.stringify({
+                    format: 'evb-pdf-annotation-name-index',
+                    schemaVersion: 1,
+                    pageCount: input.pageCount,
+                    chunkBytes: 65536,
+                })}\n`,
+            );
+            return {written: true} as never;
+        }
+        return writingPageOps({accessibilityTagsRemoved: false})(wasmPath, request, options);
     });
 
     const dependencies: IRunScanCleanupPipelineDependencies = {
@@ -284,6 +284,8 @@ async function createConversionHarness(input: {
             }
         }),
         runCommand,
+        runPageOps: pageOpsPort(runPageOps),
+        runQpdf,
         getAvailableScratchBytes: vi.fn(async () => 16 * GIB),
         hashNativeBinary: vi.fn(async () => 'deadbeef'),
         ...(input.runWithCombineLease === undefined ? {} : {runWithCombineLease: input.runWithCombineLease}),

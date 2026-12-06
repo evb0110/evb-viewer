@@ -53,7 +53,14 @@ const [
     {buildRunnableNativeScanCleanupManifest},
     {resolveReusablePagePlan},
     {createScanCleanupRenderers},
-    {CLI_PDFJS_RASTER_IDENTITY, createCliPdfjsRenderers, resolveCliScanCleanupEngine, runCliNativeToolCommand, resolveCliNativeToolPath},
+    {
+        CLI_PDFJS_RASTER_IDENTITY,
+        createCliPdfjsRenderers,
+        resolveCliScanCleanupEngine,
+        runCliNativeToolCommand,
+        resolveCliNativeToolPath,
+        runCliPageOps,
+    },
     {detectSourceDpiDetails},
     {
         createScanCleanupDetectionCacheKey,
@@ -995,16 +1002,16 @@ async function main() {
     await mkdir(args.out, {recursive: true});
     const explicitPdftoppmPath = process.env.EVB_PDFTOPPM_PATH?.trim();
     const scanCleanupEngine = resolveCliScanCleanupEngine(projectRoot, process.env.EVB_SCAN_CLEANUP_PATH);
-    const nativePageOpsBinary = resolveTool('evb-pdf-page-ops', 'pdf-page-ops', 'EVB_PDF_PAGE_OPS_PATH');
+    const pdfPageOpsBinary = resolveTool('evb-pdf-page-ops', 'pdf-page-ops', 'EVB_PDF_PAGE_OPS_PATH');
     const tools = {
         pdfimages: resolveExternalPdfOracle('pdfimages'),
         pdftoppm: resolveExternalPdfOracle('pdftoppm'),
-        pageOps: nativePageOpsBinary,
+        pageOps: pdfPageOpsBinary,
         scanCleanup: resolveTool('evb-scan-cleanup', 'scan-cleanup', 'EVB_SCAN_CLEANUP_PATH'),
         detectionCacheDetectorPaths: {
             ...(explicitPdftoppmPath
                 ? {pdftoppmBinaryPath: resolveExternalPdfOracle('pdftoppm', {override: explicitPdftoppmPath})}
-                : {rasterIdentity: CLI_PDFJS_RASTER_IDENTITY, pdfPageOpsBinaryPath: nativePageOpsBinary}),
+                : {rasterIdentity: CLI_PDFJS_RASTER_IDENTITY, pdfPageOpsBinaryPath: pdfPageOpsBinary}),
             ...(scanCleanupEngine.engineIdentity === undefined
                 ? {scanCleanupBinaryPath: scanCleanupEngine.binaryPath}
                 : {scanCleanupEngineIdentity: scanCleanupEngine.engineIdentity}),
@@ -1015,9 +1022,7 @@ async function main() {
         await runFinalConversion(args);
     }
     const detection = await loadDetection(args, tools);
-    const sourcePdfjsRenderers = explicitPdftoppmPath
-        ? null
-        : createCliPdfjsRenderers(projectRoot, {pdfPageOpsBinary: tools.pageOps, runCommand: runCliNativeToolCommand});
+    const sourcePdfjsRenderers = explicitPdftoppmPath ? null : createCliPdfjsRenderers(projectRoot, {pdfPageOpsBinary: tools.pageOps});
     try {
         // Anchors exist only where the CLI applies ink alignment; elsewhere it passes none.
         const placementAnchorSummary = usesScanCleanupInkAlignment(defaultOptions)
@@ -1062,7 +1067,7 @@ async function main() {
             undefined,
             args.pages,
             undefined,
-            runCommand,
+            runCliPageOps,
             {pdfPageOpsBinary: tools.pageOps},
         );
         const finalSummary = JSON.parse(await readFile(`${args.finalPdf}.summary.json`, 'utf8'));

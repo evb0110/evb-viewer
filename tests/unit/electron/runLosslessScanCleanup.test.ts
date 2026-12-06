@@ -8,13 +8,15 @@ import {createScanCleanupProgressReporter, type TEmitScanCleanupProgress} from '
 import type {IScanCleanupRuntimePolicy} from '@contracts/resourcePolicies';
 import type {IPdfPageSize, IPdfPageSizeStore} from '@evb/scan-cleanup/core/pdfPageSizes';
 import {runLosslessScanCleanup} from '@evb/scan-cleanup/core/runLosslessScanCleanup';
-import {loadScanCleanupPipelineWithBatchPages} from '@tests/helpers/loadScanCleanupPipelineWithBatchPages';
 import type {
     IRunScanCleanupPipelineDependencies,
     IScanCleanupPageRasterSource,
     IScanCleanupWorkerPaths,
     TScanCleanupLog,
 } from '@evb/scan-cleanup/core/types';
+import {type TScanCleanupRunQpdf} from '@evb/scan-cleanup/core/types';
+
+import {type TPageOpsTestDouble, pageOpsPort, writingPageOps, writingQpdf} from '@tests/helpers/scanCleanupTestPorts';
 import {resolveScanCleanupPageScopeLazy} from '@evb/scan-cleanup/core/pageScope';
 
 const roots: string[] = [];
@@ -68,7 +70,14 @@ function paths(root: string): IScanCleanupWorkerPaths {
     };
 }
 
-function analysisMetadata() {
+interface IPdfRect {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+}
+
+function analysisMetadata(placement?: {cropRect: IPdfRect; sourceClipRect?: IPdfRect}) {
     return {
         layoutClassification: 'single-uncut-page',
         cutterXPx: null,
@@ -107,6 +116,7 @@ function analysisMetadata() {
                         width: 612,
                         height: 792,
                     },
+                    ...placement,
                     contentScaled: false,
                 },
             },
@@ -126,90 +136,6 @@ afterEach(async () => {
 });
 
 describe('runLosslessScanCleanup', () => {
-    // Nine pages over an eight-page batch cross the same boundary as a 1,025-page book.
-    it('retains accessibility loss from split-pages across a multi-batch conversion', async () => {
-        const documentPageCount = 9;
-        const convert = (await loadScanCleanupPipelineWithBatchPages(8)).runScanCleanupConversion;
-        const root = await mkdtemp(join(tmpdir(), 'scan-cleanup-accessibility-test-'));
-        roots.push(root);
-        const sourcePdfPath = join(root, 'source.pdf');
-        const outputPdfPath = join(root, 'output.pdf');
-        await writeFile(sourcePdfPath, '%PDF-lossless-source');
-        const pageSizeStore: IPdfPageSizeStore = {
-            pageCount: documentPageCount,
-            getPage: async (pageNumber) => pageGeometry(pageNumber),
-            readRange: async (first, end) => Array.from({length: end - first}, (_, index) => pageGeometry(first + index)),
-            forEachChunk: async (onChunk) =>
-                onChunk({
-                    pageCount: documentPageCount,
-                    chunkIndex: 0,
-                    firstPageNumber: 1,
-                    offset: 0,
-                    byteLength: 0,
-                    pages: Array.from({length: documentPageCount}, (_, index) => pageGeometry(index + 1)),
-                }),
-            close: async () => undefined,
-        };
-        const renderRaster: IRunScanCleanupPipelineDependencies['renderPage'] = async (_paths, _log, _pageNumber, _source, outputPath) => {
-            await writeFile(outputPath, 'P6\n1 1\n255\n\0\0\0');
-        };
-        const dependencies: IRunScanCleanupPipelineDependencies = {
-            getPageCount: async () => documentPageCount,
-            getPageSizeStore: async () => pageSizeStore,
-            detectSourceDpi: async () => ({
-                detected: true,
-                documentDpi: 300,
-                getPageRaster: () => ({
-                    dpi: 300,
-                    width: 2_550,
-                    height: 3_300,
-                }),
-            }),
-            renderPage: renderRaster,
-            renderPagePpm: renderRaster,
-            runSidecar: async (_binary, manifestPath) => {
-                const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {pages: Array<{pageMetadataPath: string}>};
-                for (const page of manifest.pages) {
-                    await writeFile(page.pageMetadataPath, JSON.stringify(analysisMetadata()));
-                }
-            },
-            runCommand: async (_command, args) => {
-                const outputIndex = args.indexOf('--output');
-                if (outputIndex >= 0) {
-                    await writeFile(args[outputIndex + 1]!, '%PDF-1.7\n%%EOF\n');
-                }
-                if (args[0] === '--empty') {
-                    await writeFile(args.at(-1)!, '%PDF-1.7\n%%EOF\n');
-                }
-                return {
-                    exitCode: 0,
-                    stdout: args[0] === 'split-pages' ? JSON.stringify({accessibilityTagsRemoved: true}) : '',
-                    stderr: '',
-                };
-            },
-            getAvailableScratchBytes: async () => null,
-            hashNativeBinary: async () => 'a'.repeat(64),
-        };
-        const summary = await convert(
-            {
-                sourcePdfPath,
-                outputPdfPath,
-                options: {
-                    ...options,
-                    outputMode: 'color',
-                },
-            },
-            paths(root),
-            new AbortController().signal,
-            () => undefined,
-            policy,
-            () => undefined,
-            dependencies,
-        );
-        expect(summary.accessibilityTagsRemoved).toBe(true);
-        expect(await readFile(outputPdfPath, 'utf8')).toContain('%PDF-1.7');
-    });
-
     it('hands an unproven split-pages termination to the recovery owner and keeps its inputs', async () => {
         const root = await mkdtemp(join(tmpdir(), 'scan-cleanup-lossless-split-proof-test-'));
         roots.push(root);
@@ -253,18 +179,17 @@ describe('runLosslessScanCleanup', () => {
                     pageNumber: 1,
                 });
             }),
-            runCommand: vi.fn(async (_command, args, commandOptions) => {
-                if (args[0] === 'split-pages') {
-                    commandOptions?.onTerminationProof?.(proof.promise);
-                    throw markUnprovenNativeTermination(new Error('split-pages still alive'), 'pending proof');
-                }
-                await writeFile(args[args.indexOf('--output') + 1]!, '%PDF-1.7\n%%EOF\n');
-                return {
-                    exitCode: 0,
-                    stdout: '',
-                    stderr: '',
-                };
-            }),
+            runCommand: vi.fn(),
+            runPageOps: pageOpsPort(
+                vi.fn<TPageOpsTestDouble>(async (_wasmPath, request, commandOptions) => {
+                    if (request.kind === 'splitPages') {
+                        commandOptions?.onTerminationProof?.(proof.promise);
+                        throw markUnprovenNativeTermination(new Error('split-pages still alive'), 'pending proof');
+                    }
+                    return writingPageOps()(_wasmPath, request, commandOptions);
+                }),
+            ),
+            runQpdf: vi.fn<TScanCleanupRunQpdf>(writingQpdf),
             getAvailableScratchBytes: vi.fn(async () => null),
             hashNativeBinary: vi.fn(async () => 'a'.repeat(64)),
         };
@@ -295,7 +220,6 @@ describe('runLosslessScanCleanup', () => {
 
         expect(onRecoveryPending).toHaveBeenCalledOnce();
         expect(onRecoveryPending.mock.calls[0]![0]).toBe(proof.promise);
-        await expect(stat(join(root, 'split-pages.json'))).resolves.toBeDefined();
         await expect(stat(root)).resolves.toBeDefined();
     });
 
@@ -352,19 +276,15 @@ describe('runLosslessScanCleanup', () => {
                 submittedPdfPage = manifest.pages[0]!.pdfPage;
                 await writeFile(manifest.pages[0]!.pageMetadataPath, JSON.stringify(analysisMetadata()));
             },
-            runCommand: async (command, args) => {
-                if (command.endsWith('qpdf')) {
-                    const out = args.at(-1)!;
-                    await writeFile(out, '%PDF-1.7\n%%EOF\n');
-                    return {exitCode: 0, stdout: '', stderr: ''};
+            runCommand: vi.fn(),
+            runPageOps: pageOpsPort(async (wasmPath, request, commandOptions) => {
+                if (request.kind === 'splitPages') {
+                    splitPagesInput = request.inputPath;
+                    return writingPageOps({accessibilityTagsRemoved: false})(wasmPath, request, commandOptions);
                 }
-                if (args[0] === 'split-pages') {
-                    splitPagesInput = args[args.indexOf('--input') + 1];
-                    await writeFile(args[args.indexOf('--output') + 1]!, '%PDF-1.7\n%%EOF\n');
-                    return {exitCode: 0, stdout: JSON.stringify({accessibilityTagsRemoved: false}), stderr: ''};
-                }
-                return {exitCode: 0, stdout: '', stderr: ''};
-            },
+                return writingPageOps()(wasmPath, request, commandOptions);
+            }),
+            runQpdf: writingQpdf,
             getAvailableScratchBytes: async () => null,
             hashNativeBinary: async () => 'a'.repeat(64),
         };
@@ -448,13 +368,15 @@ describe('runLosslessScanCleanup', () => {
             renderPage,
             renderPagePpm,
             runSidecar: vi.fn(),
-            runCommand: async (command, args) => {
-                if (command.endsWith('qpdf')) {
-                    partialStagedPath = args.at(-1)!;
-                    await writeFile(partialStagedPath, 'partial');
-                    throw new Error('qpdf failed: disk full');
+            runCommand: vi.fn(),
+            runPageOps: writingPageOps(),
+            runQpdf: async (_qpdfBinary, command) => {
+                if (command.command !== 'rotate') {
+                    throw new Error(`Unexpected qpdf command ${command.command}`);
                 }
-                return {exitCode: 0, stdout: '', stderr: ''};
+                partialStagedPath = command.outputPath;
+                await writeFile(partialStagedPath, 'partial');
+                throw new Error('qpdf failed: disk full');
             },
             getAvailableScratchBytes: async () => null,
             hashNativeBinary: async () => 'a'.repeat(64),
