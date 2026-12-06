@@ -72,7 +72,8 @@ function createUnitTestProject(
         processCss = false,
         exclude = [],
         setupFiles,
-        isolate = true,
+        // Policy specs run process-changing CLI checks in child processes.
+        isolate = name !== vitestProjectNames.unitPolicy,
         fileParallelism,
         maxWorkers,
     }: {

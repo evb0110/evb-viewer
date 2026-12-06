@@ -21,7 +21,7 @@ export function resolveNuxtTypecheckRun({argv = process.argv.slice(2), cwd = pro
     }
 
     const cacheDir = path.resolve(workspaceDir, '.devkit', 'cache', 'typecheck');
-    // `nuxi typecheck` prepares Nitro, which empties Nitro's output directory.
+    // `nuxi prepare` prepares Nitro, which empties Nitro's output directory.
     // Keep that away from nuxt-output, the renderer build Electron E2E loads.
     childEnv.EVB_NUXT_OUTPUT_DIR ??= path.join(cacheDir, 'nuxt-output');
 
@@ -33,15 +33,28 @@ export function resolveNuxtTypecheckRun({argv = process.argv.slice(2), cwd = pro
     };
 }
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+/** @typedef {{stream: NodeJS.WriteStream, chunk: Buffer}} ICompilerOutput */
 
-if (isMain) {
+/** @param {string[]} args @param {string} cwd @param {NodeJS.ProcessEnv} env @param {ICompilerOutput[]} [output] @returns {Promise<{code: number | null, signal: NodeJS.Signals | null}>} */
+function runNode(args, cwd, env, output) {
+    return new Promise((resolve, reject) => {
+        const child = spawn(process.execPath, args, {
+            cwd,
+            env,
+            stdio: output ? ['inherit', 'pipe', 'pipe'] : 'inherit',
+        });
+        if (output) {
+            child.stdout?.on('data', (chunk) => output.push({stream: process.stdout, chunk}));
+            child.stderr?.on('data', (chunk) => output.push({stream: process.stderr, chunk}));
+        }
+        child.once('error', reject);
+        child.once('close', (code, signal) => resolve({code, signal}));
+    });
+}
+
+async function runTypecheck() {
     const require = createRequire(import.meta.url);
-
-    // Keep vue-tsc pinned in the workspace so CI and local runs share the same
-    // typecheck toolchain instead of npm fetching a newer transient version.
-    require.resolve('vue-tsc/package.json');
-
+    const vueTscBin = require.resolve('vue-tsc/bin/vue-tsc.js');
     const {cacheDir, cold, env, workspaceDir} = resolveNuxtTypecheckRun();
     mkdirSync(cacheDir, {recursive: true});
     if (cold) {
@@ -49,18 +62,43 @@ if (isMain) {
     }
 
     const nuxtBin = path.resolve(path.dirname(require.resolve('nuxt/package.json')), 'bin/nuxt.mjs');
-    const child = spawn(process.execPath, [nuxtBin, 'typecheck'], {
-        cwd: workspaceDir,
-        env,
-        stdio: 'inherit',
-    });
+    if (!process.argv.includes('--all')) {
+        // Nuxt selects build mode for standalone workspaces with project references.
+        return runNode([nuxtBin, 'typecheck'], workspaceDir, env);
+    }
 
-    child.on('exit', (code, signal) => {
-        if (signal) {
-            process.kill(process.pid, signal);
-            return;
-        }
+    const prepareResult = await runNode([nuxtBin, 'prepare'], workspaceDir, env);
+    if (prepareResult.code !== 0) {
+        return prepareResult;
+    }
 
-        process.exit(code ?? 1);
-    });
+    // Both compilers read Nuxt declarations, so start them after generation.
+    const vueTypecheck = runNode([vueTscBin, '--noEmit'], workspaceDir, {...env, NODE_ENV: env.NODE_ENV || 'production'});
+    // Preserve the serial command's diagnostics and exit status when Vue fails.
+    /** @type {ICompilerOutput[]} */
+    const workspaceOutput = [];
+    const workspaceArgs = ['scripts/run-workspace-package-typecheck.mjs', '--all', ...(cold ? ['--cold'] : [])];
+    const [vueResult, workspaceResult] = await Promise.all([
+        vueTypecheck,
+        runNode(workspaceArgs, workspaceDir, process.env, workspaceOutput),
+    ]);
+    if (vueResult.code !== 0) {
+        return vueResult;
+    }
+
+    for (const {stream, chunk} of workspaceOutput) {
+        stream.write(chunk);
+    }
+    return workspaceResult;
+}
+
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+
+if (isMain) {
+    const {code, signal} = await runTypecheck();
+    if (signal) {
+        process.kill(process.pid, signal);
+    } else {
+        process.exitCode = code ?? 1;
+    }
 }
