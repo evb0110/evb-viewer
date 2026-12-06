@@ -4,8 +4,7 @@ import {constants as fsConstants, existsSync} from 'node:fs';
 import {access, mkdir, mkdtemp, readFile, rm, stat, writeFile} from 'node:fs/promises';
 import {basename, dirname, join, posix} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import * as v from 'valibot';
-import {constants as osConstants, setPriority, tmpdir} from 'node:os';
+import {tmpdir} from 'node:os';
 import {createCanvas} from '@napi-rs/canvas';
 import {decode as decodePng} from 'fast-png';
 import {getDocument, type PDFDocumentLoadingTask, type PDFDocumentProxy} from 'pdfjs-dist/legacy/build/pdf.mjs';
@@ -15,8 +14,6 @@ import {
     isExternalPdfOracleTool,
     resolveExternalPdfOracle,
 } from './externalPdfOracle.mjs';
-import {isNativeErrorEnvelope, type TNativeErrorCode} from '@contracts/nativeErrors';
-import {NATIVE_SCAN_CLEANUP_ENVELOPE_SCHEMA} from '@contracts/scan-cleanup/nativeProtocolV3';
 import type {IScanCleanupDetectionResult} from '@contracts/scan-cleanup/electronApiScanCleanup';
 import {admitNativeWasmTool, type INativeWasmStandardExports} from '@contracts/admitNativeWasmTool';
 import {getCheckedWasmMemoryView} from '@contracts/getCheckedWasmMemoryView';
@@ -37,21 +34,17 @@ import {
     getScanCleanupEngineIdentitySync,
     resolveScanCleanupSingleWasmPath,
     resolveScanCleanupThreadsWasmPath,
-    runScanCleanupEngineManifest,
-    type IScanCleanupEngineIdentity,
 } from '@electron/features/scan-cleanup/public/scanCleanupEngine';
-import {createScanCleanupSidecarProtocolHandler} from '@evb/scan-cleanup/core/createScanCleanupSidecarProtocolHandler';
 import type {
-    TScanCleanupLog,
     IScanCleanupProcessResult,
     TScanCleanupRenderPage,
     TScanCleanupRunCommand,
     IScanCleanupRunCommandOptions,
     TScanCleanupRunPageOps,
     TScanCleanupRunQpdf,
-    TScanCleanupRunSidecar,
-    TScanCleanupSidecarProgress,
 } from '@evb/scan-cleanup/core/types';
+
+export {runScanCleanupEngineManifest} from '@electron/features/scan-cleanup/public/scanCleanupEngine';
 
 export interface IScanCleanupCompactDetectionVerdict {
     pageNumber: number;
@@ -635,208 +628,23 @@ export async function runCliNativeToolCommand(
     });
 }
 
-function decodeNativeEnvelope(line: string) {
-    return v.parse(NATIVE_SCAN_CLEANUP_ENVELOPE_SCHEMA, JSON.parse(line), {abortEarly: true});
-}
-
-function throwCliProtocolError(error: Error | null) {
-    if (error !== null) {
-        throw error;
-    }
-}
-
-function parseNativeError(stderr: string): {
-    code: TNativeErrorCode;
-    message: string;
-} | null {
-    for (const line of stderr.trim().split(/\r?\n/u).reverse()) {
-        try {
-            const value: unknown = JSON.parse(line);
-            if (isNativeErrorEnvelope(value)) {
-                return value;
-            }
-        } catch {
-            continue;
-        }
-    }
-    return null;
-}
-
-export function isCliScanCleanupWasmPath(binaryPath: string) {
-    return binaryPath.toLowerCase().endsWith('.wasm');
-}
-
 export const CLI_PDFJS_RASTER_IDENTITY = 'cli-pdfjs-node-v2' as const;
 
-export interface ICliScanCleanupEngineResolution {
-    mode: 'wasm' | 'native';
-    binaryPath: string;
-    threadsBinaryPath?: string;
-    engineIdentity?: IScanCleanupEngineIdentity;
-}
-
-/**
- * Resolves the Scan Cleanup execution engine for standalone CLI scripts.
- * Defaults to the shipped desktop Wasm engine (`public/wasm/evb-scan-cleanup*.wasm`)
- * keyed by the manifest runner's full module identity, and reserves
- * `EVB_SCAN_CLEANUP_PATH` strictly for the dev-only native CLI oracle.
- */
-export function resolveCliScanCleanupEngine(_currentDir: string, envOverride?: string): ICliScanCleanupEngineResolution {
-    const rawOverride = envOverride?.trim();
-    if (rawOverride) {
-        if (isCliScanCleanupWasmPath(rawOverride)) {
-            throw new Error(
-                `EVB_SCAN_CLEANUP_PATH selects the native CLI oracle and does not accept .wasm files (${rawOverride}). ` +
-                    'Unset EVB_SCAN_CLEANUP_PATH to run the shipped Wasm engine.',
-            );
-        }
-        if (!existsSync(rawOverride)) {
-            throw new Error(`EVB_SCAN_CLEANUP_PATH does not exist: ${rawOverride}`);
-        }
-        return {
-            mode: 'native',
-            binaryPath: rawOverride,
-        };
-    }
+export function resolveCliScanCleanupEngine() {
     const singleWasm = resolveScanCleanupSingleWasmPath();
     const engineIdentity = getScanCleanupEngineIdentitySync();
     if (singleWasm === null || engineIdentity === null) {
         throw new Error(
             'Scan cleanup Wasm engine is unavailable (expected public/wasm/evb-scan-cleanup.wasm). ' +
-                'Build Wasm artifacts or set EVB_SCAN_CLEANUP_PATH to select the native CLI oracle.',
+                'Run node scripts/ensure-wasm-artifacts.mjs.',
         );
     }
     const threadsWasm = resolveScanCleanupThreadsWasmPath();
     return {
-        mode: 'wasm',
         binaryPath: singleWasm,
         ...(threadsWasm === null ? {} : {threadsBinaryPath: threadsWasm}),
         engineIdentity,
     };
-}
-
-export async function runCliScanCleanupSidecar(
-    binaryPath: string,
-    manifestPath: string,
-    signal: AbortSignal,
-    log: TScanCleanupLog,
-    onProgress: TScanCleanupSidecarProgress,
-    options: Partial<NonNullable<Parameters<TScanCleanupRunSidecar>[5]>> = {},
-) {
-    if (signal.aborted) {
-        throw signal.reason;
-    }
-    if (isCliScanCleanupWasmPath(binaryPath)) {
-        await runScanCleanupEngineManifest(binaryPath, manifestPath, signal, log, onProgress, options);
-        return;
-    }
-    const child = spawn(
-        binaryPath,
-        ['--manifest', manifestPath, ...(options.allowedPathRoot === undefined ? [] : ['--allowed-path-root', options.allowedPathRoot])],
-        {
-            detached: process.platform !== 'win32',
-            stdio: ['ignore', 'pipe', 'pipe'],
-        },
-    );
-    if (options.priority === 'background' && child.pid !== undefined) {
-        try {
-            setPriority(child.pid, osConstants.priority.PRIORITY_BELOW_NORMAL);
-        } catch (error) {
-            log('debug', `Could not lower scan cleanup detection priority: ${String(error)}`);
-        }
-    }
-    let terminalStatus = null as 'success' | 'failure' | null;
-    const nativeFailure: {
-        value: {
-            code: TNativeErrorCode;
-            message: string;
-        } | null;
-    } = {value: null};
-    let protocolError: Error | null = null;
-    const protocol = createScanCleanupSidecarProtocolHandler({
-        stdout: child.stdout,
-        stderr: child.stderr,
-        onProtocolError: (error) => {
-            protocolError = error;
-            terminateCliChild(child);
-        },
-        log,
-    });
-    const consumeProgress = (async () => {
-        for await (const line of protocol.lines) {
-            if (protocolError !== null || terminalStatus !== null) {
-                continue;
-            }
-            try {
-                const envelope = decodeNativeEnvelope(line);
-                if (envelope.type === 'progress') {
-                    await onProgress(envelope.progress);
-                    continue;
-                }
-                terminalStatus = envelope.result.status;
-                if (envelope.result.status === 'failure') {
-                    nativeFailure.value = envelope.result;
-                } else {
-                    await options.onResult?.({
-                        ...(envelope.result.documentInkPrior === undefined ? {} : {documentInkPrior: envelope.result.documentInkPrior}),
-                    });
-                }
-            } catch (error) {
-                protocol.failProtocol(error, line);
-            }
-        }
-    })().catch((error) => protocol.failProtocol(error, '[progress stream]'));
-    let aborting = false as boolean;
-    const onAbort = () => {
-        aborting = true;
-        terminateCliChild(child);
-    };
-    signal.addEventListener('abort', onAbort, {once: true});
-    try {
-        let result: {
-            code: number | null;
-            signal: NodeJS.Signals | null;
-        };
-        try {
-            result = await new Promise((resolve, reject) => {
-                child.once('error', reject);
-                child.once('exit', (code, exitSignal) =>
-                    resolve({
-                        code,
-                        signal: exitSignal,
-                    }),
-                );
-            });
-        } catch (error) {
-            throwCliProtocolError(protocolError);
-            throw error;
-        }
-        await consumeProgress;
-        throwCliProtocolError(protocolError);
-        if (aborting) {
-            throw signal.reason;
-        }
-        const failure = nativeFailure.value;
-        if (failure !== null) {
-            throw new Error(`${failure.code}: ${failure.message}`);
-        }
-        if (result.code !== 0) {
-            const error = parseNativeError(protocol.stderr);
-            throw new Error(
-                error === null
-                    ? `evb-scan-cleanup exited unsuccessfully (code=${String(result.code)}, signal=${String(result.signal)})`
-                    : `${error.code}: ${error.message}`,
-            );
-        }
-        if (terminalStatus !== 'success') {
-            throw new Error('evb-scan-cleanup returned no terminal result envelope');
-        }
-    } finally {
-        signal.removeEventListener('abort', onAbort);
-        protocol.lines.close();
-        await consumeProgress;
-        log('debug', `evb-scan-cleanup completed ${basename(manifestPath)}`);
-    }
 }
 
 export async function requireCliPublishedRaster(path: string | undefined, pageNumber: number, role: string) {

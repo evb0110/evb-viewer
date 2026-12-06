@@ -2437,7 +2437,8 @@ export async function runPdfImageCombineHostInWorker(options: IHostWasmWorkerRun
         throw createAbortError('PDF image combine worker aborted before start');
     }
 
-    const {module: wasmModule} = await getCachedPdfImageCombineHostWasmModule(options.wasmPath);
+    const expectedSha256 = readExpectedDesktopWasmSha256(HOST_WASM_ROLE, {stagedArtifactId: HOST_WASM_ROLE});
+    const {module: wasmModule} = await getCachedPdfImageCombineHostWasmModule(options.wasmPath, expectedSha256);
     const plan = options.compactManifestPath
         ? prepareCompactManifestFileBuildPlan(options.compactManifestPath, options)
         : options.compactManifestLines

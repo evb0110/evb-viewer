@@ -1,3 +1,5 @@
+import {runPdfImageCombineHostInWorker} from '@node-runtime/pdfImageCombineHostWasmRunner';
+import {PDF_IMAGE_COMBINE_HOST_WASM_FILE_NAME} from '@contracts/pdfImageCombineHostAbi';
 import {getErrorMessage} from '@contracts/getErrorMessage';
 import {copyFile, mkdir, mkdtemp, open, readFile, readdir, rename, rm, stat, writeFile} from 'node:fs/promises';
 import {join, resolve} from 'node:path';
@@ -65,7 +67,7 @@ import {
     runCliNativeToolCommand,
     runCliPageOps,
     runCliQpdf,
-    runCliScanCleanupSidecar,
+    runScanCleanupEngineManifest,
     snapshotCliDiagnosticMasks,
     writeCliWasmPdfPage,
     type ICliPdfCombineWasmPage,
@@ -692,13 +694,13 @@ export async function main() {
     const pdftoppmBinary = useExternalPdftoppmOracle
         ? resolveExternalPdfOracle('pdftoppm', {override: explicitPdftoppmPath})
         : SCAN_CLEANUP_HOST_RASTER_SENTINEL;
-    const scanCleanupEngine = resolveCliScanCleanupEngine(process.cwd(), process.env.EVB_SCAN_CLEANUP_PATH);
+    const scanCleanupEngine = resolveCliScanCleanupEngine();
     const scanCleanupBinary = scanCleanupEngine.binaryPath;
     // Page geometry and annotation overlays share the Wasm page-ops owner.
-    // Image assembly retains its CLI fallback outside parity mode.
+    // Outside parity mode the CLI retains per-page assembly and its fallback.
     const nativePageOpsBinary = resolveTool('evb-pdf-page-ops', 'pdf-page-ops', 'EVB_PDF_PAGE_OPS_PATH');
     const imageCombineBinary = argumentsValue.parity
-        ? resolveTool('evb-pdf-image-combine', 'pdf-image-combine', 'EVB_PDF_IMAGE_COMBINE_PATH')
+        ? resolve('public', 'wasm', PDF_IMAGE_COMBINE_HOST_WASM_FILE_NAME)
         : IMAGE_COMBINE_FALLBACK;
     const img2pdfBinary = process.env.EVB_SCAN_CLEANUP_IMG2PDF_PATH ?? 'img2pdf';
     const magickBinary = process.env.EVB_SCAN_CLEANUP_MAGICK_PATH ?? 'magick';
@@ -727,24 +729,6 @@ export async function main() {
                 magickBinary,
                 nativeOptions(options, log),
             );
-        }
-        if (
-            argumentsValue.diagnosticEvidenceDirectory !== undefined &&
-            argumentsValue.diagnosticMaskPages !== undefined &&
-            command === imageCombineBinary
-        ) {
-            const manifestIndex = args.indexOf('--compact-manifest');
-            const manifestPath = manifestIndex < 0 ? undefined : args[manifestIndex + 1];
-            // The same sidecar also serves source-MRC extraction operations.
-            // Evidence capture must observe the final compact combine without
-            // changing or rejecting those earlier extraction calls.
-            if (manifestPath !== undefined) {
-                rawMaskEvidence = await snapshotCliDiagnosticMasks(
-                    manifestPath,
-                    argumentsValue.diagnosticMaskPages,
-                    argumentsValue.diagnosticEvidenceDirectory,
-                );
-            }
         }
         return runCliNativeToolCommand(command, args, nativeOptions(options, log));
     };
@@ -832,9 +816,7 @@ export async function main() {
                       ...(useExternalPdftoppmOracle
                           ? {pdftoppmBinaryPath: pdftoppmBinary}
                           : {rasterIdentity: CLI_PDFJS_RASTER_IDENTITY, pdfPageOpsBinaryPath: nativePageOpsBinary}),
-                      ...(scanCleanupEngine.engineIdentity === undefined
-                          ? {scanCleanupBinaryPath: scanCleanupBinary}
-                          : {scanCleanupEngineIdentity: scanCleanupEngine.engineIdentity}),
+                      scanCleanupEngineIdentity: scanCleanupEngine.engineIdentity,
                   });
         const documentPageCount = await getPageCount(argumentsValue.sourcePdfPath);
         // An omitted CLI page list means the complete source. Keep that scope
@@ -853,7 +835,7 @@ export async function main() {
             resolveBinary: () => scanCleanupBinary,
             renderPage: renderers.renderPage,
             renderPagePpm: renderers.renderPagePpm,
-            runSidecar: runCliScanCleanupSidecar,
+            runSidecar: runScanCleanupEngineManifest,
             runQpdf: runCliQpdf,
         };
         const documentRevision = `${String(sourceStats.mtimeMs)}:${String(sourceStats.size)}`;
@@ -947,7 +929,7 @@ export async function main() {
             detectSourceDpi,
             renderPage: renderers.renderPage,
             renderPagePpm: renderers.renderPagePpm,
-            runSidecar: runCliScanCleanupSidecar,
+            runSidecar: runScanCleanupEngineManifest,
             runCommand,
             runPageOps: runCliPageOps,
             runQpdf: runCliQpdf,
@@ -955,6 +937,24 @@ export async function main() {
             extractMrcLayers: extractPdfMrcLayers,
             extractMrcLayersBatch: extractPdfMrcLayersBatch,
             requirePublishedRaster: requireCliPublishedRaster,
+            async combineCompactManifest(input) {
+                if (argumentsValue.diagnosticEvidenceDirectory !== undefined && argumentsValue.diagnosticMaskPages !== undefined) {
+                    rawMaskEvidence = await snapshotCliDiagnosticMasks(
+                        input.manifestPath,
+                        argumentsValue.diagnosticMaskPages,
+                        argumentsValue.diagnosticEvidenceDirectory,
+                    );
+                }
+                await runPdfImageCombineHostInWorker({
+                    wasmPath: input.wasmPath,
+                    compactManifestPath: input.manifestPath,
+                    outputPath: input.outputPath,
+                    maxPages: input.outputPageCount,
+                    maxOutputBytes: input.maxOutputBytes,
+                    signal: AbortSignal.any([input.signal, AbortSignal.timeout(input.timeoutMs)]),
+                    onProgress: (progress) => input.onProgress(progress.processed, progress.total),
+                });
+            },
         };
         const paths: IScanCleanupWorkerPaths = {
             qpdfBinary,

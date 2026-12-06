@@ -1,14 +1,13 @@
 #!/usr/bin/env node
-import {getRequestedNativeRustTarget} from '../native-rust-targets.mjs';
 import {getCliErrorMessage} from '../lib/cli-error.mjs';
 import {createHash} from 'node:crypto';
 import {access, mkdir, readFile, readdir, rename, rm, stat, writeFile} from 'node:fs/promises';
 import {constants as fsConstants, createReadStream} from 'node:fs';
+import {readDesktopWasmManifest} from '../desktopWasmManifest.mjs';
 import {availableParallelism} from 'node:os';
 import {dirname, isAbsolute, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {tsImport} from 'tsx/esm/api';
-import {assertStagedCargoArtifactFresh, collectCargoSourceInputs} from '../cargo-artifacts.mjs';
 import {isExternalPdfOracleTool, resolveExternalPdfOracle} from '../externalPdfOracle.mjs';
 import {crossResolutionModeEvidence, pagePlanParityFailures, resolveFixturePages, reusablePagePlan} from './scan-cleanup-corpus-plan.mjs';
 import {runDiagnosticCommand} from './scan-cleanup-command.mjs';
@@ -148,6 +147,8 @@ const {buildScanCleanupSourceMrcForegroundPdfMatrix} = await tsImport(
     '../../packages/scan-cleanup/core/buildScanCleanupSourceMrcForegroundPdfMatrix.ts',
     import.meta.url,
 );
+const {runScanCleanupEngineManifest} = await tsImport('../scanCleanupCliAdapters.ts', import.meta.url);
+const {runPdfImageCombineHostInWorker} = await tsImport('../../packages/node-runtime/pdfImageCombineHostWasmRunner.ts', import.meta.url);
 const {readPngHeader} = await tsImport('../../packages/scan-cleanup/core/rasterLayerDimensions.ts', import.meta.url);
 
 function corpusPagePlan(analysis, previewOutputs, analysisDimensions) {
@@ -168,43 +169,9 @@ function corpusPagePlan(analysis, previewOutputs, analysisDimensions) {
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const defaultConfigPath = join(projectRoot, '.devkit/scan-cleanup-corpus.json');
 const defaultExpectedPath = join(projectRoot, 'scripts/diagnostics/scan-cleanup-corpus-expected-results.json');
-export function resolveCorpusNativeBinaryPaths(root, {platform = process.platform, arch = process.arch} = {}) {
-    const {platformArch, binaryExtension: extension} = getRequestedNativeRustTarget(
-        {},
-        {
-            platform,
-            arch,
-        },
-    );
-    const binary = (crate, name) => join(root, '.tmp', crate, platformArch, 'bin', `${name}${extension}`);
-    return {
-        scanCleanup: binary('scan-cleanup', 'evb-scan-cleanup'),
-        combine: binary('pdf-image-combine', 'evb-pdf-image-combine'),
-        pageOps: join(root, 'public', 'wasm', 'evb-pdf-page-ops.wasm'),
-    };
-}
-const {
-    scanCleanup: defaultScanCleanupBinary,
-    combine: defaultCombineBinary,
-    pageOps: defaultPageOpsBinary,
-} = resolveCorpusNativeBinaryPaths(projectRoot);
-const nativeTools = [
-    {
-        binaryPath: defaultScanCleanupBinary,
-        buildCommand: 'pnpm run build:scan-cleanup',
-        manifestPath: join(projectRoot, 'native/scan-cleanup/Cargo.toml'),
-    },
-    {
-        binaryPath: defaultCombineBinary,
-        buildCommand: 'pnpm run build:pdf-image-combine',
-        manifestPath: join(projectRoot, 'native/pdf-image-combine/Cargo.toml'),
-    },
-    {
-        binaryPath: defaultPageOpsBinary,
-        buildCommand: 'node scripts/ensure-wasm-artifacts.mjs',
-        manifestPath: join(projectRoot, 'native/pdf-page-ops/Cargo.toml'),
-    },
-];
+const defaultScanCleanupBinary = join(projectRoot, 'public', 'wasm', 'evb-scan-cleanup.wasm');
+const defaultCombineBinary = join(projectRoot, 'public', 'wasm', 'evb-pdf-image-combine-host.wasm');
+const defaultPageOpsBinary = join(projectRoot, 'public', 'wasm', 'evb-pdf-page-ops.wasm');
 const MAX_DIMENSION_PX = 40_000;
 const MAX_BILEVEL_PIXELS = 160_000_000;
 const MAX_CONTINUOUS_TONE_PIXELS = 80_000_000;
@@ -395,33 +362,6 @@ async function run(command, args, options = {}) {
         cwd: projectRoot,
         env,
     });
-}
-
-async function assertCorpusNativeBinariesFresh() {
-    for (const tool of nativeTools) {
-        if (!(await readableFile(tool.binaryPath))) {
-            throw new Error(`Missing staged release binary: ${tool.binaryPath}\nRun ${tool.buildCommand} first.`);
-        }
-        const cargoMetadata = await run('cargo', [
-            'metadata',
-            '--manifest-path',
-            tool.manifestPath,
-            '--format-version',
-            '1',
-            '--locked',
-            '--no-deps',
-        ]);
-        let parsedMetadata;
-        try {
-            parsedMetadata = JSON.parse(cargoMetadata.stdout);
-        } catch (error) {
-            throw new Error(`Cargo metadata returned invalid JSON for ${tool.manifestPath}`, {cause: error});
-        }
-        await assertStagedCargoArtifactFresh({
-            ...tool,
-            sourcePaths: collectCargoSourceInputs(parsedMetadata, tool.manifestPath),
-        });
-    }
 }
 
 function assertionReporter(fixtureId) {
@@ -890,16 +830,22 @@ function resolveSafeRenderDpi(requestedRenderDpi, maxPixels, sourceDpi, dimensio
 }
 
 async function runSidecar(manifestPath, manifestScope) {
-    const result = await run(defaultScanCleanupBinary, manifestScope.sidecarArgv(manifestPath));
-    const envelopes = result.stdout
-        .split(/\r?\n/u)
-        .filter(Boolean)
-        .map((line) => JSON.parse(line));
-    const terminal = envelopes.findLast((envelope) => envelope.type === 'result');
-    if (terminal?.result?.status !== 'success') {
-        throw new Error(`Scan-cleanup sidecar did not report success: ${result.stdout}`);
-    }
-    return result;
+    const progress = [];
+    const logs = [];
+    await runScanCleanupEngineManifest(
+        defaultScanCleanupBinary,
+        manifestPath,
+        new AbortController().signal,
+        (level, message) => logs.push(JSON.stringify({level, message})),
+        (event) => {
+            progress.push(JSON.stringify(event));
+        },
+        {allowedPathRoot: manifestScope.allowedPathRoot},
+    );
+    return {
+        stdout: progress.map((line) => line + '\n').join(''),
+        stderr: logs.map((line) => line + '\n').join(''),
+    };
 }
 
 async function clearRenderTargets(pages) {
@@ -1128,17 +1074,6 @@ export function reconcileScannerBoundaryExceptions(artifacts, exceptions) {
         matched,
         stale,
         unexpected: artifacts.filter((_, index) => !usedArtifacts.has(index)),
-    };
-}
-
-function timingStats(records) {
-    const values = records.map((record) => record.elapsedMs);
-    const total = values.reduce((sum, value) => sum + value, 0);
-    return {
-        count: values.length,
-        maxMs: values.length === 0 ? 0 : Math.max(...values),
-        meanMs: values.length === 0 ? 0 : total / values.length,
-        totalMs: total,
     };
 }
 
@@ -1533,15 +1468,17 @@ async function verifyFixture(fixture, expectedFixture, workRoot, sourceAdmission
     const preservedInstructions = compactSourceInstructions.filter(Boolean);
     const outputPdfPath = join(fixtureDir, `${fixture.id}.pdf`);
     const rasterizedPdfPath = preservedInstructions.length > 0 ? join(fixtureDir, `${fixture.id}-rasterized.pdf`) : outputPdfPath;
-    const combine = await run(
-        defaultCombineBinary,
-        ['--output', rasterizedPdfPath, '--compact-manifest', compactManifestPath, '--json-progress'],
-        {env: {EVB_PDF_COMBINE_TIMING: '1'}},
-    );
-    await Promise.all([
-        writeFile(join(fixtureDir, 'combine-stdout.jsonl'), combine.stdout),
-        writeFile(join(fixtureDir, 'combine-stderr.jsonl'), combine.stderr),
-    ]);
+    const combineStartedAt = performance.now();
+    const combineProgress = [];
+    await runPdfImageCombineHostInWorker({
+        wasmPath: defaultCombineBinary,
+        compactManifestPath,
+        outputPath: rasterizedPdfPath,
+        maxPages: combinedPages.length,
+        onProgress: (event) => combineProgress.push(JSON.stringify(event)),
+    });
+    const combineWallMs = performance.now() - combineStartedAt;
+    await writeFile(join(fixtureDir, 'combine-stdout.jsonl'), combineProgress.map((line) => line + '\n').join(''));
     if (preservedInstructions.length > 0) {
         const instructionsPath = join(fixtureDir, 'preserved-source-pages.json');
         const preservedPdfPath = join(fixtureDir, 'preserved-source-pages.pdf');
@@ -1588,14 +1525,6 @@ async function verifyFixture(fixture, expectedFixture, workRoot, sourceAdmission
             ? `${pageContentCounts.length} page(s), all non-empty`
             : `missing content streams: ${missingContentPages.map((page) => `${page.pageNumber}:${page.contentStreamCount}`).join(', ')}`,
     );
-    const timings = combine.stderr.split(/\r?\n/u).flatMap((line) => {
-        try {
-            const value = JSON.parse(line);
-            return value.type === 'jbig2-encode-timing' ? [value] : [];
-        } catch {
-            return [];
-        }
-    });
     const bilevelPages = combinedPages
         .map((page, index) => ({
             ...page,
@@ -2014,14 +1943,6 @@ async function verifyFixture(fixture, expectedFixture, workRoot, sourceAdmission
     if (expectedFixture?.requireOutputSmallerThanSource === true) {
         report.add('output is smaller than source', outputToSourceRatio < 1, `${outputToSourceRatio.toFixed(3)}x (required <1.000x)`);
     }
-    const stats = timingStats(timings);
-    const encodedMaskPageCount = bilevelPages.length + reconstructedLayeredPages.length;
-    report.add(
-        'JBIG2 encode timing coverage',
-        timings.length === encodedMaskPageCount && timings.every((record) => Number.isFinite(record.elapsedMs) && record.elapsedMs >= 0),
-        `${stats.count}/${String(encodedMaskPageCount)} encoded mask record(s); ` +
-            `total=${stats.totalMs.toFixed(1)}ms mean=${stats.meanMs.toFixed(1)}ms max=${stats.maxMs.toFixed(1)}ms`,
-    );
     const pageEvidence = previewRuns.map((page, pageIndex) => ({
         analysisMetadataPath: join(fixtureDir, `analysis-${page.pageNumber}.json`),
         confidence: page.analysis.recommendedOutputModeConfidence,
@@ -2061,7 +1982,7 @@ async function verifyFixture(fixture, expectedFixture, workRoot, sourceAdmission
             reason: sourceAdmission.reason,
             status: sourceAdmission.admissionStatus,
         },
-        timing: stats,
+        timing: {combineWallMs},
     };
     await writeFile(join(fixtureDir, 'fixture-report.json'), `${JSON.stringify(fixtureReport, null, 2)}\n`);
     return fixtureReport;
@@ -2142,7 +2063,7 @@ async function main() {
             admission,
         });
     }
-    await assertCorpusNativeBinariesFresh();
+    readDesktopWasmManifest(projectRoot);
     const reports = [];
     const skipped = [];
     for (const {admission, expectations, fixture} of admittedRuns) {

@@ -2,7 +2,6 @@ import {copyFile, mkdir, mkdtemp, open, readdir, rename, readFile, rm, stat, wri
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
-import {existsSync} from 'node:fs';
 import {afterAll, describe, expect, it} from 'vitest';
 import {PDFDocument} from 'pdf-lib';
 import {
@@ -11,13 +10,8 @@ import {
     type IScanCleanupDetectionRetention,
 } from '@evb/scan-cleanup/core/detection';
 import {createArrayBackedPdfPageSizeStore, readPdfPageSizeChunks, type IPdfPageSize} from '@evb/scan-cleanup/core/pdfPageSizes';
-import {
-    createCliRenderers,
-    resolveCliNativeToolPath,
-    runCliNativeToolCommand,
-    runCliPageOps,
-    runCliScanCleanupSidecar,
-} from '@scripts/scanCleanupCliAdapters';
+import {createCliRenderers, resolveCliNativeToolPath, runCliNativeToolCommand, runCliPageOps} from '@scripts/scanCleanupCliAdapters';
+import {resolveScanCleanupSingleWasmPath, runScanCleanupEngineManifest} from '@electron/features/scan-cleanup/public/scanCleanupEngine';
 import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
 
 const MIB = 1024 * 1024;
@@ -43,15 +37,10 @@ const fileSystem: NonNullable<IScanCleanupDetectionDependencies['fileSystem']> =
     writeFile: (path, data) => writeFile(path, data),
 };
 
-const scanCleanupBinary =
-    resolveCliNativeToolPath('evb-scan-cleanup', 'scan-cleanup', process.cwd(), process.env.EVB_SCAN_CLEANUP_PATH) ??
-    (() => {
-        const debugBuild = join(process.cwd(), 'native', 'target', 'debug', 'evb-scan-cleanup');
-        return existsSync(debugBuild) ? debugBuild : null;
-    })();
+const scanCleanupBinary = resolveScanCleanupSingleWasmPath();
 const pdfPageOpsBinary = resolveCliNativeToolPath('evb-pdf-page-ops', 'pdf-page-ops', process.cwd(), process.env.EVB_PDF_PAGE_OPS_PATH);
-if (process.env.EVB_REQUIRE_SCAN_CLEANUP_NATIVE_TESTS === '1' && scanCleanupBinary === null) {
-    throw new Error('Required native detection integration prerequisites missing: evb-scan-cleanup');
+if (process.env.EVB_REQUIRE_SCAN_CLEANUP_WASM_TESTS === '1' && scanCleanupBinary === null) {
+    throw new Error('Required WASM detection integration prerequisite missing: evb-scan-cleanup.wasm');
 }
 
 const dirs: string[] = [];
@@ -97,7 +86,7 @@ async function writeVariableGeometryPdf(path: string) {
 }
 
 describe.skipIf(scanCleanupBinary === null)(
-    `scan cleanup detection against the real sidecar under a bounded window${scanCleanupBinary === null ? ' (skipped: missing evb-scan-cleanup)' : ''}`,
+    `scan cleanup detection against the shipped WASM under a bounded window${scanCleanupBinary === null ? ' (skipped: missing evb-scan-cleanup.wasm)' : ''}`,
     () => {
         it('analyzes every page of a document that does not fit the scratch budget whole', async () => {
             const pdftoppmBinary = resolveExternalPdfOracle('pdftoppm');
@@ -211,7 +200,7 @@ describe.skipIf(scanCleanupBinary === null)(
                     resolveBinary: () => scanCleanupBinary,
                     renderPage: renderers.renderPage,
                     renderPagePpm: renderers.renderPagePpm,
-                    runSidecar: runCliScanCleanupSidecar,
+                    runSidecar: runScanCleanupEngineManifest,
                 },
                 {rasterConcurrency: 2},
                 () => undefined,

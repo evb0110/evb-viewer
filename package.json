@@ -32,8 +32,6 @@
     "build:electron": "node scripts/build-electron.mjs",
     "build:chrome-extension": "node scripts/build-browser-extension.mjs",
     "build:native": "node scripts/build-native-tool.mjs --all",
-    "build:pdf-image-combine": "node scripts/build-native-tool.mjs pdf-image-combine",
-    "build:scan-cleanup": "node scripts/build-native-tool.mjs scan-cleanup",
     "scan-cleanup:convert": "node --import tsx scripts/scan-cleanup-convert.ts",
     "scan-cleanup:regress": "node scripts/scan-cleanup-regress.mjs",
     "generate:build-artifacts": "node --import tsx scripts/generateBuildArtifacts.ts",

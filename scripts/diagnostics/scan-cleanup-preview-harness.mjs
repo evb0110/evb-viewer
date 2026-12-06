@@ -10,7 +10,7 @@
  *
  * By default the harness runs scripts/scan-cleanup-convert.ts for the selected
  * source sheets, renders that final PDF back to PREVIEW_DPI, and compares it
- * with native `renderMode: preview` / `canvasScope: page` outputs. Pass
+ * with WASM `renderMode: preview` / `canvasScope: page` outputs. Pass
  * --final-pdf and --detection-cache to reuse a previously generated reference.
  * --check exits nonzero when preview/final weight agreement differs by more
  * than 15% of the measured stroke width, any normalized ink margin differs by
@@ -18,7 +18,7 @@
  * overlay excludes more than 1% of ink (with no robust ink edge overrun above
  * 3%), or preview/final materialized placement differs. --preview-render-dpi
  * is a diagnostic-only override for isolating
- * resolution-sensitive native stages. This command is a native replay diagnostic,
+ * resolution-sensitive engine stages. This command replays the WASM engine,
  * not the desktop preview composition. See README.md, "Preview oracle scope".
  */
 import {spawn} from 'node:child_process';
@@ -60,6 +60,7 @@ const [
         runCliNativeToolCommand,
         resolveCliNativeToolPath,
         runCliPageOps,
+        runScanCleanupEngineManifest,
     },
     {detectSourceDpiDetails},
     {
@@ -111,7 +112,7 @@ function printUsage() {
         [
             'Usage: node scripts/diagnostics/scan-cleanup-preview-harness.mjs --source <pdf> --pages <list> --out <dir> [flags]',
             '',
-            'Native replay diagnostic: does not certify desktop preview parity or temporal stability.',
+            'WASM replay diagnostic: does not certify desktop preview parity or temporal stability.',
             'Replay checks cover weight, placement, overlays, and ink margins only.',
             '',
             'Flags:',
@@ -119,7 +120,7 @@ function printUsage() {
             '  --final-pdf <pdf>             Reuse this final conversion reference',
             '  --detection-cache <path>      Cache directory used by conversion/detection',
             '  --force-placement-offset-divergence  Diagnostic negative probe for placement identity',
-            '  --preview-render-dpi <number> Diagnostic native render-DPI override',
+            '  --preview-render-dpi <number> Diagnostic engine render-DPI override',
             '  --overlay-edge-tolerance <n>  Maximum normalized box/ink edge delta (default: 0.03)',
             '  --overlay-ink-tolerance <n>   Allowed ink fraction outside the box (default: 0.01)',
             '  --help',
@@ -940,11 +941,7 @@ async function runFinalConversion(args) {
     );
 }
 
-export async function loadDetection(args, tools) {
-    const detectorPaths = tools.detectionCacheDetectorPaths ?? {
-        pdftoppmBinaryPath: tools.pdftoppm,
-        scanCleanupBinaryPath: tools.scanCleanup,
-    };
+async function loadDetection(args, detectorPaths) {
     const cacheKey = await createScanCleanupDetectionCacheKey(args.source, defaultOptions, detectorPaths);
     const path = resolveScanCleanupDetectionCacheEntryPath(args.detectionCache, cacheKey);
     let resultStore = await openScanCleanupDetectionCacheStore(args.detectionCache, cacheKey);
@@ -1001,27 +998,39 @@ async function main() {
     }
     await mkdir(args.out, {recursive: true});
     const explicitPdftoppmPath = process.env.EVB_PDFTOPPM_PATH?.trim();
-    const scanCleanupEngine = resolveCliScanCleanupEngine(projectRoot, process.env.EVB_SCAN_CLEANUP_PATH);
+    const scanCleanupEngine = resolveCliScanCleanupEngine();
     const pdfPageOpsBinary = resolveTool('evb-pdf-page-ops', 'pdf-page-ops', 'EVB_PDF_PAGE_OPS_PATH');
     const tools = {
         pdfimages: resolveExternalPdfOracle('pdfimages'),
         pdftoppm: resolveExternalPdfOracle('pdftoppm'),
         pageOps: pdfPageOpsBinary,
-        scanCleanup: resolveTool('evb-scan-cleanup', 'scan-cleanup', 'EVB_SCAN_CLEANUP_PATH'),
+        scanCleanup: scanCleanupEngine.binaryPath,
         detectionCacheDetectorPaths: {
             ...(explicitPdftoppmPath
                 ? {pdftoppmBinaryPath: resolveExternalPdfOracle('pdftoppm', {override: explicitPdftoppmPath})}
                 : {rasterIdentity: CLI_PDFJS_RASTER_IDENTITY, pdfPageOpsBinaryPath: pdfPageOpsBinary}),
-            ...(scanCleanupEngine.engineIdentity === undefined
-                ? {scanCleanupBinaryPath: scanCleanupEngine.binaryPath}
-                : {scanCleanupEngineIdentity: scanCleanupEngine.engineIdentity}),
+            scanCleanupEngineIdentity: scanCleanupEngine.engineIdentity,
         },
     };
+    const signal = new AbortController().signal;
+    const runPreview = (manifestPath, scope) =>
+        runScanCleanupEngineManifest(
+            tools.scanCleanup,
+            manifestPath,
+            signal,
+            (level, message) => {
+                if (level !== 'debug') {
+                    console.error(message);
+                }
+            },
+            () => {},
+            {allowedPathRoot: scope.allowedPathRoot},
+        );
     const suppliedFinal = process.argv.includes('--final-pdf');
     if (!suppliedFinal) {
         await runFinalConversion(args);
     }
-    const detection = await loadDetection(args, tools);
+    const detection = await loadDetection(args, tools.detectionCacheDetectorPaths);
     const sourcePdfjsRenderers = explicitPdftoppmPath ? null : createCliPdfjsRenderers(projectRoot, {pdfPageOpsBinary: tools.pageOps});
     try {
         // Anchors exist only where the CLI applies ink alignment; elsewhere it passes none.
@@ -1077,7 +1086,7 @@ async function main() {
             schemaVersion: 1,
             desktopPreviewParity: {
                 status: 'skipped',
-                reason: 'Native stage replay uses a document-minimum canvas DPI and a single working raster, without the desktop canonical analysis input or retained preview lifecycle.',
+                reason: 'WASM stage replay uses a document-minimum canvas DPI and a single working raster, without the desktop canonical analysis input or retained preview lifecycle.',
             },
             source: args.source,
             pages: args.pages,
@@ -1202,9 +1211,7 @@ async function main() {
                 ],
             });
             await writeFile(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
-            await runCommand(tools.scanCleanup, manifestScope.sidecarArgv(manifestPath), {
-                commandLabel: `preview-harness(page=${String(pageNumber)})`,
-            });
+            await runPreview(manifestPath, manifestScope);
             const outputMetadata = [];
             for (const output of nativeOutputs) {
                 try {
@@ -1258,9 +1265,7 @@ async function main() {
                 delete provisionalManifest.pages[0].options[key];
             }
             await writeFile(provisionalManifestPath, JSON.stringify(provisionalManifest, null, 2) + '\n');
-            await runCommand(tools.scanCleanup, manifestScope.sidecarArgv(provisionalManifestPath), {
-                commandLabel: `preview-harness-provisional(page=${String(pageNumber)})`,
-            });
+            await runPreview(provisionalManifestPath, manifestScope);
             const provisionalLeaves = [];
             for (const output of provisionalOutputs) {
                 try {

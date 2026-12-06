@@ -106,275 +106,8 @@ function renderCorpusImage(testCase, index) {
     return encodeOcrQualityPng(canvas);
 }
 
-/**
- * Explicit native-CLI comparison adapter used ONLY when `EVB_SCAN_CLEANUP_PATH`
- * is explicitly configured by the caller. Production runs (no env override)
- * bundle the unmodified Wasm `tryPreprocessOcrImage` module with zero plugins.
- */
-function createNativeScanCleanupComparisonPlugin(nativeBinary) {
-    const serializedBinary = JSON.stringify(nativeBinary);
-    return {
-        name: 'evb-native-scan-cleanup-comparison',
-        setup(buildApi) {
-            // esbuild compiles plugin filter regexes with Go's RE2 engine, which does not support JS `/u` (`(?u)`).
-            buildApi.onResolve({filter: /(?:^@electron\/features\/ocr\/pipeline\/|\/)tryPreprocessOcrImage(?:\.ts)?$/}, () => ({
-                path: 'evb-native-scan-cleanup-comparison',
-                namespace: 'evb-native-scan-cleanup-comparison',
-            }));
-            buildApi.onLoad({filter: /.*/, namespace: 'evb-native-scan-cleanup-comparison'}, () => ({
-                loader: 'ts',
-                resolveDir: repositoryRoot,
-                contents: `
-                    import {execFile} from 'node:child_process';
-                    import {open, readFile, rm, stat} from 'node:fs/promises';
-                    import {promisify} from 'node:util';
-                    import {decode as decodePng} from 'fast-png';
-                    import {requirePageNumber} from '@contracts/pageNumbers';
-                    import {ocrAffineFromMatrix} from '@contracts/ocrStructuredPageLayer';
-                    import {decodeNativeScanCleanupOutputMetadataJson} from '@contracts/scan-cleanup/nativeArtifactCodecs';
-                    import {
-                        createOcrPreprocessingGeometryDiagnostic,
-                        createOcrScanCleanupOptions,
-                        readOcrScanCleanupGeometry,
-                        type TOcrScanCleanupMode,
-                    } from '@contracts/scan-cleanup/ocrPreprocessing';
-                    import type {IOcrDiagnostic} from '@contracts/electronApiOcr';
-                    import {encodePnm, readPnmSize} from '@ocr-core/ppmRaster';
-                    import type {IOcrPageRaster} from '@ocr-core/recognizeOcrPages';
-                    import type {IOcrEngineImageFile} from '@electron/features/ocr/main/ocrEngineHostProtocol';
-                    import type {TWorkerLog} from '@electron/features/ocr/pipeline/types';
-
-                    const execFileAsync = promisify(execFile);
-                    const NATIVE_SCAN_CLEANUP_BINARY = ${serializedBinary};
-                    export const OCR_PREPROCESS_TIMEOUT_MS = 30_000;
-
-                    export async function readOcrRasterDimensions(path: string): Promise<{width: number; height: number}> {
-                        const handle = await open(path, 'r');
-                        try {
-                            const header = Buffer.alloc(64);
-                            const {bytesRead} = await handle.read(header, 0, header.length, 0);
-                            if (bytesRead > 0 && header[0] === 0x50) {
-                                return readPnmSize(header.subarray(0, bytesRead));
-                            }
-                            if (
-                                bytesRead >= 24 &&
-                                header[0] === 0x89 &&
-                                header[1] === 0x50 &&
-                                header[2] === 0x4e &&
-                                header[3] === 0x47 &&
-                                header[4] === 0x0d &&
-                                header[5] === 0x0a &&
-                                header[6] === 0x1a &&
-                                header[7] === 0x0a &&
-                                header.toString('ascii', 12, 16) === 'IHDR'
-                            ) {
-                                const width = header.readUInt32BE(16);
-                                const height = header.readUInt32BE(20);
-                                if (width > 0 && height > 0) {
-                                    return {width, height};
-                                }
-                            }
-                        } finally {
-                            await handle.close();
-                        }
-                        const decoded = decodePng(await readFile(path));
-                        return {width: decoded.width, height: decoded.height};
-                    }
-
-                    async function readOcrRasterFile(path: string) {
-                        const bytes = await readFile(path);
-                        if (bytes[0] === 0x50) {
-                            return {
-                                ...readPnmSize(bytes),
-                                image: new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength),
-                            };
-                        }
-                        const png = decodePng(bytes);
-                        if (png.depth !== 8 || (png.channels !== 1 && png.channels !== 3)) {
-                            throw new Error(\`OCR raster is an unsupported \${png.depth}-bit, \${png.channels}-channel PNG\`);
-                        }
-                        return {
-                            width: png.width,
-                            height: png.height,
-                            image: encodePnm(png.width, png.height, png.channels, png.data as Uint8Array),
-                        };
-                    }
-
-                    async function runNativeComparisonCleanup(input: {
-                        inputPath: string;
-                        outputPath: string;
-                        metadataPath: string;
-                        dpi: number;
-                        mode: TOcrScanCleanupMode;
-                        log: TWorkerLog;
-                        signal: AbortSignal;
-                        onDiagnostic?: (diagnostic: IOcrDiagnostic) => void;
-                    }) {
-                        try {
-                            await execFileAsync(
-                                NATIVE_SCAN_CLEANUP_BINARY,
-                                [
-                                    '--input',
-                                    input.inputPath,
-                                    '--output',
-                                    input.outputPath,
-                                    '--metadata',
-                                    input.metadataPath,
-                                    '--ocr-mode',
-                                    '--options',
-                                    JSON.stringify(createOcrScanCleanupOptions(input.mode, input.dpi)),
-                                ],
-                                {
-                                    timeout: OCR_PREPROCESS_TIMEOUT_MS,
-                                    signal: input.signal,
-                                },
-                            );
-                            const info = await stat(input.outputPath);
-                            if (info.size > 0) {
-                                const metadata = decodeNativeScanCleanupOutputMetadataJson(await readFile(input.metadataPath, 'utf8'));
-                                return {
-                                    path: input.outputPath,
-                                    ...readOcrScanCleanupGeometry(metadata),
-                                };
-                            }
-                        } catch (error) {
-                            if (input.signal.aborted) {
-                                throw error;
-                            }
-                            const message = error instanceof Error ? error.message : String(error);
-                            input.log('warn', \`Native scan cleanup comparison failed; using raw page render: \${message}\`);
-                        }
-                        input.onDiagnostic?.({
-                            code: 'OCR_PREPROCESSING_FAILED',
-                            severity: 'warning',
-                            message: 'OCR preprocessing failed; using raw page render',
-                        });
-                        return {path: input.inputPath};
-                    }
-
-                    export async function prepareOcrPageRaster(input: {
-                        renderedPath: string;
-                        pageNumber: number;
-                        dpi: number;
-                        cleanupMode: TOcrScanCleanupMode | undefined;
-                        log: TWorkerLog;
-                        signal: AbortSignal;
-                    }): Promise<IOcrPageRaster<Uint8Array>> {
-                        if (input.cleanupMode === undefined) {
-                            return readOcrRasterFile(input.renderedPath);
-                        }
-                        const renderedSize = await readOcrRasterDimensions(input.renderedPath);
-                        const cleanedPath = \`\${input.renderedPath}-clean.pnm\`;
-                        const metadataPath = \`\${cleanedPath}.json\`;
-                        const pageNumber = requirePageNumber(input.pageNumber);
-                        let diagnostic: IOcrDiagnostic | undefined;
-                        try {
-                            const cleaned = await runNativeComparisonCleanup({
-                                inputPath: input.renderedPath,
-                                outputPath: cleanedPath,
-                                metadataPath,
-                                dpi: input.dpi,
-                                mode: input.cleanupMode,
-                                log: input.log,
-                                signal: input.signal,
-                                onDiagnostic: (reported) => {
-                                    diagnostic = {...reported, pageNumber};
-                                },
-                            });
-                            if (cleaned.path === input.renderedPath) {
-                                const rendered = await readOcrRasterFile(input.renderedPath);
-                                return {...rendered, ...(diagnostic ? {diagnostic} : {})};
-                            }
-                            const page = await readOcrRasterFile(cleaned.path);
-                            if (page.width !== renderedSize.width || page.height !== renderedSize.height) {
-                                const rendered = await readOcrRasterFile(input.renderedPath);
-                                return {
-                                    ...rendered,
-                                    diagnostic: createOcrPreprocessingGeometryDiagnostic(pageNumber, renderedSize, page),
-                                };
-                            }
-                            return {
-                                width: renderedSize.width,
-                                height: renderedSize.height,
-                                image: page.image,
-                                ...(cleaned.inverseTransform ? {preprocessInverse: ocrAffineFromMatrix(cleaned.inverseTransform.matrix)} : {}),
-                            };
-                        } finally {
-                            await Promise.all([cleanedPath, metadataPath].map((path) => rm(path, {force: true}))).catch(() => undefined);
-                        }
-                    }
-
-                    export async function prepareOcrPageRasterFile(input: {
-                        renderedPath: string;
-                        pageNumber: number;
-                        dpi: number;
-                        cleanupMode: TOcrScanCleanupMode | undefined;
-                        log: TWorkerLog;
-                        signal: AbortSignal;
-                    }): Promise<IOcrPageRaster<IOcrEngineImageFile>> {
-                        const renderedSize = await readOcrRasterDimensions(input.renderedPath);
-                        if (input.cleanupMode === undefined) {
-                            return {
-                                ...renderedSize,
-                                image: {kind: 'file', path: input.renderedPath, ...renderedSize},
-                            };
-                        }
-                        const cleanedPath = \`\${input.renderedPath}-clean.pnm\`;
-                        const metadataPath = \`\${cleanedPath}.json\`;
-                        const pageNumber = requirePageNumber(input.pageNumber);
-                        let diagnostic: IOcrDiagnostic | undefined;
-                        let keepCleanedPath = false;
-                        try {
-                            const cleaned = await runNativeComparisonCleanup({
-                                inputPath: input.renderedPath,
-                                outputPath: cleanedPath,
-                                metadataPath,
-                                dpi: input.dpi,
-                                mode: input.cleanupMode,
-                                log: input.log,
-                                signal: input.signal,
-                                onDiagnostic: (reported) => {
-                                    diagnostic = {...reported, pageNumber};
-                                },
-                            });
-                            if (cleaned.path === input.renderedPath) {
-                                return {
-                                    ...renderedSize,
-                                    image: {kind: 'file', path: input.renderedPath, ...renderedSize},
-                                    ...(diagnostic ? {diagnostic} : {}),
-                                };
-                            }
-                            const cleanedSize = await readOcrRasterDimensions(cleaned.path);
-                            if (cleanedSize.width !== renderedSize.width || cleanedSize.height !== renderedSize.height) {
-                                return {
-                                    ...renderedSize,
-                                    image: {kind: 'file', path: input.renderedPath, ...renderedSize},
-                                    diagnostic: createOcrPreprocessingGeometryDiagnostic(pageNumber, renderedSize, cleanedSize),
-                                };
-                            }
-                            keepCleanedPath = true;
-                            await rm(input.renderedPath, {force: true}).catch(() => undefined);
-                            return {
-                                ...renderedSize,
-                                image: {kind: 'file', path: cleaned.path, ...cleanedSize},
-                                ...(cleaned.inverseTransform ? {preprocessInverse: ocrAffineFromMatrix(cleaned.inverseTransform.matrix)} : {}),
-                            };
-                        } finally {
-                            const pathsToRemove = keepCleanedPath ? [metadataPath] : [cleanedPath, metadataPath];
-                            await Promise.all(pathsToRemove.map((path) => rm(path, {force: true}))).catch(() => undefined);
-                        }
-                    }
-                `,
-            }));
-        },
-    };
-}
-
-async function loadProductionRunner(nativeComparisonBinary) {
-    const bundlePath = join(
-        workDirectory,
-        nativeComparisonBinary ? 'ocr-quality-native-comparison-runner.mjs' : 'ocr-quality-production-runner.mjs',
-    );
+async function loadProductionRunner() {
+    const bundlePath = join(workDirectory, 'ocr-quality-production-runner.mjs');
     await build({
         bundle: true,
         stdin: {
@@ -389,7 +122,6 @@ async function loadProductionRunner(nativeComparisonBinary) {
             resolveDir: repositoryRoot,
             sourcefile: 'ocr-quality-production-runner.ts',
         },
-        plugins: nativeComparisonBinary ? [createNativeScanCleanupComparisonPlugin(nativeComparisonBinary)] : [],
         format: 'esm',
         outfile: bundlePath,
         platform: 'node',
@@ -399,11 +131,8 @@ async function loadProductionRunner(nativeComparisonBinary) {
     return import(`${pathToFileURL(bundlePath).href}?run=${Date.now()}`);
 }
 
-async function loadProductionPipeline(nativeComparisonBinary) {
-    const bundlePath = join(
-        workDirectory,
-        nativeComparisonBinary ? 'ocr-quality-native-comparison-pipeline.mjs' : 'ocr-quality-production-pipeline.mjs',
-    );
+async function loadProductionPipeline() {
+    const bundlePath = join(workDirectory, 'ocr-quality-production-pipeline.mjs');
     await build({
         bundle: true,
         stdin: {
@@ -419,7 +148,6 @@ async function loadProductionPipeline(nativeComparisonBinary) {
         // injects its own engine, and Electron's CommonJS entry cannot be
         // bundled into ESM.
         external: ['electron'],
-        plugins: nativeComparisonBinary ? [createNativeScanCleanupComparisonPlugin(nativeComparisonBinary)] : [],
         format: 'esm',
         outfile: bundlePath,
         platform: 'node',
@@ -489,7 +217,7 @@ async function loadPdfjsTextExtractor() {
 
 let pdfjsTextExtractor;
 
-async function runProductionOcrQualityDocument({pipeline, sourcePdfPath, pages, tempDirectory, scanCleanupBinary, pdfPageOpsBinary}) {
+async function runProductionOcrQualityDocument({pipeline, sourcePdfPath, pages, tempDirectory, pdfPageOpsBinary}) {
     await mkdir(tempDirectory, {recursive: true});
     return pipeline.runOcrJob({
         jobId: `ocr-quality-language-${Date.now()}`,
@@ -522,7 +250,6 @@ async function runProductionOcrQualityDocument({pipeline, sourcePdfPath, pages, 
             pdftotextBinary: pdftotext,
             qpdfBinary: qpdf,
             tempDir: tempDirectory,
-            ...(scanCleanupBinary ? {scanCleanupBinary} : {}),
             ...(pdfPageOpsBinary ? {pdfPageOpsBinary} : {}),
         },
         signal: new AbortController().signal,
@@ -1221,7 +948,7 @@ async function runDegradedLanguageBenchmark({fixture, productionRunner, pdfPageO
     };
 }
 
-async function runCleanLanguageBenchmark({productionRunner, scanCleanupBinary, pdfPageOpsBinary}) {
+async function runCleanLanguageBenchmark({productionRunner, pdfPageOpsBinary}) {
     const fixtureDirectory = join(workDirectory, 'ocr-language-quality');
     const fixture = await generateOcrLanguageQualityFixture({
         repositoryRoot,
@@ -1235,7 +962,7 @@ async function runCleanLanguageBenchmark({productionRunner, scanCleanupBinary, p
     if (sourceText.stdout.replace(/\f/gu, '').trim() !== '') {
         throw new Error('MLOCR-02 source PDF contains extractable text');
     }
-    const pipeline = await loadProductionPipeline(scanCleanupBinary);
+    const pipeline = await loadProductionPipeline();
     const cleanPages = fixture.manifest.pages.filter((page) => page.kind === 'language');
     // Keep every page on the frozen fixture. Reusing each result as the next
     // input makes later language jobs render an accumulating PDF.
@@ -1244,7 +971,6 @@ async function runCleanLanguageBenchmark({productionRunner, scanCleanupBinary, p
         sourcePdfPath,
         pages: cleanPages,
         tempDirectory: workerTempDirectory,
-        scanCleanupBinary,
         pdfPageOpsBinary,
     });
     if (!workerResult.success) {
@@ -1377,22 +1103,6 @@ function assertCleanLanguageReport(report) {
     process.stdout.write(`MLOCR-02 clean raster passed: ${report.languages.length} languages within baseline\n`);
 }
 
-async function resolveOptionalNativeScanCleanupComparison() {
-    const candidate = process.env.EVB_SCAN_CLEANUP_PATH;
-    if (!candidate) {
-        return {binary: undefined, error: undefined};
-    }
-    try {
-        await access(candidate, fsConstants.X_OK);
-        return {binary: candidate, error: undefined};
-    } catch (error) {
-        return {
-            binary: undefined,
-            error: `EVB_SCAN_CLEANUP_PATH is not executable (${candidate}): ${describeProbeError(error)}`,
-        };
-    }
-}
-
 function probeWasmScanCleanupArtifacts(scanCleanupEngineIdentity) {
     const missing = [];
     if (!existsSync(scanCleanupWasmPath) || !scanCleanupEngineIdentity) {
@@ -1482,16 +1192,13 @@ try {
         } else if (!GlobalFonts.registerFromPath(fontPath, 'EvbOcrCorpus')) {
             reportIncomplete([`OCR corpus font could not be registered: ${fontPath}`]);
         } else {
-            const {binary: scanCleanupBinary, error: scanCleanupBinaryError} = await resolveOptionalNativeScanCleanupComparison();
             const pdfPageOpsBinary = await resolveOptionalPdfPageOps();
-            if (scanCleanupBinaryError) {
-                reportIncomplete([scanCleanupBinaryError]);
-            } else if (!pdfPageOpsBinary) {
+            if (!pdfPageOpsBinary) {
                 reportIncomplete([`required OCR text-layer writer is unavailable: ${pdfPageOps}`]);
             } else {
-                const productionRunner = await loadProductionRunner(scanCleanupBinary);
-                const scanCleanupEngineIdentity = scanCleanupBinary ? null : await productionRunner.getScanCleanupEngineIdentity();
-                const missingWasmArtifacts = scanCleanupBinary ? [] : probeWasmScanCleanupArtifacts(scanCleanupEngineIdentity);
+                const productionRunner = await loadProductionRunner();
+                const scanCleanupEngineIdentity = await productionRunner.getScanCleanupEngineIdentity();
+                const missingWasmArtifacts = probeWasmScanCleanupArtifacts(scanCleanupEngineIdentity);
                 const recognize = productionRunner.createTesseractEngine({
                     loadEngine: async () => ({
                         factory: (await import(pathToFileURL(join(engineDirectory, 'evb-tesseract.mjs')).href)).default,
@@ -1515,8 +1222,8 @@ try {
                         recognitionPreset,
                         recognitionOptions,
                         tessdataDirectory,
-                        scanCleanupMode: scanCleanupBinary ? 'native-comparison' : 'wasm',
-                        ...(scanCleanupBinary ? {scanCleanupBinary} : {scanCleanupEngineIdentity}),
+                        scanCleanupMode: 'wasm',
+                        scanCleanupEngineIdentity,
                     })}\n`,
                 );
                 if (!recognitionOptions) {
@@ -1529,7 +1236,6 @@ try {
                     // Asserted after the other corpora so every report is printed.
                     const cleanLanguageReport = await runCleanLanguageBenchmark({
                         productionRunner,
-                        scanCleanupBinary,
                         pdfPageOpsBinary,
                     });
                     if (degradedOptIn) {

@@ -45,8 +45,7 @@ export interface IScanCleanupDetectionCacheDetectorPaths {
     pdftoppmBinaryPath?: string | undefined;
     pdfPageOpsBinaryPath?: string | undefined;
     rasterIdentity?: IScanCleanupRasterProducerIdentity | string | undefined;
-    scanCleanupBinaryPath?: string | undefined;
-    scanCleanupEngineIdentity?: IScanCleanupEngineIdentity | undefined;
+    scanCleanupEngineIdentity: IScanCleanupEngineIdentity;
 }
 
 export interface IScanCleanupDetectionRunResult {
@@ -399,17 +398,6 @@ export async function createScanCleanupDetectionCacheKey(
         detectorPaths.pdftoppmBinaryPath === undefined ||
         detectorPaths.pdftoppmBinaryPath === SCAN_CLEANUP_HOST_RASTER_SENTINEL;
     const sourceSha256 = await hashFile(sourcePdfPath);
-    let scanCleanupDetectorIdentity: unknown;
-    if (detectorPaths.scanCleanupEngineIdentity !== undefined) {
-        scanCleanupDetectorIdentity = detectorPaths.scanCleanupEngineIdentity;
-    } else {
-        if (detectorPaths.scanCleanupBinaryPath === undefined) {
-            throw new Error('Scan cleanup detection cache key requires scanCleanupEngineIdentity or scanCleanupBinaryPath');
-        }
-        const scanCleanupBinaryPath = await resolveAbsoluteToolPath(detectorPaths.scanCleanupBinaryPath);
-        const scanCleanupBinarySha256 = await hashNativeBinary(scanCleanupBinaryPath);
-        scanCleanupDetectorIdentity = {sha256: scanCleanupBinarySha256};
-    }
     let rasterDetectorIdentity: unknown;
     if (usesHostRaster) {
         const pdfPageOpsSha256 =
@@ -436,7 +424,7 @@ export async function createScanCleanupDetectionCacheKey(
         cacheFormatVersion: SCAN_CLEANUP_DETECTION_CACHE_FORMAT_VERSION,
         detectorIdentity: {
             ...((rasterDetectorIdentity as Record<string, unknown>) ?? {}),
-            scanCleanup: scanCleanupDetectorIdentity,
+            scanCleanup: detectorPaths.scanCleanupEngineIdentity,
         },
         detectionAlgorithmVersion: DETECTION_ALGORITHM_VERSION,
         detectionScope: DETECTION_SCOPE,

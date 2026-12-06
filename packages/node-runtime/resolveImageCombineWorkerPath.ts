@@ -11,5 +11,8 @@ export function resolveImageCombineWorkerPath(fileName: string): string {
             return unpacked;
         }
     }
+    if (basename(bundleDir) === 'node-runtime' && basename(archive) === 'packages') {
+        return join(archive, '..', 'dist-electron', fileName);
+    }
     return join(bundleDir, fileName);
 }

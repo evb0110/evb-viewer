@@ -79,17 +79,10 @@ describe('scan cleanup diagnostics manifest scope', () => {
         });
     });
 
-    it('constrains every manifest it builds to the root its sidecar argv names', () => {
+    it('constrains every manifest it builds to the root supplied to the WASM runner', () => {
         const scope = createScanCleanupDiagnosticsManifestScope(scopedRoot, buildRunnableNativeScanCleanupManifest);
-        const manifestPath = join(scopedRoot, 'manifest.json');
-
+        expect(scope.allowedPathRoot).toBe(scopedRoot);
         expect(() => scope.buildManifest(manifestInput(join(scopedRoot, 'input.png'), scopedRoot))).not.toThrow();
-        expect(scope.sidecarArgv(manifestPath)).toEqual(['--manifest', manifestPath, '--allowed-path-root', scopedRoot]);
-
-        // The argv root is the same value the manifest was judged against: a
-        // path this root rejects cannot reach a launch that claims this root.
-        const argvRoot = scope.sidecarArgv(manifestPath).at(-1);
-        expect(argvRoot).toBe(scope.allowedPathRoot);
         expect(() => scope.buildManifest(manifestInput(join(otherRoot, 'input.png'), scopedRoot))).toThrow(ScanCleanupContractError);
         expect(() => scope.buildManifest(manifestInput(join(scopedRoot, 'escape-link.png'), scopedRoot))).toThrow(ScanCleanupContractError);
         expect(() => scope.buildManifest(manifestInput(join(scopedRoot, 'input.png'), otherRoot))).toThrow(ScanCleanupContractError);
@@ -104,7 +97,6 @@ describe('scan cleanup diagnostics manifest scope', () => {
                 allowedPathRoot: otherRoot,
             }),
         ).toThrow(/must not carry its own allowed path root/u);
-        expect(() => scope.sidecarArgv('')).toThrow(/requires a manifest path/u);
         expect(() => createScanCleanupDiagnosticsManifestScope('', buildRunnableNativeScanCleanupManifest)).toThrow(
             /requires an allowed path root/u,
         );
