@@ -5,7 +5,8 @@ import {execFileSync} from 'node:child_process';
 import path from 'node:path';
 import process from 'node:process';
 import {fileURLToPath} from 'node:url';
-import {listRequiredElectronE2ELanes} from '../electron-e2e-lanes.mjs';
+import {isDeepStrictEqual} from 'node:util';
+import {expandElectronE2ELaneMatrix, listRequiredElectronE2ELanes} from '../electron-e2e-lanes.mjs';
 import {BROWSER_SPECS_PATTERN, LANDING_BROWSER_ENTRY_TEST, listBrowserSpecs} from '../lib/browser-integration-shards.mjs';
 
 const diffNameOnlyArguments = ['--no-renames', '--name-only', '--diff-filter=ACDMRT', '-z'];
@@ -313,13 +314,23 @@ function isUniqueSubset(values, allowed) {
  * @param {NonNullable<IClassifyOptions['lanes']>} availableLanes
  */
 function validateRequiredMatrices(jobs, lanes, browserSpecs, availableLanes) {
-    for (const {job, values, allowed} of [
-        {job: 'electron_e2e', values: lanes, allowed: availableLanes.map(({name}) => name)},
-        {job: 'browser_integration', values: browserSpecs, allowed: listBrowserSpecs()},
-    ]) {
-        if (!Array.isArray(values) || !isUniqueSubset(values, allowed) || Boolean(values.length) !== jobs.has(job)) {
-            throw new Error(`Invalid ${job} selection matrix`);
-        }
+    const laneNames = Array.isArray(lanes) ? [...new Set(lanes.map((entry) => entry?.lane))] : [];
+    if (
+        !isUniqueSubset(
+            laneNames,
+            availableLanes.map(({name}) => name),
+        ) ||
+        !isDeepStrictEqual(lanes, expandElectronE2ELaneMatrix(laneNames)) ||
+        Boolean(laneNames.length) !== jobs.has('electron_e2e')
+    ) {
+        throw new Error('Invalid electron_e2e selection matrix');
+    }
+    if (
+        !Array.isArray(browserSpecs) ||
+        !isUniqueSubset(browserSpecs, listBrowserSpecs()) ||
+        Boolean(browserSpecs.length) !== jobs.has('browser_integration')
+    ) {
+        throw new Error('Invalid browser_integration selection matrix');
     }
 }
 
@@ -786,7 +797,7 @@ export function selectLocalPrelandChecks(files, options = {}) {
         requiredHostGates.push({host: 'linux', gates: ['e2e-search']});
     }
 
-    validateRequiredMatrices(jobs, sortedElectronLanes, sortedBrowserSpecs, lanes);
+    validateRequiredMatrices(jobs, expandElectronE2ELaneMatrix(sortedElectronLanes), sortedBrowserSpecs, lanes);
 
     /** @type {string[]} */
     const commands = [];
@@ -1157,7 +1168,7 @@ export function runChangedAreaClassifier({argv = process.argv.slice(2), outputFi
         `selected=${JSON.stringify(selection.selected)}`,
         `docs_only=${JSON.stringify(docsOnly)}`,
         `verified_tree=${JSON.stringify(selection.verifiedTree)}`,
-        `lanes=${JSON.stringify(selection.lanes)}`,
+        `lanes=${JSON.stringify(expandElectronE2ELaneMatrix(selection.lanes))}`,
         `browser_specs=${JSON.stringify(selection.browser_specs)}`,
         `changed_electron_tests=${JSON.stringify(selection.changed_electron_tests)}`,
         `changed_browser_tests=${JSON.stringify(selection.changed_browser_tests)}`,

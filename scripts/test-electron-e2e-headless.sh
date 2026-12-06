@@ -23,9 +23,17 @@ if [ "${1:-}" = "--no-build" ]; then
     exit 1
   fi
   shift 2
-  test_command=(pnpm exec vitest run --project "$target_project" "$@")
+  test_command=(pnpm exec vitest run --project "$target_project")
+  if [ "${1:-}" = "--lane-shard" ]; then
+    shard_arguments="$(node scripts/electron-e2e-lanes.mjs --lane-shard "$target_project" "${2:-}")"
+    shift 2
+    while IFS= read -r argument; do
+      test_command+=("$argument")
+    done <<< "$shard_arguments"
+  fi
+  test_command+=("$@")
 else
-  echo "Usage: $0 --no-build <vitest-project> [vitest files, title filters, and arguments...]" >&2
+  echo "Usage: $0 --no-build <vitest-project> [--lane-shard <1|2>] [Vitest arguments...]" >&2
   exit 1
 fi
 

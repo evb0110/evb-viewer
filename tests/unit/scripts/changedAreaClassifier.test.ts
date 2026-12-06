@@ -68,6 +68,7 @@ interface IChangedAreaClassifierModule {
 
 interface IElectronLanesModule {
     listRequiredElectronE2ELanes: () => IElectronLane[];
+    expandElectronE2ELaneMatrix: (lanes: string[]) => {lane: string; shard: number}[];
 }
 
 function runGit(cwd: string, args: string[]) {
@@ -142,7 +143,9 @@ function runPushDiffBase(root: string, before: string, head: string, extraEnv: R
 const {ALL_GATED_JOBS, classifyChangedFiles, selectLocalPrelandChecks} = (await import(
     pathToFileURL(classifierPath).href
 )) as IChangedAreaClassifierModule;
-const {listRequiredElectronE2ELanes} = (await import(pathToFileURL(lanesModulePath).href)) as IElectronLanesModule;
+const {expandElectronE2ELaneMatrix, listRequiredElectronE2ELanes} = (await import(
+    pathToFileURL(lanesModulePath).href
+)) as IElectronLanesModule;
 const ALL_LANES = listRequiredElectronE2ELanes()
     .map((lane) => lane.name)
     .sort();
@@ -531,9 +534,10 @@ describe('changed-area classifier', () => {
                 {
                     if?: string;
                     needs?: string | string[];
+                    env?: Record<string, unknown>;
                     outputs?: Record<string, string>;
-                    strategy?: {matrix: {shard?: number[]}};
-                    steps: {name: string; run?: string; if?: string; env?: Record<string, unknown>}[];
+                    strategy?: {'fail-fast'?: boolean; matrix: {include?: string; shard?: number[]}};
+                    steps: {name: string; run?: string; if?: string; env?: Record<string, unknown>; with?: Record<string, unknown>}[];
                 }
             >;
         };
@@ -550,12 +554,83 @@ describe('changed-area classifier', () => {
                         selected: JSON.stringify(selection.selected),
                         docs_only: JSON.stringify(selection.docsOnly),
                         verified_tree: JSON.stringify(selection.verifiedTree),
-                        lanes: JSON.stringify(selection.lanes),
+                        lanes: JSON.stringify(expandElectronE2ELaneMatrix(selection.lanes)),
                         browser_specs: JSON.stringify(selection.browser_specs),
                     },
                 },
             };
         }
+
+        it('wires drawing and annotation shards into the existing Electron gate', () => {
+            const electron = jobs.electron_e2e!;
+            expect(jobs.changed_areas?.outputs?.lanes).toBe('${{ steps.classify.outputs.lanes }}');
+            expect(electron.strategy).toEqual({
+                'fail-fast': false,
+                matrix: {include: '${{ fromJSON(needs.changed_areas.outputs.lanes) }}'},
+            });
+            expect(electron.env).toMatchObject({LANE: '${{ matrix.lane }}', LANE_SHARD: '${{ matrix.shard }}'});
+            expect(electron.steps.find(({name}) => name === 'Electron E2E ${{ matrix.lane }}')?.run).toContain(
+                '--lane-shard "$LANE_SHARD"',
+            );
+            expect(electron.steps.find(({name}) => name === 'Upload Electron E2E artifacts')?.with?.['artifact-name']).toContain(
+                "format('-shard-{0}', matrix.shard)",
+            );
+            const laneMatrix = JSON.parse(makeNeeds(['app/app.vue']).changed_areas.outputs.lanes!);
+            expect(laneMatrix).toEqual(
+                ALL_LANES.flatMap((lane) =>
+                    (['e2e-annotations', 'e2e-drawing'].includes(lane) ? [1, 2] : [0]).map((shard) => ({lane, shard})),
+                ),
+            );
+            expect(laneMatrix).toHaveLength(9);
+        });
+
+        it.each([
+            {lane: 'e2e-annotations', changed: ['ocrJourney', 'unsavedWorkAnnotationRecovery']},
+            {lane: 'e2e-drawing', changed: ['annotationLifecycle', 'sharedPdfSplit']},
+        ])('burns in every changed $lane file once per pass on shard 1', ({lane, changed}) => {
+            const files = changed.map((test) => `tests/e2e/electron/${lane.slice('e2e-'.length)}/${test}.e2e.test.ts`);
+            const selection = classifyChangedFiles(files, {event: 'pull_request'});
+            const step = jobs.electron_e2e!.steps.find(({name}) => name.startsWith('Admission burn-in'))!;
+            expect(step.if).toContain('matrix.shard != 2');
+            expect(step.if).toContain('fromJSON(needs.changed_areas.outputs.changed_electron_tests)[matrix.lane] != null');
+            expect(selection.changed_electron_tests).toEqual({[lane]: files});
+            const root = mkdtempSync(join(tmpdir(), 'evb-electron-burn-in-'));
+            const calls = join(root, 'calls.log');
+            try {
+                mkdirSync(join(root, 'scripts'));
+                writeFileSync(
+                    join(root, 'scripts/test-electron-e2e-headless.sh'),
+                    [
+                        'printf "%s\\n" "$*" >> "$CALLS"',
+                        'if [ "${FAIL_BURN_IN:-0}" = 1 ]; then exit 1; fi',
+                        'last_arg="${@: -1}"',
+                        'printf \'{"numPassedTests": 1}\' > "${last_arg#--outputFile.json=}"',
+                    ].join('\n'),
+                );
+                const runBurnIn = (fail: boolean) =>
+                    spawnSync('bash', ['-e', '-c', step.run!], {
+                        encoding: 'utf8',
+                        cwd: root,
+                        env: {
+                            ...process.env,
+                            CALLS: calls,
+                            CHANGED_TESTS_JSON: JSON.stringify(selection.changed_electron_tests),
+                            FAIL_BURN_IN: fail ? '1' : '0',
+                            LANE: lane,
+                            RUNNER_TEMP: root,
+                        },
+                    });
+                const result = runBurnIn(false);
+                expect(result.status, result.stderr).toBe(0);
+                const expected = `--no-build ${lane} ${files.join(' ')} --reporter verbose --reporter json --outputFile.json=${root}/electron-burn-in.json`;
+                expect(readFileSync(calls, 'utf8').trim().split('\n')).toEqual(Array(4).fill(expected));
+                unlinkSync(calls);
+                expect(runBurnIn(true).status).toBe(1);
+                expect(readFileSync(calls, 'utf8').trim()).toBe(expected);
+            } finally {
+                removeTemporaryDirectorySync(root);
+            }
+        });
 
         function runGate(needs: ReturnType<typeof makeNeeds>, event = 'pull_request') {
             const [, script, flag] = gateStep.run!.split(' ');
@@ -649,6 +724,9 @@ describe('changed-area classifier', () => {
             {key: 'lanes', value: '[]'},
             {key: 'lanes', value: '["e2e-missing"]'},
             {key: 'lanes', value: '["e2e-save","e2e-save"]'},
+            {key: 'lanes', value: '[{"lane":"e2e-drawing","shard":1}]'},
+            {key: 'lanes', value: '[{"lane":"e2e-drawing","shard":1},{"lane":"e2e-drawing","shard":1}]'},
+            {key: 'lanes', value: '[{"lane":"e2e-save","shard":2}]'},
             {key: 'browser_specs', value: undefined},
             {key: 'browser_specs', value: '[]'},
             {key: 'browser_specs', value: '["tests/integration/browser/missing.test.ts"]'},
@@ -717,7 +795,7 @@ describe('changed-area classifier', () => {
                 `selected=${JSON.stringify(BROWSER_AND_ELECTRON_JOBS)}`,
                 'docs_only=false',
                 'verified_tree=false',
-                'lanes=["e2e-smoke"]',
+                'lanes=[{"lane":"e2e-smoke","shard":0}]',
                 `browser_specs=${JSON.stringify(ALL_BROWSER_SPECS)}`,
                 `changed_electron_tests=${JSON.stringify({'e2e-smoke': [ELECTRON_TEST]})}`,
                 `changed_browser_tests=${JSON.stringify([BROWSER_TEST])}`,
