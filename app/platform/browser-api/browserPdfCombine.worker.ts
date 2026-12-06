@@ -19,7 +19,6 @@ import {
     buildBrowserByteLimitError,
 } from '@app/platform/browser-api/browserPlatformHelpers';
 import {
-    readPdfImageCombineMemorySample,
     tryCombineImageInputsWithWasm,
     type ITryCombineImageInputsWasmOptions,
 } from '@app/platform/browser-api/tryCombineImageInputsWithWasm';
@@ -280,14 +279,7 @@ self.addEventListener('message', async (event: MessageEvent<unknown>) => {
         return;
     }
     const postResponse = (response: TBrowserPdfCombineWorkerResponse, transfer: Transferable[] = [], engineSha256?: string) => {
-        const bytes = readPdfImageCombineMemorySample();
-        const files = readImageCombineHostMemorySample();
-        const memory = {
-            scope: bytes.scope,
-            generation: bytes.generation + files.generation,
-            peakLinearBytes: bytes.peakLinearBytes + files.peakLinearBytes,
-            retainedLinearBytes: bytes.retainedLinearBytes + files.retainedLinearBytes,
-        };
+        const memory = readImageCombineHostMemorySample();
         self.postMessage({...response, memory, ...(engineSha256 ? {engineSha256} : {})}, transfer);
     };
     const request = parseBrowserPdfCombineWorkerRequest(event.data);

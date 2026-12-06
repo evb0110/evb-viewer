@@ -23,15 +23,14 @@ import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
 const MiB = 1024 * 1024;
 const FOUR_GIB = 4 * 1024 * MiB;
 const HOST_WASM_PATH = join(process.cwd(), 'public/wasm/evb-pdf-image-combine-host.wasm');
-const ZERO_IMPORT_WASM_PATH = join(process.cwd(), 'public/wasm/evb-pdf-image-combine.wasm');
+// A valid module without the combiner's ABI, such as a stale or foreign file served at its path.
+const FOREIGN_WASM = Uint8Array.of(0, 0x61, 0x73, 0x6d, 1, 0, 0, 0);
 
 let hostWasm: Uint8Array<ArrayBuffer>;
-let zeroImportWasm: Uint8Array<ArrayBuffer>;
 let workDir: string;
 
 beforeAll(() => {
     hostWasm = new Uint8Array(readFileSync(HOST_WASM_PATH));
-    zeroImportWasm = new Uint8Array(readFileSync(ZERO_IMPORT_WASM_PATH));
     workDir = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), 'evb-host-combine-'));
 });
 
@@ -275,7 +274,7 @@ interface IWorkerReply {
     total?: number;
 }
 
-type TWorkerOptions = {hostWasm?: 'shipped' | 'missing' | 'zero-import'; store?: 'sync' | 'no-sync' | 'none'; fileReader?: boolean};
+type TWorkerOptions = {hostWasm?: 'shipped' | 'missing' | 'foreign'; store?: 'sync' | 'no-sync' | 'none'; fileReader?: boolean};
 
 /**
  * The combine worker in this thread: its engines come from public/wasm, Blobs read through `FileReaderSync`,
@@ -300,15 +299,7 @@ async function startCombineWorker(options: TWorkerOptions = {}) {
         const name = String(url).split('/').at(-1)!.split('?')[0];
         const host = options.hostWasm ?? 'shipped';
         const bytes =
-            name === 'evb-pdf-image-combine-host.wasm'
-                ? host === 'missing'
-                    ? null
-                    : host === 'zero-import'
-                      ? zeroImportWasm
-                      : hostWasm
-                : name === 'evb-pdf-image-combine.wasm'
-                  ? zeroImportWasm
-                  : null;
+            name === 'evb-pdf-image-combine-host.wasm' ? (host === 'missing' ? null : host === 'foreign' ? FOREIGN_WASM : hostWasm) : null;
         return bytes === null
             ? new Response('Not found', {status: 404})
             : new Response(bytes.slice(), {headers: {'content-type': 'application/wasm'}});
@@ -350,7 +341,10 @@ describe('browser file-backed image combine on the shipped host engine', () => {
                 .map(({module: name, name: field, kind}) => `${name}.${field}:${kind}`)
                 .sort(),
         ).toEqual(PDF_IMAGE_COMBINE_HOST_IMPORT_NAMES.map((name) => `evb_host.${name}:function`));
-        expect(WebAssembly.Module.imports(new WebAssembly.Module(zeroImportWasm))).toEqual([]);
+        // The same module carries the in-memory entry the combine of small and store-less jobs runs.
+        expect(WebAssembly.Module.exports(module).map(({name}) => name)).toEqual(
+            expect.arrayContaining(['evb_pdf_image_combine_build_pdf', 'evb_pdf_image_combine_build_pdf_host']),
+        );
         // The browser's copy is the build desktop packages.
         const desktopCopy = join(process.cwd(), 'resources/wasm/evb-pdf-image-combine-host.wasm');
         expect(sha256(readFileSync(desktopCopy))).toBe(sha256(hostWasm));
@@ -508,9 +502,27 @@ describe('browser file-backed image combine on the shipped host engine', () => {
         ['without an origin private file system', {store: 'none'}, 'This browser has no origin private file system'],
         ['without synchronous store access', {store: 'no-sync'}, 'This browser cannot write store files synchronously'],
         ['without a synchronous file reader', {fileReader: false}, 'This browser cannot read files synchronously in a worker'],
-        ['when the host engine is not served', {hostWasm: 'missing'}, 'The file-backed image combine engine could not be loaded'],
-        ['when the served engine is not the host ABI', {hostWasm: 'zero-import'}, 'does not match this version of the app'],
-    ] as const)('answers unavailable %s, and the in-memory combine still runs', async (_label, options: TWorkerOptions, reason) => {
+    ] as const)(
+        'answers unavailable %s, and the in-memory combine runs on the same engine',
+        async (_label, options: TWorkerOptions, reason) => {
+            const png = createPng(32, 32, '#808080');
+            const {run} = await startCombineWorker(options);
+
+            const {reply} = await run('combineImageFiles', {inputs: [fileInput('page.png', png)], output: 'scratch/unavailable.pdf'});
+            expect(reply).toMatchObject({ok: true, data: {status: 'unavailable'}});
+            expect((reply.data as {reason: string}).reason).toContain(reason);
+
+            const fallback = await run('combinePdfs', {inputs: [{fileName: 'page.png', data: png}]});
+            expect(fallback.reply.ok).toBe(true);
+            expect(fallback.reply.engineSha256).toBe(sha256(hostWasm));
+            expect((await PDFDocument.load(fallback.reply.data as Uint8Array)).getPageCount()).toBe(1);
+        },
+    );
+
+    it.each([
+        ['when the engine is not served', {hostWasm: 'missing'}, 'The file-backed image combine engine could not be loaded'],
+        ['when the served engine is not the combiner ABI', {hostWasm: 'foreign'}, 'does not match this version of the app'],
+    ] as const)('answers unavailable %s, and the in-memory combine is unavailable too', async (_label, options: TWorkerOptions, reason) => {
         const png = createPng(32, 32, '#808080');
         const {run} = await startCombineWorker(options);
 
@@ -519,9 +531,7 @@ describe('browser file-backed image combine on the shipped host engine', () => {
         expect((reply.data as {reason: string}).reason).toContain(reason);
 
         const fallback = await run('combinePdfs', {inputs: [{fileName: 'page.png', data: png}]});
-        expect(fallback.reply.ok).toBe(true);
-        expect(fallback.reply.engineSha256).toBe(sha256(zeroImportWasm));
-        expect((await PDFDocument.load(fallback.reply.data as Uint8Array)).getPageCount()).toBe(1);
+        expect(fallback.reply).toMatchObject({ok: false, error: 'ERR_BROWSER_PDF_COMBINE_WASM_UNAVAILABLE'});
     });
 
     it('refuses requests that name an unsupported image or an unsafe store path before running', async () => {

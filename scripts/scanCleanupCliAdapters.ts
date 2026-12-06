@@ -20,6 +20,8 @@ import {NATIVE_SCAN_CLEANUP_ENVELOPE_SCHEMA} from '@contracts/scan-cleanup/nativ
 import type {IScanCleanupDetectionResult} from '@contracts/scan-cleanup/electronApiScanCleanup';
 import {admitNativeWasmTool, type INativeWasmStandardExports} from '@contracts/admitNativeWasmTool';
 import {getCheckedWasmMemoryView} from '@contracts/getCheckedWasmMemoryView';
+import {PDF_IMAGE_COMBINE_HOST_ABI_VERSION, PDF_IMAGE_COMBINE_HOST_WASM_FILE_NAME} from '@contracts/pdfImageCombineHostAbi';
+import {createImageCombineHostBinder} from '@contracts/pdfImageCombineHostImports';
 import {createScanCleanupRenderers} from '@evb/scan-cleanup/adapters/createScanCleanupRenderers';
 import {parseScanCleanupCompactManifest} from '@evb/scan-cleanup/core/compactManifest';
 import {SCAN_CLEANUP_MAX_BILEVEL_PIXELS, SCAN_CLEANUP_MAX_DIMENSION_PX} from '@evb/scan-cleanup/core/policy/effectiveOptions';
@@ -172,7 +174,13 @@ interface ICliPdfCombineWasmInput {
     data: Uint8Array;
 }
 
-const CLI_PDF_COMBINE_WASM_PATH = join(dirname(fileURLToPath(import.meta.url)), '..', 'public', 'wasm', 'evb-pdf-image-combine.wasm');
+const CLI_PDF_COMBINE_WASM_PATH = join(
+    dirname(fileURLToPath(import.meta.url)),
+    '..',
+    'public',
+    'wasm',
+    PDF_IMAGE_COMBINE_HOST_WASM_FILE_NAME,
+);
 const CLI_PDF_COMBINE_WASM_REQUEST_MAGIC = 'EPIC';
 const CLI_PDF_COMBINE_WASM_VERSION_PAGE_SPECS = 4;
 const CLI_PDF_COMBINE_WASM_PAGE_KIND_CODES: Record<TCliPdfCombineWasmPageKind, number> = {
@@ -237,9 +245,14 @@ async function loadCliPdfCombineWasm() {
         (async () => {
             try {
                 const bytes = await readFile(CLI_PDF_COMBINE_WASM_PATH);
-                const instantiated = await WebAssembly.instantiate(bytes);
+                // The in-memory entry calls no host import; with no call bound, each would answer `invalid-request`.
+                const instantiated = await WebAssembly.instantiate(bytes, createImageCombineHostBinder().imports);
                 const exports = instantiated instanceof WebAssembly.Instance ? instantiated.exports : instantiated.instance.exports;
-                const admitted = admitNativeWasmTool(exports, {prefix: 'evb_pdf_image_combine', runExport: 'build_pdf'});
+                const admitted = admitNativeWasmTool(exports, {
+                    prefix: 'evb_pdf_image_combine',
+                    runExport: 'build_pdf',
+                    abiVersion: {export: 'evb_pdf_image_combine_host_abi_version', version: PDF_IMAGE_COMBINE_HOST_ABI_VERSION},
+                });
                 return admitted.ok ? admitted.tool : null;
             } catch {
                 return null;

@@ -1,5 +1,4 @@
 import {type TObserveWasmIdentity} from '@app/platform/browser/wasmEngineIdentity';
-import {PDF_IMAGE_COMBINE_WASM_PATH} from '@app/platform/browser/browserToolWasmPaths';
 import {getErrorMessage} from '@app/utils/error';
 import type {
     IBrowserPdfCombineInput,
@@ -10,9 +9,8 @@ import type {
 } from '@contracts/browserPdfCombineWorker';
 import {getBrowserFileExtension} from '@app/platform/browser-api/browserPlatformHelpers';
 import {BrowserLogger} from '@app/utils/browserLogger';
-import {createNativeWasmToolLoader} from '@app/platform/browser/nativeWasmTool';
+import {callImageCombineInMemory, loadImageCombineHostWasm} from '@app/platform/browser-api/browserPdfImageCombineHost';
 import type {INativeErrorEnvelope} from '@contracts/nativeErrors';
-import type {IWasmLinearMemorySample} from '@contracts/wasmLinearMemory';
 import {PDF_COMBINE_OUTPUT_POLICY} from '@contracts/pdfCombineOutputPolicy';
 import {BROWSER_PDF_COMBINE_MAX_IMAGE_PIXELS, BROWSER_PDF_COMBINE_MAX_REQUEST_BYTES} from '@contracts/browserPdfCombineWorker';
 import {createBrowserPdfCombineOutputErrorEnvelope} from '@app/platform/browser-api/browserPdfCombineLimits';
@@ -44,26 +42,6 @@ const WASM_PREPROCESSABLE_IMAGE_EXTENSIONS = new Set(['.pgm', '.ppm']);
 const WASM_LAYER_IMAGE_EXTENSIONS = new Set(['.jpeg', '.jpg', '.pgm', '.png', '.ppm']);
 const WASM_MASK_EXTENSIONS = new Set(['.pbm']);
 const WASM_GRAY_RENDER_EXTENSIONS = new Set(['.pgm']);
-
-const BROWSER_PDF_COMBINE_MAX_OUTPUT_BYTES = 0xffff_ffff;
-
-const imageCombineWasm = createNativeWasmToolLoader({
-    path: PDF_IMAGE_COMBINE_WASM_PATH,
-    prefix: 'evb_pdf_image_combine',
-    runExport: 'build_pdf',
-    label: 'browser image combine',
-    maxRequestBytes: BROWSER_PDF_COMBINE_MAX_REQUEST_BYTES,
-    maxOutputBytes: BROWSER_PDF_COMBINE_MAX_OUTPUT_BYTES,
-    trapErrorCode: 'too-large',
-});
-
-let memoryObservation = imageCombineWasm.beginRequest();
-
-export function readPdfImageCombineMemorySample(): IWasmLinearMemorySample {
-    const sample = imageCombineWasm.readMemorySample(memoryObservation, 'image-combine');
-    memoryObservation = imageCombineWasm.beginRequest();
-    return sample;
-}
 
 export interface ITryCombineImageInputsWasmOptions extends IBrowserPdfCombineWasmImagePreprocessing {
     /**
@@ -533,7 +511,7 @@ export async function tryCombineImageInputsWithWasm(
         return createWasmRequestTooLargeOutcome();
     }
 
-    const tool = await imageCombineWasm.load().catch(() => null);
+    const tool = await loadImageCombineHostWasm().catch(() => null);
     throwIfAborted(signal);
     if (!tool) {
         return {status: 'unavailable'};
@@ -556,7 +534,7 @@ export async function tryCombineImageInputsWithWasm(
         return createWasmRequestTooLargeOutcome();
     }
 
-    const called = imageCombineWasm.callLoaded(tool, request, undefined, memoryObservation);
+    const called = callImageCombineInMemory(tool, request);
     if (called.status === 'succeeded') {
         return {
             status: 'success',

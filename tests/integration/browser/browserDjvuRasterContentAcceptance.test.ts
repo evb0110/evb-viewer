@@ -108,10 +108,10 @@ beforeAll(async () => {
             },
         ],
         [
-            browserWasmPath('evb-pdf-image-combine.wasm'),
+            browserWasmPath('evb-pdf-image-combine-host.wasm'),
             {
                 type: 'application/wasm',
-                bytes: await readFile(resolve(process.cwd(), 'public/wasm/evb-pdf-image-combine.wasm')),
+                bytes: await readFile(resolve(process.cwd(), 'public/wasm/evb-pdf-image-combine-host.wasm')),
             },
         ],
     ]);

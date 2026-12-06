@@ -23,8 +23,7 @@ import {
     resolveBrowserPageLanes,
     startBrowserWorkerAdmissionDeadline,
 } from '@app/platform/browser-api/browserWorkerClient';
-import {PDF_IMAGE_COMBINE_WASM_PATH} from '@app/platform/browser/browserToolWasmPaths';
-import {PDF_IMAGE_COMBINE_HOST_WASM_PATH} from '@app/platform/browser-api/browserPdfImageCombineHost';
+import {PDF_IMAGE_COMBINE_HOST_WASM_PATH} from '@app/platform/browser/browserToolWasmPaths';
 import {
     BROWSER_WEIGHTED_LANE_UNIT_BYTES,
     BrowserWorkerLaneMemory,
@@ -182,7 +181,7 @@ function createBrowserPdfCombineWorkerClient() {
     });
     const client: BrowserWorkerClient<IPendingBrowserPdfCombineRequest> = new BrowserWorkerClient<IPendingBrowserPdfCombineRequest>({
         idleTtlMs: BROWSER_PDF_COMBINE_WORKER_IDLE_TTL_MS,
-        preloadWasmPaths: () => [PDF_IMAGE_COMBINE_WASM_PATH, PDF_IMAGE_COMBINE_HOST_WASM_PATH],
+        preloadWasmPaths: () => [PDF_IMAGE_COMBINE_HOST_WASM_PATH],
         createWorker: () => {
             try {
                 return new Worker(new URL('./browserPdfCombine.worker.ts', import.meta.url), {type: 'module'});

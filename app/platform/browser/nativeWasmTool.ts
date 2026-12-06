@@ -19,6 +19,7 @@ import {
     isWasmRuntimeError,
     readNativeWasmTool,
     type ICallNativeWasmToolOptions,
+    type INativeWasmCallLimits,
     type INativeWasmTool,
     type INativeWasmToolAbi,
     type TNativeWasmCallResult,
@@ -33,6 +34,11 @@ export {
     type INativeWasmTool,
     type TNativeWasmCallResult,
 } from '@wasm-runtime/nativeWasmTool';
+
+/** Another request entry point of the same module: its own run export under the shared allocation and result slots. */
+export interface INativeWasmToolEntry extends INativeWasmCallLimits {
+    runExport: string;
+}
 
 export interface INativeWasmToolDescriptor extends INativeWasmToolAbi {
     /** Public path of the module, such as `/wasm/evb-scan-cleanup.wasm`. */
@@ -50,6 +56,13 @@ export interface INativeWasmToolDescriptor extends INativeWasmToolAbi {
      * imports are the threads host's, not `imports`.
      */
     threads?: INativeWasmThreadsDescriptor;
+    /** Further entry points `callLoaded` runs by name on the same instance. */
+    entries?: Readonly<Record<string, INativeWasmToolEntry>>;
+}
+
+export interface ICallLoadedNativeWasmToolOptions extends ICallNativeWasmToolOptions {
+    /** Runs this named entry of the descriptor instead of `runExport`. */
+    entry?: string;
 }
 
 /** One request's view of a loader across its calls: the highest linear memory seen and its local telemetry. */
@@ -88,6 +101,8 @@ export function createNativeWasmToolLoader(descriptor: INativeWasmToolDescriptor
     const threaded = descriptor.threads === undefined ? null : createNativeWasmThreadedInstances(descriptor, descriptor.threads);
     /** Instances this loader bound; zero until the first. */
     let generation = 0;
+    /** Each instance's entry runs, read when it is admitted. */
+    const entryRuns = new WeakMap<INativeWasmTool, ReadonlyMap<string, INativeWasmTool['run']>>();
 
     async function instantiate(telemetry: WasmJobCollector | null): Promise<TLoadedTool> {
         if (typeof WebAssembly === 'undefined' || typeof fetch !== 'function') {
@@ -115,9 +130,19 @@ export function createNativeWasmToolLoader(descriptor: INativeWasmToolDescriptor
         if (!tool) {
             throw new Error(`The ${descriptor.label} does not match this version of the app`);
         }
+        const runs = new Map<string, INativeWasmTool['run']>();
+        for (const [name, entry] of Object.entries(descriptor.entries ?? {})) {
+            const run = readNativeWasmTool(instance.exports, {...descriptor, runExport: entry.runExport})?.run;
+            if (!run) {
+                throw new Error(`The ${entry.label} does not match this version of the app`);
+            }
+            runs.set(name, run);
+        }
         memory = tool.memory;
         generation += 1;
-        return {...tool, digest: 'module' in instantiated ? readWasmModuleDigest(instantiated.module) : undefined};
+        const loadedTool = {...tool, digest: 'module' in instantiated ? readWasmModuleDigest(instantiated.module) : undefined};
+        entryRuns.set(loadedTool, runs);
+        return loadedTool;
     }
 
     /**
@@ -187,12 +212,24 @@ export function createNativeWasmToolLoader(descriptor: INativeWasmToolDescriptor
     function callLoaded(
         tool: INativeWasmTool,
         request: Uint8Array,
-        options?: ICallNativeWasmToolOptions,
+        options?: ICallLoadedNativeWasmToolOptions,
         observer?: INativeWasmRequestObserver,
     ): TNativeWasmCallResult {
+        let target = tool;
+        let limits: INativeWasmCallLimits = descriptor;
+        if (options?.entry !== undefined) {
+            const entry = descriptor.entries?.[options.entry];
+            const run = entryRuns.get(tool)?.get(options.entry);
+            if (!entry || !run) {
+                return failure('invalid-request', `The ${descriptor.label} has no entry ${options.entry}`);
+            }
+            // The instance stays `tool`: a trap or high-water release below drops it whichever entry ran.
+            target = {...tool, run};
+            limits = entry;
+        }
         observeCapacity(observer, tool);
         try {
-            const result = callNativeWasmTool(tool, descriptor, request, options);
+            const result = callNativeWasmTool(target, limits, request, options);
             observeCapacity(observer, tool);
             // The call has ended; whoever still holds the instance finishes on it.
             // A threaded instance is kept past the high-water mark: its memory
@@ -216,8 +253,8 @@ export function createNativeWasmToolLoader(descriptor: INativeWasmToolDescriptor
                 return failure(
                     trapCode,
                     trapCode === 'too-large'
-                        ? `The ${descriptor.label} ran out of memory: ${getErrorMessage(error)}`
-                        : `The ${descriptor.label} failed: ${getErrorMessage(error)}`,
+                        ? `The ${limits.label} ran out of memory: ${getErrorMessage(error)}`
+                        : `The ${limits.label} failed: ${getErrorMessage(error)}`,
                 );
             }
             releaseIfAboveHighWater(tool);
@@ -225,7 +262,7 @@ export function createNativeWasmToolLoader(descriptor: INativeWasmToolDescriptor
                 throw error;
             }
             discard(tool);
-            return failure('invalid-request', `The ${descriptor.label} failed: ${getErrorMessage(error)}`);
+            return failure('invalid-request', `The ${limits.label} failed: ${getErrorMessage(error)}`);
         }
     }
 

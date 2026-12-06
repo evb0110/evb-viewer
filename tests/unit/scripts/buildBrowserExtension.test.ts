@@ -70,8 +70,8 @@ describe('build-browser-extension', () => {
 
     it('rejects missing or ABI-incompatible WASM in the unpacked extension', async () => {
         const root = await createTemporaryRoot();
-        const relativePath = `wasm/by-content/${currentId}/evb-pdf-image-combine.wasm`;
-        const members = [{key: relativePath, sourcePath: 'public/wasm/evb-pdf-image-combine.wasm', sha256: currentId}];
+        const relativePath = `wasm/by-content/${currentId}/evb-raster-io.wasm`;
+        const members = [{key: relativePath, sourcePath: 'public/wasm/evb-raster-io.wasm', sha256: currentId}];
         expect(() => assertPackagedWasmAbi(root, members)).toThrow(`Chrome extension asset ${relativePath}: expected a readable file`);
 
         await mkdir(path.dirname(path.join(root, relativePath)), {recursive: true});
