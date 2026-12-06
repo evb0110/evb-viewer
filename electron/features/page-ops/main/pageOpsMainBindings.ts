@@ -5,7 +5,7 @@ import {basename, extname} from 'path';
 import type {ICropMargins, TRequestId} from '@contracts/shared';
 import {parseDocumentRef} from '@contracts/documentRef';
 import type {TDocumentRevisionToken} from '@contracts/documentRevision';
-import {normalizeCropMargins, normalizeNonEmptyStringPaths, parseRequestId} from '@contracts/shared';
+import {normalizeNonEmptyStringPaths, parseRequestId} from '@contracts/shared';
 import type {TOpenBatchProgressOperation, TOpenDocumentDirectBatchProgress} from '@contracts/electronApiDocuments';
 import {DOCUMENT_OPEN_PLATFORM_FEATURE} from '@contracts/documentsPlatformFeature';
 import type {
@@ -793,7 +793,6 @@ async function handlePageOpsCrop(
     const normalizedWorkingCopyPath = await resolveWorkingCopyPath(workingCopyPath, context.senderId);
     const expectedTotalPages = validateExpectedTotalPages(totalPages);
     const expectedDocumentRevisionToken = normalizeExpectedDocumentRevisionToken(options);
-    const normalizedMargins = normalizeCropMargins(margins);
 
     const mutation = await enqueuePageMutation(context, normalizedWorkingCopyPath, (operation) =>
         runPageMutation({
@@ -809,7 +808,7 @@ async function handlePageOpsCrop(
             mutate: async (_source, target, pageCount) => {
                 const ranges = validatePageOpsSelection(pages, pageCount, 'cropPages');
                 for (const batch of iteratePageRangeBatches(ranges, PAGE_MUTATION_BATCH_SIZE)) {
-                    await cropPages(target, batch, normalizedMargins, context.senderId, operation.signal);
+                    await cropPages(target, batch, margins, context.senderId, operation.signal);
                 }
                 return {
                     value: undefined,
