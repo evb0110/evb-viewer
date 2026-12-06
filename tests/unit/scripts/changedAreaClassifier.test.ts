@@ -15,6 +15,7 @@ interface IChangedAreaSelection {
     browser_specs: string[];
     changed_electron_tests: Record<string, string[]>;
     changed_browser_tests: string[];
+    docsOnly: boolean;
     lanes: string[];
     rust_crates: string[];
     rust_catastrophe: boolean;
@@ -167,6 +168,39 @@ const ELECTRON_TEST = 'tests/e2e/electron/smoke/newDocument.e2e.test.ts';
 const BROWSER_TEST = 'tests/integration/browser/documentLifecycle.test.ts';
 
 describe('changed-area classifier', () => {
+    it.each([false, true])('uses only lint and policy for documentation PRs with fastGateOnly=%s', (fastGateOnly) => {
+        const files = ['README.md', 'docs/architecture.md'];
+        const options = {event: 'pull_request', fastGateOnly};
+        expect(classifyChangedFiles(files, options)).toMatchObject({
+            selected: ['publication_policy', 'lint'],
+            docsOnly: true,
+            browser_specs: [],
+            lanes: [],
+        });
+        for (const extraFile of ['.github/workflows/ci-nightly.yml', '.husky/pre-commit', 'app/app.vue']) {
+            expect(classifyChangedFiles([...files, extraFile], options)).toMatchObject({
+                docsOnly: false,
+                selected: expect.arrayContaining(['unit', 'build_wasm']),
+            });
+        }
+        expect(selectLocalPrelandChecks(files)).toMatchObject({unit_projects: [], needs_wasm: false});
+    });
+
+    it('runs lint and unit for the lint plugin and desktop gates for the desktop WASM manifest', () => {
+        const lintPlugin = 'oxlint-plugin-invariants.mjs';
+        const desktopManifest = 'scripts/desktopWasmManifest.mjs';
+        const options = {event: 'pull_request'};
+        expect(classifyChangedFiles([lintPlugin], options)).toMatchObject({selected: BASE_JOBS, lanes: [], browser_specs: []});
+        expect(selectLocalPrelandChecks([lintPlugin]).unit_projects).toEqual(['unit-scripts', 'unit-policy']);
+        expect(classifyChangedFiles([desktopManifest], options)).toMatchObject({
+            selected: [...BASE_JOBS, 'strict_build', 'native_pdf_integration', 'windows_atomic_pdf_replacement', 'electron_e2e'],
+            lanes: ALL_LANES,
+            browser_specs: [],
+        });
+        expect(selectLocalPrelandChecks([desktopManifest]).unit_projects).toEqual(['unit-electron', 'unit-scripts', 'integration-wasm']);
+        expect(classifyChangedFiles([lintPlugin, desktopManifest, 'unknown/new-file.txt'], options).selected).toEqual(ALL_JOBS);
+    });
+
     it('selects browser integration and all Electron lanes for app changes', () => {
         const selection = classifyChangedFiles(['app/app.vue'], {event: 'pull_request'});
         expect(selection.selected).toEqual(BROWSER_AND_ELECTRON_JOBS);
@@ -485,6 +519,7 @@ describe('changed-area classifier', () => {
                     result: 'success',
                     outputs: {
                         selected: JSON.stringify(selection.selected),
+                        docs_only: JSON.stringify(selection.docsOnly),
                         verified_tree: JSON.stringify(selection.verifiedTree),
                         lanes: JSON.stringify(selection.lanes),
                         browser_specs: JSON.stringify(selection.browser_specs),
@@ -512,12 +547,24 @@ describe('changed-area classifier', () => {
 
         it.each([
             {event: 'pull_request', files: [OPTIMIZE_PREVIEW]},
+            {event: 'pull_request', files: ['README.md']},
+            {event: 'push', files: ['docs/testing.md']},
             {event: 'push', files: [], verifiedTree: true},
             {event: 'push', files: ['native/pdf-search/src/lib.rs'], verifiedTree: true},
             {event: 'workflow_dispatch', files: []},
         ])('allows selected successes and applicable skips for $event', ({event, files, verifiedTree}) => {
             const result = runGate(makeNeeds(files, event, verifiedTree), event);
             expect(result.status, result.stderr).toBe(0);
+        });
+
+        it('requires the documentation-only decision before accepting a lint-only selection', () => {
+            const needs = makeNeeds(['README.md']);
+            needs.changed_areas.outputs.docs_only = 'false';
+            expect(runGate(needs).stderr).toContain('Incomplete changed-area job selection');
+
+            const mixedNeeds = makeNeeds(['app/app.vue']);
+            mixedNeeds.changed_areas.outputs.docs_only = 'true';
+            expect(runGate(mixedNeeds).stderr).toContain('Incomplete changed-area job selection');
         });
 
         it('only bypasses the draft aggregate when the classifier was cancelled', () => {
@@ -624,6 +671,7 @@ describe('changed-area classifier', () => {
             expect(classification.changed_browser_tests).toEqual([BROWSER_TEST]);
             expect(readFileSync(outputFile, 'utf8').trim().split('\n')).toEqual([
                 `selected=${JSON.stringify(BROWSER_AND_ELECTRON_JOBS)}`,
+                'docs_only=false',
                 'verified_tree=false',
                 'lanes=["e2e-smoke"]',
                 `browser_specs=${JSON.stringify(ALL_BROWSER_SPECS)}`,

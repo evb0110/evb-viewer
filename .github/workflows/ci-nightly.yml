@@ -469,7 +469,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [pdf, pdf-imagemagick, pdf-ffmpeg-xdotool, chromium, chromium-poppler, chromium-pdf-ffmpeg, scan-cleanup-oracles]
+        group:
+          - pdf
+          - pdf-imagemagick
+          - pdf-poppler
+          - pdf-ffmpeg-xdotool
+          - chromium
+          - chromium-poppler
+          - chromium-djvu-print
+          - chromium-pdf-ffmpeg
+          - scan-cleanup-oracles
 
     steps:
       - name: Checkout
@@ -481,7 +490,10 @@ jobs:
         uses: ./.github/actions/setup-ci-env
         with:
           node-version: ${{ env.NODE_VERSION }}
+          # The Chromium entry also warms both pnpm caches for the CI jobs.
           install-dependencies: ${{ matrix.group == 'chromium' }}
+          skip-install-scripts: 'true'
+          runtime-data-cache: 'false'
           ubuntu-package-group: ${{ matrix.group }}
           warm-ubuntu-package-cache: 'true'
           chromium: ${{ matrix.group == 'chromium' }}

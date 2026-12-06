@@ -62,6 +62,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+          filter: blob:none
 
       - name: Reject local-only artifacts and unexplained checks
         env:
@@ -85,6 +86,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       selected: ${{ steps.classify.outputs.selected }}
+      docs_only: ${{ steps.classify.outputs.docs_only }}
       verified_tree: ${{ steps.classify.outputs.verified_tree }}
       lanes: ${{ steps.classify.outputs.lanes }}
       browser_specs: ${{ steps.classify.outputs.browser_specs }}
@@ -99,6 +101,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+          filter: blob:none
 
       - name: Setup Node.js
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
@@ -447,9 +450,7 @@ jobs:
           path: .tmp/windows-job-launcher
           # The runner image is part of the key: native tools built on one Ubuntu
           # image must not be restored on another. Update it with runs-on.
-          key: electron-native-v2-ubuntu-26.04-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/**', 'packages/contracts/**', 'public/fonts/annotation/*.ttf', 'public/pdf/standard_fonts/LiberationSans-*.ttf', 'scripts/build-native-tool.mjs', 'scripts/native-build-id.mjs', 'scripts/cargo-artifacts.mjs', 'scripts/lib/build-environment.mjs', 'scripts/nativeResourceManifest.ts', 'scripts/native-rust-targets.mjs', 'rust-toolchain.toml', 'native/rust-toolchain.toml', 'pnpm-lock.yaml') }}
-          restore-keys: |
-            electron-native-v2-ubuntu-26.04-${{ runner.os }}-${{ runner.arch }}-
+          key: electron-native-v2-ubuntu-26.04-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/windows-job-launcher/**', 'native/Cargo.toml', 'native/Cargo.lock', 'native/.cargo/**', '.cargo/**', 'scripts/build-native-tool.mjs', 'scripts/native-build-id.mjs', 'scripts/cargo-artifacts.mjs', 'scripts/lib/build-environment.mjs', 'scripts/lib/cargo-rustc-*', 'scripts/nativeResourceManifest.ts', 'scripts/native-rust-targets.mjs', 'rust-toolchain.toml', 'native/rust-toolchain.toml') }}
 
       - name: Cache strict build Nuxt and Vite artifacts
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -464,11 +465,12 @@ jobs:
       - name: Electron bundle static integrity
         run: pnpm run test:electron-bundle-static-integrity:no-build
 
-      # Preserve native tool permissions and the generated map used by source-based tests.
+      # Source-based tests need the WASM map and the Nuxt config Vitest extends.
       - name: Pack build
         run: >-
           tar -cf electron-e2e-build.tar nuxt-output/public dist-electron public/wasm resources/wasm
           .tmp/wasm-build-ids.json .tmp/windows-job-launcher app/platform/browser/browserWasmAssets.generated.json
+          .nuxt/tsconfig.json
 
       - name: Upload build
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -496,6 +498,7 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           ubuntu-package-group: pdf-poppler
           electron: 'true'
+          skip-install-scripts: 'true'
 
       - name: Download build
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
@@ -504,6 +507,9 @@ jobs:
 
       - name: Unpack build
         run: tar -xf electron-e2e-build.tar && rm electron-e2e-build.tar
+
+      - name: Stage OCR language data
+        run: pnpm run fetch:runtime-binaries --tessdata-only --if-published
 
       - name: Run native PDF integration gate
         run: pnpm exec vitest run --project native-integration
@@ -546,7 +552,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .tmp/windows-job-launcher
-          key: windows-job-launcher-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/**', 'scripts/build-native-tool.mjs', 'scripts/native-build-id.mjs', 'scripts/cargo-artifacts.mjs', 'scripts/lib/build-environment.mjs', 'scripts/nativeResourceManifest.ts', 'scripts/native-rust-targets.mjs', 'native/rust-toolchain.toml', 'rust-toolchain.toml', 'pnpm-lock.yaml') }}
+          key: windows-job-launcher-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/windows-job-launcher/**', 'native/Cargo.toml', 'native/Cargo.lock', 'native/.cargo/**', '.cargo/**', 'scripts/build-native-tool.mjs', 'scripts/native-build-id.mjs', 'scripts/cargo-artifacts.mjs', 'scripts/lib/build-environment.mjs', 'scripts/lib/cargo-rustc-*', 'scripts/nativeResourceManifest.ts', 'scripts/native-rust-targets.mjs', 'rust-toolchain.toml', 'native/rust-toolchain.toml') }}
 
       - name: Build Windows Job Object launcher
         run: node scripts/build-native-tool.mjs windows-job-launcher
@@ -665,6 +671,8 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           ubuntu-package-group: scan-cleanup-oracles
+          skip-install-scripts: 'true'
+          runtime-data-cache: 'false'
 
       - name: Download build
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
@@ -765,6 +773,8 @@ jobs:
           ubuntu-package-group: ${{ steps.apt-group.outputs.group }}
           chromium: ${{ matrix.lane == 'e2e-drawing' }}
           electron: 'true'
+          skip-install-scripts: 'true'
+          runtime-data-cache: ${{ matrix.lane == 'e2e-smoke' || matrix.lane == 'e2e-annotations' }}
 
       - name: Download build
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
@@ -773,6 +783,10 @@ jobs:
 
       - name: Unpack build
         run: tar -xf electron-e2e-build.tar && rm electron-e2e-build.tar
+
+      - name: Stage OCR language data
+        if: ${{ matrix.lane == 'e2e-smoke' || matrix.lane == 'e2e-annotations' }}
+        run: pnpm run fetch:runtime-binaries --tessdata-only --if-published
 
       - name: Electron E2E ${{ matrix.lane }}
         run: bash scripts/test-electron-e2e-headless.sh --no-build "${{ matrix.lane }}" --reporter verbose
@@ -788,10 +802,16 @@ jobs:
           LANE: ${{ matrix.lane }}
         run: |
           mapfile -d '' -t files < <(node -e 'for (const file of JSON.parse(process.env.CHANGED_TESTS_JSON)[process.env.LANE] ?? []) process.stdout.write(file + "\0");')
-          ((${#files[@]} > 0)) || exit 0
+          if ((${#files[@]} == 0)); then
+            echo "No changed Electron test files resolved for $LANE" >&2
+            exit 1
+          fi
+          report="$RUNNER_TEMP/electron-burn-in.json"
           for attempt in 2 3 4 5; do
             echo "Admission burn-in pass $attempt of 5"
-            bash scripts/test-electron-e2e-headless.sh --no-build "$LANE" "${files[@]}" --reporter verbose || exit 1
+            rm -f "$report"
+            bash scripts/test-electron-e2e-headless.sh --no-build "$LANE" "${files[@]}" --reporter verbose --reporter json --outputFile.json="$report" || exit 1
+            node -e 'if (!(JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).numPassedTests > 0)) throw new Error("No Electron burn-in tests ran");' "$report"
           done
 
       - name: Upload Electron E2E artifacts
