@@ -1,0 +1,61 @@
+app/modules/workspace-shell/documentContext.ts
+  s_378c29d15310fc::t_45cf1fb091f83f 44
+  s_378c29d15310fc::t_e58a8ead98d2a1 582-591,606,675
+  s_378c29d15310fc::t_31112ca5548a77 592-605,607-643
+  s_378c29d15310fc::t_dd9671371e9d47 452
+app/modules/workspace-shell/composables/document-session/documentSessionState.ts
+  s_378c29d15310fc::t_d793dc76388d4b 48,50,71,73
+app/modules/workspace-shell/expose/createWorkspaceExpose.ts
+  s_378c29d15310fc::t_45cf1fb091f83f 145
+tests/integration/native/signedOriginalOpenSafety.test.ts
+  s_378c29d15310fc::t_7ffa46597ec6d1 7,89-90
+app/modules/workspace-shell/document-sessions/createWorkspaceDocumentView.ts
+  s_378c29d15310fc::t_a5d142465d7da4 12-17,25-28,71-72,80-82
+app/modules/workspace-shell/document-sessions/workspaceDocumentSnapshot.ts
+  s_378c29d15310fc::t_1d10c3e7313959 1,29
+tests/unit/app/modules/workspace-shell/components/documentWorkspaceNavigationCommand.test.ts
+  s_378c29d15310fc::t_96d7df352f1b87 415-422
+  s_378c29d15310fc::t_e1ba2328eef977 20-21
+app/modules/workspace-shell/document-sessions/workspaceDocumentController.ts
+  s_378c29d15310fc::t_d8b370aa8e9a79 334
+  s_378c29d15310fc::t_16ab28a925dafc 572-576
+  s_378c29d15310fc::t_8c8173cb8b8229 22,59-63,65,68,150,336-341,345,409,569-571,577-578,582,917-925
+tests/unit/app/modules/workspace-shell/document-sessions/workspaceDocumentController.test.ts
+  s_378c29d15310fc::t_16ab28a925dafc 635-639,679-683
+  s_378c29d15310fc::t_36bb1e216dba53 5,684
+  s_378c29d15310fc::t_1a76be68d991e4 9-10,585-634,640-660,662-678,685-699
+  s_378c29d15310fc::t_be8f0edbac22e9 661
+app/modules/pdf-viewer/runtime/composables/pdf/usePageOperations.ts
+  s_378c29d15310fc::t_d793dc76388d4b 128-129,149,219,510-511
+  s_378c29d15310fc::t_7a5f943e027984 7
+app/modules/workspace-shell/composables/useWorkspaceDocumentLifecycleEffects.ts
+  s_378c29d15310fc::t_9d8e867f027259 153,181-182
+tests/unit/app/modules/workspace-shell/composables/createDocumentConformance.test.ts
+  s_378c29d15310fc::t_be095481f85551 8-10,64-71
+  s_378c29d15310fc::t_707a1ab8b18322 116,119
+tests/unit/app/modules/workspace-shell/composables/useAgentWorkspaceSnapshot.test.ts
+  s_378c29d15310fc::t_dcde97a6f3f13d 764,766,768
+tests/unit/app/modules/workspace-shell/composables/createDocumentHistory.test.ts
+  s_378c29d15310fc::t_707a1ab8b18322 51-64,67,97,176,497
+app/modules/workspace-shell/composables/usePageOpsHandlers.ts
+  s_378c29d15310fc::t_7e5fa9b95f9454 4,60,94,152
+tests/unit/app/modules/workspace-shell/workspaceTestFixtures.ts
+  s_378c29d15310fc::t_e5d9b0cf0a90c2 117-127
+  s_378c29d15310fc::t_3272be23421614 3-7
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "e01577b0c375aaa30b12029d89267af779da3414",
+  "prompts": {},
+  "sessions": {
+    "s_378c29d15310fc": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "78beed43-614a-4314-be9b-77d855a4126f",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
