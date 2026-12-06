@@ -1217,18 +1217,22 @@ export class DocumentDirectory {
         return {name, value: after.replace};
     }
 
-    /** Creates a revision file from `source`; with `withWitness`, also returns the content witness of its bytes. */
+    /**
+     * Creates a revision file from `source`; with `withWitness`, also returns the content witness of its bytes: the one a
+     * copy hashed as it wrote them when it names the file's whole length, otherwise read from the file.
+     */
     private async createRevisionFile(name: string, source: TRevisionSource, withWitness = false) {
         const {port} = this.store;
         const path = this.path(name);
         try {
+            let copied: string | undefined;
             if (typeof source === 'object' && 'move' in source) {
                 if (!port.move) {
                     throw new Error('This store cannot take files in');
                 }
                 await port.move(source.move, path);
             } else if (typeof source !== 'function') {
-                await port.copyIn(source, path);
+                copied = await port.copyIn(source, path, withWitness);
             }
             const file = await port.open(path);
             try {
@@ -1237,7 +1241,11 @@ export class DocumentDirectory {
                     await file.flush();
                 }
                 const length = await file.size();
-                const witness = withWitness ? await file.witness(length) : undefined;
+                const witness = !withWitness
+                    ? undefined
+                    : copied?.startsWith(`content-v2:${length}:`)
+                      ? copied
+                      : await file.witness(length);
                 return {file, length, witness};
             } catch (error) {
                 await file.close().catch(() => undefined);
