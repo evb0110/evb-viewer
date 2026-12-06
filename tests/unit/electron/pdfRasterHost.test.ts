@@ -728,6 +728,65 @@ describe('pdfRasterHost S1-S9 lifecycle, containment, broker, and verification r
         await expect(unprovenJob.cleanupStagedOutputs()).rejects.toMatchObject({code: 'TERMINATION_UNPROVEN'});
         expect(existsSync(unprovenJob.stagedDir)).toBe(true);
     });
+
+    it('S7b: removes stagedDir and resolves cleanly even when jobDir removal fails with locked Windows session handles', async () => {
+        mockState.appReady = true;
+        const fixtures = await makeMockHostFixtures();
+        const broker = createTestBroker();
+
+        const job = await openPdfRasterJob({
+            sourcePath: fixtures.pdfPath,
+            scratchRoot: fixtures.scratchRoot,
+            assetsDir: fixtures.assetsDir,
+            pdfjsAssetsDir: fixtures.pdfjsAssetsDir,
+            broker,
+            processOps: {
+                getAllWebContents: () => [],
+                readProcessStartTime: async () => '1000.0007',
+                isRecordedProcessRunning: async () => false,
+            },
+        });
+        const jobDir = join(job.stagedDir, '..');
+        const sessionDir = join(jobDir, 'session');
+        await writeFile(join(job.stagedDir, 'page-1.ppm'), 'P6\n1 1\n255\n\x00\x00\x00');
+        await writeFile(join(sessionDir, 'DIPS-wal'), 'locked');
+
+        // Simulate Windows EBUSY on session/jobDir while stagedDir itself can be removed.
+        mockState.failRmPredicate = (targetPath) => targetPath === sessionDir || targetPath === jobDir;
+
+        const closed = await job.close({keepStagedOutputs: true});
+        expect(closed.terminationProven).toBe(true);
+        expect(existsSync(job.stagedDir)).toBe(true);
+
+        await expect(job.cleanupStagedOutputs()).resolves.toBeUndefined();
+        expect(existsSync(job.stagedDir)).toBe(false);
+        expect(existsSync(jobDir)).toBe(true);
+
+        // Also verify direct close({keepStagedOutputs: false}) still deletes stagedDir when jobDir is locked.
+        const secondBroker = createTestBroker();
+        const secondJob = await openPdfRasterJob({
+            sourcePath: fixtures.pdfPath,
+            scratchRoot: fixtures.scratchRoot,
+            assetsDir: fixtures.assetsDir,
+            pdfjsAssetsDir: fixtures.pdfjsAssetsDir,
+            broker: secondBroker,
+            processOps: {
+                getAllWebContents: () => [],
+                readProcessStartTime: async () => '1000.0008',
+                isRecordedProcessRunning: async () => false,
+            },
+        });
+        const secondJobDir = join(secondJob.stagedDir, '..');
+        const secondSessionDir = join(secondJobDir, 'session');
+        await writeFile(join(secondJob.stagedDir, 'page-1.ppm'), 'P6\n1 1\n255\n\x00\x00\x00');
+        await writeFile(join(secondSessionDir, 'DIPS'), 'locked');
+        mockState.failRmPredicate = (targetPath) => targetPath === secondSessionDir || targetPath === secondJobDir;
+
+        const secondClosed = await secondJob.close({keepStagedOutputs: false});
+        expect(secondClosed.terminationProven).toBe(true);
+        expect(secondClosed.scratchRemoved).toBe(false);
+        expect(existsSync(secondJob.stagedDir)).toBe(false);
+    });
 });
 
 describe('P2-05 raster host layer policy, complexity admission, caller presets, and geometry probe', () => {

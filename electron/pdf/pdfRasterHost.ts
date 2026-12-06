@@ -1597,6 +1597,37 @@ export async function openPdfRasterJob(options: IOpenPdfRasterJobOptions): Promi
         }
     };
 
+    const SCRATCH_RM_OPTIONS = {
+        recursive: true,
+        force: true,
+        maxRetries: 3,
+        retryDelay: 50,
+    } as const;
+
+    const removeJobScratch = async (): Promise<boolean> => {
+        // Always delete staged raster outputs first so a locked Windows Chromium
+        // session file (e.g. session/DIPS or session/DIPS-wal held open in the
+        // main process by session.fromPath()) never prevents staged output
+        // removal or aborts cleanupStagedOutputs().
+        if (stagedDir !== null) {
+            await rm(stagedDir, SCRATCH_RM_OPTIONS);
+        }
+        if (jobDir === null) {
+            return true;
+        }
+        try {
+            await rm(jobDir, SCRATCH_RM_OPTIONS);
+            return true;
+        } catch (error) {
+            logger.warn('Failed to remove PDF raster job scratch directory', {
+                jobId,
+                jobDir,
+                error: getErrorMessage(error),
+            });
+            return false;
+        }
+    };
+
     const performClose = async (closeOptions: {keepStagedOutputs?: boolean; reason?: string; canceled?: boolean} = {}) => {
         if (closePromise !== null) {
             return closePromise;
@@ -1725,20 +1756,12 @@ export async function openPdfRasterJob(options: IOpenPdfRasterJobOptions): Promi
                     jobSession = null;
                 }
 
-                if (sessionDir !== null) {
-                    await rm(sessionDir, {recursive: true, force: true}).catch(() => undefined);
-                }
-                if (!keepStagedOutputs && jobDir !== null) {
-                    try {
-                        await rm(jobDir, {recursive: true, force: true});
-                        scratchRemoved = true;
-                    } catch (error) {
-                        logger.warn('Failed to remove PDF raster job scratch directory', {
-                            jobId,
-                            jobDir,
-                            error: getErrorMessage(error),
-                        });
+                if (keepStagedOutputs) {
+                    if (sessionDir !== null) {
+                        await rm(sessionDir, SCRATCH_RM_OPTIONS).catch(() => undefined);
                     }
+                } else {
+                    scratchRemoved = await removeJobScratch();
                 }
             } else {
                 // K1: Unproven termination retains broker lease and keeps scratch untouched.
@@ -2580,17 +2603,7 @@ export async function openPdfRasterJob(options: IOpenPdfRasterJobOptions): Promi
                     !result.scratchRemoved &&
                     jobDir !== null
                 ) {
-                    let scratchRemoved = false;
-                    try {
-                        await rm(jobDir, {recursive: true, force: true});
-                        scratchRemoved = true;
-                    } catch (error) {
-                        logger.warn('Failed to remove PDF raster job scratch directory', {
-                            jobId,
-                            jobDir,
-                            error: getErrorMessage(error),
-                        });
-                    }
+                    const scratchRemoved = await removeJobScratch();
                     return {
                         ...result,
                         scratchRemoved,
@@ -2608,9 +2621,7 @@ export async function openPdfRasterJob(options: IOpenPdfRasterJobOptions): Promi
                             : 'Cannot clean up staged outputs before hidden PDF raster renderer exit is proven',
                     );
                 }
-                if (jobDir !== null) {
-                    await rm(jobDir, {recursive: true, force: true});
-                }
+                await removeJobScratch();
             },
         };
     } catch (error) {
