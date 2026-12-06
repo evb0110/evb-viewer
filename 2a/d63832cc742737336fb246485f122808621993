@@ -1,0 +1,71 @@
+tests/integration/wasm/desktopPdfImageCombineM2aCallers.test.ts
+  s_eed824801d976f::t_96833f3ed34af9 8,98
+tests/unit/app/platform/browserRasterImageMetadata.test.ts
+  s_eed824801d976f::t_96833f3ed34af9 4
+packages/pdf-core/iterateDecodedTiffFrames.ts
+  s_eed824801d976f::t_63f421c513c139 66,71-97,180,258-264,269
+.dependency-cruiser.cjs
+  s_eed824801d976f::t_87041ee4565fa8 97,100
+electron/utils/printHandoff.ts
+  s_eed824801d976f::t_151b4e96388333 45-52,296-298,300-301,303,555,576
+  s_eed824801d976f::t_a4594b35fb2090 424-427
+electron/image/tryCreatePdfWithNativeImageCombiner.ts
+  s_eed824801d976f::t_68643d8fc9f5d9 19,240,244-245,252,256-260,266,273
+electron/features/documents/main/pdfOptimization.ts
+  s_eed824801d976f::t_619d40a1488a90 79,81-86,275-277,279-280,282
+  s_eed824801d976f::t_dd1bc9fd3fce79 80,529,548
+app/platform/browser-api/browserRasterImageMetadata.ts
+  s_eed824801d976f::t_a4594b35fb2090 1-6
+  s_eed824801d976f::t_0d50b9b55a520f 77,263
+  s_eed824801d976f::t_206f6507da220b 7,12,37-45,73-76,81-84
+app/platform/browser-api/browserPdfCombine.worker.ts
+  s_eed824801d976f::t_29d9f689989210 30
+  s_eed824801d976f::t_a4594b35fb2090 29
+app/platform/browser-api/browserPdfImageCombineHost.ts
+  s_eed824801d976f::t_29d9f689989210 8,432,436
+tests/unit/pdf-core/popplerPageGeometry.test.ts
+  s_eed824801d976f::t_2cc332325a144a 5,8,11,256-279,283-293,302-304
+  s_eed824801d976f::t_a4594b35fb2090 280-282,294-301,305-309
+electron/features/scan-cleanup/engine/scanCleanupEngineClient.ts
+  s_eed824801d976f::t_4d7e547b21d637 2,7,245,247
+  s_eed824801d976f::t_7d3c34160d0a70 240-244,246,252
+tests/unit/pdf-core/rasterImageMetadata.test.ts
+  s_eed824801d976f::t_ce5d0e8de4258b 2-9,11-18,21-38,41-43,46-49,52-61,64,84-87,90,93-99,101,103-105,111-119,124,133-137,145-151,156-163,166-192,194-196
+  s_eed824801d976f::t_a4594b35fb2090 65-82,91-92,106-108,120-123,126-131,138-144,152-155
+  s_eed824801d976f::t_ceabf53fed83eb 102
+packages/pdf-core/popplerPageGeometry.ts
+  s_eed824801d976f::t_dd1bc9fd3fce79 182,432,465
+  s_eed824801d976f::t_f330f0c570a29d 162-175,373-431,433-442,445-464,466-490
+  s_eed824801d976f::t_c94a00667ea4d3 443-444
+  s_eed824801d976f::t_a4594b35fb2090 156-161
+packages/node-runtime/pdfImageCombineHostWasmRunner.ts
+  s_eed824801d976f::t_70af59651609a3 1873-1879,1882-1885,1888,1890-1891
+  s_eed824801d976f::t_a4594b35fb2090 1886-1887
+  s_eed824801d976f::t_87041ee4565fa8 49
+packages/pdf-core/rasterImageMetadata.ts
+  s_eed824801d976f::t_c428e4a104476b 102-104,106-107,164
+  s_eed824801d976f::t_2f6eb8d2b43361 2,352,355
+  s_eed824801d976f::t_756b662ae02147 1,3-27,30-40,42-43,46-47,50-51,54-55,58-60,62-64,66-67,70-75,78-79,82-84,87-95,98,101,105,110-111,114-116,118-119,122-128,131-163,165-174,176-177,179-180,183-185,188-192,195-198,200-203,206,208-216,219-220,223-228,230-272,275-277,279-281,283-284,286-287,289-291,294-296,298-303,305-320,322-331,333-347,349,353-354,356-358,361-362,365-368,370-371,373-374,376-377,379-383,385-386,388-391,394-397,399-406,408-410,413-416,418-436
+electron/features/ocr/pipeline/popplerStage.ts
+  s_eed824801d976f::t_b54b0c4ed8ff44 153,156-158,164-166
+  s_eed824801d976f::t_aaf634d94ae63b 26-28,160,170-172,238,515,535
+electron/features/image-export/main/export.ts
+  s_eed824801d976f::t_24bbd3260e8f29 690-691,941-943,954
+  s_eed824801d976f::t_dd961c01eb3d35 75,78,951,955-956
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "2ad63832cc742737336fb246485f122808621993",
+  "prompts": {},
+  "sessions": {
+    "s_eed824801d976f": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "71cc7d21-749a-4818-8737-bd570903a3c4",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
