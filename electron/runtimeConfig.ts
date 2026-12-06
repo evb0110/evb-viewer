@@ -87,10 +87,13 @@ export const runtimeConfig = {
         return raw === undefined ? 0 : integer(raw, 0, 1, 8);
     },
     get optimizeAppendExtents(): 'off' | 'pilot' | 'simulate-clone-miss' {
-        // off; '1' lets Optimize's append passes write file-backed extents after a forced-clone capability miss
-        // (Linux pilot), 'simulate-clone-miss' takes that route on every platform for paired benchmarks and tests
+        // Linux uses extents after a forced-clone capability miss. 'off' keeps full-file staging.
+        // 'simulate-clone-miss' exercises extents on every platform for tests.
         const raw = process.env.EVB_OPTIMIZE_APPEND_EXTENTS?.trim();
-        return raw === '1' ? 'pilot' : raw === 'simulate-clone-miss' ? 'simulate-clone-miss' : 'off';
+        if (raw === 'simulate-clone-miss') {
+            return raw;
+        }
+        return raw === '1' || (raw === undefined && process.platform === 'linux') ? 'pilot' : 'off';
     },
     get pdfPageOpsPath() {
         // unset; let native tool discovery choose the page operations tool

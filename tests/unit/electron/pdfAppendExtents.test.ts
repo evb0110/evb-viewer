@@ -24,10 +24,22 @@ import {
     type IAppendExtentManifest,
 } from '@node-runtime/pdfAppendExtents';
 import {isForcedCloneCapabilityMiss} from '@node-runtime/pdfPageOpsWasmRunner';
+import {runtimeConfig} from '@electron/runtimeConfig';
 
 vi.mock('node:fs', {spy: true});
 
 const FIVE_GIB = 5 * 1024 * 1024 * 1024;
+
+it('defaults to append extents on Linux and honors the explicit off switch', () => {
+    try {
+        vi.stubEnv('EVB_OPTIMIZE_APPEND_EXTENTS', undefined);
+        expect(runtimeConfig.optimizeAppendExtents).toBe(process.platform === 'linux' ? 'pilot' : 'off');
+        vi.stubEnv('EVB_OPTIMIZE_APPEND_EXTENTS', 'off');
+        expect(runtimeConfig.optimizeAppendExtents).toBe('off');
+    } finally {
+        vi.unstubAllEnvs();
+    }
+});
 
 describe('append extent chain', () => {
     let root: string;
