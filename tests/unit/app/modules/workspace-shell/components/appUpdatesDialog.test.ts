@@ -1,13 +1,68 @@
 // @vitest-environment happy-dom
 
-import {effectScope, nextTick, ref} from 'vue';
+import {createApp, defineComponent, effectScope, h, nextTick, ref} from 'vue';
 import {afterEach, describe, expect, it, onTestFinished, vi} from 'vitest';
 import type {IAppUpdateStatus} from '@contracts/updatesPlatformFeature';
 import type {IUpdateDialogState} from '@app/composables/useAppUpdates';
+import AppUpdateStatusItem from '@app/modules/workspace-shell/components/AppUpdateStatusItem.vue';
 import {useAppShellUpdatesDialog} from '@app/modules/workspace-shell/composables/useAppShellUpdatesDialog';
 
 afterEach(() => {
     vi.unstubAllGlobals();
+});
+
+describe('AppUpdateStatusItem', () => {
+    const AppTooltip = defineComponent({
+        props: {
+            text: String,
+            delayDuration: Number,
+            usefulness: String,
+        },
+        setup(props, {slots}) {
+            return () => h('span', {'data-tooltip': props.text}, slots.default?.());
+        },
+    });
+    const UIcon = defineComponent({
+        props: {name: String},
+        setup(props) {
+            return () => h('span', {'data-icon': props.name});
+        },
+    });
+
+    function mountStatusItem(status: Partial<IAppUpdateStatus> & Pick<IAppUpdateStatus, 'phase'>) {
+        const host = document.createElement('div');
+        const app = createApp(AppUpdateStatusItem, {
+            status: {
+                origin: 'manual',
+                version: '2.0.0',
+                percent: null,
+                message: null,
+                ...status,
+            },
+        });
+        app.component('AppTooltip', AppTooltip);
+        app.component('UIcon', UIcon);
+        app.mount(host);
+        onTestFinished(() => app.unmount());
+        return {
+            host,
+            label: () => host.querySelector('.update-status-label')?.textContent ?? null,
+            announcement: () => host.querySelector('[role="status"]')?.textContent ?? null,
+        };
+    }
+
+    it('shows a spinner status for manual update checks and stays hidden for automatic checks', () => {
+        const manualChecking = mountStatusItem({phase: 'checking', origin: 'manual', version: null});
+        expect(manualChecking.host.querySelector('.update-status--checking')).not.toBeNull();
+        expect(manualChecking.host.querySelector('.update-status-spinner')).not.toBeNull();
+        expect(manualChecking.host.querySelector('button')).toBeNull();
+        expect(manualChecking.label()).toBe('updates.checkingStatus');
+        expect(manualChecking.announcement()).toBe('updates.checkingStatus');
+
+        const autoChecking = mountStatusItem({phase: 'checking', origin: 'auto', version: null});
+        expect(autoChecking.label()).toBeNull();
+        expect(autoChecking.announcement()).toBe('');
+    });
 });
 
 describe('useAppShellUpdatesDialog toasts', () => {

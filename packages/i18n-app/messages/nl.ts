@@ -2084,6 +2084,7 @@ export default {
         checkingAction: 'Controleren...',
         unknownVersion: 'onbekende versie',
         unknownError: 'onbekende fout',
+        checkingStatus: 'Zoeken naar updates...',
         preparingStatus: 'Update voorbereiden...',
         downloadingStatus: 'Bijwerken naar {version}: {percent}%',
         downloadedBytes: '{transferred} van {total} gedownload',

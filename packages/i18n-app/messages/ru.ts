@@ -2133,6 +2133,7 @@ export default {
         checkingAction: 'Проверка...',
         unknownVersion: 'неизвестная версия',
         unknownError: 'неизвестная ошибка',
+        checkingStatus: 'Проверка обновлений...',
         preparingStatus: 'Подготовка обновления...',
         downloadingStatus: 'Обновление до {version}: {percent}%',
         downloadedBytes: 'Загружено {transferred} из {total}',

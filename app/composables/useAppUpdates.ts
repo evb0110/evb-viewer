@@ -191,10 +191,11 @@ export function createAppUpdatesOwner(): IAppUpdatesOwner {
             activeUpdateFailure.value = null;
         }
 
-        // Background downloads never block the window with a modal. A manual
-        // check result opens the dialog here unless the caller says otherwise;
-        // automatic offers and ready-to-install updates stay non-blocking.
-        if (nextStatus.phase === 'downloading' || nextStatus.phase === 'installing') {
+        // Manual checks, background downloads, and restarts live in the status
+        // bar and never cover the document with a modal. A manual check result
+        // opens the dialog here unless the caller says otherwise; automatic
+        // offers and ready-to-install updates stay non-blocking.
+        if (nextStatus.phase === 'checking' || nextStatus.phase === 'downloading' || nextStatus.phase === 'installing') {
             closeDialog();
         } else if (nextStatus.phase === 'error' && !opensDialog) {
             closeDialog();

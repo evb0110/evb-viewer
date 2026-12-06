@@ -499,23 +499,6 @@ function setAutoUpdaterListeners(autoUpdater: TAutoUpdater) {
     autoUpdater.autoDownload = false;
     autoUpdater.autoInstallOnAppQuit = false;
 
-    const onCheckingForUpdate = () => {
-        if (currentDownloadPromise) {
-            return;
-        }
-        updateStatus({
-            phase: 'checking',
-            origin: currentCheckOrigin,
-            version: pendingVersion,
-            percent: null,
-            message: null,
-        });
-    };
-    autoUpdater.on('checking-for-update', onCheckingForUpdate);
-    autoUpdaterListenerUnsubscribe.push(() => {
-        autoUpdater.removeListener('checking-for-update', onCheckingForUpdate);
-    });
-
     const onUpdateAvailable = (info: UpdateInfo) => {
         const version = normalizeVersion(info.version) || pendingVersion;
         pendingVersion = version;
@@ -769,6 +752,16 @@ async function resolveUpdaterCheckDecision(): Promise<IUpdaterCheckDecision> {
     };
 }
 
+function setCheckingStatus() {
+    updateStatus({
+        phase: 'checking',
+        origin: 'manual',
+        version: pendingVersion,
+        percent: null,
+        message: null,
+    });
+}
+
 async function checkForUpdates(origin: TAppUpdateCheckOrigin) {
     // A slow download owns the status; an automatic poll would publish over it.
     if (isShuttingDown || (origin === 'auto' && currentDownloadPromise)) {
@@ -776,13 +769,7 @@ async function checkForUpdates(origin: TAppUpdateCheckOrigin) {
     }
     if (currentCheckPromise) {
         if (origin === 'manual') {
-            updateStatus({
-                phase: 'checking',
-                origin,
-                version: pendingVersion,
-                percent: null,
-                message: null,
-            });
+            setCheckingStatus();
             if (currentCheckOrigin === 'auto') {
                 await currentCheckPromise;
                 return checkForUpdates('manual');
@@ -805,6 +792,9 @@ async function checkForUpdates(origin: TAppUpdateCheckOrigin) {
                 });
             }
             return;
+        }
+        if (origin === 'manual') {
+            setCheckingStatus();
         }
         if (!(await ensureUpdaterSupported())) {
             if (origin === 'manual') {
