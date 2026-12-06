@@ -47,6 +47,7 @@ import {createArrayBackedPdfPageSizeStore} from '@evb/scan-cleanup/core/pdfPageS
 import {formatScanCleanupWarningEvent} from '@evb/scan-cleanup/core/policy/scanCleanupWarningEvents';
 import {createScanCleanupRenderers} from '@evb/scan-cleanup/adapters/createScanCleanupRenderers';
 import {markUnprovenNativeTermination, getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
+import {runScanCleanupEngineManifest} from '@electron/features/scan-cleanup/public/scanCleanupEngine';
 import {NativeScanCleanupError} from '@electron/features/scan-cleanup/worker/runScanCleanupSidecar';
 import {
     assertScanCleanupCompactSourceBudget,
@@ -4077,17 +4078,6 @@ describe('scan cleanup pipeline', () => {
     });
 });
 
-const combineBinary = resolveCliNativeToolPath(
-    'evb-pdf-image-combine',
-    'pdf-image-combine',
-    process.cwd(),
-    process.env.EVB_PDF_IMAGE_COMBINE_PATH,
-);
-
-if (process.env.EVB_REQUIRE_SCAN_CLEANUP_NATIVE_TESTS === '1' && combineBinary === null) {
-    throw new Error('Required native combine integration prerequisite missing: evb-pdf-image-combine');
-}
-
 it.each([true, false])('retains producer scratch until every termination proof is affirmative (lossless=%s)', async (lossless) => {
     const dir = await mkdtemp(join(tmpdir(), 'scan-cleanup-producer-proof-'));
     dirs.push(dir);
@@ -4161,18 +4151,15 @@ it.each([true, false])('retains producer scratch until every termination proof i
         .toBe(false);
 });
 
-// The browser engine is the CLI's Rust built for wasm32. Given the same raster
-// bytes and options, a browser page must come out exactly as a desktop page:
-// the same PNG bytes, the same metadata JSON, the same page plan.
-const scanCleanupCliBinary = resolveCliNativeToolPath('evb-scan-cleanup', 'scan-cleanup', process.cwd(), process.env.EVB_SCAN_CLEANUP_PATH);
+// The web and desktop runners must produce identical images and metadata
+// from the same shipped module, raster and page options.
 const scanCleanupWasmPath = join(process.cwd(), 'public', 'wasm', 'evb-scan-cleanup.wasm');
 const parityPdftoppmBinary = resolveCliNativeToolPath('pdftoppm', 'poppler', process.cwd());
 const missingParityTools = [
-    scanCleanupCliBinary === null ? 'evb-scan-cleanup' : '',
     existsSync(scanCleanupWasmPath) ? '' : 'public/wasm/evb-scan-cleanup.wasm',
     parityPdftoppmBinary === null ? 'pdftoppm' : '',
 ].filter(Boolean);
-if (process.env.EVB_REQUIRE_SCAN_CLEANUP_NATIVE_TESTS === '1' && missingParityTools.length > 0) {
+if (process.env.EVB_REQUIRE_SCAN_CLEANUP_WASM_TESTS === '1' && missingParityTools.length > 0) {
     throw new Error(`Required scan-cleanup WASM parity prerequisites missing: ${missingParityTools.join(', ')}`);
 }
 
@@ -4254,52 +4241,46 @@ async function renderReleasePpm(dir: string, dpi: number): Promise<IParityRaster
     };
 }
 
-/** One direct CLI render: the route desktop OCR preprocessing takes. */
-async function runCliPage(dir: string, raster: IParityRaster, options: INativeScanCleanupOptionsV3, ocrMode: boolean) {
-    const name = createHash('sha256').update(raster.label).update(JSON.stringify(options)).digest('hex').slice(0, 16);
-    const input = join(dir, `${name}-input${raster.bytes[0] === 0x50 ? '.ppm' : '.png'}`);
-    const output = join(dir, `${name}-output.png`);
-    const metadata = join(dir, `${name}-output.json`);
-    await writeFile(input, raster.bytes);
-    await runCliNativeToolCommand(
-        scanCleanupCliBinary!,
-        [
-            '--input',
-            input,
-            '--output',
-            output,
-            '--metadata',
-            metadata,
-            ...(ocrMode ? ['--ocr-mode'] : []),
-            '--options',
-            JSON.stringify(options),
-        ],
+async function runDesktopPage(dir: string, raster: IParityRaster, options: INativeScanCleanupOptionsV3, outputCount: number) {
+    const inputPath = join(dir, `input${raster.bytes[0] === 0x50 ? '.ppm' : '.png'}`);
+    const outputs = Array.from({length: outputCount}, (_, index) => ({
+        outputPath: join(dir, `output-${index}.png`),
+        metadataPath: join(dir, `output-${index}.json`),
+    }));
+    const manifestPath = join(dir, 'render-manifest.json');
+    await writeFile(inputPath, raster.bytes);
+    await writeFile(
+        manifestPath,
+        JSON.stringify({
+            version: 3,
+            operation: 'render',
+            renderMode: 'preview',
+            canvasScope: 'page',
+            pages: [
+                {
+                    inputPath,
+                    sourcePageIndex: 0,
+                    pageMetadataPath: join(dir, 'render-page.json'),
+                    options,
+                    outputs,
+                },
+            ],
+        }),
+    );
+    await runScanCleanupEngineManifest(
+        scanCleanupWasmPath,
+        manifestPath,
+        new AbortController().signal,
+        () => {},
+        () => {},
         {
-            env: {
-                ...process.env,
-                RAYON_NUM_THREADS: '2',
-            },
+            allowedPathRoot: dir,
         },
     );
-    return {
-        output,
-        metadata,
-    };
-}
-
-async function readCliOutputs(
-    paths: {
-        output: string;
-        metadata: string;
-    },
-    count: number,
-) {
-    const suffixed = (path: string, index: number) =>
-        count === 1 ? path : path.replace(/(\.[a-z]+)$/u, `-${index === 0 ? 'left' : 'right'}$1`);
     return Promise.all(
-        Array.from({length: count}, async (_, index) => ({
-            png: new Uint8Array(await readFile(suffixed(paths.output, index))),
-            metadataJson: await readFile(suffixed(paths.metadata, index), 'utf8'),
+        outputs.map(async ({outputPath, metadataPath}) => ({
+            png: new Uint8Array(await readFile(outputPath)),
+            metadataJson: await readFile(metadataPath, 'utf8'),
         })),
     );
 }
@@ -4395,15 +4376,14 @@ const PARITY_RENDER_CASES: Array<{
 ];
 
 describe.skipIf(missingParityTools.length > 0)(
-    `browser scan-cleanup WASM against the native CLI${missingParityTools.length ? ` (skipped: missing ${missingParityTools.join(', ')})` : ''}`,
+    `browser and desktop scan-cleanup WASM${missingParityTools.length ? ` (skipped: missing ${missingParityTools.join(', ')})` : ''}`,
     () => {
         for (const parityCase of PARITY_OCR_CASES) {
-            it(`preprocesses ${parityCase.label} for OCR (${parityCase.mode}) to the CLI bytes and inverse transform`, async () => {
+            it(`preprocesses ${parityCase.label} for OCR (${parityCase.mode}) to the desktop bytes and inverse transform`, async () => {
                 stubBrowserWasmGlobals();
                 const dir = await createParityDir();
                 const raster = await parityCase.read(dir);
-                const cli = await runCliPage(dir, raster, createOcrScanCleanupOptions(parityCase.mode, raster.dpi), true);
-                const [expected] = await readCliOutputs(cli, 1);
+                const [expected] = await runDesktopPage(dir, raster, createOcrScanCleanupOptions(parityCase.mode, raster.dpi), 1);
                 const browser = await preprocessBrowserOcrPage(raster.bytes, parityCase.mode, raster.dpi, 'png');
                 if (browser.status === 'failed') {
                     throw new Error(browser.error.message);
@@ -4416,12 +4396,12 @@ describe.skipIf(missingParityTools.length > 0)(
         }
 
         for (const parityCase of PARITY_RENDER_CASES) {
-            it(`renders ${parityCase.outputs === 2 ? 'a spread' : 'a Syriac page'} ${JSON.stringify(parityCase.options)} to the CLI bytes and metadata`, async () => {
+            it(`renders ${parityCase.outputs === 2 ? 'a spread' : 'a Syriac page'} ${JSON.stringify(parityCase.options)} to the desktop bytes and metadata`, async () => {
                 stubBrowserWasmGlobals();
                 const dir = await createParityDir();
                 const raster = await parityCase.read();
                 const options = renderOptions(raster.dpi, parityCase.options);
-                const expected = await readCliOutputs(await runCliPage(dir, raster, options, false), parityCase.outputs);
+                const expected = await runDesktopPage(dir, raster, options, parityCase.outputs);
                 const browser = await renderBrowserScanCleanupPreview({
                     input: raster.bytes,
                     page: {
@@ -4481,7 +4461,16 @@ describe.skipIf(missingParityTools.length > 0)(
                         ],
                     }),
                 );
-                await runCliNativeToolCommand(scanCleanupCliBinary!, ['--manifest', manifestPath]);
+                await runScanCleanupEngineManifest(
+                    scanCleanupWasmPath,
+                    manifestPath,
+                    new AbortController().signal,
+                    () => {},
+                    () => {},
+                    {
+                        allowedPathRoot: dir,
+                    },
+                );
                 const browser = await analyzeBrowserScanCleanupPage({
                     input: raster.bytes,
                     page: {
@@ -4506,7 +4495,7 @@ const scanCleanupThreadsWasmPath = join(process.cwd(), 'public', 'wasm', 'evb-sc
 const missingThreadedEngines = [scanCleanupWasmPath, scanCleanupThreadsWasmPath]
     .filter((path) => !existsSync(path))
     .map((path) => path.slice(process.cwd().length + 1));
-if (process.env.EVB_REQUIRE_SCAN_CLEANUP_NATIVE_TESTS === '1' && missingThreadedEngines.length > 0) {
+if (process.env.EVB_REQUIRE_SCAN_CLEANUP_WASM_TESTS === '1' && missingThreadedEngines.length > 0) {
     throw new Error(`Required threaded scan-cleanup WASM prerequisites missing: ${missingThreadedEngines.join(', ')}`);
 }
 

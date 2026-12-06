@@ -1720,13 +1720,18 @@ describe('scanCleanupDetectionLifecycleTest', () => {
                     whiteRgb: [255, 255, 255] as const,
                 },
             };
+            const scanCleanupEngineIdentity = {
+                engine: 'wasm',
+                modules: {single: 'd'.repeat(64), threads: null},
+                runner: 'test-runner',
+            } as const;
             const keyA = await createScanCleanupDetectionCacheKey(pdfPath, detectionRequest.options, {
-                scanCleanupBinaryPath: toolPath,
+                scanCleanupEngineIdentity,
                 pdfPageOpsBinaryPath: toolPath,
                 rasterIdentity: baseRaster,
             });
             const keyB = await createScanCleanupDetectionCacheKey(pdfPath, detectionRequest.options, {
-                scanCleanupBinaryPath: toolPath,
+                scanCleanupEngineIdentity,
                 pdfPageOpsBinaryPath: toolPath,
                 rasterIdentity: {
                     ...baseRaster,
