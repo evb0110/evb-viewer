@@ -33,7 +33,8 @@ import {
 import {prepareOcrPageRasterFile} from '@electron/features/ocr/pipeline/tryPreprocessOcrImage';
 import {JobBroker, type IJobBrokerRunContext} from '@electron/resources/jobBroker';
 import {isAbortError} from '@electron/utils/abort';
-import {isWasmIntegrityError, readExpectedDesktopWasmSha256} from '@node-runtime/verifiedWasmLoader';
+import {hashFileSha256} from '@electron/utils/hashFileSha256';
+import {isWasmIntegrityError, readExpectedDesktopWasmSha256, readWasmFileIdentity} from '@node-runtime/verifiedWasmLoader';
 
 // Count the verified loader's reads: each read is hashed once before compile.
 const fsSpies = vi.hoisted(() => ({readFile: null as unknown as ReturnType<typeof vi.fn>}));
@@ -42,6 +43,8 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     fsSpies.readFile = vi.fn(actual.readFile);
     return {...actual, default: {...actual, readFile: fsSpies.readFile}, readFile: fsSpies.readFile};
 });
+vi.mock('@electron/utils/hashFileSha256', {spy: true});
+vi.mock('@node-runtime/verifiedWasmLoader', {spy: true});
 
 const MIB = 1024 * 1024;
 const GIB = 1024 * MIB;
@@ -204,6 +207,7 @@ describe('scan-cleanup verified module sharing (PW-01b)', () => {
     });
 
     it('verifies and compiles each variant once across concurrent and repeated worker spawns without cross-variant reuse', async () => {
+        vi.mocked(hashFileSha256).mockClear();
         const dir = await makeTempDir();
         const {singlePath, threadsPath, inputPath} = await stageCopies(dir);
         const singlePin = readExpectedDesktopWasmSha256('scan-cleanup');
@@ -228,6 +232,7 @@ describe('scan-cleanup verified module sharing (PW-01b)', () => {
 
         expect(wasmReads(singlePath)).toBe(1);
         expect(wasmReads(threadsPath)).toBe(1);
+        expect(hashFileSha256).not.toHaveBeenCalled();
         expect(compileSpy).toHaveBeenCalledTimes(2);
 
         // Four serial groups each instantiated the one shared serial module.
@@ -417,5 +422,29 @@ describe('scan-cleanup verified module sharing (PW-01b)', () => {
         });
         expect(existsSync(join(dir, 'timeout.pnm'))).toBe(false);
         expect(existsSync(join(dir, 'superseded.pnm'))).toBe(false);
+    });
+
+    it('releases the dispatch on timeout while the WASM file identity check is still pending', async () => {
+        const dir = await makeTempDir();
+        const {singlePath, inputPath} = await stageCopies(dir);
+        const identity = await readWasmFileIdentity(singlePath);
+        const witness = Promise.withResolvers<string | null>();
+        vi.mocked(readWasmFileIdentity).mockReturnValueOnce(witness.promise);
+        let error: unknown;
+        const outputPath = join(dir, 'witness-timeout.pnm');
+        const call = withBrokerRun((brokerRun) => singleCall(brokerRun, inputPath, outputPath, {timeoutMs: 50})).catch(
+            (reason: unknown) => {
+                error = reason;
+            },
+        );
+        try {
+            await vi.waitFor(() => expect(error).toMatchObject({message: expect.stringContaining('timed out after 50ms')}));
+            expect(compileSpy).not.toHaveBeenCalled();
+            expect(getScanCleanupEngineStatsForTests().totalWorkersSpawned).toBe(0);
+            expect(existsSync(outputPath)).toBe(false);
+        } finally {
+            witness.resolve(identity);
+            await call;
+        }
     });
 });

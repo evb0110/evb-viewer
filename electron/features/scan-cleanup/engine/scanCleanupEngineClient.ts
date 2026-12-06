@@ -17,7 +17,12 @@ import {createLogger} from '@electron/utils/createLogger';
 import {getErrorMessage} from '@electron/utils/error';
 import {getUnprovenNativeTerminationDetail, markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
 import {resolveUnpackedWorkerPath} from '@electron/utils/workerTask';
-import {loadVerifiedWasmModule, readWasmFileIdentity, type TDesktopWasmRole} from '@node-runtime/verifiedWasmLoader';
+import {
+    loadVerifiedWasmModule,
+    readExpectedDesktopWasmSha256,
+    readWasmFileIdentity,
+    WasmIntegrityError,
+} from '@node-runtime/verifiedWasmLoader';
 import {
     assertScanCleanupEngineLinearMemoryWithinBound,
     SCAN_CLEANUP_ENGINE_HIGH_WATER_LINEAR_MEMORY_BYTES,
@@ -26,8 +31,8 @@ import {
 import {
     getScanCleanupEngineIdentity,
     isPackagedElectronRuntime,
-    resolveScanCleanupEngineModuleDescriptor,
-    resolveScanCleanupEngineThreadsModuleDescriptor,
+    resolveScanCleanupSingleWasmPath,
+    resolveScanCleanupThreadsWasmPath,
 } from '@electron/features/scan-cleanup/engine/scanCleanupEngineModule';
 import {
     createScanCleanupEnginePartialPath,
@@ -1931,36 +1936,27 @@ export async function runScanCleanupEngineCall(
                   cpuTokens: options.cpuTokens,
               });
 
-    const wasmRole: TDesktopWasmRole = selection.variant === 'threads' ? 'scan-cleanup-threads' : 'scan-cleanup';
-    let wasmPath: string;
-    let wasmSha256: string;
+    const wasmRole = selection.variant === 'threads' ? 'scan-cleanup-threads' : 'scan-cleanup';
+    const wasmPath = selection.variant === 'threads' ? resolveScanCleanupThreadsWasmPath() : resolveScanCleanupSingleWasmPath();
+    if (wasmPath === null) {
+        throw new ScanCleanupEngineError('ENGINE_UNAVAILABLE', 'Scan-cleanup WASM engine module is unavailable');
+    }
+    const wasmSha256 = readExpectedDesktopWasmSha256(wasmRole);
     let singleWorkerPath: string | null = null;
     let threadsControllerWorkerPath: string | null = null;
     let threadWorkerPath: string | null = null;
 
     if (selection.variant === 'threads') {
-        const threadsDescriptor = await resolveScanCleanupEngineThreadsModuleDescriptor(options.signal);
-        if (threadsDescriptor === null) {
-            throw new ScanCleanupEngineError('ENGINE_UNAVAILABLE', 'Scan-cleanup threaded WASM engine module is unavailable');
-        }
         threadsControllerWorkerPath = resolveScanCleanupWorkerBundlePath('scan-cleanup-engine-threads-controller');
         threadWorkerPath = resolveScanCleanupWorkerBundlePath('scan-cleanup-engine-thread');
         if (threadsControllerWorkerPath === null || threadWorkerPath === null) {
             throw new ScanCleanupEngineError('ENGINE_UNAVAILABLE', 'Scan-cleanup threaded engine worker bundle is unavailable');
         }
-        wasmPath = threadsDescriptor.wasmPath;
-        wasmSha256 = threadsDescriptor.sha256;
     } else {
-        const singleDescriptor = await resolveScanCleanupEngineModuleDescriptor(options.signal);
-        if (singleDescriptor === null) {
-            throw new ScanCleanupEngineError('ENGINE_UNAVAILABLE', 'Scan-cleanup WASM engine module is unavailable');
-        }
         singleWorkerPath = resolveScanCleanupWorkerBundlePath('scan-cleanup-engine');
         if (singleWorkerPath === null) {
             throw new ScanCleanupEngineError('ENGINE_UNAVAILABLE', 'Scan-cleanup engine worker bundle is unavailable');
         }
-        wasmPath = singleDescriptor.wasmPath;
-        wasmSha256 = singleDescriptor.sha256;
     }
 
     const callId = nextCallId++;
@@ -1991,16 +1987,19 @@ export async function runScanCleanupEngineCall(
             if (executionSignal.aborted) {
                 throw abortErrorFromSignal(executionSignal);
             }
-            if (getActiveJobBrokerLease(options.brokerRun) !== activeLease) {
-                throw new ScanCleanupEngineError('ENGINE_INVALID_REQUEST', 'Scan-cleanup engine requires an active broker lease');
-            }
             // A replaced file at the same path gets a new witness, so it misses warm groups and re-enters verification.
-            const wasmFileIdentity = await readWasmFileIdentity(wasmPath).catch(() => null);
+            const wasmFileIdentity = await raceWithAbortSignal(readWasmFileIdentity(wasmPath), executionSignal);
             if (wasmFileIdentity === null) {
-                throw new ScanCleanupEngineError('ENGINE_UNAVAILABLE', 'Scan-cleanup WASM engine module is unavailable');
+                throw new WasmIntegrityError(wasmRole, 'WASM file is not a nonempty regular file');
             }
             if (executionSignal.aborted) {
                 throw abortErrorFromSignal(executionSignal);
+            }
+            if (getActiveJobBrokerLease(options.brokerRun) !== activeLease) {
+                throw new ScanCleanupEngineError('ENGINE_INVALID_REQUEST', 'Scan-cleanup engine requires an active broker lease');
+            }
+            if (generation !== shutdownGeneration) {
+                throw new ScanCleanupEngineError('ENGINE_UNAVAILABLE', 'Scan-cleanup engine client shut down during startup');
             }
             let group =
                 leaseState.sessionDepth > 0

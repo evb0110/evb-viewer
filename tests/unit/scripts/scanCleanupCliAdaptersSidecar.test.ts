@@ -1,12 +1,14 @@
 import type * as TChildProcess from 'node:child_process';
 import {EventEmitter, on} from 'node:events';
 import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
-import {existsSync} from 'node:fs';
+import {existsSync, readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {delimiter, isAbsolute, join} from 'node:path';
 import {PassThrough} from 'node:stream';
 import {decode as decodePng} from 'fast-png';
 import {requirePageNumber} from '@contracts/pageNumbers';
+import {NATIVE_SCAN_CLEANUP_ENVELOPE_SCHEMA} from '@contracts/scan-cleanup/nativeProtocolV3';
+import {parse} from 'valibot';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -113,6 +115,14 @@ describe('CLI scan cleanup sidecar protocol failures', () => {
         } else {
             await expect(run).rejects.toBe(progressError);
         }
+    });
+});
+
+describe('CLI scan cleanup sidecar protocol compatibility', () => {
+    it.each(['analysis-progress-v3', 'page-complete-progress-v3'])('accepts the Rust golden envelope %s', (fixture) => {
+        const json = readFileSync(`native/scan-cleanup/tests/fixtures/protocol/${fixture}.json`, 'utf8');
+        const envelope: unknown = JSON.parse(json);
+        expect(parse(NATIVE_SCAN_CLEANUP_ENVELOPE_SCHEMA, envelope, {abortEarly: true})).toEqual(envelope);
     });
 });
 
