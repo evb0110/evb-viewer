@@ -10,9 +10,11 @@ import {parseDocumentRef, type TDocumentRef} from '@contracts/documentRef';
 import {createSessionId, parseSessionId, type TSessionId} from '@contracts/shared';
 import type {IPdfSerializedSaveOptions} from '@contracts/electronApiDocuments';
 import {parseDocumentRevisionToken, type TDocumentRevisionToken} from '@contracts/documentRevision';
-import {createMissingRevisionError} from '@contracts/documentMutationErrors';
+import {createMissingRevisionError, getDocumentMutationErrorPayload, isStaleRevisionError} from '@contracts/documentMutationErrors';
+import {getErrorMessage} from '@contracts/getErrorMessage';
 import type {
     IBeginSerializedPdfPersistenceResult,
+    IPdfPersistenceErrorFrame,
     ISerializedPdfPersistenceLimits,
     TPdfPersistenceErrorPhase,
 } from '@contracts/documentPersistenceFrames';
@@ -24,7 +26,6 @@ import {
     PDF_PERSISTENCE_DEFAULT_RESULT_TIMEOUT_MS,
     SERIALIZED_PDF_PERSISTENCE_PROTOCOL_VERSION,
     createPdfPersistenceAckFrame,
-    createPdfPersistenceErrorFrame,
     createPdfPersistenceReadyFrame,
     createPdfPersistenceResultFrame,
     createPdfPersistenceStagedFrame,
@@ -49,6 +50,35 @@ import type {IDocumentsSenderIdContext, IDocumentsWebContentsContext} from '@ele
 import {registerMainOperation, type IRegisteredMainOperation} from '@electron/operation-lifecycle/mainOperationLifecycle';
 import {createTypedStagedArtifact, releaseManagedTempFileHandle} from '@electron/features/documents/main/managedTempFileHandles';
 import {writeFileHandleFully} from '@electron/file-access/writeFileHandleFully';
+
+function createPdfPersistenceErrorFrame(
+    error: unknown,
+    options: {
+        phase: TPdfPersistenceErrorPhase;
+        expected?: boolean;
+        seq?: number;
+    },
+): IPdfPersistenceErrorFrame {
+    const message = getErrorMessage(error);
+    const code =
+        options.phase === 'cancel'
+            ? 'CANCELED'
+            : isStaleRevisionError(error)
+              ? 'STALE_REVISION'
+              : options.phase === 'commit' || options.phase === 'complete'
+                ? 'COMMIT_FAILED'
+                : 'PROTOCOL_ERROR';
+    return {
+        type: 'error',
+        code,
+        phase: options.phase,
+        retryable: code === 'STALE_REVISION',
+        expected: options.expected ?? code === 'STALE_REVISION',
+        // Unwrapped in main so preload shows the frame text without a validator.
+        error: getDocumentMutationErrorPayload(message)?.message ?? message,
+        ...(options.seq === undefined ? {} : {seq: options.seq}),
+    };
+}
 
 const SERIALIZED_PDF_MAX_CHUNK_BYTES = PDF_PERSISTENCE_DEFAULT_CHUNK_BYTES;
 const SERIALIZED_PDF_MAX_IN_FLIGHT_CHUNKS = PDF_PERSISTENCE_DEFAULT_MAX_IN_FLIGHT_CHUNKS;

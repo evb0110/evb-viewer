@@ -53,51 +53,44 @@ const nullableWorkspaceCheckpoint = v.pipe(
 );
 
 export const WINDOW_TABS_PLATFORM_FEATURE = definePlatformFeature({
-    path: ['windowTabs'],
+    key: 'windowTabs',
     required: {
         browser: true,
         electron: true,
     },
-    manifestPath: ['windowTabs'],
     methods: {
         transfer: defineForwardedPlatformMethod({
             name: 'transfer',
-            channel: 'tabs:transfer',
             args: v.strictTuple([windowTabTransferRequestSchema]),
             result: windowTabTransferResultSchema,
             main: 'requestWindowTabTransfer',
         }),
         transferAck: defineForwardedPlatformMethod({
             name: 'transferAck',
-            channel: 'tabs:transferAck',
             args: v.strictTuple([windowTabTransferAckSchema]),
             result: v.boolean(),
             main: 'acknowledgeWindowTabTransfer',
         }),
         listTargetWindows: defineForwardedPlatformMethod({
             name: 'listTargetWindows',
-            channel: 'tabs:listTargets',
             args: noArgs,
             result: windowTabTargetWindowsSchema,
             main: 'listWindowTabTargets',
         }),
         closeCurrentWindow: defineForwardedPlatformMethod({
             name: 'closeCurrentWindow',
-            channel: 'window:closeCurrent',
             args: noArgs,
             result: v.boolean(),
             main: 'closeCurrentWindow',
         }),
         claimPendingExternalOpenPaths: defineForwardedPlatformMethod({
             name: 'claimPendingExternalOpenPaths',
-            channel: 'app:claimPendingExternalOpenPaths',
             args: noArgs,
             result: v.array(windowTabDocumentRefSchema),
             main: 'claimPendingExternalOpenPaths',
         }),
         acknowledgePendingExternalOpenPaths: defineForwardedPlatformMethod({
             name: 'acknowledgePendingExternalOpenPaths',
-            channel: 'app:acknowledgePendingExternalOpenPaths',
             args: v.strictTuple([v.array(windowTabDocumentRefSchema)]),
             result: voidResult,
             main: 'acknowledgePendingExternalOpenPaths',
@@ -105,7 +98,6 @@ export const WINDOW_TABS_PLATFORM_FEATURE = definePlatformFeature({
         saveWorkspaceCheckpoint: {
             ...defineForwardedPlatformMethod({
                 name: 'saveWorkspaceCheckpoint',
-                channel: 'workspace:checkpointSave',
                 args: v.strictTuple([workspaceCheckpoint]),
                 result: v.boolean(),
                 main: 'saveWorkspaceCheckpoint',
@@ -123,35 +115,30 @@ export const WINDOW_TABS_PLATFORM_FEATURE = definePlatformFeature({
         // False: the drafts were captured on a revision that is no longer current, and are sent again for the new one.
         setDocumentDrafts: defineForwardedPlatformMethod({
             name: 'setDocumentDrafts',
-            channel: 'workspace:setDocumentDrafts',
             args: v.strictTuple([workspaceAnnotationRecoverySchema]),
             result: v.boolean(),
             main: 'setWorkspaceDocumentDrafts',
         }),
         discardWorkspaceCheckpoint: defineForwardedPlatformMethod({
             name: 'discardWorkspaceCheckpoint',
-            channel: 'workspace:checkpointDiscard',
             args: noArgs,
             result: checkpointDiscardToken,
             main: 'discardWorkspaceCheckpoint',
         }),
         resumeWorkspaceCheckpoint: defineForwardedPlatformMethod({
             name: 'resumeWorkspaceCheckpoint',
-            channel: 'workspace:checkpointResume',
             args: v.strictTuple([checkpointDiscardToken]),
             result: voidResult,
             main: 'resumeWorkspaceCheckpoint',
         }),
         claimWorkspaceCheckpoint: defineForwardedPlatformMethod({
             name: 'claimWorkspaceCheckpoint',
-            channel: 'workspace:checkpointClaim',
             args: noArgs,
             result: nullableWorkspaceCheckpoint,
             main: 'claimWorkspaceCheckpoint',
         }),
         acknowledgeWorkspaceCheckpoint: defineForwardedPlatformMethod({
             name: 'acknowledgeWorkspaceCheckpoint',
-            channel: 'workspace:checkpointAcknowledge',
             args: noArgs,
             result: voidResult,
             main: 'acknowledgeWorkspaceCheckpoint',
@@ -160,27 +147,22 @@ export const WINDOW_TABS_PLATFORM_FEATURE = definePlatformFeature({
     events: {
         onIncomingTransfer: defineForwardedPlatformEvent({
             name: 'onIncomingTransfer',
-            channel: 'tabs:incomingTransfer',
             payload: windowTabIncomingTransferSchema,
         }),
         onWindowAction: defineForwardedPlatformEvent({
             name: 'onWindowAction',
-            channel: 'menu:windowTabsAction',
             payload: windowTabsActionSchema,
         }),
         onMenuNewTab: defineForwardedPlatformEvent({
             name: 'onMenuNewTab',
-            channel: 'menu:newTab',
             payload: v.undefined(),
         }),
         onMenuCloseTab: defineForwardedPlatformEvent({
             name: 'onMenuCloseTab',
-            channel: 'menu:closeTab',
             payload: v.undefined(),
         }),
         onMenuSplitEditor: defineForwardedPlatformEvent({
             name: 'onMenuSplitEditor',
-            channel: 'menu:splitEditor',
             payload: windowTabPaneDirectionSchema,
         }),
     },

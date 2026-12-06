@@ -5,10 +5,11 @@ import {parseJobId, parseRequestId, type TJobId, type TRequestId} from '@contrac
 import {isEpochMs, type TEpochMs} from '@contracts/timestamps';
 import {SERIALIZABLE_ERROR_ENVELOPE_SCHEMA} from '@contracts/serializableError';
 import {OCR_MODEL_CODES} from '@contracts/ocrLanguages';
+import {PLATFORM_FEATURE_TRANSPORTS} from '@contracts/platformFeatureTransport';
 import * as v from 'valibot';
 
-export const OCR_PROGRESS_EVENT_CHANNEL = 'ocr:progress';
-export const OCR_COMPLETE_EVENT_CHANNEL = 'ocr:complete';
+export const OCR_PROGRESS_EVENT_CHANNEL = PLATFORM_FEATURE_TRANSPORTS.ocr.members.onProgress.event;
+export const OCR_COMPLETE_EVENT_CHANNEL = PLATFORM_FEATURE_TRANSPORTS.ocr.members.onComplete.event;
 
 export const OCR_ERROR_CODES = [
     'OCR_INVALID_PAYLOAD',

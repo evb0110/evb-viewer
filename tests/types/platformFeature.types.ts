@@ -16,7 +16,7 @@ const mixedScalarOrTupleSchema = v.pipe(
 );
 
 const validFeature = definePlatformFeature({
-    path: ['testFeature'],
+    key: 'shell',
     required: {
         browser: true,
         electron: true,
@@ -24,7 +24,6 @@ const validFeature = definePlatformFeature({
     methods: {
         run: {
             kind: 'async',
-            channel: 'test:run',
             ipc: {
                 args: v.strictTuple([v.string(), defaultedOptionsSchema]),
                 result: v.boolean(),
@@ -44,7 +43,6 @@ const validFeature = definePlatformFeature({
         },
         runReadonlyTuple: {
             kind: 'async',
-            channel: 'test:run-readonly',
             ipc: {
                 args: v.strictTuple([v.string()]),
                 result: v.boolean(),
@@ -61,7 +59,6 @@ const validFeature = definePlatformFeature({
         },
         runMixedInput: {
             kind: 'async',
-            channel: 'test:run-mixed',
             ipc: {
                 args: mixedScalarOrTupleSchema,
                 result: v.boolean(),
@@ -83,7 +80,7 @@ export type TValidFeatureCapability = TFeatureCapability<typeof validFeature>;
 export const verifyValidCapability: TValidFeatureCapability['run'] = async (_id: string, _flag?: boolean) => true;
 
 export const invalidArrayMapperFeature = definePlatformFeature({
-    path: ['testInvalidArray'],
+    key: 'shell',
     required: {
         browser: true,
         electron: true,
@@ -91,7 +88,6 @@ export const invalidArrayMapperFeature = definePlatformFeature({
     methods: {
         run: {
             kind: 'async',
-            channel: 'test:invalid-array',
             ipc: {
                 args: v.strictTuple([v.string()]),
                 result: v.boolean(),
@@ -111,7 +107,7 @@ export const invalidArrayMapperFeature = definePlatformFeature({
 });
 
 export const invalidTypeMapperFeature = definePlatformFeature({
-    path: ['testInvalidType'],
+    key: 'shell',
     required: {
         browser: true,
         electron: true,
@@ -119,7 +115,6 @@ export const invalidTypeMapperFeature = definePlatformFeature({
     methods: {
         run: {
             kind: 'async',
-            channel: 'test:invalid-type',
             ipc: {
                 args: v.strictTuple([v.string()]),
                 result: v.boolean(),
@@ -139,7 +134,7 @@ export const invalidTypeMapperFeature = definePlatformFeature({
 });
 
 export const invalidMixedInputFeature = definePlatformFeature({
-    path: ['testInvalidMixed'],
+    key: 'shell',
     required: {
         browser: true,
         electron: true,
@@ -147,7 +142,6 @@ export const invalidMixedInputFeature = definePlatformFeature({
     methods: {
         run: {
             kind: 'async',
-            channel: 'test:invalid-mixed',
             ipc: {
                 args: mixedScalarOrTupleSchema,
                 result: v.boolean(),
@@ -168,7 +162,6 @@ export const invalidMixedInputFeature = definePlatformFeature({
 
 const optionalInvalidClientSpec: {
     readonly kind: 'async';
-    readonly channel: 'test:optional-invalid';
     readonly ipc: {
         readonly args: v.StrictTupleSchema<readonly [v.StringSchema<undefined>], undefined>;
         readonly result: v.BooleanSchema<undefined>;
@@ -182,7 +175,6 @@ const optionalInvalidClientSpec: {
     readonly lazy: 'forwarded';
 } = {
     kind: 'async',
-    channel: 'test:optional-invalid',
     ipc: {
         args: v.strictTuple([v.string()]),
         result: v.boolean(),
@@ -199,7 +191,7 @@ const optionalInvalidClientSpec: {
 };
 
 export const optionalInvalidClientFeature = definePlatformFeature({
-    path: ['testOptionalInvalid'],
+    key: 'shell',
     required: {
         browser: true,
         electron: true,
@@ -212,7 +204,6 @@ export const optionalInvalidClientFeature = definePlatformFeature({
 
 const swappedUnionA = {
     kind: 'async',
-    channel: 'test:swap-a',
     ipc: {
         args: v.strictTuple([v.string()]),
         result: v.boolean(),
@@ -230,7 +221,6 @@ const swappedUnionA = {
 
 const swappedUnionB = {
     kind: 'async',
-    channel: 'test:swap-b',
     ipc: {
         args: v.strictTuple([v.boolean()]),
         result: v.boolean(),
@@ -247,7 +237,7 @@ const swappedUnionB = {
 } as const;
 
 export const swappedUnionFeature = definePlatformFeature({
-    path: ['testSwappedUnion'],
+    key: 'shell',
     required: {
         browser: true,
         electron: true,
@@ -260,7 +250,6 @@ export const swappedUnionFeature = definePlatformFeature({
 
 const optionalReadonlyMapperSpec: {
     readonly kind: 'async';
-    readonly channel: 'test:optional-readonly-mapper';
     readonly ipc: {
         readonly args: v.StrictTupleSchema<readonly [v.StringSchema<undefined>], undefined>;
         readonly result: v.BooleanSchema<undefined>;
@@ -274,7 +263,6 @@ const optionalReadonlyMapperSpec: {
     readonly lazy: 'forwarded';
 } = {
     kind: 'async',
-    channel: 'test:optional-readonly-mapper',
     ipc: {
         args: v.strictTuple([v.string()]),
         result: v.boolean(),
@@ -291,7 +279,7 @@ const optionalReadonlyMapperSpec: {
 };
 
 const optionalReadonlyMapperFeature = definePlatformFeature({
-    path: ['testOptionalReadonlyMapper'],
+    key: 'shell',
     required: {
         browser: true,
         electron: true,
@@ -315,7 +303,6 @@ const numberToStringWireArgs = v.pipe(
 
 const optionalTransformMapperSpec: {
     readonly kind: 'async';
-    readonly channel: 'test:optional-transform-mapper';
     readonly ipc: {
         readonly args: typeof numberToStringWireArgs;
         readonly result: v.BooleanSchema<undefined>;
@@ -329,7 +316,6 @@ const optionalTransformMapperSpec: {
     readonly lazy: 'forwarded';
 } = {
     kind: 'async',
-    channel: 'test:optional-transform-mapper',
     ipc: {
         args: numberToStringWireArgs,
         result: v.boolean(),
@@ -346,7 +332,7 @@ const optionalTransformMapperSpec: {
 };
 
 const optionalTransformMapperFeature = definePlatformFeature({
-    path: ['testOptionalTransformMapper'],
+    key: 'shell',
     required: {
         browser: true,
         electron: true,

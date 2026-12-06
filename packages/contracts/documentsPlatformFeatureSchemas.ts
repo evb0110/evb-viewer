@@ -595,7 +595,6 @@ const documentRevisionEvent = documentRevisionEventSchema;
 const optimizeProgress = PDF_OPTIMIZE_PROGRESS_SCHEMA;
 const openBatchProgress = OPEN_BATCH_PROGRESS_SCHEMA;
 const nonNegativeIntegerSchema = nonNegativeInteger;
-const longNativeIpcTimeoutMs = 30 * 60 * 1_000;
 
 const readPdfPageLabelRangesArgs = pdfPathSchema;
 
@@ -625,7 +624,6 @@ export {
     nativeSaveResult,
     noPayload,
     nonNegativeIntegerSchema as nonNegativeInteger,
-    longNativeIpcTimeoutMs,
     nullableDocumentRefResult,
     nullableStringResult,
     openBatchProgress,

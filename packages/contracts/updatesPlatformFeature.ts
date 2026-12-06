@@ -94,16 +94,14 @@ const browserUnsupported = {
 } as const;
 
 export const UPDATES_PLATFORM_FEATURE = definePlatformFeature({
-    path: ['updates'],
+    key: 'updates',
     required: {
         browser: false,
         electron: true,
     },
-    manifestPath: ['updates'],
     methods: {
         getState: {
             kind: 'async',
-            channel: 'updates:getState',
             ipc: {
                 args: noArgs,
                 result: appUpdateStatusSchema,
@@ -117,7 +115,6 @@ export const UPDATES_PLATFORM_FEATURE = definePlatformFeature({
         },
         check: {
             kind: 'async',
-            channel: 'updates:check',
             ipc: {
                 args: noArgs,
                 result: startedResult,
@@ -131,7 +128,6 @@ export const UPDATES_PLATFORM_FEATURE = definePlatformFeature({
         },
         download: {
             kind: 'async',
-            channel: 'updates:download',
             ipc: {
                 args: noArgs,
                 result: startedResult,
@@ -145,7 +141,6 @@ export const UPDATES_PLATFORM_FEATURE = definePlatformFeature({
         },
         install: {
             kind: 'async',
-            channel: 'updates:install',
             ipc: {
                 args: noArgs,
                 result: startedResult,
@@ -159,7 +154,6 @@ export const UPDATES_PLATFORM_FEATURE = definePlatformFeature({
         },
         defer: {
             kind: 'async',
-            channel: 'updates:defer',
             ipc: {
                 args: noArgs,
                 result: voidResult,
@@ -173,7 +167,6 @@ export const UPDATES_PLATFORM_FEATURE = definePlatformFeature({
         },
         skipVersion: {
             kind: 'async',
-            channel: 'updates:skipVersion',
             ipc: {
                 args: v.strictTuple([v.string('expected a string')]),
                 result: voidResult,
@@ -189,7 +182,6 @@ export const UPDATES_PLATFORM_FEATURE = definePlatformFeature({
     events: {
         onStatus: {
             kind: 'event',
-            channel: 'updates:status',
             payload: appUpdateStatusSchema,
             browser: browserUnsupported,
             lazy: 'forwarded',

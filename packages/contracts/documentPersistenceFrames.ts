@@ -1,11 +1,7 @@
 import type {IPdfValidationResult} from '@contracts/pdfConformance';
-import {PDF_VALIDATION_RESULT_SCHEMA} from '@contracts/pdfConformance';
-import {TYPED_STAGED_ARTIFACT_SCHEMA, type ITypedStagedArtifact} from '@contracts/stagedArtifacts';
-import {getErrorMessage} from '@contracts/getErrorMessage';
-import {getDocumentMutationErrorPayload, isStaleRevisionError} from '@contracts/documentMutationErrors';
+import type {ITypedStagedArtifact} from '@contracts/stagedArtifacts';
 import {parseDocumentRef, type TDocumentRef} from '@contracts/documentRef';
 import {isRecord} from '@contracts/runtimeGuards';
-import * as v from 'valibot';
 import {parseSessionId, type TSessionId} from '@contracts/shared';
 
 export const SERIALIZED_PDF_PERSISTENCE_PROTOCOL_VERSION = 1;
@@ -168,37 +164,8 @@ export function createPdfPersistenceCancelFrame(): IPdfPersistenceCancelFrame {
     return {type: 'cancel'};
 }
 
-export function createPdfPersistenceErrorFrame(
-    error: unknown,
-    options: {
-        phase: TPdfPersistenceErrorPhase;
-        expected?: boolean;
-        seq?: number;
-    },
-): IPdfPersistenceErrorFrame {
-    const message = getErrorMessage(error);
-    const code =
-        options.phase === 'cancel'
-            ? 'CANCELED'
-            : isStaleRevisionError(error)
-              ? 'STALE_REVISION'
-              : options.phase === 'commit' || options.phase === 'complete'
-                ? 'COMMIT_FAILED'
-                : 'PROTOCOL_ERROR';
-    return {
-        type: 'error',
-        code,
-        phase: options.phase,
-        retryable: code === 'STALE_REVISION',
-        expected: options.expected ?? code === 'STALE_REVISION',
-        error: message,
-        ...(options.seq === undefined ? {} : {seq: options.seq}),
-    };
-}
-
 export function getPdfPersistenceErrorMessage(payload: Pick<IPdfPersistenceErrorFrame, 'error'> | {error?: string}) {
-    const error = typeof payload.error === 'string' ? payload.error : 'PDF persistence failed';
-    return getDocumentMutationErrorPayload(error)?.message ?? error;
+    return typeof payload.error === 'string' ? payload.error : 'PDF persistence failed';
 }
 
 export function isSerializedPdfPersistenceLimits(value: unknown): value is ISerializedPdfPersistenceLimits {
@@ -230,23 +197,23 @@ export function parsePdfPersistenceMainToPreloadFrame(value: unknown): TPdfPersi
     if (!isRecord(value) || typeof value.type !== 'string') {
         return null;
     }
-    const validation = v.safeParse(PDF_VALIDATION_RESULT_SCHEMA, value.validation, {abortEarly: true});
-    if (value.type === 'result' && validation.success) {
+    // Frames arrive from trusted main on a preload-held port, so their
+    // validation and staged artifact pass through; main re-validates the
+    // artifact when the renderer commits it.
+    const validation = isRecord(value.validation) ? (value.validation as IPdfValidationResult) : null;
+    if (value.type === 'result' && validation) {
         const path = value.path === null ? null : parseDocumentRef(value.path);
         if (value.path !== null && path === null) {
             return null;
         }
-        return createPdfPersistenceResultFrame(path, validation.output);
+        return createPdfPersistenceResultFrame(path, validation);
     }
-    if (value.type === 'staged' && validation.success) {
+    if (value.type === 'staged' && validation) {
         const sessionId = parseSessionId(value.sessionId);
-        if (sessionId === null) {
+        if (sessionId === null || !isRecord(value.stagedOutput)) {
             return null;
         }
-        const stagedOutput = v.safeParse(TYPED_STAGED_ARTIFACT_SCHEMA, value.stagedOutput, {abortEarly: true});
-        if (stagedOutput.success) {
-            return createPdfPersistenceStagedFrame(sessionId, stagedOutput.output, validation.output);
-        }
+        return createPdfPersistenceStagedFrame(sessionId, value.stagedOutput as ITypedStagedArtifact, validation);
     }
     if (value.type === 'error') {
         const error = typeof value.error === 'string' ? value.error : getPdfPersistenceErrorMessage({});

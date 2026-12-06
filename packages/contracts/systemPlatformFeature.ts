@@ -12,7 +12,7 @@ const memoryInfo = v.nullable(
 export type ISystemMemoryInfo = Exclude<v.InferOutput<typeof memoryInfo>, null>;
 
 export const SYSTEM_PLATFORM_FEATURE = definePlatformFeature({
-    path: ['system'],
+    key: 'system',
     required: {
         browser: true,
         electron: true,

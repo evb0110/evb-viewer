@@ -31,7 +31,7 @@ const cancelArgs = v.pipe(
 const cancelResult = v.object({canceled: v.boolean('invalid search cancellation result')}, 'invalid search cancellation result');
 
 export const SEARCH_PLATFORM_FEATURE = definePlatformFeature({
-    path: ['search'],
+    key: 'search',
     required: {
         browser: true,
         electron: true,
@@ -39,11 +39,9 @@ export const SEARCH_PLATFORM_FEATURE = definePlatformFeature({
     methods: {
         run: {
             kind: 'async',
-            channel: 'pdf:search',
             ipc: {
                 args: v.strictTuple([pdfSearchRequestSchema]),
                 result: pdfSearchResponseSchema,
-                timeoutMs: 30 * 60 * 1_000,
             },
             client: {
                 mapArgs: (pdfPath: string, query: string, options?: IPdfSearchRequestOptions): [INormalizedPdfSearchRequest] => [
@@ -63,11 +61,9 @@ export const SEARCH_PLATFORM_FEATURE = definePlatformFeature({
         },
         warmIndex: {
             kind: 'async',
-            channel: 'pdf:search:warmIndex',
             ipc: {
                 args: v.strictTuple([pdfSearchWarmIndexRequestSchema]),
                 result: booleanResult,
-                timeoutMs: 30 * 60 * 1_000,
             },
             client: {
                 mapArgs: (pdfPath: string, options?: IPdfSearchRequestOptions): [INormalizedPdfSearchWarmIndexRequest] => [
@@ -86,7 +82,6 @@ export const SEARCH_PLATFORM_FEATURE = definePlatformFeature({
         },
         cancel: {
             kind: 'async',
-            channel: 'pdf:search:cancel',
             ipc: {
                 args: cancelArgs,
                 result: cancelResult,
@@ -101,7 +96,6 @@ export const SEARCH_PLATFORM_FEATURE = definePlatformFeature({
         },
         resetCache: {
             kind: 'async',
-            channel: 'pdf:search:resetCache',
             ipc: {
                 args: noArgs,
                 result: booleanResult,
@@ -117,10 +111,8 @@ export const SEARCH_PLATFORM_FEATURE = definePlatformFeature({
     events: {
         onProgress: {
             kind: 'event',
-            channel: 'pdf:search:progress',
             payload: pdfSearchProgressSchema,
             subscription: {
-                channel: 'pdf:search:progress:subscribe',
                 request: 'once-per-preload-event-channel',
                 main: {
                     method: 'subscribeProgress',

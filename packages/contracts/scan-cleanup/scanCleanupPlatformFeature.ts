@@ -81,7 +81,7 @@ const supportResult = v.strictObject({
 });
 
 export const SCAN_CLEANUP_PLATFORM_FEATURE = definePlatformFeature({
-    path: ['scanCleanup'],
+    key: 'scanCleanup',
     required: {
         browser: true,
         electron: true,
@@ -97,14 +97,12 @@ export const SCAN_CLEANUP_PLATFORM_FEATURE = definePlatformFeature({
         },
         preview: method({
             name: 'preview',
-            channel: 'scan-cleanup:preview',
             args: previewArgs,
             result: previewResult,
             main: 'preview',
         }),
         resolvePlacementAnchorCalibration: method({
             name: 'resolvePlacementAnchorCalibration',
-            channel: 'scan-cleanup:placement-anchor-calibration',
             args: placementAnchorCalibrationArgs,
             result: placementAnchorCalibrationResult,
             main: 'resolvePlacementAnchorCalibration',
@@ -112,77 +110,66 @@ export const SCAN_CLEANUP_PLATFORM_FEATURE = definePlatformFeature({
         }),
         cancelPreview: method({
             name: 'cancelPreview',
-            channel: 'scan-cleanup:preview:cancel',
             args: cancelPreviewArgs,
             result: booleanResult,
             main: 'cancelPreview',
         }),
         detectAll: method({
             name: 'detectAll',
-            channel: 'scan-cleanup:detect-all',
             args: detectionArgs,
             result: detectionStartResult,
             main: 'detectAll',
         }),
         cancelDetection: method({
             name: 'cancelDetection',
-            channel: 'scan-cleanup:detect-all:cancel',
             args: ownedJobArgs,
             result: booleanResult,
             main: 'cancelDetection',
         }),
         getDetectionJobState: method({
             name: 'getDetectionJobState',
-            channel: 'scan-cleanup:detect-all:get-state',
             args: ownedJobArgs,
             result: detectionJobState,
             main: 'getDetectionJobState',
         }),
         subscribeDetectionJob: method({
             name: 'subscribeDetectionJob',
-            channel: 'scan-cleanup:detect-all:subscribe',
             args: ownedJobArgs,
             result: detectionJobState,
             main: 'subscribeDetectionJob',
         }),
         start: method({
             name: 'start',
-            channel: 'scan-cleanup:start',
             args: startArgs,
             result: startResult,
             main: 'start',
         }),
         cancel: method({
             name: 'cancel',
-            channel: 'scan-cleanup:job:cancel',
             args: ownedJobArgs,
             result: booleanResult,
             main: 'cancel',
         }),
         getJobState: method({
             name: 'getJobState',
-            channel: 'scan-cleanup:job:get-state',
             args: ownedJobArgs,
             result: jobState,
             main: 'getJobState',
         }),
         subscribeJob: method({
             name: 'subscribeJob',
-            channel: 'scan-cleanup:job:subscribe',
             args: ownedJobArgs,
             result: jobState,
             main: 'subscribeJob',
         }),
         reconnectJob: method({
             name: 'reconnectJob',
-            channel: 'scan-cleanup:job:reconnect',
             args: ownedJobArgs,
             result: jobState,
             main: 'reconnectJob',
         }),
         pruneGeneratedOutputs: {
             kind: 'async',
-            channel: 'scan-cleanup:output:prune',
             ipc: {
                 args: v.strictTuple([]),
                 result: nonNegativeInteger,
@@ -196,7 +183,6 @@ export const SCAN_CLEANUP_PLATFORM_FEATURE = definePlatformFeature({
         },
         getPendingCompletedOutputs: {
             kind: 'async',
-            channel: 'scan-cleanup:output:pending',
             ipc: {
                 args: v.strictTuple([]),
                 result: v.array(documentRef),
@@ -211,7 +197,6 @@ export const SCAN_CLEANUP_PLATFORM_FEATURE = definePlatformFeature({
         },
         acknowledgeCompletedOutputs: {
             kind: 'async',
-            channel: 'scan-cleanup:output:acknowledge',
             ipc: {
                 args: v.strictTuple([v.array(documentRef)]),
                 result: voidResult,
@@ -226,7 +211,6 @@ export const SCAN_CLEANUP_PLATFORM_FEATURE = definePlatformFeature({
         },
         getSettings: method({
             name: 'getSettings',
-            channel: 'scan-cleanup:settings:get',
             args: settingsReadArgs,
             result: settingsFile,
             main: 'getSettings',
@@ -234,7 +218,6 @@ export const SCAN_CLEANUP_PLATFORM_FEATURE = definePlatformFeature({
         }),
         updateSettings: method({
             name: 'updateSettings',
-            channel: 'scan-cleanup:settings:update',
             args: settingsUpdateArgs,
             result: settingsFile,
             main: 'updateSettings',
@@ -244,28 +227,24 @@ export const SCAN_CLEANUP_PLATFORM_FEATURE = definePlatformFeature({
     events: {
         onPreviewRaw: {
             kind: 'event',
-            channel: 'scan-cleanup:preview:raw',
             payload: rawPreviewEvent,
             browser: {method: 'onPreviewRaw'},
             lazy: 'forwarded',
         },
         onJobState: {
             kind: 'event',
-            channel: 'scan-cleanup:job:state',
             payload: jobEvent,
             browser: {method: 'onJobState'},
             lazy: 'forwarded',
         },
         onDetectionJobState: {
             kind: 'event',
-            channel: 'scan-cleanup:detect-all:state',
             payload: detectionEvent,
             browser: {method: 'onDetectionJobState'},
             lazy: 'forwarded',
         },
         onSettingsChanged: {
             kind: 'event',
-            channel: 'scan-cleanup:settings:changed',
             payload: settingsChange,
             browser: {method: 'onSettingsChanged'},
             lazy: 'forwarded',
@@ -282,13 +261,7 @@ export type IScanCleanupCapability = TFeatureCapability<typeof SCAN_CLEANUP_PLAT
  */
 export type IScanCleanupSupport = v.InferOutput<typeof supportResult>;
 
-/** Desktop runs every operation. */
-export const FULL_SCAN_CLEANUP_SUPPORT: IScanCleanupSupport = Object.freeze({
-    preview: true,
-    detection: true,
-    calibration: true,
-    conversion: true,
-});
+export {FULL_SCAN_CLEANUP_SUPPORT} from '@contracts/platformFeatureTransport';
 const NO_SCAN_CLEANUP_SUPPORT: IScanCleanupSupport = Object.freeze({
     preview: false,
     detection: false,

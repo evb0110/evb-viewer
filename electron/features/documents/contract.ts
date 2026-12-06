@@ -1,4 +1,4 @@
-import {DOCUMENT_FILES_PLATFORM_FEATURE, DOCUMENT_PDF_PLATFORM_FEATURE} from '@contracts/documentsPlatformFeature';
+import {PLATFORM_FEATURE_TRANSPORTS} from '@contracts/platformFeatureTransport';
 
 /** Channels outside the platform-feature specs: file-open grants and the streamed PDF save. */
 export const DOCUMENTS_CHANNELS = {
@@ -13,7 +13,7 @@ export const DOCUMENTS_CHANNELS = {
 } as const;
 
 export const DOCUMENTS_EVENT_CHANNELS = {
-    documentRevisionChanged: DOCUMENT_FILES_PLATFORM_FEATURE.eventChannels.onDocumentRevisionChanged,
-    nativePrintDialogOpened: DOCUMENT_PDF_PLATFORM_FEATURE.eventChannels.onNativePrintDialogOpened,
-    printLayoutReport: DOCUMENT_PDF_PLATFORM_FEATURE.eventChannels.onPrintLayoutReport,
+    documentRevisionChanged: PLATFORM_FEATURE_TRANSPORTS.documentFiles.members.onDocumentRevisionChanged.event,
+    nativePrintDialogOpened: PLATFORM_FEATURE_TRANSPORTS.documentPdf.members.onNativePrintDialogOpened.event,
+    printLayoutReport: PLATFORM_FEATURE_TRANSPORTS.documentPdf.members.onPrintLayoutReport.event,
 } as const;

@@ -116,6 +116,8 @@ const ELECTRON_FREE_WORKER_BUNDLE_FILES = new Set(
         )
         .map((bundle) => bundle.fileName),
 );
+// Preload binds platform features from their schema-free transport rows; main owns every validator.
+const PRELOAD_FORBIDDEN_INPUT_PATTERN = /\/valibot\/|PlatformFeature(?:Schemas)?\.ts$|\/platformFeature\.ts$/;
 const STATIC_ELECTRON_IMPORT_PATTERN =
     /\bimport\s*(?:\{[^}]*\}|\*\s*as\s+\w+|[\w$]+(?:\s*,\s*(?:\{[^}]*\}|\*\s*as\s+\w+))?)\s*from\s*["']electron["']|\bimport\s*["']electron["']/;
 const CJS_ELECTRON_REQUIRE_PATTERN = /\brequire\(\s*["']electron["']\s*\)/;
@@ -336,6 +338,15 @@ describe('Electron bundle static integrity', () => {
             }
         });
     }
+
+    describe('preload.cjs', () => {
+        it('imports no validator or schema-bearing platform contract', async () => {
+            const metafile = JSON.parse(await readFile(join(DIST_DIR, PRELOAD_METAFILE), 'utf8')) as Metafile;
+            const inputs = Object.keys(metafile.inputs).map(normalizeMetafilePath);
+            expect(inputs.filter((inputPath) => PRELOAD_FORBIDDEN_INPUT_PATTERN.test(inputPath))).toEqual([]);
+            expect(inputs).toContain('packages/contracts/platformFeatureTransport.ts');
+        });
+    });
 
     describe('split ESM main graph', () => {
         it('resolves every relative static and dynamic chunk import', () => {
