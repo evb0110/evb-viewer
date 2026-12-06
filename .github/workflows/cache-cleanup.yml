@@ -2,14 +2,9 @@ name: Cache Cleanup
 
 # A cache saved by a pull request or a branch is only visible to that ref, yet
 # it counts against the repository's 10 GB cache limit and pushes main's
-# caches out. Delete a ref's caches when its pull request closes or its
-# branch is deleted.
+# caches out. Delete a branch's caches when the branch is deleted.
 
 on:
-  # Cleanup needs a write token for fork PRs too. Never check out or run PR code.
-  pull_request_target:
-    types:
-      - closed
   delete:
 
 permissions:
@@ -18,7 +13,7 @@ permissions:
 jobs:
   delete_ref_caches:
     name: Delete the closed ref's caches
-    if: ${{ github.event_name == 'pull_request_target' || github.event.ref_type == 'branch' }}
+    if: ${{ github.event.ref_type == 'branch' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
 
@@ -27,7 +22,7 @@ jobs:
         env:
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
-          REF: ${{ github.event_name == 'pull_request_target' && format('refs/pull/{0}/merge', github.event.pull_request.number) || format('refs/heads/{0}', github.event.ref) }}
+          REF: ${{ format('refs/heads/{0}', github.event.ref) }}
         run: |
           set -euo pipefail
           gh cache list --ref "$REF" --limit 1000 --json id --jq '.[].id' |
