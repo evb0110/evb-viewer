@@ -36,7 +36,6 @@ import {
 } from '@electron/native-tools/desktopWasmLaneMemory';
 import {createAbortError} from '@electron/utils/abort';
 import {
-    cancelCommandGroup,
     cancelCommandGroupAndWait,
     isCommandCancelGroupCanceled,
     registerCommandCancelBatchHook,
@@ -1161,10 +1160,6 @@ export function runDesktopQpdfWasm(command: TQpdfCommand, options: IRunDesktopQp
 
 export function readDesktopQpdfEngineAdmission(): IDesktopQpdfEngineAdmission | null {
     return lastEngineAdmission === null ? null : {...lastEngineAdmission};
-}
-
-export function cancelDesktopQpdfWasmGroup(cancelGroup: string) {
-    return cancelCommandGroup(cancelGroup);
 }
 
 export function cancelDesktopQpdfWasmGroupAndWait(cancelGroup: string): Promise<boolean | null> {

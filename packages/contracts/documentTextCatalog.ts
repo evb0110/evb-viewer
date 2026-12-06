@@ -195,45 +195,6 @@ function decodeDocumentTextCatalogPage(
     };
 }
 
-export function decodeDocumentTextSnapshot(value: unknown): IDocumentTextSnapshot | null {
-    if (!isRecord(value)) {
-        return null;
-    }
-    const documentRevision = parseDocumentRevisionToken(value.documentRevision);
-    if (
-        documentRevision === null ||
-        !Number.isSafeInteger(value.pageCount) ||
-        typeof value.pageCount !== 'number' ||
-        value.pageCount < 0 ||
-        !Array.isArray(value.pages) ||
-        typeof value.contentDigest !== 'string'
-    ) {
-        return null;
-    }
-
-    const pages: IDocumentTextCatalogPage[] = [];
-    const pageNumbers = new Set<TPageNumber>();
-    let totalTextLength = 0;
-    for (const candidate of value.pages) {
-        const page = decodeDocumentTextCatalogPage(candidate, value.pageCount, pageNumbers);
-        if (!page) {
-            return null;
-        }
-        totalTextLength += page.text.length;
-        if (totalTextLength > MAX_DOCUMENT_TEXT_SNAPSHOT_TOTAL_TEXT_LENGTH) {
-            return null;
-        }
-        pages.push(page);
-    }
-
-    return {
-        documentRevision,
-        pageCount: value.pageCount,
-        pages,
-        contentDigest: value.contentDigest,
-    };
-}
-
 export function decodeDocumentTextCatalogWindow(value: unknown): IDocumentTextCatalogWindow | null {
     if (!isRecord(value)) {
         return null;

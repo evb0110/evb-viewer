@@ -18,7 +18,7 @@ function pane(id: string, activeTabId: string, tabIds: string[]): IEditorPaneSta
 }
 
 describe('tab session memory policy', () => {
-    it('keeps dirty inactive tabs warm but not reclaimable', () => {
+    it('keeps dirty inactive tabs warm', () => {
         const states = resolveTabLifecycleStates({
             tabs: [tab('a'), tab('b'), tab('c')],
             dirtyTabIds: new Set(['b']),
@@ -35,31 +35,23 @@ describe('tab session memory policy', () => {
                 states.map((state) => [
                     state.tabId,
                     {
-                        isReclaimCandidate: state.isReclaimCandidate,
                         shouldMountHost: state.shouldMountHost,
                         temperature: state.temperature,
-                        viewerResidency: state.viewerResidency,
                     },
                 ]),
             ),
         ).toEqual({
             a: {
-                isReclaimCandidate: false,
                 shouldMountHost: true,
                 temperature: 'hot',
-                viewerResidency: 'active',
             },
             b: {
-                isReclaimCandidate: false,
                 shouldMountHost: true,
                 temperature: 'warm',
-                viewerResidency: 'warm',
             },
             c: {
-                isReclaimCandidate: false,
                 shouldMountHost: false,
                 temperature: 'cold',
-                viewerResidency: 'hibernated',
             },
         });
     });
@@ -104,7 +96,6 @@ describe('tab session memory policy', () => {
         expect(states.find((state) => state.tabId === 'a')).toMatchObject({
             temperature: 'warm',
             shouldMountHost: true,
-            isReclaimCandidate: false,
         });
     });
 });

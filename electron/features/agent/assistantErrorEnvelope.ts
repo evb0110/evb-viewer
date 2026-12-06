@@ -162,12 +162,3 @@ export function createAssistantErrorEnvelope(value: unknown): IAgentAssistantErr
         details: {timestamp: createEpochMs()},
     };
 }
-
-export function withAssistantErrorEnvelope<T extends object>(value: T): T {
-    const candidate = value as {error?: unknown; errorEnvelope?: unknown};
-    if (typeof candidate.error !== 'string' || !candidate.error || candidate.errorEnvelope) {
-        return value;
-    }
-    const errorEnvelope = createAssistantErrorEnvelope(candidate.error);
-    return {...value, error: errorEnvelope.message, errorEnvelope};
-}

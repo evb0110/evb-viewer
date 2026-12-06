@@ -397,8 +397,6 @@ describe('a document assigned to a hidden tab', () => {
                 'tab-background': {
                     tabId: 'tab-background',
                     temperature: 'cold',
-                    viewerResidency: 'hibernated',
-                    isReclaimCandidate: true,
                     shouldMountHost: false,
                 },
             }),
