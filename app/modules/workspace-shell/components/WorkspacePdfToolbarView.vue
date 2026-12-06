@@ -32,27 +32,27 @@
         :surface="toolbarSurface"
         :is-fullscreen="isFullscreen"
         :fullscreen-supported="fullscreenSupported"
-        @open-file="emit('open-file')"
-        @open-settings="emit('open-settings')"
-        @save="emit('save')"
-        @save-as="emit('save-as')"
-        @print="emit('print')"
-        @print-current-page="emit('print-current-page')"
-        @export-docx="emit('export-docx')"
-        @undo="emit('undo')"
-        @redo="emit('redo')"
-        @navigate-back="emit('navigate-back')"
-        @navigate-forward="emit('navigate-forward')"
-        @toggle-sidebar="emit('toggle-sidebar')"
-        @fit-width="emit('fit-width')"
-        @fit-height="emit('fit-height')"
-        @toggle-continuous-scroll="emit('toggle-continuous-scroll')"
-        @enable-drag="emit('enable-drag')"
-        @disable-drag="emit('disable-drag')"
-        @capture-region="emit('capture-region')"
-        @crop="emit('crop')"
-        @quick-note="emit('quick-note')"
-        @toggle-fullscreen="emit('toggle-fullscreen')"
+        @open-file="handleOpenFile"
+        @open-settings="handleOpenSettings"
+        @save="handleSave"
+        @save-as="handleSaveAs"
+        @print="handlePrint"
+        @print-current-page="handlePrintCurrentPage"
+        @export-docx="handleExportDocx"
+        @undo="handleUndo"
+        @redo="handleRedo"
+        @navigate-back="handleNavigateBack"
+        @navigate-forward="handleNavigateForward"
+        @toggle-sidebar="handleToggleSidebar"
+        @fit-width="handleFitWidth"
+        @fit-height="handleFitHeight"
+        @toggle-continuous-scroll="handleToggleContinuousScroll"
+        @enable-drag="handleEnableDrag"
+        @disable-drag="handleDisableDrag"
+        @capture-region="handleCaptureRegion"
+        @crop="handleCrop"
+        @quick-note="handleQuickNote"
+        @toggle-fullscreen="handleToggleFullscreen"
     >
         <!-- Every slot is passed unconditionally: a conditional slot makes PdfToolbar
              re-render slotted components on each of its own updates. -->
@@ -62,7 +62,7 @@
                     :tooltip="scanCleanupTrigger.label"
                     :active="scanCleanupTrigger.running"
                     :disabled="snapshot.scanCleanupDisabled"
-                    @click="emit('open-scan-cleanup')"
+                    @click="handleOpenScanCleanup"
                 >
                     <ScanCleanupScissorsIcon class="size-full" />
                 </ToolbarButton>
@@ -79,7 +79,7 @@
                 :active="ocrPopupOpen"
                 :tooltip="t('ocr.button')"
                 :disabled="snapshot.ocrTriggerDisabled"
-                @click="emit('update:ocrPopupOpen', true)"
+                @click="handleOpenOcr"
             />
         </template>
         <template #zoom-dropdown>
@@ -93,9 +93,9 @@
                 :disabled="toolbarControlsDisabled"
                 :has-zoom="toolbarHasPdf && snapshot.totalPages > 0 && !isOpeningDocument"
                 :can-use-view-modes="snapshot.viewerCapabilities.viewMode"
-                @update:open="emit('update:zoomDropdownOpen', $event)"
-                @fit-width="emit('fit-width')"
-                @fit-height="emit('fit-height')"
+                @update:open="handleZoomDropdownOpenUpdate"
+                @fit-width="handleFitWidth"
+                @fit-height="handleFitHeight"
             />
         </template>
         <template #page-dropdown>
@@ -108,14 +108,13 @@
                 :navigation-page="navigationPage"
                 :disabled="pageNavigationDisabled"
                 @go-to-page="handleGoToPage"
-                @update:open="emit('update:pageDropdownOpen', $event)"
+                @update:open="handlePageDropdownOpenUpdate"
             />
         </template>
         <template #persistent-actions>
             <!-- The dialog for the document's OCR run; the toolbar slot above is its trigger. -->
             <OcrPopup
                 v-if="canUseOcr && ocr"
-                :key="ocrPopupKey(ocr)"
                 :presenter="ocr"
                 :current-page="snapshot.currentPage"
                 :total-pages="snapshot.totalPages"
@@ -125,9 +124,9 @@
                 :external-error="ocrExternalError"
                 :disabled="snapshot.ocrActionDisabled"
                 hide-trigger
-                @update:open="emit('update:ocrPopupOpen', $event)"
-                @export-docx="emit('ocr-export-docx', $event)"
-                @cancel-docx-export="emit('ocr-cancel-docx-export')"
+                @update:open="handleOcrPopupOpenUpdate"
+                @export-docx="handleOcrExportDocx"
+                @cancel-docx-export="handleOcrCancelDocxExport"
             />
         </template>
     </PdfToolbar>
@@ -153,18 +152,6 @@ import {resolveWorkspaceViewerViewMode} from '@app/modules/workspace-shell/viewe
 
 const OcrPopup = defineAsyncComponent(() => import('@app/modules/ocr-panel/public').then((componentModule) => componentModule.OcrPopup));
 const {t} = useTypedI18n();
-// The window keeps this toolbar across documents; the OCR dialog belongs to
-// one document's run, so another document's run gets a dialog of its own.
-const ocrPopupKeys = new WeakMap<TOcrPopupPresenter, number>();
-let nextOcrPopupKey = 0;
-function ocrPopupKey(presenter: TOcrPopupPresenter) {
-    let key = ocrPopupKeys.get(presenter);
-    if (key === undefined) {
-        key = ++nextOcrPopupKey;
-        ocrPopupKeys.set(presenter, key);
-    }
-    return key;
-}
 
 const {
     canToggleSidebar = undefined,
@@ -286,12 +273,132 @@ const viewMode = computed({
     set: (value) => emit('update:viewMode', value),
 });
 const effectiveViewMode = computed(() => resolveWorkspaceViewerViewMode(snapshot.viewerCapabilities, snapshot.viewMode));
-const {currentPage, navigationPage, handleGoToPage} = useWorkspaceToolbarPageModel({
+const {
+    currentPage,
+    navigationPage,
+    handleGoToPage: handleToolbarGoToPage,
+} = useWorkspaceToolbarPageModel({
     sourcePage: () => snapshot.currentPage,
     physicalPage: () => physicalPage ?? snapshot.currentPage,
     navigationTicket: () => navigationTicket,
     goToPage: (page) => emit('go-to-page', page),
 });
+
+function handleOcrPopupOpenUpdate(open: boolean) {
+    emit('update:ocrPopupOpen', open);
+}
+
+function handleZoomDropdownOpenUpdate(open: boolean) {
+    emit('update:zoomDropdownOpen', open);
+}
+
+function handlePageDropdownOpenUpdate(open: boolean) {
+    emit('update:pageDropdownOpen', open);
+}
+
+function handleOpenFile() {
+    emit('open-file');
+}
+
+function handleOpenSettings() {
+    emit('open-settings');
+}
+
+function handleOpenScanCleanup() {
+    emit('open-scan-cleanup');
+}
+
+function handleSave() {
+    emit('save');
+}
+
+function handleSaveAs() {
+    emit('save-as');
+}
+
+function handlePrint() {
+    emit('print');
+}
+
+function handlePrintCurrentPage() {
+    emit('print-current-page');
+}
+
+function handleExportDocx() {
+    emit('export-docx');
+}
+
+function handleOcrExportDocx(selectedLanguages: string[]) {
+    emit('ocr-export-docx', selectedLanguages);
+}
+
+function handleOcrCancelDocxExport() {
+    emit('ocr-cancel-docx-export');
+}
+
+function handleUndo() {
+    emit('undo');
+}
+
+function handleRedo() {
+    emit('redo');
+}
+
+function handleNavigateBack() {
+    emit('navigate-back');
+}
+
+function handleNavigateForward() {
+    emit('navigate-forward');
+}
+
+function handleToggleSidebar() {
+    emit('toggle-sidebar');
+}
+
+function handleFitWidth() {
+    emit('fit-width');
+}
+
+function handleFitHeight() {
+    emit('fit-height');
+}
+
+function handleToggleContinuousScroll() {
+    emit('toggle-continuous-scroll');
+}
+
+function handleEnableDrag() {
+    emit('enable-drag');
+}
+
+function handleDisableDrag() {
+    emit('disable-drag');
+}
+
+function handleCaptureRegion() {
+    emit('capture-region');
+}
+
+function handleCrop() {
+    emit('crop');
+}
+
+function handleQuickNote() {
+    emit('quick-note');
+}
+
+function handleToggleFullscreen() {
+    emit('toggle-fullscreen');
+}
+
+function handleGoToPage(page: number) {
+    handleToolbarGoToPage(page);
+}
+
+function handleOpenOcr() {
+    emit('update:ocrPopupOpen', true);
+}
 </script>
 
 <style scoped>

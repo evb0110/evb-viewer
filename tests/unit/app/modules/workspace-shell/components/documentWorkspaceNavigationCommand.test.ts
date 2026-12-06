@@ -10,7 +10,7 @@ import {
     type IDocumentOpenSurfaceSession,
 } from '@app/modules/document-viewer/runtime/documentOpenSurfaceSession';
 import type {IPdfSemanticAnchor} from '@contracts/recentReadingView';
-import type {IReaderToolbarBinding} from '@app/types/workspaceExpose';
+import type {IDocumentNavigationTicket} from '@app/modules/document-viewer/public';
 import {createWorkspaceDocumentController} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
 import {provideDocumentContextRegistry} from '@app/modules/workspace-shell/documentContext';
 import {documentViewDetachKey, useDocumentViewContext, type TDocumentViewDetach} from '@app/modules/workspace-shell/documentViewContext';
@@ -48,9 +48,7 @@ vi.mock('@app/utils/platformDocuments', async (importOriginal) => ({
     getDocumentRecentFilesCapability: () => ({recentFiles: recentReadingViews}),
 }));
 
-// The window's reader toolbar consumes the shared navigation ticket through
-// the binding the mounted workspace lends it.
-let readerToolbar: IReaderToolbarBinding | null = null;
+const toolbarRenders: Array<Record<string, unknown>> = [];
 const surfaceRenders = vi.hoisted(() => ({
     openSurface: null as IDocumentOpenSurfaceSession | null,
     openSurfaces: new Map<string, IDocumentOpenSurfaceSession>(),
@@ -160,6 +158,22 @@ vi.mock('@app/modules/workspace-shell/components/ScanCleanupWorkspaceLoading.vue
     }),
 }));
 
+// The toolbar is the consumer of the shared navigation ticket. Recording what
+// DocumentWorkspace binds to it is the only way to observe, from outside, the
+// command stream the workspace publishes.
+vi.mock('@app/modules/workspace-shell/components/WorkspacePdfToolbarView.vue', () => ({
+    default: defineComponent({
+        name: 'WorkspacePdfToolbarViewStub',
+        inheritAttrs: false,
+        setup(_props, {attrs}) {
+            return () => {
+                toolbarRenders.push({...attrs});
+                return h('div', {class: 'workspace-pdf-toolbar-stub'});
+            };
+        },
+    }),
+}));
+
 // Teleport availability polls `import.meta.client`, which only Nuxt defines.
 // The unit mount provides the host elements itself, so it reports them ready.
 vi.mock('@app/modules/workspace-shell/composables/useWorkspaceHostTeleportAvailability', () => ({
@@ -193,7 +207,7 @@ afterEach(() => {
     mountedHost?.remove();
     mountedHost = null;
     teleportTargets.splice(0).forEach((target) => target.remove());
-    readerToolbar = null;
+    toolbarRenders.length = 0;
     surfaceRenders.sidebars.length = 0;
     surfaceRenders.viewers.length = 0;
     surfaceRenders.openSurface = null;
@@ -205,15 +219,16 @@ afterEach(() => {
     recentReadingViews.readingView.mockReset();
 });
 
-function readReaderToolbar() {
-    if (!readerToolbar) {
-        throw new Error('The workspace never lent its reader toolbar.');
+function readToolbarAttrs() {
+    const latest = toolbarRenders.at(-1);
+    if (!latest) {
+        throw new Error('The workspace toolbar never rendered.');
     }
-    return readerToolbar;
+    return latest;
 }
 
 function readToolbarNavigationTicket() {
-    return readReaderToolbar().readState().navigationTicket ?? null;
+    return cast<IDocumentNavigationTicket | null>(readToolbarAttrs()['navigation-ticket'] ?? null);
 }
 
 async function mountDocumentWorkspace(
@@ -290,6 +305,8 @@ async function mountDocumentWorkspace(
                             isActive: tabId === 'tab-1' && (options.shown?.value ?? true),
                             isRenderActive: options.shown?.value ?? true,
                             isTabTransitionBusy: false,
+                            isFullscreen: false,
+                            fullscreenSupported: false,
                             isWorkspaceLayoutResizing: false,
                             splitCacheSession: null,
                             startSection: 'recent',
@@ -310,8 +327,8 @@ async function mountDocumentWorkspace(
             has: () => true,
         },
     );
-    // The workspace teleports its status bar (and Scan Cleanup its toolbar) into
-    // app-owned host elements, so they render only when those targets exist.
+    // The shell teleports its toolbar into the app-owned host element, so the
+    // toolbar only renders when that target exists.
     for (const hostId of ['editor-global-toolbar-host', 'editor-global-status-host']) {
         const teleportTarget = document.createElement('div');
         teleportTarget.id = hostId;
@@ -334,7 +351,6 @@ async function mountDocumentWorkspace(
     if (!expose) {
         throw new Error('DocumentWorkspace never attached to its tab controller.');
     }
-    readerToolbar = expose.readerToolbar;
     if (options.openSurfaceDocument) {
         await vi.waitFor(() => expect(surfaceRenders.openSurface).not.toBeNull());
         for (const surface of surfaceRenders.openSurfaces.values()) {
@@ -536,7 +552,7 @@ describe('DocumentWorkspace navigation command', () => {
 
     it('shares one revision stream between the toolbar and the rest of the workspace', async () => {
         const workspace = await mountDocumentWorkspace({openSurfaceDocument: requireDocumentRef('/tmp/navigation.pdf')});
-        const toolbarGoToPage = cast<(page: number, options?: IScrollToPageOptions) => void>(readReaderToolbar().listeners['go-to-page']);
+        const toolbarGoToPage = cast<(page: number, options?: IScrollToPageOptions) => void>(readToolbarAttrs()['onGoToPage']);
         const navigationOptions: IScrollToPageOptions = {
             navigationSource: 'annotation',
             markerRect: {

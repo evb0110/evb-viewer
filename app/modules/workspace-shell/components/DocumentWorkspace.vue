@@ -4,6 +4,63 @@
             class="workspace-transfer-content"
             :inert="documentContext.isMoving.value"
         >
+            <WorkspaceToolbarHost
+                :is-active="isActive && surfaceMode === 'reader'"
+                :can-teleport="canTeleportToolbar"
+            >
+                <WorkspacePdfToolbarView
+                    :snapshot="workspaceToolbarSnapshot"
+                    :has-pdf="presentation.toolbarHasPdf.value"
+                    :can-toggle-sidebar="presentation.canToggleSidebar.value"
+                    :can-use-ocr="canUseOcr"
+                    :is-fullscreen="isFullscreen"
+                    :fullscreen-supported="fullscreenSupported"
+                    :is-opening-document="presentation.isOpeningDocumentForDisplay.value"
+                    :document-busy="presentation.toolbarDocumentBusyForDisplay.value"
+                    :controls-disabled="presentation.toolbarControlsDisabled.value"
+                    :page-dropdown-total-pages="presentation.documentMetadataReady.value ? totalPages : 0"
+                    :page-labels="presentation.toolbarPageLabels.value"
+                    :navigation-ticket="documentOpenSurface.navigationTicket.value"
+                    :physical-page="physicalToolbarPage"
+                    :ocr="documentContext.ocr"
+                    :ocr-working-copy-path="file.workingCopyPath.value"
+                    :ocr-external-error="docxExportError"
+                    :ocr-is-exporting-docx="isExportingDocx"
+                    :ocr-popup-open="ocrPopupOpen"
+                    :zoom-dropdown-open="zoomDropdownOpen"
+                    :page-dropdown-open="pageDropdownOpen"
+                    @update:ocr-popup-open="handleDropdownOpen('ocr', $event)"
+                    @update:zoom-dropdown-open="handleDropdownOpen('zoom', $event)"
+                    @update:page-dropdown-open="handleDropdownOpen('page', $event)"
+                    @update:zoom="handleZoomUpdate"
+                    @update:view-mode="handleViewModeUpdate"
+                    @open-file="fileOps.handleOpenFileFromUi"
+                    @open-settings="emit('open-settings')"
+                    @open-scan-cleanup="scanCleanup.openScanCleanup"
+                    @save="runToolbarAction(handleSaveWithAutomationEvent)"
+                    @save-as="runToolbarAction(handleSaveAs)"
+                    @print="print.handlePrint"
+                    @print-current-page="print.handlePrintCurrentPage"
+                    @export-docx="runToolbarAction(handleExportDocx)"
+                    @ocr-export-docx="handleExportDocx"
+                    @ocr-cancel-docx-export="cancelDocxExportDirect"
+                    @undo="runToolbarAction(history.handleUndo)"
+                    @redo="runToolbarAction(history.handleRedo)"
+                    @navigate-back="runToolbarAction(workspaceExpose.handleNavigateBack)"
+                    @navigate-forward="runToolbarAction(workspaceExpose.handleNavigateForward)"
+                    @toggle-sidebar="runToolbarAction(workspaceExpose.handleToggleSidebar)"
+                    @fit-width="runToolbarAction(workspaceExpose.handleFitWidth)"
+                    @fit-height="runToolbarAction(workspaceExpose.handleFitHeight)"
+                    @toggle-continuous-scroll="runToolbarAction(workspaceExpose.handleToggleContinuousScroll)"
+                    @enable-drag="runToolbarAction(workspaceExpose.handleEnableDragMode)"
+                    @disable-drag="runToolbarAction(workspaceExpose.handleDisableDragMode)"
+                    @capture-region="runToolbarAction(handleCaptureRegion)"
+                    @crop="runToolbarAction(handleCropAction)"
+                    @quick-note="runToolbarAction(handleQuickNoteAction)"
+                    @toggle-fullscreen="emit('toggle-fullscreen')"
+                    @go-to-page="navigation.handleGoToPage"
+                />
+            </WorkspaceToolbarHost>
             <WorkspaceSidebarHost
                 v-show="surfaceMode === 'reader' || !scanCleanup.workspaceMounted.value"
                 :show-sidebar="presentation.toolbarShowSidebarForDisplay.value"
@@ -111,11 +168,13 @@ import WorkspaceAnnotationOverlays from '@app/modules/workspace-shell/components
 import WorkspaceDocumentAlerts from '@app/modules/workspace-shell/components/WorkspaceDocumentAlerts.vue';
 import WorkspaceExportProgressOverlay from '@app/modules/workspace-shell/components/WorkspaceExportProgressOverlay.vue';
 import WorkspacePageOpProgressOverlay from '@app/modules/workspace-shell/components/WorkspacePageOpProgressOverlay.vue';
+import WorkspacePdfToolbarView from '@app/modules/workspace-shell/components/WorkspacePdfToolbarView.vue';
 import WorkspaceSaveDialogHost from '@app/modules/workspace-shell/components/WorkspaceSaveDialogHost.vue';
 import WorkspaceShell from '@app/modules/workspace-shell/components/layout/WorkspaceShell.vue';
 import WorkspaceSidebarHost from '@app/modules/workspace-shell/components/layout/WorkspaceSidebarHost.vue';
 import WorkspaceDocumentSidebar from '@app/modules/workspace-shell/components/WorkspaceDocumentSidebar.vue';
 import WorkspaceScanCleanupSurface from '@app/modules/workspace-shell/components/WorkspaceScanCleanupSurface.vue';
+import WorkspaceToolbarHost from '@app/modules/workspace-shell/components/layout/WorkspaceToolbarHost.vue';
 import AppProgressOverlay from '@app/components/AppProgressOverlay.vue';
 import {runDetached} from '@app/utils/asyncGuard';
 import {isBrowserPlatformActive} from '@app/utils/platform';
@@ -133,7 +192,6 @@ import {createDocumentOpenSurfaceSession, documentOpenSurfaceSessionKey} from '@
 import type {TDocumentRef} from '@contracts/documentRef';
 import type {TOpenFileResult} from '@contracts/electronApiDocuments';
 import type {TPdfViewMode} from '@contracts/shared';
-import type {IReaderToolbarBinding} from '@app/types/workspaceExpose';
 import type {IWorkspaceDocumentController} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
 const documentOpenSurface = createDocumentOpenSurfaceSession();
 provide(documentOpenSurfaceSessionKey, documentOpenSurface);
@@ -141,7 +199,9 @@ const physicalToolbarPage = computed(
     () => documentOpenSurface.viewportSession.value.observedPage ?? documentOpenSurface.viewportSession.value.committedPage ?? 1,
 );
 const {
+    fullscreenSupported,
     isActive,
+    isFullscreen,
     isWorkspaceLayoutResizing: isExternalWorkspaceLayoutResizing = false,
     isRenderActive = isActive,
     isTabTransitionBusy,
@@ -152,18 +212,23 @@ const {
     isActive: boolean;
     isRenderActive?: boolean | undefined;
     isTabTransitionBusy: boolean;
+    isFullscreen: boolean;
+    fullscreenSupported: boolean;
     isWorkspaceLayoutResizing?: boolean | undefined;
     documentSession: IWorkspaceDocumentController;
 }>();
 const emit = defineEmits<{
     'open-in-new-tab': [result: TDocumentRef | TOpenFileResult];
     'request-close-tab': [];
+    'open-settings': [];
+    'toggle-fullscreen': [];
 }>();
 const {t} = useTypedI18n();
 const {canTeleportStatus, canTeleportToolbar} = useWorkspaceHostTeleportAvailability({
     toolbarHostId: 'editor-global-toolbar-host',
     statusHostId: 'editor-global-status-host',
 });
+const canUseOcr = useCanUseOcr();
 // This mount is one view of the document its DocumentSessionHost holds.
 const context = createDocumentViewContext({
     tabId,
@@ -309,59 +374,6 @@ function handleViewerMouseSideButton(event: MouseEvent) {
     }
 }
 const viewerCapabilities = computed(() => documentContext.viewerCapabilities.value ?? createDefaultWorkspaceViewerCapabilities());
-// The window's reader toolbar shows this view while it is active; the window
-// itself handles Open, Settings and full screen.
-const readerToolbarState = computed(() => ({
-    snapshot: workspaceToolbarSnapshot.value,
-    hasPdf: presentation.toolbarHasPdf.value,
-    canToggleSidebar: presentation.canToggleSidebar.value,
-    isOpeningDocument: presentation.isOpeningDocumentForDisplay.value,
-    documentBusy: presentation.toolbarDocumentBusyForDisplay.value,
-    controlsDisabled: presentation.toolbarControlsDisabled.value,
-    pageDropdownTotalPages: presentation.documentMetadataReady.value ? totalPages.value : 0,
-    pageLabels: presentation.toolbarPageLabels.value,
-    navigationTicket: documentOpenSurface.navigationTicket.value,
-    physicalPage: physicalToolbarPage.value,
-    ocr: documentContext.ocr,
-    ocrWorkingCopyPath: file.workingCopyPath.value,
-    ocrExternalError: docxExportError.value,
-    ocrIsExportingDocx: isExportingDocx.value,
-    ocrPopupOpen: ocrPopupOpen.value,
-    zoomDropdownOpen: zoomDropdownOpen.value,
-    pageDropdownOpen: pageDropdownOpen.value,
-}));
-const readerToolbar: IReaderToolbarBinding = {
-    readState: () => readerToolbarState.value,
-    listeners: {
-        'update:ocrPopupOpen': (open: boolean) => handleDropdownOpen('ocr', open),
-        'update:zoomDropdownOpen': (open: boolean) => handleDropdownOpen('zoom', open),
-        'update:pageDropdownOpen': (open: boolean) => handleDropdownOpen('page', open),
-        'update:zoom': handleZoomUpdate,
-        'update:viewMode': handleViewModeUpdate,
-        'open-scan-cleanup': () => scanCleanup.openScanCleanup(),
-        save: () => runToolbarAction(handleSaveWithAutomationEvent),
-        'save-as': () => runToolbarAction(handleSaveAs),
-        print: () => print.handlePrint(),
-        'print-current-page': () => print.handlePrintCurrentPage(),
-        'export-docx': () => runToolbarAction(handleExportDocx),
-        'ocr-export-docx': () => handleExportDocx(),
-        'ocr-cancel-docx-export': () => cancelDocxExportDirect(),
-        undo: () => runToolbarAction(history.handleUndo),
-        redo: () => runToolbarAction(history.handleRedo),
-        'navigate-back': () => runToolbarAction(workspaceExpose.handleNavigateBack),
-        'navigate-forward': () => runToolbarAction(workspaceExpose.handleNavigateForward),
-        'toggle-sidebar': () => runToolbarAction(workspaceExpose.handleToggleSidebar),
-        'fit-width': () => runToolbarAction(workspaceExpose.handleFitWidth),
-        'fit-height': () => runToolbarAction(workspaceExpose.handleFitHeight),
-        'toggle-continuous-scroll': () => runToolbarAction(workspaceExpose.handleToggleContinuousScroll),
-        'enable-drag': () => runToolbarAction(workspaceExpose.handleEnableDragMode),
-        'disable-drag': () => runToolbarAction(workspaceExpose.handleDisableDragMode),
-        'capture-region': () => runToolbarAction(handleCaptureRegion),
-        crop: () => runToolbarAction(handleCropAction),
-        'quick-note': () => runToolbarAction(handleQuickNoteAction),
-        'go-to-page': navigation.handleGoToPage,
-    },
-};
 const {runAgentAction, readAgentResource} = useDocumentWorkspaceAgent(documentContext, context, presentation.waitForDocumentOpenSettled);
 
 const workspaceExpose = createWorkspaceExpose(documentContext, context, {
@@ -390,7 +402,6 @@ const workspaceExpose = createWorkspaceExpose(documentContext, context, {
     waitForDocumentOpenSettled: presentation.waitForDocumentOpenSettled,
     runAgentAction,
     readAgentResource,
-    readerToolbar,
 });
 const workspaceToolbarSnapshot = computed(workspaceExpose.getToolbarSnapshot);
 const isTabStaged = inject(documentViewStagedKey, () => false);

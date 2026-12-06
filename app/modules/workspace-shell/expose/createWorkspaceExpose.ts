@@ -27,7 +27,6 @@ export interface IWorkspaceExposeOwners extends Pick<
     | 'waitForDocumentOpenSettled'
     | 'runAgentAction'
     | 'readAgentResource'
-    | 'readerToolbar'
 > {
     handleGoToPage: (page: number, options?: IScrollToPageOptions) => IDocumentNavigationTicket | null | void;
     ensurePdfProjectionForEdit: () => Promise<boolean>;
@@ -273,7 +272,6 @@ export function createWorkspaceExpose(
         captureSplitPayload: (page, ownership) => document.splitPayload.captureSplitPayload(page ?? view.currentPage.value, ownership),
         restoreSplitPayload: (...args) => document.splitPayload.restoreSplitPayload(viewContext, ...args),
         closeAllDropdowns: view.closeAllDropdowns,
-        readerToolbar: owners.readerToolbar,
         waitForDocumentOpenSettled: owners.waitForDocumentOpenSettled,
         runAgentAction: async (...args) => {
             if (document.isMoving.value) {

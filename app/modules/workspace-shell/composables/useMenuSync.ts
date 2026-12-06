@@ -1,42 +1,49 @@
 import {isEqual} from 'es-toolkit/predicate';
 import {guardAsync} from '@app/utils/asyncGuard';
-import type {IWorkspaceShellState} from '@app/modules/workspace-shell/composables/useWorkspaceShellState';
-import type {IWorkspaceDocumentView} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
+import type {IUseWorkspaceShellStateOptions, IWorkspaceShellState} from '@app/modules/workspace-shell/composables/useWorkspaceShellState';
+import {useWorkspaceShellState} from '@app/modules/workspace-shell/composables/useWorkspaceShellState';
 import {getDocumentMenuCapability} from '@app/utils/platformDocuments';
 import type {IApplicationMenuDocumentState} from '@contracts/electronApiDocuments';
 import type {Ref} from 'vue';
 import type {ITabContextAvailability} from '@app/types/tabContextMenu';
 
-interface IUseMenuSyncDeps {
-    activeDocumentView: Readonly<Ref<IWorkspaceDocumentView | null>>;
-    activePaneId: Readonly<Ref<string | null>>;
+interface IMenuSyncShellContext {
+    canCloseTab: boolean;
+    canCreatePane: boolean;
+    canTransferActiveTab: boolean;
+    canToggleAssistant: boolean;
+}
+
+interface IUseMenuSyncDeps extends IUseWorkspaceShellStateOptions {
+    shellState?: IWorkspaceShellState;
+    menuContext?: Readonly<Ref<IMenuSyncShellContext>>;
+}
+
+interface IUseAppShellMenuSyncDeps extends IUseWorkspaceShellStateOptions {
+    activePaneId: Ref<string | null>;
     assistantPanelEnabled: Readonly<Ref<boolean>>;
     shellState: IWorkspaceShellState;
     tabContextAvailabilityByPane: Readonly<Ref<Record<string, ITabContextAvailability>>>;
 }
 
-function sendMenuUpdate(update: Promise<void>, message: string) {
-    guardAsync(update, {category: 'background-diagnostic', scope: 'menu-sync', message});
-}
-
-/**
- * Reports the active document's menu state and the tab count to the
- * application menu. Each is sent only when one of its own fields changes, so
- * reading (paging, zooming) sends nothing until it moves a menu item.
- */
 export const useMenuSync = (deps: IUseMenuSyncDeps) => {
-    const {shellState} = deps;
-    const menuDocumentState = computed<IApplicationMenuDocumentState>((previous) => {
+    const shellState = deps.shellState ?? useWorkspaceShellState(deps);
+    let lastSyncedMenuDocumentState: IApplicationMenuDocumentState | null = null;
+    let lastSyncedMenuTabCount: number | null = null;
+
+    function syncMenuDocumentState() {
         const toolbar = deps.activeDocumentView.value?.toolbarSnapshot.value;
         const capabilities = toolbar?.viewerCapabilities;
-        const availability = deps.activePaneId.value ? deps.tabContextAvailabilityByPane.value[deps.activePaneId.value] : undefined;
+        const context = deps.menuContext?.value;
         const hasDocument = shellState.hasDocument.value;
         const documentInteractive = shellState.activeWorkspaceInteractive.value;
         const isAnySaving = toolbar?.isAnySaving === true;
         const isHistoryBusy = toolbar?.isHistoryBusy === true;
         const isDocumentBusy = !documentInteractive || isAnySaving || isHistoryBusy;
         const supportsPdfMutation = capabilities?.pdfMutationActions === true;
-        const next: IApplicationMenuDocumentState = {
+        const canMutatePages = supportsPdfMutation && !isDocumentBusy && toolbar?.isPageOperationInProgress !== true;
+        const isActualSizeActive = toolbar?.zoomMode === 'custom' && Math.abs(toolbar.effectiveZoom - 1) < 0.0001;
+        const state: IApplicationMenuDocumentState = {
             hasDocument,
             interactive: documentInteractive,
             canSave: shellState.activeWorkspaceCanSave.value && !isDocumentBusy,
@@ -49,16 +56,18 @@ export const useMenuSync = (deps: IUseMenuSyncDeps) => {
             supportsPrint: capabilities?.print === true,
             canPrint: shellState.activeWorkspaceCanPrint.value && !isDocumentBusy && toolbar?.isPreparingPrint !== true,
             supportsExportDocx: capabilities?.pdfDocument === true,
-            canExportDocx: (!isDocumentBusy && toolbar?.canExportDocx === true) || toolbar?.isExportingDocx === true,
+            canExportDocx:
+                (documentInteractive && toolbar?.canExportDocx === true && !isAnySaving && !isHistoryBusy) ||
+                toolbar?.isExportingDocx === true,
             isExportingDocx: toolbar?.isExportingDocx === true,
             supportsRasterExport: hasDocument,
-            canExportRaster: !isDocumentBusy,
-            canUndo: !isDocumentBusy && toolbar?.canUndo === true,
-            canRedo: !isDocumentBusy && toolbar?.canRedo === true,
+            canExportRaster: documentInteractive && !isAnySaving && !isHistoryBusy,
+            canUndo: documentInteractive && toolbar?.canUndo === true && !isAnySaving && !isHistoryBusy,
+            canRedo: documentInteractive && toolbar?.canRedo === true && !isAnySaving && !isHistoryBusy,
             canNavigateBack: documentInteractive && toolbar?.canNavigateBack === true,
             canNavigateForward: documentInteractive && toolbar?.canNavigateForward === true,
             supportsPdfMutation,
-            canMutatePages: supportsPdfMutation && !isDocumentBusy && toolbar?.isPageOperationInProgress !== true,
+            canMutatePages,
             selectedPageCount: toolbar?.selectedPageCount ?? 0,
             totalPages: toolbar?.totalPages ?? 0,
             supportsContinuousScroll: capabilities?.continuousScroll === true,
@@ -68,27 +77,64 @@ export const useMenuSync = (deps: IUseMenuSyncDeps) => {
             viewMode: toolbar?.viewMode ?? 'single',
             supportsViewRotation: capabilities?.viewRotation === true,
             viewRotation: toolbar?.viewRotation ?? 0,
-            isActualSizeActive: toolbar?.zoomMode === 'custom' && Math.abs(toolbar.effectiveZoom - 1) < 0.0001,
+            isActualSizeActive,
             isFitWidthActive: toolbar?.isFitWidthActive ?? false,
             isFitHeightActive: toolbar?.isFitHeightActive ?? false,
-            canToggleAssistant: documentInteractive && deps.assistantPanelEnabled.value,
-            canCreatePane: availability?.splitEmpty.right === true || availability?.splitEmpty.down === true,
-            canCloseTab: availability?.canClose === true,
-            canTransferActiveTab: availability?.canMoveToWindow === true,
+            canToggleAssistant: documentInteractive && context?.canToggleAssistant === true,
+            canCreatePane: context?.canCreatePane ?? true,
+            canCloseTab: context?.canCloseTab ?? false,
+            canTransferActiveTab: context?.canTransferActiveTab ?? false,
         };
-        // Keeping the previous value stops the update here: the watcher below
-        // runs only when a field the menu shows has changed.
-        return previous && isEqual(previous, next) ? previous : next;
+        if (lastSyncedMenuDocumentState && isEqual(lastSyncedMenuDocumentState, state)) {
+            return;
+        }
+        lastSyncedMenuDocumentState = state;
+        const setMenuDocumentState = getDocumentMenuCapability().setMenuDocumentState;
+        guardAsync(setMenuDocumentState(state), {
+            category: 'background-diagnostic',
+            scope: 'menu-sync',
+            message: 'Failed to sync menu document state',
+        });
+    }
+
+    function syncMenuTabCount() {
+        const tabCount = shellState.tabCount.value;
+        if (lastSyncedMenuTabCount === tabCount) {
+            return;
+        }
+
+        lastSyncedMenuTabCount = tabCount;
+        const setMenuTabCount = getDocumentMenuCapability().setMenuTabCount;
+        guardAsync(setMenuTabCount(tabCount), {
+            category: 'background-diagnostic',
+            scope: 'menu-sync',
+            message: 'Failed to sync menu tab count',
+        });
+    }
+
+    watchEffect(() => {
+        syncMenuTabCount();
+        syncMenuDocumentState();
     });
 
-    watch(
-        shellState.tabCount,
-        (tabCount) => sendMenuUpdate(getDocumentMenuCapability().setMenuTabCount(tabCount), 'Failed to sync menu tab count'),
-        {immediate: true},
-    );
-    watch(
-        menuDocumentState,
-        (state) => sendMenuUpdate(getDocumentMenuCapability().setMenuDocumentState(state), 'Failed to sync menu document state'),
-        {immediate: true},
-    );
+    return {shellState};
+};
+
+export const useAppShellMenuSync = (deps: IUseAppShellMenuSyncDeps) => {
+    const menuContext = computed<IMenuSyncShellContext>(() => {
+        const availability = deps.activePaneId.value ? deps.tabContextAvailabilityByPane.value[deps.activePaneId.value] : undefined;
+        return {
+            canCloseTab: availability?.canClose === true,
+            canCreatePane: availability?.splitEmpty.right === true || availability?.splitEmpty.down === true,
+            canTransferActiveTab: availability?.canMoveToWindow === true,
+            canToggleAssistant: deps.assistantPanelEnabled.value,
+        };
+    });
+    return useMenuSync({
+        activeDocumentSession: deps.activeDocumentSession,
+        activeDocumentView: deps.activeDocumentView,
+        tabs: deps.tabs,
+        shellState: deps.shellState,
+        menuContext,
+    });
 };

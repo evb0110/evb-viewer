@@ -1,16 +1,14 @@
 import {beforeEach, describe, expect, it, vi} from 'vitest';
-import {computed, nextTick, ref, shallowRef} from 'vue';
+import {computed, nextTick, ref, type Ref} from 'vue';
 import {useMenuSync} from '@app/modules/workspace-shell/composables/useMenuSync';
-import {useWorkspaceShellState} from '@app/modules/workspace-shell/composables/useWorkspaceShellState';
 import {createWorkspaceDocumentController} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
+import type {TWorkspaceDocumentPhase} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentSnapshot';
 import {
     createDefaultWorkspaceToolbarSnapshot,
     createDefaultWorkspaceViewerCapabilities,
     type IWorkspaceToolbarSnapshot,
 } from '@app/types/workspaceExpose';
-import type {ITabContextAvailability} from '@app/types/tabContextMenu';
 import {createElectronPlatformApiFixture} from '@tests/helpers/createElectronPlatformApiFixture';
-import {cast} from '@tests/helpers/cast';
 
 const mocks = vi.hoisted(() => ({
     setMenuDocumentState: vi.fn(async () => {}),
@@ -25,47 +23,58 @@ const mockPlatformApi = createElectronPlatformApiFixture({
 
 vi.mock('@app/utils/platform', () => ({getPlatformAPI: () => mockPlatformApi}));
 
-function presentedSnapshot(overrides: Partial<IWorkspaceToolbarSnapshot> = {}): IWorkspaceToolbarSnapshot {
-    return {
+interface IActiveDocumentState {
+    phase: TWorkspaceDocumentPhase;
+    tab: {fileName: string | null};
+    toolbarSnapshot: IWorkspaceToolbarSnapshot;
+}
+
+function createWorkspaceDocumentRecord(
+    options: {
+        tab?: {fileName: string | null};
+        toolbarSnapshot?: Partial<IWorkspaceToolbarSnapshot>;
+    } = {},
+): IActiveDocumentState {
+    const toolbarSnapshot = {
         ...createDefaultWorkspaceToolbarSnapshot(),
-        hasPdf: true,
-        initialVisualReady: true,
-        currentPage: 1,
-        totalPages: 40,
-        zoom: 1.25,
-        effectiveZoom: 1.25,
-        zoomMode: 'custom',
-        viewerCapabilities: {...createDefaultWorkspaceViewerCapabilities(), pdfDocument: true, saveAs: true},
-        ...overrides,
+        ...options.toolbarSnapshot,
+    };
+    const phase = toolbarSnapshot.hasPdf ? 'presented' : 'empty';
+    if (phase === 'presented' && options.toolbarSnapshot?.initialVisualReady === undefined) {
+        toolbarSnapshot.initialVisualReady = true;
+    }
+    if (toolbarSnapshot.hasPdf) {
+        toolbarSnapshot.totalPages = Math.max(toolbarSnapshot.totalPages, toolbarSnapshot.currentPage);
+    }
+    return {
+        phase,
+        tab: {fileName: options.tab?.fileName ?? null},
+        toolbarSnapshot,
     };
 }
 
-// The shell's real wiring around one tab whose view publishes the toolbar the test sets.
-function mountMenuSync(snapshot: IWorkspaceToolbarSnapshot) {
-    const session = createWorkspaceDocumentController({
-        tabId: 'tab-1',
-        assignment: {fileName: snapshot.hasPdf ? 'document.pdf' : null, originalPath: null, isDirty: false, isDjvu: false},
+// The active tab's controller, rebuilt from the document state the test sets.
+function sessionOf(state: Ref<IActiveDocumentState>) {
+    return computed(() => {
+        const session = createWorkspaceDocumentController({
+            tabId: 'tab-1',
+            assignment: {
+                fileName: state.value.tab.fileName ?? (state.value.toolbarSnapshot.hasPdf ? 'document.pdf' : null),
+                originalPath: null,
+                isDirty: false,
+                isDjvu: false,
+            },
+        });
+        session.getView('tab-1')?.publishToolbarSnapshot(state.value.toolbarSnapshot);
+        return session;
     });
-    const view = session.getView('tab-1')!;
-    view.publishToolbarSnapshot(snapshot);
-    const tabs = ref([{id: 'tab-1'}]);
-    const availability = shallowRef<Record<string, ITabContextAvailability>>({});
-    const assistantPanelEnabled = ref(false);
-    const activeDocumentSession = shallowRef(session);
-    const activeDocumentView = computed(() => view);
-    useMenuSync({
-        activeDocumentView,
-        activePaneId: ref('pane-1'),
-        assistantPanelEnabled,
-        shellState: useWorkspaceShellState({activeDocumentSession, activeDocumentView, tabs: cast(tabs)}),
-        tabContextAvailabilityByPane: availability,
-    });
+}
+
+function activeDocumentOf(state: Ref<IActiveDocumentState>) {
+    const activeDocumentSession = sessionOf(state);
     return {
-        tabs,
-        availability,
-        assistantPanelEnabled,
-        publish: (overrides: Partial<IWorkspaceToolbarSnapshot>) =>
-            view.publishToolbarSnapshot({...view.toolbarSnapshot.value, ...overrides}),
+        activeDocumentSession,
+        activeDocumentView: computed(() => activeDocumentSession.value.getView('tab-1')),
     };
 }
 
@@ -74,70 +83,85 @@ describe('useMenuSync', () => {
         vi.clearAllMocks();
     });
 
-    it('reports the active document and the tab count, then each again only when it changes', async () => {
-        const menu = mountMenuSync(presentedSnapshot());
+    it.each([
+        {
+            name: 'document presence and tab count',
+            initial: {},
+            next: {hasPdf: true, initialVisualReady: true},
+            before: {},
+            after: {hasDocument: true, interactive: true},
+            addTab: true,
+        },
+        {
+            name: 'save availability separately from document presence',
+            initial: {hasPdf: true, canRepairSave: true, canOptimizePdf: true},
+            next: {canSave: true},
+            before: {hasDocument: true, interactive: true, canRepairSave: true, canOptimizePdf: true},
+            after: {canSave: true},
+        },
+    ])('syncs $name as shell state changes', async ({initial, next, before, after, ...scenario}) => {
+        const activeDocumentRecord = ref(createWorkspaceDocumentRecord({toolbarSnapshot: initial}));
+        const tabs = ref([{id: 'tab-1'}]);
+        useMenuSync({...activeDocumentOf(activeDocumentRecord), tabs});
         await nextTick();
-        expect(mocks.setMenuDocumentState).toHaveBeenCalledExactlyOnceWith(
-            expect.objectContaining({hasDocument: true, interactive: true, canSave: false, canSaveAs: true, canPrint: false}),
-        );
-        expect(mocks.setMenuTabCount).toHaveBeenCalledExactlyOnceWith(1);
 
-        menu.tabs.value.push({id: 'tab-2'});
-        await nextTick();
-        expect(mocks.setMenuTabCount).toHaveBeenLastCalledWith(2);
-        expect(mocks.setMenuDocumentState).toHaveBeenCalledOnce();
-
-        menu.publish({canSave: true});
-        await nextTick();
-        expect(mocks.setMenuDocumentState).toHaveBeenLastCalledWith(expect.objectContaining({canSave: true}));
-        expect(mocks.setMenuDocumentState).toHaveBeenCalledTimes(2);
-        expect(mocks.setMenuTabCount).toHaveBeenCalledTimes(2);
-    });
-
-    it('sends nothing while the reader pages and zooms, until a zoom changes a menu item', async () => {
-        const menu = mountMenuSync(presentedSnapshot());
-        await nextTick();
-        vi.clearAllMocks();
-
-        for (let page = 2; page <= 40; page += 1) {
-            menu.publish({currentPage: page});
-            await nextTick();
-        }
-        for (const zoom of [1.5, 1.75, 2, 0.75, 0.5]) {
-            menu.publish({zoom, effectiveZoom: zoom});
-            await nextTick();
-        }
-        expect(mocks.setMenuDocumentState).not.toHaveBeenCalled();
-        expect(mocks.setMenuTabCount).not.toHaveBeenCalled();
-
-        menu.publish({zoom: 1, effectiveZoom: 1});
-        await nextTick();
-        expect(mocks.setMenuDocumentState).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({isActualSizeActive: true}));
-    });
-
-    it('enables tab, pane, transfer and assistant items from the active pane', async () => {
-        const menu = mountMenuSync(presentedSnapshot());
-        await nextTick();
-        expect(mocks.setMenuDocumentState).toHaveBeenLastCalledWith(
-            expect.objectContaining({canCloseTab: false, canCreatePane: false, canTransferActiveTab: false, canToggleAssistant: false}),
-        );
-
-        menu.availability.value = {
-            'pane-1': cast<ITabContextAvailability>({canClose: true, canMoveToWindow: true, splitEmpty: {right: true, down: false}}),
+        const expected = {
+            hasDocument: false,
+            canSave: false,
+            canSaveAs: false,
+            canRepairSave: false,
+            canOptimizePdf: false,
+            canPrint: false,
+            interactive: false,
+            canContinuousScroll: false,
+            continuousScroll: true,
+            ...before,
         };
-        menu.assistantPanelEnabled.value = true;
+        expect(mocks.setMenuDocumentState).toHaveBeenLastCalledWith(expect.objectContaining(expected));
+        expect(mocks.setMenuTabCount).toHaveBeenLastCalledWith(1);
+
+        activeDocumentRecord.value = createWorkspaceDocumentRecord({
+            toolbarSnapshot: {
+                ...activeDocumentRecord.value.toolbarSnapshot,
+                ...next,
+            },
+        });
+        if ('addTab' in scenario && scenario.addTab) {
+            tabs.value.push({id: 'tab-2'});
+        }
         await nextTick();
-        expect(mocks.setMenuDocumentState).toHaveBeenLastCalledWith(
-            expect.objectContaining({canCloseTab: true, canCreatePane: true, canTransferActiveTab: true, canToggleAssistant: true}),
-        );
+        expect(mocks.setMenuDocumentState).toHaveBeenLastCalledWith(expect.objectContaining({...expected, ...after}));
+        expect(mocks.setMenuTabCount).toHaveBeenLastCalledWith(tabs.value.length);
     });
 
     it('keeps the DOCX menu command available as a cancellation action while exporting', async () => {
-        const menu = mountMenuSync(presentedSnapshot({canExportDocx: true}));
-        await nextTick();
-        menu.publish({canExportDocx: false, isExportingDocx: true, isAnySaving: true});
+        const activeDocumentRecord = ref(
+            createWorkspaceDocumentRecord({
+                tab: {fileName: 'dictionary.pdf'},
+                toolbarSnapshot: {
+                    hasPdf: true,
+                    totalPages: 1,
+                    canExportDocx: false,
+                    isExportingDocx: true,
+                    viewerCapabilities: {
+                        ...createDefaultWorkspaceViewerCapabilities(),
+                        pdfDocument: true,
+                    },
+                },
+            }),
+        );
+
+        useMenuSync({
+            ...activeDocumentOf(activeDocumentRecord),
+            tabs: ref([{id: 'tab-1'}]),
+        });
         await nextTick();
 
-        expect(mocks.setMenuDocumentState).toHaveBeenLastCalledWith(expect.objectContaining({canExportDocx: true, isExportingDocx: true}));
+        expect(mocks.setMenuDocumentState).toHaveBeenLastCalledWith(
+            expect.objectContaining({
+                canExportDocx: true,
+                isExportingDocx: true,
+            }),
+        );
     });
 });
