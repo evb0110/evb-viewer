@@ -1,4 +1,4 @@
-import {SavePublicationError} from '@document-store/saveDocument';
+import {SavePublicationError} from '@document-store/documentDirectory';
 import {beforeEach, describe, expect, it, vi} from 'vitest';
 import type {IDocumentsFileIoCapability, TOpenFileResult} from '@contracts/electronApiDocuments';
 import {requireDocumentRef} from '@contracts/documentRef';

@@ -55,7 +55,6 @@ async function main() {
                 contents: [
                     "export {createDocument, openDocument} from '@document-store/documentDirectory';",
                     "export {createNodeStorePort} from '@document-store/nodeStorePort';",
-                    "export {saveDocument} from '@document-store/saveDocument';",
                     "export {createDesktopPublication} from '@electron/file-access/documentPublication';",
                     "export {verifyPdfTempFile} from '@electron/features/documents/main/verifyPdfTempFile';",
                 ].join('\n'),
@@ -70,7 +69,7 @@ async function main() {
         }),
         writeFile(join(runtimeDirectory, 'package.json'), '{"type":"module"}\n'),
     ]);
-    const {createDocument, openDocument, createNodeStorePort, saveDocument, createDesktopPublication, verifyPdfTempFile} = await import(pathToFileURL(bundlePath).href);
+    const {createDocument, openDocument, createNodeStorePort, createDesktopPublication, verifyPdfTempFile} = await import(pathToFileURL(bundlePath).href);
     await writeFile(`${resultPath}.imported`, `${process.pid}\n`);
     const root = join(runtimeDirectory, 'store');
     const publication = createDesktopPublication(path => join(root, ...path.split('/')));
@@ -159,7 +158,7 @@ parentPort.on('message', (message) => {
     }
     let result;
     try {
-        result = await saveDocument(document, {expected: document.snapshot().current.id});
+        result = await document.save({expected: document.snapshot().current.id});
     } catch (error) {
         await document.close();
         await writeFile(resultPath, JSON.stringify({ok: false, utilityExited, error: String(error)}));

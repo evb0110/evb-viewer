@@ -9,8 +9,8 @@ import type {
     TMutation,
     TMutationResult,
     TReplacement,
+    TSaveResult,
 } from './documentDirectory';
-import {saveDocument, type TSaveResult} from './saveDocument';
 import type {IStoreFile} from './storePort';
 
 export type TRevisionTokenScheme = 'numeric' | 'browser';
@@ -542,8 +542,8 @@ export class OpenDocument {
     }
 
     /**
-     * Save or Save As: optionally commits a staged append lease (browser) or replacement mutation (desktop)
-     * before delegating to `saveDocument`.
+     * Save or Save As: checks the caller's token and optionally commits a staged append lease (browser), then hands
+     * the transaction, with any replacement mutation (desktop), to `DocumentDirectory.save`.
      */
     async save(expected: string | null | undefined, options: IOpenSaveOptions = {}): Promise<TOpenSaveOutcome> {
         const previousToken = this.token();
@@ -599,25 +599,12 @@ export class OpenDocument {
             if (!this.activeCheck()) {
                 return this.stale(expected);
             }
-            const saveOptions = {
+            const result = await this.doc.save({
+                expected: expectedId,
+                byteRevision: this.doc.state().byteRevision,
                 ...(options.commitReplacement ? {commit: {...options.commitReplacement, drafts: 'clear' as const}} : {}),
                 ...(options.saveAs !== undefined ? {saveAs: options.saveAs} : {}),
-            };
-            const capturedByteRevision = this.doc.state().byteRevision;
-            let result = await saveDocument(this.doc, {expected: expectedId, ...saveOptions});
-            // A concurrent reader may queue an unchanged baseline materialization (`null -> 1`) between resolving
-            // `expectedId` and `saveDocument` entering `doc.run`; `byteRevision` proves the bytes and baseline did not change.
-            if (
-                result.status === 'stale-revision' &&
-                expectedId === null &&
-                result.current?.id === 1 &&
-                result.current.foreign === undefined &&
-                this.doc.state().byteRevision === capturedByteRevision &&
-                this.activeCheck() &&
-                this.resolveExpectedId(expected, {allowStagedBase: true}) === 1
-            ) {
-                result = await saveDocument(this.doc, {expected: 1, ...saveOptions});
-            }
+            });
             return {status: 'result', result, previousToken, currentToken: this.token()};
         } catch (error) {
             if (!this.activeCheck()) {

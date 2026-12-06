@@ -33,7 +33,7 @@ import {optimizePdfForSaveAs} from '@electron/features/documents/public/pdfSaveA
 import type {IDocumentsDialogContext} from '@electron/features/documents/documentsContexts';
 import {createStaleRevisionError} from '@contracts/documentMutationErrors';
 import {encodeSerializableErrorEnvelope} from '@contracts/serializableError';
-import {SavePublicationError} from '@document-store/saveDocument';
+import {SavePublicationError} from '@document-store/documentDirectory';
 import {explainWriteRefusal} from '@electron/file-access/explainWriteRefusal';
 import {createLogger} from '@electron/utils/createLogger';
 import {getErrorMessage} from '@electron/utils/error';

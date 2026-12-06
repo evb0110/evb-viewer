@@ -1,7 +1,6 @@
 import {isAbortError} from '@contracts/isAbortError';
 import {sameWitness} from '@document-store/contentWitness';
-import type {IPendingPublish} from '@document-store/documentDirectory';
-import {SavePublicationError} from '@document-store/saveDocument';
+import {type IPendingPublish, SavePublicationError} from '@document-store/documentDirectory';
 import type {TDocumentRef} from '@contracts/documentRef';
 import type {IDocumentRevisionInfo} from '@contracts/documentRevision';
 import {isRecord} from '@contracts/runtimeGuards';
