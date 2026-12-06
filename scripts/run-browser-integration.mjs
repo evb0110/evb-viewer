@@ -3,6 +3,7 @@ import {once} from 'node:events';
 import {mkdirSync, rmSync, writeFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {LANDING_BROWSER_ENTRY_TEST, selectBrowserShardSpecs} from './lib/browser-integration-shards.mjs';
 
 // One development server owns the compiled client/worker graph for this lane,
 // and the supervised CLI starts one shared Chromium server for ordinary specs.
@@ -531,6 +532,17 @@ async function runSupervisedCli() {
         args.shift();
     }
 
+    const specsJson = process.env.EVB_BROWSER_INTEGRATION_SPECS;
+    const shardNumber = process.env.EVB_BROWSER_INTEGRATION_SHARD;
+    if (specsJson !== undefined || shardNumber !== undefined) {
+        const files = selectBrowserShardSpecs(specsJson ?? '', shardNumber ?? '');
+        if (files.length === 0) {
+            process.stdout.write(`No selected browser integration specs for shard ${shardNumber}.\n`);
+            return;
+        }
+        args.push(...files);
+    }
+
     const {tsImport} = await import('tsx/esm/api');
     const processTree = await tsImport('./electron-run/electronRunProcessTree.ts', import.meta.url);
 
@@ -626,6 +638,7 @@ async function runSupervisedCli() {
                 'run',
                 '--project',
                 'browser-integration',
+                `--exclude=${LANDING_BROWSER_ENTRY_TEST}`,
                 '--reporter=verbose',
                 `--reporter=${fileURLToPath(new URL('../vitest.shared.config.ts', import.meta.url))}`,
                 ...args,

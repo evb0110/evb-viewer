@@ -13,6 +13,7 @@ const lanesModulePath = resolve(process.cwd(), 'scripts/electron-e2e-lanes.mjs')
 
 interface IChangedAreaSelection {
     browser_specs: string[];
+    burn_in_landing: boolean;
     changed_electron_tests: Record<string, string[]>;
     changed_browser_tests: string[];
     docsOnly: boolean;
@@ -158,9 +159,10 @@ const PRODUCT_JOBS = [
 const ARTIFACT_JOBS = [...PRODUCT_JOBS.slice(0, -1), 'scan_cleanup_oracles', 'electron_e2e'];
 const NATIVE_RUNTIME_JOBS = ARTIFACT_JOBS.toSpliced(BASE_JOBS.length, 0, 'rust');
 const ALL_JOBS = ['publication_policy', ...ALL_GATED_JOBS];
+const LANDING_SPEC = 'tests/integration/browser/landingBrowserEntry.test.ts';
 const ALL_BROWSER_SPECS = runGit(process.cwd(), ['ls-files', 'tests/integration/browser'])
     .split('\n')
-    .filter((file) => file.endsWith('.test.ts') && !file.endsWith('/landingBrowserEntry.test.ts'));
+    .filter((file) => file.endsWith('.test.ts') && file !== LANDING_SPEC);
 const OPTIMIZE_PREVIEW = 'app/modules/pdf-viewer/components/PdfOptimizePreviewCompare.vue';
 const OPTIMIZE_BROWSER_SPEC = 'tests/integration/browser/documentOptimizeSaveUi.test.ts';
 const BOOKMARK_CONTINUATION_SPEC = 'tests/integration/native/nativeBookmarkContinuation.test.ts';
@@ -340,6 +342,24 @@ describe('changed-area classifier', () => {
         });
     });
 
+    it('keeps full browser coverage on push and dispatch and scopes a test-only PR', () => {
+        expect(classifyChangedFiles([OPTIMIZE_BROWSER_SPEC], {event: 'push'}).browser_specs).toEqual(ALL_BROWSER_SPECS);
+        expect(classifyChangedFiles([], {event: 'workflow_dispatch'}).browser_specs).toEqual(ALL_BROWSER_SPECS);
+        expect(classifyChangedFiles([OPTIMIZE_BROWSER_SPEC], {event: 'pull_request'}).browser_specs).toEqual([OPTIMIZE_BROWSER_SPEC]);
+    });
+
+    it.each([LANDING_SPEC, 'landing/nuxt.config.ts'])('runs Landing with admission burn-in for a PR changing %s', (file) => {
+        const pr = classifyChangedFiles([file], {event: 'pull_request'});
+        expect(pr.selected).toContain('landing');
+        expect(pr.selected).not.toContain('browser_integration');
+        expect(pr).toMatchObject({browser_specs: [], changed_browser_tests: [], burn_in_landing: true});
+
+        const mixed = classifyChangedFiles(['.github/workflows/ci.yml', file], {event: 'pull_request'});
+        expect(mixed).toMatchObject({browser_specs: ALL_BROWSER_SPECS, changed_browser_tests: [], burn_in_landing: true});
+        expect(classifyChangedFiles([file], {event: 'push'}).burn_in_landing).toBe(false);
+        expect(classifyChangedFiles([file], {event: 'pull_request', fastGateOnly: true}).burn_in_landing).toBe(false);
+    });
+
     it.each([
         {name: 'browser spec', options: {fileExists: (file: string) => file !== OPTIMIZE_BROWSER_SPEC}},
         {name: 'Electron lane', options: {lanes: listRequiredElectronE2ELanes().filter((lane) => lane.name !== 'e2e-save')}},
@@ -506,7 +526,16 @@ describe('changed-area classifier', () => {
         }
         const workflowPath = resolve(process.cwd(), '.github/workflows/ci.yml');
         const {jobs} = getStaticYAMLValue(parseYAML(readFileSync(workflowPath, 'utf8'))) as {
-            jobs: Record<string, {if?: string; needs?: string | string[]; steps: {name: string; run?: string}[]}>;
+            jobs: Record<
+                string,
+                {
+                    if?: string;
+                    needs?: string | string[];
+                    outputs?: Record<string, string>;
+                    strategy?: {matrix: {shard?: number[]}};
+                    steps: {name: string; run?: string; if?: string; env?: Record<string, unknown>}[];
+                }
+            >;
         };
         const gate = jobs.gates_ok!;
         const gateStep = gate.steps.find(({name}) => name === 'Require every applicable gate')!;
@@ -543,6 +572,21 @@ describe('changed-area classifier', () => {
             expect(jobs.native_pdf_integration?.needs).toEqual(['changed_areas', 'strict_build']);
             expect(jobs.windows_atomic_pdf_replacement?.needs).toEqual(['changed_areas', 'build_wasm']);
             expect(jobs.browser_integration?.needs).toEqual(['changed_areas', 'build_wasm']);
+        });
+
+        it('wires the browser selection to four shards and the landing burn-in to Landing', () => {
+            const browser = jobs.browser_integration!;
+            expect(browser.strategy?.matrix.shard).toEqual([1, 2, 3, 4]);
+            expect(browser.steps.find(({name}) => name === 'Browser integration tests')?.env).toMatchObject({
+                EVB_BROWSER_INTEGRATION_SPECS: '${{ needs.changed_areas.outputs.browser_specs }}',
+                EVB_BROWSER_INTEGRATION_SHARD: '${{ matrix.shard }}',
+            });
+            expect(jobs.changed_areas?.outputs?.burn_in_landing).toBe('${{ steps.classify.outputs.burn_in_landing }}');
+            expect(jobs.landing?.steps.find(({name}) => name === 'Landing browser entry admission burn-in')).toMatchObject({
+                if: "${{ needs.changed_areas.outputs.burn_in_landing == 'true' }}",
+                env: {EVB_BROWSER_INTEGRATION_SKIP_APP_SERVER: '1'},
+                run: `pnpm exec vitest run --project browser-integration ${LANDING_SPEC}`,
+            });
         });
 
         it.each([
@@ -677,6 +721,7 @@ describe('changed-area classifier', () => {
                 `browser_specs=${JSON.stringify(ALL_BROWSER_SPECS)}`,
                 `changed_electron_tests=${JSON.stringify({'e2e-smoke': [ELECTRON_TEST]})}`,
                 `changed_browser_tests=${JSON.stringify([BROWSER_TEST])}`,
+                'burn_in_landing=false',
                 'rust_crates=[]',
                 'rust_catastrophe=true',
             ]);
