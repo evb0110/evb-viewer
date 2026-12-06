@@ -1,3 +1,4 @@
+import {spawnSync} from 'node:child_process';
 import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
@@ -28,6 +29,59 @@ async function loadBuildArtifactHygieneModule(): Promise<IBuildArtifactHygieneMo
 }
 
 describe('assert-packaged-app-contents', () => {
+    it('reads the PDF.js manifest and scans bundle contents using Windows ASAR names', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'evb-packaged-windows-lookup-'));
+        const asarPath = join(root, 'app.asar');
+        const activePdf = 'a'.repeat(64);
+        const manifest = `${JSON.stringify([activePdf])}\n`;
+        const manifestName = 'nuxt-output\\public\\pdf\\assets.json';
+        const bundleName = 'dist-electron\\main.js';
+        const content = [
+            [manifestName, manifest],
+            [bundleName, `const token = "sntrys_${'a'.repeat(24)}";`],
+        ];
+        const script = resolve('scripts/release/assert-packaged-app-contents.mjs');
+        const scriptUrl = pathToFileURL(script).href;
+        try {
+            await mkdir(join(root, 'public', 'pdf', activePdf), {recursive: true});
+            await writeFile(join(root, 'public', 'pdf', 'assets.json'), manifest);
+            await writeFile(asarPath, '');
+            const asarFixture = `
+                const content = new Map(${JSON.stringify(content)});
+                export const listPackage = () => [...content.keys()];
+                export function extractFile(_archive, name) {
+                    if (!content.has(name)) throw new Error('No Windows ASAR entry named ' + name);
+                    return Buffer.from(content.get(name));
+                }
+            `;
+            const modules = {
+                '@electron/asar': asarFixture,
+                'node:path': "import path from 'node:path'; export default {...path, normalize: path.win32.normalize};",
+                '../desktopWasmManifest.mjs': 'export function assertPackagedDesktopWasm() {} export function readDesktopWasmManifest() {}',
+            };
+            const preload = `
+                import {registerHooks} from 'node:module';
+                const modules = ${JSON.stringify(modules)};
+                registerHooks({resolve(specifier, context, next) {
+                    if (context.parentURL === ${JSON.stringify(scriptUrl)} && Object.hasOwn(modules, specifier)) {
+                        return {url: 'data:text/javascript,' + encodeURIComponent(modules[specifier]), shortCircuit: true};
+                    }
+                    return next(specifier, context);
+                }});
+            `;
+            const result = spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(preload)}`, script, root], {
+                cwd: root,
+                encoding: 'utf8',
+            });
+
+            expect(result.status, result.stderr).toBe(1);
+            expect(result.stderr).toContain('forbidden ASAR content in /dist-electron/main.js: remote auth credential');
+            expect(result.stderr).not.toContain('Packaged PDF.js manifest must name only the active snapshot');
+        } finally {
+            await rm(root, {recursive: true, force: true});
+        }
+    });
+
     it('normalizes Windows ASAR entries before required checks', async () => {
         const {REQUIRED_ASAR_ENTRIES, REQUIRED_ASAR_PREFIXES, collectEntryViolations, normalizeAsarEntries} =
             await loadPackagedContentsModule();
