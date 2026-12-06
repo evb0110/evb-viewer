@@ -4,7 +4,6 @@ import {app} from 'electron';
 import {resolveApplicationVersion} from '@electron/appVersion';
 import {parseClientDiagnosticsPreference, type TClientDiagnosticsPreference} from '@contracts/diagnostics/diagnosticsPreference';
 import {beforeSendSentryEvent} from '@contracts/diagnostics/scrubSentryEvent';
-import {isErrnoException} from '@contracts/runtimeGuards';
 import {captureMainFailure, registerMainFailureCaptureSender, setMainFailureCaptureState} from '@electron/utils/captureMainFailure';
 
 declare const __EVB_SENTRY_DSN__: string | undefined;
@@ -41,11 +40,14 @@ function markerPath() {
 
 async function loadSdk() {
     const [Sentry, sentryCore] = await Promise.all([import('@sentry/electron/main'), import('@sentry/core')]);
+    if (!isReportingEnabled()) {
+        return;
+    }
     Sentry.init({
         dsn: SENTRY_DSN,
         release: `evb-viewer-desktop@${resolveApplicationVersion(app)}`,
         environment: app.isPackaged ? 'production' : 'development',
-        enabled: isReportingEnabled(),
+        enabled: true,
         ipcMode: Sentry.IPCMode.Classic,
         sendDefaultPii: false,
         skipOpenTelemetrySetup: true,
@@ -64,7 +66,7 @@ async function loadSdk() {
     registerMainFailureCaptureSender(sentryCore.captureException);
 }
 
-/** Starts the SDK on the first grant; later changes only toggle sending. Consent off never loads it. */
+/** Loads the SDK on consent and updates the client if it is already initialized. */
 export function setMainDiagnosticsPreference(value: unknown) {
     preference = parseClientDiagnosticsPreference(value);
     const client = loadedGetClient?.();
@@ -74,14 +76,11 @@ export function setMainDiagnosticsPreference(value: unknown) {
         return;
     }
     if (isReportingEnabled() && sdkLoad === null) {
-        const loading = loadSdk();
-        sdkLoad = loading;
-        void loading.catch(() => {
-            if (sdkLoad === loading) {
-                sdkLoad = null;
-                setMainFailureCaptureState(preference, null, {managedBySdk: true});
-            }
-        });
+        sdkLoad = loadSdk();
+        const clearLoad = () => {
+            sdkLoad = null;
+        };
+        void sdkLoad.then(clearLoad, clearLoad);
     }
     setMainFailureCaptureState(preference, isReportingEnabled() ? sdkLoad : null, {managedBySdk: true});
 }
@@ -90,24 +89,13 @@ export function getMainDiagnosticsPreference() {
     return preference;
 }
 
-/** Waits for any in-flight main diagnostics SDK startup to settle before opening windows. Never throws. */
-export async function waitForMainDiagnosticsReady(): Promise<void> {
-    const pending = sdkLoad;
-    if (pending === null) {
-        return;
-    }
-    await pending.catch(() => undefined);
-}
-
 /**
- * An exception thrown before the app installs its fatal handlers ends the
- * process before an asynchronous send can finish. With consent, the error is
- * written synchronously and reported on the next launch. Returns the disarm
- * function for the point where the app's own handler takes over.
+ * Until the SDK initializes, a fatal exception can end the process before its
+ * report can be sent. With consent, write it synchronously for the next launch.
  */
 export function installStartupCrashMarker() {
     const monitor = (error: Error) => {
-        if (!isReportingEnabled()) {
+        if (loadedGetClient !== null || !isReportingEnabled()) {
             return;
         }
         try {
@@ -133,20 +121,14 @@ export function installStartupCrashMarker() {
 export function consumeStartupCrashMarker() {
     const path = markerPath();
     let marker: unknown;
-    let markerMissing = false;
     try {
-        marker = JSON.parse(readFileSync(path, 'utf8'));
-    } catch (error) {
-        if (isErrnoException(error) && error.code === 'ENOENT') {
-            markerMissing = true;
-        }
+        const payload = readFileSync(path, 'utf8');
+        rmSync(path, {force: true});
+        marker = JSON.parse(payload);
+    } catch {
         return;
-    } finally {
-        if (!markerMissing) {
-            rmSync(path, {force: true});
-        }
     }
-    if (typeof marker !== 'object' || marker === null || sdkLoad === null) {
+    if (!isReportingEnabled() || typeof marker !== 'object' || marker === null) {
         return;
     }
     const {name, message, stack} = marker as Record<string, unknown>;
@@ -155,12 +137,10 @@ export function consumeStartupCrashMarker() {
     if (typeof stack === 'string' && stack !== '') {
         error.stack = stack;
     }
-    void sdkLoad.then(() =>
-        captureMainFailure({
-            code: 'MAIN_STARTUP_CRASH',
-            message: error.message,
-            cause: error,
-            severity: 'fatal',
-        }),
-    );
+    captureMainFailure({
+        code: 'MAIN_STARTUP_CRASH',
+        message: error.message,
+        cause: error,
+        severity: 'fatal',
+    });
 }
