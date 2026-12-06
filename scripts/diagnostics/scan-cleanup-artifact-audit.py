@@ -157,6 +157,15 @@ class OwnershipMetrics:
 
 
 @dataclass(frozen=True)
+class SourceTonalEvidence:
+    low_gradient_midtone_fraction: float
+    coherent_binarization_residual_fraction: float
+    sub_paper_plate_tile_fraction: float
+    output_low_gradient_midtone_fraction: float
+    requires_tonal_preservation: bool
+
+
+@dataclass(frozen=True)
 class PageAudit:
     page: int
     output_page: int
@@ -181,6 +190,7 @@ class PageAudit:
     source_fidelity: SourceFidelityMetrics | None = None
     ownership: OwnershipMetrics | None = None
     cropped_content_bands: tuple[CroppedContentBand, ...] = ()
+    source_tonal: SourceTonalEvidence | None = None
 
 
 @dataclass(frozen=True)
@@ -784,6 +794,7 @@ def page_acceptance_failures(
     cropped_content_bands: Iterable[CroppedContentBand] = (),
     registration: RegistrationMetrics | None = None,
     text_evenness: TextEvennessMetrics | None = None,
+    source_tonal: SourceTonalEvidence | None = None,
 ) -> tuple[bool, list[str]]:
     text_cleanup_candidate = (
         mode in {"bw", "grayscale", "mixed"}
@@ -1085,6 +1096,26 @@ def page_acceptance_failures(
         failures.append(
             f"protected-tone-levels={output.distinct_gray_levels}<4"
         )
+    # Classifier-independent tonal-collapse check: never gated on the
+    # classifier's own protected_tone flag or trusted_mrc_page, so a missed
+    # manuscript plate or photograph that collapses to bilevel or loses its
+    # parchment/photo tone fails even when the classifier believed it was text.
+    if source_tonal is not None and source_tonal.requires_tonal_preservation:
+        bilevel_collapse = output.distinct_gray_levels < 4 or mode == "bw"
+        tone_stripped = (
+            source_tonal.low_gradient_midtone_fraction >= 0.08
+            and source_tonal.output_low_gradient_midtone_fraction
+            < source_tonal.low_gradient_midtone_fraction * 0.15
+        )
+        if bilevel_collapse or tone_stripped:
+            failures.append(
+                "catastrophic-tonal-collapse:"
+                f"src_lgm={source_tonal.low_gradient_midtone_fraction:.3f},"
+                f"src_coh={source_tonal.coherent_binarization_residual_fraction:.3f},"
+                f"src_plt={source_tonal.sub_paper_plate_tile_fraction:.3f},"
+                f"out_lgm={source_tonal.output_low_gradient_midtone_fraction:.3f},"
+                f"levels={output.distinct_gray_levels},mode={mode}"
+            )
     tone_damaged = False
     if tone is not None and trusted_mrc_page:
         tone_failures: list[str] = []
@@ -1352,11 +1383,17 @@ def affine_output_to_source_coefficients(
         float(output_metadata["outputWidthPx"]),
         float(output_metadata["outputHeightPx"]),
     )
+    matched_w = output_metadata.get("matchedCanvasContentWidthPx")
+    matched_h = output_metadata.get("matchedCanvasContentHeightPx")
     match_scale_x = (
-        float(output_metadata["matchedCanvasContentWidthPx"]) / intrinsic_width
+        float(matched_w) / intrinsic_width
+        if matched_w is not None
+        else 1.0
     )
     match_scale_y = (
-        float(output_metadata["matchedCanvasContentHeightPx"]) / intrinsic_height
+        float(matched_h) / intrinsic_height
+        if matched_h is not None
+        else 1.0
     )
     audit_to_canvas_x = canvas_width / max(1, output_size[0])
     audit_to_canvas_y = canvas_height / max(1, output_size[1])
@@ -1400,6 +1437,7 @@ def intrinsic_output_size_from_crop(
 ) -> tuple[float, float] | None:
     """Recover the raster size before matched-canvas publication."""
 
+    crop = output_metadata.get("cropRect")
     crop = output_metadata.get("cropRect")
     if not isinstance(crop, dict):
         return None
@@ -1656,6 +1694,7 @@ def _mapped_output_content_mask(
     else:
         region_left = 0.0
         region_top = 0.0
+    crop = output_metadata.get("cropRect")
     if not isinstance(crop, dict):
         ImageDraw.Draw(mask).rectangle(
             (0, 0, source_size[0] - 1, source_size[1] - 1),
@@ -3013,6 +3052,357 @@ def block_seam_metrics(
     return confirmed_block_seam_metrics(seam_runs, dpi, width, height)
 
 
+def _analysis_gray_image(image: Image.Image) -> Image.Image:
+    gray = ImageOps.grayscale(image)
+    if gray.width > 1000:
+        target_w = 800
+        target_h = max(16, round(gray.height * target_w / gray.width))
+        gray = gray.resize((target_w, target_h), Image.Resampling.BILINEAR)
+    return gray
+
+
+def _low_gradient_midtone_band_np(arr: Any) -> tuple[float, float] | None:
+    height, width = arr.shape
+    if width < 4 or height < 4:
+        return None
+    inset_x = min(width // 4, max(1, round(width * 0.04)))
+    inset_y = min(height // 4, max(1, round(height * 0.04)))
+    inner = arr[inset_y:height - inset_y, inset_x:width - inset_x]
+    if inner.size == 0:
+        return None
+    p02 = float(np.percentile(inner, 2))
+    p92 = float(np.percentile(inner, 92))
+    if p92 <= 12.0:
+        return None
+    mid_high = p92 - 12.0
+    mid_low = min(p02 + 25.0, mid_high - 1.0)
+    if mid_low >= mid_high:
+        return None
+    return (mid_low, mid_high)
+
+
+def _low_gradient_midtone_fraction_in_band_np(
+    arr: Any,
+    mid_low: float,
+    mid_high: float,
+) -> float:
+    height, width = arr.shape
+    if width < 4 or height < 4 or mid_low >= mid_high:
+        return 0.0
+    inset_x = min(width // 4, max(1, round(width * 0.04)))
+    inset_y = min(height // 4, max(1, round(height * 0.04)))
+    inner = arr[inset_y:height - inset_y, inset_x:width - inset_x]
+    if inner.size == 0:
+        return 0.0
+    inner_i = inner.astype(np.int16)
+    dx = np.abs(np.diff(inner_i, axis=1, prepend=inner_i[:, :1]))
+    dy = np.abs(np.diff(inner_i, axis=0, prepend=inner_i[:1, :]))
+    grad = np.maximum(dx, dy)
+    mask = (inner >= mid_low) & (inner <= mid_high) & (grad < 12)
+    return float(mask.mean())
+
+
+def _measure_source_tonal_evidence_pillow(
+    source_gray: Image.Image,
+    output_gray: Image.Image,
+) -> SourceTonalEvidence:
+    """Pure-Pillow fallback when NumPy is unavailable."""
+
+    width, height = source_gray.size
+    if width < 16 or height < 16:
+        return SourceTonalEvidence(0.0, 0.0, 0.0, 0.0, False)
+
+    def inset_bounds(w: int, h: int) -> tuple[int, int]:
+        return (min(w // 4, max(1, round(w * 0.04))), min(h // 4, max(1, round(h * 0.04))))
+
+    ix, iy = inset_bounds(width, height)
+    inner_crop = source_gray.crop((ix, iy, width - ix, height - iy))
+    hist = inner_crop.histogram()
+    p02 = percentile(hist, 0.02)
+    p92 = percentile(hist, 0.92)
+    if p92 <= 12:
+        band = None
+    else:
+        mid_high = p92 - 12
+        mid_low = min(p02 + 25, mid_high - 1)
+        band = (mid_low, mid_high) if mid_low < mid_high else None
+
+    def lgm_in_band(gray_img: Image.Image, target_band: tuple[int, int] | None) -> float:
+        if target_band is None:
+            return 0.0
+        lo, hi = target_band
+        w, h = gray_img.size
+        if w < 4 or h < 4:
+            return 0.0
+        gx, gy = inset_bounds(w, h)
+        raw = gray_img.tobytes()
+        hits = 0
+        total = 0
+        for y in range(gy, h - gy):
+            row = y * w
+            prev_row = (y - 1) * w
+            for x in range(gx, w - gx):
+                total += 1
+                v = raw[row + x]
+                if lo <= v <= hi:
+                    if abs(v - raw[row + x - 1]) < 12 and abs(v - raw[prev_row + x]) < 12:
+                        hits += 1
+        return hits / max(1, total)
+
+    src_lgm = lgm_in_band(source_gray, band)
+    out_lgm = lgm_in_band(output_gray, band)
+
+    # Coarse sub-paper tile deficit against the 60th-percentile bright anchor.
+    tile_edge = max(8, min(24, min(width, height) // 50))
+    cols = math.ceil(width / tile_edge)
+    rows = math.ceil(height / tile_edge)
+    if cols > 4 and rows > 4:
+        tp80: list[list[int]] = []
+        all_p80: list[int] = []
+        for ty in range(rows):
+            y0 = ty * tile_edge
+            y1 = min(height, y0 + tile_edge)
+            row_vals: list[int] = []
+            for tx in range(cols):
+                x0 = tx * tile_edge
+                x1 = min(width, x0 + tile_edge)
+                val = percentile(source_gray.crop((x0, y0, x1, y1)).histogram(), 0.80)
+                row_vals.append(val)
+                all_p80.append(val)
+            tp80.append(row_vals)
+        all_p80.sort()
+        paper_ref = all_p80[len(all_p80) * 60 // 100]
+        # Fit the same linear paper plane c0 + c1*u + c2*v to the brightest 40%
+        # of tiles so smooth scanner illumination ramps are not misclassified as
+        # bounded tonal plates when NumPy is unavailable.
+        a = [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]
+        b = [0.0, 0.0, 0.0]
+        for ty in range(rows):
+            v = (ty * tile_edge) / max(1, height)
+            for tx in range(cols):
+                val = float(tp80[ty][tx])
+                if val < paper_ref:
+                    continue
+                u = (tx * tile_edge) / max(1, width)
+                vec = (1.0, u, v)
+                for r in range(3):
+                    b[r] += vec[r] * val
+                    for c in range(3):
+                        a[r][c] += vec[r] * vec[c]
+        coeffs: tuple[float, float, float] | None = None
+        aug = [a[r] + [b[r]] for r in range(3)]
+        singular = False
+        for col in range(3):
+            pivot = max(range(col, 3), key=lambda r: abs(aug[r][col]))
+            if abs(aug[pivot][col]) < 1e-9:
+                singular = True
+                break
+            aug[col], aug[pivot] = aug[pivot], aug[col]
+            pv = aug[col][col]
+            for r in range(col + 1, 3):
+                factor = aug[r][col] / pv
+                for c in range(col, 4):
+                    aug[r][c] -= factor * aug[col][c]
+        if not singular:
+            sol = [0.0, 0.0, 0.0]
+            for r in (2, 1, 0):
+                rhs = aug[r][3] - sum(aug[r][c] * sol[c] for c in range(r + 1, 3))
+                sol[r] = rhs / aug[r][r]
+            coeffs = (sol[0], sol[1], sol[2])
+        deficit_count = 0
+        for ty in range(2, rows - 2):
+            v = (ty * tile_edge) / max(1, height)
+            for tx in range(2, cols - 2):
+                u = (tx * tile_edge) / max(1, width)
+                plane = (
+                    coeffs[0] + coeffs[1] * u + coeffs[2] * v
+                    if coeffs is not None
+                    else float(paper_ref)
+                )
+                if plane - tp80[ty][tx] >= 8.0:
+                    deficit_count += 1
+        plt_frac = deficit_count / max(1, (rows - 4) * (cols - 4))
+    else:
+        plt_frac = 0.0
+
+    # Pure-Pillow coarse coherent residual via 5x5 smoothed difference from Otsu.
+    small = source_gray.resize((max(8, width // 8), max(8, height // 8)), Image.Resampling.BILINEAR)
+    bg = (
+        small.filter(ImageFilter.MaxFilter(7))
+        .filter(ImageFilter.BoxBlur(5))
+        .resize((width, height), Image.Resampling.BILINEAR)
+    )
+    src_bytes = source_gray.tobytes()
+    bg_bytes = bg.tobytes()
+    norm_bytes = bytes(
+        min(255, round(s * 255.0 / max(32, b)))
+        for s, b in zip(src_bytes, bg_bytes)
+    )
+    norm_img = Image.frombytes("L", (width, height), norm_bytes)
+    norm_hist = norm_img.histogram()
+    total_px = max(1, width * height)
+    total_sum = sum(lvl * cnt for lvl, cnt in enumerate(norm_hist))
+    w0 = 0
+    sum0 = 0
+    best_between = -1.0
+    threshold = 128
+    dark_mean = 0.0
+    light_mean = 255.0
+    for lvl in range(255):
+        w0 += norm_hist[lvl]
+        sum0 += lvl * norm_hist[lvl]
+        w1 = total_px - w0
+        if w0 == 0 or w1 == 0:
+            continue
+        m0 = sum0 / w0
+        m1 = (total_sum - sum0) / w1
+        between = (w0 * w1 / total_px) * (m0 - m1) ** 2
+        if between > best_between:
+            best_between = between
+            threshold = lvl
+            dark_mean = m0
+            light_mean = m1
+    bw_img = norm_img.point(lambda v: 255 if v <= threshold else 0)
+    dilated = bw_img.filter(ImageFilter.MaxFilter(5)).tobytes()
+    eroded = bw_img.filter(ImageFilter.MinFilter(5)).tobytes()
+    dm_i = round(dark_mean)
+    lm_i = round(light_mean)
+    # Encode signed residual shifted by +128 in [0..255], 128 on edge halo.
+    res_img = Image.frombytes(
+        "L",
+        (width, height),
+        bytes(
+            128
+            if d != e
+            else max(0, min(255, 128 + (n - (dm_i if n <= threshold else lm_i))))
+            for n, d, e in zip(norm_bytes, dilated, eroded)
+        ),
+    )
+    smoothed = res_img.filter(ImageFilter.BoxBlur(2)).tobytes()
+    coh_hits = sum(
+        1
+        for s, d, e in zip(smoothed, dilated, eroded)
+        if d == e and abs(s - 128) > 12
+    )
+    coh_res = coh_hits / total_px
+
+    signal_count = int(src_lgm >= 0.08) + int(coh_res >= 0.025) + int(plt_frac >= 0.15)
+    return SourceTonalEvidence(
+        low_gradient_midtone_fraction=src_lgm,
+        coherent_binarization_residual_fraction=coh_res,
+        sub_paper_plate_tile_fraction=plt_frac,
+        output_low_gradient_midtone_fraction=out_lgm,
+        requires_tonal_preservation=signal_count >= 2,
+    )
+
+
+def measure_source_tonal_evidence(
+    source_image: Image.Image,
+    output_image: Image.Image,
+) -> SourceTonalEvidence:
+    """Measure classifier-independent tonal structure directly from source/output."""
+
+    src_gray = _analysis_gray_image(source_image)
+    out_gray = _analysis_gray_image(output_image)
+    if np is None:
+        return _measure_source_tonal_evidence_pillow(src_gray, out_gray)
+    src = np.asarray(src_gray, dtype=np.uint8)
+    out = np.asarray(out_gray, dtype=np.uint8)
+    height, width = src.shape
+    if width < 16 or height < 16:
+        return SourceTonalEvidence(0.0, 0.0, 0.0, 0.0, False)
+
+    src_band = _low_gradient_midtone_band_np(src)
+    if src_band is None:
+        src_lgm = 0.0
+        out_lgm = 0.0
+    else:
+        src_lgm = _low_gradient_midtone_fraction_in_band_np(src, src_band[0], src_band[1])
+        out_lgm = _low_gradient_midtone_fraction_in_band_np(out, src_band[0], src_band[1])
+
+    # Coherent interior binarization residual after slow illumination flattening.
+    small_w = max(8, width // 8)
+    small_h = max(8, height // 8)
+    small = Image.fromarray(src).resize(
+        (small_w, small_h),
+        Image.Resampling.BILINEAR,
+    )
+    bg = np.asarray(
+        small.filter(ImageFilter.MaxFilter(7))
+        .filter(ImageFilter.BoxBlur(5))
+        .resize((width, height), Image.Resampling.BILINEAR),
+        dtype=np.float64,
+    )
+    norm = np.clip(src.astype(np.float64) * (255.0 / np.maximum(bg, 32.0)), 0.0, 255.0)
+    norm_u8 = np.rint(norm).astype(np.uint8)
+    hist = np.bincount(norm_u8.ravel(), minlength=256).astype(np.float64)
+    total = float(norm_u8.size)
+    levels = np.arange(256, dtype=np.float64)
+    total_sum = float((levels * hist).sum())
+    w0 = np.cumsum(hist[:-1])
+    w1 = total - w0
+    sum0 = np.cumsum(levels[:-1] * hist[:-1])
+    valid = (w0 > 0) & (w1 > 0)
+    m0 = np.where(valid, sum0 / np.maximum(w0, 1.0), 0.0)
+    m1 = np.where(valid, (total_sum - sum0) / np.maximum(w1, 1.0), 255.0)
+    between = np.where(valid, (w0 * w1 / max(total, 1.0)) * ((m0 - m1) ** 2), -1.0)
+    threshold = int(np.argmax(between))
+    bw = norm_u8 <= threshold
+    bw_u8 = bw.astype(np.uint8) * 255
+    dilated = np.asarray(Image.fromarray(bw_u8).filter(ImageFilter.MaxFilter(5))) > 0
+    eroded = np.asarray(Image.fromarray(bw_u8).filter(ImageFilter.MinFilter(5))) > 0
+    interior = ~(dilated ^ eroded)
+    rec = np.where(bw, m0[threshold], m1[threshold])
+    masked_resid = np.where(interior, norm_u8.astype(np.float64) - rec, 0.0)
+    padded = np.pad(masked_resid, 2, mode="edge")
+    cs = np.pad(
+        np.cumsum(np.cumsum(padded, axis=0), axis=1),
+        ((1, 0), (1, 0)),
+        mode="constant",
+    )
+    smoothed = (cs[5:, 5:] - cs[:-5, 5:] - cs[5:, :-5] + cs[:-5, :-5]) / 25.0
+    coh_res = float((interior & (np.abs(smoothed) > 12.0)).mean())
+
+    # Bounded sub-paper plate deficit below a plane fitted to bright coarse tiles.
+    tile_edge = max(8, min(24, min(width, height) // 50))
+    cols = math.ceil(width / tile_edge)
+    rows = math.ceil(height / tile_edge)
+    if cols > 4 and rows > 4:
+        tp80 = np.zeros((rows, cols), dtype=np.float64)
+        for ty in range(rows):
+            y0 = ty * tile_edge
+            y1 = min(height, y0 + tile_edge)
+            for tx in range(cols):
+                x0 = tx * tile_edge
+                x1 = min(width, x0 + tile_edge)
+                tp80[ty, tx] = float(np.percentile(src[y0:y1, x0:x1], 80))
+        bright = tp80 >= np.percentile(tp80, 60)
+        yy, xx = np.mgrid[0:rows, 0:cols]
+        u = (xx * tile_edge) / max(1, width)
+        v = (yy * tile_edge) / max(1, height)
+        design = np.column_stack([np.ones(int(bright.sum())), u[bright], v[bright]])
+        coef, *_ = np.linalg.lstsq(design, tp80[bright], rcond=None)
+        plane = coef[0] + coef[1] * u + coef[2] * v
+        deficit = (plane - tp80)[2:rows - 2, 2:cols - 2]
+        plt_frac = float((deficit >= 8.0).mean())
+    else:
+        plt_frac = 0.0
+
+    signal_count = (
+        int(src_lgm >= 0.08)
+        + int(coh_res >= 0.025)
+        + int(plt_frac >= 0.15)
+    )
+    requires_tone = signal_count >= 2
+    return SourceTonalEvidence(
+        low_gradient_midtone_fraction=src_lgm,
+        coherent_binarization_residual_fraction=coh_res,
+        sub_paper_plate_tile_fraction=plt_frac,
+        output_low_gradient_midtone_fraction=out_lgm,
+        requires_tonal_preservation=requires_tone,
+    )
+
+
 def continuous_tone_metrics(
     aligned_source: Image.Image,
     output: Image.Image,
@@ -3700,6 +4090,10 @@ def main() -> None:
                         if source_metrics.whole_relative_ink_fraction > 0.0001
                         else 1.0
                     )
+                    source_tonal = measure_source_tonal_evidence(
+                        source_region,
+                        output_image,
+                    )
                     text_cleanup_candidate, acceptance_failures = (
                         page_acceptance_failures(
                             mode,
@@ -3718,6 +4112,7 @@ def main() -> None:
                             cropped_bands,
                             registration=registration,
                             text_evenness=text_evenness,
+                            source_tonal=source_tonal,
                         )
                     )
                     audit = PageAudit(
@@ -3746,6 +4141,7 @@ def main() -> None:
                         source_fidelity=fidelity,
                         ownership=ownership,
                         cropped_content_bands=cropped_bands,
+                        source_tonal=source_tonal,
                     )
                     audits.append(audit)
                     source_thumbnails[output_page] = thumbnail(

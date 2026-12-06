@@ -113,6 +113,14 @@ fn markdown_report(report: &HarnessReport) -> String {
         metrics.dewarp.photo_sparse_guard_models,
         metrics.dewarp.photo_sparse_guard_evaluated,
     ));
+    output.push_str(&format!(
+        "- Tonal preservation: {} plates evaluated ({} collapses, {} oracle misses); {} text controls evaluated ({} oracle false positives).\n",
+        metrics.tonal.plate_evaluated,
+        metrics.tonal.tonal_collapses,
+        metrics.tonal.oracle_misses,
+        metrics.tonal.text_control_evaluated,
+        metrics.tonal.oracle_false_positives,
+    ));
 
     output.push_str("\n## Metric definitions\n\n");
     output.push_str(

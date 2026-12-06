@@ -36,6 +36,11 @@ pub struct GroundTruth {
     pub punctuation: Vec<InkMarker>,
     pub blank_regions: Vec<PixelRect>,
     pub warp: Option<CylindricalWarpTruth>,
+    /// Independent ground truth for the tonal-preservation oracle:
+    /// `Some(true)` for photographic/manuscript plates whose tonal structure
+    /// must not collapse to 1-bit bilevel in Auto mode; `Some(false)` for
+    /// text-only controls that must not falsely trigger the tonal oracle.
+    pub requires_tonal_preservation: Option<bool>,
 }
 
 impl Default for GroundTruth {
@@ -50,6 +55,7 @@ impl Default for GroundTruth {
             punctuation: Vec::new(),
             blank_regions: Vec::new(),
             warp: None,
+            requires_tonal_preservation: None,
         }
     }
 }
@@ -233,6 +239,9 @@ fn synthetic_fixtures() -> Vec<CorpusEntry> {
         synthetic_curled(),
         synthetic_offcut(),
         synthetic_spread(),
+        synthetic_manuscript_palimpsest(),
+        synthetic_manuscript_light_parchment(),
+        synthetic_manuscript_faded_ink(),
     ];
     entries.sort_by(|left, right| left.id.cmp(&right.id));
     entries
@@ -248,6 +257,7 @@ fn synthetic_text(id: &str, category: &str, angle_degrees: f64, ink: u8, paper: 
         GroundTruth {
             skew_degrees: Some(angle_degrees),
             blank_regions: standard_blank_regions(),
+            requires_tonal_preservation: Some(false),
             ..GroundTruth::default()
         },
     )
@@ -326,6 +336,7 @@ fn synthetic_halftone() -> CorpusEntry {
         canvas,
         GroundTruth {
             blank_regions: vec![pixel_rect(30, 770, 660, 150)],
+            requires_tonal_preservation: Some(true),
             ..GroundTruth::default()
         },
     );
@@ -477,6 +488,131 @@ fn synthetic_spread() -> CorpusEntry {
             ..GroundTruth::default()
         },
     )
+}
+
+fn synthetic_manuscript_palimpsest() -> CorpusEntry {
+    // Models a palimpsest manuscript plate (e.g. Mueller-Kessler Tafel V):
+    // mottled continuous-tone parchment with faint horizontal underwriting and
+    // darker vertical overwriting whose dense strokes produce high local edge
+    // density alongside rich continuous tone.
+    let mut canvas = SyntheticCanvas::new(SYNTHETIC_WIDTH, SYNTHETIC_HEIGHT, 253);
+    for y in 96..852 {
+        for x in 64..656 {
+            let mottle = 182 + ((x * 5 / 41 + y * 7 / 47) % 44) as u8;
+            let edge_shade = if !(92..=628).contains(&x) || !(124..=824).contains(&y) {
+                18
+            } else {
+                0
+            };
+            canvas.draw_visual_rect(x, y, 1, 1, mottle.saturating_sub(edge_shade));
+        }
+    }
+    for line in 0..20 {
+        let y0 = 128 + line * 34;
+        for x in 96..624 {
+            if (x / 9 + line) % 3 != 0 {
+                canvas.draw_visual_rect(x, y0, 1, 6, 150);
+            }
+        }
+    }
+    for col in 0..18 {
+        let x0 = 104 + col * 28;
+        for y in 128..820 {
+            if (y / 7 + col) % 3 != 0 {
+                canvas.draw_visual_rect(x0, y, 5, 1, 94);
+            }
+        }
+    }
+    // Printed caption below the plate.
+    draw_text_block(&mut canvas, 80, 882, 420, 32, 48, 0.0, 1);
+    let mut entry = finish_synthetic(
+        "synthetic-manuscript-palimpsest",
+        vec!["manuscript-plate".into(), "tonal-plate".into()],
+        canvas,
+        GroundTruth {
+            requires_tonal_preservation: Some(true),
+            ..GroundTruth::default()
+        },
+    );
+    entry.truth.content_mask = None;
+    entry.truth.content_box = None;
+    entry.truth.expected_components = None;
+    entry
+}
+
+fn synthetic_manuscript_light_parchment() -> CorpusEntry {
+    // Models a light-parchment manuscript plate (e.g. Mueller-Kessler Tafel
+    // XII): uniform light-gray parchment (~22 levels below page paper, above
+    // the halftone depth ceiling) carrying bold handwritten lines.
+    let mut canvas = SyntheticCanvas::new(SYNTHETIC_WIDTH, SYNTHETIC_HEIGHT, 253);
+    for y in 108..824 {
+        for x in 72..648 {
+            let parchment = 229 + ((x / 23 + y / 29) % 5) as u8;
+            canvas.draw_visual_rect(x, y, 1, 1, parchment);
+        }
+    }
+    for line in 0..14 {
+        let top = 148 + line * 46;
+        for word in 0..11 {
+            let left = 104 + word * 46;
+            canvas.draw_visual_rect(left, top, 32, 7, 74);
+            canvas.draw_visual_rect(left, top, 7, 22, 74);
+            canvas.draw_visual_rect(left + 14, top + 12, 18, 6, 74);
+        }
+    }
+    draw_text_block(&mut canvas, 80, 864, 420, 32, 48, 0.0, 1);
+    let mut entry = finish_synthetic(
+        "synthetic-manuscript-light-parchment",
+        vec!["manuscript-plate".into(), "tonal-plate".into()],
+        canvas,
+        GroundTruth {
+            requires_tonal_preservation: Some(true),
+            ..GroundTruth::default()
+        },
+    );
+    entry.truth.content_mask = None;
+    entry.truth.content_box = None;
+    entry.truth.expected_components = None;
+    entry
+}
+
+fn synthetic_manuscript_faded_ink() -> CorpusEntry {
+    // Models a shaded parchment manuscript leaf with faded midtone lines and
+    // corner shading (e.g. Mueller-Kessler Tafel XIV).
+    let mut canvas = SyntheticCanvas::new(SYNTHETIC_WIDTH, SYNTHETIC_HEIGHT, 253);
+    for y in 96..840 {
+        for x in 68..648 {
+            let corner = radial_falloff(x, y, 640, 830, 220.0) * 54.0
+                + radial_falloff(x, y, 640, 110, 180.0) * 38.0;
+            let base = 226.0 - corner + ((x / 19 + y / 23) % 7) as f64;
+            canvas.draw_visual_rect(x, y, 1, 1, base.round().clamp(120.0, 240.0) as u8);
+        }
+    }
+    for line in 0..16 {
+        let top = 128 + line * 40;
+        let faded = (4..=6).contains(&line);
+        let ink = if faded { 164 } else { 78 };
+        for word in 0..12 {
+            let left = 96 + word * 42;
+            canvas.draw_visual_rect(left, top, 28, 6, ink);
+            canvas.draw_visual_rect(left, top, 6, 18, ink);
+            canvas.draw_visual_rect(left + 12, top + 10, 16, 5, ink);
+        }
+    }
+    draw_text_block(&mut canvas, 80, 876, 420, 32, 48, 0.0, 1);
+    let mut entry = finish_synthetic(
+        "synthetic-manuscript-faded-ink",
+        vec!["manuscript-plate".into(), "tonal-plate".into()],
+        canvas,
+        GroundTruth {
+            requires_tonal_preservation: Some(true),
+            ..GroundTruth::default()
+        },
+    );
+    entry.truth.content_mask = None;
+    entry.truth.content_box = None;
+    entry.truth.expected_components = None;
+    entry
 }
 
 fn finish_synthetic(
