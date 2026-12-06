@@ -1,0 +1,986 @@
+import {existsSync} from 'node:fs';
+import {dirname, join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {Worker} from 'node:worker_threads';
+import {WORKER_BUNDLES_BY_ID} from '@electron-worker-bundles/electronWorkerBundles.js';
+import {isAbortError} from '@contracts/isAbortError';
+import {
+    getActiveJobBrokerLease,
+    getConfiguredMainJobBroker,
+    mergeTerminationProofSinks,
+    type IJobBrokerLease,
+    type IJobBrokerParkedMemory,
+    type IJobBrokerRunContext,
+    type IJobResourceVector,
+    type JobBroker,
+    type TTerminationProofSink,
+} from '@electron/resources/jobBroker';
+import {
+    isCommandCancelGroupCanceled,
+    registerCommandCancelBatchHook,
+    registerCommandCancelHandler,
+    trackCommandExitProof,
+} from '@electron/native-tools/commandCancellationScope';
+import {createAbortError} from '@electron/utils/abort';
+import {attachUnprovenTerminationMarker, markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
+import {resolveUnpackedWorkerPath} from '@electron/utils/workerTask';
+import {WasmJob} from '@wasm-runtime/wasmJobTelemetry';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const MAX_LANES = 2;
+const LANE_IDLE_TTL_MS = 30_000;
+const DEFAULT_TIMEOUT_MS = 15 * 60 * 1_000;
+
+export const DESKTOP_WASM_WORKER_MEMORY_FLOOR_BYTES = 64 * 1024 * 1024;
+
+/** The built worker bundle both desktop WASM engines run in, and whether it exists on disk. */
+export function resolveDesktopWasmWorkerScript() {
+    const fileName = WORKER_BUNDLES_BY_ID['pdf-page-ops'].fileName;
+    const primary = resolveUnpackedWorkerPath(__dirname, fileName);
+    if (existsSync(primary)) {
+        return {path: primary, exists: true};
+    }
+    if (!__dirname.includes('app.asar')) {
+        const devBundle = join(process.cwd(), 'dist-electron', fileName);
+        if (existsSync(devBundle)) {
+            return {path: devBundle, exists: true};
+        }
+    }
+    return {path: primary, exists: false};
+}
+
+function resolveLaneBroker(context: IJobBrokerRunContext | undefined) {
+    const configured = getConfiguredMainJobBroker();
+    return context !== undefined && getActiveJobBrokerLease(context, configured ?? undefined) !== undefined ? context.broker : configured;
+}
+
+let nextLaneId = 0;
+
+/** Owns one worker thread's retained allocation until its exit is proven. */
+class DesktopWasmLaneMemory {
+    private readonly id = `desktop-wasm-${++nextLaneId}`;
+    private parked: IJobBrokerParkedMemory | undefined;
+    public bytes = 0;
+
+    public constructor(public readonly broker: JobBroker | null) {}
+
+    public get token() {
+        return this.parked?.live ? this.parked : undefined;
+    }
+
+    public attach(context: IJobBrokerRunContext, budget: number, bytes: number) {
+        this.parked = context.broker.attachLaneMemory(context.lease, {
+            laneId: this.id,
+            coveredBudgetBytes: budget,
+            bytes,
+            ...(this.token === undefined ? {} : {parked: this.token}),
+        });
+        return this.parked.overBudget;
+    }
+
+    public stage(context: IJobBrokerRunContext, budget: number, enclosed: boolean, bytes: number) {
+        this.bytes = bytes;
+        if (enclosed) {
+            return this.attach(context, budget, bytes);
+        }
+        this.parked = context.broker.stageParkedMemory(context.lease, bytes);
+        return false;
+    }
+
+    public release() {
+        this.parked?.release();
+        this.parked = undefined;
+    }
+}
+
+/** One warm worker thread. A closed lane is never dispatched again. */
+export interface IDesktopWasmLane {
+    readonly wasmPath: string;
+    readonly worker: Worker;
+    readonly memory: DesktopWasmLaneMemory;
+    /** Session keys whose guest state lives in this lane (PageOps only). */
+    readonly sessions: Set<string>;
+    busy: boolean;
+    closed: boolean;
+    exited: boolean;
+    idleTimer: NodeJS.Timeout | null;
+    exitProof: Promise<boolean> | null;
+}
+
+export interface IDesktopWasmRunOptions {
+    signal?: AbortSignal;
+    timeoutMs?: number;
+    cancelGroup?: string;
+    commandLabel?: string;
+    brokerRun?: IJobBrokerRunContext;
+    onTerminationProof?: TTerminationProofSink;
+}
+
+type TPhaseCancel = (reason: unknown) => Promise<boolean>;
+
+/**
+ * One request's lease, from enqueue to settlement. Its abort, group-cancel
+ * and deadline listeners are armed once and forward to the current phase.
+ */
+export interface IDesktopWasmTask<TResult> {
+    readonly wasmPath: string;
+    readonly signal: AbortSignal | undefined;
+    readonly cancelGroup: string | undefined;
+    readonly commandLabel: string | undefined;
+    readonly brokerRun: IJobBrokerRunContext | undefined;
+    readonly job: WasmJob;
+    readonly deadlineMs: number | null;
+    readonly effectiveTimeoutMs: number;
+    /** Runs only on this lane; resolves the engine's `targetGoneResult` if the lane closes first. */
+    readonly targetLane?: IDesktopWasmLane;
+    onTerminationProof: TTerminationProofSink | undefined;
+    timedOut: boolean;
+    canceled: boolean;
+    cancelReason: unknown;
+    phase: TPhaseCancel | null;
+    laneBroker: JobBroker | null;
+    lane: IDesktopWasmLane | undefined;
+    accountMemory: ((lane: IDesktopWasmLane, bytes: number) => boolean) | undefined;
+    settled: boolean;
+    /** Settle the current run: the caller's promise, or the admitted execution while one runs. */
+    resolve: (value: TResult) => void;
+    reject: (reason: unknown) => void;
+}
+
+/** What a reply handler may do with the dispatched request. */
+export interface IDesktopWasmDispatch<TResult> {
+    /** Throws the reason this request may no longer publish: cancel, abort, group cancel, deadline or shutdown. */
+    assertCurrent(): void;
+    /** Posts the request again under a fresh id; replies to the earlier id are ignored. */
+    repost(): void;
+    /** Accepts a reply: retires the lane first when asked, then publishes while the request is current. */
+    commit(retire: boolean, publish: () => TResult | Promise<TResult>): void;
+    /** Fails the request; `terminate` retires the lane and waits for its exit proof before `rollback` runs. */
+    fail(error: unknown, terminate: boolean, rollback?: boolean): Promise<boolean>;
+}
+
+/** One request's engine protocol on one lane. */
+export interface IDesktopWasmExchange<TResult> {
+    post(requestId: number): void;
+    onReply(reply: {id: number}, dispatch: IDesktopWasmDispatch<TResult>): void;
+    /** Undoes partial writes of a failed or canceled request, once its worker is proven gone. */
+    rollback(): Promise<void>;
+    /** Removes staged output of a reply that will not be published. */
+    discard(): Promise<void>;
+}
+
+export interface IDesktopWasmEngine<TTask extends IDesktopWasmTask<TResult>, TResult> {
+    /** Broker job kind and owner prefix. */
+    readonly kind: 'pdf-page-ops' | 'qpdf';
+    /** Default command label in timeout errors. */
+    readonly label: string;
+    /** Worker name in exit and termination errors. */
+    readonly workerName: string;
+    readonly shutdownMessage: string;
+    /**
+     * `fifo` stops at the first task that has no lane; `scan` lets later
+     * tasks pass it, so a task pinned to a busy lane cannot block others.
+     */
+    readonly order: 'fifo' | 'scan';
+    readonly targetGoneResult?: TResult;
+    resources(task: TTask): Readonly<IJobResourceVector>;
+    /** Throws when an enclosing lease cannot cover `task`. */
+    assertHeldLease?(task: TTask, lease: IJobBrokerLease): void;
+    /** Picks among idle lanes with the task's broker and WASM path, else the first is used. */
+    preferLane?(task: TTask, lanes: readonly IDesktopWasmLane[]): IDesktopWasmLane | undefined;
+    /** A task whose guest state lives in its warm lane fails rather than move to a fresh one. */
+    isLaneBound?(task: TTask): boolean;
+    loadModule(task: TTask): Promise<WebAssembly.Module>;
+    workerData(task: TTask, module: WebAssembly.Module): unknown;
+    open(lane: IDesktopWasmLane, task: TTask): IDesktopWasmExchange<TResult>;
+    onShutdown?(): void;
+}
+
+export function getDesktopWasmAbortReason(signal: AbortSignal) {
+    return signal.reason instanceof Error
+        ? signal.reason
+        : createAbortError(typeof signal.reason === 'string' ? signal.reason : 'The operation was aborted');
+}
+
+/** Runs `run` as one telemetry job and records its outcome once. */
+export function runWasmJob<T>(engine: 'page-ops' | 'qpdf', run: (job: WasmJob) => Promise<T>): Promise<T> {
+    const job = new WasmJob(engine, 'desktop');
+    job.begin('queueMs');
+    const pending = run(job);
+    void pending.then(
+        () => job.finish('ok'),
+        (error: unknown) => job.finish(job.failureOutcome(isAbortError(error) ? 'canceled' : 'startup-error')),
+    );
+    return pending;
+}
+
+/**
+ * The desktop WASM worker pool shared by PageOps and qpdf: admission under
+ * the JobBroker, lane reuse and idle eviction, and the exit lease every
+ * phase of a request settles through.
+ *
+ * - A request is canceled the same way in every phase (queued, admission,
+ *   startup, run, commit); each phase reports a termination proof.
+ * - A retired lane is closed at once and never reused. It holds its pool
+ *   slot and its memory charge until its exit is proven. A lane whose exit
+ *   proof is lost stays quarantined, slot charged, until its worker emits
+ *   `exit`; the request fails with the unproven-termination marker and the
+ *   broker keeps the lease charged.
+ */
+export function createDesktopWasmWorkerPool<TTask extends IDesktopWasmTask<TResult>, TResult>(engine: IDesktopWasmEngine<TTask, TResult>) {
+    const lanes = new Set<IDesktopWasmLane>();
+    const retiring = new Set<IDesktopWasmLane>();
+    const queue: TTask[] = [];
+    const live = new Set<TTask>();
+    const pendingCleanups = new Set<Promise<unknown>>();
+    const reclaimers = new Map<JobBroker, () => void>();
+    let startingLanes = 0;
+    let shuttingDown = false;
+    let suspendPumpDepth = 0;
+    let nextRequestId = 0;
+
+    // One group cancellation runs all its handlers before anything queued behind them starts.
+    registerCommandCancelBatchHook({
+        begin: () => {
+            suspendPumpDepth += 1;
+        },
+        end: () => {
+            suspendPumpDepth -= 1;
+            if (suspendPumpDepth === 0) {
+                pump();
+            }
+        },
+    });
+
+    function trackCleanup<T>(promise: Promise<T>): Promise<T> {
+        pendingCleanups.add(promise);
+        void promise.finally(() => pendingCleanups.delete(promise)).catch(() => undefined);
+        return promise;
+    }
+
+    function timeoutError(task: TTask) {
+        return new Error(`${task.commandLabel ?? engine.label} timed out after ${task.effectiveTimeoutMs}ms`);
+    }
+
+    /** The reason `task` must stop now, if any. */
+    function pendingReason(task: TTask): unknown {
+        if (task.canceled) {
+            return task.cancelReason;
+        }
+        if (task.timedOut || (task.deadlineMs !== null && Date.now() >= task.deadlineMs)) {
+            task.timedOut = true;
+            return timeoutError(task);
+        }
+        if (task.signal?.aborted) {
+            return getDesktopWasmAbortReason(task.signal);
+        }
+        if (isCommandCancelGroupCanceled(task.cancelGroup)) {
+            return createAbortError('Operation canceled');
+        }
+        return shuttingDown ? new Error(engine.shutdownMessage) : undefined;
+    }
+
+    function cancel(task: TTask, reason: unknown): Promise<boolean> {
+        if (!task.canceled) {
+            task.canceled = true;
+            task.cancelReason = reason;
+        }
+        return task.phase === null ? Promise.resolve(true) : task.phase(task.cancelReason);
+    }
+
+    /** Makes `phase` the task's cancel handler, replaying a reason that arrived between phases. */
+    function enterPhase(task: TTask, phase: TPhaseCancel) {
+        task.phase = phase;
+        const reason = pendingReason(task);
+        if (reason === undefined) {
+            return true;
+        }
+        void phase(reason);
+        return false;
+    }
+
+    /** Sends `proof` to the caller's and the broker's sinks and to the cancel group. */
+    function publishProof(task: TTask, proof: Promise<boolean>) {
+        trackCommandExitProof(task.cancelGroup, proof);
+        task.onTerminationProof?.(proof);
+    }
+
+    function clearIdleTimer(lane: IDesktopWasmLane) {
+        if (lane.idleTimer !== null) {
+            clearTimeout(lane.idleTimer);
+            lane.idleTimer = null;
+        }
+    }
+
+    function freeSlot(lane: IDesktopWasmLane) {
+        if (retiring.delete(lane)) {
+            pump();
+        }
+    }
+
+    /** Closes `lane` for good and resolves whether its worker is proven gone. */
+    function retireLane(lane: IDesktopWasmLane): Promise<boolean> {
+        if (lane.closed) {
+            return lane.exitProof ?? Promise.resolve(true);
+        }
+        lane.closed = true;
+        lane.sessions.clear();
+        clearIdleTimer(lane);
+        lanes.delete(lane);
+        if (!lane.exited) {
+            retiring.add(lane);
+        }
+        lane.exitProof = trackCleanup(
+            lane.worker.terminate().then(
+                () => {
+                    lane.memory.release();
+                    freeSlot(lane);
+                    return true;
+                },
+                // Quarantined: the slot and memory stay charged until the worker emits `exit`.
+                () => false,
+            ),
+        );
+        return lane.exitProof;
+    }
+
+    function ownLaneMemory(broker: JobBroker) {
+        if (reclaimers.has(broker)) {
+            return;
+        }
+        reclaimers.set(
+            broker,
+            broker.registerMemoryReclaimer(() => {
+                const oldest = [...lanes].find(
+                    (lane) =>
+                        lane.memory.broker === broker && !lane.busy && lane.sessions.size === 0 && lane.memory.token?.pinned === false,
+                );
+                if (oldest !== undefined) {
+                    void retireLane(oldest);
+                }
+            }),
+        );
+    }
+
+    function chooseLane(task: TTask): IDesktopWasmLane | 'cold' | 'wait' | 'gone' {
+        const target = task.targetLane;
+        if (target !== undefined) {
+            if (target.closed || !lanes.has(target)) {
+                return 'gone';
+            }
+            return target.busy ? 'wait' : target;
+        }
+        const broker = resolveLaneBroker(task.brokerRun);
+        const idle = [...lanes].filter((lane) => !lane.busy && !lane.closed);
+        const matching = idle.filter((lane) => lane.memory.broker === broker && lane.wasmPath === task.wasmPath);
+        const warm = engine.preferLane?.(task, matching) ?? matching[0];
+        if (warm !== undefined) {
+            return warm;
+        }
+        if (lanes.size + retiring.size + startingLanes < MAX_LANES) {
+            return 'cold';
+        }
+        // The evicted lane keeps its slot until its exit is proven; that proof pumps again.
+        const oldest = idle[0];
+        if (oldest !== undefined) {
+            void retireLane(oldest);
+        }
+        return 'wait';
+    }
+
+    function pump() {
+        if (shuttingDown || suspendPumpDepth > 0) {
+            return;
+        }
+        let index = 0;
+        while (!shuttingDown && suspendPumpDepth === 0 && index < queue.length) {
+            const task = queue[index]!;
+            const choice = chooseLane(task);
+            if (choice === 'wait') {
+                if (engine.order === 'fifo') {
+                    return;
+                }
+                index += 1;
+                continue;
+            }
+            queue.splice(index, 1);
+            task.phase = null;
+            const reason = pendingReason(task);
+            if (reason !== undefined) {
+                task.reject(reason);
+            } else if (choice === 'gone') {
+                task.resolve(engine.targetGoneResult as TResult);
+            } else {
+                launch(task, choice === 'cold' ? undefined : choice);
+            }
+        }
+    }
+
+    /** Waits for broker admission unless an enclosing lease already covers the task, then runs `execute`. */
+    async function admit<T>(
+        task: TTask,
+        execute: (context?: IJobBrokerRunContext) => Promise<T>,
+        resumeParked?: IJobBrokerParkedMemory,
+    ): Promise<T> {
+        const configured = getConfiguredMainJobBroker();
+        const held = getActiveJobBrokerLease(task.brokerRun, configured ?? undefined);
+        const callerSink =
+            held === undefined
+                ? task.onTerminationProof
+                : mergeTerminationProofSinks(task.brokerRun?.onTerminationProof, task.onTerminationProof);
+        task.onTerminationProof = callerSink;
+        if (held !== undefined) {
+            engine.assertHeldLease?.(task, held);
+            return execute(task.brokerRun);
+        }
+        if (configured === null) {
+            return execute();
+        }
+        const admission = new AbortController();
+        let admitted = false;
+        enterPhase(task, (reason) => {
+            const proof = Promise.resolve(true);
+            if (!admission.signal.aborted) {
+                admission.abort(reason);
+                callerSink?.(proof);
+            }
+            return proof;
+        });
+        try {
+            return await configured.run(
+                {
+                    ownerId: `${engine.kind}:${task.cancelGroup ?? task.commandLabel ?? 'wasm'}`,
+                    kind: engine.kind,
+                    priority: 'user',
+                    admissionClass: 'leaf',
+                    resources: engine.resources(task),
+                    signal: admission.signal,
+                    ...(resumeParked === undefined ? {} : {resumeParked}),
+                },
+                (context) => {
+                    admitted = true;
+                    task.phase = null;
+                    task.onTerminationProof = mergeTerminationProofSinks(context.onTerminationProof, callerSink);
+                    return execute(context);
+                },
+            );
+        } catch (error) {
+            if (!admitted && admission.signal.aborted) {
+                throw admission.signal.reason instanceof Error ? admission.signal.reason : createAbortError('Operation canceled');
+            }
+            throw error;
+        } finally {
+            if (!admitted) {
+                task.phase = null;
+            }
+        }
+    }
+
+    function launch(task: TTask, warm?: IDesktopWasmLane) {
+        // Reserve the slot synchronously so a burst of cold starts never exceeds MAX_LANES.
+        let holdsSlot = false;
+        const takeSlot = () => {
+            holdsSlot = true;
+            startingLanes += 1;
+        };
+        const releaseSlot = () => {
+            if (holdsSlot) {
+                holdsSlot = false;
+                startingLanes -= 1;
+            }
+        };
+        if (warm === undefined) {
+            takeSlot();
+        } else {
+            task.lane = warm;
+            warm.busy = true;
+            clearIdleTimer(warm);
+        }
+        const broker = resolveLaneBroker(task.brokerRun);
+        const {resolve: finishResolve, reject: finishReject} = task;
+        const pending = admit(
+            task,
+            (context) => {
+                const reason = pendingReason(task);
+                if (reason !== undefined) {
+                    throw reason;
+                }
+                task.laneBroker = context?.broker ?? null;
+                let retiringWarm: Promise<boolean> | undefined;
+                if (context !== undefined) {
+                    ownLaneMemory(context.broker);
+                    const enclosed = context === task.brokerRun;
+                    const budget = Math.min(engine.resources(task).estimatedResidentBytes, context.lease.resources.estimatedResidentBytes);
+                    // A covered owner can take an idle lane directly, even
+                    // when its previous parent still holds its own reservation.
+                    if (
+                        enclosed &&
+                        warm !== undefined &&
+                        !warm.closed &&
+                        !warm.exited &&
+                        warm.memory.attach(context, budget, warm.memory.bytes)
+                    ) {
+                        retiringWarm = retireLane(warm);
+                        publishProof(task, retiringWarm);
+                        if (engine.isLaneBound?.(task)) {
+                            return retiringWarm.then((terminated) => {
+                                const error = new Error('Warm WASM lane exceeds the enclosing resident budget');
+                                throw terminated
+                                    ? error
+                                    : markUnprovenNativeTermination(error, 'WASM worker termination could not be confirmed');
+                            });
+                        }
+                    }
+                    task.accountMemory = (lane, bytes) => lane.memory.stage(context, budget, enclosed, bytes);
+                }
+                return new Promise<TResult>((resolve, reject) => {
+                    task.resolve = resolve;
+                    task.reject = reject;
+                    if (warm !== undefined && !warm.closed && !warm.exited) {
+                        dispatch(warm, task);
+                        return;
+                    }
+                    if (warm !== undefined) {
+                        lanes.delete(warm);
+                        warm.closed = true;
+                        if (task.targetLane !== undefined) {
+                            resolve(engine.targetGoneResult as TResult);
+                            return;
+                        }
+                        // The token was released on exit. Use this admission
+                        // for a cold replacement within the same deadline.
+                        takeSlot();
+                    }
+                    void startLane(task, releaseSlot, retiringWarm);
+                });
+            },
+            warm?.memory.token,
+        );
+        const releaseLane = () => {
+            releaseSlot();
+            const lane = task.lane;
+            if (lane !== undefined && !lane.closed && !lane.exited) {
+                lane.busy = false;
+                // Reclaim the lane that has been idle longest first.
+                lanes.delete(lane);
+                lanes.add(lane);
+                scheduleIdleEviction(lane);
+                broker?.recheck();
+            }
+        };
+        void pending.then(
+            (value) => {
+                releaseLane();
+                finishResolve(value);
+                pump();
+            },
+            (error: unknown) => {
+                releaseLane();
+                finishReject(error);
+                pump();
+            },
+        );
+    }
+
+    function scheduleIdleEviction(lane: IDesktopWasmLane) {
+        clearIdleTimer(lane);
+        if (lane.closed || lane.busy) {
+            return;
+        }
+        lane.worker.unref();
+        lane.idleTimer = setTimeout(() => {
+            if (!lane.busy) {
+                void retireLane(lane);
+            }
+        }, LANE_IDLE_TTL_MS);
+        lane.idleTimer.unref();
+    }
+
+    async function startLane(task: TTask, releaseSlot: () => void, retiringWarm?: Promise<boolean>) {
+        const {job} = task;
+        job.end('queueMs');
+        let done = false;
+        const stop = (error: unknown) => {
+            done = true;
+            task.phase = null;
+            releaseSlot();
+            task.reject(error);
+        };
+        const entered = enterPhase(task, (reason) => {
+            if (done) {
+                return Promise.resolve(true);
+            }
+            stop(reason);
+            const proof = retiringWarm ?? Promise.resolve(true);
+            task.onTerminationProof?.(proof);
+            return proof;
+        });
+        if (!entered) {
+            return;
+        }
+        try {
+            if (retiringWarm !== undefined && !(await retiringWarm)) {
+                throw markUnprovenNativeTermination(
+                    new Error(`Warm ${engine.workerName} termination could not be confirmed`),
+                    'WASM worker termination could not be confirmed',
+                );
+            }
+            if (done) {
+                return;
+            }
+            job.begin('compileReadyMs');
+            const module = await engine.loadModule(task);
+            job.end('compileReadyMs');
+            const reason = done ? undefined : pendingReason(task);
+            if (reason !== undefined) {
+                void task.phase?.(reason);
+            }
+            if (done) {
+                return;
+            }
+            const worker = new Worker(resolveDesktopWasmWorkerScript().path, {workerData: engine.workerData(task, module)});
+            // A lifetime error listener keeps late errors after a request detached from becoming uncaught.
+            worker.on('error', () => undefined);
+            const lane: IDesktopWasmLane = {
+                wasmPath: task.wasmPath,
+                worker,
+                memory: new DesktopWasmLaneMemory(task.laneBroker),
+                sessions: new Set(),
+                busy: true,
+                closed: false,
+                exited: false,
+                idleTimer: null,
+                exitProof: null,
+            };
+            worker.once('exit', () => {
+                lane.exited = true;
+                lane.memory.release();
+                freeSlot(lane);
+                if (!lane.busy && !lane.closed) {
+                    lane.closed = true;
+                    clearIdleTimer(lane);
+                    lanes.delete(lane);
+                    pump();
+                }
+            });
+            done = true;
+            task.phase = null;
+            task.lane = lane;
+            lanes.add(lane);
+            releaseSlot();
+            dispatch(lane, task);
+        } catch (error) {
+            if (!done) {
+                job.markFailure('startup-error');
+                stop(error);
+            }
+        }
+    }
+
+    function dispatch(lane: IDesktopWasmLane, task: TTask) {
+        lane.busy = true;
+        lane.worker.ref();
+        clearIdleTimer(lane);
+        const {job} = task;
+        job.end('queueMs');
+        job.setIfUnset('compileReadyMs', 0);
+        let requestId = 0;
+        let settled = false;
+        let committing = false;
+        let proof: Promise<boolean> | null = null;
+        let exchange: IDesktopWasmExchange<TResult>;
+
+        const detachWorker = () => {
+            lane.worker.off('message', onMessage);
+            lane.worker.off('error', onError);
+            lane.worker.off('exit', onExit);
+        };
+
+        const assertCurrent = () => {
+            const reason = pendingReason(task);
+            if (reason !== undefined) {
+                throw reason;
+            }
+        };
+
+        const fail = (error: unknown, terminate: boolean, rollback = true): Promise<boolean> => {
+            if (settled) {
+                return proof ?? Promise.resolve(true);
+            }
+            settled = true;
+            detachWorker();
+            if (!terminate) {
+                job.begin('releaseMs');
+                job.end('releaseMs');
+                proof = rollback ? trackCleanup(exchange.rollback().then(() => true)) : Promise.resolve(true);
+                void proof.then(() => task.reject(error));
+                return proof;
+            }
+            // Wait for the worker to stop writing before rolling back its partial output and rejecting.
+            const exit = retireLane(lane);
+            job.releaseAfter(exit);
+            proof = trackCleanup(
+                exit.then(async (terminated) => {
+                    if (terminated && rollback) {
+                        await exchange.rollback();
+                    }
+                    return terminated;
+                }),
+            );
+            publishProof(task, proof);
+            // Without proof of exit the worker may still hold the stage and its inputs: the marker keeps scratch quarantined.
+            void proof.then(
+                (terminated) =>
+                    task.reject(
+                        terminated
+                            ? error
+                            : attachUnprovenTerminationMarker(error, `${engine.workerName} termination could not be confirmed`),
+                    ),
+                (proofError: unknown) =>
+                    task.reject(
+                        attachUnprovenTerminationMarker(
+                            error,
+                            `${engine.workerName} termination check failed: ${proofError instanceof Error ? proofError.message : String(proofError)}`,
+                        ),
+                    ),
+            );
+            return proof;
+        };
+
+        const commit = (retire: boolean, publish: () => TResult | Promise<TResult>) => {
+            if (settled) {
+                return;
+            }
+            settled = true;
+            committing = true;
+            detachWorker();
+            const settle = async () => {
+                if (retire) {
+                    // A reply settles the command; only the retirement proof can fail it now, and cancellation can still block publication.
+                    const exit = retireLane(lane);
+                    job.releaseAfter(exit);
+                    let stopped: {reason: unknown} | undefined;
+                    proof = exit.then(async (terminated) => {
+                        const reason = terminated ? pendingReason(task) : undefined;
+                        if (reason !== undefined) {
+                            stopped = {reason};
+                            await exchange.discard();
+                        }
+                        return terminated;
+                    });
+                    publishProof(task, proof);
+                    if (!(await proof.catch(() => false))) {
+                        const message = `${engine.workerName} retirement termination could not be confirmed`;
+                        task.reject(markUnprovenNativeTermination(new Error(message), message));
+                        return;
+                    }
+                    if (stopped !== undefined) {
+                        task.reject(stopped.reason);
+                        return;
+                    }
+                } else {
+                    job.begin('releaseMs');
+                }
+                try {
+                    task.resolve(await publish());
+                } catch (error) {
+                    await exchange.discard();
+                    task.reject(error);
+                }
+                if (!retire) {
+                    job.end('releaseMs');
+                }
+            };
+            void trackCleanup(settle());
+        };
+
+        const onMessage = (reply: {id: number} | null) => {
+            if (lane.closed || !reply || typeof reply !== 'object' || reply.id !== requestId) {
+                return;
+            }
+            exchange.onReply(reply, control);
+        };
+        const onError = (error: Error) => {
+            job.markFailure('worker-exit');
+            void fail(error, true);
+        };
+        const onExit = (code: number) => {
+            job.markFailure('worker-exit');
+            void fail(new Error(`${engine.workerName} exited unexpectedly with code ${code}`), true);
+        };
+        const post = () => {
+            requestId = ++nextRequestId;
+            exchange.post(requestId);
+        };
+        const control: IDesktopWasmDispatch<TResult> = {
+            assertCurrent,
+            repost: post,
+            commit,
+            fail,
+        };
+
+        try {
+            exchange = engine.open(lane, task);
+        } catch (error) {
+            task.phase = null;
+            task.reject(error);
+            return;
+        }
+        lane.worker.on('message', onMessage);
+        lane.worker.on('error', onError);
+        lane.worker.on('exit', onExit);
+        if (!enterPhase(task, (reason) => (committing ? (proof ?? Promise.resolve(true)) : fail(reason, true)))) {
+            return;
+        }
+        try {
+            post();
+        } catch (error) {
+            void fail(error, true);
+        }
+    }
+
+    /** Builds the lease fields of a task; the engine adds its own request fields. */
+    function createTaskLease(
+        wasmPath: string,
+        options: IDesktopWasmRunOptions,
+        job: WasmJob,
+        startedAt = Date.now(),
+    ): IDesktopWasmTask<TResult> {
+        const effectiveTimeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+        return {
+            wasmPath,
+            signal: options.signal,
+            cancelGroup: options.cancelGroup,
+            commandLabel: options.commandLabel,
+            brokerRun: options.brokerRun,
+            job,
+            deadlineMs: effectiveTimeoutMs > 0 ? startedAt + effectiveTimeoutMs : null,
+            effectiveTimeoutMs,
+            onTerminationProof: options.onTerminationProof,
+            timedOut: false,
+            canceled: false,
+            cancelReason: undefined,
+            phase: null,
+            laneBroker: null,
+            lane: undefined,
+            accountMemory: undefined,
+            settled: false,
+            resolve: () => undefined,
+            reject: () => undefined,
+        };
+    }
+
+    /**
+     * Runs `task` to settlement: queued for a pooled lane, or through
+     * admission into `inline` when the worker bundle is not built.
+     */
+    function run(task: TTask, inline?: () => Promise<TResult>): Promise<TResult> {
+        const early = pendingReason(task);
+        if (early !== undefined) {
+            if (task.timedOut) {
+                task.job.markFailure('timeout');
+            }
+            return Promise.reject(early);
+        }
+        return new Promise<TResult>((resolve, reject) => {
+            let deadlineTimer: NodeJS.Timeout | null = null;
+            const onAbort = () => void cancel(task, getDesktopWasmAbortReason(task.signal!));
+            const unregisterGroup =
+                task.cancelGroup === undefined
+                    ? undefined
+                    : registerCommandCancelHandler(task.cancelGroup, () => cancel(task, createAbortError('Operation canceled')));
+            const settle = (finish: () => void) => {
+                if (task.settled) {
+                    return;
+                }
+                task.settled = true;
+                task.phase = null;
+                live.delete(task);
+                if (deadlineTimer !== null) {
+                    clearTimeout(deadlineTimer);
+                }
+                task.signal?.removeEventListener('abort', onAbort);
+                unregisterGroup?.();
+                finish();
+            };
+            task.resolve = (value) => settle(() => resolve(value));
+            task.reject = (error) =>
+                settle(() => {
+                    if (task.timedOut) {
+                        task.job.markFailure('timeout');
+                    }
+                    reject(error);
+                });
+            live.add(task);
+            if (task.deadlineMs !== null) {
+                deadlineTimer = setTimeout(
+                    () => {
+                        task.timedOut = true;
+                        void cancel(task, timeoutError(task));
+                    },
+                    Math.max(1, task.deadlineMs - Date.now()),
+                );
+                deadlineTimer.unref();
+            }
+            task.signal?.addEventListener('abort', onAbort, {once: true});
+            if (inline !== undefined) {
+                admit(task, inline).then(task.resolve, task.reject);
+                return;
+            }
+            queue.push(task);
+            enterPhase(task, (reason) => {
+                const index = queue.indexOf(task);
+                if (index >= 0) {
+                    queue.splice(index, 1);
+                    const proof = Promise.resolve(true);
+                    task.onTerminationProof?.(proof);
+                    task.reject(reason);
+                    pump();
+                }
+                return Promise.resolve(true);
+            });
+            pump();
+        });
+    }
+
+    /**
+     * Cancels every request and retires every lane, then waits for their exit
+     * proofs and rollbacks. New requests are refused only during the sweep
+     * itself; one that arrives while proofs settle starts on a fresh lane.
+     */
+    async function shutdown(): Promise<void> {
+        shuttingDown = true;
+        for (const unregister of reclaimers.values()) {
+            unregister();
+        }
+        reclaimers.clear();
+        const shutdownError = new Error(engine.shutdownMessage);
+        const cleanups: Array<Promise<unknown>> = [];
+        // Drain queued waiters before canceling admitted work so nothing waiting can be promoted.
+        const waiting = new Set(queue);
+        for (const task of [...waiting, ...[...live].filter((task) => !waiting.has(task))]) {
+            cleanups.push(cancel(task, shutdownError));
+        }
+        for (const lane of [...lanes]) {
+            cleanups.push(retireLane(lane));
+        }
+        engine.onShutdown?.();
+        const quarantined = [...retiring];
+        shuttingDown = false;
+        while (cleanups.length > 0 || pendingCleanups.size > 0) {
+            await Promise.allSettled([...cleanups.splice(0), ...pendingCleanups]);
+        }
+        // The pool's lifetime ends here: lanes still unproven keep only their broker charge.
+        for (const lane of quarantined) {
+            freeSlot(lane);
+        }
+    }
+
+    return {
+        lanes: lanes as ReadonlySet<IDesktopWasmLane>,
+        resolveLaneBroker,
+        createTaskLease,
+        run,
+        shutdown,
+    };
+}

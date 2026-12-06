@@ -17,6 +17,8 @@ interface IMockWorkerMessage {
     id: number;
     request?: TDesktopPageOpsRequest;
     host: IDesktopPageOpsHostOptions;
+    /** qpdf requests carry their execute options instead of `host`. */
+    options?: {stagedOutputPath?: string};
     transfer?: readonly ArrayBuffer[];
 }
 
@@ -149,8 +151,7 @@ describe('WASM worker JobBroker admission and settlement', () => {
     afterEach(async () => {
         const {shutdownPdfPageOpsWorkers} = await import('@electron/native-tools/pdfPageOpsWorkerClient');
         const {shutdownQpdfWasmWorkers} = await import('@electron/native-tools/qpdfWasmWorkerClient');
-        shutdownPdfPageOpsWorkers();
-        await shutdownQpdfWasmWorkers();
+        await Promise.all([shutdownPdfPageOpsWorkers(), shutdownQpdfWasmWorkers()]);
         mocks.configuredBroker = null;
         mocks.nextTerminateImpl = null;
     });
@@ -212,8 +213,7 @@ describe('WASM worker JobBroker admission and settlement', () => {
         });
         const {shutdownQpdfWasmWorkers} = await import('@electron/native-tools/qpdfWasmWorkerClient');
         const {shutdownPdfPageOpsWorkers} = await import('@electron/native-tools/pdfPageOpsWorkerClient');
-        shutdownPdfPageOpsWorkers();
-        await shutdownQpdfWasmWorkers();
+        await Promise.all([shutdownPdfPageOpsWorkers(), shutdownQpdfWasmWorkers()]);
         await vi.waitFor(() => expect(broker.getSnapshot().active).toBe(0));
     });
 
@@ -342,104 +342,6 @@ describe('WASM worker JobBroker admission and settlement', () => {
             queued: 0,
             parked: {standaloneBytes: 128 * 1024 * 1024, attachedBytes: 0},
         });
-    });
-
-    it('retains broker charges until worker termination settles and permanently on failed termination proof', async () => {
-        wasmJobTelemetryRing.clear();
-        const {JobBroker} = await import('@electron/resources/jobBroker');
-        const {runDesktopPageOpsWasm} = await import('@electron/native-tools/pdfPageOpsWorkerClient');
-        const {runDesktopQpdfWasm} = await import('@electron/native-tools/qpdfWasmWorkerClient');
-        const broker = new JobBroker({
-            cpuTokens: 2,
-            estimatedResidentBytes: 512 * 1024 * 1024,
-            nativeProcesses: 2,
-            ioWeight: 2,
-        });
-        mocks.configuredBroker = broker;
-
-        const terminateGate = Promise.withResolvers<number>();
-        mocks.nextTerminateImpl = () => terminateGate.promise;
-        const pageOpsAbort = new AbortController();
-        const pageOpsPromise = runDesktopPageOpsWasm(
-            '/fake/evb-pdf-page-ops.wasm',
-            {kind: 'pageGeometry', inputPath: '/fake/a.pdf', pageNumber: 1} as const,
-            {signal: pageOpsAbort.signal},
-        );
-        await vi.waitFor(() => expect(mocks.workers).toHaveLength(1));
-        pageOpsAbort.abort(new DOMException('canceled', 'AbortError'));
-        await Promise.resolve();
-        // Worker termination is still pending, so the leaf broker charge stays active.
-        expect(broker.getSnapshot()).toMatchObject({active: 1, used: {nativeProcesses: 0}});
-        expect(wasmJobTelemetryRing.snapshot()).toEqual([]);
-
-        terminateGate.resolve(0);
-        await expect(pageOpsPromise).rejects.toThrow('canceled');
-        await vi.waitFor(() => expect(broker.getSnapshot()).toMatchObject({active: 0, used: {nativeProcesses: 0}}));
-        expect(wasmJobTelemetryRing.snapshot()).toMatchObject([
-            {
-                engine: 'page-ops',
-                host: 'desktop',
-                outcome: 'canceled',
-                phases: {queueMs: expect.any(Number), releaseMs: expect.any(Number), executeMs: null},
-                io: null,
-            },
-        ]);
-
-        // When worker termination fails to prove exit, the broker retains the charge.
-        mocks.nextTerminateImpl = () => Promise.reject(new Error('terminate failed'));
-        const qpdfAbort = new AbortController();
-        const qpdfPromise = runDesktopQpdfWasm({command: 'check', inputPath: '/fake/a.pdf'}, {signal: qpdfAbort.signal});
-        await vi.waitFor(() => expect(mocks.workers).toHaveLength(2));
-        qpdfAbort.abort(new DOMException('aborted', 'AbortError'));
-        await expect(qpdfPromise).rejects.toThrow('aborted');
-        await Promise.resolve();
-        expect(broker.getSnapshot()).toMatchObject({active: 1, used: {nativeProcesses: 0}});
-        expect(wasmJobTelemetryRing.snapshot()).toHaveLength(2);
-        expect(wasmJobTelemetryRing.snapshot().at(-1)).toMatchObject({
-            engine: 'qpdf',
-            host: 'desktop',
-            outcome: 'canceled',
-            phases: {queueMs: expect.any(Number), releaseMs: null, executeMs: null},
-            io: null,
-        });
-    });
-
-    it('cancels a task waiting on broker admission via cancelGroup without spawning a worker', async () => {
-        const {JobBroker} = await import('@electron/resources/jobBroker');
-        const {cancelDesktopQpdfWasmGroupAndWait, runDesktopQpdfWasm} = await import('@electron/native-tools/qpdfWasmWorkerClient');
-        const broker = new JobBroker({
-            cpuTokens: 2,
-            estimatedResidentBytes: 512 * 1024 * 1024,
-            nativeProcesses: 1,
-            ioWeight: 2,
-        });
-        mocks.configuredBroker = broker;
-
-        const blockingLeaf = await broker.acquire({
-            ownerId: 'existing-leaf',
-            kind: 'native-command',
-            priority: 'user',
-            admissionClass: 'leaf',
-            resources: {
-                cpuTokens: 2,
-                estimatedResidentBytes: 128 * 1024 * 1024,
-                nativeProcesses: 1,
-                ioWeight: 1,
-            },
-        });
-        try {
-            const task = runDesktopQpdfWasm({command: 'check', inputPath: '/fake/a.pdf'}, {cancelGroup: 'qpdf-wait-group'});
-            await Promise.resolve();
-            expect(mocks.workers).toHaveLength(0);
-            expect(broker.getSnapshot().queued).toBe(1);
-
-            await expect(cancelDesktopQpdfWasmGroupAndWait('qpdf-wait-group')).resolves.toBe(true);
-            await expect(task).rejects.toThrow('Operation canceled');
-            expect(mocks.workers).toHaveLength(0);
-            expect(broker.getSnapshot().queued).toBe(0);
-        } finally {
-            blockingLeaf.release();
-        }
     });
 
     it('closes multiple visibility-session holders sequentially and collects exit proofs from every holder', async () => {
@@ -639,50 +541,6 @@ describe('WASM worker JobBroker admission and settlement', () => {
         expect(broker.getSnapshot()).toMatchObject({active: 1, used: {nativeProcesses: 0}});
     });
 
-    it('attaches unproven termination marker and retains staging partials when abort termination proof fails (S3)', async () => {
-        const {mkdtemp, rm, stat, writeFile} = await import('node:fs/promises');
-        const {tmpdir} = await import('node:os');
-        const {join} = await import('node:path');
-        const {getUnprovenNativeTerminationDetail} = await import('@electron/utils/nativeTerminationProof');
-        const {runDesktopPageOpsWasm} = await import('@electron/native-tools/pdfPageOpsWorkerClient');
-        const tempDir = await mkdtemp(join(tmpdir(), 'evb-unproven-term-s3-'));
-        try {
-            mocks.nextTerminateImpl = () => Promise.reject(new Error('terminate hung'));
-            const abortController = new AbortController();
-            const task = runDesktopPageOpsWasm(
-                '/fake/evb-pdf-page-ops.wasm',
-                {
-                    kind: 'extractMrcDecodedTuple',
-                    inputPath: join(tempDir, 'in.pdf'),
-                    pageNumber: 1,
-                    backgroundOutputPath: join(tempDir, 'bg.png'),
-                    foregroundOutputPath: join(tempDir, 'fg.jp2'),
-                    selectionMaskOutputPath: join(tempDir, 'mask.png'),
-                } as const,
-                {signal: abortController.signal},
-            );
-            await vi.waitFor(() => expect(mocks.workers).toHaveLength(1));
-            const msg = mocks.workers[0]!.messages[0]!;
-            expect(msg.host.stagedOutputPaths).toHaveLength(3);
-            await writeFile(msg.host.stagedOutputPaths![0]!, 'partial-in-flight', 'utf8');
-
-            abortController.abort(new DOMException('aborted', 'AbortError'));
-            let caught: unknown;
-            try {
-                await task;
-            } catch (error) {
-                caught = error;
-            }
-            expect(caught).toBeInstanceOf(Error);
-            expect((caught as Error).message).toContain('aborted');
-            expect(getUnprovenNativeTerminationDetail(caught)).toBeDefined();
-            // Partial file must be retained because worker termination was unproven!
-            await expect(stat(msg.host.stagedOutputPaths![0]!)).resolves.toBeTruthy();
-        } finally {
-            await rm(tempDir, {recursive: true, force: true});
-        }
-    });
-
     it('sizes a typed raster request before broker admission', async () => {
         const {JobBroker} = await import('@electron/resources/jobBroker');
         const {runDesktopPageOpsWasm} = await import('@electron/native-tools/pdfPageOpsWorkerClient');
@@ -728,85 +586,6 @@ describe('WASM worker JobBroker admission and settlement', () => {
         }
     });
 
-    it('keeps non-keep-partials Op 47 output staged until high-water retirement and cancel checks pass (S11 R3)', async () => {
-        const {mkdtemp, readFile, rm, stat, writeFile} = await import('node:fs/promises');
-        const {tmpdir} = await import('node:os');
-        const {join} = await import('node:path');
-        const {JobBroker} = await import('@electron/resources/jobBroker');
-        const {runDesktopPageOpsWasm} = await import('@electron/native-tools/pdfPageOpsWorkerClient');
-        const MIB = 1024 * 1024;
-        const wasmPath = '/fake/evb-pdf-page-ops.wasm';
-        const tempDir = await mkdtemp(join(tmpdir(), 'evb-retire-s11-'));
-        try {
-            const broker = new JobBroker({
-                cpuTokens: 2,
-                estimatedResidentBytes: 2048 * MIB,
-                nativeProcesses: 2,
-                ioWeight: 2,
-            });
-            mocks.configuredBroker = broker;
-
-            // 1. Abort during high-water retirement preserves existing --output and unlinks staged partial.
-            const outAbort = join(tempDir, 'existing-abort.ppm');
-            await writeFile(outAbort, 'original-content-preserved', 'utf8');
-            const gateAbort = Promise.withResolvers<number>();
-            mocks.nextTerminateImpl = () => gateAbort.promise;
-            const ac = new AbortController();
-            const taskAbort = runDesktopPageOpsWasm(
-                wasmPath,
-                {
-                    kind: 'renderScanCleanupRaster',
-                    inputPath: join(tempDir, 'in-abort.pdf'),
-                    outputPath: outAbort,
-                    instructions: {pageNumber: 1, dpi: 72, renderBox: 'cropBox', maxPixels: 1_000_000},
-                } as const,
-                {signal: ac.signal},
-            );
-            await vi.waitFor(() => expect(mocks.workers).toHaveLength(1));
-            const msgAbort = mocks.workers[0]!.messages[0]!;
-            expect(msgAbort.request).toMatchObject({keepPartials: true});
-            await writeFile(msgAbort.host.stagedOutputPath!, 'replacement-must-not-publish', 'utf8');
-            mocks.workers[0]!.reply(msgAbort.id, '{"compatibility":"exact"}', 300 * MIB);
-            await Promise.resolve();
-            await Promise.resolve();
-            ac.abort(new DOMException('abort during op47 retirement', 'AbortError'));
-            gateAbort.resolve(0);
-
-            await expect(taskAbort).rejects.toThrow(/abort during op47 retirement/u);
-            expect(await readFile(outAbort, 'utf8')).toBe('original-content-preserved');
-            await expect(stat(msgAbort.host.stagedOutputPath!)).rejects.toThrow();
-
-            // 2. Clean high-water retirement publishes staged output to --output after exit proof succeeds.
-            const outCommit = join(tempDir, 'existing-commit.ppm');
-            await writeFile(outCommit, 'old-content', 'utf8');
-            const gateCommit = Promise.withResolvers<number>();
-            mocks.nextTerminateImpl = () => gateCommit.promise;
-            const taskCommit = runDesktopPageOpsWasm(wasmPath, {
-                kind: 'renderScanCleanupRaster',
-                inputPath: join(tempDir, 'in-commit.pdf'),
-                outputPath: outCommit,
-                instructions: {pageNumber: 1, dpi: 72, renderBox: 'cropBox', maxPixels: 1_000_000},
-            } as const);
-            await vi.waitFor(() => expect(mocks.workers).toHaveLength(2));
-            const msgCommit = mocks.workers[1]!.messages[0]!;
-            expect(msgCommit.request).toMatchObject({keepPartials: true});
-            await writeFile(msgCommit.host.stagedOutputPath!, 'fresh-committed-content', 'utf8');
-            mocks.workers[1]!.reply(msgCommit.id, '{"compatibility":"exact"}', 300 * MIB);
-            await Promise.resolve();
-            await Promise.resolve();
-            // Output is still not replaced before worker retirement exit is proven.
-            expect(await readFile(outCommit, 'utf8')).toBe('old-content');
-            gateCommit.resolve(0);
-
-            const resCommit = await taskCommit;
-            expect(resCommit).toEqual({compatibility: 'exact'});
-            expect(await readFile(outCommit, 'utf8')).toBe('fresh-committed-content');
-            await expect(stat(msgCommit.host.stagedOutputPath!)).rejects.toThrow();
-            await vi.waitFor(() => expect(broker.getSnapshot().active).toBe(0));
-        } finally {
-            await rm(tempDir, {recursive: true, force: true});
-        }
-    });
     it('cancels a running decrypt and qpdf together and refuses later stages in the same scope', async () => {
         const {runDesktopPageOpsWasm} = await import('@electron/native-tools/pdfPageOpsWorkerClient');
         const {runDesktopQpdfWasm} = await import('@electron/native-tools/qpdfWasmWorkerClient');
@@ -850,44 +629,6 @@ describe('WASM worker JobBroker admission and settlement', () => {
         } finally {
             scope.close();
             bytes.fill(0);
-        }
-    });
-
-    it('proves an admission-queued decrypt used no child and never posts its password', async () => {
-        const {JobBroker} = await import('@electron/resources/jobBroker');
-        const {runDesktopPageOpsWasm} = await import('@electron/native-tools/pdfPageOpsWorkerClient');
-        const scope = openCommandCancellationScope();
-        const broker = new JobBroker({cpuTokens: 1, estimatedResidentBytes: 512 * 1024 * 1024, nativeProcesses: 1, ioWeight: 1});
-        mocks.configuredBroker = broker;
-        const blocker = await broker.acquire({
-            ownerId: 'blocker',
-            kind: 'native-command',
-            priority: 'user',
-            admissionClass: 'leaf',
-            resources: {cpuTokens: 1, estimatedResidentBytes: 1, nativeProcesses: 1, ioWeight: 1},
-        });
-        const proof = vi.fn();
-        try {
-            const pending = runDesktopPageOpsWasm(
-                '/fake/evb-pdf-page-ops.wasm',
-                {
-                    kind: 'decrypt',
-                    inputPath: '/fake/a.pdf',
-                    outputPath: '/fake/decrypted.pdf',
-                    passwordBytes: Uint8Array.of(1),
-                },
-                {cancelGroup: scope.name, onTerminationProof: proof},
-            );
-            const rejected = expect(pending).rejects.toMatchObject({name: 'AbortError'});
-            expect(broker.getSnapshot()).toMatchObject({active: 1, queued: 1});
-            await expect(scope.cancelAndWait()).resolves.toBe(true);
-            await rejected;
-            expect(proof).toHaveBeenCalledOnce();
-            await expect(proof.mock.calls[0]?.[0]).resolves.toBe(true);
-            expect(mocks.workers).toHaveLength(0);
-        } finally {
-            blocker.release();
-            scope.close();
         }
     });
 
@@ -1000,6 +741,239 @@ describe('WASM worker JobBroker admission and settlement', () => {
     });
 });
 
+interface IEngineDriver {
+    engine: 'page-ops' | 'qpdf';
+    /** Starts a request that publishes `outputPath` from a staged sibling once its reply is accepted. */
+    start: (outputPath: string, options?: TContractOptions) => Promise<unknown>;
+    stagedPath: (message: IMockWorkerMessage) => string;
+    /** Replies OK; `retire` makes the lane retire before the reply may publish. */
+    reply: (worker: IMockWorkerRecord, message: IMockWorkerMessage, retire: boolean) => void;
+}
+
+type TContractOptions = {signal?: AbortSignal; cancelGroup?: string; onTerminationProof?: (proof: Promise<boolean>) => void};
+
+const MiB = 1024 * 1024;
+
+const pageOpsDriver: IEngineDriver = {
+    engine: 'page-ops',
+    start: async (outputPath, options = {}) => {
+        const {runDesktopPageOpsWasm} = await import('@electron/native-tools/pdfPageOpsWorkerClient');
+        const request = {
+            kind: 'renderScanCleanupRaster',
+            inputPath: join(outputPath, '..', 'in.pdf'),
+            outputPath,
+            instructions: {pageNumber: 1, dpi: 72, renderBox: 'cropBox', maxPixels: 1_000_000},
+        } as const;
+        return runDesktopPageOpsWasm('/fake/evb-pdf-page-ops.wasm', request, options);
+    },
+    stagedPath: (message) => message.host.stagedOutputPath!,
+    reply: (worker, message, retire) =>
+        worker.emitter.emit('message', {
+            id: message.id,
+            ok: true,
+            kind: 'renderScanCleanupRaster',
+            scope: 'page-ops',
+            generation: 1,
+            peakLinearBytes: 5 * MiB,
+            retainedLinearBytes: 5 * MiB,
+            retirementLimitBytes: retire ? MiB : 256 * MiB,
+            data: {written: true, report: {status: 'rendered'}},
+        }),
+};
+
+const qpdfDriver: IEngineDriver = {
+    engine: 'qpdf',
+    start: async (outputPath, options = {}) => {
+        const {runDesktopQpdfWasm} = await import('@electron/native-tools/qpdfWasmWorkerClient');
+        return runDesktopQpdfWasm({command: 'rewrite', inputPath: join(outputPath, '..', 'in.pdf'), outputPath}, options);
+    },
+    stagedPath: (message) => message.options!.stagedOutputPath!,
+    // A qpdf reply without a memory sample retires its lane.
+    reply: (worker, message, retire) =>
+        worker.emitter.emit('message', {
+            id: message.id,
+            ok: true,
+            ...(retire ? {} : {scope: 'qpdf', generation: 1, peakLinearBytes: 5 * MiB, retainedLinearBytes: 0}),
+            data: {stdout: '', stderr: '', exitCode: 0},
+        }),
+};
+
+describe.each([pageOpsDriver, qpdfDriver])('one exit lease for the $engine engine', (driver) => {
+    let root: string;
+    let output: string;
+
+    beforeEach(async () => {
+        mocks.workers.length = 0;
+        mocks.configuredBroker = null;
+        mocks.nextTerminateImpl = null;
+        wasmJobTelemetryRing.clear();
+        root = await fsPromises.mkdtemp(join(tmpdir(), 'desktop-wasm-lease-'));
+        output = join(root, 'out.pdf');
+        await fsPromises.writeFile(output, 'original output');
+    });
+
+    afterEach(async () => {
+        const {shutdownPdfPageOpsWorkers} = await import('@electron/native-tools/pdfPageOpsWorkerClient');
+        const {shutdownQpdfWasmWorkers} = await import('@electron/native-tools/qpdfWasmWorkerClient');
+        await Promise.all([shutdownPdfPageOpsWorkers(), shutdownQpdfWasmWorkers()]);
+        await fsPromises.rm(root, {recursive: true, force: true});
+    });
+
+    async function startBroker() {
+        const {JobBroker} = await import('@electron/resources/jobBroker');
+        const broker = new JobBroker({cpuTokens: 3, estimatedResidentBytes: 1024 * MiB, nativeProcesses: 0, ioWeight: 3});
+        mocks.configuredBroker = broker;
+        return broker;
+    }
+
+    async function replyOk(worker: IMockWorkerRecord, message: IMockWorkerMessage) {
+        await fsPromises.writeFile(driver.stagedPath(message), 'staged bytes');
+        driver.reply(worker, message, false);
+    }
+
+    async function dispatched(index = 0) {
+        await vi.waitFor(() => expect(mocks.workers[index]?.messages).toHaveLength(1));
+        const worker = mocks.workers[index]!;
+        const message = worker.messages[0]!;
+        await fsPromises.writeFile(driver.stagedPath(message), 'staged bytes');
+        return {worker, message, staged: driver.stagedPath(message)};
+    }
+
+    it('cancels during admission without a worker and proves no child ran', async () => {
+        const broker = await startBroker();
+        const blocker = await broker.acquire({
+            ownerId: 'blocker',
+            kind: 'native-command',
+            priority: 'user',
+            admissionClass: 'leaf',
+            resources: {cpuTokens: 3, estimatedResidentBytes: MiB, nativeProcesses: 0, ioWeight: 3},
+        });
+        const scope = openCommandCancellationScope();
+        const proof = vi.fn<(proof: Promise<boolean>) => void>();
+        try {
+            const pending = driver.start(output, {cancelGroup: scope.name, onTerminationProof: proof});
+            const rejected = expect(pending).rejects.toMatchObject({name: 'AbortError'});
+            await vi.waitFor(() => expect(broker.getSnapshot()).toMatchObject({active: 1, queued: 1}));
+            await expect(scope.cancelAndWait()).resolves.toBe(true);
+            await rejected;
+            expect(proof).toHaveBeenCalledOnce();
+            await expect(proof.mock.calls[0]![0]).resolves.toBe(true);
+            expect(mocks.workers).toHaveLength(0);
+            expect(broker.getSnapshot()).toMatchObject({active: 1, queued: 0});
+        } finally {
+            blocker.release();
+            scope.close();
+        }
+    });
+
+    it('cancels a running request only after its worker exit is proven, then rolls back and releases the charge', async () => {
+        const broker = await startBroker();
+        const exit = Promise.withResolvers<number>();
+        mocks.nextTerminateImpl = () => exit.promise;
+        const controller = new AbortController();
+        const pending = driver.start(output, {signal: controller.signal});
+        const rejected = expect(pending).rejects.toMatchObject({name: 'AbortError'});
+        const {worker, staged} = await dispatched();
+
+        controller.abort(new DOMException('canceled', 'AbortError'));
+        await Promise.resolve();
+        expect(worker.terminateCalls).toBe(1);
+        expect(broker.getSnapshot().active).toBe(1);
+        expect(await fsPromises.readFile(staged, 'utf8')).toBe('staged bytes');
+
+        exit.resolve(0);
+        await rejected;
+        await expect(fsPromises.stat(staged)).rejects.toMatchObject({code: 'ENOENT'});
+        expect(await fsPromises.readFile(output, 'utf8')).toBe('original output');
+        await vi.waitFor(() => expect(broker.getSnapshot()).toMatchObject({active: 0, parked: {standaloneBytes: 0}}));
+        expect(wasmJobTelemetryRing.snapshot()).toMatchObject([
+            {engine: driver.engine, outcome: 'canceled', phases: {releaseMs: expect.any(Number), executeMs: null}},
+        ]);
+    });
+
+    it('quarantines a lane whose exit proof is lost: the stage, the broker charge and the pool slot stay held until it exits', async () => {
+        const {getUnprovenNativeTerminationDetail} = await import('@electron/utils/nativeTerminationProof');
+        const broker = await startBroker();
+        mocks.nextTerminateImpl = () => Promise.reject(new Error('terminate hung'));
+        const controller = new AbortController();
+        const proof = vi.fn<(proof: Promise<boolean>) => void>();
+        const pending = driver.start(output, {signal: controller.signal, onTerminationProof: proof});
+        const {worker: lost, staged} = await dispatched();
+
+        controller.abort(new DOMException('canceled', 'AbortError'));
+        const error = await pending.catch((reason: unknown) => reason);
+        expect(error).toMatchObject({name: 'AbortError'});
+        expect(getUnprovenNativeTerminationDetail(error)).toMatch(/termination could not be confirmed/u);
+        await expect(proof.mock.calls[0]![0]).resolves.toBe(false);
+        expect(await fsPromises.readFile(staged, 'utf8')).toBe('staged bytes');
+        expect(broker.getSnapshot().active).toBe(1);
+        expect(wasmJobTelemetryRing.snapshot()).toMatchObject([{engine: driver.engine, outcome: 'canceled', phases: {releaseMs: null}}]);
+
+        // One of the two pool slots stays charged to the lost lane.
+        const first = driver.start(join(root, 'first.pdf'));
+        const second = driver.start(join(root, 'second.pdf'));
+        const next = await dispatched(1);
+        driver.reply(next.worker, next.message, false);
+        await expect(first).resolves.toBeDefined();
+        // The second request waited for the one free slot instead of starting a third worker.
+        await vi.waitFor(() => expect(next.worker.messages).toHaveLength(2));
+        expect(mocks.workers).toHaveLength(2);
+        await replyOk(next.worker, next.worker.messages[1]!);
+        await expect(second).resolves.toBeDefined();
+        expect(lost.messages).toHaveLength(1);
+
+        // Its late exit frees the slot for a second concurrent lane.
+        lost.emitter.emit('exit', 1);
+        const busy = driver.start(join(root, 'busy.pdf'));
+        const parallel = driver.start(join(root, 'parallel.pdf'));
+        await vi.waitFor(() => expect(mocks.workers[2]?.messages).toHaveLength(1));
+        await replyOk(next.worker, next.worker.messages[2]!);
+        await replyOk(mocks.workers[2]!, mocks.workers[2]!.messages[0]!);
+        await expect(Promise.all([busy, parallel])).resolves.toHaveLength(2);
+    });
+
+    it('cancels during commit: a retiring lane publishes nothing and removes its stage once exit is proven', async () => {
+        await startBroker();
+        const exit = Promise.withResolvers<number>();
+        mocks.nextTerminateImpl = () => exit.promise;
+        const controller = new AbortController();
+        const pending = driver.start(output, {signal: controller.signal});
+        const rejected = expect(pending).rejects.toThrow('canceled during commit');
+        const {worker, message, staged} = await dispatched();
+
+        driver.reply(worker, message, true);
+        await Promise.resolve();
+        expect(worker.terminateCalls).toBe(1);
+        controller.abort(new DOMException('canceled during commit', 'AbortError'));
+        exit.resolve(0);
+        await rejected;
+        expect(await fsPromises.readFile(output, 'utf8')).toBe('original output');
+        await expect(fsPromises.stat(staged)).rejects.toMatchObject({code: 'ENOENT'});
+    });
+
+    it('publishes a retiring reply only after exit is proven and never reuses the retired worker', async () => {
+        const broker = await startBroker();
+        const exit = Promise.withResolvers<number>();
+        mocks.nextTerminateImpl = () => exit.promise;
+        const pending = driver.start(output);
+        const {worker, message} = await dispatched();
+
+        driver.reply(worker, message, true);
+        await vi.waitFor(() => expect(worker.terminateCalls).toBe(1));
+        expect(await fsPromises.readFile(output, 'utf8')).toBe('original output');
+        exit.resolve(0);
+        await expect(pending).resolves.toBeDefined();
+        expect(await fsPromises.readFile(output, 'utf8')).toBe('staged bytes');
+
+        const next = driver.start(join(root, 'next.pdf'));
+        const fresh = await dispatched(1);
+        driver.reply(fresh.worker, fresh.message, false);
+        await expect(next).resolves.toBeDefined();
+        expect(worker.messages).toHaveLength(1);
+        await vi.waitFor(() => expect(broker.getSnapshot().active).toBe(1));
+    });
+});
+
 describe('Optimize append extents through the PageOps and qpdf clients', () => {
     let root: string;
 
@@ -1013,8 +987,7 @@ describe('Optimize append extents through the PageOps and qpdf clients', () => {
     afterEach(async () => {
         const {shutdownPdfPageOpsWorkers} = await import('@electron/native-tools/pdfPageOpsWorkerClient');
         const {shutdownQpdfWasmWorkers} = await import('@electron/native-tools/qpdfWasmWorkerClient');
-        shutdownPdfPageOpsWorkers();
-        await shutdownQpdfWasmWorkers();
+        await Promise.all([shutdownPdfPageOpsWorkers(), shutdownQpdfWasmWorkers()]);
         mocks.nextTerminateImpl = null;
         await fsPromises.rm(root, {recursive: true, force: true});
     });
@@ -1122,25 +1095,5 @@ describe('Optimize append extents through the PageOps and qpdf clients', () => {
             ),
         ).rejects.toMatchObject({code: 'invalid-request'});
         expect(mocks.workers).toHaveLength(0);
-    });
-
-    it('marks a dispatched qpdf failure unproven when worker exit cannot be confirmed, and keeps its stage', async () => {
-        const {getUnprovenNativeTerminationDetail} = await import('@electron/utils/nativeTerminationProof');
-        const {runDesktopQpdfWasm} = await import('@electron/native-tools/qpdfWasmWorkerClient');
-        mocks.nextTerminateImpl = () => Promise.reject(new Error('terminate hung'));
-        const controller = new AbortController();
-        const onTerminationProof = vi.fn<(proof: Promise<boolean>) => void>();
-        const task = runDesktopQpdfWasm(
-            {command: 'rewrite', inputPath: join(root, 'in.pdf'), outputPath: join(root, 'out.pdf')},
-            {signal: controller.signal, onTerminationProof},
-        );
-        await vi.waitFor(() => expect(mocks.workers[0]?.messages).toHaveLength(1));
-        const stage = (mocks.workers[0]!.messages[0] as unknown as {options: {stagedOutputPath: string}}).options.stagedOutputPath;
-        await fsPromises.writeFile(stage, 'partial stage');
-        controller.abort(new DOMException('canceled', 'AbortError'));
-        const error = await task.catch((reason: unknown) => reason);
-        expect(getUnprovenNativeTerminationDetail(error)).toBe('qpdf WASM worker termination could not be confirmed');
-        await expect(onTerminationProof.mock.calls[0]![0]).resolves.toBe(false);
-        expect(await fsPromises.readFile(stage, 'utf8')).toBe('partial stage');
     });
 });

@@ -547,8 +547,7 @@ const shutdownPhaseRunners = createShutdownPhaseRunners(logger, {
                     import('@electron/native-tools/pdfPageOpsWorkerClient'),
                     import('@electron/native-tools/qpdfWasmWorkerClient'),
                 ]);
-                shutdownPdfPageOpsWorkers();
-                await shutdownQpdfWasmWorkers();
+                await Promise.all([shutdownPdfPageOpsWorkers(), shutdownQpdfWasmWorkers()]);
             },
         },
         {
