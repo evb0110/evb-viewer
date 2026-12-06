@@ -1,0 +1,45 @@
+app/platform/browser-api/browserPdfImageCombineHost.ts
+  s_21bef95fb8c993::t_13d78157c642d5 98
+  s_21bef95fb8c993::t_86fb1e3a39c9ad 20-25,42,53,75-78,80-97,99-106,110,113,117-122,124-147,152-156,164,191-202
+tests/unit/app/platform/browserPdfImageCombineHost.test.ts
+  s_21bef95fb8c993::t_427c605a45d5c5 192,257
+packages/node-runtime/pdfImageCombinePrepareWorker.ts
+  s_21bef95fb8c993::t_1ebb04d931e6b0 2-7
+  s_21bef95fb8c993::t_c53678d569b218 8,10,33-34,49,112
+packages/node-runtime/pdfImageCombineHostWasmRunner.ts
+  s_21bef95fb8c993::t_66273c0d739031 255-256,263-278,952,956-957,985,989-995,998-1000
+  s_21bef95fb8c993::t_1ebb04d931e6b0 996-997
+  s_21bef95fb8c993::t_729f31f95470b9 2122-2123,2137-2141
+  s_21bef95fb8c993::t_0770cb88b83a86 1062-1068,1070-1076,1145-1151,1153-1158,1234-1244,1293-1296
+  s_21bef95fb8c993::t_d64ad85aaf7cd4 9-12,14,16,18,50
+packages/contracts/pdfImageCombineHostImports.ts
+  s_21bef95fb8c993::t_a41ed1be812b8f 55,166-169
+  s_21bef95fb8c993::t_a5463b795d696d 65-66,68,77,158
+  s_21bef95fb8c993::t_2c2f01cc85e445 1-54,56-64,67,69-76,78-94,98-125,132-149,151-157,159-165,170-239,242-296
+  s_21bef95fb8c993::t_1ebb04d931e6b0 95-97,126-131
+  s_21bef95fb8c993::t_d2c2959c4d49fd 150,240-241
+packages/node-runtime/pdfImageCombineStagedHostWorker.ts
+  s_21bef95fb8c993::t_1ebb04d931e6b0 101-104
+  s_21bef95fb8c993::t_b5c22f1dbdd995 4-8,11,14,16,39,59-61,67,81,90,93-100,105-112
+  s_21bef95fb8c993::t_c53678d569b218 10,73
+packages/node-runtime/pdfImageCombineHostBindings.ts
+  s_21bef95fb8c993::t_7cd289c60efd06 14,18,20,80-88,90-266
+  s_21bef95fb8c993::t_1ebb04d931e6b0 1-11
+  s_21bef95fb8c993::t_c53678d569b218 89
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "a98e37360009d45934ad0058a2dd670301df3d46",
+  "prompts": {},
+  "sessions": {
+    "s_21bef95fb8c993": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cad7c1d2-6ffa-47d7-8cd3-88f9271a04c9",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
