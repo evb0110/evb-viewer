@@ -47,23 +47,24 @@ function createHistoryHarness(isDesktopRuntime = false) {
     const work = requireDocumentRef('/tmp/work.pdf');
     state.workingCopyPath.value = work;
     state.originalPath.value = requireDocumentRef('/tmp/original.pdf');
-    state.documentRevisionToken.value = revisionToken('revision-1');
     let serial = 1;
-    const revisionInfo = () => ({
-        version: 1 as const,
-        documentRef: work,
-        token: state.documentRevisionToken.value!,
-        contentRevision: serial,
-        authority: 'electron-working-copy' as const,
-        mintedAt: requireEpochMs(1),
-    });
-    const documentFiles = {getDocumentRevision: vi.fn(async () => revisionInfo())};
+    // The working copy's change event adopts each revision it makes current.
+    const adoptRevision = (token: TDocumentRevisionToken) => {
+        state.documentRevisionInfo.value = {
+            version: 1,
+            documentRef: work,
+            token,
+            contentRevision: serial,
+            authority: 'electron-working-copy',
+            mintedAt: requireEpochMs(1),
+        };
+        return state.documentRevisionInfo.value;
+    };
+    adoptRevision(revisionToken('revision-1'));
+    const documentFiles = {getDocumentRevision: vi.fn(async () => state.documentRevisionInfo.value!)};
     const documentWorkingCopy = {
         cleanupFile: vi.fn(async () => undefined),
-        restoreDocumentRevision: vi.fn(async (_path: TDocumentRef, revision: TDocumentRevisionToken) => {
-            state.documentRevisionToken.value = revision;
-            return revisionInfo();
-        }),
+        restoreDocumentRevision: vi.fn(async (_path: TDocumentRef, revision: TDocumentRevisionToken) => adoptRevision(revision)),
         retainDocumentRevisions: vi.fn(async (_path: TDocumentRef, _revisions: TDocumentRevisionToken[]) => undefined),
     };
     const applyLoadedPdfState = vi.fn(async () => undefined);
@@ -93,7 +94,7 @@ function createHistoryHarness(isDesktopRuntime = false) {
     });
     const mutate = async () => {
         await history.ensureHistoryBaselineForMutation();
-        state.documentRevisionToken.value = revisionToken(`revision-${++serial}`);
+        adoptRevision(revisionToken(`revision-${++serial}`));
         return history.reloadWorkingCopyIntoHistory();
     };
     const retained = () => [...(documentWorkingCopy.retainDocumentRevisions.mock.lastCall?.[1] ?? [])].sort();
@@ -172,7 +173,7 @@ function createContentHistoryHarness(pathHistory: boolean, documentAnnotations?:
         authority: 'electron-working-copy' as const,
         mintedAt: requireEpochMs(1),
     });
-    state.documentRevisionToken.value = current;
+    state.documentRevisionInfo.value = revision(work);
     const files = {
         writeFile: vi.fn(async (path: TDocumentRef, bytes: Uint8Array) => {
             storage.set(path, bytes);
@@ -493,7 +494,7 @@ describe.each([false, true])('B01 canonical command isolation (path=%s)', (path)
         };
         const mutate = async (label: string, pageIdentityDelta?: IPageIdentityDelta) => {
             await h.files.writeFile(h.state.workingCopyPath.value!, h.encode([label]));
-            h.state.documentRevisionToken.value = (await h.files.getDocumentRevision(h.state.workingCopyPath.value!)).token;
+            h.state.documentRevisionInfo.value = await h.files.getDocumentRevision(h.state.workingCopyPath.value!);
             if (label === 'OCR text') {
                 owner.adoptCurrentRevision();
             }

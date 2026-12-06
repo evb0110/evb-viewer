@@ -41,6 +41,7 @@ import {useScanCleanupSourceSha256} from '@app/modules/scan-cleanup/public/sourc
 import {captureFailureForPresentation} from '@app/utils/failureReporter';
 import {useFailureToast} from '@app/composables/useFailureToast';
 import {createDocumentViews} from '@app/modules/workspace-shell/document-sessions/createDocumentViews';
+import type {TDocumentEditState} from '@app/modules/workspace-shell/document-sessions/createWorkspaceDocumentView';
 import {createReadingViewLifecycleHooks} from '@app/modules/workspace-shell/document-sessions/recentReadingView';
 import {createDocumentJobReleaser} from '@app/modules/workspace-shell/document-sessions/documentJobRelease';
 import {beginOpenSurfaceWithPageShape} from '@app/modules/workspace-shell/composables/document-session/resolvePdfOpeningGeometry';
@@ -212,60 +213,6 @@ export const createDocumentContext = ({controller}: {controller: IWorkspaceDocum
         hasView: () => views.viewPorts.value.size > 0,
         running: pdfDocumentSessionSlot.running,
         release: pdfDocumentSessionSlot.release,
-    });
-
-    // This is authored state, including edits made while already dirty and drafts
-    // outside the store. Parsed clean annotations are projections of the bytes.
-    controller.bindMutationFrontier({
-        read: () =>
-            JSON.stringify({
-                revision: file.documentRevisionToken.value,
-                annotations: pdfDocumentAnnotations.application.value.store
-                    .dirtyEntities()
-                    .map((entity) => [entity.identity.id, entity.revision, entity.deleted]),
-                textBoxDrafts: [...pdfDocumentAnnotations.textBoxDrafts],
-                noteDrafts: annotations.getAnnotationNoteDraftsChangeSignature(),
-                metadata: metadata.captureRecovery(),
-                operation: controller.operationLease.activeKind.value,
-            }),
-        isDirty: () => hasPendingUnsavedChanges.value,
-        prepare: async (assertCurrent) => {
-            await pdfDocumentAnnotations.commitPendingDraftsForSave().then(assertCurrent);
-            await recovery.commitDrafts().then(assertCurrent);
-            if (!(await annotations.persistAllAnnotationNotes())) {
-                throw new Error(t('tabs.transferErrors.restoreFailed'));
-            }
-        },
-        close: async (assertCurrent) => {
-            await file.handleDjvuCancel();
-            // No await separates the final authored-state check from clearing the
-            // source. The ordinary close's admission and view hooks belong to its UI.
-            assertCurrent();
-            await file.closeFile();
-        },
-        // An accepted close re-arms each view's surface for Start and discards
-        // Scan Cleanup's settings for the source it leaves, keyed as they are
-        // now; hiding or evicting a view does not.
-        retire: () => {
-            sourceCapabilitiesReceipt.value = null;
-            views.forEachView((port) => {
-                if (port.openSurface.snapshot.value.phase !== 'idle') {
-                    port.openSurface.reset();
-                }
-            });
-            void discardScanCleanupDocumentState(file.documentKey.value, scanCleanupSource.sha256.value).catch((error: unknown) => {
-                BrowserLogger.warn('scan-cleanup', 'Failed to discard saved cleanup settings', error);
-                presentFailureToast({
-                    ...captureFailureForPresentation({
-                        code: 'RENDERER_WORKSPACE_OPERATION_FAILED',
-                        local: {source: 'scan-cleanup', message: 'Failed to discard saved cleanup settings', cause: error},
-                    }),
-                    title: t('errors.settings.save'),
-                });
-            });
-        },
-        // Close and window close end the document's jobs so no reader holds their decision (#1598).
-        release: jobReleaser.begin,
     });
 
     const unencryptedSaveNotice = useUnencryptedSaveNotice();
@@ -502,7 +449,7 @@ export const createDocumentContext = ({controller}: {controller: IWorkspaceDocum
         );
     const pageOps = usePageOpsHandlers({
         workingCopyPath: file.workingCopyPath,
-        documentRevisionToken: file.documentRevisionToken,
+        documentRevisionInfo: file.documentRevisionInfo,
         pageLabels: metadata.pageLabelState.pageLabels,
         pageLabelRanges: metadata.pageLabelState.pageLabelRanges,
         pageLabelsResolved: metadata.pageLabelState.pageLabelsResolved,
@@ -632,6 +579,70 @@ export const createDocumentContext = ({controller}: {controller: IWorkspaceDocum
         runWithDocumentOperationLease: runAfterDrafts,
     });
 
+    // Every view of the document shows this, whether or not its workspace is mounted.
+    const editState = computed<TDocumentEditState>(() => ({
+        canSave: save.canSave.value,
+        canUndo: !isMoving.value && pdfHistory.canUndo.value,
+        canRedo: !isMoving.value && pdfHistory.canRedo.value,
+        isSaving: isSaving.value,
+        isSavingAs: isSavingAs.value,
+        isAnySaving: saveService.isAnySaving.value,
+        isHistoryBusy: pdfHistory.isHistoryBusy.value,
+    }));
+    // The authored state includes edits made while already dirty and drafts
+    // outside the store. Parsed clean annotations are projections of the bytes.
+    // The controller adds the revision and running operation it owns.
+    controller.bindMutationFrontier({
+        read: () =>
+            JSON.stringify({
+                annotations: pdfDocumentAnnotations.application.value.store
+                    .dirtyEntities()
+                    .map((entity) => [entity.identity.id, entity.revision, entity.deleted]),
+                textBoxDrafts: [...pdfDocumentAnnotations.textBoxDrafts],
+                noteDrafts: annotations.getAnnotationNoteDraftsChangeSignature(),
+                metadata: metadata.captureRecovery(),
+            }),
+        isDirty: () => hasPendingUnsavedChanges.value,
+        edit: () => editState.value,
+        prepare: async (assertCurrent) => {
+            await pdfDocumentAnnotations.commitPendingDraftsForSave().then(assertCurrent);
+            await recovery.commitDrafts().then(assertCurrent);
+            if (!(await annotations.persistAllAnnotationNotes())) {
+                throw new Error(t('tabs.transferErrors.restoreFailed'));
+            }
+        },
+        close: async (assertCurrent) => {
+            await file.handleDjvuCancel();
+            // No await separates the final authored-state check from clearing the
+            // source. The ordinary close's admission and view hooks belong to its UI.
+            assertCurrent();
+            await file.closeFile();
+        },
+        // An accepted close re-arms each view's surface for Start and discards
+        // Scan Cleanup's settings for the source it leaves, keyed as they are
+        // now; hiding or evicting a view does not.
+        retire: () => {
+            sourceCapabilitiesReceipt.value = null;
+            views.forEachView((port) => {
+                if (port.openSurface.snapshot.value.phase !== 'idle') {
+                    port.openSurface.reset();
+                }
+            });
+            void discardScanCleanupDocumentState(file.documentKey.value, scanCleanupSource.sha256.value).catch((error: unknown) => {
+                BrowserLogger.warn('scan-cleanup', 'Failed to discard saved cleanup settings', error);
+                presentFailureToast({
+                    ...captureFailureForPresentation({
+                        code: 'RENDERER_WORKSPACE_OPERATION_FAILED',
+                        local: {source: 'scan-cleanup', message: 'Failed to discard saved cleanup settings', cause: error},
+                    }),
+                    title: t('errors.settings.save'),
+                });
+            });
+        },
+        // Close and window close end the document's jobs so no reader holds their decision (#1598).
+        release: jobReleaser.begin,
+    });
+
     return {
         controller,
         isMoving,
@@ -661,6 +672,7 @@ export const createDocumentContext = ({controller}: {controller: IWorkspaceDocum
             cancel: cancelDocxExport,
         },
         history: pdfHistory,
+        editState,
         hasOpenDocument,
         pageOps,
         print,

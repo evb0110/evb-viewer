@@ -74,7 +74,6 @@ function attachDocumentWorkspace(session: IWorkspaceDocumentController, expected
                 originalPath: null,
                 workingCopyPath: null,
                 revisionInfo: null,
-                revisionToken: null,
             });
             await options?.onCloseCommit?.();
             return true;

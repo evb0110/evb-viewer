@@ -2,10 +2,12 @@ import {afterEach, describe, expect, it, vi} from 'vitest';
 import {ref} from 'vue';
 import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
 import {requireDocumentRef, type TDocumentRef} from '@contracts/documentRef';
-import {requireDocumentRevisionToken} from '@contracts/documentRevision';
+import {requireDocumentRevisionToken, type IDocumentRevisionChangedEvent} from '@contracts/documentRevision';
 import {requireEpochMs} from '@contracts/timestamps';
 import type {ITab} from '@app/types/tabs';
 import {didFinishOpen, type TWorkspaceOpenFinish} from '@app/types/documentOpenOutcome';
+import {createDefaultWorkspaceToolbarSnapshot} from '@app/types/workspaceExpose';
+import {createTabViewSessionState} from '@app/modules/workspace-shell/tabs/createTabViewSessionState';
 import {
     createWorkspaceDocumentController,
     describeTabDocument,
@@ -578,5 +580,122 @@ describe('a document assigned to a hidden tab', () => {
                 vi.stubGlobal('window', previousWindow);
             }
         }
+    });
+});
+
+describe('linked views of one document', () => {
+    const working = requireDocumentRef('/working/linked.pdf');
+    const revision = (token: string, contentRevision: number) => ({
+        version: 1 as const,
+        token: requireDocumentRevisionToken(token),
+        documentRef: working,
+        authority: 'electron-working-copy' as const,
+        contentRevision,
+        mintedAt: requireEpochMs(1_790_000_000_000 + contentRevision),
+    });
+
+    function createLinkedDocument() {
+        const controller = createWorkspaceDocumentController({tabId: 'left'});
+        const restoredToolbar = {
+            ...createDefaultWorkspaceToolbarSnapshot(),
+            canSave: true,
+            canUndo: true,
+        };
+        controller.addView('right', {
+            toolbarSnapshot: restoredToolbar,
+            viewState: createTabViewSessionState(restoredToolbar),
+        });
+        const authored = ref('clean');
+        const edit = ref({
+            canSave: false,
+            canUndo: false,
+            canRedo: false,
+            isSaving: false,
+            isSavingAs: false,
+            isAnySaving: false,
+            isHistoryBusy: false,
+        });
+        controller.bindMutationFrontier({
+            read: () => authored.value,
+            isDirty: () => authored.value !== 'clean',
+            edit: () => edit.value,
+            prepare: async () => {},
+            close: async () => {},
+        });
+        const views = ['left', 'right'].map((tabId) => controller.getView(tabId)!);
+        return {controller, authored, edit, views};
+    }
+
+    it('shows every view the edit state of the loaded document, mounted or not', () => {
+        const {controller, authored, edit, views} = createLinkedDocument();
+        const [left, right] = views;
+        // Until the document loads, the restored view keeps the toolbar its checkpoint held.
+        expect(right!.toolbarSnapshot.value).toMatchObject({canSave: true, canUndo: true});
+
+        controller.commitFile({
+            originalPath: requireDocumentRef('/docs/linked.pdf'),
+            workingCopyPath: working,
+            revisionInfo: revision('r1', 1),
+        });
+        expect(views.map((view) => view.toolbarSnapshot.value.canUndo)).toEqual([false, false]);
+
+        controller.attachWorkspace('left', createWorkspaceExposeFixture());
+        authored.value = 'edited';
+        edit.value = {...edit.value, canSave: true, canUndo: true};
+        expect(controller.snapshot.value.dirty).toBe(true);
+        expect(left!.toolbarSnapshot.value).toMatchObject({canSave: true, canUndo: true});
+        expect(right!.mountedWorkspace.value).toBeNull();
+        expect(right!.toolbarSnapshot.value).toMatchObject({canSave: true, canUndo: true});
+
+        edit.value = {...edit.value, isAnySaving: true, isHistoryBusy: true};
+        expect(views.map((view) => [view.toolbarSnapshot.value.isAnySaving, view.toolbarSnapshot.value.isHistoryBusy])).toEqual([
+            [true, true],
+            [true, true],
+        ]);
+    });
+
+    it('holds one revision: a page result and its change event move the frontier once', async () => {
+        const {controller, authored} = createLinkedDocument();
+        controller.commitFile({
+            originalPath: requireDocumentRef('/docs/linked.pdf'),
+            workingCopyPath: working,
+            revisionInfo: revision('r1', 1),
+            sourceSha256: 'sha-r1',
+        });
+        const leftTarget = controller.createCommandTarget('left');
+        const frontier = controller.readMutationFrontier();
+
+        // The page operation adopts the revision its result names.
+        controller.commitFile({revisionInfo: revision('r2', 2)});
+        const afterPageOperation = controller.snapshot.value.sessionRevision;
+        const rightTarget = controller.createCommandTarget('right');
+        expect(controller.validateCommandTarget(leftTarget)).toEqual({ok: false, reason: 'document-revision-token-mismatch'});
+        expect(rightTarget).toMatchObject({documentRevisionToken: 'r2', sessionRevision: afterPageOperation});
+        expect(controller.file.value.sourceSha256).toBeNull();
+        const pageFrontier = controller.readMutationFrontier();
+        expect(pageFrontier).not.toBe(frontier);
+
+        // The working copy's change event names the same revision.
+        const changeEvent: IDocumentRevisionChangedEvent = {
+            ...revision('r2', 2),
+            previousToken: requireDocumentRevisionToken('r1'),
+            reason: 'page-ops',
+        };
+        controller.commitFile({revisionInfo: changeEvent});
+        expect(controller.snapshot.value.sessionRevision).toBe(afterPageOperation);
+        expect(controller.validateCommandTarget(rightTarget)).toEqual({ok: true});
+        expect(controller.validateCommandTarget(controller.createCommandTarget('left'))).toEqual({ok: true});
+        expect(controller.readMutationFrontier()).toBe(pageFrontier);
+
+        // Authored edits and running operations move the frontier without a new revision.
+        authored.value = 'edited';
+        const edited = controller.readMutationFrontier();
+        expect(edited).not.toBe(pageFrontier);
+        let running: string | null = null;
+        await controller.operationLease.runExclusive('history', async () => {
+            running = controller.readMutationFrontier();
+        });
+        expect(running).not.toBe(edited);
+        expect(controller.readMutationFrontier()).toBe(edited);
     });
 });

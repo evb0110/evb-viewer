@@ -114,18 +114,11 @@ export function createWorkspaceExpose(
             hasOpenError: hasOpenError(),
             isPreparingPrint: print.isPreparingPrint.value,
             isPreparingCurrentPagePrint: print.isPreparingCurrentPagePrint.value,
-            canSave: save.canSave.value,
             canRepairSave: owners.canRepairSave.value,
             canOptimizePdf: owners.canOptimizePdf.value,
-            canUndo: !document.isMoving.value && history.canUndo.value,
-            canRedo: !document.isMoving.value && history.canRedo.value,
             canNavigateBack: !document.isMoving.value && viewContext.navigationHistory.canNavigateBack.value,
             canNavigateForward: !document.isMoving.value && viewContext.navigationHistory.canNavigateForward.value,
             canExportDocx: owners.canExportDocx.value,
-            isSaving: save.isSaving.value,
-            isSavingAs: save.isSavingAs.value,
-            isAnySaving: save.isAnySaving.value,
-            isHistoryBusy: history.isHistoryBusy.value,
             isExportingDocx: document.docxExport.isExporting.value,
             isFitWidthActive: navigation.isFitWidthActive.value,
             isFitHeightActive: navigation.isFitHeightActive.value,
@@ -149,6 +142,7 @@ export function createWorkspaceExpose(
             totalPages,
             selectedPageCount: selectedPagePayloadCount(getSelectedPagePayload()),
             isPageOperationInProgress: pageOps.isPageOperationInProgress.value,
+            ...document.editState.value,
         };
     }
 

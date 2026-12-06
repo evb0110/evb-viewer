@@ -4,7 +4,7 @@ import {clamp} from 'es-toolkit/math';
 import type {ICropMargins} from '@app/types/crop';
 import type {TDocumentOperationKind} from '@app/types/documentOperationKind';
 import type {TDocumentRef} from '@contracts/documentRef';
-import type {TDocumentCommitReceipt, TDocumentRevisionToken} from '@contracts/documentRevision';
+import type {IDocumentRevisionInfo, TDocumentCommitReceipt} from '@contracts/documentRevision';
 import {createRequestId, type TRequestId} from '@contracts/shared';
 import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
 import type {IPdfPageLabelRange} from '@contracts/pdfPageLabels';
@@ -125,7 +125,8 @@ export function buildPageMetadataSnapshot(source: {
 
 export const usePageOperations = (deps: {
     workingCopyPath: Ref<TDocumentRef | null>;
-    documentRevisionToken?: Ref<TDocumentRevisionToken | null>;
+    /** The document's revision; a committed operation adopts the revision it wrote. */
+    documentRevisionInfo?: Ref<IDocumentRevisionInfo | null>;
     pageLabels?: Ref<string[] | null>;
     pageLabelRanges?: Ref<IPdfPageLabelRange[]>;
     pageLabelsResolved?: Ref<boolean>;
@@ -145,7 +146,7 @@ export const usePageOperations = (deps: {
     const {reportRuntimeError} = useRuntimeErrorReports();
     const {
         workingCopyPath,
-        documentRevisionToken,
+        documentRevisionInfo,
         pageLabels,
         pageLabelRanges,
         pageLabelsResolved,
@@ -215,7 +216,7 @@ export const usePageOperations = (deps: {
     }
 
     function capturePageMutationOptions(): IPageOpsMutationOptions | undefined {
-        const token = documentRevisionToken?.value;
+        const token = documentRevisionInfo?.value?.token;
         const metadataSnapshot = buildPageMetadataSnapshot({
             pageLabels: pageLabels?.value,
             pageLabelRanges: pageLabelRanges?.value,
@@ -506,8 +507,8 @@ export const usePageOperations = (deps: {
                             operationName: options.operationName,
                         });
                     }
-                    if (documentRevisionToken) {
-                        documentRevisionToken.value = committed.documentRevision.token;
+                    if (documentRevisionInfo) {
+                        documentRevisionInfo.value = committed.documentRevision;
                     }
                     invalidateCaches(path);
                     const didReload = await reloadWorkingCopyIntoHistory({
