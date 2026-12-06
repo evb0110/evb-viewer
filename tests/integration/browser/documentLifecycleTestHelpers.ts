@@ -221,7 +221,7 @@ beforeAll(async () => {
     } finally {
         await page.context().close();
     }
-}, 120_000);
+});
 
 afterAll(async () => {
     await closeChromiumBrowser(browser);
@@ -406,40 +406,6 @@ export async function zoomActivePane(page: Page, paneId: string, label: 'Zoom In
         await page.locator(`#editor-global-toolbar-host button[aria-label^="${label}"]:not([disabled])`).first().click();
         await expect.poll(() => readPanePageWidth(page, paneId), {timeout: 15_000}).not.toBe(before);
     }
-}
-
-/** The store's document directories with the length of each one's current bytes, and the window checkpoints. */
-export async function readBrowserPayloadCounts(page: Page) {
-    return page.evaluate(async () => {
-        const root = await navigator.storage.getDirectory();
-        const entries = async (name: string) => {
-            try {
-                const names: string[] = [];
-                for await (const entry of (await root.getDirectoryHandle(name)).keys()) {
-                    names.push(entry);
-                }
-                return names;
-            } catch {
-                return [];
-            }
-        };
-        const documents = await root.getDirectoryHandle('documents').catch(() => null);
-        const sizes: number[] = [];
-        for (const id of await entries('documents')) {
-            const manifest = await (
-                await (await documents!.getDirectoryHandle(id)).getFileHandle('manifest.json')
-            )
-                .getFile()
-                .then(async (file) => JSON.parse(await file.text()) as {current?: {length: number}})
-                .catch(() => ({}) as {current?: {length: number}});
-            sizes.push(manifest.current?.length ?? 0);
-        }
-        return {
-            documents: sizes.length,
-            sizes,
-            checkpoints: (await entries('workspaces')).filter((name) => /^[\w-]+\.json$/u.test(name)).length,
-        };
-    });
 }
 
 export const lifecycle = {

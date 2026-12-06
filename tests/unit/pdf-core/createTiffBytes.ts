@@ -1,4 +1,4 @@
-export interface ITiffTestFrame {
+interface ITiffTestFrame {
     /** Omitted: the directory has no ImageWidth tag. */
     width?: number;
     /** Omitted: the directory has no ImageLength tag. */
@@ -9,7 +9,7 @@ export interface ITiffTestFrame {
     compression?: number;
 }
 
-export interface ICreateTiffBytesOptions {
+interface ICreateTiffBytesOptions {
     bigEndian?: boolean;
     bigTiff?: boolean;
     /** Opaque strip bytes written before each frame's directory. */

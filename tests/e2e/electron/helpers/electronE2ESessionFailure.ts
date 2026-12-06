@@ -1,4 +1,4 @@
-export type TElectronE2EInfrastructureFailureKind = 'process-launch' | 'transport' | 'cdp-connection' | 'session-runner';
+type TElectronE2EInfrastructureFailureKind = 'process-launch' | 'transport' | 'cdp-connection' | 'session-runner';
 
 function toError(error: unknown) {
     return error instanceof Error ? error : new Error(String(error));
@@ -104,7 +104,7 @@ export function formatElectronE2ESessionFailure(label: string, error: unknown) {
     return failure;
 }
 
-export class ElectronE2ETimeoutError extends Error {
+class ElectronE2ETimeoutError extends Error {
     readonly timeoutMs: number;
 
     constructor(label: string, timeoutMs: number, diagnostics: string | null, cleanupFailure?: unknown) {
@@ -177,12 +177,12 @@ export async function runWithElectronE2EDeadline<T>(
     throw new ElectronE2ETimeoutError(label, timeoutMs, diagnostics, cleanupFailure);
 }
 
-export interface IElectronE2ETeardownStep {
+interface IElectronE2ETeardownStep {
     label: string;
     run: () => Promise<void>;
 }
 
-export class ElectronE2ETeardownError extends AggregateError {
+class ElectronE2ETeardownError extends AggregateError {
     constructor(
         primary: Error | null,
         failures: ReadonlyArray<{

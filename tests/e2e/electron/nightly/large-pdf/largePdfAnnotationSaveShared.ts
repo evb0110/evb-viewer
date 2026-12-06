@@ -2,13 +2,10 @@ import {expect} from 'vitest';
 import {readFileSync, realpathSync} from 'node:fs';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
-import {delay} from 'es-toolkit/promise';
 import {PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFRef, PDFString} from 'pdf-lib';
 import type {Page} from 'puppeteer-core';
 import type {ITypedStagedArtifact} from '@contracts/stagedArtifacts';
-import {openAnnotationsTab, waitForPdfLoaded, waitForViewerInteractive} from '@tests/e2e/electron/helpers/viewerCore';
-import {waitForNoOpenNoteWindows} from '@tests/e2e/electron/helpers/viewerAnnotations';
-import {clickAsUser} from '@tests/e2e/electron/helpers/userInput';
+import {waitForPdfLoaded, waitForViewerInteractive} from '@tests/e2e/electron/helpers/viewerCore';
 import {readWorkspaceRecoveryRecords} from '@scripts/electron-run/electronRunWorkspaceCheckpoint';
 import {getSessionInfo} from '@scripts/electron-run/electronRunSessionArtifacts';
 import {collectDescendantPidsUnix, isProcessAlive} from '@scripts/electron-run/electronRunProcessTree';
@@ -26,7 +23,7 @@ export const NOTE_TEXT_ENTRY_TIMEOUT_MS = 20_000;
 
 export const execFileAsync = promisify(execFile);
 
-export interface IStagedArtifactCaptureWindow extends Window {
+interface IStagedArtifactCaptureWindow extends Window {
     __largePdfStagedArtifactCapture?: {artifact: ITypedStagedArtifact | null};
     __resumeLargePdfStagedArtifactCommit?: () => void;
 }
@@ -265,7 +262,7 @@ export function parseRectFromQpdfObject(value: string): [number, number, number,
     return rect;
 }
 
-export function findQpdfLiteralStringEnd(value: string, start: number) {
+function findQpdfLiteralStringEnd(value: string, start: number) {
     let depth = 0;
     let escaped = false;
     for (let index = start; index < value.length; index += 1) {
@@ -290,7 +287,7 @@ export function findQpdfLiteralStringEnd(value: string, start: number) {
     return -1;
 }
 
-export function readQpdfDictionaryString(value: string, key: string) {
+function readQpdfDictionaryString(value: string, key: string) {
     let dictionaryDepth = 0;
     for (let index = 0; index < value.length; index += 1) {
         const character = value[index];
@@ -356,7 +353,7 @@ export function readQpdfDictionaryString(value: string, key: string) {
     return null;
 }
 
-export function decodeQpdfLiteralString(value: string) {
+function decodeQpdfLiteralString(value: string) {
     let decoded = '';
     for (let index = 1; index < value.length - 1; index += 1) {
         const character = value[index];
@@ -397,7 +394,7 @@ export function decodeQpdfLiteralString(value: string) {
     return decoded;
 }
 
-export function qpdfStringTokenContainsText(value: string, text: string) {
+function qpdfStringTokenContainsText(value: string, text: string) {
     if (value.startsWith('(')) {
         return decodeQpdfLiteralString(value).includes(text);
     }
@@ -411,124 +408,6 @@ export function qpdfStringTokenContainsText(value: string, text: string) {
 export function qpdfDictionaryContainsText(value: string, key: string, text: string) {
     const stringValue = readQpdfDictionaryString(value, key);
     return stringValue !== null && qpdfStringTokenContainsText(stringValue, text);
-}
-
-export async function editVisibleStickyNote(page: Page, currentText: string, nextText: string) {
-    await openAnnotationsTab(page, 30_000);
-    await page.waitForFunction(
-        (text: string) =>
-            Array.from(document.querySelectorAll<HTMLElement>('.editor-pane.is-active .workspace-host .notes-list .note-item')).some(
-                (candidate) => {
-                    const rect = candidate.getBoundingClientRect();
-                    const style = window.getComputedStyle(candidate);
-                    return (
-                        candidate.textContent?.includes(text) === true &&
-                        style.display !== 'none' &&
-                        style.visibility !== 'hidden' &&
-                        Number(style.opacity || '1') > 0 &&
-                        rect.width > 0 &&
-                        rect.height > 0
-                    );
-                },
-            ),
-        {timeout: NOTE_TEXT_ENTRY_TIMEOUT_MS},
-        currentText,
-    );
-    const items = await page.$$('.editor-pane.is-active .workspace-host .notes-list .note-item');
-    let matchingItem: (typeof items)[number] | null = null;
-    for (const item of items) {
-        const matches = await item.evaluate((candidate, text) => {
-            const rect = candidate.getBoundingClientRect();
-            const style = window.getComputedStyle(candidate);
-            return (
-                candidate.textContent?.includes(text) === true &&
-                style.display !== 'none' &&
-                style.visibility !== 'hidden' &&
-                Number(style.opacity || '1') > 0 &&
-                rect.width > 0 &&
-                rect.height > 0
-            );
-        }, currentText);
-        if (matches) {
-            matchingItem = item;
-            break;
-        }
-    }
-    if (!matchingItem) {
-        throw new Error(`Visible sidebar note was not restored: ${currentText}`);
-    }
-    await clickAsUser(page, matchingItem, {
-        count: 2,
-        delay: 80,
-    });
-    const textarea = await page.waitForSelector('textarea.note-window__textarea', {
-        timeout: NOTE_TEXT_ENTRY_TIMEOUT_MS,
-        visible: true,
-    });
-    if (!textarea) {
-        throw new Error('Double-clicking the restored note did not open its editor');
-    }
-    await delay(100);
-    await clickAsUser(page, textarea, {
-        count: 3,
-        delay: 80,
-    });
-    const selectedText = await textarea.evaluate((input) => ({
-        end: input.selectionEnd,
-        length: input.value.length,
-        start: input.selectionStart,
-    }));
-    expect(selectedText).toEqual({
-        end: currentText.length,
-        length: currentText.length,
-        start: 0,
-    });
-    await page.keyboard.type(nextText, {delay: 10});
-    await page.keyboard.press('Tab');
-
-    await expect
-        .poll(
-            async () => {
-                const state = await readWorkspaceStateValues<{
-                    dirtyState?: {
-                        hasPendingUnsavedChanges: boolean;
-                        hasAnnotationChanges: boolean;
-                    };
-                }>(page, ['dirtyState']);
-                return (
-                    state.dirtyState?.hasPendingUnsavedChanges === true &&
-                    state.dirtyState.hasAnnotationChanges === true &&
-                    (await page.$('.editor-pane.is-active .tab.is-active.is-dirty')) !== null
-                );
-            },
-            {timeout: NOTE_TEXT_ENTRY_TIMEOUT_MS},
-        )
-        .toBe(true);
-
-    const closeButtons = await page.$$('.editor-pane.is-active .workspace-host .note-window__close');
-    let closed = false;
-    for (const closeButton of closeButtons.reverse()) {
-        const visible = await closeButton.evaluate((candidate) => {
-            const rect = candidate.getBoundingClientRect();
-            const style = window.getComputedStyle(candidate);
-            return (
-                style.display !== 'none' &&
-                style.visibility !== 'hidden' &&
-                Number(style.opacity || '1') > 0 &&
-                rect.width > 0 &&
-                rect.height > 0
-            );
-        });
-        if (visible) {
-            await clickAsUser(page, closeButton);
-            closed = true;
-            break;
-        }
-    }
-    if (!closed) {
-        throw new Error('Edited sticky note had no visible close control');
-    }
-    await waitForNoOpenNoteWindows(page);
 }
 
 export function getPdfStringValue(value: unknown) {

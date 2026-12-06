@@ -1,6 +1,5 @@
 import {createHash} from 'node:crypto';
-import {writeFile} from 'node:fs/promises';
-import {join, resolve} from 'node:path';
+import {resolve} from 'node:path';
 import {PDFDict, PDFDocument, PDFHexString, PDFName, PDFRawStream, PDFString} from 'pdf-lib';
 import {getDocument} from 'pdfjs-dist/legacy/build/pdf.mjs';
 import {decodeScanCleanupProvenanceStampHex, verifyScanCleanupProvenanceStampHex} from '@evb/scan-cleanup/core/provenanceStamp';
@@ -13,9 +12,9 @@ export const evidenceRoot = resolve(process.env.SC3B_EVIDENCE_DIR ?? `.devkit/pa
 export const scanCleanupUiTimeoutMs = 120_000;
 export const previewImage = '.preview-comparison-layer.is-visible img.preview-pixel:not(.is-outgoing):not(.is-incoming)';
 export const cleanedImage = '.cleaned-outputs img.preview-pixel:not(.is-outgoing):not(.is-incoming)';
-export const browserOnlyReason =
+const browserOnlyReason =
     'In the browser, scan cleanup previews pages but cannot clean up the document yet. Use the desktop app to clean it up.';
-export const provisionalPageSizeNotice = 'Page size may still change until every page is analyzed.';
+const provisionalPageSizeNotice = 'Page size may still change until every page is analyzed.';
 export const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 
 export interface IProbe {
@@ -185,33 +184,6 @@ export async function pixels(image: Locator) {
     });
 }
 
-/** The first inked pixel row of the cleaned preview, and the preview's height. */
-export async function cleanedInkTop(page: Page) {
-    return page
-        .locator(cleanedImage)
-        .first()
-        .evaluate((element) => {
-            const img = element as HTMLImageElement;
-            const canvas = document.createElement('canvas');
-            canvas.width = img.naturalWidth;
-            canvas.height = img.naturalHeight;
-            const context = canvas.getContext('2d')!;
-            context.drawImage(img, 0, 0);
-            const {data} = context.getImageData(0, 0, canvas.width, canvas.height);
-            for (let y = 0; y < canvas.height; y += 1) {
-                for (let x = 0; x < canvas.width; x += 1) {
-                    if (data[(y * canvas.width + x) * 4]! < 128) {
-                        return {
-                            row: y,
-                            height: canvas.height,
-                        };
-                    }
-                }
-            }
-            return null;
-        });
-}
-
 export async function cleanedPreviewBytes(page: Page) {
     const images = await page.locator(cleanedImage).all();
     return Promise.all(images.map(async (image) => Buffer.from(await pixels(image), 'base64')));
@@ -292,7 +264,7 @@ export const conversionModes = [
     },
 ] as const;
 
-export type TConversionMode = (typeof conversionModes)[number];
+type TConversionMode = (typeof conversionModes)[number];
 
 /** Pin geometry through the controls, including the lossless no-resample path. */
 export async function prepareConversionSource(page: Page) {
@@ -566,28 +538,4 @@ export async function drag(page: Page, locator: Locator, dx: number, dy: number)
     await page.mouse.down();
     await page.mouse.move(box!.x + box!.width / 2 + dx, box!.y + box!.height / 2 + dy, {steps: 8});
     await page.mouse.up();
-}
-
-export async function undoRedo(page: Page, label: string, observe: () => Promise<string>, before: string, after: string) {
-    await page.screenshot({path: join(evidenceRoot, `${label}-edited.png`)});
-    await page.keyboard.press('ControlOrMeta+z');
-    try {
-        await expect.poll(observe).toBe(before);
-    } finally {
-        await writeFile(
-            join(evidenceRoot, `${label}-undo.json`),
-            JSON.stringify(
-                {
-                    before,
-                    edited: after,
-                    afterUndo: await observe(),
-                },
-                null,
-                2,
-            ),
-        );
-        await page.screenshot({path: join(evidenceRoot, `${label}-undo.png`)});
-    }
-    await page.keyboard.press('ControlOrMeta+Shift+z');
-    await expect.poll(observe).toBe(after);
 }

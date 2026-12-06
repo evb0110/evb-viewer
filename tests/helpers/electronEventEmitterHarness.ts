@@ -2,7 +2,7 @@ import {vi} from 'vitest';
 
 type TListener = (...args: unknown[]) => void;
 
-export interface ITestEventSender {
+interface ITestEventSender {
     id: number;
     destroyed: boolean;
     emit: (event: string, ...args: unknown[]) => boolean;

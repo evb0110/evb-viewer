@@ -9,7 +9,7 @@ import type {IWorkspaceExposeProbeWindow} from '@tests/e2e/electron/helpers/work
 // observation here carries both channels and the caller compares them.
 
 /** One reading of the rendered page indicator next to the viewer's own model. */
-export interface IToolbarPageIndicatorObservation {
+interface IToolbarPageIndicatorObservation {
     /** Rendered primary text: a page label when the document has one, else a number. */
     primaryText: string | null;
     /** Rendered secondary text. Beside a page label the viewer renders "(12)". */
@@ -136,7 +136,7 @@ function namesExpectedPage(observation: IToolbarPageIndicatorObservation, value:
     return observation.renderedRowPages.includes(value) && observation.renderedRowPages.includes(expectedPage);
 }
 
-export function describeToolbarPageIndicator(observation: IToolbarPageIndicatorObservation) {
+function describeToolbarPageIndicator(observation: IToolbarPageIndicatorObservation) {
     return JSON.stringify({
         isEditing: observation.isEditing,
         primaryText: observation.primaryText,
@@ -162,7 +162,7 @@ function explainDisagreement(observation: IToolbarPageIndicatorObservation, expe
     return `neither the rendered indicator (${String(observation.renderedPage)}) nor the viewer's snapshot (${String(observation.snapshotPage)}) reached it`;
 }
 
-export interface IWaitForToolbarPageIndicatorOptions {
+interface IWaitForToolbarPageIndicatorOptions {
     /** How long both channels must keep naming the page before it counts as settled. */
     settleMs?: number;
     timeoutMs?: number;

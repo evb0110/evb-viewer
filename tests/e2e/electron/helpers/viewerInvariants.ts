@@ -22,7 +22,7 @@ interface IViewerInvariantException {
     reason: string;
 }
 
-export interface IAssertViewerInvariantsOptions {
+interface IAssertViewerInvariantsOptions {
     /** Names the moment in the journey, used in the failure message. */
     checkpoint: string;
     /**
@@ -62,7 +62,7 @@ interface IViewerRequiredIdentities {
     pageIndicator?: true;
 }
 
-export interface IViewerInvariantCheckpointResult {
+interface IViewerInvariantCheckpointResult {
     report: IViewerInvariantReport;
     /** Expected violations that actually occurred at this checkpoint. */
     tolerated: IViewerInvariantViolation[];
@@ -125,7 +125,7 @@ function describeUnmetRequirements(report: IViewerInvariantReport, options: IAss
  * page plumbing so the decision itself can be exercised against a report built
  * in a browser fixture.
  */
-export function evaluateViewerInvariantCheckpoint(
+function evaluateViewerInvariantCheckpoint(
     report: IViewerInvariantReport,
     options: IAssertViewerInvariantsOptions,
 ): IViewerInvariantCheckpointResult {

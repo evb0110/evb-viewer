@@ -1,15 +1,6 @@
-import type {IOverlayTextInstructions, ISplitPagesInstructions} from '@contracts/browserPageOpsWriters';
+import type {IOverlayTextInstructions} from '@contracts/browserPageOpsWriters';
 
 export const SCAN_CLEANUP_LOAD_BUDGET = 512 * 1024 ** 2;
-export const SCAN_CLEANUP_SPLIT: ISplitPagesInstructions = {
-    pages: [
-        {
-            sourcePageIndex: 0,
-            rotationQuarterTurns: 0,
-            outputs: [{cropRect: {x: 0, y: 0, width: 200, height: 100}}],
-        },
-    ],
-};
 export const SCAN_CLEANUP_OVERLAY: IOverlayTextInstructions = {
     pages: [{sourcePageIndex: 0, outputPageIndex: 0, matrix: [1, 0, 0, 1, 0, 0]}],
 };

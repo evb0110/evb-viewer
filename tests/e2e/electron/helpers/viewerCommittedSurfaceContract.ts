@@ -3,19 +3,19 @@ import {evaluateInPage} from '@tests/e2e/electron/helpers/pageRuntime';
 import type {IPdfRenderTraceEntry} from '@contracts/pdfDiagnostics';
 import {areTimingBudgetsEnforced, reportTimingBudgetMiss} from '@tests/e2e/electron/helpers/timingBudget';
 
-export type TCommittedSurfaceKind =
+type TCommittedSurfaceKind =
     'blank' | 'committed-canvas' | 'committed-empty' | 'loader' | 'opening-progress' | 'page-shell' | 'tool-surface';
 
 type TCommittedEmptySource = 'live-empty-state';
 
-export interface ICommittedSurfaceRect {
+interface ICommittedSurfaceRect {
     height: number;
     left: number;
     top: number;
     width: number;
 }
 
-export interface ICommittedSurfaceStyle {
+interface ICommittedSurfaceStyle {
     backgroundColor: string;
     borderRadius: string;
     boxShadow: string;
@@ -44,7 +44,7 @@ interface ICommittedSurfaceVisiblePdfPageVisual {
     skeletonVisible: boolean;
 }
 
-export interface ICommittedSurfaceFrame {
+interface ICommittedSurfaceFrame {
     bodyOverflow: number;
     canvasAuthorityReady: boolean;
     canvasConnected?: boolean;
@@ -117,11 +117,11 @@ export interface ICommittedSurfaceTrace {
     frames: ICommittedSurfaceFrame[];
 }
 
-export interface ICommittedSurfaceSamplerOptions {
+interface ICommittedSurfaceSamplerOptions {
     sampleCanvasPixels?: boolean;
 }
 
-export interface ICommittedSurfaceSampleWaitOptions {
+interface ICommittedSurfaceSampleWaitOptions {
     interactionCheckpoint?: string;
     kind?: TCommittedSurfaceKind;
     minimumSamples: number;
@@ -129,7 +129,7 @@ export interface ICommittedSurfaceSampleWaitOptions {
     timeoutMs?: number;
 }
 
-export interface ICommittedSurfaceCausalOpenContract {
+interface ICommittedSurfaceCausalOpenContract {
     maxFirstCanvasMs: number;
     maxFirstPageShellMs: number;
     maxReadyAfterCanvasMs: number;
@@ -138,20 +138,10 @@ export interface ICommittedSurfaceCausalOpenContract {
     allowDeferredOpening?: boolean;
 }
 
-export interface ICommittedSurfaceTiming {
+interface ICommittedSurfaceTiming {
     firstCanvasMs: number | null;
     firstPageShellMs: number | null;
     readyAfterCanvasMs: number | null;
-}
-
-export interface ICommittedSurfaceInteractionTailContract {
-    allowedSkeletonCheckpoints?: readonly string[];
-    expectedPageByCheckpoint: Readonly<Record<string, number>>;
-    horizontalOverflowCheckpoint: string;
-    minStableFrames?: number;
-    preserveShellIdentityAcross: ReadonlyArray<readonly string[]>;
-    preserveWidthAcross: ReadonlyArray<readonly string[]>;
-    stableCheckpoints: readonly string[];
 }
 
 function sameRect(left: ICommittedSurfaceRect | null, right: ICommittedSurfaceRect | null, tolerance = 1) {
@@ -189,7 +179,7 @@ function ownsPageFrameStyle(style: ICommittedSurfaceStyle | null) {
  * Before page geometry arrives, opening feedback has to be visibly present.
  * It may precede the chassis's open claim, but cannot replace a known page shape.
  */
-export function isOpeningBeforePageGeometry(frame: ICommittedSurfaceFrame) {
+function isOpeningBeforePageGeometry(frame: ICommittedSurfaceFrame) {
     return (
         frame.kind === 'opening-progress' &&
         (frame.openingProgressRect?.width ?? 0) > 0 &&
@@ -239,7 +229,7 @@ export function selectClaimedOpenTrace(trace: ICommittedSurfaceTrace): ICommitte
 }
 
 /** Returns release-blocking contract violations, keeping Vitest assertions out of the helper. */
-export function findCommittedSurfaceContractViolations(trace: ICommittedSurfaceTrace, options: {allowDeferredOpening?: boolean} = {}) {
+function findCommittedSurfaceContractViolations(trace: ICommittedSurfaceTrace, options: {allowDeferredOpening?: boolean} = {}) {
     const violations =
         trace.errors?.map(
             (error) => `surface sampler failed at frame ${String(error.frame)} (${error.checkpoint ?? 'unmarked'}): ${error.message}`,
@@ -528,199 +518,6 @@ export function summarizeCommittedSurfaceTiming(trace: ICommittedSurfaceTrace): 
         firstPageShellMs: firstPageShell?.elapsedMs ?? null,
         readyAfterCanvasMs: firstCanvas && readyFrame ? readyFrame.elapsedMs - firstCanvas.elapsedMs : null,
     };
-}
-
-/**
- * Validates the interaction tail after the initial canvas has committed. Each
- * stable checkpoint is deliberately marked only after the corresponding view
- * authority settles; all transition RAFs remain in the trace and are checked
- * for placeholder/skeleton regressions and overflow pulses.
- */
-export function findCommittedSurfaceInteractionTailViolations(
-    trace: ICommittedSurfaceTrace,
-    contract: ICommittedSurfaceInteractionTailContract,
-) {
-    const violations =
-        trace.errors?.map(
-            (error) => `surface sampler failed at frame ${String(error.frame)} (${error.checkpoint ?? 'unmarked'}): ${error.message}`,
-        ) ?? [];
-    const frames = trace.frames;
-    const minStableFrames = contract.minStableFrames ?? 10;
-    const allowedSkeletonCheckpoints = new Set(contract.allowedSkeletonCheckpoints ?? []);
-    const checkpointOrder = new Map<string, number>();
-    for (const frame of frames) {
-        if (frame.interactionCheckpoint && !checkpointOrder.has(frame.interactionCheckpoint)) {
-            checkpointOrder.set(frame.interactionCheckpoint, checkpointOrder.size);
-        }
-        const checkpoint = frame.interactionCheckpoint ?? '';
-        const allowsSkeleton = allowedSkeletonCheckpoints.has(checkpoint);
-        if (frame.kind === 'blank' || frame.kind === 'loader' || (frame.kind === 'page-shell' && !allowsSkeleton)) {
-            violations.push(`frame ${String(frame.frame)} exposed ${frame.kind} after the first canvas committed`);
-        }
-        if ((frame.skeletonCount > 0 || frame.outOfFrameSkeletonCount > 0) && !allowsSkeleton) {
-            violations.push(`frame ${String(frame.frame)} reintroduced a skeleton during interaction`);
-        }
-        if (allowsSkeleton && (frame.kind === 'page-shell' || frame.skeletonCount > 0)) {
-            const expectedPage = contract.expectedPageByCheckpoint[checkpoint];
-            // The debounce window intentionally presents the exact target page
-            // frame without a skeleton. Once the skeleton appears, it must be
-            // the sole in-frame visual owned by that same frame.
-            if (
-                frame.kind !== 'page-shell' ||
-                frame.outOfFrameSkeletonCount !== 0 ||
-                (frame.skeletonCount > 0 && (frame.skeletonCount !== 1 || !frame.skeletonSharesShell))
-            ) {
-                violations.push(`frame ${String(frame.frame)} exposed a non-canonical skeleton during ${checkpoint}`);
-            }
-            // A cleared zero-sized canvas node is inert DOM, not a degraded or
-            // stale presented raster. Only nonzero backing stores violate the
-            // page-not-ready contract.
-            if (
-                (frame.pageCanvasNonzeroCanvasCount ?? 0) > 0 ||
-                ((frame.canvasPixelWidth ?? 0) > 0 && (frame.canvasPixelHeight ?? 0) > 0)
-            ) {
-                violations.push(`frame ${String(frame.frame)} retained an obsolete canvas during ${checkpoint}`);
-            }
-            if (expectedPage !== undefined && frame.pageNumber !== expectedPage) {
-                violations.push(
-                    `frame ${String(frame.frame)} showed page ${String(frame.pageNumber)} instead of ${String(expectedPage)} during ${checkpoint}`,
-                );
-            }
-        }
-        if (frame.outerPlaceholderVisible || frame.outerPlaceholderOwnsCenter) {
-            violations.push(`frame ${String(frame.frame)} reintroduced the empty placeholder during interaction`);
-        }
-        if (frame.bodyOverflow > 1 || frame.documentOverflow > 1) {
-            violations.push(`frame ${String(frame.frame)} leaked horizontal overflow outside the viewer`);
-        }
-    }
-
-    const canvasFrames = frames.filter((frame) => frame.kind === 'committed-canvas');
-    const baselineStyle = canvasFrames[0]?.shellStyle ?? null;
-    const shellIdsByPage = new Map<number, Set<number>>();
-    for (const frame of canvasFrames.slice(1)) {
-        if (!sameStyle(frame.shellStyle, baselineStyle)) {
-            violations.push(`page-frame style changed at interaction frame ${String(frame.frame)}`);
-        }
-    }
-    for (const frame of canvasFrames) {
-        if (frame.pageNumber === null || frame.shellId === null) {
-            continue;
-        }
-        const shellIds = shellIdsByPage.get(frame.pageNumber) ?? new Set<number>();
-        shellIds.add(frame.shellId);
-        shellIdsByPage.set(frame.pageNumber, shellIds);
-    }
-    for (const [pageNumber, shellIds] of shellIdsByPage) {
-        if (shellIds.size > 1) {
-            violations.push(`page ${String(pageNumber)} swapped shell identity during interaction (${[...shellIds].join(', ')})`);
-        }
-    }
-
-    const stableFramesByCheckpoint = new Map<string, ICommittedSurfaceFrame[]>();
-    for (const checkpoint of contract.stableCheckpoints) {
-        const checkpointFrames = frames.filter((frame) => frame.interactionCheckpoint === checkpoint);
-        stableFramesByCheckpoint.set(checkpoint, checkpointFrames);
-        if (checkpointFrames.length < minStableFrames) {
-            violations.push(
-                `checkpoint ${checkpoint} sampled ${String(checkpointFrames.length)} RAFs; expected at least ${String(minStableFrames)}`,
-            );
-            continue;
-        }
-        const stableTail = checkpointFrames.slice(-minStableFrames);
-        const baseline = stableTail[0]!;
-        const expectedPage = contract.expectedPageByCheckpoint[checkpoint];
-        for (const frame of stableTail) {
-            if (frame.kind !== 'committed-canvas') {
-                violations.push(`checkpoint ${checkpoint} exposed ${frame.kind} at frame ${String(frame.frame)}`);
-            }
-            if (expectedPage !== undefined && frame.pageNumber !== expectedPage) {
-                violations.push(`checkpoint ${checkpoint} showed page ${String(frame.pageNumber)} instead of ${String(expectedPage)}`);
-            }
-            if (frame.shellId !== baseline.shellId) {
-                violations.push(`checkpoint ${checkpoint} swapped page-shell identity at frame ${String(frame.frame)}`);
-            }
-            if (!sameRect(frame.shellRect, baseline.shellRect)) {
-                violations.push(`checkpoint ${checkpoint} changed page-shell geometry at frame ${String(frame.frame)}`);
-            }
-            if (!sameStyle(frame.shellStyle, baseline.shellStyle)) {
-                violations.push(`checkpoint ${checkpoint} changed page-shell style at frame ${String(frame.frame)}`);
-            }
-            if (
-                Math.abs((frame.viewportScrollHeight ?? 0) - (baseline.viewportScrollHeight ?? 0)) > 1 ||
-                Math.abs((frame.viewportScrollWidth ?? 0) - (baseline.viewportScrollWidth ?? 0)) > 1
-            ) {
-                violations.push(`checkpoint ${checkpoint} changed its settled scroll extent at frame ${String(frame.frame)}`);
-            }
-        }
-    }
-
-    for (const group of contract.preserveShellIdentityAcross) {
-        const baselines = group.map((checkpoint) => stableFramesByCheckpoint.get(checkpoint)?.at(-1));
-        const baseline = baselines[0];
-        for (let index = 1; index < baselines.length; index += 1) {
-            const frame = baselines[index];
-            if (baseline && frame && frame.shellId !== baseline.shellId) {
-                violations.push(`page-shell identity changed across ${group.join(' -> ')}`);
-                break;
-            }
-        }
-    }
-    for (const group of contract.preserveWidthAcross) {
-        const baselines = group.map((checkpoint) => stableFramesByCheckpoint.get(checkpoint)?.at(-1));
-        const baselineWidth = baselines[0]?.shellRect?.width;
-        for (let index = 1; index < baselines.length; index += 1) {
-            const width = baselines[index]?.shellRect?.width;
-            if (baselineWidth !== undefined && width !== undefined && Math.abs(width - baselineWidth) > 1) {
-                violations.push(`page-shell width changed across ${group.join(' -> ')}`);
-                break;
-            }
-        }
-    }
-
-    const overflowCheckpointIndex = checkpointOrder.get(contract.horizontalOverflowCheckpoint);
-    if (overflowCheckpointIndex === undefined) {
-        violations.push(`missing horizontal-overflow checkpoint ${contract.horizontalOverflowCheckpoint}`);
-        return violations;
-    }
-    const preZoomCanvasFrames = canvasFrames.filter((frame) => {
-        const checkpointIndex = frame.interactionCheckpoint ? checkpointOrder.get(frame.interactionCheckpoint) : undefined;
-        return (checkpointIndex ?? -1) < overflowCheckpointIndex;
-    });
-    const preZoomWidth = preZoomCanvasFrames[0]?.shellRect?.width;
-    for (const frame of preZoomCanvasFrames.slice(1)) {
-        if (preZoomWidth !== undefined && frame.shellRect && Math.abs(frame.shellRect.width - preZoomWidth) > 1) {
-            violations.push(`page-shell width pulsed before high zoom at frame ${String(frame.frame)}`);
-        }
-    }
-    let sawIntendedOverflow = false;
-    let overflowTransitions = 0;
-    let previousOverflow: boolean | null = null;
-    for (const frame of frames) {
-        const checkpointIndex = frame.interactionCheckpoint ? checkpointOrder.get(frame.interactionCheckpoint) : undefined;
-        const overflow = frame.viewportHasHorizontalOverflow;
-        if (overflow === null) {
-            continue;
-        }
-        if (previousOverflow !== null && overflow !== previousOverflow) {
-            overflowTransitions += 1;
-        }
-        previousOverflow = overflow;
-        if ((checkpointIndex ?? -1) < overflowCheckpointIndex && overflow) {
-            violations.push(`viewer exposed premature horizontal overflow at frame ${String(frame.frame)}`);
-        }
-        if ((checkpointIndex ?? -1) >= overflowCheckpointIndex && overflow) {
-            sawIntendedOverflow = true;
-        }
-    }
-    if (!sawIntendedOverflow) {
-        violations.push('high zoom never produced intended viewer-owned horizontal overflow');
-    }
-    if (overflowTransitions > 1) {
-        violations.push(`viewer horizontal-overflow state pulsed ${String(overflowTransitions)} times during interaction`);
-    }
-
-    return violations;
 }
 
 export function findInitialRenderAuthorityViolations(entries: readonly IPdfRenderTraceEntry[], targetPage: number) {
@@ -1292,17 +1089,6 @@ export async function installCommittedSurfaceSampler(page: Page, options: ICommi
             testWindow.__committedSurfaceAnimationFrame = window.requestAnimationFrame(capture);
         },
         options.sampleCanvasPixels !== false,
-    );
-}
-
-export async function markCommittedSurfaceInteractionCheckpoint(page: Page, checkpoint: string) {
-    await evaluateInPage(
-        page,
-        (nextCheckpoint: string) => {
-            const testWindow = window as typeof window & {__committedSurfaceInteractionCheckpoint?: string | null};
-            testWindow.__committedSurfaceInteractionCheckpoint = nextCheckpoint;
-        },
-        checkpoint,
     );
 }
 

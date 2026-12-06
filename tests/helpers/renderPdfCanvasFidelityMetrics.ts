@@ -3,20 +3,13 @@ import {resolve} from 'node:path';
 import {DOMMatrix, ImageData, Path2D, createCanvas} from '@napi-rs/canvas';
 import {isRecord} from '@contracts/runtimeGuards';
 
-export interface IPdfCanvasFidelityMetrics {
+interface IPdfCanvasFidelityMetrics {
     darkPixelRatio: number;
     height: number;
     inkPixelRatio: number;
     meanLuminance: number;
     textItemCount: number;
     width: number;
-}
-
-const PDF_CANVAS_INK_RATIO_MIN = 0.01;
-const PDF_CANVAS_INK_RATIO_MAX = 0.2;
-
-export function isPdfCanvasInkCoverageSane(metrics: IPdfCanvasFidelityMetrics) {
-    return metrics.inkPixelRatio >= PDF_CANVAS_INK_RATIO_MIN && metrics.inkPixelRatio <= PDF_CANVAS_INK_RATIO_MAX;
 }
 
 // PDF.js in Node reads assets with fs.readFile(`${directory}${name}`), which

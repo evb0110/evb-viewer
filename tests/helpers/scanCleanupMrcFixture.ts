@@ -28,7 +28,7 @@ export const SCAN_CLEANUP_MRC_FIXTURE = {
     backgroundPx: 150,
 } as const;
 
-export type TScanCleanupMrcFixtureMask = 'thick' | 'thin' | 'globals';
+type TScanCleanupMrcFixtureMask = 'thick' | 'thin' | 'globals';
 
 export interface IScanCleanupMrcFixturePage {
     mask?: TScanCleanupMrcFixtureMask;
@@ -38,7 +38,7 @@ export interface IScanCleanupMrcFixturePage {
     inset?: boolean;
 }
 
-export interface IScanCleanupMrcFixtureObjects {
+interface IScanCleanupMrcFixtureObjects {
     background: PDFRef;
     foreground: PDFRef;
     mask: PDFRef;
