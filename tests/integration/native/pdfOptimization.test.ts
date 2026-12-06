@@ -1,6 +1,6 @@
 import {execFile} from 'node:child_process';
-import {existsSync} from 'node:fs';
-import {mkdtemp, readFile, rm, stat, writeFile} from 'node:fs/promises';
+import {existsSync, statSync, utimesSync, writeFileSync} from 'node:fs';
+import {mkdtemp, readdir, readFile, rm, stat, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {promisify} from 'node:util';
@@ -12,11 +12,13 @@ import {afterAll, beforeAll, describe, expect, it, vi} from 'vitest';
 import type {IPdfOptimizeProgress} from '@contracts/electronApiDocuments';
 import {createRequestId} from '@contracts/shared';
 import {shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
-import {shutdownQpdfWasmWorkers} from '@electron/native-tools/qpdfWasmWorkerClient';
+import {runDesktopQpdfWasm, shutdownQpdfWasmWorkers} from '@electron/native-tools/qpdfWasmWorkerClient';
 import {createCliPdfjsRenderers} from '@scripts/scanCleanupCliAdapters';
 import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
 
 const execFileAsync = promisify(execFile);
+
+vi.mock('@electron/native-tools/qpdfWasmWorkerClient', {spy: true});
 
 const state = vi.hoisted(() => ({tempRoot: ''}));
 
@@ -110,6 +112,38 @@ async function extractText(pdfPath: string) {
     return stdout;
 }
 
+/**
+ * Page layout:
+ * 1: born-digital text (ineligible)
+ * 2: searchable scan page 1 (eligible)
+ * 3: born-digital text (ineligible)
+ * 4: searchable scan page 2 (eligible)
+ * 5: typeset page with large photo (ineligible for page replacement, eligible for image recompression)
+ */
+async function writeMixedScanPhotoPdf(inputPath: string) {
+    const scanDoc = await PDFDocument.load(await readFile(SCAN_FIXTURE));
+    const photoDoc = await PDFDocument.load(await readFile(TYPESET_PHOTO_FIXTURE));
+    const mixed = await PDFDocument.create();
+    const font = await mixed.embedFont(StandardFonts.Helvetica);
+    const addTextPage = (label: string) => {
+        const page = mixed.addPage([612, 792]);
+        page.drawText(label, {
+            x: 72,
+            y: 700,
+            size: 12,
+            font,
+        });
+    };
+    addTextPage('MIXED-DIGITAL-PAGE-ONE');
+    const [scan1, scan2] = await mixed.copyPages(scanDoc, [0, 1]);
+    mixed.addPage(scan1!);
+    addTextPage('MIXED-DIGITAL-PAGE-THREE');
+    mixed.addPage(scan2!);
+    const [photoPage] = await mixed.copyPages(photoDoc, [0]);
+    mixed.addPage(photoPage!);
+    await writeFile(inputPath, await mixed.save());
+}
+
 describe('desktop PDF optimization with source-only page preflight', () => {
     beforeAll(async () => {
         state.tempRoot = await mkdtemp(join(tmpdir(), 'evb-pdf-optimize-test-'));
@@ -176,34 +210,7 @@ describe('desktop PDF optimization with source-only page preflight', () => {
         const {optimizePdfToFile} = await import('@electron/features/documents/main/pdfOptimization');
         const inputPath = join(state.tempRoot, 'mixed-sparse.pdf');
         const outputPath = join(state.tempRoot, 'mixed-sparse-out.pdf');
-        const scanDoc = await PDFDocument.load(await readFile(SCAN_FIXTURE));
-        const photoDoc = await PDFDocument.load(await readFile(TYPESET_PHOTO_FIXTURE));
-
-        // Page layout:
-        // 1: born-digital text (ineligible)
-        // 2: searchable scan page 1 (eligible)
-        // 3: born-digital text (ineligible)
-        // 4: searchable scan page 2 (eligible)
-        // 5: typeset page with large photo (ineligible for page replacement, eligible for image recompression)
-        const mixed = await PDFDocument.create();
-        const font = await mixed.embedFont(StandardFonts.Helvetica);
-        const addTextPage = (label: string) => {
-            const page = mixed.addPage([612, 792]);
-            page.drawText(label, {
-                x: 72,
-                y: 700,
-                size: 12,
-                font,
-            });
-        };
-        addTextPage('MIXED-DIGITAL-PAGE-ONE');
-        const [scan1, scan2] = await mixed.copyPages(scanDoc, [0, 1]);
-        mixed.addPage(scan1);
-        addTextPage('MIXED-DIGITAL-PAGE-THREE');
-        mixed.addPage(scan2);
-        const [photoPage] = await mixed.copyPages(photoDoc, [0]);
-        mixed.addPage(photoPage);
-        await writeFile(inputPath, await mixed.save());
+        await writeMixedScanPhotoPdf(inputPath);
         const originalSize = (await stat(inputPath)).size;
 
         const events: IPdfOptimizeProgress[] = [];
@@ -237,4 +244,134 @@ describe('desktop PDF optimization with source-only page preflight', () => {
         expect(events.at(-1)?.phase).toBe('complete');
     });
 
+});
+
+describe('desktop PDF optimization through the append-extent pilot', () => {
+    beforeAll(async () => {
+        state.tempRoot = await mkdtemp(join(tmpdir(), 'evb-pdf-optimize-extents-'));
+        process.env.EVB_PDF_IMAGE_COMBINE_ENABLE = '1';
+    });
+
+    afterAll(async () => {
+        shutdownPdfPageOpsWorkers();
+        await shutdownQpdfWasmWorkers();
+        await rm(state.tempRoot, {recursive: true, force: true});
+    });
+
+    /** Each appended revision draws a fresh random trailer `/ID`; mask its hex digits so equal bytes compare equal. */
+    function withoutIds(bytes: Uint8Array) {
+        return Buffer.from(bytes)
+            .toString('latin1')
+            .replace(/\/ID\s*\[\s*<[0-9A-Fa-f]*>\s*<[0-9A-Fa-f]*>\s*\]/gu, (match) => match.replace(/[0-9A-Fa-f](?=[0-9A-Fa-f]*>)/gu, '0'));
+    }
+
+    async function leftoverScratch() {
+        return (await readdir(state.tempRoot)).filter((name) => name.startsWith('pdfExport-scope-'));
+    }
+
+    it.each([false, true])('publishes the same Optimize result as full scratch copies (linearize %s)', async (linearize) => {
+        const {optimizePdfToFile} = await import('@electron/features/documents/main/pdfOptimization');
+        const inputPath = join(state.tempRoot, `extents-${String(linearize)}.pdf`);
+        await writeMixedScanPhotoPdf(inputPath);
+        const input = await readFile(inputPath);
+        const run = (appendExtents: 'off' | 'simulate-clone-miss') =>
+            optimizePdfToFile(
+                inputPath,
+                join(state.tempRoot, `extents-${String(linearize)}-${appendExtents}.pdf`),
+                {preset: 'blackAndWhite', settings: {linearize}},
+                {requestId: createRequestId(`opt-extents-${appendExtents}`), appendExtents},
+            );
+        const control = await run('off');
+        vi.mocked(runDesktopQpdfWasm).mockClear();
+        const pilot = await run('simulate-clone-miss');
+
+        const finalInput = vi
+            .mocked(runDesktopQpdfWasm)
+            .mock.calls.find(([, options]) => options?.commandLabel === 'qpdf(pdf-optimize-final)')?.[1]?.appendExtentInput;
+        // Base, then one sealed tail for the scan replacement and one for the photo recompression.
+        expect(finalInput?.segments).toHaveLength(3);
+        const [base, ...tails] = finalInput!.segments;
+        expect(base!.path).toBe(inputPath);
+        for (const tail of tails) {
+            expect(Number(tail.witness.size)).toBeLessThan(input.byteLength / 4);
+            expect(existsSync(tail.path)).toBe(false);
+        }
+
+        expect(pilot).toEqual({...control, path: expect.anything()});
+        expect(pilot.outcome).toBe('saved');
+        expect(pilot.diagnostics?.linearizeRequested).toBe(linearize);
+        const [controlBytes, pilotBytes] = await Promise.all([
+            readFile(join(state.tempRoot, `extents-${String(linearize)}-off.pdf`)),
+            readFile(join(state.tempRoot, `extents-${String(linearize)}-simulate-clone-miss.pdf`)),
+        ]);
+        expect(withoutIds(pilotBytes)).toEqual(withoutIds(controlBytes));
+        expect(await extractText(join(state.tempRoot, `extents-${String(linearize)}-simulate-clone-miss.pdf`))).toContain(
+            'Synthetic searchable scan page 2',
+        );
+        expect(await readFile(inputPath)).toEqual(input);
+        expect(await leftoverScratch()).toEqual([]);
+    });
+
+    it.each(['compressingImages', 'optimizing', 'validating'] as const)(
+        'leaves the destination and scratch untouched when the input changes or the run is canceled at %s',
+        async (phase) => {
+            const {optimizePdfToFile} = await import('@electron/features/documents/main/pdfOptimization');
+            const inputPath = join(state.tempRoot, `fence-${phase}.pdf`);
+            const outputPath = join(state.tempRoot, `fence-${phase}-out.pdf`);
+            await writeMixedScanPhotoPdf(inputPath);
+            const seconds = 1_700_000_000;
+            utimesSync(inputPath, seconds, seconds);
+            const input = await readFile(inputPath);
+            await writeFile(outputPath, 'existing destination');
+
+            const drift = optimizePdfToFile(
+                inputPath,
+                outputPath,
+                {preset: 'blackAndWhite'},
+                {
+                    requestId: createRequestId(`opt-drift-${phase}`),
+                    appendExtents: 'simulate-clone-miss',
+                    onProgress: (progress) => {
+                        if (progress.phase === phase && statSync(inputPath).mtimeMs === seconds * 1000) {
+                            // Same bytes and the same mtime: only the change time and the held descriptor see it.
+                            writeFileSync(inputPath, input);
+                            utimesSync(inputPath, seconds + 1, seconds + 1);
+                            utimesSync(inputPath, seconds, seconds);
+                        }
+                    },
+                },
+            );
+            await expect(drift).rejects.toThrow('changed on disk');
+
+            const controller = new AbortController();
+            const canceled = optimizePdfToFile(
+                inputPath,
+                outputPath,
+                {preset: 'blackAndWhite'},
+                {
+                    requestId: createRequestId(`opt-cancel-${phase}`),
+                    appendExtents: 'simulate-clone-miss',
+                    signal: controller.signal,
+                    onProgress: (progress) => {
+                        if (progress.phase === phase) {
+                            controller.abort(new DOMException('Canceled Optimize', 'AbortError'));
+                        }
+                    },
+                },
+            );
+            await expect(canceled).rejects.toMatchObject({name: 'AbortError'});
+            expect(await readFile(outputPath, 'utf8')).toBe('existing destination');
+            expect(await leftoverScratch()).toEqual([]);
+
+            await expect(
+                optimizePdfToFile(
+                    inputPath,
+                    outputPath,
+                    {preset: 'blackAndWhite'},
+                    {requestId: createRequestId(`opt-healthy-${phase}`), appendExtents: 'simulate-clone-miss'},
+                ),
+            ).resolves.toMatchObject({outcome: 'saved'});
+            expect(await readFile(inputPath)).toEqual(input);
+        },
+    );
 });

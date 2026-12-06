@@ -1,5 +1,5 @@
 import {rm, stat, writeFile} from 'fs/promises';
-import {join} from 'path';
+import {dirname, join} from 'path';
 import {app} from 'electron';
 import * as v from 'valibot';
 import type {
@@ -47,14 +47,16 @@ import {writePdfWithNativeImageCombineManifest} from '@electron/image/tryCreateP
 import {resolvePdfImageCombineLeaseResources} from '@electron/native-tools/pdfImageCombineBudget';
 import {mainJobBroker} from '@electron/resources/jobBroker';
 import {rewritePdfForOptimize} from '@electron/features/documents/main/pdfSaveAsOptimization';
-import {atomicReplace, makeSiblingTempPath} from '@electron/utils/atomicReplace';
+import {atomicReplace, makeSiblingTempPath, moveFileToMissingPath} from '@electron/utils/atomicReplace';
 import {assertDestinationWritable} from '@electron/file-access/documentPublication';
 import {parseDocumentRef} from '@contracts/documentRef';
 import type {TRequestId} from '@contracts/shared';
 import {getAppTempDir} from '@electron/utils/appTempDir';
 import {usingManagedScratchScope} from '@electron/utils/managedScratchTemp';
+import {runtimeConfig} from '@electron/runtimeConfig';
 import {
     classifyPageImages,
+    OptimizeAppendChain,
     recompressImages,
     replacePageImages,
     type IClassifiedPage,
@@ -152,6 +154,11 @@ interface IOptimizePdfToFileOptions {
     requestId: TRequestId;
     signal?: AbortSignal;
     onProgress?: (progress: IPdfOptimizeProgress) => void;
+    /**
+     * The append-extent pilot (`EVB_OPTIMIZE_APPEND_EXTENTS` by default): `pilot` lets the image passes write
+     * file-backed tails after a forced-clone capability miss; `simulate-clone-miss` takes that route everywhere.
+     */
+    appendExtents?: (typeof runtimeConfig)['optimizeAppendExtents'];
 }
 
 /** The DPI a group of scan pages renders at, and how they are stored again. */
@@ -1218,6 +1225,7 @@ async function runOptimizePasses(
     pageCount: number,
     resolved: IResolvedPdfOptimizeSettings,
     context: IOptimizeProgressContext,
+    chain: OptimizeAppendChain | null,
 ): Promise<IOptimizePassesResult> {
     const cancellation = signalOptions(context);
     const tally: IOptimizeTally = {
@@ -1232,9 +1240,11 @@ async function runOptimizePasses(
     let replacedPages: number[] = [];
     const runRecompressPass = async (outputName: string, instructions: IRecompressImagesInstructions) => {
         const output = join(tempDir, outputName);
-        const report = await recompressImages({input: current, output}, instructions, cancellation);
+        const report = await recompressImages({input: current, output}, instructions, cancellation, chain ?? undefined);
         addRecompressReport(tally, report);
-        if (await pathExists(output)) {
+        if (chain) {
+            current = chain.inputPath;
+        } else if (await pathExists(output)) {
             current = output;
         }
     };
@@ -1257,8 +1267,15 @@ async function runOptimizePasses(
             emitProgress(context, 'compressingImages', pageCount, pageCount);
             if (replacements.length > 0) {
                 const replacedPath = join(tempDir, 'replaced-pages.pdf');
-                replacedPages = await replacePageImages({input: current, output: replacedPath}, replacements, cancellation);
-                if (replacedPages.length > 0) {
+                replacedPages = await replacePageImages(
+                    {input: current, output: replacedPath},
+                    replacements,
+                    cancellation,
+                    chain ?? undefined,
+                );
+                if (chain) {
+                    current = chain.inputPath;
+                } else if (replacedPages.length > 0) {
                     current = replacedPath;
                 }
             }
@@ -1284,13 +1301,16 @@ async function runOptimizePasses(
     }
 
     emitProgress(context, 'optimizing', pageCount, pageCount);
+    await chain?.assertSourceUnchanged();
     await rewritePdfForOptimize(current, candidatePath, {
         compressStreams: resolved.qpdf.compressStreams,
         linearize: resolved.qpdf.linearize,
         ...cancellation,
+        ...(chain ? {appendInput: chain.manifest} : {}),
     });
     emitProgress(context, 'validating', pageCount, pageCount);
     const validation = await validatePdfFile(candidatePath, cancellation);
+    await chain?.assertSourceUnchanged();
     const diagnostics = buildDiagnostics(tally, replacedPages, resolved.linearize);
     return {
         validation,
@@ -1336,7 +1356,7 @@ export async function optimizePdfCandidateFile(
     candidatePath: string,
     options: IPdfOptimizeOptions,
     optimizeOptions: IOptimizePdfToFileOptions,
-    publish?: () => Promise<void>,
+    publish?: (assertSourceCurrent: () => Promise<void>) => Promise<void>,
 ): Promise<IPdfOptimizeCandidateFile> {
     const resolved = resolvePdfOptimizeSettings(normalizePdfOptimizeOptions(options));
     const context: IOptimizeProgressContext = {
@@ -1346,15 +1366,38 @@ export async function optimizePdfCandidateFile(
         ...(optimizeOptions.signal ? {signal: optimizeOptions.signal} : {}),
         ...(optimizeOptions.onProgress ? {emit: optimizeOptions.onProgress} : {}),
     };
-    const originalBytes = (await stat(inputPath)).size;
-    await assertPdfOptimizationEligible(inputPath, optimizeOptions.signal);
-    emitProgress(context, 'preparing', 0, 1);
-    const pageCount = await getPdfPageCount(inputPath, signalOptions(context));
+    const appendExtents = optimizeOptions.appendExtents ?? runtimeConfig.optimizeAppendExtents;
+    const scratchRoot = getAppTempDir();
+    const simulateCloneMiss = appendExtents === 'simulate-clone-miss';
+    const canUseExtents =
+        (simulateCloneMiss || (appendExtents === 'pilot' && process.platform === 'linux')) &&
+        (await stat(scratchRoot, {bigint: true})).dev === (await stat(dirname(candidatePath), {bigint: true})).dev;
+    const chain = canUseExtents ? await OptimizeAppendChain.open(inputPath, simulateCloneMiss) : null;
     let keepCandidate = false;
+    let ownsCandidate = chain === null;
     try {
-        const passes = await usingManagedScratchScope('pdfExport-scope-', getAppTempDir(), (tempDir) =>
-            runOptimizePasses(inputPath, candidatePath, tempDir, pageCount, resolved, context),
-        );
+        const originalBytes = (await stat(inputPath)).size;
+        await assertPdfOptimizationEligible(inputPath, optimizeOptions.signal);
+        emitProgress(context, 'preparing', 0, 1);
+        const pageCount = await getPdfPageCount(inputPath, signalOptions(context));
+        const assertSourceCurrent = async () => {
+            await chain?.assertSourceUnchanged();
+            optimizeOptions.signal?.throwIfAborted();
+        };
+        const {passes, optimizedBytes} = await usingManagedScratchScope('pdfExport-scope-', scratchRoot, async (tempDir) => {
+            const validationPath = chain ? join(tempDir, 'optimized.pdf') : candidatePath;
+            const passes = await runOptimizePasses(inputPath, validationPath, tempDir, pageCount, resolved, context, chain);
+            if (!passes.validation.isValid) {
+                return {passes, optimizedBytes: null};
+            }
+            const optimizedBytes = (await stat(validationPath)).size;
+            if (chain && optimizedBytes < originalBytes) {
+                await assertSourceCurrent();
+                await moveFileToMissingPath(validationPath, candidatePath);
+                ownsCandidate = true;
+            }
+            return {passes, optimizedBytes};
+        });
         const result = {
             preset: resolved.preset,
             originalBytes,
@@ -1363,22 +1406,23 @@ export async function optimizePdfCandidateFile(
             validation: passes.validation,
             diagnostics: passes.diagnostics,
         };
-        if (!passes.validation.isValid) {
+        if (optimizedBytes === null) {
             return {...result, outcome: 'invalid', optimizedBytes: null};
         }
-        const optimizedBytes = (await stat(candidatePath)).size;
         if (optimizedBytes >= originalBytes) {
             emitProgress(context, 'complete', 1, 1);
             return {...result, outcome: 'not-smaller', optimizedBytes};
         }
-        await publish?.();
+        await assertSourceCurrent();
+        await publish?.(assertSourceCurrent);
         emitProgress(context, 'complete', 1, 1);
         keepCandidate = !publish;
         return {...result, outcome: 'ready', optimizedBytes};
     } finally {
-        if (!keepCandidate) {
+        if (ownsCandidate && !keepCandidate) {
             await rm(candidatePath, {force: true}).catch(() => undefined);
         }
+        await chain?.close();
     }
 }
 
@@ -1394,8 +1438,19 @@ export async function optimizePdfToFile(
     optimizeOptions: IOptimizePdfToFileOptions,
 ): Promise<IPdfOptimizeResult> {
     const candidatePath = makeSiblingTempPath(outputPath);
-    const {outcome, validation, ...sizes} = await optimizePdfCandidateFile(inputPath, candidatePath, options, optimizeOptions, () =>
-        atomicReplace(candidatePath, outputPath, {assertDestinationCurrent: () => assertDestinationWritable(outputPath)}),
+    const {outcome, validation, ...sizes} = await optimizePdfCandidateFile(
+        inputPath,
+        candidatePath,
+        options,
+        optimizeOptions,
+        (assertSourceCurrent) =>
+            atomicReplace(candidatePath, outputPath, {
+                // A source change or cancellation found before the rename leaves the destination as it was.
+                assertDestinationCurrent: async () => {
+                    await assertDestinationWritable(outputPath);
+                    await assertSourceCurrent();
+                },
+            }),
     );
     return outcome === 'ready'
         ? {...sizes, outcome: 'saved', path: requireDocumentRef(outputPath), validation}

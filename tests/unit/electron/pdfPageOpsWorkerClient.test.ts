@@ -999,3 +999,148 @@ describe('WASM worker JobBroker admission and settlement', () => {
         }
     });
 });
+
+describe('Optimize append extents through the PageOps and qpdf clients', () => {
+    let root: string;
+
+    beforeEach(async () => {
+        mocks.workers.length = 0;
+        mocks.configuredBroker = null;
+        mocks.nextTerminateImpl = null;
+        root = await fsPromises.mkdtemp(join(tmpdir(), 'page-ops-append-client-'));
+    });
+
+    afterEach(async () => {
+        const {shutdownPdfPageOpsWorkers} = await import('@electron/native-tools/pdfPageOpsWorkerClient');
+        const {shutdownQpdfWasmWorkers} = await import('@electron/native-tools/qpdfWasmWorkerClient');
+        shutdownPdfPageOpsWorkers();
+        await shutdownQpdfWasmWorkers();
+        mocks.nextTerminateImpl = null;
+        await fsPromises.rm(root, {recursive: true, force: true});
+    });
+
+    async function startPass(onSealed: (segment: unknown) => void, signal?: AbortSignal) {
+        const {readExtentWitness} = await import('@node-runtime/pdfAppendExtents');
+        const {runDesktopPageOpsWasm} = await import('@electron/native-tools/pdfPageOpsWorkerClient');
+        const inputPath = join(root, 'input.pdf');
+        await fsPromises.writeFile(inputPath, '%PDF-1.7 base');
+        const input = {segments: [{path: inputPath, witness: readExtentWitness(inputPath)}]};
+        const task = runDesktopPageOpsWasm(
+            '/fake/evb-pdf-page-ops.wasm',
+            {kind: 'recompressImages', inputPath, outputPath: join(root, 'recompressed.pdf'), instructions: {maxByteRatio: 0.9}},
+            {appendExtents: {input, allowTail: true, onSealed}, ...(signal ? {signal} : {})},
+        );
+        await vi.waitFor(() => expect(mocks.workers[0]?.messages).toHaveLength(1));
+        const worker = mocks.workers[0]!;
+        const message = worker.messages[0]!;
+        const tailPath = message.host.stagedOutputPath!;
+        await fsPromises.writeFile(tailPath, 'appended revision', {mode: 0o600});
+        const reply = (appendExtent: unknown) =>
+            worker.emitter.emit('message', {
+                id: message.id,
+                ok: true,
+                kind: 'recompressImages',
+                scope: 'page-ops',
+                generation: 1,
+                peakLinearBytes: 5 * 1024 * 1024,
+                retainedLinearBytes: 5 * 1024 * 1024,
+                retirementLimitBytes: 256 * 1024 * 1024,
+                data: {written: true, report: {pages: [1], images: []}},
+                appendExtent,
+            });
+        return {task, message, tailPath, input, reply, witness: () => readExtentWitness(tailPath)};
+    }
+
+    it('posts the pilot without its callback and hands over a tail bound to the staged path before resolving', async () => {
+        const onSealed = vi.fn();
+        const pass = await startPass(onSealed);
+        expect(pass.message.host.appendExtents).toEqual({input: pass.input, allowTail: true});
+        const witness = pass.witness();
+        pass.reply({path: pass.tailPath, witness});
+        await expect(pass.task).resolves.toMatchObject({written: true});
+        expect(onSealed).toHaveBeenCalledExactlyOnceWith({path: pass.tailPath, witness});
+        expect(await fsPromises.readFile(pass.tailPath, 'utf8')).toBe('appended revision');
+    });
+
+    it.each([
+        ['another path', (tailPath: string, witness: object) => ({path: `${tailPath}.other`, witness})],
+        ['a stale witness', (tailPath: string, witness: object) => ({path: tailPath, witness: {...witness, size: '1'}})],
+    ])('rejects a tail reported at %s and removes the staged file', async (_case, forge) => {
+        const onSealed = vi.fn();
+        const pass = await startPass(onSealed);
+        pass.reply(forge(pass.tailPath, pass.witness()));
+        await expect(pass.task).rejects.toMatchObject({code: 'io'});
+        expect(onSealed).not.toHaveBeenCalled();
+        await expect(fsPromises.stat(pass.tailPath)).rejects.toMatchObject({code: 'ENOENT'});
+    });
+
+    it('discards a tail whose reply arrives after cancellation', async () => {
+        const controller = new AbortController();
+        const onSealed = vi.fn();
+        const pass = await startPass(onSealed, controller.signal);
+        pass.reply({path: pass.tailPath, witness: pass.witness()});
+        controller.abort(new DOMException('canceled after the reply', 'AbortError'));
+        await expect(pass.task).rejects.toMatchObject({name: 'AbortError'});
+        expect(onSealed).not.toHaveBeenCalled();
+        await expect(fsPromises.stat(pass.tailPath)).rejects.toMatchObject({code: 'ENOENT'});
+    });
+
+    it('reposts a settled unsupported pass once and ignores replies from the abandoned attempt', async () => {
+        const onSealed = vi.fn();
+        const pass = await startPass(onSealed);
+        const worker = mocks.workers[0]!;
+        await fsPromises.unlink(pass.tailPath);
+        worker.emitter.emit('message', {
+            id: pass.message.id,
+            kind: 'recompressImages',
+            ok: false,
+            appendReplayReady: true,
+            scope: 'page-ops',
+            generation: 1,
+            peakLinearBytes: 5 * 1024 * 1024,
+            retainedLinearBytes: 5 * 1024 * 1024,
+            retirementLimitBytes: 256 * 1024 * 1024,
+        });
+        expect(worker.messages).toHaveLength(2);
+        const replay = worker.messages[1]!;
+        expect(replay.id).not.toBe(pass.message.id);
+        expect(replay.request).toEqual(pass.message.request);
+        expect(replay.host).toEqual({...pass.message.host, appendExtents: {input: pass.input, allowTail: false}});
+        pass.reply({path: pass.tailPath});
+        worker.reply(replay.id, '{"written":false}');
+        await expect(pass.task).resolves.toEqual({written: false});
+        expect(onSealed).not.toHaveBeenCalled();
+    });
+
+    it('refuses the pilot for requests that are not append passes', async () => {
+        const {runDesktopPageOpsWasm} = await import('@electron/native-tools/pdfPageOpsWorkerClient');
+        await expect(
+            runDesktopPageOpsWasm(
+                '/fake/evb-pdf-page-ops.wasm',
+                {kind: 'deletePages', inputPath: join(root, 'in.pdf'), outputPath: join(root, 'out.pdf'), pages: [1]},
+                {appendExtents: {input: {segments: []}, allowTail: true, onSealed: () => undefined}},
+            ),
+        ).rejects.toMatchObject({code: 'invalid-request'});
+        expect(mocks.workers).toHaveLength(0);
+    });
+
+    it('marks a dispatched qpdf failure unproven when worker exit cannot be confirmed, and keeps its stage', async () => {
+        const {getUnprovenNativeTerminationDetail} = await import('@electron/utils/nativeTerminationProof');
+        const {runDesktopQpdfWasm} = await import('@electron/native-tools/qpdfWasmWorkerClient');
+        mocks.nextTerminateImpl = () => Promise.reject(new Error('terminate hung'));
+        const controller = new AbortController();
+        const onTerminationProof = vi.fn<(proof: Promise<boolean>) => void>();
+        const task = runDesktopQpdfWasm(
+            {command: 'rewrite', inputPath: join(root, 'in.pdf'), outputPath: join(root, 'out.pdf')},
+            {signal: controller.signal, onTerminationProof},
+        );
+        await vi.waitFor(() => expect(mocks.workers[0]?.messages).toHaveLength(1));
+        const stage = (mocks.workers[0]!.messages[0] as unknown as {options: {stagedOutputPath: string}}).options.stagedOutputPath;
+        await fsPromises.writeFile(stage, 'partial stage');
+        controller.abort(new DOMException('canceled', 'AbortError'));
+        const error = await task.catch((reason: unknown) => reason);
+        expect(getUnprovenNativeTerminationDetail(error)).toBe('qpdf WASM worker termination could not be confirmed');
+        await expect(onTerminationProof.mock.calls[0]![0]).resolves.toBe(false);
+        expect(await fsPromises.readFile(stage, 'utf8')).toBe('partial stage');
+    });
+});

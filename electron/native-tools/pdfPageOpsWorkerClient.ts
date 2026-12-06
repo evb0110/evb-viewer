@@ -22,9 +22,12 @@ import {
     getDesktopPageOpsWriteTarget,
     loadPdfPageOpsWasmModule,
     PdfPageOpsNativeError,
+    type IDesktopPageOpsAppendExtents,
+    type IDesktopPageOpsAppendOutcome,
     type IDesktopPageOpsHostOptions,
     type IPdfPageOpsWasmRunner,
 } from '@node-runtime/pdfPageOpsWasmRunner';
+import {readExtentWitness, sameExtentWitness, type IExtentSegment} from '@node-runtime/pdfAppendExtents';
 import {
     isCommandCancelGroupCanceled,
     registerCommandCancelHandler,
@@ -46,7 +49,11 @@ import {
     resolveDesktopWasmLaneBroker,
 } from '@electron/native-tools/desktopWasmLaneMemory';
 import {createAbortError} from '@electron/utils/abort';
-import {getUnprovenNativeTerminationDetail, markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
+import {
+    attachUnprovenTerminationMarker,
+    getUnprovenNativeTerminationDetail,
+    markUnprovenNativeTermination,
+} from '@electron/utils/nativeTerminationProof';
 import {resolveUnpackedWorkerPath, runResultWorkerTask} from '@electron/utils/workerTask';
 import {WasmJob} from '@wasm-runtime/wasmJobTelemetry';
 
@@ -85,7 +92,7 @@ interface IAbortedWriteRollback {
     };
 }
 
-type TWorkerReply = TDesktopPageOpsReply & {telemetry?: unknown};
+type TWorkerReply = TDesktopPageOpsReply & {telemetry?: unknown; appendExtent?: unknown; appendReplayReady?: boolean};
 
 interface IWarmPageOpsWorker {
     wasmPath: string;
@@ -121,6 +128,7 @@ interface IQueuedTask {
     cancelGroup: string | undefined;
     commandLabel: string | undefined;
     maxResponseBytes: number | undefined;
+    appendExtents: IDesktopPageOpsAppendExtentsOption | undefined;
     onTerminationProof: TTerminationProofSink | undefined;
     resolve: (value: unknown) => void;
     reject: (reason: unknown) => void;
@@ -165,6 +173,26 @@ export interface IRunDesktopPageOpsWasmOptions {
     maxResponseBytes?: number;
     brokerRun?: IJobBrokerRunContext;
     onTerminationProof?: TTerminationProofSink;
+    /** Desktop Optimize's private append-extent pilot, for `replacePageImages` and `recompressImages` only. */
+    appendExtents?: IDesktopPageOpsAppendExtentsOption;
+}
+
+/** The pilot request plus where the accepted tail goes, before the reply resolves. */
+export interface IDesktopPageOpsAppendExtentsOption extends IDesktopPageOpsAppendExtents {
+    onSealed: (segment: IExtentSegment) => void;
+}
+
+/** The tail a worker sealed must be the staged file this owner chose, with the identity the worker reported. */
+function bindSealedAppendExtent(reply: unknown, stagedOutputPath: string | undefined): IExtentSegment {
+    const segment = reply as Partial<IExtentSegment> | null;
+    if (stagedOutputPath === undefined || segment?.path !== stagedOutputPath || typeof segment.witness !== 'object') {
+        throw new PdfPageOpsNativeError('io', 'evb-pdf-page-ops returned an append extent this request did not stage');
+    }
+    const witness = readExtentWitness(stagedOutputPath);
+    if (segment.witness === null || !sameExtentWitness(witness, segment.witness)) {
+        throw new PdfPageOpsNativeError('io', `Append extent changed after the worker sealed it: ${stagedOutputPath}`);
+    }
+    return {path: stagedOutputPath, witness};
 }
 
 /** A typed PageOps runner: `runDesktopPageOpsWasm`, or a test or E2E stand-in with the same contract. */
@@ -178,14 +206,6 @@ function getAbortReason(signal: AbortSignal) {
     return signal.reason instanceof Error
         ? signal.reason
         : createAbortError(typeof signal.reason === 'string' ? signal.reason : 'The operation was aborted');
-}
-
-function attachUnprovenTerminationMarker(error: unknown, detail: string): unknown {
-    if (typeof error === 'object' && error !== null && Object.isExtensible(error)) {
-        return markUnprovenNativeTermination(error, detail);
-    }
-    const wrapped = new Error(error instanceof Error ? error.message : String(error), {cause: error});
-    return markUnprovenNativeTermination(wrapped, detail);
 }
 
 function readPositiveFiniteNumber(value: unknown): number | undefined {
@@ -291,12 +311,20 @@ function toWorkerRequest(task: IQueuedTask, rollback: IAbortedWriteRollback): TD
     return task.request;
 }
 
-function toHostOptions(task: Pick<IQueuedTask, 'maxResponseBytes'>, rollback: IAbortedWriteRollback): IDesktopPageOpsHostOptions {
+function toHostOptions(
+    task: Pick<IQueuedTask, 'maxResponseBytes' | 'appendExtents'>,
+    rollback: IAbortedWriteRollback,
+): IDesktopPageOpsHostOptions {
     return {
         ...(rollback.stagedOutputPath === undefined ? {} : {stagedOutputPath: rollback.stagedOutputPath}),
         ...(rollback.stagedOutputPaths === undefined ? {} : {stagedOutputPaths: rollback.stagedOutputPaths}),
         ...(task.maxResponseBytes === undefined ? {} : {maxResponseBytes: task.maxResponseBytes}),
+        ...(task.appendExtents === undefined ? {} : {appendExtents: toAppendExtentsHost(task.appendExtents)}),
     };
+}
+
+function toAppendExtentsHost({onSealed: _onSealed, ...host}: IDesktopPageOpsAppendExtentsOption): IDesktopPageOpsAppendExtents {
+    return host;
 }
 
 /** A deferred commit kept the staged file; the reply names it as a partial the caller never asked for. */
@@ -871,8 +899,9 @@ function createPageOpsWorkerPool() {
         if (task.sessionKey !== undefined) {
             entry.sessions.add(task.sessionKey);
         }
-        const requestId = ++nextRequestId;
+        let requestId = ++nextRequestId;
         const rollback = prepareAbortedWriteRollback(task.request);
+        let host = toHostOptions(task, rollback);
         let settled = false;
         let retiringOrPublishing = false;
         let canceledAfterReply = false;
@@ -912,12 +941,27 @@ function createPageOpsWorkerPool() {
                 throw cancellationReason;
             }
             task.signal?.throwIfAborted();
+            if (isCommandCancelGroupCanceled(task.cancelGroup)) {
+                throw createAbortError('Operation canceled');
+            }
             if (isTaskExpired(task)) {
                 throw createTaskTimeoutError(task);
             }
         };
 
-        const finishSuccess = (rawData: unknown, retireWorker: boolean) => {
+        /** A sealed tail is accepted only while the request is still current, and handed over before the reply resolves. */
+        const acceptAppendExtent = (appendExtent: unknown) => {
+            if (appendExtent === undefined) {
+                return;
+            }
+            assertPublicationCurrent();
+            if (task.appendExtents === undefined) {
+                throw new PdfPageOpsNativeError('io', 'evb-pdf-page-ops returned an append extent this request did not ask for');
+            }
+            task.appendExtents.onSealed(bindSealedAppendExtent(appendExtent, rollback.stagedOutputPath));
+        };
+
+        const finishSuccess = (rawData: unknown, retireWorker: boolean, appendExtent?: unknown) => {
             const data = withoutDeferredPartial(rawData, rollback);
             if (settled) {
                 return;
@@ -984,6 +1028,7 @@ function createPageOpsWorkerPool() {
                         }
                         try {
                             await commitDeferredStagedOutput(rollback, assertPublicationCurrent);
+                            acceptAppendExtent(appendExtent);
                             task.resolve(data);
                         } catch (error) {
                             await cleanupStagedPartials(rollback);
@@ -1014,11 +1059,12 @@ function createPageOpsWorkerPool() {
                 job.end('releaseMs');
             };
             cleanupWorkerListeners();
-            if (rollback.deferredCommit !== undefined) {
+            if (rollback.deferredCommit !== undefined || appendExtent !== undefined) {
                 retiringOrPublishing = true;
                 void (async () => {
                     try {
                         await commitDeferredStagedOutput(rollback, assertPublicationCurrent);
+                        acceptAppendExtent(appendExtent);
                         task.resolve(data);
                     } catch (error) {
                         await cleanupStagedPartials(rollback);
@@ -1117,7 +1163,16 @@ function createPageOpsWorkerPool() {
                 memory.retainedLinearBytes > limit;
             job.merge(reply.telemetry);
             if (reply.ok) {
-                finishSuccess(reply.data, shouldRetire);
+                finishSuccess(reply.data, shouldRetire, reply.appendExtent);
+            } else if (reply.appendReplayReady === true && host.appendExtents?.allowTail && !shouldRetire && !job.didTrap) {
+                try {
+                    assertPublicationCurrent();
+                    host = {...host, appendExtents: {...host.appendExtents, allowTail: false}};
+                    requestId = ++nextRequestId;
+                    entry.worker.postMessage({id: requestId, request: task.request, host});
+                } catch (error) {
+                    void finishError(error, true);
+                }
             } else {
                 job.markFailure(job.didTrap ? 'trap' : 'native-error');
                 void finishError(decodeWorkerError(reply), shouldRetire, false);
@@ -1166,7 +1221,7 @@ function createPageOpsWorkerPool() {
                 {
                     id: requestId,
                     request: passwordCopy === undefined ? workerRequest : {...workerRequest, passwordBytes: passwordCopy},
-                    host: toHostOptions(task, rollback),
+                    host,
                 },
                 passwordCopy === undefined ? [] : [passwordCopy.buffer],
             );
@@ -1205,12 +1260,17 @@ function createPageOpsWorkerPool() {
         runner.attachRequestTelemetry?.(job);
         job.begin('executeMs');
         try {
+            const appendOutcome: IDesktopPageOpsAppendOutcome = {sealed: null};
             const result = executeDesktopPageOpsRequest(
                 runner,
                 request.kind === 'decrypt' && passwordCopy !== undefined ? {...request, passwordBytes: passwordCopy} : request,
-                options.maxResponseBytes === undefined ? {} : {maxResponseBytes: options.maxResponseBytes},
+                toHostOptions({maxResponseBytes: options.maxResponseBytes, appendExtents: options.appendExtents}, {}),
+                appendOutcome,
             );
             options.signal?.throwIfAborted();
+            if (appendOutcome.sealed !== null) {
+                options.appendExtents?.onSealed(appendOutcome.sealed);
+            }
             return result;
         } finally {
             job.end('executeMs');
@@ -1360,6 +1420,13 @@ function createPageOpsWorkerPool() {
         } catch (error) {
             return Promise.reject(error);
         }
+        let appendExtents: IDesktopPageOpsAppendExtentsOption | undefined;
+        if (options.appendExtents !== undefined) {
+            if (request.kind !== 'replacePageImages' && request.kind !== 'recompressImages') {
+                return Promise.reject(new PdfPageOpsNativeError('invalid-request', `${request.kind} cannot write append extents`));
+            }
+            appendExtents = {...structuredClone(toAppendExtentsHost(options.appendExtents)), onSealed: options.appendExtents.onSealed};
+        }
         const {sessionKey, closeSessionKey} = getWorkerSessionKeys(requestSnapshot);
         const broker = resolveDesktopWasmLaneBroker(options.brokerRun);
         if (closeSessionKey !== undefined && resolveWorkerScriptPath().exists) {
@@ -1388,7 +1455,13 @@ function createPageOpsWorkerPool() {
                 return Promise.reject(new Error(`evb-pdf-page-ops worker is missing: ${workerScript.path}`));
             }
             return runWithBrokerAdmission(requestSnapshot, options, effectiveTimeoutMs, deadlineMs, job, () =>
-                runInlineFallback(wasmPath, requestSnapshot, passwordBytes, options, job),
+                runInlineFallback(
+                    wasmPath,
+                    requestSnapshot,
+                    passwordBytes,
+                    {...options, ...(appendExtents === undefined ? {} : {appendExtents})},
+                    job,
+                ),
             );
         }
         const enqueueTask = (targetWorker?: IWarmPageOpsWorker) => {
@@ -1422,6 +1495,7 @@ function createPageOpsWorkerPool() {
                     cancelGroup: options.cancelGroup,
                     commandLabel: options.commandLabel,
                     maxResponseBytes: options.maxResponseBytes,
+                    appendExtents,
                     brokerRun: options.brokerRun,
                     onTerminationProof: options.onTerminationProof,
                     resolve,

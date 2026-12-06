@@ -43,7 +43,9 @@ import {
     registerCommandCancelHandler,
     trackCommandExitProof,
 } from '@electron/native-tools/commandCancellationScope';
-import {markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
+import {attachUnprovenTerminationMarker, markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
+import {captureManagedScratchTerminationProofSink} from '@electron/utils/managedScratchTemp';
+import type {IAppendExtentManifest} from '@node-runtime/pdfAppendExtents';
 import {resolveUnpackedWorkerPath} from '@electron/utils/workerTask';
 import {WasmJob} from '@wasm-runtime/wasmJobTelemetry';
 
@@ -110,6 +112,8 @@ export interface IRunDesktopQpdfWasmOptions {
     rejectOnStdoutTruncation?: boolean;
     brokerRun?: IJobBrokerRunContext;
     onTerminationProof?: TTerminationProofSink;
+    /** Optimize's final rewrite reads its single input in place from this append extent chain. */
+    appendExtentInput?: IAppendExtentManifest;
 }
 
 interface IQueuedQpdfTask {
@@ -179,6 +183,7 @@ function buildWorkerExecuteOptions(
         ...(options.maxStderrBytes === undefined ? {} : {maxStderrBytes: options.maxStderrBytes}),
         ...(options.rejectOnStdoutTruncation === undefined ? {} : {rejectOnStdoutTruncation: options.rejectOnStdoutTruncation}),
         ...(stagedOutputPath === undefined ? {} : {stagedOutputPath}),
+        ...(options.appendExtentInput === undefined ? {} : {appendExtentInput: options.appendExtentInput}),
     };
 }
 
@@ -641,11 +646,15 @@ function createQpdfWorkerPool() {
 
         const finishSuccess = (data: IDesktopQpdfResult, retire: boolean) => {
             if (settled) {
-                void trackPendingCleanup(cleanupStagedOutput(stagedOutputPath));
                 return;
             }
             if (task.options.signal?.aborted) {
                 void finishError(getAbortReason(task.options.signal), false);
+                return;
+            }
+            if (isTaskExpired(task)) {
+                task.timedOut = true;
+                void finishError(createTaskTimeoutError(task), false);
                 return;
             }
             if (shuttingDown) {
@@ -688,7 +697,7 @@ function createQpdfWorkerPool() {
             task.resolve(data);
         };
 
-        const finishError = (error: unknown, terminateWorker: boolean): Promise<boolean> => {
+        const finishError = (error: unknown, terminateWorker: boolean, cleanupStage = true): Promise<boolean> => {
             if (settled) {
                 return terminationProofPromise ?? Promise.resolve(true);
             }
@@ -699,7 +708,7 @@ function createQpdfWorkerPool() {
                 job.releaseAfter(exitProof);
                 const proof = trackPendingCleanup(
                     exitProof.then(async (terminated) => {
-                        if (terminated) {
+                        if (terminated && cleanupStage) {
                             await cleanupStagedOutput(stagedOutputPath);
                         }
                         return terminated;
@@ -708,13 +717,31 @@ function createQpdfWorkerPool() {
                 terminationProofPromise = proof;
                 trackPendingGroupProof(task.options.cancelGroup, proof);
                 task.options.onTerminationProof?.(proof);
-                void proof.finally(() => {
-                    task.reject(error);
-                    pumpQueue();
-                });
+                // Without proof of exit the worker may still hold the stage and its inputs: the marker keeps scratch quarantined.
+                void proof.then(
+                    (terminated) => {
+                        task.reject(
+                            terminated
+                                ? error
+                                : attachUnprovenTerminationMarker(error, 'qpdf WASM worker termination could not be confirmed'),
+                        );
+                        pumpQueue();
+                    },
+                    (proofError: unknown) => {
+                        task.reject(
+                            attachUnprovenTerminationMarker(
+                                error,
+                                `qpdf WASM worker termination check failed: ${proofError instanceof Error ? proofError.message : String(proofError)}`,
+                            ),
+                        );
+                        pumpQueue();
+                    },
+                );
                 return proof;
             }
-            const proof = trackPendingCleanup(cleanupStagedOutput(stagedOutputPath).then(() => true));
+            const proof = cleanupStage
+                ? trackPendingCleanup(cleanupStagedOutput(stagedOutputPath).then(() => true))
+                : Promise.resolve(true);
             terminationProofPromise = proof;
             job.begin('releaseMs');
             job.end('releaseMs');
@@ -742,7 +769,8 @@ function createQpdfWorkerPool() {
                 finishSuccess(reply.data, retire);
             } else {
                 job.markFailure(job.didTrap ? 'trap' : 'native-error');
-                void finishError(decodeWorkerError(reply), retire);
+                // A settled pilot runner cleans only the exclusive file it created.
+                void finishError(decodeWorkerError(reply), retire, task.options.appendExtentInput === undefined);
             }
         };
 
@@ -1003,7 +1031,10 @@ function createQpdfWorkerPool() {
             const task: IQueuedQpdfTask = {
                 wasmPath,
                 command: commandSnapshot,
-                options: {...options},
+                options: {
+                    ...options,
+                    ...(options.appendExtentInput === undefined ? {} : {appendExtentInput: structuredClone(options.appendExtentInput)}),
+                },
                 deadlineMs,
                 effectiveTimeoutMs,
                 deadlineTimer: null,
@@ -1124,7 +1155,8 @@ export function resolveDesktopQpdfPath() {
  * pooled worker-backed `evb-qpdf.wasm` runner with virtual paths only.
  */
 export function runDesktopQpdfWasm(command: TQpdfCommand, options: IRunDesktopQpdfWasmOptions = {}) {
-    return qpdfWorkerPool.run(command, options);
+    const onTerminationProof = options.onTerminationProof ?? captureManagedScratchTerminationProofSink();
+    return qpdfWorkerPool.run(command, {...options, ...(onTerminationProof ? {onTerminationProof} : {})});
 }
 
 export function readDesktopQpdfEngineAdmission(): IDesktopQpdfEngineAdmission | null {

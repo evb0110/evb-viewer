@@ -10,6 +10,7 @@ import {
     requireOpenDocument,
 } from '@electron/file-access/documentStore';
 import {enqueueWorkingCopyMutation} from '@electron/file-access/workingCopyMutationQueue';
+import {quarantineWorkingCopy} from '@electron/file-access/workingCopyQuarantine';
 import {
     captureProtectedSignedOriginalIdentity,
     getProtectedSignedOriginal,
@@ -22,6 +23,7 @@ import {updateRecentFilesMenu} from '@electron/menu';
 import {te} from '@electron/te';
 import {createIpcProgressPump} from '@electron/utils/createIpcProgressPump';
 import {getErrorMessage} from '@electron/utils/error';
+import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
 import {normalizeOptionalIpcRequestId} from '@electron/utils/ipcLimits';
 import {createRequestId, parseRequestId, type TRequestId} from '@contracts/shared';
 import {createLogger} from '@electron/utils/createLogger';
@@ -118,12 +120,21 @@ export async function handleOptimizePdfAsCopy(
         // Re-check inside the mutation queue in case a queued Save As changed the destination.
         await assertTargetNotOriginal(currentEntry);
 
-        return optimizePdfToFile(await requireDocumentFile(currentEntry), targetPath, options, {
-            requestId,
-            signal: operation.signal,
-            cancelGroup: operation.cancelGroup,
-            onProgress: createOptimizeProgressReporter(context, requestId),
-        });
+        const source = await requireDocumentFile(currentEntry);
+        try {
+            return await optimizePdfToFile(source, targetPath, options, {
+                requestId,
+                signal: operation.signal,
+                cancelGroup: operation.cancelGroup,
+                onProgress: createOptimizeProgressReporter(context, requestId),
+            });
+        } catch (error) {
+            const detail = getUnprovenNativeTerminationDetail(error);
+            if (detail !== undefined) {
+                quarantineWorkingCopy(source, detail);
+            }
+            throw error;
+        }
     });
 
     if (result.path) {

@@ -5,6 +5,7 @@ import {join} from 'node:path';
 import {createCanvas} from '@napi-rs/canvas';
 import esbuild from 'esbuild';
 import {readDesktopWasmPins} from '@scripts/desktopWasmManifest.mjs';
+import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
 import {copyBuiltImageCombineWorkers} from '@tests/helpers/stageImageCombineWorkers';
 import {PDFDocument, PDFName, PDFNumber, PDFString, StandardFonts, rgb} from 'pdf-lib';
 import {afterAll, beforeAll, describe, expect, it} from 'vitest';
@@ -303,6 +304,7 @@ interface IPreparedOptimizeHarness {
 let preparedOptimizeHarness: IPreparedOptimizeHarness | null = null;
 let workRoot = '';
 let outputsDir = '';
+const SEARCHABLE_CCITT_FIXTURE = join(REPO_ROOT, 'tests', 'fixtures', 'optimize-searchable-ccitt.pdf');
 const NOLDEKE_SCAN_FIXTURE = join(REPO_ROOT, 'landing', 'recorder', 'documents', 'noldeke-1880-raw-scan.pdf');
 
 async function ensureOptimizeHarnessPrepared(): Promise<IPreparedOptimizeHarness> {
@@ -430,6 +432,7 @@ async function runOptimizeHarnessSlice(
             outputPath: string;
             preset: 'balancedScanned' | 'smallScanned' | 'blackAndWhite';
             settings?: Record<string, unknown>;
+            appendExtents?: 'off' | 'pilot' | 'simulate-clone-miss';
         }>;
         cancelCase?: {inputPath: string; outputPath: string; preset: 'balancedScanned' | 'smallScanned' | 'blackAndWhite'};
     },
@@ -478,6 +481,47 @@ afterAll(async () => {
     if (workRoot) {
         await rm(workRoot, {recursive: true, force: true}).catch(() => undefined);
     }
+});
+
+describe('W05-raster Cutover 1 (Optimize) append-extent parity', () => {
+    let harnessResult: IHarnessOutput;
+
+    beforeAll(async () => {
+        const prep = await ensureOptimizeHarnessPrepared();
+        harnessResult = await runOptimizeHarnessSlice('fixtures-parity', {
+            outputDir: prep.outputsDir,
+            cases: [
+                {
+                    id: 'searchable-ccitt-bw',
+                    inputPath: SEARCHABLE_CCITT_FIXTURE,
+                    outputPath: join(prep.outputsDir, 'searchable-ccitt-bw.pdf'),
+                    preset: 'blackAndWhite',
+                },
+                {
+                    id: 'searchable-ccitt-bw-extents',
+                    inputPath: SEARCHABLE_CCITT_FIXTURE,
+                    outputPath: join(prep.outputsDir, 'searchable-ccitt-bw-extents.pdf'),
+                    preset: 'blackAndWhite',
+                    appendExtents: 'simulate-clone-miss',
+                },
+            ],
+        });
+    });
+
+    it('publishes the same Optimize result through append extents in the hidden app', () => {
+        const control = harnessResult.cases.find((c) => c.id === 'searchable-ccitt-bw')!.candidate;
+        const pilot = harnessResult.cases.find((c) => c.id === 'searchable-ccitt-bw-extents')!.candidate;
+        expect(pilot.outcome).toBe('saved');
+        expect([pilot.optimizedBytes, pilot.optimizedPages, pilot.progressPhases]).toEqual([
+            control.optimizedBytes,
+            control.optimizedPages,
+            control.progressPhases,
+        ]);
+        expect(pilot.brokerActiveAfter).toBe(0);
+        const pdftotext = resolveExternalPdfOracle('pdftotext');
+        const readText = (name: string) => execFileSync(pdftotext, [join(outputsDir, name), '-'], {encoding: 'utf8'});
+        expect(readText('searchable-ccitt-bw-extents.pdf')).toBe(readText('searchable-ccitt-bw.pdf'));
+    });
 });
 
 describe('W05-raster Cutover 1 (Optimize) mid-raster K1 cancellation cleanup', () => {

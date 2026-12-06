@@ -3,9 +3,11 @@ import {hasNativeErrorCode} from '@contracts/nativeErrors';
 import type {IWasmLinearMemorySample} from '@contracts/wasmLinearMemory';
 import {assertPdfPageOpsRasterCapabilities} from '@node-runtime/pdfPageOpsRasterCapabilities';
 import type {TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
+import {AppendExtentUnsupportedError} from '@node-runtime/pdfAppendExtents';
 import {
     createPdfPageOpsWasmRunner,
     executeDesktopPageOpsRequest,
+    type IDesktopPageOpsAppendOutcome,
     type IDesktopPageOpsHostOptions,
     type IPdfPageOpsWasmRunner,
 } from '@node-runtime/pdfPageOpsWasmRunner';
@@ -120,11 +122,14 @@ if (startupData.kind === 'page-ops-raster-capability') {
             };
         };
         try {
-            const data = executeDesktopPageOpsRequest(runner, request, host);
+            const appendOutcome: IDesktopPageOpsAppendOutcome = {sealed: null};
+            const data = executeDesktopPageOpsRequest(runner, request, {...host, deferAppendReplay: true}, appendOutcome);
             // The appearance PDF is its own buffer; move it instead of cloning it.
             const transfer: Transferable[] =
                 request.kind === 'textBoxAppearance' ? [(data as {pdfBytes: Uint8Array<ArrayBuffer>}).pdfBytes.buffer] : [];
-            port.postMessage({id, kind: request.kind, ok: true, data, ...readMemory()}, transfer);
+            // The sealed tail is posted only after the request settled and closed every handle it opened.
+            const appendExtent = appendOutcome.sealed === null ? {} : {appendExtent: appendOutcome.sealed};
+            port.postMessage({id, kind: request.kind, ok: true, data, ...appendExtent, ...readMemory()}, transfer);
         } catch (error) {
             const memory = readMemory();
             port.postMessage({
@@ -133,6 +138,7 @@ if (startupData.kind === 'page-ops-raster-capability') {
                 ok: false,
                 error: getErrorMessage(error),
                 ...memory,
+                ...(error instanceof AppendExtentUnsupportedError ? {appendReplayReady: true} : {}),
                 ...(hasNativeErrorCode(error) ? {nativeErrorCode: error.code} : {}),
                 // A trap discards the instance that held the password without wiping it; retire the worker too.
                 ...(passwordBytes !== undefined && memory.retainedLinearBytes === 0 ? {retireWorker: true} : {}),
