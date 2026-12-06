@@ -14,6 +14,7 @@ import {getUnprovenNativeTerminationDetail} from '@contracts/nativeErrors';
 import type {TPdfOcrNormalizedBox} from '@contracts/pdfOcrTextVisibility';
 import {abortErrorFromSignal, isAbortError} from '@electron/utils/abort';
 import {getErrorMessage} from '@electron/utils/error';
+import {findPdfjsAssetRoot, getDefaultPdfjsBaseDirCandidates} from '@electron/pdf/pdfjsAssets';
 import {probePdfjsPageTextAndBoxes} from '@ocr-core/paintedTextBoxes';
 import {readPdfjsPageText, type IPdfjsPageTextSource, type TPdfjsPageTextPurpose, type TPdfjsPageTextResult} from '@pdf-core/pdfjsPageText';
 import type {IPageText} from '@electron/features/search/pageText';
@@ -23,25 +24,15 @@ import type {IPageText} from '@electron/features/search/pageText';
 const PDFJS_NODE_MAX_INTERMEDIATE_CANVAS_BYTES = 128 * 1024 * 1024;
 const PDFJS_RANGE_CHUNK_SIZE = 1024 * 1024;
 
-function getPdfjsAssetRootCandidates() {
-    const candidates: string[] = [];
-    const resourcesPath = (process as NodeJS.Process & {resourcesPath?: unknown}).resourcesPath;
-    if (typeof resourcesPath === 'string' && resourcesPath.length > 0) {
-        candidates.push(
-            join(resourcesPath, 'app.asar', 'nuxt-output', 'public', 'pdf'),
-            join(resourcesPath, 'app', 'nuxt-output', 'public', 'pdf'),
-        );
-    }
-    candidates.push(join(process.cwd(), 'nuxt-output', 'public', 'pdf'), join(process.cwd(), 'public', 'pdf'));
-    return candidates;
-}
-
 let pdfjsAssetRoot: string | null = null;
 
 function resolvePdfjsAssetRoot() {
-    pdfjsAssetRoot ??= getPdfjsAssetRootCandidates().find((candidate) => existsSync(join(candidate, 'standard_fonts'))) ?? null;
     if (pdfjsAssetRoot === null) {
-        throw new Error(`PDF.js asset root is missing. Checked: ${getPdfjsAssetRootCandidates().join(', ')}`);
+        const candidates = getDefaultPdfjsBaseDirCandidates();
+        pdfjsAssetRoot = findPdfjsAssetRoot(candidates);
+        if (pdfjsAssetRoot === null) {
+            throw new Error(`PDF.js asset root is missing. Checked: ${candidates.join(', ')}`);
+        }
     }
     return pdfjsAssetRoot;
 }
