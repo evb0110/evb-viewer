@@ -148,8 +148,6 @@ describe('document workspace failure presentation (C4)', () => {
                                 isRenderActive: true,
                                 isTabTransitionBusy: false,
                                 startSection: 'recent',
-                                isFullscreen: false,
-                                fullscreenSupported: true,
                                 isWorkspaceLayoutResizing: false,
                             }),
                             ...[...toasts.value.values()].map((toast) =>
@@ -243,8 +241,6 @@ it.each(['reject'])('#1608 explains a failed Recent show-in-folder action (%s)',
                 isRenderActive: true,
                 isTabTransitionBusy: false,
                 startSection: 'recent',
-                isFullscreen: false,
-                fullscreenSupported: true,
                 isWorkspaceLayoutResizing: false,
             }),
     });
@@ -290,8 +286,6 @@ it('ends a cold Start Recent open whose claim another open took while its worksp
                 isRenderActive: true,
                 isTabTransitionBusy: false,
                 startSection: 'recent',
-                isFullscreen: false,
-                fullscreenSupported: true,
                 isWorkspaceLayoutResizing: false,
             }),
     });

@@ -46,8 +46,6 @@
                 :document-sessions-by-tab-id="documentSessionsByTabId"
                 :zen-mode="zenMode"
                 :zen-active-tab-id="zenActiveTabId"
-                :is-fullscreen="isFullscreen"
-                :fullscreen-supported="fullscreenSupported"
                 :is-workspace-layout-resizing="isWorkspaceLayoutResizing ?? false"
                 @activate-pane="handleActivatePane"
                 @activate-tab="handleActivateTab"
@@ -59,8 +57,6 @@
                 @update-tab-start-section="handleUpdateTabStartSection"
                 @open-in-new-tab="handleOpenInNewTab"
                 @request-close-tab="handleRequestCloseTab"
-                @open-settings="handleOpenSettings"
-                @toggle-fullscreen="handleToggleFullscreen"
             />
         </Teleport>
     </div>
@@ -94,8 +90,6 @@ defineOptions({name: 'EditorPanesHost'});
 const {
     activePaneId,
     documentSessionsByTabId,
-    fullscreenSupported,
-    isFullscreen,
     isTabTransitionBusy,
     isWorkspaceLayoutResizing = false,
     layout,
@@ -118,8 +112,6 @@ const {
     documentSessionsByTabId: Record<string, IWorkspaceDocumentController>;
     zenMode: boolean;
     zenActiveTabId: string | null;
-    isFullscreen: boolean;
-    fullscreenSupported: boolean;
     isWorkspaceLayoutResizing?: boolean | undefined;
 }>();
 
@@ -182,8 +174,6 @@ const emit = defineEmits<{
     'update-tab-start-section': [tabId: string, section: TStartSection];
     'open-in-new-tab': [result: TDocumentRef | TOpenFileResult, paneId?: string];
     'request-close-tab': [paneId: string, tabId: string];
-    'open-settings': [];
-    'toggle-fullscreen': [];
     'update-split-ratio': [splitId: string, ratio: number];
     'update-layout-resizing': [value: boolean];
 }>();
@@ -226,14 +216,6 @@ function handleOpenInNewTab(result: TDocumentRef | TOpenFileResult, paneId?: str
 
 function handleRequestCloseTab(paneId: string, tabId: string) {
     emit('request-close-tab', paneId, tabId);
-}
-
-function handleOpenSettings() {
-    emit('open-settings');
-}
-
-function handleToggleFullscreen() {
-    emit('toggle-fullscreen');
 }
 
 function handleUpdateSplitRatio(splitId: string, ratio: number) {

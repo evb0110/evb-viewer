@@ -68,41 +68,29 @@
                     :is-djvu-mode="shellToolbarSnapshot.viewerCapabilities.conversionBanner"
                     :document-busy="shellToolbarDocumentBusy"
                     @combine-files="openCombinePage"
-                    @convert-to-pdf="runFallbackWorkspaceCommand('handleConvertToPdf')"
+                    @convert-to-pdf="windowMenuListeners['convert-to-pdf']"
                 />
             </div>
-            <ShellWorkspaceToolbar
-                v-if="showShellToolbar"
-                ref="shellToolbarRef"
-                :snapshot="shellToolbarSnapshot"
-                :has-pdf="shellToolbarHasPdf"
-                :is-opening-document="isActiveTabOpening"
-                :ocr-document-revision="shellToolbarOcrDocumentRevision"
-                :ocr-popup-open="shellToolbarOcrPopupOpen"
-                :ocr-working-copy-path="shellToolbarOcrWorkingCopyPath"
-                :zoom-dropdown-open="shellToolbarZoomDropdownOpen"
-                :page-dropdown-open="shellToolbarPageDropdownOpen"
-                :is-fullscreen="isFullscreen"
-                :fullscreen-supported="fullscreenSupported"
-                v-on="fallbackToolbarCommandListeners"
-                @update:ocr-popup-open="shellToolbarOcrPopupOpen = $event"
-                @update:zoom-dropdown-open="shellToolbarZoomDropdownOpen = $event"
-                @update:page-dropdown-open="shellToolbarPageDropdownOpen = $event"
-                @update:zoom="shellToolbarZoom = $event"
-                @update:zoom-mode="shellToolbarZoomMode = $event"
-                @update:fit-mode="shellToolbarFitMode = $event"
-                @update:view-mode="shellToolbarViewMode = $event"
-                @open-file="handleFallbackToolbarOpenFile"
-                @open-settings="openSettingsPage"
-                @toggle-fullscreen="handleToggleFullscreen"
-                @go-to-page="runFallbackWorkspaceCommand('handleGoToPage', [$event])"
-            />
+            <!-- One reader toolbar for the window: the active view lends it its
+                 state and commands, so switching tabs rebinds it in place. Scan
+                 Cleanup teleports its own toolbar into the same host. -->
             <div
-                v-show="!showShellToolbar"
                 id="editor-global-toolbar-host"
-                ref="globalToolbarHostRef"
                 class="editor-global-toolbar-host"
-            />
+            >
+                <WorkspacePdfToolbarView
+                    v-show="showShellMenus"
+                    ref="readerToolbarRef"
+                    v-bind="readerToolbarState"
+                    :can-use-ocr="canUseOcr"
+                    :is-fullscreen="isFullscreen"
+                    :fullscreen-supported="fullscreenSupported"
+                    v-on="readerToolbarListeners"
+                    @open-file="handleFallbackToolbarOpenFile"
+                    @open-settings="openSettingsPage"
+                    @toggle-fullscreen="handleToggleFullscreen"
+                />
+            </div>
             <div
                 v-show="showShellMenus"
                 class="shell-toolbar-menu shell-toolbar-menu--end"
@@ -162,15 +150,11 @@
                     :is-fullscreen="isFullscreen"
                     :fullscreen-supported="fullscreenSupported"
                     trigger-icon="i-ph-dots-three"
-                    v-on="fallbackToolbarCommandListeners"
+                    v-on="windowMenuListeners"
                     @open-file="handleFallbackToolbarOpenFile"
-                    @open-ocr="runFallbackWorkspaceCommand('handleOpenOcr')"
-                    @open-scan-cleanup="runFallbackWorkspaceCommand('handleOpenScanCleanup')"
                     @toggle-assistant="assistantPanel.toggle()"
-                    @set-view-mode="handleShellToolbarOverflowSetViewMode($event, runFallbackWorkspaceCommand)"
                     @open-settings="openSettingsPage"
                     @combine-files="openCombinePage"
-                    @convert-to-pdf="runFallbackWorkspaceCommand('handleConvertToPdf')"
                     @toggle-fullscreen="handleToggleFullscreen"
                 />
             </div>
@@ -192,8 +176,6 @@
                 :document-sessions-by-tab-id="documentSessionsByTabId"
                 :zen-mode="isFullscreen"
                 :zen-active-tab-id="activeTabId"
-                :is-fullscreen="isFullscreen"
-                :fullscreen-supported="fullscreenSupported"
                 :is-workspace-layout-resizing="isWorkspaceLayoutResizing"
                 @activate-pane="activatePane"
                 @activate-tab="activateTab"
@@ -205,8 +187,6 @@
                 @update-tab-start-section="setTabStartSection"
                 @open-in-new-tab="handleOpenInNewTab"
                 @request-close-tab="handleCloseTab"
-                @open-settings="openSettingsPage"
-                @toggle-fullscreen="handleToggleFullscreen"
                 @update-split-ratio="setSplitRatio"
                 @update-layout-resizing="isEditorDividerResizing = $event"
             />
@@ -295,7 +275,7 @@ import DirtyTabCloseDialog from '@app/modules/workspace-shell/components/DirtyTa
 import DocumentPasswordDialog from '@app/modules/workspace-shell/components/DocumentPasswordDialog.vue';
 import UnencryptedSaveDialog from '@app/modules/workspace-shell/components/UnencryptedSaveDialog.vue';
 import EditorPanesHost from '@app/modules/workspace-shell/components/EditorPanesHost.vue';
-import ShellWorkspaceToolbar from '@app/modules/workspace-shell/components/ShellWorkspaceToolbar.vue';
+import WorkspacePdfToolbarView from '@app/modules/workspace-shell/components/WorkspacePdfToolbarView.vue';
 import ToolbarAppMenu from '@app/components/toolbar/ToolbarAppMenu.vue';
 import ToolbarOverflowMenu from '@app/components/toolbar/ToolbarOverflowMenu.vue';
 import {useCanUseOcr} from '@app/composables/useCanUseOcr';
@@ -310,12 +290,11 @@ import {useExternalFileDrop} from '@app/modules/workspace-shell/composables/useE
 import {useDirtyTabCloseDialog} from '@app/modules/workspace-shell/composables/useDirtyTabCloseDialog';
 import {useNativeWindowCloseHandshake} from '@app/modules/workspace-shell/composables/useNativeWindowCloseHandshake';
 import {useShellWorkspaceToolbar} from '@app/modules/workspace-shell/composables/useShellWorkspaceToolbar';
-import {useAppShellMenuSync} from '@app/modules/workspace-shell/composables/useMenuSync';
+import {useMenuSync} from '@app/modules/workspace-shell/composables/useMenuSync';
 import {useWorkspaceShellState} from '@app/modules/workspace-shell/composables/useWorkspaceShellState';
 import {useWorkspaceDocumentSessions} from '@app/modules/workspace-shell/document-sessions/useWorkspaceDocumentSessions';
 import {documentViewDetachKey} from '@app/modules/workspace-shell/documentViewContext';
 import {describeTabDocument, snapshotOccupiesTab} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
-import {useWorkspaceToolbarContentPresence} from '@app/modules/workspace-shell/composables/useWorkspaceToolbarContentPresence';
 import {useTabsShellBindings} from '@app/modules/workspace-shell/composables/useTabsShellBindings';
 import {useAgentWorkspaceSnapshot} from '@app/modules/workspace-shell/composables/useAgentWorkspaceSnapshot';
 import {useAssistantPanelResize} from '@app/modules/workspace-shell/composables/useAssistantPanelResize';
@@ -342,7 +321,6 @@ import {
     flushScanCleanupPreferencesStore,
 } from '@app/modules/scan-cleanup/public/runtime';
 import {resolveTabLifecycleStates} from '@app/modules/workspace-shell/tabs/resolveTabLifecycleStates';
-import {createFallbackToolbarCommandListeners} from '@app/modules/workspace-shell/expose/createFallbackToolbarCommandListeners';
 import {useScanCleanupRunCoordinator} from '@app/modules/workspace-shell/composables/useScanCleanupRunCoordinator';
 import {pruneStartSectionByTabId} from '@app/modules/workspace-shell/tabs/pruneStartSectionByTabId';
 import type {TStartSection} from '@app/types/startSection';
@@ -558,9 +536,7 @@ useBrowserDirtyUnloadGuard(
 const cleanupExtensionAutoHandBackGuard = setBrowserExtensionAutoHandBackGuard(
     () => tabs.value.length <= 1 && !Object.values(documentSessionsByTabId.value).some((session) => session.snapshot.value.dirty),
 );
-const globalToolbarHostRef = ref<HTMLElement | null>(null);
-const shellToolbarRef = ref<{$el: HTMLElement} | null>(null);
-const {hasWorkspaceToolbarContent, workspaceToolbar} = useWorkspaceToolbarContentPresence(globalToolbarHostRef);
+const readerToolbarRef = useTemplateRef<{$el: HTMLElement}>('readerToolbarRef');
 function activateTab(paneId: string, tabId: string) {
     activateEditorTab(paneId, tabId);
 }
@@ -627,8 +603,6 @@ const {
     requestDirtyTabCloseConfirmation,
     changeWorkspaceLayout,
 });
-const {listeners: fallbackToolbarCommandListeners, run: runFallbackWorkspaceCommand} =
-    createFallbackToolbarCommandListeners(activeWorkspace);
 function handleToggleFullscreen() {
     if (!fullscreenSupported.value || (!isFullscreen.value && !shellState.activeWorkspaceHasDocument.value)) {
         return;
@@ -735,28 +709,18 @@ const {
     shellToolbarCollapseTier,
     shellToolbarNavigationHistoryCollapsed,
     shellToolbarDocumentBusy,
-    shellToolbarFitMode,
     shellToolbarHasPdf,
-    isActiveTabOpening,
-    shellToolbarOcrDocumentRevision,
-    shellToolbarOcrPopupOpen,
     shellToolbarOcrWorkingCopyPath,
     shellToolbarOverflowMenuOpen,
-    shellToolbarPageDropdownOpen,
     shellToolbarSnapshot,
-    shellToolbarViewMode,
-    shellToolbarZoom,
-    shellToolbarZoomMode,
-    shellToolbarZoomDropdownOpen,
-    handleShellToolbarOverflowSetViewMode,
+    readerToolbarListeners,
+    readerToolbarState,
     showShellMenus,
-    showShellToolbar,
+    windowMenuListeners,
 } = useShellWorkspaceToolbar({
     activeDocumentSession,
     activeDocumentView,
-    hasWorkspaceToolbarContent,
-    fallbackToolbar: computed(() => shellToolbarRef.value?.$el ?? null),
-    workspaceToolbar,
+    readerToolbar: computed(() => readerToolbarRef.value?.$el ?? null),
     assistantToggleShown,
     isToolbarHidden: () => !isShellActive.value || activeToolPage.value !== null || isFullscreen.value,
 });
@@ -948,14 +912,12 @@ const {
     handleCloseTab,
 });
 
-useAppShellMenuSync({
-    activeDocumentSession,
+useMenuSync({
     activeDocumentView,
     activePaneId,
     assistantPanelEnabled,
     shellState,
     tabContextAvailabilityByPane,
-    tabs,
 });
 
 const {cleanup: cleanupExternalFileDrop} = useExternalFileDrop({
