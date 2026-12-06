@@ -37,8 +37,8 @@ type TRecommendation = NonNullable<IRunScanCleanupPipelineRequest['outputModeRec
  * Browser Scan Cleanup over compact MRC sources with every engine real and in
  * this process: page-ops (I1/I2/I3, scan raster, merge, split, overlay), the
  * single-threaded cleanup engine (render, `sample-ink`, `reduce-ink-prior`),
- * the image combiner and qpdf. The batch-boundary fixture reuses one rendered
- * page to isolate ink calibration from repeated output rendering.
+ * the image combiner and qpdf. Multi-page ink-calibration fixtures reuse one
+ * rendered page to isolate ink calibration from repeated output rendering.
  */
 
 type TRenderOutcome = Awaited<ReturnType<typeof import('@app/platform/browser-api/browserScanCleanupWasm').renderBrowserScanCleanupPage>>;
@@ -50,6 +50,7 @@ const mocks = vi.hoisted(() => ({
     cleanupRole: 'scanCleanup' as 'scanCleanup' | 'scanCleanupThreads',
     declineSelectionMask: new Set<number>(),
     excludedPaddingPages: 0,
+    reuseRenderedPage: false,
     batchRenderedPage: null as Promise<TRenderOutcome> | null,
 }));
 
@@ -187,7 +188,7 @@ vi.mock('@app/platform/browser-api/browserScanCleanupWorkerClient', async (impor
             if (type === 'render-page') {
                 const render = (request: IScanCleanupWasmRenderPageRequest) =>
                     engine.renderBrowserScanCleanupPage(request, undefined, observe);
-                return mocks.excludedPaddingPages > 0 ? renderBatchFixturePage(cast(payload), render) : render(cast(payload));
+                return mocks.reuseRenderedPage ? renderBatchFixturePage(cast(payload), render) : render(cast(payload));
             }
             const run = {'sample-ink': engine.sampleBrowserScanCleanupInk, 'reduce-ink-prior': engine.reduceBrowserScanCleanupInkPrior}[
                 type
@@ -281,6 +282,7 @@ beforeEach(() => {
     mocks.cleanupRole = 'scanCleanup';
     mocks.declineSelectionMask.clear();
     mocks.excludedPaddingPages = 0;
+    mocks.reuseRenderedPage = false;
     mocks.batchRenderedPage = null;
 });
 
@@ -574,6 +576,7 @@ describe('browser Scan Cleanup trusted MRC (real engines)', () => {
     });
 
     it('calibrates the document ink prior over B&W pages that reuse their layers, as desktop does from its files', async () => {
+        mocks.reuseRenderedPage = true;
         const thin = new Set([6, 12]);
         const pages = Array.from({length: 14}, (_, index): IScanCleanupMrcFixturePage =>
             thin.has(index + 1) ? {mask: 'thin', maskDecode: 'inverted'} : {mask: 'thick'},
@@ -603,6 +606,7 @@ describe('browser Scan Cleanup trusted MRC (real engines)', () => {
         // Twelve pages calibrate the first batch. One eligible page in the tail cannot calibrate its own prior.
         const paddingPages = 1012;
         mocks.excludedPaddingPages = paddingPages;
+        mocks.reuseRenderedPage = true;
         const thick = Array.from({length: 12}, (): IScanCleanupMrcFixturePage => ({mask: 'thick'}));
         const {bytes: mrcBytes} = await createScanCleanupMrcPdf([...thick, {mask: 'thin'}]);
         const document = await PDFDocument.load(mrcBytes);
@@ -811,7 +815,7 @@ function decodePngSize(png: Uint8Array) {
  * by the same engine module in desktop's `sample-ink` request shape (branch b over every eligible page).
  */
 async function desktopInkCalibration(bytes: Uint8Array, pageCount: number) {
-    const {mkdtemp, writeFile} = await import('node:fs/promises');
+    const {mkdtemp, rm, writeFile} = await import('node:fs/promises');
     const {tmpdir} = await import('node:os');
     const {extractPdfMrcLayersBatch} = await import('@evb/scan-cleanup/adapters/extractPdfMrcLayers');
     const {runCliNativeToolCommand} = await import('@scripts/scanCleanupCliAdapters');
@@ -821,6 +825,7 @@ async function desktopInkCalibration(bytes: Uint8Array, pageCount: number) {
     const engine = await import('@app/platform/browser-api/browserScanCleanupWasm');
     const {unwrapBrowserScanCleanupOutcome} = await import('@app/platform/browser-api/browserScanCleanupJob');
     const directory = await mkdtemp(join(process.env.TMPDIR ?? tmpdir(), 'evb-desktop-ink-'));
+    onTestFinished(() => rm(directory, {recursive: true, force: true}));
     const pdfPath = join(directory, 'source.pdf');
     await writeFile(pdfPath, bytes);
     const combineWasm = resolvePdfImageCombineHostWasmPath();
