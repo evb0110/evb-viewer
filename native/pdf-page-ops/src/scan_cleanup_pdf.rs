@@ -2187,7 +2187,7 @@ pub(crate) fn render_scan_cleanup_raster_session<S: ByteSource>(
     output: &mut impl Write,
 ) -> Result<RenderScanCleanupRasterFileReport> {
     use scan_primitives::source_raster::{
-        page_grid, rasterize, PageBox, Resolution, Slice, SourceRasterError,
+        page_grid, PageBox, Raster, Resolution, Slice, SourceRasterError,
     };
 
     let request: ScanRasterRequest =
@@ -2282,8 +2282,8 @@ pub(crate) fn render_scan_cleanup_raster_session<S: ByteSource>(
             });
         }
     };
-    let rgb = match rasterize(&grid, &program.paints, max_pixels) {
-        Ok(rgb) => rgb,
+    let raster = match Raster::prepare(&grid, &program.paints, max_pixels) {
+        Ok(raster) => raster,
         Err(SourceRasterError::Unsupported(reason)) => {
             return Ok(RenderScanCleanupRasterFileReport::Unsupported {
                 unsupported: reason,
@@ -2296,18 +2296,17 @@ pub(crate) fn render_scan_cleanup_raster_session<S: ByteSource>(
         Err(error) => return Err(error.to_string().into()),
     };
     let header = format!("P6\n{} {}\n255\n", grid.width, grid.height);
+    let byte_length = (grid.width as u64)
+        .checked_mul(grid.height as u64)
+        .and_then(|pixels| pixels.checked_mul(3))
+        .and_then(|rgb| rgb.checked_add(header.len() as u64))
+        .ok_or_else(|| domain_error(NativeErrorCode::TooLarge, "P6 output length overflow"))?;
     let mut writer = std::io::BufWriter::with_capacity(1 << 20, output);
     writer
         .write_all(header.as_bytes())
         .map_err(crate::io_domain_error)?;
-    const ROW_CHUNK_BYTES: usize = 1 << 20;
-    for chunk in rgb.chunks(ROW_CHUNK_BYTES) {
-        writer.write_all(chunk).map_err(crate::io_domain_error)?;
-    }
+    raster.write_rows(|rows| writer.write_all(rows).map_err(crate::io_domain_error))?;
     writer.flush().map_err(crate::io_domain_error)?;
-    let byte_length = (header.len() as u64)
-        .checked_add(rgb.len() as u64)
-        .ok_or_else(|| domain_error(NativeErrorCode::TooLarge, "P6 output length overflow"))?;
     Ok(RenderScanCleanupRasterFileReport::Rendered {
         format: "ppm",
         width: grid.width,
@@ -2841,7 +2840,7 @@ fn image_paint_read<'d>(
     let mut image = if bits == 1 {
         unpack_bits(&samples, |bit| if bit != inverted { 255 } else { 0 })
     } else {
-        let mut plane = plane_of(&samples, components);
+        let mut plane = plane_of(samples, components);
         if inverted {
             plane
                 .samples
@@ -3056,12 +3055,15 @@ fn image_samples_read<'d>(
             if data.len() < expected_bytes {
                 return Err("image stream is shorter than its size".into());
             }
+            let mut data = data.into_owned();
+            data.truncate(expected_bytes);
+            data.shrink_to_fit();
             Some(DecodedSamples {
                 width,
                 height,
                 components: components as u8,
                 bits_per_component: bits,
-                data: data[..expected_bytes].to_vec(),
+                data,
                 matches_poppler: true,
             })
         }
@@ -3209,14 +3211,14 @@ fn image_samples_read<'d>(
 
 /// An 8-bit plane in kernel layout.
 fn plane_of(
-    samples: &evb_image_codecs::pdf_image_samples::DecodedSamples,
+    samples: evb_image_codecs::pdf_image_samples::DecodedSamples,
     components: usize,
 ) -> scan_primitives::source_raster::Plane {
     scan_primitives::source_raster::Plane {
         width: samples.width as usize,
         height: samples.height as usize,
         channels: components,
-        samples: samples.data.clone(),
+        samples: samples.data,
         interpolate: false,
     }
 }
