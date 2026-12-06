@@ -325,7 +325,6 @@ async function recognizeOcrJobPages(stage: {
                 pages: requestBatch,
                 supersessionPolicy,
                 ...(paths.pdfPageOpsBinary ? {pdfPageOpsBinary: paths.pdfPageOpsBinary} : {}),
-                tempDir: paths.tempDir,
                 log,
                 signal: jobSignal,
             });

@@ -442,7 +442,6 @@ describe('native PDF search integration', () => {
                     2,
                 ],
                 pdfPageOpsBinary,
-                tempDir,
                 withEvbOcrText: true,
             });
             expect(oneShot.status).toBe('available');
@@ -450,7 +449,6 @@ describe('native PDF search integration', () => {
             const session = openPdfPageTextVisibilitySession({
                 pdfPath,
                 pdfPageOpsBinary,
-                tempDir,
                 withEvbOcrText: true,
                 reuseSession: true,
             });
@@ -509,7 +507,6 @@ describe('native PDF search integration', () => {
             const swapSession = openPdfPageTextVisibilitySession({
                 pdfPath: targetPath,
                 pdfPageOpsBinary,
-                tempDir,
                 withEvbOcrText: true,
                 reuseSession: true,
             });

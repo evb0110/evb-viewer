@@ -564,7 +564,7 @@ describe('WS-08a signed-original publication safety across desktop and browser o
 
             // (e) Desktop: signed + encrypted -> decrypted, probes decrypted bytes -> requiresSaveAsOnFirstSave=true.
             const originalEncryptedSha = sha256(await readFile(signedEncryptedPath));
-            const openedSignedEncrypted = await openFileAsDocument(signedEncryptedPath, 4, {password: 'userpass'});
+            const openedSignedEncrypted = await openFileAsDocument(signedEncryptedPath, 4, {passwordBytes: new TextEncoder().encode('userpass')});
             expect(openedSignedEncrypted.wasEncrypted).toBe(true);
             expect(openedSignedEncrypted.requiresSaveAsOnFirstSave).toBe(true);
             expect(sha256(await readFile(signedEncryptedPath))).toBe(originalEncryptedSha);

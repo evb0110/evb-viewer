@@ -236,7 +236,6 @@ function runSelection(
         pages: pageRequests(pageNumbers),
         supersessionPolicy,
         pdfPageOpsBinary: '/fake/evb-pdf-page-ops',
-        tempDir: tempDir!,
         log: (level, message) => {
             logs.push([level, message]);
         },

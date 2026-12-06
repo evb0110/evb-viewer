@@ -835,7 +835,6 @@ async function* streamPdfPageTextWindows(
     const visibilitySession = openPdfPageTextVisibilitySession({
         pdfPath,
         pdfPageOpsBinary,
-        tempDir: getAppTempDir(),
         withEvbOcrText: true,
         reuseSession: windows.length > VISIBILITY_WINDOWS_PER_LOAD,
     });
