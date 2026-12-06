@@ -92,7 +92,6 @@ interface IInstanceEntry {
     config: IAssistantInstanceConfig;
     status: IAssistantInstanceStatus;
     reportedModels: IAgentAssistantModelOption[];
-    probe: Promise<void> | null;
     codex: CodexInstanceRuntime | null;
     /** The stored runtime configuration this entry was built from, secrets included as ciphertext. */
     fingerprint: string;
@@ -120,6 +119,7 @@ interface IChatSession {
 }
 
 const instances = new Map<string, IInstanceEntry>();
+const activeProbes = new Map<IInstanceEntry, {controller: AbortController; done: Promise<void>}>();
 const sessions = new Map<string, IChatSession>();
 const persistence = new AssistantChatPersistence({
     onError: (message, error) =>
@@ -336,10 +336,12 @@ function updateStatus(entry: IInstanceEntry, patch: Partial<IAssistantInstanceSt
  * stop first; only then do its turns end and release the document grant.
  */
 async function retireInstance(entry: IInstanceEntry) {
+    const probe = activeProbes.get(entry);
+    probe?.controller.abort();
     const affected = [...sessions.values()].filter((session) => session.instanceId === entry.config.id);
     await Promise.all([
         entry.codex?.shutdown().catch(() => undefined),
-        entry.probe?.catch(() => undefined),
+        probe?.done,
         ...affected.map(async (session) => {
             const claude = session.claude;
             const pi = session.pi;
@@ -411,7 +413,6 @@ async function syncInstancesNow() {
             config,
             status: initialStatus(config),
             reportedModels: [],
-            probe: null,
             codex: null,
             fingerprint,
         };
@@ -430,7 +431,7 @@ async function syncInstancesNow() {
     }
 }
 
-async function probeEntry(entry: IInstanceEntry) {
+async function probeEntry(entry: IInstanceEntry, signal: AbortSignal) {
     const startedAt = Date.now();
     const {config} = entry;
     if (!config.enabled) {
@@ -445,11 +446,17 @@ async function probeEntry(entry: IInstanceEntry) {
     try {
         context = await resolveAssistantLaunchContext(config.id, binaryResolvers);
     } catch (error) {
+        if (signal.aborted) {
+            return;
+        }
         updateStatus(entry, {
             state: 'error',
             message: createAssistantErrorEnvelope(error).message,
             checkedAt: nowIso(),
         });
+        return;
+    }
+    if (signal.aborted) {
         return;
     }
     updateStatus(entry, {
@@ -474,12 +481,14 @@ async function probeEntry(entry: IInstanceEntry) {
         return;
     }
     try {
-        const version = await identifyAssistantExecutable(config.driver, context.binaryPath, context.env);
+        const version = await identifyAssistantExecutable(config.driver, context.binaryPath, context.env, signal);
+        signal.throwIfAborted();
         if (!version) {
             throw new Error(te('dialogs.agentAssistant.invalidExecutable', {provider: ASSISTANT_DRIVER_LABELS[config.driver]}));
         }
         if (config.driver === 'codex' && entry.codex) {
             const result = await entry.codex.probe(undefined, Math.max(1, ASSISTANT_MODEL_PROBE_DEADLINE_MS - (Date.now() - startedAt)));
+            signal.throwIfAborted();
             entry.reportedModels = result.models;
             const mergedModels = mergeInstanceModels(result.models, entry.config.customModels);
             const authLabel = result.customEndpoint ? undefined : codexAuthLabel(result.account);
@@ -515,7 +524,9 @@ async function probeEntry(entry: IInstanceEntry) {
                 context,
                 await assistantCwd(),
                 Math.max(1, ASSISTANT_MODEL_PROBE_DEADLINE_MS - (Date.now() - startedAt)),
+                signal,
             );
+            signal.throwIfAborted();
             entry.reportedModels = result.models;
             const mergedModels = mergeInstanceModels(result.models, entry.config.customModels);
             const configuredBinary = entry.config.binaryPath?.trim() ? context.binaryPath : null;
@@ -543,13 +554,16 @@ async function probeEntry(entry: IInstanceEntry) {
             return;
         }
         const {discoverClaudeAssistantModels} = await import('@electron/features/agent/claudeAgentSdkAssistant');
+        const cwd = await assistantCwd();
+        signal.throwIfAborted();
         const result = await discoverClaudeAssistantModels(
-            await assistantCwd(),
+            cwd,
             context.binaryPath,
             context.env,
             context.claudeExtraArgs,
             Math.max(1, ASSISTANT_MODEL_PROBE_DEADLINE_MS - (Date.now() - startedAt)),
         );
+        signal.throwIfAborted();
         const customEndpoint = isCustomClaudeApiEndpoint(context.env.ANTHROPIC_BASE_URL);
         const auth = resolveClaudeProbeAuth(result.account, customEndpoint);
         const useCliGuidance = auth === 'unauthenticated';
@@ -584,6 +598,9 @@ async function probeEntry(entry: IInstanceEntry) {
             {trustedMessage: useCliGuidance},
         );
     } catch (error) {
+        if (signal.aborted) {
+            return;
+        }
         const message = createAssistantErrorEnvelope(error).message;
         const isClaudeUnauth = config.driver === 'claude' && isClaudeAuthErrorMessage(message);
         const isCustomClaudeEndpoint = config.driver === 'claude' && isCustomClaudeApiEndpoint(context.env.ANTHROPIC_BASE_URL);
@@ -605,22 +622,19 @@ async function probeEntry(entry: IInstanceEntry) {
 
 /** One probe per instance at a time; each publishes its own result. */
 function startProbe(entry: IInstanceEntry, force = false) {
-    if (entry.probe || (!force && entry.status.checkedAt !== null)) {
+    if (activeProbes.has(entry) || (!force && entry.status.checkedAt !== null)) {
         return;
     }
-    const probe = probeEntry(entry)
+    const controller = new AbortController();
+    const done = probeEntry(entry, controller.signal)
         .catch((error: unknown) =>
             logger.warn('Assistant instance probe failed', {
                 instanceId: entry.config.id,
                 error: sanitizeAssistantProviderText(getErrorMessage(error)),
             }),
         )
-        .finally(() => {
-            if (entry.probe === probe) {
-                entry.probe = null;
-            }
-        });
-    entry.probe = probe;
+        .finally(() => activeProbes.delete(entry));
+    activeProbes.set(entry, {controller, done});
 }
 
 // ---------------------------------------------------------------------------
@@ -1877,7 +1891,7 @@ async function sendAdmitted(request: IAssistantSendRequest, options: IAgentAssis
         return errorResult(await fallbackState(), te('dialogs.agentAssistant.instanceUnavailable'));
     }
     startProbe(entry, entry.status.models.length === 0);
-    await entry.probe;
+    await activeProbes.get(entry)?.done;
     if (instances.get(entry.config.id) !== entry || !entry.config.enabled) {
         return errorResult(await fallbackState(), te('dialogs.agentAssistant.instanceUnavailable'));
     }
@@ -2033,8 +2047,13 @@ export async function resetAgentAssistantChat(request: IAssistantChatRequest) {
 export async function shutdownAgentAssistant() {
     const retiring = [...instances.values()];
     instances.clear();
+    // A configuration sync may already be retiring an entry outside the instance map.
+    const probes = [...activeProbes.values()];
+    for (const probe of probes) {
+        probe.controller.abort();
+    }
     // Processes stop before any turn ends, because ending a turn releases the document grant.
-    await Promise.all(retiring.map((entry) => retireInstance(entry)));
+    await Promise.all([...retiring.map((entry) => retireInstance(entry)), ...probes.map((probe) => probe.done)]);
     clearAssistantMcpSessionScope();
     await shutdownEmbeddedMcpServer().catch(() => undefined);
 }

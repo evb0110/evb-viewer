@@ -87,8 +87,14 @@ export async function resolveInstalledAssistantExecutable(driver: TAssistantDriv
 }
 
 /** Version checks never retain stdout/stderr or expose a launcher's environment. */
-export function identifyAssistantExecutable(driver: TAssistantDriver, executable: string, env: NodeJS.ProcessEnv): Promise<string | null> {
+export function identifyAssistantExecutable(
+    driver: TAssistantDriver,
+    executable: string,
+    env: NodeJS.ProcessEnv,
+    signal: AbortSignal,
+): Promise<string | null> {
     return new Promise((resolveResult) => {
+        signal.throwIfAborted();
         const launch = resolveCodexProcessLaunch(executable, ['--version']);
         const childEnv = driver === 'pi' ? sanitizePiChildEnv(env) : env;
         const child = spawn(
@@ -108,12 +114,15 @@ export function identifyAssistantExecutable(driver: TAssistantDriver, executable
             }
             settled = true;
             clearTimeout(timer);
+            signal.removeEventListener('abort', abort);
             await terminateDetachedChildProcess(child, 1_000).catch(() => false);
             resolveResult(version);
         };
-        const timer = setTimeout(() => {
+        const abort = () => {
             void finish(null);
-        }, VERSION_TIMEOUT_MS);
+        };
+        const timer = setTimeout(abort, VERSION_TIMEOUT_MS);
+        signal.addEventListener('abort', abort, {once: true});
         const collect = (chunk: Buffer) => {
             output = `${output}${chunk.toString()}`.slice(0, VERSION_OUTPUT_LIMIT);
         };
