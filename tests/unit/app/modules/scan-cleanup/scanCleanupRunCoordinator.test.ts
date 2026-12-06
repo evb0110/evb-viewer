@@ -482,7 +482,7 @@ describe('scan cleanup run coordinator', () => {
         pendingStart.resolve({...startResult('single-flight-job', '/managed/single-flight.pdf')});
         await expect(first).resolves.toEqual(await second);
         expect(capability.value!.start).toHaveBeenCalledOnce();
-    }, 30_000);
+    });
 
     it('surfaces the durable output journal after a persisted job is gone', async () => {
         const storage = new Map<string, string>();

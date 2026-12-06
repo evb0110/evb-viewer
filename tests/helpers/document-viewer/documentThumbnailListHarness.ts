@@ -16,7 +16,7 @@ import {requireDocumentRef} from '@contracts/documentRef';
 /** `defer` holds the render open until the scenario fails it by hand. */
 type TDocumentThumbnailRenderBehavior = 'defer' | 'fail' | 'succeed';
 
-export interface IDocumentThumbnailSourceHarness {
+interface IDocumentThumbnailSourceHarness {
     /** Per-page render outcome; absent pages succeed. */
     behaviors: Map<number, TDocumentThumbnailRenderBehavior>;
     /** Rejects the open `defer` render for a page and lets the rail settle. */
@@ -38,7 +38,7 @@ interface IDocumentThumbnailRenderRequestRecord {
     widthPx: number;
 }
 
-export interface IMountedDocumentThumbnailList {
+interface IMountedDocumentThumbnailList {
     host: HTMLElement;
     /** Pages the rail asked to navigate to, in order. */
     navigations: number[];
@@ -100,7 +100,7 @@ const DEFAULT_FRAME_WIDTH = 180;
  * are bucketed multiples of 32 — so a scenario can tell a rail that tracks the
  * width it requested from one that tracks the raster it got.
  */
-export const LEASED_THUMBNAIL_RASTER_WIDTH = 150;
+const LEASED_THUMBNAIL_RASTER_WIDTH = 150;
 
 /**
  * A rail that keeps re-demanding a page the scheduler already considers done
@@ -150,15 +150,6 @@ export function installDocumentThumbnailListEnvironment() {
         return track ? Number.parseFloat(track.style.height) + 16 : 0;
     });
     stubFrameGeometry(DEFAULT_FRAME_WIDTH);
-}
-
-/**
- * Widens the measured row frame so the next measurement lands in a different
- * raster bucket, which is how a real resize asks for a wider re-render of pages
- * that already committed a narrower one.
- */
-export function widenDocumentThumbnailFrames(width: number) {
-    stubFrameGeometry(width);
 }
 
 /** Unmounts every rail this harness mounted and undoes the installed globals. */
@@ -389,17 +380,6 @@ export async function scrollDocumentThumbnailRail(host: HTMLElement, scrollTop: 
     rail.scrollTop = scrollTop;
     rail.dispatchEvent(new Event('scroll'));
     await settleDocumentThumbnailList();
-}
-
-/** Scrolls to an offset and returns a page the rail actually rendered there. */
-export async function scrollToRenderedPage(harness: {renderCalls: number[]}, host: HTMLElement, scrollTop: number) {
-    const before = harness.renderCalls.length;
-    await scrollDocumentThumbnailRail(host, scrollTop);
-    const target = harness.renderCalls.slice(before).at(-1);
-    if (target === undefined) {
-        throw new Error(`the rail rendered nothing at offset ${String(scrollTop)}`);
-    }
-    return target;
 }
 
 export function documentThumbnailRow(host: HTMLElement, pageNumber: number) {

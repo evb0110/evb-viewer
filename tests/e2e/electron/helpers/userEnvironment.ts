@@ -16,7 +16,7 @@ import {resizeElectronWindowContentArea, type IElectronWindowSize} from '@script
 // a session that needs real high-DPI rendering starts with a native scale
 // instead of emulating one.
 
-export const E2E_CONTENT_SIZE: IElectronWindowSize = {
+const E2E_CONTENT_SIZE: IElectronWindowSize = {
     width: 900,
     height: 672,
 };

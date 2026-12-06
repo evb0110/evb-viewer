@@ -2,7 +2,7 @@ import type {IElectronAPI} from '@contracts/electronApi';
 import type {IDiagnosticsRendererCapability} from '@contracts/diagnostics/diagnosticsPreference';
 import {createPlatformApiFixture, type TDeepPartial, type TPlatformApiFixtureOverrides} from '@tests/helpers/createPlatformApiFixture';
 
-export type TElectronPlatformApiFixtureOverrides = TPlatformApiFixtureOverrides &
+type TElectronPlatformApiFixtureOverrides = TPlatformApiFixtureOverrides &
     Partial<Pick<IElectronAPI, 'startupHostEnvironment' | 'startupUiScalePreference'>> & {
         diagnostics?: TDeepPartial<IDiagnosticsRendererCapability>;
     };

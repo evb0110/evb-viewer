@@ -1,7 +1,6 @@
 import type {ConsoleMessage, Page} from 'puppeteer-core';
 import {getErrorMessage} from '@contracts/getErrorMessage';
 import {evaluateInPage} from '@tests/e2e/electron/helpers/pageRuntime';
-import {clickAsUser} from '@tests/e2e/electron/helpers/userInput';
 
 // What a user notices when something breaks: an error toast, a broken document
 // surface, or a renderer stack in the console. Unhandled rejections are the
@@ -12,7 +11,7 @@ interface IVisibleErrorSurface {
     text: string;
 }
 
-export interface IRendererErrorReport {
+interface IRendererErrorReport {
     consoleErrors: string[];
     pageErrors: string[];
     unhandledRejections: string[];
@@ -22,7 +21,7 @@ export interface IRendererErrorReport {
     visibleErrorSurfaces: IVisibleErrorSurface[];
 }
 
-export interface IRendererErrorObserver {
+interface IRendererErrorObserver {
     collect: () => Promise<IRendererErrorReport>;
     dispose: () => void;
 }
@@ -37,15 +36,6 @@ const ERROR_SURFACE_SELECTORS = [
 
 interface IUnhandledRejectionWindow extends Window {
     __evbUnhandledRejections?: string[];
-}
-
-export function isRendererErrorReportClean(report: IRendererErrorReport) {
-    return (
-        report.consoleErrors.length === 0 &&
-        report.pageErrors.length === 0 &&
-        report.unhandledRejections.length === 0 &&
-        report.visibleErrorSurfaces.length === 0
-    );
 }
 
 /**
@@ -101,7 +91,7 @@ export async function observeRendererErrors(page: Page): Promise<IRendererErrorO
     };
 }
 
-export interface IRuntimeErrorReportEntry {
+interface IRuntimeErrorReportEntry {
     detail: string;
     id: string;
     title: string;
@@ -121,26 +111,7 @@ export async function readRuntimeErrorReportDetails(page: Page): Promise<IRuntim
     );
 }
 
-/**
- * Dismisses every runtime error report the app is showing, the way a person
- * clears the card, and returns what was dismissed.
- */
-export async function dismissRuntimeErrorReports(page: Page) {
-    const dismissed = await readRuntimeErrorReportDetails(page);
-    if (dismissed.length === 0) {
-        return dismissed;
-    }
-    for (const button of await page.$$('.app-toast-failure [data-slot="close"]')) {
-        await clickAsUser(page, button).catch(() => undefined);
-    }
-    await page.waitForSelector('.app-toast-failure', {
-        hidden: true,
-        timeout: 5_000,
-    });
-    return dismissed;
-}
-
-export async function readVisibleErrorSurfaces(page: Page) {
+async function readVisibleErrorSurfaces(page: Page) {
     return evaluateInPage(
         page,
         (selectors: string[]) => {

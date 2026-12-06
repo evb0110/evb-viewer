@@ -5,17 +5,6 @@ import {annotationIdForSummary} from '@app/modules/pdf-viewer/engine/annotations
 import {BASE_ROOT_FONT_SIZE_PX} from '@app/utils/rootFontSize';
 import {requireEpochMs} from '@contracts/timestamps';
 
-/**
- * Mounts the shipped `PdfAnnotationCommentsList` so that both the DOM-only unit
- * spec and the Chromium layout spec observe the same real component output.
- * Nothing here restates the component's own markup: every row, wrapper and
- * inline style read back comes from the component's render.
- */
-
-// The first-class UI-scale presets from `useUiScale.ts` plus the clamped edge of
-// the Windows auto-compensation band.
-export const ANNOTATION_COMMENT_UI_SCALE_MATRIX = [0.85, 0.9, 1, 1.1, 1.25];
-
 export const ANNOTATION_COMMENT_FIXTURE_COUNT = 24;
 /** A sidebar the size the panel usually gets: about four rows tall. */
 const DEFAULT_CONTAINER_HEIGHT_PX = 420;
@@ -48,7 +37,7 @@ const ANNOTATION_COMMENT_FIXTURES = Array.from({length: ANNOTATION_COMMENT_FIXTU
  * stylesheets, so set the resulting root font size through the same inline-style
  * channel.
  */
-export function applyRootFontSizePx(rootFontSizePx: number) {
+function applyRootFontSizePx(rootFontSizePx: number) {
     document.documentElement.style.fontSize = `${rootFontSizePx}px`;
 }
 
@@ -63,7 +52,7 @@ export function unmountAnnotationCommentsLists() {
     document.documentElement.style.removeProperty('font-size');
 }
 
-export interface IMountAnnotationCommentsListOptions {
+interface IMountAnnotationCommentsListOptions {
     activeIndex?: number | null;
     comments?: readonly IAnnotationCommentSummary[];
     /**

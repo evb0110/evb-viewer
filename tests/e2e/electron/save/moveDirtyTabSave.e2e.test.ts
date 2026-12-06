@@ -213,5 +213,5 @@ describe('dirty tab transfer and annotation save', () => {
         expect(await readPdfTextAnnotationRecords(destinationPath)).toEqual(
             expect.arrayContaining([expect.objectContaining({contents: first}), expect.objectContaining({contents: second})]),
         );
-    }, 150_000);
+    });
 });

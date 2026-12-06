@@ -343,4 +343,4 @@ it('saves and reopens heavy freehand ink drawings past the 100,000-point mutatio
             force: true,
         });
     }
-}, 240_000);
+});

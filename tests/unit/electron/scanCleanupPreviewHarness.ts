@@ -41,7 +41,7 @@ export function pngWithDimensions(width: number, height: number) {
 
 // pdftoppm rasterizes the same pixels whichever container it is asked for, so
 // the fake renderers write one deterministic pattern in either format.
-export function rasterPixels(width: number, height: number) {
+function rasterPixels(width: number, height: number) {
     const pixels = Buffer.alloc(width * height * 3);
     for (let index = 0; index < width * height; index += 1) {
         pixels[index * 3] = index % 251;
@@ -100,7 +100,7 @@ export function sender(id = 1) {
     } satisfies IScanCleanupDetectionSubscriber;
 }
 
-export class LifecycleSender extends EventEmitter {
+class LifecycleSender extends EventEmitter {
     readonly id: number;
     destroyed = false;
     readonly isDestroyed = () => this.destroyed;
@@ -248,29 +248,15 @@ export const documentPrior = {
     agreementStrength: 0.8,
 };
 
-export function decodePpm(bytes: Buffer) {
-    const match = /^P6\s+(\d+)\s+(\d+)\s+(\d+)\s/.exec(bytes.subarray(0, 64).toString('ascii'));
-    if (!match) {
-        throw new Error('not a P6 raster');
-    }
-    const width = Number(match[1]);
-    const height = Number(match[2]);
-    return {
-        width,
-        height,
-        pixels: bytes.subarray(match[0].length, match[0].length + width * height * 3),
-    };
-}
-
 /** A fixture page array that the default bounded page-size store serves. */
-export type TScanCleanupPreviewFixtureDependencies = IScanCleanupPreviewDependencies & {
+type TScanCleanupPreviewFixtureDependencies = IScanCleanupPreviewDependencies & {
     getPageSizes?: (
         pdfPath: string,
         options: Parameters<IScanCleanupPreviewDependencies['getPageSizeStore']>[1],
     ) => Promise<IPdfPageSize[]>;
 };
 
-export type TScanCleanupPreviewDependenciesOverride = Partial<TScanCleanupPreviewFixtureDependencies> & {
+type TScanCleanupPreviewDependenciesOverride = Partial<TScanCleanupPreviewFixtureDependencies> & {
     fileSystem?: Partial<NonNullable<IScanCleanupPreviewDependencies['fileSystem']>>;
 };
 

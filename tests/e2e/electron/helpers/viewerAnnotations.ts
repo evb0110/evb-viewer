@@ -96,7 +96,7 @@ export async function setAnnotationColor(page: Page, colorHex: string) {
  * control outside the visible part of its scroll container is reached with a
  * real wheel over that container, so one a user cannot scroll to still fails.
  */
-export async function revealAnnotationControl(page: Page, selector: string) {
+async function revealAnnotationControl(page: Page, selector: string) {
     return revealForPointer(page, selector);
 }
 
@@ -253,7 +253,7 @@ export async function createTextMarkupWithPointer(
     );
 }
 
-export interface IEvbTextMarkupVisualSnapshot {
+interface IEvbTextMarkupVisualSnapshot {
     pageNumber: number | null;
     subtype: string | null;
     rects: Array<{
@@ -685,7 +685,7 @@ async function collectStickyNoteDebugState(page: Page) {
     };
 }
 
-export interface IAnnotationOwnershipDebugState {
+interface IAnnotationOwnershipDebugState {
     annotationDirtyEntityCount: number;
     canonicalEntities: Array<{
         id: string;

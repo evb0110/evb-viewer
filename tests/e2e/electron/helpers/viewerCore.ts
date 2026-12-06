@@ -15,9 +15,7 @@ import {
     waitForAutomationEvent,
 } from '@tests/e2e/electron/helpers/workspaceExpose';
 import {readToolbarPageIndicator, waitForToolbarPageIndicator} from '@tests/e2e/electron/helpers/toolbarPageIndicator';
-import {startTrustedWheelFling} from '@tests/e2e/electron/helpers/startTrustedWheelFling';
 import {clickAsUser, clickFoundAsUser} from '@tests/e2e/electron/helpers/userInput';
-import {readViewportPageObservation, waitForViewportQuiet} from '@tests/e2e/electron/helpers/viewportPageObservation';
 import {runWithElectronE2EDeadline, type IElectronE2EDeadlineOptions} from '@tests/e2e/electron/helpers/electronE2ESessionFailure';
 
 const TOOLBAR_ACTION_ICON_HINTS: Record<string, string[]> = {
@@ -32,31 +30,6 @@ const TOOLBAR_ACTION_ICON_HINTS: Record<string, string[]> = {
     // well as the idle label so a new document can still enter the workspace.
     'Scan cleanup': ['.scan-cleanup-trigger-wrap svg', '.overflow-menu-scan-cleanup-icon'],
 };
-
-/** Smallest wheel step a converging search may use, in CSS pixels. */
-const MIN_WHEEL_STEP_PX = 40;
-const WHEEL_STEP_DURATION_MS = 120;
-/** Trackpad cadence, matching the shared trusted-wheel driver's default. */
-const WHEEL_EVENT_INTERVAL_MS = 16;
-
-async function readActiveViewportCentre(page: Page) {
-    const centre = await evaluateInPage(page, () => {
-        const host = document.querySelector<HTMLElement>('.editor-pane.is-active .workspace-host[data-workspace-active="true"]');
-        const viewport = host?.querySelector<HTMLElement>('[data-document-viewer-chassis-viewport], #pdf-viewer') ?? null;
-        if (!viewport) {
-            return null;
-        }
-        const rect = viewport.getBoundingClientRect();
-        return {
-            x: Math.round(rect.left + rect.width / 2),
-            y: Math.round(rect.top + rect.height / 2),
-        };
-    });
-    if (!centre) {
-        throw new Error('The active document viewport rectangle was not found');
-    }
-    return centre;
-}
 
 interface IAutomationFileOpenGrantApi {
     __allowRendererFileOpenForAutomation?: (value: string) => Promise<boolean>;
@@ -149,46 +122,6 @@ async function waitForRendererBindings(page: Page, timeoutMs = DEFAULT_TIMEOUT_M
         ? `openFileDirect=${lastState.openFileDirect}, electronAPI=${lastState.electronAPI}, nuxtRootChildren=${lastState.nuxtRootChildren}, url=${lastState.url}`
         : 'renderer state unavailable';
     throw new Error(`Renderer bindings did not become ready within ${timeoutMs}ms (${detail})`);
-}
-
-// The held opening page shell, and a drawn page, as rects in the window.
-export function readHeldShell(session: IElectronE2ESession) {
-    return evaluateInPage(session.page, () => {
-        const shell = document.querySelector<HTMLElement>('.editor-pane.is-active [data-document-opening-shell-id]');
-        const rect = shell?.getBoundingClientRect();
-        return shell && rect
-            ? {
-                  page: Number(shell.dataset.pageNumber),
-                  top: rect.top,
-                  left: rect.left,
-                  width: rect.width,
-                  height: rect.height,
-              }
-            : null;
-    });
-}
-
-export function readDrawnPage(session: IElectronE2ESession, pageNumber: number) {
-    return evaluateInPage(
-        session.page,
-        (page: number) => {
-            const rect = document
-                .querySelector<HTMLElement>(
-                    `.editor-pane.is-active .workspace-host[data-workspace-active="true"] #pdf-viewer .page_container[data-page="${page}"]`,
-                )
-                ?.getBoundingClientRect();
-            return rect
-                ? {
-                      page,
-                      top: rect.top,
-                      left: rect.left,
-                      width: rect.width,
-                      height: rect.height,
-                  }
-                : null;
-        },
-        pageNumber,
-    );
 }
 
 export async function waitForActiveDocumentSource(page: Page, path: string, timeoutMs = DEFAULT_TIMEOUT_MS) {
@@ -1194,69 +1127,6 @@ export async function setupScrollToPage(page: Page, pageNumber: number) {
     }
 }
 
-export interface IScrollToPageWithWheelOptions {
-    /** Upper bound on gestures, so a viewer that stops scrolling fails fast. */
-    maxGestures?: number;
-    /** Largest step, as a fraction of the viewport height. */
-    maxStepRatio?: number;
-}
-
-/**
- * Reaches a page the way a person does: trusted wheel gestures over the middle
- * of the viewer, until the page the window shows is the requested one. The
- * step halves whenever the direction reverses, so it converges instead of
- * oscillating around the target. Practical for nearby pages; a jump across a
- * long document is setup, not a gesture, and belongs to `setupScrollToPage`.
- */
-export async function scrollToPageWithWheel(page: Page, pageNumber: number, options: IScrollToPageWithWheelOptions = {}) {
-    await waitForActiveWorkspaceHost(page);
-    const maxGestures = options.maxGestures ?? 60;
-    const maxStepRatio = options.maxStepRatio ?? 0.8;
-    let observation = await readViewportPageObservation(page);
-    let stepPx = Math.max(MIN_WHEEL_STEP_PX, Math.round(observation.viewportHeight * maxStepRatio));
-    let previousDirection = 0;
-
-    for (let gesture = 0; gesture < maxGestures; gesture += 1) {
-        if (observation.viewportPage === pageNumber) {
-            return observation;
-        }
-        const direction = observation.viewportPage === null || observation.viewportPage < pageNumber ? 1 : -1;
-        if (previousDirection !== 0 && direction !== previousDirection) {
-            stepPx = Math.max(MIN_WHEEL_STEP_PX, Math.round(stepPx / 2));
-        }
-        previousDirection = direction;
-
-        const centre = await readActiveViewportCentre(page);
-        // The burst delivers its step over several events at the trackpad's
-        // cadence, so the whole gesture moves about `stepPx`, not that much per
-        // event.
-        const eventDeltaY = direction * Math.max(1, Math.round(stepPx / Math.ceil(WHEEL_STEP_DURATION_MS / WHEEL_EVENT_INTERVAL_MS)));
-        const run = await startTrustedWheelFling(page, {
-            x: centre.x,
-            y: centre.y,
-            initialDeltaY: eventDeltaY,
-            finalDeltaY: eventDeltaY,
-            durationMs: WHEEL_STEP_DURATION_MS,
-            intervalMs: WHEEL_EVENT_INTERVAL_MS,
-        });
-        await run.finished;
-        await waitForViewportQuiet(page);
-
-        const next = await readViewportPageObservation(page);
-        if (next.scrollTop === observation.scrollTop && next.viewportPage === observation.viewportPage) {
-            throw new Error(
-                `Wheel input stopped moving the viewer at page ${String(next.viewportPage)} ` + `while reaching page ${String(pageNumber)}`,
-            );
-        }
-        observation = next;
-    }
-
-    throw new Error(
-        `Wheel input did not reach page ${String(pageNumber)} in ${String(maxGestures)} gestures; ` +
-            `the window shows page ${String(observation.viewportPage)}`,
-    );
-}
-
 export async function goToPageViaToolbar(page: Page, pageNumber: number) {
     const deadline = Date.now() + DEFAULT_TIMEOUT_MS;
     let lastFailure = 'toolbar page control never became clickable';
@@ -1364,7 +1234,7 @@ export async function saveViaWindowHandle(page: Page, timeoutMs = DEFAULT_TIMEOU
  * Saves through the enabled visible toolbar control and requires the product's
  * save-committed event. There is deliberately no workspace-command fallback.
  */
-export interface ISaveViaVisibleToolbarOptions {
+interface ISaveViaVisibleToolbarOptions {
     signal?: AbortSignal;
 }
 
@@ -1447,7 +1317,7 @@ export async function saveViaVisibleToolbar(
     throw new Error('Visible Save button did not become enabled');
 }
 
-export interface ISaveViaVisibleToolbarDeadlineOptions extends IElectronE2EDeadlineOptions {
+interface ISaveViaVisibleToolbarDeadlineOptions extends IElectronE2EDeadlineOptions {
     label?: string;
 }
 

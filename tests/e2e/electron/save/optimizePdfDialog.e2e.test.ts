@@ -290,89 +290,85 @@ describe('Optimize PDF stages a smaller copy and saves it from Save Copy…', ()
     // that compact copy Lossless finds nothing more: the notice says so and its
     // one-click action switches to High quality and runs it. Neither run writes
     // anything before Save Copy…, and the compact copy is never replaced.
-    it(
-        'saves a lossless copy of the searchable CCITT scan, then explains why its compact copy cannot shrink further',
-        async () => {
-            const {page, inputPath, outputPath} = await openFixture(SCAN_FIXTURE);
-            const original = readFileSync(inputPath);
-            const pdftotext = resolveExternalPdfOracle('pdftotext');
-            const {stdout: text} = await execFileAsync(pdftotext, [inputPath, '-']);
-            for (const number of [1, 2, 3]) {
-                expect(text).toContain(`Synthetic searchable scan page ${number}`);
-            }
-            const initialStatus = await readStatusSize(page);
-            expectDisplayedBytes(initialStatus, original.length);
-            const sourceImages = await listImages(inputPath);
-            expect(sourceImages.map((image) => image.encoding)).toEqual(['ccitt', 'ccitt', 'ccitt']);
+    it('saves a lossless copy of the searchable CCITT scan, then explains why its compact copy cannot shrink further', async () => {
+        const {page, inputPath, outputPath} = await openFixture(SCAN_FIXTURE);
+        const original = readFileSync(inputPath);
+        const pdftotext = resolveExternalPdfOracle('pdftotext');
+        const {stdout: text} = await execFileAsync(pdftotext, [inputPath, '-']);
+        for (const number of [1, 2, 3]) {
+            expect(text).toContain(`Synthetic searchable scan page ${number}`);
+        }
+        const initialStatus = await readStatusSize(page);
+        expectDisplayedBytes(initialStatus, original.length);
+        const sourceImages = await listImages(inputPath);
+        expect(sourceImages.map((image) => image.encoding)).toEqual(['ccitt', 'ccitt', 'ccitt']);
 
-            await openOptimizeDialog(page);
-            const composition = await page.$eval(inDialog('optimize-pdf-composition'), (element) => element.textContent ?? '');
-            expect(composition, 'desktop inspection reads the 1-bit scan').toContain('3 1-bit');
-            expect(composition).toContain('~400 DPI');
-            expect(await readSelectedPreset(page), 'Optimize starts lossless').toBe('Lossless');
-            expect(await runOptimizeAsUser(page)).toBe('ready');
-            expect(existsSync(outputPath), 'Optimize writes nothing before Save Copy…').toBe(false);
-            const readySizes = await readReadySizes(page);
-            expect(readySizes).toMatch(/\d+% smaller/u);
-            expectDisplayedBytes(readySizes.split('→')[0]!, original.length);
-            expect(await page.$eval(inDialog('optimize-pdf-diagnostics'), (element) => element.textContent ?? '')).toContain(
-                '3 images optimized losslessly',
-            );
-            await saveCopyAsUser(page);
-            expect(await page.$eval('.app-toast', (element) => element.textContent ?? '')).toContain('Optimized PDF saved');
-            expect(existsSync(outputPath), 'the Lossless copy is written').toBe(true);
-            const compact = readFileSync(outputPath);
-            expect(compact.length).toBeLessThan(original.length);
-            expectDisplayedBytes(readySizes.split('→')[1]!, compact.length);
-            const {stdout: compactText} = await execFileAsync(pdftotext, [outputPath, '-']);
-            for (const number of [1, 2, 3]) {
-                expect(compactText).toContain(`Synthetic searchable scan page ${number}`);
-            }
-            // Lossless keeps every scan at its own pixel size and resolution.
-            expect((await listImages(outputPath)).map(({width, height, bpc, xPpi}) => ({width, height, bpc, xPpi}))).toEqual(
-                sourceImages.map(({width, height, bpc, xPpi}) => ({width, height, bpc, xPpi})),
-            );
-            await waitForActiveDocumentSource(page, outputPath, TIMEOUT_MS);
-            await waitForViewerInteractive(page, TIMEOUT_MS);
-            expect(readFileSync(inputPath)).toEqual(original);
+        await openOptimizeDialog(page);
+        const composition = await page.$eval(inDialog('optimize-pdf-composition'), (element) => element.textContent ?? '');
+        expect(composition, 'desktop inspection reads the 1-bit scan').toContain('3 1-bit');
+        expect(composition).toContain('~400 DPI');
+        expect(await readSelectedPreset(page), 'Optimize starts lossless').toBe('Lossless');
+        expect(await runOptimizeAsUser(page)).toBe('ready');
+        expect(existsSync(outputPath), 'Optimize writes nothing before Save Copy…').toBe(false);
+        const readySizes = await readReadySizes(page);
+        expect(readySizes).toMatch(/\d+% smaller/u);
+        expectDisplayedBytes(readySizes.split('→')[0]!, original.length);
+        expect(await page.$eval(inDialog('optimize-pdf-diagnostics'), (element) => element.textContent ?? '')).toContain(
+            '3 images optimized losslessly',
+        );
+        await saveCopyAsUser(page);
+        expect(await page.$eval('.app-toast', (element) => element.textContent ?? '')).toContain('Optimized PDF saved');
+        expect(existsSync(outputPath), 'the Lossless copy is written').toBe(true);
+        const compact = readFileSync(outputPath);
+        expect(compact.length).toBeLessThan(original.length);
+        expectDisplayedBytes(readySizes.split('→')[1]!, compact.length);
+        const {stdout: compactText} = await execFileAsync(pdftotext, [outputPath, '-']);
+        for (const number of [1, 2, 3]) {
+            expect(compactText).toContain(`Synthetic searchable scan page ${number}`);
+        }
+        // Lossless keeps every scan at its own pixel size and resolution.
+        expect((await listImages(outputPath)).map(({width, height, bpc, xPpi}) => ({width, height, bpc, xPpi}))).toEqual(
+            sourceImages.map(({width, height, bpc, xPpi}) => ({width, height, bpc, xPpi})),
+        );
+        await waitForActiveDocumentSource(page, outputPath, TIMEOUT_MS);
+        await waitForViewerInteractive(page, TIMEOUT_MS);
+        expect(readFileSync(inputPath)).toEqual(original);
 
-            // The compact copy has nothing more to give losslessly.
-            await openOptimizeDialog(page);
-            expect(await readSelectedPreset(page)).toBe('Lossless');
-            expect(await runOptimizeAsUser(page)).toBe('notice');
-            const losslessNotice = await readNotice(page);
-            expect(losslessNotice).toContain('No smaller copy with these settings');
-            expect(losslessNotice).toContain('Lossless optimization found nothing to remove. Compressing images can shrink this file.');
-            expect(await page.$eval(inDialog('optimize-pdf-notice-action'), (element) => element.textContent?.trim())).toBe(
-                'Try High quality (300 DPI)',
-            );
-            expect(readFileSync(outputPath), 'a run with no smaller copy writes nothing').toEqual(compact);
+        // The compact copy has nothing more to give losslessly.
+        await openOptimizeDialog(page);
+        expect(await readSelectedPreset(page)).toBe('Lossless');
+        expect(await runOptimizeAsUser(page)).toBe('notice');
+        const losslessNotice = await readNotice(page);
+        expect(losslessNotice).toContain('No smaller copy with these settings');
+        expect(losslessNotice).toContain('Lossless optimization found nothing to remove. Compressing images can shrink this file.');
+        expect(await page.$eval(inDialog('optimize-pdf-notice-action'), (element) => element.textContent?.trim())).toBe(
+            'Try High quality (300 DPI)',
+        );
+        expect(readFileSync(outputPath), 'a run with no smaller copy writes nothing').toEqual(compact);
 
-            // One click switches to High quality and runs it.
-            await clickDialogButtonAsUser(page, 'optimize-pdf-notice-action', 'Try High quality (300 DPI)');
-            expect(await waitForOptimizeOutcome(page)).toBe('notice');
-            expect(await readSelectedPreset(page)).toBe('High quality');
-            const highQualityNotice = await readNotice(page);
-            expect(highQualityNotice).toContain('No smaller copy with these settings');
-            expect(highQualityNotice).toContain('This PDF is already as compact as these settings can make it.');
-            expect(await page.$eval(inDialog('optimize-pdf-notice-action'), (element) => element.textContent?.trim())).toBe(
-                'Customize settings',
-            );
-            await page.screenshot({path: join(scratch!, 'compact-notice.png')});
-            expect(readFileSync(outputPath)).toEqual(compact);
+        // One click switches to High quality and runs it.
+        await clickDialogButtonAsUser(page, 'optimize-pdf-notice-action', 'Try High quality (300 DPI)');
+        expect(await waitForOptimizeOutcome(page)).toBe('notice');
+        expect(await readSelectedPreset(page)).toBe('High quality');
+        const highQualityNotice = await readNotice(page);
+        expect(highQualityNotice).toContain('No smaller copy with these settings');
+        expect(highQualityNotice).toContain('This PDF is already as compact as these settings can make it.');
+        expect(await page.$eval(inDialog('optimize-pdf-notice-action'), (element) => element.textContent?.trim())).toBe(
+            'Customize settings',
+        );
+        await page.screenshot({path: join(scratch!, 'compact-notice.png')});
+        expect(readFileSync(outputPath)).toEqual(compact);
 
-            // Black and white does re-encode these pages: it stages a Ready copy
-            // without touching the open compact copy until Save Copy….
-            await choosePresetAsUser(page, 'Black and white scan');
-            expect(await runOptimizeAsUser(page)).toBe('ready');
-            expect(readFileSync(outputPath), 'Optimize opens no Save dialog and writes nothing').toEqual(compact);
-            // Closing the dialog discards the staged copy; nothing was saved.
-            await page.keyboard.press('Escape');
-            await page.waitForSelector(inDialog('optimize-pdf-dialog'), {hidden: true});
-            await waitForActiveDocumentSource(page, outputPath);
-            expect(readFileSync(outputPath)).toEqual(compact);
-            expect(readFileSync(inputPath)).toEqual(original);
-        },
-        TIMEOUT_MS * 3,
-    );
+        // Black and white does re-encode these pages: it stages a Ready copy
+        // without touching the open compact copy until Save Copy….
+        await choosePresetAsUser(page, 'Black and white scan');
+        expect(await runOptimizeAsUser(page)).toBe('ready');
+        expect(readFileSync(outputPath), 'Optimize opens no Save dialog and writes nothing').toEqual(compact);
+        // Closing the dialog discards the staged copy; nothing was saved.
+        await page.keyboard.press('Escape');
+        await page.waitForSelector(inDialog('optimize-pdf-dialog'), {hidden: true});
+        await waitForActiveDocumentSource(page, outputPath);
+        expect(readFileSync(outputPath)).toEqual(compact);
+        expect(readFileSync(inputPath)).toEqual(original);
+    });
 });

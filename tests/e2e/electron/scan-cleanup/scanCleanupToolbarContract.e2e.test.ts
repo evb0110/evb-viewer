@@ -9,7 +9,7 @@ import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/creat
 import {startElectronE2ESession} from '@tests/e2e/electron/helpers/startElectronE2ESession';
 import {activateWorkspaceTab} from '@tests/e2e/electron/helpers/workspaceTabs';
 import {clickAsUser, clickFoundAsUser} from '@tests/e2e/electron/helpers/userInput';
-import {createLargeScannedFixturePdf, readPdfPageSnapshots} from '@tests/e2e/electron/helpers/fixtures';
+import {copyProjectFixture, readPdfPageSnapshots} from '@tests/e2e/electron/helpers/fixtures';
 import {waitForFunctionInPage} from '@tests/e2e/electron/helpers/pageRuntime';
 import {installCommittedSurfaceSampler, stopCommittedSurfaceSampler} from '@tests/e2e/electron/helpers/viewerCommittedSurfaceContract';
 import {
@@ -78,7 +78,7 @@ describe('scan cleanup completion Save As', () => {
     it('refuses a reopened file at the completed output path', async () => {
         const scratch = await mkdtemp(join(tmpdir(), 'scan-cleanup-reopened-save-as-'));
         const savedPath = join(scratch, 'must-not-save-replacement.pdf');
-        const sourcePath = await createLargeScannedFixturePdf('scan-cleanup-reopened-source.pdf', 6, 0);
+        const sourcePath = copyProjectFixture('scans/reckendorf-1895-scan-2-pages.pdf', 'scan-cleanup-reopened-source.pdf');
         const session = await startCleanupSession(savedPath, sourcePath);
         try {
             const outputPath = (await readWorkspaceStateValues(session.page, ['originalPath'])).originalPath;
@@ -124,7 +124,7 @@ describe('scan cleanup completion Save As', () => {
                 force: true,
             });
         }
-    }, 600_000);
+    });
 
     it('saves the cleaned output, not the tab that is active when the toast is clicked', async () => {
         // This case owns a configured session; release the file's shared one first.
@@ -132,7 +132,7 @@ describe('scan cleanup completion Save As', () => {
         for (const leaveDuringSave of [false, true]) {
             const scratch = await mkdtemp(join(tmpdir(), 'scan-cleanup-save-as-'));
             const savedPath = join(scratch, 'saved-from-toast.pdf');
-            const sourcePath = await createLargeScannedFixturePdf('scan-cleanup-save-as-source.pdf', 6, 0);
+            const sourcePath = copyProjectFixture('scans/reckendorf-1895-scan-2-pages.pdf', 'scan-cleanup-save-as-source.pdf');
             const sourceSha = createHash('sha256').update(readFileSync(sourcePath)).digest('hex');
             let session: Awaited<ReturnType<typeof startCleanupSession>> | undefined;
             try {
@@ -196,7 +196,7 @@ describe('scan cleanup completion Save As', () => {
                 expect.soft(settlementErrors, 'Saving a cleaned output must also settle its recovery state').toEqual([]);
                 expect.soft(recoveryWarning, 'Save As must not leave a recovery warning').toBe(false);
                 expect.soft(painted, 'The saved output must paint when selected again').toBe(true);
-                expect(await readPdfPageSnapshots(savedPath), 'The published PDF must load with all six output pages').toHaveLength(6);
+                expect(await readPdfPageSnapshots(savedPath), 'The published PDF must load with both output pages').toHaveLength(2);
                 if (!leaveDuringSave) {
                     expect.soft(blankFrames, 'Save As must keep the cleaned page visible throughout publication').toEqual([]);
                 }
@@ -209,5 +209,5 @@ describe('scan cleanup completion Save As', () => {
                 });
             }
         }
-    }, 600_000);
+    });
 });

@@ -340,7 +340,7 @@ it('materializes edits, deletion and a moved saved note before deleting an earli
             force: true,
         });
     }
-}, 120_000);
+});
 
 it('recovers object damage for Delete with one Undo, Redo and a saved surviving page', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'damaged-delete-'));

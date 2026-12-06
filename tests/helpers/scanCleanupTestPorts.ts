@@ -2,7 +2,7 @@ import {writeFile} from 'node:fs/promises';
 import type {TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
 import type {IScanCleanupRunPageOpsOptions, TScanCleanupRunPageOps, TScanCleanupRunQpdf} from '@evb/scan-cleanup/core/types';
 
-export const MINIMAL_PDF = '%PDF-1.7\n%%EOF\n';
+const MINIMAL_PDF = '%PDF-1.7\n%%EOF\n';
 
 /** A PageOps test double over the request union, so `request.kind` narrows inside it. */
 export type TPageOpsTestDouble = (
@@ -17,7 +17,7 @@ export function pageOpsPort(double: TPageOpsTestDouble) {
 }
 
 /** The visibility report of source pages that carry no text. */
-export function textFreeVisibilityReport(pages: readonly number[]) {
+function textFreeVisibilityReport(pages: readonly number[]) {
     return {
         format: 'evb-pdf-ocr-text-visibility' as const,
         schemaVersion: 4 as const,

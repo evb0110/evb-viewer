@@ -203,5 +203,5 @@ describe('browser document lifecycle UI', () => {
         } finally {
             await page.context().close();
         }
-    }, 120_000);
+    });
 });

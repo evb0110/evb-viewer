@@ -579,7 +579,7 @@ describe('Electron E2E - OCR journey', () => {
             expect(page.text.toLocaleLowerCase()).toContain(SEARCHED_WORD);
         }
         await sessionFixture.resetForE2E();
-    }, 420_000);
+    });
 
     // Accepted bookmark and page-label edits are renderer state until Save. An
     // OCR run replaces the working copy, so these edits must travel with the
@@ -618,7 +618,7 @@ describe('Electron E2E - OCR journey', () => {
         await copyFile(sourcePath, join(evidence, 'saved.pdf'));
         await page.screenshot({path: join(evidence, 'reopened.png')});
         console.info(`OCR metadata evidence: ${evidence}`);
-    }, 420_000);
+    });
 
     it('selects OCR text on its scanned ink and saves the text layer', async () => {
         const session = await sessionFixture.resetForE2E();
@@ -642,7 +642,7 @@ describe('Electron E2E - OCR journey', () => {
 
         await saveViaVisibleToolbar(page, 90_000, sourcePath);
         expect((await extractTextWithPdfjs(sourcePath))[0]?.text).toContain(SEARCHED_WORD);
-    }, 300_000);
+    });
 
     it('retains untouched remote, launch and named outline intent through OCR and Save', async () => {
         const {page} = await sessionFixture.resetForE2E();
@@ -751,7 +751,7 @@ describe('Electron E2E - OCR journey', () => {
         await mkdir(evidence, {recursive: true});
         await copyFile(sourcePath, join(evidence, 'saved.pdf'));
         await page.screenshot({path: join(evidence, 'reopened.png')});
-    }, 420_000);
+    });
 
     it('review-b6zk preserves a label accepted during background OCR', async () => {
         const session = await sessionFixture.resetForE2E();
@@ -842,7 +842,7 @@ describe('Electron E2E - OCR journey', () => {
         );
         expect(displayed, 'OCR must retain an edit accepted while it was recognizing pages').toBe('Late-1');
         expect(labels?.[0]).toBe('Late-1');
-    }, 420_000);
+    });
 
     it('review-b6yh preserves accepted metadata after OCR Save Undo Save', async () => {
         const session = await sessionFixture.resetForE2E();
@@ -902,7 +902,7 @@ describe('Electron E2E - OCR journey', () => {
         await copyFile(sourcePath, join(evidence, 'saved.pdf'));
         expect(saved.pageLabels?.[0], 'Save after Undo OCR must persist the retained accepted label').toBe(`${ACCEPTED_LABEL_PREFIX}1`);
         expect(outlines.map((item) => item.title)).toEqual([ACCEPTED_BOOKMARK]);
-    }, 420_000);
+    });
 
     // #928 F1: the pages OCR may replace are the pages whose existing text is
     // only hidden, read the way a PDF reader paints them.
@@ -959,7 +959,7 @@ describe('Electron E2E - OCR journey', () => {
             repairedScanWord: 1,
             repairedScanStaleWord: 0,
         });
-    }, 300_000);
+    });
 
     it('recognizes scanned pages that carry a painted page number or sparse vector overlay without duplicating painted text', async () => {
         const session = await sessionFixture.restart({
@@ -1126,7 +1126,7 @@ describe('Electron E2E - OCR journey', () => {
         await clickVisibleButton(page, '#editor-global-toolbar-host', 'OCR');
         await page.waitForSelector('xpath///*[@role="dialog"]//button[normalize-space()="Start OCR" and not(@disabled)]', {visible: true});
         expect(await page.$eval('[role="dialog"]', (dialog) => dialog.textContent ?? '')).not.toContain('OCR complete');
-    }, 300_000);
+    });
 
     it('supports 4-language Primary-aware selection, promotion, diacritic-insensitive search, text layer and DOCX export', async () => {
         const scratch = await mkdtemp(join(tmpdir(), 'ocr-multilingual-ux-'));

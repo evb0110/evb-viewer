@@ -28,7 +28,7 @@ describe('Electron E2E - page number editor caret', () => {
         await goToPageLabelViaToolbar(page, 'iv');
         await waitForToolbarCurrentPage(page, 14);
         expect(await page.$eval('.page_container[data-page="14"]', (node) => node.textContent ?? '')).toContain('Page 14 sample text');
-    }, 90_000);
+    });
 });
 
 /** Types a displayed page label into the toolbar page editor, as a person does. */

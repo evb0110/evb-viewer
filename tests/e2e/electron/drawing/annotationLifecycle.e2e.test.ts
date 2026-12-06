@@ -1776,7 +1776,7 @@ Worker.prototype.emit = function(event, ...args) {
             }
             await waitForPdfAnnotationSubtypeCount(sample.path, sample.subtype, 1);
         }
-    }, 360_000);
+    });
 
     it('supports keyboard editing for every canonical kind and atomic mixed selection history', async () => {
         const session = sessionFixture.getSession();
@@ -2097,7 +2097,7 @@ Worker.prototype.emit = function(event, ...args) {
                 top: mixedBefore.get(id)?.top ?? 0,
             })),
         );
-    }, 120_000);
+    });
 
     it('places a stamp through the editor layer and round-trips its edited geometry', async () => {
         const session = sessionFixture.getSession();
@@ -2303,7 +2303,7 @@ Worker.prototype.emit = function(event, ...args) {
                 clipboardLeaseId = null;
             }
         }
-    }, 120_000);
+    });
 
     it('creates and edits a text box through the active workspace pointer path', async () => {
         const session = sessionFixture.getSession();
@@ -2548,7 +2548,7 @@ Worker.prototype.emit = function(event, ...args) {
         // The native `/Text` writer expands the in-memory point marker to its
         // 20-point icon rectangle around the same centre.
         expectMarkerCentreClose(reopened.markerRect, moved.markerRect);
-    }, 90_000);
+    });
 
     it('persists a restored note after undo before saving a second note', async () => {
         const session = sessionFixture.getSession();
@@ -2608,7 +2608,7 @@ Worker.prototype.emit = function(event, ...args) {
                 .map((record) => record.contents)
                 .sort(),
         ).toEqual(['First note draft', 'Second note after undo']);
-    }, 120_000);
+    });
 
     it('keeps saved highlight create undo and redo coherent across intervening saves', async () => {
         const session = sessionFixture.getSession();
@@ -2648,7 +2648,7 @@ Worker.prototype.emit = function(event, ...args) {
             notes: 0,
             cards: 1,
         });
-    }, 120_000);
+    });
 
     it('restores a persisted highlight after saving its sidebar deletion and undoing', async () => {
         const session = sessionFixture.getSession();
@@ -2698,5 +2698,5 @@ Worker.prototype.emit = function(event, ...args) {
         await saveViaVisibleToolbar(reopenedPage, 30_000);
         await waitForPdfAnnotationSubtypeCount(reopenPath, 'Highlight', 1);
         await waitForActiveTabDirtyState(reopenedPage, false);
-    }, 120_000);
+    });
 });

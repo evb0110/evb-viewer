@@ -71,7 +71,7 @@ interface IElectronE2ESessionStopOptions {
     crashElectronBeforeStop?: boolean;
 }
 
-export function shouldPreserveE2EArtifacts(env: NodeJS.ProcessEnv = process.env) {
+function shouldPreserveE2EArtifacts(env: NodeJS.ProcessEnv = process.env) {
     const value = env[PRESERVE_E2E_ARTIFACTS_ENV]?.trim().toLowerCase();
     return value === '1' || value === 'true' || value === 'yes' || value === 'on';
 }

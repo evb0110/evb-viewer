@@ -231,7 +231,7 @@ describe('browser page-ops capability acceptance in Chromium', () => {
         } finally {
             await closeChromiumBrowser(browser);
         }
-    }, 120_000);
+    });
 });
 
 function runExternalPdfOracle(executable: string, args: string[]) {

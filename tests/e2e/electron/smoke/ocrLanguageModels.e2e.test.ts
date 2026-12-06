@@ -168,7 +168,7 @@ describe('OCR language models', () => {
             expect(renderedText).toContain(word);
             expect(savedText).toContain(word);
         }
-    }, 300_000);
+    });
 
     // Modern Greek reads with the Ancient Greek model its own config loads.
     it('reads modern Greek with the sub-language its model loads', async () => {
@@ -182,5 +182,5 @@ describe('OCR language models', () => {
             expect(text).toContain('περιγράφει');
             expect(text).not.toMatch(/περιφράφει|καὶ/u);
         }
-    }, 300_000);
+    });
 });

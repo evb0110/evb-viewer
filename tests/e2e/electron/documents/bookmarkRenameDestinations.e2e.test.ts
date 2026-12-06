@@ -27,90 +27,86 @@ import {readNativePdfCatalogPart, resolveNativePageOpsPath} from '@electron/feat
 describe('Electron E2E - bookmark destination round trip', () => {
     const sessions = createElectronE2ESessionFixture({sessionName: () => `e2e-bookmark-rename-${Date.now()}`});
 
-    it.each(['small'])(
-        'reads labels and named outline targets from a %s catalog',
-        async (size) => {
-            const fixture = await createOutlinePageLabelFixturePdf(`catalog-${size}-${Date.now()}.pdf`, []);
-            await writeOutlineFixture(fixture, (pdf, pages) => {
-                pdf.catalog.set(PDFName.of('Dests'), pdf.context.obj({'chapter-three': [pages[2]!.ref, PDFName.of('FitH'), null]}));
-                return [
-                    {
-                        Title: PDFString.of('First'),
-                        Dest: [pages[0]!.ref, PDFName.of('Fit')],
-                    },
-                    {
-                        Title: PDFString.of('Named chapter'),
-                        Dest: PDFString.of('chapter-three'),
-                    },
-                ];
-            });
-            const session = sessions.getSession();
-            const {page} = session;
-            const logPath = join(electronFileLogDir(session.name), 'app.ndjson');
-            const initialLog = (await readFile(logPath, 'utf8')).length;
-            await openPdfInApp(page, fixture);
-            await waitForPdfLoaded(page);
-            await expect.poll(async () => (await readToolbarPageIndicator(page)).primaryText, {timeout: 30_000}).toBe('front-i');
-            await openDocumentSidebarTab(page, 'Bookmarks');
-            await findBookmarkRow(page, 'First');
-            await activateBookmark(page, 'Named chapter');
-            await waitForToolbarCurrentPage(page, 3);
-            await expect.poll(async () => (await readToolbarPageIndicator(page)).primaryText).toBe('chapter-1');
-            expect(await page.$eval('.page_container[data-page="3"]', (node) => node.textContent)).toContain('Metadata matrix page 3');
-            await activateBookmark(page, 'First');
-            await waitForToolbarCurrentPage(page, 1);
-            await expect.poll(async () => (await readToolbarPageIndicator(page)).primaryText).toBe('front-i');
-            const log = (await readFile(logPath, 'utf8')).slice(initialLog);
-            expect(log).not.toContain('Large incremental PDF input requires');
-            expect(
-                log
-                    .split('\n')
-                    .filter(Boolean)
-                    .map((line) => JSON.parse(line))
-                    .filter(
-                        (entry) =>
-                            entry.msg === 'IPC handler rejected' &&
-                            (entry.data?.channel === 'pdf:pageLabels:read' || entry.data?.channel === 'page-ops:read-outline'),
-                    ),
-            ).toEqual([]);
-            const nativePath = resolveNativePageOpsPath();
-            if (!nativePath) {
-                throw new Error('Native catalog reader is unavailable');
-            }
-            const readPart = (part: 'bookmarks' | 'pageLabels') =>
-                readNativePdfCatalogPart(nativePath, fixture, part, {commandLabel: 'E2E catalog read'});
-            expect(await readPart('pageLabels')).toMatchObject([
+    it.each(['small'])('reads labels and named outline targets from a %s catalog', async (size) => {
+        const fixture = await createOutlinePageLabelFixturePdf(`catalog-${size}-${Date.now()}.pdf`, []);
+        await writeOutlineFixture(fixture, (pdf, pages) => {
+            pdf.catalog.set(PDFName.of('Dests'), pdf.context.obj({'chapter-three': [pages[2]!.ref, PDFName.of('FitH'), null]}));
+            return [
                 {
-                    pageIndex: 0,
-                    style: 'r',
-                    prefix: 'front-',
+                    Title: PDFString.of('First'),
+                    Dest: [pages[0]!.ref, PDFName.of('Fit')],
                 },
                 {
-                    pageIndex: 2,
-                    style: 'D',
-                    prefix: 'chapter-',
+                    Title: PDFString.of('Named chapter'),
+                    Dest: PDFString.of('chapter-three'),
                 },
-            ]);
-            expect(await readPart('bookmarks')).toMatchObject([
-                {
-                    title: 'First',
-                    pageIndex: 0,
-                },
-                {
-                    title: 'Named chapter',
-                    pageIndex: 2,
-                },
-            ]);
-            console.info(
-                'CATALOG_READ ' +
-                    JSON.stringify({
-                        size,
-                        indicator: await readToolbarPageIndicator(page),
-                    }),
-            );
-        },
-        180_000,
-    );
+            ];
+        });
+        const session = sessions.getSession();
+        const {page} = session;
+        const logPath = join(electronFileLogDir(session.name), 'app.ndjson');
+        const initialLog = (await readFile(logPath, 'utf8')).length;
+        await openPdfInApp(page, fixture);
+        await waitForPdfLoaded(page);
+        await expect.poll(async () => (await readToolbarPageIndicator(page)).primaryText, {timeout: 30_000}).toBe('front-i');
+        await openDocumentSidebarTab(page, 'Bookmarks');
+        await findBookmarkRow(page, 'First');
+        await activateBookmark(page, 'Named chapter');
+        await waitForToolbarCurrentPage(page, 3);
+        await expect.poll(async () => (await readToolbarPageIndicator(page)).primaryText).toBe('chapter-1');
+        expect(await page.$eval('.page_container[data-page="3"]', (node) => node.textContent)).toContain('Metadata matrix page 3');
+        await activateBookmark(page, 'First');
+        await waitForToolbarCurrentPage(page, 1);
+        await expect.poll(async () => (await readToolbarPageIndicator(page)).primaryText).toBe('front-i');
+        const log = (await readFile(logPath, 'utf8')).slice(initialLog);
+        expect(log).not.toContain('Large incremental PDF input requires');
+        expect(
+            log
+                .split('\n')
+                .filter(Boolean)
+                .map((line) => JSON.parse(line))
+                .filter(
+                    (entry) =>
+                        entry.msg === 'IPC handler rejected' &&
+                        (entry.data?.channel === 'pdf:pageLabels:read' || entry.data?.channel === 'page-ops:read-outline'),
+                ),
+        ).toEqual([]);
+        const nativePath = resolveNativePageOpsPath();
+        if (!nativePath) {
+            throw new Error('Native catalog reader is unavailable');
+        }
+        const readPart = (part: 'bookmarks' | 'pageLabels') =>
+            readNativePdfCatalogPart(nativePath, fixture, part, {commandLabel: 'E2E catalog read'});
+        expect(await readPart('pageLabels')).toMatchObject([
+            {
+                pageIndex: 0,
+                style: 'r',
+                prefix: 'front-',
+            },
+            {
+                pageIndex: 2,
+                style: 'D',
+                prefix: 'chapter-',
+            },
+        ]);
+        expect(await readPart('bookmarks')).toMatchObject([
+            {
+                title: 'First',
+                pageIndex: 0,
+            },
+            {
+                title: 'Named chapter',
+                pageIndex: 2,
+            },
+        ]);
+        console.info(
+            'CATALOG_READ ' +
+                JSON.stringify({
+                    size,
+                    indicator: await readToolbarPageIndicator(page),
+                }),
+        );
+    });
 
     it('saves a rotated-page bookmark in displayed crop coordinates and reopens at its top', async () => {
         const fixture = await createOutlinePageLabelFixturePdf(`rotated-bookmark-${Date.now()}.pdf`, []);
@@ -149,7 +145,7 @@ describe('Electron E2E - bookmark destination round trip', () => {
         await activateBookmark(page, 'Rotated crop top');
         await waitForToolbarCurrentPage(page, 1);
         await waitForViewportQuiet(page);
-    }, 90_000);
+    });
 
     it('saves an explicit named replacement at its new page after an accepted page target', async () => {
         const fixture = await createOutlinePageLabelFixturePdf(`named-replacement-${Date.now()}.pdf`, [fixtureBookmark('Imported', 0)]);
@@ -200,7 +196,7 @@ describe('Electron E2E - bookmark destination round trip', () => {
         await waitForToolbarCurrentPage(page, 3);
         expect(await page.$eval('.page_container[data-page="3"]', (node) => node.textContent)).toContain('Metadata matrix page 3');
         await page.screenshot({path: join(evidence, 'reopened.png')});
-    }, 90_000);
+    });
 
     it('removes a deleted named target before the bookmark sidebar is opened', async () => {
         const fixture = await createOutlinePageLabelFixturePdf(`unresolved-named-target-${Date.now()}.pdf`, [
@@ -233,7 +229,7 @@ describe('Electron E2E - bookmark destination round trip', () => {
         const catalog = await readPdfMetadataWithQpdf(fixture);
         expect((await PDFDocument.load(await readFile(fixture))).getPageCount()).toBe(3);
         expect(catalog.outlines.map((item) => item.title)).not.toContain('Imported');
-    }, 90_000);
+    });
 
     it('keeps untouched remote, launch, URI and named targets when another bookmark is renamed', async () => {
         const fixture = await createOutlinePageLabelFixturePdf(`source-intent-${Date.now()}.pdf`, []);
@@ -328,7 +324,7 @@ describe('Electron E2E - bookmark destination round trip', () => {
         await activateBookmark(page, 'Named');
         await waitForToolbarCurrentPage(page, 3);
         await page.screenshot({path: join(evidence, 'reopened.png')});
-    }, 90_000);
+    });
 
     it('keeps imported destinations when one bookmark title is renamed and saved', async () => {
         const evidenceDirectory = await mkdtemp(join(tmpdir(), 'evb-e2e-bookmark-rename-'));
@@ -424,7 +420,7 @@ describe('Electron E2E - bookmark destination round trip', () => {
         expect(savedDestinations).toEqual([1, 3, 4]);
         expect(navigatedPages).toEqual([1, 3, 4]);
         expect(renderedText).toEqual([true, true, true]);
-    }, 90_000);
+    });
 });
 
 async function activateBookmark(page: Page, title: string) {

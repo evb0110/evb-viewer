@@ -213,5 +213,5 @@ describe('DOCX export of an OCR layer on a skewed two-column scan', () => {
                 ),
             ).toEqual([]);
         });
-    }, 420_000);
+    });
 });

@@ -216,7 +216,7 @@ describe('browser document lifecycle UI', () => {
             writeFileSync(resolve(evidenceDir, 'console.json'), JSON.stringify(problems, null, 2));
             await Promise.all(lifecycle.browser.contexts().map((context) => context.close()));
         }
-    }, 90_000);
+    });
 
     it('imports every note when the annotation parse output exceeds 16 MiB', async () => {
         // Desktop reads its parse output without a total byte limit, so the
@@ -301,5 +301,5 @@ describe('browser document lifecycle UI', () => {
         } finally {
             await Promise.all(lifecycle.browser.contexts().map((context) => context.close()));
         }
-    }, 240_000);
+    });
 });

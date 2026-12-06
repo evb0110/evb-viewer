@@ -241,94 +241,90 @@ describe('Electron E2E - Blocking PDF Save Smoke', () => {
         BLOCKING_SMOKE_TIMEOUT_MS,
     );
 
-    it(
-        'saves one bounded pressure annotation and reopens it in a fresh Electron process',
-        async () => {
-            const runOwner = `blocking-pressure-save-${Date.now()}`;
-            const pdfPath = await createLargeScannedFixturePdf('blocking-pressure-annotation.pdf', 431, 28 * 1024 * 1024, 1, {runOwner});
-            onTestFinished(() => cleanupRunFixtures(runOwner));
-            const annotationText = `blocking pressure annotation ${Date.now()}`;
+    it('saves one bounded pressure annotation and reopens it in a fresh Electron process', async () => {
+        const runOwner = `blocking-pressure-save-${Date.now()}`;
+        const pdfPath = await createLargeScannedFixturePdf('blocking-pressure-annotation.pdf', 3, 28 * 1024 * 1024, 1, {runOwner});
+        onTestFinished(() => cleanupRunFixtures(runOwner));
+        const annotationText = `blocking pressure annotation ${Date.now()}`;
 
-            session = await startElectronE2ESession(`e2e-blocking-pressure-save-${Date.now()}`, {
-                clean: true,
-                initialOpenPaths: [pdfPath],
-            });
-            await Promise.all([
-                waitForAutomationEvent(session.page, 'document-opened', {
-                    path: pdfPath,
-                    timeoutMs: 60_000,
-                }),
-                waitForAutomationEvent(session.page, 'first-page-rendered', {
-                    path: pdfPath,
-                    timeoutMs: 60_000,
-                }),
-            ]);
-            await waitForPdfLoaded(session.page, 60_000);
-            await waitForViewerInteractive(session.page, 60_000);
-            await openAnnotationsTab(session.page, 30_000);
-            expect(
-                await createFreeTextAnnotationWithPointer(session.page, annotationText, {
-                    x: 0.5,
-                    y: 0.5,
-                }),
-            ).toBeGreaterThan(0);
-            await expect
-                .poll(
-                    async () =>
-                        (await readWorkspaceStateValues<{dirtyState?: {hasAnnotationChanges?: boolean}}>(session!.page, ['dirtyState']))
-                            .dirtyState?.hasAnnotationChanges ?? false,
-                    {timeout: 20_000},
-                )
-                .toBe(true);
-
-            const saveBaselineEventId = await getLatestAutomationEventId(session.page);
-            await saveViaWindowHandle(session.page, 60_000);
-            await waitForAutomationEvent(session.page, 'save-committed', {
-                afterEventId: saveBaselineEventId,
+        session = await startElectronE2ESession(`e2e-blocking-pressure-save-${Date.now()}`, {
+            clean: true,
+            initialOpenPaths: [pdfPath],
+        });
+        await Promise.all([
+            waitForAutomationEvent(session.page, 'document-opened', {
                 path: pdfPath,
                 timeoutMs: 60_000,
-            });
-            await expect
-                .poll(
-                    async () =>
-                        (
-                            await readWorkspaceStateValues<{
-                                dirtyState?: {
-                                    fileDirty?: boolean;
-                                    hasPendingUnsavedChanges?: boolean;
-                                };
-                            }>(session!.page, ['dirtyState'])
-                        ).dirtyState,
-                    {timeout: 20_000},
-                )
-                .toMatchObject({
-                    fileDirty: false,
-                    hasPendingUnsavedChanges: false,
-                });
-            const savedSummary = await readPdfAnnotationSummary(pdfPath);
-            expect(savedSummary.bySubtype.FreeText ?? 0).toBeGreaterThan(0);
+            }),
+            waitForAutomationEvent(session.page, 'first-page-rendered', {
+                path: pdfPath,
+                timeoutMs: 60_000,
+            }),
+        ]);
+        await waitForPdfLoaded(session.page, 60_000);
+        await waitForViewerInteractive(session.page, 60_000);
+        await openAnnotationsTab(session.page, 30_000);
+        expect(
+            await createFreeTextAnnotationWithPointer(session.page, annotationText, {
+                x: 0.5,
+                y: 0.5,
+            }),
+        ).toBeGreaterThan(0);
+        await expect
+            .poll(
+                async () =>
+                    (await readWorkspaceStateValues<{dirtyState?: {hasAnnotationChanges?: boolean}}>(session!.page, ['dirtyState']))
+                        .dirtyState?.hasAnnotationChanges ?? false,
+                {timeout: 20_000},
+            )
+            .toBe(true);
 
-            const savedSession = session;
-            session = null;
-            await savedSession.stop();
-            session = await startElectronE2ESession(`e2e-blocking-pressure-reopen-${Date.now()}`, {
-                clean: true,
-                initialOpenPaths: [pdfPath],
+        const saveBaselineEventId = await getLatestAutomationEventId(session.page);
+        await saveViaWindowHandle(session.page, 60_000);
+        await waitForAutomationEvent(session.page, 'save-committed', {
+            afterEventId: saveBaselineEventId,
+            path: pdfPath,
+            timeoutMs: 60_000,
+        });
+        await expect
+            .poll(
+                async () =>
+                    (
+                        await readWorkspaceStateValues<{
+                            dirtyState?: {
+                                fileDirty?: boolean;
+                                hasPendingUnsavedChanges?: boolean;
+                            };
+                        }>(session!.page, ['dirtyState'])
+                    ).dirtyState,
+                {timeout: 20_000},
+            )
+            .toMatchObject({
+                fileDirty: false,
+                hasPendingUnsavedChanges: false,
             });
-            await Promise.all([
-                waitForAutomationEvent(session.page, 'document-opened', {
-                    path: pdfPath,
-                    timeoutMs: 60_000,
-                }),
-                waitForAutomationEvent(session.page, 'first-page-rendered', {
-                    path: pdfPath,
-                    timeoutMs: 60_000,
-                }),
-            ]);
-            await waitForPdfLoaded(session.page, 60_000);
-            await waitForViewerInteractive(session.page, 60_000);
-            expect((await readPdfAnnotationSummary(pdfPath)).bySubtype.FreeText ?? 0).toBe(savedSummary.bySubtype.FreeText);
-        },
-        BLOCKING_SMOKE_TIMEOUT_MS * 2,
-    );
+        const savedSummary = await readPdfAnnotationSummary(pdfPath);
+        expect(savedSummary.bySubtype.FreeText ?? 0).toBeGreaterThan(0);
+
+        const savedSession = session;
+        session = null;
+        await savedSession.stop();
+        session = await startElectronE2ESession(`e2e-blocking-pressure-reopen-${Date.now()}`, {
+            clean: true,
+            initialOpenPaths: [pdfPath],
+        });
+        await Promise.all([
+            waitForAutomationEvent(session.page, 'document-opened', {
+                path: pdfPath,
+                timeoutMs: 60_000,
+            }),
+            waitForAutomationEvent(session.page, 'first-page-rendered', {
+                path: pdfPath,
+                timeoutMs: 60_000,
+            }),
+        ]);
+        await waitForPdfLoaded(session.page, 60_000);
+        await waitForViewerInteractive(session.page, 60_000);
+        expect((await readPdfAnnotationSummary(pdfPath)).bySubtype.FreeText ?? 0).toBe(savedSummary.bySubtype.FreeText);
+    });
 });

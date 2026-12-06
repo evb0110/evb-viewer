@@ -130,7 +130,7 @@ describe('browser document lifecycle UI', () => {
         } finally {
             await Promise.all(lifecycle.browser.contexts().map((context) => context.close()));
         }
-    }, 90_000);
+    });
 
     // T3 and T4: one file opened in two windows is two documents. The first Save writes the file; the
     // second finds it changed since its window opened it, is refused, and offers Save As.
@@ -207,5 +207,5 @@ describe('browser document lifecycle UI', () => {
         } finally {
             await context.close();
         }
-    }, 120_000);
+    });
 });

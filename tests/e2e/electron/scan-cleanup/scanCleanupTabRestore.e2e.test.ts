@@ -1,6 +1,6 @@
 import {describe, expect, it} from 'vitest';
 import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
-import {createLargeScannedFixturePdf} from '@tests/e2e/electron/helpers/fixtures';
+import {copyProjectFixture} from '@tests/e2e/electron/helpers/fixtures';
 import {clickVisibleToolbarButton, openPdfInApp, waitForPdfLoaded, waitForViewerInteractive} from '@tests/e2e/electron/helpers/viewerCore';
 import {clickAsUser} from '@tests/e2e/electron/helpers/userInput';
 
@@ -9,7 +9,7 @@ const fixture = createElectronE2ESessionFixture({sessionName: () => `e2e-scan-cl
 describe('scan cleanup tab restore', () => {
     it('keeps page 2 rotation and its customized dot after Done and reopen', async () => {
         const {page} = fixture.getSession();
-        const source = await createLargeScannedFixturePdf('cleanup-done-page-overrides.pdf', 2, 0);
+        const source = copyProjectFixture('scans/reckendorf-1895-scan-2-pages.pdf', 'cleanup-done-page-overrides.pdf');
         await openPdfInApp(page, source);
         await waitForPdfLoaded(page);
         await clickVisibleToolbarButton(page, 'Scan cleanup');
@@ -61,5 +61,5 @@ describe('scan cleanup tab restore', () => {
             customized: true,
             otherPageCustomized: false,
         });
-    }, 180_000);
+    });
 });

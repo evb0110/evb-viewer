@@ -253,6 +253,6 @@ describe.skipIf(scanCleanupBinary === null)(
             expect(remaining.filter((name) => !name.includes('.part.')).length).toBeLessThanOrEqual(admission.windowPages);
             // No private render scratch outlives the run.
             expect(remaining.filter((name) => name.includes('.part.'))).toEqual([]);
-        }, 300_000);
+        });
     },
 );

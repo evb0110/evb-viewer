@@ -217,7 +217,7 @@ describe('Electron E2E - Inactive PDF Tabs', () => {
         expect(after.page, detail).toBe(before.page);
         expect(Math.abs(after.offsetPx - before.offsetPx), detail).toBeLessThanOrEqual(1);
         expect(Math.abs(after.offsetXPx - before.offsetXPx), detail).toBeLessThanOrEqual(1);
-    }, 120_000);
+    });
 
     it('keeps dry runs and metadata previews from selecting another tab', async () => {
         let session = sessionFixture.getSession();

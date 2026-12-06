@@ -13,7 +13,7 @@ import type {IDocumentSearchSession} from '@app/modules/document-viewer/search/d
  * the sidebar on screen and takes it back off again.
  */
 
-export interface IMountedDocumentSidebarHost {
+interface IMountedDocumentSidebarHost {
     host: HTMLElement;
     unmount: () => void;
 }

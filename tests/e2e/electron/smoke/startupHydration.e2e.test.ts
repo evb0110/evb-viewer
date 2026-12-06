@@ -142,5 +142,5 @@ describe.skipIf(process.platform === 'win32')('Electron E2E - literal POSIX quot
                 force: true,
             });
         }
-    }, 120_000);
+    });
 });

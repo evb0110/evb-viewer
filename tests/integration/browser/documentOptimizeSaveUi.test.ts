@@ -161,5 +161,5 @@ describe('browser document lifecycle UI', () => {
         } finally {
             await Promise.all(lifecycle.browser.contexts().map((context) => context.close()));
         }
-    }, 120_000);
+    });
 });

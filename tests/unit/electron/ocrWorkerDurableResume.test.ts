@@ -156,7 +156,7 @@ describe('real OCR worker durable page checkpoints', () => {
         const {calls} = resumed;
         expect(calls).not.toContain(1);
         expect(calls, JSON.stringify({result: resumedResult.result})).toEqual(expect.arrayContaining([2, 3]));
-    }, 90_000);
+    });
 
     it('streams searchable-PDF instructions page by page and removes temp artifacts on abort', async () => {
         const {mkdtemp} = await import('node:fs/promises');

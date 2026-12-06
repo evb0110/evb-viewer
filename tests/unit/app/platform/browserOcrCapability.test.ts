@@ -53,7 +53,7 @@ function layerWord(bytes: Uint8Array) {
     return decodeOcrStructuredPageLayer(bytes)!.blocks[0]!.lines[0]!.words[0]!.text;
 }
 
-describe('browser OCR capability', {timeout: 20_000}, () => {
+describe('browser OCR capability', () => {
     beforeAll(async () => {
         // The first import transforms the whole browser platform, which takes
         // seconds on a loaded machine. Pay that once here so the wiring budget

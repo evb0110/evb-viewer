@@ -94,7 +94,7 @@ describe('browser document lifecycle UI', () => {
         } finally {
             await Promise.all(lifecycle.browser.contexts().map((context) => context.close()));
         }
-    }, 120_000);
+    });
 });
 
 // Browser OCR end to end: the pinned English model downloads from GitHub, the
@@ -181,4 +181,4 @@ it('recognizes a scanned page with browser OCR so search finds its words', async
     } finally {
         await Promise.all(lifecycle.browser.contexts().map((context) => context.close()));
     }
-}, 240_000);
+});

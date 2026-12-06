@@ -252,7 +252,7 @@ describe('recent history and retained PDF tabs', () => {
             currentPage: 27,
             renderedPage27: true,
         });
-    }, 180_000);
+    });
 
     it('keeps an Aggressive cold tab resumable after Clear History', async () => {
         const result = await runResumeAfterClearingHistory();
@@ -260,5 +260,5 @@ describe('recent history and retained PDF tabs', () => {
         expect(result.renderedPages).toBeGreaterThan(0);
         expect(result.text).toContain('E2E Multi Page Fixture 1/12');
         expect(result.activeTabLabel).toContain(result.expectedTabLabel);
-    }, 120_000);
+    });
 });

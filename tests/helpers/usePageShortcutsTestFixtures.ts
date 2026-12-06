@@ -58,7 +58,6 @@ export function createPageShortcutDeps() {
 }
 
 let capturedOnEventFired: ((event: KeyboardEvent) => void) | undefined;
-let capturedPointerDown: ((event: PointerEvent) => void) | undefined;
 let capturedKeyDown: ((event: KeyboardEvent) => void) | undefined;
 let capturedPaste: ((event: ClipboardEvent) => void) | undefined;
 
@@ -67,9 +66,6 @@ export function resetPageShortcutsTest() {
     vi.clearAllMocks();
     const windowMock = {
         addEventListener: vi.fn((event: string, listener: EventListener, options?: boolean | AddEventListenerOptions) => {
-            if (event === 'pointerdown') {
-                capturedPointerDown = listener as (event: PointerEvent) => void;
-            }
             if (event === 'keydown') {
                 const isCapture = typeof options === 'boolean' ? options : Boolean(options?.capture);
                 if (isCapture) {
@@ -86,7 +82,6 @@ export function resetPageShortcutsTest() {
     };
     vi.stubGlobal('window', windowMock);
     capturedOnEventFired = undefined;
-    capturedPointerDown = undefined;
     capturedKeyDown = undefined;
     capturedPaste = undefined;
     pageShortcutsMocks.isBrowserPlatformActive.mockReturnValue(false);
@@ -106,17 +101,12 @@ export function resetPageShortcutsTest() {
 export function restorePageShortcutsTest() {
     vi.unstubAllGlobals();
     capturedOnEventFired = undefined;
-    capturedPointerDown = undefined;
     capturedKeyDown = undefined;
     capturedPaste = undefined;
 }
 
 export function getCapturedOnEventFired() {
     return capturedOnEventFired;
-}
-
-export function getCapturedPointerDown() {
-    return capturedPointerDown;
 }
 
 export function getCapturedKeyDown() {

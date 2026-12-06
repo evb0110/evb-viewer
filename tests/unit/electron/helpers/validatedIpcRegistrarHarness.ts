@@ -9,9 +9,9 @@ import {
     type IValidatedIpcMainRegistrar,
 } from '@electron/platform-ipc/validatedIpcRegistrar';
 
-export type TCapturedIpcHandler = (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown;
+type TCapturedIpcHandler = (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown;
 
-export interface IValidatedRegistrarCase {
+interface IValidatedRegistrarCase {
     channel: string;
     validArgs: unknown[];
 }

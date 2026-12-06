@@ -8,7 +8,7 @@ import {evaluateInPage, waitForFunctionInPage} from '@tests/e2e/electron/helpers
 
 export type {IWorkspaceExpose};
 
-export interface IFindWorkspaceExposeOptions {
+interface IFindWorkspaceExposeOptions {
     includeAllElements?: boolean;
     minVisibleSize?: number;
     preferActiveHost?: boolean;
@@ -17,7 +17,7 @@ export interface IFindWorkspaceExposeOptions {
     requireVisible?: boolean;
 }
 
-export interface IWorkspaceToolbarSnapshotRequirements {
+interface IWorkspaceToolbarSnapshotRequirements {
     continuousScroll?: boolean;
     currentPage?: number;
     effectiveZoom?: number;
@@ -29,11 +29,11 @@ export interface IWorkspaceToolbarSnapshotRequirements {
     zoomMode?: IWorkspaceToolbarSnapshot['zoomMode'];
 }
 
-export interface IWaitForWorkspaceToolbarSnapshotOptions extends IFindWorkspaceExposeOptions {
+interface IWaitForWorkspaceToolbarSnapshotOptions extends IFindWorkspaceExposeOptions {
     timeoutMs?: number;
 }
 
-export interface IWorkspaceCommandResult<TResult = unknown> {
+interface IWorkspaceCommandResult<TResult = unknown> {
     called: boolean;
     value: TResult | null;
 }

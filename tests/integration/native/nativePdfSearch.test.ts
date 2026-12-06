@@ -427,7 +427,7 @@ describe('native PDF search integration', () => {
         } finally {
             worker.mockRestore();
         }
-    }, 20_000);
+    });
 
     it('reads bounded OCR visibility windows through a single-open WASM session matching one-shot inspection', async () => {
         const pdfPath = resolve('tests/fixtures/electron/semtext/search.pdf');

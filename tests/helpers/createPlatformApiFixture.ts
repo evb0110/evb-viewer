@@ -15,7 +15,7 @@ export type TDeepPartial<T> = {
 
 export type TPlatformApiFixtureOverrides = TDeepPartial<IPlatformApi>;
 
-export interface ICreatePlatformApiFixtureOptions<TOverrides extends TPlatformApiFixtureOverrides = TPlatformApiFixtureOverrides> {
+interface ICreatePlatformApiFixtureOptions<TOverrides extends TPlatformApiFixtureOverrides = TPlatformApiFixtureOverrides> {
     backend: TPlatformBackend;
     overrides?: TOverrides;
 }

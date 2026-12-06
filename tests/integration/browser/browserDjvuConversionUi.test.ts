@@ -135,7 +135,7 @@ describe('browser document lifecycle UI', () => {
         } finally {
             await context.close();
         }
-    }, 180_000);
+    });
 
     it('prints nonadjacent DjVu pages from a large OPFS revision and drains a canceled range', async () => {
         const dir = await mkdtemp(join(tmpdir(), 'djvu-print-'));

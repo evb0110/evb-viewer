@@ -205,5 +205,5 @@ describe('browser compact DjVu saved scan pixels', () => {
         } finally {
             await closeChromiumBrowser(browser);
         }
-    }, 120_000);
+    });
 });

@@ -193,7 +193,7 @@ describe.skipIf(process.platform !== 'win32')('Windows atomic PDF replacement', 
             });
         }
         await expect(readFile(destinationPath)).resolves.toEqual(Buffer.from(oldBytes));
-    }, 60_000);
+    });
 
     it('keeps complete bytes when the production commit process dies before publication', async () => {
         const root = await mkdtemp(join(runtimeRoot, 'evb-windows-atomic-process-kill-'));
@@ -236,6 +236,6 @@ describe.skipIf(process.platform !== 'win32')('Windows atomic PDF replacement', 
         expect(restartResult, restartResult.error).toMatchObject({ok: true});
         await expect(readFile(destinationPath)).resolves.toEqual(Buffer.from(newBytes));
         await expect(readPdfText(destinationPath)).resolves.toBe(1);
-    }, 90_000);
+    });
 
 });

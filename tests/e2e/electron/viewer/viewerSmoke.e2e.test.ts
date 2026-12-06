@@ -19,6 +19,7 @@ import {
     readPdfTextAnnotationRecords,
     resolveDjvuFixturePath,
     selectFixtureDescribe,
+    copyProjectFixture,
 } from '@tests/e2e/electron/helpers/fixtures';
 import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
 import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
@@ -416,7 +417,7 @@ describe('Electron E2E - Viewer Smoke', () => {
             height: 900,
             width: 1_440,
         });
-        const fixturePath = await createLargeScannedFixturePdf(`viewer-scan-cleanup-workspace-${Date.now()}.pdf`, 2, 0);
+        const fixturePath = copyProjectFixture('scans/reckendorf-1895-scan-2-pages.pdf', `viewer-scan-cleanup-workspace-${Date.now()}.pdf`);
         await openPdfInApp(session.page, fixturePath, VIEWER_SMOKE_OPEN_TIMEOUT_MS);
         await waitForPdfLoaded(session.page, VIEWER_SMOKE_OPEN_TIMEOUT_MS);
 

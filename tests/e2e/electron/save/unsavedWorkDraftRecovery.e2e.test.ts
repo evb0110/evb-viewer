@@ -341,4 +341,4 @@ it('saves unsaved notes whose pending Save plan is past 4 MiB', async () => {
         await session.stop();
         rmSync(sourcePath, {force: true});
     }
-}, 240_000);
+});

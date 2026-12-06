@@ -77,7 +77,7 @@ describe('browser document lifecycle UI', () => {
         } finally {
             await Promise.all(lifecycle.browser.contexts().map((context) => context.close()));
         }
-    }, 90_000);
+    });
 
     // R4: with "Reopen documents where I left off" off, a document opened in
     // the tab that closing the last tab leaves starts at page 1 with the
@@ -243,7 +243,6 @@ describe('browser document lifecycle UI', () => {
                 await context.close();
             }
         },
-        120_000,
     );
 });
 
@@ -362,5 +361,4 @@ it.each(['context-lost-while-hidden', 'silent-eviction-on-resume'] as const)(
             await context.close();
         }
     },
-    120_000,
 );

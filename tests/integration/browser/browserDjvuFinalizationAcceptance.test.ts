@@ -235,7 +235,7 @@ describe('browser DjVu finalization acceptance in Chromium', () => {
         } finally {
             await closeChromiumBrowser(browser);
         }
-    }, 120_000);
+    });
 
     it('preserves direct JPEG bytes and rendered pixels with worker canvas', async () => {
         const browser = await connectOrLaunchChromium();

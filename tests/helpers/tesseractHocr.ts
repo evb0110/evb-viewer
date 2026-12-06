@@ -1,20 +1,20 @@
 type TBox = readonly [left: number, top: number, right: number, bottom: number];
 
-export interface ITesseractHocrWord {
+interface ITesseractHocrWord {
     text: string;
     box: TBox;
     /** Raw attributes Tesseract adds to a word, such as ` dir='rtl'` or ` lang='eng'`. */
     attributes?: string;
 }
 
-export interface ITesseractHocrLine {
+interface ITesseractHocrLine {
     box: TBox;
     /** The line's geometry after its box, such as `baseline 0.012 -11` or `textangle 90`. */
     geometry?: string;
     words: readonly ITesseractHocrWord[];
 }
 
-export interface ITesseractHocrBlock {
+interface ITesseractHocrBlock {
     /** The paragraph's `dir` and `lang`. */
     direction?: 'ltr' | 'rtl';
     lang?: string;

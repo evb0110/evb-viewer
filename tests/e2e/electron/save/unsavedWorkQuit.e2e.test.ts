@@ -231,7 +231,7 @@ describe.runIf(process.platform === 'linux' || process.platform === 'darwin')('C
                 .filter((record) => record.subtype === '/FreeText')
                 .map((record) => record.contents),
         ).toEqual([marker]);
-    }, 150_000);
+    });
 
     it('closes only the active tab and keeps the window', async () => {
         const fixturePath = resolve(process.cwd(), 'tests/fixtures/electron/generated-text.pdf');
@@ -295,5 +295,5 @@ describe.runIf(process.platform === 'linux' || process.platform === 'darwin')('C
         ]);
         expect(outcome).toBe('one tab closed');
         expect((await readTabs()).map((tab) => tab.label)).toEqual(before.map((tab) => tab.label).filter((label) => label !== activeLabel));
-    }, 150_000);
+    });
 });

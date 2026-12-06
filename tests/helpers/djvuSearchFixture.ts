@@ -3,9 +3,9 @@ import {resolve} from 'node:path';
 import type {TOcrIndexRotation} from '@contracts/ocrIndex';
 import type {TDjvuRotationDegrees} from '@djvu-core/djvuLibreTypes';
 
-export type TDjvuInfoOrientationFlag = 1 | 6 | 2 | 5;
+type TDjvuInfoOrientationFlag = 1 | 6 | 2 | 5;
 
-export interface IMeasuredSearchMarkerOrientation {
+interface IMeasuredSearchMarkerOrientation {
     infoFlag: TDjvuInfoOrientationFlag;
     djvuRotation: TDjvuRotationDegrees;
     overlayRotation: TOcrIndexRotation;

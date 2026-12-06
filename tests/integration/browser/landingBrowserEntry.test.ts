@@ -146,7 +146,7 @@ beforeAll(async () => {
         {timeout: 90_000},
     );
     browser = await connectOrLaunchChromium();
-}, 180_000);
+});
 
 afterAll(async () => {
     try {
@@ -165,88 +165,84 @@ afterAll(async () => {
 });
 
 // Exercise the local landing server and its redirect with trusted clicks.
-it.each(['evb-viewer.vercel.app', 'evb-viewer.com'])(
-    'keeps browser entry links on the matching host for %s',
-    async (hostname) => {
-        const context = await browser.newContext();
-        const page = await context.newPage();
-        let closing = false;
-        try {
-            // Context routes also intercept the popup's initial /app request.
-            await context.route(`https://${hostname}/**`, async (route) => {
-                if (route.request().headers()['sec-purpose'] === 'prefetch') {
-                    await route.abort().catch(() => {});
-                    return;
-                }
-                const url = new URL(route.request().url());
-                try {
-                    const response = await route.fetch({
-                        url: `${origin}${url.pathname}${url.search}`,
-                        headers: {
-                            ...route.request().headers(),
-                            host: hostname,
-                        },
-                        maxRedirects: 0,
-                    });
-                    await route.fulfill({response});
-                } catch (error) {
-                    if (
-                        !(closing || page.isClosed()) ||
-                        !(
-                            error instanceof Error &&
-                            /ECONNRESET|ERR_ABORTED|Target page, context or browser has been closed/u.test(error.message)
-                        )
-                    ) {
-                        throw error;
-                    }
-                }
-            });
-            for (const hostname of ['web.evb-viewer.com', 'evb-viewer-web.vercel.app']) {
-                await context.route(`https://${hostname}/**`, (route) =>
-                    route.fulfill({
-                        contentType: 'text/html',
-                        body: '<!doctype html><title>Navigation destination</title>',
-                    }),
-                );
+it.each(['evb-viewer.vercel.app', 'evb-viewer.com'])('keeps browser entry links on the matching host for %s', async (hostname) => {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    let closing = false;
+    try {
+        // Context routes also intercept the popup's initial /app request.
+        await context.route(`https://${hostname}/**`, async (route) => {
+            if (route.request().headers()['sec-purpose'] === 'prefetch') {
+                await route.abort().catch(() => {});
+                return;
             }
-            await page.route('**/api/releases/latest', (route) =>
+            const url = new URL(route.request().url());
+            try {
+                const response = await route.fetch({
+                    url: `${origin}${url.pathname}${url.search}`,
+                    headers: {
+                        ...route.request().headers(),
+                        host: hostname,
+                    },
+                    maxRedirects: 0,
+                });
+                await route.fulfill({response});
+            } catch (error) {
+                if (
+                    !(closing || page.isClosed()) ||
+                    !(
+                        error instanceof Error &&
+                        /ECONNRESET|ERR_ABORTED|Target page, context or browser has been closed/u.test(error.message)
+                    )
+                ) {
+                    throw error;
+                }
+            }
+        });
+        for (const hostname of ['web.evb-viewer.com', 'evb-viewer-web.vercel.app']) {
+            await context.route(`https://${hostname}/**`, (route) =>
                 route.fulfill({
-                    status: 503,
-                    contentType: 'application/json',
-                    body: '{"statusMessage":"Release lookup is outside this navigation test"}',
+                    contentType: 'text/html',
+                    body: '<!doctype html><title>Navigation destination</title>',
                 }),
             );
-            const expectedHost = hostname.endsWith('.vercel.app') ? 'evb-viewer-web.vercel.app' : 'web.evb-viewer.com';
-            for (const locale of ['', '/ru']) {
-                for (const path of ['', '/features', '/docs']) {
-                    const response = await page.goto(`https://${hostname}${locale}${path}`);
-                    expect(response?.status(), await page.locator('body').innerText()).toBe(200);
-                    const label = locale ? 'Использовать в браузере' : 'Use in browser';
-                    const link = page.getByRole('link', {
-                        name: label,
-                        exact: true,
-                    });
-                    await expect.poll(() => link.isVisible(), {message: await page.locator('body').innerText()}).toBe(true);
-                    const popupReady = context.waitForEvent('page');
-                    await link.click();
-                    const popup = await popupReady;
-                    try {
-                        await popup.waitForLoadState();
-                        expect(new URL(popup.url()).hostname, `${hostname}${locale}${path}`).toBe(expectedHost);
-                    } finally {
-                        await popup.close();
-                    }
+        }
+        await page.route('**/api/releases/latest', (route) =>
+            route.fulfill({
+                status: 503,
+                contentType: 'application/json',
+                body: '{"statusMessage":"Release lookup is outside this navigation test"}',
+            }),
+        );
+        const expectedHost = hostname.endsWith('.vercel.app') ? 'evb-viewer-web.vercel.app' : 'web.evb-viewer.com';
+        for (const locale of ['', '/ru']) {
+            for (const path of ['', '/features', '/docs']) {
+                const response = await page.goto(`https://${hostname}${locale}${path}`);
+                expect(response?.status(), await page.locator('body').innerText()).toBe(200);
+                const label = locale ? 'Использовать в браузере' : 'Use in browser';
+                const link = page.getByRole('link', {
+                    name: label,
+                    exact: true,
+                });
+                await expect.poll(() => link.isVisible(), {message: await page.locator('body').innerText()}).toBe(true);
+                const popupReady = context.waitForEvent('page');
+                await link.click();
+                const popup = await popupReady;
+                try {
+                    await popup.waitForLoadState();
+                    expect(new URL(popup.url()).hostname, `${hostname}${locale}${path}`).toBe(expectedHost);
+                } finally {
+                    await popup.close();
                 }
             }
-        } finally {
-            closing = true;
-            try {
-                await page.unrouteAll({behavior: 'wait'});
-                await context.unrouteAll({behavior: 'wait'});
-            } finally {
-                await context.close();
-            }
         }
-    },
-    120_000,
-);
+    } finally {
+        closing = true;
+        try {
+            await page.unrouteAll({behavior: 'wait'});
+            await context.unrouteAll({behavior: 'wait'});
+        } finally {
+            await context.close();
+        }
+    }
+});

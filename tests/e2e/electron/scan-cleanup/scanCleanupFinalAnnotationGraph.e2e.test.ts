@@ -149,5 +149,5 @@ describe('public catalog cleanup proof', () => {
         const normalize = (pages: string[]) => pages.map((text) => text.replace(/\s+/gu, ' ').trim());
         expect.soft(normalize(outputText)).toEqual(normalize(sourceText));
         expect.soft(matches.length, searchText).toBeGreaterThan(0);
-    }, 300000);
+    });
 });

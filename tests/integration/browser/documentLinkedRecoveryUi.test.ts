@@ -146,7 +146,7 @@ describe('browser document lifecycle UI', () => {
             );
             await context.close();
         }
-    }, 90_000);
+    });
 
     // T2: every admitted recovery names the document whose bytes it contains.
     it('A46 rejects a capture after the ordinary tab replaces its document', async () => {
@@ -312,5 +312,5 @@ describe('browser document lifecycle UI', () => {
             );
             await context.close();
         }
-    }, 90_000);
+    });
 });

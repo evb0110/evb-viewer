@@ -196,7 +196,7 @@ describe('scan cleanup of a born-digital spread export', () => {
         expect(completed?.results.map((result) => result.pagePlanEvidence?.automaticSplit?.xNormalized ?? null)).toEqual([null, 0.5, 0.5]);
 
         expect(await cleanUp(session, sourcePath)).toEqual(['TITLE PAGE', 'VERSO TWO', 'RECTO TWO', '', 'RECTO THREE']);
-    }, 300_000);
+    });
 
     it('names the source pages whose text a split could not keep', async () => {
         const {session, sourcePath} = await openSpreadExportInScanCleanup(false);
@@ -206,5 +206,5 @@ describe('scan cleanup of a born-digital spread export', () => {
         expect(await session.page.evaluate(() => document.body.innerText)).toContain(
             'Source text was omitted from outputs of 2 source page(s): 2, 3. Search and copy are unavailable on the affected output pages.',
         );
-    }, 300_000);
+    });
 });

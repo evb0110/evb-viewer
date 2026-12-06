@@ -191,7 +191,7 @@ describe('Electron E2E - Text Select over existing highlight', () => {
         expect(saved).toEqual(before);
         expect(dirtyAfterArrows, 'arrow keys cannot edit a foreign Locked highlight').toBe(false);
         expect(await page.$$(markup)).toHaveLength(0);
-    }, 90_000);
+    });
 
     it('copies Hello after a CDP word drag through stacked highlights', async () => {
         const {page} = sessions.getSession();
@@ -253,5 +253,5 @@ describe('Electron E2E - Text Select over existing highlight', () => {
         );
         expect(selected).toBe('Hello');
         expect(copied).toBe('Hello');
-    }, 90_000);
+    });
 });

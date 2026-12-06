@@ -59,5 +59,5 @@ describe('browser large image import', () => {
             }
             await page.context().close();
         }
-    }, 120000);
+    });
 });

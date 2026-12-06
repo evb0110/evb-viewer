@@ -211,5 +211,5 @@ describe.skipIf(process.platform === 'win32')('packaged automation runner lifecy
         for (const [name, contents] of Object.entries(evidence)) {
             expect(await readFile(join(artifactDirectory, name), 'utf8')).toBe(contents);
         }
-    }, 30_000);
+    });
 });

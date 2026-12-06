@@ -220,7 +220,7 @@ describe('browser document lifecycle UI', () => {
             writeFileSync(resolve(evidenceDir, 'observations.json'), JSON.stringify(observations, null, 2));
             await Promise.all(lifecycle.browser.contexts().map((context) => context.close()));
         }
-    }, 120_000);
+    });
 
     // T2/T3, issue #1027: accepted note text reaches recovery bytes, and its
     // icon reaches the printed canvas while the original remains unsaved.
@@ -378,5 +378,5 @@ describe('browser document lifecycle UI', () => {
         } finally {
             await Promise.all(lifecycle.browser.contexts().map((context) => context.close()));
         }
-    }, 90_000);
+    });
 });

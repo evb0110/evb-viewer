@@ -87,5 +87,5 @@ describe('Electron E2E - PDF Conformance', () => {
         } finally {
             observer.dispose();
         }
-    }, 150_000);
+    });
 });

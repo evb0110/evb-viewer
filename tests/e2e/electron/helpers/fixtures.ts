@@ -3,7 +3,6 @@ import {createHash, randomUUID} from 'node:crypto';
 import {copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {basename, dirname, join, resolve} from 'node:path';
-import {readFile} from 'node:fs/promises';
 import {deflateSync} from 'node:zlib';
 import {
     PDFArray,
@@ -34,7 +33,6 @@ import {getE2ERunId} from '@scripts/electron-run/electronRunRunId';
 import {getCurrentSessionName} from '@scripts/electron-run/electronRunSessionPaths';
 import {createPdfjsNodeDocumentOptions} from '@electron/features/search/pdfjsPageTexts';
 import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
-import type {TQpdfCommand} from '@pdf-core/qpdfCommands';
 import {MAX_EAGER_PDF_CONFORMANCE_BYTES} from '@app/modules/workspace-shell/composables/document-session/createDocumentConformance';
 import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
 import type {IPdfNativeMutationSet} from '@contracts/electronApiDocuments';
@@ -192,9 +190,6 @@ const ANNOTATION_LARGE_PDF_FIXTURE_BYTES = MAX_EAGER_PDF_CONFORMANCE_BYTES + 102
 const DJVU_FIXTURE_ENV_VAR = 'EVB_E2E_DJVU_FIXTURE';
 const DEFAULT_DJVU_FIXTURE = 'djvu-fixtures/viewer-smoke.djvu';
 const TRACKED_DJVU_CORPUS_FIXTURE = resolve(process.cwd(), 'tests', 'fixtures', 'djvu', 'sources', 'browser-boundary-501-pages.djvu');
-const NATIVE_DJVU_SEARCH_FIXTURE_PAGE_COUNT = 501;
-const NATIVE_DJVU_SEARCH_FIXTURE_LATE_PAGE = 450;
-const NATIVE_DJVU_SEARCH_FIXTURE_SENTINEL = 'EVB_LATE_DJVU_SENTINEL_450';
 
 const GENERATED_DJVU_FIXTURE_PAGE_COUNT = 100;
 const GENERATED_DJVU_FIXTURE_WIDTH = 1200;
@@ -207,22 +202,17 @@ const GENERATED_DJVU_FIXTURE_FILENAME = [
     `${GENERATED_DJVU_FIXTURE_DPI}dpi.djvu`,
 ].join('-');
 
-export interface IPdfAnnotationSummary {
+interface IPdfAnnotationSummary {
     total: number;
     bySubtype: Record<string, number>;
 }
 
-interface IQpdfObjectRef {
-    generationNumber: number;
-    objectNumber: number;
-}
-
-export interface IPdfAnnotationDetails {
+interface IPdfAnnotationDetails {
     author: string | null;
     subtype: string;
 }
 
-export interface IPdfTextAnnotationRecord {
+interface IPdfTextAnnotationRecord {
     contents: string;
     name: string;
     popup: string | null;
@@ -231,32 +221,19 @@ export interface IPdfTextAnnotationRecord {
     subtype: string;
 }
 
-export interface IForeignNoteReplyFixture {
-    parentName: string;
-    parentText: string;
-    replyNames: readonly string[];
-    replyTexts: readonly string[];
-}
-
-export interface IPdfPageSnapshot {
+interface IPdfPageSnapshot {
     pageNumber: number;
     rotation: number;
     textSnippet: string;
 }
 
-export interface IFixtureAvailability {
+interface IFixtureAvailability {
     path: string | null;
     reason: string;
     required: boolean;
 }
 
-export interface INativeDjvuSearchFixtureAvailability extends IFixtureAvailability {
-    pageCount: number;
-    pageNumber: number;
-    sentinel: string;
-}
-
-export interface IFixtureDescribeSelector {
+interface IFixtureDescribeSelector {
     (name: string, fn: () => void, timeout?: number): unknown;
     skip: IFixtureDescribeSelector;
 }
@@ -361,66 +338,6 @@ export function cleanupRunFixtures(owner: string) {
 export function createFixturePath(filename: string) {
     ensureFixtureDir();
     return join(getFixtureDir(), filename);
-}
-
-export async function createNativeDjvuLatePageSearchFixture(
-    targetFilename = `native-djvu-search-${Date.now()}.djvu`,
-): Promise<INativeDjvuSearchFixtureAvailability> {
-    if (!existsSync(TRACKED_DJVU_CORPUS_FIXTURE) || !statSync(TRACKED_DJVU_CORPUS_FIXTURE).isFile()) {
-        throw new Error(`Tracked native DjVu search fixture is missing: ${TRACKED_DJVU_CORPUS_FIXTURE}`);
-    }
-
-    const {setDjvuPageTextInFile} = await import('@tests/e2e/electron/helpers/djvuFixtureWriter');
-    const targetPath = createFixturePath(targetFilename);
-    copyFileSync(TRACKED_DJVU_CORPUS_FIXTURE, targetPath);
-    try {
-        setDjvuPageTextInFile(targetPath, NATIVE_DJVU_SEARCH_FIXTURE_LATE_PAGE, {
-            type: 'page',
-            xmin: 0,
-            ymin: 0,
-            xmax: 512,
-            ymax: 512,
-            children: [
-                {
-                    type: 'line',
-                    xmin: 48,
-                    ymin: 360,
-                    xmax: 464,
-                    ymax: 424,
-                    children: [
-                        {
-                            type: 'word',
-                            xmin: 64,
-                            ymin: 360,
-                            xmax: 248,
-                            ymax: 424,
-                            text: NATIVE_DJVU_SEARCH_FIXTURE_SENTINEL,
-                        },
-                        {
-                            type: 'word',
-                            xmin: 272,
-                            ymin: 360,
-                            xmax: 456,
-                            ymax: 424,
-                            text: NATIVE_DJVU_SEARCH_FIXTURE_SENTINEL,
-                        },
-                    ],
-                },
-            ],
-        });
-    } catch (error) {
-        rmSync(targetPath, {force: true});
-        throw error;
-    }
-
-    return {
-        pageCount: NATIVE_DJVU_SEARCH_FIXTURE_PAGE_COUNT,
-        pageNumber: NATIVE_DJVU_SEARCH_FIXTURE_LATE_PAGE,
-        path: targetPath,
-        reason: `Using generated native DjVu late-page search fixture: ${targetPath}`,
-        required: true,
-        sentinel: NATIVE_DJVU_SEARCH_FIXTURE_SENTINEL,
-    };
 }
 
 export function copyProjectFixture(sourceFilename: string, targetFilename?: string) {
@@ -592,30 +509,7 @@ export async function createMultiPageTextFixturePdf(filename: string, pageCount 
     return filePath;
 }
 
-/**
- * One page whose phrases a literal search should find although the page
- * separates their words with a line break or a no-break space, or spells an
- * apostrophe typographically.
- */
-export async function createPhraseSearchFixturePdf(filename: string) {
-    ensureFixtureDir();
-    const filePath = join(getFixtureDir(), filename);
-    const doc = await PDFDocument.create();
-    const font = await doc.embedFont(StandardFonts.Helvetica);
-    const page = doc.addPage([612, 792]);
-    ['The scholar\u2019s notes end with alpha', 'beta and gamma on the next line.', 'A red\u00A0blue swatch.'].forEach((line, index) =>
-        page.drawText(line, {
-            x: 72,
-            y: 700 - index * 28,
-            size: 18,
-            font,
-        }),
-    );
-    writeFileSync(filePath, await doc.save());
-    return filePath;
-}
-
-export const DENSE_TEXT_FIXTURE_LINES_PER_PAGE = 30;
+const DENSE_TEXT_FIXTURE_LINES_PER_PAGE = 30;
 const DENSE_TEXT_FIXTURE_WORDS_PER_LINE = 6;
 
 /**
@@ -748,151 +642,6 @@ export async function createNonEmbeddedCjkSearchFixturePdf(filename: string) {
     return filePath;
 }
 
-/** One page whose CropBox shows CROP_SHOWN and hides CROP_HIDDEN above it. */
-export async function createCroppedSearchFixturePdf(filename: string) {
-    ensureFixtureDir();
-    const filePath = join(getFixtureDir(), filename);
-    const doc = await PDFDocument.create();
-    const font = await doc.embedFont(StandardFonts.Helvetica);
-    const page = doc.addPage([600, 800]);
-    page.setCropBox(100, 100, 300, 400);
-    page.drawText('CROP_SHOWN', {
-        x: 150,
-        y: 300,
-        size: 18,
-        font,
-    });
-    page.drawText('CROP_HIDDEN', {
-        x: 150,
-        y: 650,
-        size: 18,
-        font,
-    });
-    writeFileSync(filePath, await doc.save());
-    return filePath;
-}
-
-export async function createMixedPageSizeTextFixturePdf(filename: string) {
-    ensureFixtureDir();
-    const filePath = join(getFixtureDir(), filename);
-    const doc = await PDFDocument.create();
-    const font = await doc.embedFont(StandardFonts.Helvetica);
-    const pageSizes = [
-        [612, 900],
-        [612, 792],
-        [612, 820],
-    ] as const;
-
-    pageSizes.forEach((pageSize, index) => {
-        const [width, height] = pageSize;
-        const page = doc.addPage([width, height]);
-        page.drawText(`E2E Mixed Page Fixture ${index + 1}/${pageSizes.length}`, {
-            x: 70,
-            y: height - 72,
-            size: 24,
-            font,
-            color: rgb(0.13, 0.13, 0.13),
-        });
-        page.drawText(`Page ${index + 1} has a deterministic paper height`, {
-            x: 70,
-            y: height - 122,
-            size: 16,
-            font,
-            color: rgb(0.22, 0.22, 0.22),
-        });
-    });
-
-    writeFileSync(filePath, await doc.save());
-    return filePath;
-}
-
-/**
- * Creates the mixed-size PDF used by the continuous fit and deep-jump
- * regression. Keep the geometry deterministic: the page-width sequence is
- * the input that exposed both wrong-page estimates and fit-width overflow.
- */
-export async function createMixedSize66FixturePdf(filename: string) {
-    ensureFixtureDir();
-    const filePath = join(getFixtureDir(), filename);
-    const doc = await PDFDocument.create();
-    const font = await doc.embedFont(StandardFonts.Helvetica);
-
-    for (let index = 0; index < 66; index += 1) {
-        const scale = 0.24 + (((index * 37) % 100) / 100) * 0.76;
-        const width = Math.round(1736 * scale);
-        const height = Math.round(2456 * scale);
-        const page = doc.addPage([width, height]);
-        for (const fraction of [0.06, 0.28, 0.5, 0.72, 0.92]) {
-            page.drawText(`Page ${index + 1}`, {
-                font,
-                size: Math.max(8, Math.round(width / 9)),
-                x: width * 0.1,
-                y: height * fraction,
-            });
-        }
-    }
-
-    writeFileSync(filePath, await doc.save());
-    return filePath;
-}
-
-/** Creates a small PDF whose every page carries a 90-degree rotation flag. */
-export async function createRotated90FixturePdf(filename: string, pageCount = 3) {
-    ensureFixtureDir();
-    const filePath = join(getFixtureDir(), filename);
-    const doc = await PDFDocument.create();
-    const font = await doc.embedFont(StandardFonts.Helvetica);
-
-    for (let index = 0; index < pageCount; index += 1) {
-        const page = doc.addPage([680, 963]);
-        page.setRotation(degrees(90));
-        page.drawText(`Rotated page ${index + 1}`, {
-            font,
-            size: 48,
-            x: 80,
-            y: 320,
-        });
-    }
-
-    writeFileSync(filePath, await doc.save());
-    return filePath;
-}
-
-/**
- * Creates a mixed-size PDF modelled on the Brockellmann cover-to-body ratio:
- * page 1 is a small cover, pages 2-5 are ~2.43x larger body pages, page 6 is
- * a wide landscape fold-out, and page 7 is a 90-degree rotated page.
- */
-export async function createMixedCoverBodyFixturePdf(filename: string) {
-    ensureFixtureDir();
-    const filePath = join(getFixtureDir(), filename);
-    const doc = await PDFDocument.create();
-    const font = await doc.embedFont(StandardFonts.Helvetica);
-    const specs: ReadonlyArray<{width: number; height: number; rotation?: number; label: string}> = [
-        {width: 180, height: 260, label: 'Small Cover 1'},
-        {width: 438, height: 632, label: 'Body Page 2'},
-        {width: 438, height: 632, label: 'Body Page 3'},
-        {width: 438, height: 632, label: 'Body Page 4'},
-        {width: 438, height: 632, label: 'Body Page 5'},
-        {width: 1100, height: 500, label: 'Wide Fold-Out 6'},
-        {width: 438, height: 632, rotation: 90, label: 'Rotated Page 7'},
-    ];
-    for (const spec of specs) {
-        const page = doc.addPage([spec.width, spec.height]);
-        if (spec.rotation) {
-            page.setRotation(degrees(spec.rotation));
-        }
-        page.drawText(spec.label, {
-            font,
-            size: Math.max(12, Math.round(Math.min(spec.width, spec.height) / 10)),
-            x: 24,
-            y: spec.height * 0.5,
-        });
-    }
-    writeFileSync(filePath, await doc.save());
-    return filePath;
-}
-
 /**
  * Creates a small multi-page PDF whose fifth page has both a link and a
  * persisted annotation. The close-tab regression opens that page so the
@@ -1020,63 +769,6 @@ export async function createTextMarkupAcceptanceFixturePdf(filename: string, pag
     return filePath;
 }
 
-export const SEARCH_MATCH_SCROLL_FIXTURE_PAGE_COUNT = 241;
-export const SEARCH_MATCH_SCROLL_FIXTURE_TARGET_PAGE = SEARCH_MATCH_SCROLL_FIXTURE_PAGE_COUNT;
-export const SEARCH_MATCH_SCROLL_FIXTURE_QUERY = 'EVB_SEARCH_SCROLL_SENTINEL';
-export const SEARCH_MATCH_SCROLL_FIXTURE_TARGET_MATCH = 4;
-
-/**
- * Create the deterministic large document used by the search-result viewport
- * test. The last page has four identical matches, with the selected fourth
- * match close to the bottom edge so a page-only jump leaves it out of view.
- */
-export async function createSearchMatchScrollFixturePdf(filename: string, pageCount = SEARCH_MATCH_SCROLL_FIXTURE_PAGE_COUNT) {
-    if (pageCount < 2) {
-        throw new Error('Search match scroll fixture requires at least two pages');
-    }
-
-    ensureFixtureDir();
-    const filePath = join(getFixtureDir(), filename);
-    const doc = await PDFDocument.create();
-    const font = await doc.embedFont(StandardFonts.Helvetica);
-
-    for (let pageNumber = 1; pageNumber <= pageCount; pageNumber += 1) {
-        const page = doc.addPage([612, 792]);
-        page.drawText(`E2E search match scroll fixture page ${pageNumber}/${pageCount}`, {
-            x: 60,
-            y: 735,
-            size: 14,
-            font,
-            color: rgb(0.13, 0.13, 0.13),
-        });
-
-        if (pageNumber < pageCount) {
-            page.drawText(`${SEARCH_MATCH_SCROLL_FIXTURE_QUERY} page ${pageNumber}`, {
-                x: 60,
-                y: 690,
-                size: 16,
-                font,
-                color: rgb(0.22, 0.22, 0.22),
-            });
-            continue;
-        }
-
-        [700, 600, 500, 100].forEach((y, index) => {
-            page.drawText(`${SEARCH_MATCH_SCROLL_FIXTURE_QUERY} match ${index + 1}`, {
-                x: 60,
-                y,
-                size: 16,
-                font,
-                color: rgb(0.22, 0.22, 0.22),
-            });
-        });
-    }
-
-    const bytes = await doc.save();
-    writeFileSync(filePath, bytes);
-    return filePath;
-}
-
 /**
  * Creates an externally authored Highlight whose quad is on blank page
  * space. The parser should retain it as a normal store-owned text markup,
@@ -1115,90 +807,6 @@ export async function createForeignHighlightNoTextFixturePdf(filename: string) {
 
     writeFileSync(filePath, await document.save());
     return filePath;
-}
-
-export async function createForeignNoteReplyFixturePdf(filename: string): Promise<IForeignNoteReplyFixture & {filePath: string}> {
-    ensureFixtureDir();
-    const filePath = join(getFixtureDir(), filename);
-    const document = await PDFDocument.create();
-    const page = document.addPage([612, 792]);
-    const font = await document.embedFont(StandardFonts.Helvetica);
-    page.drawText('Foreign note reply fixture', {
-        font,
-        size: 20,
-        x: 72,
-        y: 720,
-    });
-
-    const context = document.context;
-    const parentName = 'foreign-note-with-replies';
-    const parentText = 'Foreign parent note';
-    const replyTexts = ['First foreign reply', 'Second foreign reply'] as const;
-    const replyNames = ['foreign-reply-1', 'foreign-reply-2'] as const;
-    const parentRef = context.nextRef();
-    const popupRef = context.nextRef();
-    const replyRefs = replyTexts.map(() => context.nextRef());
-    context.assign(
-        parentRef,
-        context.obj({
-            Type: PDFName.of('Annot'),
-            Subtype: PDFName.of('Text'),
-            Rect: [280, 600, 312, 632],
-            NM: PDFHexString.fromText(parentName),
-            Contents: PDFHexString.fromText(parentText),
-            Popup: popupRef,
-            Open: false,
-            C: [1, 0.8, 0],
-            T: PDFHexString.fromText('Foreign author'),
-            M: PDFString.of('D:20260902090000Z'),
-            P: page.ref,
-        }),
-    );
-    context.assign(
-        popupRef,
-        context.obj({
-            Type: PDFName.of('Annot'),
-            Subtype: PDFName.of('Popup'),
-            Rect: [280, 600, 312, 632],
-            Parent: parentRef,
-            Contents: PDFHexString.fromText(parentText),
-            Open: false,
-            P: page.ref,
-        }),
-    );
-    replyRefs.forEach((replyRef, index) => {
-        context.assign(
-            replyRef,
-            context.obj({
-                Type: PDFName.of('Annot'),
-                Subtype: PDFName.of('Text'),
-                Rect: [280, 560 - index * 40, 312, 592 - index * 40],
-                NM: PDFHexString.fromText(replyNames[index] ?? ''),
-                Contents: PDFHexString.fromText(replyTexts[index] ?? ''),
-                IRT: parentRef,
-                RT: PDFName.of('R'),
-                T: PDFHexString.fromText(`Reply author ${index + 1}`),
-                M: PDFString.of(`D:2026090209${String(index + 1).padStart(2, '0')}00Z`),
-                P: page.ref,
-            }),
-        );
-    });
-    page.node.set(PDFName.of('Annots'), context.obj([parentRef, popupRef, ...replyRefs]));
-    writeFileSync(
-        filePath,
-        await document.save({
-            addDefaultPage: false,
-            useObjectStreams: false,
-        }),
-    );
-
-    return {
-        filePath,
-        parentName,
-        parentText,
-        replyNames,
-        replyTexts,
-    };
 }
 
 export async function createPasswordProtectedFixturePdf(filename: string) {
@@ -1350,7 +958,7 @@ export async function createCompactPageLabelsFixturePdf(filename: string, pageCo
     return filePath;
 }
 
-export interface IPageLabelRangeFixture {
+interface IPageLabelRangeFixture {
     startPage: number;
     style: 'D' | 'R' | 'r' | 'A' | 'a';
     prefix?: string;
@@ -1387,54 +995,6 @@ export async function createPageLabelRangesFixturePdf(filename: string, pageCoun
         ),
     ]);
     doc.catalog.set(PDFName.of('PageLabels'), context.register(context.obj({Nums: nums})));
-    writeFileSync(filePath, await doc.save());
-    return filePath;
-}
-
-export async function createMixedSizeTextFixturePdf(filename: string) {
-    ensureFixtureDir();
-    const filePath = join(getFixtureDir(), filename);
-    const doc = await PDFDocument.create();
-    const font = await doc.embedFont(StandardFonts.Helvetica);
-    const pageSizes = [
-        {
-            height: 792,
-            width: 612,
-        },
-        {
-            height: 420,
-            width: 920,
-        },
-        {
-            height: 920,
-            width: 420,
-        },
-        {
-            height: 610,
-            width: 760,
-        },
-    ] as const;
-
-    for (const [index, pageSize] of pageSizes.entries()) {
-        const {height, width} = pageSize;
-        const page = doc.addPage([width, height]);
-        page.drawText(`Mixed-size page ${index + 1}`, {
-            x: 40,
-            y: height - 70,
-            size: 28,
-            font,
-            color: rgb(0.13, 0.13, 0.13),
-        });
-        page.drawRectangle({
-            x: 32,
-            y: 32,
-            width: width - 64,
-            height: height - 64,
-            borderWidth: 4,
-            borderColor: rgb(0.2 + index * 0.1, 0.35, 0.65 - index * 0.1),
-        });
-    }
-
     writeFileSync(filePath, await doc.save());
     return filePath;
 }
@@ -1525,17 +1085,6 @@ export function resolveScannedFixturePageMarkerRgb(pageNumber: number) {
     };
 }
 
-export function createPngFixture(filename: string) {
-    ensureFixtureDir();
-    const filePath = join(getFixtureDir(), filename);
-    const bytes = Buffer.from(
-        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4' + 'z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC',
-        'base64',
-    );
-    writeFileSync(filePath, bytes);
-    return filePath;
-}
-
 export function createCorruptPdfFixture(filename: string) {
     ensureFixtureDir();
     const filePath = join(getFixtureDir(), filename);
@@ -1573,156 +1122,6 @@ export async function createBlankFixturePdf(filename: string, pageCount = 1) {
     const bytes = await doc.save();
     writeFileSync(filePath, bytes);
 
-    return filePath;
-}
-
-export async function createLinkOnlyFixturePdf(filename: string) {
-    ensureFixtureDir();
-    const filePath = join(getFixtureDir(), filename);
-    const doc = await PDFDocument.create();
-    const page = doc.addPage([612, 792]);
-    const font = await doc.embedFont(StandardFonts.Helvetica);
-    page.drawText('Link-only annotation fixture', {
-        font,
-        size: 24,
-        x: 100,
-        y: 650,
-    });
-    const link = doc.context.register(
-        doc.context.obj({
-            Type: PDFName.of('Annot'),
-            Subtype: PDFName.of('Link'),
-            Rect: [100, 580, 320, 610],
-            Border: [0, 0, 1],
-            C: [0, 0, 1],
-            A: {
-                S: PDFName.of('URI'),
-                URI: PDFString.of('https://example.com/evb-viewer-link-fixture'),
-            },
-            P: page.ref,
-        }),
-    );
-    page.node.set(PDFName.of('Annots'), doc.context.obj([link]));
-    writeFileSync(filePath, await doc.save({useObjectStreams: false}));
-    return filePath;
-}
-
-/** A text line covered by a URI link, as a report's "Open the project" line is. */
-export async function createLinkedTextFixturePdf(filename: string) {
-    ensureFixtureDir();
-    const filePath = join(getFixtureDir(), filename);
-    const doc = await PDFDocument.create();
-    const page = doc.addPage([612, 792]);
-    const font = await doc.embedFont(StandardFonts.Helvetica);
-    const text = 'Open the project at Example Workspace';
-    const size = 18;
-    page.drawText('Linked text fixture', {
-        font,
-        size: 24,
-        x: 72,
-        y: 680,
-    });
-    page.drawText(text, {
-        font,
-        size,
-        x: 72,
-        y: 600,
-    });
-    const link = doc.context.register(
-        doc.context.obj({
-            Type: PDFName.of('Annot'),
-            Subtype: PDFName.of('Link'),
-            Rect: [70, 594, 74 + font.widthOfTextAtSize(text, size), 620],
-            Border: [0, 0, 0],
-            A: {
-                S: PDFName.of('URI'),
-                URI: PDFString.of('https://example.com/evb-viewer-linked-text'),
-            },
-            P: page.ref,
-        }),
-    );
-    page.node.set(PDFName.of('Annots'), doc.context.obj([link]));
-    writeFileSync(filePath, await doc.save({useObjectStreams: false}));
-    return filePath;
-}
-
-/** Mirrors the owner's sidebar report: note, two marks and an empty rectangle. */
-export async function createAnnotationSidebarFixturePdf(filename: string) {
-    ensureFixtureDir();
-    const filePath = join(getFixtureDir(), filename);
-    const document = await PDFDocument.create();
-    for (let index = 0; index < 3; index += 1) {
-        const page = document.addPage([612, 792]);
-        page.drawText(`Sidebar selection, page ${index + 1}`, {
-            x: 70,
-            y: 700,
-            size: 22,
-        });
-        page.drawText('Text for squiggly annotation', {
-            x: 70,
-            y: 650,
-            size: 15,
-        });
-    }
-    const specs = [
-        {
-            page: 0,
-            subtype: 'Squiggly',
-            id: 'sidebar-squiggly',
-            text: 'Title squiggly',
-            rect: [70, 640, 240, 668],
-        },
-        {
-            page: 0,
-            subtype: 'Text',
-            id: 'sidebar-note',
-            text: 'A note to review',
-            rect: [250, 640, 278, 668],
-        },
-        {
-            page: 0,
-            subtype: 'Square',
-            id: 'evb-shape:sidebar-square',
-            text: '',
-            rect: [300, 440, 430, 565],
-        },
-        {
-            page: 2,
-            subtype: 'Squiggly',
-            id: 'sidebar-distant',
-            text: 'Long squiggly annotation with enough text to wrap across several lines. The third line must stay hidden while both blue waves remain visible.',
-            rect: [70, 640, 240, 668],
-        },
-    ];
-    const context = document.context;
-    for (const spec of specs) {
-        const page = document.getPage(spec.page);
-        const annotation = context.register(
-            context.obj({
-                Type: PDFName.of('Annot'),
-                P: page.ref,
-                F: 4,
-                Subtype: PDFName.of(spec.subtype),
-                NM: PDFHexString.fromText(spec.id),
-                Contents: PDFHexString.fromText(spec.text),
-                T: PDFHexString.fromText('Sidebar fixture'),
-                M: PDFString.of('D:20260919000000Z'),
-                Rect: spec.rect,
-                C: spec.page === 2 ? [0.2, 0.45, 1] : [1, 0.8, 0],
-                ...(spec.subtype === 'Squiggly' ? {QuadPoints: [70, 668, 240, 668, 70, 640, 240, 640]} : {}),
-                ...(spec.subtype === 'Square'
-                    ? {
-                          EVBShapeKey: PDFHexString.fromText(spec.id),
-                          Border: [0, 0, 2],
-                      }
-                    : {}),
-            }),
-        );
-        const annotations = page.node.Annots() ?? context.obj([]);
-        annotations.push(annotation);
-        page.node.set(PDFName.of('Annots'), annotations);
-    }
-    writeFileSync(filePath, await document.save({useObjectStreams: false}));
     return filePath;
 }
 
@@ -1855,38 +1254,6 @@ export async function createCanonicalAnnotationSurfaceFixturePdf(
     return filePath;
 }
 
-export async function createManagedInkStrokeFixturePdf(filename: string) {
-    ensureFixtureDir();
-    const filePath = join(getFixtureDir(), filename);
-    const doc = await PDFDocument.create();
-    const page = doc.addPage([612, 792]);
-    const ink = doc.context.obj({
-        Type: PDFName.of('Annot'),
-        Subtype: PDFName.of('Ink'),
-        Rect: [122.4, 491.04, 397.8, 554.4],
-        InkList: [[122.4, 554.4, 214.2, 522.72, 306, 546.48, 397.8, 491.04]],
-        C: [37 / 255, 99 / 255, 235 / 255],
-        CA: 0.55,
-        Border: [0, 0, 1],
-        EVBShapeKey: PDFHexString.fromText('evb-shape:annotation-stroke-parity'),
-    });
-    const fill = doc.context.obj({
-        Type: PDFName.of('Annot'),
-        Subtype: PDFName.of('Square'),
-        Rect: [420, 500, 500, 580],
-        C: [37 / 255, 99 / 255, 235 / 255],
-        IC: [37 / 255, 99 / 255, 235 / 255],
-        CA: 0.55,
-        Border: [0, 0, 1],
-        EVBShapeKey: PDFHexString.fromText('evb-shape:annotation-fill-parity'),
-    });
-    const inkRef = doc.context.register(ink);
-    const fillRef = doc.context.register(fill);
-    page.node.set(PDFName.of('Annots'), doc.context.obj([inkRef, fillRef]));
-    writeFileSync(filePath, await doc.save());
-    return filePath;
-}
-
 export async function createScannedTextFixturePdf(filename: string, text: string, font = `bold 72px ${FIXTURE_SANS_FONT_FAMILY}`) {
     ensureFixtureDir();
     const filePath = join(getFixtureDir(), filename);
@@ -1915,7 +1282,7 @@ export async function createScannedTextFixturePdf(filename: string, text: string
     return filePath;
 }
 
-export async function readPdfAnnotationDetails(filePath: string): Promise<IPdfAnnotationDetails[]> {
+async function readPdfAnnotationDetails(filePath: string): Promise<IPdfAnnotationDetails[]> {
     const document = await openPdfWithLowVerbosity(filePath);
     const details: IPdfAnnotationDetails[] = [];
 
@@ -1993,98 +1360,6 @@ export async function readPdfAnnotationSummary(filePath: string): Promise<IPdfAn
         total: details.length,
         bySubtype,
     };
-}
-
-async function runQpdf(
-    filePath: string,
-    command: TQpdfCommand,
-    operation: string,
-    limits: {
-        maxStderrBytes: number;
-        maxStdoutBytes: number;
-    },
-) {
-    try {
-        return await runDesktopQpdfWasm(command, {
-            commandLabel: `qpdf ${operation}`,
-            maxStderrBytes: limits.maxStderrBytes,
-            maxStdoutBytes: limits.maxStdoutBytes,
-            timeoutMs: 120_000,
-        });
-    } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        throw new Error(`qpdf ${operation} failed for ${filePath}: ${message}`, {cause: error});
-    }
-}
-
-function parseQpdfObjectRefs(value: string): IQpdfObjectRef[] {
-    return Array.from(value.matchAll(/(\d+)\s+(\d+)\s+R/gu)).map((match) => ({
-        objectNumber: Number(match[1]),
-        generationNumber: Number(match[2]),
-    }));
-}
-
-async function readQpdfObject(filePath: string, objectRef: IQpdfObjectRef) {
-    const result = await runQpdf(
-        filePath,
-        {
-            command: 'inspect',
-            inspect: {
-                kind: 'object',
-                inputPath: filePath,
-                objectNumber: String(objectRef.objectNumber),
-                generation: String(objectRef.generationNumber),
-            },
-        },
-        'object read',
-        {
-            maxStderrBytes: 32 * 1024,
-            maxStdoutBytes: 1024 * 1024,
-        },
-    );
-    return result.stdout;
-}
-
-export async function readFreeTextObjectByName(filePath: string, name: string) {
-    const pagesResult = await runQpdf(filePath, {command: 'inspect', inspect: {kind: 'pages', inputPath: filePath}}, 'page listing', {
-        maxStderrBytes: 32 * 1024,
-        maxStdoutBytes: 1024 * 1024,
-    });
-    const pageRefMatch = pagesResult.stdout.match(/^page 1: (\d+) (\d+) R$/mu);
-    if (!pageRefMatch) {
-        throw new Error(`qpdf did not report the first page object for ${filePath}`);
-    }
-    const pageObject = await readQpdfObject(filePath, {
-        objectNumber: Number(pageRefMatch[1]),
-        generationNumber: Number(pageRefMatch[2]),
-    });
-    const annotsMatch = pageObject.match(/\/Annots\s+(\[[\s\S]*?\]|\d+\s+\d+\s+R)/u);
-    if (!annotsMatch?.[1]) {
-        throw new Error(`qpdf did not report page annotations for ${filePath}`);
-    }
-    let annotsValue = annotsMatch[1];
-    if (!annotsValue.startsWith('[')) {
-        const annotsRef = parseQpdfObjectRefs(annotsValue)[0];
-        if (!annotsRef) {
-            throw new Error(`qpdf reported an invalid annotation reference for ${filePath}`);
-        }
-        annotsValue = await readQpdfObject(filePath, annotsRef);
-    }
-    for (const objectRef of parseQpdfObjectRefs(annotsValue)) {
-        const object = await readQpdfObject(filePath, objectRef);
-        if (/\/Subtype\s*\/FreeText(?:\s|$)/u.test(object) && object.includes(`/NM (${name})`)) {
-            return {
-                object,
-                objectRef,
-            };
-        }
-    }
-    throw new Error(`qpdf did not find FreeText annotation ${name} in ${filePath}`);
-}
-
-export async function readPdfHasEncryptDictionary(filePath: string) {
-    const bytes = await readFile(filePath);
-    return bytes.includes(Buffer.from('/Encrypt', 'latin1'));
 }
 
 export async function readPdfPageSnapshots(filePath: string | Uint8Array): Promise<IPdfPageSnapshot[]> {

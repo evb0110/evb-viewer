@@ -21,9 +21,9 @@ interface IViewportPageCoverage {
  * which of them the toolbar names is a product decision this contract leaves
  * open.
  */
-export const VISIBLE_PAGE_MIN_COVERAGE_RATIO = 0.25;
+const VISIBLE_PAGE_MIN_COVERAGE_RATIO = 0.25;
 
-export interface IViewportPageSample {
+interface IViewportPageSample {
     elapsedMs: number;
     /** Toolbar's rendered current-page text, trimmed, or null when absent. */
     toolbarText: string | null;
@@ -51,7 +51,7 @@ export function isToolbarPageVisible(sample: IViewportPageSample) {
     return coverage.coveredHeight >= VISIBLE_PAGE_MIN_COVERAGE_RATIO * Math.min(coverage.height, sample.viewportHeight);
 }
 
-export interface IViewportPageSamplerHandle {
+interface IViewportPageSamplerHandle {
     read: () => Promise<IViewportPageSample[]>;
     stop: () => Promise<void>;
 }
@@ -141,7 +141,7 @@ const SAMPLER_SOURCE = () => {
  * Starts a per-frame record of the rendered toolbar text and the page
  * rectangles inside the viewport rectangle.
  */
-export async function installViewportPageSampler(page: Page): Promise<IViewportPageSamplerHandle> {
+async function installViewportPageSampler(page: Page): Promise<IViewportPageSamplerHandle> {
     await evaluateInPage(page, SAMPLER_SOURCE);
     return {
         read: () => readViewportPageSamples(page),

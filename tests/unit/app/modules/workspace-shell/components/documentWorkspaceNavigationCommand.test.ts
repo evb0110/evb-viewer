@@ -568,7 +568,7 @@ describe('DocumentWorkspace navigation command', () => {
             },
             source: 'annotation',
         });
-    }, 120_000);
+    });
 
     it('opens another file in a document of its own while a hidden tab still views this one', async () => {
         const detachDocumentView = vi.fn<TDocumentViewDetach>(async () => {});
@@ -584,7 +584,7 @@ describe('DocumentWorkspace navigation command', () => {
         expect(detachDocumentView).toHaveBeenCalledWith('tab-1', expect.any(Function));
         expect(workspace.documentSession.snapshot.value.activeTransaction).toBeNull();
         expect(workspace.documentSession.snapshot.value.identity.originalPath).toBeNull();
-    }, 120_000);
+    });
 
     it.each(['handleZoomIn', 'handleFitHeight'] as const)(
         "lets the reader's %s outrank a restored place, which a restored view does not",
@@ -655,7 +655,7 @@ describe('DocumentWorkspace navigation command', () => {
             surfaceRenders.interactionEpoch.value = 4;
             expect(followed.reader.moved()).toBe(true);
             followed.reader.finish();
-        }, 120_000);
+        });
     });
 
     it('ends a normal open whose admission throws as a failed open ends: its view takes no later reading seed', async () => {
@@ -692,7 +692,7 @@ describe('DocumentWorkspace navigation command', () => {
             zoom: zoomBefore,
             zoomMode: zoomModeBefore,
         });
-    }, 120_000);
+    });
 
     it.each(['fails while hidden', 'is shown again and paints'])(
         'keeps a page-source open switched away before its first visual until its view %s',

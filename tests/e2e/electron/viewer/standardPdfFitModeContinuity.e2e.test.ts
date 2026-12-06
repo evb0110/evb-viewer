@@ -1055,7 +1055,7 @@ describe('standard PDF.js fit-mode continuity', () => {
                 openViolations,
             }),
         ).toEqual([]);
-    }, 300_000);
+    });
 
     it('hands the sidebar to the opening document and keeps an invalid open recoverable', async () => {
         const session = sessionFixture.getSession();
@@ -1208,5 +1208,5 @@ describe('standard PDF.js fit-mode continuity', () => {
             toolbarPage: DEEP_PAGE,
             totalPages: DEEP_PDF_PAGE_COUNT,
         });
-    }, 300_000);
+    });
 });

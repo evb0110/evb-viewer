@@ -1,4 +1,4 @@
-export type TQuarterTurn = 0 | 90 | 180 | 270;
+type TQuarterTurn = 0 | 90 | 180 | 270;
 
 function normalizeQuarterTurn(value: number): TQuarterTurn {
     const normalized = ((Math.trunc(value) % 360) + 360) % 360;
