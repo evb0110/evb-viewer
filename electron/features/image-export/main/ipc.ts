@@ -32,7 +32,7 @@ import {clamp} from 'es-toolkit/math';
 import {createLogger} from '@electron/utils/createLogger';
 import {normalizeOptionalIpcRequestId} from '@electron/utils/ipcLimits';
 import {createRequestId, parseRequestId} from '@contracts/shared';
-import {cancelNativeCommandGroup} from '@electron/native-tools/runNativeCommand';
+import {openCommandCancellationScope} from '@electron/native-tools/commandCancellationScope';
 import type {SetOptional} from 'type-fest';
 import {exportDjvuAsMultiPageTiff, exportDjvuPagesAsImages} from '@electron/features/image-export/main/djvuImageExport';
 import {createMainJobRegistry, type IMainJobRunContext} from '@electron/operation-lifecycle/createMainJobRegistry';
@@ -273,58 +273,64 @@ async function runImageExportJob(
     ) => Promise<IImageExportResult>,
 ) {
     const normalizedRequestId = normalizeExportRequestId(requestId);
-    const handle = imageExportJobs.start({
-        jobId: normalizedRequestId,
-        owner: {sender: context.sender},
-        operation: {
-            kind: 'abortable-work',
-            workingCopyPath,
-        },
-        initialProgress: {
-            requestId: normalizedRequestId,
-            format,
-            phase: format === 'images' ? 'rendering' : 'combining',
-            processed: 0,
-            total: 0,
-            percent: 0,
-            status: 'running',
-        },
-        ownerLifecycle: {
-            destroyed: 'cancel',
-            renderProcessGone: 'cancel',
-            mainFrameNavigation: 'cancel',
-        },
-        onCancel: (reason) => {
-            cancelNativeCommandGroup(`image-export:${handle.jobId}`);
-            logger.warn('Canceled image export operation', {jobId: handle.jobId, reason});
-        },
-        run: async (job) =>
-            run(job, `image-export:${job.jobId}`, (progress) => {
-                const total = Math.max(1, Math.trunc(progress.total));
-                const processed = clamp(Math.trunc(progress.processed), 0, total);
-                job.publish({
-                    requestId: normalizedRequestId,
-                    format,
-                    phase: progress.phase,
-                    processed,
-                    total,
-                    percent: clamp(progress.percent ?? (processed / total) * 100, 0, 100),
-                    status: 'running',
-                });
-            }),
-    });
-    const terminal = await handle.terminal;
-    await handle.settled;
-    if (terminal.status === 'completed') {
-        return terminal.result;
+    // One scope owns the job's PageOps, qpdf and native commands from start until they settle.
+    const cancellation = openCommandCancellationScope({prefix: 'image-export'});
+    try {
+        const handle = imageExportJobs.start({
+            jobId: normalizedRequestId,
+            owner: {sender: context.sender},
+            operation: {
+                kind: 'abortable-work',
+                workingCopyPath,
+            },
+            initialProgress: {
+                requestId: normalizedRequestId,
+                format,
+                phase: format === 'images' ? 'rendering' : 'combining',
+                processed: 0,
+                total: 0,
+                percent: 0,
+                status: 'running',
+            },
+            ownerLifecycle: {
+                destroyed: 'cancel',
+                renderProcessGone: 'cancel',
+                mainFrameNavigation: 'cancel',
+            },
+            onCancel: (reason) => {
+                cancellation.cancel();
+                logger.warn('Canceled image export operation', {jobId: handle.jobId, reason});
+            },
+            run: async (job) =>
+                run(job, cancellation.name, (progress) => {
+                    const total = Math.max(1, Math.trunc(progress.total));
+                    const processed = clamp(Math.trunc(progress.processed), 0, total);
+                    job.publish({
+                        requestId: normalizedRequestId,
+                        format,
+                        phase: progress.phase,
+                        processed,
+                        total,
+                        percent: clamp(progress.percent ?? (processed / total) * 100, 0, 100),
+                        status: 'running',
+                    });
+                }),
+        });
+        const terminal = await handle.terminal;
+        await handle.settled;
+        if (terminal.status === 'completed') {
+            return terminal.result;
+        }
+        if (terminal.status === 'canceled') {
+            return {
+                success: false,
+                canceled: true,
+            };
+        }
+        throw recreateImageExportFailure(terminal.error);
+    } finally {
+        cancellation.close();
     }
-    if (terminal.status === 'canceled') {
-        return {
-            success: false,
-            canceled: true,
-        };
-    }
-    throw recreateImageExportFailure(terminal.error);
 }
 
 function recreateImageExportFailure(error: TImageExportError): Error {

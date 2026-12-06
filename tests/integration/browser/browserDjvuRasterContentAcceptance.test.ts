@@ -1,3 +1,4 @@
+import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
 import {execFileSync} from 'node:child_process';
 import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {createServer, type Server} from 'node:http';
@@ -79,21 +80,21 @@ beforeAll(async () => {
             },
         ],
         [
-            '/wasm/evb-pdf-page-ops.wasm',
+            browserWasmPath('evb-pdf-page-ops.wasm'),
             {
                 type: 'application/wasm',
                 bytes: await readFile(resolve(process.cwd(), 'public/wasm/evb-pdf-page-ops.wasm')),
             },
         ],
         [
-            '/wasm/evb-djvulibre.mjs',
+            browserWasmPath('evb-djvulibre.mjs'),
             {
                 type: 'text/javascript',
                 bytes: await readFile(resolve(process.cwd(), 'public/wasm/evb-djvulibre.mjs')),
             },
         ],
         [
-            '/wasm/evb-djvulibre.wasm',
+            browserWasmPath('evb-djvulibre.wasm'),
             {
                 type: 'application/wasm',
                 bytes: await readFile(resolve(process.cwd(), 'public/wasm/evb-djvulibre.wasm')),
@@ -107,7 +108,7 @@ beforeAll(async () => {
             },
         ],
         [
-            '/wasm/evb-pdf-image-combine.wasm',
+            browserWasmPath('evb-pdf-image-combine.wasm'),
             {
                 type: 'application/wasm',
                 bytes: await readFile(resolve(process.cwd(), 'public/wasm/evb-pdf-image-combine.wasm')),

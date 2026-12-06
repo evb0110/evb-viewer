@@ -6,6 +6,7 @@ import {dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {Worker} from 'node:worker_threads';
 import {WORKER_BUNDLES_BY_ID} from '@electron-worker-bundles/electronWorkerBundles.js';
+import {isAbortError} from '@contracts/isAbortError';
 import {NATIVE_ERROR_CODES, type TNativeErrorCode} from '@contracts/nativeErrors';
 import {createPdfSearchWasmRunner, loadPdfSearchWasmModule, PdfSearchNativeError} from '@electron/features/search/pdfSearchWasmRunner';
 import {
@@ -14,6 +15,7 @@ import {
     type TPdfSearchWorkerCommand,
 } from '@electron/features/search/pdfSearchWorkerOps';
 import {resolveUnpackedWorkerPath} from '@electron/utils/workerTask';
+import {WasmJob} from '@wasm-runtime/wasmJobTelemetry';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const MAX_WARM_WORKERS = 2;
@@ -38,6 +40,7 @@ interface IWorkerReply {
     data?: unknown;
     error?: string;
     nativeErrorCode?: TNativeErrorCode;
+    telemetry?: unknown;
 }
 
 interface IWarmSearchWorker {
@@ -61,6 +64,7 @@ interface IQueuedTask {
     resolve: (value: unknown) => void;
     reject: (reason: unknown) => void;
     onAbort?: (() => void) | undefined;
+    job: WasmJob;
 }
 
 function getAbortReason(signal: AbortSignal) {
@@ -286,6 +290,8 @@ function createSearchWorkerPool() {
     }
 
     function startWorkerAndDispatch(initialTask: IQueuedTask) {
+        const {job} = initialTask;
+        job.end('queueMs');
         // Hold the pending task in a single clearable cell (not an async frame)
         // so canceling during WASM load releases large command buffers immediately for GC.
         let pendingTask: IQueuedTask | null = initialTask;
@@ -333,15 +339,18 @@ function createSearchWorkerPool() {
         }
 
         let loadPromise: Promise<WebAssembly.Module>;
+        job.begin('compileReadyMs');
         try {
             loadPromise = loadPdfSearchWasmModule();
         } catch (error) {
+            job.markFailure('startup-error');
             cancelDuringStartup(error);
             return;
         }
 
         void loadPromise.then(
             (wasmModule) => {
+                job.end('compileReadyMs');
                 const task = pendingTask;
                 if (!task) {
                     return;
@@ -383,6 +392,7 @@ function createSearchWorkerPool() {
                     releaseStartupSlot();
                     dispatchToWorker(entry, task);
                 } catch (error) {
+                    job.markFailure('startup-error');
                     pendingTask = null;
                     cleanupStartupCancel(task);
                     releaseStartupSlot();
@@ -394,6 +404,7 @@ function createSearchWorkerPool() {
                 }
             },
             (error: unknown) => {
+                job.markFailure('startup-error');
                 cancelDuringStartup(error);
             },
         );
@@ -402,6 +413,9 @@ function createSearchWorkerPool() {
     function dispatchToWorker(entry: IWarmSearchWorker, task: IQueuedTask) {
         entry.busy = true;
         clearIdleTimer(entry);
+        const {job} = task;
+        job.end('queueMs');
+        job.setIfUnset('compileReadyMs', 0);
         const targetIndexPath = commandIndexPath(task.command);
         if (targetIndexPath !== undefined) {
             entry.lastIndexPath = targetIndexPath;
@@ -442,11 +456,13 @@ function createSearchWorkerPool() {
                 return;
             }
             settled = true;
+            job.begin('releaseMs');
             cleanup();
             if (stagedIndexPath !== null) {
                 untrackPendingStagedPath(stagedIndexPath);
             }
             entry.busy = false;
+            job.end('releaseMs');
             resolve(data);
             if (queue.length > 0) {
                 pumpQueue();
@@ -465,16 +481,19 @@ function createSearchWorkerPool() {
                 // Reject the caller promptly at the deadline/abort/shutdown while
                 // keeping the pool slot reserved until worker exit is confirmed.
                 const exitConfirmed = destroyWorker(entry, alreadyExited);
+                job.releaseAfter(exitConfirmed);
                 if (stagedIndexPath !== null) {
                     void scheduleStagedIndexCleanup(exitConfirmed, stagedIndexPath);
                 }
                 reject(error);
                 return;
             }
+            job.begin('releaseMs');
             if (stagedIndexPath !== null) {
                 untrackPendingStagedPath(stagedIndexPath);
             }
             entry.busy = false;
+            job.end('releaseMs');
             scheduleIdleEviction(entry);
             reject(error);
             pumpQueue();
@@ -484,18 +503,22 @@ function createSearchWorkerPool() {
             if (!reply || typeof reply !== 'object' || reply.id !== requestId) {
                 return;
             }
+            job.merge(reply.telemetry);
             if (reply.ok) {
                 finishSuccess(reply.data);
             } else {
+                job.markFailure(job.didTrap ? 'trap' : 'native-error');
                 finishError(decodeWorkerError(reply), false);
             }
         };
 
         const onError = (error: Error) => {
+            job.markFailure('worker-exit');
             finishError(error, true);
         };
 
         const onExit = (code: number) => {
+            job.markFailure('worker-exit');
             finishError(new Error(`evb-pdf-search worker exited unexpectedly with code ${code}`), true, true);
         };
 
@@ -505,6 +528,7 @@ function createSearchWorkerPool() {
         };
 
         entry.cancelActiveTask = (reason: unknown) => {
+            job.markFailure('canceled');
             finishError(reason, true);
         };
         entry.worker.on('message', onMessage);
@@ -520,6 +544,7 @@ function createSearchWorkerPool() {
         const effectiveTimeoutMs = timeoutMs ?? DEFAULT_SEARCH_WORKER_TIMEOUT_MS;
         if (effectiveTimeoutMs > 0) {
             timeoutHandle = setTimeout(() => {
+                job.markFailure('timeout');
                 finishError(new Error(`evb-pdf-search timed out after ${effectiveTimeoutMs}ms`), true);
             }, effectiveTimeoutMs);
             timeoutHandle.unref();
@@ -551,8 +576,10 @@ function createSearchWorkerPool() {
         return command.op === 'index' || command.op === 'searchPages';
     }
 
-    async function runInlineFallback(command: TPdfSearchWorkerCommand, signal: AbortSignal | undefined) {
+    async function runInlineFallback(command: TPdfSearchWorkerCommand, signal: AbortSignal | undefined, job: WasmJob) {
         signal?.throwIfAborted();
+        job.end('queueMs');
+        job.begin('compileReadyMs');
         if (!inlineRunnerPromise) {
             const pending = loadPdfSearchWasmModule()
                 .then((wasmModule) => createPdfSearchWasmRunner(wasmModule))
@@ -565,13 +592,33 @@ function createSearchWorkerPool() {
             inlineRunnerPromise = pending;
         }
         const runner = await inlineRunnerPromise;
+        job.end('compileReadyMs');
         signal?.throwIfAborted();
-        const result = await executePdfSearchWorkerCommand(runner, command, {indexCache: inlineIndexCache});
+        runner.beginRequest(job);
+        job.begin('executeMs');
+        let result: unknown;
+        try {
+            result = await executePdfSearchWorkerCommand(runner, command, {indexCache: inlineIndexCache, telemetry: job});
+        } finally {
+            job.end('executeMs');
+            runner.finishRequest();
+        }
         signal?.throwIfAborted();
         return result;
     }
 
     function run(command: TPdfSearchWorkerCommand, signal?: AbortSignal, options: IRunPdfSearchWorkerOptions = {}): Promise<unknown> {
+        const job = new WasmJob('search', 'desktop');
+        job.begin('queueMs');
+        const pending = runJob(command, signal, options, job);
+        void pending.then(
+            () => job.finish('ok'),
+            (error: unknown) => job.finish(job.failureOutcome(isAbortError(error) ? 'canceled' : 'startup-error')),
+        );
+        return pending;
+    }
+
+    function runJob(command: TPdfSearchWorkerCommand, signal: AbortSignal | undefined, options: IRunPdfSearchWorkerOptions, job: WasmJob) {
         if (signal?.aborted) {
             return Promise.reject(getAbortReason(signal));
         }
@@ -588,9 +635,9 @@ function createSearchWorkerPool() {
             if (__dirname.includes('app.asar')) {
                 return Promise.reject(new Error(`evb-pdf-search worker is missing: ${workerPath}`));
             }
-            return runInlineFallback(command, signal);
+            return runInlineFallback(command, signal, job);
         }
-        return new Promise((resolve, reject) => {
+        return new Promise<unknown>((resolve, reject) => {
             const task: IQueuedTask = {
                 command,
                 workerPath,
@@ -598,6 +645,7 @@ function createSearchWorkerPool() {
                 timeoutMs: validatedTimeoutMs,
                 resolve,
                 reject,
+                job,
             };
             if (signal) {
                 task.onAbort = () => {
@@ -617,6 +665,7 @@ function createSearchWorkerPool() {
     function shutdown(): Promise<void> {
         const shutdownError = new Error('Search worker pool shut down');
         for (const task of queue.splice(0)) {
+            task.job.markFailure('canceled');
             if (task.onAbort) {
                 task.signal?.removeEventListener('abort', task.onAbort);
             }

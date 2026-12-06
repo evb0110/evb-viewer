@@ -1,5 +1,5 @@
+import {loadVerifiedWasmModule, isWasmIntegrityError} from '@node-runtime/verifiedWasmLoader';
 import {closeSync, fstatSync, openSync, readFileSync, readSync, realpathSync, statSync, writeSync} from 'node:fs';
-import {readFile} from 'node:fs/promises';
 import {basename, dirname, isAbsolute, join, relative, resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {parentPort, workerData} from 'node:worker_threads';
@@ -29,11 +29,6 @@ const DIRM_TYPE_MASK = 0x3f;
 const DIRM_PAGE_FLAG = 1;
 const CHUNK_HEADER_BYTES = 8;
 
-async function readBytes(filePath: string) {
-    const buffer = await readFile(filePath);
-    return new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
-}
-
 let cachedEnginePromise: Promise<{factory: TDjvuLibreModuleFactory; module: WebAssembly.Module}> | null = null;
 
 function loadCachedDjvuEngine() {
@@ -42,7 +37,7 @@ function loadCachedDjvuEngine() {
             import(pathToFileURL(join(engineDir, 'evb-djvulibre.mjs')).href) as Promise<{default: TDjvuLibreModuleFactory}>,
             wasmModule instanceof WebAssembly.Module
                 ? Promise.resolve(wasmModule)
-                : readBytes(join(engineDir, 'evb-djvulibre.wasm')).then((bytes) => WebAssembly.compile(bytes)),
+                : loadVerifiedWasmModule({role: 'djvu', filePath: join(engineDir, 'evb-djvulibre.wasm')}).then(({module}) => module),
         ]).then(([imported, module]) => ({
             factory: imported.default,
             module,
@@ -554,19 +549,22 @@ parentPort!.on('message', (request: TDjvuEngineWorkerRequest) => {
     queue = queue.then(async () => {
         try {
             const result = await handleRequest(request);
-            const heapBytes = engine.getHeapBytes();
+            const memory = engine.readMemorySample();
             parentPort!.postMessage({
                 id: request.id,
                 ok: true,
-                heapBytes,
+                heapBytes: memory.retainedLinearBytes,
+                memory,
                 result,
             } satisfies TDjvuEngineWorkerReply);
         } catch (error) {
-            const heapBytes = engine.getHeapBytes();
+            const memory = engine.readMemorySample();
             parentPort!.postMessage({
                 id: request.id,
                 ok: false,
-                heapBytes,
+                ...(isWasmIntegrityError(error) ? {errorCode: error.code} : {}),
+                heapBytes: memory.retainedLinearBytes,
+                memory,
                 error: error instanceof Error ? error.message : String(error),
                 ...(error instanceof Error && error.name ? {errorName: error.name} : {}),
             } satisfies TDjvuEngineWorkerReply);

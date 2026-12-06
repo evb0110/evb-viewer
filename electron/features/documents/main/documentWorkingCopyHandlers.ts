@@ -25,7 +25,7 @@ import {DocumentOpenRefusalError} from '@contracts/documentOpenErrors';
 import {encodeSerializableErrorEnvelope} from '@contracts/serializableError';
 import type {TDocumentRevisionToken} from '@contracts/documentRevision';
 import {isPdfFileEncrypted} from '@electron/file-access/isPdfFileEncrypted';
-import {decryptWorkingCopyWithWriter, PdfDecryptAttemptError} from '@electron/file-access/workingCopyDecryption';
+import {decryptWorkingCopyWithWriter, encodePdfPasswordBytes, PdfDecryptAttemptError} from '@electron/file-access/workingCopyDecryption';
 import type {TOpenPath} from '@electron/file-access/openPathCapabilities';
 import {normalizePdfAppendBase, pdfNeedsAppendBaseRewrite} from '@electron/pdf/pdfAppendBase';
 import {analyzePdfConformancePath} from '@electron/features/documents/main/pdfConformancePathAnalysis';
@@ -41,19 +41,23 @@ import {inheritProtectedSignedOriginal, protectSignedOriginal} from '@electron/f
 const logger = createLogger('documents-dialogs');
 const MAX_WORKING_COPY_DATA_BYTES = 16 * 1024 * 1024;
 
-function assertOptionalPdfDecryptPassword(value: unknown): string | undefined {
+/** Validates the renderer's password at Main IPC ingress and converts it once to the bytes the decrypt reads. */
+function toOptionalPdfPasswordBytes(value: unknown): Uint8Array | undefined {
     if (value === undefined) {
         return undefined;
     }
     if (!isPdfDecryptPassword(value)) {
         throw new Error(`PDF password exceeds the ${PDF_DECRYPT_PASSWORD_MAX_BYTES}-byte limit`);
     }
-    return value;
+    return encodePdfPasswordBytes(value);
 }
 
 const isPdfPath = (path: string) => extname(path).trim().toLowerCase() === '.pdf';
 
 interface IPreparePdfOptions {
+    /** The password's UTF-8 bytes; the ingress handler that made them zeros them. */
+    passwordBytes?: Uint8Array | undefined;
+    /** @deprecated PW-09b removes this legacy test form; the decrypt converts it to bytes it owns and zeros. */
     password?: string | undefined;
     signal?: AbortSignal | undefined;
     /** Takes the resources a whole-file rewrite needs before it starts. */
@@ -101,7 +105,11 @@ async function preparePdf(entry: IOpenDocument, readPath: string, options: IPrep
             entry,
             async (staged) => {
                 if (encrypted) {
-                    const decryption = await decryptWorkingCopyWithWriter(staged, options.password, options.signal);
+                    const decryption = await decryptWorkingCopyWithWriter(
+                        staged,
+                        options.passwordBytes ?? options.password,
+                        options.signal,
+                    );
                     if (decryption.outcome === 'needs-password' || decryption.outcome === 'unsupported') {
                         throw new PdfDecryptAttemptError(
                             decryption.outcome === 'needs-password' ? 'needs-password' : 'unsupported-encryption',
@@ -215,19 +223,23 @@ export async function handleCreateWorkingCopyFromData(
     if (!(data instanceof Uint8Array) || data.byteLength === 0 || data.byteLength > MAX_WORKING_COPY_DATA_BYTES) {
         throw new Error('Invalid PDF payload');
     }
-    const validatedPassword = assertOptionalPdfDecryptPassword(password);
-    const document = resolveTrustedOriginalDocument(originalPath, 'createWorkingCopyFromData', context.senderId);
-    if (document) {
-        return (await createRevisionOf(document, data, context.senderId)).ref;
+    const passwordBytes = toOptionalPdfPasswordBytes(password);
+    try {
+        const document = resolveTrustedOriginalDocument(originalPath, 'createWorkingCopyFromData', context.senderId);
+        if (document) {
+            return (await createRevisionOf(document, data, context.senderId)).ref;
+        }
+        const entry = await createDocumentFromSource(data, {
+            ext: extensionOf(normalizedName),
+            ...(context.senderId === undefined ? {} : {ownerWebContentsId: context.senderId}),
+        });
+        if (isPdfPath(normalizedName)) {
+            await preparePdf(entry, await requireDocumentFile(entry), {passwordBytes});
+        }
+        return entry.ref;
+    } finally {
+        passwordBytes?.fill(0);
     }
-    const entry = await createDocumentFromSource(data, {
-        ext: extensionOf(normalizedName),
-        ...(context.senderId === undefined ? {} : {ownerWebContentsId: context.senderId}),
-    });
-    if (isPdfPath(normalizedName)) {
-        await preparePdf(entry, await requireDocumentFile(entry), {password: validatedPassword});
-    }
-    return entry.ref;
 }
 
 export async function handleCreateWorkingCopyFromPath(
@@ -239,7 +251,20 @@ export async function handleCreateWorkingCopyFromPath(
     if (!isSupportedOpenPath(sourcePath)) {
         throw new Error('Invalid source file type');
     }
-    const validatedPassword = assertOptionalPdfDecryptPassword(password);
+    const passwordBytes = toOptionalPdfPasswordBytes(password);
+    try {
+        return await createWorkingCopyFromPath(context, sourcePath, originalPath, passwordBytes);
+    } finally {
+        passwordBytes?.fill(0);
+    }
+}
+
+async function createWorkingCopyFromPath(
+    context: IDocumentsSenderIdContext,
+    sourcePath: TOpenPath,
+    originalPath: string | undefined,
+    passwordBytes: Uint8Array | undefined,
+) {
     const source = getWorkingCopyBackingEntry(sourcePath, context.senderId);
     if (source) {
         const forked = await forkOpenDocument(source, context.senderId);
@@ -252,7 +277,7 @@ export async function handleCreateWorkingCopyFromPath(
         return (await createRevisionOf(document, sourcePath, context.senderId)).ref;
     }
     try {
-        return (await openFileAsDocument(sourcePath, context.senderId, {password: validatedPassword})).entry.ref;
+        return (await openFileAsDocument(sourcePath, context.senderId, {passwordBytes})).entry.ref;
     } catch (error) {
         if (error instanceof DocumentOpenRefusalError) {
             throw new Error(

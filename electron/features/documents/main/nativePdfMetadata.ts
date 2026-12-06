@@ -13,7 +13,7 @@ import {allowOpenPath} from '@electron/file-access/openPathCapabilities';
 import {getRecentFiles} from '@electron/recentFiles';
 import {readingViewSourceOf, readRecentReadingViewOf} from '@electron/recentReadingViews';
 import {NativeToolBuildMismatchError} from '@electron/native-tools/runNativeToolCommand';
-import {cancelNativeCommandGroup} from '@electron/native-tools/runNativeCommand';
+import {openCommandCancellationScope} from '@electron/native-tools/commandCancellationScope';
 import {registerMainOperation} from '@electron/operation-lifecycle/mainOperationLifecycle';
 import {abortErrorFromSignal, isAbortError} from '@electron/utils/abort';
 import {createLogger} from '@electron/utils/createLogger';
@@ -90,25 +90,23 @@ async function runNativePdfRead<T>(
     },
     read: (signal: AbortSignal, cancelGroup: string) => Promise<T>,
 ): Promise<T> {
-    let cancelGroup = '';
+    const cancellation = openCommandCancellationScope({prefix: labels.group});
     const mainOperation = registerMainOperation({
         kind: 'abortable-work',
         ownerWebContentsId: context.senderId,
         workingCopyPath: resolvedPath,
         cancel: () => {
-            if (cancelGroup) {
-                cancelNativeCommandGroup(cancelGroup);
-            }
+            cancellation.cancel();
         },
     });
-    cancelGroup = `${labels.group}:${mainOperation.id}`;
     const unregisterSenderCleanup = registerNativePdfSenderCleanup(context.sender, mainOperation.abort, labels.navigation);
     try {
-        return await read(mainOperation.signal, cancelGroup);
+        return await read(mainOperation.signal, cancellation.name);
     } catch (error) {
         throw mainOperation.signal.aborted ? abortErrorFromSignal(mainOperation.signal) : error;
     } finally {
         unregisterSenderCleanup();
+        cancellation.close();
         mainOperation.complete();
     }
 }

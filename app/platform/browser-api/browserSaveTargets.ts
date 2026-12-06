@@ -331,6 +331,7 @@ export async function finishBrowserPdfCandidate(
         signal?.throwIfAborted();
         const result = await runBrowserQpdfCommand('lossless-rewrite', input.slice(), {
             timeoutMs: QPDF_LOSSLESS_REWRITE_TIMEOUT_MS,
+            priority: 'batch',
             ...(signal ? {signal} : {}),
         });
         signal?.throwIfAborted();

@@ -1,3 +1,4 @@
+import {BrowserWasmIdentityError, type TObserveWasmIdentity} from '@app/platform/browser/wasmEngineIdentity';
 import {getErrorMessage} from '@app/utils/error';
 import {createNativeWasmToolLoader, type TNativeWasmCallResult} from '@app/platform/browser/nativeWasmTool';
 import {NativeWasmThreadStartError} from '@app/platform/browser/nativeWasmThreadedTool';
@@ -7,9 +8,8 @@ import {
 } from '@app/platform/browser-api/scanCleanupEngineWorkerName';
 import type {INativeErrorEnvelope} from '@contracts/nativeErrors';
 import type {TScanCleanupWasmOutcome} from '@contracts/scan-cleanup/browserScanCleanupWorker';
+import {BROWSER_SCAN_CLEANUP_THREADS_WASM_PATH, BROWSER_SCAN_CLEANUP_WASM_PATH} from '@app/platform/browser/browserToolWasmPaths';
 import {
-    BROWSER_SCAN_CLEANUP_THREADS_WASM_PATH,
-    BROWSER_SCAN_CLEANUP_WASM_PATH,
     decodeScanCleanupWasmAnalyzeResult,
     decodeScanCleanupWasmPlanAnalysisResult,
     decodeScanCleanupWasmReduceInkPriorResult,
@@ -102,9 +102,6 @@ const engine = createNativeWasmToolLoader({
           }),
 });
 
-/** The SHA-256 of the engine module this worker runs, once it has compiled it. */
-export const readBrowserScanCleanupEngineDigest = () => engine.readDigest();
-
 export type TBrowserScanCleanupOutcome<TResult> = TScanCleanupWasmOutcome<TResult>;
 
 function failed(code: INativeErrorEnvelope['code'], message: string) {
@@ -121,15 +118,16 @@ async function run<TResult>(
     encode: () => Uint8Array,
     decode: (output: Uint8Array) => TResult,
     onProgress?: (progress: IScanCleanupWasmSubPageProgress) => void,
+    observeIdentity?: TObserveWasmIdentity,
 ): Promise<TBrowserScanCleanupOutcome<TResult>> {
     let called: TNativeWasmCallResult;
     const previousListener = activeProgressListener;
     activeProgressListener = onProgress ?? null;
     try {
-        called = await engine.call(encode());
+        called = await engine.call(encode(), undefined, undefined, observeIdentity);
     } catch (error) {
         // The worker hands the request back so the page can run it on today's engine.
-        if (error instanceof NativeWasmThreadStartError) {
+        if (error instanceof NativeWasmThreadStartError || error instanceof BrowserWasmIdentityError) {
             throw error;
         }
         return failed('invalid-request', getErrorMessage(error));
@@ -153,11 +151,13 @@ async function run<TResult>(
 export function renderBrowserScanCleanupPreview(
     request: IScanCleanupWasmRenderPreviewRequest,
     onProgress?: (progress: IScanCleanupWasmSubPageProgress) => void,
+    observeIdentity?: TObserveWasmIdentity,
 ) {
     return run(
         () => encodeScanCleanupWasmRenderPreviewRequest(request),
         decodeScanCleanupWasmRenderPreviewResult,
         onProgress,
+        observeIdentity,
     ) satisfies Promise<TBrowserScanCleanupOutcome<IScanCleanupWasmRenderPreviewResult>>;
 }
 
@@ -170,20 +170,28 @@ export function renderBrowserScanCleanupPreview(
 export function renderBrowserScanCleanupPage(
     request: IScanCleanupWasmRenderPageRequest,
     onProgress?: (progress: IScanCleanupWasmSubPageProgress) => void,
+    observeIdentity?: TObserveWasmIdentity,
 ) {
-    return run(() => encodeScanCleanupWasmRenderPageRequest(request), decodeScanCleanupWasmRenderPageResult, onProgress) satisfies Promise<
-        TBrowserScanCleanupOutcome<IScanCleanupWasmRenderPageResult>
-    >;
+    return run(
+        () => encodeScanCleanupWasmRenderPageRequest(request),
+        decodeScanCleanupWasmRenderPageResult,
+        onProgress,
+        observeIdentity,
+    ) satisfies Promise<TBrowserScanCleanupOutcome<IScanCleanupWasmRenderPageResult>>;
 }
 
 /** Runs one page analysis an analysis plan asked for. */
 export function analyzeBrowserScanCleanupPage(
     request: IScanCleanupWasmAnalyzeRequest,
     onProgress?: (progress: IScanCleanupWasmSubPageProgress) => void,
+    observeIdentity?: TObserveWasmIdentity,
 ) {
-    return run(() => encodeScanCleanupWasmAnalyzeRequest(request), decodeScanCleanupWasmAnalyzeResult, onProgress) satisfies Promise<
-        TBrowserScanCleanupOutcome<IScanCleanupWasmAnalyzeResult>
-    >;
+    return run(
+        () => encodeScanCleanupWasmAnalyzeRequest(request),
+        decodeScanCleanupWasmAnalyzeResult,
+        onProgress,
+        observeIdentity,
+    ) satisfies Promise<TBrowserScanCleanupOutcome<IScanCleanupWasmAnalyzeResult>>;
 }
 
 /**
@@ -191,27 +199,36 @@ export function analyzeBrowserScanCleanupPage(
  * the desktop CLI does between its pages: the next analyses, or every page's
  * finished metadata.
  */
-export function planBrowserScanCleanupAnalysis(request: TScanCleanupWasmPlanAnalysisRequest) {
-    return run(() => encodeScanCleanupWasmPlanAnalysisRequest(request), decodeScanCleanupWasmPlanAnalysisResult) satisfies Promise<
-        TBrowserScanCleanupOutcome<TScanCleanupWasmPlanAnalysisResult>
-    >;
+export function planBrowserScanCleanupAnalysis(request: TScanCleanupWasmPlanAnalysisRequest, observeIdentity?: TObserveWasmIdentity) {
+    return run(
+        () => encodeScanCleanupWasmPlanAnalysisRequest(request),
+        decodeScanCleanupWasmPlanAnalysisResult,
+        undefined,
+        observeIdentity,
+    ) satisfies Promise<TBrowserScanCleanupOutcome<TScanCleanupWasmPlanAnalysisResult>>;
 }
 
 /**
  * Samples one producer MRC page for document-wide ink calibration from its
  * trusted selection and background, as desktop's `sample-ink` engine call does.
  */
-export function sampleBrowserScanCleanupInk(request: IScanCleanupWasmSampleInkRequest) {
-    return run(() => encodeScanCleanupWasmSampleInkRequest(request), decodeScanCleanupWasmSampleInkResult) satisfies Promise<
-        TBrowserScanCleanupOutcome<IScanCleanupWasmSampleInkResult>
-    >;
+export function sampleBrowserScanCleanupInk(request: IScanCleanupWasmSampleInkRequest, observeIdentity?: TObserveWasmIdentity) {
+    return run(
+        () => encodeScanCleanupWasmSampleInkRequest(request),
+        decodeScanCleanupWasmSampleInkResult,
+        undefined,
+        observeIdentity,
+    ) satisfies Promise<TBrowserScanCleanupOutcome<IScanCleanupWasmSampleInkResult>>;
 }
 
 /** Reduces page ink samples into the document's ink prior, as desktop's `reduce-ink-prior` engine call does. */
-export function reduceBrowserScanCleanupInkPrior(request: TScanCleanupWasmReduceInkPriorRequest) {
-    return run(() => encodeScanCleanupWasmReduceInkPriorRequest(request), decodeScanCleanupWasmReduceInkPriorResult) satisfies Promise<
-        TBrowserScanCleanupOutcome<IScanCleanupWasmReduceInkPriorResult>
-    >;
+export function reduceBrowserScanCleanupInkPrior(request: TScanCleanupWasmReduceInkPriorRequest, observeIdentity?: TObserveWasmIdentity) {
+    return run(
+        () => encodeScanCleanupWasmReduceInkPriorRequest(request),
+        decodeScanCleanupWasmReduceInkPriorResult,
+        undefined,
+        observeIdentity,
+    ) satisfies Promise<TBrowserScanCleanupOutcome<IScanCleanupWasmReduceInkPriorResult>>;
 }
 
 export interface IBrowserOcrScanCleanupResult extends IOcrScanCleanupGeometry {

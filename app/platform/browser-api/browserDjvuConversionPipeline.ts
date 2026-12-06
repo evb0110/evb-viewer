@@ -519,6 +519,7 @@ async function buildDjvuPdfWithWasm(options: {
                     worker = idleWorkers.pop() ?? (await options.createRenderWorker());
                     const page = await options.buildPageSpec(worker, outputPage, pageSignal);
                     routes.set(page.route, (routes.get(page.route) ?? 0) + 1);
+                    // The foreground conversion waits for this combine while its DjVu workers stay resident.
                     const {data} = await runBrowserPdfCombineWorkerRequest(
                         'combinePdfs',
                         {
@@ -526,6 +527,7 @@ async function buildDjvuPdfWithWasm(options: {
                             wasmImagePreprocessing: {pageSpecs: [page.spec]},
                         },
                         pageSignal,
+                        {priority: 'interactive'},
                     );
                     return {
                         staged: data,
@@ -731,7 +733,7 @@ export async function runBrowserDjvuConversion(
         }
 
         reportProgress('loading', 0);
-        const worker = await createDjvuWorkerFromPath(djvuPath, {signal: abortController.signal});
+        const worker = await createDjvuWorkerFromPath(djvuPath, {signal: abortController.signal, priority: 'batch'});
         attachDjvuJobWorker(jobId, worker);
         throwIfCanceled(abortController.signal);
         const pageSizes = await getDjvuWorkerPageSizes(worker);
@@ -806,7 +808,7 @@ export async function runBrowserDjvuConversion(
             reportProgress('bookmarks', 95);
         };
         const createRenderWorker = async () => {
-            const renderWorker = await createDjvuWorkerFromPath(djvuPath, {signal: abortController.signal});
+            const renderWorker = await createDjvuWorkerFromPath(djvuPath, {signal: abortController.signal, priority: 'batch'});
             attachDjvuJobWorker(jobId, renderWorker);
             return renderWorker;
         };

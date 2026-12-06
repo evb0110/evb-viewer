@@ -1,3 +1,4 @@
+import {isCommandCancelGroupCanceled} from '@electron/native-tools/commandCancellationScope';
 import {randomFillSync, randomUUID} from 'node:crypto';
 import {existsSync} from 'node:fs';
 import {mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile} from 'node:fs/promises';
@@ -6,6 +7,7 @@ import {dirname, join} from 'node:path';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import type {IPdfOptimizeOptions} from '@contracts/electronApiDocuments';
 import {createAbortError} from '@contracts/isAbortError';
+import {createRequestId} from '@contracts/shared';
 import {requireDocumentRevisionToken} from '@contracts/documentRevision';
 import {encodePnm} from '@ocr-core/ppmRaster';
 import {resolvePdfRasterDimensions} from '@pdf-core/popplerPageGeometry';
@@ -18,6 +20,7 @@ interface IOptimizeCall {
     candidatePath: string;
     options: IPdfOptimizeOptions;
     signal: AbortSignal | undefined;
+    cancelGroup: string | undefined;
 }
 
 const state = vi.hoisted(() => ({
@@ -35,13 +38,14 @@ const state = vi.hoisted(() => ({
     rasterOpens: [] as IOpenPdfRasterJobOptions[],
     renderRequests: [] as IPdfRasterPageRequest[],
     noisyRender: false,
+    holdRender: null as null | ((request: IPdfRasterPageRequest) => Promise<void>),
+    holdClose: null as null | ((scratch: string) => Promise<void>),
 }));
 
 const mocks = vi.hoisted(() => ({
     addRecentFile: vi.fn(async () => undefined),
     updateRecentFilesMenu: vi.fn(),
     allowOpenPath: vi.fn(),
-    cancelNativeCommandGroup: vi.fn(),
 }));
 
 vi.mock('electron', () => ({
@@ -55,7 +59,6 @@ vi.mock('@electron/recentFiles', () => ({addRecentFile: mocks.addRecentFile}));
 vi.mock('@electron/menu', () => ({updateRecentFilesMenu: mocks.updateRecentFilesMenu}));
 vi.mock('@electron/file-access/openPathCapabilities', () => ({allowOpenPath: mocks.allowOpenPath}));
 vi.mock('@electron/utils/pathValidator', () => ({isReservedTempPath: () => false}));
-vi.mock('@electron/native-tools/runNativeCommand', () => ({cancelNativeCommandGroup: mocks.cancelNativeCommandGroup}));
 vi.mock('@electron/file-access/documentPublication', () => ({assertDestinationWritable: async () => undefined}));
 vi.mock('@electron/features/documents/main/documentDialogCommon', () => ({
     showSaveDialogWithExtension: async () => {
@@ -93,9 +96,9 @@ vi.mock('@electron/features/documents/main/pdfOptimization', () => ({
         sourcePath: string,
         candidatePath: string,
         options: IPdfOptimizeOptions,
-        optimizeOptions: {signal?: AbortSignal},
+        optimizeOptions: {signal?: AbortSignal; cancelGroup?: string},
     ) => {
-        const call = {sourcePath, candidatePath, options, signal: optimizeOptions.signal};
+        const call = {sourcePath, candidatePath, options, signal: optimizeOptions.signal, cancelGroup: optimizeOptions.cancelGroup};
         state.optimizeCalls.push(call);
         if (state.optimizeImpl) {
             return state.optimizeImpl(call);
@@ -118,9 +121,10 @@ vi.mock('@electron/file-access/documentStore', async () => {
     const {enqueueWorkingCopyMutation} = await import('@electron/file-access/workingCopyMutationQueue');
     const staleError = () => Object.assign(new Error('stale revision'), {code: 'STALE_REVISION'});
     return {
+        WorkingCopyMaterializationError: class extends Error {},
         ensureWorkingCopyDirectory: async (path: string) => state.openRefs.has(path),
-        requireOpenDocument: (path: string) => {
-            if (!state.openRefs.has(path)) {
+        requireOpenDocument: (path: string, senderId?: number) => {
+            if (senderId === 3 || !state.openRefs.has(path)) {
                 throw new Error('Working copy path is not managed');
             }
             return {
@@ -177,6 +181,8 @@ vi.mock('@electron/pdf/pdfRasterHost', async (importOriginal) => {
                 },
                 renderPage: async (request: IPdfRasterPageRequest) => {
                     state.renderRequests.push(request);
+                    await state.holdRender?.(request);
+                    request.signal?.throwIfAborted();
                     const {widthPx, heightPx} = resolvePdfRasterDimensions(
                         {
                             widthPoints: request.box.widthPoints,
@@ -198,6 +204,7 @@ vi.mock('@electron/pdf/pdfRasterHost', async (importOriginal) => {
                     return {seq: 1, page: request.page, outputPath, width: widthPx, height: heightPx, channels: 3};
                 },
                 close: async () => {
+                    await state.holdClose?.(stagedDir);
                     await rm(stagedDir, {recursive: true, force: true});
                     return {terminationProven: true, closeDurationMs: 0, scratchRemoved: true, stagedDir};
                 },
@@ -237,7 +244,10 @@ const {enqueueWorkingCopyMutation} = await import('@electron/file-access/working
 const candidatesModule = await import('@electron/features/documents/main/optimizePdfCandidates');
 const {
     cancelPdfOptimize,
+    cancelPdfOptimizeDraftSample,
+    capturePdfOptimizeDraftSample,
     discardOptimizedPdfCandidate,
+    discardOptimizedPdfCandidatesForDocument,
     getOptimizePdfCandidateStateForTests,
     inspectPdfForOptimization,
     prepareOptimizedPdfCandidate,
@@ -295,6 +305,8 @@ beforeEach(async () => {
     state.rasterOpens = [];
     state.renderRequests = [];
     state.noisyRender = false;
+    state.holdRender = null;
+    state.holdClose = null;
     vi.clearAllMocks();
 });
 
@@ -305,6 +317,69 @@ afterEach(async () => {
 });
 
 describe('desktop Optimize candidates', () => {
+    it('renders only the pinned source at 768 px without producing a candidate or opening a picker', async () => {
+        const request = createRequestId('draft');
+        const revision = requireDocumentRevisionToken(state.revision);
+        await expect(capturePdfOptimizeDraftSample(context(3), DOC, 2, request, revision)).rejects.toThrow('not managed');
+        await expect(capturePdfOptimizeDraftSample(context(), DOC, 2, request, requireDocumentRevisionToken('old'))).rejects.toThrow(
+            'stale revision',
+        );
+        expect(state.rasterOpens).toHaveLength(0);
+
+        await expect(capturePdfOptimizeDraftSample(context(), DOC, 2, request, revision)).resolves.toMatchObject({
+            pageNumber: 2,
+            width: 594,
+            height: 768,
+        });
+        expect(state.rasterOpens).toHaveLength(1);
+        expect(state.renderRequests).toMatchObject([{page: 2, annotations: 'disable'}]);
+        expect(state.pins.size).toBe(0);
+        expect(await readdir(state.tempRoot)).toEqual(['source.pdf']);
+        expect(state.optimizeCalls).toHaveLength(0);
+        expect(state.dialogCalls).toBe(0);
+    });
+
+    it.each(['request', 'document', 'sender'])(
+        'cancels a draft on %s and retains its pin and scratch until renderer close',
+        async (kind) => {
+            const request = createRequestId('draft');
+            const revision = requireDocumentRevisionToken(state.revision);
+            const rendering = Promise.withResolvers<IPdfRasterPageRequest>();
+            const releaseRender = Promise.withResolvers<void>();
+            const closing = Promise.withResolvers<string>();
+            const releaseClose = Promise.withResolvers<void>();
+            state.holdRender = (render) => {
+                rendering.resolve(render);
+                return releaseRender.promise;
+            };
+            state.holdClose = (scratch) => {
+                closing.resolve(scratch);
+                return releaseClose.promise;
+            };
+
+            const capture = capturePdfOptimizeDraftSample(context(), DOC, 1, request, revision);
+            const {signal} = await rendering.promise;
+            expect(cancelPdfOptimizeDraftSample(context(2), request)).toEqual({canceled: false});
+            expect(signal?.aborted).toBe(false);
+            if (kind === 'request') {
+                expect(cancelPdfOptimizeDraftSample(context(), request)).toEqual({canceled: true});
+            } else if (kind === 'document') {
+                await discardOptimizedPdfCandidatesForDocument(1, DOC);
+            } else {
+                await releaseOptimizePdfStateForSender(1);
+            }
+            expect(signal?.aborted).toBe(true);
+            releaseRender.resolve();
+            const scratch = await closing.promise;
+            expect(existsSync(scratch)).toBe(true);
+            expect(state.pins.size).toBe(1);
+            releaseClose.resolve();
+            await expect(capture).resolves.toBeNull();
+            expect(existsSync(scratch)).toBe(false);
+            expect(state.pins.size).toBe(0);
+        },
+    );
+
     it('inspects the current revision and reports its size', async () => {
         const inspection = await inspectPdfForOptimization(context(), DOC, revisionOptions('drt1:r1'));
         expect(inspection).toMatchObject({pageCount: 2, fileBytes: 'source-bytes'.length, pageSummary: {scannedEligiblePages: 2}});
@@ -399,9 +474,11 @@ describe('desktop Optimize candidates', () => {
 
     it('cancels an active run and removes what it staged', async () => {
         const started = Promise.withResolvers<void>();
+        let canceledScope = false;
         state.optimizeImpl = async (call) => {
             started.resolve();
             await new Promise<void>((resolve) => call.signal?.addEventListener('abort', () => resolve(), {once: true}));
+            canceledScope = isCommandCancelGroupCanceled(call.cancelGroup);
             throw createAbortError('Optimize canceled');
         };
         const preparing = prepareOptimizedPdfCandidate(context(), DOC, {preset: 'lossless'}, 'optimize-request-1');
@@ -411,7 +488,7 @@ describe('desktop Optimize candidates', () => {
         await expect(cancelPdfOptimize(context(), 'optimize-request-1')).resolves.toEqual({canceled: true});
 
         await expect(preparing).resolves.toMatchObject({outcome: 'cancelled', validation: null, preset: 'lossless'});
-        expect(mocks.cancelNativeCommandGroup).toHaveBeenCalledWith('pdf-optimize:1:optimize-request-1');
+        expect(canceledScope).toBe(true);
         expect(await stagedDirs()).toEqual([]);
         expect(state.pins.size).toBe(0);
         expect(getOptimizePdfCandidateStateForTests()).toEqual({candidates: [], activeRuns: []});

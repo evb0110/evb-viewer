@@ -1,4 +1,5 @@
 const {readFile, writeFile} = require('node:fs/promises');
+const {setTimeout: delay} = require('node:timers/promises');
 const {pathToFileURL} = require('node:url');
 const {join, dirname} = require('node:path');
 const workerThreads = require('node:worker_threads');
@@ -13,13 +14,13 @@ app.setPath('userData', profile);
 process.env.EVB_APP_STATE_DIR = join(dirname(resultPath), 'app-state');
 require('node:fs').writeFileSync(`${resultPath}.launch`, `${process.pid}\n`, 'utf8');
 
-async function waitForPath(path) {
+async function waitForPath(path, signal) {
     while (true) {
         try {
             await readFile(path);
             return;
         } catch {
-            await new Promise(resolve => setTimeout(resolve, 25));
+            await delay(25, undefined, {signal});
         }
     }
 }
@@ -28,6 +29,7 @@ async function main() {
     await app.whenReady();
     await writeFile(`${resultPath}.ready`, `${process.pid}\n`);
     const runtimeDirectory = dirname(resultPath);
+    const {readDesktopWasmPins} = await import('../../../scripts/desktopWasmManifest.mjs');
     const bundleOptions = {
         absWorkingDir: process.cwd(),
         alias: Object.fromEntries([
@@ -39,6 +41,7 @@ async function main() {
             ['@pdf-core', 'packages/pdf-core'],
         ].map(([name, path]) => [name, join(process.cwd(), path)])),
         bundle: true,
+        define: {__EVB_DESKTOP_WASM_SHA256__: JSON.stringify(readDesktopWasmPins(process.cwd()))},
         external: ['electron'],
         platform: 'node',
         format: 'esm',
@@ -120,19 +123,21 @@ parentPort.on('message', (message) => {
         try {
             const controller = new AbortController();
             // A targeted validation selects the validation path for this small fixture.
-            const validation = verifyPdfTempFile(sourcePath, {signal: controller.signal, changedObjectRefs: ['1 0 R']});
-            const outcome = validation.then(() => null, error => error);
-            await waitForPath(`${controlPath}.cancel`);
-            controller.abort(new Error('Windows integration utility cancellation'));
-            const error = await outcome;
-            if (trackedWorkerExit) {
+            const validation = verifyPdfTempFile(sourcePath, {signal: controller.signal, changedObjectRefs: ['1 0 R']}).then(() => {
+                throw new Error('Validation completed despite the dispatch barrier');
+            });
+            try {
                 await Promise.race([
-                    trackedWorkerExit,
-                    new Promise(resolve => setTimeout(resolve, 2_000)),
+                    waitForPath(`${controlPath}.cancel`, controller.signal),
+                    validation,
                 ]);
+            } finally {
+                controller.abort(new Error('Windows integration utility cancellation'));
+                if (trackedWorkerExit) {
+                    await Promise.race([trackedWorkerExit, delay(2_000)]);
+                }
             }
-            if (!error) {throw new Error('Validation completed despite the dispatch barrier');}
-            throw error;
+            await validation;
         } finally {
             workerThreads.Worker = OriginalWorker;
             moduleApi.syncBuiltinESMExports();

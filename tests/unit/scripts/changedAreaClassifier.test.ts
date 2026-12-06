@@ -5,12 +5,14 @@ import {pathToFileURL} from 'node:url';
 import {removeTemporaryDirectorySync} from '@tests/helpers/removeTemporaryDirectory';
 import {spawnSync} from 'node:child_process';
 import {describe, expect, it} from 'vitest';
+import {getStaticYAMLValue, parseYAML} from 'yaml-eslint-parser';
 
 const classifierPath = resolve(process.cwd(), 'scripts/ci/classify-changed-areas.mjs');
 const pushDiffBasePath = resolve(process.cwd(), 'scripts/ci/push-diff-base.sh');
 const lanesModulePath = resolve(process.cwd(), 'scripts/electron-e2e-lanes.mjs');
 
 interface IChangedAreaSelection {
+    browser_specs: string[];
     changed_electron_tests: Record<string, string[]>;
     changed_browser_tests: string[];
     lanes: string[];
@@ -33,6 +35,7 @@ interface ILocalPrelandPlan {
     needs_scan_cleanup_oracles: boolean;
     needs_wasm: boolean;
     recommend_linux_host: boolean;
+    required_host_gates: {host: string; gates: string[]}[];
     unit_projects: string[];
 }
 
@@ -111,6 +114,12 @@ function runClassifierForRange(
     return JSON.parse(result.stdout) as IChangedAreaSelection & {files: string[] | null};
 }
 
+function runLocalClassifier(args: string[], cwd = process.cwd()) {
+    const result = spawnSync(process.execPath, [classifierPath, '--local-preland', ...args], {cwd, encoding: 'utf8'});
+    expect(result.status, result.stderr).toBe(0);
+    return JSON.parse(result.stdout) as ILocalPrelandPlan & {files: string[] | null};
+}
+
 function runPushDiffBase(root: string, before: string, head: string, extraEnv: Record<string, string> = {}) {
     const bash = process.platform === 'win32' ? resolve(runGit(root, ['--exec-path']), '../../../bin/bash.exe') : 'bash';
     const result = spawnSync(bash, [pushDiffBasePath, before, head], {
@@ -143,6 +152,15 @@ const PRODUCT_JOBS = [
     'browser_integration',
     'electron_e2e',
 ];
+const ARTIFACT_JOBS = [...PRODUCT_JOBS.slice(0, -1), 'scan_cleanup_oracles', 'electron_e2e'];
+const NATIVE_RUNTIME_JOBS = ARTIFACT_JOBS.toSpliced(BASE_JOBS.length, 0, 'rust');
+const ALL_JOBS = ['publication_policy', ...ALL_GATED_JOBS];
+const ALL_BROWSER_SPECS = runGit(process.cwd(), ['ls-files', 'tests/integration/browser'])
+    .split('\n')
+    .filter((file) => file.endsWith('.test.ts') && !file.endsWith('/landingBrowserEntry.test.ts'));
+const OPTIMIZE_PREVIEW = 'app/modules/pdf-viewer/components/PdfOptimizePreviewCompare.vue';
+const OPTIMIZE_BROWSER_SPEC = 'tests/integration/browser/documentOptimizeSaveUi.test.ts';
+const BOOKMARK_CONTINUATION_SPEC = 'tests/integration/native/nativeBookmarkContinuation.test.ts';
 const NO_BURN_IN = {changed_electron_tests: {}, changed_browser_tests: []};
 const ELECTRON_TEST = 'tests/e2e/electron/smoke/newDocument.e2e.test.ts';
 const BROWSER_TEST = 'tests/integration/browser/documentLifecycle.test.ts';
@@ -153,6 +171,7 @@ describe('changed-area classifier', () => {
         (file) => {
             expect(classifyChangedFiles(file === null ? null : [file], {event: 'pull_request', fastGateOnly: true})).toEqual({
                 ...NO_BURN_IN,
+                browser_specs: [],
                 lanes: [],
                 selected: BASE_JOBS,
                 verifiedTree: false,
@@ -211,6 +230,7 @@ describe('changed-area classifier', () => {
             }),
         ).toEqual({
             ...NO_BURN_IN,
+            browser_specs: [BROWSER_TEST],
             selected: BROWSER_AND_ELECTRON_JOBS,
             lanes: ['e2e-smoke'],
             verifiedTree: false,
@@ -440,6 +460,169 @@ describe('changed-area classifier', () => {
         expect(nativeTests.lanes).toEqual([]);
     });
 
+    it.each([BOOKMARK_CONTINUATION_SPEC, 'tests/integration/native/ocrTextLayerReaders.test.ts'])(
+        'selects the native PDF suite, strict build and WASM for the reviewed test %s',
+        (file) => {
+            expect(classifyChangedFiles([file, 'docs/testing.md'], {event: 'pull_request'})).toMatchObject({
+                selected: [...BASE_JOBS, 'strict_build', 'native_pdf_integration'],
+                lanes: [],
+                browser_specs: [],
+            });
+            expect(selectLocalPrelandChecks([file])).toMatchObject({
+                unit_projects: ['integration-wasm'],
+                needs_wasm: true,
+                needs_desktop_build: true,
+                needs_native_integration: true,
+                required_host_gates: [],
+            });
+        },
+    );
+
+    it('keeps the real Windows witnesses when edited by themselves', () => {
+        const processWitness = 'tests/unit/electron/utils/nativeChildProcess.test.ts';
+        const sharingWitness = 'tests/integration/native/windowsAtomicPdfReplacement.test.ts';
+        expect(classifyChangedFiles([BOOKMARK_CONTINUATION_SPEC, processWitness], {event: 'pull_request'}).selected).toContain(
+            'windows_atomic_pdf_replacement',
+        );
+        expect(selectLocalPrelandChecks([processWitness])).toMatchObject({
+            needs_native_integration: false,
+            electron_lanes: [],
+            browser_specs: [],
+            required_host_gates: [{host: 'windows', gates: ['windows_atomic_pdf_replacement']}],
+        });
+        expect(classifyChangedFiles([sharingWitness], {event: 'pull_request'})).toMatchObject({
+            selected: [...BASE_JOBS, 'strict_build', 'native_pdf_integration', 'windows_atomic_pdf_replacement'],
+            lanes: [],
+            browser_specs: [],
+        });
+    });
+
+    it('unions the presentation pilot with other test lanes and browser specs', () => {
+        const extraBrowserSpec = 'tests/integration/browser/browserStorePortAcceptance.test.ts';
+        const files = [OPTIMIZE_PREVIEW, ELECTRON_TEST, extraBrowserSpec];
+        const expected = {
+            selected: BROWSER_AND_ELECTRON_JOBS,
+            lanes: ['e2e-save', 'e2e-smoke'],
+            browser_specs: [extraBrowserSpec, OPTIMIZE_BROWSER_SPEC],
+        };
+        expect(classifyChangedFiles(files, {event: 'pull_request'})).toMatchObject(expected);
+        expect(selectLocalPrelandChecks(files)).toMatchObject({
+            electron_lanes: expected.lanes,
+            browser_specs: expected.browser_specs,
+        });
+    });
+
+    it.each([
+        {name: 'browser spec', options: {fileExists: (file: string) => file !== OPTIMIZE_BROWSER_SPEC}},
+        {name: 'Electron lane', options: {lanes: listRequiredElectronE2ELanes().filter((lane) => lane.name !== 'e2e-save')}},
+    ])('widens both plans when a named $name is unavailable', ({options}) => {
+        const lanes = options.lanes?.map(({name}) => name).sort() ?? ALL_LANES;
+        expect(classifyChangedFiles([OPTIMIZE_PREVIEW], {...options, event: 'pull_request'})).toMatchObject({
+            selected: ALL_JOBS,
+            lanes,
+            browser_specs: ALL_BROWSER_SPECS,
+        });
+        expect(selectLocalPrelandChecks([OPTIMIZE_PREVIEW], options)).toMatchObject({
+            electron_lanes: lanes,
+            browser_specs: ALL_BROWSER_SPECS,
+            needs_rust: true,
+        });
+    });
+
+    it.each([
+        {file: 'tests/integration/stagedWasmFixture.ts', jobs: ALL_JOBS},
+        {file: 'tests/integration/native/pdfRasterHostElectronHarness.ts', jobs: ALL_JOBS},
+        {file: 'tests/e2e/electron/helpers/session.ts', jobs: ALL_JOBS},
+        {file: 'electron/utils/printHandoff.ts', jobs: PRODUCT_JOBS},
+        {file: 'scripts/build-macos-pdf-print-dialog.sh', jobs: ALL_JOBS},
+        {file: 'scripts/native-build-id.mjs', jobs: ALL_JOBS},
+        {file: '.tmp/wasm-build-ids.json', jobs: ALL_JOBS},
+        {file: 'native/windows-job-launcher/src/windows.rs', jobs: NATIVE_RUNTIME_JOBS},
+        {file: 'packages/electron-worker-bundles/electronWorkerBundles.js', jobs: PRODUCT_JOBS},
+        {file: 'scripts/build-electron.mjs', jobs: PRODUCT_JOBS},
+        {file: 'scripts/check-electron-builder-asar-unpack.mjs', jobs: PRODUCT_JOBS},
+        {file: 'patches/@electron__asar@3.4.1.patch', jobs: ALL_JOBS},
+        {file: 'unknown-folder/new-file.txt', jobs: ALL_JOBS},
+    ])('keeps $file broad even when mixed with narrow changes', ({file, jobs}) => {
+        for (const files of [[file], [BOOKMARK_CONTINUATION_SPEC, OPTIMIZE_PREVIEW, file]]) {
+            const selection = classifyChangedFiles(files, {event: 'pull_request'});
+            expect(selection.selected).toEqual(jobs);
+            expect(selection.lanes).toEqual(ALL_LANES);
+            expect(selection.browser_specs).toEqual(ALL_BROWSER_SPECS);
+            expect(selectLocalPrelandChecks(files)).toMatchObject({
+                electron_lanes: ALL_LANES,
+                browser_specs: ALL_BROWSER_SPECS,
+                required_host_gates: expect.arrayContaining([
+                    {host: 'windows', gates: ['windows_atomic_pdf_replacement']},
+                    {host: 'macos', gates: expect.arrayContaining(['e2e-smoke', 'e2e-visible-window', 'e2e-exact-pdf'])},
+                ]),
+            });
+        }
+    });
+
+    it.each(['public/wasm', 'resources/wasm'])('preserves artifact-only additions and tracked deletions under %s', (directory) => {
+        const root = createTempRepository();
+        const artifact = `${directory}/engine.wasm`;
+        try {
+            writeFileSync(join(root, 'README.md'), '# Fixture\n');
+            const base = commitAll(root, 'base');
+            mkdirSync(join(root, directory), {recursive: true});
+            writeFileSync(join(root, artifact), 'artifact');
+            const added = commitAll(root, 'add artifact');
+            rmSync(join(root, artifact));
+            const removed = commitAll(root, 'remove artifact');
+            for (const [before, head] of [
+                [base, added],
+                [added, removed],
+            ] as const) {
+                const hosted = runClassifierForRange(root, before, head, {event: 'pull_request'});
+                const local = runLocalClassifier([`--base=${before}`, `--head=${head}`], root);
+                expect(hosted).toMatchObject({
+                    files: [artifact],
+                    selected: ARTIFACT_JOBS,
+                    lanes: ALL_LANES,
+                    browser_specs: ALL_BROWSER_SPECS,
+                });
+                expect(local).toMatchObject({
+                    files: [artifact],
+                    electron_lanes: ALL_LANES,
+                    browser_specs: ALL_BROWSER_SPECS,
+                    needs_scan_cleanup_oracles: true,
+                    unit_projects: ['integration-wasm'],
+                });
+            }
+        } finally {
+            removeTemporaryDirectorySync(root);
+        }
+    });
+
+    it('expands an unavailable Git diff to every job and the full local suites', () => {
+        const root = createTempRepository();
+        try {
+            writeFileSync(join(root, 'README.md'), '# Fixture\n');
+            const head = commitAll(root, 'base');
+            const base = 'unavailable-push-base';
+            expect(runClassifierForRange(root, base, head, {event: 'push'})).toMatchObject({
+                files: null,
+                selected: ALL_JOBS,
+                lanes: ALL_LANES,
+                browser_specs: ALL_BROWSER_SPECS,
+            });
+            expect(runLocalClassifier([`--base=${base}`, `--head=${head}`], root)).toMatchObject({
+                files: null,
+                browser_specs: ALL_BROWSER_SPECS,
+                electron_lanes: ALL_LANES,
+                unit_projects: ['unit-core', 'unit-app', 'unit-electron', 'unit-scripts', 'unit-policy', 'integration-wasm'],
+                needs_rust: true,
+                needs_native_integration: true,
+                needs_scan_cleanup_oracles: true,
+                recommend_linux_host: true,
+            });
+        } finally {
+            removeTemporaryDirectorySync(root);
+        }
+    });
+
     it.each([
         'scripts/release/cut-release.mjs',
         'scripts/ci/ci-health.mjs',
@@ -453,8 +636,6 @@ describe('changed-area classifier', () => {
         'scripts/check-web-deploy-source.mjs',
         'scripts/check-build-artifacts-hygiene.mjs',
         'scripts/check-dev-environment.mjs',
-        'scripts/check-electron-builder-asar-unpack.mjs',
-        'scripts/check-electron-install.mjs',
         'scripts/check-publication-policy.mjs',
         'scripts/lib/added-checks.mjs',
         'scripts/lib/fix-chain.mjs',
@@ -476,17 +657,14 @@ describe('changed-area classifier', () => {
         'scripts/sync-pdfjs-viewer-css.mjs',
         'scripts/verify-pdfjs-provenance.mjs',
         'scripts/upload-sentry-sourcemaps.mjs',
-    ])('selects strict build and the Electron smoke lane for %s', (file) => {
-        const selection = classifyChangedFiles([file], {event: 'pull_request'});
-        expect(selection.selected).toEqual([...BASE_JOBS, 'strict_build', 'electron_e2e']);
-        expect(selection.lanes).toEqual(['e2e-smoke']);
-    });
-
-    it('fails open to every gated job and available lane when a build script needs an absent smoke lane', () => {
-        const lanes = listRequiredElectronE2ELanes().filter((lane) => lane.name !== 'e2e-smoke');
-        const selection = classifyChangedFiles(['scripts/run-build-strict.mjs'], {event: 'pull_request', lanes});
-        expect(selection.selected).toEqual(['publication_policy', ...ALL_GATED_JOBS]);
-        expect(selection.lanes).toEqual(ALL_LANES.filter((name) => name !== 'e2e-smoke'));
+        'scripts/check-electron-builder-asar-unpack.mjs',
+        'scripts/check-electron-install.mjs',
+    ])('selects the product gates and full real-app selection for %s', (file) => {
+        expect(classifyChangedFiles([file], {event: 'pull_request'})).toMatchObject({
+            selected: PRODUCT_JOBS,
+            lanes: ALL_LANES,
+            browser_specs: ALL_BROWSER_SPECS,
+        });
     });
 
     it('selects browser integration and landing for changes to the browser integration runner and shared Chromium helper', () => {
@@ -508,7 +686,7 @@ describe('changed-area classifier', () => {
         expect(selection.lanes).toEqual(ALL_LANES);
     });
 
-    it('fails open to every gated job and all lanes for unmatched files or null diffs', () => {
+    it('requires every gated job and all lanes for unmatched files or null diffs', () => {
         for (const file of [
             '.github/workflows/ci.yml',
             '.github/actions/setup-ci-env/action.yml',
@@ -583,13 +761,138 @@ describe('changed-area classifier', () => {
             const lines = readFileSync(outputPath, 'utf8').trim().split('\n');
             expect(lines).toEqual([
                 `selected=${JSON.stringify(selected)}`,
+                'verified_tree=false',
                 'lanes=[]',
+                'browser_specs=[]',
                 'changed_electron_tests={}',
                 'changed_browser_tests=[]',
             ]);
         } finally {
             removeTemporaryDirectorySync(tempDir);
         }
+    });
+
+    describe('workflow aggregate gate', () => {
+        interface IWorkflowNeeds {
+            [job: string]: {result: string; outputs?: Record<string, string | undefined>};
+            changed_areas: {result: string; outputs: Record<string, string | undefined>};
+        }
+        const workflowPath = resolve(process.cwd(), '.github/workflows/ci.yml');
+        const {jobs} = getStaticYAMLValue(parseYAML(readFileSync(workflowPath, 'utf8'))) as {
+            jobs: Record<string, {needs?: string | string[]; steps: {name: string; run?: string}[]}>;
+        };
+        const gate = jobs.gates_ok!;
+        const gateStep = gate.steps.find(({name}) => name === 'Require every applicable gate')!;
+
+        function makeNeeds(files: string[], event = 'pull_request', verifiedTree = false): IWorkflowNeeds {
+            const selection = classifyChangedFiles(files, {event, verifiedTree});
+            return {
+                ...Object.fromEntries(ALL_JOBS.map((job) => [job, {result: selection.selected.includes(job) ? 'success' : 'skipped'}])),
+                changed_areas: {
+                    result: 'success',
+                    outputs: {
+                        selected: JSON.stringify(selection.selected),
+                        verified_tree: JSON.stringify(selection.verifiedTree),
+                        lanes: JSON.stringify(selection.lanes),
+                        browser_specs: JSON.stringify(selection.browser_specs),
+                    },
+                },
+            };
+        }
+
+        function runGate(needs: ReturnType<typeof makeNeeds>, event = 'pull_request') {
+            const [, script, flag] = gateStep.run!.split(' ');
+            return spawnSync(process.execPath, [script!, flag!], {
+                encoding: 'utf8',
+                env: {...process.env, NEEDS_JSON: JSON.stringify(needs), EVENT_NAME: event},
+            });
+        }
+
+        it('depends on the complete required graph and preserves build dependencies', () => {
+            expect(gate.needs).toEqual(expect.arrayContaining(['changed_areas', ...ALL_JOBS]));
+            expect(gate.needs).toHaveLength(ALL_JOBS.length + 1);
+            expect(jobs.electron_e2e?.needs).toEqual(['changed_areas', 'strict_build']);
+            expect(jobs.native_pdf_integration?.needs).toEqual(['changed_areas', 'strict_build']);
+            expect(jobs.windows_atomic_pdf_replacement?.needs).toEqual(['changed_areas', 'build_wasm']);
+            expect(jobs.browser_integration?.needs).toEqual(['changed_areas', 'build_wasm']);
+        });
+
+        it.each([
+            {event: 'pull_request', files: [OPTIMIZE_PREVIEW]},
+            {event: 'push', files: [], verifiedTree: true},
+            {event: 'workflow_dispatch', files: []},
+        ])('allows selected successes and applicable skips for $event', ({event, files, verifiedTree}) => {
+            const result = runGate(makeNeeds(files, event, verifiedTree), event);
+            expect(result.status, result.stderr).toBe(0);
+        });
+
+        it.each(['skipped', 'cancelled', 'failure', 'missing'])('rejects a selected job with result %s', (result) => {
+            const needs = makeNeeds([OPTIMIZE_PREVIEW]);
+            if (result === 'missing') {
+                delete needs.electron_e2e;
+            } else {
+                needs.electron_e2e = {result};
+            }
+            const verdict = runGate(needs);
+            expect(verdict.status).toBe(1);
+            expect(verdict.stderr).toContain(`electron_e2e: ${result}`);
+        });
+
+        it('rejects non-skip failures even for an unselected job', () => {
+            const needs = makeNeeds([OPTIMIZE_PREVIEW]);
+            needs.windows_atomic_pdf_replacement = {result: 'failure'};
+            expect(runGate(needs).stderr).toContain('windows_atomic_pdf_replacement: failure');
+        });
+
+        it.each([
+            {key: 'selected', value: undefined},
+            {key: 'selected', value: '['},
+            {key: 'selected', value: '{}'},
+            {key: 'selected', value: '[]'},
+            {key: 'selected', value: JSON.stringify([...BROWSER_AND_ELECTRON_JOBS, 'unknown_job'])},
+            {key: 'selected', value: JSON.stringify(BROWSER_AND_ELECTRON_JOBS.filter((job) => job !== 'strict_build'))},
+            {key: 'lanes', value: '[]'},
+            {key: 'lanes', value: '["e2e-missing"]'},
+            {key: 'lanes', value: '["e2e-save","e2e-save"]'},
+            {key: 'browser_specs', value: undefined},
+            {key: 'browser_specs', value: '[]'},
+            {key: 'browser_specs', value: '["tests/integration/browser/missing.test.ts"]'},
+        ])('rejects invalid workflow output $key=$value', ({key, value}) => {
+            const needs = makeNeeds([OPTIMIZE_PREVIEW]);
+            needs.changed_areas.outputs[key] = value;
+            expect(runGate(needs).status).toBe(1);
+        });
+
+        it('passes the presentation selection from GITHUB_OUTPUT to the aggregate', () => {
+            const root = mkdtempSync(join(tmpdir(), 'evb-changed-areas-output-'));
+            try {
+                const outputFile = join(root, 'github-output');
+                const classified = spawnSync(process.execPath, [classifierPath, '--event=pull_request', `--file=${OPTIMIZE_PREVIEW}`], {
+                    encoding: 'utf8',
+                    env: {...process.env, GITHUB_OUTPUT: outputFile},
+                });
+                expect(classified.status, classified.stderr).toBe(0);
+                expect(JSON.parse(classified.stdout)).toMatchObject({
+                    selected: BROWSER_AND_ELECTRON_JOBS,
+                    lanes: ['e2e-save'],
+                    browser_specs: [OPTIMIZE_BROWSER_SPEC],
+                });
+                const needs = makeNeeds([OPTIMIZE_PREVIEW]);
+                Object.assign(
+                    needs.changed_areas.outputs,
+                    Object.fromEntries(
+                        readFileSync(outputFile, 'utf8')
+                            .trim()
+                            .split('\n')
+                            .map((output) => output.split('=')),
+                    ),
+                );
+                const result = runGate(needs);
+                expect(result.status, result.stderr).toBe(0);
+            } finally {
+                removeTemporaryDirectorySync(root);
+            }
+        });
     });
 
     it('keeps test deletions in the Git diff and writes only runnable changed tests to GITHUB_OUTPUT', () => {
@@ -617,7 +920,9 @@ describe('changed-area classifier', () => {
             expect(classification.changed_browser_tests).toEqual([BROWSER_TEST]);
             expect(readFileSync(outputFile, 'utf8').trim().split('\n')).toEqual([
                 `selected=${JSON.stringify(BROWSER_AND_ELECTRON_JOBS)}`,
+                'verified_tree=false',
                 'lanes=["e2e-smoke"]',
+                `browser_specs=${JSON.stringify(ALL_BROWSER_SPECS)}`,
                 `changed_electron_tests=${JSON.stringify({'e2e-smoke': [ELECTRON_TEST]})}`,
                 `changed_browser_tests=${JSON.stringify([BROWSER_TEST])}`,
             ]);
@@ -1221,61 +1526,37 @@ exec "${process.execPath}" --input-type=module -e '
             }
         });
 
-        it('selects affected browser specs and full Electron E2E lanes for UI, save/optimize, and DjVu edits', () => {
-            const mobileLayout = selectLocalPrelandChecks([
-                'app/modules/workspace-shell/components/AppShellRoot.css',
-                'app/modules/workspace-shell/components/DocumentWorkspaceTab.vue',
-                'app/components/toolbar/ToolbarOverflowMenu.vue',
+        it.each([
+            'app/modules/workspace-shell/components/AppShellRoot.css',
+            'app/modules/workspace-shell/menu/registerTabsMenuBindings.ts',
+            'app/components/settings/SettingsContent.vue',
+            'app/platform/browser/nativeWasmTool.ts',
+            'electron/features/documents/main/pdfOptimization.ts',
+            'electron/features/djvu/main/djvuConversion.ts',
+        ])('keeps shared app, workspace, platform and main process changes broad for %s', (file) => {
+            expect(selectLocalPrelandChecks([file])).toMatchObject({
+                browser_specs: ALL_BROWSER_SPECS,
+                electron_lanes: ALL_LANES,
+                needs_desktop_build: true,
+                recommend_linux_host: true,
+            });
+        });
+
+        it('runs all browser specs for the shared browser runner', () => {
+            expect(selectLocalPrelandChecks(['scripts/run-browser-integration.mjs'])).toMatchObject({
+                unit_projects: ['unit-scripts'],
+                browser_specs: ALL_BROWSER_SPECS,
+                electron_lanes: [],
+                recommend_linux_host: true,
+            });
+        });
+
+        it('reports the separate macOS print projects for their nightly witnesses', () => {
+            const visible = 'tests/e2e/electron/nightly/visible-window/macOsPrintAcceptance.e2e.test.ts';
+            const exact = 'tests/e2e/electron/nightly/exact-pdf/macOsPrintAcceptance.e2e.test.ts';
+            expect(selectLocalPrelandChecks([visible, exact]).required_host_gates).toEqual([
+                {host: 'macos', gates: ['e2e-visible-window', 'e2e-exact-pdf']},
             ]);
-            expect(mobileLayout.unit_projects).toEqual(['unit-app']);
-            expect(mobileLayout.browser_specs).toEqual(
-                expect.arrayContaining([
-                    'tests/integration/browser/responsiveWorkspaceUi.test.ts',
-                    'tests/integration/browser/workspaceMenuCommandsUi.test.ts',
-                ]),
-            );
-            expect(mobileLayout.electron_lanes).toEqual(['e2e-viewer']);
-            expect(mobileLayout.recommend_linux_host).toBe(true);
-
-            const appMenuAndSettings = selectLocalPrelandChecks([
-                'app/components/settings/SettingsContent.vue',
-                'app/components/toolbar/ToolbarAppMenu.vue',
-            ]);
-            expect(appMenuAndSettings.unit_projects).toEqual(['unit-app']);
-            expect(appMenuAndSettings.browser_specs).toEqual([
-                'tests/integration/browser/documentSettingsUi.test.ts',
-                'tests/integration/browser/documentStartupUi.test.ts',
-                'tests/integration/browser/workspaceMenuCommandsUi.test.ts',
-            ]);
-            expect(appMenuAndSettings.electron_lanes).toEqual(['e2e-smoke']);
-            expect(appMenuAndSettings.recommend_linux_host).toBe(true);
-
-            const menuBindings = selectLocalPrelandChecks(['app/modules/workspace-shell/menu/registerTabsMenuBindings.ts']);
-            expect(menuBindings.browser_specs).toContain('tests/integration/browser/workspaceMenuCommandsUi.test.ts');
-            expect(menuBindings.electron_lanes).toEqual(expect.arrayContaining(['e2e-documents', 'e2e-smoke']));
-            expect(menuBindings.electron_lanes).not.toContain('e2e-viewer');
-
-            const optimizeSave = selectLocalPrelandChecks([
-                'app/modules/pdf-viewer/components/PdfOptimizeDialog.vue',
-                'electron/features/documents/main/pdfOptimization.ts',
-            ]);
-            expect(optimizeSave.electron_lanes).toEqual(expect.arrayContaining(['e2e-save', 'e2e-viewer', 'e2e-documents']));
-            expect(optimizeSave.browser_specs).toContain('tests/integration/browser/documentOptimizeSaveUi.test.ts');
-            expect(optimizeSave.needs_native_integration).toBe(true);
-
-            const optimizeMainOnly = selectLocalPrelandChecks(['electron/features/documents/main/pdfOptimization.ts']);
-            expect(optimizeMainOnly.electron_lanes).toEqual(expect.arrayContaining(['e2e-save', 'e2e-documents']));
-            expect(optimizeMainOnly.browser_specs).toContain('tests/integration/browser/documentOptimizeSaveUi.test.ts');
-            expect(optimizeMainOnly.needs_native_integration).toBe(true);
-
-            const browserRunnerOnly = selectLocalPrelandChecks(['scripts/run-browser-integration.mjs']);
-            expect(browserRunnerOnly.unit_projects).toEqual(['unit-scripts']);
-            expect(browserRunnerOnly.browser_specs).toContain('tests/integration/browser/documentStartupUi.test.ts');
-            expect(browserRunnerOnly.recommend_linux_host).toBe(true);
-
-            const djvuLogging = selectLocalPrelandChecks(['electron/features/djvu/main/djvuConversion.ts']);
-            expect(djvuLogging.electron_lanes).toEqual(['e2e-documents']);
-            expect(djvuLogging.browser_specs).toContain('tests/integration/browser/browserDjvuConversionUi.test.ts');
         });
 
         it('keeps docs-only and direct test-only edits surgical without false fan-out', () => {
@@ -1294,20 +1575,15 @@ exec "${process.execPath}" --input-type=module -e '
             expect(directBrowserTest.electron_lanes).toEqual([]);
         });
 
-        it('emits JSON local pre-land plan from the CLI --local-preland flag', () => {
-            const result = spawnSync(
-                process.execPath,
-                [classifierPath, '--local-preland', '--file=app/modules/pdf-viewer/components/PdfViewerPage.vue'],
-                {encoding: 'utf8'},
-            );
-            expect(result.status, result.stderr).toBe(0);
-            const parsed = JSON.parse(result.stdout) as ILocalPrelandPlan;
+        it('emits the shared presentation selection from the local CLI', () => {
+            const parsed = runLocalClassifier([`--file=${OPTIMIZE_PREVIEW}`]);
             expect(parsed.unit_projects).toEqual(['unit-app']);
-            expect(parsed.electron_lanes).toEqual(['e2e-viewer']);
+            expect(parsed.electron_lanes).toEqual(['e2e-save']);
+            expect(parsed.browser_specs).toEqual([OPTIMIZE_BROWSER_SPEC]);
             expect(parsed.commands).toEqual(
                 expect.arrayContaining([
                     'pnpm run lint && pnpm run typecheck',
-                    'bash scripts/test-electron-e2e-headless.sh --no-build e2e-viewer',
+                    'bash scripts/test-electron-e2e-headless.sh --no-build e2e-save',
                 ]),
             );
         });

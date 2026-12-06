@@ -1,10 +1,16 @@
+import {WasmJobCollector} from '@wasm-runtime/wasmJobTelemetry';
 import {closeSync, ftruncateSync, linkSync, openSync, readFileSync, symlinkSync, writeFileSync, writeSync} from 'node:fs';
 import {mkdtemp, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {afterEach, describe, expect, it} from 'vitest';
 import {WASM_REQUEST_ALLOCATION_ABI_VERSION} from '@contracts/getCheckedWasmMemoryView';
-import {createPdfPageOpsWasmRunner, HostSourceReadCache, type IHostIoContext} from '@node-runtime/pdfPageOpsWasmRunner';
+import {
+    createPdfPageOpsWasmRunner,
+    executeDesktopPageOpsRequest,
+    HostSourceReadCache,
+    type IHostIoContext,
+} from '@node-runtime/pdfPageOpsWasmRunner';
 
 /**
  * Minimal hand-assembled WebAssembly module that implements the EVB allocation
@@ -547,6 +553,8 @@ describe('pdfPageOpsWasmRunner command-local LRU read block cache & invalidation
             writeSync(fd, initial, 0, 16, 0);
             writeSync(fd, initial, 64, 16, 64);
             cache.invalidateRange(0, 0, 128);
+            expect(cache.readExact(0, fd, out, 64)).toBe(true);
+            expect(out).toEqual(initial.subarray(64, 80));
 
             // Cross-block read spanning block 2 and block 3 returns exact bytes.
             const span = new Uint8Array(20);
@@ -567,6 +575,45 @@ describe('pdfPageOpsWasmRunner command-local LRU read block cache & invalidation
             expect(big).toEqual(initial.subarray(0, 64));
         } finally {
             closeSync(fd);
+        }
+    });
+
+    it('counts one block fill, a cached overlapping read, and an observed short positional read', async () => {
+        tempDir = await mkdtemp(join(tmpdir(), 'evb-read-cache-telemetry-'));
+        const path = join(tempDir, 'input.bin');
+        writeFileSync(path, Buffer.alloc(70, 0x41));
+        const runner = createPdfPageOpsWasmRunner(probeModule, {readCacheBlockBytes: 64, readCacheMaxBlocks: 4});
+        const fd = openSync(path, 'r');
+        const telemetry = new WasmJobCollector();
+        runner.attachRequestTelemetry?.(telemetry);
+        try {
+            const io: IHostIoContext = {sources: [{path, fd, len: 70}], extraOpenOrder: [], sink: null, memory: null};
+            const script: TProbeInstruction[] = [
+                {op: 'source_read', sourceIndex: 0, offset: 4, len: 16},
+                {op: 'source_read', sourceIndex: 0, offset: 12, len: 16},
+                {op: 'source_read', sourceIndex: 0, offset: 64, len: 6},
+            ];
+            const results = decodeProbeOutput(script, runner.runFileRequest(encodeProbeScript(script), io));
+            expect(results.map(({status, bytes}) => [status, bytes?.byteLength])).toEqual([
+                [0, 16],
+                [0, 16],
+                [0, 6],
+            ]);
+            expect(telemetry.summary().io).toEqual({
+                hostReadCalls: 3,
+                hostReadBytes: 38,
+                hostWriteCalls: 0,
+                hostWriteBytes: 0,
+                physicalReadCalls: 3,
+                physicalReadBytes: 70,
+                physicalWriteCalls: 0,
+                physicalWriteBytes: 0,
+                readAheadBytes: 48,
+                overlapReadBytes: 8,
+            });
+        } finally {
+            closeSync(fd);
+            runner.dispose();
         }
     });
 
@@ -910,6 +957,8 @@ describe('pdfPageOpsWasmRunner command-local LRU read block cache & invalidation
         writeFileSync(donorPath, Buffer.alloc(chunkBytes + 16, 0x5a)); // 'Z'
 
         const runner = createPdfPageOpsWasmRunner(probeModule, {readCacheBlockBytes: 64, readCacheMaxBlocks: 8});
+        const telemetry = new WasmJobCollector();
+        runner.attachRequestTelemetry?.(telemetry);
         const targetFd = openSync(targetPath, 'r');
         const sinkFd = openSync(targetPath, 'r+');
         const io: IHostIoContext = {
@@ -944,11 +993,74 @@ describe('pdfPageOpsWasmRunner command-local LRU read block cache & invalidation
             expect(results[1]!.status).toBe(-1);
             expect(results[2]!.status).toBe(0);
             expect(new TextDecoder().decode(results[2]!.bytes)).toBe('Z'.repeat(16));
+            expect(telemetry.summary().io).toMatchObject({
+                hostReadCalls: 3,
+                hostReadBytes: 32,
+                hostWriteCalls: 1,
+                physicalReadCalls: 5,
+                physicalReadBytes: chunkBytes + 16 + 128,
+                physicalWriteCalls: 1,
+                physicalWriteBytes: chunkBytes,
+                readAheadBytes: 96,
+            });
         } finally {
             closeSync(targetFd);
             closeSync(sinkFd);
             if (io.sources[1]?.fd !== null && io.sources[1]?.fd !== undefined) {
                 closeSync(io.sources[1].fd);
+            }
+            runner.dispose();
+        }
+    });
+
+    it('counts sparse base-copy syscalls without inventing extra guest imports', async () => {
+        tempDir = await mkdtemp(join(tmpdir(), 'evb-page-ops-sparse-telemetry-'));
+        const sourcePath = join(tempDir, 'source.bin');
+        const outputPath = join(tempDir, 'output.bin');
+        const fd = openSync(sourcePath, 'w+');
+        const chunkBytes = 4 * 1024 * 1024;
+        const baseBytes = 2 * chunkBytes;
+        ftruncateSync(fd, baseBytes);
+        writeSync(fd, Buffer.from('HEAD'), 0, 4, 0);
+        const runner = createPdfPageOpsWasmRunner(probeModule);
+        const telemetry = new WasmJobCollector();
+        runner.attachRequestTelemetry?.(telemetry);
+        const io: IHostIoContext = {
+            sources: [{fd, len: baseBytes, path: join(tempDir, 'unavailable-reflink-source.bin')}],
+            extraOpenOrder: [],
+            memory: null,
+            sink: {
+                fd: null,
+                path: outputPath,
+                inPlace: false,
+                originalLen: 0,
+                baseSourceLen: baseBytes,
+                baseCopied: false,
+                writtenAny: false,
+                maxLen: 0,
+            },
+        };
+        try {
+            const writes: TProbeInstruction[] = [{op: 'sink_write', at: baseBytes, bytes: new TextEncoder().encode('TAIL')}];
+            const result = decodeProbeOutput(writes, runner.runFileRequest(encodeProbeScript(writes), io));
+            expect(result[0]?.status).toBe(0);
+            const bytes = readFileSync(outputPath);
+            expect(bytes.length).toBe(baseBytes + 4);
+            expect(bytes.subarray(0, 4).toString()).toBe('HEAD');
+            expect(bytes.subarray(-4).toString()).toBe('TAIL');
+            expect(telemetry.summary().io).toMatchObject({
+                hostReadCalls: 0,
+                hostWriteCalls: 1,
+                hostWriteBytes: 4,
+                physicalReadCalls: 2,
+                physicalReadBytes: baseBytes,
+                physicalWriteCalls: 2,
+                physicalWriteBytes: chunkBytes + 4,
+            });
+        } finally {
+            closeSync(fd);
+            if (io.sink?.fd !== null && io.sink?.fd !== undefined) {
+                closeSync(io.sink.fd);
             }
             runner.dispose();
         }
@@ -999,4 +1111,57 @@ describe('pdfPageOpsWasmRunner command-local LRU read block cache & invalidation
             runner.dispose();
         }
     });
+    it('zeroes the live guest input allocation for a sensitive frame', () => {
+        const runner = createPdfPageOpsWasmRunner(probeModule);
+        const io: IHostIoContext = {sources: [], extraOpenOrder: [], sink: null, memory: null};
+        const script: TProbeInstruction[] = [{op: 'source_len', sourceIndex: 0}];
+        const frame = encodeProbeScript(script);
+        try {
+            runner.runFileRequest(frame, io);
+            // The probe uses a fixed input address and its free is a no-op.
+            const readAllocation = () => new Uint8Array(io.memory!.buffer, 4096, frame.byteLength);
+            expect(readAllocation()).toEqual(frame);
+            runner.runFileRequest(frame, io, {wipeInput: true});
+            expect(readAllocation()).toEqual(new Uint8Array(frame.byteLength));
+        } finally {
+            runner.dispose();
+        }
+    });
+});
+
+it.each([
+    {baseMiB: 128, sessionId: 2, retainedMiB: 192},
+    {baseMiB: 256, sessionId: 3, retainedMiB: 320},
+])('keeps a session warm above the $baseMiB MiB base until close', async ({baseMiB, sessionId, retainedMiB}) => {
+    const MiB = 1024 * 1024;
+    const path = new URL('../../fixtures/wasm/page-ops-missing-decoded.wasm', import.meta.url);
+    const runner = createPdfPageOpsWasmRunner(new WebAssembly.Module(readFileSync(path)), {
+        highWaterBytes: baseMiB * MiB,
+        workerOwnsRetirement: true,
+    });
+    const root = await mkdtemp(join(tmpdir(), 'page-ops-session-limit-'));
+    const inputPath = join(root, 'source.pdf');
+    try {
+        writeFileSync(inputPath, 'fixture source for session identity');
+        runner.beginRequestMemorySample();
+        executeDesktopPageOpsRequest(runner, {kind: 'inspectScanCleanupPdf', inputPath, sessionId, selector: {kind: 'pages', pages: [1]}});
+        expect(runner.readWorkerMemoryDisposition()).toMatchObject({
+            generation: 1,
+            retainedLinearBytes: retainedMiB * MiB,
+            retirementLimitBytes: baseMiB * 2 * MiB,
+            retireWorker: false,
+        });
+
+        runner.beginRequestMemorySample();
+        executeDesktopPageOpsRequest(runner, {kind: 'closeScanCleanupSession', sessionId});
+        expect(runner.readWorkerMemoryDisposition()).toMatchObject({
+            generation: 1,
+            retainedLinearBytes: retainedMiB * MiB,
+            retirementLimitBytes: baseMiB * MiB,
+            retireWorker: true,
+        });
+    } finally {
+        runner.dispose();
+        await rm(root, {recursive: true, force: true});
+    }
 });

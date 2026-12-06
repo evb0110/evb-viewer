@@ -18,14 +18,15 @@ import {
 import {countWasmBulkMemory} from './lib/lower-wasm-bulk-memory.mjs';
 import {assertWasmBinaryAbi} from './lib/wasm-binary-abi.mjs';
 import {assertWasmCodecArchivesCurrent, computeNativeWasmBuildId} from './native-build-id.mjs';
+import {stageBrowserWasmCohorts} from './stage-browser-wasm.mjs';
 import {assertTransferredWasm} from './wasm-transfer.mjs';
 import {getPrebuiltWasmPublicPaths, PREBUILT_WASM_FILES, WASM_ARTIFACTS} from './wasm-artifacts.mjs';
 
-const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-// Stage receipt keyed by artifact id, binding its build inputs to the staged bytes.
-const buildIdsPathFor = (root) => path.join(root, '.tmp', 'wasm-build-ids.json');
-/** @typedef {import('./wasm-transfer.d.mts').IWasmStageRecord} IWasmStageRecord */
+import {readWasmStageRecords, wasmStageRecordsPath} from './wasmStageRecords.mjs';
 
+export {readWasmStageRecords};
+
+const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 /**
  * @param {string} root
  * @param {import('./wasm-artifacts.mjs').IWasmArtifact} artifact
@@ -95,18 +96,9 @@ export function computeWasmCacheKey(root, artifact, env = process.env) {
     return hashWasmBuildIdentity(root, artifact, env, {normalizeRoot: true});
 }
 
-/** @param {string} root @returns {Record<string, IWasmStageRecord>} */
-function readWasmStageRecords(root) {
-    try {
-        return JSON.parse(readFileSync(buildIdsPathFor(root), 'utf8')) ?? {};
-    } catch {
-        return {};
-    }
-}
-
-/** @param {string} root @param {Record<string, IWasmStageRecord>} records */
+/** @param {string} root @param {ReturnType<typeof readWasmStageRecords>} records */
 function writeWasmStageRecords(root, records) {
-    writeWasmFileAtomic(buildIdsPathFor(root), `${JSON.stringify(records, null, 2)}\n`);
+    writeWasmFileAtomic(wasmStageRecordsPath(root), `${JSON.stringify(records, null, 2)}\n`);
 }
 
 /**
@@ -403,9 +395,11 @@ export function syncDesktopWasmCopies(root = projectRoot) {
 export async function ensureWasmArtifacts({browserOnly = false, env = process.env} = {}) {
     if (env.EVB_CONSUME_WASM_TRANSFER === '1') {
         assertTransferredWasm(projectRoot);
+        stageBrowserWasmCohorts(projectRoot);
         return;
     }
     await ensureBrowserWasmArtifacts({env});
+    stageBrowserWasmCohorts(projectRoot);
     if (!browserOnly) {
         syncDesktopWasmCopies(projectRoot);
     }

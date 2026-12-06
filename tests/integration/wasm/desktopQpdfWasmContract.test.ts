@@ -1,3 +1,4 @@
+import {wasmJobTelemetryRing} from '@wasm-runtime/wasmJobTelemetry';
 import {access, mkdtemp, readFile, readdir, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
@@ -50,6 +51,37 @@ describe('desktop qpdf WASM contract', () => {
 
     afterAll(async () => {
         await Promise.all([shutdownQpdfWasmWorkers(), shutdownPdfPageOpsWorkers()]);
+    });
+
+    it('records qpdf positional reads and writes around a successful rewrite', async () => {
+        wasmJobTelemetryRing.clear();
+        tempRoot = await mkdtemp(join(tmpdir(), 'evb-qpdf-telemetry-'));
+        const inputPath = join(tempRoot, 'PW02b-private.pdf');
+        const outputPath = join(tempRoot, 'output.pdf');
+        await createMultiPagePdf(inputPath, 2);
+        const result = await runDesktopQpdfWasm({command: 'rewrite', inputPath, outputPath});
+        expect(result.exitCode).toBe(0);
+        expect(result).not.toHaveProperty('telemetry');
+        expect(await readPages(outputPath)).toHaveLength(2);
+        const [record] = wasmJobTelemetryRing.snapshot();
+        // The unbuilt integration lane executes inline without a worker release.
+        expect(record).toMatchObject({
+            engine: 'qpdf',
+            host: 'desktop',
+            outcome: 'ok',
+            trap: null,
+            phases: {
+                queueMs: expect.any(Number),
+                downloadMs: null,
+                compileReadyMs: expect.any(Number),
+                instantiateMs: expect.any(Number),
+                executeMs: expect.any(Number),
+            },
+        });
+        expect(record?.io?.hostReadCalls).toBeGreaterThan(0);
+        expect(record?.io?.hostWriteCalls).toBeGreaterThan(0);
+        expect(record?.io?.physicalWriteBytes).toBeGreaterThanOrEqual((await readFile(outputPath)).byteLength);
+        expect(JSON.stringify(record)).not.toContain('PW02b-private');
     });
 
     it(

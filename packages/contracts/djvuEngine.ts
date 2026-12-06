@@ -1,6 +1,5 @@
 /** The pinned DjVuLibre WASM engine build (matches `PREBUILT_WASM_FILES` in `scripts/wasm-artifacts.mjs`). */
 export const DJVU_ENGINE_REVISION = '3.5.30-r2';
-export const DJVU_ENGINE_WASM_PATH = `/wasm/evb-djvulibre.wasm?revision=${DJVU_ENGINE_REVISION}`;
 
 const MIB = 1024 * 1024;
 

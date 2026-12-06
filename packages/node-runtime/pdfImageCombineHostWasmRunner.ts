@@ -1,4 +1,25 @@
-import {createHash, randomUUID} from 'node:crypto';
+import {
+    loadVerifiedWasmModule,
+    readVerifiedWasmBytesSync,
+    readWasmFileIdentitySync,
+    readExpectedDesktopWasmSha256,
+    isWasmIntegrityError,
+} from './verifiedWasmLoader';
+import {
+    imageCombineProgress,
+    PdfImageCombineHostNativeError,
+    instantiateImageCombineHost,
+    readHostErrorEnvelope,
+} from './pdfImageCombineHostBindings';
+import {resolveImageCombineWorkerPath} from './resolveImageCombineWorkerPath';
+import type {
+    IStagedHostWorkerData,
+    IPrepareWorkerData,
+    TStagedHostWorkerMessage,
+    TPrepareWorkerMessage,
+    TPrepareWorkerRequest,
+} from './pdfImageCombineWorkerProtocol';
+import {randomUUID} from 'node:crypto';
 import {
     closeSync,
     constants as fsConstants,
@@ -16,14 +37,14 @@ import {
     unlinkSync,
     writeSync,
 } from 'node:fs';
-import {open, readFile, stat} from 'node:fs/promises';
+import {open} from 'node:fs/promises';
 import {availableParallelism, totalmem} from 'node:os';
 import {basename, dirname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {Worker, type WorkerOptions} from 'node:worker_threads';
-import {admitNativeWasmTool, type INativeWasmStandardExports} from '@contracts/admitNativeWasmTool';
-import {getCheckedWasmMemoryView, WASM_REQUEST_ALLOCATION_ABI_VERSION} from '@contracts/getCheckedWasmMemoryView';
-import {NATIVE_ERROR_ENVELOPE_SCHEMA, type INativeErrorEnvelope, type TNativeErrorCode} from '@contracts/nativeErrors';
+import type {INativeWasmStandardExports} from '@contracts/admitNativeWasmTool';
+import {getCheckedWasmMemoryView} from '@contracts/getCheckedWasmMemoryView';
+import {NATIVE_ERROR_ENVELOPE_SCHEMA} from '@contracts/nativeErrors';
 import {PDF_COMBINE_MAX_OUTPUT_BYTES} from '@contracts/pdfCombineOutputPolicy';
 import type {TPdfImageCombineProgress} from '@contracts/pdfImageCombineProgress';
 import {
@@ -50,7 +71,6 @@ import type {
     HostSinglePageSpec,
     HostSparseFiller,
 } from '@contracts/pdfImageCombineHostWire.generated';
-import {decodeSerializableErrorEnvelope} from '@contracts/serializableError';
 import * as v from 'valibot';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -68,7 +88,7 @@ const {
     cancelled: HOST_ERR_CANCELLED,
 } = PDF_IMAGE_COMBINE_HOST_STATUS;
 
-export {PDF_IMAGE_COMBINE_HOST_ABI_VERSION, PDF_IMAGE_COMBINE_HOST_WASM_FILE_NAME};
+export {PDF_IMAGE_COMBINE_HOST_ABI_VERSION, PDF_IMAGE_COMBINE_HOST_WASM_FILE_NAME, PdfImageCombineHostNativeError};
 export const DEFAULT_HOST_COMBINE_MAX_INPUT_BYTES = PDF_IMAGE_COMBINE_HOST_DEFAULT_LIMITS.maxInputBytes;
 export const DEFAULT_HOST_COMBINE_MAX_IMAGE_PIXELS = PDF_IMAGE_COMBINE_HOST_DEFAULT_LIMITS.maxImagePixels;
 export const DEFAULT_HOST_COMBINE_MAX_BILEVEL_PIXELS = PDF_IMAGE_COMBINE_HOST_DEFAULT_LIMITS.maxBilevelPixels;
@@ -88,22 +108,6 @@ const textDecoder = new TextDecoder();
 
 export function defaultDesktopImageCombineWasmHighWaterBytes() {
     return totalmem() > FOUR_GIB ? 256 * MIB : 128 * MIB;
-}
-
-export class PdfImageCombineHostNativeError extends Error {
-    readonly code: TNativeErrorCode;
-    readonly cancelled: boolean;
-    readonly errnoCode?: string | undefined;
-
-    constructor(code: TNativeErrorCode, message: string, cancelled = false, errnoCode?: string) {
-        super(message);
-        this.name = 'PdfImageCombineHostNativeError';
-        this.code = code;
-        this.cancelled = cancelled;
-        if (errnoCode !== undefined) {
-            this.errnoCode = errnoCode;
-        }
-    }
 }
 
 interface IHostOpenHandle {
@@ -286,35 +290,6 @@ interface IActiveHostSession {
     isCancelled: (() => boolean) | undefined;
     cancelFlag: Int32Array | undefined;
     injectSinkWriteError: ((offset: number, length: number) => NodeJS.ErrnoException | null) | undefined;
-}
-
-function readHostExports(exports: WebAssembly.Exports): INativeWasmStandardExports {
-    const admitted = admitNativeWasmTool(exports, {
-        prefix: 'evb_pdf_image_combine',
-        runExport: 'build_pdf_host',
-        abiVersion: {export: 'evb_pdf_image_combine_host_abi_version', version: PDF_IMAGE_COMBINE_HOST_ABI_VERSION},
-    });
-    if (!admitted.ok) {
-        throw new PdfImageCombineHostNativeError(
-            'native-failure',
-            `${PDF_IMAGE_COMBINE_HOST_WASM_FILE_NAME} does not match this version of the app: ${admitted.reason}`,
-        );
-    }
-    return admitted.tool;
-}
-
-function readErrorEnvelope(tool: INativeWasmStandardExports, resultCode: number): INativeErrorEnvelope {
-    const length = tool.errorLen();
-    const encoded =
-        length === 0
-            ? null
-            : textDecoder.decode(getCheckedWasmMemoryView(tool.memory, tool.errorPtr(), length, 'evb-pdf-image-combine-host').slice());
-    return (
-        decodeSerializableErrorEnvelope(encoded, NATIVE_ERROR_ENVELOPE_SCHEMA, {allowBareJsonString: true}) ?? {
-            code: 'native-failure',
-            message: encoded ?? `evb-pdf-image-combine-host failed with result code ${resultCode}`,
-        }
-    );
 }
 
 export function createStagedSiblingPath(targetPath: string) {
@@ -718,84 +693,39 @@ export function resolvePdfImageCombineHostWasmPath(options?: IHostResolveWasmPat
     );
 }
 
-interface ICachedWasmDigestEntry {
-    size: number;
-    mtimeMs: number;
-    sha256: string;
-}
-
-interface ILoadedWasmModule {
-    wasmPath: string;
-    module: WebAssembly.Module;
-    sha256: string;
-}
-
-interface ICachedWasmModuleEntry {
-    size: number;
-    mtimeMs: number;
-    loaded: Promise<ILoadedWasmModule>;
-}
-
-const cachedHostWasmDigests = new Map<string, ICachedWasmDigestEntry>();
-const cachedHostWasmModules = new Map<string, ICachedWasmModuleEntry>();
-const compilingHostWasmModules = new Map<string, Promise<WebAssembly.Module>>();
+const cachedHostWasmDigests = new Map<string, {identity: string; sha256: string}>();
 const cachedSharedHostRunners = new Map<string, {sha256: string; runner: IPdfImageCombineHostWasmRunner}>();
+const HOST_WASM_ROLE = 'pdf-image-combine-host';
 
 export function getPdfImageCombineHostWasmIdentity(options?: IHostResolveWasmPathOptions): string | null {
-    const resolvedPath = tryResolvePdfImageCombineHostWasmPath(options);
-    if (!resolvedPath) {
+    const filePath = tryResolvePdfImageCombineHostWasmPath(options);
+    if (!filePath) {
         return null;
     }
     try {
-        const st = statSync(resolvedPath);
-        const existing = cachedHostWasmDigests.get(resolvedPath);
-        if (existing && existing.size === st.size && existing.mtimeMs === st.mtimeMs) {
+        const expected = readExpectedDesktopWasmSha256(HOST_WASM_ROLE);
+        const identity = readWasmFileIdentitySync(filePath);
+        if (identity === null) {
+            return null;
+        }
+        const existing = cachedHostWasmDigests.get(filePath);
+        if (existing?.identity === identity && existing.sha256 === expected) {
             return existing.sha256;
         }
-        const bytes = readFileSync(resolvedPath);
-        const sha256 = createHash('sha256').update(bytes).digest('hex');
-        cachedHostWasmDigests.set(resolvedPath, {
-            size: st.size,
-            mtimeMs: st.mtimeMs,
-            sha256,
-        });
+        const {sha256} = readVerifiedWasmBytesSync({role: HOST_WASM_ROLE, filePath, expectedFileIdentity: identity});
+        cachedHostWasmDigests.set(filePath, {identity, sha256});
         return sha256;
-    } catch {
+    } catch (error) {
+        if (isWasmIntegrityError(error)) {
+            throw error;
+        }
         return null;
     }
 }
 
-export async function getCachedPdfImageCombineHostWasmModule(wasmPath?: string): Promise<ILoadedWasmModule> {
-    const resolvedPath = resolvePdfImageCombineHostWasmPath({overridePath: wasmPath});
-    const {size, mtimeMs} = await stat(resolvedPath);
-    const existing = cachedHostWasmModules.get(resolvedPath);
-    if (existing && existing.size === size && existing.mtimeMs === mtimeMs) {
-        return existing.loaded;
-    }
-
-    const loaded = readFile(resolvedPath)
-        .then(async (bytes) => {
-            const sha256 = createHash('sha256').update(bytes).digest('hex');
-            // All callers compile the host variant. Share a compile even when two paths name those same bytes.
-            let compiling = compilingHostWasmModules.get(sha256);
-            if (!compiling) {
-                compiling = WebAssembly.compile(bytes).finally(() => compilingHostWasmModules.delete(sha256));
-                compilingHostWasmModules.set(sha256, compiling);
-            }
-            const module = await compiling;
-            if (cachedHostWasmModules.get(resolvedPath)?.loaded === loaded) {
-                cachedHostWasmDigests.set(resolvedPath, {size, mtimeMs, sha256});
-            }
-            return {wasmPath: resolvedPath, module, sha256};
-        })
-        .catch((error: unknown) => {
-            if (cachedHostWasmModules.get(resolvedPath)?.loaded === loaded) {
-                cachedHostWasmModules.delete(resolvedPath);
-            }
-            throw error;
-        });
-    cachedHostWasmModules.set(resolvedPath, {size, mtimeMs, loaded});
-    return loaded;
+export async function getCachedPdfImageCombineHostWasmModule(wasmPath?: string, expectedSha256?: string) {
+    const filePath = resolvePdfImageCombineHostWasmPath({overridePath: wasmPath});
+    return {wasmPath: filePath, ...(await loadVerifiedWasmModule({role: HOST_WASM_ROLE, filePath, expectedSha256}))};
 }
 
 export async function getSharedPdfImageCombineHostWasmRunner(wasmPath?: string): Promise<IPdfImageCombineHostWasmRunner> {
@@ -1369,22 +1299,7 @@ export function createPdfImageCombineHostWasmRunner(
                     return setHostError(session, HOST_ERR_CANCELLED, 'PDF image combine was cancelled');
                 }
                 if (processed !== PROGRESS_CANCEL_POLL_SENTINEL && session.onProgress && total > 0) {
-                    const elapsedMs = Math.max(0, Date.now() - session.startedAtMs);
-                    const boundedProcessed = Math.min(processed, total);
-                    const percent = Math.min(100, Math.max(0, (boundedProcessed / total) * 100));
-                    const estimatedRemainingMs =
-                        boundedProcessed > 0 && boundedProcessed < total
-                            ? Math.round((elapsedMs / boundedProcessed) * (total - boundedProcessed))
-                            : boundedProcessed >= total
-                              ? 0
-                              : null;
-                    session.onProgress({
-                        processed: boundedProcessed,
-                        total,
-                        percent,
-                        elapsedMs,
-                        estimatedRemainingMs,
-                    });
+                    session.onProgress(imageCombineProgress(Math.min(processed, total), total, session.startedAtMs));
                 }
                 return 0;
             },
@@ -1405,7 +1320,7 @@ export function createPdfImageCombineHostWasmRunner(
 
     function getTool(): INativeWasmStandardExports {
         if (!tool) {
-            tool = readHostExports(new WebAssembly.Instance(wasmModule, hostImports).exports);
+            tool = instantiateImageCombineHost(wasmModule, hostImports);
             recordMemoryHighWater(activeSession);
         }
         return tool;
@@ -1466,7 +1381,7 @@ export function createPdfImageCombineHostWasmRunner(
 
         try {
             if (resultCode !== 0) {
-                const envelope = readErrorEnvelope(active, resultCode);
+                const envelope = readHostErrorEnvelope(active, resultCode);
                 throw new PdfImageCombineHostNativeError(envelope.code, envelope.message, session.cancelled);
             }
             const outputLength = active.outputLen();
@@ -1861,7 +1776,7 @@ export interface IHostWasmWorkerRunOptions extends IHostBuildRequestPolicyOption
     /** Optional diagnostic hook observing coordinator dispatch/completion admission state in tests. */
     debugOnDispatch?: ((event: IHostWasmParallelDispatchEvent) => void) | undefined;
     /** Optional worker constructor override for deterministic failure-injection tests. */
-    createWorker?: ((script: string, options: WorkerOptions) => Worker) | undefined;
+    createWorker?: ((fileName: string, options: WorkerOptions) => Worker) | undefined;
 }
 
 export interface IHostWasmTiffWorkerOptions {
@@ -1908,846 +1823,6 @@ export interface IHostWasmProbeNetpbmWorkerOptions {
     signal?: AbortSignal | undefined;
     onTerminationProof?: ((proof: Promise<boolean>) => void) | undefined;
 }
-
-const WORKER_STAGED_HOST_SCRIPT = `
-const {parentPort, workerData} = require('node:worker_threads');
-const fs = require('node:fs');
-
-const {
-    wasmModule,
-    outputPath,
-    stagedOutputPath,
-    stagedIdentity: initialStagedIdentity,
-    sourcePaths,
-    maxOpenInputFds,
-    preflightMaxInputBytes,
-    requestPayload,
-    allocAbiVersion,
-    hostAbiVersion,
-    cancelBuffer,
-    debugDelayPerPageMs,
-} = workerData;
-
-const cancelFlag = new Int32Array(cancelBuffer);
-const textEncoder = new TextEncoder();
-const textDecoder = new TextDecoder();
-const openHandles = new Map();
-let nextHandle = 1;
-let lastError = '';
-let stagedFd = null;
-let stagedIdentity = initialStagedIdentity || null;
-let memory = null;
-let wasmMemoryHighWaterBytes = 0;
-const startedAtMs = Date.now();
-
-function checkMemory() {
-    if (memory && memory.buffer.byteLength > wasmMemoryHighWaterBytes) {
-        wasmMemoryHighWaterBytes = memory.buffer.byteLength;
-    }
-}
-function isCancelled() {
-    return Atomics.load(cancelFlag, 0) !== 0;
-}
-function nonBlockFlags() {
-    return fs.constants.O_RDONLY | (typeof fs.constants.O_NONBLOCK === 'number' ? fs.constants.O_NONBLOCK : 0);
-}
-function canonicalPath(filePath) {
-    try {
-        return fs.realpathSync(filePath);
-    } catch {
-        return null;
-    }
-}
-function sameCanonicalPath(left, right) {
-    if (!left || !right) {
-        return false;
-    }
-    return process.platform === 'win32' ? left.toLowerCase() === right.toLowerCase() : left === right;
-}
-function inspectOutput() {
-    if (!outputPath) {
-        return null;
-    }
-    let fd = null;
-    try {
-        fd = fs.openSync(outputPath, nonBlockFlags());
-        const st = fs.fstatSync(fd, {bigint: true});
-        if (!st.isFile()) {
-            const err = new Error('Output is not a regular file: ' + outputPath);
-            err.nativeCode = 'native-failure';
-            throw err;
-        }
-        return {dev: st.dev, ino: st.ino, canon: canonicalPath(outputPath)};
-    } catch (e) {
-        if (e && e.nativeCode) {
-            throw e;
-        }
-        if (e && e.code === 'ENOENT') {
-            return null;
-        }
-        if (e && (e.code === 'EACCES' || e.code === 'EPERM')) {
-            const st = fs.statSync(outputPath, {bigint: true});
-            if (!st.isFile()) {
-                const err = new Error('Output is not a regular file: ' + outputPath);
-                err.nativeCode = 'native-failure';
-                throw err;
-            }
-            return {dev: st.dev, ino: st.ino, canon: canonicalPath(outputPath)};
-        }
-        throw e;
-    } finally {
-        if (fd !== null) {
-            try { fs.closeSync(fd); } catch {}
-        }
-    }
-}
-function formatWriteError(err, phase) {
-    if (err && (err.code === 'ENOSPC' || err.code === 'EDQUOT')) {
-        return 'No space left on device (' + err.code + ') while ' + phase;
-    }
-    return err instanceof Error ? err.message : String(err);
-}
-
-let terminalMessage = null;
-
-try {
-    if (stagedOutputPath) {
-        inspectOutput();
-        stagedFd = fs.openSync(stagedOutputPath, fs.constants.O_RDWR);
-        const stStaged = fs.fstatSync(stagedFd, {bigint: true});
-        if (!stStaged.isFile()) {
-            const err = new Error('Staged output is not a regular file: ' + stagedOutputPath);
-            err.nativeCode = 'native-failure';
-            throw err;
-        }
-        const actualCanon = canonicalPath(stagedOutputPath);
-        const hasDeviceInode = Boolean(stagedIdentity && stStaged.ino !== 0n && stagedIdentity.ino !== 0n);
-        const matchesParent = Boolean(
-            stagedIdentity &&
-                (hasDeviceInode
-                    ? stStaged.dev === stagedIdentity.dev && stStaged.ino === stagedIdentity.ino
-                    : sameCanonicalPath(actualCanon, stagedIdentity.canon)),
-        );
-        if (!matchesParent) {
-            const err = new Error('Staged output identity changed before write: ' + stagedOutputPath);
-            err.nativeCode = 'native-failure';
-            throw err;
-        }
-        stagedIdentity = {dev: stStaged.dev, ino: stStaged.ino, canon: actualCanon};
-    }
-
-    const instance = new WebAssembly.Instance(wasmModule, {
-        evb_host: {
-            evb_host_input_open(sourceIndex) {
-                checkMemory();
-                if (isCancelled()) {
-                    lastError = 'PDF image combine was cancelled';
-                    return -5;
-                }
-                if (sourceIndex < 0 || sourceIndex >= sourcePaths.length) {
-                    lastError = 'Out-of-range host source index: ' + sourceIndex;
-                    return -4;
-                }
-                if (openHandles.size >= maxOpenInputFds) {
-                    lastError = 'Open input file descriptors reached the ' + maxOpenInputFds + '-FD host ceiling';
-                    return -2;
-                }
-                const p = sourcePaths[sourceIndex];
-                let outId = null;
-                try {
-                    outId = inspectOutput();
-                } catch (e) {
-                    lastError = e instanceof Error ? e.message : String(e);
-                    return e && e.nativeCode === 'native-failure' ? -3 : -1;
-                }
-                let fd = null;
-                try {
-                    fd = fs.openSync(p, nonBlockFlags());
-                    const st = fs.fstatSync(fd, {bigint: true});
-                    if (!st.isFile()) {
-                        fs.closeSync(fd);
-                        fd = null;
-                        lastError = 'Input is not a regular file: ' + p;
-                        return -3;
-                    }
-                    const inCanon = canonicalPath(p);
-                    const aliases = (id) =>
-                        Boolean(
-                            id &&
-                                ((st.ino !== 0n && id.ino !== 0n && st.dev === id.dev && st.ino === id.ino) ||
-                                    sameCanonicalPath(inCanon, id.canon)),
-                        );
-                    if (aliases(outId) || aliases(stagedIdentity)) {
-                        fs.closeSync(fd);
-                        fd = null;
-                        lastError = 'Output aliases an input file: ' + p;
-                        return -3;
-                    }
-                    if (preflightMaxInputBytes !== null && st.size > BigInt(preflightMaxInputBytes)) {
-                        fs.closeSync(fd);
-                        fd = null;
-                        lastError = 'Input file is too large to combine safely: ' + p;
-                        return -2;
-                    }
-                    const lenNumber = Number(st.size);
-                    if (!Number.isSafeInteger(lenNumber) || lenNumber < 0) {
-                        fs.closeSync(fd);
-                        fd = null;
-                        lastError = 'Input file length exceeds safe 64-bit integer ceiling: ' + p;
-                        return -2;
-                    }
-                    const h = nextHandle++;
-                    openHandles.set(h, {fd, len: lenNumber});
-                    fd = null;
-                    return h;
-                } catch (e) {
-                    if (fd !== null) {
-                        try { fs.closeSync(fd); } catch {}
-                    }
-                    lastError = e instanceof Error ? e.message : String(e);
-                    return -1;
-                }
-            },
-            evb_host_input_len(h) {
-                const e = openHandles.get(h);
-                if (!e) {
-                    lastError = 'Invalid host input handle: ' + h;
-                    return -1;
-                }
-                return e.len;
-            },
-            evb_host_input_read(h, offset, ptr, len) {
-                checkMemory();
-                if (isCancelled()) {
-                    lastError = 'PDF image combine was cancelled';
-                    return -5;
-                }
-                const e = openHandles.get(h);
-                if (!e) {
-                    lastError = 'Invalid host input handle: ' + h;
-                    return -4;
-                }
-                if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(offset + len) || len < 0) {
-                    lastError = 'Invalid host input read range: offset=' + offset + ', len=' + len;
-                    return -4;
-                }
-                if (len === 0) {
-                    return 0;
-                }
-                try {
-                    const view = new Uint8Array(memory.buffer, ptr >>> 0, len >>> 0);
-                    return fs.readSync(e.fd, view, 0, len >>> 0, BigInt(offset));
-                } catch (err) {
-                    lastError = err instanceof Error ? err.message : String(err);
-                    return -1;
-                }
-            },
-            evb_host_input_close(h) {
-                const e = openHandles.get(h);
-                if (!e) {
-                    return 0;
-                }
-                openHandles.delete(h);
-                try {
-                    fs.closeSync(e.fd);
-                    return 0;
-                } catch (err) {
-                    lastError = err instanceof Error ? err.message : String(err);
-                    return -1;
-                }
-            },
-            evb_host_sink_write(offset, ptr, len) {
-                checkMemory();
-                if (stagedFd === null) {
-                    lastError = 'Host sink is not open';
-                    return -4;
-                }
-                if (isCancelled()) {
-                    lastError = 'PDF image combine was cancelled';
-                    return -5;
-                }
-                if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(offset + len) || len < 0) {
-                    lastError = 'Invalid host sink write range: offset=' + offset + ', len=' + len;
-                    return -2;
-                }
-                if (len === 0) {
-                    return 0;
-                }
-                try {
-                    const view = new Uint8Array(memory.buffer, ptr >>> 0, len >>> 0);
-                    let written = 0;
-                    while (written < view.byteLength) {
-                        const n = fs.writeSync(stagedFd, view, written, view.byteLength - written, offset + written);
-                        if (n <= 0) {
-                            lastError = 'Short write while writing staged output';
-                            return -1;
-                        }
-                        written += n;
-                    }
-                    return 0;
-                } catch (err) {
-                    lastError = formatWriteError(err, 'writing staged output');
-                    return -1;
-                }
-            },
-            evb_host_sink_zero_fill(offset, len) {
-                checkMemory();
-                if (stagedFd === null) {
-                    lastError = 'Host sink is not open';
-                    return -4;
-                }
-                if (isCancelled()) {
-                    lastError = 'PDF image combine was cancelled';
-                    return -5;
-                }
-                const targetLen = offset + len;
-                if (
-                    !Number.isSafeInteger(offset) ||
-                    !Number.isSafeInteger(len) ||
-                    offset < 0 ||
-                    len < 0 ||
-                    !Number.isSafeInteger(targetLen)
-                ) {
-                    lastError = 'Host sink sparse zero-fill exceeds safe 64-bit integer range';
-                    return -2;
-                }
-                if (len === 0) {
-                    return 0;
-                }
-                try {
-                    try {
-                        fs.ftruncateSync(stagedFd, targetLen);
-                    } catch {
-                        fs.writeSync(stagedFd, new Uint8Array(1), 0, 1, targetLen - 1);
-                    }
-                    return 0;
-                } catch (err) {
-                    lastError = formatWriteError(err, 'extending staged output');
-                    return -1;
-                }
-            },
-            evb_host_progress(processed, total) {
-                checkMemory();
-                if (isCancelled()) {
-                    lastError = 'PDF image combine was cancelled';
-                    return -5;
-                }
-                if (processed !== 0xffffffff && total > 0) {
-                    const elapsedMs = Math.max(0, Date.now() - startedAtMs);
-                    const boundedProcessed = Math.min(processed, total);
-                    const percent = Math.min(100, Math.max(0, (boundedProcessed / total) * 100));
-                    parentPort.postMessage({
-                        type: 'progress',
-                        progress: {
-                            processed: boundedProcessed,
-                            total,
-                            percent,
-                            elapsedMs,
-                            estimatedRemainingMs:
-                                boundedProcessed > 0 && boundedProcessed < total
-                                    ? Math.round((elapsedMs / boundedProcessed) * (total - boundedProcessed))
-                                    : boundedProcessed >= total
-                                      ? 0
-                                      : null,
-                        },
-                    });
-                    if (debugDelayPerPageMs > 0 && boundedProcessed < total) {
-                        Atomics.wait(cancelFlag, 0, 0, debugDelayPerPageMs);
-                        if (isCancelled()) {
-                            lastError = 'PDF image combine was cancelled';
-                            return -5;
-                        }
-                    }
-                }
-                return 0;
-            },
-            evb_host_last_error(ptr, maxLen) {
-                if (!lastError || maxLen <= 0) {
-                    return 0;
-                }
-                const enc = textEncoder.encode(lastError);
-                const slice = enc.byteLength > maxLen ? enc.subarray(0, maxLen) : enc;
-                new Uint8Array(memory.buffer, ptr >>> 0, slice.byteLength).set(slice);
-                return slice.byteLength;
-            },
-        },
-    });
-    const ex = instance.exports;
-    if (
-        !(ex.memory instanceof WebAssembly.Memory) ||
-        typeof ex.evb_wasm_request_allocation_abi_version !== 'function' ||
-        ex.evb_wasm_request_allocation_abi_version() !== allocAbiVersion ||
-        typeof ex.evb_pdf_image_combine_host_abi_version !== 'function' ||
-        ex.evb_pdf_image_combine_host_abi_version() !== hostAbiVersion ||
-        typeof ex.evb_pdf_image_combine_alloc !== 'function' ||
-        typeof ex.evb_pdf_image_combine_free !== 'function' ||
-        typeof ex.evb_pdf_image_combine_build_pdf_host !== 'function'
-    ) {
-        throw Object.assign(new Error('evb-pdf-image-combine-host.wasm does not match this version of the app'), {
-            nativeCode: 'native-failure',
-        });
-    }
-    memory = ex.memory;
-    checkMemory();
-
-    const reqBytes = textEncoder.encode(JSON.stringify(requestPayload));
-    const ptr = ex.evb_pdf_image_combine_alloc(reqBytes.byteLength);
-    if (ptr === 0) {
-        throw Object.assign(new Error('Image-combine host WASM could not allocate request memory'), {
-            nativeCode: 'too-large',
-        });
-    }
-    let rc;
-    try {
-        new Uint8Array(memory.buffer, ptr >>> 0, reqBytes.byteLength).set(reqBytes);
-        rc = ex.evb_pdf_image_combine_build_pdf_host(ptr, reqBytes.byteLength);
-        checkMemory();
-        if (rc !== 0) {
-            const errLen = ex.evb_pdf_image_combine_error_len();
-            const errText =
-                errLen > 0
-                    ? textDecoder.decode(new Uint8Array(memory.buffer, ex.evb_pdf_image_combine_error_ptr() >>> 0, errLen))
-                    : '{"code":"native-failure","message":"host wasm failed"}';
-            terminalMessage = {type: 'error', envelope: JSON.parse(errText), cancelled: isCancelled()};
-        } else {
-            const outLen = ex.evb_pdf_image_combine_output_len();
-            const outText = textDecoder.decode(new Uint8Array(memory.buffer, ex.evb_pdf_image_combine_output_ptr() >>> 0, outLen));
-            const wire = JSON.parse(outText);
-            if (isCancelled()) {
-                terminalMessage = {
-                    type: 'error',
-                    envelope: {code: 'io', message: 'PDF image combine was cancelled'},
-                    cancelled: true,
-                };
-            } else {
-                // The parent validates the wire receipt before flushing or publishing the staged file.
-                terminalMessage = {
-                    type: 'staged',
-                    result: wire,
-                    metrics: {
-                        wasmLinearMemoryHighWaterBytes: wasmMemoryHighWaterBytes,
-                        wasmLinearMemoryEndBytes: memory.buffer.byteLength,
-                        elapsedMs: Math.max(0, Date.now() - startedAtMs),
-                    },
-                };
-            }
-        }
-    } finally {
-        try {
-            ex.evb_pdf_image_combine_free(ptr, reqBytes.byteLength);
-        } catch {}
-    }
-} catch (err) {
-    terminalMessage = {
-        type: 'error',
-        envelope: {
-            code: err && typeof err.nativeCode === 'string' ? err.nativeCode : 'io',
-            message: err instanceof Error ? err.message : String(err),
-        },
-        cancelled: isCancelled(),
-    };
-} finally {
-    for (const entry of openHandles.values()) {
-        try { fs.closeSync(entry.fd); } catch {}
-    }
-    openHandles.clear();
-    if (stagedFd !== null) {
-        try { fs.closeSync(stagedFd); } catch {}
-        stagedFd = null;
-    }
-}
-
-if (terminalMessage) {
-    parentPort.postMessage(terminalMessage);
-    // Stay alive until the parent terminates or closes us so the terminal message
-    // is always delivered before the parent observes the worker 'exit' event.
-    parentPort.once('message', () => {
-        parentPort.close();
-    });
-}
-`;
-
-const WORKER_PREPARE_PAGE_SCRIPT = `
-const {parentPort, workerData} = require('node:worker_threads');
-const fs = require('node:fs');
-
-const {
-    wasmModule,
-    outputPath,
-    stagedIdentity,
-    sourcePaths,
-    maxOpenInputFds,
-    preflightMaxInputBytes,
-    prepareCommon,
-    allocAbiVersion,
-    hostAbiVersion,
-    cancelBuffer,
-    debugDelayPerPageMs,
-} = workerData;
-
-const cancelFlag = new Int32Array(cancelBuffer);
-const textEncoder = new TextEncoder();
-const textDecoder = new TextDecoder();
-const openHandles = new Map();
-let nextHandle = 1;
-let lastError = '';
-let memory = null;
-let wasmMemoryHighWaterBytes = 0;
-
-function checkMemory() {
-    if (memory && memory.buffer.byteLength > wasmMemoryHighWaterBytes) {
-        wasmMemoryHighWaterBytes = memory.buffer.byteLength;
-    }
-}
-function isCancelled() {
-    return Atomics.load(cancelFlag, 0) !== 0;
-}
-function nonBlockFlags() {
-    return fs.constants.O_RDONLY | (typeof fs.constants.O_NONBLOCK === 'number' ? fs.constants.O_NONBLOCK : 0);
-}
-function canonicalPath(filePath) {
-    try {
-        return fs.realpathSync(filePath);
-    } catch {
-        return null;
-    }
-}
-function sameCanonicalPath(left, right) {
-    if (!left || !right) {
-        return false;
-    }
-    return process.platform === 'win32' ? left.toLowerCase() === right.toLowerCase() : left === right;
-}
-function inspectOutput() {
-    let fd = null;
-    try {
-        fd = fs.openSync(outputPath, nonBlockFlags());
-        const st = fs.fstatSync(fd, {bigint: true});
-        if (!st.isFile()) {
-            const err = new Error('Output is not a regular file: ' + outputPath);
-            err.nativeCode = 'native-failure';
-            throw err;
-        }
-        return {dev: st.dev, ino: st.ino, canon: canonicalPath(outputPath)};
-    } catch (e) {
-        if (e && e.nativeCode) {
-            throw e;
-        }
-        if (e && e.code === 'ENOENT') {
-            return null;
-        }
-        if (e && (e.code === 'EACCES' || e.code === 'EPERM')) {
-            const st = fs.statSync(outputPath, {bigint: true});
-            if (!st.isFile()) {
-                const err = new Error('Output is not a regular file: ' + outputPath);
-                err.nativeCode = 'native-failure';
-                throw err;
-            }
-            return {dev: st.dev, ino: st.ino, canon: canonicalPath(outputPath)};
-        }
-        throw e;
-    } finally {
-        if (fd !== null) {
-            try { fs.closeSync(fd); } catch {}
-        }
-    }
-}
-function closeAllHandles() {
-    for (const entry of openHandles.values()) {
-        try { fs.closeSync(entry.fd); } catch {}
-    }
-    openHandles.clear();
-}
-
-let ex = null;
-try {
-    const instance = new WebAssembly.Instance(wasmModule, {
-        evb_host: {
-            evb_host_input_open(sourceIndex) {
-                checkMemory();
-                if (isCancelled()) {
-                    lastError = 'PDF image combine was cancelled';
-                    return -5;
-                }
-                if (sourceIndex < 0 || sourceIndex >= sourcePaths.length) {
-                    lastError = 'Out-of-range host source index: ' + sourceIndex;
-                    return -4;
-                }
-                if (openHandles.size >= maxOpenInputFds) {
-                    lastError = 'Open input file descriptors reached the ' + maxOpenInputFds + '-FD host ceiling';
-                    return -2;
-                }
-                const p = sourcePaths[sourceIndex];
-                let outId = null;
-                try {
-                    outId = inspectOutput();
-                } catch (e) {
-                    lastError = e instanceof Error ? e.message : String(e);
-                    return e && e.nativeCode === 'native-failure' ? -3 : -1;
-                }
-                let fd = null;
-                try {
-                    fd = fs.openSync(p, nonBlockFlags());
-                    const st = fs.fstatSync(fd, {bigint: true});
-                    if (!st.isFile()) {
-                        fs.closeSync(fd);
-                        fd = null;
-                        lastError = 'Input is not a regular file: ' + p;
-                        return -3;
-                    }
-                    const inCanon = canonicalPath(p);
-                    const aliases = (id) =>
-                        Boolean(
-                            id &&
-                                ((st.ino !== 0n && id.ino !== 0n && st.dev === id.dev && st.ino === id.ino) ||
-                                    sameCanonicalPath(inCanon, id.canon)),
-                        );
-                    if (aliases(outId) || aliases(stagedIdentity)) {
-                        fs.closeSync(fd);
-                        fd = null;
-                        lastError = 'Output aliases an input file: ' + p;
-                        return -3;
-                    }
-                    if (preflightMaxInputBytes !== null && st.size > BigInt(preflightMaxInputBytes)) {
-                        fs.closeSync(fd);
-                        fd = null;
-                        lastError = 'Input file is too large to combine safely: ' + p;
-                        return -2;
-                    }
-                    const lenNumber = Number(st.size);
-                    if (!Number.isSafeInteger(lenNumber) || lenNumber < 0) {
-                        fs.closeSync(fd);
-                        fd = null;
-                        lastError = 'Input file length exceeds safe 64-bit integer ceiling: ' + p;
-                        return -2;
-                    }
-                    const h = nextHandle++;
-                    openHandles.set(h, {fd, len: lenNumber});
-                    fd = null;
-                    return h;
-                } catch (e) {
-                    if (fd !== null) {
-                        try { fs.closeSync(fd); } catch {}
-                    }
-                    lastError = e instanceof Error ? e.message : String(e);
-                    return -1;
-                }
-            },
-            evb_host_input_len(h) {
-                const e = openHandles.get(h);
-                if (!e) {
-                    lastError = 'Invalid host input handle: ' + h;
-                    return -1;
-                }
-                return e.len;
-            },
-            evb_host_input_read(h, offset, ptr, len) {
-                checkMemory();
-                if (isCancelled()) {
-                    lastError = 'PDF image combine was cancelled';
-                    return -5;
-                }
-                const e = openHandles.get(h);
-                if (!e) {
-                    lastError = 'Invalid host input handle: ' + h;
-                    return -4;
-                }
-                if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(offset + len) || len < 0) {
-                    lastError = 'Invalid host input read range: offset=' + offset + ', len=' + len;
-                    return -4;
-                }
-                if (len === 0) {
-                    return 0;
-                }
-                try {
-                    const view = new Uint8Array(memory.buffer, ptr >>> 0, len >>> 0);
-                    return fs.readSync(e.fd, view, 0, len >>> 0, BigInt(offset));
-                } catch (err) {
-                    lastError = err instanceof Error ? err.message : String(err);
-                    return -1;
-                }
-            },
-            evb_host_input_close(h) {
-                const e = openHandles.get(h);
-                if (!e) {
-                    return 0;
-                }
-                openHandles.delete(h);
-                try {
-                    fs.closeSync(e.fd);
-                    return 0;
-                } catch (err) {
-                    lastError = err instanceof Error ? err.message : String(err);
-                    return -1;
-                }
-            },
-            evb_host_sink_write() {
-                lastError = 'Prepare worker does not own a sink';
-                return -4;
-            },
-            evb_host_sink_zero_fill() {
-                lastError = 'Prepare worker does not own a sink';
-                return -4;
-            },
-            evb_host_progress() {
-                checkMemory();
-                if (isCancelled()) {
-                    lastError = 'PDF image combine was cancelled';
-                    return -5;
-                }
-                return 0;
-            },
-            evb_host_last_error(ptr, maxLen) {
-                if (!lastError || maxLen <= 0) {
-                    return 0;
-                }
-                const enc = textEncoder.encode(lastError);
-                const slice = enc.byteLength > maxLen ? enc.subarray(0, maxLen) : enc;
-                new Uint8Array(memory.buffer, ptr >>> 0, slice.byteLength).set(slice);
-                return slice.byteLength;
-            },
-        },
-    });
-    ex = instance.exports;
-    if (
-        !(ex.memory instanceof WebAssembly.Memory) ||
-        typeof ex.evb_wasm_request_allocation_abi_version !== 'function' ||
-        ex.evb_wasm_request_allocation_abi_version() !== allocAbiVersion ||
-        typeof ex.evb_pdf_image_combine_host_abi_version !== 'function' ||
-        ex.evb_pdf_image_combine_host_abi_version() !== hostAbiVersion ||
-        typeof ex.evb_pdf_image_combine_alloc !== 'function' ||
-        typeof ex.evb_pdf_image_combine_free !== 'function' ||
-        typeof ex.evb_pdf_image_combine_build_pdf_host !== 'function'
-    ) {
-        throw Object.assign(new Error('evb-pdf-image-combine-host.wasm does not match this version of the app'), {
-            nativeCode: 'native-failure',
-        });
-    }
-    memory = ex.memory;
-    checkMemory();
-} catch (err) {
-    parentPort.postMessage({
-        type: 'error',
-        seq: -1,
-        envelope: {
-            code: err && typeof err.nativeCode === 'string' ? err.nativeCode : 'native-failure',
-            message: err instanceof Error ? err.message : String(err),
-        },
-        cancelled: isCancelled(),
-    });
-    parentPort.close();
-}
-
-if (ex) {
-    parentPort.on('message', (msg) => {
-        if (!msg || typeof msg !== 'object') {
-            return;
-        }
-        if (msg.type === 'shutdown') {
-            closeAllHandles();
-            parentPort.close();
-            return;
-        }
-        if (msg.type !== 'prepare') {
-            return;
-        }
-        const seq = msg.seq;
-        lastError = '';
-        try {
-            if (isCancelled()) {
-                parentPort.postMessage({
-                    type: 'error',
-                    seq,
-                    envelope: {code: 'io', message: 'PDF image combine was cancelled'},
-                    cancelled: true,
-                });
-                return;
-            }
-            const reqBytes = textEncoder.encode(
-                JSON.stringify({
-                    operation: {
-                        kind: 'prepare-page',
-                        ...prepareCommon,
-                        ...(typeof msg.maxInFlightBytes === 'number' ? {maxInFlightBytes: msg.maxInFlightBytes} : {}),
-                        ...(typeof msg.maxExclusivePageBytes === 'number' ? {maxExclusivePageBytes: msg.maxExclusivePageBytes} : {}),
-                        spec: msg.spec,
-                    },
-                }),
-            );
-            const ptr = ex.evb_pdf_image_combine_alloc(reqBytes.byteLength);
-            if (ptr === 0) {
-                parentPort.postMessage({
-                    type: 'error',
-                    seq,
-                    envelope: {code: 'too-large', message: 'Image-combine host WASM could not allocate request memory'},
-                    cancelled: false,
-                });
-                return;
-            }
-            try {
-                new Uint8Array(memory.buffer, ptr >>> 0, reqBytes.byteLength).set(reqBytes);
-                const rc = ex.evb_pdf_image_combine_build_pdf_host(ptr, reqBytes.byteLength);
-                checkMemory();
-                if (rc !== 0) {
-                    const errLen = ex.evb_pdf_image_combine_error_len();
-                    const errText =
-                        errLen > 0
-                            ? textDecoder.decode(new Uint8Array(memory.buffer, ex.evb_pdf_image_combine_error_ptr() >>> 0, errLen))
-                            : '{"code":"native-failure","message":"host wasm prepare failed"}';
-                    parentPort.postMessage({
-                        type: 'error',
-                        seq,
-                        envelope: JSON.parse(errText),
-                        cancelled: isCancelled(),
-                    });
-                    return;
-                }
-                if (debugDelayPerPageMs > 0) {
-                    Atomics.wait(cancelFlag, 0, 0, debugDelayPerPageMs);
-                    if (isCancelled()) {
-                        parentPort.postMessage({
-                            type: 'error',
-                            seq,
-                            envelope: {code: 'io', message: 'PDF image combine was cancelled'},
-                            cancelled: true,
-                        });
-                        return;
-                    }
-                }
-                const outLen = ex.evb_pdf_image_combine_output_len();
-                const outCopy = new Uint8Array(outLen);
-                outCopy.set(new Uint8Array(memory.buffer, ex.evb_pdf_image_combine_output_ptr() >>> 0, outLen));
-                parentPort.postMessage(
-                    {
-                        type: 'prepared',
-                        seq,
-                        payload: outCopy,
-                        wasmMemoryHighWaterBytes,
-                        wasmMemoryEndBytes: memory.buffer.byteLength,
-                    },
-                    [outCopy.buffer],
-                );
-            } finally {
-                closeAllHandles();
-                try {
-                    ex.evb_pdf_image_combine_free(ptr, reqBytes.byteLength);
-                } catch {}
-            }
-        } catch (err) {
-            closeAllHandles();
-            parentPort.postMessage({
-                type: 'error',
-                seq,
-                envelope: {
-                    code: err && typeof err.nativeCode === 'string' ? err.nativeCode : 'io',
-                    message: err instanceof Error ? err.message : String(err),
-                },
-                cancelled: isCancelled(),
-            });
-        }
-    });
-}
-`;
 
 function createAbortError(message: string): PdfImageCombineHostNativeError {
     const abortError = new PdfImageCombineHostNativeError('io', message, true);
@@ -3197,8 +2272,7 @@ async function runSingleStagedHostWorker(
 
         let worker: Worker;
         try {
-            worker = new Worker(WORKER_STAGED_HOST_SCRIPT, {
-                eval: true,
+            worker = new Worker(resolveImageCombineWorkerPath('pdf-image-combine-staged-host-worker.js'), {
                 workerData: {
                     wasmModule: params.wasmModule,
                     outputPath: params.outputPath,
@@ -3208,11 +2282,9 @@ async function runSingleStagedHostWorker(
                     maxOpenInputFds: params.maxOpenInputFds,
                     preflightMaxInputBytes: params.preflightMaxInputBytes,
                     requestPayload: params.requestPayload,
-                    allocAbiVersion: WASM_REQUEST_ALLOCATION_ABI_VERSION,
-                    hostAbiVersion: PDF_IMAGE_COMBINE_HOST_ABI_VERSION,
                     cancelBuffer,
                     debugDelayPerPageMs: params.debugDelayPerPageMs ?? 0,
-                },
+                } satisfies IStagedHostWorkerData,
             });
         } catch (error) {
             if (createdStagedFile && stagedOutputPath) {
@@ -3338,11 +2410,11 @@ async function runSingleStagedHostWorker(
             if (settled || !message || typeof message !== 'object') {
                 return;
             }
-            const record = message as Record<string, unknown>;
+            const record = message as TStagedHostWorkerMessage;
             if (record.type === 'progress') {
                 if (params.onProgress) {
                     try {
-                        params.onProgress(record.progress as TPdfImageCombineProgress);
+                        params.onProgress(record.progress);
                     } catch (error) {
                         outcome ??= {
                             kind: 'error',
@@ -3415,13 +2487,13 @@ async function runParallelPdfCombineHostWorkers(params: {
     onTerminationProof?: ((proof: Promise<boolean>) => void) | undefined;
     debugDelayPerPageMs?: number | undefined;
     debugOnDispatch?: ((event: IHostWasmParallelDispatchEvent) => void) | undefined;
-    createWorker?: ((script: string, options: WorkerOptions) => Worker) | undefined;
+    createWorker?: ((fileName: string, options: WorkerOptions) => Worker) | undefined;
 }): Promise<IHostCombineResult> {
     const startedAtMs = Date.now();
     const {wasmModule, plan, sourceMetas, outputPath, stagedOutputPath, workerCount} = params;
     const totalSpecs = plan.pageSpecCount;
     const op = plan.requestPayload.operation;
-    const spawnWorker = params.createWorker ?? ((script: string, workerOptions: WorkerOptions) => new Worker(script, workerOptions));
+    const spawnWorker = params.createWorker ?? ((fileName: string, workerOptions: WorkerOptions) => new Worker(fileName, workerOptions));
 
     if (params.signal?.aborted) {
         throw createAbortError('PDF image combine worker aborted before start');
@@ -3464,7 +2536,7 @@ async function runParallelPdfCombineHostWorkers(params: {
             canon: canonicalPathBestEffort(stagedOutputPath),
         };
 
-        const coordinatorInstance = new WebAssembly.Instance(wasmModule, {
+        const coordinator = instantiateImageCombineHost(wasmModule, {
             evb_host: {
                 evb_host_input_open() {
                     coordinatorLastError = 'Coordinator does not open input files directly';
@@ -3547,7 +2619,6 @@ async function runParallelPdfCombineHostWorkers(params: {
                 },
             },
         });
-        const coordinator = readHostExports(coordinatorInstance.exports);
         coordinatorMemory = coordinator.memory;
         recordCoordinatorMem();
 
@@ -3565,7 +2636,7 @@ async function runParallelPdfCombineHostWorkers(params: {
                 const rc = coordinator.run(pointer, requestBytes.byteLength);
                 recordCoordinatorMem();
                 if (rc !== 0) {
-                    const envelope = readErrorEnvelope(coordinator, rc);
+                    const envelope = readHostErrorEnvelope(coordinator, rc);
                     throw new PdfImageCombineHostNativeError(envelope.code, envelope.message);
                 }
                 const outLen = coordinator.outputLen();
@@ -3712,7 +2783,7 @@ async function runParallelPdfCombineHostWorkers(params: {
                         ? {}
                         : {maxExclusivePageBytes: callerExclusiveCapBytes}
                     : {maxExclusivePageBytes: ordinaryDispatchCapBytes}),
-            });
+            } satisfies TPrepareWorkerRequest);
         };
 
         const pumpWorkers = () => {
@@ -3781,20 +2852,7 @@ async function runParallelPdfCombineHostWorkers(params: {
                 invokeCoordinatorBytes(payload);
                 nextEmitSeq += 1;
                 if (params.onProgress) {
-                    const elapsedMs = Math.max(0, Date.now() - startedAtMs);
-                    const percent = Math.min(100, Math.max(0, (nextEmitSeq / totalSpecs) * 100));
-                    params.onProgress({
-                        processed: nextEmitSeq,
-                        total: totalSpecs,
-                        percent,
-                        elapsedMs,
-                        estimatedRemainingMs:
-                            nextEmitSeq > 0 && nextEmitSeq < totalSpecs
-                                ? Math.round((elapsedMs / nextEmitSeq) * (totalSpecs - nextEmitSeq))
-                                : nextEmitSeq >= totalSpecs
-                                  ? 0
-                                  : null,
-                    });
+                    params.onProgress(imageCombineProgress(nextEmitSeq, totalSpecs, startedAtMs));
                 }
             }
             if (nextEmitSeq >= totalSpecs && !shuttingDown && !failureError && !abortRequested) {
@@ -3809,9 +2867,9 @@ async function runParallelPdfCombineHostWorkers(params: {
         params.onTerminationProof?.(allExitedProof.promise);
 
         try {
+            const workerPath = resolveImageCombineWorkerPath('pdf-image-combine-prepare-worker.js');
             for (let workerIndex = 0; workerIndex < workerCount; workerIndex += 1) {
-                const worker = spawnWorker(WORKER_PREPARE_PAGE_SCRIPT, {
-                    eval: true,
+                const worker = spawnWorker(workerPath, {
                     workerData: {
                         wasmModule,
                         outputPath,
@@ -3820,11 +2878,9 @@ async function runParallelPdfCombineHostWorkers(params: {
                         maxOpenInputFds: perWorkerOpenFds,
                         preflightMaxInputBytes: plan.preflightMaxInputBytes,
                         prepareCommon,
-                        allocAbiVersion: WASM_REQUEST_ALLOCATION_ABI_VERSION,
-                        hostAbiVersion: PDF_IMAGE_COMBINE_HOST_ABI_VERSION,
                         cancelBuffer,
                         debugDelayPerPageMs: params.debugDelayPerPageMs ?? 0,
-                    },
+                    } satisfies IPrepareWorkerData,
                 });
                 workers.push(worker);
                 exitPromises.push(
@@ -3846,10 +2902,10 @@ async function runParallelPdfCombineHostWorkers(params: {
                     if (shuttingDown || failureError || abortRequested || !message || typeof message !== 'object') {
                         return;
                     }
-                    const record = message as Record<string, unknown>;
+                    const record = message as TPrepareWorkerMessage;
                     if (record.type === 'prepared') {
-                        const seq = record.seq as number;
-                        const payload = record.payload as Uint8Array;
+                        const {seq} = record;
+                        const {payload} = record;
                         const highWater = typeof record.wasmMemoryHighWaterBytes === 'number' ? record.wasmMemoryHighWaterBytes : 0;
                         if (highWater > workerPeakMemoryBytes) {
                             workerPeakMemoryBytes = highWater;
@@ -3907,7 +2963,7 @@ async function runParallelPdfCombineHostWorkers(params: {
                     }
                     if (record.type === 'error') {
                         const seq = typeof record.seq === 'number' ? record.seq : -1;
-                        const envelope = record.envelope as INativeErrorEnvelope;
+                        const {envelope} = record;
                         const cancelled = record.cancelled === true;
                         const dispatch = seq >= 0 ? activeDispatches.get(seq) : undefined;
                         if (

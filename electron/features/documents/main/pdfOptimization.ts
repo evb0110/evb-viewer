@@ -1035,7 +1035,7 @@ async function renderScanPageReplacements(
             context.signal?.throwIfAborted();
             if (range.firstPage > classifiedUpTo) {
                 const windowEnd = Math.min(pageCount, Math.max(range.lastPage, range.firstPage + PDF_OPTIMIZE_CLASSIFY_WINDOW_PAGES - 1));
-                classifiedWindow = await classifyPageImages(inputPath, tempDir, range.firstPage, windowEnd, signalOptions(context));
+                classifiedWindow = await classifyPageImages(inputPath, range.firstPage, windowEnd, signalOptions(context));
                 classifiedUpTo = windowEnd;
             }
             const rangePageCount = range.lastPage - range.firstPage + 1;
@@ -1232,7 +1232,7 @@ async function runOptimizePasses(
     let replacedPages: number[] = [];
     const runRecompressPass = async (outputName: string, instructions: IRecompressImagesInstructions) => {
         const output = join(tempDir, outputName);
-        const report = await recompressImages({input: current, output, scratchDir: tempDir}, instructions, cancellation);
+        const report = await recompressImages({input: current, output}, instructions, cancellation);
         addRecompressReport(tally, report);
         if (await pathExists(output)) {
             current = output;
@@ -1257,11 +1257,7 @@ async function runOptimizePasses(
             emitProgress(context, 'compressingImages', pageCount, pageCount);
             if (replacements.length > 0) {
                 const replacedPath = join(tempDir, 'replaced-pages.pdf');
-                replacedPages = await replacePageImages(
-                    {input: current, output: replacedPath, scratchDir: tempDir},
-                    replacements,
-                    cancellation,
-                );
+                replacedPages = await replacePageImages({input: current, output: replacedPath}, replacements, cancellation);
                 if (replacedPages.length > 0) {
                     current = replacedPath;
                 }

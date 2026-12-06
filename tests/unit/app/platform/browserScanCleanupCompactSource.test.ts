@@ -1,3 +1,4 @@
+import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
 import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -191,7 +192,7 @@ beforeAll(async () => {
 
 afterAll(() => {
     vi.unstubAllGlobals();
-    vi.doUnmock('https://viewer.test/wasm/evb-qpdf.mjs');
+    vi.doUnmock(`https://viewer.test${browserWasmPath('evb-qpdf.mjs')}`);
 });
 
 function toArrayBuffer(bytes: Uint8Array) {
@@ -421,7 +422,7 @@ const autoOptions = cast<IScanCleanupOptions>({
 
 /** The pinned qpdf engine's worker, in this process, behind the client's `Worker`. */
 async function startQpdfEngine() {
-    vi.doMock('https://viewer.test/wasm/evb-qpdf.mjs', () => import(/* @vite-ignore */ qpdfMjsUrl));
+    vi.doMock(`https://viewer.test${browserWasmPath('evb-qpdf.mjs')}`, () => import(/* @vite-ignore */ qpdfMjsUrl));
     let listener: ((event: MessageEvent<unknown>) => Promise<void>) | undefined;
     const reply: {current: ((message: unknown) => void) | null} = {current: null};
     vi.stubGlobal('self', {

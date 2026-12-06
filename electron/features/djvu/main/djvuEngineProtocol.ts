@@ -1,3 +1,4 @@
+import type {IWasmLinearMemorySample} from '@contracts/wasmLinearMemory';
 import type {IDjvuPageSize} from '@contracts/electronApiDjvu';
 import type {
     IDjvuDocInfo,
@@ -99,12 +100,16 @@ export type TDjvuEngineWorkerReply =
           id: number;
           ok: true;
           heapBytes: number;
+          /** The engine's linear memory over this request, sampled before any disposal. */
+          memory?: IWasmLinearMemorySample;
           result: unknown;
       }
     | {
           id: number;
           ok: false;
+          errorCode?: 'wasm-integrity';
           heapBytes: number;
+          memory?: IWasmLinearMemorySample;
           error: string;
           errorName?: string;
       };

@@ -1,3 +1,4 @@
+import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
 import {execFile} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {mkdir, mkdtemp, open, readFile, rm, writeFile} from 'node:fs/promises';
@@ -23,7 +24,7 @@ const bundles = {
     'browserScanCleanup.worker.ts': 'app/platform/browser-api/browserScanCleanup.worker.ts',
     'opfsStore.worker.ts': 'app/platform/browser/opfsStore.worker.ts',
 };
-const wasm = ['evb-pdf-page-ops', 'evb-scan-cleanup', 'evb-raster-io', 'evb-qpdf'];
+const wasm = ['evb-pdf-page-ops', 'evb-scan-cleanup', 'evb-raster-io', 'evb-qpdf'] as const;
 let browser: Browser;
 let server: Server;
 let temporaryDirectory: string;
@@ -48,9 +49,9 @@ beforeAll(async () => {
         }),
     );
     for (const name of wasm) {
-        files.set(`/wasm/${name}.wasm`, {path: `public/wasm/${name}.wasm`, contentType: 'application/wasm'});
+        files.set(browserWasmPath(`${name}.wasm`), {path: `public/wasm/${name}.wasm`, contentType: 'application/wasm'});
     }
-    files.set('/wasm/evb-qpdf.mjs', {path: 'public/wasm/evb-qpdf.mjs', contentType: 'text/javascript'});
+    files.set(browserWasmPath('evb-qpdf.mjs'), {path: 'public/wasm/evb-qpdf.mjs', contentType: 'text/javascript'});
     await writeSparseFixture(join(temporaryDirectory, 'large-source.pdf'), {padding: SCAN_CLEANUP_LOAD_BUDGET});
     await writeSparseFixture(join(temporaryDirectory, 'oversized-stream.pdf'), {pageStream: 2 ** 31 + 1});
     server = createServer((request, response) => {

@@ -4,6 +4,8 @@ import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {createCanvas} from '@napi-rs/canvas';
 import esbuild from 'esbuild';
+import {readDesktopWasmPins} from '@scripts/desktopWasmManifest.mjs';
+import {copyBuiltImageCombineWorkers} from '@tests/helpers/stageImageCombineWorkers';
 import {decode as decodePng} from 'fast-png';
 import {PDFDocument, PDFName, PDFNumber, rgb} from 'pdf-lib';
 import UTIF from 'utif';
@@ -589,6 +591,7 @@ import {basename, dirname, join} from 'node:path';
 import {app, BrowserWindow} from 'electron';
 import {getHostResourceProfileSnapshot, initializeHostResourceProfile} from '@electron/resources/hostResourceProfile';
 import {configureMainJobBroker, mainJobBroker} from '@electron/resources/jobBroker';
+import {countWorkingJobLeases} from '@tests/helpers/countWorkingJobLeases';
 import {isRecordedProcessRunning, OWN_PROFILE} from '@electron/utils/processIdentity';
 import {usingManagedScratchScope} from '@electron/utils/managedScratchTemp';
 import {openDocumentFromFile, cleanupWorkingCopy} from '@electron/file-access/documentStore';
@@ -916,7 +919,7 @@ async function run() {
                 rollbackRejected = true;
             }
             const rollbackRestored = (await readFile(rollbackTarget, 'utf8')) === 'ORIGINAL_BEFORE_ROLLBACK';
-            const rollbackBrokerActive = mainJobBroker.getSnapshot().active;
+            const rollbackBrokerActive = countWorkingJobLeases(mainJobBroker.getSnapshot());
 
             // 10c. Short write (truncated encoded JPEG output) -> rejected before publication, target absent, broker clean
             const shortWriteDir = join(outDir, 'short-write');
@@ -937,7 +940,7 @@ async function run() {
                 onNextHostConvertAfter = null;
             }
             const shortWriteTargetExists = existsSync(shortWriteTarget);
-            const shortWriteBrokerActive = mainJobBroker.getSnapshot().active;
+            const shortWriteBrokerActive = countWorkingJobLeases(mainJobBroker.getSnapshot());
 
             payload.repeatedSelectionOutputs = repeatedOut;
             payload.suffixCollision = {
@@ -975,7 +978,7 @@ async function run() {
                 onNextHostConvertAfter = null;
             }
             const secondWindowPublished = (await readdir(secondWindowDir)).length;
-            const secondWindowBrokerActive = mainJobBroker.getSnapshot().active;
+            const secondWindowBrokerActive = countWorkingJobLeases(mainJobBroker.getSnapshot());
 
             // 11. Multi-window split multi-page TIFF (26 pages -> 25 + 1 => -part-001.tiff, -part-002.tiff)
             const splitTiffOutputs = await exportPdfAsMultiPageTiff(input.splitTiffFixturePath, join(outDir, 'split', 'book.tiff'));
@@ -1006,7 +1009,7 @@ async function run() {
                     onNextOpenRendererReady = null;
                 }
             }
-            const openBrokerActive = mainJobBroker.getSnapshot().active;
+            const openBrokerActive = countWorkingJobLeases(mainJobBroker.getSnapshot());
 
             let renderTileDispatched = false;
             let renderAborted = false;
@@ -1029,7 +1032,7 @@ async function run() {
                     onNextRenderDispatched = null;
                 }
             }
-            const renderBrokerActive = mainJobBroker.getSnapshot().active;
+            const renderBrokerActive = countWorkingJobLeases(mainJobBroker.getSnapshot());
 
             let opfsActivityConfirmed = false;
             let opfsSpoolBytesObserved = 0;
@@ -1097,7 +1100,7 @@ async function run() {
                 }
             }
             const opfsBrokerSnapshot = mainJobBroker.getSnapshot();
-            const opfsBrokerActive = opfsBrokerSnapshot.active;
+            const opfsBrokerActive = countWorkingJobLeases(opfsBrokerSnapshot);
             const opfsBrokerQueued = opfsBrokerSnapshot.queued;
             const opfsJobDirRemoved = observedOpfsJobDir.length > 0 && !existsSync(observedOpfsJobDir);
             const opfsScratchLeaks = (await readdir(opfsScratchRoot)).length;
@@ -1123,7 +1126,7 @@ async function run() {
                     onNextDownloadStarted = null;
                 }
             }
-            const downloadBrokerActive = mainJobBroker.getSnapshot().active;
+            const downloadBrokerActive = countWorkingJobLeases(mainJobBroker.getSnapshot());
 
             let encodeWorkerLive = false;
             let encodeAborted = false;
@@ -1145,7 +1148,7 @@ async function run() {
                     onNextHostConvertWorkerLive = null;
                 }
             }
-            const encodeBrokerActive = mainJobBroker.getSnapshot().active;
+            const encodeBrokerActive = countWorkingJobLeases(mainJobBroker.getSnapshot());
 
             let publishReplacedBeforeAbort = false;
             let publishAborted = false;
@@ -1170,7 +1173,7 @@ async function run() {
                     onNextAtomicReplaceAfter = null;
                 }
             }
-            const publishBrokerActive = mainJobBroker.getSnapshot().active;
+            const publishBrokerActive = countWorkingJobLeases(mainJobBroker.getSnapshot());
             const publishOriginalRestored = (await readFile(k1PublishTarget, 'utf8')) === 'ORIGINAL_BEFORE_K1_PUBLISH';
 
             let secondWindowPromotedBeforeAbort = 0;
@@ -1200,7 +1203,7 @@ async function run() {
                 }
             }
             const secondWindowPublishFilesCount = (await readdir(k1SecondWinDir)).length;
-            const secondWindowPublishBrokerActive = mainJobBroker.getSnapshot().active;
+            const secondWindowPublishBrokerActive = countWorkingJobLeases(mainJobBroker.getSnapshot());
 
             payload.k1Aborts = {
                 openRendererLaunched,
@@ -1246,7 +1249,7 @@ async function run() {
         const snapshot = mainJobBroker.getSnapshot();
         payload.pdftoppmInvocations = pdftoppmInvocations;
         payload.nativeToolCommands = nativeToolCommands;
-        payload.finalBrokerActive = snapshot.active;
+        payload.finalBrokerActive = countWorkingJobLeases(snapshot);
         payload.finalBrokerQueued = snapshot.queued;
         payload.allRasterRenderersExited = allExited;
         await writeFile(outputPath, JSON.stringify(payload, null, 2), 'utf8');
@@ -1320,6 +1323,7 @@ async function ensureHarnessPrepared(): Promise<IPreparedHarness> {
     const hostWasmRunnerPath = join(REPO_ROOT, 'packages', 'node-runtime', 'pdfImageCombineHostWasmRunner.ts');
     const atomicReplacePath = join(REPO_ROOT, 'electron', 'utils', 'atomicReplace.ts');
 
+    await copyBuiltImageCombineWorkers(REPO_ROOT, workRootDir);
     await esbuild.build({
         entryPoints: [harnessSourcePath],
         bundle: true,
@@ -1327,6 +1331,7 @@ async function ensureHarnessPrepared(): Promise<IPreparedHarness> {
         format: 'esm',
         outfile: bundledHarnessPath,
         tsconfig: join(REPO_ROOT, 'tsconfig.base.json'),
+        define: {__EVB_DESKTOP_WASM_SHA256__: JSON.stringify(readDesktopWasmPins(REPO_ROOT))},
         external: ['electron'],
         plugins: [
             {

@@ -2,9 +2,11 @@ import {existsSync} from 'node:fs';
 import {copyFile, mkdir, readdir, readFile, rm, stat, writeFile} from 'node:fs/promises';
 import {basename, join} from 'node:path';
 import {app, BrowserWindow, MessageChannelMain} from 'electron';
+import {requireDocumentRef} from '@contracts/documentRef';
 import {parseDocumentRevisionToken} from '@contracts/documentRevision';
 import type {IOcrSearchablePdfOptions} from '@contracts/electronApiOcr';
 import {requirePageNumber} from '@contracts/pageNumbers';
+import {requireEpochMs} from '@contracts/timestamps';
 import {WORKER_BUNDLES_BY_ID} from '@electron-worker-bundles/electronWorkerBundles.js';
 import {createOcrEngineHost} from '@electron/features/ocr/main/ocrEngineHostClient';
 import {createOcrEnginePool} from '@electron/features/ocr/main/ocrEnginePool';
@@ -12,10 +14,18 @@ import {getOcrRuntimePolicy} from '@electron/features/ocr/main/ocrRuntimePolicy'
 import {runOcrJob} from '@electron/features/ocr/pipeline/runOcrJob';
 import type {IOcrPipelinePaths} from '@electron/features/ocr/pipeline/types';
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
-import {PDF_RASTER_HOST_ORIGIN} from '@electron/pdf/pdfRasterHost';
+import {openPdfRasterJob, PDF_RASTER_HOST_ORIGIN, PdfRasterHostError} from '@electron/pdf/pdfRasterHost';
 import {initializeHostResourceProfile} from '@electron/resources/hostResourceProfile';
 import {configureMainJobBroker, mainJobBroker} from '@electron/resources/jobBroker';
 import {isRecordedProcessRunning, OWN_PROFILE, readProcessStartTime} from '@electron/utils/processIdentity';
+
+/** At an OCR job boundary, parked PageOps and qpdf lanes own only standalone memory charges. */
+function countWorkingBrokerLeases(snapshot = mainJobBroker.getSnapshot()): number {
+    if (snapshot.parked.attachedBytes !== 0) {
+        throw new Error('A WASM worker is still attached to an active broker lease');
+    }
+    return snapshot.active - snapshot.parked.tokens;
+}
 
 interface IOcrCaseInput {
     id: string;
@@ -32,11 +42,8 @@ interface IHarnessInput {
     outputDir: string;
     tessdataPath: string;
     cases: IOcrCaseInput[];
-    cancelCase?: {
-        inputPath: string;
-        pages: Array<{pageNumber: number; languages: string[]}>;
-        options: IOcrSearchablePdfOptions;
-    };
+    cancelCase?: Pick<IOcrCaseInput, 'inputPath' | 'pages' | 'options'>;
+    unprovenCase?: Pick<IOcrCaseInput, 'inputPath' | 'pages' | 'options'>;
 }
 
 interface IRecordedRasterWindow {
@@ -57,7 +64,7 @@ interface IOcrRunStats {
     exclusiveFromSiblingViewer: boolean;
     allRasterRenderersExited: boolean;
     leakedRasterHostDirs: number;
-    brokerActiveAfter: number;
+    brokerWorkingLeasesAfter: number;
     brokerNativeProcessesAfter: number;
     peakMainRssKb: number;
 }
@@ -243,7 +250,7 @@ async function runHarness() {
             exclusiveFromSiblingViewer: exclusive,
             allRasterRenderersExited: allExited,
             leakedRasterHostDirs: await countRasterHostScratchDirs(spec.tempDir),
-            brokerActiveAfter: snap.active,
+            brokerWorkingLeasesAfter: countWorkingBrokerLeases(snap),
             brokerNativeProcessesAfter: snap.used.nativeProcesses,
             peakMainRssKb: Math.round(process.memoryUsage().rss / 1024),
         };
@@ -284,7 +291,7 @@ async function runHarness() {
             });
         }
 
-        // Terminate idle warm OCR engine workers BEFORE cancelCase so brokerActiveAfter === 0 proves zero leases at all!
+        // Drain idle OCR engine workers before checking the raster cancellation lease.
         enginePool.terminate();
         engineHost.shutdown();
         await new Promise((resolveDelay) => setTimeout(resolveDelay, 150));
@@ -301,7 +308,7 @@ async function runHarness() {
                   pdftoppmInvocations: number;
                   allRasterRenderersExited: boolean;
                   leakedRasterHostDirs: number;
-                  brokerActiveAfter: number;
+                  brokerWorkingLeasesAfter: number;
               }
             | undefined;
 
@@ -413,7 +420,91 @@ async function runHarness() {
                 pdftoppmInvocations: activeCasePdftoppmInvocations,
                 allRasterRenderersExited: cancelAllExited,
                 leakedRasterHostDirs: await countRasterHostScratchDirs(cancelTempDir),
-                brokerActiveAfter: mainJobBroker.getSnapshot().active,
+                brokerWorkingLeasesAfter: countWorkingBrokerLeases(),
+            };
+        }
+
+        let unprovenResult;
+        if (input.unprovenCase !== undefined) {
+            const spec = input.unprovenCase;
+            const tempDir = join(input.outputDir, 'tmp-unproven');
+            await mkdir(tempDir, {recursive: true});
+            activeCaseWindows.length = 0;
+            let opened = 0;
+            let engineInputs = 0;
+            let queuedFollowUp = false;
+            let published = false;
+            let code: string | undefined;
+            try {
+                const result = await runOcrJob({
+                    jobId: 'w05ocr-unproven',
+                    sourcePdfPath: spec.inputPath,
+                    documentRevision: {
+                        version: 1,
+                        documentRef: requireDocumentRef(spec.inputPath),
+                        authority: 'electron-working-copy',
+                        token: parseDocumentRevisionToken('rev-w05ocr-unproven')!,
+                        contentRevision: 1,
+                        mintedAt: requireEpochMs(1),
+                    },
+                    pages: spec.pages.map((page) => ({
+                        pageNumber: requirePageNumber(page.pageNumber),
+                        languages: page.languages,
+                    })),
+                    options: spec.options,
+                    paths: makePipelinePaths(tempDir),
+                    signal: new AbortController().signal,
+                    publish: () => undefined,
+                    log: (_level, message, detail) => {
+                        if (message === 'OCR raster batch enqueued' && detail?.firstPage === 3) {
+                            queuedFollowUp = true;
+                        }
+                    },
+                    engineChargesBroker: true,
+                    runEngine: async () => {
+                        engineInputs += 1;
+                        throw new Error('Unproven raster reached recognition');
+                    },
+                    prepareLanguageModels: async () => undefined,
+                    prepareEarlyPrintModels: async () => undefined,
+                    openRasterJob: async (options) => {
+                        opened += 1;
+                        return openPdfRasterJob({
+                            ...options,
+                            graceExitMs: 25,
+                            sigtermWaitMs: 25,
+                            sigkillWaitMs: 25,
+                            processOps: {
+                                // Real Electron destroys the window. Withhold OS exit proof
+                                // so the real host must retain its staging and broker lease.
+                                isRecordedProcessRunning: async () => true,
+                                killPid: () => undefined,
+                            },
+                        });
+                    },
+                });
+                published = result.success;
+            } catch (error) {
+                if (!(error instanceof PdfRasterHostError)) {
+                    throw error;
+                }
+                code = error.code;
+            }
+
+            const retainedPnms = (await readdir(tempDir, {recursive: true})).filter((file) => file.endsWith('.ppm')).length;
+            const actualExit = await Promise.all(
+                activeCaseWindows.map(async ({pid, startTime}) => !(await isRecordedProcessRunning(pid, startTime, OWN_PROFILE))),
+            );
+            unprovenResult = {
+                code,
+                opened,
+                windows: activeCaseWindows.length,
+                queuedFollowUp,
+                engineInputs,
+                published,
+                retainedPnms,
+                retainedWorkingLeases: countWorkingBrokerLeases(),
+                actualExit: actualExit.every(Boolean),
             };
         }
 
@@ -425,7 +516,8 @@ async function runHarness() {
                     siblingPid,
                     cases: caseResults,
                     ...(cancelResult === undefined ? {} : {cancelResult}),
-                    finalBrokerActive: mainJobBroker.getSnapshot().active,
+                    ...(unprovenResult === undefined ? {} : {unprovenResult}),
+                    finalBrokerWorkingLeases: countWorkingBrokerLeases(),
                 },
                 null,
                 2,

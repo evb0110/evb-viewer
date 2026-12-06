@@ -1,5 +1,5 @@
 import {randomUUID} from 'node:crypto';
-import {constants as fsConstants, open, rename, rm, stat, writeFile, type FileHandle} from 'node:fs/promises';
+import {constants as fsConstants, open, rename, rm, stat, type FileHandle} from 'node:fs/promises';
 import {
     decodePdfSearchIndexWasmOutput,
     decodePdfSearchJsonOutput,
@@ -9,6 +9,7 @@ import {
     type IPdfSearchWasmQueryFields,
 } from '@contracts/searchIndexWire';
 import {PdfSearchNativeError, type createPdfSearchWasmRunner} from '@electron/features/search/pdfSearchWasmRunner';
+import type {WasmJobCollector} from '@wasm-runtime/wasmJobTelemetry';
 
 const INDEX_READ_CHUNK_BYTES = 1024 * 1024;
 const INDEX_EOF_PROBE_BYTES = 4096;
@@ -201,6 +202,8 @@ function getIndexOpenFlags(): number | string {
 export interface IExecutePdfSearchWorkerCommandOptions {
     maxIndexBytes?: number;
     indexCache?: IPdfSearchWorkerIndexCache;
+    /** This request's local telemetry: index file reads and writes are its I/O. */
+    telemetry?: WasmJobCollector | undefined;
 }
 
 export type TPdfSearchWorkerCommand =
@@ -278,11 +281,30 @@ async function statIndexFileStampOrNull(indexPath: string): Promise<IWorkerIndex
     }
 }
 
+async function readCounted(
+    handle: FileHandle,
+    target: Uint8Array,
+    offset: number,
+    length: number,
+    position: number,
+    telemetry: WasmJobCollector | undefined,
+): Promise<number> {
+    let bytesRead = 0;
+    try {
+        ({bytesRead} = await handle.read(target, offset, length, position));
+        return bytesRead;
+    } finally {
+        telemetry?.physicalRead(bytesRead);
+    }
+}
+
 async function readIndexFileOrNull(
     indexPath: string,
     maxIndexBytes = PDF_SEARCH_WASM_MAX_INDEX_BYTES,
+    telemetry?: WasmJobCollector,
 ): Promise<{bytes: Uint8Array; fileStamp: IWorkerIndexFileStamp} | null> {
     let handle: FileHandle | null = null;
+    let deliveredBytes = 0;
     try {
         handle = await open(indexPath, getIndexOpenFlags());
         const info = await handle.stat();
@@ -298,8 +320,9 @@ async function readIndexFileOrNull(
         let totalBytes = 0;
         while (totalBytes < info.size) {
             const toRead = Math.min(INDEX_READ_CHUNK_BYTES, info.size - totalBytes);
-            const {bytesRead} = await handle.read(initial, totalBytes, toRead, totalBytes);
+            const bytesRead = await readCounted(handle, initial, totalBytes, toRead, totalBytes, telemetry);
             if (bytesRead === 0) {
+                deliveredBytes = totalBytes;
                 return {bytes: initial.slice(0, totalBytes), fileStamp};
             }
             totalBytes += bytesRead;
@@ -317,7 +340,7 @@ async function readIndexFileOrNull(
                 scratch = Buffer.allocUnsafe(targetScratchSize);
             }
             const toRead = Math.min(scratch.byteLength, remainingBudget);
-            const {bytesRead} = await handle.read(scratch, 0, toRead, totalBytes);
+            const bytesRead = await readCounted(handle, scratch, 0, toRead, totalBytes, telemetry);
             if (bytesRead === 0) {
                 break;
             }
@@ -340,6 +363,7 @@ async function readIndexFileOrNull(
             growthUsed = needed;
         }
 
+        deliveredBytes = totalBytes;
         if (growthUsed === 0 || growthBuffer === null) {
             return {bytes: initial, fileStamp};
         }
@@ -356,36 +380,65 @@ async function readIndexFileOrNull(
         }
         throw new PdfSearchNativeError('io', `Search index could not be read: ${error instanceof Error ? error.message : String(error)}`);
     } finally {
+        telemetry?.hostRead(deliveredBytes);
         await handle?.close().catch(() => undefined);
+    }
+}
+
+async function writeFileCounted(filePath: string, bytes: Uint8Array, telemetry: WasmJobCollector | undefined): Promise<void> {
+    const handle = await open(filePath, 'w');
+    try {
+        let offset = 0;
+        while (offset < bytes.byteLength) {
+            let bytesWritten = 0;
+            try {
+                ({bytesWritten} = await handle.write(bytes, offset, bytes.byteLength - offset, offset));
+            } finally {
+                telemetry?.physicalWrite(bytesWritten);
+            }
+            if (bytesWritten === 0) {
+                throw new Error('Search index write made no progress');
+            }
+            offset += bytesWritten;
+        }
+    } finally {
+        await handle.close();
     }
 }
 
 async function writeIndexFileAtomic(
     indexPath: string,
     bytes: Uint8Array,
-    stagedIndexPath?: string,
+    stagedIndexPath: string | undefined,
+    telemetry: WasmJobCollector | undefined,
 ): Promise<IWorkerIndexFileStamp | undefined> {
     const tempPath = stagedIndexPath ?? `${indexPath}.tmp-${process.pid}-${randomUUID()}`;
+    let writtenBytes = 0;
     try {
-        await writeFile(tempPath, bytes);
+        await writeFileCounted(tempPath, bytes, telemetry);
         await rename(tempPath, indexPath);
+        writtenBytes = bytes.byteLength;
     } catch (error) {
         await rm(tempPath, {force: true}).catch(() => undefined);
         throw new PdfSearchNativeError(
             'io',
             `Search index could not be written: ${error instanceof Error ? error.message : String(error)}`,
         );
+    } finally {
+        telemetry?.hostWrite(writtenBytes);
     }
     return (await statIndexFileStampOrNull(indexPath).catch(() => null)) ?? undefined;
 }
 
 export async function executePdfSearchWorkerCommand(
-    runner: ReturnType<typeof createPdfSearchWasmRunner>,
+    runner: Pick<ReturnType<typeof createPdfSearchWasmRunner>, 'run' | 'memoryBytes'>,
     command: TPdfSearchWorkerCommand,
     options: IExecutePdfSearchWorkerCommandOptions = {},
 ): Promise<unknown> {
     const maxIndexBytes = resolveMaxIndexBytes(options.maxIndexBytes);
-    const {indexCache} = options;
+    const {indexCache, telemetry} = options;
+    // A request served from memory reports zero I/O rather than none observed.
+    telemetry?.observeIo();
     const runWithPressureGuard = (request: Uint8Array) => {
         const memoryBefore = runner.memoryBytes();
         try {
@@ -428,7 +481,7 @@ export async function executePdfSearchWorkerCommand(
             }
         }
         const cacheToken = indexCache?.captureToken(indexPath);
-        const disk = await readIndexFileOrNull(indexPath, maxIndexBytes);
+        const disk = await readIndexFileOrNull(indexPath, maxIndexBytes, telemetry);
         if (disk === null) {
             indexCache?.evict(indexPath);
             return null;
@@ -456,7 +509,7 @@ export async function executePdfSearchWorkerCommand(
             );
             const output = runWithPressureGuard(request);
             const {coverage, indexBytes} = decodePdfSearchIndexWasmOutput(output);
-            const fileStamp = await writeIndexFileAtomic(command.indexPath, indexBytes, resolveStagedIndexPath(command));
+            const fileStamp = await writeIndexFileAtomic(command.indexPath, indexBytes, resolveStagedIndexPath(command), telemetry);
             indexCache?.set(command.indexPath, command.documentRevision, indexBytes, cacheToken, fileStamp);
             return coverage;
         }

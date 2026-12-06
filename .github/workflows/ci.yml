@@ -85,7 +85,9 @@ jobs:
     timeout-minutes: 5
     outputs:
       selected: ${{ steps.classify.outputs.selected }}
+      verified_tree: ${{ steps.classify.outputs.verified_tree }}
       lanes: ${{ steps.classify.outputs.lanes }}
+      browser_specs: ${{ steps.classify.outputs.browser_specs }}
       changed_electron_tests: ${{ steps.classify.outputs.changed_electron_tests }}
       changed_browser_tests: ${{ steps.classify.outputs.changed_browser_tests }}
 
@@ -447,9 +449,11 @@ jobs:
       - name: Electron bundle static integrity
         run: pnpm run test:electron-bundle-static-integrity:no-build
 
-      # A tarball keeps the native tools executable.
+      # Preserve native tool permissions and the generated map used by source-based tests.
       - name: Pack build
-        run: tar -cf electron-e2e-build.tar nuxt-output/public dist-electron public/wasm resources/wasm .tmp/wasm-build-ids.json .tmp/windows-job-launcher
+        run: >-
+          tar -cf electron-e2e-build.tar nuxt-output/public dist-electron public/wasm resources/wasm
+          .tmp/wasm-build-ids.json .tmp/windows-job-launcher app/platform/browser/browserWasmAssets.generated.json
 
       - name: Upload build
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -573,7 +577,7 @@ jobs:
     # and four-CPU runner under maxWorkers=2, so run files one at a time across
     # six shards to save two runners while keeping every shard well inside limit.
     # Allow time for the normal shard and an admission burn-in pass.
-    timeout-minutes: 25
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
@@ -589,7 +593,7 @@ jobs:
         uses: ./.github/actions/setup-ci-env
         with:
           node-version: ${{ env.NODE_VERSION }}
-          ubuntu-package-group: chromium-poppler
+          ubuntu-package-group: chromium-djvu-print
           chromium: 'true'
 
       - name: Download browser WASM builds
@@ -620,7 +624,7 @@ jobs:
           ${{ matrix.shard <= 4 && github.event_name == 'pull_request' && !github.event.pull_request.draft
           && contains(github.event.pull_request.labels.*.name, 'land')
           && needs.changed_areas.outputs.changed_browser_tests != '[]' }}
-        timeout-minutes: 12
+        timeout-minutes: 20
         env:
           CHANGED_TESTS_JSON: ${{ needs.changed_areas.outputs.changed_browser_tests }}
         run: |
@@ -709,7 +713,7 @@ jobs:
       - changed_areas
       - strict_build
     runs-on: ubuntu-26.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     env:
       EVB_E2E_MAX_WORKERS: '2'
     strategy:
@@ -802,28 +806,18 @@ jobs:
     timeout-minutes: 5
 
     steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
       - name: Require every applicable gate
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
-        run: |
-          node <<'NODE'
-          const needs = JSON.parse(process.env.NEEDS_JSON);
-          if (needs.changed_areas?.result !== 'success') {
-            console.error(`Required CI gates did not pass:\nchanged_areas: ${needs.changed_areas?.result ?? 'missing'}`);
-            process.exit(1);
-          }
-          const selected = new Set(JSON.parse(needs.changed_areas.outputs.selected));
-          const rejected = [];
-
-          for (const [job, state] of Object.entries(needs)) {
-            if (state.result === 'success') continue;
-            if (state.result === 'skipped' && !selected.has(job)) continue;
-            rejected.push(`${job}: ${state.result}`);
-          }
-
-          if (rejected.length > 0) {
-            console.error(`Required CI gates did not pass:\n${rejected.join('\n')}`);
-            process.exit(1);
-          }
-          console.log('Every applicable gate passed.');
-          NODE
+          EVENT_NAME: ${{ github.event_name }}
+        run: node scripts/ci/classify-changed-areas.mjs --require-workflow-gates

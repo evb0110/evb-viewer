@@ -1,5 +1,8 @@
+import {isWasmSha256} from '@contracts/precompiledWasmModule';
+import {BrowserWasmIdentityError, resultRequiresWasmIdentity} from '@app/platform/browser/wasmEngineIdentity';
 import {getBrowserPageOpsWorkerRequestId, isBrowserWorkerResponseEnvelope} from '@contracts/browserPageOpsWorker';
 import {isSerializableErrorEnvelope, SerializableError, type ISerializableErrorEnvelope} from '@contracts/serializableError';
+import type {WasmJob} from '@wasm-runtime/wasmJobTelemetry';
 
 export interface IPendingBrowserWorkerRequest {
     requestType: string;
@@ -8,6 +11,8 @@ export interface IPendingBrowserWorkerRequest {
     onEngineIdentity?: ((sha256: string) => void) | undefined;
     reject: (error: Error) => void;
     timeoutTimer?: ReturnType<typeof setTimeout> | null;
+    /** The request's local telemetry, which merges the worker's summary from the final reply. */
+    job?: WasmJob | undefined;
 }
 
 export interface ITypedPendingBrowserWorkerRequest<TRequestType extends string, TResultData> {
@@ -16,6 +21,7 @@ export interface ITypedPendingBrowserWorkerRequest<TRequestType extends string, 
     onEngineIdentity?: ((sha256: string) => void) | undefined;
     reject: (error: Error) => void;
     timeoutTimer?: ReturnType<typeof setTimeout> | null;
+    job?: WasmJob | undefined;
 }
 
 type TSerializableErrorEnvelopeGuard = (value: unknown) => value is ISerializableErrorEnvelope;
@@ -45,37 +51,55 @@ export function settleBrowserWorkerResult<
         clearTimeout(pending.timeoutTimer);
         pending.timeoutTimer = null;
     }
+    const {job} = pending;
+    job?.merge(typeof response === 'object' && response !== null ? Reflect.get(response, 'telemetry') : undefined);
+    const settle = () => {
+        job?.begin('releaseMs');
+        onSettled();
+        job?.end('releaseMs');
+    };
     if (!isBrowserWorkerResponseEnvelope(response)) {
         pending.reject(new Error('Browser worker returned an invalid response'));
-        onSettled();
+        settle();
         return;
     }
     if (response.ok) {
         if (response.type !== pending.requestType) {
             pending.reject(new Error('Browser worker returned an invalid response'));
-            onSettled();
+            settle();
             return;
         }
-        // A worker that ran an engine module names it beside the result.
-        const engineSha256: unknown = Reflect.get(response, 'engineSha256');
-        if (typeof engineSha256 === 'string' && /^[0-9a-f]{64}$/u.test(engineSha256)) {
-            pending.onEngineIdentity?.(engineSha256);
+        if (pending.onEngineIdentity && resultRequiresWasmIdentity(response.data)) {
+            const engineSha256: unknown = Reflect.get(response, 'engineSha256');
+            if (!isWasmSha256(engineSha256)) {
+                pending.reject(new BrowserWasmIdentityError());
+                onSettled();
+                return;
+            }
+            try {
+                pending.onEngineIdentity(engineSha256);
+            } catch (error) {
+                pending.reject(error instanceof Error ? error : new BrowserWasmIdentityError(String(error)));
+                onSettled();
+                return;
+            }
         }
         if (!pending.resolveData(response.data as TResultData)) {
             pending.reject(new Error('Browser worker returned an invalid result'));
-            onSettled();
+            settle();
             return;
         }
-        onSettled();
+        settle();
         return;
     }
 
+    job?.markFailure(job.didTrap ? 'trap' : 'native-error');
     const errorEnvelope = response.errorEnvelope;
     if (errorEnvelope !== undefined && !isErrorEnvelope(errorEnvelope)) {
         pending.reject(new Error('Browser worker returned an invalid response'));
-        onSettled();
+        settle();
         return;
     }
     pending.reject(errorEnvelope ? new SerializableError(errorEnvelope) : new Error(response.error));
-    onSettled();
+    settle();
 }

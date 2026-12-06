@@ -222,7 +222,7 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
 
         mocks.runBrowserPageOpsWorkerRequest.mockImplementation(
             async (type: string, _payload: unknown, opts?: {onEngineIdentity?: (sha: string) => void}) => {
-                opts?.onEngineIdentity?.('page-ops-sha');
+                opts?.onEngineIdentity?.('a'.repeat(64));
                 if (type === 'renderScanCleanupRaster') {
                     const header = new TextEncoder().encode('P6\n10 10\n255\n');
                     const ppm = new Uint8Array(header.byteLength + 10 * 10 * 3);
@@ -256,7 +256,7 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
                 _signal: AbortSignal,
                 onIdentity?: (sha: string, role: 'scanCleanup') => void,
             ) => {
-                onIdentity?.('scan-cleanup-sha', 'scanCleanup');
+                onIdentity?.('b'.repeat(64), 'scanCleanup');
                 const pageNumber = payload.page.sourcePageIndex + 1;
                 return {
                     status: 'ok',
@@ -313,7 +313,7 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
                 _signal: AbortSignal,
                 opts?: {onEngineIdentity?: (sha: string) => void},
             ) => {
-                opts?.onEngineIdentity?.('combine-sha');
+                opts?.onEngineIdentity?.('c'.repeat(64));
                 const name = payload.inputs[0]!.fileName;
                 combineStarted.push(name);
                 return name.startsWith('p1-') ? page1CombineGate.promise : page2CombineGate.promise;
@@ -364,7 +364,7 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
                     {pageNumber: 1, xPoints: 0, yPoints: 0, widthPoints: 100, heightPoints: 100, rotation: 0},
                     {pageNumber: 2, xPoints: 0, yPoints: 0, widthPoints: 100, heightPoints: 100, rotation: 0},
                 ],
-                pageOpsEngineSha256: 'page-ops-sha',
+                pageOpsEngineSha256: 'a'.repeat(64),
                 incompleteRasterPages: new Set(),
                 rasterFacts: reduceScanCleanupRasterRows([]),
                 annotatedPages: new Set(),
@@ -427,7 +427,7 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
                 payload: {source?: Blob; target?: Blob; output?: string | null; instructions?: {provenanceStampHex?: string}},
                 opts?: {onEngineIdentity?: (sha: string) => void},
             ) => {
-                opts?.onEngineIdentity?.('page-ops-sha');
+                opts?.onEngineIdentity?.('a'.repeat(64));
                 if (type === 'renderScanCleanupRaster') {
                     events.push('renderRaster');
                     const header = new TextEncoder().encode('P6\n10 10\n255\n');
@@ -470,7 +470,7 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
                 _signal: AbortSignal,
                 onIdentity?: (sha: string, role: 'scanCleanup') => void,
             ) => {
-                onIdentity?.('scan-cleanup-sha', 'scanCleanup');
+                onIdentity?.('b'.repeat(64), 'scanCleanup');
                 return {
                     status: 'ok',
                     result: {
@@ -520,7 +520,7 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
         );
         mocks.runBrowserPdfCombineWorkerRequest.mockImplementation(
             async (_type: string, _payload: unknown, _signal: AbortSignal, opts?: {onEngineIdentity?: (sha: string) => void}) => {
-                opts?.onEngineIdentity?.('combine-sha');
+                opts?.onEngineIdentity?.('c'.repeat(64));
                 events.push('combinePdfs');
                 return {data: new Uint8Array([10, 11])};
             },
@@ -568,7 +568,7 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
                 ref: '/source/deferred.pdf',
                 revision: 'rev-deferred',
                 pageSizes: [{pageNumber: 1, xPoints: 0, yPoints: 0, widthPoints: 100, heightPoints: 100, rotation: 0}],
-                pageOpsEngineSha256: 'page-ops-sha',
+                pageOpsEngineSha256: 'a'.repeat(64),
                 incompleteRasterPages: new Set(),
                 rasterFacts: reduceScanCleanupRasterRows([]),
                 annotatedPages: new Set(),
@@ -625,7 +625,7 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
                 payload: {source?: Blob; output?: string | null; instructions?: {provenanceStampHex?: string}},
                 opts?: {onEngineIdentity?: (sha: string) => void},
             ) => {
-                opts?.onEngineIdentity?.('page-ops-sha');
+                opts?.onEngineIdentity?.('a'.repeat(64));
                 if (type === 'renderScanCleanupRaster') {
                     events.push('renderRaster');
                     const header = new TextEncoder().encode('P6\n10 10\n255\n');
@@ -679,7 +679,7 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
         };
         mocks.runBrowserScanCleanupWorkerRequest.mockImplementation(
             async (type: string, _payload: unknown, _signal: AbortSignal, onIdentity?: (sha: string, role: 'scanCleanup') => void) => {
-                onIdentity?.('scan-cleanup-sha', 'scanCleanup');
+                onIdentity?.('b'.repeat(64), 'scanCleanup');
                 if (type === 'plan-analysis') {
                     planCalls += 1;
                     if (planCalls === 1) {
@@ -743,7 +743,7 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
                 ref: '/source/lossless.pdf',
                 revision: 'rev-lossless',
                 pageSizes: [{pageNumber: 1, xPoints: 0, yPoints: 0, widthPoints: 100, heightPoints: 100, rotation: 0}],
-                pageOpsEngineSha256: 'page-ops-sha',
+                pageOpsEngineSha256: 'a'.repeat(64),
                 incompleteRasterPages: new Set(),
                 rasterFacts: reduceScanCleanupRasterRows([]),
                 annotatedPages: new Set(),
@@ -770,7 +770,7 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
         const renderedByDpi = new Map<number, Uint8Array>();
         mocks.runBrowserPageOpsWorkerRequest.mockImplementation(
             async (type: string, payload: {request?: {dpi?: number}}, opts?: {onEngineIdentity?: (sha: string) => void}) => {
-                opts?.onEngineIdentity?.('page-ops-sha');
+                opts?.onEngineIdentity?.('a'.repeat(64));
                 if (type === 'renderScanCleanupRaster') {
                     const dpi = payload.request?.dpi ?? 150;
                     const header = new TextEncoder().encode('P6\n8 8\n255\n');
@@ -888,7 +888,7 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
             revision: 'drt1:browser:preview-ownership:1',
             pageSizes: [{pageNumber: 1, xPoints: 0, yPoints: 0, widthPoints: 612, heightPoints: 792, rotation: 0, renderBox: 'cropbox'}],
             incompleteRasterPages: new Set(),
-            pageOpsEngineSha256: 'page-ops-sha',
+            pageOpsEngineSha256: 'a'.repeat(64),
             rasterFacts: reduceScanCleanupRasterRows([]),
             annotatedPages: new Set(),
             source: new Blob([Uint8Array.of(0x25, 0x50, 0x44, 0x46)]),

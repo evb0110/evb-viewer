@@ -4,11 +4,19 @@ export interface IPrecompiledWasmModuleMessage {
     type: typeof PRECOMPILED_WASM_MODULE_MESSAGE_TYPE;
     path: string;
     module: WebAssembly.Module;
-    digest: string | null;
+    digest: string;
 }
 
 export function isRealWasmModule(value: unknown): value is WebAssembly.Module {
     return typeof WebAssembly !== 'undefined' && typeof WebAssembly.Module === 'function' && value instanceof WebAssembly.Module;
+}
+
+export function isWasmSha256(value: unknown): value is string {
+    return typeof value === 'string' && /^[0-9a-f]{64}$/u.test(value);
+}
+
+export function isPrecompiledWasmModuleMessage(data: unknown) {
+    return typeof data === 'object' && data !== null && Reflect.get(data, 'type') === PRECOMPILED_WASM_MODULE_MESSAGE_TYPE;
 }
 
 /**
@@ -17,21 +25,12 @@ export function isRealWasmModule(value: unknown): value is WebAssembly.Module {
  * the message is not a preload message or has invalid fields.
  */
 export function parsePrecompiledWasmModuleMessage(data: unknown): IPrecompiledWasmModuleMessage | null {
-    if (typeof data !== 'object' || data === null) {
+    if (!isPrecompiledWasmModuleMessage(data)) {
         return null;
     }
-    const record = data as Record<string, unknown>;
-    if (record.type !== PRECOMPILED_WASM_MODULE_MESSAGE_TYPE) {
+    const {path, module, digest} = data as Record<string, unknown>;
+    if (typeof path !== 'string' || path.length === 0 || !isRealWasmModule(module) || !isWasmSha256(digest)) {
         return null;
     }
-    if (typeof record.path !== 'string' || record.path.length === 0 || !isRealWasmModule(record.module)) {
-        return null;
-    }
-    const digest = typeof record.digest === 'string' && record.digest.length > 0 ? record.digest : null;
-    return {
-        type: PRECOMPILED_WASM_MODULE_MESSAGE_TYPE,
-        path: record.path,
-        module: record.module,
-        digest,
-    };
+    return {type: PRECOMPILED_WASM_MODULE_MESSAGE_TYPE, path, module, digest};
 }

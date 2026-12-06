@@ -1,3 +1,4 @@
+import {createWasmIdentityObserver, type TObserveWasmIdentity} from '@app/platform/browser/wasmEngineIdentity';
 import {DEFAULT_TIFF_DECODE_MAX_FRAMES, readTiffFrameDimensionsFromBytes} from '@pdf-core/iterateDecodedTiffFrames';
 import type {
     IBrowserPdfCombineInput,
@@ -18,7 +19,7 @@ import {
     buildBrowserByteLimitError,
 } from '@app/platform/browser-api/browserPlatformHelpers';
 import {
-    readPdfImageCombineEngineDigest,
+    readPdfImageCombineMemorySample,
     tryCombineImageInputsWithWasm,
     type ITryCombineImageInputsWasmOptions,
 } from '@app/platform/browser-api/tryCombineImageInputsWithWasm';
@@ -34,7 +35,7 @@ import {findSerializableErrorEnvelope, SerializableError} from '@contracts/seria
 import {NATIVE_ERROR_ENVELOPE_SCHEMA} from '@contracts/nativeErrors';
 import {createBrowserPdfCombineOutputError} from '@app/platform/browser-api/browserPdfCombineLimits';
 import {createPdfCombineOutputTooLargeError} from '@contracts/pdfCombineOutputPolicy';
-import {combineImageFilesIntoStoreFile, readImageCombineHostDigest} from '@app/platform/browser-api/browserPdfImageCombineHost';
+import {combineImageFilesIntoStoreFile, readImageCombineHostMemorySample} from '@app/platform/browser-api/browserPdfImageCombineHost';
 
 const MAX_INPUT_BYTES = BROWSER_PDF_COMBINE_MAX_REQUEST_BYTES;
 function assertImageDimensions(width: number, height: number, fileName: string) {
@@ -208,7 +209,10 @@ function addInputBytes(total: number, input: IBrowserPdfCombineInput, isPageSpec
     return total + input.data.byteLength;
 }
 
-async function handleCombinePdfsRequest(request: Extract<TBrowserPdfCombineWorkerRequest, {type: 'combinePdfs'}>) {
+async function handleCombinePdfsRequest(
+    request: Extract<TBrowserPdfCombineWorkerRequest, {type: 'combinePdfs'}>,
+    observeIdentity?: TObserveWasmIdentity,
+) {
     let totalInputBytes = 0;
     for (const input of request.payload.inputs) {
         totalInputBytes = addInputBytes(totalInputBytes, input);
@@ -243,7 +247,7 @@ async function handleCombinePdfsRequest(request: Extract<TBrowserPdfCombineWorke
     if (!flatWasmPreprocessing?.pageSpecs && !flatWasmPreprocessing?.compactManifestLines) {
         flatWasmPreprocessing = buildExifRotationPreprocessing(inputs) ?? buildFlatBmpPageSizePreprocessing(inputs);
     }
-    const wasmResult = await tryCombineImageInputsWithWasm(inputs, flatWasmPreprocessing);
+    const wasmResult = await tryCombineImageInputsWithWasm(inputs, flatWasmPreprocessing, undefined, observeIdentity);
     if (wasmResult.status === 'success') {
         if (wasmResult.data.byteLength === 0) {
             throw createBrowserPdfCombineOutputError();
@@ -259,34 +263,18 @@ async function handleCombinePdfsRequest(request: Extract<TBrowserPdfCombineWorke
     throw new Error('ERR_BROWSER_PDF_COMBINE_WORKER_UNSUPPORTED_INPUT');
 }
 
-/** Posts a response; a success names the engine module that produced it. */
-async function postResponse(message: TBrowserPdfCombineWorkerResponse, transfer: Transferable[] = []) {
-    const digest =
-        message.ok && message.type === 'combineImageFiles'
-            ? readImageCombineHostDigest()
-            : message.ok
-              ? readPdfImageCombineEngineDigest()
-              : null;
-    const engineSha256 = await digest?.catch(() => null);
-    self.postMessage(
-        typeof engineSha256 === 'string'
-            ? {
-                  ...message,
-                  engineSha256,
-              }
-            : message,
-        transfer,
-    );
-}
-
-async function handleRequest(request: TBrowserPdfCombineWorkerRequest): Promise<TBrowserPdfCombineWorkerResponse> {
+async function handleRequest(
+    request: TBrowserPdfCombineWorkerRequest,
+    observeIdentity?: TObserveWasmIdentity,
+): Promise<TBrowserPdfCombineWorkerResponse> {
     if (request.type === 'combineImageFiles') {
         const data = await combineImageFilesIntoStoreFile(request.payload.inputs, request.payload.output, {
+            observeIdentity,
             onProgress: (processed, total) => self.postMessage({id: request.id, type: 'progress', processed, total}),
         });
         return {id: request.id, type: request.type, ok: true, data};
     }
-    const data = await handleCombinePdfsRequest(request);
+    const data = await handleCombinePdfsRequest(request, observeIdentity);
     return {id: request.id, type: request.type, ok: true, data: data.data};
 }
 
@@ -294,11 +282,22 @@ self.addEventListener('message', async (event: MessageEvent<unknown>) => {
     if (handlePrecompiledWasmModuleMessage(event.data)) {
         return;
     }
+    const postResponse = (response: TBrowserPdfCombineWorkerResponse, transfer: Transferable[] = [], engineSha256?: string) => {
+        const bytes = readPdfImageCombineMemorySample();
+        const files = readImageCombineHostMemorySample();
+        const memory = {
+            scope: bytes.scope,
+            generation: bytes.generation + files.generation,
+            peakLinearBytes: bytes.peakLinearBytes + files.peakLinearBytes,
+            retainedLinearBytes: bytes.retainedLinearBytes + files.retainedLinearBytes,
+        };
+        self.postMessage({...response, memory, ...(engineSha256 ? {engineSha256} : {})}, transfer);
+    };
     const request = parseBrowserPdfCombineWorkerRequest(event.data);
     if (request === null) {
         const id = getBrowserPdfCombineWorkerRequestId(event.data);
         if (id !== null) {
-            await postResponse({
+            self.postMessage({
                 id,
                 ok: false,
                 error: 'Invalid browser PDF combine worker request',
@@ -308,8 +307,10 @@ self.addEventListener('message', async (event: MessageEvent<unknown>) => {
     }
 
     try {
-        const response = await handleRequest(request);
-        await postResponse(response, response.ok && response.type === 'combinePdfs' ? [response.data.buffer] : []);
+        const identity = createWasmIdentityObserver(request.requireEngineIdentity === true);
+        const response = await handleRequest(request, identity.observe);
+        const engineSha256 = response.ok ? identity.finish(response.data) : undefined;
+        postResponse(response, response.ok && response.type === 'combinePdfs' ? [response.data.buffer] : [], engineSha256);
     } catch (error) {
         const errorEnvelope = findSerializableErrorEnvelope(error, NATIVE_ERROR_ENVELOPE_SCHEMA);
         const response = {
@@ -325,6 +326,6 @@ self.addEventListener('message', async (event: MessageEvent<unknown>) => {
                       },
                   }),
         } satisfies TBrowserPdfCombineWorkerResponse;
-        await postResponse(response);
+        postResponse(response);
     }
 });

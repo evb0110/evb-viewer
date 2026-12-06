@@ -1,3 +1,4 @@
+import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
 import {execFile} from 'node:child_process';
 import {mkdir, mkdtemp, readFile, rm, stat} from 'node:fs/promises';
 import {createServer, type Server} from 'node:http';
@@ -49,9 +50,12 @@ beforeAll(async () => {
         ...Object.fromEntries(
             Object.entries(SERVED).map(([url, name]) => [url, {path: join(temporaryDirectory, name), type: 'text/javascript'}]),
         ),
-        '/wasm/evb-pdf-page-ops.wasm': {path: resolve(process.cwd(), 'public/wasm/evb-pdf-page-ops.wasm'), type: 'application/wasm'},
-        '/wasm/evb-qpdf.wasm': {path: resolve(process.cwd(), 'public/wasm/evb-qpdf.wasm'), type: 'application/wasm'},
-        '/wasm/evb-qpdf.mjs': {path: resolve(process.cwd(), 'public/wasm/evb-qpdf.mjs'), type: 'text/javascript'},
+        [browserWasmPath('evb-pdf-page-ops.wasm')]: {
+            path: resolve(process.cwd(), 'public/wasm/evb-pdf-page-ops.wasm'),
+            type: 'application/wasm',
+        },
+        [browserWasmPath('evb-qpdf.wasm')]: {path: resolve(process.cwd(), 'public/wasm/evb-qpdf.wasm'), type: 'application/wasm'},
+        [browserWasmPath('evb-qpdf.mjs')]: {path: resolve(process.cwd(), 'public/wasm/evb-qpdf.mjs'), type: 'text/javascript'},
     };
     server = createServer((request, response) => {
         const file = files[(request.url ?? '').split('?')[0]!];
@@ -219,30 +223,24 @@ describe('browser Optimize PDF over store files in Chromium', () => {
             expect(saved.error).toBeUndefined();
             expect(saved).toMatchObject({result: {outcome: 'saved'}, size: optimizedBytes, wholeReads: []});
 
-            // Desktop qpdf and Poppler read the saved copy outside the browser.
+            // The local Chromium context owns the download. Both oracles can read it in place.
             const downloading = page.waitForEvent('download', {timeout: 120_000});
             await call(page, 'download', 'aggregate-optimized.pdf');
-            const target = join(temporaryDirectory, 'aggregate-optimized.pdf');
-            await (await downloading).saveAs(target);
-            try {
-                expect((await stat(target)).size).toBe(optimizedBytes);
-                const check = await runDesktopQpdfWasm(
-                    {command: 'check', inputPath: target},
-                    {
-                        allowedExitCodes: [0, 3],
-                        commandLabel: 'qpdf(browser-optimize-acceptance-check)',
-                    },
-                );
-                expect(check.exitCode, check.stderr).toBe(0);
-                expect(check.stdout).toContain('No syntax or stream encoding errors found');
-                const {stdout: info} = await run(resolveExternalPdfOracle('pdfinfo'), [target]);
-                expect(info).toMatch(/^Pages:\s+1$/mu);
-                expect(info).toMatch(new RegExp(`^File size:\\s+${optimizedBytes} bytes$`, 'mu'));
-            } finally {
-                await rm(target, {force: true});
-            }
+            const target = await (await downloading).path();
+            expect((await stat(target)).size).toBe(optimizedBytes);
+            const check = await runDesktopQpdfWasm(
+                {command: 'check', inputPath: target},
+                {
+                    allowedExitCodes: [0, 3],
+                    commandLabel: 'qpdf(browser-optimize-acceptance-check)',
+                },
+            );
+            expect(check.exitCode, check.stderr).toBe(0);
+            expect(check.stdout).toContain('No syntax or stream encoding errors found');
+            const {stdout: info} = await run(resolveExternalPdfOracle('pdfinfo'), [target]);
+            expect(info).toMatch(/^Pages:\s+1$/mu);
+            expect(info).toMatch(new RegExp(`^File size:\\s+${optimizedBytes} bytes$`, 'mu'));
         });
-        // Four full range reads of 2.1 GiB (rewrite, check, hash, publication hash) take about 30 s here.
     }, 180_000);
 
     it('fails a single stream past 2 GiB closed with too-large and leaves no document behind', async () => {

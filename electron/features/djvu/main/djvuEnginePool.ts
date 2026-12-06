@@ -1,5 +1,5 @@
+import {loadVerifiedWasmModule, WasmIntegrityError, isWasmIntegrityError} from '@node-runtime/verifiedWasmLoader';
 import {existsSync} from 'node:fs';
-import {readFile} from 'node:fs/promises';
 import {dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {Worker} from 'node:worker_threads';
@@ -367,12 +367,15 @@ class DjvuEnginePool {
     private getEngineStartup(): Promise<IDjvuEngineWorkerData> {
         if (!this.engineStartup) {
             const engineDir = resolveDjvuEngineDir();
-            const startup = readFile(join(engineDir, 'evb-djvulibre.wasm'))
-                .then((bytes) => WebAssembly.compile(bytes))
+            const startup = loadVerifiedWasmModule({role: 'djvu', filePath: join(engineDir, 'evb-djvulibre.wasm')})
+                .then(({module}) => module)
                 .then((wasmModule): IDjvuEngineWorkerData => ({engineDir, wasmModule}))
-                .catch((): IDjvuEngineWorkerData => {
+                .catch((error: unknown): IDjvuEngineWorkerData => {
                     if (this.engineStartup === startup) {
                         this.engineStartup = null;
+                    }
+                    if (isWasmIntegrityError(error)) {
+                        throw error;
                     }
                     return {engineDir};
                 });
@@ -564,7 +567,8 @@ class DjvuEnginePool {
                 if (!reply || reply.id !== id) {
                     return;
                 }
-                entry.heapBytes = reply.heapBytes;
+                // The retained capacity decides the lane's retirement at parking.
+                entry.heapBytes = reply.memory?.retainedLinearBytes ?? reply.heapBytes;
                 cleanup();
                 const settleReply = (provenRetirement: boolean) => {
                     if (pendingAbortError !== null) {
@@ -587,7 +591,10 @@ class DjvuEnginePool {
                         this.recordResultPageSizes(payload as TDjvuEngineRequestPayload, reply.result);
                         finish(null, reply.result as TDjvuEngineResultMap[TType]);
                     } else {
-                        const workerError = createWorkerError(reply.error, reply.errorName);
+                        const workerError =
+                            reply.errorCode === 'wasm-integrity'
+                                ? new WasmIntegrityError('djvu', 'worker rejected the artifact')
+                                : createWorkerError(reply.error, reply.errorName);
                         finish(
                             provenRetirement
                                 ? workerError

@@ -19,7 +19,7 @@
     "start": "pnpm run build:native && pnpm run build:electron && tsx scripts/electronRun.ts start",
     "dev": "node scripts/ensure-wasm-artifacts.mjs && tsx scripts/runDevWithOutputTee.ts",
     "dev:headless": "pnpm run electron:run:headless -- stop --session=default --keep-nuxt && pnpm run build:native && pnpm run build:electron && pnpm run electron:run:headless -- start",
-    "dev:nuxt": "pnpm exec nuxi dev --host 127.0.0.1",
+    "dev:nuxt": "node scripts/ensure-wasm-artifacts.mjs --browser-only && pnpm exec nuxi dev --host 127.0.0.1",
     "dev:web": "node scripts/ensure-wasm-artifacts.mjs && pnpm exec nuxi dev --host 127.0.0.1 --port 3235",
     "deploy:web": "node scripts/deployVercelPrivate.mjs",
     "deploy:web:prod": "node scripts/deployVercelPrivate.mjs --prod --logs",

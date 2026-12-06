@@ -1,13 +1,14 @@
+import {readDesktopWasmPins} from './desktopWasmManifest.mjs';
 import {dirname, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {hasNativeErrorCode} from '@contracts/nativeErrors';
 import {
     createPdfPageOpsWasmRunner,
-    executeDesktopPageOpsCommand,
     isPdfPageOpsWasmPath,
     loadPdfPageOpsWasmModule,
     resolvePdfPageOpsWasmPath,
 } from '@node-runtime/pdfPageOpsWasmRunner';
+import {executeDesktopPageOpsCommand} from '@node-runtime/pdfPageOpsLegacyArgv';
 import {computeNativeBuildId} from '@scripts/native-build-id.mjs';
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -23,7 +24,7 @@ async function main() {
         resolvePdfPageOpsWasmPath({
             ...(envPath && isPdfPageOpsWasmPath(envPath) ? {envOverridePath: envPath} : {}),
         }) ?? undefined;
-    const wasmModule = await loadPdfPageOpsWasmModule(wasmPath);
+    const wasmModule = await loadPdfPageOpsWasmModule(wasmPath, undefined, readDesktopWasmPins(projectRoot)['page-ops']);
     const runner = createPdfPageOpsWasmRunner(wasmModule);
     try {
         const result = executeDesktopPageOpsCommand(runner, args);

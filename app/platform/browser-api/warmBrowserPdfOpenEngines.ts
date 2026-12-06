@@ -1,4 +1,4 @@
-import {BROWSER_QPDF_ENGINE_REVISION} from '@contracts/browserQpdfEngine';
+import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
 import {PDF_PAGE_OPS_WASM_PATH} from '@app/platform/browser/pdfPageEngine';
 import {BrowserLogger} from '@app/utils/browserLogger';
 
@@ -14,7 +14,7 @@ export function warmBrowserPdfOpenEngines() {
         return;
     }
     prefetch = new AbortController();
-    for (const path of [PDF_PAGE_OPS_WASM_PATH, `/wasm/evb-qpdf.wasm?revision=${BROWSER_QPDF_ENGINE_REVISION}`]) {
+    for (const path of [PDF_PAGE_OPS_WASM_PATH, browserWasmPath('evb-qpdf.wasm')]) {
         void fetch(path, {priority: 'low', signal: prefetch.signal})
             .then((response) => response.body?.pipeTo(new WritableStream()))
             .catch((error: unknown) => {

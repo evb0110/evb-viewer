@@ -417,6 +417,7 @@ const workerRequestSchema = v.variant(
         v.object({
             id: workerRequestIdSchema,
             type: v.literal(type),
+            requireEngineIdentity: v.optional(v.boolean()),
             payload: workerRequestPayloadSchemas[type],
         }),
     ),
@@ -664,6 +665,7 @@ type TBrowserPageOpsWorkerRequest = {
         id: number;
         type: K;
         payload: IBrowserPageOpsWorkerRequestMap[K];
+        requireEngineIdentity?: boolean | undefined;
     };
 }[TBrowserPageOpsWorkerRequestType];
 type IBrowserPageOpsWorkerRequest<K extends TBrowserPageOpsWorkerRequestType = TBrowserPageOpsWorkerRequestType> = Extract<

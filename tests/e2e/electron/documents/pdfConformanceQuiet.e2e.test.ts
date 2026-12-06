@@ -10,6 +10,7 @@ import {electronFileLogDir} from '@scripts/electron-run/electronRunSessionPaths'
 import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
 import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
 import {observeRendererErrors} from '@tests/e2e/electron/helpers/rendererErrorObservation';
+import {writePageOpsWorkerHook} from '@tests/e2e/electron/helpers/pageOpsWorkerHook';
 import {clickAsUser} from '@tests/e2e/electron/helpers/userInput';
 import {openPdfInApp, triggerOpenPathInApp, waitForActiveDocumentSource, waitForPdfLoaded} from '@tests/e2e/electron/helpers/viewerCore';
 
@@ -81,29 +82,32 @@ async function createLargeConformancePdf() {
     return filePath;
 }
 
-// A controlled conformance child stays alive until close cancels it. Fixture size alone
+// A controlled conformance worker stays alive until close cancels it. Fixture size alone
 // cannot guarantee that conformance is still running when trusted input lands.
 function createConformanceCancellationGate() {
     const directory = mkdtempSync(resolve(tmpdir(), 'evb-e2e-conformance-gate-'));
     const hook = resolve(directory, 'hold-conformance.cjs');
     const armed = resolve(directory, 'armed');
     const ready = resolve(directory, 'ready');
-    writeFileSync(
+    const extraEnv = writePageOpsWorkerHook(
         hook,
-        `const fs=require('node:fs'),path=require('node:path'),wt=require('node:worker_threads'),origPost=wt.Worker.prototype.postMessage;
-wt.Worker.prototype.postMessage=function(value,transferList){
- if(value&&typeof value==='object'&&Array.isArray(value.args)&&value.args[0]==='pdf-conformance'&&fs.existsSync(${JSON.stringify(armed)})){
-  const input=value.args[2];
-  const manifestPath=typeof input==='string'?path.join(path.dirname(input),'manifest.json'):'';
-  const committed=manifestPath&&fs.existsSync(manifestPath)&&fs.readFileSync(manifestPath,'utf8').includes(path.basename(input));
-  if(committed){
-   fs.writeFileSync(${JSON.stringify(ready)},String(process.pid));
-   return;
-  }
- }
- return origPost.call(this,value,transferList);
+        `
+const post = Worker.prototype.postMessage;
+Worker.prototype.postMessage = function(value, transferList) {
+    const request = value?.request;
+    if (request?.kind === 'conformance' && fs.existsSync(${JSON.stringify(armed)})) {
+        const input = fs.statSync(request.inputPath, {throwIfNoEntry: false});
+        if (input && input.size > ${MATERIALIZED_PDF_BYTES}) {
+            const manifest = path.join(path.dirname(request.inputPath), 'manifest.json');
+            const current = fs.existsSync(manifest) ? JSON.parse(fs.readFileSync(manifest, 'utf8')).current?.file : undefined;
+            if (current === path.basename(request.inputPath)) {
+                fs.writeFileSync(${JSON.stringify(ready)}, String(process.pid));
+                return;
+            }
+        }
+    }
+    return post.call(this, value, transferList);
 };
-require('node:module').syncBuiltinESMExports();
 `,
     );
     onTestFinished(() =>
@@ -113,7 +117,7 @@ require('node:module').syncBuiltinESMExports();
         }),
     );
     return {
-        hook,
+        extraEnv,
         armed,
         ready,
     };
@@ -147,7 +151,7 @@ describe('Electron E2E - PDF Conformance', () => {
         const gate = createConformanceCancellationGate();
         const session = await sessionFixture.restart({
             hard: true,
-            extraEnv: {NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --require=${JSON.stringify(gate.hook)}`},
+            extraEnv: gate.extraEnv,
         });
         const stablePdf = resolve('tests/fixtures/electron/generated-text.pdf');
         const largePdf = await createLargeConformancePdf();

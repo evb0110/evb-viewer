@@ -166,15 +166,16 @@ afterAll(async () => {
     }
 });
 
-// Exercise the real landing pages and trusted clicks. Only the destination is
-// stubbed: this regression protects host selection, not viewer functionality.
-it('keeps browser entry links on the matching primary or Vercel host', async () => {
-    const context = await browser.newContext();
-    const page = await context.newPage();
-    let closing = false;
-    try {
-        for (const hostname of ['evb-viewer.vercel.app', 'evb-viewer.com']) {
-            await page.route(`https://${hostname}/**`, async (route) => {
+// Exercise the local landing server and its redirect with trusted clicks.
+it.each(['evb-viewer.vercel.app', 'evb-viewer.com'])(
+    'keeps browser entry links on the matching host for %s',
+    async (hostname) => {
+        const context = await browser.newContext();
+        const page = await context.newPage();
+        let closing = false;
+        try {
+            // Context routes also intercept the popup's initial /app request.
+            await context.route(`https://${hostname}/**`, async (route) => {
                 if (route.request().headers()['sec-purpose'] === 'prefetch') {
                     await route.abort().catch(() => {});
                     return;
@@ -202,23 +203,21 @@ it('keeps browser entry links on the matching primary or Vercel host', async () 
                     }
                 }
             });
-        }
-        for (const hostname of ['web.evb-viewer.com', 'evb-viewer-web.vercel.app']) {
-            await context.route(`https://${hostname}/**`, (route) =>
+            for (const hostname of ['web.evb-viewer.com', 'evb-viewer-web.vercel.app']) {
+                await context.route(`https://${hostname}/**`, (route) =>
+                    route.fulfill({
+                        contentType: 'text/html',
+                        body: '<!doctype html><title>Navigation destination</title>',
+                    }),
+                );
+            }
+            await page.route('**/api/releases/latest', (route) =>
                 route.fulfill({
-                    contentType: 'text/html',
-                    body: '<!doctype html><title>Navigation destination</title>',
+                    status: 503,
+                    contentType: 'application/json',
+                    body: '{"statusMessage":"Release lookup is outside this navigation test"}',
                 }),
             );
-        }
-        await page.route('**/api/releases/latest', (route) =>
-            route.fulfill({
-                status: 503,
-                contentType: 'application/json',
-                body: '{"statusMessage":"Release lookup is outside this navigation test"}',
-            }),
-        );
-        for (const hostname of ['evb-viewer.vercel.app', 'evb-viewer.com']) {
             const expectedHost = hostname.endsWith('.vercel.app') ? 'evb-viewer-web.vercel.app' : 'web.evb-viewer.com';
             for (const locale of ['', '/ru']) {
                 for (const path of ['', '/features', '/docs']) {
@@ -230,7 +229,7 @@ it('keeps browser entry links on the matching primary or Vercel host', async () 
                         exact: true,
                     });
                     await expect.poll(() => link.isVisible(), {message: await page.locator('body').innerText()}).toBe(true);
-                    const popupReady = page.waitForEvent('popup');
+                    const popupReady = context.waitForEvent('page');
                     await link.click();
                     const popup = await popupReady;
                     try {
@@ -241,17 +240,18 @@ it('keeps browser entry links on the matching primary or Vercel host', async () 
                     }
                 }
             }
-        }
-    } finally {
-        closing = true;
-        try {
-            await page.unrouteAll({behavior: 'wait'});
-            await context.unrouteAll({behavior: 'wait'});
         } finally {
-            await context.close();
+            closing = true;
+            try {
+                await page.unrouteAll({behavior: 'wait'});
+                await context.unrouteAll({behavior: 'wait'});
+            } finally {
+                await context.close();
+            }
         }
-    }
-}, 120_000);
+    },
+    120_000,
+);
 
 it('exposes Chrome Web Store links on the installer switcher, features, and docs pages', async () => {
     const context = await browser.newContext();

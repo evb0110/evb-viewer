@@ -3,6 +3,7 @@ import {existsSync, readFileSync} from 'node:fs';
 import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import esbuild from 'esbuild';
+import {readDesktopWasmPins} from '@scripts/desktopWasmManifest.mjs';
 import {PDFDocument, PDFName, PDFNumber, PDFString, StandardFonts, rgb} from 'pdf-lib';
 import {afterAll, beforeAll, describe, expect, it} from 'vitest';
 import {parsePnmHeader} from '@ocr-core/ppmRaster';
@@ -371,6 +372,7 @@ async function ensureHarnessPrepared() {
         format: 'esm',
         outfile: bundledHarnessPath,
         tsconfig: join(REPO_ROOT, 'tsconfig.base.json'),
+        define: {__EVB_DESKTOP_WASM_SHA256__: JSON.stringify(readDesktopWasmPins(REPO_ROOT))},
         external: ['electron'],
         banner: {
             js: "import { createRequire as __evbCr } from 'node:module'; const require = __evbCr(import.meta.url);",

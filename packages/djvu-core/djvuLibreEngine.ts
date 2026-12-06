@@ -1,5 +1,6 @@
 import {DJVU_COMPACT_FOREGROUND_SUBSAMPLE, DJVU_COMPACT_REAL_MASK_MIN_BYTES} from '@contracts/djvuConversionPolicy';
 import {DJVU_SEARCH_MAX_PAGE_ZONES} from '@contracts/djvuResourceLimits';
+import type {IWasmLinearMemorySample} from '@contracts/wasmLinearMemory';
 import type {
     IDjvuComponentDirectory,
     IDjvuDocInfo,
@@ -114,6 +115,12 @@ export interface IDjvuLibreDocument {
 export interface IDjvuLibreEngine {
     openDocument(options: IDjvuOpenDocumentOptions): Promise<IDjvuLibreDocument>;
     getHeapBytes(): number;
+    /**
+     * Linear memory since the last read: the most any bound instance reached,
+     * including one disposed since, and what the live instance holds now.
+     * Read at each request's end, before replying.
+     */
+    readMemorySample(): IWasmLinearMemorySample;
     dispose(): void;
 }
 
@@ -137,6 +144,13 @@ export function createDjvuLibreEngine(source: IDjvuLibreEngineSource): IDjvuLibr
     let liveInstance: IDjvuLibreEmscriptenModule | null = null;
     let nextDocId = 1;
     const syncReadersByDocId = new Map<number, (name: string) => Uint8Array | null | false>();
+    // One generation per module actually bound; the peak since the last sample.
+    let generation = 0;
+    let peakBytes = 0;
+    const heapBytesOf = (mod: IDjvuLibreEmscriptenModule | null) => mod?.HEAPU8.buffer.byteLength ?? 0;
+    const samplePeak = () => {
+        peakBytes = Math.max(peakBytes, heapBytesOf(liveInstance));
+    };
 
     const loadEngine = () => {
         if (!enginePromise) {
@@ -174,6 +188,8 @@ export function createDjvuLibreEngine(source: IDjvuLibreEngineSource): IDjvuLibr
                     return reader ? reader(name) : null;
                 };
                 liveInstance = mod;
+                generation += 1;
+                samplePeak();
                 return mod;
             });
             creating.catch(() => {
@@ -558,7 +574,21 @@ export function createDjvuLibreEngine(source: IDjvuLibreEngineSource): IDjvuLibr
         getHeapBytes() {
             return liveInstance?.HEAPU8.byteLength ?? 0;
         },
+        readMemorySample() {
+            samplePeak();
+            const retainedLinearBytes = heapBytesOf(liveInstance);
+            const sample: IWasmLinearMemorySample = {
+                peakLinearBytes: peakBytes,
+                retainedLinearBytes,
+                generation,
+                scope: 'djvu',
+            };
+            peakBytes = retainedLinearBytes;
+            return sample;
+        },
         dispose() {
+            // The capacity reached counts toward this request's sample even though the instance is dropped.
+            samplePeak();
             syncReadersByDocId.clear();
             liveInstance = null;
             instancePromise = null;

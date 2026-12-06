@@ -7,8 +7,12 @@ import {
     type IBrowserMemoryEnvironment,
 } from '@app/utils/performanceProfile';
 import {HOST_TIER_LOW_CPU_MAX} from '@contracts/hostResourceProfile';
+import type {IWasmLinearMemorySample} from '@contracts/wasmLinearMemory';
 
-export type TBrowserHeavyWorkerCategory = 'ocr' | 'ocr-preprocess' | 'scan-cleanup' | 'search' | 'page-ops';
+/** Lanes admitted by resident bytes, including parked WebAssembly memory or compiled modules. */
+export type TBrowserWeightedWorkerCategory = 'qpdf' | 'pdf-image-combine' | 'djvu' | 'panel-prewarm';
+export type TBrowserHeavyWorkerCategory =
+    'ocr' | 'ocr-preprocess' | 'scan-cleanup' | 'search' | 'page-ops' | TBrowserWeightedWorkerCategory;
 export type TBrowserHeavyWorkerPriority = 'interactive' | 'batch';
 
 export type TBrowserWorkerCategoryLimit = number | (() => number | undefined);
@@ -22,13 +26,56 @@ export interface IBrowserWorkerAdmissionOptions {
     createAbortError?: () => Error;
 }
 
+export interface IBrowserWeightedLaneRequest extends Omit<IBrowserWorkerAdmissionOptions, 'category'> {
+    category: TBrowserWeightedWorkerCategory;
+    /** Resident bytes the operation may reach. A batch estimate is clamped to the batch ceiling. */
+    estimateBytes: number;
+    /** The lane's parked lease, reactivated in place: only growth above its bytes is new. */
+    resume?: IBrowserWeightedLaneLease | undefined;
+}
+
+export type TBrowserWeightedLaneState = 'active' | 'parked' | 'released';
+
+/**
+ * One worker lane's resident memory as the aggregate owner charges it. An
+ * active lane holds a slot and its estimate (or more, once it reports more);
+ * a parked lane holds only the bytes it keeps between operations. The lane's
+ * owner releases it when the worker ends.
+ */
+export interface IBrowserWeightedLaneLease {
+    readonly category: TBrowserWeightedWorkerCategory;
+    readonly state: TBrowserWeightedLaneState;
+    readonly residentBytes: number;
+    /** Whether a queued resume holds this parked lane; pressure eviction leaves it alone. */
+    readonly pinned: boolean;
+    /** Charges reported capacity above the active estimate in full. */
+    report(bytes: number): void;
+    /**
+     * Frees the slot and keeps `bytes` charged, in one step. `reclaim` ends the
+     * idle worker under memory pressure; a lane without one, such as an open
+     * document, is never evicted unasked.
+     */
+    park(bytes: number, reclaim?: () => void): void;
+    release(): void;
+}
+
 export interface IBrowserWorkerAdmissionSnapshot {
     active: number;
     activeByCategory: Readonly<Record<TBrowserHeavyWorkerCategory, number>>;
     queuedInteractive: number;
     queuedBatch: number;
     limit: number;
+    residentBudgetBytes: number;
+    activeResidentBytes: number;
+    parkedResidentBytes: number;
+    parkedLanes: number;
 }
+
+const MIB = 1024 * 1024;
+/** Resident memory each aggregate slot stands for; the interactive reserve keeps one such unit. */
+export const BROWSER_WEIGHTED_LANE_UNIT_BYTES = 256 * MIB;
+/** The least a parked lane is charged: runtime and compiled-module overhead the heap sample does not show. */
+export const BROWSER_PARKED_LANE_FLOOR_BYTES = 64 * MIB;
 
 const MIN_AGGREGATE_HEAVY_WORKERS = 2;
 const MAX_AGGREGATE_HEAVY_WORKERS_WEBKIT = 6;
@@ -79,12 +126,30 @@ function defaultAbortError(signal?: AbortSignal) {
     return new DOMException('Browser worker request was canceled', 'AbortError');
 }
 
+interface IWeightedLane {
+    lease: IBrowserWeightedLaneLease;
+    category: TBrowserWeightedWorkerCategory;
+    state: TBrowserWeightedLaneState;
+    bytes: number;
+    reclaim: (() => void) | undefined;
+    pinnedBy: number;
+}
+
+interface IWeightedDemand {
+    estimateBytes: number;
+    resume: IWeightedLane | undefined;
+    /** Set when the queue grants the demand, with what a stale grant restores. */
+    grant?: {lane: IWeightedLane; carried: number; reclaim: (() => void) | undefined};
+}
+
 interface IQueuedWaiter {
     category: TBrowserHeavyWorkerCategory;
     priority: TBrowserHeavyWorkerPriority;
     categoryLimit: TBrowserWorkerCategoryLimit | undefined;
     signal: AbortSignal | undefined;
     createAbortError: (() => Error) | undefined;
+    weighted?: IWeightedDemand;
+    /** Takes the claimed slot; a weighted waiter's lane was charged in the same step. */
     admit: (release: () => void) => void;
     reject: (error: Error) => void;
     cleanup: () => void;
@@ -105,11 +170,24 @@ export class BrowserHeavyWorkerAdmission {
         'scan-cleanup': 0,
         search: 0,
         'page-ops': 0,
+        qpdf: 0,
+        'pdf-image-combine': 0,
+        djvu: 0,
+        'panel-prewarm': 0,
     };
     private readonly interactiveQueue: IQueuedWaiter[] = [];
     private readonly batchQueue: IQueuedWaiter[] = [];
     private readonly lifecycle = new BrowserWorkerClientLifecycle();
     private resetGeneration = 0;
+    private activeResidentBytes = 0;
+    private parkedResidentBytes = 0;
+    private activeWeightedLanes = 0;
+    // Parked lanes in the order they parked, oldest first.
+    private readonly parkedLanes = new Set<IWeightedLane>();
+    private draining = false;
+    private drainRequested = false;
+    private readonly weightedLanes = new WeakMap<IBrowserWeightedLaneLease, IWeightedLane>();
+    private panelPrewarm: IWeightedLane | undefined;
 
     public constructor(private readonly resolveLimit: () => number = () => resolveBrowserHeavyWorkerLimit()) {}
 
@@ -145,9 +223,52 @@ export class BrowserHeavyWorkerAdmission {
     }
 
     private hasAdmittableInteractiveWaiter(limit: number): boolean {
-        return this.interactiveQueue.some(
-            (waiter) => !waiter.signal?.aborted && this.canAdmit(waiter.category, 'interactive', limit, waiter.categoryLimit),
+        return this.interactiveQueue.some((waiter) => !waiter.signal?.aborted && this.canAdmitWaiter(waiter, limit));
+    }
+
+    private canAdmitWaiter(waiter: Pick<IQueuedWaiter, 'category' | 'priority' | 'categoryLimit' | 'weighted'>, limit: number) {
+        return (
+            this.canAdmit(waiter.category, waiter.priority, limit, waiter.categoryLimit) &&
+            (waiter.weighted === undefined || this.fitsResident(waiter.weighted, waiter.priority, limit))
         );
+    }
+
+    private residentBudget(limit: number) {
+        return BROWSER_WEIGHTED_LANE_UNIT_BYTES * limit;
+    }
+
+    private residentCeiling(priority: TBrowserHeavyWorkerPriority, limit: number) {
+        const budget = this.residentBudget(limit);
+        return priority === 'interactive' || limit <= 1 ? budget : budget - BROWSER_WEIGHTED_LANE_UNIT_BYTES;
+    }
+
+    /** Bytes the demand adds: growth above what a parked lane it resumes already holds. */
+    private residentDelta(demand: IWeightedDemand, priority: TBrowserHeavyWorkerPriority, limit: number) {
+        const estimate =
+            priority === 'batch' ? Math.min(demand.estimateBytes, this.residentCeiling(priority, limit)) : demand.estimateBytes;
+        const carried = demand.resume?.state === 'parked' ? demand.resume.bytes : 0;
+        return {estimate, carried, delta: Math.max(0, estimate - carried)};
+    }
+
+    private hasReclaimableParkedLane(except?: IWeightedLane) {
+        for (const lane of this.parkedLanes) {
+            if (lane !== except && lane.reclaim !== undefined && lane.pinnedBy === 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private fitsResident(demand: IWeightedDemand, priority: TBrowserHeavyWorkerPriority, limit: number) {
+        const {estimate, carried, delta} = this.residentDelta(demand, priority, limit);
+        if (this.activeResidentBytes + this.parkedResidentBytes + delta <= this.residentCeiling(priority, limit)) {
+            return true;
+        }
+        // Oversized interactive work runs alone after reclaiming idle lanes.
+        // An open document can use that same exception if it grew past the budget.
+        const budget = this.residentBudget(limit);
+        const oversized = estimate > budget || (carried > budget && demand.resume?.reclaim === undefined);
+        return priority === 'interactive' && oversized && this.activeWeightedLanes === 0 && !this.hasReclaimableParkedLane(demand.resume);
     }
 
     private canAdmit(
@@ -183,11 +304,17 @@ export class BrowserHeavyWorkerAdmission {
         };
     }
 
-    private drainQueue(queue: IQueuedWaiter[], priority: TBrowserHeavyWorkerPriority, limit: number) {
+    /** Whether a waiter is held back by resident bytes alone, so ending an idle lane could admit it. */
+    private drainQueue(queue: IQueuedWaiter[], limit: number) {
+        let shortOfMemory = false;
         let index = 0;
         while (index < queue.length) {
             const waiter = queue[index]!;
-            if (!this.canAdmit(waiter.category, priority, limit, waiter.categoryLimit)) {
+            if (!this.canAdmitWaiter(waiter, limit)) {
+                shortOfMemory ||=
+                    waiter.weighted !== undefined &&
+                    !waiter.signal?.aborted &&
+                    this.canAdmit(waiter.category, waiter.priority, limit, waiter.categoryLimit);
                 index += 1;
                 continue;
             }
@@ -197,20 +324,212 @@ export class BrowserHeavyWorkerAdmission {
                 waiter.reject(waiter.createAbortError ? waiter.createAbortError() : defaultAbortError(waiter.signal));
                 continue;
             }
+            if (waiter.weighted !== undefined) {
+                // The lane owns its slot and gives it back when it parks or ends.
+                this.grantLane(waiter.weighted, waiter.category as TBrowserWeightedWorkerCategory, waiter.priority);
+                waiter.admit(() => {});
+                continue;
+            }
             waiter.admit(this.claimSlot(waiter.category));
         }
+        return shortOfMemory;
     }
 
     private drainQueues() {
-        const limit = this.currentLimit();
-        this.drainQueue(this.interactiveQueue, 'interactive', limit);
-        this.drainQueue(this.batchQueue, 'batch', limit);
+        // A lane released by a reclaimer or a waiter's continuation asks for
+        // one more pass instead of draining inside this one.
+        if (this.draining) {
+            this.drainRequested = true;
+            return;
+        }
+        this.draining = true;
+        try {
+            do {
+                this.drainRequested = false;
+                const limit = this.currentLimit();
+                const interactiveShort = this.drainQueue(this.interactiveQueue, limit);
+                const batchShort = this.drainQueue(this.batchQueue, limit);
+                const shortOfMemory = interactiveShort || batchShort;
+                if (shortOfMemory && this.reclaimOldestParkedLane()) {
+                    this.drainRequested = true;
+                }
+            } while (this.drainRequested);
+        } finally {
+            this.draining = false;
+        }
         this.syncLifecycle();
+    }
+
+    /** Asks the oldest idle, unpinned lane's owner to end it; each parked stay is asked once. */
+    private reclaimOldestParkedLane() {
+        if (this.panelPrewarm?.state === 'parked' && this.reclaimPanelPrewarm()) {
+            return true;
+        }
+        for (const lane of this.parkedLanes) {
+            const reclaim = lane.reclaim;
+            if (reclaim === undefined || lane.pinnedBy > 0) {
+                continue;
+            }
+            lane.reclaim = undefined;
+            try {
+                reclaim();
+            } catch {
+                // An owner that cannot end its lane keeps it charged.
+            }
+            return true;
+        }
+        return false;
+    }
+
+    private createWeightedLane(category: TBrowserWeightedWorkerCategory): IWeightedLane {
+        const lane: IWeightedLane = {
+            lease: undefined as unknown as IBrowserWeightedLaneLease,
+            category,
+            state: 'released',
+            bytes: 0,
+            reclaim: undefined,
+            pinnedBy: 0,
+        };
+        lane.lease = {
+            category,
+            get state() {
+                return lane.state;
+            },
+            get residentBytes() {
+                return lane.state === 'released' ? 0 : lane.bytes;
+            },
+            get pinned() {
+                return lane.pinnedBy > 0;
+            },
+            report: (bytes) => this.reportLane(lane, bytes),
+            park: (bytes, reclaim) => this.parkLane(lane, bytes, reclaim),
+            release: () => this.releaseLane(lane),
+        };
+        this.weightedLanes.set(lane.lease, lane);
+        return lane;
+    }
+
+    /** Charges `lane` as active, from parked or fresh, in the step that claimed its slot. */
+    private activateLane(lane: IWeightedLane, bytes: number) {
+        if (lane.state === 'parked') {
+            this.parkedResidentBytes -= lane.bytes;
+            this.parkedLanes.delete(lane);
+        }
+        lane.state = 'active';
+        lane.bytes = bytes;
+        lane.reclaim = undefined;
+        this.activeResidentBytes += bytes;
+        this.activeWeightedLanes += 1;
+    }
+
+    /** Ends the lane's active charge and slot without draining; the caller drains once. */
+    private deactivateLane(lane: IWeightedLane) {
+        this.activeResidentBytes -= lane.bytes;
+        this.activeWeightedLanes -= 1;
+        this.activeCount = Math.max(0, this.activeCount - 1);
+        this.activeByCategory[lane.category] = Math.max(0, this.activeByCategory[lane.category] - 1);
+    }
+
+    private reportLane(lane: IWeightedLane, bytes: number) {
+        if (lane.state !== 'active' || !Number.isFinite(bytes) || bytes <= lane.bytes) {
+            return;
+        }
+        this.activeResidentBytes += bytes - lane.bytes;
+        lane.bytes = bytes;
+        if (this.panelPrewarm && this.activeResidentBytes + this.parkedResidentBytes > this.residentCeiling('batch', this.currentLimit())) {
+            this.reclaimPanelPrewarm();
+        }
+    }
+
+    private parkLane(lane: IWeightedLane, bytes: number, reclaim: (() => void) | undefined) {
+        if (lane.state !== 'active') {
+            return;
+        }
+        const parkedBytes = Number.isFinite(bytes) && bytes > 0 ? bytes : 0;
+        this.deactivateLane(lane);
+        lane.state = 'parked';
+        lane.bytes = parkedBytes;
+        lane.reclaim = reclaim;
+        this.parkedResidentBytes += parkedBytes;
+        this.parkedLanes.add(lane);
+        this.drainQueues();
+    }
+
+    private releaseLane(lane: IWeightedLane) {
+        if (lane.state === 'released') {
+            return;
+        }
+        if (lane.state === 'active') {
+            this.deactivateLane(lane);
+        } else {
+            this.parkedResidentBytes -= lane.bytes;
+            this.parkedLanes.delete(lane);
+        }
+        lane.state = 'released';
+        lane.bytes = 0;
+        lane.reclaim = undefined;
+        if (this.panelPrewarm === lane) {
+            this.panelPrewarm = undefined;
+        }
+        this.drainQueues();
+    }
+
+    /**
+     * Claims a slot for a weighted lane, reactivating `resume` in place when
+     * it is still parked or starting a fresh lane otherwise. The lane's slot
+     * and its bytes are charged in one step; the lane gives both back when it
+     * parks or is released.
+     */
+    private grantLane(demand: IWeightedDemand, category: TBrowserWeightedWorkerCategory, priority: TBrowserHeavyWorkerPriority) {
+        const {estimate, carried} = this.residentDelta(demand, priority, this.currentLimit());
+        const lane = demand.resume?.state === 'parked' ? demand.resume : this.createWeightedLane(category);
+        demand.grant = {lane, carried, reclaim: lane.reclaim};
+        this.activeCount += 1;
+        this.activeByCategory[category] += 1;
+        this.activateLane(lane, Math.max(estimate, carried));
+        this.syncLifecycle();
+        return lane;
     }
 
     /** Re-evaluates queued waiters when an external pool budget (such as threaded WASM) frees room. */
     public wake() {
         this.drainQueues();
+    }
+
+    /** Uses only spare batch capacity, with no waiting or eviction to make room. */
+    public tryAcquirePanelPrewarm(reclaim: () => void): IBrowserWeightedLaneLease | null {
+        const limit = this.currentLimit();
+        const demand: IWeightedDemand = {estimateBytes: BROWSER_PARKED_LANE_FLOOR_BYTES, resume: undefined};
+        if (
+            this.panelPrewarm ||
+            limit <= 1 ||
+            this.interactiveQueue.length > 0 ||
+            this.batchQueue.length > 0 ||
+            !this.canAdmitWaiter({category: 'panel-prewarm', priority: 'batch', categoryLimit: undefined, weighted: demand}, limit)
+        ) {
+            return null;
+        }
+        const lane = this.grantLane(demand, 'panel-prewarm', 'batch');
+        lane.reclaim = reclaim;
+        this.panelPrewarm = lane;
+        return lane.lease;
+    }
+
+    private yieldActivePanelPrewarm() {
+        if (this.panelPrewarm?.state === 'active') {
+            this.reclaimPanelPrewarm();
+        }
+    }
+
+    private reclaimPanelPrewarm() {
+        const lane = this.panelPrewarm;
+        if (!lane?.reclaim) {
+            return false;
+        }
+        const reclaim = lane.reclaim;
+        lane.reclaim = undefined;
+        reclaim();
+        return true;
     }
 
     /** Synchronously acquires a slot when immediately available, or returns `null` when queued admission is needed. */
@@ -219,6 +538,7 @@ export class BrowserHeavyWorkerAdmission {
         priority: TBrowserHeavyWorkerPriority = 'interactive',
         categoryLimit?: TBrowserWorkerCategoryLimit,
     ): (() => void) | null {
+        this.yieldActivePanelPrewarm();
         const limit = this.currentLimit();
         if (!this.canAdmit(category, priority, limit, categoryLimit)) {
             return null;
@@ -306,6 +626,117 @@ export class BrowserHeavyWorkerAdmission {
         });
     }
 
+    private readResume(request: IBrowserWeightedLaneRequest) {
+        if (request.resume === undefined) {
+            return undefined;
+        }
+        const resume = this.weightedLanes.get(request.resume);
+        if (resume === undefined || resume.category !== request.category || resume.state === 'active') {
+            throw new TypeError('Only a parked or released lane of this admission and category can resume');
+        }
+        return resume.state === 'parked' ? resume : undefined;
+    }
+
+    /**
+     * Grants a weighted lane synchronously when it fits now, or returns `null`
+     * when queued admission is needed, so a free lane starts its worker in the
+     * caller's turn.
+     */
+    public tryAcquireLane(request: IBrowserWeightedLaneRequest): IBrowserWeightedLaneLease | null {
+        const {category, priority = 'interactive', categoryLimit, signal, createAbortError, estimateBytes} = request;
+        if (signal?.aborted) {
+            throw createAbortError ? createAbortError() : defaultAbortError(signal);
+        }
+        if (!Number.isFinite(estimateBytes) || estimateBytes < 0) {
+            throw new RangeError('A weighted lane estimate must be a non-negative finite number of bytes');
+        }
+        const demand: IWeightedDemand = {estimateBytes, resume: this.readResume(request)};
+        this.yieldActivePanelPrewarm();
+        if (!this.canAdmitWaiter({category, priority, categoryLimit, weighted: demand}, this.currentLimit())) {
+            return null;
+        }
+        return this.grantLane(demand, category, priority).lease;
+    }
+
+    /**
+     * Admits one operation of a weighted lane: a slot shared with every other
+     * heavy worker, and resident bytes within the aggregate budget (the
+     * interactive reserve keeps one unit free of batch work). Reactivating a
+     * parked `resume` asks only for growth above what it holds, and while it
+     * waits the parked lane stays charged and pinned. Admission runs before
+     * the caller copies input or starts a worker; a grant that arrives after
+     * an abort or page reset is given back.
+     */
+    public acquireLane(request: IBrowserWeightedLaneRequest): Promise<IBrowserWeightedLaneLease> {
+        let immediate: IBrowserWeightedLaneLease | null;
+        try {
+            immediate = this.tryAcquireLane(request);
+        } catch (error) {
+            return Promise.reject(error);
+        }
+        if (immediate !== null) {
+            return Promise.resolve(immediate);
+        }
+        const {category, priority = 'interactive', categoryLimit, signal, createAbortError, estimateBytes} = request;
+        const abortError = () => (createAbortError ? createAbortError() : defaultAbortError(signal));
+        const demand: IWeightedDemand = {estimateBytes, resume: this.readResume(request)};
+        const enqueueGeneration = this.resetGeneration;
+        const queue = priority === 'interactive' ? this.interactiveQueue : this.batchQueue;
+        return new Promise<void>((resolve, reject) => {
+            let pinned = demand.resume;
+            // A disposable lane that cannot fit even by itself has to end before this request can start cold.
+            if (pinned?.reclaim !== undefined && pinned.bytes > this.residentCeiling(priority, this.currentLimit())) {
+                pinned = undefined;
+            }
+            if (pinned) {
+                pinned.pinnedBy += 1;
+            }
+            const waiter: IQueuedWaiter = {
+                category,
+                priority,
+                categoryLimit,
+                signal,
+                createAbortError,
+                weighted: demand,
+                admit: () => resolve(),
+                reject,
+                cleanup: () => {
+                    if (pinned) {
+                        pinned.pinnedBy -= 1;
+                        pinned = undefined;
+                    }
+                    signal?.removeEventListener('abort', onAbort);
+                },
+            };
+            const onAbort = () => {
+                const index = queue.indexOf(waiter);
+                if (index >= 0) {
+                    queue.splice(index, 1);
+                }
+                waiter.cleanup();
+                this.syncLifecycle();
+                reject(abortError());
+                this.drainQueues();
+            };
+            queue.push(waiter);
+            this.syncLifecycle();
+            signal?.addEventListener('abort', onAbort, {once: true});
+            // Memory pressure may be relieved by ending an idle lane.
+            this.drainQueues();
+        }).then(() => {
+            const grant = demand.grant!;
+            if (this.resetGeneration !== enqueueGeneration || signal?.aborted) {
+                if (grant.lane === demand.resume && grant.carried > 0) {
+                    this.parkLane(grant.lane, grant.carried, grant.reclaim);
+                } else {
+                    this.releaseLane(grant.lane);
+                }
+                throw this.resetGeneration !== enqueueGeneration ? new BrowserWorkerResetError() : abortError();
+            }
+            return grant.lane.lease;
+        });
+    }
+
     public run<TResult>(options: IBrowserWorkerAdmissionOptions, task: () => Promise<TResult>): Promise<TResult> {
         return this.runDeferred(options, (release) => task().finally(release));
     }
@@ -317,11 +748,104 @@ export class BrowserHeavyWorkerAdmission {
             queuedInteractive: this.interactiveQueue.length,
             queuedBatch: this.batchQueue.length,
             limit: this.currentLimit(),
+            residentBudgetBytes: this.residentBudget(this.currentLimit()),
+            activeResidentBytes: this.activeResidentBytes,
+            parkedResidentBytes: this.parkedResidentBytes,
+            parkedLanes: this.parkedLanes.size,
         };
     }
 }
 
 export const browserHeavyWorkerAdmission = new BrowserHeavyWorkerAdmission();
+
+export interface IBrowserWorkerLaneMemoryOptions {
+    category: TBrowserWeightedWorkerCategory;
+    /** Ends the lane's idle worker under memory pressure; omit to keep the lane (such as an open document) pinned. */
+    reclaim?: () => void;
+    admission?: BrowserHeavyWorkerAdmission;
+}
+
+/**
+ * The resident memory of one worker lane across its worker's life. A parked
+ * lane is charged the most the worker's linear memory reached since it
+ * started, never less than `BROWSER_PARKED_LANE_FLOOR_BYTES`: a dropped
+ * WebAssembly instance gives no proof its memory was reclaimed, so only the
+ * worker's termination ends the charge.
+ */
+export class BrowserWorkerLaneMemory {
+    private lease: IBrowserWeightedLaneLease | null = null;
+    private lifetimePeakBytes = 0;
+
+    public constructor(private readonly options: IBrowserWorkerLaneMemoryOptions) {}
+
+    /** Whether the lane holds a slot for an operation now. */
+    public get active() {
+        return this.lease?.state === 'active';
+    }
+
+    /**
+     * Admits the next operation, resuming the parked lane in place when it
+     * still has one. Returns no promise when the lane fits now, so the caller
+     * starts its worker in the same turn; otherwise the promise settles on grant.
+     */
+    public admit(request: Omit<IBrowserWeightedLaneRequest, 'category' | 'resume'>): Promise<void> | undefined {
+        if (this.active) {
+            throw new Error('A worker lane runs one operation at a time');
+        }
+        const admission = this.options.admission ?? browserHeavyWorkerAdmission;
+        const laneRequest: IBrowserWeightedLaneRequest = {
+            ...request,
+            category: this.options.category,
+            resume: this.lease?.state === 'parked' ? this.lease : undefined,
+        };
+        const immediate = admission.tryAcquireLane(laneRequest);
+        if (immediate !== null) {
+            this.lease = immediate;
+            return undefined;
+        }
+        // A worker that ended while this waited released its parked lane, and the grant is then a fresh lane.
+        return admission.acquireLane(laneRequest).then((lease) => {
+            this.lease = lease;
+        });
+    }
+
+    /**
+     * Records a reply's sample. Unknown capacity (`null`) keeps the active
+     * charge as the lane's least parked charge.
+     */
+    public observe(sample: Pick<IWasmLinearMemorySample, 'peakLinearBytes' | 'retainedLinearBytes'> | null) {
+        const bytes = sample === null ? (this.lease?.residentBytes ?? 0) : Math.max(sample.peakLinearBytes, sample.retainedLinearBytes);
+        this.lifetimePeakBytes = Math.max(this.lifetimePeakBytes, bytes);
+        this.lease?.report(this.lifetimePeakBytes);
+    }
+
+    /** Gives the slot back and keeps the lane's worker-lifetime charge, before the result reaches its caller. */
+    public park() {
+        if (this.lease?.state !== 'active') {
+            return;
+        }
+        this.lease.park(Math.max(BROWSER_PARKED_LANE_FLOOR_BYTES, this.lifetimePeakBytes), this.options.reclaim);
+    }
+
+    /** Ends the lane's charge once its worker has ended (or never started). */
+    public terminate() {
+        this.lease?.release();
+        this.lease = null;
+        this.lifetimePeakBytes = 0;
+    }
+
+    /** Settles a lane whose operation ended without a reply: parks a live worker, else ends the charge. */
+    public settle(workerAlive: boolean) {
+        if (!this.active) {
+            return;
+        }
+        if (workerAlive) {
+            this.park();
+        } else {
+            this.terminate();
+        }
+    }
+}
 
 export function runWithBrowserWorkerAdmission<TResult>(
     options: IBrowserWorkerAdmissionOptions,

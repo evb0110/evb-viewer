@@ -1,3 +1,4 @@
+import {isWasmIntegrityError} from '@node-runtime/verifiedWasmLoader';
 import {PDF_SAVE_AS_OPTIONS_SCHEMA} from '@contracts/documentsPersistenceSchemas';
 import {chmod, rm, stat} from 'fs/promises';
 import type {IPdfValidationResult} from '@contracts/pdfConformance';
@@ -138,6 +139,9 @@ async function optimizePdf(sourcePath: string, options: IPdfSaveOptimizationOpti
                 return null;
             }
         } catch (error) {
+            if (isWasmIntegrityError(error)) {
+                throw error;
+            }
             logger.warn('Skipping PDF save optimization', {sourcePath, error: getErrorMessage(error)});
             return null;
         }
@@ -178,6 +182,9 @@ async function optimizePdf(sourcePath: string, options: IPdfSaveOptimizationOpti
         logger.debug('Applied PDF save optimization', {targetPath, originalBytes: originalStats.size, optimizedBytes: optimizedStats.size});
         return validation;
     } catch (error) {
+        if (isWasmIntegrityError(error)) {
+            throw error;
+        }
         if (options.signal?.aborted || isAbortError(error)) {
             throw options.signal?.aborted ? abortErrorFromSignal(options.signal) : error;
         }

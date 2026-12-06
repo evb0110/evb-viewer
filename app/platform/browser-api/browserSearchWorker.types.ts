@@ -1,3 +1,4 @@
+import type {IWasmJobWorkerSummary} from '@contracts/diagnostics/wasmJobTelemetry';
 import {isRecord, isSafeWorkerRequestId} from '@contracts/runtimeGuards';
 import {SEARCH_EXCERPT_CONTEXT_CHARS, SEARCH_RESULT_LIMIT, searchResultOffsetSchema} from '@contracts/search';
 import {
@@ -5,6 +6,7 @@ import {
     SEARCH_INDEX_COVERAGE_SCHEMA,
     SEARCH_INDEX_RESPONSE_SCHEMA,
 } from '@contracts/searchIndexWire';
+import type {IWasmLinearMemorySample} from '@contracts/wasmLinearMemory';
 import * as v from 'valibot';
 
 export const BROWSER_SEARCH_MAX_MATCHES_PER_REQUEST = SEARCH_RESULT_LIMIT + 1;
@@ -160,6 +162,11 @@ type IBrowserSearchWorkerRequest<K extends TBrowserSearchWorkerRequestType = TBr
     {type: K}
 >;
 
+/** Local-only diagnostics on a final reply, outside the result data. */
+interface IBrowserSearchWorkerDiagnostics extends Partial<IWasmLinearMemorySample> {
+    telemetry?: IWasmJobWorkerSummary;
+}
+
 /** What the worker posts back for one request: optional `started`, then the outcome. */
 type TBrowserSearchWorkerResponse =
     | {
@@ -167,19 +174,19 @@ type TBrowserSearchWorkerResponse =
           started: true;
       }
     | {
-          [K in TBrowserSearchWorkerRequestType]: {
+          [K in TBrowserSearchWorkerRequestType]: IBrowserSearchWorkerDiagnostics & {
               id: number;
               type: K;
               ok: true;
               data: IBrowserSearchWorkerResultMap[K];
           };
       }[TBrowserSearchWorkerRequestType]
-    | {
+    | (IBrowserSearchWorkerDiagnostics & {
           id: number;
           ok: false;
           error: string;
           errorCode?: 'SEARCH_REGEX_LIMIT';
-      };
+      });
 
 export function isCacheMissSearchIndexAnswer(value: unknown): value is {cacheMiss: true} {
     return isRecord(value) && value.cacheMiss === true;

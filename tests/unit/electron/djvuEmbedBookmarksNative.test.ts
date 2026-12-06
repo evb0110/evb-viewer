@@ -1,3 +1,4 @@
+import type {TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
 import type {TQpdfCommand} from '@pdf-core/qpdfCommands';
 import {join} from 'node:path';
 
@@ -13,10 +14,10 @@ const mocks = vi.hoisted(() => {
     const stat = vi.fn(async () => ({size: 321}));
     const writeFile = vi.fn(async () => undefined);
     const load = vi.fn(async () => ({save: vi.fn(async () => new Uint8Array([9]))}));
-    const runNativeToolCommand = vi.fn(
+    const runCommand = vi.fn(
         async (
             _command: string,
-            _args: string[] | TQpdfCommand,
+            _args: TDesktopPageOpsRequest | TQpdfCommand,
             options?: {
                 cancelGroup?: string;
                 commandLabel?: string;
@@ -40,7 +41,7 @@ const mocks = vi.hoisted(() => {
         stat,
         writeFile,
         load,
-        runNativeToolCommand,
+        runCommand,
         resolveNativePageOpsPath,
         debug,
     };
@@ -76,7 +77,12 @@ vi.mock('fs/promises', () => ({
 
 vi.mock('pdf-lib', () => ({PDFDocument: {load: mocks.load}}));
 
-vi.mock('@electron/native-tools/runNativeToolCommand', () => ({runNativeToolCommand: mocks.runNativeToolCommand}));
+vi.mock('@electron/native-tools/pdfPageOpsWorkerClient', () => ({
+    runDesktopPageOpsWasm: async (path: string, request: TDesktopPageOpsRequest, options?: Parameters<typeof mocks.runCommand>[2]) => {
+        await mocks.runCommand(path, request, options);
+        return {report: []};
+    },
+}));
 vi.mock('@electron/native-tools/qpdfWasmWorkerClient', () => ({
     runDesktopQpdfWasm: (
         command: TQpdfCommand,
@@ -85,7 +91,7 @@ vi.mock('@electron/native-tools/qpdfWasmWorkerClient', () => ({
             commandLabel?: string;
             signal?: AbortSignal;
         },
-    ) => mocks.runNativeToolCommand('/native/qpdf', command, options),
+    ) => mocks.runCommand('/native/qpdf', command, options),
 }));
 
 vi.mock('@electron/features/page-ops/public/nativePageOpsPath', () => ({resolveNativePageOpsPath: mocks.resolveNativePageOpsPath}));
@@ -117,10 +123,10 @@ describe('embedBookmarksIntoPdfFile native path', () => {
     beforeEach(() => {
         vi.clearAllMocks();
         mocks.resolveNativePageOpsPath.mockReturnValue('/native/evb-pdf-page-ops');
-        mocks.runNativeToolCommand.mockImplementation(
+        mocks.runCommand.mockImplementation(
             async (
                 _command: string,
-                _args: string[] | TQpdfCommand,
+                _args: TDesktopPageOpsRequest | TQpdfCommand,
                 options?: {
                     cancelGroup?: string;
                     commandLabel?: string;
@@ -153,7 +159,7 @@ describe('embedBookmarksIntoPdfFile native path', () => {
         const size = await embedBookmarksIntoPdfFile('/tmp/input.pdf', '/tmp/output.pdf', bookmarks);
 
         expect(size).toBe(321);
-        expect(mocks.runNativeToolCommand).toHaveBeenCalledWith(
+        expect(mocks.runCommand).toHaveBeenCalledWith(
             '/native/qpdf',
             {command: 'page-count', inputPath: '/tmp/input.pdf'},
             expect.objectContaining({
@@ -163,29 +169,21 @@ describe('embedBookmarksIntoPdfFile native path', () => {
         );
         expect(mocks.copyFile).toHaveBeenNthCalledWith(1, '/tmp/input.pdf', join('/tmp/pdf-page-ops-bookmarks-native', 'input.pdf'));
         expect(mocks.copyFile).toHaveBeenNthCalledWith(2, join('/tmp/pdf-page-ops-bookmarks-native', 'input.pdf'), '/tmp/output.pdf');
-        expect(mocks.writeFile).toHaveBeenCalledWith(
-            join('/tmp/pdf-page-ops-bookmarks-native', 'bookmarks.json'),
-            JSON.stringify({bookmarks: expectedBookmarkMutation}),
-            'utf8',
-        );
-        expect(mocks.runNativeToolCommand).toHaveBeenCalledWith(
+        expect(mocks.runCommand).toHaveBeenCalledWith(
             '/native/evb-pdf-page-ops',
-            expect.arrayContaining([
-                'save-mutations',
-                '--input',
-                join('/tmp/pdf-page-ops-bookmarks-native', 'input.pdf'),
-                '--output',
-                join('/tmp/pdf-page-ops-bookmarks-native', 'input.pdf'),
-                '--mutations-file',
-                join('/tmp/pdf-page-ops-bookmarks-native', 'bookmarks.json'),
-                '--modified-at',
-                'D:20260203040506Z',
-                '--append',
-            ]),
+            {
+                kind: 'saveMutations',
+                inputPath: join('/tmp/pdf-page-ops-bookmarks-native', 'input.pdf'),
+                outputPath: join('/tmp/pdf-page-ops-bookmarks-native', 'input.pdf'),
+                mutations: {bookmarks: expectedBookmarkMutation},
+                modifiedAt: 'D:20260203040506Z',
+                mode: 'staged',
+            },
             expect.objectContaining({commandLabel: 'evb-pdf-page-ops(djvu-bookmarks)'}),
         );
+        expect(mocks.writeFile).not.toHaveBeenCalledWith(expect.stringMatching(/bookmarks\.json$/u), expect.anything(), expect.anything());
         const publishOutputOrder = mocks.copyFile.mock.invocationCallOrder[1] ?? 0;
-        const commandOrder = mocks.runNativeToolCommand.mock.invocationCallOrder[1] ?? 0;
+        const commandOrder = mocks.runCommand.mock.invocationCallOrder[1] ?? 0;
         expect(publishOutputOrder).toBeGreaterThan(commandOrder);
         expect(mocks.load).not.toHaveBeenCalled();
         expect(mocks.readFile).not.toHaveBeenCalled();
@@ -200,8 +198,8 @@ describe('embedBookmarksIntoPdfFile native path', () => {
 
         await embedBookmarksIntoPdfFile('/tmp/input.pdf', '/tmp/output.pdf', bookmarks, controller.signal);
 
-        const qpdfOptions = mocks.runNativeToolCommand.mock.calls[0]?.[2];
-        const pageOpsOptions = mocks.runNativeToolCommand.mock.calls[1]?.[2];
+        const qpdfOptions = mocks.runCommand.mock.calls[0]?.[2];
+        const pageOpsOptions = mocks.runCommand.mock.calls[1]?.[2];
         expect(qpdfOptions).toMatchObject({
             commandLabel: 'qpdf(djvu-bookmark-page-count)',
             signal: controller.signal,
@@ -215,7 +213,7 @@ describe('embedBookmarksIntoPdfFile native path', () => {
     });
 
     it('returns a typed native capability error when the native command fails', async () => {
-        mocks.runNativeToolCommand
+        mocks.runCommand
             .mockImplementationOnce(async () => ({
                 stdout: '3\n',
                 stderr: '',
@@ -248,7 +246,7 @@ describe('embedBookmarksIntoPdfFile native path', () => {
             operation: 'djvu-bookmarks',
         });
 
-        expect(mocks.runNativeToolCommand).not.toHaveBeenCalled();
+        expect(mocks.runCommand).not.toHaveBeenCalled();
         expect(mocks.readFile).not.toHaveBeenCalled();
         expect(mocks.load).not.toHaveBeenCalled();
     });

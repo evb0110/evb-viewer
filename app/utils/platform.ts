@@ -1,6 +1,8 @@
 import type {IPlatformApi} from '@contracts/platformApi';
 import {getRawElectronPlatformApi, hasElectronPlatformBridge} from '@app/utils/electronPlatformBridge';
 
+import type {TBrowserToolPanel} from '@app/platform/browser/browserToolWasmPaths';
+
 let browserPlatformApi: IPlatformApi | null = null;
 
 export async function loadBrowserPlatformApi() {
@@ -51,4 +53,13 @@ export function getPlatformAPI(): IPlatformApi {
         throw new Error('The browser platform API is used before the browser-platform plugin loaded it');
     }
     return platformApi;
+}
+
+export function requestBrowserToolPanelPrewarm(panel: TBrowserToolPanel, signal: AbortSignal) {
+    if (typeof window === 'undefined' || shouldPreferDesktopPlatform(window.location.pathname) || signal.aborted) {
+        return;
+    }
+    void import('@app/platform/browserPlatformApi')
+        .then((platform) => platform.warmBrowserToolPanelEngines(panel, signal))
+        .catch(() => undefined);
 }

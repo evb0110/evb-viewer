@@ -4,37 +4,58 @@ import {dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {Worker} from 'node:worker_threads';
 import {WORKER_BUNDLES_BY_ID} from '@electron-worker-bundles/electronWorkerBundles.js';
-import {NATIVE_ERROR_CODES, type TNativeErrorCode} from '@contracts/nativeErrors';
+import {isAbortError} from '@contracts/isAbortError';
+import {
+    getDesktopPageOpsSessionAffinity,
+    type IDesktopPageOpsReplyMap,
+    type TDesktopPageOpsKind,
+    type TDesktopPageOpsReply,
+    type TDesktopPageOpsRequest,
+} from '@contracts/desktopPdfPageOps';
+import {readWasmLinearMemorySample} from '@contracts/wasmLinearMemory';
+import {NATIVE_ERROR_CODES} from '@contracts/nativeErrors';
 import {
     createPdfPageOpsWasmRunner,
     createTempSiblingPath,
-    executeDesktopPageOpsCommand,
+    executeDesktopPageOpsRequest,
     getCloneStagingDirPath,
-    inspectDesktopPageOpsWriteTarget,
+    getDesktopPageOpsWriteTarget,
     loadPdfPageOpsWasmModule,
-    MAX_SIDECAR_BYTES,
     PdfPageOpsNativeError,
-    readBoundedSidecarBytes,
+    type IDesktopPageOpsHostOptions,
     type IPdfPageOpsWasmRunner,
 } from '@node-runtime/pdfPageOpsWasmRunner';
+import {decodeLegacyPageOpsArgv, encodeLegacyPageOpsStdout} from '@node-runtime/pdfPageOpsLegacyArgv';
+import {
+    isCommandCancelGroupCanceled,
+    registerCommandCancelHandler,
+    trackCommandExitProof,
+} from '@electron/native-tools/commandCancellationScope';
 import type {IProcessResult} from '@electron/native-tools/processResult';
 import {
     getActiveJobBrokerLease,
     getConfiguredMainJobBroker,
     mergeTerminationProofSinks,
+    type IJobBrokerParkedMemory,
     type IJobBrokerRunContext,
+    type JobBroker,
     type IJobResourceVector,
     type TTerminationProofSink,
 } from '@electron/resources/jobBroker';
+import {
+    DesktopWasmLaneMemory,
+    DESKTOP_WASM_WORKER_MEMORY_FLOOR_BYTES,
+    resolveDesktopWasmLaneBroker,
+} from '@electron/native-tools/desktopWasmLaneMemory';
 import {createAbortError} from '@electron/utils/abort';
-import {markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
+import {getUnprovenNativeTerminationDetail, markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
 import {resolveUnpackedWorkerPath, runResultWorkerTask} from '@electron/utils/workerTask';
+import {WasmJob} from '@wasm-runtime/wasmJobTelemetry';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const MIB = 1024 * 1024;
 const MAX_WARM_WORKERS = 2;
 const WORKER_IDLE_TTL_MS = 30_000;
-const PAGE_OPS_HIGH_WATER_LINEAR_MEMORY_BYTES = 256 * MIB;
 const PAGE_OPS_RASTER_BASE_RESIDENT_BYTES = 64 * MIB;
 // Measured 8,000 x 6,000 grayscale scan at 72 DPI: 324 MiB Wasm linear memory, 394 MiB RSS peak (~8.5 B/px).
 const PAGE_OPS_OP47_BYTES_PER_PIXEL = 9;
@@ -44,19 +65,18 @@ const PAGE_OPS_OP48_BYTES_PER_PIXEL = 9;
 const PAGE_OPS_OP48_DEFAULT_MAX_PIXELS = 160_000_000;
 const PAGE_OPS_OP48_DEFAULT_MAX_MEMORY_BYTES = 512 * MIB;
 const PAGE_OPS_OP48_HARD_MAX_MEMORY_BYTES = 1024 * MIB;
-const utf8FatalDecoder = new TextDecoder('utf-8', {fatal: true});
 // Matches DEFAULT_NATIVE_COMMAND_TIMEOUT_MS in runNativeCommand.ts (15 minutes).
 const DEFAULT_PAGE_OPS_TIMEOUT_MS = 15 * 60 * 1_000;
-const PAGE_OPS_WASM_RESOURCES: Readonly<IJobResourceVector> = {
+export const PAGE_OPS_WASM_RESOURCES: Readonly<IJobResourceVector> = {
     cpuTokens: 1,
     estimatedResidentBytes: 128 * MIB,
-    nativeProcesses: 1,
+    nativeProcesses: 0,
     ioWeight: 1,
 };
 
 interface IAbortedWriteRollback {
     stagedOutputPath?: string;
-    stagedOutputPaths?: string[];
+    stagedOutputPaths?: readonly [string, string, string];
     deferredCommit?: {
         stagedPath: string;
         finalPath: string;
@@ -67,20 +87,15 @@ interface IAbortedWriteRollback {
     };
 }
 
-interface IWorkerReply {
-    id: number;
-    ok: boolean;
-    data?: IProcessResult;
-    error?: string;
-    nativeErrorCode?: TNativeErrorCode;
-    linearMemoryBytes?: number;
-}
+type TWorkerReply = TDesktopPageOpsReply & {telemetry?: unknown};
 
 interface IWarmPageOpsWorker {
     wasmPath: string;
     worker: Worker;
     busy: boolean;
     closed: boolean;
+    exited: boolean;
+    memory: DesktopWasmLaneMemory;
     idleTimer: NodeJS.Timeout | null;
     terminationPromise: Promise<boolean> | null;
     sessions: Set<string>;
@@ -88,7 +103,14 @@ interface IWarmPageOpsWorker {
 
 interface IQueuedTask {
     wasmPath: string;
-    args: string[];
+    laneBroker?: JobBroker | null;
+    lane?: IWarmPageOpsWorker;
+    brokerRun?: IJobBrokerRunContext | undefined;
+    accountMemory?: (entry: IWarmPageOpsWorker, bytes: number) => boolean;
+    /** Structured snapshot of the caller's request, without its password bytes. */
+    request: TDesktopPageOpsRequest;
+    /** The caller's password bytes; the client copies them only when it posts the request. */
+    passwordBytes: Uint8Array | undefined;
     sessionKey: string | undefined;
     closeSessionKey: string | undefined;
     targetWorker?: IWarmPageOpsWorker;
@@ -100,67 +122,40 @@ interface IQueuedTask {
     cancelActive: ((reason: unknown) => Promise<boolean>) | null;
     cancelGroup: string | undefined;
     commandLabel: string | undefined;
-    maxStdoutBytes: number | undefined;
-    rejectOnStdoutTruncation: boolean | undefined;
+    maxResponseBytes: number | undefined;
     onTerminationProof: TTerminationProofSink | undefined;
-    resolve: (value: IProcessResult) => void;
+    resolve: (value: unknown) => void;
     reject: (reason: unknown) => void;
     onAbort?: () => void;
     onCancelGroup?: () => Promise<boolean>;
+    job: WasmJob;
 }
 
 function resolveWorkerScriptPath() {
     const fileName = WORKER_BUNDLES_BY_ID['pdf-page-ops'].fileName;
     const primary = resolveUnpackedWorkerPath(__dirname, fileName);
-    if (existsSync(primary) || __dirname.includes('app.asar')) {
-        return primary;
+    if (existsSync(primary)) {
+        return {path: primary, exists: true};
     }
-    const devBundle = join(process.cwd(), 'dist-electron', fileName);
-    return existsSync(devBundle) ? devBundle : primary;
+    if (!__dirname.includes('app.asar')) {
+        const devBundle = join(process.cwd(), 'dist-electron', fileName);
+        if (existsSync(devBundle)) {
+            return {path: devBundle, exists: true};
+        }
+    }
+    return {path: primary, exists: false};
 }
 
-function getWorkerSessionNamespace(command: string | undefined): string | undefined {
-    if (command === 'ocr-text-visibility') {
-        return 'ocr-visibility';
-    }
-    if (command === 'inspect-scan-cleanup-pdf' || command === 'render-scan-cleanup-raster' || command === 'extract-mrc-decoded') {
-        return 'scan-cleanup-inspect';
-    }
-    return undefined;
-}
-
-function parseWorkerSessionArgs(args: readonly string[]): {
+function getWorkerSessionKeys(request: TDesktopPageOpsRequest): {
     sessionKey: string | undefined;
     closeSessionKey: string | undefined;
 } {
-    const namespace = getWorkerSessionNamespace(args[0]);
-    if (namespace === undefined) {
-        return {
-            sessionKey: undefined,
-            closeSessionKey: undefined,
-        };
+    const affinity = getDesktopPageOpsSessionAffinity(request);
+    if (affinity === null || !Number.isSafeInteger(affinity.sessionId) || affinity.sessionId <= 0) {
+        return {sessionKey: undefined, closeSessionKey: undefined};
     }
-    let sessionKey: string | undefined;
-    let closeSessionKey: string | undefined;
-    for (let i = 1; i + 1 < args.length; i += 1) {
-        if (args[i] === '--session-id') {
-            const parsed = Number(args[i + 1]);
-            if (Number.isSafeInteger(parsed) && parsed > 0) {
-                sessionKey = `${namespace}:${String(parsed)}`;
-            }
-            i += 1;
-        } else if (args[i] === '--close-session') {
-            const parsed = Number(args[i + 1]);
-            if (Number.isSafeInteger(parsed) && parsed > 0) {
-                closeSessionKey = `${namespace}:${String(parsed)}`;
-            }
-            i += 1;
-        }
-    }
-    return {
-        sessionKey,
-        closeSessionKey,
-    };
+    const key = `${affinity.namespace}:${String(affinity.sessionId)}`;
+    return affinity.closes ? {sessionKey: undefined, closeSessionKey: key} : {sessionKey: key, closeSessionKey: undefined};
 }
 
 export interface IRunDesktopPageOpsWasmOptions {
@@ -168,10 +163,23 @@ export interface IRunDesktopPageOpsWasmOptions {
     timeoutMs?: number;
     cancelGroup?: string;
     commandLabel?: string;
-    maxStdoutBytes?: number;
-    rejectOnStdoutTruncation?: boolean;
+    /** Largest guest JSON or report accepted before decoding; over it the request fails `too-large`. */
+    maxResponseBytes?: number;
     brokerRun?: IJobBrokerRunContext;
     onTerminationProof?: TTerminationProofSink;
+}
+
+/** A typed PageOps runner: `runDesktopPageOpsWasm`, or a test or E2E stand-in with the same contract. */
+export type TRunDesktopPageOps = <K extends TDesktopPageOpsKind>(
+    wasmPath: string,
+    request: TDesktopPageOpsRequest<K>,
+    options?: IRunDesktopPageOpsWasmOptions,
+) => Promise<IDesktopPageOpsReplyMap[K]>;
+
+/** PW-09b: the retired argv entry's stdout options. */
+export interface IRunLegacyDesktopPageOpsWasmOptions extends Omit<IRunDesktopPageOpsWasmOptions, 'maxResponseBytes'> {
+    maxStdoutBytes?: number;
+    rejectOnStdoutTruncation?: boolean;
 }
 
 function getAbortReason(signal: AbortSignal) {
@@ -188,143 +196,60 @@ function attachUnprovenTerminationMarker(error: unknown, detail: string): unknow
     return markUnprovenNativeTermination(wrapped, detail);
 }
 
-function isCloseSessionCommandArgs(args: readonly string[]): boolean {
-    return args.includes('--close-session');
-}
-
-function normalizeBoundedRequestArgs(args: readonly string[]): string[] {
-    const command = args[0];
-    if ((command !== 'render-scan-cleanup-raster' && command !== 'extract-mrc-decoded') || isCloseSessionCommandArgs(args)) {
-        return [...args];
-    }
-    let hasRequestJson = false;
-    let instructionsFile: string | undefined;
-    const stripped: string[] = [command];
-    for (let i = 1; i < args.length; i += 1) {
-        const arg = args[i]!;
-        if (arg === '--request-json') {
-            hasRequestJson = true;
-            stripped.push(arg);
-            if (i + 1 < args.length) {
-                stripped.push(args[i + 1]!);
-                i += 1;
-            }
-            continue;
-        }
-        if (arg === '--instructions-file') {
-            if (i + 1 >= args.length) {
-                throw new PdfPageOpsNativeError('invalid-request', 'Missing value for --instructions-file');
-            }
-            instructionsFile = args[i + 1]!;
-            i += 1;
-            continue;
-        }
-        stripped.push(arg);
-    }
-    if (instructionsFile === undefined) {
-        return [...args];
-    }
-    if (hasRequestJson) {
-        throw new PdfPageOpsNativeError('invalid-request', `${command} cannot combine --instructions-file and --request-json`);
-    }
-    const label = command === 'render-scan-cleanup-raster' ? 'scan raster request' : 'MRC decoded extraction request';
-    const rawBytes = readBoundedSidecarBytes(instructionsFile, label, MAX_SIDECAR_BYTES);
-    let rawText: string;
-    try {
-        rawText = utf8FatalDecoder.decode(rawBytes);
-    } catch (error) {
-        throw new PdfPageOpsNativeError(
-            'invalid-request',
-            `Invalid ${label} UTF-8: ${error instanceof Error ? error.message : String(error)}`,
-        );
-    }
-    let parsed: unknown;
-    try {
-        parsed = JSON.parse(rawText);
-    } catch (error) {
-        throw new PdfPageOpsNativeError(
-            'invalid-request',
-            `Invalid ${label} JSON: ${error instanceof Error ? error.message : String(error)}`,
-        );
-    }
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        throw new PdfPageOpsNativeError('invalid-request', `Invalid ${label} JSON: Request must be a JSON object`);
-    }
-    stripped.push('--request-json', JSON.stringify(parsed));
-    return stripped;
-}
-
-function parseRequestPayloadObject(args: readonly string[]): Record<string, unknown> | null {
-    let requestJson: string | undefined;
-    for (let i = 1; i + 1 < args.length; i += 1) {
-        if (args[i] === '--request-json') {
-            requestJson = args[i + 1];
-            i += 1;
-        }
-    }
-    if (requestJson === undefined) {
-        return null;
-    }
-    try {
-        const parsed = JSON.parse(requestJson) as unknown;
-        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
-    } catch {
-        return null;
-    }
-}
-
 function readPositiveFiniteNumber(value: unknown): number | undefined {
     return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
 }
 
-export function resolvePageOpsWasmResources(args: readonly string[]): Readonly<IJobResourceVector> {
-    const command = args[0];
-    if (isCloseSessionCommandArgs(args)) {
-        return PAGE_OPS_WASM_RESOURCES;
-    }
-    if (command === 'render-scan-cleanup-raster') {
-        const normalizedArgs = normalizeBoundedRequestArgs(args);
-        const payload = parseRequestPayloadObject(normalizedArgs);
-        const requestedMaxPixels = readPositiveFiniteNumber(payload?.maxPixels) ?? PAGE_OPS_OP47_FALLBACK_MAX_PIXELS;
-        const boundedPixels = Math.min(requestedMaxPixels, PAGE_OPS_OP47_MAX_BOUND_PIXELS);
-        const estimatedResidentBytes = Math.max(
-            PAGE_OPS_WASM_RESOURCES.estimatedResidentBytes,
-            Math.ceil(PAGE_OPS_RASTER_BASE_RESIDENT_BYTES + boundedPixels * PAGE_OPS_OP47_BYTES_PER_PIXEL),
-        );
-        return {
-            ...PAGE_OPS_WASM_RESOURCES,
-            estimatedResidentBytes,
-        };
-    }
-    if (command === 'extract-mrc-decoded') {
-        const normalizedArgs = normalizeBoundedRequestArgs(args);
-        const payload = parseRequestPayloadObject(normalizedArgs);
-        // Single-layer foreground copy streams unaltered JP2 bytes without pixel decode.
-        if (payload?.layer === 'foreground' && !normalizedArgs.includes('--background-output')) {
-            return PAGE_OPS_WASM_RESOURCES;
-        }
-        const boundedPixels = Math.min(
-            readPositiveFiniteNumber(payload?.maxPixels) ?? PAGE_OPS_OP48_DEFAULT_MAX_PIXELS,
-            PAGE_OPS_OP48_DEFAULT_MAX_PIXELS,
-        );
-        const boundedMemory = Math.min(
-            readPositiveFiniteNumber(payload?.maxMemoryBytes) ?? PAGE_OPS_OP48_DEFAULT_MAX_MEMORY_BYTES,
-            PAGE_OPS_OP48_HARD_MAX_MEMORY_BYTES,
-        );
-        const allocationBound = Math.min(boundedMemory, boundedPixels * PAGE_OPS_OP48_BYTES_PER_PIXEL);
-        const estimatedResidentBytes = Math.max(
-            PAGE_OPS_WASM_RESOURCES.estimatedResidentBytes,
-            Math.ceil(PAGE_OPS_RASTER_BASE_RESIDENT_BYTES + allocationBound),
-        );
-        return {
-            ...PAGE_OPS_WASM_RESOURCES,
-            estimatedResidentBytes,
-        };
-    }
-    return PAGE_OPS_WASM_RESOURCES;
+function withResidentBytes(estimatedResidentBytes: number): Readonly<IJobResourceVector> {
+    return {
+        ...PAGE_OPS_WASM_RESOURCES,
+        estimatedResidentBytes: Math.max(PAGE_OPS_WASM_RESOURCES.estimatedResidentBytes, Math.ceil(estimatedResidentBytes)),
+    };
 }
 
-function decodeWorkerError(reply: IWorkerReply) {
+function resolveDecodedMrcResources(bounds: {maxPixels?: number; maxMemoryBytes?: number} | undefined) {
+    const boundedPixels = Math.min(
+        readPositiveFiniteNumber(bounds?.maxPixels) ?? PAGE_OPS_OP48_DEFAULT_MAX_PIXELS,
+        PAGE_OPS_OP48_DEFAULT_MAX_PIXELS,
+    );
+    const boundedMemory = Math.min(
+        readPositiveFiniteNumber(bounds?.maxMemoryBytes) ?? PAGE_OPS_OP48_DEFAULT_MAX_MEMORY_BYTES,
+        PAGE_OPS_OP48_HARD_MAX_MEMORY_BYTES,
+    );
+    return withResidentBytes(PAGE_OPS_RASTER_BASE_RESIDENT_BYTES + Math.min(boundedMemory, boundedPixels * PAGE_OPS_OP48_BYTES_PER_PIXEL));
+}
+
+/** The resources a request leases: raster renders and decoded MRC extraction are sized by their pixel and memory bounds. */
+export function resolvePageOpsWasmResources(request: TDesktopPageOpsRequest | readonly string[]): Readonly<IJobResourceVector> {
+    // PW-09b: drop the retired argv form.
+    const typed = isLegacyArgv(request) ? decodeLegacyPageOpsArgv(request).request : request;
+    switch (typed.kind) {
+        case 'renderScanCleanupRaster': {
+            const requestedMaxPixels = readPositiveFiniteNumber(typed.instructions.maxPixels) ?? PAGE_OPS_OP47_FALLBACK_MAX_PIXELS;
+            return withResidentBytes(
+                PAGE_OPS_RASTER_BASE_RESIDENT_BYTES +
+                    Math.min(requestedMaxPixels, PAGE_OPS_OP47_MAX_BOUND_PIXELS) * PAGE_OPS_OP47_BYTES_PER_PIXEL,
+            );
+        }
+        case 'extractMrcDecoded':
+            // Single-layer foreground copy streams unaltered JP2 bytes without pixel decode.
+            return typed.instructions.layer === 'foreground' ? PAGE_OPS_WASM_RESOURCES : resolveDecodedMrcResources(typed.instructions);
+        case 'extractMrcDecodedTuple':
+            return resolveDecodedMrcResources(typed.instructions);
+        default:
+            return PAGE_OPS_WASM_RESOURCES;
+    }
+}
+
+function isLegacyArgv(request: TDesktopPageOpsRequest | readonly string[]): request is readonly string[] {
+    return Array.isArray(request);
+}
+
+function isPixelSizedRequest(request: TDesktopPageOpsRequest) {
+    return request.kind === 'renderScanCleanupRaster' || request.kind === 'extractMrcDecoded' || request.kind === 'extractMrcDecodedTuple';
+}
+
+function decodeWorkerError(reply: Extract<TWorkerReply, {ok: false}>) {
     const message = typeof reply.error === 'string' && reply.error.length > 0 ? reply.error : 'evb-pdf-page-ops worker failed';
     if (typeof reply.nativeErrorCode === 'string' && (NATIVE_ERROR_CODES as readonly string[]).includes(reply.nativeErrorCode)) {
         return new PdfPageOpsNativeError(reply.nativeErrorCode, message);
@@ -332,7 +257,7 @@ function decodeWorkerError(reply: IWorkerReply) {
     return new Error(message);
 }
 
-function applyStdoutLimit(
+function applyLegacyStdoutLimit(
     result: IProcessResult,
     maxStdoutBytes: number | undefined,
     rejectOnStdoutTruncation: boolean | undefined,
@@ -354,8 +279,8 @@ function applyStdoutLimit(
     };
 }
 
-function prepareAbortedWriteRollback(args: readonly string[]): IAbortedWriteRollback {
-    const target = inspectDesktopPageOpsWriteTarget(args);
+function prepareAbortedWriteRollback(request: TDesktopPageOpsRequest): IAbortedWriteRollback {
+    const target = getDesktopPageOpsWriteTarget(request);
     if (!target) {
         return {};
     }
@@ -375,32 +300,61 @@ function prepareAbortedWriteRollback(args: readonly string[]): IAbortedWriteRoll
         }
         return {};
     }
-    if (target.kind === 'staged-multi') {
-        return {stagedOutputPaths: target.outputPaths.map((p) => createTempSiblingPath(p))};
+    if (target.kind === 'staged-tuple') {
+        const [bg, fg, mask] = target.outputPaths;
+        return {stagedOutputPaths: [createTempSiblingPath(bg), createTempSiblingPath(fg), createTempSiblingPath(mask)]};
     }
     const stagedOutputPath = createTempSiblingPath(target.outputPath);
-    const command = args[0];
-    if ((command === 'render-scan-cleanup-raster' || command === 'extract-mrc-decoded') && !args.includes('--keep-partials')) {
-        return {
-            stagedOutputPath,
-            deferredCommit: {
-                stagedPath: stagedOutputPath,
-                finalPath: target.outputPath,
-            },
-        };
-    }
-    return {stagedOutputPath};
+    return target.deferCommit
+        ? {
+              stagedOutputPath,
+              deferredCommit: {
+                  stagedPath: stagedOutputPath,
+                  finalPath: target.outputPath,
+              },
+          }
+        : {stagedOutputPath};
 }
 
-async function commitDeferredStagedOutput(rollback: IAbortedWriteRollback) {
+/** The request the worker runs: a deferred commit keeps the staged file so this owner renames it last. */
+function toWorkerRequest(task: IQueuedTask, rollback: IAbortedWriteRollback): TDesktopPageOpsRequest {
+    if (
+        rollback.deferredCommit !== undefined &&
+        (task.request.kind === 'renderScanCleanupRaster' || task.request.kind === 'extractMrcDecoded')
+    ) {
+        return {...task.request, keepPartials: true};
+    }
+    return task.request;
+}
+
+function toHostOptions(task: Pick<IQueuedTask, 'maxResponseBytes'>, rollback: IAbortedWriteRollback): IDesktopPageOpsHostOptions {
+    return {
+        ...(rollback.stagedOutputPath === undefined ? {} : {stagedOutputPath: rollback.stagedOutputPath}),
+        ...(rollback.stagedOutputPaths === undefined ? {} : {stagedOutputPaths: rollback.stagedOutputPaths}),
+        ...(task.maxResponseBytes === undefined ? {} : {maxResponseBytes: task.maxResponseBytes}),
+    };
+}
+
+/** A deferred commit kept the staged file; the reply names it as a partial the caller never asked for. */
+function withoutDeferredPartial(data: unknown, rollback: IAbortedWriteRollback): unknown {
+    if (rollback.deferredCommit === undefined || typeof data !== 'object' || data === null || !('partialPath' in data)) {
+        return data;
+    }
+    const {partialPath: _partialPath, ...rest} = data as {partialPath?: string};
+    return rest;
+}
+
+async function commitDeferredStagedOutput(rollback: IAbortedWriteRollback, assertCurrent: () => void) {
     const commit = rollback.deferredCommit;
     if (!commit) {
         return;
     }
+    assertCurrent();
     try {
         await lstat(commit.stagedPath);
     } catch (error) {
         if ((error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') {
+            assertCurrent();
             return;
         }
         await cleanupStagedPartials(rollback);
@@ -420,6 +374,7 @@ async function commitDeferredStagedOutput(rollback: IAbortedWriteRollback) {
     }
     const retryable = new Set(['EPERM', 'EBUSY', 'EACCES']);
     for (let attempt = 0; attempt < 5; attempt += 1) {
+        assertCurrent();
         try {
             await rename(commit.stagedPath, commit.finalPath);
             return;
@@ -471,61 +426,54 @@ async function rollbackAbortedWrite(rollback: IAbortedWriteRollback) {
 
 function createPageOpsWorkerPool() {
     const workers = new Set<IWarmPageOpsWorker>();
+    const unregisterReclaimers = new Map<JobBroker, () => void>();
+
+    function ownWorkerMemory(broker: JobBroker) {
+        if (!unregisterReclaimers.has(broker)) {
+            unregisterReclaimers.set(
+                broker,
+                broker.registerMemoryReclaimer(() => {
+                    const oldest = [...workers].find(
+                        (entry) =>
+                            entry.memory.broker === broker &&
+                            !entry.busy &&
+                            entry.sessions.size === 0 &&
+                            entry.memory.token?.pinned === false,
+                    );
+                    if (oldest !== undefined) {
+                        void destroyWorker(oldest);
+                    }
+                }),
+            );
+        }
+    }
+
     let startingWorkers = 0;
     const activeAdmissionCancels = new Set<(reason: unknown) => Promise<boolean>>();
     const activeStartupCancels = new Set<(reason: unknown) => Promise<boolean>>();
-    const pendingGroupProofs = new Map<string, Set<Promise<boolean>>>();
     const queue: IQueuedTask[] = [];
-    const activeCancelHandlers = new Map<string, Set<() => Promise<boolean>>>();
+    const cancelRegistrations = new Map<() => Promise<boolean>, () => void>();
     const inlineRunners = new Map<string, Promise<IPdfPageOpsWasmRunner>>();
     let nextRequestId = 0;
 
     function trackPendingGroupProof(cancelGroup: string | undefined, proof: Promise<boolean>) {
-        if (!cancelGroup) {
-            return;
-        }
-        let proofs = pendingGroupProofs.get(cancelGroup);
-        if (!proofs) {
-            proofs = new Set();
-            pendingGroupProofs.set(cancelGroup, proofs);
-        }
-        proofs.add(proof);
-        void proof.finally(() => {
-            const current = pendingGroupProofs.get(cancelGroup);
-            if (!current) {
-                return;
-            }
-            current.delete(proof);
-            if (current.size === 0) {
-                pendingGroupProofs.delete(cancelGroup);
-            }
-        });
+        trackCommandExitProof(cancelGroup, proof);
     }
 
     function registerCancel(cancelGroup: string | undefined, handler: () => Promise<boolean>) {
         if (!cancelGroup) {
             return;
         }
-        let handlers = activeCancelHandlers.get(cancelGroup);
-        if (!handlers) {
-            handlers = new Set();
-            activeCancelHandlers.set(cancelGroup, handlers);
-        }
-        handlers.add(handler);
+        cancelRegistrations.get(handler)?.();
+        cancelRegistrations.set(
+            handler,
+            registerCommandCancelHandler(cancelGroup, () => handler()),
+        );
     }
 
-    function unregisterCancel(cancelGroup: string | undefined, handler: () => Promise<boolean>) {
-        if (!cancelGroup) {
-            return;
-        }
-        const handlers = activeCancelHandlers.get(cancelGroup);
-        if (!handlers) {
-            return;
-        }
-        handlers.delete(handler);
-        if (handlers.size === 0) {
-            activeCancelHandlers.delete(cancelGroup);
-        }
+    function unregisterCancel(_cancelGroup: string | undefined, handler: () => Promise<boolean>) {
+        cancelRegistrations.get(handler)?.();
+        cancelRegistrations.delete(handler);
     }
 
     function clearTaskDeadline(task: IQueuedTask) {
@@ -559,7 +507,10 @@ function createPageOpsWorkerPool() {
         clearIdleTimer(entry);
         workers.delete(entry);
         const termination = entry.worker.terminate().then(
-            () => true,
+            () => {
+                entry.memory.release();
+                return true;
+            },
             () => false,
         );
         entry.terminationPromise = termination;
@@ -583,6 +534,7 @@ function createPageOpsWorkerPool() {
         let index = 0;
         while (index < queue.length) {
             const next = queue[index]!;
+            const broker = resolveDesktopWasmLaneBroker(next.brokerRun);
             if (next.targetWorker !== undefined) {
                 const target = next.targetWorker;
                 if (target.closed || !workers.has(target)) {
@@ -603,11 +555,7 @@ function createPageOpsWorkerPool() {
                         next.reject(createTaskTimeoutError(next));
                         continue;
                     }
-                    next.resolve({
-                        stdout: '{}',
-                        stderr: '',
-                        exitCode: 0,
-                    });
+                    next.resolve({closed: true});
                     continue;
                 }
                 if (target.busy) {
@@ -636,7 +584,7 @@ function createPageOpsWorkerPool() {
                     next.reject(getAbortReason(next.signal));
                     continue;
                 }
-                dispatchToWorker(target, next);
+                launch(next, target);
                 continue;
             }
             const targetSessionKey = next.sessionKey ?? next.closeSessionKey;
@@ -645,10 +593,17 @@ function createPageOpsWorkerPool() {
                     ? undefined
                     : [...workers].find(
                           (entry) =>
-                              !entry.busy && !entry.closed && entry.wasmPath === next.wasmPath && entry.sessions.has(targetSessionKey),
+                              entry.memory.broker === broker &&
+                              !entry.busy &&
+                              !entry.closed &&
+                              entry.wasmPath === next.wasmPath &&
+                              entry.sessions.has(targetSessionKey),
                       );
             const idleSamePath =
-                idleSameSession ?? [...workers].find((entry) => !entry.busy && !entry.closed && entry.wasmPath === next.wasmPath);
+                idleSameSession ??
+                [...workers].find(
+                    (entry) => entry.memory.broker === broker && !entry.busy && !entry.closed && entry.wasmPath === next.wasmPath,
+                );
             const idleAny = idleSamePath ?? [...workers].find((entry) => !entry.busy && !entry.closed);
             const activeSlots = workers.size + startingWorkers;
             if (!idleSamePath && activeSlots >= MAX_WARM_WORKERS) {
@@ -682,18 +637,135 @@ function createPageOpsWorkerPool() {
                 continue;
             }
             if (idleSamePath) {
-                dispatchToWorker(idleSamePath, next);
+                launch(next, idleSamePath);
                 continue;
             }
             // Reserve the slot synchronously before awaiting WASM compilation so a
             // burst of cold-start calls never exceeds MAX_WARM_WORKERS.
-            startingWorkers += 1;
-            void startWorkerAndDispatch(next);
+            launch(next);
         }
     }
 
-    async function startWorkerAndDispatch(task: IQueuedTask) {
-        const workerPath = resolveWorkerScriptPath();
+    function launch(task: IQueuedTask, warm?: IWarmPageOpsWorker) {
+        if (warm === undefined) {
+            startingWorkers += 1;
+        } else {
+            task.lane = warm;
+            warm.busy = true;
+            clearIdleTimer(warm);
+        }
+        const options = {
+            ...(task.signal === undefined ? {} : {signal: task.signal}),
+            ...(task.cancelGroup === undefined ? {} : {cancelGroup: task.cancelGroup}),
+            ...(task.commandLabel === undefined ? {} : {commandLabel: task.commandLabel}),
+            ...(task.brokerRun === undefined ? {} : {brokerRun: task.brokerRun}),
+            ...(task.onTerminationProof === undefined ? {} : {onTerminationProof: task.onTerminationProof}),
+        };
+        const {resolve, reject} = task;
+        let started = false;
+        const broker = resolveDesktopWasmLaneBroker(options.brokerRun);
+        const pending = runWithBrokerAdmission(
+            task.request,
+            options,
+            task.effectiveTimeoutMs,
+            task.deadlineMs,
+            task.job,
+            (proof, context) => {
+                if (isTaskExpired(task)) {
+                    task.timedOut = true;
+                    throw createTaskTimeoutError(task);
+                }
+                task.onTerminationProof = proof;
+                task.laneBroker = context?.broker ?? null;
+                let retiring: Promise<boolean> | undefined;
+                if (context !== undefined) {
+                    ownWorkerMemory(context.broker);
+                    const enclosed = context === options.brokerRun;
+                    const budget = Math.min(
+                        resolvePageOpsWasmResources(task.request).estimatedResidentBytes,
+                        context.lease.resources.estimatedResidentBytes,
+                    );
+                    // A covered owner can take an idle lane directly, even
+                    // when its previous parent still holds its own reservation.
+                    if (
+                        enclosed &&
+                        warm !== undefined &&
+                        !warm.closed &&
+                        !warm.exited &&
+                        warm.memory.attach(context, budget, warm.memory.bytes)
+                    ) {
+                        const exit = destroyWorker(warm);
+                        proof?.(exit);
+                        trackPendingGroupProof(task.cancelGroup, exit);
+                        if (task.sessionKey !== undefined || task.closeSessionKey !== undefined) {
+                            return exit.then((terminated) => {
+                                const error = new Error('Warm WASM lane exceeds the enclosing resident budget');
+                                if (!terminated) {
+                                    markUnprovenNativeTermination(error, 'WASM worker termination could not be confirmed');
+                                }
+                                throw error;
+                            });
+                        }
+                        retiring = exit;
+                    }
+                    task.accountMemory = (entry, bytes) => entry.memory.stage(context, budget, enclosed, bytes);
+                }
+                return new Promise<unknown>((complete, fail) => {
+                    task.resolve = complete;
+                    task.reject = fail;
+                    started = true;
+                    if (warm !== undefined && !warm.closed && !warm.exited) {
+                        dispatchToWorker(warm, task);
+                        return;
+                    }
+                    if (warm !== undefined) {
+                        workers.delete(warm);
+                        warm.closed = true;
+                        if (task.targetWorker !== undefined) {
+                            complete({closed: true});
+                            return;
+                        }
+                        // The token was released on exit. Use this admission
+                        // for a cold replacement within the same deadline.
+                        startingWorkers += 1;
+                    }
+                    void startWorkerAndDispatch(task, retiring);
+                });
+            },
+            warm?.memory.token,
+        );
+        const releaseLane = () => {
+            clearTaskDeadline(task);
+            if (!started && warm === undefined) {
+                startingWorkers -= 1;
+            }
+            const entry = task.lane;
+            if (entry !== undefined && !entry.closed && !entry.exited) {
+                entry.busy = false;
+                // Reclaim the worker that has been idle longest first.
+                workers.delete(entry);
+                workers.add(entry);
+                scheduleIdleEviction(entry);
+                broker?.recheck();
+            }
+            pumpQueue();
+        };
+        void pending.then(
+            (value) => {
+                releaseLane();
+                resolve(value);
+            },
+            (error: unknown) => {
+                releaseLane();
+                reject(error);
+            },
+        );
+    }
+
+    async function startWorkerAndDispatch(task: IQueuedTask, retiring?: Promise<boolean>) {
+        const {job} = task;
+        job.end('queueMs');
+        const {path: workerPath} = resolveWorkerScriptPath();
         let entry: IWarmPageOpsWorker | null = null;
         let slotReleased = false;
         let startupSettled = false;
@@ -722,7 +794,7 @@ function createPageOpsWorkerPool() {
             clearTaskDeadline(task);
             cleanupStartupCancel();
             releaseStartupSlot();
-            const proof = Promise.resolve(true);
+            const proof = retiring ?? Promise.resolve(true);
             task.onTerminationProof?.(proof);
             task.reject(reason);
             pumpQueue();
@@ -752,7 +824,20 @@ function createPageOpsWorkerPool() {
         }
 
         try {
+            if (retiring !== undefined) {
+                if (!(await retiring)) {
+                    throw markUnprovenNativeTermination(
+                        new Error('Warm PageOps worker termination could not be confirmed'),
+                        'WASM worker termination could not be confirmed',
+                    );
+                }
+                if (startupSettled) {
+                    return;
+                }
+            }
+            job.begin('compileReadyMs');
             const wasmModule = await loadPdfPageOpsWasmModule(task.wasmPath);
+            job.end('compileReadyMs');
             if (startupSettled || isTaskExpired(task)) {
                 if (!startupSettled) {
                     task.timedOut = true;
@@ -770,10 +855,24 @@ function createPageOpsWorkerPool() {
                 worker,
                 busy: true,
                 closed: false,
+                exited: false,
                 idleTimer: null,
                 terminationPromise: null,
+                memory: new DesktopWasmLaneMemory(task.laneBroker ?? null),
                 sessions: new Set(),
             };
+            task.lane = entry;
+            const lane = entry;
+            worker.once('exit', () => {
+                lane.exited = true;
+                lane.memory.release();
+                if (!lane.busy && !lane.closed) {
+                    lane.closed = true;
+                    clearIdleTimer(lane);
+                    workers.delete(lane);
+                    pumpQueue();
+                }
+            });
             startupSettled = true;
             cleanupStartupCancel();
             workers.add(entry);
@@ -787,6 +886,7 @@ function createPageOpsWorkerPool() {
                 return;
             }
             startupSettled = true;
+            job.markFailure('startup-error');
             clearTaskDeadline(task);
             cleanupStartupCancel();
             releaseStartupSlot();
@@ -801,15 +901,18 @@ function createPageOpsWorkerPool() {
     function dispatchToWorker(entry: IWarmPageOpsWorker, task: IQueuedTask) {
         entry.busy = true;
         clearIdleTimer(entry);
+        const {job} = task;
+        job.end('queueMs');
+        job.setIfUnset('compileReadyMs', 0);
         if (task.sessionKey !== undefined) {
             entry.sessions.add(task.sessionKey);
         }
         const requestId = ++nextRequestId;
-        const rollback = prepareAbortedWriteRollback(task.args);
+        const rollback = prepareAbortedWriteRollback(task.request);
         let settled = false;
-        let retiring = false;
-        let hasRetirementAbortError = false;
-        let retirementAbortError: unknown = null;
+        let retiringOrPublishing = false;
+        let canceledAfterReply = false;
+        let cancellationReason: unknown;
         let terminationProofPromise: Promise<boolean> | null = null;
 
         const cleanupWorkerListeners = () => {
@@ -832,15 +935,26 @@ function createPageOpsWorkerPool() {
             cleanupCancelAndDeadline();
         };
 
-        const recordRetirementCancel = (reason: unknown): Promise<boolean> => {
-            if (!hasRetirementAbortError) {
-                hasRetirementAbortError = true;
-                retirementAbortError = reason;
+        const recordReplyCancellation = (reason: unknown): Promise<boolean> => {
+            if (!canceledAfterReply) {
+                canceledAfterReply = true;
+                cancellationReason = reason;
             }
             return terminationProofPromise ?? Promise.resolve(true);
         };
 
-        const finishSuccess = (data: IProcessResult, retireWorker: boolean) => {
+        const assertPublicationCurrent = () => {
+            if (canceledAfterReply) {
+                throw cancellationReason;
+            }
+            task.signal?.throwIfAborted();
+            if (isTaskExpired(task)) {
+                throw createTaskTimeoutError(task);
+            }
+        };
+
+        const finishSuccess = (rawData: unknown, retireWorker: boolean) => {
+            const data = withoutDeferredPartial(rawData, rollback);
             if (settled) {
                 return;
             }
@@ -851,22 +965,23 @@ function createPageOpsWorkerPool() {
             if (retireWorker) {
                 // High-water retirement: detach worker message/error/exit listeners, but keep
                 // cancellation and deadline listeners active until worker exit is confirmed.
-                retiring = true;
+                retiringOrPublishing = true;
                 cleanupWorkerListeners();
                 if (task.signal?.aborted) {
-                    recordRetirementCancel(getAbortReason(task.signal));
+                    recordReplyCancellation(getAbortReason(task.signal));
                 } else if (isTaskExpired(task)) {
                     task.timedOut = true;
-                    recordRetirementCancel(createTaskTimeoutError(task));
+                    recordReplyCancellation(createTaskTimeoutError(task));
                 }
                 let retirementCancelled = false;
                 let finalRetirementCancelError: unknown = null;
-                const proof = destroyWorker(entry).then(async (terminated) => {
-                    cleanupCancelAndDeadline();
+                const exitProof = destroyWorker(entry);
+                job.releaseAfter(exitProof);
+                const proof = exitProof.then(async (terminated) => {
                     if (terminated) {
-                        if (hasRetirementAbortError) {
+                        if (canceledAfterReply) {
                             retirementCancelled = true;
-                            finalRetirementCancelError = retirementAbortError;
+                            finalRetirementCancelError = cancellationReason;
                         } else if (task.signal?.aborted) {
                             retirementCancelled = true;
                             finalRetirementCancelError = getAbortReason(task.signal);
@@ -887,6 +1002,7 @@ function createPageOpsWorkerPool() {
                 void proof.then(
                     async (terminated) => {
                         if (!terminated) {
+                            cleanupCancelAndDeadline();
                             task.reject(
                                 attachUnprovenTerminationMarker(
                                     new Error('evb-pdf-page-ops worker high-water retirement termination could not be confirmed'),
@@ -897,17 +1013,19 @@ function createPageOpsWorkerPool() {
                             return;
                         }
                         if (retirementCancelled) {
+                            cleanupCancelAndDeadline();
                             task.reject(finalRetirementCancelError);
                             pumpQueue();
                             return;
                         }
                         try {
-                            const checked = applyStdoutLimit(data, task.maxStdoutBytes, task.rejectOnStdoutTruncation, task.commandLabel);
-                            await commitDeferredStagedOutput(rollback);
-                            task.resolve(checked);
+                            await commitDeferredStagedOutput(rollback, assertPublicationCurrent);
+                            task.resolve(data);
                         } catch (error) {
                             await cleanupStagedPartials(rollback);
                             task.reject(error);
+                        } finally {
+                            cleanupCancelAndDeadline();
                         }
                         pumpQueue();
                     },
@@ -926,27 +1044,18 @@ function createPageOpsWorkerPool() {
                 );
                 return;
             }
-            cleanup();
-            entry.busy = false;
             const releaseWarmWorker = () => {
-                if (queue.length > 0) {
-                    pumpQueue();
-                }
-                if (!entry.busy && !entry.closed) {
-                    scheduleIdleEviction(entry);
-                }
+                job.begin('releaseMs');
+                cleanupCancelAndDeadline();
+                job.end('releaseMs');
             };
+            cleanupWorkerListeners();
             if (rollback.deferredCommit !== undefined) {
+                retiringOrPublishing = true;
                 void (async () => {
                     try {
-                        if (task.signal?.aborted) {
-                            await cleanupStagedPartials(rollback);
-                            task.reject(getAbortReason(task.signal));
-                            return;
-                        }
-                        const checked = applyStdoutLimit(data, task.maxStdoutBytes, task.rejectOnStdoutTruncation, task.commandLabel);
-                        await commitDeferredStagedOutput(rollback);
-                        task.resolve(checked);
+                        await commitDeferredStagedOutput(rollback, assertPublicationCurrent);
+                        task.resolve(data);
                     } catch (error) {
                         await cleanupStagedPartials(rollback);
                         task.reject(error);
@@ -956,12 +1065,7 @@ function createPageOpsWorkerPool() {
                 })();
                 return;
             }
-            try {
-                const checked = applyStdoutLimit(data, task.maxStdoutBytes, task.rejectOnStdoutTruncation, task.commandLabel);
-                task.resolve(checked);
-            } catch (error) {
-                task.reject(error);
-            }
+            task.resolve(data);
             releaseWarmWorker();
         };
 
@@ -975,7 +1079,9 @@ function createPageOpsWorkerPool() {
                 // Keep termination and rollback under this main-thread owner:
                 // wait for the worker to actually stop writing before rolling
                 // back any in-place append or staging sibling and rejecting.
-                const proof = destroyWorker(entry).then(async (terminated) => {
+                const exitProof = destroyWorker(entry);
+                job.releaseAfter(exitProof);
+                const proof = exitProof.then(async (terminated) => {
                     if (terminated && rollbackOnTerminate) {
                         await rollbackAbortedWrite(rollback);
                     }
@@ -1003,38 +1109,64 @@ function createPageOpsWorkerPool() {
                 );
                 return proof;
             }
-            entry.busy = false;
-            scheduleIdleEviction(entry);
+            job.begin('releaseMs');
+            job.end('releaseMs');
             task.reject(error);
-            pumpQueue();
             return Promise.resolve(true);
         };
 
         const cancelDispatched = (reason: unknown) => {
-            if (retiring) {
-                return recordRetirementCancel(reason);
+            if (retiringOrPublishing) {
+                return recordReplyCancellation(reason);
             }
             return finishError(reason, true);
         };
 
-        const onMessage = (reply: IWorkerReply) => {
+        const onMessage = (reply: TWorkerReply) => {
             if (!reply || typeof reply !== 'object' || reply.id !== requestId) {
                 return;
             }
+            if (reply.kind !== task.request.kind) {
+                void finishError(new Error(`evb-pdf-page-ops worker answered ${String(reply.kind)} for ${task.request.kind}`), true);
+                return;
+            }
+            const memory = readWasmLinearMemorySample(reply, 'page-ops');
+            const overBudget =
+                memory !== null &&
+                (task.accountMemory?.(
+                    entry,
+                    Math.max(
+                        DESKTOP_WASM_WORKER_MEMORY_FLOOR_BYTES,
+                        memory.retainedLinearBytes,
+                        reply.retireWorker ? memory.peakLinearBytes : 0,
+                    ),
+                ) ??
+                    false);
+            const limit = reply.retirementLimitBytes;
             const shouldRetire =
-                typeof reply.linearMemoryBytes === 'number' && reply.linearMemoryBytes > PAGE_OPS_HIGH_WATER_LINEAR_MEMORY_BYTES;
-            if (reply.ok && reply.data) {
+                overBudget ||
+                reply.retireWorker === true ||
+                memory === null ||
+                typeof limit !== 'number' ||
+                !Number.isSafeInteger(limit) ||
+                limit <= 0 ||
+                memory.retainedLinearBytes > limit;
+            job.merge(reply.telemetry);
+            if (reply.ok) {
                 finishSuccess(reply.data, shouldRetire);
             } else {
+                job.markFailure(job.didTrap ? 'trap' : 'native-error');
                 void finishError(decodeWorkerError(reply), shouldRetire, false);
             }
         };
 
         const onError = (error: Error) => {
+            job.markFailure('worker-exit');
             void finishError(error, true);
         };
 
         const onExit = (code: number) => {
+            job.markFailure('worker-exit');
             void finishError(new Error(`evb-pdf-page-ops worker exited unexpectedly with code ${code}`), true);
         };
 
@@ -1062,21 +1194,34 @@ function createPageOpsWorkerPool() {
             task.signal.addEventListener('abort', onAbort, {once: true});
         }
 
-        const workerArgs = rollback.deferredCommit === undefined ? task.args : [...task.args, '--keep-partials'];
+        // The worker gets its own copy of the password, transferred so no clone stays behind; it zeros it when done.
+        const passwordCopy = task.passwordBytes === undefined ? undefined : new Uint8Array(task.passwordBytes);
+        const workerRequest = toWorkerRequest(task, rollback);
         try {
-            entry.worker.postMessage({
-                id: requestId,
-                args: workerArgs,
-                ...(rollback.stagedOutputPath === undefined ? {} : {stagedOutputPath: rollback.stagedOutputPath}),
-                ...(rollback.stagedOutputPaths === undefined ? {} : {stagedOutputPaths: rollback.stagedOutputPaths}),
-            });
+            entry.worker.postMessage(
+                {
+                    id: requestId,
+                    request: passwordCopy === undefined ? workerRequest : {...workerRequest, passwordBytes: passwordCopy},
+                    host: toHostOptions(task, rollback),
+                },
+                passwordCopy === undefined ? [] : [passwordCopy.buffer],
+            );
         } catch (error) {
+            passwordCopy?.fill(0);
             void finishError(error, true);
         }
     }
 
-    async function runInlineFallback(wasmPath: string, args: string[], options: IRunDesktopPageOpsWasmOptions): Promise<IProcessResult> {
+    async function runInlineFallback(
+        wasmPath: string,
+        request: TDesktopPageOpsRequest,
+        passwordBytes: Uint8Array | undefined,
+        options: IRunDesktopPageOpsWasmOptions,
+        job: WasmJob,
+    ): Promise<unknown> {
         options.signal?.throwIfAborted();
+        job.end('queueMs');
+        job.begin('compileReadyMs');
         let runnerPromise = inlineRunners.get(wasmPath);
         if (!runnerPromise) {
             runnerPromise = loadPdfPageOpsWasmModule(wasmPath)
@@ -1090,20 +1235,36 @@ function createPageOpsWorkerPool() {
             inlineRunners.set(wasmPath, runnerPromise);
         }
         const runner = await runnerPromise;
+        job.end('compileReadyMs');
         options.signal?.throwIfAborted();
-        const result = executeDesktopPageOpsCommand(runner, args);
-        options.signal?.throwIfAborted();
-        return applyStdoutLimit(result, options.maxStdoutBytes, options.rejectOnStdoutTruncation, options.commandLabel);
+        const passwordCopy = passwordBytes === undefined ? undefined : new Uint8Array(passwordBytes);
+        runner.attachRequestTelemetry?.(job);
+        job.begin('executeMs');
+        try {
+            const result = executeDesktopPageOpsRequest(
+                runner,
+                request.kind === 'decrypt' && passwordCopy !== undefined ? {...request, passwordBytes: passwordCopy} : request,
+                options.maxResponseBytes === undefined ? {} : {maxResponseBytes: options.maxResponseBytes},
+            );
+            options.signal?.throwIfAborted();
+            return result;
+        } finally {
+            job.end('executeMs');
+            runner.attachRequestTelemetry?.(null);
+            passwordCopy?.fill(0);
+        }
     }
 
     async function runWithBrokerAdmission(
-        args: readonly string[],
+        request: TDesktopPageOpsRequest,
         options: IRunDesktopPageOpsWasmOptions,
         effectiveTimeoutMs: number,
         deadlineMs: number | null,
-        execute: (effectiveTerminationProof: TTerminationProofSink | undefined) => Promise<IProcessResult>,
-    ): Promise<IProcessResult> {
-        const requiredResources = resolvePageOpsWasmResources(args);
+        job: WasmJob,
+        execute: (effectiveTerminationProof: TTerminationProofSink | undefined, context?: IJobBrokerRunContext) => Promise<unknown>,
+        resumeParked?: IJobBrokerParkedMemory,
+    ): Promise<unknown> {
+        const requiredResources = resolvePageOpsWasmResources(request);
         const configuredBroker = getConfiguredMainJobBroker();
         const heldLease = getActiveJobBrokerLease(options.brokerRun, configuredBroker ?? undefined);
         const callerTerminationProof =
@@ -1111,16 +1272,12 @@ function createPageOpsWorkerPool() {
                 ? options.onTerminationProof
                 : mergeTerminationProofSinks(options.brokerRun?.onTerminationProof, options.onTerminationProof);
         if (heldLease !== undefined) {
-            if (
-                (args[0] === 'render-scan-cleanup-raster' || args[0] === 'extract-mrc-decoded') &&
-                !isCloseSessionCommandArgs(args) &&
-                heldLease.resources.estimatedResidentBytes < requiredResources.estimatedResidentBytes
-            ) {
+            if (isPixelSizedRequest(request) && heldLease.resources.estimatedResidentBytes < requiredResources.estimatedResidentBytes) {
                 throw new RangeError(
-                    `Enclosing JobBroker lease resident budget (${heldLease.resources.estimatedResidentBytes} bytes) is insufficient for ${args[0]} (requires ${requiredResources.estimatedResidentBytes} bytes)`,
+                    `Enclosing JobBroker lease resident budget (${heldLease.resources.estimatedResidentBytes} bytes) is insufficient for ${request.kind} (requires ${requiredResources.estimatedResidentBytes} bytes)`,
                 );
             }
-            return execute(callerTerminationProof);
+            return execute(callerTerminationProof, options.brokerRun);
         }
         if (configuredBroker === null) {
             return execute(callerTerminationProof);
@@ -1164,6 +1321,7 @@ function createPageOpsWorkerPool() {
         if (deadlineMs !== null) {
             const waitMs = Math.max(0, deadlineMs - Date.now());
             admissionTimer = setTimeout(() => {
+                job.markFailure('timeout');
                 void cancelDuringAdmission(
                     new Error(`${options.commandLabel ?? 'evb-pdf-page-ops'} timed out after ${effectiveTimeoutMs}ms`),
                 );
@@ -1179,12 +1337,13 @@ function createPageOpsWorkerPool() {
                     admissionClass: 'leaf',
                     resources: requiredResources,
                     signal: admissionController.signal,
+                    ...(resumeParked === undefined ? {} : {resumeParked}),
                 },
-                ({onTerminationProof}) => {
+                (context) => {
                     admitted = true;
                     admissionSettled = true;
                     cleanupAdmission();
-                    return execute(mergeTerminationProofSinks(onTerminationProof, callerTerminationProof));
+                    return execute(mergeTerminationProofSinks(context.onTerminationProof, callerTerminationProof), context);
                 },
             );
         } catch (error) {
@@ -1204,230 +1363,232 @@ function createPageOpsWorkerPool() {
         }
     }
 
-    function run(wasmPath: string, args: string[], options: IRunDesktopPageOpsWasmOptions = {}): Promise<IProcessResult> {
+    function run(wasmPath: string, request: TDesktopPageOpsRequest, options: IRunDesktopPageOpsWasmOptions = {}): Promise<unknown> {
+        const job = new WasmJob('page-ops', 'desktop');
+        job.begin('queueMs');
+        const pending = runJob(wasmPath, request, options, job);
+        void pending.then(
+            () => job.finish('ok'),
+            (error: unknown) => job.finish(job.failureOutcome(isAbortError(error) ? 'canceled' : 'startup-error')),
+        );
+        return pending;
+    }
+
+    function runJob(
+        wasmPath: string,
+        request: TDesktopPageOpsRequest,
+        options: IRunDesktopPageOpsWasmOptions,
+        job: WasmJob,
+    ): Promise<unknown> {
         if (options.signal?.aborted) {
             return Promise.reject(getAbortReason(options.signal));
         }
-        let argsSnapshot: string[];
+        if (isCommandCancelGroupCanceled(options.cancelGroup)) {
+            return Promise.reject(createAbortError('Operation canceled'));
+        }
+        // The password stays the caller's; only the posted request carries a copy of it.
+        const passwordBytes = request.kind === 'decrypt' ? request.passwordBytes : undefined;
+        let requestSnapshot: TDesktopPageOpsRequest;
         try {
-            argsSnapshot = normalizeBoundedRequestArgs(args);
+            requestSnapshot = structuredClone(
+                request.kind === 'decrypt' ? {kind: request.kind, inputPath: request.inputPath, outputPath: request.outputPath} : request,
+            );
         } catch (error) {
             return Promise.reject(error);
         }
-        const workerPath = resolveWorkerScriptPath();
-        const {sessionKey, closeSessionKey} = parseWorkerSessionArgs(argsSnapshot);
-        if (existsSync(workerPath) && closeSessionKey !== undefined) {
+        const {sessionKey, closeSessionKey} = getWorkerSessionKeys(requestSnapshot);
+        const broker = resolveDesktopWasmLaneBroker(options.brokerRun);
+        if (closeSessionKey !== undefined && resolveWorkerScriptPath().exists) {
             const hasHolders = [...workers].some(
-                (entry) => !entry.closed && entry.wasmPath === wasmPath && entry.sessions.has(closeSessionKey),
+                (entry) =>
+                    entry.memory.broker === broker && !entry.closed && entry.wasmPath === wasmPath && entry.sessions.has(closeSessionKey),
             );
             if (!hasHolders) {
-                return Promise.resolve({
-                    stdout: '{}',
-                    stderr: '',
-                    exitCode: 0,
-                });
+                return Promise.resolve({closed: true});
             }
         }
         const effectiveTimeoutMs = options.timeoutMs === undefined ? DEFAULT_PAGE_OPS_TIMEOUT_MS : options.timeoutMs;
         const deadlineMs = effectiveTimeoutMs > 0 ? Date.now() + effectiveTimeoutMs : null;
-        return runWithBrokerAdmission(argsSnapshot, options, effectiveTimeoutMs, deadlineMs, (effectiveTerminationProof) => {
+        if (options.signal?.aborted) {
+            return Promise.reject(getAbortReason(options.signal));
+        }
+        if (deadlineMs !== null && Date.now() >= deadlineMs) {
+            job.markFailure('timeout');
+            return Promise.reject(new Error(`${options.commandLabel ?? 'evb-pdf-page-ops'} timed out after ${effectiveTimeoutMs}ms`));
+        }
+        // Unbuilt Vitest unit runs execute the exact same WASM module inline when
+        // dist-electron/pdf-page-ops-worker.js has not been bundled yet.
+        const workerScript = resolveWorkerScriptPath();
+        if (!workerScript.exists) {
+            if (__dirname.includes('app.asar')) {
+                return Promise.reject(new Error(`evb-pdf-page-ops worker is missing: ${workerScript.path}`));
+            }
+            return runWithBrokerAdmission(requestSnapshot, options, effectiveTimeoutMs, deadlineMs, job, () =>
+                runInlineFallback(wasmPath, requestSnapshot, passwordBytes, options, job),
+            );
+        }
+        const enqueueTask = (targetWorker?: IWarmPageOpsWorker) => {
             if (options.signal?.aborted) {
                 return Promise.reject(getAbortReason(options.signal));
             }
             if (deadlineMs !== null && Date.now() >= deadlineMs) {
+                job.markFailure('timeout');
                 return Promise.reject(new Error(`${options.commandLabel ?? 'evb-pdf-page-ops'} timed out after ${effectiveTimeoutMs}ms`));
             }
-            // Unbuilt Vitest unit runs execute the exact same WASM module inline when
-            // dist-electron/pdf-page-ops-worker.js has not been bundled yet.
-            if (!existsSync(workerPath)) {
-                if (__dirname.includes('app.asar')) {
-                    return Promise.reject(new Error(`evb-pdf-page-ops worker is missing: ${workerPath}`));
-                }
-                return runInlineFallback(wasmPath, argsSnapshot, options);
-            }
-            const enqueueTask = (targetWorker?: IWarmPageOpsWorker) => {
-                if (options.signal?.aborted) {
-                    return Promise.reject(getAbortReason(options.signal));
-                }
-                if (deadlineMs !== null && Date.now() >= deadlineMs) {
-                    return Promise.reject(
-                        new Error(`${options.commandLabel ?? 'evb-pdf-page-ops'} timed out after ${effectiveTimeoutMs}ms`),
-                    );
-                }
-                return new Promise<IProcessResult>((resolve, reject) => {
-                    const task: IQueuedTask = {
-                        wasmPath,
-                        args: [...argsSnapshot],
-                        sessionKey,
-                        closeSessionKey,
-                        ...(targetWorker === undefined ? {} : {targetWorker}),
-                        signal: options.signal,
-                        deadlineMs,
-                        effectiveTimeoutMs,
-                        deadlineTimer: null,
-                        timedOut: false,
-                        cancelActive: null,
-                        cancelGroup: options.cancelGroup,
-                        commandLabel: options.commandLabel,
-                        maxStdoutBytes: options.maxStdoutBytes,
-                        rejectOnStdoutTruncation: options.rejectOnStdoutTruncation,
-                        onTerminationProof: effectiveTerminationProof,
-                        resolve,
-                        reject,
-                    };
-                    const removeFromQueue = (reason: unknown): Promise<boolean> => {
-                        const index = queue.indexOf(task);
-                        if (index >= 0) {
-                            queue.splice(index, 1);
-                            clearTaskDeadline(task);
-                            task.cancelActive = null;
-                            if (task.onAbort) {
-                                task.signal?.removeEventListener('abort', task.onAbort);
-                            }
-                            if (task.onCancelGroup) {
-                                unregisterCancel(task.cancelGroup, task.onCancelGroup);
-                            }
-                            const proof = Promise.resolve(true);
-                            task.onTerminationProof?.(proof);
-                            reject(reason);
-                            return proof;
+            return new Promise<unknown>((resolve, rejectJob) => {
+                const reject = (reason: unknown) => {
+                    if (task.timedOut) {
+                        job.markFailure('timeout');
+                    }
+                    rejectJob(reason);
+                };
+                const task: IQueuedTask = {
+                    wasmPath,
+                    request: requestSnapshot,
+                    passwordBytes,
+                    sessionKey,
+                    closeSessionKey,
+                    ...(targetWorker === undefined ? {} : {targetWorker}),
+                    signal: options.signal,
+                    deadlineMs,
+                    effectiveTimeoutMs,
+                    deadlineTimer: null,
+                    timedOut: false,
+                    cancelActive: null,
+                    cancelGroup: options.cancelGroup,
+                    commandLabel: options.commandLabel,
+                    maxResponseBytes: options.maxResponseBytes,
+                    brokerRun: options.brokerRun,
+                    onTerminationProof: options.onTerminationProof,
+                    resolve,
+                    reject,
+                    job,
+                };
+                const removeFromQueue = (reason: unknown): Promise<boolean> => {
+                    const index = queue.indexOf(task);
+                    if (index >= 0) {
+                        queue.splice(index, 1);
+                        clearTaskDeadline(task);
+                        task.cancelActive = null;
+                        if (task.onAbort) {
+                            task.signal?.removeEventListener('abort', task.onAbort);
                         }
-                        return Promise.resolve(true);
-                    };
-                    task.cancelActive = removeFromQueue;
-                    if (deadlineMs !== null) {
-                        const remainingMs = Math.max(1, deadlineMs - Date.now());
-                        task.deadlineTimer = setTimeout(() => {
-                            task.timedOut = true;
-                            task.deadlineTimer = null;
-                            void task.cancelActive?.(createTaskTimeoutError(task));
-                        }, remainingMs);
-                        task.deadlineTimer.unref();
+                        if (task.onCancelGroup) {
+                            unregisterCancel(task.cancelGroup, task.onCancelGroup);
+                        }
+                        const proof = Promise.resolve(true);
+                        task.onTerminationProof?.(proof);
+                        reject(reason);
+                        return proof;
                     }
-                    if (options.signal) {
-                        task.onAbort = () => {
-                            void removeFromQueue(getAbortReason(options.signal!));
-                        };
-                        options.signal.addEventListener('abort', task.onAbort, {once: true});
-                    }
-                    if (options.cancelGroup) {
-                        task.onCancelGroup = () => removeFromQueue(createAbortError('Operation canceled'));
-                        registerCancel(options.cancelGroup, task.onCancelGroup);
-                    }
-                    queue.push(task);
-                    pumpQueue();
-                });
-            };
-
-            if (closeSessionKey !== undefined) {
-                const holders = [...workers].filter(
-                    (entry) => !entry.closed && entry.wasmPath === wasmPath && entry.sessions.has(closeSessionKey),
-                );
-                if (holders.length === 0) {
-                    return Promise.resolve({
-                        stdout: '{}',
-                        stderr: '',
-                        exitCode: 0,
-                    });
+                    return Promise.resolve(true);
+                };
+                task.cancelActive = removeFromQueue;
+                if (deadlineMs !== null) {
+                    const remainingMs = Math.max(1, deadlineMs - Date.now());
+                    task.deadlineTimer = setTimeout(() => {
+                        task.timedOut = true;
+                        task.deadlineTimer = null;
+                        void task.cancelActive?.(createTaskTimeoutError(task));
+                    }, remainingMs);
+                    task.deadlineTimer.unref();
                 }
-                // Close holders sequentially under the single-worker lease so every holder settles
-                // before the lease releases even if an earlier holder fails. Stop advancing on
-                // signal abort, group cancellation, or deadline expiration.
-                return (async () => {
-                    let firstError: unknown;
-                    let hasError = false;
-                    let canceledByGroup = false;
-                    const markGroupCanceled = () => {
-                        canceledByGroup = true;
-                        return Promise.resolve(true);
+                if (options.signal) {
+                    task.onAbort = () => {
+                        void removeFromQueue(getAbortReason(options.signal!));
                     };
-                    registerCancel(options.cancelGroup, markGroupCanceled);
-                    try {
-                        for (const holder of holders) {
-                            if (holder.closed || !workers.has(holder) || !holder.sessions.has(closeSessionKey)) {
-                                continue;
+                    options.signal.addEventListener('abort', task.onAbort, {once: true});
+                }
+                if (options.cancelGroup) {
+                    task.onCancelGroup = () => removeFromQueue(createAbortError('Operation canceled'));
+                    registerCancel(options.cancelGroup, task.onCancelGroup);
+                }
+                queue.push(task);
+                pumpQueue();
+            });
+        };
+
+        if (closeSessionKey !== undefined) {
+            const holders = [...workers].filter(
+                (entry) =>
+                    entry.memory.broker === broker && !entry.closed && entry.wasmPath === wasmPath && entry.sessions.has(closeSessionKey),
+            );
+            if (holders.length === 0) {
+                return Promise.resolve({closed: true});
+            }
+            // Close holders sequentially under the single-worker lease so every holder settles
+            // before the lease releases even if an earlier holder fails. Stop advancing on
+            // signal abort, group cancellation, or deadline expiration.
+            return (async () => {
+                let firstError: unknown;
+                let hasError = false;
+                let canceledByGroup = false;
+                const markGroupCanceled = () => {
+                    canceledByGroup = true;
+                    return Promise.resolve(true);
+                };
+                registerCancel(options.cancelGroup, markGroupCanceled);
+                try {
+                    for (const holder of holders) {
+                        if (holder.closed || !workers.has(holder) || !holder.sessions.has(closeSessionKey)) {
+                            continue;
+                        }
+                        if (options.signal?.aborted) {
+                            if (!hasError) {
+                                hasError = true;
+                                firstError = getAbortReason(options.signal);
                             }
-                            if (options.signal?.aborted) {
-                                if (!hasError) {
-                                    hasError = true;
-                                    firstError = getAbortReason(options.signal);
-                                }
-                                break;
+                            break;
+                        }
+                        if (canceledByGroup) {
+                            if (!hasError) {
+                                hasError = true;
+                                firstError = createAbortError('Operation canceled');
                             }
-                            if (canceledByGroup) {
-                                if (!hasError) {
-                                    hasError = true;
-                                    firstError = createAbortError('Operation canceled');
-                                }
-                                break;
+                            break;
+                        }
+                        if (deadlineMs !== null && Date.now() >= deadlineMs) {
+                            job.markFailure('timeout');
+                            const timeoutError = new Error(
+                                `${options.commandLabel ?? 'evb-pdf-page-ops'} timed out after ${effectiveTimeoutMs}ms`,
+                            );
+                            if (!hasError) {
+                                hasError = true;
+                                firstError = timeoutError;
                             }
-                            if (deadlineMs !== null && Date.now() >= deadlineMs) {
-                                const timeoutError = new Error(
-                                    `${options.commandLabel ?? 'evb-pdf-page-ops'} timed out after ${effectiveTimeoutMs}ms`,
-                                );
-                                if (!hasError) {
-                                    hasError = true;
-                                    firstError = timeoutError;
-                                }
-                                break;
-                            }
-                            try {
-                                await enqueueTask(holder);
-                            } catch (error) {
-                                if (!hasError) {
-                                    hasError = true;
-                                    firstError = error;
+                            break;
+                        }
+                        try {
+                            await enqueueTask(holder);
+                        } catch (error) {
+                            if (!hasError) {
+                                hasError = true;
+                                firstError = error;
+                            } else {
+                                const unproven = getUnprovenNativeTerminationDetail(error);
+                                if (unproven !== undefined) {
+                                    firstError = attachUnprovenTerminationMarker(firstError, unproven);
                                 }
                             }
                         }
-                    } finally {
-                        unregisterCancel(options.cancelGroup, markGroupCanceled);
                     }
-                    if (hasError) {
-                        throw firstError;
-                    }
-                    return {
-                        stdout: '{}',
-                        stderr: '',
-                        exitCode: 0,
-                    };
-                })();
-            }
-            return enqueueTask();
-        });
-    }
-
-    function cancelGroup(cancelGroup: string) {
-        const handlers = activeCancelHandlers.get(cancelGroup);
-        if (!handlers || handlers.size === 0) {
-            return false;
+                } finally {
+                    unregisterCancel(options.cancelGroup, markGroupCanceled);
+                }
+                if (hasError) {
+                    throw firstError;
+                }
+                return {closed: true};
+            })();
         }
-        for (const handler of [...handlers]) {
-            void handler();
-        }
-        return true;
-    }
-
-    async function cancelGroupAndWait(cancelGroup: string): Promise<boolean | null> {
-        const handlers = activeCancelHandlers.get(cancelGroup);
-        const existingProofs = pendingGroupProofs.get(cancelGroup);
-        if ((!handlers || handlers.size === 0) && (!existingProofs || existingProofs.size === 0)) {
-            return null;
-        }
-        const proofs: Array<Promise<boolean>> = [];
-        if (existingProofs) {
-            proofs.push(...existingProofs);
-        }
-        if (handlers) {
-            for (const handler of [...handlers]) {
-                proofs.push(handler());
-            }
-        }
-        const results = await Promise.all(proofs);
-        return results.every(Boolean);
+        return enqueueTask();
     }
 
     function shutdown() {
+        for (const unregister of unregisterReclaimers.values()) {
+            unregister();
+        }
+        unregisterReclaimers.clear();
         const shutdownError = new Error('PDF page-ops worker pool shut down');
         for (const cancelAdmission of [...activeAdmissionCancels]) {
             void cancelAdmission(shutdownError);
@@ -1457,16 +1618,52 @@ function createPageOpsWorkerPool() {
 
     return {
         run,
-        cancelGroup,
-        cancelGroupAndWait,
         shutdown,
     };
 }
 
 const pageOpsWorkerPool = createPageOpsWorkerPool();
 
-export function runDesktopPageOpsWasm(wasmPath: string, args: string[], options: IRunDesktopPageOpsWasmOptions = {}) {
-    return pageOpsWorkerPool.run(wasmPath, args, options);
+/**
+ * Runs one typed Desktop PageOps request in a pooled worker and resolves its
+ * decoded result after every check and the deferred commit.
+ */
+export function runDesktopPageOpsWasm<K extends TDesktopPageOpsKind>(
+    wasmPath: string,
+    request: TDesktopPageOpsRequest<K>,
+    options?: IRunDesktopPageOpsWasmOptions,
+): Promise<IDesktopPageOpsReplyMap[K]>;
+/** @deprecated PW-09b deletes the retired argv form; pass a typed request. */
+export function runDesktopPageOpsWasm(
+    wasmPath: string,
+    args: string[],
+    options?: IRunLegacyDesktopPageOpsWasmOptions,
+): Promise<IProcessResult>;
+export function runDesktopPageOpsWasm(
+    wasmPath: string,
+    request: TDesktopPageOpsRequest | string[],
+    options: IRunLegacyDesktopPageOpsWasmOptions & IRunDesktopPageOpsWasmOptions = {},
+): Promise<unknown> {
+    if (!isLegacyArgv(request)) {
+        return pageOpsWorkerPool.run(wasmPath, request, options);
+    }
+    return runLegacyDesktopPageOpsArgv(wasmPath, request, options);
+}
+
+/** PW-09b: the retired argv bridge for Scan Cleanup and diagnostics. */
+async function runLegacyDesktopPageOpsArgv(
+    wasmPath: string,
+    args: readonly string[],
+    {maxStdoutBytes, rejectOnStdoutTruncation, ...options}: IRunLegacyDesktopPageOpsWasmOptions,
+): Promise<IProcessResult> {
+    const invocation = decodeLegacyPageOpsArgv(args);
+    const data = (await pageOpsWorkerPool.run(wasmPath, invocation.request, options)) as IDesktopPageOpsReplyMap[TDesktopPageOpsKind];
+    return applyLegacyStdoutLimit(
+        {stdout: encodeLegacyPageOpsStdout(invocation, data), stderr: '', exitCode: 0},
+        maxStdoutBytes,
+        rejectOnStdoutTruncation,
+        options.commandLabel,
+    );
 }
 
 /**
@@ -1477,7 +1674,7 @@ export function runDesktopPageOpsWasm(wasmPath: string, args: string[], options:
  * failures, including a missing built worker.
  */
 export async function probeDesktopPageOpsRasterCapabilities(wasmPath: string, identity: string): Promise<boolean> {
-    const workerPath = resolveWorkerScriptPath();
+    const {path: workerPath} = resolveWorkerScriptPath();
     const wasmModule = await loadPdfPageOpsWasmModule(wasmPath, identity);
     return runResultWorkerTask<boolean>({
         workerPath,
@@ -1492,14 +1689,6 @@ export async function probeDesktopPageOpsRasterCapabilities(wasmPath: string, id
         createWorkerExitError: (code) => new Error(`evb-pdf-page-ops worker exited unexpectedly with code ${code}`),
         decodeResult: (data) => (typeof data === 'boolean' ? data : null),
     });
-}
-
-export function cancelDesktopPageOpsWasmGroup(cancelGroup: string) {
-    return pageOpsWorkerPool.cancelGroup(cancelGroup);
-}
-
-export function cancelDesktopPageOpsWasmGroupAndWait(cancelGroup: string): Promise<boolean | null> {
-    return pageOpsWorkerPool.cancelGroupAndWait(cancelGroup);
 }
 
 export function shutdownPdfPageOpsWorkers() {

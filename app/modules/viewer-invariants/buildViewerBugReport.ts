@@ -1,12 +1,11 @@
+import {VIEWER_BUG_REPORT_SCHEMA_VERSION} from '@contracts/diagnostics/viewerBugReport';
 import type {IWorkspaceCheckpointTab} from '@contracts/workspaceCheckpoint';
 import {checkViewerInvariants} from '@app/modules/viewer-invariants/checkViewerInvariants';
 import {readViewerSurface} from '@app/modules/viewer-invariants/readViewerSurface';
 import {readViewerUserActions} from '@app/modules/viewer-invariants/viewerActionLog';
 import type {IViewerInvariantReport} from '@app/modules/viewer-invariants/viewerInvariantTypes';
 
-const BUG_REPORT_SCHEMA_VERSION = 2;
 const ZOOM_DISPLAY_SELECTOR = '#editor-global-toolbar-host .zoom-controls-display-value';
-const SOURCE_PATH_SELECTOR = '.status-bar-path';
 
 /**
  * The checkpoint fields that describe a session rather than its content. Tab
@@ -26,23 +25,18 @@ interface IViewerBugReportCheckpointShape {
     version: 1;
 }
 
+/**
+ * The v2 report the renderer serializes. The main process never writes this
+ * text: it rebuilds `report.json` from a typed projection
+ * (`@contracts/diagnostics/viewerBugReport`) that keeps enums, booleans and
+ * bounded numbers, adds the build identity, and drops every string.
+ */
 export interface IViewerBugReport {
     appVersion: string;
     capturedAt: string;
     checkpointShape: IViewerBugReportCheckpointShape;
     devicePixelRatio: number;
-    /** Filled in by the main process, which owns the build identity. */
-    build?: {
-        dirty: boolean;
-        gitSha: string | null;
-    };
     document: {
-        /**
-         * Filled in by the main process: the first 16 hex of the sha256 of the
-         * source file's bytes, which matches the corpus manifest's prefix and
-         * carries no content. `unavailable` when the source is not a file.
-         */
-        sourceHash?: string;
         pageCount: number | null;
     };
     invariantReport: IViewerInvariantReport;
@@ -74,15 +68,6 @@ function readRenderedZoom(root: Document) {
         return null;
     }
     return text.includes('%') ? Number((parsed / 100).toFixed(4)) : parsed;
-}
-
-/**
- * The path the status bar shows for the open document. It never enters the
- * report: the caller hands it to the main process, which turns it into a
- * content hash of the file's bytes and discards it.
- */
-export function readDocumentSourcePath(root: Document = document) {
-    return root.querySelector(SOURCE_PATH_SELECTOR)?.textContent?.trim() ?? '';
 }
 
 function readCheckpointShape(root: Document): IViewerBugReportCheckpointShape {
@@ -119,7 +104,7 @@ export function buildViewerBugReport(appVersion: string, root: Document = docume
         document: {pageCount: surface?.toolbarTotalPages ?? null},
         invariantReport: checkViewerInvariants({remember: false}),
         recentActions: readViewerUserActions(),
-        schemaVersion: BUG_REPORT_SCHEMA_VERSION,
+        schemaVersion: VIEWER_BUG_REPORT_SCHEMA_VERSION,
         toolbar: {
             continuousScroll: surface?.continuousScroll ?? null,
             currentPage: surface?.toolbarPageNumber ?? null,

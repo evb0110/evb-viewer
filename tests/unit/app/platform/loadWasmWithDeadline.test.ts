@@ -1,3 +1,4 @@
+import {readFile} from 'node:fs/promises';
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import {createHash} from 'node:crypto';
 import {
@@ -7,12 +8,20 @@ import {
     postPrecompiledWasmModules,
     PRECOMPILED_WASM_MODULE_MESSAGE_TYPE,
     readLoadedWasmDigest,
+    readWasmModuleDigest,
+    retainSpeculativeWasmModule,
+    compileWasmWithDeadline,
     wasmMemoryHighWaterBytes,
 } from '@app/platform/browser/loadWasmWithDeadline';
+import {createWasmIdentityObserver} from '@app/platform/browser/wasmEngineIdentity';
+import {settleBrowserWorkerResult} from '@app/platform/browser-api/settleBrowserWorkerResult';
 import {FILE_REQUEST_HEADER} from '@contracts/browserPageOpsWasm.generated';
 import {WASM_REQUEST_ALLOCATION_ABI_VERSION} from '@contracts/getCheckedWasmMemoryView';
 
 const WASM_HEADER = Uint8Array.of(0, 97, 115, 109);
+const EMPTY_WASM = Uint8Array.of(...WASM_HEADER, 1, 0, 0, 0);
+const WASM_WITH_CUSTOM_SECTION = Uint8Array.of(...EMPTY_WASM, 0, 2, 1, 97);
+const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 
 function controlledBody() {
     let controller!: ReadableStreamDefaultController<Uint8Array>;
@@ -58,6 +67,43 @@ describe('loadWasmWithDeadline', () => {
     afterEach(() => {
         vi.useRealTimers();
         vi.unstubAllGlobals();
+    });
+
+    it('hands off a speculative module once with its digest through a real structured clone', async () => {
+        const path = 'https://viewer.test/wasm/warm.wasm?revision=1';
+        const bytes = Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0);
+        const module = await WebAssembly.compile(bytes);
+        const digest = createHash('sha256').update(bytes).digest('hex');
+        const drop = vi.fn();
+        expect(retainSpeculativeWasmModule(path, {module, digest}, Date.now() + 10_000, drop)).toBeTypeOf('function');
+        const worker = {postMessage: vi.fn((data: unknown) => structuredClone(data))};
+        postPrecompiledWasmModules(worker as unknown as Worker, [path]);
+        postPrecompiledWasmModules(worker as unknown as Worker, [path]);
+        expect(worker.postMessage).toHaveBeenCalledTimes(1);
+        expect(drop).toHaveBeenCalledTimes(1);
+        const message = worker.postMessage.mock.results[0]!.value;
+        expect(handlePrecompiledWasmModuleMessage(message)).toBe(true);
+        expect(await compileWasmWithDeadline(path)).toBe(message.module);
+        await expect(readLoadedWasmDigest(path)).resolves.toBe(digest);
+    });
+
+    it('discards a failed speculative clone and falls back to the cold fetch', async () => {
+        const path = 'https://viewer.test/wasm/fallback.wasm?revision=1';
+        const bytes = Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0);
+        const module = await WebAssembly.compile(bytes);
+        const digest = createHash('sha256').update(bytes).digest('hex');
+        const drop = vi.fn();
+        retainSpeculativeWasmModule(path, {module, digest}, Date.now() + 10_000, drop);
+        const postMessage = vi.fn(() => {
+            throw new DOMException('Module clone failed', 'DataCloneError');
+        });
+        postPrecompiledWasmModules({postMessage} as unknown as Worker, [path]);
+        expect(drop).toHaveBeenCalledTimes(1);
+        const fetch = stubFetch(new Response(bytes));
+        expect(await compileWasmWithDeadline(path)).not.toBe(module);
+        expect(fetch).toHaveBeenCalledTimes(1);
+        await expect(readLoadedWasmDigest(path)).resolves.toBe(digest);
+        expect(retainSpeculativeWasmModule(path, {module, digest}, Date.now() + 10_000, drop)).toBeNull();
     });
 
     it('compiles the response stream when the server labels it as WASM', async () => {
@@ -177,9 +223,8 @@ describe('loadWasmWithDeadline', () => {
 
     it('compiles a real WebAssembly.Module once and instantiates it without refetching in workers', async () => {
         // Minimal valid WebAssembly module binary (magic + version 1).
-        const emptyWasm = Uint8Array.of(0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00);
-        const expectedDigest = createHash('sha256').update(emptyWasm).digest('hex');
-        const fetchMock = vi.fn(async () => new Response(emptyWasm, {headers: {'content-type': 'application/wasm'}}));
+        const expectedDigest = sha256(EMPTY_WASM);
+        const fetchMock = vi.fn(async () => new Response(EMPTY_WASM, {headers: {'content-type': 'application/wasm'}}));
         vi.stubGlobal('fetch', fetchMock);
 
         const first = await compileWasmModuleOnce('/compiled-once-test.wasm');
@@ -189,17 +234,18 @@ describe('loadWasmWithDeadline', () => {
         expect(first.digest).toBe(expectedDigest);
         expect(fetchMock).toHaveBeenCalledOnce();
 
+        const cloned = structuredClone(first.module);
         // Simulate receiving the precompiled module on a worker thread for another path.
         expect(
             handlePrecompiledWasmModuleMessage({
                 type: PRECOMPILED_WASM_MODULE_MESSAGE_TYPE,
                 path: '/worker-received-precompiled.wasm',
-                module: first.module,
+                module: cloned,
                 digest: first.digest,
             }),
         ).toBe(true);
         const instantiated = await loadWasmWithDeadline('/worker-received-precompiled.wasm');
-        expect(instantiated.module).toBe(first.module);
+        expect(instantiated.module).toBe(cloned);
         expect(instantiated.instance).toBeInstanceOf(WebAssembly.Instance);
         expect(fetchMock).toHaveBeenCalledOnce();
         await expect(readLoadedWasmDigest('/worker-received-precompiled.wasm')).resolves.toBe(expectedDigest);
@@ -226,6 +272,118 @@ describe('loadWasmWithDeadline', () => {
             digest: expectedDigest,
         });
         expect(fetchMock).toHaveBeenCalledTimes(3);
+    });
+    it.each([null, 'A'.repeat(64), 'short'])('consumes a preload with digest %s and compiles from the requested URL', async (digest) => {
+        const path = `/invalid-preload-${String(digest)}.wasm`;
+        const module = await WebAssembly.compile(WASM_WITH_CUSTOM_SECTION);
+        expect(handlePrecompiledWasmModuleMessage({type: PRECOMPILED_WASM_MODULE_MESSAGE_TYPE, path, module, digest})).toBe(true);
+        const fetchMock = stubFetch(new Response(EMPTY_WASM));
+        const actual = await loadWasmWithDeadline(path);
+        expect(actual.module).not.toBe(module);
+        await expect(readWasmModuleDigest(actual.module)).resolves.toBe(sha256(EMPTY_WASM));
+        expect(fetchMock).toHaveBeenCalledOnce();
+    });
+
+    it('binds concurrent responses to their own modules when the older digest completes last', async () => {
+        const olderDigest = Promise.withResolvers<ArrayBuffer>();
+        const digest = crypto.subtle.digest.bind(crypto.subtle);
+        vi.spyOn(crypto.subtle, 'digest').mockImplementation((algorithm, bytes) =>
+            bytes.byteLength === EMPTY_WASM.byteLength ? olderDigest.promise : digest(algorithm, bytes),
+        );
+        try {
+            const path = '/cohort-race.wasm?revision=1';
+            const fetchMock = vi
+                .fn()
+                .mockResolvedValueOnce(new Response(EMPTY_WASM))
+                .mockResolvedValueOnce(new Response(WASM_WITH_CUSTOM_SECTION));
+            vi.stubGlobal('fetch', fetchMock);
+            const older = await loadWasmWithDeadline(path + '#older');
+            const newer = await loadWasmWithDeadline(path + '#newer');
+            await expect(readWasmModuleDigest(newer.module)).resolves.toBe(sha256(WASM_WITH_CUSTOM_SECTION));
+            olderDigest.resolve(await digest('SHA-256', EMPTY_WASM));
+            await expect(readWasmModuleDigest(older.module)).resolves.toBe(sha256(EMPTY_WASM));
+            expect((await loadWasmWithDeadline(path)).module).toBe(newer.module);
+            expect(fetchMock).toHaveBeenCalledTimes(2);
+
+            const clone = structuredClone(older.module);
+            handlePrecompiledWasmModuleMessage({
+                type: PRECOMPILED_WASM_MODULE_MESSAGE_TYPE,
+                path,
+                module: clone,
+                digest: sha256(EMPTY_WASM),
+            });
+            const cloned = await loadWasmWithDeadline(path);
+            expect(cloned.module).toBe(clone);
+            await expect(readWasmModuleDigest(cloned.module)).resolves.toBe(sha256(EMPTY_WASM));
+            await expect(readWasmModuleDigest(newer.module)).resolves.toBe(sha256(WASM_WITH_CUSTOM_SECTION));
+        } finally {
+            vi.restoreAllMocks();
+        }
+    });
+
+    it('keeps a warm PageOps tool tied to its own module after a late preload and a failed waiter', async () => {
+        const bytes = await readFile('public/wasm/evb-pdf-page-ops.wasm');
+        const otherBytes = Uint8Array.of(...WASM_WITH_CUSTOM_SECTION);
+        const otherModule = await WebAssembly.compile(otherBytes);
+        const fetchMock = stubFetch(new Response(bytes, {headers: {'content-type': 'application/wasm'}}));
+        const {loadPdfPageOpsWasm, PDF_PAGE_OPS_WASM_PATH} = await import('@app/platform/browser/pdfPageEngine');
+        const first = await loadPdfPageOpsWasm();
+        handlePrecompiledWasmModuleMessage({
+            type: PRECOMPILED_WASM_MODULE_MESSAGE_TYPE,
+            path: PDF_PAGE_OPS_WASM_PATH,
+            module: otherModule,
+            digest: sha256(otherBytes),
+        });
+        await expect(
+            loadPdfPageOpsWasm(async () => {
+                throw new Error('Waiter canceled');
+            }),
+        ).rejects.toThrow('Waiter canceled');
+        const observer = createWasmIdentityObserver(true);
+        expect(await loadPdfPageOpsWasm(observer.observe)).toBe(first);
+        expect(observer.finish({status: 'written'})).toBe(sha256(bytes));
+        expect(fetchMock).toHaveBeenCalledOnce();
+    });
+
+    it('keeps a failed hash out of the ready cache and rejects a stamped request', async () => {
+        const failure = new Error('SHA-256 is unavailable');
+        vi.spyOn(crypto.subtle, 'digest').mockRejectedValueOnce(failure);
+        try {
+            const fetchMock = vi.fn(async () => new Response(EMPTY_WASM));
+            vi.stubGlobal('fetch', fetchMock);
+            const path = '/failed-hash.wasm';
+            const {module} = await loadWasmWithDeadline(path);
+            const observer = createWasmIdentityObserver(true);
+            await expect(observer.observe!(readWasmModuleDigest(module))).rejects.toMatchObject({code: 'native-failure'});
+            expect(() => observer.finish({status: 'written'})).toThrow('did not identify its WebAssembly module');
+            const next = await loadWasmWithDeadline(path);
+            await expect(readWasmModuleDigest(next.module)).resolves.toBe(sha256(EMPTY_WASM));
+            expect(fetchMock).toHaveBeenCalledTimes(2);
+        } finally {
+            vi.restoreAllMocks();
+        }
+    });
+
+    it('rejects conflicting digests for one stamped request', async () => {
+        const observer = createWasmIdentityObserver(true);
+        await observer.observe!(Promise.resolve(sha256(EMPTY_WASM)));
+        await expect(observer.observe!(Promise.resolve(sha256(WASM_WITH_CUSTOM_SECTION)))).rejects.toMatchObject({code: 'native-failure'});
+    });
+
+    it.each([null, undefined, 'a'.repeat(64)])('validates worker identity %s before resolving stamped output', (engineSha256) => {
+        const pending = {requestType: 'combinePdfs', resolveData: vi.fn(() => true), reject: vi.fn(), onEngineIdentity: vi.fn()};
+        const requests = new Map([[1, pending]]);
+        const settled = vi.fn();
+        settleBrowserWorkerResult(requests, {id: 1, type: 'combinePdfs', ok: true, data: new Uint8Array(1), engineSha256}, settled);
+        if (engineSha256) {
+            expect(pending.onEngineIdentity).toHaveBeenCalledWith(engineSha256);
+            expect(pending.resolveData).toHaveBeenCalledOnce();
+            expect(pending.reject).not.toHaveBeenCalled();
+        } else {
+            expect(pending.resolveData).not.toHaveBeenCalled();
+            expect(pending.reject).toHaveBeenCalledWith(expect.objectContaining({code: 'native-failure'}));
+        }
+        expect(settled).toHaveBeenCalledOnce();
     });
 });
 

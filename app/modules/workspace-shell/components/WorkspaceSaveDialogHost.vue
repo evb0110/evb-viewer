@@ -42,6 +42,8 @@
             :candidate="optimize.optimizeCandidate.value?.candidate ?? null"
             :ready-sizes="optimize.optimizeReadySizes.value"
             :load-preview="optimize.loadOptimizePreview"
+            :draft="optimize.optimizeDraft.value"
+            @draft-options="optimize.handleOptimizeDraftOptions"
             @submit="optimize.handleOptimizeDialogSubmit"
             @cancel="optimize.handleCancelOptimize"
             @adjust="optimize.handleAdjustOptimizeSettings"

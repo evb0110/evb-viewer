@@ -51,12 +51,15 @@ async function readPdfText(path: string) {
     return document.getPageCount();
 }
 
-async function waitForFile(path: string, timeoutMs = 4_000) {
+async function waitForFile(path: string, timeoutMs = 4_000, resultPath?: string) {
     for (let attempt = 0; attempt < Math.ceil(timeoutMs / 50); attempt += 1) {
         try {
             await access(path);
             return;
         } catch {
+            if (resultPath && (await access(resultPath).then(() => true, () => false))) {
+                throw new Error(`Harness returned a result before writing ${path}`);
+            }
             await new Promise(resolvePromise => setTimeout(resolvePromise, 50));
         }
     }
@@ -65,7 +68,7 @@ async function waitForFile(path: string, timeoutMs = 4_000) {
 
 async function waitForHarnessMarker(markerPath: string, resultPath: string) {
     try {
-        await waitForFile(markerPath, 30_000);
+        await waitForFile(markerPath, 30_000, resultPath);
     } catch (error) {
         const diagnostics = await Promise.all([
             resultPath,

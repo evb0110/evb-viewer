@@ -70,6 +70,39 @@ export function canUseBrowserWorker() {
     return typeof window !== 'undefined' && typeof Worker !== 'undefined';
 }
 
+interface IBrowserWorkerAdmissionDeadlineOptions {
+    timeoutMs: number | undefined;
+    signal: AbortSignal | undefined;
+    createAbortError: () => Error;
+    createTimeoutError: () => Error;
+    cancel: (error: Error) => void;
+}
+
+/** Bounds both queues until the worker takes over the remaining execution deadline. */
+export function startBrowserWorkerAdmissionDeadline(options: IBrowserWorkerAdmissionDeadlineOptions) {
+    const {timeoutMs, signal, createAbortError, createTimeoutError, cancel} = options;
+    const controller = new AbortController();
+    const acceptedAt = Date.now();
+    const stop = (error: Error) => {
+        controller.abort(error);
+        cancel(error);
+    };
+    const timer = timeoutMs === undefined ? undefined : setTimeout(() => stop(createTimeoutError()), timeoutMs);
+    const onAbort = () => stop(createAbortError());
+    signal?.addEventListener('abort', onAbort, {once: true});
+    return {
+        signal: controller.signal,
+        finishAdmission: () => {
+            clearTimeout(timer);
+            return timeoutMs === undefined ? undefined : timeoutMs - (Date.now() - acceptedAt);
+        },
+        dispose: () => {
+            clearTimeout(timer);
+            signal?.removeEventListener('abort', onAbort);
+        },
+    };
+}
+
 export class BrowserWorkerClient<
     TPendingRequest extends {
         reject: (error: Error) => void;

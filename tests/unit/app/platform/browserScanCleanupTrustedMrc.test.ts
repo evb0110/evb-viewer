@@ -1,3 +1,6 @@
+import {createHash} from 'node:crypto';
+import type {TObserveWasmIdentity} from '@app/platform/browser/wasmEngineIdentity';
+import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -81,12 +84,14 @@ vi.mock('@app/platform/browser-api/browserPageOpsWorkerClient', async (importOri
         async (type: string, payload: Record<string, unknown>, options?: {onEngineIdentity?: (sha: string) => void}) => {
             mocks.pageOpsCalls.push({type, payload});
             const engine = await import('@app/platform/browser/pdfPageEngine');
-            const digest = await engine.readPdfPageOpsWasmDigest();
-            if (digest !== null) {
-                options?.onEngineIdentity?.(digest);
-            }
+            const observe: TObserveWasmIdentity = async (digest) => {
+                const sha256 = await digest;
+                if (sha256 !== undefined) {
+                    options?.onEngineIdentity?.(sha256);
+                }
+            };
             if (type === 'inspectScanCleanupPdf' && (payload.source !== undefined || payload.closeSession !== undefined)) {
-                return engine.inspectScanCleanupPdfFile(cast(payload));
+                return engine.inspectScanCleanupPdfFile(cast(payload), observe);
             }
             if (type === 'extractMrcLayer') {
                 const {pageNumber, role} = cast<{pageNumber: number; role: string}>(payload.request);
@@ -111,13 +116,18 @@ vi.mock('@app/platform/browser-api/browserPageOpsWorkerClient', async (importOri
                 };
             }
             if (type === 'pageStructure') {
-                return mergeInMemory(cast(payload.edit), payload.sources as Blob[]);
+                return mergeInMemory(cast(payload.edit), payload.sources as Blob[], observe);
             }
             if (type === 'splitPagesFile' || type === 'overlayTextFile') {
-                return runScanCleanupPageOpsInMemory(type, payload);
+                return runScanCleanupPageOpsInMemory(type, payload, observe);
             }
             const {tryRunBrowserPageOpsWithWasm} = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
-            const answer = await tryRunBrowserPageOpsWithWasm(type as Parameters<typeof tryRunBrowserPageOpsWithWasm>[0], payload as never);
+            const answer = await tryRunBrowserPageOpsWithWasm(
+                type as Parameters<typeof tryRunBrowserPageOpsWithWasm>[0],
+                payload as never,
+                undefined,
+                observe,
+            );
             // A page op 48 cannot rasterize (a JBIG2 mask that needs its globals) is painted by PDF.js, which
             // this process does not host: a blank page of the requested size stands in for its paint.
             if (type === 'renderScanCleanupRaster' && (answer as {report?: {status?: string}}).report?.status === 'unsupported') {
@@ -169,22 +179,24 @@ vi.mock('@app/platform/browser-api/browserScanCleanupWorkerClient', async (impor
                     return {status: 'succeeded', result: {pageMetadata, pageMetadataJson: JSON.stringify(pageMetadata), outputs: []}};
                 }
             }
-            const run = {
-                'render-page': engine.renderBrowserScanCleanupPage,
-                'sample-ink': engine.sampleBrowserScanCleanupInk,
-                'reduce-ink-prior': engine.reduceBrowserScanCleanupInkPrior,
-            }[type];
+            const observe: TObserveWasmIdentity = async (digest) => {
+                const sha256 = await digest;
+                if (sha256 !== undefined) {
+                    onIdentity?.(sha256, mocks.cleanupRole);
+                }
+            };
+            if (type === 'render-page') {
+                const render = (request: IScanCleanupWasmRenderPageRequest) =>
+                    engine.renderBrowserScanCleanupPage(request, undefined, observe);
+                return mocks.reuseRenderedPage ? renderBatchFixturePage(cast(payload), render) : render(cast(payload));
+            }
+            const run = {'sample-ink': engine.sampleBrowserScanCleanupInk, 'reduce-ink-prior': engine.reduceBrowserScanCleanupInkPrior}[
+                type
+            ];
             if (run === undefined) {
                 throw new Error(`Unexpected cleanup request ${type}`);
             }
-            const outcome =
-                type === 'render-page' && mocks.reuseRenderedPage
-                    ? await renderBatchFixturePage(cast(payload), engine.renderBrowserScanCleanupPage)
-                    : await run(payload as never);
-            const digest = await engine.readBrowserScanCleanupEngineDigest();
-            if (typeof digest === 'string') {
-                onIdentity?.(digest, mocks.cleanupRole);
-            }
+            const outcome = await run(payload as never, observe);
             return outcome;
         },
     ),
@@ -203,13 +215,19 @@ vi.mock('@app/platform/browser-api/browserPdfCombineWorkerClient', () => ({
                 lines: payload.wasmImagePreprocessing.compactManifestLines,
             });
             const combine = await import('@app/platform/browser-api/tryCombineImageInputsWithWasm');
-            const outcome = await combine.tryCombineImageInputsWithWasm(payload.inputs, payload.wasmImagePreprocessing);
+            const outcome = await combine.tryCombineImageInputsWithWasm(
+                payload.inputs,
+                payload.wasmImagePreprocessing,
+                undefined,
+                async (digest) => {
+                    const sha256 = await digest;
+                    if (sha256 !== undefined) {
+                        options?.onEngineIdentity?.(sha256);
+                    }
+                },
+            );
             if (outcome.status !== 'success') {
                 throw new Error(`The image combiner refused the page: ${JSON.stringify(outcome)}`);
-            }
-            const digest = await combine.readPdfImageCombineEngineDigest();
-            if (typeof digest === 'string') {
-                options?.onEngineIdentity?.(digest);
             }
             return {data: outcome.data};
         },
@@ -254,7 +272,7 @@ beforeAll(async () => {
 
 afterAll(() => {
     vi.unstubAllGlobals();
-    vi.doUnmock('https://viewer.test/wasm/evb-qpdf.mjs');
+    vi.doUnmock(`https://viewer.test${browserWasmPath('evb-qpdf.mjs')}`);
 });
 
 beforeEach(() => {
@@ -270,7 +288,7 @@ beforeEach(() => {
 
 /** The pinned qpdf engine's worker, in this process, behind the client's `Worker`. */
 async function startQpdfEngine() {
-    vi.doMock('https://viewer.test/wasm/evb-qpdf.mjs', () => import(/* @vite-ignore */ qpdfMjsUrl));
+    vi.doMock(`https://viewer.test${browserWasmPath('evb-qpdf.mjs')}`, () => import(/* @vite-ignore */ qpdfMjsUrl));
     let listener: ((event: MessageEvent<unknown>) => Promise<void>) | undefined;
     const reply: {current: ((message: unknown) => void) | null} = {current: null};
     vi.stubGlobal('self', {
@@ -303,6 +321,7 @@ async function startQpdfEngine() {
 async function mergeInMemory(
     edit: Parameters<typeof import('@app/platform/browser/pdfPageEngine').runPageStructureEdit>[0],
     sources: Blob[],
+    observe: TObserveWasmIdentity,
 ) {
     const engine = await import('@app/platform/browser/pdfPageEngine');
     const documents = await Promise.all(sources.map(async (source) => new Uint8Array(await new Response(source).arrayBuffer())));
@@ -319,18 +338,22 @@ async function mergeInMemory(
         },
         read: (into: Uint8Array, at: number) => into.set(slice(output, at, into.byteLength)),
     };
-    const result = await engine.runPageStructureEdit(edit, {
-        sources: documents.map((document) => ({
-            size: document.byteLength,
-            read: (into: Uint8Array, at: number) => into.set(slice(document, at, into.byteLength)),
-        })),
-        sink,
-        async copy(copies) {
-            for (const {source, from, length, at} of copies) {
-                sink.write(slice(documents[source]!, from, length), at);
-            }
+    const result = await engine.runPageStructureEdit(
+        edit,
+        {
+            sources: documents.map((document) => ({
+                size: document.byteLength,
+                read: (into: Uint8Array, at: number) => into.set(slice(document, at, into.byteLength)),
+            })),
+            sink,
+            async copy(copies) {
+                for (const {source, from, length, at} of copies) {
+                    sink.write(slice(documents[source]!, from, length), at);
+                }
+            },
         },
-    });
+        observe,
+    );
     if ('status' in result) {
         return result;
     }
@@ -362,7 +385,10 @@ async function openSource(bytes: Uint8Array): Promise<IBrowserScanCleanupSource>
     const {decodePdfPageSizeRecord, toPhysicalScanCleanupRasterRow} = await import('@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy');
     const {reduceScanCleanupRasterRows} = await import('@evb/scan-cleanup/core/sourceRasterFacts');
     const blob = new RangeBlob(bytes);
-    const inspected = await engine.inspectScanCleanupPdfFile({source: blob, pages: []});
+    let pageOpsEngineSha256: string | null = null;
+    const inspected = await engine.inspectScanCleanupPdfFile({source: blob, pages: []}, async (digest) => {
+        pageOpsEngineSha256 = (await digest) ?? null;
+    });
     if (!('pages' in inspected)) {
         throw new Error('Fixture inspection failed');
     }
@@ -374,12 +400,11 @@ async function openSource(bytes: Uint8Array): Promise<IBrowserScanCleanupSource>
             toPhysicalScanCleanupRasterRow(index + 1, use, pageSizes[index]!.userUnit),
         ),
     );
-    const pageOpsEngineSha256 = await engine.readPdfPageOpsWasmDigest();
     return {
         ref: '/fixture/mrc.pdf',
         revision: 'rev-mrc',
         pageSizes,
-        pageOpsEngineSha256: typeof pageOpsEngineSha256 === 'string' ? pageOpsEngineSha256 : null,
+        pageOpsEngineSha256,
         incompleteRasterPages: new Set<number>(),
         rasterFacts: reduceScanCleanupRasterRows(rows),
         annotatedPages: new Set<number>(),
@@ -612,9 +637,10 @@ describe('browser Scan Cleanup trusted MRC (real engines)', () => {
         mocks.cleanupRole = 'scanCleanupThreads';
         const {result} = await runConversion([{mask: 'thick'}], 'auto', 'mixed');
         const {stamp} = await readOutput(result.pdf);
-        const {readBrowserScanCleanupEngineDigest} = await import('@app/platform/browser-api/browserScanCleanupWasm');
-
-        expect(stamp!.buildIds.nativeBinarySha256s).toMatchObject({scanCleanupThreads: await readBrowserScanCleanupEngineDigest()});
+        const digest = createHash('sha256')
+            .update(await readFile('public/wasm/evb-scan-cleanup.wasm'))
+            .digest('hex');
+        expect(stamp!.buildIds.nativeBinarySha256s).toMatchObject({scanCleanupThreads: digest});
         expect(stamp!.buildIds.nativeBinarySha256s.scanCleanup).toBeUndefined();
     });
 

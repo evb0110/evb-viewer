@@ -23,7 +23,7 @@ const mocks = vi.hoisted(() => ({
     selectOcrPagesForSupersession: vi.fn(),
     detectSourceDpiDetails: vi.fn(),
     createOcrPageSizeSource: vi.fn(),
-    renderOcrPagesWithPdfRasterHost: vi.fn(),
+    renderOcrPagesWithPdfRasterHost: vi.fn<(input: IRenderOcrPagesWithPdfRasterHostInput) => Promise<IOcrHostRasterBatchResult>>(),
     prepareOcrPageRasterFile: vi.fn(),
     writeSearchablePdf: vi.fn(),
     /** Overrides the scratch budget raster batches are planned and admitted against. */
@@ -300,7 +300,10 @@ describe('runOcrJob', () => {
         const job = () => createJob({pages, runEngine});
 
         await runOcrJob(job());
-        expect(batches).toEqual([[1, 2, 3, 4, 5]]);
+        expect(batches).toEqual([
+            [1, 2],
+            [3, 4, 5],
+        ]);
         expect(single).toEqual([]);
 
         // Page 2 restores from its checkpoint, so it is not rendered and splits the run.
@@ -349,7 +352,9 @@ describe('runOcrJob', () => {
             expect(result.success).toBe(true);
             // A batch's pages are read one after another: at most one batch's rasters wait.
             expect(mostRastersOnDisk).toBeLessThanOrEqual(3);
-            expect(batches).toHaveLength(20);
+            expect(batches.slice(0, 2)).toEqual([[1, 2], [3]]);
+            expect(batches).toHaveLength(21);
+            expect(batches.flat().sort((left, right) => left - right)).toEqual(pages.map((page) => page.pageNumber));
             for (const batch of batches) {
                 expect(new Set(batch.map((pageNumber) => languageOf.get(pageNumber))).size).toBe(1);
             }
@@ -569,14 +574,19 @@ describe('runOcrJob', () => {
             });
             return {
                 renderedPages: partial.renderedPages,
-                failedPages: [{pageNumber: 2, code: 'RENDER_FAILED', message: 'host failed on page 2'}],
+                failedPages: input.targets.some(({pageNumber}) => pageNumber === 2)
+                    ? [{pageNumber: 2, code: 'RENDER_FAILED', message: 'host failed on page 2'}]
+                    : [],
             };
         });
 
         const result = await runOcrJob(createJob({pages}));
 
         expect(result.success).toBe(true);
-        expect(mocks.renderOcrPagesWithPdfRasterHost).toHaveBeenCalledOnce();
+        expect(mocks.renderOcrPagesWithPdfRasterHost.mock.calls.map(([input]) => input.targets.map(({pageNumber}) => pageNumber))).toEqual([
+            [1, 2],
+            [3],
+        ]);
         expect(mergedPageNumbers).toEqual([1, 3]);
         expect(result.errors).toEqual(['Page 2: host failed on page 2']);
     });

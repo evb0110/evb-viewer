@@ -1,7 +1,8 @@
+import type {TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
 import {beforeEach, describe, expect, it, vi} from 'vitest';
-import {mkdtemp, readFile, readdir, rm, symlink, writeFile} from 'node:fs/promises';
+import {mkdtemp, readdir, rm, symlink, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
-import {dirname, join, relative} from 'node:path';
+import {join, relative} from 'node:path';
 import {webContents} from 'electron';
 import {markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
 import {
@@ -27,6 +28,7 @@ const mocks = vi.hoisted(() => ({
     resolveOriginalBackedReadTransport: vi.fn(),
     actualReadTransport: null as unknown as (...args: unknown[]) => unknown,
     runNativeToolCommand: vi.fn(),
+    runDesktopPageOpsWasm: vi.fn(),
     readPdfNativePageGeometry: vi.fn(),
     appTempDir: '',
 }));
@@ -54,6 +56,7 @@ vi.mock('@electron/features/documents/main/documentFileReadHandlers', async (imp
     mocks.actualReadTransport = actual.resolveDocumentReadTransport!;
     return {...actual, resolveDocumentReadTransport: (...args: unknown[]) => mocks.resolveOriginalBackedReadTransport(...args)};
 });
+vi.mock('@electron/native-tools/pdfPageOpsWorkerClient', () => ({runDesktopPageOpsWasm: mocks.runDesktopPageOpsWasm}));
 vi.mock('@electron/native-tools/runNativeToolCommand', () => ({
     NativeToolBuildMismatchError: class NativeToolBuildMismatchError extends Error {},
     runNativeToolCommand: mocks.runNativeToolCommand,
@@ -61,6 +64,7 @@ vi.mock('@electron/native-tools/runNativeToolCommand', () => ({
 
 beforeEach(() => {
     mocks.runNativeToolCommand.mockReset();
+    mocks.runDesktopPageOpsWasm.mockReset();
     mocks.readPdfNativePageGeometry
         .mockReset()
         .mockRejectedValue(new PdfPageOpsNativeError('corrupt-xref', 'Exact native geometry unavailable'));
@@ -97,17 +101,9 @@ describe('native PDF metadata parsing', () => {
     });
 
     it('reads one catalog part whatever happened to the other, and reports its own failure', async () => {
-        mocks.runNativeToolCommand.mockResolvedValue({
-            stderr: '{"level":"warning","event":"outline_action_not_kept"}\n',
-            stdout: JSON.stringify({
-                bookmarksError: 'PDF catalog /Outlines must be a dictionary',
-                pageLabels: [
-                    {
-                        pageIndex: 0,
-                        style: 'r',
-                    },
-                ],
-            }),
+        mocks.runDesktopPageOpsWasm.mockResolvedValue({
+            bookmarksError: 'PDF catalog /Outlines must be a dictionary',
+            pageLabels: [{pageIndex: 0, style: 'r'}],
         });
         await expect(
             readNativePdfCatalogPart('/tools/evb-pdf-page-ops', '/tmp/a.pdf', 'pageLabels', {commandLabel: 'test'}),
@@ -120,9 +116,9 @@ describe('native PDF metadata parsing', () => {
         await expect(
             readNativePdfCatalogPart('/tools/evb-pdf-page-ops', '/tmp/a.pdf', 'bookmarks', {commandLabel: 'test'}),
         ).rejects.toThrow('PDF catalog /Outlines must be a dictionary');
-        expect(mocks.runNativeToolCommand).toHaveBeenCalledWith(
+        expect(mocks.runDesktopPageOpsWasm).toHaveBeenCalledWith(
             '/tools/evb-pdf-page-ops',
-            ['read-document-catalog', '--input', '/tmp/a.pdf'],
+            {kind: 'readCatalog', inputPath: '/tmp/a.pdf'},
             expect.anything(),
         );
     });
@@ -413,20 +409,19 @@ describe('native text-box appearance scratch ownership', () => {
         ],
     };
 
-    it.each([false, true])('keeps bytes only while native termination is unproven: %s', async (unproven) => {
+    it.each([false, true])('uses no disk scratch even when appearance termination is unproven: %s', async (unproven) => {
         mocks.appTempDir = await mkdtemp(join(tmpdir(), 'appearance-scratch-test-'));
         const storeDirectory = await mkdtemp(join(tmpdir(), 'appearance-scratch-store-'));
         await setDocumentStoreRootForTests(join(storeDirectory, 'store'));
         const original = join(storeDirectory, 'original.pdf');
         await writeFile(original, '%PDF-1.7\n');
         const workingPath = (await openDocumentFromFile(original, {ownerWebContentsId: 7})).ref;
-        let input = '';
         const failure = new Error('Native appearance failed');
         if (unproven) {
             markUnprovenNativeTermination(failure, 'writer remains unconfirmed');
         }
-        mocks.runNativeToolCommand.mockImplementationOnce(async (_binary: string, args: string[]) => {
-            input = args[args.indexOf('--input') + 1]!;
+        mocks.runDesktopPageOpsWasm.mockImplementationOnce(async (_binary: string, job: TDesktopPageOpsRequest<'textBoxAppearance'>) => {
+            expect(job).toEqual({kind: 'textBoxAppearance', request});
             throw failure;
         });
         try {
@@ -441,15 +436,7 @@ describe('native text-box appearance scratch ownership', () => {
                     request,
                 ),
             ).rejects.toBe(failure);
-            expect(dirname(dirname(input))).toBe(mocks.appTempDir);
-            const directories = await readdir(mocks.appTempDir);
-            expect(directories.length).toBe(unproven ? 1 : 0);
-            if (unproven) {
-                expect(JSON.parse(await readFile(input, 'utf8'))).toEqual(request);
-                expect(JSON.parse(await readFile(join(dirname(input), '.evb-managed-scratch.json'), 'utf8'))).toMatchObject({
-                    prefix: 'pdf-page-ops-',
-                });
-            }
+            await expect(readdir(mocks.appTempDir)).resolves.toEqual([]);
         } finally {
             await setDocumentStoreRootForTests(null);
             await rm(storeDirectory, {

@@ -1,6 +1,7 @@
+import type {TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
 import type {TQpdfCommand} from '@pdf-core/qpdfCommands';
 import type * as TJobBrokerModule from '@electron/resources/jobBroker';
-import {mkdtemp, readdir, readFile, readlink, rm, writeFile} from 'node:fs/promises';
+import {mkdtemp, readdir, readlink, rm, writeFile} from 'node:fs/promises';
 import {EventEmitter} from 'node:events';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -208,85 +209,74 @@ vi.mock('@electron/features/search/pdfSearchWorkerClient', () => ({
         );
     },
 }));
-vi.mock('@electron/native-tools/runNativeToolCommand', () => ({
-    async runNativeToolCommand(
-        command: string,
-        args: string[],
-        options: {
-            onStdout?: (chunk: string) => void;
-            signal?: AbortSignal;
-        },
-    ) {
-        const result = (stdout: string) => ({
-            stdout,
-            stderr: '',
-            exitCode: 0,
-        });
-        if (args[0] === 'ocr-text-visibility') {
-            const closeIndex = args.indexOf('--close-session');
-            if (closeIndex >= 0) {
-                fake.visibilityCalls.push({
-                    sessionId: null,
-                    closeSession: args[closeIndex + 1] ?? null,
-                    pageCount: 0,
-                });
-                return result('{}');
-            }
-            const sessionIndex = args.indexOf('--session-id');
-            const pageNumbers = (await readFile(args[args.indexOf('--pages-file') + 1]!, 'utf8')).trim().split('\n').map(Number);
+vi.mock('@electron/native-tools/pdfPageOpsWorkerClient', () => ({
+    async runDesktopPageOpsWasm(_command: string, request: TDesktopPageOpsRequest) {
+        if (request.kind === 'closeOcrTextVisibilitySession') {
+            fake.visibilityCalls.push({sessionId: null, closeSession: String(request.sessionId), pageCount: 0});
+            return {closed: true};
+        }
+        if (request.kind === 'ocrTextVisibility') {
             fake.visibilityCalls.push({
-                sessionId: sessionIndex >= 0 ? (args[sessionIndex + 1] ?? null) : null,
+                sessionId: request.sessionId === undefined ? null : String(request.sessionId),
                 closeSession: null,
-                pageCount: pageNumbers.length,
+                pageCount: request.pages.length,
             });
             fake.visibilityStarted?.();
             await fake.visibilityRelease;
-            return result(
-                JSON.stringify({
-                    format: 'evb-pdf-ocr-text-visibility',
-                    schemaVersion: 4,
-                    pages: pageNumbers.map((pageNumber) => {
-                        const pageEvbText = fake.evbOcrPages !== null ? fake.evbOcrPages.get(pageNumber) : fake.evbOcrText;
-                        if (pageEvbText === undefined || pageEvbText === null) {
-                            return {
-                                pageNumber,
-                                evbOcrLayer: false,
-                                paintedText: true,
-                                hiddenText: false,
-                                uncertain: null,
-                                unsupported: null,
-                                evbOcrLines: null,
-                                imageCoverage: 0,
-                                bitonalImageCoverage: 0,
-                                rotation: 0,
-                            };
-                        }
+            return {
+                format: 'evb-pdf-ocr-text-visibility',
+                schemaVersion: 4,
+                pages: request.pages.map((pageNumber) => {
+                    const pageEvbText = fake.evbOcrPages !== null ? fake.evbOcrPages.get(pageNumber) : fake.evbOcrText;
+                    if (pageEvbText === undefined || pageEvbText === null) {
                         return {
                             pageNumber,
-                            evbOcrLayer: true,
-                            paintedText: false,
+                            evbOcrLayer: false,
+                            paintedText: true,
                             hiddenText: false,
                             uncertain: null,
                             unsupported: null,
-                            evbOcrLines: [
-                                {
-                                    block: 0,
-                                    text: pageEvbText,
-                                    left: 0,
-                                    right: 100,
-                                    baseline: 100,
-                                    size: 10,
-                                },
-                            ],
+                            evbOcrLines: null,
                             imageCoverage: 0,
                             bitonalImageCoverage: 0,
                             rotation: 0,
                         };
-                    }),
+                    }
+                    return {
+                        pageNumber,
+                        evbOcrLayer: true,
+                        paintedText: false,
+                        hiddenText: false,
+                        uncertain: null,
+                        unsupported: null,
+                        evbOcrLines: [
+                            {
+                                block: 0,
+                                text: pageEvbText,
+                                left: 0,
+                                right: 100,
+                                baseline: 100,
+                                size: 10,
+                            },
+                        ],
+                        imageCoverage: 0,
+                        bitonalImageCoverage: 0,
+                        rotation: 0,
+                    };
                 }),
-            );
+            };
         }
-        throw new Error(`Unexpected native tool command in search test: ${command} ${args.join(' ')}`);
+        if (request.kind === 'pageSizes') {
+            const header = JSON.stringify({
+                kind: 'header',
+                format: PDF_PAGE_SIZE_SIDECAR_FORMAT,
+                schemaVersion: PDF_PAGE_SIZE_SIDECAR_SCHEMA_VERSION,
+                pageCount: fake.pageTexts.size,
+            });
+            await writeFile(request.outputPath, `${header}\n`, 'utf8');
+            return {written: true};
+        }
+        throw new Error(`Unexpected PageOps request in search test: ${request.kind}`);
     },
 }));
 vi.mock('@electron/native-tools/qpdfWasmWorkerClient', () => ({
@@ -299,29 +289,6 @@ vi.mock('@electron/native-tools/qpdfWasmWorkerClient', () => ({
             };
         }
         throw new Error(`Unexpected qpdf command in search test: ${command.command}`);
-    },
-}));
-vi.mock('@electron/native-tools/pdfPageOpsWorkerClient', () => ({
-    runDesktopPageOpsWasm: async (_wasmPath: string, args: string[]) => {
-        if (args[0] === 'page-sizes') {
-            const outputPath = args[args.indexOf('--output') + 1];
-            if (!outputPath) {
-                throw new Error('Missing --output path in page-sizes test mock');
-            }
-            const header = JSON.stringify({
-                kind: 'header',
-                format: PDF_PAGE_SIZE_SIDECAR_FORMAT,
-                schemaVersion: PDF_PAGE_SIZE_SIDECAR_SCHEMA_VERSION,
-                pageCount: fake.pageTexts.size,
-            });
-            await writeFile(outputPath, `${header}\n`, 'utf8');
-            return {
-                stdout: '',
-                stderr: '',
-                exitCode: 0,
-            };
-        }
-        throw new Error(`Unexpected pdf-page-ops command in search test: ${args.join(' ')}`);
     },
 }));
 vi.mock('@electron/file-access/documentStore', async (importOriginal) => ({

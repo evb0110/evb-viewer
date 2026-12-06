@@ -1,10 +1,16 @@
+import {useBrowserToolPanelPrewarm} from '@app/composables/useBrowserToolPanelPrewarm';
 import type {
     IPdfOptimizeCandidateResult,
+    IPdfOptimizeDraftSample,
     IPdfOptimizeInspection,
     IPdfOptimizeOptions,
     IPdfOptimizeProgress,
     IPdfOptimizeResult,
 } from '@contracts/electronApiDocuments';
+import {PDF_OPTIMIZE_PREVIEW_MAX_BYTES} from '@contracts/electronApiDocuments';
+import {isStaleRevisionError} from '@contracts/documentMutationErrors';
+import type {IPdfOptimizeDraft, TPdfOptimizeDraftOptions} from '@app/types/pdfOptimizeDraft';
+import {createPdfOptimizeDraftEncoder} from './pdfOptimizeDraftEncoder';
 import {createRequestId} from '@contracts/shared';
 import type {TRequestId} from '@contracts/shared';
 import {resolvePdfOptimizeSettings} from '@pdf-core/pdfOptimization';
@@ -21,6 +27,9 @@ import type {
 type TOptimizeSaveService = Pick<
     ReturnType<typeof useWorkspaceSaveService>,
     | 'canSave'
+    | 'optimizeDraftSource'
+    | 'optimizeCandidateEditGeneration'
+    | 'capturePdfOptimizeDraftSample'
     | 'isOptimizedPdfCandidateCurrent'
     | 'inspectPdfForOptimization'
     | 'prepareOptimizedPdfCandidate'
@@ -106,10 +115,28 @@ function imageByteShare(inspection: IPdfOptimizeInspection) {
     return total > 0 ? images / total : 0;
 }
 
-export const useDocumentWorkspaceOptimizeDialog = (saveService: TOptimizeSaveService) => {
+type TDraftSource = NonNullable<TOptimizeSaveService['optimizeDraftSource']['value']>;
+type TDraftIntent = {id: number; options: TPdfOptimizeDraftOptions};
+interface IDraftWork {
+    generation: number;
+    source: TDraftSource;
+    pageNumber: number;
+    editGeneration: number;
+    editState: string | null;
+    controller: AbortController;
+    sample: Promise<{
+        original: IPdfOptimizeDraftSample;
+        encode: ReturnType<typeof createPdfOptimizeDraftEncoder>;
+    } | null>;
+    pending: TDraftIntent | null;
+    running: boolean;
+}
+
+export const useDocumentWorkspaceOptimizeDialog = (saveService: TOptimizeSaveService, readEditState: () => string | null) => {
     const {t, locale} = useTypedI18n();
     const toast = useToast();
     const optimizeDialogOpen = ref(false);
+    useBrowserToolPanelPrewarm('optimize', () => optimizeDialogOpen.value);
     const optimizeInspection = shallowRef<IPdfOptimizeDialogInspection>(IDLE_INSPECTION);
     const optimizeCandidate = shallowRef<IOptimizedPdfCandidateSession | null>(null);
     const optimizeProgress = ref<IPdfOptimizeProgress | null>(null);
@@ -120,6 +147,10 @@ export const useDocumentWorkspaceOptimizeDialog = (saveService: TOptimizeSaveSer
     const isOptimizeDialogRunning = computed(() => optimizeRequestId.value !== null);
     // Each opening is a generation; work an earlier one started lands nowhere.
     let dialogGeneration = 0;
+    const optimizeDraft = shallowRef<IPdfOptimizeDraft | null>(null);
+    let inspectedDraftSource: TDraftSource | null = null;
+    let draftIntent = 0;
+    let draftWork: IDraftWork | null = null;
 
     function sizesOf(originalBytes: number | null, optimizedBytes: number | null): IPdfOptimizeSizeSummary | null {
         if (originalBytes === null || optimizedBytes === null) {
@@ -161,17 +192,151 @@ export const useDocumentWorkspaceOptimizeDialog = (saveService: TOptimizeSaveSer
         };
     }
 
+    function clearDraft() {
+        draftIntent += 1;
+        const work = draftWork;
+        draftWork = null;
+        if (work) {
+            work.pending = null;
+            work.controller.abort();
+        }
+        optimizeDraft.value = null;
+    }
+
+    function draftSourceCurrent(work: IDraftWork) {
+        return (
+            saveService.optimizeDraftSource.value === work.source &&
+            saveService.optimizeCandidateEditGeneration.value === work.editGeneration &&
+            readEditState() === work.editState
+        );
+    }
+
+    function canPublishDraft(work: IDraftWork, intent: TDraftIntent) {
+        return (
+            dialogGeneration === work.generation && draftIntent === intent.id && !work.controller.signal.aborted && draftSourceCurrent(work)
+        );
+    }
+
+    function publishDraftFailure(work: IDraftWork, intent: TDraftIntent, error: unknown) {
+        if (!canPublishDraft(work, intent)) {
+            return;
+        }
+        if (isStaleRevisionError(error)) {
+            inspectedDraftSource = null;
+            clearDraft();
+            optimizeNotice.value = documentChangedNotice();
+            return;
+        }
+        BrowserLogger.warn('workspace', 'Could not render an Optimize PDF draft', {error});
+        optimizeDraft.value = {pageNumber: work.pageNumber, status: 'unavailable', frame: null};
+    }
+
+    async function runDraft(work: IDraftWork) {
+        work.running = true;
+        try {
+            const sample = await work.sample;
+            while (work.pending && !work.controller.signal.aborted) {
+                const intent = work.pending;
+                work.pending = null;
+                try {
+                    const jpeg = await sample?.encode(intent.options);
+                    if (!canPublishDraft(work, intent)) {
+                        continue;
+                    }
+                    const frame =
+                        sample && jpeg && sample.original.png.byteLength + jpeg.byteLength <= PDF_OPTIMIZE_PREVIEW_MAX_BYTES
+                            ? {sample: sample.original, jpeg}
+                            : null;
+                    optimizeDraft.value = {pageNumber: work.pageNumber, status: frame ? 'ready' : 'unavailable', frame};
+                } catch (error) {
+                    publishDraftFailure(work, intent, error);
+                }
+            }
+        } catch (error) {
+            // All pending qualities share this source capture, including a capture refusal.
+            if (work.pending) {
+                publishDraftFailure(work, work.pending, error);
+                work.pending = null;
+            }
+        } finally {
+            work.running = false;
+        }
+    }
+
+    function handleOptimizeDraftOptions(options: TPdfOptimizeDraftOptions | null) {
+        if (!options) {
+            clearDraft();
+            return;
+        }
+        const inspection = optimizeInspection.value.data;
+        const source = saveService.optimizeDraftSource.value;
+        if (
+            !optimizeDialogOpen.value ||
+            !source ||
+            source !== inspectedDraftSource ||
+            optimizeInspection.value.status !== 'ready' ||
+            !inspection?.pageCount ||
+            optimizeCandidate.value ||
+            isOptimizeDialogRunning.value ||
+            isOptimizeDialogSaving.value
+        ) {
+            return;
+        }
+        const samplePage = inspection.samplePageNumber;
+        const pageNumber = samplePage && samplePage >= 1 && samplePage <= inspection.pageCount ? samplePage : 1;
+        if (!draftWork) {
+            const controller = new AbortController();
+            const {signal} = controller;
+            draftWork = {
+                generation: dialogGeneration,
+                source,
+                pageNumber,
+                editGeneration: saveService.optimizeCandidateEditGeneration.value,
+                editState: readEditState(),
+                controller,
+                sample: saveService
+                    .capturePdfOptimizeDraftSample(source, pageNumber, signal)
+                    .then((original) =>
+                        original && !signal.aborted ? {original, encode: createPdfOptimizeDraftEncoder(original, signal)} : null,
+                    ),
+                pending: null,
+                running: false,
+            };
+        }
+        draftWork.pending = {id: ++draftIntent, options};
+        optimizeDraft.value = {pageNumber, status: 'loading', frame: null};
+        if (optimizeNotice.value?.kind === 'documentChanged') {
+            optimizeNotice.value = null;
+        }
+        if (!draftWork.running) {
+            void runDraft(draftWork);
+        }
+    }
+
+    watch(
+        () => optimizeDraft.value !== null && draftWork !== null && !draftSourceCurrent(draftWork),
+        (stale) => {
+            if (stale) {
+                clearDraft();
+                optimizeNotice.value = documentChangedNotice();
+            }
+        },
+        {flush: 'sync'},
+    );
+
     async function loadInspection(generation: number) {
         optimizeInspection.value = {
             status: 'loading',
             data: null,
             ineligibleReason: null,
         };
+        const source = saveService.optimizeDraftSource.value;
         try {
             const data = await saveService.inspectPdfForOptimization();
             if (generation !== dialogGeneration) {
                 return;
             }
+            inspectedDraftSource = data && source === saveService.optimizeDraftSource.value ? source : null;
             optimizeInspection.value = data
                 ? {
                       status: 'ready',
@@ -201,6 +366,8 @@ export const useDocumentWorkspaceOptimizeDialog = (saveService: TOptimizeSaveSer
 
     function resetDialogState() {
         dialogGeneration += 1;
+        inspectedDraftSource = null;
+        clearDraft();
         // A run the closed dialog started ends there; its late result lands nowhere.
         if (optimizeRequestId.value !== null) {
             saveService.cancelPdfOptimize(optimizeRequestId.value);
@@ -284,6 +451,7 @@ export const useDocumentWorkspaceOptimizeDialog = (saveService: TOptimizeSaveSer
         if (isOptimizeDialogRunning.value || isOptimizeDialogSaving.value || optimizeInspection.value.status === 'ineligible') {
             return;
         }
+        clearDraft();
         dropCandidate();
         const generation = dialogGeneration;
         const requestId = createRequestId('pdf-optimize');
@@ -489,6 +657,7 @@ export const useDocumentWorkspaceOptimizeDialog = (saveService: TOptimizeSaveSer
         handleCancelOptimize,
         handleOptimizeDialogOpenChange,
         handleOptimizeDialogSubmit,
+        handleOptimizeDraftOptions,
         handleSaveOptimizedCopy,
         hasUnsavedChanges: saveService.canSave,
         isOptimizeDialogCancelling,
@@ -498,6 +667,7 @@ export const useDocumentWorkspaceOptimizeDialog = (saveService: TOptimizeSaveSer
         openOptimizePdfForInteractionDialog,
         optimizeCandidate,
         optimizeDialogOpen,
+        optimizeDraft,
         optimizeInspection,
         optimizeNotice,
         optimizeProgress,

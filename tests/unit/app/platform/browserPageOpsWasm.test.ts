@@ -1,3 +1,4 @@
+import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
 import {createHash} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -1966,7 +1967,9 @@ describe('browser page-ops WASM fast path', () => {
         assertSuccessfulWasmMutation(wasmRotate);
         assertSuccessfulWasmMutation(wasmCrop);
         assertSuccessfulWasmMutation(wasmRemoveCrop);
-        expect(wasm.fetchMock).toHaveBeenCalledWith('https://viewer.test/wasm/evb-pdf-page-ops.wasm', {signal: expect.any(AbortSignal)});
+        expect(wasm.fetchMock).toHaveBeenCalledWith(`https://viewer.test${browserWasmPath('evb-pdf-page-ops.wasm')}`, {
+            signal: expect.any(AbortSignal),
+        });
 
         expect((await summarizePdf(wasmDelete.data)).map((page) => page.mediaBox.width)).toEqual([200, 400]);
         expect((await summarizePdf(wasmExtract.data)).map((page) => page.mediaBox.width)).toEqual([400, 200]);
@@ -2377,7 +2380,9 @@ describe('browser page-ops WASM fast path', () => {
         const core = await loadCoreWithWasm();
 
         await expect(core.getPageGeometryFromPdfBytes(basePdf, 1.5)).rejects.toThrow('Invalid page-op WASM integer field');
-        expect(core.fetchMock).toHaveBeenCalledWith('https://viewer.test/wasm/evb-pdf-page-ops.wasm', {signal: expect.any(AbortSignal)});
+        expect(core.fetchMock).toHaveBeenCalledWith(`https://viewer.test${browserWasmPath('evb-pdf-page-ops.wasm')}`, {
+            signal: expect.any(AbortSignal),
+        });
     });
 
     it('lays out the selected pages on A4 print sheets through WASM operation 15', async () => {

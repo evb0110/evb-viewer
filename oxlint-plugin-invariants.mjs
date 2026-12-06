@@ -240,6 +240,7 @@ function getReferenceName(node) {
 export const RAW_WASM_INSTANTIATION_OWNERS = new Set([
     // First-party browser, Node, and CLI gateways.
     'app/platform/browser-api/browserRasterIoWasm.ts',
+    'app/platform/browser-api/browserToolPanelCompile.worker.ts',
     'app/platform/browser/loadWasmWithDeadline.ts',
     'app/platform/browser/nativeWasmThread.worker.ts',
     'app/platform/browser/nativeWasmThreadedTool.ts',
@@ -249,7 +250,8 @@ export const RAW_WASM_INSTANTIATION_OWNERS = new Set([
     'electron/features/search/pdfSearchWasmRunner.ts',
     'electron/pdf/sourceDpiDetection.ts',
     'packages/contracts/nativeWasmThreadHost.ts',
-    'packages/node-runtime/pdfImageCombineHostWasmRunner.ts',
+    'packages/node-runtime/pdfImageCombineHostBindings.ts',
+    'packages/node-runtime/verifiedWasmLoader.ts',
     'packages/node-runtime/pdfPageOpsWasmRunner.ts',
     'packages/wasm-runtime/nativeWasmTool.ts',
     'scripts/benchmark-wasm-engines.mjs',
@@ -276,6 +278,7 @@ export const WASM_DEADLINE_LOADER_OWNERS = new Set([
     'app/platform/browser/nativeWasmThreadedTool.ts',
     'app/platform/browser-api/browserRasterIoWasm.ts',
     'app/platform/browser-api/browserDjvuEngine.worker.ts',
+    'app/platform/browser-api/browserOcrEngine.worker.ts',
     'app/platform/browser-api/browserQpdfEngine.worker.ts',
 ]);
 

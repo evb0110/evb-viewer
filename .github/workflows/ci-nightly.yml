@@ -254,9 +254,11 @@ jobs:
             node scripts/electron-e2e-lanes.mjs
           fi >> "$GITHUB_OUTPUT"
 
-      # A tarball keeps the native tools executable.
+      # Keep the same build inputs as the CI Electron archive, including the generated map.
       - name: Pack build
-        run: tar -cf electron-e2e-build.tar nuxt-output/public dist-electron public/wasm resources/wasm .tmp/wasm-build-ids.json .tmp/windows-job-launcher
+        run: >-
+          tar -cf electron-e2e-build.tar nuxt-output/public dist-electron public/wasm resources/wasm
+          .tmp/wasm-build-ids.json .tmp/windows-job-launcher app/platform/browser/browserWasmAssets.generated.json
 
       - name: Upload build
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7

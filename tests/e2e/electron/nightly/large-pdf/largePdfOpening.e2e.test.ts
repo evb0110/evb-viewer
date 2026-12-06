@@ -1,7 +1,7 @@
+import {writePageOpsWorkerHook} from '@tests/e2e/electron/helpers/pageOpsWorkerHook';
 import {createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {
-    chmodSync,
     closeSync,
     createReadStream,
     existsSync,
@@ -494,31 +494,27 @@ describe('Electron E2E - large object-dense PDF opening', () => {
                 }),
             );
             const fixturePath = createStructureDensePdf(scratch, true);
-            const toolPath = join(scratch, 'page-ops.sh');
-            const cliPath = join(process.cwd(), 'scripts', 'runPdfPageOpsWasmCli.ts');
-            const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
             const gates = ['page-sizes', 'parse-annotations'] as const;
-            writeFileSync(
-                toolPath,
-                [
-                    '#!/bin/sh',
-                    'case "$1" in page-sizes|parse-annotations)',
-                    `  gate=${quote(scratch)}/"$1"`,
-                    '  if [ -e "$gate.arm" ]; then',
-                    '    : > "$gate.held"',
-                    '    while [ -e "$gate.arm" ]; do sleep 0.05; done',
-                    '  fi;;',
-                    'esac',
-                    `cd ${quote(process.cwd())} && exec ${quote(process.execPath)} --import tsx ${quote(cliPath)} "$@"`,
-                    '',
-                ].join('\n'),
+            const pageOpsEnv = writePageOpsWorkerHook(
+                join(scratch, 'page-ops.cjs'),
+                `
+const post = Worker.prototype.postMessage;
+Worker.prototype.postMessage = function(value, transferList) {
+    const name = {pageSizes: 'page-sizes', parseAnnotations: 'parse-annotations'}[value?.request?.kind];
+    if (name === undefined) return post.call(this, value, transferList);
+    const gate = path.join(${JSON.stringify(scratch)}, name);
+    const armed = gate + '.arm';
+    if (!fs.existsSync(armed)) return post.call(this, value, transferList);
+    fs.writeFileSync(gate + '.held', '');
+    waitForPath(this, armed, false, () => post.call(this, value, transferList));
+};
+`,
             );
-            chmodSync(toolPath, 0o700);
             const release = (gate: (typeof gates)[number]) => rmSync(join(scratch, `${gate}.arm`), {force: true});
             const session = await startElectronE2ESession(`e2e-pending-annotations-${Date.now()}`, {
                 extraEnv: {
                     EVB_E2E_OPEN_DIALOG_PATH: fixturePath,
-                    EVB_PDF_PAGE_OPS_PATH: toolPath,
+                    ...pageOpsEnv,
                     EVB_AUTOMATION_DEVICE_SCALE_FACTOR: '2',
                     ...(process.env.EVB_E2E_LARGE_OPEN_RECORD === '1' ? {EVB_RECORD_SESSION: '1'} : {}),
                 },

@@ -1,6 +1,7 @@
+import {writePageOpsWorkerHook} from '@tests/e2e/electron/helpers/pageOpsWorkerHook';
 import {describe, expect, it, onTestFinished} from 'vitest';
 import {createHash} from 'node:crypto';
-import {chmodSync, copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync} from 'node:fs';
+import {copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync} from 'node:fs';
 import {dirname, join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {delay} from 'es-toolkit/promise';
@@ -1561,40 +1562,24 @@ describe('Electron E2E - Annotation Lifecycle', () => {
         const armed = join(scratch, 'armed');
         const held = join(scratch, 'held');
         const released = join(scratch, 'released');
-        // Forward the native commands and hold completion of one successful real parse.
-        const launcher = join(scratch, process.platform === 'win32' ? 'textsave-native.exe' : 'textsave-native');
-        const preload = join(scratch, 'native-readback.cjs');
-        const wasmCliPath = join(process.cwd(), 'scripts', 'runPdfPageOpsWasmCli.ts');
-        copyFileSync(process.execPath, launcher);
-        chmodSync(launcher, 0o700);
-        // Node runs its main module after the preload returns. Keep that main inert.
-        writeFileSync(join(scratch, 'parse-annotations'), '');
-        writeFileSync(
-            preload,
-            [
-                `if (process.execPath === ${JSON.stringify(launcher)}) {`,
-                '  const fs = require("node:fs");',
-                '  const args = [require("node:path").basename(process.argv[1]), ...process.argv.slice(2)];',
-                `  const hold = args[0] === 'parse-annotations' && fs.existsSync(${JSON.stringify(armed)});`,
-                `  if (hold) fs.rmSync(${JSON.stringify(armed)});`,
-                `  const child = require('node:child_process').spawnSync(${JSON.stringify(process.execPath)}, ['--import', 'tsx', ${JSON.stringify(wasmCliPath)}, ...args], {stdio: 'inherit', cwd: ${JSON.stringify(process.cwd())}});`,
-                '  if (child.status !== 0) process.exit(child.status ?? 1);',
-                '  if (!hold) process.exit(0);',
-                `  const watcher = fs.watch(${JSON.stringify(scratch)}, () => {`,
-                `    if (fs.existsSync(${JSON.stringify(released)})) { watcher.close(); process.exit(0); }`,
-                '  });',
-                `  fs.writeFileSync(${JSON.stringify(held)}, 'real parse completed');`,
-                '}',
-                '',
-            ].join('\n'),
+        // Hold the successful reply from one real annotation parse.
+        const extraEnv = writePageOpsWorkerHook(
+            join(scratch, 'native-readback.cjs'),
+            `
+const emit = Worker.prototype.emit;
+Worker.prototype.emit = function(event, ...args) {
+    const [reply] = args;
+    if (event !== 'message' || reply?.kind !== 'parseAnnotations' || reply.ok !== true || !fs.existsSync(${JSON.stringify(armed)})) {
+        return emit.call(this, event, ...args);
+    }
+    fs.rmSync(${JSON.stringify(armed)});
+    fs.writeFileSync(${JSON.stringify(held)}, 'real parse completed');
+    waitForPath(this, ${JSON.stringify(released)}, true, () => emit.call(this, event, ...args));
+    return true;
+};
+`,
         );
-        const {page} = await sessionFixture.restart({
-            hard: true,
-            extraEnv: {
-                EVB_PDF_PAGE_OPS_PATH: launcher,
-                NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --require ${JSON.stringify(preload)}`.trim(),
-            },
-        });
+        const {page} = await sessionFixture.restart({hard: true, extraEnv});
         const release = () => writeFileSync(released, 'release real annotation readback');
         onTestFinished(async () => {
             release();

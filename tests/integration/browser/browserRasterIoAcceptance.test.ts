@@ -1,3 +1,4 @@
+import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
 import {mkdir, mkdtemp, readFile, rm} from 'node:fs/promises';
 import {createServer, type Server} from 'node:http';
 import {join, resolve} from 'node:path';
@@ -39,7 +40,7 @@ beforeAll(async () => {
         ...Object.fromEntries(
             Object.entries(SERVED).map(([url, name]) => [url, {path: join(temporaryDirectory, name), type: 'text/javascript'}]),
         ),
-        '/wasm/evb-raster-io.wasm': {path: resolve(process.cwd(), 'public/wasm/evb-raster-io.wasm'), type: 'application/wasm'},
+        [browserWasmPath('evb-raster-io.wasm')]: {path: resolve(process.cwd(), 'public/wasm/evb-raster-io.wasm'), type: 'application/wasm'},
     };
     server = createServer((request, response) => {
         const pathname = (request.url ?? '/').split('?', 1)[0] ?? '/';
@@ -57,7 +58,7 @@ beforeAll(async () => {
                 });
                 response.end(body);
             });
-        if (pathname === '/wasm/evb-raster-io.wasm') {
+        if (pathname === browserWasmPath('evb-raster-io.wasm')) {
             wasmRequestCount += 1;
             if (wasmResponseGate !== null) {
                 void wasmResponseGate.then(send);

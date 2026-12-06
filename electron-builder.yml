@@ -16,6 +16,8 @@ asarUnpack:
   - dist-electron/pdf-search-worker.js
   - dist-electron/pdf-text-worker.js
   - dist-electron/pdf-page-ops-worker.js
+  - dist-electron/pdf-image-combine-staged-host-worker.js
+  - dist-electron/pdf-image-combine-prepare-worker.js
   - dist-electron/ocr-engine-host.js
   - dist-electron/ocr-engine-worker.js
   - dist-electron/scan-cleanup-engine-worker.js

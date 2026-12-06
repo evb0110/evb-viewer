@@ -6,6 +6,12 @@ import {PDFDocument, PDFName, PDFString} from 'pdf-lib';
 import {renderPdfCanvasFidelityMetrics} from '@tests/helpers/renderPdfCanvasFidelityMetrics';
 import {afterEach, describe, expect, it} from 'vitest';
 import type {Page} from 'puppeteer-core';
+import {
+    observeOptimizeDraft,
+    readOptimizeDraftPixels,
+    readOptimizeDraftProbe,
+    releaseFirstOptimizeDraftEncode,
+} from '@tests/helpers/observeOptimizeDraft';
 import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
 import {readPdfMetadataWithQpdf} from '@tests/e2e/electron/helpers/fixtures';
 import {startElectronE2ESession, type IElectronE2ESession} from '@tests/e2e/electron/helpers/startElectronE2ESession';
@@ -493,7 +499,47 @@ describe('Optimize PDF stages a smaller copy and saves it from Save Copy…', ()
             };
             expect(await imageDimensions(inputPath)).toEqual([[1200, 900]]);
 
-            await optimizeAsUser(page, 'Balanced', outputPath);
+            await openOptimizeDialog(page);
+            await choosePresetAsUser(page, 'Balanced');
+            await clickDialogButtonAsUser(page, 'optimize-pdf-custom-toggle', 'Customize settings');
+            await page.evaluate(observeOptimizeDraft);
+            const thumb = `${DIALOG} [role="slider"]`;
+            await clickAsUser(page, thumb);
+            const start = (await (await page.$(thumb))!.boundingBox())!;
+            const track = (await (await page.$(`${inDialog('optimize-pdf-quality')} [data-slot="track"]`))!.boundingBox())!;
+            const y = start.y + start.height / 2;
+            await page.mouse.move(start.x + start.width / 2, y);
+            await page.mouse.down();
+            await page.mouse.move(track.x + track.width * 0.3, y, {steps: 5});
+            await page.mouse.up();
+            const draft = inDialog('optimize-pdf-draft');
+            await page.waitForSelector(draft, {visible: true});
+            await page.waitForFunction(() => Reflect.get(window, '__optimizeDraftProbe')?.qualities.length === 1, {timeout: TIMEOUT_MS});
+            await page.keyboard.press('ArrowRight');
+            const quality = await page.$eval(thumb, (element) => Number(element.getAttribute('aria-valuenow')));
+            expect(await page.$eval(draft, (element) => element.textContent)).toContain('Draft preview · page 1');
+            expect(await page.$(inDialog('optimize-pdf-save-copy'))).toBeNull();
+            expect((await page.evaluate(readOptimizeDraftProbe)).afterUrls).toEqual([]);
+            await page.evaluate(releaseFirstOptimizeDraftEncode);
+            const after = `${draft} [data-testid="optimize-pdf-preview-after"]`;
+            await page.waitForSelector(after, {visible: true});
+            const draftPixels = await page.evaluate(readOptimizeDraftPixels);
+            expect(draftPixels).not.toBeNull();
+            const settled = await page.evaluate(readOptimizeDraftProbe);
+            expect(settled.qualities).toHaveLength(2);
+            expect(settled.qualities[0]).not.toBe(quality);
+            expect(settled.qualities[1]).toBe(quality);
+            expect(settled.afterUrls).toHaveLength(1);
+            expect(settled.samples).toBe(1);
+            expect(readFileSync(inputPath)).toEqual(original);
+
+            await setQualityAsUser(page, 72);
+            await page.waitForSelector(after, {visible: true});
+            expect(await page.evaluate(readOptimizeDraftPixels)).not.toEqual(draftPixels);
+            expect(await runOptimizeAsUser(page), await readNotice(page).catch(() => 'no notice')).toBe('ready');
+            expect(await page.$(draft)).toBeNull();
+            expect(existsSync(outputPath)).toBe(false);
+            await saveCopyAsUser(page);
 
             const notice = await page.$eval(
                 'body',

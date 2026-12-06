@@ -2,11 +2,11 @@ import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminat
 import {getAppTempDir} from '@electron/utils/appTempDir';
 import {usingManagedScratchScope} from '@electron/utils/managedScratchTemp';
 import {randomUUID} from 'node:crypto';
-import {copyFile, stat, writeFile} from 'fs/promises';
+import {copyFile, stat} from 'fs/promises';
 import {join} from 'path';
 import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
 import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
-import {runNativeToolCommand} from '@electron/native-tools/runNativeToolCommand';
+import {runDesktopPageOpsWasm} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import type {IJobBrokerRunContext} from '@electron/resources/jobBroker';
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
 import {PdfCombineCapabilityError, isPdfCombineCapabilityError} from '@contracts/pdfCombineErrors';
@@ -109,7 +109,6 @@ async function tryEmbedBookmarksWithNativePageOps(
     try {
         return await usingManagedScratchScope('pdf-page-ops-', getAppTempDir(), async (tempDir) => {
             const workingPath = join(tempDir, 'input.pdf');
-            const mutationsPath = join(tempDir, 'bookmarks.json');
             const totalPages = await getBookmarkInputPdfPageCount(inputPdfPath, {
                 signal,
                 cancelGroup,
@@ -117,21 +116,16 @@ async function tryEmbedBookmarksWithNativePageOps(
             });
             throwIfAborted(signal);
             await copyFile(inputPdfPath, workingPath);
-            await writeFile(mutationsPath, JSON.stringify(createNativeBookmarkMutation(totalPages, bookmarks)), 'utf8');
-            await runNativeToolCommand(
+            await runDesktopPageOpsWasm(
                 binaryPath,
-                [
-                    'save-mutations',
-                    '--input',
-                    workingPath,
-                    '--output',
-                    workingPath,
-                    '--mutations-file',
-                    mutationsPath,
-                    '--modified-at',
-                    createNativeModifiedAt(),
-                    '--append',
-                ],
+                {
+                    kind: 'saveMutations',
+                    inputPath: workingPath,
+                    outputPath: workingPath,
+                    mutations: createNativeBookmarkMutation(totalPages, bookmarks),
+                    modifiedAt: createNativeModifiedAt(),
+                    mode: 'staged',
+                },
                 {
                     timeoutMs: NATIVE_DJVU_BOOKMARK_TIMEOUT_MS,
                     commandLabel: 'evb-pdf-page-ops(djvu-bookmarks)',

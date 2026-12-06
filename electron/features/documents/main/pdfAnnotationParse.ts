@@ -13,13 +13,11 @@ import {createStaleRevisionError} from '@contracts/documentMutationErrors';
 import {parseDocumentRevisionToken, type TDocumentRevisionToken} from '@contracts/documentRevision';
 import {PDF_ANNOTATION_PARSE_ENTRY_SCHEMA, PDF_ANNOTATION_PARSE_SIDECAR_HEADER_SCHEMA} from '@contracts/pdfAnnotationParseSchemas';
 import * as v from 'valibot';
-import {writeFile} from 'node:fs/promises';
-import {join} from 'node:path';
 import type {IDocumentsSenderIdContext} from '@electron/features/documents/documentsContexts';
 import {resolveExistingReadablePdfPath} from '@electron/features/documents/main/documentFilePathResolution';
 import {assertWorkingCopyRevisionCurrent, getWorkingCopyRevision, runWithWorkingCopyReadBacking} from '@electron/file-access/documentStore';
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
-import {runNativeToolCommand} from '@electron/native-tools/runNativeToolCommand';
+import {runDesktopPageOpsWasm} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import {registerNativePdfSenderCleanup} from '@electron/features/documents/main/nativePdfMetadata';
 import {getAppTempDir} from '@electron/utils/appTempDir';
 import {createLogger} from '@electron/utils/createLogger';
@@ -42,10 +40,7 @@ import {
 
 const PARSE_DIRECTORY_PREFIX = 'pdf-annotation-parse-';
 const PARSE_FILE_NAME = 'annotations.jsonl';
-const PARSE_PAGES_FILE_NAME = 'pages.txt';
 const PARSE_NATIVE_TIMEOUT_MS = 30 * 60 * 1_000;
-const PARSE_NATIVE_STDOUT_BYTES = 64 * 1_024;
-const PARSE_NATIVE_STDERR_BYTES = 512 * 1_024;
 const PARSE_DEFAULT_TTL_MS = 10 * 60 * 1_000;
 const PARSE_SWEEP_MAX_ENTRIES = 200;
 const PARSE_MODIFIED_AT = 'D:19700101000000Z';
@@ -146,33 +141,22 @@ function clearParseTtlTimerIfIdle() {
     }
 }
 
-function buildParseCommandArgs(inputPath: string, outputPath: string, pagesPath?: string) {
-    return [
-        'parse-annotations',
-        '--input',
-        inputPath,
-        '--output',
-        outputPath,
-        '--modified-at',
-        PARSE_MODIFIED_AT,
-        ...(pagesPath === undefined ? [] : ['--pages-file', pagesPath]),
-    ];
-}
-
-async function runParseNative(inputPath: string, outputPath: string, signal: AbortSignal, cancelGroup: string, pagesPath?: string) {
+/** Streams the parsed annotations of `inputPath` (only `pages` when given) into the sidecar at `outputPath`. */
+async function runParseNative(inputPath: string, outputPath: string, signal: AbortSignal, cancelGroup: string, pages?: number[]) {
     const nativePath = resolveNativePageOpsPath();
     if (!nativePath) {
         throw new Error('Cannot parse PDF annotations because the native page tool is unavailable');
     }
-    await runNativeToolCommand(nativePath, buildParseCommandArgs(inputPath, outputPath, pagesPath), {
-        timeoutMs: PARSE_NATIVE_TIMEOUT_MS,
-        maxStdoutBytes: PARSE_NATIVE_STDOUT_BYTES,
-        maxStderrBytes: PARSE_NATIVE_STDERR_BYTES,
-        rejectOnStdoutTruncation: true,
-        commandLabel: 'evb-pdf-page-ops(parse-annotations)',
-        signal,
-        cancelGroup,
-    });
+    await runDesktopPageOpsWasm(
+        nativePath,
+        {kind: 'parseAnnotations', inputPath, outputPath, modifiedAt: PARSE_MODIFIED_AT, ...(pages === undefined ? {} : {pages})},
+        {
+            timeoutMs: PARSE_NATIVE_TIMEOUT_MS,
+            commandLabel: 'evb-pdf-page-ops(parse-annotations)',
+            signal,
+            cancelGroup,
+        },
+    );
 }
 
 export async function beginPdfAnnotationParse(
@@ -219,7 +203,7 @@ export async function beginPdfAnnotationParse(
     const {sidecarPath} = session;
     // The page tool reads one-based page numbers.
     const {pageIndices} = options;
-    const pagesPath = pageIndices === undefined ? undefined : join(session.sidecarDirectory, PARSE_PAGES_FILE_NAME);
+    const pages = pageIndices?.map((index) => index + 1);
     const handleMainAbort = () =>
         cancelPdfSidecarSession(
             session,
@@ -235,12 +219,9 @@ export async function beginPdfAnnotationParse(
     }
 
     await runPdfSidecarOperation(session, mainOperation, handleMainAbort, cleanupSession, async () => {
-        if (pagesPath !== undefined) {
-            await writeFile(pagesPath, pageIndices!.map((index) => `${index + 1}\n`).join(''), {mode: 0o600});
-        }
         await runWithWorkingCopyReadBacking(
             resolvedPath,
-            (physicalPath) => runParseNative(physicalPath, sidecarPath, abortController.signal, session.cancelGroup, pagesPath),
+            (physicalPath) => runParseNative(physicalPath, sidecarPath, abortController.signal, session.cancelGroup, pages),
             context.senderId === undefined ? {} : {ownerWebContentsId: context.senderId},
         );
         if (abortController.signal.aborted) {

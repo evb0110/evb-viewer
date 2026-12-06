@@ -4,7 +4,7 @@ import {PDFDocument} from 'pdf-lib';
 import {afterAll, beforeAll, describe, expect, it, vi} from 'vitest';
 import {BROWSER_PAGE_OPS_MAX_OUTPUT_BYTES} from '@contracts/browserPageOpsLimits';
 import {OPERATION_CODES} from '@contracts/browserPageOpsWasm.generated';
-import {createBoundedMemorySink, readPdfPageOpsWasmDigest, runScanCleanupPageOpsFile} from '@app/platform/browser/pdfPageEngine';
+import {createBoundedMemorySink, loadPdfPageOpsWasm, runScanCleanupPageOpsFile} from '@app/platform/browser/pdfPageEngine';
 import {SparseBlob, SparseSyncAccessHandle, stubFileReaderSync} from '@tests/helpers/browserStoreFakes';
 import {
     SCAN_CLEANUP_LOAD_BUDGET,
@@ -56,7 +56,7 @@ describe('Lossless Scan Cleanup page operations in real WASM', () => {
             expect(sink.handle.size).toBeGreaterThan(0);
             expect(sink.handle.size).toBeLessThan(16 * 1024);
             expect(readWhole).not.toHaveBeenCalled();
-            expect(await readPdfPageOpsWasmDigest()).toBe(wasmSha);
+            expect(await (await loadPdfPageOpsWasm()).digest).toBe(wasmSha);
             if (padding === 0) {
                 const output = await PDFDocument.load(sink.handle.content());
                 expect(output.getPages().map((page) => page.getSize())).toEqual([{width: 200, height: 100}]);

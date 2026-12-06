@@ -1,11 +1,18 @@
-import {parentPort, workerData} from 'node:worker_threads';
+import {parentPort, workerData, type Transferable} from 'node:worker_threads';
 import {hasNativeErrorCode} from '@contracts/nativeErrors';
 import type {IWasmLinearMemorySample} from '@contracts/wasmLinearMemory';
 import {assertPdfPageOpsRasterCapabilities} from '@node-runtime/pdfPageOpsRasterCapabilities';
-import {createPdfPageOpsWasmRunner, executeDesktopPageOpsCommand, type IPdfPageOpsWasmRunner} from '@node-runtime/pdfPageOpsWasmRunner';
+import type {TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
+import {
+    createPdfPageOpsWasmRunner,
+    executeDesktopPageOpsRequest,
+    type IDesktopPageOpsHostOptions,
+    type IPdfPageOpsWasmRunner,
+} from '@node-runtime/pdfPageOpsWasmRunner';
 import type {TQpdfCommand} from '@pdf-core/qpdfCommands';
 import {executeDesktopQpdfCommand, loadQpdfModuleFactory, type IExecuteDesktopQpdfOptions} from '@node-runtime/qpdfWasmRunner';
 import {getErrorMessage} from '@electron/utils/error';
+import {WasmJobCollector} from '@wasm-runtime/wasmJobTelemetry';
 
 interface IPdfPageOpsWorkerData {
     kind?: 'page-ops';
@@ -58,18 +65,31 @@ if (startupData.kind === 'page-ops-raster-capability') {
     port.on('message', async ({id, command, options}: IQpdfWorkerRequest) => {
         // A factory import that fails before execution leaves no instance to sample.
         let memorySample: IWasmLinearMemorySample = {peakLinearBytes: 0, retainedLinearBytes: 0, generation: 0, scope: 'qpdf'};
+        const telemetry = new WasmJobCollector();
+        telemetry.begin('executeMs');
         try {
             // The loader evicts a rejected import, so the next request retries it.
             const factory = await loadQpdfModuleFactory(startupData.mjsPath);
-            const data = await executeDesktopQpdfCommand(startupData.wasmModule, factory, command, options, (sample) => {
-                memorySample = sample;
-            });
+            const data = await executeDesktopQpdfCommand(
+                startupData.wasmModule,
+                factory,
+                command,
+                options,
+                (sample) => {
+                    memorySample = sample;
+                },
+                telemetry,
+            );
+            telemetry.end('executeMs');
             port.postMessage({
                 id,
                 ok: true,
                 data,
+                ...memorySample,
+                telemetry: telemetry.summary(),
             });
         } catch (error) {
+            telemetry.end('executeMs');
             const exitCode =
                 typeof (error as {exitCode?: unknown})?.exitCode === 'number' ? (error as {exitCode: number}).exitCode : undefined;
             port.postMessage({
@@ -77,56 +97,49 @@ if (startupData.kind === 'page-ops-raster-capability') {
                 ok: false,
                 error: getErrorMessage(error),
                 ...memorySample,
+                telemetry: telemetry.summary(),
                 ...(hasNativeErrorCode(error) ? {nativeErrorCode: error.code} : {}),
                 ...(exitCode === undefined ? {} : {exitCode}),
             });
         }
     });
 } else {
-    const runner = createPdfPageOpsWasmRunner(startupData.wasmModule);
+    const runner = createPdfPageOpsWasmRunner(startupData.wasmModule, {workerOwnsRetirement: true});
 
-    port.on(
-        'message',
-        ({
-            id,
-            args,
-            stagedOutputPath,
-            stagedOutputPaths,
-        }: {
-            id: number;
-            args: string[];
-            stagedOutputPath?: string;
-            stagedOutputPaths?: string[];
-        }) => {
-            runner.beginRequestMemorySample();
-            try {
-                const hostOptions =
-                    stagedOutputPath === undefined && stagedOutputPaths === undefined
-                        ? undefined
-                        : {
-                              ...(stagedOutputPath === undefined ? {} : {stagedOutputPath}),
-                              ...(stagedOutputPaths === undefined ? {} : {stagedOutputPaths}),
-                          };
-                const data = executeDesktopPageOpsCommand(runner, args, hostOptions);
-                const linearMemoryBytes = Math.max(runner.memoryBytes(), runner.peakMemoryBytes?.() ?? 0);
-                port.postMessage({
-                    id,
-                    ok: true,
-                    data,
-                    linearMemoryBytes,
-                    ...runner.readRequestMemorySample(),
-                });
-            } catch (error) {
-                const linearMemoryBytes = Math.max(runner.memoryBytes(), runner.peakMemoryBytes?.() ?? 0);
-                port.postMessage({
-                    id,
-                    ok: false,
-                    error: getErrorMessage(error),
-                    linearMemoryBytes,
-                    ...runner.readRequestMemorySample(),
-                    ...(hasNativeErrorCode(error) ? {nativeErrorCode: error.code} : {}),
-                });
-            }
-        },
-    );
+    port.on('message', ({id, request, host}: {id: number; request: TDesktopPageOpsRequest; host: IDesktopPageOpsHostOptions}) => {
+        runner.beginRequestMemorySample();
+        const telemetry = new WasmJobCollector();
+        runner.attachRequestTelemetry?.(telemetry);
+        telemetry.begin('executeMs');
+        const passwordBytes = request.kind === 'decrypt' ? request.passwordBytes : undefined;
+        const readMemory = () => {
+            telemetry.end('executeMs');
+            return {
+                ...runner.readWorkerMemoryDisposition(),
+                telemetry: telemetry.summary(),
+            };
+        };
+        try {
+            const data = executeDesktopPageOpsRequest(runner, request, host);
+            // The appearance PDF is its own buffer; move it instead of cloning it.
+            const transfer: Transferable[] =
+                request.kind === 'textBoxAppearance' ? [(data as {pdfBytes: Uint8Array<ArrayBuffer>}).pdfBytes.buffer] : [];
+            port.postMessage({id, kind: request.kind, ok: true, data, ...readMemory()}, transfer);
+        } catch (error) {
+            const memory = readMemory();
+            port.postMessage({
+                id,
+                kind: request.kind,
+                ok: false,
+                error: getErrorMessage(error),
+                ...memory,
+                ...(hasNativeErrorCode(error) ? {nativeErrorCode: error.code} : {}),
+                // A trap discards the instance that held the password without wiping it; retire the worker too.
+                ...(passwordBytes !== undefined && memory.retainedLinearBytes === 0 ? {retireWorker: true} : {}),
+            });
+        } finally {
+            passwordBytes?.fill(0);
+            runner.attachRequestTelemetry?.(null);
+        }
+    });
 }

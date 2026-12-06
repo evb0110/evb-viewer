@@ -1,56 +1,47 @@
-import {rm, writeFile} from 'fs/promises';
-import {join} from 'path';
-import {runNativeToolCommand} from '@electron/native-tools/runNativeToolCommand';
-import {getAppTempDir} from '@electron/utils/appTempDir';
-import {createManagedScratchTempDir} from '@electron/utils/managedScratchTemp';
-import {resolveNativePageOpsPath} from '@electron/features/page-ops/main/resolveNativePageOpsPath';
+import {runDesktopPageOpsWasm} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import {type IPageStructureOptions, runPageStructureCommand} from '@electron/features/page-ops/main/pageStructureCommand';
+import {resolveNativePageOpsPath} from '@electron/features/page-ops/main/resolveNativePageOpsPath';
 import {assertNonEmptyPdfOutput, QPDF_TIMEOUT_MS} from '@electron/features/page-ops/main/qpdf';
 import {formatPageMoveRanges, validatePageDeleteRanges} from '@electron/features/page-ops/domain/pageNumbers';
-import type {IPageMoveRangeSegment, IPageMoveRanges} from '@contracts/pageNumbers';
+import {requirePageIndex, type IPageMoveRangeSegment, type IPageMoveRanges} from '@contracts/pageNumbers';
 
 // Each edit reads `sourcePath` and writes a new PDF at `targetPath`; the
 // caller decides what the target becomes (the next document revision, or an
 // extracted file).
 
-/** Consecutive pages as `first-last` runs, in the given order. */
-function pageRuns(pages: readonly number[]) {
-    const runs: string[] = [];
-    let start = pages[0];
-    let previous = start;
-    for (const page of [...pages.slice(1), undefined]) {
-        if (page !== undefined && previous !== undefined && page === previous + 1) {
-            previous = page;
-            continue;
-        }
-        if (start !== undefined) {
-            runs.push(start === previous ? String(start) : `${start}-${previous}`);
-        }
-        start = page;
-        previous = page;
-    }
-    return runs;
+/** Every page of sorted inclusive ranges, in range order. */
+function expandRanges(ranges: readonly IPageMoveRangeSegment[]) {
+    return ranges.flatMap((range) => Array.from({length: range.endPage - range.startPage + 1}, (_, offset) => range.startPage + offset));
 }
 
-function rangeRuns(ranges: readonly IPageMoveRangeSegment[]) {
-    return ranges.map((range) => (range.startPage === range.endPage ? String(range.startPage) : `${range.startPage}-${range.endPage}`));
+/** Every page of `first-last` or single-page tokens, in token order. */
+function expandRunTokens(tokens: readonly string[]) {
+    return expandRanges(
+        tokens.map((token) => {
+            const [first = Number.NaN, last = first] = token.split('-').map(Number);
+            return {startPage: first, endPage: last};
+        }),
+    );
 }
 
 export function extractPages(sourcePath: string, targetPath: string, pages: number[], options: IPageStructureOptions = {}) {
-    return runPageStructureCommand('extract-pages', sourcePath, targetPath, {pages: pageRuns(pages)}, options);
+    return runPageStructureCommand({kind: 'extractPages', inputPath: sourcePath, outputPath: targetPath, pages}, options);
 }
 
-/** Extracts validated page ranges without expanding them into a dense page array. */
+/** Extracts validated page ranges. */
 export function extractPageRanges(
     sourcePath: string,
     targetPath: string,
     ranges: readonly IPageMoveRangeSegment[],
     options: IPageStructureOptions = {},
 ) {
-    return runPageStructureCommand('extract-pages', sourcePath, targetPath, {pages: rangeRuns(ranges)}, options);
+    return runPageStructureCommand(
+        {kind: 'extractPages', inputPath: sourcePath, outputPath: targetPath, pages: expandRanges(ranges)},
+        options,
+    );
 }
 
-/** Deletes sorted, disjoint page runs; a page array arrives here as its runs. */
+/** Deletes sorted, disjoint page runs. */
 export async function deletePageRanges(
     sourcePath: string,
     targetPath: string,
@@ -63,18 +54,29 @@ export async function deletePageRanges(
     if (keptCount === 0) {
         throw new Error('Cannot delete all pages from the document');
     }
-    await runPageStructureCommand('delete-pages', sourcePath, targetPath, {pages: rangeRuns(ranges)}, options);
+    await runPageStructureCommand(
+        {kind: 'deletePages', inputPath: sourcePath, outputPath: targetPath, pages: expandRanges(ranges)},
+        options,
+    );
     return {pageCount: keptCount};
 }
 
 export async function reorderPages(sourcePath: string, targetPath: string, newOrder: number[], options: IPageStructureOptions = {}) {
-    await runPageStructureCommand('reorder-pages', sourcePath, targetPath, {pages: pageRuns(newOrder)}, options);
+    await runPageStructureCommand({kind: 'reorderPages', inputPath: sourcePath, outputPath: targetPath, pages: newOrder}, options);
     return {pageCount: newOrder.length};
 }
 
-/** Moves sorted page runs, one or several; the new order is sent as runs. */
+/** Moves sorted page runs, one or several; the new order is every page in output order. */
 export async function movePageRanges(sourcePath: string, targetPath: string, move: IPageMoveRanges, options: IPageStructureOptions = {}) {
-    await runPageStructureCommand('reorder-pages', sourcePath, targetPath, {pages: formatPageMoveRanges(move).split(',')}, options);
+    await runPageStructureCommand(
+        {
+            kind: 'reorderPages',
+            inputPath: sourcePath,
+            outputPath: targetPath,
+            pages: expandRunTokens(formatPageMoveRanges(move).split(',')),
+        },
+        options,
+    );
     return {pageCount: move.pageCount};
 }
 
@@ -92,41 +94,21 @@ export async function rotatePages(pdfPath: string, pages: number[], angle: TRota
     if (!binaryPath) {
         throw new Error('Native page rotation is unavailable');
     }
-
-    const tempDir = await createManagedScratchTempDir('pdf-page-ops-', getAppTempDir());
-    const mutationsPath = join(tempDir, 'mutations.json');
-    try {
-        const pageRotations = pages.map((page) => ({
-            pageIndex: page - 1,
-            angle,
-        }));
-        await writeFile(mutationsPath, JSON.stringify({pageRotations}), 'utf8');
-        await runNativeToolCommand(
-            binaryPath,
-            [
-                'save-mutations',
-                '--input',
-                pdfPath,
-                '--output',
-                pdfPath,
-                '--mutations-file',
-                mutationsPath,
-                '--modified-at',
-                createNativeModifiedAt(),
-                '--append',
-                '--append-in-place',
-            ],
-            {
-                timeoutMs: QPDF_TIMEOUT_MS,
-                commandLabel: 'evb-pdf-page-ops(page-rotation)',
-                ...options,
-            },
-        );
-        await assertNonEmptyPdfOutput(pdfPath, 'Rotating pages');
-    } finally {
-        await rm(tempDir, {
-            recursive: true,
-            force: true,
-        });
-    }
+    await runDesktopPageOpsWasm(
+        binaryPath,
+        {
+            kind: 'saveMutations',
+            inputPath: pdfPath,
+            outputPath: pdfPath,
+            mutations: {pageRotations: pages.map((page) => ({pageIndex: requirePageIndex(page - 1), angle}))},
+            modifiedAt: createNativeModifiedAt(),
+            mode: 'in-place',
+        },
+        {
+            timeoutMs: QPDF_TIMEOUT_MS,
+            commandLabel: 'evb-pdf-page-ops(page-rotation)',
+            ...options,
+        },
+    );
+    await assertNonEmptyPdfOutput(pdfPath, 'Rotating pages');
 }

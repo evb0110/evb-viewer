@@ -3,7 +3,7 @@ import {uniq} from 'es-toolkit/array';
 import {readdir, stat, unlink, writeFile} from 'fs/promises';
 import {basename, extname, join} from 'path';
 import {randomUUID} from 'crypto';
-import {cancelNativeCommandGroup} from '@electron/native-tools/runNativeCommand';
+import {openCommandCancellationScope} from '@electron/native-tools/commandCancellationScope';
 import {registerMainOperation} from '@electron/operation-lifecycle/mainOperationLifecycle';
 import {extractPages} from '@electron/features/page-ops/public';
 import type {IPdfDataPrintOptions, IPdfPathPrintOptions, IPdfPrintLayoutReport} from '@contracts/electronApiDocuments';
@@ -274,9 +274,10 @@ export async function handlePrintPdfPath(
     const onNativeDialogOpened = requestId === undefined ? undefined : () => context.onNativePrintDialogOpened?.(requestId);
     const normalizedPageNumbers = normalizedOptions.pageNumbers;
     const operationId = randomUUID();
-    const cancelGroup = `print-selected-pages:${operationId}`;
+    const cancellation = openCommandCancellationScope({name: `print-selected-pages:${operationId}`});
+    const cancelGroup = cancellation.name;
     const tempPath = buildOpaquePrintTempPath(normalizedPageNumbers ? PRINT_PAGE_TEMP_PREFIX : PRINT_LAYOUT_TEMP_PREFIX, operationId);
-    const operation = registerPdfPrintOperation(context, requestId, () => cancelNativeCommandGroup(cancelGroup));
+    const operation = registerPdfPrintOperation(context, requestId, () => cancellation.cancel());
     let shouldRetainTempPdf = false;
     try {
         const resolvedPath = await resolveReadablePdfPathForSender(filePath, context.senderId, operation.signal);
@@ -293,6 +294,7 @@ export async function handlePrintPdfPath(
             outputPath: tempPath,
             printOptions: normalizedOptions,
             signal: operation.signal,
+            cancelGroup,
         });
         const layoutReport = remapPrintLayoutReportPages(rawLayoutReport, normalizedPageNumbers);
         operation.signal.throwIfAborted();
@@ -323,6 +325,7 @@ export async function handlePrintPdfPath(
         }
         return layoutReport.omittedAnnotationCount > 0 ? {...result, layoutReport} : result;
     } finally {
+        cancellation.close();
         operation.complete();
         if (!shouldRetainTempPdf) {
             await cleanupPrintTempPath(tempPath);

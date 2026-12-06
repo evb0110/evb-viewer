@@ -430,7 +430,7 @@ export const createDocumentContext = ({controller}: {controller: IWorkspaceDocum
         // An agent's Save learns the revision it committed, not whichever is current afterwards.
         handleSave: driver.handleSave,
         handleSaveAs: driver.handleSaveAs,
-        optimizeDialog: useDocumentWorkspaceOptimizeDialog(saveService),
+        optimizeDialog: useDocumentWorkspaceOptimizeDialog(saveService, controller.readMutationFrontier),
     };
 
     const docx = useDocxExport();

@@ -16,6 +16,7 @@ import {
     type TPdfRasterLimitPresetName,
 } from '@electron/pdf/pdfRasterHost';
 import {JobBroker} from '@electron/resources/jobBroker';
+import {countWorkingJobLeases} from '@tests/helpers/countWorkingJobLeases';
 import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
 import {isRecordedProcessRunning, OWN_PROFILE} from '@electron/utils/processIdentity';
 import {parsePnmHeader} from '@ocr-core/ppmRaster';
@@ -283,7 +284,7 @@ async function runHarness() {
                 rejectedCode,
                 capturedPid,
                 stillAlive,
-                brokerActiveAfter: broker.getSnapshot().active,
+                brokerActiveAfter: countWorkingJobLeases(broker.getSnapshot()),
             };
         }
 
@@ -318,7 +319,7 @@ async function runHarness() {
             // S5: canceling renderPage after dispatch must complete K1 teardown BEFORE rejecting.
             const terminationProvenBeforeClose = job.getMetrics().terminationProven === true;
             const stillAliveBeforeClose = await isRecordedProcessRunning(job.rendererPid, job.rendererStartTime, OWN_PROFILE);
-            const brokerActiveBeforeClose = broker.getSnapshot().active;
+            const brokerActiveBeforeClose = countWorkingJobLeases(broker.getSnapshot());
             const closeResult = await job.close({keepStagedOutputs: false, reason: 'Cancel during render test'});
             const stillAlive = await isRecordedProcessRunning(job.rendererPid, job.rendererStartTime, OWN_PROFILE);
             lifecycle.cancelDuringRender = {
@@ -328,7 +329,7 @@ async function runHarness() {
                 brokerActiveBeforeClose,
                 terminationProven: closeResult.terminationProven,
                 stillAlive,
-                brokerActiveAfter: broker.getSnapshot().active,
+                brokerActiveAfter: countWorkingJobLeases(broker.getSnapshot()),
             };
         }
 
@@ -371,7 +372,7 @@ async function runHarness() {
                 rejectedName,
                 terminationProven: closeResult.terminationProven,
                 stillAlive,
-                brokerActiveAfter: broker.getSnapshot().active,
+                brokerActiveAfter: countWorkingJobLeases(broker.getSnapshot()),
             };
         }
 
@@ -416,7 +417,7 @@ async function runHarness() {
                 rejectedCode,
                 terminationProven: closeResult.terminationProven,
                 stillAlive,
-                brokerActiveAfter: broker.getSnapshot().active,
+                brokerActiveAfter: countWorkingJobLeases(broker.getSnapshot()),
             };
         }
 
@@ -457,7 +458,7 @@ async function runHarness() {
                 rejectedCode,
                 terminationProven: closeResult.terminationProven,
                 stillAlive,
-                brokerActiveAfter: broker.getSnapshot().active,
+                brokerActiveAfter: countWorkingJobLeases(broker.getSnapshot()),
             };
         }
 
@@ -586,7 +587,7 @@ async function runHarness() {
                 rejectedCode,
                 terminationProven: closeResult.terminationProven,
                 stillAlive,
-                brokerActiveAfter: broker.getSnapshot().active,
+                brokerActiveAfter: countWorkingJobLeases(broker.getSnapshot()),
             };
         }
         }
@@ -760,7 +761,7 @@ async function runHarness() {
                         complexMetrics.rendererStartTime,
                         OWN_PROFILE,
                     ),
-                    brokerActiveAfter: complexBroker.getSnapshot().active,
+                    brokerActiveAfter: countWorkingJobLeases(complexBroker.getSnapshot()),
                 };
             } finally {
                 await complexJob.close({keepStagedOutputs: false}).catch(() => undefined);
@@ -1019,7 +1020,7 @@ async function runHarness() {
                 cancelMidRenderProvenStillAlive,
                 cancelMidRenderUnprovenKept,
                 cancelMidRenderUnprovenHasDetail,
-                brokerActiveAfter: broker.getSnapshot().active,
+                brokerActiveAfter: countWorkingJobLeases(broker.getSnapshot()),
             };
         }
 
@@ -1032,7 +1033,7 @@ async function runHarness() {
                     renders: renderResults,
                     lifecycle,
                     p205,
-                    finalBrokerActive: broker.getSnapshot().active,
+                    finalBrokerActive: countWorkingJobLeases(broker.getSnapshot()),
                 },
                 null,
                 2,

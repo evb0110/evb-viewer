@@ -739,7 +739,7 @@ async function exportBrowserDjvuPagesAsImages(
     pageNumbers: number[] | undefined,
     requestId: TRequestId | undefined,
 ) {
-    const worker = await createDjvuWorkerFromPath(workingCopyPath);
+    const worker = await createDjvuWorkerFromPath(workingCopyPath, {priority: 'batch'});
     try {
         const sizes = await getDjvuWorkerPageSizes(worker);
         const targetPages = getTargetPages({numPages: sizes.length}, pageNumbers);
@@ -852,7 +852,7 @@ async function exportBrowserDjvuAsTiff(
     if (!destination) {
         return CANCELED_IMAGE_EXPORT;
     }
-    const worker = await createDjvuWorkerFromPath(workingCopyPath);
+    const worker = await createDjvuWorkerFromPath(workingCopyPath, {priority: 'batch'});
     const onAbort = () => worker.terminate();
     if (signal) {
         if (signal.aborted) {

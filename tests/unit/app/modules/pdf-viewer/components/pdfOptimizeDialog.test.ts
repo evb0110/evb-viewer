@@ -7,6 +7,7 @@ import {createApp, defineComponent, h, nextTick, ref, type PropType} from 'vue';
 import {LOCALE_MESSAGES} from '@i18n-app';
 import {formatTranslationLeaf, getNestedTranslationLeaf} from '@i18n-core';
 import PdfOptimizeDialog from '@app/modules/pdf-viewer/components/PdfOptimizeDialog.vue';
+import type {IPdfOptimizeDraft, TPdfOptimizeDraftOptions} from '@app/types/pdfOptimizeDraft';
 import type {IPdfOptimizeCandidateResult, IPdfOptimizeInspection, IPdfOptimizeOptions} from '@contracts/electronApiDocuments';
 
 vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
@@ -148,11 +149,13 @@ const SliderStub = defineComponent({
         modelValue: Number,
         disabled: Boolean,
     },
+    emits: ['update:modelValue'],
     setup:
-        (props, {attrs}) =>
+        (props, {attrs, emit}) =>
         () =>
             h('input', {
                 type: 'range',
+                onInput: (event: Event) => emit('update:modelValue', (event.target as HTMLInputElement).valueAsNumber),
                 value: props.modelValue,
                 disabled: props.disabled,
                 'data-testid': attrs['data-testid'],
@@ -218,6 +221,7 @@ const READY_CANDIDATE: Extract<IPdfOptimizeCandidateResult, {outcome: 'ready'}> 
 
 type TDialogProps = Partial<{
     hasUnsavedChanges: boolean;
+    draft: IPdfOptimizeDraft | null;
     inspection: {
         status: 'idle' | 'loading' | 'ready' | 'ineligible' | 'error';
         data: IPdfOptimizeInspection | null;
@@ -249,6 +253,7 @@ function mountDialog(initial: TDialogProps = {}) {
         cancel: 0,
         adjust: 0,
         saveCopy: 0,
+        draft: [] as Array<TPdfOptimizeDraftOptions | null>,
     };
     const app = createApp(
         defineComponent({
@@ -269,6 +274,8 @@ function mountDialog(initial: TDialogProps = {}) {
                     candidate: props.value.candidate ?? null,
                     readySizes: props.value.readySizes ?? null,
                     loadPreview: async () => null,
+                    draft: props.value.draft ?? null,
+                    onDraftOptions: (options: TPdfOptimizeDraftOptions | null) => events.draft.push(options),
                     onSubmit: (payload: IPdfOptimizeOptions) => events.submit.push(payload),
                     onCancel: () => {
                         events.cancel += 1;
@@ -643,4 +650,50 @@ describe('PdfOptimizeDialog', () => {
         });
         expect(byTestId(structuralReady.host, 'optimize-pdf-inspect-toggle')).not.toBeNull();
     });
+});
+
+it('labels a one-page JPEG draft, retires its URLs immediately, and keeps Save Copy gated on Ready', async () => {
+    const makeUrl = vi.spyOn(URL, 'createObjectURL');
+    const revoke = vi.spyOn(URL, 'revokeObjectURL');
+    const {host, props, events} = await openDialog({hasUnsavedChanges: true});
+    presetButton(host, 'highQuality').click();
+    await nextTick();
+    byTestId(host, 'optimize-pdf-custom-toggle')!.click();
+    await nextTick();
+    const slider = byTestId<HTMLInputElement>(host, 'optimize-pdf-quality')!;
+    slider.value = '65';
+    slider.dispatchEvent(new Event('input'));
+    await nextTick();
+    expect(events.draft.at(-1)).toMatchObject({jpegQuality: 65});
+
+    const sample = {pageNumber: 3, width: 200, height: 300, dpi: 96, png: new Uint8Array([1])};
+    const frame = {sample, jpeg: new Uint8Array([2])};
+    props.value.draft = {pageNumber: 3, status: 'ready', frame};
+    await nextTick();
+    const draft = byTestId(host, 'optimize-pdf-draft')!;
+    expect(draft.textContent).toContain('Draft preview · page 3');
+    expect(draft.textContent).toContain('JPEG quality sample');
+    expect(draft.textContent).toContain('Last saved revision');
+    expect(byTestId(draft, 'optimize-pdf-preview-page')).toBeNull();
+    expect(byTestId(host, 'optimize-pdf-save-copy')).toBeNull();
+    expect(makeUrl.mock.calls.map(([blob]) => (blob instanceof Blob ? blob.type : null))).toEqual(['image/png', 'image/jpeg']);
+
+    const firstUrls = makeUrl.mock.results.map(({value}) => value);
+    props.value.draft = {pageNumber: 3, status: 'loading', frame: null};
+    await nextTick();
+    expect(byTestId(draft, 'optimize-pdf-preview-after')).toBeNull();
+    expect(revoke.mock.calls.flat()).toEqual(firstUrls);
+
+    props.value.draft = {pageNumber: 3, status: 'ready', frame};
+    await nextTick();
+    presetButton(host, 'lossless').click();
+    await nextTick();
+    expect(events.draft.at(-1)).toBeNull();
+    props.value.candidate = READY_CANDIDATE;
+    await nextTick();
+    expect(byTestId(host, 'optimize-pdf-draft')).toBeNull();
+    expect(byTestId(host, 'optimize-pdf-save-copy')).not.toBeNull();
+    expect(revoke.mock.calls.flat()).toEqual(makeUrl.mock.results.map(({value}) => value));
+    makeUrl.mockRestore();
+    revoke.mockRestore();
 });

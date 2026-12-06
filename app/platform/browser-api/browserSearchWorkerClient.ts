@@ -1,3 +1,4 @@
+import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
 import type {
     IBrowserSearchWorkerRequest,
     IBrowserSearchWorkerRequestMap,
@@ -19,6 +20,8 @@ import {runWithBrowserWorkerAdmission} from '@app/platform/browser-api/browserWo
 import {getErrorMessage} from '@app/utils/error';
 import {captureRendererFailure} from '@app/utils/failureReporter';
 import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
+import type {TWasmJobTelemetryOutcome} from '@contracts/diagnostics/wasmJobTelemetry';
+import {WasmJob} from '@wasm-runtime/wasmJobTelemetry';
 import * as v from 'valibot';
 
 interface IPendingWorkerRequest {
@@ -27,6 +30,7 @@ interface IPendingWorkerRequest {
     reject: (error: Error) => void;
     timeoutTimer?: ReturnType<typeof setTimeout> | null;
     matchTimeoutMs?: number;
+    job?: WasmJob;
 }
 
 /**
@@ -152,6 +156,13 @@ function settleSearchWorkerResponse(
         clearTimeout(timeoutTimer);
         pending.timeoutTimer = null;
     }
+    const {job} = pending;
+    job?.merge(isRecord(response) ? response.telemetry : undefined);
+    const releaseWorker = () => {
+        job?.begin('releaseMs');
+        scheduleIdleWorkerTermination();
+        job?.end('releaseMs');
+    };
 
     const status = v.safeParse(BROWSER_SEARCH_WORKER_RESPONSE_STATUS_SCHEMA, response, {abortEarly: true});
     if (!status.success) {
@@ -164,13 +175,14 @@ function settleSearchWorkerResponse(
         const result = v.safeParse(BROWSER_SEARCH_WORKER_SUCCESS_RESPONSE_SCHEMA, response, {abortEarly: true});
         if (!result.success || result.output.type !== pending.requestType || !pending.resolveData(result.output.data)) {
             pending.reject(new Error('Browser search worker returned an invalid result'));
-            scheduleIdleWorkerTermination();
+            releaseWorker();
             return;
         }
-        scheduleIdleWorkerTermination();
+        releaseWorker();
         return;
     }
 
+    job?.markFailure(job.didTrap ? 'trap' : 'native-error');
     const result = v.safeParse(BROWSER_SEARCH_WORKER_ERROR_RESPONSE_SCHEMA, response, {abortEarly: true});
     const errorMessage =
         result.success && typeof result.output.error === 'string'
@@ -181,7 +193,17 @@ function settleSearchWorkerResponse(
             ? new SearchRegexLimitError(errorMessage)
             : new BrowserSearchWorkerRequestError(errorMessage),
     );
-    scheduleIdleWorkerTermination();
+    releaseWorker();
+}
+
+function classifySearchFailure(error: unknown): Exclude<TWasmJobTelemetryOutcome, 'ok'> {
+    if (error instanceof BrowserSearchWorkerTimeoutError) {
+        return 'timeout';
+    }
+    if (error instanceof Error && error.message === 'ERR_BROWSER_SEARCH_CANCELED') {
+        return 'canceled';
+    }
+    return error instanceof BrowserSearchWorkerUnavailableError ? 'startup-error' : 'worker-exit';
 }
 
 function createMatchTimeoutError(client: BrowserWorkerClient<IPendingWorkerRequest>, timeoutMs: number) {
@@ -199,7 +221,7 @@ export function canUseBrowserSearchWorker() {
 function createBrowserSearchWorkerClient() {
     const client = new BrowserWorkerClient<IPendingWorkerRequest>({
         idleTtlMs: BROWSER_SEARCH_WORKER_IDLE_TTL_MS,
-        preloadWasmPaths: () => ['/wasm/evb-pdf-search.wasm'],
+        preloadWasmPaths: () => [browserWasmPath('evb-pdf-search.wasm')],
         createWorker: () => {
             try {
                 return new Worker(new URL('./browserSearch.worker.ts', import.meta.url), {type: 'module'});
@@ -234,6 +256,8 @@ export function createBrowserSearchWorkerRequest<K extends TBrowserSearchWorkerR
     promise: Promise<IBrowserSearchWorkerResultMap[K]>;
 } {
     const requestId = browserSearchWorkerOwner.createRequestId();
+    const job = new WasmJob('search', 'browser');
+    job.begin('queueMs');
     const initialDocumentKey =
         type === 'search' || type === 'index'
             ? (payload as IBrowserSearchWorkerRequestMap['search'] | IBrowserSearchWorkerRequestMap['index']).documentKey
@@ -255,6 +279,7 @@ export function createBrowserSearchWorkerRequest<K extends TBrowserSearchWorkerR
             browserSearchWorkerOwner.run(
                 requestId,
                 (client) => {
+                    job.end('queueMs');
                     const cacheStillValid =
                         globalCacheEvictionEpoch === globalEpochAtEnqueue &&
                         (initialDocumentKey === undefined ||
@@ -285,6 +310,7 @@ export function createBrowserSearchWorkerRequest<K extends TBrowserSearchWorkerR
                             request.id,
                             {
                                 requestType: type,
+                                job,
                                 ...(options.matchTimeoutMs === undefined ? {} : {matchTimeoutMs: options.matchTimeoutMs}),
                                 resolveData: (value) => {
                                     const decoded = decodeSearchWorkerResult(type, value);
@@ -332,6 +358,10 @@ export function createBrowserSearchWorkerRequest<K extends TBrowserSearchWorkerR
     ).finally(() => {
         pendingSearchAdmissionCancels.delete(requestId);
     });
+    void promise.then(
+        () => job.finish('ok'),
+        (error: unknown) => job.finish(job.failureOutcome(classifySearchFailure(error))),
+    );
 
     return {
         requestId,

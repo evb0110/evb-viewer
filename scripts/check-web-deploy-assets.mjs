@@ -1,15 +1,22 @@
+import {createHash} from 'node:crypto';
 import {getCliErrorMessage} from './lib/cli-error.mjs';
 import {readdir, readFile, stat} from 'node:fs/promises';
 import {spawn} from 'node:child_process';
 import {createServer} from 'node:net';
 import path from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
-import {REQUIRED_WEB_DEPLOY_ASSETS, REQUIRED_WEB_OUTPUT_CONTRACTS, REQUIRED_WEB_WASM_ASSETS} from './web-deploy-asset-manifest.mjs';
+import {
+    REQUIRED_WEB_DEPLOY_ASSETS,
+    REQUIRED_WEB_FILE_ASSETS,
+    REQUIRED_WEB_OUTPUT_CONTRACTS,
+    REQUIRED_WEB_WASM_ASSETS,
+} from './web-deploy-asset-manifest.mjs';
 import {scanPublicArtifactDirectory} from './check-build-artifacts-hygiene.mjs';
 import {assertBrowserWasmImportContract} from './check-wasm-import-contracts.mjs';
 import {countWasmBulkMemory} from './lib/lower-wasm-bulk-memory.mjs';
 import {assertWasmBinaryAbi} from './lib/wasm-binary-abi.mjs';
 import {WASM_ARTIFACTS} from './wasm-artifacts.mjs';
+import {assertBrowserWasmMap, BROWSER_WASM_IMMUTABLE_CACHE} from './stage-browser-wasm.mjs';
 
 // Browser WASM the build lowers: a deployed copy must have no bulk memory
 // instructions left, even if a stale build skipped the step.
@@ -133,7 +140,7 @@ export async function assertWasmAsset(rootPath, rootLabel, asset) {
         new WebAssembly.Module(wasmBytes);
     }
     assertBrowserWasmImportContract(rootPath, asset.relativePath, wasmBytes);
-    if (LOWERED_WASM_RELATIVE_PATHS.has(asset.relativePath)) {
+    if (LOWERED_WASM_RELATIVE_PATHS.has(`wasm/${path.basename(asset.relativePath)}`)) {
         const bulk = countWasmBulkMemory(wasmBytes);
         if (bulk.copy + bulk.fill > 0) {
             throw new Error(
@@ -224,7 +231,7 @@ export async function assertInitialRendererDependencyGraph(rootPath) {
     };
 }
 
-async function validateAssetRoot(rootPath, rootLabel, {requireOutputContracts = false} = {}) {
+async function validateAssetRoot(rootPath, rootLabel, {requireOutputContracts = false, hosted = false} = {}) {
     await assertDirectory(rootPath, rootLabel);
 
     const forbiddenOutput = requireOutputContracts ? await collectWebDeployOutputViolations(rootPath) : [];
@@ -233,7 +240,7 @@ async function validateAssetRoot(rootPath, rootLabel, {requireOutputContracts = 
     }
 
     const assets = [];
-    for (const asset of REQUIRED_WEB_DEPLOY_ASSETS) {
+    for (const asset of hosted ? REQUIRED_WEB_FILE_ASSETS : REQUIRED_WEB_DEPLOY_ASSETS) {
         assets.push(
             'requiredExports' in asset
                 ? await assertWasmAsset(rootPath, rootLabel, asset)
@@ -257,11 +264,31 @@ export async function validateWebDeployAssets({
 } = {}) {
     const sourceRootPath = path.join(projectRoot, sourceRoot);
     const sourceAssets = await validateAssetRoot(sourceRootPath, 'source public');
+    const cohorts = assertBrowserWasmMap(projectRoot);
+    const wasmAssetsByPath = new Map(REQUIRED_WEB_WASM_ASSETS.map((asset) => [`public/${asset.relativePath}`, asset]));
 
     const outputResults = [];
     for (const outputRoot of outputRoots) {
         const outputRootPath = path.join(projectRoot, outputRoot);
-        const assets = await validateAssetRoot(outputRootPath, `web build output ${outputRoot}`, {requireOutputContracts: true});
+        const hosted = outputRoot === '.vercel/output/static';
+        const label = `web build output ${outputRoot}`;
+        const assets = await validateAssetRoot(outputRootPath, label, {requireOutputContracts: true, hosted});
+        for (const {members} of cohorts.filter((cohort) => cohort.hosted)) {
+            for (const {key, sha256, sourcePath} of members) {
+                const wasmAsset = wasmAssetsByPath.get(sourcePath);
+                const asset = wasmAsset
+                    ? await assertWasmAsset(outputRootPath, label, {...wasmAsset, relativePath: key})
+                    : await assertFileAsset(outputRootPath, label, {relativePath: key});
+                if (
+                    createHash('sha256')
+                        .update(await readFile(asset.path))
+                        .digest('hex') !== sha256
+                ) {
+                    throw new Error(`${label} asset ${key} differs from the browser WASM map`);
+                }
+                assets.push(asset);
+            }
+        }
         const artifactViolations = await scanPublicArtifactDirectory({
             rootPath: outputRootPath,
             target: outputRoot === '.vercel/output/static' ? 'web-static' : 'desktop-renderer',
@@ -493,6 +520,16 @@ if (isDirectCliRun) {
         const options = parseWebDeployAssetOptions(process.argv.slice(2));
         const result = await validateWebDeployAssets({outputRoots: options.outputRoots});
         if (options.vercelOutput) {
+            const {routes} = JSON.parse(await readFile(path.join(defaultProjectRoot, '.vercel/output/config.json'), 'utf8'));
+            const wasmRoute = routes.find(
+                ({src, headers}) =>
+                    typeof src === 'string' &&
+                    new RegExp(`^(?:${src})$`, 'u').test('/wasm/by-content/cohort/engine.wasm') &&
+                    headers?.['cache-control'] === BROWSER_WASM_IMMUTABLE_CACHE,
+            );
+            if (!wasmRoute?.headers?.['Content-Security-Policy']) {
+                throw new Error('Vercel output has no immutable browser WASM security/cache route');
+            }
             await validateVercelFunctionBoot();
         } else {
             await validateNodeServerBoot();

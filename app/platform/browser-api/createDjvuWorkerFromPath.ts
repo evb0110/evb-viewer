@@ -1,3 +1,4 @@
+import type {TBrowserHeavyWorkerPriority} from '@app/platform/browser-api/browserWorkerAdmission';
 import type {TDocumentRef} from '@contracts/documentRef';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import type {IDjvuPagePreviewOptions} from '@contracts/electronApiDjvu';
@@ -72,6 +73,8 @@ const DJVU_PAGE_TABLE_CACHE_ENTRIES = 8;
 
 interface IDjvuWorkerReadOptions {
     signal?: AbortSignal;
+    /** Conversion and export run as `batch`; viewing stays `interactive`. */
+    priority?: TBrowserHeavyWorkerPriority;
 }
 
 type TBrowserDjvuWorker = Awaited<ReturnType<typeof createDjvuWorkerFromPath>>;
@@ -620,7 +623,9 @@ export async function createDjvuWorkerFromPath(djvuPath: TDocumentRef, options: 
             throwIfCanceled(options.signal);
         }
         const reader = createDjvuComponentReader(layout);
-        const openedWorker = createBrowserDjvuWorker(layout.hasComponents ? reader.readComponent : undefined);
+        const openedWorker = createBrowserDjvuWorker(layout.hasComponents ? reader.readComponent : undefined, {
+            priority: options.priority,
+        });
         components?.attachToWorker(openedWorker);
         worker = openedWorker;
         if (options.signal) {

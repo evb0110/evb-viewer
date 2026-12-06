@@ -2,7 +2,6 @@ import {closeSync, constants, fstatSync, fsyncSync, ftruncateSync, openSync, rea
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {vi} from 'vitest';
-import {loadStagedWasmFixture} from '../stagedWasmFixture';
 
 export const BROWSER_WASM_ORIGIN = 'https://wasm-parity.test';
 
@@ -45,11 +44,10 @@ export function installBrowserWasmHostShim(root: () => string, allowedArtifacts:
     });
     vi.stubGlobal('fetch', async (url: string) => {
         const {pathname} = new URL(url);
-        if (!allowedArtifacts.some((artifact) => pathname === `/wasm/${artifact}`)) {
+        if (!allowedArtifacts.includes(pathname)) {
             throw new Error(`Unexpected WASM URL ${url}`);
         }
-        const {path} = loadStagedWasmFixture(`public${pathname}`);
-        return new Response(await readFile(path), {headers: {'content-type': 'application/wasm'}});
+        return new Response(await readFile(`public${pathname}`), {headers: {'content-type': 'application/wasm'}});
     });
     vi.stubGlobal(
         'FileReaderSync',

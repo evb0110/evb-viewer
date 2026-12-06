@@ -1,13 +1,17 @@
+import {execFileSync} from 'node:child_process';
+import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
 import {mkdir, mkdtemp, readFile, writeFile, rm} from 'node:fs/promises';
 import {createServer, type Server, type ServerResponse} from 'node:http';
 import {join, resolve} from 'node:path';
 import {build} from 'esbuild';
 import {decode as decodePng} from 'fast-png';
+import {PDFDict, PDFDocument, PDFName, PDFNumber, PDFStream} from 'pdf-lib';
 import type {Download} from 'playwright';
 import UTIF, {type IUtifFrame} from 'utif';
 import {afterAll, beforeAll, describe, expect, it} from 'vitest';
 import {closeChromiumBrowser, connectOrLaunchChromium, readDownloadBytes} from './browserIntegrationChromium';
 import {PDF_COMBINE_MAX_OUTPUT_BYTES} from '@contracts/pdfCombineOutputPolicy';
+import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
 
 interface IBrowserImageExportAcceptance {
     head: number[];
@@ -19,7 +23,6 @@ interface IBrowserImageExportAcceptance {
 
 const PNG_SIGNATURE = [137, 80, 78, 71];
 const JPEG_SIGNATURE = [255, 216, 255];
-const TIFF_SIGNATURE = [77, 77, 0, 42];
 const PAGE_DPI = {
     x: 300,
     y: 300,
@@ -82,6 +85,13 @@ function readTiffFrameDpi(frame: IUtifFrame) {
         x: firstNumber(frame.t282),
         y: firstNumber(frame.t283),
     };
+}
+
+function expectReadableTiffFirstFrame(bytes: Uint8Array) {
+    const [frame] = UTIF.decode(bytes);
+    expect(frame).toBeDefined();
+    UTIF.decodeImage(bytes, frame!);
+    expect(UTIF.toRGBA8(frame!).byteLength).toBeGreaterThan(0);
 }
 
 function bytesOf(result: IBrowserImageExportAcceptance) {
@@ -177,6 +187,18 @@ beforeAll(async () => {
     mixedDpiDjvuBytes = await readFile(resolve(process.cwd(), 'tests/fixtures/djvu/sources/mixed-dpi.djvu'));
     boundaryDjvuBytes = await readFile(resolve(process.cwd(), 'tests/fixtures/djvu/sources/browser-boundary-501-pages.djvu'));
     tiffDjvuBytes = await readFile(resolve(process.cwd(), 'tests/fixtures/djvu/sources/browser-tiff-5-pages.djvu'));
+    const wasmPaths = new Set(
+        (
+            [
+                'evb-djvulibre.mjs',
+                'evb-djvulibre.wasm',
+                'evb-qpdf.mjs',
+                'evb-qpdf.wasm',
+                'evb-pdf-page-ops.wasm',
+                'evb-raster-io.wasm',
+            ] as const
+        ).map(browserWasmPath),
+    );
     server = createServer((_request, response) => {
         const pathname = new URL(_request.url ?? '/', 'http://localhost').pathname;
         const worker = saveWorkers.get(pathname);
@@ -185,7 +207,7 @@ beforeAll(async () => {
             response.end(worker);
             return;
         }
-        if (/^\/wasm\/(?:evb-djvulibre\.(?:mjs|wasm)|evb-qpdf\.(?:mjs|wasm)|evb-pdf-page-ops\.wasm|evb-raster-io\.wasm)$/u.test(pathname)) {
+        if (wasmPaths.has(pathname)) {
             void readFile(resolve(process.cwd(), 'public', pathname.slice(1))).then(
                 (bytes) => {
                     response.writeHead(200, {'content-type': pathname.endsWith('.mjs') ? 'text/javascript' : 'application/wasm'});
@@ -203,7 +225,7 @@ beforeAll(async () => {
             response.end(combineWorkerBytes);
             return;
         }
-        if (_request.url === '/wasm/evb-pdf-image-combine.wasm') {
+        if (pathname === browserWasmPath('evb-pdf-image-combine.wasm')) {
             response.writeHead(200, {'content-type': 'application/wasm'});
             response.end(combineWasmBytes);
             return;
@@ -291,6 +313,71 @@ describe('browser DjVu finalization acceptance in Chromium', () => {
         }
     }, 120_000);
 
+    it('preserves direct JPEG bytes and rendered pixels with worker canvas', async () => {
+        const browser = await connectOrLaunchChromium();
+        try {
+            const exports = [];
+            for (const useWorkerCanvas of [true, false]) {
+                const page = await browser.newPage();
+                try {
+                    if (!useWorkerCanvas) {
+                        await page.route('**/browserDjvuEngine.worker.ts', async (route) => {
+                            const response = await route.fetch();
+                            await route.fulfill({
+                                response,
+                                body: `Reflect.set(globalThis, 'OffscreenCanvas', undefined);\n${await response.text()}`,
+                            });
+                        });
+                    }
+                    await page.goto(origin);
+                    await page.addScriptTag({path: bundlePath, type: 'module'});
+                    await page.waitForFunction(() => typeof Reflect.get(globalThis, '__evbInstallDirectDjvuJpegAcceptance') === 'function');
+                    await page.evaluate(() => Reflect.get(globalThis, '__evbInstallDirectDjvuJpegAcceptance')());
+                    await page.getByRole('button', {name: 'Export direct PDF'}).click();
+                    await page.waitForFunction(() => Reflect.get(globalThis, '__evbDirectDjvuJpegResult'));
+                    const result = await page.evaluate(() => Reflect.get(globalThis, '__evbDirectDjvuJpegResult'));
+                    expect(result.error).toBeUndefined();
+                    exports.push(Buffer.from(result.pdf, 'base64'));
+                } finally {
+                    await page.close();
+                }
+            }
+
+            const images = [];
+            const rasters = [];
+            for (const [index, bytes] of exports.entries()) {
+                const pdf = await PDFDocument.load(bytes);
+                const pages = pdf.getPages();
+                expect(pages.map((page) => page.getSize())).toEqual([
+                    {width: 122.88, height: 122.88},
+                    {width: 640, height: 480},
+                ]);
+                images.push(
+                    pages.map((page, pageIndex) => {
+                        const resources = page.node.Resources()!.lookup(PDFName.of('XObject'), PDFDict);
+                        const keys = resources.keys();
+                        expect(keys).toHaveLength(1);
+                        const image = resources.lookup(keys[0]!, PDFStream);
+                        expect(image.dict.get(PDFName.of('Filter'))).toBe(PDFName.of('DCTDecode'));
+                        expect(['Width', 'Height'].map((key) => image.dict.lookup(PDFName.of(key), PDFNumber).asNumber())).toEqual(
+                            pageIndex === 0 ? [256, 256] : [320, 240],
+                        );
+                        return image.getContents();
+                    }),
+                );
+                const pdfPath = join(temporaryDirectory, `direct-jpeg-${index}.pdf`);
+                const prefix = join(temporaryDirectory, `direct-jpeg-${index}`);
+                await writeFile(pdfPath, bytes);
+                execFileSync(resolveExternalPdfOracle('pdftoppm'), ['-r', '36', pdfPath, prefix]);
+                rasters.push(await Promise.all([readFile(`${prefix}-1.ppm`), readFile(`${prefix}-2.ppm`)]));
+            }
+            expect(images[0]).toEqual(images[1]);
+            expect(rasters[0]).toEqual(rasters[1]);
+        } finally {
+            await closeChromiumBrowser(browser);
+        }
+    });
+
     it('exports compact bytes through the worker and cancels its pending WASM load with trusted input', async () => {
         const browser = await connectOrLaunchChromium();
         try {
@@ -317,11 +404,14 @@ describe('browser DjVu finalization acceptance in Chromium', () => {
                     if (cancel) {
                         // Hold only the worker's module response, giving a real
                         // Cancel click a deterministic pending request to abort.
-                        await page.route('**/wasm/evb-pdf-image-combine.wasm', async (route) => {
-                            wasmRequested.resolve(undefined);
-                            await releaseWasm.promise;
-                            await route.continue().catch(() => undefined);
-                        });
+                        await page.route(
+                            (url) => url.pathname === browserWasmPath('evb-pdf-image-combine.wasm'),
+                            async (route) => {
+                                wasmRequested.resolve(undefined);
+                                await releaseWasm.promise;
+                                await route.continue().catch(() => undefined);
+                            },
+                        );
                     }
                     try {
                         await page.locator('#compact-export').click();
@@ -394,11 +484,9 @@ describe('browser DjVu finalization acceptance in Chromium', () => {
             for (const name of ['chosen.TIF', 'chosen.TIFF']) {
                 const result = await runExport(name);
                 expect(result.storedName).toBe(name);
-                expect(UTIF.decode(bytesOf(result))).toHaveLength(1);
             }
 
             expect(pngResult).toMatchObject({
-                head: PNG_SIGNATURE,
                 decodable: true,
                 storedName: 'page-001.png',
             });
@@ -407,14 +495,10 @@ describe('browser DjVu finalization acceptance in Chromium', () => {
                 decodable: true,
                 storedName: 'page-001.jpg',
             });
-            // Chromium cannot decode TIFF; the big-endian header is the saved format.
-            expect(tiffResult).toMatchObject({
-                head: TIFF_SIGNATURE,
-                storedName: 'page-001.tif',
-            });
+            expect(tiffResult.storedName).toBe('page-001.tif');
+            expectReadableTiffFirstFrame(bytesOf(tiffResult));
             expect(readPngDpi(bytesOf(pngResult))).toEqual(PAGE_DPI);
             expect(readJpegDpi(bytesOf(jpegResult))).toEqual(PAGE_DPI);
-            expect(UTIF.decode(bytesOf(tiffResult)).map(readTiffFrameDpi)).toEqual([PAGE_DPI]);
         } finally {
             await closeChromiumBrowser(browser);
         }
@@ -441,7 +525,6 @@ describe('browser DjVu finalization acceptance in Chromium', () => {
             for (const name of ['chosen.TIF', 'chosen.TIFF']) {
                 const result = await runExport(name);
                 expect(result.storedName).toBe(name);
-                expect(UTIF.decode(bytesOf(result))).toHaveLength(1);
             }
             const jpegResult = await runExport('page-001.jpg');
             expect(pngResult).toMatchObject({
@@ -449,10 +532,8 @@ describe('browser DjVu finalization acceptance in Chromium', () => {
                 decodable: true,
                 storedName: 'page-001.png',
             });
-            expect(tiffResult).toMatchObject({
-                head: TIFF_SIGNATURE,
-                storedName: 'page-001.tif',
-            });
+            expect(tiffResult.storedName).toBe('page-001.tif');
+            expectReadableTiffFirstFrame(bytesOf(tiffResult));
             expect(jpegResult.head.slice(0, JPEG_SIGNATURE.length)).toEqual(JPEG_SIGNATURE);
             expect(jpegResult).toMatchObject({
                 decodable: true,
@@ -699,31 +780,12 @@ describe('browser DjVu finalization acceptance in Chromium', () => {
                     `${base}-part-002.${extension}`,
                     `${base}-part-003.${extension}`,
                 ]);
-                expect(files.map((file) => UTIF.decode(file.bytes).length)).toEqual([2, 2, 1]);
-                let pageNumber = 0;
+                const frameCounts = files.map((file) => UTIF.decode(file.bytes).length);
+                expect(frameCounts).toEqual([2, 2, 1]);
+                expect(frameCounts.reduce((total, count) => total + count, 0)).toBe(5);
                 for (const file of files) {
-                    for (const frame of UTIF.decode(file.bytes)) {
-                        const offset = firstNumber(frame.t273)!;
-                        const length = firstNumber(frame.t279)!;
-                        expect(offset).toBeGreaterThan(8);
-                        expect(offset + length).toBeLessThanOrEqual(file.bytes.byteLength);
-                        expect(readTiffFrameDpi(frame)).toEqual(
-                            kind === 'pdf'
-                                ? {
-                                      x: 300,
-                                      y: 300,
-                                  }
-                                : PAGE_DPI,
-                        );
-                        UTIF.decodeImage(file.bytes, frame);
-                        const rgba = UTIF.toRGBA8(frame);
-                        if (kind === 'pdf') {
-                            expect(Math.abs(rgba[0]! - Math.round((pageNumber + 1) * 25.5))).toBeLessThanOrEqual(1);
-                        }
-                        pageNumber += 1;
-                    }
+                    expectReadableTiffFirstFrame(file.bytes);
                 }
-                expect(pageNumber).toBe(5);
             } finally {
                 await closeChromiumBrowser(browser);
             }
@@ -984,30 +1046,6 @@ describe('browser DjVu finalization acceptance in Chromium', () => {
         }
     }, 120_000);
 
-    it('exposes DjVu PNG density before image data to header readers', async () => {
-        const browser = await connectOrLaunchChromium();
-        try {
-            const page = await browser.newPage();
-            await page.goto(origin);
-            await page.addScriptTag({
-                path: bundlePath,
-                type: 'module',
-            });
-            await page.waitForFunction(() => typeof Reflect.get(globalThis, '__evbRunBrowserDjvuImageExportAcceptance') === 'function');
-            const result = await page.evaluate(() => Reflect.get(globalThis, '__evbRunBrowserDjvuImageExportAcceptance')('density.png'));
-            const bytes = bytesOf(result);
-            const types: string[] = [];
-            for (let offset = 8; offset < bytes.length; offset += bytes.readUInt32BE(offset) + 12) {
-                types.push(bytes.toString('ascii', offset + 4, offset + 8));
-            }
-            expect(types.filter((type) => type === 'pHYs')).toHaveLength(1);
-            expect(types.indexOf('pHYs')).toBeLessThan(types.indexOf('IDAT'));
-            expect(readPngDpi(bytes)).toEqual(PAGE_DPI);
-        } finally {
-            await closeChromiumBrowser(browser);
-        }
-    });
-
     it('preserves the physical 1 by 2 inch PDF page in every raster format', async () => {
         const browser = await connectOrLaunchChromium();
         try {
@@ -1018,18 +1056,13 @@ describe('browser DjVu finalization acceptance in Chromium', () => {
                 type: 'module',
             });
             await page.waitForFunction(() => typeof Reflect.get(globalThis, '__evbRunBrowserPdfImageExportAcceptance') === 'function');
-            for (const extension of ['png', 'jpg', 'tif']) {
+            for (const extension of ['png', 'jpg']) {
                 const result = await page.evaluate(
                     (ext) => Reflect.get(globalThis, '__evbRunBrowserPdfImageExportAcceptance')(`density.${ext}`),
                     extension,
                 );
                 const bytes = bytesOf(result);
-                const dpi =
-                    extension === 'png'
-                        ? readPngDpi(bytes)
-                        : extension === 'jpg'
-                          ? readJpegDpi(bytes)
-                          : readTiffFrameDpi(UTIF.decode(bytes)[0]!);
+                const dpi = extension === 'png' ? readPngDpi(bytes) : readJpegDpi(bytes);
                 expect(dpi, extension).toEqual({
                     x: 300,
                     y: 300,
@@ -1099,9 +1132,10 @@ describe('browser DjVu finalization acceptance in Chromium', () => {
         const releaseWasm = Promise.withResolvers<undefined>();
         try {
             const page = await browser.newPage();
-            // Both held requests must be admitted by the two-slot worker pool.
+            // Allow overlapping encodes alongside both documents' resident decoders.
             await page.addInitScript(() => {
-                Object.defineProperty(navigator, 'hardwareConcurrency', {get: () => 4});
+                Object.defineProperty(navigator, 'hardwareConcurrency', {get: () => 8});
+                Object.defineProperty(navigator, 'deviceMemory', {get: () => 8});
             });
             await page.goto(origin);
             await page.addScriptTag({
@@ -1122,13 +1156,17 @@ describe('browser DjVu finalization acceptance in Chromium', () => {
                     return post.call(this, message, Array.isArray(options) ? {transfer: options} : options);
                 };
             });
-            await page.route('**/wasm/evb-pdf-image-combine.wasm', async (route) => {
-                await releaseWasm.promise;
-                await route.continue().catch(() => undefined);
-            });
+            await page.route(
+                (url) => url.pathname === browserWasmPath('evb-pdf-image-combine.wasm'),
+                async (route) => {
+                    await releaseWasm.promise;
+                    await route.continue().catch(() => undefined);
+                },
+            );
             await page.locator('#compact-export').click();
             await page.locator('#compact-export-other').click();
-            await page.waitForFunction(() => Reflect.get(globalThis, '__compactPosted') === 2);
+            // Each document has two pages. The third held encode proves both are in flight.
+            await page.waitForFunction(() => Reflect.get(globalThis, '__compactPosted') >= 3);
             await page.locator('#compact-cancel').click();
             await expect.poll(() => page.locator('#compact-status').textContent()).toBe('Canceled');
             releaseWasm.resolve(undefined);

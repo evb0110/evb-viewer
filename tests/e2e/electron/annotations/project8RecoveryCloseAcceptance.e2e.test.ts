@@ -4,7 +4,7 @@ import {PDFDocument} from 'pdf-lib';
 import {delay} from 'es-toolkit/promise';
 import {clickAsUser, clickFoundAsUser} from '@tests/e2e/electron/helpers/userInput';
 import {createHash} from 'node:crypto';
-import {chmodSync, createReadStream, existsSync, rmSync, writeFileSync} from 'node:fs';
+import {createReadStream, existsSync, rmSync, writeFileSync} from 'node:fs';
 import {basename, dirname, join} from 'node:path';
 import {appendFile, readFile, rename, stat} from 'node:fs/promises';
 import {afterEach, describe, expect, it, onTestFinished} from 'vitest';
@@ -328,37 +328,58 @@ async function rotateFirstPageCounterclockwise(session: IElectronE2ESession) {
 }
 
 const ROTATE_FAILURE_TEXT = 'Failed to rotate pages';
-const PAGE_OPS_WASM_CLI_PATH = join(process.cwd(), 'scripts', 'runPdfPageOpsWasmCli.ts');
 
 /**
- * Stands in for the page-ops tool so a rotation stays in its native write
- * while the test holds it: canceling kills the held call, releasing lets it
- * run the real WASM engine. Every other call goes straight to the real WASM engine.
+ * Holds the rotation write at the worker boundary. Releasing sends it to the
+ * real WASM engine. Canceling terminates that worker and drops the held write.
  */
-function createHeldPageOpsTool(name: string) {
-    const toolPath = createFixturePath(`${name}-page-ops.sh`);
+function createHeldPageOpsWrite(name: string) {
+    const hookPath = createFixturePath(`${name}-page-ops.cjs`);
     const armPath = createFixturePath(`${name}-page-ops.arm`);
     const heldPath = createFixturePath(`${name}-page-ops.held`);
     writeFileSync(
-        toolPath,
-        [
-            '#!/usr/bin/env bash',
-            `if [ "$1" = "save-mutations" ] && [ -e ${JSON.stringify(armPath)} ]; then`,
-            `    : > ${JSON.stringify(heldPath)}`,
-            `    while [ -e ${JSON.stringify(armPath)} ]; do sleep 0.05; done`,
-            'fi',
-            `cd ${JSON.stringify(process.cwd())} && exec ${JSON.stringify(process.execPath)} --import tsx ${JSON.stringify(PAGE_OPS_WASM_CLI_PATH)} "$@"`,
-            '',
-        ].join('\n'),
+        hookPath,
+        `
+if (process.versions.electron && process.type === 'browser') {
+    const hookPath = ${JSON.stringify(hookPath)};
+    process.env.NODE_OPTIONS = (process.env.NODE_OPTIONS ?? '')
+        .replace('--require=' + JSON.stringify(hookPath), '').replace('--require=' + hookPath, '').trim();
+    const {existsSync, watch, writeFileSync} = require('node:fs');
+    const {Worker} = require('node:worker_threads');
+    const post = Worker.prototype.postMessage;
+    const armPath = ${JSON.stringify(armPath)};
+    Worker.prototype.postMessage = function(value, transferList) {
+        if (value?.request?.kind !== 'saveMutations' || !existsSync(armPath)) {
+            return post.call(this, value, transferList);
+        }
+        let pending = true;
+        const closeWatcher = () => {
+            pending = false;
+            watcher.close();
+        };
+        const release = () => {
+            if (pending && !existsSync(armPath)) {
+                closeWatcher();
+                this.off('exit', closeWatcher);
+                post.call(this, value, transferList);
+            }
+        };
+        const watcher = watch(${JSON.stringify(dirname(armPath))}, release);
+        this.once('exit', closeWatcher);
+        writeFileSync(${JSON.stringify(heldPath)}, '');
+        release();
+    };
+    require('node:module').syncBuiltinESMExports();
+}
+`,
     );
-    chmodSync(toolPath, 0o755);
     onTestFinished(() => {
-        rmSync(toolPath, {force: true});
+        rmSync(hookPath, {force: true});
         rmSync(armPath, {force: true});
         rmSync(heldPath, {force: true});
     });
     return {
-        toolPath,
+        extraEnv: {NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --require=${JSON.stringify(hookPath)}`},
         hold: () => writeFileSync(armPath, ''),
         waitUntilHeld: () => expect.poll(() => existsSync(heldPath), {timeout: 30_000}).toBe(true),
         release: () => rmSync(armPath, {force: true}),
@@ -391,7 +412,7 @@ async function clickPageOperationCancel(session: IElectronE2ESession) {
     await session.page.mouse.click(point.x, point.y);
 }
 
-async function startBusyCloseAndWaitForDecision(session: IElectronE2ESession, heldTool: ReturnType<typeof createHeldPageOpsTool>) {
+async function startBusyCloseAndWaitForDecision(session: IElectronE2ESession, heldTool: ReturnType<typeof createHeldPageOpsWrite>) {
     await waitForActiveTabCloseEnabled(session);
     heldTool.hold();
     await rotateFirstPageCounterclockwise(session);
@@ -797,7 +818,7 @@ describe('Project 8 recovered close decisions', () => {
     it.skipIf(process.platform === 'win32')(
         'waits for page work before showing the tab decision and only saves after explicit Save',
         async () => {
-            const heldTool = createHeldPageOpsTool(`project8-busy-tab-close-${Date.now()}`);
+            const heldTool = createHeldPageOpsWrite(`project8-busy-tab-close-${Date.now()}`);
             const pdfPath = await createLargeScannedFixturePdf(
                 `project8-busy-tab-close-${Date.now()}.pdf`,
                 882,
@@ -812,7 +833,7 @@ describe('Project 8 recovered close decisions', () => {
             const originalMtime = (await stat(pdfPath)).mtimeMs;
             session = await startElectronE2ESession(`e2e-project8-busy-tab-close-${Date.now()}`, {
                 clean: true,
-                extraEnv: {EVB_PDF_PAGE_OPS_PATH: heldTool.toolPath},
+                extraEnv: heldTool.extraEnv,
             });
             await openPdfInApp(session.page, pdfPath, 60_000);
             await waitForPdfLoaded(session.page, 60_000);
@@ -858,11 +879,11 @@ describe('Project 8 recovered close decisions', () => {
     it.skipIf(process.platform === 'win32')(
         'cancels a running page operation and leaves the document unchanged',
         async () => {
-            const heldTool = createHeldPageOpsTool(`project8-cancel-page-op-${Date.now()}`);
+            const heldTool = createHeldPageOpsWrite(`project8-cancel-page-op-${Date.now()}`);
             const pdfPath = await createMultiPageTextFixturePdf(`project8-cancel-page-op-${Date.now()}.pdf`, 3);
             session = await startElectronE2ESession(`e2e-project8-cancel-page-op-${Date.now()}`, {
                 clean: true,
-                extraEnv: {EVB_PDF_PAGE_OPS_PATH: heldTool.toolPath},
+                extraEnv: heldTool.extraEnv,
             });
             await openPdfInApp(session.page, pdfPath, 60_000);
             await waitForPdfLoaded(session.page, 60_000);
