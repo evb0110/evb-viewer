@@ -352,9 +352,11 @@ pub(crate) fn derive_halftone_zones(gray: &GrayImage, dpi: f64) -> BinaryImage {
     // — a large share of their pixels sit on strong local gradients —
     // while photographic fields are smooth almost everywhere.
     let paper_core_floor = paper_reference.saturating_sub(20);
+    let lgm_mask = crate::tonal_evidence::low_gradient_midtone_mask(gray);
     let regions = ComponentMap::from_binary(&candidates);
     let mut histograms = vec![[0usize; 256]; regions.components().len() + 1];
     let mut edge_counts = vec![0usize; regions.components().len() + 1];
+    let mut lgm_counts = vec![0usize; regions.components().len() + 1];
     for y in 0..gray.height() {
         for x in 0..gray.width() {
             let label = regions.label_at(x, y) as usize;
@@ -363,6 +365,7 @@ pub(crate) fn derive_halftone_zones(gray: &GrayImage, dpi: f64) -> BinaryImage {
                 if local_max.get(x, y).saturating_sub(local_min.get(x, y)) >= 48 {
                     edge_counts[label] += 1;
                 }
+                lgm_counts[label] += usize::from(lgm_mask.get(x, y));
             }
         }
     }
@@ -391,12 +394,20 @@ pub(crate) fn derive_halftone_zones(gray: &GrayImage, dpi: f64) -> BinaryImage {
             .sum();
         let spread_fraction = spread as f64 / total as f64;
         let edge_fraction = edge_counts[component.label as usize] as f64 / total as f64;
+        let lgm_fraction = lgm_counts[component.label as usize] as f64 / total as f64;
         // Two-tier verdict: strong tonal spread tolerates stroke texture
         // (busy halftone prints), while marginal spread must be smooth —
         // that is what separates a dark relief photograph from a line
-        // diagram whose spread is identical.
+        // diagram whose spread is identical. Manuscript plates and palimpsests
+        // carry dense strokes over continuous parchment tone, so high edge
+        // density is also tolerated when low-gradient interior midtones are
+        // substantially present inside the component (pure line art/hatching
+        // has near-zero interior low-gradient midtones).
         if spread_fraction >= 0.30 {
             edge_fraction < 0.55
+                || (edge_fraction < 0.80
+                    && lgm_fraction
+                        >= crate::tonal_evidence::COMPONENT_MIN_LOW_GRADIENT_MIDTONE_FRACTION)
         } else {
             spread_fraction >= 0.18 && edge_fraction < 0.30
         }

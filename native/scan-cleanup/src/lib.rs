@@ -24,6 +24,7 @@ pub mod split;
 pub mod sub_page_progress;
 pub mod text_tone;
 mod thin_strokes;
+pub mod tonal_evidence;
 mod wasm;
 pub use wasm::{execute_request, Attachment, PlaneEncoding, Request, RequestOperation};
 

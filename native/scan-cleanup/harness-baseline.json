@@ -1,9 +1,9 @@
 {
   "schemaVersion": 3,
   "corpus": {
-    "total": 51,
+    "total": 54,
     "real": 37,
-    "synthetic": 14,
+    "synthetic": 17,
     "fixtureIdentities": [
       "split/hard-01-digital-hebrew-bhs-p00377.png",
       "split/hard-02-dict-arabic-mawrid-p00314.png",
@@ -47,6 +47,9 @@
       "synthetic/synthetic-curled-cylindrical",
       "synthetic/synthetic-faint-pencil",
       "synthetic/synthetic-halftone-photo",
+      "synthetic/synthetic-manuscript-faded-ink",
+      "synthetic/synthetic-manuscript-light-parchment",
+      "synthetic/synthetic-manuscript-palimpsest",
       "synthetic/synthetic-marginalia-edge",
       "synthetic/synthetic-page-number-only",
       "synthetic/synthetic-page-with-offcut",
@@ -75,6 +78,7 @@
       "edge-content": 1,
       "faint-text": 1,
       "halftone-photo": 1,
+      "manuscript-plate": 3,
       "marginalia": 1,
       "page-number-only": 1,
       "page-offcut": 1,
@@ -82,7 +86,8 @@
       "sparse-text": 2,
       "split": 2,
       "stained-aged": 1,
-      "synthetic": 14,
+      "synthetic": 17,
+      "tonal-plate": 3,
       "two-page-spread": 1
     }
   },
@@ -90,6 +95,12 @@
     "binarization": {
       "blankRegionFloods": 0,
       "brokenStrokeExplosions": 0
+    },
+    "composed": {
+      "blankRegionFloods": 0,
+      "brokenStrokeExplosions": 0,
+      "erasedPages": 0,
+      "lostPunctuationMarkers": 0
     },
     "content": {
       "contentLostOutsideCrop": 0
@@ -109,19 +120,24 @@
     "split": {
       "classificationErrors": 0,
       "offcutMisclassifications": 0
+    },
+    "tonal": {
+      "oracleFalsePositives": 0,
+      "oracleMisses": 0,
+      "tonalCollapses": 0
     }
   },
   "metrics": {
     "split": {
-      "evaluated": 51,
-      "correct": 51,
-      "accuracy": 1,
+      "evaluated": 54,
+      "correct": 54,
+      "accuracy": 1.0,
       "offcutEvaluated": 1,
       "offcutMisclassifications": 0,
       "cutterEvaluated": 7,
       "meanCutterErrorPx": 3.585714,
       "meanCutterErrorWidthFraction": 0.003127,
-      "maxCutterErrorPx": 7,
+      "maxCutterErrorPx": 7.0,
       "misclassifiedIds": [],
       "cutterSamples": [
         {
@@ -131,22 +147,22 @@
         },
         {
           "id": "spread-luther-soft-gutter-p00001",
-          "errorPx": 6,
+          "errorPx": 6.0,
           "errorWidthFraction": 0.005
         },
         {
           "id": "spread-luther-soft-gutter-p00002",
-          "errorPx": 7,
+          "errorPx": 7.0,
           "errorWidthFraction": 0.005833
         },
         {
           "id": "spread-luther-soft-gutter-p00003",
-          "errorPx": 2,
+          "errorPx": 2.0,
           "errorWidthFraction": 0.001667
         },
         {
           "id": "spread-luther-soft-gutter-p00004",
-          "errorPx": 5,
+          "errorPx": 5.0,
           "errorWidthFraction": 0.004167
         },
         {
@@ -156,7 +172,7 @@
         },
         {
           "id": "synthetic-two-page-dark-gutter",
-          "errorPx": 4,
+          "errorPx": 4.0,
           "errorWidthFraction": 0.004167
         }
       ]
@@ -170,7 +186,7 @@
       "samples": [
         {
           "id": "synthetic-skew-minus-2",
-          "expectedDegrees": -2,
+          "expectedDegrees": -2.0,
           "detectedDegrees": -2.1875,
           "confidence": 6.948849,
           "accepted": true,
@@ -178,15 +194,15 @@
         },
         {
           "id": "synthetic-skew-minus-7",
-          "expectedDegrees": -7,
-          "detectedDegrees": -7,
+          "expectedDegrees": -7.0,
+          "detectedDegrees": -7.0,
           "confidence": 5.409432,
           "accepted": true,
-          "errorDegrees": 0
+          "errorDegrees": 0.0
         },
         {
           "id": "synthetic-skew-plus-2",
-          "expectedDegrees": 2,
+          "expectedDegrees": 2.0,
           "detectedDegrees": 2.027344,
           "confidence": 7.40788,
           "accepted": true,
@@ -194,11 +210,11 @@
         },
         {
           "id": "synthetic-skew-plus-7",
-          "expectedDegrees": 7,
-          "detectedDegrees": 7,
+          "expectedDegrees": 7.0,
+          "detectedDegrees": 7.0,
           "confidence": 6.291106,
           "accepted": true,
-          "errorDegrees": 0
+          "errorDegrees": 0.0
         }
       ]
     },
@@ -211,10 +227,10 @@
       "samples": [
         {
           "id": "real-glyph-arabic-wright-p82-dots",
-          "iou": 1,
+          "iou": 1.0,
           "truthInkPixels": 54484,
           "lostInkPixels": 0,
-          "lostInkFraction": 0
+          "lostInkFraction": 0.0
         },
         {
           "id": "real-glyph-bedjan-p2-speckles",
@@ -228,84 +244,84 @@
           "iou": 0.994657,
           "truthInkPixels": 10328,
           "lostInkPixels": 0,
-          "lostInkFraction": 0
+          "lostInkFraction": 0.0
         },
         {
           "id": "synthetic-border-noise-black-edges",
-          "iou": 1,
+          "iou": 1.0,
           "truthInkPixels": 8885,
           "lostInkPixels": 0,
-          "lostInkFraction": 0
+          "lostInkFraction": 0.0
         },
         {
           "id": "synthetic-curled-cylindrical",
           "iou": 0.998016,
           "truthInkPixels": 10944,
           "lostInkPixels": 0,
-          "lostInkFraction": 0
+          "lostInkFraction": 0.0
         },
         {
           "id": "synthetic-faint-pencil",
           "iou": 0.997826,
           "truthInkPixels": 8912,
           "lostInkPixels": 0,
-          "lostInkFraction": 0
+          "lostInkFraction": 0.0
         },
         {
           "id": "synthetic-halftone-photo",
           "iou": 0.350847,
           "truthInkPixels": 6642,
           "lostInkPixels": 0,
-          "lostInkFraction": 0
+          "lostInkFraction": 0.0
         },
         {
           "id": "synthetic-marginalia-edge",
           "iou": 0.996163,
           "truthInkPixels": 9425,
           "lostInkPixels": 0,
-          "lostInkFraction": 0
+          "lostInkFraction": 0.0
         },
         {
           "id": "synthetic-page-number-only",
           "iou": 0.886364,
           "truthInkPixels": 120,
           "lostInkPixels": 0,
-          "lostInkFraction": 0
+          "lostInkFraction": 0.0
         },
         {
           "id": "synthetic-skew-minus-2",
           "iou": 0.909962,
           "truthInkPixels": 10692,
           "lostInkPixels": 0,
-          "lostInkFraction": 0
+          "lostInkFraction": 0.0
         },
         {
           "id": "synthetic-skew-minus-7",
           "iou": 0.787098,
           "truthInkPixels": 10692,
           "lostInkPixels": 0,
-          "lostInkFraction": 0
+          "lostInkFraction": 0.0
         },
         {
           "id": "synthetic-skew-plus-2",
           "iou": 0.920163,
           "truthInkPixels": 10692,
           "lostInkPixels": 0,
-          "lostInkFraction": 0
+          "lostInkFraction": 0.0
         },
         {
           "id": "synthetic-skew-plus-7",
           "iou": 0.792934,
           "truthInkPixels": 10692,
           "lostInkPixels": 0,
-          "lostInkFraction": 0
+          "lostInkFraction": 0.0
         },
         {
           "id": "synthetic-stained-aged-gradient",
           "iou": 0.9881,
           "truthInkPixels": 10692,
           "lostInkPixels": 0,
-          "lostInkFraction": 0
+          "lostInkFraction": 0.0
         }
       ]
     },
@@ -313,12 +329,12 @@
       "pagesEvaluated": 16,
       "punctuationMarkers": 15,
       "retainedPunctuationMarkers": 15,
-      "retainedPunctuationRate": 1,
+      "retainedPunctuationRate": 1.0,
       "erasedPages": 0,
       "erasedPageIds": []
     },
     "binarization": {
-      "pagesEvaluated": 51,
+      "pagesEvaluated": 54,
       "componentPagesEvaluated": 15,
       "expectedComponents": 2857,
       "outputComponents": 2858,
@@ -327,10 +343,10 @@
       "brokenStrokeExplosions": 0,
       "blankPixelsEvaluated": 1918624,
       "pepperPixels": 0,
-      "pepperDensity": 0,
+      "pepperDensity": 0.0,
       "blankRegionFloods": 0,
       "routeCounts": {
-        "otsu": 51
+        "otsu": 54
       },
       "brokenStrokeExplosionIds": [],
       "blankRegionFloodIds": []
@@ -380,8 +396,8 @@
             "pagesEvaluated": 1,
             "componentPagesEvaluated": 1,
             "expectedComponents": 1158,
-            "outputComponents": 1068,
-            "componentCountDelta": -90,
+            "outputComponents": 1139,
+            "componentCountDelta": -19,
             "brokenStrokeDelta": 0,
             "brokenStrokeExplosions": 0,
             "blankPixelsEvaluated": 0,
@@ -409,9 +425,9 @@
             "pagesEvaluated": 1,
             "componentPagesEvaluated": 1,
             "expectedComponents": 146,
-            "outputComponents": 146,
-            "componentCountDelta": 0,
-            "brokenStrokeDelta": 0,
+            "outputComponents": 155,
+            "componentCountDelta": 9,
+            "brokenStrokeDelta": 9,
             "brokenStrokeExplosions": 0,
             "blankPixelsEvaluated": 0,
             "pepperPixels": 0,
@@ -641,8 +657,8 @@
             "pagesEvaluated": 1,
             "componentPagesEvaluated": 1,
             "expectedComponents": 149,
-            "outputComponents": 130,
-            "componentCountDelta": -19,
+            "outputComponents": 129,
+            "componentCountDelta": -20,
             "brokenStrokeDelta": 0,
             "brokenStrokeExplosions": 0,
             "blankPixelsEvaluated": 0,
@@ -835,9 +851,9 @@
       "curledModelsDetected": 1,
       "curledNonImprovements": 0,
       "identityMeanResidualPx": 4.546266,
-      "dewarpedMeanResidualPx": 3.283449,
-      "residualImprovementFraction": 0.27777,
-      "flatGuardEvaluated": 13,
+      "dewarpedMeanResidualPx": 2.004192,
+      "residualImprovementFraction": 0.559156,
+      "flatGuardEvaluated": 16,
       "flatGuardModels": 0,
       "photoSparseGuardEvaluated": 3,
       "photoSparseGuardModels": 0,
@@ -848,8 +864,116 @@
           "id": "synthetic-curled-cylindrical",
           "modelDetected": true,
           "identityResidualPx": 4.546266,
-          "dewarpedResidualPx": 3.283449,
-          "improvementFraction": 0.27777
+          "dewarpedResidualPx": 2.004192,
+          "improvementFraction": 0.559157
+        }
+      ]
+    },
+    "tonal": {
+      "plateEvaluated": 4,
+      "textControlEvaluated": 4,
+      "tonalCollapses": 0,
+      "oracleMisses": 0,
+      "oracleFalsePositives": 0,
+      "collapsedIds": [],
+      "oracleMissIds": [],
+      "oracleFalsePositiveIds": [],
+      "samples": [
+        {
+          "id": "synthetic-halftone-photo",
+          "expectedTonal": true,
+          "oracleRequiresTone": true,
+          "sourceLowGradientMidtone": 0.007006,
+          "sourceCoherentResidual": 0.070777,
+          "sourceSubPaperPlate": 0.179487,
+          "outputMode": "Mixed",
+          "outputDistinctGrayLevels": 76,
+          "outputLowGradientMidtone": 0.0,
+          "collapsed": false
+        },
+        {
+          "id": "synthetic-manuscript-faded-ink",
+          "expectedTonal": true,
+          "oracleRequiresTone": true,
+          "sourceLowGradientMidtone": 0.624163,
+          "sourceCoherentResidual": 0.086687,
+          "sourceSubPaperPlate": 0.696474,
+          "outputMode": "Grayscale",
+          "outputDistinctGrayLevels": 86,
+          "outputLowGradientMidtone": 0.617917,
+          "collapsed": false
+        },
+        {
+          "id": "synthetic-manuscript-light-parchment",
+          "expectedTonal": true,
+          "oracleRequiresTone": true,
+          "sourceLowGradientMidtone": 0.567267,
+          "sourceCoherentResidual": 0.0414,
+          "sourceSubPaperPlate": 0.669872,
+          "outputMode": "Grayscale",
+          "outputDistinctGrayLevels": 26,
+          "outputLowGradientMidtone": 0.543328,
+          "collapsed": false
+        },
+        {
+          "id": "synthetic-manuscript-palimpsest",
+          "expectedTonal": true,
+          "oracleRequiresTone": true,
+          "sourceLowGradientMidtone": 0.637238,
+          "sourceCoherentResidual": 0.153841,
+          "sourceSubPaperPlate": 0.726603,
+          "outputMode": "Grayscale",
+          "outputDistinctGrayLevels": 71,
+          "outputLowGradientMidtone": 0.637238,
+          "collapsed": false
+        },
+        {
+          "id": "synthetic-skew-minus-2",
+          "expectedTonal": false,
+          "oracleRequiresTone": false,
+          "sourceLowGradientMidtone": 0.0,
+          "sourceCoherentResidual": 0.0,
+          "sourceSubPaperPlate": 0.0,
+          "outputMode": null,
+          "outputDistinctGrayLevels": null,
+          "outputLowGradientMidtone": null,
+          "collapsed": false
+        },
+        {
+          "id": "synthetic-skew-minus-7",
+          "expectedTonal": false,
+          "oracleRequiresTone": false,
+          "sourceLowGradientMidtone": 0.0,
+          "sourceCoherentResidual": 0.0,
+          "sourceSubPaperPlate": 0.0,
+          "outputMode": null,
+          "outputDistinctGrayLevels": null,
+          "outputLowGradientMidtone": null,
+          "collapsed": false
+        },
+        {
+          "id": "synthetic-skew-plus-2",
+          "expectedTonal": false,
+          "oracleRequiresTone": false,
+          "sourceLowGradientMidtone": 0.0,
+          "sourceCoherentResidual": 0.0,
+          "sourceSubPaperPlate": 0.0,
+          "outputMode": null,
+          "outputDistinctGrayLevels": null,
+          "outputLowGradientMidtone": null,
+          "collapsed": false
+        },
+        {
+          "id": "synthetic-skew-plus-7",
+          "expectedTonal": false,
+          "oracleRequiresTone": false,
+          "sourceLowGradientMidtone": 0.0,
+          "sourceCoherentResidual": 0.0,
+          "sourceSubPaperPlate": 0.0,
+          "outputMode": null,
+          "outputDistinctGrayLevels": null,
+          "outputLowGradientMidtone": null,
+          "collapsed": false
         }
       ]
     }
@@ -858,7 +982,7 @@
     "ocrProxy": "stub: optional Tesseract CER is deferred",
     "curledTruthFixtures": 1,
     "curledTruthAmplitudesPx": [
-      34
+      34.0
     ],
     "curledTruthBaselineCount": 8
   }
