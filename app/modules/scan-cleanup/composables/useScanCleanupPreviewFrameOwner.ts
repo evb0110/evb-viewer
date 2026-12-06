@@ -79,19 +79,6 @@ function resetScanCleanupPreviewPresentationSettle(current: IScanCleanupPreviewP
         : current;
 }
 
-interface IScanCleanupDisplayedCleanedFrame<TPresentation> {
-    presentation: TPresentation;
-    result: IScanCleanupPreviewResult;
-    transitionKey: string;
-}
-
-interface IScanCleanupPendingCleanedFrame<TPresentation> {
-    kind: 'forced' | 'initial' | 'provisional' | 'settled';
-    presentation: TPresentation;
-    result: IScanCleanupPreviewResult;
-    transitionKey: string;
-}
-
 export type TScanCleanupPreviewFrameRevealOutcome = 'published' | 'dropped';
 
 interface IScanCleanupDisplayedFrameWaiter {
@@ -184,59 +171,186 @@ function pngUrl(bytes: Uint8Array) {
     return URL.createObjectURL(new Blob([view], {type: 'image/png'}));
 }
 
-export const useScanCleanupPreviewImages = <TPresentation = undefined>(
-    result: MaybeRefOrGetter<IScanCleanupPreviewResult | null>,
-    onImagesChanged?: (hadPreviousResult: boolean) => void,
-    rawResult: MaybeRefOrGetter<IScanCleanupRawPreviewResult | null> = result,
-    detailResult: MaybeRefOrGetter<IScanCleanupPreviewResult | null> = () => null,
-    captureFramePresentation: () => TPresentation = () => undefined as TPresentation,
-    presentationTransitionKey?: MaybeRefOrGetter<string>,
-    frameIsSettled: (presentation: TPresentation) => boolean = () => true,
+/**
+ * One frame the pane shows or is preparing: the cleaned result, the
+ * presentation it was captured under and one blob URL per output half.
+ */
+export interface IScanCleanupPreviewFrame<TPresentation> {
+    presentation: TPresentation;
+    result: IScanCleanupPreviewResult;
+    transitionKey: string;
+    urls: Readonly<Partial<Record<TScanCleanupOutputHalf, string>>>;
+}
+
+interface IScanCleanupIncomingFrame<TPresentation> extends IScanCleanupPreviewFrame<TPresentation> {
+    kind: 'forced' | 'initial' | 'provisional' | 'settled';
+    loaded: Set<TScanCleanupOutputHalf>;
+}
+
+export interface IUseScanCleanupPreviewFrameOwnerOptions<TPresentation> {
+    result: MaybeRefOrGetter<IScanCleanupPreviewResult | null>;
+    rawResult?: MaybeRefOrGetter<IScanCleanupRawPreviewResult | null>;
+    detailResult?: MaybeRefOrGetter<IScanCleanupPreviewResult | null>;
+    captureFramePresentation?: () => TPresentation;
+    presentationTransitionKey?: MaybeRefOrGetter<string> | undefined;
+    frameIsSettled?: (presentation: TPresentation) => boolean;
+    /**
+     * While true the presented frame stays: a gesture reads one frame from
+     * pointer-down to pointer-up. A frame that loads meanwhile waits, and a
+     * newer one replaces it, so the pane never holds a third generation.
+     */
+    holdPresented?: MaybeRefOrGetter<boolean>;
+    onPresentedChanged?: (hadPreviousFrame: boolean) => void;
+}
+
+/**
+ * The preview pane's one frame owner. It holds one presented frame and at
+ * most one incoming frame; an incoming frame decodes off screen and replaces
+ * the presented one in a single step once every half has loaded, and every
+ * frame it retires gives its blob URLs back at once.
+ */
+export const useScanCleanupPreviewFrameOwner = <TPresentation = undefined>(
+    options: IUseScanCleanupPreviewFrameOwnerOptions<TPresentation>,
 ) => {
     const {t} = useTypedI18n();
+    const result = options.result;
+    const rawResult = options.rawResult ?? options.result;
+    const detailResult = options.detailResult ?? (() => null);
+    const captureFramePresentation = options.captureFramePresentation ?? (() => undefined as TPresentation);
+    const frameIsSettled = options.frameIsSettled ?? (() => true);
+    const presentationTransitionKey = options.presentationTransitionKey;
     const rawPixelSwap = ref(createPreviewImageSwap());
-    const cleanedPixelSwaps = reactive<Partial<Record<TScanCleanupOutputHalf, IScanCleanupPreviewImageSwap>>>({});
     const rawPixelSwapCompletion = useTimeoutFn((url: string) => completeRawPixelSwap(url), SCAN_CLEANUP_PREVIEW_IMAGE_SWAP_FALLBACK_MS, {
         immediate: false,
     });
-    const cleanedPixelSwapCompletion = (half: TScanCleanupOutputHalf) =>
-        useTimeoutFn((url: string) => completeCleanedPixelSwap(half, url), SCAN_CLEANUP_PREVIEW_IMAGE_SWAP_FALLBACK_MS, {immediate: false});
-    const cleanedPixelSwapCompletions: Record<TScanCleanupOutputHalf, ReturnType<typeof cleanedPixelSwapCompletion>> = {
-        full: cleanedPixelSwapCompletion('full'),
-        left: cleanedPixelSwapCompletion('left'),
-        right: cleanedPixelSwapCompletion('right'),
-    };
-    const displayedCleanedFrame = shallowRef<IScanCleanupDisplayedCleanedFrame<TPresentation> | null>(null);
-    const displayedCleanedFrameCurrent = computed(() => {
+    const presentedFrame = shallowRef<IScanCleanupPreviewFrame<TPresentation> | null>(null);
+    const incomingFrame = shallowRef<IScanCleanupIncomingFrame<TPresentation> | null>(null);
+    const presentedFrameCurrent = computed(() => {
         const liveResult = toRaw(toValue(result));
-        return liveResult !== null && displayedCleanedFrame.value?.result === liveResult;
+        return liveResult !== null && presentedFrame.value?.result === liveResult;
     });
+    const incomingPixels = computed(() =>
+        (Object.entries(incomingFrame.value?.urls ?? {}) as Array<[TScanCleanupOutputHalf, string]>).map(([half, url]) => ({half, url})),
+    );
     const cleanedFrameError = ref('');
-    const pendingCleanedPixelUrls = reactive<Partial<Record<TScanCleanupOutputHalf, string>>>({});
     const detailPixelUrls = reactive<Partial<Record<TScanCleanupOutputHalf, string>>>({});
-    let pendingCleanedFrame: IScanCleanupPendingCleanedFrame<TPresentation> | null = null;
     let presentationPin: IScanCleanupPreviewPresentationPin | null = null;
     let unscopedFrameGeneration = 0;
-    const loadedPendingCleanedUrls = new Set<string>();
     const displayedFrameWaiters: IScanCleanupDisplayedFrameWaiter[] = [];
 
     function revokeBlobUrl(url: string) {
         URL.revokeObjectURL(url);
     }
 
-    // The swap fallbacks stop with this scope.
-    function revokeUrls() {
-        disposePreviewImageSwap(rawPixelSwap.value, revokeBlobUrl);
-        rawPixelSwap.value = createPreviewImageSwap();
-        disposeCleanedPixelSwaps();
-        clearPendingCleanedFrame();
-        revokeHalfUrls(detailPixelUrls);
-        for (const waiter of displayedFrameWaiters.splice(0)) {
+    function createFrameUrls(frameResult: IScanCleanupPreviewResult) {
+        const urls: Partial<Record<TScanCleanupOutputHalf, string>> = {};
+        for (const output of frameResult.outputs) {
+            urls[output.metadata.half] = pngUrl(output.imageData);
+        }
+        return urls;
+    }
+
+    function revokeFrameUrls(frame: IScanCleanupPreviewFrame<TPresentation>) {
+        for (const url of Object.values(frame.urls)) {
+            if (url) {
+                revokeBlobUrl(url);
+            }
+        }
+    }
+
+    function resolveDisplayedFrameWaiters(frameResult: IScanCleanupPreviewResult, outcome: TScanCleanupPreviewFrameRevealOutcome) {
+        for (let index = displayedFrameWaiters.length - 1; index >= 0; index -= 1) {
+            const waiter = displayedFrameWaiters[index];
+            if (waiter?.result !== frameResult) {
+                continue;
+            }
+            displayedFrameWaiters.splice(index, 1);
             if (waiter.signal && waiter.abort) {
                 waiter.signal.removeEventListener('abort', waiter.abort);
             }
-            waiter.resolve('dropped');
+            waiter.resolve(outcome);
         }
+    }
+
+    function retireIncomingFrame() {
+        const retired = incomingFrame.value;
+        if (retired === null) {
+            return;
+        }
+        incomingFrame.value = null;
+        revokeFrameUrls(retired);
+        resolveDisplayedFrameWaiters(retired.result, 'dropped');
+    }
+
+    function retirePresentedFrame() {
+        const retired = presentedFrame.value;
+        presentedFrame.value = null;
+        if (retired !== null) {
+            revokeFrameUrls(retired);
+        }
+    }
+
+    function present(frame: IScanCleanupIncomingFrame<TPresentation>) {
+        const previous = presentedFrame.value;
+        presentedFrame.value = {
+            presentation: frame.presentation,
+            result: frame.result,
+            transitionKey: frame.transitionKey,
+            urls: frame.urls,
+        };
+        if (previous !== null) {
+            revokeFrameUrls(previous);
+        }
+        if (frame.kind === 'settled' && presentationPin?.transitionKey === frame.transitionKey) {
+            presentationPin = commitScanCleanupPreviewPresentationSettle(presentationPin);
+        }
+        resolveDisplayedFrameWaiters(frame.result, 'published');
+        options.onPresentedChanged?.(previous !== null);
+    }
+
+    function commitIncomingFrame() {
+        const frame = incomingFrame.value;
+        if (
+            frame === null ||
+            frame.kind === 'provisional' ||
+            toValue(options.holdPresented) === true ||
+            !frame.result.outputs.every((output) => frame.loaded.has(output.metadata.half))
+        ) {
+            return;
+        }
+        // The frame moves from incoming to presented; its URLs stay live.
+        incomingFrame.value = null;
+        present(frame);
+    }
+
+    function receiveFrame(frame: Omit<IScanCleanupIncomingFrame<TPresentation>, 'loaded' | 'urls'>) {
+        if (presentedFrame.value === null) {
+            present({...frame, loaded: new Set(), urls: createFrameUrls(frame.result)});
+            return;
+        }
+        incomingFrame.value = {...frame, loaded: new Set(), urls: createFrameUrls(frame.result)};
+        commitIncomingFrame();
+    }
+
+    function loadIncomingPixel(half: TScanCleanupOutputHalf, url: string) {
+        const frame = incomingFrame.value;
+        if (frame === null || frame.urls[half] !== url) {
+            return;
+        }
+        frame.loaded.add(half);
+        commitIncomingFrame();
+    }
+
+    function failIncomingPixel(half: TScanCleanupOutputHalf, url: string) {
+        const failedFrame = incomingFrame.value;
+        if (failedFrame === null || failedFrame.urls[half] !== url) {
+            return;
+        }
+        retireIncomingFrame();
+        if (failedFrame.kind === 'settled' && presentationPin?.transitionKey === failedFrame.transitionKey) {
+            presentationPin = resetScanCleanupPreviewPresentationSettle(presentationPin);
+        }
+        cleanedFrameError.value = t('scanCleanup.preview.cleanedImageDecodeFailed');
     }
 
     function loadRawPixelSwap(url: string) {
@@ -255,40 +369,6 @@ export const useScanCleanupPreviewImages = <TPresentation = undefined>(
         rawPixelSwap.value = completePreviewImageSwap(rawPixelSwap.value, url, revokeBlobUrl);
     }
 
-    function loadCleanedPixelSwap(half: TScanCleanupOutputHalf, url: string) {
-        if (pendingCleanedPixelUrls[half] !== url || pendingCleanedFrame === null) {
-            return;
-        }
-        loadedPendingCleanedUrls.add(url);
-        commitPendingCleanedFrame();
-        const completion = cleanedPixelSwapCompletions[half];
-        completion.stop();
-        const state = cleanedPixelSwaps[half];
-        if (state?.entering && state.currentUrl === url) {
-            completion.start(url);
-        }
-    }
-
-    function completeCleanedPixelSwap(half: TScanCleanupOutputHalf, url: string) {
-        cleanedPixelSwapCompletions[half].stop();
-        const state = cleanedPixelSwaps[half];
-        if (state) {
-            cleanedPixelSwaps[half] = completePreviewImageSwap(state, url, revokeBlobUrl);
-        }
-    }
-
-    function failCleanedPixelSwap(half: TScanCleanupOutputHalf, url: string) {
-        if (pendingCleanedPixelUrls[half] !== url || pendingCleanedFrame === null) {
-            return;
-        }
-        const failedFrame = pendingCleanedFrame;
-        clearPendingCleanedFrame();
-        if (failedFrame.kind === 'settled' && presentationPin?.transitionKey === failedFrame.transitionKey) {
-            presentationPin = resetScanCleanupPreviewPresentationSettle(presentationPin);
-        }
-        cleanedFrameError.value = t('scanCleanup.preview.cleanedImageDecodeFailed');
-    }
-
     function revokeHalfUrls(urls: Partial<Record<TScanCleanupOutputHalf, string>>) {
         for (const half of Object.keys(urls) as TScanCleanupOutputHalf[]) {
             const url = urls[half];
@@ -296,86 +376,6 @@ export const useScanCleanupPreviewImages = <TPresentation = undefined>(
                 revokeBlobUrl(url);
             }
             Reflect.deleteProperty(urls, half);
-        }
-    }
-
-    function disposeCleanedPixelSwaps() {
-        for (const half of Object.keys(cleanedPixelSwaps) as TScanCleanupOutputHalf[]) {
-            cleanedPixelSwapCompletions[half].stop();
-            const state = cleanedPixelSwaps[half];
-            if (state) {
-                disposePreviewImageSwap(state, revokeBlobUrl);
-            }
-            Reflect.deleteProperty(cleanedPixelSwaps, half);
-        }
-    }
-
-    function clearPendingCleanedFrame() {
-        const droppedFrame = pendingCleanedFrame;
-        revokeHalfUrls(pendingCleanedPixelUrls);
-        loadedPendingCleanedUrls.clear();
-        pendingCleanedFrame = null;
-        if (droppedFrame) {
-            resolveDisplayedFrameWaiters(droppedFrame.result, 'dropped');
-        }
-    }
-
-    function pendingFrameLoaded() {
-        return (
-            pendingCleanedFrame?.result.outputs.every((output) => {
-                const pendingUrl = pendingCleanedPixelUrls[output.metadata.half];
-                return pendingUrl !== undefined && loadedPendingCleanedUrls.has(pendingUrl);
-            }) ?? false
-        );
-    }
-
-    function pendingFrameCanCommit() {
-        return pendingCleanedFrame?.kind !== 'provisional';
-    }
-
-    function resolveDisplayedFrameWaiters(result: IScanCleanupPreviewResult, outcome: TScanCleanupPreviewFrameRevealOutcome) {
-        for (let index = displayedFrameWaiters.length - 1; index >= 0; index -= 1) {
-            const waiter = displayedFrameWaiters[index];
-            if (waiter?.result !== result) {
-                continue;
-            }
-            displayedFrameWaiters.splice(index, 1);
-            if (waiter.signal && waiter.abort) {
-                waiter.signal.removeEventListener('abort', waiter.abort);
-            }
-            waiter.resolve(outcome);
-        }
-    }
-
-    function publishCleanedFrame(nextFrame: IScanCleanupPendingCleanedFrame<TPresentation>) {
-        const nextResult = nextFrame.result;
-        const hadPreviousResult = displayedCleanedFrame.value !== null;
-        disposeCleanedPixelSwaps();
-        for (const output of nextResult.outputs) {
-            const half = output.metadata.half;
-            const pendingUrl = pendingCleanedPixelUrls[half];
-            cleanedPixelSwaps[half] = createPreviewImageSwap(pendingUrl ?? pngUrl(output.imageData));
-            Reflect.deleteProperty(pendingCleanedPixelUrls, half);
-        }
-        revokeHalfUrls(pendingCleanedPixelUrls);
-        displayedCleanedFrame.value = {
-            presentation: nextFrame.presentation,
-            result: nextResult,
-            transitionKey: nextFrame.transitionKey,
-        };
-        if (nextFrame.kind === 'settled' && presentationPin?.transitionKey === nextFrame.transitionKey) {
-            presentationPin = commitScanCleanupPreviewPresentationSettle(presentationPin);
-        }
-        loadedPendingCleanedUrls.clear();
-        pendingCleanedFrame = null;
-        resolveDisplayedFrameWaiters(nextResult, 'published');
-        onImagesChanged?.(hadPreviousResult);
-    }
-
-    function commitPendingCleanedFrame() {
-        const nextFrame = pendingCleanedFrame;
-        if (nextFrame && pendingFrameCanCommit() && pendingFrameLoaded()) {
-            publishCleanedFrame(nextFrame);
         }
     }
 
@@ -393,15 +393,17 @@ export const useScanCleanupPreviewImages = <TPresentation = undefined>(
         // A frame the main process could not match to the document's page size
         // holds no page size worth keeping still: the first matched one replaces
         // it rather than waiting for detection to settle.
+        const presented = presentedFrame.value;
         const replacesUnmatchedFrame =
-            displayedCleanedFrame.value?.transitionKey === transitionKey &&
-            displayedCleanedFrame.value.result.outputs.some((output) => output.metadata.canvasPolicy === 'intrinsic') &&
+            presented?.transitionKey === transitionKey &&
+            presented.result.outputs.some((output) => output.metadata.canvasPolicy === 'intrinsic') &&
             nextResult.outputs.every((output) => output.metadata.canvasPolicy !== 'intrinsic');
+        const incoming = incomingFrame.value;
         const supersedesUncommittedInitial =
             decision.action === 'coalesce' &&
-            (replacesUnmatchedFrame || (pendingCleanedFrame?.kind === 'initial' && pendingCleanedFrame.transitionKey === transitionKey));
-        clearPendingCleanedFrame();
-        const nextFrame = {
+            (replacesUnmatchedFrame || (incoming?.kind === 'initial' && incoming.transitionKey === transitionKey));
+        retireIncomingFrame();
+        receiveFrame({
             kind: supersedesUncommittedInitial
                 ? 'initial'
                 : decision.action === 'coalesce'
@@ -412,26 +414,12 @@ export const useScanCleanupPreviewImages = <TPresentation = undefined>(
             presentation,
             result: nextResult,
             transitionKey,
-        } satisfies IScanCleanupPendingCleanedFrame<TPresentation>;
-        if (!displayedCleanedFrame.value) {
-            publishCleanedFrame(nextFrame);
-            return;
-        }
-        pendingCleanedFrame = nextFrame;
-        for (const output of nextResult.outputs) {
-            const half = output.metadata.half;
-            pendingCleanedPixelUrls[half] = pngUrl(output.imageData);
-        }
-        if (nextResult.outputs.length === 0) {
-            if (pendingFrameCanCommit()) {
-                publishCleanedFrame(nextFrame);
-            }
-        }
+        });
     }
 
     function revealLatestFrame(signal?: AbortSignal): Promise<TScanCleanupPreviewFrameRevealOutcome> {
         const latestResult = toRaw(toValue(result));
-        if (!latestResult || latestResult === displayedCleanedFrame.value?.result) {
+        if (!latestResult || latestResult === presentedFrame.value?.result) {
             return Promise.resolve('published');
         }
         if (signal?.aborted) {
@@ -441,18 +429,12 @@ export const useScanCleanupPreviewImages = <TPresentation = undefined>(
             presentationTransitionKey === undefined
                 ? `run-reveal:${String(++unscopedFrameGeneration)}`
                 : toValue(presentationTransitionKey);
-        clearPendingCleanedFrame();
+        retireIncomingFrame();
         presentationPin = {
             settledResultState: 'committed',
             transitionKey,
         };
         cleanedFrameError.value = '';
-        const nextFrame = {
-            kind: 'forced',
-            presentation: captureFramePresentation(),
-            result: latestResult,
-            transitionKey,
-        } satisfies IScanCleanupPendingCleanedFrame<TPresentation>;
         let waiter: IScanCleanupDisplayedFrameWaiter;
         const revealed = new Promise<TScanCleanupPreviewFrameRevealOutcome>((resolve) => {
             waiter = {
@@ -466,34 +448,41 @@ export const useScanCleanupPreviewImages = <TPresentation = undefined>(
                     return;
                 }
                 displayedFrameWaiters.splice(index, 1);
-                if (pendingCleanedFrame?.result === latestResult) {
-                    clearPendingCleanedFrame();
+                if (incomingFrame.value?.result === latestResult) {
+                    retireIncomingFrame();
                 }
                 resolve('dropped');
             };
             displayedFrameWaiters.push(waiter);
             signal?.addEventListener('abort', waiter.abort, {once: true});
         });
-        pendingCleanedFrame = nextFrame;
-        for (const output of latestResult.outputs) {
-            pendingCleanedPixelUrls[output.metadata.half] = pngUrl(output.imageData);
-        }
-        if (latestResult.outputs.length === 0) {
-            publishCleanedFrame(nextFrame);
-        }
+        receiveFrame({
+            kind: 'forced',
+            presentation: captureFramePresentation(),
+            result: latestResult,
+            transitionKey,
+        });
         return revealed;
     }
 
     watch(
+        () => toValue(options.holdPresented) === true,
+        (held) => {
+            if (!held) {
+                commitIncomingFrame();
+            }
+        },
+    );
+
+    watch(
         () => toValue(rawResult),
         (nextResult) => {
+            rawPixelSwapCompletion.stop();
             if (!nextResult) {
-                rawPixelSwapCompletion.stop();
                 disposePreviewImageSwap(rawPixelSwap.value, revokeBlobUrl);
                 rawPixelSwap.value = createPreviewImageSwap();
                 return;
             }
-            rawPixelSwapCompletion.stop();
             rawPixelSwap.value = queuePreviewImageSwap(rawPixelSwap.value, pngUrl(nextResult.rawImageData), revokeBlobUrl);
         },
         {immediate: true},
@@ -503,9 +492,8 @@ export const useScanCleanupPreviewImages = <TPresentation = undefined>(
         [() => toRaw(toValue(result)), () => (presentationTransitionKey === undefined ? null : toValue(presentationTransitionKey))],
         ([nextResult, scopedTransitionKey]) => {
             if (!nextResult) {
-                clearPendingCleanedFrame();
-                disposeCleanedPixelSwaps();
-                displayedCleanedFrame.value = null;
+                retireIncomingFrame();
+                retirePresentedFrame();
                 presentationPin = null;
                 cleanedFrameError.value = '';
                 return;
@@ -526,20 +514,30 @@ export const useScanCleanupPreviewImages = <TPresentation = undefined>(
         {immediate: true},
     );
 
-    onBeforeUnmount(revokeUrls);
+    onBeforeUnmount(() => {
+        disposePreviewImageSwap(rawPixelSwap.value, revokeBlobUrl);
+        rawPixelSwap.value = createPreviewImageSwap();
+        retireIncomingFrame();
+        retirePresentedFrame();
+        revokeHalfUrls(detailPixelUrls);
+        for (const waiter of displayedFrameWaiters.splice(0)) {
+            if (waiter.signal && waiter.abort) {
+                waiter.signal.removeEventListener('abort', waiter.abort);
+            }
+            waiter.resolve('dropped');
+        }
+    });
 
     return {
-        cleanedPixelSwaps,
         cleanedFrameError,
-        completeCleanedPixelSwap,
         completeRawPixelSwap,
         detailPixelUrls,
-        displayedCleanedFrame,
-        displayedCleanedFrameCurrent,
-        failCleanedPixelSwap,
-        loadCleanedPixelSwap,
+        failIncomingPixel,
+        incomingPixels,
+        loadIncomingPixel,
         loadRawPixelSwap,
-        pendingCleanedPixelUrls,
+        presentedFrame,
+        presentedFrameCurrent,
         rawPixelSwap,
         revealLatestFrame,
     };

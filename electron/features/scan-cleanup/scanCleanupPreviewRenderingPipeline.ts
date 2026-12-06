@@ -14,7 +14,7 @@ import {getErrorMessage} from '@electron/utils/error';
 import {createLogger} from '@electron/utils/createLogger';
 import {buildRunnableNativeScanCleanupManifest} from '@evb/scan-cleanup/core/policy/buildRunnableNativeScanCleanupManifest';
 import {SCAN_CLEANUP_MAX_DIMENSION_PX} from '@evb/scan-cleanup/core/policy/effectiveOptions';
-import {getScanCleanupHostRendererExtensions, scaleScanCleanupDpiForPoppler, type IPdfPageSize} from '@evb/scan-cleanup/core/types';
+import {scaleScanCleanupDpiForPoppler, type IPdfPageSize} from '@evb/scan-cleanup/core/types';
 import type {
     IRawPreview,
     IBasePreviewAnalysis,
@@ -178,10 +178,7 @@ export async function runDetailPreview(
         );
         logRasterHandoff(logScanCleanupMessage, 'detail tile', handoff);
         const inputPath = join(scratch, `detail-source-${half}.${handoff.format}`);
-        const usesStructuredHost =
-            dependencies.renderScanPage !== undefined ||
-            getScanCleanupHostRendererExtensions(handoff.format === 'ppm' ? dependencies.renderPagePpm : dependencies.renderPage)
-                ?.renderStructured !== undefined;
+        const usesStructuredHost = dependencies.renderScanPage !== undefined;
         const renderedSource = await renderRasterToDisk(
             request.sourcePdfPath,
             request.pageNumber,

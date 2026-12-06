@@ -54,7 +54,10 @@ import {
     type IPdfPageSize,
     type IScanCleanupDetectionResultStore,
 } from '@evb/scan-cleanup/core/types';
-import {buildScanCleanupPreviewCanvasAccumulator} from '@evb/scan-cleanup/core/scanCleanupConversionPlan';
+import {
+    buildScanCleanupCanvasAccumulator,
+    resolveScanCleanupPreviewCanvasLeafEvidence,
+} from '@evb/scan-cleanup/core/scanCleanupConversionPlan';
 import {
     PREVIEW_DPI,
     resolvePagePreviewDpi,
@@ -83,10 +86,8 @@ import {
     type IScanCleanupManifestPageFacts,
 } from '@evb/scan-cleanup/core/policy/scanCleanupManifestPagePolicy';
 import {
-    resolveScanCleanupDocumentCanvasDpi,
-    resolveScanCleanupDocumentCanvasFromAccumulator,
     resolveScanCleanupMatchedSizeReviewFromAccumulator,
-    resolveScanCleanupProvisionalDocumentCanvasFromAccumulator,
+    resolveScanCleanupPreviewCanvasPlan,
 } from '@evb/scan-cleanup/core/policy/documentCanvas';
 import {createScanCleanupMatchedSizeSignature} from '@contracts/scan-cleanup/createScanCleanupDetectionSignature';
 import {resolveReusablePagePlan} from '@evb/scan-cleanup/core/policy/effectiveOptions';
@@ -369,27 +370,21 @@ export async function renderBrowserScanCleanupWorkspacePreview(
         pagePreviewRenderDpi = resolvePagePreviewDpi(pageSize, previewDpi);
     }
     const accumulator = request.options.matchPageSize
-        ? await buildScanCleanupPreviewCanvasAccumulator(source.pageSizes, request, input.detectionResultStore, signal)
+        ? await buildScanCleanupCanvasAccumulator(
+              source.pageSizes,
+              resolveScanCleanupPreviewCanvasLeafEvidence(request, input.detectionResultStore !== undefined),
+              input.detectionResultStore,
+              signal,
+          )
         : null;
-    const documentCanvas =
-        accumulator === null
-            ? null
-            : resolveScanCleanupProvisionalDocumentCanvasFromAccumulator(
-                  accumulator,
-                  previewDpi,
-                  request.options,
-                  request.layoutDetectionComplete === true,
-              );
-    const matchingCanvas =
-        request.options.preserveOriginalQuality && accumulator !== null
-            ? (documentCanvas ??
-              resolveScanCleanupDocumentCanvasFromAccumulator(
-                  accumulator,
-                  previewDpi,
-                  request.options,
-                  request.layoutDetectionComplete === true,
-              ))
-            : null;
+    const canvasPlan = resolveScanCleanupPreviewCanvasPlan({
+        accumulator,
+        previewDpi,
+        pagePreviewRenderDpi,
+        options: request.options,
+        layoutEvidenceComplete: request.layoutDetectionComplete === true,
+    });
+    const {documentCanvas, matchingCanvas, basePreviewDpi} = canvasPlan;
     const rasterizedByMatching =
         matchingCanvas !== null &&
         source.pageSizes.some((page) =>
@@ -401,10 +396,6 @@ export async function renderBrowserScanCleanupWorkspacePreview(
                 layoutByPage: request.layoutByPage,
             }),
         );
-    const basePreviewDpi =
-        documentCanvas === null
-            ? pagePreviewRenderDpi
-            : Math.min(pagePreviewRenderDpi, Math.max(1, Math.floor(resolveScanCleanupDocumentCanvasDpi(documentCanvas))));
     if (request.detail !== undefined) {
         return renderDetail(input, pageSize, documentCanvas, sourceDpiCandidate, facts.facingPair);
     }
@@ -422,17 +413,7 @@ export async function renderBrowserScanCleanupWorkspacePreview(
         outputMode,
         sourceDpi,
     });
-    const processingCanvas =
-        documentCanvas !== null && accumulator !== null && requestedProcessingDpi > basePreviewDpi
-            ? resolveScanCleanupProvisionalDocumentCanvasFromAccumulator(
-                  accumulator,
-                  requestedProcessingDpi,
-                  request.options,
-                  request.layoutDetectionComplete === true,
-              )
-            : null;
-    const renderDpi =
-        processingCanvas === null ? requestedProcessingDpi : Math.max(1, Math.floor(resolveScanCleanupDocumentCanvasDpi(processingCanvas)));
+    const renderDpi = canvasPlan.resolveProcessingDpi(requestedProcessingDpi);
     const analysisDpi = resolveScanCleanupAnalysisDpi(pageSize);
     const baseRawReused = baseRaw.dpi === analysisDpi || (!lossless && baseRaw.dpi === renderDpi);
     // Start encoding the original PNG immediately so it streams as soon as ready

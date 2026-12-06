@@ -43,12 +43,6 @@ function allocateInspectSessionId() {
     return nextInspectSessionId;
 }
 
-const incompletePagesByResult = new WeakMap<object, readonly number[]>();
-
-export function getIncompleteRasterInventoryPages(result: object): readonly number[] | undefined {
-    return incompletePagesByResult.get(result);
-}
-
 export function resolveDefaultPdfPageOpsWasmPath(): string | undefined {
     const override = process.env.EVB_PDF_PAGE_OPS_PATH?.trim();
     if (override) {
@@ -155,7 +149,7 @@ export function createScanCleanupPageRasterSource({
                     resolvedPageOpsWasmPath === undefined ? undefined : {pdfPageOpsBinary: resolvedPageOpsWasmPath},
                 );
                 if (
-                    (incompletePagesByResult.get(result)?.length ?? 0) > 0 ||
+                    (result.incompleteRasterInventoryPages?.length ?? 0) > 0 ||
                     (result.encryptedOutcome !== undefined &&
                         result.encryptedOutcome.kind !== 'plain' &&
                         result.encryptedOutcome.kind !== 'decrypted')
@@ -366,16 +360,17 @@ export async function detectSourceDpiDetails(
     const pageOpsBinary =
         options?.pdfPageOpsBinary !== undefined ? (options.pdfPageOpsBinary ?? undefined) : resolveDefaultPdfPageOpsWasmPath();
     if (pageOpsBinary === undefined) {
-        const emptyResult = toScanCleanupPageRasterSource(
-            {
-                documentDpi: null,
-                rasterByPage: new Map(),
-            },
-            false,
-        );
         const requested = getUniqueValidPages(pages);
-        incompletePagesByResult.set(emptyResult, requested.length > 0 ? requested : [1]);
-        return emptyResult;
+        return {
+            ...toScanCleanupPageRasterSource(
+                {
+                    documentDpi: null,
+                    rasterByPage: new Map(),
+                },
+                false,
+            ),
+            incompleteRasterInventoryPages: requested.length > 0 ? requested : [1],
+        };
     }
     if (runPageOps === undefined) {
         throw new Error('PDF DPI detection requires a PageOps runner');
@@ -392,12 +387,13 @@ export async function detectSourceDpiDetails(
     const reduced = reduceScanCleanupRasterRows(inspected.rows);
     const completeWholeDocument = pages === undefined && inspected.incompletePages.length === 0 && (inspected.totalPages ?? 0) > 0;
     const result = toScanCleanupPageRasterSource(reduced, completeWholeDocument);
-    if (inspected.incompletePages.length > 0) {
-        incompletePagesByResult.set(result, inspected.incompletePages);
-    } else if (pages === undefined && (inspected.totalPages ?? 0) === 0) {
-        incompletePagesByResult.set(result, [1]);
-    }
-    return result;
+    const incompleteRasterInventoryPages =
+        inspected.incompletePages.length > 0
+            ? inspected.incompletePages
+            : pages === undefined && (inspected.totalPages ?? 0) === 0
+              ? [1]
+              : [];
+    return incompleteRasterInventoryPages.length === 0 ? result : {...result, incompleteRasterInventoryPages};
 }
 
 export async function detectSourceDpi(

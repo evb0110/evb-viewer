@@ -40,8 +40,6 @@ import type {runScanCleanupEngineManifest} from '@electron/features/scan-cleanup
 import type {IScanCleanupRasterAdmissionPolicy} from '@electron/features/scan-cleanup/scanCleanupPreviewPolicy';
 
 import {
-    attachScanCleanupHostRendererExtensions,
-    getScanCleanupHostRendererExtensions,
     type IDetectedPageRaster,
     type IPdfMrcLayers,
     type IScanCleanupDetectionResultStore,
@@ -94,7 +92,7 @@ export function previewIdentityKey(request: Omit<IScanCleanupPreviewRequest, 'de
         sourcePageMetadata: request.sourcePageMetadata ?? null,
         placementAnchors: request.placementAnchors ?? null,
         layoutDetectionComplete: request.options.matchPageSize ? request.layoutDetectionComplete === true : false,
-        detectionResultStoreId: request.options.matchPageSize && request.options.crop ? (request.detectionResultStoreId ?? null) : null,
+        detectionResultStoreId: request.options.matchPageSize ? (request.detectionResultStoreId ?? null) : null,
         pagePlanEvidenceByPage:
             request.options.matchPageSize && request.options.crop && request.detectionResultStoreId === undefined
                 ? (request.pagePlanEvidenceByPage ?? null)
@@ -667,14 +665,6 @@ export function bindScanCleanupTerminationProof<
                 innerProof,
                 mergeBoundBrokerRun(brokerRun, innerBrokerRun),
             );
-        const extensions = getScanCleanupHostRendererExtensions(render);
-        const boundStructured = wrapStructuredRender(extensions?.renderStructured);
-        if (boundStructured !== undefined || extensions?.probePageGeometry !== undefined) {
-            return attachScanCleanupHostRendererExtensions(wrapped, {
-                ...(boundStructured === undefined ? {} : {renderStructured: boundStructured}),
-                ...(extensions?.probePageGeometry === undefined ? {} : {probePageGeometry: extensions.probePageGeometry}),
-            });
-        }
         return wrapped;
     };
     const boundRenderScanPage = wrapStructuredRender(dependencies.renderScanPage);

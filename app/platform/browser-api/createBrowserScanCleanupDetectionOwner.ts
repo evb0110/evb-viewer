@@ -408,7 +408,7 @@ export function createBrowserScanCleanupDetectionOwner() {
             });
         },
         leasePreviewResultStore(request: IScanCleanupPreviewRequest) {
-            if (!request.options.matchPageSize || !request.options.crop || request.detectionResultStoreId === undefined) {
+            if (!request.options.matchPageSize || request.detectionResultStoreId === undefined) {
                 return null;
             }
             return leaseStore(request.detectionResultStoreId, {

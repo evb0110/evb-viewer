@@ -14,10 +14,18 @@ import {
     resolveScanCleanupOutputPageRect,
     resolveScanCleanupProvisionalDocumentCanvas,
     resolveScanCleanupMatchedSizeReviewFromAccumulator,
+    resolveScanCleanupPreviewCanvasPlan,
     SCAN_CLEANUP_LOSSLESS_CANVAS_GRID_DPI,
 } from '@evb/scan-cleanup/core/policy/documentCanvas';
-import type {IScanCleanupPagePlanEvidence} from '@contracts/scan-cleanup/electronApiScanCleanup';
+import type {IScanCleanupDetectionResult, IScanCleanupPagePlanEvidence} from '@contracts/scan-cleanup/electronApiScanCleanup';
 import type {IPdfPageSizeStore, IPdfPageSize} from '@electron/pdf/pdfPageSizes';
+import type {IRunScanCleanupPipelineRequest} from '@evb/scan-cleanup/core/types';
+import {createMemoryScanCleanupDetectionResultStore} from '@evb/scan-cleanup/core/createMemoryScanCleanupDetectionResultStore';
+import {
+    buildScanCleanupCanvasAccumulator,
+    planScanCleanupRunQuality,
+    resolveScanCleanupPreviewCanvasLeafEvidence,
+} from '@evb/scan-cleanup/core/scanCleanupConversionPlan';
 
 const options: IScanCleanupOptions = {
     preserveOriginalQuality: false,
@@ -694,6 +702,100 @@ describe('scan cleanup document canvas', () => {
                 pageOverrides: {'1': override({excluded: true})},
             }),
         ).toBeNull();
+    });
+
+    describe('one leaf geometry for preview and export', () => {
+        // Pages 2 and 3 run past their CropBox, so detection measured them on
+        // their wider MediaBox; page 1 is a spread only detection knows about.
+        const leaves = [
+            page({pageNumber: 1, widthPoints: 1_224, heightPoints: 792}),
+            page({pageNumber: 2, widthPoints: 560, heightPoints: 740, mediaWidthPoints: 700, mediaHeightPoints: 900}),
+            page({pageNumber: 3, widthPoints: 560, heightPoints: 740, mediaWidthPoints: 700, mediaHeightPoints: 900}),
+        ];
+        const detected = (
+            pageNumber: number,
+            classification: 'single-uncut-page' | 'two-page-spread',
+            mediaBox = false,
+        ): IScanCleanupDetectionResult => ({
+            pageNumber: requirePageNumber(pageNumber),
+            classification,
+            confidence: 1,
+            cutterXPx: null,
+            tier1Verdict: classification,
+            reconciled: true,
+            clusterAgreement: 1,
+            documentPrior: null,
+            ...(mediaBox
+                ? {
+                      sourcePageMetadata: {
+                          pageNumber: requirePageNumber(pageNumber),
+                          xPoints: 0,
+                          yPoints: 0,
+                          widthPoints: 700,
+                          heightPoints: 900,
+                          rotation: 0 as const,
+                          sourceDpi: 300,
+                          renderBox: 'mediabox' as const,
+                      },
+                  }
+                : {}),
+        });
+        const pageSizeStore: IPdfPageSizeStore = {
+            pageCount: leaves.length,
+            getPage: async (pageNumber) => leaves[pageNumber - 1]!,
+            readRange: async (first, lastExclusive) => leaves.slice(first - 1, lastExclusive - 1),
+            forEachChunk: async (onChunk) =>
+                onChunk({pageCount: leaves.length, chunkIndex: 0, firstPageNumber: 1, offset: 0, byteLength: 0, pages: leaves}),
+            close: async () => undefined,
+        };
+
+        it.each([true, false])('resolves the canvas export plans on, with crop %s', async (crop) => {
+            const matchedOptions: IScanCleanupOptions = {...options, crop, outputMode: 'grayscale'};
+            const detectionResultStore = createMemoryScanCleanupDetectionResultStore(leaves.length);
+            await detectionResultStore.append(detected(1, 'two-page-spread'));
+            await detectionResultStore.append(detected(2, 'single-uncut-page', true));
+            await detectionResultStore.append(detected(3, 'single-uncut-page', true));
+            const signal = new AbortController().signal;
+            const exported = await planScanCleanupRunQuality({
+                request: {
+                    sourcePdfPath: '/book.pdf',
+                    outputPdfPath: '/book-clean.pdf',
+                    options: matchedOptions,
+                    detectionResultStore,
+                } as IRunScanCleanupPipelineRequest,
+                documentPageCount: leaves.length,
+                pageSizeStore,
+                rasterSource: {detected: true, getPageRaster: async () => ({dpi: 300, width: 2_550, height: 3_300})},
+                rasterDetectionAvailable: true,
+                signal,
+                warn: () => undefined,
+                warnEvent: () => undefined,
+            });
+            // The preview carries none of the detected layouts itself.
+            const previewAccumulator = await buildScanCleanupCanvasAccumulator(
+                leaves,
+                resolveScanCleanupPreviewCanvasLeafEvidence({options: matchedOptions}, true),
+                detectionResultStore,
+                signal,
+            );
+            const exportCanvas = exported.documentCanvas;
+            if (exportCanvas === null) {
+                throw new Error('expected a matched canvas');
+            }
+            // The broadened leaves set the paper: no cohort holds three quarters.
+            expect(exportCanvas).toMatchObject({widthPoints: 700, heightPoints: 900});
+            // A 300 DPI grayscale document renders its canvas at 300 DPI.
+            expect(resolveScanCleanupDocumentCanvasFromAccumulator(previewAccumulator, 300, matchedOptions, true)).toEqual(exportCanvas);
+            expect(
+                resolveScanCleanupPreviewCanvasPlan({
+                    accumulator: previewAccumulator,
+                    previewDpi: 150,
+                    pagePreviewRenderDpi: 150,
+                    options: matchedOptions,
+                    layoutEvidenceComplete: true,
+                }).documentCanvas,
+            ).toMatchObject({widthPoints: exportCanvas.widthPoints, heightPoints: exportCanvas.heightPoints});
+        });
     });
 
     describe('lossless pages that cannot keep their pixels', () => {

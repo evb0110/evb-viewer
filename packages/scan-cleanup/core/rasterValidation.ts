@@ -1,5 +1,4 @@
 import {
-    getScanCleanupHostRendererExtensions,
     type IPdfPageSize,
     type IScanCleanupRasterRenderLimits,
     type IScanCleanupSourceWitness,
@@ -91,10 +90,7 @@ export async function renderScanCleanupRasterToDisk(
     structuredOptions?: IScanCleanupStructuredRasterDiskOptions,
 ) {
     const renderer = format === 'ppm' ? dependencies.renderPagePpm : dependencies.renderPage;
-    const structuredRenderer =
-        structuredOptions !== undefined
-            ? (dependencies.renderScanPage ?? getScanCleanupHostRendererExtensions(renderer)?.renderStructured)
-            : undefined;
+    const structuredRenderer = structuredOptions !== undefined ? dependencies.renderScanPage : undefined;
     if (structuredRenderer !== undefined) {
         await structuredRenderer({
             sourcePdfPath,

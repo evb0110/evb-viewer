@@ -33,7 +33,7 @@
             <template v-if="output.active">
                 <img
                     class="cleaned-image"
-                    :src="output.pixelSwap.currentUrl"
+                    :src="output.pixelUrl"
                     :style="output.sourceCropStyle"
                     alt=""
                 />

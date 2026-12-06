@@ -41,29 +41,11 @@
                             :style="output.sourceCropStyle"
                         >
                             <img
-                                v-if="output.pixelSwap.outgoingUrl"
-                                :key="output.pixelSwap.outgoingUrl"
-                                class="cleaned-image preview-pixel is-outgoing"
-                                :src="output.pixelSwap.outgoingUrl"
-                                alt=""
-                            />
-                            <img
-                                v-if="output.pixelSwap.currentUrl"
-                                :key="output.pixelSwap.currentUrl"
+                                v-if="output.pixelUrl"
+                                :key="output.pixelUrl"
                                 class="cleaned-image preview-pixel"
-                                :class="{'is-entering': output.pixelSwap.entering}"
-                                :src="output.pixelSwap.currentUrl"
+                                :src="output.pixelUrl"
                                 :alt="altByHalf[output.metadata.half] ?? ''"
-                                @transitionend="emit('complete', output.metadata.half, output.pixelSwap.currentUrl)"
-                                @transitioncancel="emit('complete', output.metadata.half, output.pixelSwap.currentUrl)"
-                            />
-                            <img
-                                v-if="output.pixelSwap.incomingUrl"
-                                :key="output.pixelSwap.incomingUrl"
-                                class="cleaned-image preview-pixel is-incoming"
-                                :src="output.pixelSwap.incomingUrl"
-                                alt=""
-                                @load="emit('load', output.metadata.half, output.pixelSwap.incomingUrl)"
                             />
                             <img
                                 v-if="detailUrls[output.metadata.half]"
@@ -106,8 +88,6 @@ defineProps<{
     showMarginBoundary?: boolean;
 }>();
 const emit = defineEmits<{
-    complete: [half: TScanCleanupOutputHalf, url: string];
-    load: [half: TScanCleanupOutputHalf, url: string];
     'set-canvas': [half: TScanCleanupOutputHalf, element: Element | ComponentPublicInstance | null];
     'set-fit-area': [half: TScanCleanupOutputHalf, element: Element | ComponentPublicInstance | null];
 }>();

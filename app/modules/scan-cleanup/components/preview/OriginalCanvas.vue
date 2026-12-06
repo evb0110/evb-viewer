@@ -37,7 +37,7 @@
 
 <script setup lang="ts">
 import type {CSSProperties} from 'vue';
-import type {IScanCleanupPreviewImageSwap} from '@app/modules/scan-cleanup/composables/useScanCleanupPreviewImages';
+import type {IScanCleanupPreviewImageSwap} from '@app/modules/scan-cleanup/composables/useScanCleanupPreviewFrameOwner';
 
 defineProps<{
     alt: string;

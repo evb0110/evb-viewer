@@ -575,8 +575,9 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
         const outputModeRecommendation = resolveOutputModeRecommendation(pageNumber);
         const softAlphaForegroundRecommendation = resolveSoftAlphaForegroundRecommendation(pageNumber);
         const pagePlanEvidence = detected(pageNumber)?.pagePlanEvidence;
-        const detectionResultStoreId =
-            previewOptions.matchPageSize && previewOptions.crop ? (options.detectionResultStoreId?.value ?? undefined) : undefined;
+        // The store owns every leaf's page view and layout for the matched
+        // canvas, as it does for export; plan evidence only matters cropped.
+        const detectionResultStoreId = previewOptions.matchPageSize ? (options.detectionResultStoreId?.value ?? undefined) : undefined;
         const pagePlanEvidenceByPage =
             previewOptions.matchPageSize && previewOptions.crop && detectionResultStoreId === undefined
                 ? options.pagePlanEvidenceByPage?.value

@@ -41,10 +41,8 @@ import {
 import {resolveReusablePagePlan} from '@evb/scan-cleanup/core/policy/effectiveOptions';
 import {buildRunnableNativeScanCleanupManifest} from '@evb/scan-cleanup/core/policy/buildRunnableNativeScanCleanupManifest';
 import {
-    resolveScanCleanupDocumentCanvasDpi,
-    resolveScanCleanupDocumentCanvasFromAccumulator,
     resolveScanCleanupMatchedSizeReviewFromAccumulator,
-    resolveScanCleanupProvisionalDocumentCanvasFromAccumulator,
+    resolveScanCleanupPreviewCanvasPlan,
 } from '@evb/scan-cleanup/core/policy/documentCanvas';
 import {createScanCleanupMatchedSizeSignature} from '@contracts/scan-cleanup/createScanCleanupDetectionSignature';
 import {
@@ -255,17 +253,16 @@ export async function scanCleanupPreviewRenderer(
                 };
             }
         }
-        const documentCanvas = base
-            ? base.documentCanvas
-            : request.options.matchPageSize && boundedGeometry !== null
-              ? resolveScanCleanupProvisionalDocumentCanvasFromAccumulator(
-                    boundedGeometry.accumulator,
-                    previewRasterPlan.dpi,
-                    request.options,
-                    request.layoutDetectionComplete === true,
-                    rasterMaxPixels,
-                )
-              : null;
+        const canvasPlan = resolveScanCleanupPreviewCanvasPlan({
+            accumulator: request.options.matchPageSize && boundedGeometry !== null ? boundedGeometry.accumulator : null,
+            previewDpi: previewRasterPlan.dpi,
+            pagePreviewRenderDpi: previewRasterPlan.renderDpiByPageNumber.get(request.pageNumber) ?? previewRasterPlan.dpi,
+            options: request.options,
+            layoutEvidenceComplete: request.layoutDetectionComplete === true,
+            rasterMaxPixels,
+            ...(base === undefined ? {} : {frozenCanvas: base.documentCanvas}),
+        });
+        const {documentCanvas, matchingCanvas, basePreviewDpi} = canvasPlan;
         // A base preview replans the matched canvas under the current request,
         // so it is the one preview that may publish what causes that size; a
         // detail tile replays its frozen base and publishes nothing.
@@ -284,17 +281,6 @@ export async function scanCleanupPreviewRenderer(
                       },
                       ...(rasterMaxPixels === undefined ? {} : {rasterMaxPixels}),
                   })
-                : null;
-        const matchingCanvas =
-            request.options.preserveOriginalQuality === true && request.options.matchPageSize && boundedGeometry !== null
-                ? (documentCanvas ??
-                  resolveScanCleanupDocumentCanvasFromAccumulator(
-                      boundedGeometry.accumulator,
-                      previewRasterPlan.dpi,
-                      request.options,
-                      request.layoutDetectionComplete === true,
-                      rasterMaxPixels,
-                  ))
                 : null;
         if (
             request.options.preserveOriginalQuality === true &&
@@ -317,11 +303,6 @@ export async function scanCleanupPreviewRenderer(
         if (request.options.matchPageSize && request.detail !== undefined) {
             sourceDpiCandidate = await resolveSourceDpiCandidate();
         }
-        const pagePreviewRenderDpi = previewRasterPlan.renderDpiByPageNumber.get(request.pageNumber) ?? previewRasterPlan.dpi;
-        const basePreviewDpi =
-            documentCanvas === null
-                ? pagePreviewRenderDpi
-                : Math.min(pagePreviewRenderDpi, Math.max(1, Math.floor(resolveScanCleanupDocumentCanvasDpi(documentCanvas))));
         const baseRaw = await retention.materializeRawRaster(
             document,
             request.pageNumber,
@@ -364,20 +345,7 @@ export async function scanCleanupPreviewRenderer(
                 outputMode,
                 sourceDpi,
             });
-            const processingDocumentCanvas =
-                documentCanvas !== null && requestedPreviewProcessingDpi > basePreviewDpi && boundedGeometry !== null
-                    ? resolveScanCleanupProvisionalDocumentCanvasFromAccumulator(
-                          boundedGeometry.accumulator,
-                          requestedPreviewProcessingDpi,
-                          request.options,
-                          request.layoutDetectionComplete === true,
-                          rasterMaxPixels,
-                      )
-                    : null;
-            const previewProcessingDpi =
-                processingDocumentCanvas === null
-                    ? requestedPreviewProcessingDpi
-                    : Math.max(1, Math.floor(resolveScanCleanupDocumentCanvasDpi(processingDocumentCanvas)));
+            const previewProcessingDpi = canvasPlan.resolveProcessingDpi(requestedPreviewProcessingDpi);
             if (previewProcessingDpi !== basePreviewDpi) {
                 ({path: inputPath} = await retention.materializeRawRasterPath(
                     document,
