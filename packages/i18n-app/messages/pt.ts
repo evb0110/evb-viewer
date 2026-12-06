@@ -848,6 +848,7 @@ export default {
         tabListLabel: 'Separadores de documentos',
         newTab: 'Novo Separador',
         unsavedChanges: 'Alterações por guardar',
+        busy: 'Tarefa em curso',
         closeTab: 'Fechar separador',
         closeOthers: 'Fechar os outros',
         closeToRight: 'Fechar separadores à direita',
@@ -1934,6 +1935,17 @@ export default {
         canceled: 'Operação de páginas cancelada. O documento não foi alterado.',
         elapsed: '{time} decorrido',
         exportPages: 'Exportar páginas',
+    },
+    activity: {
+        regionLabel: 'Tarefas em curso',
+        details: 'Detalhes',
+        count: '{completed}/{total}',
+        timeLeft: 'faltam {time}',
+        percent: '{percent}%',
+        more: plural({
+            one: '+{count} outra',
+            other: '+{count} outras',
+        }),
     },
     about: {
         eyebrow: 'Aplicação',

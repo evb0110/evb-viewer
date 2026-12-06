@@ -294,6 +294,7 @@ export default {
         tabListLabel: 'Document tabs',
         newTab: 'New Tab',
         unsavedChanges: 'Unsaved changes',
+        busy: 'Task running',
         closeTab: 'Close Tab',
         closeOthers: 'Close Others',
         closeToRight: 'Close Tabs to the Right',
@@ -1895,6 +1896,17 @@ export default {
         canceled: 'Page operation canceled. The document is unchanged.',
         elapsed: '{time} elapsed',
         exportPages: 'Export Pages',
+    },
+    activity: {
+        regionLabel: 'Running tasks',
+        details: 'Details',
+        count: '{completed}/{total}',
+        timeLeft: '{time} left',
+        percent: '{percent}%',
+        more: plural({
+            one: '+{count} more',
+            other: '+{count} more',
+        }),
     },
     about: {
         eyebrow: 'Application',

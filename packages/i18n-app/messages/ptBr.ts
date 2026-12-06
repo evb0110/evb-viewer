@@ -845,6 +845,7 @@ export default {
         tabListLabel: 'Abas de documentos',
         newTab: 'Nova Aba',
         unsavedChanges: 'Alterações não salvas',
+        busy: 'Tarefa em andamento',
         closeTab: 'Fechar aba',
         closeOthers: 'Fechar outras',
         closeToRight: 'Fechar abas à direita',
@@ -1928,6 +1929,17 @@ export default {
         canceled: 'Operação de páginas cancelada. O documento não foi alterado.',
         elapsed: '{time} decorridos',
         exportPages: 'Exportar páginas',
+    },
+    activity: {
+        regionLabel: 'Tarefas em andamento',
+        details: 'Detalhes',
+        count: '{completed}/{total}',
+        timeLeft: 'faltam {time}',
+        percent: '{percent}%',
+        more: plural({
+            one: '+{count} outra',
+            other: '+{count} outras',
+        }),
     },
     about: {
         eyebrow: 'Aplicativo',

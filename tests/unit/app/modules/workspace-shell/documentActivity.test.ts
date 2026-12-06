@@ -1,0 +1,277 @@
+// @vitest-environment happy-dom
+import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import {computed, createApp, nextTick, ref, shallowRef, type App, type Ref} from 'vue';
+import {requireDocumentRef} from '@contracts/documentRef';
+import {requireDocumentRevisionToken} from '@contracts/documentRevision';
+import {requireEpochMs} from '@contracts/timestamps';
+import {createWorkspaceDocumentController} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
+import {EMPTY_SOURCE_CAPABILITIES} from '@app/modules/workspace-shell/document-sessions/useDocumentSourceSession';
+import {createDocumentContext} from '@app/modules/workspace-shell/documentContext';
+import * as pageOpsHandlers from '@app/modules/workspace-shell/composables/usePageOpsHandlers';
+import * as workspaceExport from '@app/modules/workspace-shell/composables/useWorkspaceExport';
+import {scanCleanupRun} from '@app/modules/scan-cleanup/public/runtime';
+import type * as TWorkspaceDocumentDriverModule from '@app/modules/workspace-shell/viewers/workspaceDocumentDriver';
+import type * as TUseDjvuModule from '@app/composables/useDjvu';
+import {createDefaultWorkspaceViewerCapabilities} from '@app/types/workspaceExpose';
+import {cast} from '@tests/helpers/cast';
+
+// Every key reads back with its parameters, plural ones included.
+vi.mock('@app/composables/useTypedI18n', async () => {
+    const {ref: vueRef} = await import('vue');
+    return {
+        useTypedI18n: () => ({
+            t: (key: string, params?: unknown) => (params === undefined ? key : `${key}:${JSON.stringify(params)}`),
+            locale: vueRef('en'),
+        }),
+    };
+});
+// The DjVu conversion's state, as the converter reports it.
+const djvuConversion = vi.hoisted(() => ({converting: null as null | {value: boolean}}));
+vi.mock('@app/composables/useDjvu', async (importOriginal) => {
+    const actual = await importOriginal<typeof TUseDjvuModule>();
+    const {ref: vueRef, computed: vueComputed} = await import('vue');
+    return {
+        ...actual,
+        useDjvu: (...args: Parameters<typeof actual.useDjvu>) => {
+            const djvu = actual.useDjvu(...args);
+            const converting = vueRef(false);
+            djvuConversion.converting = converting;
+            return {
+                ...djvu,
+                conversionState: vueComputed(() => ({
+                    ...djvu.conversionState.value,
+                    isConverting: converting.value,
+                    phase: converting.value ? ('converting' as const) : null,
+                    percent: converting.value ? 40 : 0,
+                })),
+            };
+        },
+    };
+});
+vi.mock('@app/modules/workspace-shell/viewers/workspaceDocumentDriver', async (importOriginal) => {
+    const actual = await importOriginal<typeof TWorkspaceDocumentDriverModule>();
+    return {
+        ...actual,
+        useWorkspaceDocumentDriver: (options: Parameters<typeof actual.useWorkspaceDocumentDriver>[0]) => ({
+            ...actual.useWorkspaceDocumentDriver(options),
+            activeDocumentDriver: computed(() =>
+                cast<TWorkspaceDocumentDriverModule.IWorkspaceDocumentDriver>({
+                    id: 'pdfjs',
+                    source: {kind: 'pdf', path: '/tmp/activity.pdf'},
+                    view: {defaultSourceCapabilities: {...EMPTY_SOURCE_CAPABILITIES, pageEdits: true}},
+                    capabilities: createDefaultWorkspaceViewerCapabilities(),
+                    operations: {export: {imageTarget: null, multiPageTiffTarget: null}, print: {path: null}},
+                }),
+            ),
+        }),
+    };
+});
+
+type TPageOps = ReturnType<typeof pageOpsHandlers.usePageOpsHandlers>;
+
+/** The page operation owner's state, as the page-operation runtime reports it. */
+interface IPageOperationOwnerState {
+    inProgress: Ref<boolean>;
+    progress: TPageOps['pageOpBatchProgress'];
+    operation: TPageOps['pageOperationPresentation'];
+    canCancel: Ref<boolean>;
+    cancelState: TPageOps['pageOperationCancelState'];
+    lastOutcome: TPageOps['lastPageOperationOutcome'];
+    cancel: ReturnType<typeof vi.fn>;
+}
+
+const WORKING_COPY = requireDocumentRef('/managed/activity.pdf');
+
+describe('the document activity projection', () => {
+    let context!: ReturnType<typeof createDocumentContext>;
+    let pageOperation!: IPageOperationOwnerState;
+    let runningExport!: Ref<workspaceExport.IWorkspaceRunningExport | null>;
+    let toastAdd!: ReturnType<typeof vi.fn>;
+    let app!: App;
+    let host!: HTMLElement;
+
+    beforeEach(() => {
+        const nuxtState = new Map<string, unknown>();
+        toastAdd = vi.fn();
+        vi.stubGlobal('useToast', () => ({add: toastAdd, remove: vi.fn(), update: vi.fn()}));
+        vi.stubGlobal('useState', (key: string, initialValue?: () => unknown) => {
+            if (!nuxtState.has(key)) {
+                nuxtState.set(key, shallowRef(initialValue?.()));
+            }
+            return nuxtState.get(key);
+        });
+        vi.stubGlobal('useCookie', (_key: string, options?: {default?: () => unknown}) => shallowRef(options?.default?.() ?? null));
+        vi.stubGlobal('useRuntimeConfig', () => ({public: {analyticsEnabled: false, landingUrl: '', siteUrl: ''}}));
+        vi.stubGlobal('useRoute', () => ({path: '/'}));
+        const createPageOpsHandlers = pageOpsHandlers.usePageOpsHandlers;
+        vi.spyOn(pageOpsHandlers, 'usePageOpsHandlers').mockImplementation((deps) => {
+            const real = createPageOpsHandlers(deps);
+            pageOperation = {
+                inProgress: ref(false),
+                progress: ref(null),
+                operation: ref(null),
+                canCancel: ref(true),
+                cancelState: ref('idle'),
+                lastOutcome: ref(null),
+                cancel: vi.fn(async () => undefined),
+            };
+            return cast<TPageOps>({
+                ...real,
+                isPageOperationInProgress: pageOperation.inProgress,
+                pageOpBatchProgress: pageOperation.progress,
+                pageOperationPresentation: pageOperation.operation,
+                canCancelPageOperation: pageOperation.canCancel,
+                pageOperationCancelState: pageOperation.cancelState,
+                lastPageOperationOutcome: pageOperation.lastOutcome,
+                cancelActivePageOperation: pageOperation.cancel,
+            });
+        });
+        const createExport = workspaceExport.useWorkspaceExport;
+        vi.spyOn(workspaceExport, 'useWorkspaceExport').mockImplementation((deps) => {
+            const real = createExport(deps);
+            runningExport = real.runningExport;
+            return real;
+        });
+        const controller = createWorkspaceDocumentController({tabId: 'activity'});
+        controller.commitFile({
+            workingCopyPath: WORKING_COPY,
+            originalPath: requireDocumentRef('/documents/activity.pdf'),
+            isDjvu: false,
+            revisionInfo: {
+                version: 1,
+                token: requireDocumentRevisionToken('revision-1'),
+                documentRef: WORKING_COPY,
+                authority: 'browser-document-store',
+                contentRevision: 1,
+                mintedAt: requireEpochMs(1),
+            },
+        });
+        app = createApp({
+            setup() {
+                context = createDocumentContext({controller});
+                return () => null;
+            },
+        });
+        host = document.createElement('div');
+        document.body.append(host);
+        app.mount(host);
+    });
+
+    afterEach(() => {
+        app.unmount();
+        host.remove();
+        Object.assign(scanCleanupRun, {inFlight: false, ownerDocumentRef: null, activeJobId: null, jobState: null});
+        vi.useRealTimers();
+        vi.unstubAllGlobals();
+        vi.restoreAllMocks();
+    });
+
+    it('is empty while nothing runs on the document', () => {
+        expect(context.file.workingCopyPath.value).toBe(WORKING_COPY);
+        expect(context.documentActivity.value).toEqual([]);
+    });
+
+    it('describes a running page operation with its count, estimate and Cancel, then ends with it', async () => {
+        pageOperation.operation.value = {kind: 'delete', pageCount: 12};
+        pageOperation.inProgress.value = true;
+        pageOperation.progress.value = {processed: 3, total: 12, percent: 25, elapsedMs: 1000, estimatedRemainingMs: 42_000};
+
+        const [activity] = context.documentActivity.value;
+        expect(activity).toMatchObject({
+            id: 'page-op',
+            kind: 'page-op',
+            surface: 'chip',
+            percent: 25,
+        });
+        expect(activity!.label).toContain('pageOps.deletePages');
+        expect(activity!.detail).toContain('activity.count:{"completed":3,"total":12}');
+        expect(activity!.detail).toContain('activity.timeLeft:{"time":"0:42"}');
+
+        activity!.cancel!();
+        expect(pageOperation.cancel).toHaveBeenCalledOnce();
+        // Canceling cannot be asked twice; the row says what is happening instead.
+        pageOperation.cancelState.value = 'canceling';
+        expect(context.documentActivity.value[0]!.cancel).toBeUndefined();
+        expect(context.documentActivity.value[0]!.detail).toBe('pageOps.canceling');
+
+        pageOperation.inProgress.value = false;
+        expect(context.documentActivity.value).toEqual([]);
+    });
+
+    it('shows the elapsed time of a page operation that reports no count', async () => {
+        vi.useFakeTimers();
+        pageOperation.operation.value = {kind: 'rotate', pageCount: 1, direction: 'cw', rotationDelta: 90};
+        pageOperation.inProgress.value = true;
+        await nextTick();
+        await vi.advanceTimersByTimeAsync(3_000);
+        expect(context.documentActivity.value[0]!.detail).toBe('pageOps.elapsed:{"time":"0:03"}');
+    });
+
+    it('tells a canceled page operation once it ends, only when the person canceled it', async () => {
+        pageOperation.inProgress.value = true;
+        await nextTick();
+        context.documentActivity.value[0]!.cancel!();
+        pageOperation.lastOutcome.value = {status: 'canceled'} as TPageOps['lastPageOperationOutcome']['value'];
+        pageOperation.inProgress.value = false;
+        await nextTick();
+        expect(toastAdd).toHaveBeenCalledExactlyOnceWith({color: 'neutral', title: 'pageOps.canceled'});
+
+        // An operation canceled by something other than the person's Cancel is not announced.
+        pageOperation.inProgress.value = true;
+        await nextTick();
+        pageOperation.inProgress.value = false;
+        await nextTick();
+        expect(toastAdd).toHaveBeenCalledOnce();
+    });
+
+    it('describes a raster export while it holds the document', () => {
+        runningExport.value = {kind: 'images', pageCount: 4};
+        expect(context.documentActivity.value).toEqual([
+            {
+                id: 'raster-export',
+                kind: 'raster-export',
+                label: 'export.statusImages',
+                detail: 'export.pageCount:{"count":4}',
+                percent: null,
+                surface: 'chip',
+            },
+        ]);
+        runningExport.value = {kind: 'multipage-tiff', pageCount: 4, progressPercent: 9.6};
+        expect(context.documentActivity.value[0]).toMatchObject({
+            label: 'export.statusTiff',
+            detail: 'export.pageCount:{"count":4} · activity.percent:{"percent":10}',
+            percent: 9.6,
+        });
+    });
+
+    it("describes this document's Scan Cleanup run, never another document's", () => {
+        Object.assign(scanCleanupRun, {inFlight: true, ownerDocumentRef: '/managed/other.pdf'});
+        expect(context.documentActivity.value).toEqual([]);
+
+        Object.assign(scanCleanupRun, {ownerDocumentRef: WORKING_COPY});
+        expect(context.documentActivity.value).toEqual([
+            expect.objectContaining({id: 'scan-cleanup', kind: 'scan-cleanup', label: 'scanCleanup.button', surface: 'chip'}),
+        ]);
+        expect(context.documentActivity.value[0]!.detail).toBeTruthy();
+    });
+
+    it('lists a DjVu conversion for the tab mark only, since the conversion draws its own pane overlay', () => {
+        djvuConversion.converting!.value = true;
+        expect(context.documentActivity.value).toEqual([
+            expect.objectContaining({
+                id: 'djvu-convert',
+                kind: 'djvu-convert',
+                label: 'djvu.overlayConverting',
+                percent: 40,
+                surface: 'overlay',
+                cancel: expect.any(Function),
+            }),
+        ]);
+    });
+
+    it('lists concurrent jobs side by side', () => {
+        pageOperation.inProgress.value = true;
+        runningExport.value = {kind: 'images', pageCount: 2};
+        expect(context.documentActivity.value.map((activity) => activity.kind)).toEqual(['page-op', 'raster-export']);
+    });
+});

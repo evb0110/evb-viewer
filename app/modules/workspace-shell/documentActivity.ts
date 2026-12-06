@@ -1,0 +1,201 @@
+import type {TTranslateFn} from '@i18n-app';
+import {useStageElapsedClock} from '@app/composables/useStageElapsedClock';
+import {describeScanCleanupTrigger, scanCleanupRun} from '@app/modules/scan-cleanup/public/runtime';
+import type {IPageOperationPresentation, usePageOpsHandlers} from '@app/modules/workspace-shell/composables/usePageOpsHandlers';
+import type {IWorkspaceRunningExport} from '@app/modules/workspace-shell/composables/useWorkspaceExport';
+import {displayProcessedCount, formatEtaDuration} from '@app/utils/progressFormatting';
+
+export type TDocumentActivityKind =
+    'ocr' | 'djvu-convert' | 'page-op' | 'raster-export' | 'docx-export' | 'print-prep' | 'optimize' | 'scan-cleanup';
+
+/**
+ * One job running on a document, as its owner describes it. The list is a
+ * read-only projection of the owners' own state: no job writes into it, and it
+ * carries no clock, since each owner formats its own elapsed time or estimate
+ * into `detail`.
+ */
+export interface IDocumentActivity {
+    /** Stable for one run. Each owner runs one job of its kind per document at a time. */
+    id: string;
+    kind: TDocumentActivityKind;
+    /** Localized by the owner. */
+    label: string;
+    /** Owner-formatted progress, such as "12/500 · 0:42 left". */
+    detail?: string;
+    percent?: number | null;
+    /** Absent while this phase cannot be canceled. */
+    cancel?: () => void;
+    /** Reveals the owner's dialog. */
+    open?: () => void;
+    /** 'overlay': the owner draws its own pane overlay, so only the tab mark shows it. */
+    surface: 'chip' | 'overlay';
+}
+
+type TPageOps = ReturnType<typeof usePageOpsHandlers>;
+
+function describePageOperationTitle(operation: IPageOperationPresentation, t: TTranslateFn) {
+    const operationLabel = (() => {
+        switch (operation.kind) {
+            case 'delete':
+                return t('pageOps.deletePages');
+            case 'extract':
+                return t('pageOps.extractPages');
+            case 'insert':
+            case 'insertFile':
+                return t('pageOps.insertAfter');
+            case 'reorder':
+            case 'move':
+                return t('pageOps.movePages');
+            case 'rotate':
+                return operation.direction === 'ccw' ? t('pageOps.rotateCcw') : t('pageOps.rotateCw');
+            case 'crop':
+                return t('crop.dialogTitle');
+            case 'removeCrop':
+                return t('crop.removeCrop');
+        }
+    })();
+    const countLabel =
+        operation.kind === 'insertFile' ? t('combinePdf.fileCount', operation.pageCount) : t('export.pageCount', operation.pageCount);
+    return `${operationLabel} · ${countLabel}`;
+}
+
+/**
+ * The page operation's row. Its cancel is told once the operation ends with
+ * the document unchanged, and a batch without a count shows its elapsed time
+ * so long work keeps visibly moving (behavior contract I4).
+ */
+export function usePageOperationActivity(pageOps: TPageOps, t: TTranslateFn) {
+    const toast = useToast();
+    const {
+        isPageOperationInProgress: inProgress,
+        pageOpBatchProgress: progress,
+        pageOperationPresentation: operation,
+        canCancelPageOperation: canCancel,
+        pageOperationCancelState: cancelState,
+        lastPageOperationOutcome: lastOutcome,
+        cancelActivePageOperation,
+    } = pageOps;
+    const elapsed = useStageElapsedClock(
+        () => (inProgress.value ? (progress.value ? 'counted' : 'uncounted') : null),
+        new Set(['uncounted'] as const),
+    );
+    let cancelRequested = false;
+    function cancel() {
+        cancelRequested = true;
+        void cancelActivePageOperation();
+    }
+    watch(inProgress, (running) => {
+        if (!running && cancelRequested && lastOutcome.value?.status === 'canceled') {
+            toast.add({
+                color: 'neutral',
+                title: t('pageOps.canceled'),
+            });
+        }
+        cancelRequested = false;
+    });
+
+    function describeDetail() {
+        if (cancelState.value === 'canceling') {
+            return t('pageOps.canceling');
+        }
+        if (cancelState.value === 'finishing') {
+            return t('pageOps.finishing');
+        }
+        const current = progress.value;
+        if (!current) {
+            return elapsed.value ? t('pageOps.elapsed', {time: elapsed.value}) : '';
+        }
+        const count = t('activity.count', {
+            completed: displayProcessedCount(current.processed, current.total),
+            total: current.total,
+        });
+        const eta = formatEtaDuration(current.estimatedRemainingMs);
+        return eta ? `${count} · ${t('activity.timeLeft', {time: eta})}` : count;
+    }
+
+    return computed<IDocumentActivity | null>(() => {
+        if (!inProgress.value) {
+            return null;
+        }
+        return {
+            id: 'page-op',
+            kind: 'page-op',
+            label: operation.value ? describePageOperationTitle(operation.value, t) : t('pageOps.operationInProgress'),
+            detail: describeDetail(),
+            percent: progress.value?.percent ?? null,
+            ...(canCancel.value && cancelState.value === 'idle' ? {cancel} : {}),
+            surface: 'chip',
+        };
+    });
+}
+
+export function describeRasterExportActivity(runningExport: IWorkspaceRunningExport | null, t: TTranslateFn): IDocumentActivity | null {
+    if (!runningExport) {
+        return null;
+    }
+    const pageCount = t('export.pageCount', {count: runningExport.pageCount});
+    const percent = runningExport.progressPercent;
+    return {
+        id: 'raster-export',
+        kind: 'raster-export',
+        label: runningExport.kind === 'images' ? t('export.statusImages') : t('export.statusTiff'),
+        detail: typeof percent === 'number' ? `${pageCount} · ${t('activity.percent', {percent: Math.round(percent)})}` : pageCount,
+        percent: percent ?? null,
+        surface: 'chip',
+    };
+}
+
+/** A cleanup started from this document keeps running after Done; its run is the window's, owned by this document. */
+export function describeScanCleanupActivity(documentRef: string | null, totalPages: number, t: TTranslateFn): IDocumentActivity | null {
+    const trigger = describeScanCleanupTrigger(documentRef, totalPages, t);
+    if (!trigger.running) {
+        return null;
+    }
+    return {
+        id: 'scan-cleanup',
+        kind: 'scan-cleanup',
+        label: t('scanCleanup.button'),
+        detail: trigger.label,
+        percent: scanCleanupRun.jobState?.progress.percent ?? null,
+        surface: 'chip',
+    };
+}
+
+interface IDjvuConversionActivityState {
+    isConverting: boolean;
+    phase: 'converting' | 'assembling' | 'bookmarks' | 'optimizing' | null;
+    percent: number;
+}
+
+/** The conversion draws its own pane overlay; the projection lets the tab show it. */
+export function describeDjvuConversionActivity(
+    state: IDjvuConversionActivityState,
+    cancel: () => void,
+    t: TTranslateFn,
+): IDocumentActivity | null {
+    if (!state.isConverting) {
+        return null;
+    }
+    const label = (() => {
+        switch (state.phase) {
+            case 'converting':
+                return t('djvu.overlayConverting');
+            case 'assembling':
+                return t('djvu.overlayAssembling');
+            case 'bookmarks':
+                return t('djvu.overlayBookmarks');
+            case 'optimizing':
+                return t('djvu.overlayOptimizing');
+            case null:
+                return t('djvu.overlayPreparing');
+        }
+    })();
+    return {
+        id: 'djvu-convert',
+        kind: 'djvu-convert',
+        label,
+        percent: state.percent,
+        cancel,
+        surface: 'overlay',
+    };
+}

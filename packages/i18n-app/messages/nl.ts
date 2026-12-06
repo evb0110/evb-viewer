@@ -844,6 +844,7 @@ export default {
         tabListLabel: 'Documenttabbladen',
         newTab: 'Nieuw tabblad',
         unsavedChanges: 'Niet-opgeslagen wijzigingen',
+        busy: 'Taak bezig',
         closeTab: 'Tabblad sluiten',
         closeOthers: 'Andere sluiten',
         closeToRight: 'Tabbladen rechts sluiten',
@@ -1922,6 +1923,17 @@ export default {
         canceled: 'Paginabewerking geannuleerd. Het document is niet gewijzigd.',
         elapsed: '{time} verstreken',
         exportPages: "Pagina's exporteren",
+    },
+    activity: {
+        regionLabel: 'Lopende taken',
+        details: 'Details',
+        count: '{completed}/{total}',
+        timeLeft: 'nog {time}',
+        percent: '{percent}%',
+        more: plural({
+            one: '+{count} meer',
+            other: '+{count} meer',
+        }),
     },
     about: {
         eyebrow: 'Toepassing',

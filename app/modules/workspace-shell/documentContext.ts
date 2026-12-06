@@ -46,6 +46,14 @@ import {createReadingViewLifecycleHooks} from '@app/modules/workspace-shell/docu
 import {createDocumentJobReleaser} from '@app/modules/workspace-shell/document-sessions/documentJobRelease';
 import {beginOpenSurfaceWithPageShape} from '@app/modules/workspace-shell/composables/document-session/resolvePdfOpeningGeometry';
 import type {TDocumentOperationKind} from '@app/types/documentOperationKind';
+import {isNotNil} from 'es-toolkit/predicate';
+import {
+    describeDjvuConversionActivity,
+    describeRasterExportActivity,
+    describeScanCleanupActivity,
+    usePageOperationActivity,
+    type IDocumentActivity,
+} from '@app/modules/workspace-shell/documentActivity';
 
 /** Jobs that hold the document's lease for their whole run, so a commit queued behind them would wait out the job. */
 const LONG_LEASE_KINDS: ReadonlySet<TDocumentOperationKind> = new Set<TDocumentOperationKind>(['raster-export', 'docx-export']);
@@ -594,6 +602,18 @@ export const createDocumentContext = ({controller}: {controller: IWorkspaceDocum
         runWithDocumentOperationLease: runAfterDrafts,
     });
 
+    // The jobs running on this document, read from their owners' own state. Each pane's activity chip shows the
+    // 'chip' rows and every tab of the document shows a busy mark while the list is not empty.
+    const pageOperationActivity = usePageOperationActivity(pageOps, t);
+    const documentActivity = computed<readonly IDocumentActivity[]>(() =>
+        [
+            pageOperationActivity.value,
+            describeRasterExportActivity(exportWorkflow.runningExport.value, t),
+            describeScanCleanupActivity(file.workingCopyPath.value, totalPages.value, t),
+            describeDjvuConversionActivity(file.conversionState.value, () => void file.handleDjvuCancel(), t),
+        ].filter(isNotNil),
+    );
+
     // Every view of the document shows this, whether or not its workspace is mounted.
     const editState = computed<TDocumentEditState>(() => ({
         canSave: !isMutationLocked.value && save.canSave.value,
@@ -690,6 +710,7 @@ export const createDocumentContext = ({controller}: {controller: IWorkspaceDocum
         },
         history: pdfHistory,
         editState,
+        documentActivity,
         hasOpenDocument,
         pageOps,
         print,

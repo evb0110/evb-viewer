@@ -302,6 +302,7 @@ export default {
         tabListLabel: 'Вкладки документов',
         newTab: 'Новая вкладка',
         unsavedChanges: 'Несохранённые изменения',
+        busy: 'Выполняется задача',
         closeTab: 'Закрыть вкладку',
         closeOthers: 'Закрыть остальные',
         closeToRight: 'Закрыть вкладки справа',
@@ -1973,6 +1974,19 @@ export default {
         canceled: 'Операция со страницами отменена. Документ не изменён.',
         elapsed: 'прошло {time}',
         exportPages: 'Экспортировать страницы',
+    },
+    activity: {
+        regionLabel: 'Выполняемые задачи',
+        details: 'Подробности',
+        count: '{completed}/{total}',
+        timeLeft: 'осталось {time}',
+        percent: '{percent}%',
+        more: plural({
+            one: '+{count} ещё',
+            few: '+{count} ещё',
+            many: '+{count} ещё',
+            other: '+{count} ещё',
+        }),
     },
     about: {
         eyebrow: 'Приложение',

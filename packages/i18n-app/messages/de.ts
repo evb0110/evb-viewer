@@ -852,6 +852,7 @@ export default {
         tabListLabel: 'Dokumentregisterkarten',
         newTab: 'Neuer Tab',
         unsavedChanges: 'Ungespeicherte Änderungen',
+        busy: 'Aufgabe läuft',
         closeTab: 'Tab schließen',
         closeOthers: 'Andere schließen',
         closeToRight: 'Tabs rechts schließen',
@@ -1937,6 +1938,17 @@ export default {
         canceled: 'Seitenvorgang abgebrochen. Das Dokument ist unverändert.',
         elapsed: '{time} vergangen',
         exportPages: 'Seiten exportieren',
+    },
+    activity: {
+        regionLabel: 'Laufende Aufgaben',
+        details: 'Details',
+        count: '{completed}/{total}',
+        timeLeft: 'noch {time}',
+        percent: '{percent} %',
+        more: plural({
+            one: '+{count} weitere',
+            other: '+{count} weitere',
+        }),
     },
     about: {
         eyebrow: 'Anwendung',

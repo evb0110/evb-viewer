@@ -843,6 +843,7 @@ export default {
         tabListLabel: 'Onglets de documents',
         newTab: 'Nouvel onglet',
         unsavedChanges: 'Modifications non enregistrées',
+        busy: 'Tâche en cours',
         closeTab: 'Fermer l’onglet',
         closeOthers: 'Fermer les autres',
         closeToRight: 'Fermer les onglets à droite',
@@ -1937,6 +1938,17 @@ export default {
         canceled: 'Opération sur les pages annulée. Le document n’a pas été modifié.',
         elapsed: 'Temps écoulé : {time}',
         exportPages: 'Exporter les pages',
+    },
+    activity: {
+        regionLabel: 'Tâches en cours',
+        details: 'Détails',
+        count: '{completed}/{total}',
+        timeLeft: '{time} restant',
+        percent: '{percent} %',
+        more: plural({
+            one: '+{count} autre',
+            other: '+{count} autres',
+        }),
     },
     about: {
         eyebrow: 'Application',

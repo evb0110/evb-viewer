@@ -840,6 +840,7 @@ export default {
         tabListLabel: 'Pestañas de documentos',
         newTab: 'Nueva pestaña',
         unsavedChanges: 'Cambios sin guardar',
+        busy: 'Tarea en curso',
         closeTab: 'Cerrar pestaña',
         closeOthers: 'Cerrar las demás',
         closeToRight: 'Cerrar pestañas a la derecha',
@@ -1912,6 +1913,17 @@ export default {
         canceled: 'Operación de páginas cancelada. El documento no ha cambiado.',
         elapsed: 'Tiempo transcurrido: {time}',
         exportPages: 'Exportar páginas',
+    },
+    activity: {
+        regionLabel: 'Tareas en curso',
+        details: 'Detalles',
+        count: '{completed}/{total}',
+        timeLeft: 'quedan {time}',
+        percent: '{percent} %',
+        more: plural({
+            one: '+{count} más',
+            other: '+{count} más',
+        }),
     },
     about: {
         eyebrow: 'Aplicación',

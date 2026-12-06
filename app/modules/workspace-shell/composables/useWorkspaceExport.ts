@@ -1,5 +1,4 @@
 import type {Ref} from 'vue';
-import {useTimeoutFn} from '@vueuse/core';
 import {isAbortError} from '@contracts/isAbortError';
 import {parseDocumentRef, type TDocumentRef} from '@contracts/documentRef';
 import type {TDocumentRevisionToken} from '@contracts/documentRevision';
@@ -47,10 +46,10 @@ type TExportSelectionResolution =
       }
     | {kind: 'refused'};
 
-export interface IWorkspaceExportOverlay {
+/** The export holding the document's lease; the document's activity shows it. */
+export interface IWorkspaceRunningExport {
     kind: 'images' | 'multipage-tiff';
     pageCount: number;
-    state: 'running' | 'success';
     progressPercent?: number;
 }
 
@@ -80,7 +79,7 @@ export const useWorkspaceExport = (deps: IWorkspaceExportDeps) => {
     } = deps;
 
     const isExportInProgress = ref(false);
-    const exportOverlay = ref<IWorkspaceExportOverlay | null>(null);
+    const runningExport = ref<IWorkspaceRunningExport | null>(null);
     const exportScopeDialogOpen = ref(false);
     const exportScopeDialogMode = ref<TExportDialogMode>('images');
     const exportScopeDialogSelectedPages = ref<number[]>([]);
@@ -137,29 +136,6 @@ export const useWorkspaceExport = (deps: IWorkspaceExportDeps) => {
         );
     }
 
-    const {start: startExportOverlayResetTimer, stop: stopExportOverlayResetTimer} = useTimeoutFn(
-        (kind: IWorkspaceExportOverlay['kind'], pageCount: number) => {
-            if (
-                exportOverlay.value?.kind === kind &&
-                exportOverlay.value.state === 'success' &&
-                exportOverlay.value.pageCount === pageCount
-            ) {
-                exportOverlay.value = null;
-            }
-        },
-        2200,
-        {immediate: false},
-    );
-
-    function clearExportOverlayTimer() {
-        stopExportOverlayResetTimer();
-    }
-
-    function setExportOverlay(status: IWorkspaceExportOverlay | null) {
-        clearExportOverlayTimer();
-        exportOverlay.value = status;
-    }
-
     function clearExportProgressSubscription() {
         exportProgressCleanup?.();
         exportProgressCleanup = null;
@@ -179,32 +155,31 @@ export const useWorkspaceExport = (deps: IWorkspaceExportDeps) => {
             if (progress.requestId !== requestId || progress.format !== format) {
                 return;
             }
-            const current = exportOverlay.value;
-            if (!current || current.state !== 'running') {
+            const current = runningExport.value;
+            if (!current) {
                 return;
             }
-            exportOverlay.value = {
+            runningExport.value = {
                 ...current,
                 progressPercent: progress.percent,
             };
         });
     }
 
-    function showExportRunning(kind: IWorkspaceExportOverlay['kind'], pageCount: number) {
-        setExportOverlay({
+    function showExportRunning(kind: IWorkspaceRunningExport['kind'], pageCount: number) {
+        runningExport.value = {
             kind,
             pageCount,
-            state: 'running',
-        });
+        };
     }
 
-    function showExportSuccess(kind: IWorkspaceExportOverlay['kind'], pageCount: number) {
-        setExportOverlay({
-            kind,
-            pageCount,
-            state: 'success',
+    function showExportSuccess(kind: IWorkspaceRunningExport['kind'], pageCount: number) {
+        runningExport.value = null;
+        toast.add({
+            color: 'success',
+            title: kind === 'images' ? t('export.successImages') : t('export.successTiff'),
+            description: t('export.pageCount', {count: pageCount}),
         });
-        startExportOverlayResetTimer(kind, pageCount);
     }
 
     function showExportFailure(title: string, error: unknown) {
@@ -291,7 +266,7 @@ export const useWorkspaceExport = (deps: IWorkspaceExportDeps) => {
         selectedPageCount: number,
     ) {
         if (!result.success) {
-            setExportOverlay(null);
+            runningExport.value = null;
             if (!result.canceled) {
                 const resultError = 'error' in result && typeof result.error === 'string' ? result.error : t('errors.export.images');
                 showExportFailure(t('errors.export.images'), resultError);
@@ -361,7 +336,7 @@ export const useWorkspaceExport = (deps: IWorkspaceExportDeps) => {
         isFreshForRead: boolean,
     ) {
         if (!isFreshForRead || !ownsExportSource(identity, target)) {
-            setExportOverlay(null);
+            runningExport.value = null;
             return false;
         }
         return true;
@@ -404,7 +379,7 @@ export const useWorkspaceExport = (deps: IWorkspaceExportDeps) => {
             await task(generation, selectedPageCount);
         } catch (error) {
             if (generation === exportGeneration && !isDisposed) {
-                setExportOverlay(null);
+                runningExport.value = null;
                 handleFailure(error);
             }
         } finally {
@@ -423,7 +398,7 @@ export const useWorkspaceExport = (deps: IWorkspaceExportDeps) => {
                 await runWithDocumentOperationLease('raster-export', async () => {
                     const identity = captureExportIdentity(generation, exportTargets.imageTarget.value);
                     if (!identity || !ownsExportIdentity(identity, exportTargets.imageTarget.value)) {
-                        setExportOverlay(null);
+                        runningExport.value = null;
                         return;
                     }
 
@@ -441,7 +416,7 @@ export const useWorkspaceExport = (deps: IWorkspaceExportDeps) => {
                     if (!ownsExportIdentity(identity, exportTargets.imageTarget.value)) {
                         await cleanupExportedOutputRefs(documentWorkingCopy, result.outputPaths ?? []);
                         if (generation === exportGeneration && !isDisposed) {
-                            setExportOverlay(null);
+                            runningExport.value = null;
                         }
                         return;
                     }
@@ -462,7 +437,7 @@ export const useWorkspaceExport = (deps: IWorkspaceExportDeps) => {
                 await runWithDocumentOperationLease('raster-export', async () => {
                     const identity = captureExportIdentity(generation, exportTargets.multiPageTiffTarget.value);
                     if (!identity || !ownsExportIdentity(identity, exportTargets.multiPageTiffTarget.value)) {
-                        setExportOverlay(null);
+                        runningExport.value = null;
                         return;
                     }
 
@@ -493,7 +468,7 @@ export const useWorkspaceExport = (deps: IWorkspaceExportDeps) => {
                     } catch (error) {
                         if (abortController.signal.aborted && isAbortError(error)) {
                             if (generation === exportGeneration && !isDisposed) {
-                                setExportOverlay(null);
+                                runningExport.value = null;
                             }
                             return;
                         }
@@ -508,7 +483,7 @@ export const useWorkspaceExport = (deps: IWorkspaceExportDeps) => {
                     if (!ownsExportIdentity(identity, exportTargets.multiPageTiffTarget.value)) {
                         await cleanupExportedOutputRefs(documentWorkingCopy, outputPaths);
                         if (generation === exportGeneration && !isDisposed) {
-                            setExportOverlay(null);
+                            runningExport.value = null;
                         }
                         return;
                     }
@@ -516,7 +491,7 @@ export const useWorkspaceExport = (deps: IWorkspaceExportDeps) => {
                         await cleanupExportedOutputRefs(documentWorkingCopy, outputPaths);
                         showExportSuccess('multipage-tiff', selectedPageCount);
                     } else {
-                        setExportOverlay(null);
+                        runningExport.value = null;
                         if (!result.canceled) {
                             const resultError =
                                 'error' in result && typeof result.error === 'string' ? result.error : t('errors.export.multiPageTiff');
@@ -585,7 +560,6 @@ export const useWorkspaceExport = (deps: IWorkspaceExportDeps) => {
         exportGeneration += 1;
         abortActiveExport();
         clearExportProgressSubscription();
-        clearExportOverlayTimer();
         if (exportScopeDialogResolver) {
             resolveExportScopeDialog(null);
         }
@@ -593,7 +567,7 @@ export const useWorkspaceExport = (deps: IWorkspaceExportDeps) => {
 
     return {
         isExportInProgress,
-        exportOverlay,
+        runningExport,
         exportScopeDialogOpen,
         exportScopeDialogMode,
         exportScopeDialogSelectedPages,

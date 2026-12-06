@@ -1,0 +1,168 @@
+// @vitest-environment happy-dom
+import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import {createApp, defineComponent, h, nextTick, ref, type App} from 'vue';
+import DocumentActivityChip from '@app/modules/workspace-shell/components/DocumentActivityChip.vue';
+import {provideDocumentContext, type TDocumentContext} from '@app/modules/workspace-shell/documentContext';
+import type {IDocumentActivity} from '@app/modules/workspace-shell/documentActivity';
+import {cast} from '@tests/helpers/cast';
+
+// Every key reads back with its parameters, plural ones included.
+vi.mock('@app/composables/useTypedI18n', () => ({
+    useTypedI18n: () => ({
+        t: (key: string, params?: unknown) => (params === undefined ? key : `${key}:${JSON.stringify(params)}`),
+    }),
+}));
+
+const IconStub = defineComponent({
+    setup:
+        (_props, {attrs}) =>
+        () =>
+            h('span', attrs),
+});
+const ButtonStub = defineComponent({
+    inheritAttrs: false,
+    props: {label: {type: String, default: ''}},
+    emits: ['click'],
+    setup(props, {attrs, emit}) {
+        return () => h('button', {type: 'button', class: attrs.class, onClick: () => emit('click')}, props.label);
+    },
+});
+const SlotStub = defineComponent({
+    inheritAttrs: false,
+    setup:
+        (_props, {slots}) =>
+        () =>
+            slots.default?.(),
+});
+
+function createActivity(overrides: Partial<IDocumentActivity> & Pick<IDocumentActivity, 'id'>): IDocumentActivity {
+    return {
+        kind: 'page-op',
+        label: `Job ${overrides.id}`,
+        surface: 'chip',
+        ...overrides,
+    };
+}
+
+describe('DocumentActivityChip', () => {
+    const activity = ref<IDocumentActivity[]>([]);
+    let app!: App;
+    let host!: HTMLElement;
+
+    beforeEach(() => {
+        vi.useFakeTimers();
+        activity.value = [];
+        app = createApp(
+            defineComponent({
+                setup() {
+                    provideDocumentContext(cast<TDocumentContext>({documentActivity: activity}));
+                    return () => h(DocumentActivityChip);
+                },
+            }),
+        );
+        app.component('UButton', ButtonStub);
+        app.component('AppTooltip', SlotStub);
+        app.component('UIcon', IconStub);
+        host = document.createElement('div');
+        document.body.append(host);
+        app.mount(host);
+    });
+
+    afterEach(() => {
+        app.unmount();
+        host.remove();
+        vi.useRealTimers();
+    });
+
+    const chip = () => host.querySelector<HTMLElement>('.document-activity-chip')!;
+    const rows = () => [...host.querySelectorAll<HTMLElement>('.document-activity-row:not(.document-activity-overflow)')];
+
+    async function advance(ms: number) {
+        await vi.advanceTimersByTimeAsync(ms);
+        await nextTick();
+    }
+
+    it('shows a row 400 ms after its job starts, so an instant operation never appears', async () => {
+        activity.value = [createActivity({id: 'quick'})];
+        await nextTick();
+        expect(chip().hidden).toBe(true);
+        activity.value = [];
+        await advance(500);
+        expect(rows()).toHaveLength(0);
+
+        activity.value = [createActivity({id: 'long'})];
+        await advance(399);
+        expect(rows()).toHaveLength(0);
+        await advance(1);
+        expect(chip().hidden).toBe(false);
+        expect(rows().map((row) => row.querySelector('.document-activity-label')!.textContent)).toEqual(['Job long']);
+
+        activity.value = [];
+        await nextTick();
+        expect(chip().hidden).toBe(true);
+    });
+
+    it('keeps one row structure from the first frame through the first percent, count rollover and completion', async () => {
+        const job = (detail: string | undefined, percent: number | null) => [
+            createActivity({id: 'export', kind: 'raster-export', ...(detail === undefined ? {} : {detail}), percent}),
+        ];
+        activity.value = job(undefined, null);
+        await advance(400);
+        const structure = () =>
+            [...rows()[0]!.children]
+                .map((child) => [...child.classList].find((name) => name.startsWith('document-activity-')))
+                .filter((name) => name !== 'document-activity-progress');
+        const first = structure();
+        expect(first).toEqual([
+            'document-activity-spinner',
+            'document-activity-label',
+            'document-activity-detail',
+            'document-activity-actions',
+        ]);
+        for (const [detail, percent] of [
+            ['9/100', 9],
+            ['10/100', 10],
+            ['100/100', 100],
+        ] as const) {
+            activity.value = job(detail, percent);
+            await nextTick();
+            expect(structure()).toEqual(first);
+            expect(rows()[0]!.querySelector('.document-activity-detail')!.textContent).toBe(detail);
+        }
+    });
+
+    it('offers Details and Cancel as sibling buttons, each its own keyboard stop', async () => {
+        const open = vi.fn();
+        const cancel = vi.fn();
+        activity.value = [createActivity({id: 'ocr', kind: 'ocr', open, cancel})];
+        await advance(400);
+        const actions = rows()[0]!.querySelector('.document-activity-actions')!;
+        const buttons = [...actions.children];
+        expect(buttons.map((button) => button.tagName)).toEqual(['BUTTON', 'BUTTON']);
+        expect(buttons.every((button) => button.querySelector('button') === null)).toBe(true);
+        expect(buttons.map((button) => button.textContent)).toEqual(['activity.details', 'common.cancel']);
+        (buttons[0] as HTMLButtonElement).click();
+        (buttons[1] as HTMLButtonElement).click();
+        expect(open).toHaveBeenCalledOnce();
+        expect(cancel).toHaveBeenCalledOnce();
+    });
+
+    it('shows two concurrent jobs as two rows, at most three rows and then a "+N" row', async () => {
+        activity.value = [createActivity({id: 'page-op'}), createActivity({id: 'raster-export', kind: 'raster-export'})];
+        await advance(400);
+        expect(rows()).toHaveLength(2);
+        expect(host.querySelector('.document-activity-overflow')).toBeNull();
+
+        activity.value = [...activity.value, createActivity({id: 'a'}), createActivity({id: 'b'}), createActivity({id: 'c'})];
+        await advance(400);
+        expect(rows()).toHaveLength(3);
+        expect(host.querySelector('.document-activity-overflow')!.textContent!.trim()).toBe('activity.more:{"count":2}');
+    });
+
+    it('leaves a job that draws its own overlay to that overlay', async () => {
+        activity.value = [createActivity({id: 'djvu-convert', kind: 'djvu-convert', surface: 'overlay'})];
+        await advance(400);
+        expect(rows()).toHaveLength(0);
+        expect(chip().hidden).toBe(true);
+    });
+});

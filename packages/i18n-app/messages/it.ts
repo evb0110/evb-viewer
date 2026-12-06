@@ -843,6 +843,7 @@ export default {
         tabListLabel: 'Schede dei documenti',
         newTab: 'Nuova scheda',
         unsavedChanges: 'Modifiche non salvate',
+        busy: 'Attività in corso',
         closeTab: 'Chiudi scheda',
         closeOthers: 'Chiudi le altre',
         closeToRight: 'Chiudi le schede a destra',
@@ -1923,6 +1924,17 @@ export default {
         canceled: 'Operazione sulle pagine annullata. Il documento non è stato modificato.',
         elapsed: '{time} trascorsi',
         exportPages: 'Esporta pagine',
+    },
+    activity: {
+        regionLabel: 'Attività in corso',
+        details: 'Dettagli',
+        count: '{completed}/{total}',
+        timeLeft: '{time} rimanenti',
+        percent: '{percent}%',
+        more: plural({
+            one: '+{count} altra',
+            other: '+{count} altre',
+        }),
     },
     about: {
         eyebrow: 'Applicazione',

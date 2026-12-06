@@ -1,0 +1,211 @@
+<template>
+    <div
+        class="document-activity-chip"
+        role="group"
+        :aria-label="t('activity.regionLabel')"
+        :hidden="rows.length === 0"
+    >
+        <div
+            v-for="activity in rows"
+            :key="activity.id"
+            class="document-activity-row"
+            :data-activity-kind="activity.kind"
+        >
+            <AppSpinner
+                class="document-activity-spinner"
+                size="xs"
+                tone="muted"
+            />
+            <span class="document-activity-label">{{ activity.label }}</span>
+            <AppTooltip
+                :text="activity.detail ?? ''"
+                :delay-duration="600"
+                usefulness="overflow"
+            >
+                <span class="document-activity-detail">{{ activity.detail ?? '' }}</span>
+            </AppTooltip>
+            <div class="document-activity-actions">
+                <UButton
+                    v-if="activity.open"
+                    class="document-activity-open"
+                    :label="t('activity.details')"
+                    variant="ghost"
+                    color="neutral"
+                    size="xs"
+                    @click="activity.open()"
+                />
+                <UButton
+                    v-if="activity.cancel"
+                    class="document-activity-cancel"
+                    :label="t('common.cancel')"
+                    variant="outline"
+                    color="neutral"
+                    size="xs"
+                    @click="activity.cancel()"
+                />
+            </div>
+            <span
+                v-if="typeof activity.percent === 'number'"
+                class="document-activity-progress"
+                :style="{'--document-activity-progress': `${clamp(activity.percent, 0, 100)}%`}"
+                aria-hidden="true"
+            />
+        </div>
+        <div
+            v-if="overflowCount > 0"
+            class="document-activity-row document-activity-overflow"
+        >
+            {{ t('activity.more', {count: overflowCount}) }}
+        </div>
+    </div>
+</template>
+
+<script setup lang="ts">
+import {clamp} from 'es-toolkit/math';
+import AppSpinner from '@app/components/AppSpinner.vue';
+import {useDocumentContext} from '@app/modules/workspace-shell/documentContext';
+
+/** A row appears this long after its job starts, so an instant operation never flickers. */
+const DISPLAY_DELAY_MS = 400;
+const MAX_ROWS = 3;
+
+const {t} = useTypedI18n();
+const {documentActivity} = useDocumentContext();
+
+const chipActivity = computed(() => documentActivity.value.filter((activity) => activity.surface === 'chip'));
+const shownIds = reactive(new Set<string>());
+const pendingTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+watch(
+    () => chipActivity.value.map((activity) => activity.id),
+    (ids) => {
+        const current = new Set(ids);
+        for (const id of ids) {
+            if (!shownIds.has(id) && !pendingTimers.has(id)) {
+                pendingTimers.set(
+                    id,
+                    setTimeout(() => {
+                        pendingTimers.delete(id);
+                        shownIds.add(id);
+                    }, DISPLAY_DELAY_MS),
+                );
+            }
+        }
+        for (const [id, timer] of pendingTimers) {
+            if (!current.has(id)) {
+                clearTimeout(timer);
+                pendingTimers.delete(id);
+            }
+        }
+        for (const id of shownIds) {
+            if (!current.has(id)) {
+                shownIds.delete(id);
+            }
+        }
+    },
+    {immediate: true},
+);
+
+onBeforeUnmount(() => {
+    for (const timer of pendingTimers.values()) {
+        clearTimeout(timer);
+    }
+    pendingTimers.clear();
+});
+
+const shownActivity = computed(() => chipActivity.value.filter((activity) => shownIds.has(activity.id)));
+const rows = computed(() => shownActivity.value.slice(0, MAX_ROWS));
+const overflowCount = computed(() => Math.max(0, shownActivity.value.length - MAX_ROWS));
+</script>
+
+<style scoped>
+.document-activity-chip {
+    position: absolute;
+    inset-block-end: var(--app-activity-chip-gutter);
+    inset-inline-end: var(--app-activity-chip-gutter);
+    z-index: var(--app-z-progress);
+    display: flex;
+    flex-direction: column;
+    inline-size: min(var(--app-activity-chip-max-inline-size), 100% - 2 * var(--app-activity-chip-gutter));
+    box-sizing: border-box;
+    overflow: hidden;
+    border: 1px solid var(--ui-border);
+    border-radius: var(--app-radius-md);
+    background: var(--ui-bg);
+    box-shadow: var(--shadow-popup);
+}
+
+.document-activity-chip[hidden] {
+    display: none;
+}
+
+.document-activity-row {
+    position: relative;
+    display: grid;
+    grid-template:
+        'spinner label actions' 1fr
+        'spinner detail actions' 1fr / auto minmax(0, 1fr) auto;
+    align-items: center;
+    column-gap: var(--app-space-md);
+    block-size: var(--app-activity-row-block-size);
+    padding-inline: var(--app-space-lg);
+    box-sizing: border-box;
+}
+
+.document-activity-row + .document-activity-row {
+    border-top: 1px solid var(--ui-border);
+}
+
+.document-activity-spinner {
+    grid-area: spinner;
+}
+
+.document-activity-label {
+    grid-area: label;
+    align-self: end;
+    min-inline-size: 0;
+    overflow: hidden;
+    color: var(--ui-text);
+    font-size: var(--app-text-size-kicker);
+    font-weight: 500;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.document-activity-detail {
+    display: block;
+    grid-area: detail;
+    align-self: start;
+    min-inline-size: 0;
+    min-block-size: 1lh;
+    overflow: hidden;
+    color: var(--ui-text-muted);
+    font-size: var(--app-activity-detail-font-size);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.document-activity-actions {
+    display: flex;
+    grid-area: actions;
+    align-items: center;
+    gap: var(--app-space-sm);
+}
+
+.document-activity-progress {
+    position: absolute;
+    inset-inline-start: 0;
+    inset-block-end: 0;
+    inline-size: var(--document-activity-progress);
+    block-size: var(--app-activity-progress-block-size);
+    background: var(--ui-primary);
+}
+
+.document-activity-overflow {
+    display: flex;
+    justify-content: center;
+    color: var(--ui-text-muted);
+    font-size: var(--app-activity-detail-font-size);
+}
+</style>
