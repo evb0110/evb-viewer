@@ -41,7 +41,7 @@ const WASM_CONSUMERS = Object.freeze([
     'scan_cleanup_oracles',
 ]);
 
-const DOCS_PATTERNS = Object.freeze(['docs/**', '**/*.md', '.husky/**']);
+const DOCS_PATTERNS = Object.freeze(['docs/**', '**/*.md']);
 
 const LANDING_BROWSER_ENTRY_TEST = 'tests/integration/browser/landingBrowserEntry.test.ts';
 
@@ -114,7 +114,10 @@ const SCAN_CLEANUP_PATTERNS = Object.freeze([
     'tests/fixtures/electron/test-scanned.pdf',
 ]);
 
+const OXLINT_INVARIANTS_PLUGIN = 'oxlint-plugin-invariants.mjs';
+
 const SCOPED_SCRIPT_UNIT_ONLY_PATTERNS = Object.freeze([
+    OXLINT_INVARIANTS_PLUGIN,
     'scripts/release/**',
     'scripts/ci/ci-health.mjs',
     'scripts/deployVercelPrivate.*',
@@ -133,6 +136,8 @@ const SCOPED_SCRIPT_UNIT_ONLY_PATTERNS = Object.freeze([
     'scripts/lib/local-artifact-policy.mjs',
     'scripts/lib/sha256-file.mjs',
 ]);
+
+const DESKTOP_WASM_MANIFEST = 'scripts/desktopWasmManifest.mjs';
 
 const BUILD_AND_PACKAGING_PATTERNS = Object.freeze([
     'scripts/run-build-strict.mjs',
@@ -237,7 +242,7 @@ function listBrowserSpecs() {
 
 /** @typedef {{changed_electron_tests: Record<string, string[]>, changed_browser_tests: string[]}} IChangedRealAppTests */
 /** @typedef {{rust_crates: string[], rust_catastrophe: boolean}} IRustTestSelection */
-/** @typedef {IChangedRealAppTests & IRustTestSelection & {browser_specs: string[], lanes: string[], selected: string[], verifiedTree: boolean}} IChangedAreaSelection */
+/** @typedef {IChangedRealAppTests & IRustTestSelection & {browser_specs: string[], docsOnly: boolean, lanes: string[], selected: string[], verifiedTree: boolean}} IChangedAreaSelection */
 /** @typedef {{event?: string, fastGateOnly?: boolean, fileExists?: (file: string) => boolean, hasBurnInChanges?: (file: string) => boolean, lanes?: Array<{directory: string, name: string}>, readCargoWorkspace?: () => ICargoWorkspacePackage[], verifiedTree?: boolean}} IClassifyOptions */
 /** @typedef {{unit_projects: string[], browser_specs: string[], electron_lanes: string[], needs_wasm: boolean, needs_rust: boolean, needs_desktop_build: boolean, needs_native_integration: boolean, needs_scan_cleanup_oracles: boolean, required_host_gates: {host: string, gates: string[]}[], recommend_linux_host: boolean, commands: string[]}} ILocalPrelandPlan */
 
@@ -282,7 +287,7 @@ function isDocsPath(file) {
     if (matchesAny(file, WASM_ARTIFACT_PATTERNS) || matchesAny(file, RUST_WORKSPACE_PATTERNS)) {
         return false;
     }
-    if (matchesAny(file, DOCS_PATTERNS)) {
+    if (matchesAny(file, DOCS_PATTERNS) || matchesChangedAreaPattern(file, '.husky/**')) {
         return true;
     }
     return matchesChangedAreaPattern(file, '.github/workflows/**') && file !== '.github/workflows/ci.yml';
@@ -340,17 +345,20 @@ function requireWorkflowGates(needs, event) {
     const outputs = needs.changed_areas.outputs ?? {};
     const selected = JSON.parse(outputs.selected ?? 'null');
     const verifiedTree = JSON.parse(outputs.verified_tree ?? 'null');
-    if (!isUniqueSubset(selected, CANONICAL_JOB_ORDER) || typeof verifiedTree !== 'boolean') {
+    const docsOnly = JSON.parse(outputs.docs_only ?? 'null');
+    if (!isUniqueSubset(selected, CANONICAL_JOB_ORDER) || typeof verifiedTree !== 'boolean' || typeof docsOnly !== 'boolean') {
         throw new Error('Invalid changed-area job selection');
     }
     /** @type {Set<string>} */
     const jobs = new Set(selected);
     const publicationRequired = event === 'push' || event === 'pull_request';
+    const coreJobs = verifiedTree ? ['build_wasm'] : docsOnly ? ['lint'] : ['lint', 'unit'];
     if (
         jobs.has('publication_policy') !== publicationRequired ||
-        !jobs.has('build_wasm') ||
+        coreJobs.some((job) => !jobs.has(job)) ||
         finalizeSelectedJobs(jobs).length !== jobs.size ||
-        (verifiedTree ? event !== 'push' || jobs.size !== (jobs.has('rust') ? 3 : 2) : !jobs.has('lint') || !jobs.has('unit')) ||
+        (verifiedTree && (docsOnly || event !== 'push' || jobs.size !== (jobs.has('rust') ? 3 : 2))) ||
+        (docsOnly && jobs.size !== 1 + Number(publicationRequired)) ||
         (event === 'workflow_dispatch' && jobs.size !== ALL_GATED_JOBS.length)
     ) {
         throw new Error('Incomplete changed-area job selection');
@@ -427,28 +435,42 @@ function selectRustTests(files, loadWorkspace) {
 /** @param {string[] | null} files @param {IClassifyOptions} [options] @returns {IChangedAreaSelection} */
 export function classifyChangedFiles(files, options = {}) {
     const event = options.event ?? '';
+    const includePublicationPolicy = event === 'pull_request' || event === 'push';
+    const normalizedFiles = files?.map(normalizePath).filter(Boolean);
+    const docsOnly =
+        event !== 'workflow_dispatch' &&
+        options.verifiedTree !== true &&
+        Boolean(normalizedFiles?.length && normalizedFiles.every((file) => matchesAny(file, DOCS_PATTERNS) && isDocsPath(file)));
     /** @type {IChangedRealAppTests} */
     const changedTests = {changed_electron_tests: {}, changed_browser_tests: []};
-    if (event === 'pull_request' && options.fastGateOnly === true) {
+    if (docsOnly || (event === 'pull_request' && options.fastGateOnly === true)) {
+        const selected = new Set(['lint']);
+        if (includePublicationPolicy) {
+            selected.add('publication_policy');
+        }
+        if (!docsOnly) {
+            selected.add('unit');
+        }
         return {
             ...changedTests,
             ...fullRustTests,
             browser_specs: [],
+            docsOnly,
             lanes: [],
-            selected: finalizeSelectedJobs(new Set(['publication_policy', 'lint', 'unit', 'build_wasm'])),
+            selected: finalizeSelectedJobs(selected),
             verifiedTree: false,
         };
     }
 
     const availableLanes = options.lanes ?? listRequiredElectronE2ELanes();
     const allLaneNames = availableLanes.map((lane) => lane.name).sort();
-    const includePublicationPolicy = event === 'pull_request' || event === 'push';
 
     if (event === 'workflow_dispatch') {
         return {
             ...changedTests,
             ...fullRustTests,
             browser_specs: listBrowserSpecs(),
+            docsOnly,
             lanes: allLaneNames,
             selected: [...ALL_GATED_JOBS],
             verifiedTree: false,
@@ -469,6 +491,7 @@ export function classifyChangedFiles(files, options = {}) {
             ...changedTests,
             ...fullRustTests,
             browser_specs: [],
+            docsOnly,
             lanes: [],
             selected: finalizeSelectedJobs(selected),
             verifiedTree: true,
@@ -484,17 +507,17 @@ export function classifyChangedFiles(files, options = {}) {
             ...changedTests,
             ...fullRustTests,
             browser_specs: listBrowserSpecs(),
+            docsOnly,
             lanes: allLaneNames,
             selected: finalizeSelectedJobs(selected),
             verifiedTree: false,
         };
     };
 
-    if (files === null) {
+    if (!normalizedFiles) {
         return selectAll();
     }
 
-    const normalizedFiles = files.map(normalizePath).filter(Boolean);
     const testsOnly = normalizedFiles.every((file) => isDocsPath(file) || (file.startsWith('tests/') && file.endsWith('.test.ts')));
     const fileExists = options.fileExists ?? ((file) => statSync(file, {throwIfNoEntry: false})?.isFile() ?? false);
     // The job classifier keeps deletions. Burn-in runs surviving tests with added or changed code.
@@ -583,6 +606,14 @@ export function classifyChangedFiles(files, options = {}) {
             matched = true;
         }
 
+        if (file === DESKTOP_WASM_MANIFEST) {
+            addJobs(selected, ['electron_e2e', 'native_pdf_integration', 'windows_atomic_pdf_replacement']);
+            for (const lane of allLaneNames) {
+                selectedLanes.add(lane);
+            }
+            matched = true;
+        }
+
         if (matchesAny(file, NATIVE_PATTERNS)) {
             addJobs(selected, ['rust', ...PRODUCT_JOBS, 'scan_cleanup_oracles']);
             selectAllRealAppTests();
@@ -660,6 +691,7 @@ export function classifyChangedFiles(files, options = {}) {
             ? selectRustTests(normalizedFiles, options.readCargoWorkspace ?? readCargoWorkspace)
             : fullRustTests),
         browser_specs: allBrowserSpecsRequired ? listBrowserSpecs() : [...selectedBrowserSpecs].sort(),
+        docsOnly,
         lanes: [...selectedLanes].sort(),
         selected: finalizeSelectedJobs(selected),
         verifiedTree: false,
@@ -695,12 +727,13 @@ export function selectLocalPrelandChecks(files, options = {}) {
                 'native/**',
                 'packages/node-runtime/**',
                 'packages/document-store/**',
+                DESKTOP_WASM_MANIFEST,
                 'tests/unit/electron/**',
             ])
         ) {
             unitProjects.add('unit-electron');
         }
-        if (matchesAny(file, ['scripts/**', '.github/**', 'vitest*.ts', 'tests/unit/scripts/**'])) {
+        if (matchesAny(file, ['scripts/**', '.github/**', 'vitest*.ts', 'tests/unit/scripts/**', OXLINT_INVARIANTS_PLUGIN])) {
             unitProjects.add('unit-scripts');
         }
         if (
@@ -1126,8 +1159,10 @@ export function runChangedAreaClassifier({argv = process.argv.slice(2), outputFi
         ...(base && head ? {hasBurnInChanges: (file) => testDiffHasBurnInChanges(file, base, head, includeWorktree)} : {}),
         verifiedTree: isVerifiedTree,
     });
+    const {docsOnly, ...selectionSummary} = selection;
     const outputLines = [
         `selected=${JSON.stringify(selection.selected)}`,
+        `docs_only=${JSON.stringify(docsOnly)}`,
         `verified_tree=${JSON.stringify(selection.verifiedTree)}`,
         `lanes=${JSON.stringify(selection.lanes)}`,
         `browser_specs=${JSON.stringify(selection.browser_specs)}`,
@@ -1145,7 +1180,8 @@ export function runChangedAreaClassifier({argv = process.argv.slice(2), outputFi
             {
                 event: event || undefined,
                 files,
-                ...selection,
+                ...selectionSummary,
+                ...(docsOnly ? {docsOnly} : {}),
             },
             null,
             2,

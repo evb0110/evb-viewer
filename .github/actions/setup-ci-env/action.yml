@@ -8,6 +8,9 @@ inputs:
   install-dependencies:
     description: Run scripts/ci-install-dependencies.mjs --frozen-lockfile.
     default: 'true'
+  skip-install-scripts:
+    description: Skip install lifecycle scripts when using a packed build.
+    default: 'false'
   electron:
     description: Install and verify the Electron binary.
     default: 'false'
@@ -30,10 +33,10 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Cache the pinned pnpm installation
+    - name: Restore the pinned pnpm installation
       if: inputs.install-dependencies == 'true' && runner.os != 'Windows'
       id: pnpm-toolchain
-      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/setup-pnpm
         key: pnpm-toolchain-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package.json') }}
@@ -54,8 +57,32 @@ runs:
       uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
       with:
         node-version: ${{ inputs.node-version }}
-        cache: ${{ inputs.install-dependencies == 'true' && 'pnpm' || '' }}
-        cache-dependency-path: ${{ inputs.install-dependencies == 'true' && 'pnpm-lock.yaml' || '' }}
+
+    - name: Locate the pnpm store
+      if: inputs.install-dependencies == 'true'
+      id: pnpm-store
+      shell: bash
+      run: |
+        store_path=$(pnpm store path --silent)
+        arch=$(node -p process.arch)
+        printf 'path=%s\narch=%s\n' "$store_path" "$arch" >> "$GITHUB_OUTPUT"
+
+    # Match setup-node's pnpm cache path and key so main's existing cache works.
+    - name: Restore the pnpm store
+      if: inputs.install-dependencies == 'true'
+      id: pnpm-store-cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.pnpm-store.outputs.path }}
+        key: node-cache-${{ runner.os }}-${{ steps.pnpm-store.outputs.arch }}-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
+
+    # Save the toolchain before the install fills its nested pnpm store.
+    - name: Save the pinned pnpm installation on main
+      if: inputs.install-dependencies == 'true' && runner.os != 'Windows' && github.ref == 'refs/heads/main' && steps.pnpm-toolchain.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/setup-pnpm
+        key: ${{ steps.pnpm-toolchain.outputs.cache-primary-key }}
 
     # Windows: pnpm postinstall uses Unix commands (mkdir -p, cp) that
     # require bash. Configure pnpm to use Git Bash for lifecycle scripts.
@@ -84,6 +111,7 @@ runs:
       shell: bash
       env:
         ELECTRON_SKIP_BINARY_DOWNLOAD: ${{ inputs.electron != 'true' && '1' || '' }}
+        SKIP_INSTALL_SCRIPTS: ${{ inputs.skip-install-scripts }}
       run: |
         if [ "$ELECTRON_SKIP_BINARY_DOWNLOAD" != '1' ]; then
           export electron_config_cache="$HOME/.cache/electron"
@@ -91,7 +119,21 @@ runs:
             electron_config_cache=$(cygpath -am "$electron_config_cache")
           fi
         fi
-        node scripts/ci-install-dependencies.mjs --frozen-lockfile
+        install_args=(--frozen-lockfile)
+        if [ "$SKIP_INSTALL_SCRIPTS" = 'true' ]; then
+          install_args+=(--ignore-scripts)
+        fi
+        node scripts/ci-install-dependencies.mjs "${install_args[@]}"
+        if [ "$SKIP_INSTALL_SCRIPTS" = 'true' ] && [ "$ELECTRON_SKIP_BINARY_DOWNLOAD" != '1' ]; then
+          node scripts/check-electron-install.mjs
+        fi
+
+    - name: Save the pnpm store on main
+      if: inputs.install-dependencies == 'true' && github.ref == 'refs/heads/main' && steps.pnpm-store-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.pnpm-store.outputs.path }}
+        key: ${{ steps.pnpm-store-cache.outputs.cache-primary-key }}
 
     - name: Identify Ubuntu runner image
       if: inputs.ubuntu-package-group != ''
@@ -127,10 +169,10 @@ runs:
         esac
         timeout 900 scripts/ci/apt-install.sh --cache-dir .cache/apt-debs "${packages[@]}"
 
-    - name: Cache Playwright Chromium
+    - name: Restore Playwright Chromium
       if: inputs.chromium == 'true'
       id: chromium-cache
-      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.os == 'macOS' && '~/Library/Caches/ms-playwright' || '~/.cache/ms-playwright' }}
         key: playwright-chromium-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
@@ -139,6 +181,13 @@ runs:
       if: inputs.chromium == 'true' && steps.chromium-cache.outputs.cache-hit != 'true'
       shell: bash
       run: pnpm exec playwright install chromium
+
+    - name: Save Playwright Chromium on main
+      if: inputs.chromium == 'true' && github.ref == 'refs/heads/main' && steps.chromium-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.os == 'macOS' && '~/Library/Caches/ms-playwright' || '~/.cache/ms-playwright' }}
+        key: ${{ steps.chromium-cache.outputs.cache-primary-key }}
 
     - name: Cache pinned prebuilt WASM downloads
       if: inputs.wasm == 'true'
