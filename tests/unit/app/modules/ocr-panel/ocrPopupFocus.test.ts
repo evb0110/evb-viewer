@@ -256,14 +256,19 @@ describe('OcrPopup language picker keyboard focus and accessible controls', () =
 
         const hebrewBefore = chipToggle('heb')!;
         hebrewBefore.focus();
+        const focusSpy = vi.spyOn(HTMLElement.prototype, 'focus');
         hebrewBefore.dispatchEvent(new MouseEvent('click', {bubbles: true, detail: 1}));
         // Model the browser adjusting the offset when the clicked chip leaves the list group.
         list.scrollTop = 130;
         await nextTick();
+        await nextTick();
 
+        const hebrewAfter = chipToggle('heb')!;
         expect(settings.value.selectedLanguages).toEqual(['eng', 'heb']);
-        expect(chipToggle('heb')).not.toBe(hebrewBefore);
-        expect(document.activeElement).not.toBe(chipToggle('heb'));
+        expect(hebrewAfter).not.toBe(hebrewBefore);
+        expect(document.activeElement).toBe(hebrewAfter);
+        expect(focusSpy).toHaveBeenCalledWith({preventScroll: true});
+        focusSpy.mockRestore();
         expect(list.scrollTop).toBe(160);
         expect(list.nextElementSibling?.getAttribute('role')).toBe('note');
     });

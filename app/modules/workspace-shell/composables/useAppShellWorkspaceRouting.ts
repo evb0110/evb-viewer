@@ -227,7 +227,7 @@ export const useAppShellWorkspaceRouting = (options: IUseAppShellWorkspaceRoutin
             activeId && options.isTabStartBusy?.(activeId)
                 ? null
                 : ((await documentSessions.activeDocumentView.value?.whenMounted()) ?? null);
-        if (workspace) {
+        if (workspace && !(activeId && options.isTabStartBusy?.(activeId))) {
             await workspace.handleOpenFileFromUi();
             return;
         }

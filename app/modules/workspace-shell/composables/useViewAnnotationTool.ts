@@ -1,4 +1,4 @@
-import type {Ref} from 'vue';
+import {ref, watch, type Ref} from 'vue';
 import type {TAnnotationTool} from '@app/types/annotations';
 import type {TDocumentSidebarTab} from '@app/modules/document-viewer/public';
 import type {IWorkspacePdfViewerAnnotationToolsPort} from '@app/modules/workspace-shell/types/workspacePdfViewerPorts.types';
@@ -19,6 +19,19 @@ export const useViewAnnotationTool = (deps: {
 }) => {
     const annotationTool = ref<TAnnotationTool>('none');
 
+    if (deps.isMutationLocked) {
+        watch(
+            deps.isMutationLocked,
+            (locked) => {
+                if (locked && annotationTool.value !== 'none') {
+                    annotationTool.value = 'none';
+                    deps.closeAnnotationContextMenu();
+                }
+            },
+            {immediate: true},
+        );
+    }
+
     /**
      * This view's one interaction command: once an open text edit has
      * finished, it sets the tool, the hand (which leaves the text selection)
@@ -35,6 +48,9 @@ export const useViewAnnotationTool = (deps: {
             return false;
         }
         const apply = () => {
+            if (deps.isMutationLocked?.value && tool !== 'none') {
+                return false;
+            }
             annotationTool.value = tool;
             deps.dragMode.value = interaction.dragMode === true;
             if (interaction.dragMode) {
@@ -60,7 +76,7 @@ export const useViewAnnotationTool = (deps: {
     }
 
     function handleAnnotationToolCancel() {
-        return handleAnnotationToolChange('select');
+        return handleAnnotationToolChange(deps.isMutationLocked?.value ? 'none' : 'select');
     }
 
     return {

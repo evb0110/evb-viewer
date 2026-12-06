@@ -1016,12 +1016,6 @@ export const useOcrPopupPresenter = ({context, applyResult}: IOcrPopupPresenterO
         clearLastRunReport();
     });
 
-    watch(error, (nextError) => {
-        if (nextError !== null && pendingAppliedOcrRequestId.value !== null) {
-            pendingAppliedOcrRequestId.value = null;
-        }
-    });
-
     watch(
         () => results.value.searchablePdfResult,
         async (searchablePdfResult) => {

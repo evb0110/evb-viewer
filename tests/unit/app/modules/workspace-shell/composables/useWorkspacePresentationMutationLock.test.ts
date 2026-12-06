@@ -1,21 +1,12 @@
 // @vitest-environment happy-dom
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {createApp, ref, shallowRef, type App} from 'vue';
+import {describe, expect, it, onTestFinished, vi} from 'vitest';
+import {createApp, ref, shallowRef} from 'vue';
 import {createDocumentOpenSurfaceSession} from '@app/modules/document-viewer/public';
 import type {TDocumentContext} from '@app/modules/workspace-shell/documentContext';
 import type {TDocumentViewContext} from '@app/modules/workspace-shell/documentViewContext';
 import {useWorkspacePresentation} from '@app/modules/workspace-shell/composables/useWorkspacePresentation';
 import {createDefaultWorkspaceViewerCapabilities} from '@app/types/workspaceExpose';
 import {cast} from '@tests/helpers/cast';
-
-const mounted: Array<{app: App; host: HTMLElement}> = [];
-
-afterEach(() => {
-    mounted.splice(0).forEach(({app, host}) => {
-        app.unmount();
-        host.remove();
-    });
-});
 
 /** A presented PDF's workspace, with the owner states the presentation reads. */
 function mountPresentation() {
@@ -81,7 +72,11 @@ function mountPresentation() {
     const host = globalThis.document.createElement('div');
     globalThis.document.body.append(host);
     app.mount(host);
-    mounted.push({app, host});
+    onTestFinished(() => {
+        app.unmount();
+        host.remove();
+        vi.unstubAllGlobals();
+    });
     return {presentation, owners};
 }
 

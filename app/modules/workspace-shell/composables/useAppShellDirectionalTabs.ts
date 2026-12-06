@@ -37,6 +37,7 @@ interface IUseAppShellDirectionalTabsOptions {
     /** Shows the source tab's document in the target tab too; false when it cannot be linked. */
     linkDocumentView: (sourceTabId: string, targetTabId: string) => boolean;
     isSingletonPlaceholderCloseBlocked: (paneId: string, tabId: string) => boolean;
+    isTabStartBusy?: (tabId: string) => boolean;
     enqueueTabTransition: <T>(task: () => Promise<T>) => Promise<T>;
     changeWorkspaceLayout: TChangeWorkspaceLayout;
     moveTabToNewWindow: (tabId: string) => Promise<void>;
@@ -105,8 +106,9 @@ export const useAppShellDirectionalTabs = (options: IUseAppShellDirectionalTabsO
     function buildTabContextAvailabilityForPane(pane: IEditorPaneState, transitionsBusy: boolean): ITabContextAvailability {
         const activeTabIdForPane = pane.activeTabId;
         const hasActiveTab = Boolean(activeTabIdForPane);
+        const startBusy = activeTabIdForPane ? options.isTabStartBusy?.(activeTabIdForPane) === true : false;
         const closeBlocked = activeTabIdForPane ? isSingletonPlaceholderCloseBlocked(pane.paneId, activeTabIdForPane) : false;
-        const {move} = buildDirectionalCommandAvailability(pane, hasActiveTab, transitionsBusy);
+        const {move} = buildDirectionalCommandAvailability(pane, hasActiveTab && !startBusy, transitionsBusy);
 
         return {
             split: createDirectionalAvailability(hasActiveTab && !transitionsBusy),
@@ -114,8 +116,8 @@ export const useAppShellDirectionalTabs = (options: IUseAppShellDirectionalTabsO
             move,
             canClose: hasActiveTab && !transitionsBusy && !closeBlocked,
             canCreate: true,
-            canMoveToNewWindow: canTransferTabsAcrossWindows.value && tabs.value.length > 1 && !transitionsBusy,
-            canMoveToWindow: canTransferTabsAcrossWindows.value && !transitionsBusy,
+            canMoveToNewWindow: canTransferTabsAcrossWindows.value && tabs.value.length > 1 && !transitionsBusy && !startBusy,
+            canMoveToWindow: canTransferTabsAcrossWindows.value && !transitionsBusy && !startBusy,
         };
     }
 
@@ -191,7 +193,7 @@ export const useAppShellDirectionalTabs = (options: IUseAppShellDirectionalTabsO
         await enqueueTabTransition(async () => {
             const sourcePane = getPaneById(activePaneId.value);
             const sourceTabId = sourcePane?.activeTabId ?? null;
-            if (!sourcePane || !sourceTabId) {
+            if (!sourcePane || !sourceTabId || options.isTabStartBusy?.(sourceTabId)) {
                 return;
             }
 
@@ -202,6 +204,9 @@ export const useAppShellDirectionalTabs = (options: IUseAppShellDirectionalTabsO
 
             // A move between panes holds no document lease that could end.
             await options.documentSessionsByTabId.value[sourceTabId]?.prepareTransfer(() => undefined);
+            if (options.isTabStartBusy?.(sourceTabId)) {
+                return;
+            }
             moveTabToPane(sourceTabId, route.targetPaneId, true, targetIndex);
         });
     }
@@ -270,7 +275,10 @@ export const useAppShellDirectionalTabs = (options: IUseAppShellDirectionalTabsO
 
     function getStaticContextCommandRunner(paneId: string, tabId: string, command: TStaticTabContextCommand) {
         if (command.kind === 'move-to-window') {
-            return () => enqueueTabTransition(() => moveTabToWindow(command.targetWindowId, tabId));
+            return () =>
+                options.isTabStartBusy?.(tabId)
+                    ? Promise.resolve()
+                    : enqueueTabTransition(() => moveTabToWindow(command.targetWindowId, tabId));
         }
 
         const handlers = {
@@ -286,7 +294,8 @@ export const useAppShellDirectionalTabs = (options: IUseAppShellDirectionalTabsO
             'close-right': () => closeTabsToRight(paneId, tabId),
             'reveal-in-folder': () => runTabPathAction(tabId, 'reveal-in-folder'),
             'copy-path': () => runTabPathAction(tabId, 'copy-path'),
-            'move-to-new-window': () => enqueueTabTransition(() => moveTabToNewWindow(tabId)),
+            'move-to-new-window': () =>
+                options.isTabStartBusy?.(tabId) ? Promise.resolve() : enqueueTabTransition(() => moveTabToNewWindow(tabId)),
         } satisfies Record<TStaticTabContextCommandWithoutTargetWindow['kind'], () => Promise<void>>;
 
         return handlers[command.kind];
@@ -324,7 +333,7 @@ export const useAppShellDirectionalTabs = (options: IUseAppShellDirectionalTabsO
     function handleTabMoveDirection(paneId: string, tabId: string, direction: 'left' | 'right', targetIndex?: number | null) {
         const pane = getPaneById(paneId);
         const parsedTabId = parseTabId(tabId);
-        if (!pane || parsedTabId === null || !pane.tabIds.includes(parsedTabId)) {
+        if (!pane || parsedTabId === null || !pane.tabIds.includes(parsedTabId) || options.isTabStartBusy?.(tabId)) {
             return;
         }
 

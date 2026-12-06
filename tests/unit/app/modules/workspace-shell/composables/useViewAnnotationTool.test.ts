@@ -1,10 +1,11 @@
-import {describe, expect, it, vi} from 'vitest';
-import {ref} from 'vue';
+import {describe, expect, it, onTestFinished, vi} from 'vitest';
+import {effectScope, nextTick, ref} from 'vue';
 import {useViewAnnotationTool} from '@app/modules/workspace-shell/composables/useViewAnnotationTool';
 
 function createHarness() {
     const viewer = {prepareAnnotationToolChange: vi.fn<() => void | Promise<void>>()};
     const keepActive = ref(true);
+    const isMutationLocked = ref(false);
     const menuOpen = ref(true);
     const deps = {
         pdfViewerRef: ref(viewer),
@@ -12,17 +13,23 @@ function createHarness() {
         showSidebar: ref(false),
         sidebarTab: ref<'thumbnails' | 'annotations'>('thumbnails'),
         annotationKeepActive: keepActive,
+        isMutationLocked,
         closeAnnotationContextMenu: () => {
             menuOpen.value = false;
         },
     };
 
+    const scope = effectScope();
+    const tools = scope.run(() => useViewAnnotationTool(deps))!;
+    onTestFinished(() => scope.stop());
+
     return {
         viewer,
         deps,
         keepActive,
+        isMutationLocked,
         menuOpen,
-        tools: useViewAnnotationTool(deps),
+        tools,
     };
 }
 
@@ -53,5 +60,37 @@ describe('useViewAnnotationTool', () => {
         expect(tools.annotationTool.value).toBe(accepted ? 'rectangle' : 'text');
         expect(deps.dragMode.value).toBe(!accepted);
         expect(menuOpen.value).toBe(!accepted);
+    });
+
+    it('clears an active authoring tool immediately when the document becomes mutation-locked', async () => {
+        const {isMutationLocked, menuOpen, tools, viewer} = createHarness();
+        expect(tools.handleAnnotationToolChange('rectangle')).toBe(true);
+        expect(tools.annotationTool.value).toBe('rectangle');
+        menuOpen.value = true;
+        viewer.prepareAnnotationToolChange.mockClear();
+
+        isMutationLocked.value = true;
+        await nextTick();
+
+        expect(tools.annotationTool.value).toBe('none');
+        expect(menuOpen.value).toBe(false);
+        expect(viewer.prepareAnnotationToolChange).not.toHaveBeenCalled();
+    });
+
+    it('allows canceling or clearing to none while mutation-locked, but rejects activating authoring tools', () => {
+        const {isMutationLocked, tools} = createHarness();
+        isMutationLocked.value = true;
+
+        expect(tools.handleAnnotationToolChange('highlight')).toBe(false);
+        expect(tools.handleAnnotationToolChange('select')).toBe(false);
+        expect(tools.annotationTool.value).toBe('none');
+
+        tools.annotationTool.value = 'text';
+        expect(tools.handleAnnotationToolCancel()).toBe(true);
+        expect(tools.annotationTool.value).toBe('none');
+
+        tools.annotationTool.value = 'rectangle';
+        expect(tools.handleAnnotationToolChange('none')).toBe(true);
+        expect(tools.annotationTool.value).toBe('none');
     });
 });

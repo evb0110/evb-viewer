@@ -915,6 +915,7 @@ const {
     activateTab,
     linkDocumentView: documentSessions.linkView,
     isSingletonPlaceholderCloseBlocked,
+    isTabStartBusy: (tabId) => startBusyTabIds.value.has(tabId),
     enqueueTabTransition,
     changeWorkspaceLayout,
     moveTabToNewWindow,

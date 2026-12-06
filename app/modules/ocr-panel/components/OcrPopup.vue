@@ -642,12 +642,7 @@ const ocrModalUi = computed(() => ({
     footer: 'ocr-dialog-footer',
 }));
 
-// The dialog grows with its content, so filtering languages would shrink it
-// under the pointer. For as long as a query stays (the document keeps both
-// across closing the dialog and switching tabs) the body keeps the height the
-// full list gave it; the watcher runs before the filtered list renders. A
-// shorter window takes its loss out of that height, so the held frame never
-// passes the window cap.
+// Keep the dialog body height while filtering languages so the list does not shrink under the pointer.
 const ocrBodyRef = useTemplateRef<HTMLElement>('ocrBodyRef');
 const {height: windowHeight} = useWindowSize();
 watch(
@@ -668,13 +663,12 @@ const searchFrameStyle = computed(() => {
 const repeatAdvancedOpen = ref(false);
 const languagePickerListRef = useTemplateRef<HTMLElement>('languagePickerListRef');
 
-async function focusLanguageChipToggle(code: TOcrLanguageCode) {
+async function focusLanguageChipToggle(code: TOcrLanguageCode, options?: FocusOptions) {
     await nextTick();
-    languagePickerListRef.value?.querySelector<HTMLButtonElement>(`[data-language-code="${code}"] .language-chip-toggle`)?.focus();
+    languagePickerListRef.value?.querySelector<HTMLButtonElement>(`[data-language-code="${code}"] .language-chip-toggle`)?.focus(options);
 }
 
 async function handleToggleLanguageChip(code: TOcrLanguageCode, event: MouseEvent) {
-    // Native keyboard and assistive-technology clicks have no click count.
     if (event.detail === 0) {
         toggleLanguageSelection(code);
         await focusLanguageChipToggle(code);
@@ -685,7 +679,7 @@ async function handleToggleLanguageChip(code: TOcrLanguageCode, event: MouseEven
     const scrollRegion = list && list.scrollHeight > list.clientHeight ? list : list?.closest<HTMLElement>('.ocr-dialog-body');
     const scrollTop = scrollRegion?.scrollTop ?? 0;
     toggleLanguageSelection(code);
-    await nextTick();
+    await focusLanguageChipToggle(code, {preventScroll: true});
     if (scrollRegion) {
         scrollRegion.scrollTop = scrollTop;
     }

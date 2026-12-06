@@ -231,7 +231,9 @@ describe('DjvuConvertDialog', () => {
 
         pageSizes.resolve([]);
         await vi.waitFor(() => expect(convert.disabled).toBe(false));
-        expect(host.querySelector('.convert-option')).toBe(hasBookmarks ? option : null);
+        expect(host.querySelector('.convert-option')).toBe(option);
+        expect(option.classList.contains('invisible')).toBe(!hasBookmarks);
+        expect(option.querySelector('input')?.disabled).toBe(!hasBookmarks);
         expect(convert.querySelector('[aria-hidden="true"]')).toBe(leading);
         expect(leading.firstElementChild).toBeNull();
     });

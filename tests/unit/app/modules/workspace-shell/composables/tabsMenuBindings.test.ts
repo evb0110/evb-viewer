@@ -195,4 +195,65 @@ describe('#1608 tab shell action feedback', () => {
             kind === 'copy-path' ? /cop|clipboard/i : /folder|reveal/i,
         );
     });
+
+    it('blocks cross-pane and cross-window moves for busy Start tabs while keeping idle moves and explicit close working', async () => {
+        vi.stubGlobal('useToast', () => ({add: vi.fn()}));
+        const busyTabIds = ref(new Set<string>(['tab-combine']));
+        const paneLeft = {paneId: 'pane-left', tabIds: ['tab-combine'], activeTabId: 'tab-combine'};
+        const paneRight = {paneId: 'pane-right', tabIds: ['tab-doc'], activeTabId: 'tab-doc'};
+        const panes = ref([paneLeft, paneRight]);
+        const moveTabToPane = vi.fn(() => true);
+        const moveTabToNewWindow = vi.fn(async () => undefined);
+        const moveTabToWindow = vi.fn(async () => undefined);
+        const handleCloseTab = vi.fn(async () => undefined);
+        const directional = useAppShellDirectionalTabs(
+            cast<Parameters<typeof useAppShellDirectionalTabs>[0]>({
+                activePaneId: ref('pane-left'),
+                panes,
+                tabs: ref([{id: 'tab-combine'}, {id: 'tab-doc'}]),
+                documentSessionsByTabId: shallowRef({}),
+                isTabTransitionBusy: computed(() => false),
+                getPaneById: (paneId: string | null | undefined) => panes.value.find((pane) => pane.paneId === paneId) ?? null,
+                findDirectionalPane: (sourcePaneId: string, direction: string) =>
+                    sourcePaneId === 'pane-left' && direction === 'right' ? paneRight : null,
+                moveTabToPane,
+                activatePane: vi.fn(),
+                activateTab: vi.fn(),
+                isSingletonPlaceholderCloseBlocked: () => false,
+                isTabStartBusy: (tabId: string) => busyTabIds.value.has(tabId),
+                enqueueTabTransition: async <T>(task: () => Promise<T>) => task(),
+                moveTabToNewWindow,
+                moveTabToWindow,
+                handleCloseTab,
+            }),
+        );
+
+        expect(directional.tabContextAvailabilityByPane.value['pane-left']).toMatchObject({
+            move: {left: false, right: false, up: false, down: false},
+            canClose: true,
+            canMoveToNewWindow: false,
+            canMoveToWindow: false,
+        });
+
+        directional.handleTabMoveDirection('pane-left', 'tab-combine', 'right');
+        await directional.handleTabContextCommand('pane-left', 'tab-combine', {kind: 'move-to-new-window'});
+        await directional.handleTabContextCommand('pane-left', 'tab-combine', {kind: 'move-to-window', targetWindowId: 2});
+        await flushMicrotasks();
+        expect(moveTabToPane).not.toHaveBeenCalled();
+        expect(moveTabToNewWindow).not.toHaveBeenCalled();
+        expect(moveTabToWindow).not.toHaveBeenCalled();
+
+        await directional.handleTabContextCommand('pane-left', 'tab-combine', {kind: 'close-tab'});
+        expect(handleCloseTab).toHaveBeenCalledWith('pane-left', 'tab-combine');
+
+        busyTabIds.value = new Set();
+        expect(directional.tabContextAvailabilityByPane.value['pane-left']).toMatchObject({
+            move: {right: true},
+            canMoveToNewWindow: true,
+            canMoveToWindow: true,
+        });
+        directional.handleTabMoveDirection('pane-left', 'tab-combine', 'right');
+        await flushMicrotasks();
+        expect(moveTabToPane).toHaveBeenCalledWith('tab-combine', 'pane-right', true, undefined);
+    });
 });

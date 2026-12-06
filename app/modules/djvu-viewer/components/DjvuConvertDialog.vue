@@ -133,7 +133,6 @@
                 </div>
 
                 <div
-                    v-if="infoLoading || info?.hasBookmarks"
                     class="convert-option"
                     :class="{invisible: !info?.hasBookmarks}"
                 >
