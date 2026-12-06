@@ -161,6 +161,20 @@ const PRODUCT_JOBS = [
 ];
 const ARTIFACT_JOBS = [...PRODUCT_JOBS.slice(0, -1), 'scan_cleanup_oracles', 'electron_e2e'];
 const NATIVE_RUNTIME_JOBS = ARTIFACT_JOBS.toSpliced(BASE_JOBS.length, 0, 'rust');
+const RUST_PR = {
+    event: 'pull_request',
+    readCargoWorkspace: () => [
+        {
+            name: 'evb-scan-cleanup',
+            manifest_path: resolve('native/scan-cleanup/Cargo.toml'),
+            dependencies: [{path: resolve('native/scan-primitives')}],
+        },
+        {name: 'evb-pdf-search', manifest_path: resolve('native/pdf-search/Cargo.toml'), dependencies: []},
+        {name: 'evb-pdf-page-ops', manifest_path: resolve('native/pdf-page-ops/Cargo.toml'), dependencies: []},
+        {name: 'evb-windows-job-launcher', manifest_path: resolve('native/windows-job-launcher/Cargo.toml'), dependencies: []},
+        {name: 'scan-primitives', manifest_path: resolve('native/scan-primitives/Cargo.toml'), dependencies: []},
+    ],
+};
 const ALL_JOBS = ['publication_policy', ...ALL_GATED_JOBS];
 const LANDING_SPEC = 'tests/integration/browser/landingBrowserEntry.test.ts';
 const ALL_BROWSER_SPECS = runGit(process.cwd(), ['ls-files', 'tests/integration/browser'])
@@ -213,34 +227,24 @@ describe('changed-area classifier', () => {
     });
 
     it('selects rust, product jobs, and scan_cleanup_oracles for native, contract, and embedded-font paths', () => {
-        for (const file of [
-            'native/pdf-page-ops/src/incremental.rs',
-            'native/pdf-search/src/lib.rs',
-            '.cargo/config.toml',
-            'rust-toolchain.toml',
-            'public/fonts/annotation/DejaVuSans.ttf',
-            'public/pdf/standard_fonts/LiberationSans-Regular.ttf',
-            'tests/fixtures/electron/interop/hebrew-punctuation-reference.pdf',
-        ]) {
-            const selection = classifyChangedFiles([file], {event: 'pull_request'});
-            expect(selection.selected, file).toEqual([
-                'publication_policy',
-                'lint',
-                'unit',
-                'build_wasm',
-                'rust',
-                'strict_build',
-                'native_pdf_integration',
-                'windows_atomic_pdf_replacement',
-                'browser_integration',
-                'scan_cleanup_oracles',
-                'electron_e2e',
-            ]);
+        const fullNativeJobs = NATIVE_RUNTIME_JOBS.toSpliced(BASE_JOBS.length + 1, 0, 'scan_cleanup_catastrophe');
+        for (const [file, jobs] of [
+            ['native/pdf-page-ops/src/incremental.rs', NATIVE_RUNTIME_JOBS],
+            ['native/pdf-search/src/lib.rs', NATIVE_RUNTIME_JOBS],
+            ['.cargo/config.toml', fullNativeJobs],
+            ['rust-toolchain.toml', fullNativeJobs],
+            ['public/fonts/annotation/DejaVuSans.ttf', fullNativeJobs],
+            ['public/pdf/standard_fonts/LiberationSans-Regular.ttf', fullNativeJobs],
+            ['tests/fixtures/electron/interop/hebrew-punctuation-reference.pdf', fullNativeJobs],
+        ] as const) {
+            const selection = classifyChangedFiles([file], RUST_PR);
+            expect(selection.selected, file).toEqual(jobs);
             expect(selection.lanes, file).toEqual(ALL_LANES);
         }
 
         const contractsSelection = classifyChangedFiles(['packages/contracts/electronApiDocuments.ts'], {event: 'pull_request'});
         expect(contractsSelection.selected).toContain('rust');
+        expect(contractsSelection.selected).toContain('scan_cleanup_catastrophe');
         expect(contractsSelection.selected).toContain('landing');
         expect(contractsSelection.selected).toContain('scan_cleanup_oracles');
         expect(contractsSelection.lanes).toEqual(ALL_LANES);
@@ -264,26 +268,20 @@ describe('changed-area classifier', () => {
         },
     );
 
-    describe('Rust nextest selection', () => {
+    describe('Rust nextest and catastrophe selection', () => {
         const scanCleanup = 'native/scan-cleanup/src/lib.rs';
         const pdfSearch = 'native/pdf-search/src/lib.rs';
-        const readCargoWorkspace = () => [
-            {
-                name: 'evb-scan-cleanup',
-                manifest_path: resolve('native/scan-cleanup/Cargo.toml'),
-                dependencies: [{path: resolve('native/scan-primitives')}],
-            },
-            {name: 'evb-pdf-search', manifest_path: resolve('native/pdf-search/Cargo.toml'), dependencies: []},
-            {name: 'scan-primitives', manifest_path: resolve('native/scan-primitives/Cargo.toml'), dependencies: []},
-        ];
-        const pr = {event: 'pull_request', readCargoWorkspace};
         const fullRust = {rust_crates: [], rust_catastrophe: true};
 
         it('scopes leaf crate changes and runs catastrophe only with Scan Cleanup in the selection', () => {
-            expect(classifyChangedFiles([pdfSearch], pr)).toMatchObject({rust_crates: ['evb-pdf-search'], rust_catastrophe: false});
-            expect(classifyChangedFiles([scanCleanup, pdfSearch, pdfSearch], pr)).toMatchObject({
+            const searchOnly = classifyChangedFiles([pdfSearch], RUST_PR);
+            expect(searchOnly).toMatchObject({rust_crates: ['evb-pdf-search'], rust_catastrophe: false});
+            expect(searchOnly.selected).toContain('rust');
+            expect(searchOnly.selected).not.toContain('scan_cleanup_catastrophe');
+            expect(classifyChangedFiles([scanCleanup, pdfSearch, pdfSearch], RUST_PR)).toMatchObject({
                 rust_crates: ['evb-pdf-search', 'evb-scan-cleanup'],
                 rust_catastrophe: true,
+                selected: expect.arrayContaining(['rust', 'scan_cleanup_catastrophe']),
             });
         });
 
@@ -299,15 +297,25 @@ describe('changed-area classifier', () => {
             'tests/fixtures/electron/pdf-preservation/signed.pdf',
             'scripts/release/assert-packaged-scan-cleanup-fold-clip.mjs',
         ])('keeps the whole Rust suite and catastrophe for %s', (file) => {
-            const result = classifyChangedFiles([pdfSearch, file], pr);
-            expect(result.selected).toContain('rust');
-            expect(result).toMatchObject(fullRust);
+            const result = classifyChangedFiles([pdfSearch, file], RUST_PR);
+            expect(result).toMatchObject({...fullRust, selected: expect.arrayContaining(['rust', 'scan_cleanup_catastrophe'])});
         });
 
         it('keeps the full default on push, dispatch, and an unavailable diff', () => {
-            expect(classifyChangedFiles([pdfSearch], {...pr, event: 'push'})).toMatchObject(fullRust);
-            expect(classifyChangedFiles([pdfSearch], {...pr, event: 'workflow_dispatch'})).toMatchObject(fullRust);
-            expect(classifyChangedFiles(null, pr)).toMatchObject(fullRust);
+            const expected = {...fullRust, selected: expect.arrayContaining(['rust', 'scan_cleanup_catastrophe'])};
+            expect(classifyChangedFiles([pdfSearch], {...RUST_PR, event: 'push'})).toMatchObject(expected);
+            expect(classifyChangedFiles([pdfSearch], {...RUST_PR, event: 'workflow_dispatch'})).toMatchObject(expected);
+            expect(classifyChangedFiles(null, RUST_PR)).toMatchObject(expected);
+        });
+
+        it('skips catastrophe when Rust is omitted, including fast-gate PRs', () => {
+            for (const selection of [
+                classifyChangedFiles([scanCleanup], {...RUST_PR, fastGateOnly: true}),
+                classifyChangedFiles(['README.md'], RUST_PR),
+            ]) {
+                expect(selection.selected).not.toContain('rust');
+                expect(selection.selected).not.toContain('scan_cleanup_catastrophe');
+            }
         });
     });
 
@@ -396,7 +404,7 @@ describe('changed-area classifier', () => {
         {file: 'unknown-folder/new-file.txt', jobs: ALL_JOBS},
     ])('keeps $file broad even when mixed with narrow changes', ({file, jobs}) => {
         for (const files of [[file], [BOOKMARK_CONTINUATION_SPEC, OPTIMIZE_PREVIEW, file]]) {
-            const selection = classifyChangedFiles(files, {event: 'pull_request'});
+            const selection = classifyChangedFiles(files, RUST_PR);
             expect(selection.selected).toEqual(jobs);
             expect(selection.lanes).toEqual(ALL_LANES);
             expect(selection.browser_specs).toEqual(ALL_BROWSER_SPECS);
@@ -534,6 +542,7 @@ describe('changed-area classifier', () => {
                 {
                     if?: string;
                     needs?: string | string[];
+                    'timeout-minutes'?: number;
                     env?: Record<string, unknown>;
                     outputs?: Record<string, string>;
                     strategy?: {'fail-fast'?: boolean; matrix: {include?: string; shard?: number[]}};
@@ -545,7 +554,7 @@ describe('changed-area classifier', () => {
         const gateStep = gate.steps.find(({name}) => name === 'Require every applicable gate')!;
 
         function makeNeeds(files: string[], event = 'pull_request', verifiedTree = false): IWorkflowNeeds {
-            const selection = classifyChangedFiles(files, {event, verifiedTree});
+            const selection = classifyChangedFiles(files, {...RUST_PR, event, verifiedTree});
             return {
                 ...Object.fromEntries(ALL_JOBS.map((job) => [job, {result: selection.selected.includes(job) ? 'success' : 'skipped'}])),
                 changed_areas: {
@@ -556,6 +565,7 @@ describe('changed-area classifier', () => {
                         verified_tree: JSON.stringify(selection.verifiedTree),
                         lanes: JSON.stringify(expandElectronE2ELaneMatrix(selection.lanes)),
                         browser_specs: JSON.stringify(selection.browser_specs),
+                        rust_catastrophe: JSON.stringify(selection.rust_catastrophe),
                     },
                 },
             };
@@ -649,6 +659,22 @@ describe('changed-area classifier', () => {
             expect(jobs.browser_integration?.needs).toEqual(['changed_areas', 'build_wasm']);
         });
 
+        it('runs the catastrophe baseline once in parallel with Rust', () => {
+            const command = 'scripts/ci/scan-cleanup-oracles.sh native "$RUNNER_TEMP/scan-cleanup-oracles"';
+            const catastrophe = jobs.scan_cleanup_catastrophe!;
+            expect(gate.needs).toContain('scan_cleanup_catastrophe');
+            expect(catastrophe).toMatchObject({
+                if: "${{ contains(fromJSON(needs.changed_areas.outputs.selected), 'scan_cleanup_catastrophe') }}",
+                needs: 'changed_areas',
+                'timeout-minutes': 20,
+            });
+            expect(catastrophe.steps.at(-1)).toEqual({name: 'Scan-cleanup catastrophe baseline', run: command});
+            expect(catastrophe.steps.find(({name}) => name === 'Restore Rust dependency cache')?.with).toEqual(
+                jobs.rust!.steps.find(({name}) => name === 'Restore Rust dependency cache')?.with,
+            );
+            expect(jobs.rust!.steps.some(({run}) => /scan-cleanup-(?:oracles|harness)/u.test(run ?? ''))).toBe(false);
+        });
+
         it('wires the browser selection to four shards and the landing burn-in to Landing', () => {
             const browser = jobs.browser_integration!;
             expect(browser.strategy?.matrix.shard).toEqual([1, 2, 3, 4]);
@@ -667,6 +693,8 @@ describe('changed-area classifier', () => {
         it.each([
             {event: 'pull_request', files: [OPTIMIZE_PREVIEW]},
             {event: 'pull_request', files: ['README.md']},
+            {event: 'pull_request', files: ['native/pdf-search/src/lib.rs']},
+            {event: 'pull_request', files: ['native/scan-cleanup/src/lib.rs']},
             {event: 'push', files: ['docs/testing.md']},
             {event: 'push', files: [], verifiedTree: true},
             {event: 'push', files: ['native/pdf-search/src/lib.rs'], verifiedTree: true},
@@ -696,16 +724,31 @@ describe('changed-area classifier', () => {
             expect(runGate(needs, 'push').status).toBe(1);
         });
 
-        it.each(['skipped', 'cancelled', 'failure', 'missing'])('rejects a selected job with result %s', (result) => {
-            const needs = makeNeeds([OPTIMIZE_PREVIEW]);
-            if (result === 'missing') {
-                delete needs.electron_e2e;
-            } else {
-                needs.electron_e2e = {result};
-            }
-            const verdict = runGate(needs);
-            expect(verdict.status).toBe(1);
-            expect(verdict.stderr).toContain(`electron_e2e: ${result}`);
+        it.each(['skipped', 'cancelled', 'failure', 'missing'])(
+            'rejects a selected Electron or catastrophe job with result %s',
+            (result) => {
+                for (const [job, needs] of [
+                    ['electron_e2e', makeNeeds([OPTIMIZE_PREVIEW])],
+                    ['scan_cleanup_catastrophe', makeNeeds(['native/Cargo.toml'])],
+                ] as const) {
+                    if (result === 'missing') {
+                        delete needs[job];
+                    } else {
+                        needs[job] = {result};
+                    }
+                    const verdict = runGate(needs);
+                    expect(verdict.status).toBe(1);
+                    expect(verdict.stderr).toContain(`${job}: ${result}`);
+                }
+            },
+        );
+
+        it('rejects a skipped catastrophe job removed from the required selection', () => {
+            const needs = makeNeeds(['native/Cargo.toml']);
+            const selected = JSON.parse(needs.changed_areas.outputs.selected!) as string[];
+            needs.changed_areas.outputs.selected = JSON.stringify(selected.filter((job) => job !== 'scan_cleanup_catastrophe'));
+            needs.scan_cleanup_catastrophe = {result: 'skipped'};
+            expect(runGate(needs).stderr).toContain('Incomplete changed-area job selection');
         });
 
         it('rejects non-skip failures even for an unselected job', () => {
@@ -858,7 +901,7 @@ describe('changed-area classifier', () => {
             const head = commitAll(root, 'change a Rust leaf');
 
             expect(runClassifierForRange(root, head, head, {event: 'push'})).toMatchObject({
-                selected: ['publication_policy', 'build_wasm', 'rust'],
+                selected: ['publication_policy', 'build_wasm', 'rust', 'scan_cleanup_catastrophe'],
                 verifiedTree: true,
                 rust_crates: [],
                 rust_catastrophe: true,
