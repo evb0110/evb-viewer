@@ -71,7 +71,6 @@ const PRODUCT_PATTERNS = Object.freeze([
     'build/**',
     'types/**',
     'nuxt.config.ts',
-    'electron-builder.yml',
     'tests/fixtures/**',
     'tests/helpers/**',
     'tests/setup*.ts',
@@ -141,6 +140,13 @@ const SCOPED_SCRIPT_UNIT_ONLY_PATTERNS = Object.freeze([
 const DESKTOP_WASM_MANIFEST = 'scripts/desktopWasmManifest.mjs';
 
 const BUILD_AND_PACKAGING_PATTERNS = Object.freeze([
+    'electron-builder.yml',
+    'electron/pdf/**',
+    'electron/features/search/pdfjsPageTexts.ts',
+    'packages/electron-worker-bundles/**',
+    'public/pdf/**',
+    'scripts/package-pdfjs.cjs',
+    'scripts/release/**',
     'scripts/run-build-strict.mjs',
     'scripts/build-electron.mjs',
     'scripts/check-build-warnings.mjs',
@@ -233,7 +239,7 @@ const PRESENTATION_LEAVES = new Map([
 
 /** @typedef {{changed_electron_tests: Record<string, string[]>, changed_browser_tests: string[], burn_in_landing: boolean}} IChangedRealAppTests */
 /** @typedef {{rust_crates: string[], rust_catastrophe: boolean}} IRustTestSelection */
-/** @typedef {IChangedRealAppTests & IRustTestSelection & {browser_specs: string[], docsOnly: boolean, lanes: string[], selected: string[], verifiedTree: boolean}} IChangedAreaSelection */
+/** @typedef {IChangedRealAppTests & IRustTestSelection & {browser_specs: string[], docsOnly: boolean, lanes: string[], packaged_smoke: boolean, selected: string[], verifiedTree: boolean}} IChangedAreaSelection */
 /** @typedef {{event?: string, fastGateOnly?: boolean, fileExists?: (file: string) => boolean, hasBurnInChanges?: (file: string) => boolean, lanes?: Array<{directory: string, name: string}>, readCargoWorkspace?: () => ICargoWorkspacePackage[], verifiedTree?: boolean}} IClassifyOptions */
 /** @typedef {{unit_projects: string[], browser_specs: string[], electron_lanes: string[], needs_wasm: boolean, needs_rust: boolean, needs_desktop_build: boolean, needs_native_integration: boolean, needs_scan_cleanup_oracles: boolean, required_host_gates: {host: string, gates: string[]}[], recommend_linux_host: boolean, commands: string[]}} ILocalPrelandPlan */
 
@@ -460,6 +466,7 @@ export function classifyChangedFiles(files, options = {}) {
             browser_specs: [],
             docsOnly,
             lanes: [],
+            packaged_smoke: false,
             selected: finalizeSelectedJobs(selected),
             verifiedTree: false,
         };
@@ -475,6 +482,7 @@ export function classifyChangedFiles(files, options = {}) {
             browser_specs: listBrowserSpecs(),
             docsOnly,
             lanes: allLaneNames,
+            packaged_smoke: false,
             selected: [...ALL_GATED_JOBS],
             verifiedTree: false,
         };
@@ -496,10 +504,15 @@ export function classifyChangedFiles(files, options = {}) {
             browser_specs: [],
             docsOnly,
             lanes: [],
+            packaged_smoke: false,
             selected: finalizeSelectedJobs(selected),
             verifiedTree: true,
         };
     }
+
+    const packagedSmoke =
+        event === 'pull_request' &&
+        (normalizedFiles?.some((file) => !isDocsPath(file) && matchesAny(file, BUILD_AND_PACKAGING_PATTERNS)) ?? true);
 
     const selectAll = () => {
         const selected = new Set(ALL_GATED_JOBS);
@@ -512,6 +525,7 @@ export function classifyChangedFiles(files, options = {}) {
             browser_specs: listBrowserSpecs(),
             docsOnly,
             lanes: allLaneNames,
+            packaged_smoke: packagedSmoke,
             selected: finalizeSelectedJobs(selected),
             verifiedTree: false,
         };
@@ -705,6 +719,7 @@ export function classifyChangedFiles(files, options = {}) {
                 : [...selectedBrowserSpecs].sort(),
         docsOnly,
         lanes: [...selectedLanes].sort(),
+        packaged_smoke: packagedSmoke,
         selected: finalizeSelectedJobs(selected),
         verifiedTree: false,
     };
@@ -1181,6 +1196,7 @@ export function runChangedAreaClassifier({argv = process.argv.slice(2), outputFi
         `changed_electron_tests=${JSON.stringify(selection.changed_electron_tests)}`,
         `changed_browser_tests=${JSON.stringify(selection.changed_browser_tests)}`,
         `burn_in_landing=${JSON.stringify(selection.burn_in_landing)}`,
+        `packaged_smoke=${JSON.stringify(selection.packaged_smoke)}`,
         `rust_crates=${JSON.stringify(selection.rust_crates)}`,
         `rust_catastrophe=${JSON.stringify(selection.rust_catastrophe)}`,
     ];

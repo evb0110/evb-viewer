@@ -18,6 +18,7 @@ interface IChangedAreaSelection {
     changed_browser_tests: string[];
     docsOnly: boolean;
     lanes: string[];
+    packaged_smoke: boolean;
     rust_crates: string[];
     rust_catastrophe: boolean;
     selected: string[];
@@ -483,6 +484,13 @@ describe('changed-area classifier', () => {
     });
 
     it.each([
+        'electron-builder.yml',
+        'electron/pdf/pdfjsAssets.ts',
+        'electron/features/search/pdfjsPageTexts.ts',
+        'packages/electron-worker-bundles/electronWorkerBundles.js',
+        'public/pdf/assets.json',
+        'scripts/package-pdfjs.cjs',
+        'scripts/release/assert-packaged-app-contents.mjs',
         'scripts/run-build-strict.mjs',
         'scripts/build-electron.mjs',
         'scripts/check-build-warnings.mjs',
@@ -499,7 +507,18 @@ describe('changed-area classifier', () => {
             selected: PRODUCT_JOBS,
             lanes: ALL_LANES,
             browser_specs: ALL_BROWSER_SPECS,
+            packaged_smoke: true,
         });
+    });
+
+    it('requests packaged smoke only for full PR gates with packaging changes or an unavailable diff', () => {
+        const packaging = 'scripts/package-pdfjs.cjs';
+        const pullRequest = {event: 'pull_request'};
+        expect(classifyChangedFiles(['electron/utils/printHandoff.ts'], pullRequest).packaged_smoke).toBe(false);
+        expect(classifyChangedFiles(['unknown-folder/new-file.txt', packaging], pullRequest).packaged_smoke).toBe(true);
+        expect(classifyChangedFiles(null, pullRequest).packaged_smoke).toBe(true);
+        expect(classifyChangedFiles([packaging], {...pullRequest, fastGateOnly: true}).packaged_smoke).toBe(false);
+        expect(classifyChangedFiles([packaging], {event: 'push'}).packaged_smoke).toBe(false);
     });
 
     it('requires every gated job and all lanes for unmatched files or null diffs', () => {
@@ -657,6 +676,16 @@ describe('changed-area classifier', () => {
             expect(jobs.native_pdf_integration?.needs).toEqual(['changed_areas', 'strict_build']);
             expect(jobs.windows_atomic_pdf_replacement?.needs).toEqual(['changed_areas', 'build_wasm']);
             expect(jobs.browser_integration?.needs).toEqual(['changed_areas', 'build_wasm']);
+        });
+
+        it('runs the packaged smoke after restoring build and OCR inputs, keyed to the classifier output', () => {
+            const steps = jobs.native_pdf_integration!.steps;
+            const smokeIndex = steps.findIndex(({name}) => name === 'Smoke test unpacked Linux app');
+            expect(steps[smokeIndex]?.if).toBe("${{ needs.changed_areas.outputs.packaged_smoke == 'true' }}");
+            expect(jobs.changed_areas?.outputs?.packaged_smoke).toBe('${{ steps.classify.outputs.packaged_smoke }}');
+            expect(steps.slice(0, smokeIndex).map(({name}) => name)).toEqual(
+                expect.arrayContaining(['Unpack build', 'Stage OCR language data']),
+            );
         });
 
         it('runs the catastrophe baseline once in parallel with Rust', () => {
@@ -843,6 +872,7 @@ describe('changed-area classifier', () => {
                 `changed_electron_tests=${JSON.stringify({'e2e-smoke': [ELECTRON_TEST]})}`,
                 `changed_browser_tests=${JSON.stringify([BROWSER_TEST])}`,
                 'burn_in_landing=false',
+                'packaged_smoke=false',
                 'rust_crates=[]',
                 'rust_catastrophe=true',
             ]);

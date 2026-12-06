@@ -93,6 +93,7 @@ jobs:
       changed_electron_tests: ${{ steps.classify.outputs.changed_electron_tests }}
       changed_browser_tests: ${{ steps.classify.outputs.changed_browser_tests }}
       burn_in_landing: ${{ steps.classify.outputs.burn_in_landing }}
+      packaged_smoke: ${{ steps.classify.outputs.packaged_smoke }}
       rust_crates: ${{ steps.classify.outputs.rust_crates }}
       rust_catastrophe: ${{ steps.classify.outputs.rust_catastrophe }}
 
@@ -536,6 +537,15 @@ jobs:
 
       - name: Stage OCR language data
         run: pnpm run fetch:runtime-binaries --tessdata-only --if-published
+
+      - name: Smoke test unpacked Linux app
+        if: ${{ needs.changed_areas.outputs.packaged_smoke == 'true' }}
+        run: |
+          out="$RUNNER_TEMP/packaged-linux-smoke"
+          EVB_RELEASE_BUNDLED_TESSDATA=1 pnpm run generate:build-artifacts
+          pnpm exec electron-builder --publish never --linux --x64 --dir --config.directories.output="$out"
+          node scripts/release/assert-packaged-app-contents.mjs "$out"
+          bash scripts/verify-packaged-native-tools.sh linux x64 "$out"
 
       - name: Run native PDF integration gate
         run: pnpm exec vitest run --project native-integration
