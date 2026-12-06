@@ -234,6 +234,7 @@ describe('browser store port on the origin private file system', () => {
                     whole: true,
                     prefix: true,
                     ofBlob: true,
+                    copiedIn: true,
                     crossed: ['witness', 'witness', 'witnessBlob'],
                     handedRange: true,
                 });

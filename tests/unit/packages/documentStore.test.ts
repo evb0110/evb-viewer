@@ -128,7 +128,7 @@ function crashingPort(port: IStorePort, at: (operation: string, target: string) 
             opened.add(file);
             return wrap(file, target);
         },
-        copyIn: async (source, target) => (check('copyIn', target), port.copyIn(source, target)),
+        copyIn: async (source, target, witness) => (check('copyIn', target), port.copyIn(source, target, witness)),
         copy: async (from, target) => (check('copy', target), port.copy(from, target)),
         move: async (from, target) => (check('move', target), port.move!(from, target)),
         remove: async (target) => (check('remove', target), port.remove(target)),
@@ -1338,6 +1338,100 @@ describe('revision-lineage text identity (ADR 0010)', () => {
 
         const futureVersionDoc = await open(store(), id);
         expect(futureVersionDoc.state().textIdentity).toBeNull();
+    });
+});
+
+describe('content-v2 witness hashed by the import copy', () => {
+    const BLOCK = 64 * 1024;
+    const bytesOf = (size: number) => Uint8Array.from({length: size}, (_, index) => (index * 13 + (index >>> 10)) & 0xff);
+    /** A store whose files count every witness read back from them. */
+    function countingStore() {
+        const readBacks: string[] = [];
+        const {port} = crashingPort(
+            createNodeStorePort(root),
+            (operation, target) => (operation === 'witness' && readBacks.push(target), false),
+            false,
+        );
+        return {readBacks, into: store(port)};
+    }
+
+    it.each([
+        ['empty', 0],
+        ['one block', BLOCK],
+        ['blocks and a partial block', BLOCK * 3 + 5],
+    ])('names an imported Blob (%s) by the witness its copy hashed, reading nothing back', async (_label, size) => {
+        const bytes = bytesOf(size);
+        const {readBacks, into} = countingStore();
+        const doc = await create(into, {ext: 'pdf', source: new Blob([bytes]), imported: true});
+        expect(doc.state().current).toMatchObject({length: size, witness: await witnessOf(bytes)});
+        expect(doc.snapshot().baseline).toBe(await witnessOf(bytes));
+        expect(readBacks).toEqual([]);
+        expect(new Uint8Array(await readFile(path.join(docDir(doc), 'r1.pdf')))).toEqual(bytes);
+    });
+
+    it('reads a cloned import back once, since a clone passes no bytes to hash', async () => {
+        const bytes = bytesOf(BLOCK + 1);
+        const source = path.join(workDir, 'picked.pdf');
+        await writeFile(source, bytes);
+        const {readBacks, into} = countingStore();
+        const doc = await create(into, {ext: 'pdf', source, imported: true});
+        expect(doc.state().current?.witness).toBe(await witnessOf(bytes));
+        expect(readBacks).toEqual([expect.stringMatching(/\/r1\.pdf$/u)]);
+    });
+
+    it('fails the import with the abort that stopped its copy and keeps no revision file', async () => {
+        const abort = new DOMException('The import was canceled', 'AbortError');
+        const failing = new Blob([bytesOf(BLOCK * 2)]);
+        failing.stream = () =>
+            new ReadableStream<Uint8Array<ArrayBuffer>>({
+                pull(controller) {
+                    controller.enqueue(bytesOf(BLOCK + 3));
+                    controller.error(abort);
+                },
+            });
+        await expect(createDocument(store(), {ext: 'pdf', source: failing, imported: true})).rejects.toBe(abort);
+        const left = await readdir(root, {recursive: true}).catch(() => []);
+        expect(left.filter((name) => name.endsWith('.pdf'))).toEqual([]);
+    });
+
+    it.each([
+        ['the published bytes', true],
+        ['bytes of the same size another program wrote', false],
+    ])('settles a crashed Save of an import by reading the destination back: %s', async (_label, intact) => {
+        const bytes = bytesOf(BLOCK * 2 + 9);
+        const destination = path.join(workDir, 'saved.pdf');
+        let published = false;
+        const crash = crashingPort(
+            createNodeStorePort(root),
+            (operation, target) => published && operation === 'writeAtomic' && target.endsWith('manifest.json'),
+        );
+        // Stages the revision's own witness, as browser publication does, instead of hashing the bytes again.
+        const publication: IPublicationPort = {
+            ...filePublication(),
+            async publish(_destination, source, _expected, stage) {
+                await stage(source.witness!);
+                await writeFile(destination, await source.file.readAt(0, source.length));
+                published = true;
+                return {status: 'published', witness: source.witness!};
+            },
+        };
+        const doc = await createDocument(store(crash.port, publication), {ext: 'pdf', source: new Blob([bytes]), imported: true});
+        const imported = doc.state().current!.witness!;
+        expect(imported).toBe(await witnessOf(bytes));
+        await expect(doc.save({expected: 1, saveAs: destination})).rejects.toMatchObject({
+            externalWriteCommitted: true,
+            pendingPublish: {destination, witness: imported},
+        });
+        await crash.kill();
+        if (!intact) {
+            await writeFile(destination, bytesOf(bytes.byteLength).reverse());
+        }
+
+        const reopened = await open(store(), doc.id);
+        expect(reopened.snapshot().pendingPublish).toBeUndefined();
+        // Adopted only when the bytes read back from the destination carry the witness the copy hashed.
+        expect(reopened.snapshot().destination ?? null).toBe(intact ? destination : null);
+        expect(reopened.snapshot().baseline).toBe(imported);
     });
 });
 

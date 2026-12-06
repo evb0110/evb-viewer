@@ -3,7 +3,7 @@ import {randomUUID} from 'node:crypto';
 import {constants, promises as fs} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
-import {contentWitness} from './contentWitness';
+import {contentWitness, createContentHasher} from './contentWitness';
 import type {IStoreFile, IStorePort, TExternalSource} from './storePort';
 
 const hasCode = (error: unknown, code: string) => error instanceof Error && 'code' in error && error.code === code;
@@ -202,18 +202,20 @@ export function createNodeStorePort(root: string): IStorePort {
         return path.join(root, ...segments);
     };
 
-    async function copyIn(source: TExternalSource, relative: string) {
+    async function copyIn(source: TExternalSource, relative: string, witness = false) {
         const target = resolve(relative);
         await ensureDirectory(path.dirname(target));
         if (typeof source === 'string') {
             await copyNewWorkingFile(source, target);
         }
+        const hasher = witness && typeof source !== 'string' ? createContentHasher() : undefined;
         const file = nodeStoreFile(await fs.open(target, typeof source === 'string' ? 'r+' : 'wx'));
         try {
             if (typeof source !== 'string') {
                 let offset = 0;
                 for await (const chunk of source.stream()) {
                     await file.writeAt(offset, chunk);
+                    await hasher?.update(chunk);
                     offset += chunk.byteLength;
                 }
             }
@@ -222,6 +224,7 @@ export function createNodeStorePort(root: string): IStorePort {
             await file.close();
         }
         await syncDirectory(path.dirname(target));
+        return hasher?.finish();
     }
 
     return {
@@ -269,7 +272,7 @@ export function createNodeStorePort(root: string): IStorePort {
             return nodeRevisionFile(target, await fs.open(target, 'r'));
         },
         copyIn,
-        copy: (from, to) => copyIn(resolve(from), to),
+        copy: async (from, to) => void (await copyIn(resolve(from), to)),
         async move(file, relative) {
             const target = resolve(relative);
             await ensureDirectory(path.dirname(target));

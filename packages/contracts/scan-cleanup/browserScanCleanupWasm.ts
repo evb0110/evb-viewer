@@ -246,7 +246,8 @@ export interface IScanCleanupWasmReduceInkPriorResult {
     documentInkPrior: ResolvedDocumentInkPrior;
 }
 
-const PLANE_ROLES = new Map<number, TScanCleanupWasmPlaneRole>([
+/** Result-frame plane codes, shared with the Desktop engine call core. */
+export const SCAN_CLEANUP_WASM_PLANE_ROLES: ReadonlyMap<number, TScanCleanupWasmPlaneRole> = new Map([
     [SCAN_CLEANUP_WASM_PLANE_ROLE_COMPOSITE, 'composite'],
     [SCAN_CLEANUP_WASM_PLANE_ROLE_BILEVEL, 'bilevel'],
     [SCAN_CLEANUP_WASM_PLANE_ROLE_BACKGROUND, 'background'],
@@ -255,12 +256,12 @@ const PLANE_ROLES = new Map<number, TScanCleanupWasmPlaneRole>([
     [SCAN_CLEANUP_WASM_PLANE_ROLE_PICTURE_MASK, 'picture-mask'],
     [SCAN_CLEANUP_WASM_PLANE_ROLE_TONE_PRESERVATION_ALPHA, 'tone-preservation-alpha'],
 ]);
-const PLANE_KINDS = new Map<number, TScanCleanupWasmPlaneKind>([
+export const SCAN_CLEANUP_WASM_PLANE_KINDS: ReadonlyMap<number, TScanCleanupWasmPlaneKind> = new Map([
     [SCAN_CLEANUP_WASM_PLANE_KIND_GRAY8, 'gray8'],
     [SCAN_CLEANUP_WASM_PLANE_KIND_RGB8, 'rgb8'],
     [SCAN_CLEANUP_WASM_PLANE_KIND_BILEVEL1, 'bilevel1'],
 ]);
-const PLANE_ENCODINGS = new Map<number, TScanCleanupWasmPlaneEncoding>([
+export const SCAN_CLEANUP_WASM_PLANE_ENCODINGS: ReadonlyMap<number, TScanCleanupWasmPlaneEncoding> = new Map([
     [SCAN_CLEANUP_WASM_PLANE_ENCODING_RAW, 'raw'],
     [SCAN_CLEANUP_WASM_PLANE_ENCODING_PNG, 'png'],
     [SCAN_CLEANUP_WASM_PLANE_ENCODING_PBM, 'pbm'],
@@ -465,9 +466,9 @@ const CHANNELS: Record<Exclude<TScanCleanupWasmPlaneKind, 'bilevel1'>, number> =
 };
 
 function readPlane(reader: FrameReader): IScanCleanupWasmPlane {
-    const role = PLANE_ROLES.get(reader.u32());
-    const kind = PLANE_KINDS.get(reader.u32());
-    const encoding = PLANE_ENCODINGS.get(reader.u32());
+    const role = SCAN_CLEANUP_WASM_PLANE_ROLES.get(reader.u32());
+    const kind = SCAN_CLEANUP_WASM_PLANE_KINDS.get(reader.u32());
+    const encoding = SCAN_CLEANUP_WASM_PLANE_ENCODINGS.get(reader.u32());
     const width = reader.u32();
     const height = reader.u32();
     const dataLength = reader.u32();
