@@ -32,10 +32,10 @@ on:
 # build_wasm produces browser-wasm once upstream, strict_build produces the
 # one Linux desktop/native bundle consumed by Electron E2E lanes, native PDF
 # integration, and scan-cleanup oracles. A push that merges a pull request
-# whose tree already passed runs only policy and build_wasm (see
-# scripts/ci/push-diff-base.sh). Slow, heavy or large-fixture checks, timing
-# budgets and the macOS E2E run live in ci-nightly.yml, which reports and never
-# gates. A dispatched run selects every gated job.
+# whose tree already passed runs policy, build_wasm, and full Rust if its diff
+# selects Rust (see scripts/ci/push-diff-base.sh). Slow, heavy or large-fixture
+# checks, timing budgets and the macOS E2E run live in the reporting-only
+# ci-nightly.yml. A dispatched run selects every gated job.
 
 permissions:
   attestations: read
@@ -90,6 +90,8 @@ jobs:
       browser_specs: ${{ steps.classify.outputs.browser_specs }}
       changed_electron_tests: ${{ steps.classify.outputs.changed_electron_tests }}
       changed_browser_tests: ${{ steps.classify.outputs.changed_browser_tests }}
+      rust_crates: ${{ steps.classify.outputs.rust_crates }}
+      rust_catastrophe: ${{ steps.classify.outputs.rust_catastrophe }}
 
     steps:
       - name: Checkout
@@ -317,6 +319,7 @@ jobs:
         uses: ./.github/actions/setup-ci-env
         with:
           node-version: ${{ env.NODE_VERSION }}
+          install-dependencies: 'false'
           ubuntu-package-group: pdf
 
       - name: Install Rust lint components
@@ -331,7 +334,9 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Rust formatting and clippy
-        run: pnpm run lint:rust
+        run: |
+          cargo fmt --manifest-path native/Cargo.toml --all --check
+          cargo clippy --manifest-path native/Cargo.toml --workspace --all-targets -- -D warnings
 
       # Pinned release binary, not a Docker image: the image pulled a base
       # layer from Docker Hub, whose auth endpoint outage failed unrelated PRs.
@@ -382,9 +387,19 @@ jobs:
           echo "$RUNNER_TEMP/cargo-nextest-bin" >> "$GITHUB_PATH"
 
       - name: Rust tests
-        run: cargo nextest run --manifest-path native/Cargo.toml --workspace --locked
+        shell: bash
+        env:
+          RUST_CRATES: ${{ needs.changed_areas.outputs.rust_crates }}
+        run: |
+          filter="$(jq -er 'map("rdeps(=" + . + ")") | join(" | ")' <<< "${RUST_CRATES:-[]}")"
+          args=()
+          if [ -n "$filter" ]; then
+            args=(-E "$filter")
+          fi
+          cargo nextest run --manifest-path native/Cargo.toml --workspace --locked "${args[@]}"
 
       - name: Scan-cleanup catastrophe baseline
+        if: ${{ needs.changed_areas.outputs.rust_catastrophe != 'false' }}
         run: scripts/ci/scan-cleanup-oracles.sh native "$RUNNER_TEMP/scan-cleanup-oracles"
 
   # The one desktop production build of a run: the strict build, held to the
