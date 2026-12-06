@@ -57,8 +57,6 @@ const isPdfPath = (path: string) => extname(path).trim().toLowerCase() === '.pdf
 interface IPreparePdfOptions {
     /** The password's UTF-8 bytes; the ingress handler that made them zeros them. */
     passwordBytes?: Uint8Array | undefined;
-    /** @deprecated PW-09b removes this legacy test form; the decrypt converts it to bytes it owns and zeros. */
-    password?: string | undefined;
     signal?: AbortSignal | undefined;
     /** Takes the resources a whole-file rewrite needs before it starts. */
     admitRewrite?: (() => Promise<void>) | undefined;
@@ -105,11 +103,7 @@ async function preparePdf(entry: IOpenDocument, readPath: string, options: IPrep
             entry,
             async (staged) => {
                 if (encrypted) {
-                    const decryption = await decryptWorkingCopyWithWriter(
-                        staged,
-                        options.passwordBytes ?? options.password,
-                        options.signal,
-                    );
+                    const decryption = await decryptWorkingCopyWithWriter(staged, options.passwordBytes, options.signal);
                     if (decryption.outcome === 'needs-password' || decryption.outcome === 'unsupported') {
                         throw new PdfDecryptAttemptError(
                             decryption.outcome === 'needs-password' ? 'needs-password' : 'unsupported-encryption',

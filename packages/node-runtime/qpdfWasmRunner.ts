@@ -1,5 +1,17 @@
 import {loadVerifiedWasmModule} from './verifiedWasmLoader';
-import {closeSync, existsSync, fsyncSync, ftruncateSync, openSync, readSync, renameSync, statSync, unlinkSync, writeSync} from 'node:fs';
+import {
+    closeSync,
+    constants as fsConstants,
+    existsSync,
+    fsyncSync,
+    ftruncateSync,
+    openSync,
+    readSync,
+    renameSync,
+    statSync,
+    unlinkSync,
+    writeSync,
+} from 'node:fs';
 import {basename, dirname, isAbsolute, join, resolve} from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import type {IWasmLinearMemorySample} from '@contracts/wasmLinearMemory';
@@ -15,6 +27,7 @@ import {
     type IWasmSeekableStage,
 } from '@pdf-core/qpdfPositionalFileSystem';
 import {createTempSiblingPath, PdfPageOpsNativeError, type IPageOpsProcessResult} from '@node-runtime/pdfPageOpsWasmRunner';
+import {openAppendExtentChain, type IAppendExtentChain, type IAppendExtentManifest} from '@node-runtime/pdfAppendExtents';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -68,6 +81,16 @@ export interface IExecuteDesktopQpdfOptions {
     maxStderrBytes?: number;
     rejectOnStdoutTruncation?: boolean;
     stagedOutputPath?: string;
+    /**
+     * Optimize's final rewrite: its single input is read in place from this append extent chain, the stage is
+     * created exclusively, and a host fault fails the command even when qpdf exits with warnings.
+     */
+    appendExtentInput?: IAppendExtentManifest;
+}
+
+/** The first host fault of a pilot command; the guest sees only an errno, so its exit code cannot clear it. */
+interface IHostFaultLatch {
+    error: unknown;
 }
 
 export interface IDesktopQpdfResult extends IPageOpsProcessResult, IWasmLinearMemorySample {}
@@ -196,6 +219,7 @@ const MAX_OPEN_INPUT_FDS = 64;
 interface IOpenedHostInput {
     hostPath: string;
     fd: number | null;
+    chain?: IAppendExtentChain;
     size: number;
     mtimeMs: number;
     dev: number;
@@ -234,11 +258,18 @@ function toQpdfFsHostError(error: unknown, operation: string) {
  * descriptor (at most `MAX_OPEN_INPUT_FDS` stay open, least recently used first to close) and a small block
  * cache; a read of at least one block goes straight to the descriptor.
  */
-function mountHostInputs(fs: IQpdfEmscriptenFs, inputs: readonly IVirtualQpdfInput[], telemetry: WasmJobCollector | null) {
+function mountHostInputs(
+    fs: IQpdfEmscriptenFs,
+    inputs: readonly IVirtualQpdfInput[],
+    telemetry: WasmJobCollector | null,
+    appendExtentInput: IAppendExtentManifest | undefined,
+    faults: {latched: IHostFaultLatch | null} | null,
+) {
     const opened: IOpenedHostInput[] = [];
     const liveFdOrder = new Set<IOpenedHostInput>();
 
     const closeEntryFd = (entry: IOpenedHostInput) => {
+        entry.chain?.close();
         if (entry.fd === null) {
             return;
         }
@@ -271,6 +302,12 @@ function mountHostInputs(fs: IQpdfEmscriptenFs, inputs: readonly IVirtualQpdfInp
         return fd;
     };
 
+    /** A chain reads across its joins and charges its own descriptor reads; a plain input reads its descriptor. */
+    const readEntry = (entry: IOpenedHostInput, target: Uint8Array, offset: number, length: number, position: number) =>
+        entry.chain
+            ? entry.chain.read(target, offset, length, position)
+            : readSyncCounted(ensureEntryFd(entry), target, offset, length, position, telemetry);
+
     /** Bytes a fill brings in outside the demanded `[demandStart, demandEnd)` of the block count as read-ahead. */
     const createInputReadBlock = (entry: IOpenedHostInput, blockIndex: number, demandStart: number, demandEnd: number) => {
         let block = entry.blocks.get(blockIndex);
@@ -279,13 +316,12 @@ function mountHostInputs(fs: IQpdfEmscriptenFs, inputs: readonly IVirtualQpdfInp
             entry.blocks.set(blockIndex, block);
             return block;
         }
-        const fd = ensureEntryFd(entry);
         const start = blockIndex * READ_BLOCK_BYTES;
         const toRead = Math.min(READ_BLOCK_BYTES, Math.max(0, entry.size - start));
         block = Buffer.allocUnsafe(toRead);
         let offset = 0;
         while (offset < toRead) {
-            const read = readSyncCounted(fd, block, offset, toRead - offset, start + offset, telemetry);
+            const read = readEntry(entry, block, offset, toRead - offset, start + offset);
             if (read <= 0) {
                 block = block.subarray(0, offset);
                 break;
@@ -309,7 +345,7 @@ function mountHostInputs(fs: IQpdfEmscriptenFs, inputs: readonly IVirtualQpdfInp
             let done = 0;
             try {
                 if (view.byteLength >= READ_BLOCK_BYTES) {
-                    done = readSyncCounted(ensureEntryFd(entry), view, 0, view.byteLength, at, telemetry);
+                    done = readEntry(entry, view, 0, view.byteLength, at);
                     return done;
                 }
                 while (done < view.byteLength) {
@@ -325,6 +361,11 @@ function mountHostInputs(fs: IQpdfEmscriptenFs, inputs: readonly IVirtualQpdfInp
                     done += count;
                 }
                 return done;
+            } catch (error) {
+                if (faults !== null) {
+                    faults.latched ??= {error};
+                }
+                throw error;
             } finally {
                 telemetry?.hostReadRange(sourceId, at, done);
             }
@@ -338,7 +379,27 @@ function mountHostInputs(fs: IQpdfEmscriptenFs, inputs: readonly IVirtualQpdfInp
         }
     };
 
+    if (appendExtentInput !== undefined && (inputs.length !== 1 || resolve(inputs[0]!.hostPath) !== appendExtentInput.segments[0]?.path)) {
+        throw new PdfPageOpsNativeError('invalid-request', 'An append extent chain must be the single qpdf input it starts with');
+    }
     for (const input of inputs) {
+        if (appendExtentInput !== undefined) {
+            const chain = openAppendExtentChain(appendExtentInput);
+            chain.counters = telemetry;
+            const base = appendExtentInput.segments[0]!.witness;
+            opened.push({
+                hostPath: input.hostPath,
+                fd: null,
+                chain,
+                size: chain.length,
+                mtimeMs: Number(BigInt(base.mtimeNs) / 1_000_000n),
+                dev: Number(base.dev),
+                ino: Number(base.ino),
+                virtualName: input.virtualName,
+                blocks: new Map(),
+            });
+            continue;
+        }
         const st = statSync(input.hostPath);
         if (!st.isFile()) {
             throw new PdfPageOpsNativeError('io', `qpdf input is not a regular file: ${input.hostPath}`);
@@ -374,9 +435,18 @@ function mountHostInputs(fs: IQpdfEmscriptenFs, inputs: readonly IVirtualQpdfInp
 
     return {
         entries: opened,
+        /** Every chain segment still matches its witness by pathname and descriptor. */
+        assertUnchanged() {
+            for (const entry of opened) {
+                entry.chain?.assertUnchanged();
+            }
+        },
         close() {
-            mount?.unmount();
-            releaseInputs();
+            try {
+                mount?.unmount();
+            } finally {
+                releaseInputs();
+            }
         },
     };
 }
@@ -389,9 +459,30 @@ const OUTPUT_SOURCE_ID = -1;
  * write continues until every byte is stored, and a write that makes no progress fails with `ENOSPC`. The
  * mount owns the guest view, and this owner seals the stage (unmount, fsync, close) or discards it.
  */
-function mountHostOutput(fs: IQpdfEmscriptenFs, stagedOutputPath: string, telemetry: WasmJobCollector | null) {
-    const fd = openSync(stagedOutputPath, 'w+');
+function mountHostOutput(
+    fs: IQpdfEmscriptenFs,
+    stagedOutputPath: string,
+    telemetry: WasmJobCollector | null,
+    faults: {latched: IHostFaultLatch | null} | null,
+) {
+    const fd =
+        faults === null
+            ? openSync(stagedOutputPath, 'w+')
+            : openSync(
+                  stagedOutputPath,
+                  fsConstants.O_CREAT |
+                      fsConstants.O_EXCL |
+                      fsConstants.O_RDWR |
+                      (typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0),
+                  0o600,
+              );
     let closed = false;
+    const latch = (error: QpdfFsHostError) => {
+        if (faults !== null) {
+            faults.latched ??= {error};
+        }
+        return error;
+    };
 
     const stage: IWasmSeekableStage = {
         length: 0,
@@ -415,10 +506,10 @@ function mountHostOutput(fs: IQpdfEmscriptenFs, stagedOutputPath: string, teleme
                         }
                         written = writeSync(fd, view, done, view.byteLength - done, at + done);
                     } catch (error) {
-                        throw toQpdfFsHostError(error, 'write');
+                        throw latch(toQpdfFsHostError(error, 'write'));
                     }
                     if (written <= 0) {
-                        throw new QpdfFsHostError(QPDF_FS_ERRNO.ENOSPC, 'qpdf staged output write made no progress');
+                        throw latch(new QpdfFsHostError(QPDF_FS_ERRNO.ENOSPC, 'qpdf staged output write made no progress'));
                     }
                     done += written;
                     if (telemetry) {
@@ -433,7 +524,7 @@ function mountHostOutput(fs: IQpdfEmscriptenFs, stagedOutputPath: string, teleme
             try {
                 ftruncateSync(fd, length);
             } catch (error) {
-                throw toQpdfFsHostError(error, 'truncate');
+                throw latch(toQpdfFsHostError(error, 'truncate'));
             }
         },
     };
@@ -448,6 +539,10 @@ function mountHostOutput(fs: IQpdfEmscriptenFs, stagedOutputPath: string, teleme
         } catch {
             // Best-effort fd cleanup on mount failure.
         }
+        if (faults !== null) {
+            // The exclusive stage was created here, and only its owner removes it.
+            unlinkSync(stagedOutputPath);
+        }
         throw error;
     }
 
@@ -457,8 +552,8 @@ function mountHostOutput(fs: IQpdfEmscriptenFs, stagedOutputPath: string, teleme
                 return;
             }
             closed = true;
-            mount.unmount();
             try {
+                mount.unmount();
                 fsyncSync(fd);
             } finally {
                 closeSync(fd);
@@ -469,11 +564,14 @@ function mountHostOutput(fs: IQpdfEmscriptenFs, stagedOutputPath: string, teleme
                 return;
             }
             closed = true;
-            mount.unmount();
             try {
-                closeSync(fd);
+                try {
+                    mount.unmount();
+                } finally {
+                    closeSync(fd);
+                }
             } catch {
-                // Best-effort close.
+                // Best-effort cleanup of a rejected output.
             }
         },
     };
@@ -669,6 +767,9 @@ export async function executeDesktopQpdfCommand(
     });
 
     try {
+        if (options.appendExtentInput !== undefined && command.command !== 'optimize-rewrite') {
+            throw new PdfPageOpsNativeError('invalid-request', 'Append extent input is only supported for the Optimize rewrite');
+        }
         const invocation = buildDesktopQpdfInvocation(command, options.cwd);
         const stdoutCapture = new BoundedByteCapture(maxStdoutBytes);
         const stderrCapture = new BoundedStderrCapture(maxStderrBytes);
@@ -735,10 +836,13 @@ export async function executeDesktopQpdfCommand(
         const stagedOutputPath =
             invocation.outputHostPath === null ? null : (options.stagedOutputPath ?? createTempSiblingPath(invocation.outputHostPath));
         let outputCommitted = false;
+        // A plain stage is always this command's to remove; an exclusive stage only once this command created it.
+        let stageOwned = options.appendExtentInput === undefined;
         let result: IPageOpsProcessResult;
 
         telemetry?.observeIo();
-        const inputMount = mountHostInputs(instance.FS, invocation.inputs, telemetry);
+        const faults: {latched: IHostFaultLatch | null} | null = options.appendExtentInput === undefined ? null : {latched: null};
+        const inputMount = mountHostInputs(instance.FS, invocation.inputs, telemetry, options.appendExtentInput, faults);
         let outputMount: ReturnType<typeof mountHostOutput> | null = null;
         try {
             if (invocation.outputHostPath !== null) {
@@ -749,11 +853,22 @@ export async function executeDesktopQpdfCommand(
                 } catch {
                     outputStat = null;
                 }
+                const outputIdentity = outputStat === null ? null : statSync(invocation.outputHostPath, {bigint: true});
+                const segments = (options.appendExtentInput?.segments ?? []).map((segment) => ({
+                    path: segment.path,
+                    dev: BigInt(segment.witness.dev),
+                    ino: BigInt(segment.witness.ino),
+                }));
                 for (const entry of inputMount.entries) {
                     const samePath = resolve(entry.hostPath) === normalizedOutput;
                     const sameInode =
                         outputStat !== null && outputStat.ino !== 0 && outputStat.dev === entry.dev && outputStat.ino === entry.ino;
-                    if (samePath || sameInode) {
+                    const aliasesSegment = segments.some(
+                        (segment) =>
+                            resolve(segment.path) === normalizedOutput ||
+                            (outputIdentity !== null && outputIdentity.dev === segment.dev && outputIdentity.ino === segment.ino),
+                    );
+                    if (samePath || sameInode || aliasesSegment) {
                         throw new PdfPageOpsNativeError(
                             'invalid-request',
                             `${label} refuses to write output over an input file: ${invocation.outputHostPath}`,
@@ -762,7 +877,8 @@ export async function executeDesktopQpdfCommand(
                 }
             }
             if (stagedOutputPath !== null) {
-                outputMount = mountHostOutput(instance.FS, stagedOutputPath, telemetry);
+                outputMount = mountHostOutput(instance.FS, stagedOutputPath, telemetry, faults);
+                stageOwned = true;
             }
 
             let exitCode: number;
@@ -809,6 +925,13 @@ export async function executeDesktopQpdfCommand(
                 throw new PdfPageOpsNativeError('too-large', `${label} stdout exceeded ${maxStdoutBytes} bytes`);
             }
 
+            if (faults?.latched) {
+                throw new PdfPageOpsNativeError(
+                    'io',
+                    `${label} hit a host file fault: ${faults.latched.error instanceof Error ? faults.latched.error.message : String(faults.latched.error)}`,
+                );
+            }
+
             if (!allowedExitCodes.includes(exitCode)) {
                 const detail = extractFirstStderrSummary(stderr);
                 const failure = new Error(
@@ -826,6 +949,7 @@ export async function executeDesktopQpdfCommand(
 
             if (invocation.outputHostPath !== null && stagedOutputPath !== null && outputMount !== null) {
                 outputMount.syncAndClose();
+                inputMount.assertUnchanged();
                 if (!options.deferPublish) {
                     renameSync(stagedOutputPath, invocation.outputHostPath);
                 }
@@ -836,7 +960,7 @@ export async function executeDesktopQpdfCommand(
         } finally {
             outputMount?.closeQuietly();
             inputMount.close();
-            if (stagedOutputPath !== null && !outputCommitted) {
+            if (stagedOutputPath !== null && !outputCommitted && stageOwned) {
                 try {
                     unlinkSync(stagedOutputPath);
                 } catch {

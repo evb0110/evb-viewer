@@ -18,6 +18,8 @@ import {getHostResourceProfileSnapshot} from '@electron/resources/hostResourcePr
 import * as v from 'valibot';
 import {getPdfLosslessOptimizationSkipReason} from '@pdf-core/pdfConformanceHelpers';
 import {runtimeConfig} from '@electron/runtimeConfig';
+import {captureManagedScratchTerminationProofSink} from '@electron/utils/managedScratchTemp';
+import type {IAppendExtentManifest} from '@node-runtime/pdfAppendExtents';
 
 const logger = createLogger('documents-pdfSaveAsOptimization');
 
@@ -90,9 +92,17 @@ async function rewritePdfLosslessly(inputPath: string, outputPath: string, label
 export async function rewritePdfForOptimize(
     sourcePath: string,
     outputPath: string,
-    options: {compressStreams: boolean; linearize: boolean; signal?: AbortSignal; cancelGroup?: string},
+    options: {
+        compressStreams: boolean;
+        linearize: boolean;
+        signal?: AbortSignal;
+        cancelGroup?: string;
+        /** Optimize's append-extent pilot: `sourcePath` is this chain's base and qpdf reads the whole chain in place. */
+        appendInput?: IAppendExtentManifest;
+    },
 ) {
     throwIfAborted(options.signal);
+    const scratchProofSink = captureManagedScratchTerminationProofSink();
     await runDesktopQpdfWasm(
         {
             command: 'optimize-rewrite',
@@ -106,6 +116,8 @@ export async function rewritePdfForOptimize(
             timeoutMs: PDF_OPTIMIZE_PASS_TIMEOUT_MS,
             ...(options.signal ? {signal: options.signal} : {}),
             ...(options.cancelGroup ? {cancelGroup: options.cancelGroup} : {}),
+            ...(options.appendInput ? {appendExtentInput: options.appendInput} : {}),
+            ...(scratchProofSink ? {onTerminationProof: scratchProofSink} : {}),
         },
     );
     throwIfAborted(options.signal);

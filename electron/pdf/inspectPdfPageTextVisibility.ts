@@ -67,8 +67,6 @@ export interface IPdfPageTextVisibilitySession {
 export function openPdfPageTextVisibilitySession(input: {
     pdfPath: string;
     pdfPageOpsBinary?: string | undefined;
-    /** Unused: pages travel in the request. PW-09b removes it with its callers. */
-    tempDir?: string;
     withEvbOcrText?: boolean;
     reuseSession?: boolean;
 }): IPdfPageTextVisibilitySession {
@@ -132,8 +130,6 @@ export async function inspectPdfPageTextVisibility(input: {
     pdfPath: string;
     pageNumbers: readonly number[];
     pdfPageOpsBinary?: string | undefined;
-    /** Unused: pages travel in the request. PW-09b removes it with its callers. */
-    tempDir?: string;
     signal?: AbortSignal;
     withEvbOcrText?: boolean;
 }): Promise<TOcrPdfTextVisibilityAnalysis> {
@@ -195,8 +191,6 @@ export async function readEvbOcrStripIncrement(input: {
     pdfPath: string;
     pageNumbers: readonly number[];
     pdfPageOpsBinary?: string | undefined;
-    /** Unused: pages travel in the request. PW-09b removes it with its callers. */
-    tempDir?: string;
     signal?: AbortSignal;
 }): Promise<Uint8Array | null> {
     const uniquePages = [...new Set(input.pageNumbers)];
@@ -230,8 +224,6 @@ async function inspectPdfPageTextVisibilityWithSession(input: {
     pdfPath: string;
     pageNumbers: readonly number[];
     pdfPageOpsBinary?: string | undefined;
-    /** Unused: pages travel in the request. PW-09b removes it with its callers. */
-    tempDir?: string;
     signal?: AbortSignal;
     withEvbOcrText?: boolean;
     sessionId?: number;

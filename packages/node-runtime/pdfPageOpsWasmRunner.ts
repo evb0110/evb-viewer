@@ -1,3 +1,11 @@
+import {
+    AppendExtentSink,
+    AppendExtentUnsupportedError,
+    openAppendExtentChain,
+    type IAppendExtentChain,
+    type IAppendExtentManifest,
+    type IExtentSegment,
+} from './pdfAppendExtents';
 import {loadVerifiedWasmModule, readWasmFileIdentity} from './verifiedWasmLoader';
 import {execFileSync} from 'node:child_process';
 import * as v from 'valibot';
@@ -124,6 +132,8 @@ export class PdfPageOpsNativeError extends Error {
 
 interface IHostSourceEntry {
     fd: number | null;
+    /** Source 0 of an Optimize append pass: its witnessed extent chain, read in place of `fd`. */
+    chain?: IAppendExtentChain;
     len: number | null;
     lenSinkGen?: number | undefined;
     fdIdentity?: string;
@@ -149,6 +159,20 @@ interface IHostSinkState {
     baseCopied: boolean;
     writtenAny: boolean;
     maxLen: number;
+    extent?: IHostExtentState | undefined;
+}
+
+/** One attempt of an Optimize append pass under the append-extent pilot. */
+interface IHostExtentState {
+    /** The first positive write at source 0's end may stage a tail; false on the ordinary replay. */
+    pilot: boolean;
+    simulateCloneMiss: boolean;
+    sink: AppendExtentSink | null;
+    /** The first unsupported write: further mutations are refused and the pass replays on the ordinary path. */
+    replay: AppendExtentUnsupportedError | null;
+    /** The first host fault; the guest sees only -1, so a nominal guest success cannot clear it. */
+    fault: {error: unknown} | null;
+    sealed: IExtentSegment | null;
 }
 
 export interface IHostIoContext {
@@ -195,15 +219,21 @@ function readErrorEnvelope(tool: INativeWasmStandardExports, resultCode: number)
     );
 }
 
+/** What the host reads source bytes from: a descriptor, or an append extent chain that charges its own descriptor reads. */
+type THostReadable = number | Pick<IAppendExtentChain, 'read'>;
+
 /** One positional `readSync` attempt, counted as physical I/O even when it throws. */
 function readSyncCounted(
-    fd: number,
+    fd: THostReadable,
     target: Uint8Array,
     offset: number,
     length: number,
     position: number,
     telemetry: WasmJobCollector | null,
 ): number {
+    if (typeof fd !== 'number') {
+        return fd.read(target, offset, length, position);
+    }
     if (telemetry) {
         telemetry.physicalReadCalls += 1;
     }
@@ -232,7 +262,7 @@ function writeSyncCounted(
     return written;
 }
 
-function readExactSync(fd: number, target: Uint8Array, offset: number, telemetry: WasmJobCollector | null): boolean {
+function readExactSync(fd: THostReadable, target: Uint8Array, offset: number, telemetry: WasmJobCollector | null): boolean {
     let total = 0;
     while (total < target.byteLength) {
         const read = readSyncCounted(fd, target, total, target.byteLength - total, offset + total, telemetry);
@@ -275,7 +305,7 @@ export class HostSourceReadCache {
         this.telemetry = telemetry;
     }
 
-    readExact(sourceIndex: number, fd: number, target: Uint8Array, offset: number): boolean {
+    readExact(sourceIndex: number, fd: THostReadable, target: Uint8Array, offset: number): boolean {
         const len = target.byteLength;
         if (len === 0) {
             return true;
@@ -308,7 +338,7 @@ export class HostSourceReadCache {
 
     private getOrFillBlock(
         sourceIndex: number,
-        fd: number,
+        fd: THostReadable,
         blockIndex: number,
         blockStart: number,
         demandStart: number,
@@ -369,7 +399,7 @@ export class HostSourceReadCache {
     }
 
     /** Fills one block; bytes it brings in outside `[demandStart, demandEnd)` count as read-ahead. */
-    private fillBufferFromFd(fd: number, buffer: Uint8Array, blockStart: number, demandStart: number, demandEnd: number): number {
+    private fillBufferFromFd(fd: THostReadable, buffer: Uint8Array, blockStart: number, demandStart: number, demandEnd: number): number {
         let total = 0;
         while (total < this.blockBytes) {
             const read = readSyncCounted(fd, buffer, total, this.blockBytes - total, blockStart + total, this.telemetry);
@@ -504,8 +534,14 @@ function isAllZero(chunk: Uint8Array): boolean {
     return true;
 }
 
+function isSafeHostRange(offset: number, length: number) {
+    return (
+        Number.isSafeInteger(offset) && offset >= 0 && Number.isSafeInteger(length) && length >= 0 && Number.isSafeInteger(offset + length)
+    );
+}
+
 function streamCopyFdRangeSync(
-    srcFd: number,
+    srcFd: THostReadable,
     srcOffset: number,
     length: number,
     dstFd: number,
@@ -630,15 +666,88 @@ function tryReflinkBaseSync(srcPath: string, srcFd: number, dstPath: string): bo
     return true;
 }
 
+const FORCED_CLONE_CAPABILITY_MISS_CODES: ReadonlySet<string> = new Set(['ENOTSUP', 'EOPNOTSUPP', 'ENOSYS']);
+
+/** Whether a forced clone failed only because this filesystem or OS cannot clone; `EXDEV` counts only across devices. */
+export function isForcedCloneCapabilityMiss(error: unknown, sourceDev: bigint, stageDev: bigint): boolean {
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    return code !== undefined && (FORCED_CLONE_CAPABILITY_MISS_CODES.has(code) || (code === 'EXDEV' && sourceDev !== stageDev));
+}
+
+/**
+ * The append-extent pilot's first append onto a plain source 0. A verified
+ * forced clone becomes the ordinary writable scratch output (its descriptor
+ * is returned); a capability miss returns `'extent'` once the clone's
+ * pathname is proven absent. Other platforms keep the legacy clone/copy.
+ */
+function routePilotFirstAppendSync(
+    chain: IAppendExtentChain,
+    srcLen: number,
+    dstPath: string,
+    simulateMiss: boolean,
+): number | 'extent' | 'legacy' {
+    if (chain.segmentCount > 1) {
+        return 'extent';
+    }
+    if (!simulateMiss && process.platform !== 'linux') {
+        return 'legacy';
+    }
+    try {
+        if (simulateMiss) {
+            throw Object.assign(new Error('Forced clone simulated as unsupported'), {code: 'ENOTSUP'});
+        }
+        copyFileSync(chain.basePath, dstPath, fsConstants.COPYFILE_EXCL | fsConstants.COPYFILE_FICLONE_FORCE);
+    } catch (error) {
+        const sourceDev = fstatSync(chain.baseFd, {bigint: true}).dev;
+        if (!isForcedCloneCapabilityMiss(error, sourceDev, statSync(dirname(dstPath), {bigint: true}).dev)) {
+            throw new PdfPageOpsNativeError('io', `Forced clone of the Optimize input failed: ${(error as Error).message}`);
+        }
+        if (lstatExists(dstPath)) {
+            throw new PdfPageOpsNativeError('io', `Unexpected entry at the Optimize staging path after a clone miss: ${dstPath}`);
+        }
+        return 'extent';
+    }
+    let fd: number | null = null;
+    try {
+        chmodSync(dstPath, 0o600);
+        fd = openSync(dstPath, 'r+');
+        if (fstatSync(fd).size !== srcLen) {
+            throw new PdfPageOpsNativeError('io', 'Forced clone of the Optimize input has the wrong length');
+        }
+        chain.assertUnchanged();
+        return fd;
+    } catch (error) {
+        if (fd !== null) {
+            closeSync(fd);
+        }
+        unlinkBestEffortSync(dstPath);
+        throw error;
+    }
+}
+
+function lstatExists(filePath: string) {
+    try {
+        lstatSync(filePath);
+        return true;
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+            return false;
+        }
+        throw error;
+    }
+}
+
 /**
  * Copies `source0` into a fresh staging file while preserving sparse holes:
  * tries a copy-on-write reflink (`/bin/cp -c` on macOS APFS, `COPYFILE_FICLONE_FORCE`
  * elsewhere) first, then falls back to zero-skipping chunked copy so multi-GiB
- * sparse PDFs never exhaust space.
+ * sparse PDFs never exhaust space. A composite extent chain has no single file
+ * to clone and streams through the same loop.
  */
 function copyBasePreservingSparseSync(
     srcPath: string,
     srcFd: number,
+    chain: IAppendExtentChain | undefined,
     srcLen: number,
     dstPath: string,
     scratch: Uint8Array,
@@ -646,12 +755,19 @@ function copyBasePreservingSparseSync(
 ): number {
     let dstCreated = false;
     try {
-        if (tryReflinkBaseSync(srcPath, srcFd, dstPath)) {
+        if (
+            (chain === undefined || (chain.segmentCount === 1 && process.platform === 'darwin')) &&
+            tryReflinkBaseSync(srcPath, srcFd, dstPath)
+        ) {
             dstCreated = true;
             const fd = openSync(dstPath, 'r+');
-            const st = fstatSync(fd);
-            if (st.size === srcLen) {
-                return fd;
+            try {
+                if (fstatSync(fd).size === srcLen) {
+                    return fd;
+                }
+            } catch (error) {
+                closeSync(fd);
+                throw error;
             }
             closeSync(fd);
             unlinkSync(dstPath);
@@ -662,9 +778,11 @@ function copyBasePreservingSparseSync(
             unlinkBestEffortSync(dstPath);
         }
     }
-    const fd = openSync(dstPath, 'w+');
+    const fd = chain
+        ? openSync(dstPath, fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_RDWR | (fsConstants.O_NOFOLLOW ?? 0), 0o600)
+        : openSync(dstPath, 'w+');
     try {
-        if (!streamCopyFdRangeSync(srcFd, 0, srcLen, fd, 0, scratch, true, telemetry)) {
+        if (!streamCopyFdRangeSync(chain ?? srcFd, 0, srcLen, fd, 0, scratch, true, telemetry)) {
             throw new Error('Failed to stream source prefix into staging file');
         }
         return fd;
@@ -1036,12 +1154,85 @@ export function createPdfPageOpsWasmRunner(
     const checkedView = (pointer: number, len: number, label: string, memory = activeIo?.memory ?? tool?.memory) =>
         memory ? getCheckedWasmMemoryView(memory, pointer, len, label) : null;
 
+    /** Records the first failure of a pilot attempt and answers the guest with -1. */
+    function latchExtentFailure(extent: IHostExtentState | undefined, error: unknown) {
+        if (extent === undefined) {
+            return -1;
+        }
+        if (error instanceof AppendExtentUnsupportedError) {
+            extent.replay ??= error;
+        } else {
+            extent.fault ??= {error};
+        }
+        return -1;
+    }
+
+    /**
+     * The pilot's sink write. Routes the first positive write at source 0's
+     * end to a tail (or a verified forced clone), keeps later writes in the
+     * tail, and returns false when the ordinary sink path should take it.
+     */
+    function writeAppendExtentSync(
+        io: IHostIoContext,
+        sink: IHostSinkState,
+        extent: IHostExtentState,
+        at: number,
+        pointer: number,
+        len: number,
+    ) {
+        if (extent.fault !== null) {
+            throw extent.fault.error;
+        }
+        if (extent.replay !== null) {
+            throw extent.replay;
+        }
+        if (len === 0) {
+            return true;
+        }
+        if (extent.sink === null) {
+            const source0 = io.sources[0];
+            if (!extent.pilot || !source0?.chain || sink.writtenAny || sink.baseCopied || sink.fd !== null || at !== sink.baseSourceLen) {
+                return false;
+            }
+            const route = routePilotFirstAppendSync(source0.chain, sink.baseSourceLen, sink.path, extent.simulateCloneMiss);
+            if (route !== 'extent') {
+                extent.pilot = false;
+                if (route !== 'legacy') {
+                    sink.fd = route;
+                    sink.createdBySink = true;
+                    sink.baseCopied = true;
+                    sink.maxLen = Math.max(sink.maxLen, sink.baseSourceLen);
+                    sink.openGeneration = (sink.openGeneration ?? 0) + 1;
+                    ensureFdIdentitySync(sink);
+                }
+                return false;
+            }
+            extent.sink = new AppendExtentSink(sink.baseSourceLen, source0.chain, sink.path, telemetry);
+        }
+        if (len > 0) {
+            let written = false;
+            try {
+                extent.sink.write(checkedView(pointer, len, 'evb_host_sink_write', io.memory ?? undefined)!, at);
+                written = true;
+            } finally {
+                telemetry?.hostWrite(written ? len : 0);
+            }
+            sink.writtenAny = true;
+            sink.maxLen = Math.max(sink.maxLen, at + len);
+        }
+        return true;
+    }
+
     const hostImports: WebAssembly.Imports = {
         evb_host: {
             evb_host_source_len(index: number): number {
                 return activeIo ? ensureSourceLenSync(activeIo, index) : -1;
             },
             evb_host_source_read(index: number, offset: number, pointer: number, len: number): number {
+                const extent = activeIo?.sink?.extent;
+                if (extent && !isSafeHostRange(offset, len)) {
+                    return latchExtentFailure(extent, new PdfPageOpsNativeError('io', 'Invalid append source read range'));
+                }
                 if (!activeIo?.memory || !Number.isFinite(offset) || offset < 0 || len < 0) {
                     return -1;
                 }
@@ -1055,12 +1246,16 @@ export function createPdfPageOpsWasmRunner(
                         return -1;
                     }
                     const view = checkedView(pointer, len, 'evb_host_source_read', activeIo.memory)!;
+                    const readable = activeIo.sources[index]?.chain ?? fd;
                     delivered = activeReadCache
-                        ? activeReadCache.readExact(index, fd, view, offset)
-                        : readExactSync(fd, view, offset, telemetry);
+                        ? activeReadCache.readExact(index, readable, view, offset)
+                        : readExactSync(readable, view, offset, telemetry);
+                    if (extent && !delivered) {
+                        throw new PdfPageOpsNativeError('io', 'Append source read ended early');
+                    }
                     return delivered ? 0 : -1;
-                } catch {
-                    return -1;
+                } catch (error) {
+                    return latchExtentFailure(activeIo.sink?.extent, error);
                 } finally {
                     if (delivered) {
                         telemetry?.hostReadRange(index, offset, len);
@@ -1070,6 +1265,10 @@ export function createPdfPageOpsWasmRunner(
                 }
             },
             evb_host_source_copy(index: number, offset: number, len: number, at: number): number {
+                const extent = activeIo?.sink?.extent;
+                if (extent && (!isSafeHostRange(offset, len) || !isSafeHostRange(at, len))) {
+                    return latchExtentFailure(extent, new PdfPageOpsNativeError('io', 'Invalid append source copy range'));
+                }
                 if (
                     !activeIo ||
                     !Number.isFinite(offset) ||
@@ -1082,6 +1281,18 @@ export function createPdfPageOpsWasmRunner(
                     return -1;
                 }
                 try {
+                    if (extent?.fault) {
+                        throw extent.fault.error;
+                    }
+                    if (extent?.replay) {
+                        throw extent.replay;
+                    }
+                    if (extent?.pilot && len > 0) {
+                        throw new AppendExtentUnsupportedError('source copy into an append extent');
+                    }
+                    if (extent && len === 0) {
+                        return 0;
+                    }
                     const srcFd = ensureSourceFdSync(activeIo, index, activeOpenSources, activeReadCache);
                     const sink = srcFd >= 0 ? ensureSinkOpen(activeIo) : null;
                     if (!sink || sink.fd === null) {
@@ -1092,7 +1303,16 @@ export function createPdfPageOpsWasmRunner(
                     try {
                         if (len > 0) {
                             copied = false;
-                            copied = streamCopyFdRangeSync(srcFd, offset, len, sink.fd, at, copyBuffer, false, telemetry);
+                            copied = streamCopyFdRangeSync(
+                                activeIo.sources[index]?.chain ?? srcFd,
+                                offset,
+                                len,
+                                sink.fd,
+                                at,
+                                copyBuffer,
+                                false,
+                                telemetry,
+                            );
                         }
                     } finally {
                         // One logical read and write for a host-to-host copy; syscalls count underneath.
@@ -1110,16 +1330,23 @@ export function createPdfPageOpsWasmRunner(
                         }
                     }
                     if (!copied) {
+                        if (extent) {
+                            throw new PdfPageOpsNativeError('io', 'Append source copy failed');
+                        }
                         return -1;
                     }
                     sink.writtenAny = true;
                     sink.maxLen = Math.max(sink.maxLen, at + len);
                     return 0;
-                } catch {
-                    return -1;
+                } catch (error) {
+                    return latchExtentFailure(activeIo.sink?.extent, error);
                 }
             },
             evb_host_sink_write(at: number, pointer: number, len: number): number {
+                const extent = activeIo?.sink?.extent;
+                if (extent && !isSafeHostRange(at, len)) {
+                    return latchExtentFailure(extent, new PdfPageOpsNativeError('io', 'Invalid append sink write range'));
+                }
                 if (!activeIo?.memory || !Number.isFinite(at) || at < 0 || len < 0) {
                     return -1;
                 }
@@ -1127,6 +1354,9 @@ export function createPdfPageOpsWasmRunner(
                     const sink = activeIo.sink;
                     if (!sink) {
                         return -1;
+                    }
+                    if (sink.extent && writeAppendExtentSync(activeIo, sink, sink.extent, at, pointer, len)) {
+                        return 0;
                     }
                     // Lazy copy-on-first-append: when an incremental op targets a separate output
                     // file and its VERY FIRST write begins at `source0Len`, clone or sparse-copy
@@ -1146,6 +1376,7 @@ export function createPdfPageOpsWasmRunner(
                             sink.fd = copyBasePreservingSparseSync(
                                 source0.path,
                                 source0Fd,
+                                source0.chain,
                                 sink.baseSourceLen,
                                 sink.path,
                                 copyBuffer,
@@ -1176,6 +1407,9 @@ export function createPdfPageOpsWasmRunner(
                         let written = false;
                         try {
                             written = writeExactSync(sink.fd, view, at, telemetry);
+                            if (extent && !written) {
+                                throw new PdfPageOpsNativeError('io', 'Append sink write failed');
+                            }
                         } finally {
                             telemetry?.hostWrite(written ? len : 0);
                             invalidateAliasedSourcesAfterSinkMutation(
@@ -1194,15 +1428,26 @@ export function createPdfPageOpsWasmRunner(
                     }
                     sink.writtenAny = true;
                     return 0;
-                } catch {
-                    return -1;
+                } catch (error) {
+                    return latchExtentFailure(activeIo.sink?.extent, error);
                 }
             },
             evb_host_sink_read(offset: number, pointer: number, len: number): number {
                 // Post-write readback validation MUST always read real bytes directly
                 // from the OS descriptor, never from any cached source blocks.
                 const sink = activeIo?.sink;
-                if (!activeIo?.memory || !sink || sink.fd === null || !Number.isFinite(offset) || offset < 0 || len < 0) {
+                const extentSink = sink?.extent?.sink ?? null;
+                if (sink?.extent && !isSafeHostRange(offset, len)) {
+                    return latchExtentFailure(sink.extent, new PdfPageOpsNativeError('io', 'Invalid append sink read range'));
+                }
+                if (
+                    !activeIo?.memory ||
+                    !sink ||
+                    (sink.fd === null && extentSink === null) ||
+                    !Number.isFinite(offset) ||
+                    offset < 0 ||
+                    len < 0
+                ) {
                     return -1;
                 }
                 let delivered = false;
@@ -1211,10 +1456,18 @@ export function createPdfPageOpsWasmRunner(
                         return 0;
                     }
                     const view = checkedView(pointer, len, 'evb_host_sink_read', activeIo.memory)!;
-                    delivered = readExactSync(sink.fd, view, offset, telemetry);
+                    if (extentSink === null) {
+                        delivered = readExactSync(sink.fd!, view, offset, telemetry);
+                        if (sink.extent && !delivered) {
+                            throw new PdfPageOpsNativeError('io', 'Append sink read ended early');
+                        }
+                    } else {
+                        extentSink.readExact(view, offset);
+                        delivered = true;
+                    }
                     return delivered ? 0 : -1;
-                } catch {
-                    return -1;
+                } catch (error) {
+                    return latchExtentFailure(sink.extent, error);
                 } finally {
                     if (delivered) {
                         // The sink is its own descriptor, distinct from every source index.
@@ -1346,8 +1599,12 @@ export function createPdfPageOpsWasmRunner(
         activeOpenSources = new Set<number>();
         if (io) {
             for (let i = 0; i < io.sources.length; i += 1) {
-                if (io.sources[i]?.fd !== null) {
+                const source = io.sources[i];
+                if (source?.fd !== null) {
                     activeOpenSources.add(i);
+                }
+                if (source?.chain) {
+                    source.chain.counters = telemetry;
                 }
             }
         }
@@ -1657,6 +1914,8 @@ function withHostFiles<T>(
         lazyAppendBase?: boolean;
         forbidOutputAliasingInput?: boolean;
         verifyWitness?: boolean;
+        /** Source 0 is this witnessed chain (its base is `sourcePaths[0]`) and the sink follows the pilot `state`. */
+        appendExtents?: {input: IAppendExtentManifest; state: IHostExtentState};
     },
     work: (io: IHostIoContext) => {
         result: T;
@@ -1688,7 +1947,18 @@ function withHostFiles<T>(
 
         for (let i = 0; i < options.sourcePaths.length; i += 1) {
             const sourcePath = options.sourcePaths[i]!;
-            if (i === 0) {
+            if (i === 0 && options.appendExtents !== undefined) {
+                const chain = openAppendExtentChain(options.appendExtents.input);
+                const base = options.appendExtents.input.segments[0]!.witness;
+                sources.push({
+                    fd: chain.baseFd,
+                    len: chain.length,
+                    dev: BigInt(base.dev),
+                    ino: BigInt(base.ino),
+                    path: sourcePath,
+                    chain,
+                });
+            } else if (i === 0) {
                 let fd: number;
                 try {
                     fd = openSync(sourcePath, 'r');
@@ -1743,13 +2013,14 @@ function withHostFiles<T>(
                 openGeneration: inPlace ? 1 : 0,
                 mutationGeneration: 0,
                 inPlace,
-                exclusive: options.exclusive === true,
+                exclusive: options.exclusive === true || options.appendExtents !== undefined,
                 createdBySink: false,
                 originalLen: inPlace ? source0Len : 0,
                 baseSourceLen: options.lazyAppendBase ? source0Len : 0,
                 baseCopied: inPlace,
                 writtenAny: false,
                 maxLen: inPlace ? source0Len : 0,
+                extent: options.appendExtents?.state,
             };
             if (sink.fd !== null) {
                 ensureFdIdentitySync(sink);
@@ -1763,6 +2034,13 @@ function withHostFiles<T>(
             memory: null,
         };
         const {result, commitOutput} = work(io);
+        const extent = sink?.extent;
+        if (extent?.fault) {
+            throw extent.fault.error;
+        }
+        if (extent?.replay) {
+            throw extent.replay;
+        }
 
         if (sink && sink.fd !== null) {
             if (commitOutput && sink.writtenAny) {
@@ -1774,16 +2052,26 @@ function withHostFiles<T>(
             sink.fd = null;
         }
 
+        const extentSink = extent?.sink ?? null;
+        if (extentSink !== null) {
+            if (commitOutput && sink!.writtenAny) {
+                extent!.sealed = extentSink.seal();
+            } else {
+                extentSink.discard();
+            }
+        }
+        sources[0]?.chain?.assertUnchanged();
+
         // Close all open source descriptors BEFORE renaming so Windows permits
         // replacing an output path that aliases one of the inputs.
         for (const entry of sources.splice(0)) {
-            if (entry.fd !== null) {
-                closeSync(entry.fd);
-            }
+            closeHostSource(entry);
         }
         extraOpenOrder.length = 0;
 
-        if (sink && !sink.inPlace) {
+        if (extentSink !== null) {
+            committed = extent!.sealed !== null;
+        } else if (sink && !sink.inPlace) {
             if (commitOutput && sink.writtenAny && options.outputPath !== undefined) {
                 if (source0Witness && source0Path) {
                     assertFileWitnessUnchanged(source0Path, source0Witness, 'Input PDF');
@@ -1821,19 +2109,40 @@ function withHostFiles<T>(
             sink.fd = null;
         }
         for (const entry of sources.splice(0)) {
-            if (entry.fd !== null) {
-                try {
-                    closeSync(entry.fd);
-                } catch {
-                    // Ignore close error during rollback.
-                }
+            try {
+                closeHostSource(entry);
+            } catch {
+                // Ignore close error during rollback.
             }
         }
         extraOpenOrder.length = 0;
         if (sink && !sink.inPlace && !committed && sink.createdBySink) {
             unlinkBestEffortSync(sink.path);
         }
+        const extent = sink?.extent;
+        if (extent) {
+            extent.sealed = null;
+            // A failed removal replaces the outcome, so an unproven cleanup never replays.
+            extent.sink?.discard();
+            if (extent.fault) {
+                throw extent.fault.error;
+            }
+            if (extent.replay && !(error instanceof PdfPageOpsNativeError && error.code === 'panic')) {
+                // A replay must never start against changed bytes.
+                const witnessed = openAppendExtentChain(options.appendExtents!.input);
+                witnessed.close();
+                throw extent.replay;
+            }
+        }
         throw error;
+    }
+}
+
+function closeHostSource(entry: IHostSourceEntry) {
+    if (entry.chain) {
+        entry.chain.close();
+    } else if (entry.fd !== null) {
+        closeSync(entry.fd);
     }
 }
 
@@ -2049,6 +2358,25 @@ export interface IDesktopPageOpsHostOptions {
     stagedOutputPaths?: readonly [string, string, string];
     /** Largest guest JSON or trailing report accepted before decoding; defaults to the 256 MiB metadata ceiling. */
     maxResponseBytes?: number;
+    /** Desktop Optimize's append-extent pilot; only `replacePageImages` and `recompressImages` read it. */
+    appendExtents?: IDesktopPageOpsAppendExtents;
+    /** Worker dispatch reports replay readiness to the task owner. */
+    deferAppendReplay?: boolean;
+}
+
+/** The private pilot request of one Optimize append pass. */
+export interface IDesktopPageOpsAppendExtents {
+    /** The pass input as a witnessed chain; its first path is the request's `inputPath`. */
+    input: IAppendExtentManifest;
+    /** The job's tail budget is not spent, so this pass may stage one tail. */
+    allowTail: boolean;
+    /** Benchmark and test knob: the forced clone reports a capability miss on any platform. */
+    simulateCloneMiss?: boolean;
+}
+
+/** What an append pass left besides its reply: the sealed tail at the staged path, when it staged one. */
+export interface IDesktopPageOpsAppendOutcome {
+    sealed: IExtentSegment | null;
 }
 
 export type TDesktopPageOpsWriteTarget =
@@ -2383,6 +2711,7 @@ function dispatchDesktopPageOpsRequest(
     runner: IPdfPageOpsWasmRunner,
     request: TDesktopPageOpsRequest,
     host: IDesktopPageOpsHostOptions,
+    appendOutcome: IDesktopPageOpsAppendOutcome | undefined,
 ): TAnyDesktopPageOpsReply {
     const stagedOutputPath = host.stagedOutputPath;
     const staged = stagedOutputPath === undefined ? {} : {stagedOutputPath};
@@ -2717,33 +3046,75 @@ function dispatchDesktopPageOpsRequest(
                 sourcePaths = [request.inputPath];
             }
             const label = request.kind === 'replacePageImages' ? 'replace-page-images' : 'recompress-images';
-            return withHostFiles(
-                {sourcePaths, outputPath: request.outputPath, ...staged, lazyAppendBase: true, verifyWitness: true},
-                (io) => {
-                    const written = decodeWrittenResponse(
-                        runner.runFileRequest(
-                            encodeFileRequest({
-                                operation:
-                                    request.kind === 'replacePageImages'
-                                        ? OPERATION_CODES.replacePageImagesFile
-                                        : OPERATION_CODES.recompressImagesFile,
-                                sourceCount: sourcePaths.length,
-                                tail,
-                            }),
-                            io,
-                        ),
-                    );
-                    const value = parseGuestJson(written.trailing, host, label);
-                    const writtenAny = io.sink?.writtenAny === true;
-                    return {
-                        result:
-                            request.kind === 'replacePageImages'
-                                ? {written: writtenAny, report: decodeGuestOutput(REPLACE_PAGE_IMAGES_REPORT_SCHEMA, value, label)}
-                                : {written: writtenAny, report: decodeGuestOutput(RECOMPRESS_IMAGES_REPORT_SCHEMA, value, label)},
-                        commitOutput: writtenAny,
-                    };
-                },
-            );
+            const run = (appendExtents?: {input: IAppendExtentManifest; state: IHostExtentState}) =>
+                withHostFiles(
+                    {
+                        sourcePaths,
+                        outputPath: request.outputPath,
+                        ...staged,
+                        lazyAppendBase: true,
+                        verifyWitness: true,
+                        ...(appendExtents === undefined ? {} : {appendExtents}),
+                    },
+                    (io) => {
+                        const written = decodeWrittenResponse(
+                            runner.runFileRequest(
+                                encodeFileRequest({
+                                    operation:
+                                        request.kind === 'replacePageImages'
+                                            ? OPERATION_CODES.replacePageImagesFile
+                                            : OPERATION_CODES.recompressImagesFile,
+                                    sourceCount: sourcePaths.length,
+                                    tail,
+                                }),
+                                io,
+                            ),
+                        );
+                        const value = parseGuestJson(written.trailing, host, label);
+                        const writtenAny = io.sink?.writtenAny === true;
+                        return {
+                            result:
+                                request.kind === 'replacePageImages'
+                                    ? {written: writtenAny, report: decodeGuestOutput(REPLACE_PAGE_IMAGES_REPORT_SCHEMA, value, label)}
+                                    : {written: writtenAny, report: decodeGuestOutput(RECOMPRESS_IMAGES_REPORT_SCHEMA, value, label)},
+                            commitOutput: writtenAny,
+                        };
+                    },
+                );
+            const pilot = host.appendExtents;
+            if (pilot === undefined) {
+                return run();
+            }
+            if (pilot.input.segments[0]?.path !== request.inputPath) {
+                invalidRequest('The append extent chain must start at the request input');
+            }
+            if (pilot.input.segments.some((segment) => sameFileSync(segment.path, request.outputPath))) {
+                invalidRequest('Append output must not overwrite an input extent');
+            }
+            const attempt = (allowTail: boolean) => {
+                const state: IHostExtentState = {
+                    pilot: allowTail,
+                    simulateCloneMiss: pilot.simulateCloneMiss === true,
+                    sink: null,
+                    replay: null,
+                    fault: null,
+                    sealed: null,
+                };
+                const reply = run({input: pilot.input, state});
+                if (appendOutcome) {
+                    appendOutcome.sealed = state.sealed;
+                }
+                return reply;
+            };
+            try {
+                return attempt(pilot.allowTail);
+            } catch (error) {
+                // The abandoned tail is proven removed before an unsupported write is rethrown; replay the whole pass once.
+                if (host.deferAppendReplay || !(error instanceof AppendExtentUnsupportedError)) {
+                    throw error;
+                }
+                return attempt(false);
+            }
         }
 
         case 'classifyPageImages': {
@@ -2972,9 +3343,10 @@ export function executeDesktopPageOpsRequest<K extends TDesktopPageOpsKind>(
     runner: IPdfPageOpsWasmRunner,
     request: TDesktopPageOpsRequest<K>,
     host: IDesktopPageOpsHostOptions = {},
+    appendOutcome?: IDesktopPageOpsAppendOutcome,
 ): IDesktopPageOpsReplyMap[K] {
     try {
-        return dispatchDesktopPageOpsRequest(runner, request as TDesktopPageOpsRequest, host) as IDesktopPageOpsReplyMap[K];
+        return dispatchDesktopPageOpsRequest(runner, request as TDesktopPageOpsRequest, host, appendOutcome) as IDesktopPageOpsReplyMap[K];
     } finally {
         runner.maybeRecycle();
     }

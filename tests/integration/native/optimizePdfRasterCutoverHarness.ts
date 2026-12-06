@@ -17,6 +17,8 @@ interface IOptimizeCaseInput {
     outputPath: string;
     preset: Exclude<TPdfOptimizePreset, 'lossless'>;
     settings?: IPdfOptimizeOptions['settings'];
+    /** The append-extent pilot arm; unset follows `EVB_OPTIMIZE_APPEND_EXTENTS`. */
+    appendExtents?: 'off' | 'pilot' | 'simulate-clone-miss';
 }
 
 interface IHarnessInput {
@@ -148,6 +150,7 @@ async function runHarness() {
             {
                 requestId: requireRequestId(`w05opt-candidate-${spec.id}`),
                 onProgress,
+                ...(spec.appendExtents ? {appendExtents: spec.appendExtents} : {}),
             },
         );
         const durationMs = Math.round(performance.now() - startedAt);

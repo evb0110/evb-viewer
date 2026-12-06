@@ -1,7 +1,20 @@
+import {constants as fsConstants} from 'fs';
+import {lstat, open, type FileHandle} from 'fs/promises';
+import {resolve} from 'path';
 import type {IInspectPdfOptimizeReport, IRecompressImagesInstructions} from '@contracts/browserPageOpsWriters';
 import type {IDesktopPageOpsReplyMap, TDesktopPageOpsKind, TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
-import {runDesktopPageOpsWasm} from '@electron/native-tools/pdfPageOpsWorkerClient';
+import {runDesktopPageOpsWasm, type IRunDesktopPageOpsWasmOptions} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/public';
+import {captureManagedScratchTerminationProofSink} from '@electron/utils/managedScratchTemp';
+import {
+    APPEND_EXTENT_MAX_TAILS,
+    AppendExtentError,
+    sameExtentWitness,
+    toExtentWitness,
+    type IAppendExtentManifest,
+    type IExtentSegment,
+    type IExtentWitness,
+} from '@node-runtime/pdfAppendExtents';
 import {MAX_BYTE_RATIO, PDF_OPTIMIZE_PASS_TIMEOUT_MS} from '@pdf-core/pdfOptimization';
 
 /**
@@ -48,13 +61,98 @@ function requirePageOpsPath() {
     return pageOpsPath;
 }
 
-function runPageOpsPass<K extends TDesktopPageOpsKind>(request: TDesktopPageOpsRequest<K>, cancellation: IPassCancellation) {
+function runPageOpsPass<K extends TDesktopPageOpsKind>(
+    request: TDesktopPageOpsRequest<K>,
+    cancellation: IPassCancellation,
+    extra: Pick<IRunDesktopPageOpsWasmOptions, 'appendExtents'> = {},
+) {
+    // A worker whose exit is unproven keeps the Optimize scratch it may still touch until its proof settles.
+    const scratchProofSink = captureManagedScratchTerminationProofSink();
     return runDesktopPageOpsWasm(requirePageOpsPath(), request, {
         commandLabel: `evb-pdf-page-ops(${request.kind})`,
         timeoutMs: PDF_OPTIMIZE_PASS_TIMEOUT_MS,
         maxResponseBytes: PASS_MAX_RESPONSE_BYTES,
         ...cancellation,
+        ...(scratchProofSink ? {onTerminationProof: scratchProofSink} : {}),
+        ...extra,
     });
+}
+
+/**
+ * Optimize's append-extent pilot. The run owns the current input as a
+ * witnessed chain: a base file and the sealed tails its image passes add when
+ * the forced clone misses, which the final qpdf rewrite reads in place. It
+ * also holds the Optimize input open from before preflight until the result
+ * is accepted, so a replaced or rewritten input fails the run.
+ */
+export class OptimizeAppendChain {
+    manifest: IAppendExtentManifest;
+
+    private constructor(
+        private readonly sourceHandle: FileHandle,
+        private readonly source: IExtentSegment,
+        readonly simulateCloneMiss: boolean,
+    ) {
+        this.manifest = {segments: [source]};
+    }
+
+    static async open(inputPath: string, simulateCloneMiss: boolean) {
+        const path = resolve(inputPath);
+        const witness = toExtentWitness(await lstat(path, {bigint: true}), path);
+        const handle = await open(path, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+        const chain = new OptimizeAppendChain(handle, {path, witness}, simulateCloneMiss);
+        try {
+            await chain.assertSourceUnchanged();
+        } catch (error) {
+            await handle.close();
+            throw error;
+        }
+        return chain;
+    }
+
+    get inputPath() {
+        return this.manifest.segments[0]!.path;
+    }
+
+    /** The Optimize input still matches its witness, by pathname and by the descriptor held since before preflight. */
+    async assertSourceUnchanged() {
+        const expected = this.source.witness;
+        const current: IExtentWitness[] = [
+            toExtentWitness(await this.sourceHandle.stat({bigint: true}), this.source.path),
+            toExtentWitness(await lstat(this.source.path, {bigint: true}), this.source.path),
+        ];
+        if (current.some((witness) => !sameExtentWitness(witness, expected))) {
+            throw new AppendExtentError(`The Optimize input changed on disk while Optimize was running: ${this.source.path}`);
+        }
+    }
+
+    /** Runs one append pass on the chain and extends it with what the pass left: a sealed tail, a complete PDF, or nothing. */
+    async runPass<K extends 'replacePageImages' | 'recompressImages'>(request: TDesktopPageOpsRequest<K>, cancellation: IPassCancellation) {
+        await this.assertSourceUnchanged();
+        const outcome: {sealed: IExtentSegment | null} = {sealed: null};
+        const reply = await runPageOpsPass(request, cancellation, {
+            appendExtents: {
+                input: this.manifest,
+                allowTail: this.manifest.segments.length <= APPEND_EXTENT_MAX_TAILS,
+                ...(this.simulateCloneMiss ? {simulateCloneMiss: true} : {}),
+                onSealed: (segment) => {
+                    outcome.sealed = segment;
+                },
+            },
+        });
+        if (outcome.sealed !== null) {
+            this.manifest = {segments: [...this.manifest.segments, outcome.sealed]};
+        } else if (reply.written) {
+            const path = resolve(request.outputPath);
+            this.manifest = {segments: [{path, witness: toExtentWitness(await lstat(path, {bigint: true}), path)}]};
+        }
+        await this.assertSourceUnchanged();
+        return reply;
+    }
+
+    close() {
+        return this.sourceHandle.close();
+    }
 }
 
 /**
@@ -92,35 +190,43 @@ export function inspectPdfOptimize(input: string, cancellation: IPassCancellatio
  * bytes. A page keeps its own content otherwise, and when it shows text or
  * vector content that its image would flatten.
  */
-export async function replacePageImages(paths: IPassPaths, pages: IReplacementPage[], cancellation: IPassCancellation) {
+export async function replacePageImages(
+    paths: IPassPaths,
+    pages: IReplacementPage[],
+    cancellation: IPassCancellation,
+    chain?: OptimizeAppendChain,
+) {
     if (pages.length === 0) {
         return [];
     }
-    const {report} = await runPageOpsPass(
-        {
-            kind: 'replacePageImages',
-            inputPath: paths.input,
-            outputPath: paths.output,
-            instructions: {pages, maxByteRatio: MAX_BYTE_RATIO},
-        },
-        cancellation,
-    );
+    const request: TDesktopPageOpsRequest<'replacePageImages'> = {
+        kind: 'replacePageImages',
+        inputPath: paths.input,
+        outputPath: paths.output,
+        instructions: {pages, maxByteRatio: MAX_BYTE_RATIO},
+    };
+    const {report} = await (chain ? chain.runPass(request, cancellation) : runPageOpsPass(request, cancellation));
     return report.pages.filter((page) => page.outcome === 'replaced').map((page) => page.pageNumber);
 }
 
 /**
  * Rewrites the images pages draw as `instructions` ask when that saves
  * enough bytes, and removes thumbnails when asked. Writes `paths.output` only
- * when something changed; the report says what.
+ * when something changed; the report says what. Under the append-extent
+ * pilot the pass extends `chain` instead.
  */
 export async function recompressImages(
     paths: IPassPaths,
     instructions: IRecompressImagesInstructions,
     cancellation: IPassCancellation,
+    chain?: OptimizeAppendChain,
 ): Promise<IRecompressImagesReport> {
-    const {report} = await runPageOpsPass(
-        {kind: 'recompressImages', inputPath: paths.input, outputPath: paths.output, instructions},
-        cancellation,
-    );
+    const request: TDesktopPageOpsRequest<'recompressImages'> = {
+        kind: 'recompressImages',
+        inputPath: paths.input,
+        outputPath: paths.output,
+        instructions,
+    };
+    const {report} = await (chain ? chain.runPass(request, cancellation) : runPageOpsPass(request, cancellation));
     return report;
 }

@@ -86,6 +86,15 @@ export const runtimeConfig = {
         const raw = process.env.EVB_OCR_MODEL_DOWNLOAD_CONCURRENCY;
         return raw === undefined ? 0 : integer(raw, 0, 1, 8);
     },
+    get optimizeAppendExtents(): 'off' | 'pilot' | 'simulate-clone-miss' {
+        // Linux uses extents after a forced-clone capability miss. 'off' keeps full-file staging.
+        // 'simulate-clone-miss' exercises extents on every platform for tests.
+        const raw = process.env.EVB_OPTIMIZE_APPEND_EXTENTS?.trim();
+        if (raw === 'simulate-clone-miss') {
+            return raw;
+        }
+        return raw === '1' || (raw === undefined && process.platform === 'linux') ? 'pilot' : 'off';
+    },
     get pdfPageOpsPath() {
         // unset; let native tool discovery choose the page operations tool
         return process.env.EVB_PDF_PAGE_OPS_PATH?.trim();

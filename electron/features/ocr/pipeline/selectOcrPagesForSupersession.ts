@@ -98,7 +98,6 @@ async function extractPaintedTextBoxesForRepeatHybridPages(input: {
     sourcePdfPath: string;
     pageNumbers: readonly number[];
     pdfPageOpsBinary: string | undefined;
-    tempDir: string;
     log: TWorkerLog;
     signal: AbortSignal;
 }): Promise<Map<number, TPdfOcrNormalizedBox[]>> {
@@ -109,7 +108,6 @@ async function extractPaintedTextBoxesForRepeatHybridPages(input: {
         pdfPath: input.sourcePdfPath,
         pageNumbers: input.pageNumbers,
         pdfPageOpsBinary: input.pdfPageOpsBinary,
-        tempDir: input.tempDir,
         signal: input.signal,
     });
     if (increment === null || increment.byteLength === 0) {
@@ -136,7 +134,6 @@ export async function selectOcrPagesForSupersession(input: {
     pages: readonly IOcrPdfPageRequest[];
     supersessionPolicy: TOcrTextSupersessionPolicy;
     pdfPageOpsBinary?: string;
-    tempDir: string;
     log: TWorkerLog;
     signal: AbortSignal;
 }) {
@@ -146,7 +143,6 @@ export async function selectOcrPagesForSupersession(input: {
         pdfPath: input.sourcePdfPath,
         pageNumbers: requestedPageNumbers,
         pdfPageOpsBinary: input.pdfPageOpsBinary,
-        tempDir: input.tempDir,
         signal: input.signal,
     });
     if (visibilityAnalysis.status === 'degraded') {
@@ -197,7 +193,6 @@ export async function selectOcrPagesForSupersession(input: {
         sourcePdfPath: input.sourcePdfPath,
         pageNumbers: repeatHybridPageNumbers,
         pdfPageOpsBinary: input.pdfPageOpsBinary,
-        tempDir: input.tempDir,
         log: input.log,
         signal: input.signal,
     });

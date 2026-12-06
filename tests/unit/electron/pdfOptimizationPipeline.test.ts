@@ -55,6 +55,7 @@ vi.mock('@electron/image/tryCreatePdfWithNativeImageCombiner', () => ({
 }));
 
 vi.mock('@electron/features/documents/main/pdfOptimizationPasses', () => ({
+    OptimizeAppendChain: {open: async () => null},
     classifyPageImages: async (_input: string, firstPage: number, lastPage: number) =>
         new Map([...state.classified].filter(([pageNumber]) => pageNumber >= firstPage && pageNumber <= lastPage)),
     replacePageImages: async (paths: {output: string}, pages: IReplacementPage[]) => {

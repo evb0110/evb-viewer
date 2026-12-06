@@ -1,8 +1,9 @@
 import {execFileSync} from 'node:child_process';
-import {appendFileSync, copyFileSync, openSync, writeFileSync} from 'node:fs';
+import * as fsModule from 'node:fs';
+import {appendFileSync, copyFileSync, existsSync, openSync, utimesSync, writeFileSync} from 'node:fs';
 import {link, mkdtemp, readFile, readdir, rm, stat, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {basename, join} from 'node:path';
 import {PDFDocument} from 'pdf-lib';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {requirePageIndex} from '@contracts/pageNumbers';
@@ -15,7 +16,19 @@ import {
     RESPONSE_WRITTEN,
     WRITTEN_HEADER,
 } from '@contracts/browserPageOpsWasm.generated';
-import {createPdfPageOpsWasmRunner, executeDesktopPageOpsRequest, type IPdfPageOpsWasmRunner} from '@node-runtime/pdfPageOpsWasmRunner';
+import {
+    createPdfPageOpsWasmRunner,
+    executeDesktopPageOpsRequest,
+    type IDesktopPageOpsAppendExtents,
+    type IDesktopPageOpsAppendOutcome,
+    type IPdfPageOpsWasmRunner,
+} from '@node-runtime/pdfPageOpsWasmRunner';
+import {
+    AppendExtentSink,
+    AppendExtentUnsupportedError,
+    readExtentWitness,
+    type IAppendExtentManifest,
+} from '@node-runtime/pdfAppendExtents';
 import {createMultiPagePdf, createSparsePdf, runQpdf} from '../pdfPageOpsWasmFixture';
 import {loadStagedWasmFixture} from '../stagedWasmFixture';
 
@@ -290,5 +303,186 @@ describe('typed PageOps host requests', () => {
             await expect(readFile(target, 'utf8')).resolves.toBe('existing layer');
         }
         expect((await readdir(root)).sort()).toEqual(['bg.png', 'fg.jp2', 'input.pdf', 'mask.png']);
+    });
+});
+
+describe('Optimize append extents on the real PageOps guest', () => {
+    const PHOTO_FIXTURE = 'tests/fixtures/optimize-typeset-photo.pdf';
+    let root: string;
+    let inputPath: string;
+    let runner: IPdfPageOpsWasmRunner;
+
+    beforeEach(async () => {
+        root = await mkdtemp(join(tmpdir(), 'page-ops-append-extents-'));
+        inputPath = join(root, 'input.pdf');
+        // Two pages with their own copy of one photo, so each recompress pass can append a revision.
+        const photo = await PDFDocument.load(await readFile(PHOTO_FIXTURE));
+        const document = await PDFDocument.create();
+        for (const _page of [1, 2]) {
+            const [page] = await document.copyPages(photo, [0]);
+            document.addPage(page!);
+        }
+        await writeFile(inputPath, await document.save());
+        const {module} = loadStagedWasmFixture('public/wasm/evb-pdf-page-ops.wasm');
+        runner = createPdfPageOpsWasmRunner(module);
+    });
+
+    afterEach(async () => {
+        vi.mocked(fsModule.writeSync).mockRestore();
+        vi.restoreAllMocks();
+        runner?.dispose();
+        await rm(root, {recursive: true, force: true});
+    });
+
+    function recompress(input: string, output: string, skipPages: number[], appendExtents?: IDesktopPageOpsAppendExtents) {
+        const outcome: IDesktopPageOpsAppendOutcome = {sealed: null};
+        const reply = executeDesktopPageOpsRequest(
+            runner,
+            {
+                kind: 'recompressImages',
+                inputPath: input,
+                outputPath: output,
+                instructions: {targetDpi: 150, quality: 60, maxByteRatio: 0.9, skipPages},
+            },
+            appendExtents === undefined ? {} : {appendExtents},
+            outcome,
+        );
+        return {reply, sealed: outcome.sealed};
+    }
+
+    function chainOf(...paths: string[]): IAppendExtentManifest {
+        return {segments: paths.map((path) => ({path, witness: readExtentWitness(path)}))};
+    }
+
+    /** Each appended revision draws a fresh random trailer `/ID`; mask its hex digits so equal bytes compare equal. */
+    function withoutRevisionIds(bytes: Buffer) {
+        return bytes
+            .toString('latin1')
+            .replace(/\/ID\s*\[\s*<([0-9A-Fa-f]*)>\s*<([0-9A-Fa-f]*)>\s*\]/gu, (match) =>
+                match.replace(/[0-9A-Fa-f](?=[0-9A-Fa-f]*>)/gu, '0'),
+            );
+    }
+
+    async function concat(...paths: string[]) {
+        return withoutRevisionIds(Buffer.concat(await Promise.all(paths.map((path) => readFile(path)))));
+    }
+
+    async function bytesOf(path: string) {
+        return withoutRevisionIds(await readFile(path));
+    }
+
+    it('seals one tail per pass whose chain holds the bytes of the ordinary full-copy outputs', async () => {
+        const control1 = recompress(inputPath, join(root, 'control-1.pdf'), [2]);
+        const control2 = recompress(join(root, 'control-1.pdf'), join(root, 'control-2.pdf'), [1]);
+        expect(control1.reply.written && control2.reply.written).toBe(true);
+
+        const first = recompress(inputPath, join(root, 'pilot-1.pdf'), [2], {
+            input: chainOf(inputPath),
+            allowTail: true,
+            simulateCloneMiss: true,
+        });
+        expect(first.reply).toEqual(control1.reply);
+        expect(first.sealed).not.toBeNull();
+        expect(existsSync(join(root, 'pilot-1.pdf'))).toBe(false);
+        const tail1 = first.sealed!.path;
+        expect((await stat(tail1)).size).toBeLessThan((await stat(inputPath)).size / 2);
+        expect(await concat(inputPath, tail1)).toEqual(await bytesOf(join(root, 'control-1.pdf')));
+
+        const chain: IAppendExtentManifest = {segments: [...chainOf(inputPath).segments, first.sealed!]};
+        const second = recompress(inputPath, join(root, 'pilot-2.pdf'), [1], {input: chain, allowTail: true, simulateCloneMiss: true});
+        expect(second.reply).toEqual(control2.reply);
+        expect(await concat(inputPath, tail1, second.sealed!.path)).toEqual(await bytesOf(join(root, 'control-2.pdf')));
+        expect((await readdir(root)).filter((name) => name.includes('pilot'))).toEqual(
+            [basename(tail1), basename(second.sealed!.path)].sort(),
+        );
+
+        // An already-recompressed input changes nothing: no tail and no output.
+        const noop = recompress(inputPath, join(root, 'noop.pdf'), [], {
+            input: {segments: [...chain.segments, second.sealed!]},
+            allowTail: true,
+            simulateCloneMiss: true,
+        });
+        expect(noop).toMatchObject({reply: {written: false}, sealed: null});
+        expect((await readdir(root)).some((name) => name.includes('noop'))).toBe(false);
+    });
+
+    it('keeps the native clone route, or stages a tail on a filesystem without reflinks, with the same bytes', async () => {
+        recompress(inputPath, join(root, 'control.pdf'), [2]);
+        const native = recompress(inputPath, join(root, 'native.pdf'), [2], {input: chainOf(inputPath), allowTail: true});
+        const expected = await bytesOf(join(root, 'control.pdf'));
+        if (native.sealed === null) {
+            expect(await bytesOf(join(root, 'native.pdf'))).toEqual(expected);
+        } else {
+            expect(process.platform).toBe('linux');
+            expect(await concat(inputPath, native.sealed.path)).toEqual(expected);
+        }
+    });
+
+    it('replays the whole pass once on the ordinary path after an unsupported write removes its tail', async () => {
+        recompress(inputPath, join(root, 'control-1.pdf'), [2]);
+        recompress(join(root, 'control-1.pdf'), join(root, 'control-2.pdf'), [1]);
+        const first = recompress(inputPath, join(root, 'pilot-1.pdf'), [2], {
+            input: chainOf(inputPath),
+            allowTail: true,
+            simulateCloneMiss: true,
+        });
+        const chain: IAppendExtentManifest = {segments: [...chainOf(inputPath).segments, first.sealed!]};
+
+        const write = AppendExtentSink.prototype.write;
+        const abandoned: string[] = [];
+        vi.spyOn(AppendExtentSink.prototype, 'write').mockImplementationOnce(function (this: AppendExtentSink, view, at) {
+            write.call(this, view, at);
+            abandoned.push(this.tailPath);
+            throw new AppendExtentUnsupportedError('injected unsupported sink shape');
+        });
+        // The composite input has no single file to clone, so the replay streams the chain into one full output.
+        const replayed = recompress(inputPath, join(root, 'pilot-2.pdf'), [1], {input: chain, allowTail: true, simulateCloneMiss: true});
+        expect(abandoned).toHaveLength(1);
+        expect(existsSync(abandoned[0]!)).toBe(false);
+        expect(replayed).toMatchObject({reply: {written: true}, sealed: null});
+        expect(await bytesOf(join(root, 'pilot-2.pdf'))).toEqual(await bytesOf(join(root, 'control-2.pdf')));
+    });
+
+    it('completes a progressing short tail write and fails a full disk without replay or leftovers', async () => {
+        recompress(inputPath, join(root, 'control.pdf'), [2]);
+        const expected = await bytesOf(join(root, 'control.pdf'));
+        const writeSync = vi.mocked(fsModule.writeSync);
+        const real = (await vi.importActual<typeof import('node:fs')>('node:fs')).writeSync;
+        writeSync.mockImplementationOnce(((fd: number, buffer: Uint8Array, offset: number, length: number, position: number) =>
+            real(fd, buffer, offset, Math.min(length, 7), position)) as typeof fsModule.writeSync);
+        const short = recompress(inputPath, join(root, 'short.pdf'), [2], {
+            input: chainOf(inputPath),
+            allowTail: true,
+            simulateCloneMiss: true,
+        });
+        expect(await concat(inputPath, short.sealed!.path)).toEqual(expected);
+        await rm(short.sealed!.path);
+
+        writeSync.mockImplementationOnce((() => {
+            throw Object.assign(new Error('ENOSPC: no space left on device'), {code: 'ENOSPC'});
+        }) as typeof fsModule.writeSync);
+        expect(() =>
+            recompress(inputPath, join(root, 'full.pdf'), [2], {input: chainOf(inputPath), allowTail: true, simulateCloneMiss: true}),
+        ).toThrow(expect.objectContaining({code: 'io'}));
+        expect((await readdir(root)).sort()).toEqual(['control.pdf', 'input.pdf']);
+
+        const healthy = recompress(inputPath, join(root, 'healthy.pdf'), [2], {
+            input: chainOf(inputPath),
+            allowTail: true,
+            simulateCloneMiss: true,
+        });
+        expect(await concat(inputPath, healthy.sealed!.path)).toEqual(expected);
+    });
+
+    it('refuses an input rewritten in place with its mtime restored', async () => {
+        const seconds = 1_700_000_000;
+        utimesSync(inputPath, seconds, seconds);
+        const chain = chainOf(inputPath);
+        writeFileSync(inputPath, await readFile(inputPath));
+        utimesSync(inputPath, seconds, seconds);
+        expect(() => recompress(inputPath, join(root, 'drift.pdf'), [2], {input: chain, allowTail: true, simulateCloneMiss: true})).toThrow(
+            'changed on disk',
+        );
+        expect((await readdir(root)).sort()).toEqual(['input.pdf']);
     });
 });

@@ -99,26 +99,13 @@ export function encodePdfPasswordBytes(password: string): Uint8Array {
  * encrypted source. The password travels as request bytes exactly as given,
  * NUL, CR and LF included (the retired password file dropped a final CRLF or
  * LF); nothing writes it to disk. An absent password and an empty one stay
- * distinct. A plain or refused source stays as it is.
+ * distinct. A plain or refused source stays as it is. The caller owns
+ * `passwordBytes` and zeros them.
  */
 export async function decryptWorkingCopyWithWriter(
     workingPath: string,
-    password?: Uint8Array | string,
+    passwordBytes?: Uint8Array,
     signal?: AbortSignal,
-): Promise<TWorkingCopyDecryptionResult> {
-    // PW-09b: the string form remains only for legacy test callers; production passes bytes it owns.
-    const ownedBytes = typeof password === 'string' ? encodePdfPasswordBytes(password) : undefined;
-    try {
-        return await decryptWithPasswordBytes(workingPath, ownedBytes ?? (password as Uint8Array | undefined), signal);
-    } finally {
-        ownedBytes?.fill(0);
-    }
-}
-
-async function decryptWithPasswordBytes(
-    workingPath: string,
-    passwordBytes: Uint8Array | undefined,
-    signal: AbortSignal | undefined,
 ): Promise<TWorkingCopyDecryptionResult> {
     if (passwordBytes !== undefined) {
         assertPasswordSize(passwordBytes.byteLength);

@@ -75,7 +75,8 @@ describe('working-copy PDF decryption', () => {
             posted.resolve(request);
             return reply.promise;
         });
-        const request = decryptWorkingCopyWithWriter(sourcePath, canary);
+        const canaryBytes = encodePdfPasswordBytes(canary);
+        const request = decryptWorkingCopyWithWriter(sourcePath, canaryBytes);
         const {outputPath, passwordBytes} = await posted.promise;
         const scratch = dirname(outputPath);
         try {
@@ -93,6 +94,7 @@ describe('working-copy PDF decryption', () => {
             reply.resolve(rewritten);
         }
         await expect(request).resolves.toEqual({outcome: 'decrypted', wasEncrypted: true, revision: 6});
+        canaryBytes.fill(0);
 
         expect(mocks.write.mock.calls.some(([path]) => typeof path === 'string' && path.startsWith(scratch))).toBe(true);
         const observedWrites = [...mocks.write.mock.calls];

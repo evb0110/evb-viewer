@@ -81,7 +81,6 @@ async function writeRecognizedPdf(input: string, sourceDpi: ReadonlyMap<number, 
         pages: requestedPages,
         supersessionPolicy: 'replace-all',
         pdfPageOpsBinary,
-        tempDir: root,
         log,
         signal,
     });
