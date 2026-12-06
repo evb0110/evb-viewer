@@ -1,11 +1,15 @@
 use super::*;
 use crate::page_sizes::resolved_dictionary;
 use crate::split_pages::validate_crop_rect;
+#[path = "standard_type1_metrics.rs"]
+mod standard_type1_metrics;
 use lopdf::{
     content::{Content, Operation as ContentOperation},
     dictionary, DecompressError, Error as LopdfError,
 };
 use sha2::{Digest, Sha256};
+pub(crate) use standard_type1_metrics::COURIER_FONTS;
+use standard_type1_metrics::{parse_simple_font_widths, SimpleFontWidths};
 use std::{
     collections::{BTreeSet, VecDeque},
     rc::Rc,
@@ -622,14 +626,7 @@ fn unique_gs_font_name(
 }
 
 enum FontMetrics {
-    Simple {
-        first_char: u8,
-        widths: Vec<f64>,
-        /// The width of a code outside `FirstChar..=LastChar`: the
-        /// descriptor's MissingWidth, which the PDF specification defaults
-        /// to zero and viewers lay such codes out with.
-        missing_width: f64,
-    },
+    Simple(SimpleFontWidths),
     IdentityH {
         default_width: f64,
         widths: HashMap<u16, f64>,
@@ -639,7 +636,7 @@ enum FontMetrics {
 impl FontMetrics {
     fn glyphs<'a>(&self, bytes: &'a [u8]) -> Result<Vec<(u16, &'a [u8])>> {
         match self {
-            Self::Simple { .. } => Ok(bytes
+            Self::Simple(_) => Ok(bytes
                 .iter()
                 .enumerate()
                 .map(|(index, code)| (u16::from(*code), &bytes[index..index + 1]))
@@ -658,20 +655,12 @@ impl FontMetrics {
 
     fn width(&self, code: u16) -> Result<f64> {
         let width = match self {
-            Self::Simple {
-                first_char,
-                widths,
-                missing_width,
-            } => code
-                .checked_sub(u16::from(*first_char))
-                .and_then(|index| widths.get(usize::from(index)).copied())
-                .or(Some(*missing_width)),
+            Self::Simple(widths) => widths.width(code)?,
             Self::IdentityH {
                 default_width,
                 widths,
-            } => Some(widths.get(&code).copied().unwrap_or(*default_width)),
-        }
-        .ok_or_else(|| format!("overlay-text font has no width for character code {code}"))?;
+            } => widths.get(&code).copied().unwrap_or(*default_width),
+        };
         if !width.is_finite() {
             return Err("overlay-text font contains a non-finite width".into());
         }
@@ -679,7 +668,7 @@ impl FontMetrics {
     }
 
     fn word_spacing_applies(&self, code: u16) -> bool {
-        matches!(self, Self::Simple { .. }) && code == 32
+        matches!(self, Self::Simple(_)) && code == 32
     }
 }
 
@@ -887,13 +876,6 @@ fn dictionary_number(document: &Document, dictionary: &Dictionary, key: &[u8]) -
         .and_then(|value| resolved_number(document, value))
 }
 
-pub(crate) const COURIER_FONTS: [&[u8]; 4] = [
-    b"Courier",
-    b"Courier-Bold",
-    b"Courier-Oblique",
-    b"Courier-BoldOblique",
-];
-
 fn parse_font_metrics(document: &Document, font: &Object) -> Result<FontMetrics> {
     let dictionary = resolved_dictionary(document, font)
         .ok_or("overlay-text source font is not a dictionary")?;
@@ -986,52 +968,7 @@ fn parse_font_metrics(document: &Document, font: &Object) -> Result<FontMetrics>
         });
     }
 
-    let base = dictionary
-        .get(b"BaseFont")
-        .ok()
-        .and_then(|value| resolved_name(document, value));
-    if dictionary.get(b"Widths").is_err() && base.is_some_and(|base| COURIER_FONTS.contains(&base))
-    {
-        // Standard Courier, the usual scanner OCR font, is monospaced at 600 units.
-        return Ok(FontMetrics::Simple {
-            first_char: 0,
-            widths: vec![600.0; 256],
-            missing_width: 0.0,
-        });
-    }
-    let first = dictionary
-        .get(b"FirstChar")
-        .ok()
-        .and_then(|value| resolved_number(document, value))
-        .filter(|value| value.fract().abs() <= f64::EPSILON)
-        .map(|value| value as i64)
-        .and_then(|value| u8::try_from(value).ok())
-        .ok_or("overlay-text simple font has no valid FirstChar")?;
-    let widths = dictionary
-        .get(b"Widths")
-        .ok()
-        .and_then(|value| resolved_array(document, value))
-        .ok_or("overlay-text simple font has no measurable Widths")?
-        .iter()
-        .map(|value| {
-            resolved_number(document, value)
-                .ok_or_else(|| "overlay-text simple font contains a non-numeric width".into())
-        })
-        .collect::<Result<Vec<_>>>()?;
-    if widths.is_empty() {
-        return Err("overlay-text simple font has an empty Widths array".into());
-    }
-    let missing_width = dictionary
-        .get(b"FontDescriptor")
-        .ok()
-        .and_then(|value| resolved_dictionary(document, value))
-        .and_then(|descriptor| dictionary_number(document, descriptor, b"MissingWidth"))
-        .unwrap_or(0.0);
-    Ok(FontMetrics::Simple {
-        first_char: first,
-        widths,
-        missing_width,
-    })
+    parse_simple_font_widths(document, dictionary).map(FontMetrics::Simple)
 }
 
 use crate::split_pages::PdfMatrix as TextMatrix;
@@ -1200,7 +1137,7 @@ fn push_adjustment(array: &mut Vec<Object>, adjustment: f64) {
 
 fn encode_font_code(metrics: &FontMetrics, code: u16) -> Option<Vec<u8>> {
     match metrics {
-        FontMetrics::Simple { .. } => u8::try_from(code).ok().map(|value| vec![value]),
+        FontMetrics::Simple(_) => u8::try_from(code).ok().map(|value| vec![value]),
         FontMetrics::IdentityH { .. } => Some(code.to_be_bytes().to_vec()),
     }
 }

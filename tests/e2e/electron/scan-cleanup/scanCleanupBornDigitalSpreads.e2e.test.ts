@@ -46,8 +46,8 @@ function drawPageBody(page: PDFPage, font: PDFFont, left: number, marker: string
 /**
  * An InDesign-style spread export: a lone first page at page size, then pages
  * two pages wide with a blank paper gutter, one of them with a blank verso.
- * An exporter writes the font's glyph widths; without them the text of a split
- * half cannot be measured onto it.
+ * A non-standard font without glyph widths can render with a fallback font,
+ * but the split cannot measure its text.
  */
 async function createBornDigitalSpreadsPdf(
     path: string,
@@ -74,9 +74,9 @@ async function createBornDigitalSpreadsPdf(
         }
         drawPageBody(doc.addPage([PAGE_WIDTH, PAGE_HEIGHT]), font, 70, 'CLOSING PAGE');
     }
+    await font.embed();
+    const fontDictionary = doc.context.lookup(font.ref, PDFDict);
     if (fontWidths) {
-        await font.embed();
-        const fontDictionary = doc.context.lookup(font.ref, PDFDict);
         const codes = Array.from({length: 95}, (_, index) => 32 + index);
         fontDictionary.set(PDFName.of('FirstChar'), PDFNumber.of(32));
         fontDictionary.set(PDFName.of('LastChar'), PDFNumber.of(126));
@@ -84,6 +84,8 @@ async function createBornDigitalSpreadsPdf(
             PDFName.of('Widths'),
             doc.context.obj(codes.map((code) => Math.round(font.widthOfTextAtSize(String.fromCharCode(code), 1000)))),
         );
+    } else {
+        fontDictionary.set(PDFName.of('BaseFont'), PDFName.of('CustomUnmeasured'));
     }
     writeFileSync(path, await doc.save());
 }
@@ -370,13 +372,16 @@ async function cleanUp(session: ReturnType<typeof sessionFixture.getSession>, so
     );
 }
 
+function readPageLayoutLabels(session: ReturnType<typeof sessionFixture.getSession>) {
+    return session.page.$$eval('.scan-thumbnail-list [data-document-thumbnail-item]', (items) =>
+        items.map((item) => (item as HTMLElement).innerText.replace(/\s+/g, ' ').trim().split(' · ')[0]),
+    );
+}
+
 describe('scan cleanup of a born-digital spread export', () => {
     it("cuts every facing pair where its pages meet and keeps each page's text", async () => {
         const {session, sourcePath, observed} = await openSpreadExportInScanCleanup(true);
-        const labels = await session.page.$$eval('.scan-thumbnail-list [data-document-thumbnail-item]', (items) =>
-            items.map((item) => (item as HTMLElement).innerText.replace(/\s+/g, ' ').trim()),
-        );
-        expect(labels.map((label) => label.split(' · ')[0])).toEqual(['1 Single', '2 Spread', '3 Spread']);
+        expect(await readPageLayoutLabels(session)).toEqual(['1 Single', '2 Spread', '3 Spread']);
         const completed = observed.findLast((state) => state.status === 'completed');
         expect(completed?.results.map((result) => result.pagePlanEvidence?.automaticSplit?.xNormalized ?? null)).toEqual([null, 0.5, 0.5]);
 
@@ -385,6 +390,7 @@ describe('scan cleanup of a born-digital spread export', () => {
 
     it('names the source pages whose text a split could not keep', async () => {
         const {session, sourcePath} = await openSpreadExportInScanCleanup(false);
+        expect(await readPageLayoutLabels(session)).toEqual(['1 Single', '2 Spread', '3 Spread']);
         expect(await cleanUp(session, sourcePath)).toEqual(['TITLE PAGE', '', '', '', '']);
         await waitForFunctionInPage(session.page, () => document.body.innerText.includes('source pages became'), {timeout: 20_000});
         expect(await session.page.evaluate(() => document.body.innerText)).toContain(
