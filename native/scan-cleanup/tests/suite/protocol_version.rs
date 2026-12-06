@@ -53,4 +53,3 @@ fn manifest_diagnostics_are_opt_in_and_reset_between_runs() {
     );
     std::fs::remove_file(path).unwrap();
 }
-
