@@ -16,6 +16,7 @@ export const ALL_GATED_JOBS = Object.freeze([
     'unit',
     'build_wasm',
     'rust',
+    'scan_cleanup_catastrophe',
     'strict_build',
     'native_pdf_integration',
     'windows_atomic_pdf_replacement',
@@ -353,11 +354,13 @@ function requireWorkflowGates(needs, event) {
     const jobs = new Set(selected);
     const publicationRequired = event === 'push' || event === 'pull_request';
     const coreJobs = verifiedTree ? ['build_wasm'] : docsOnly ? ['lint'] : ['lint', 'unit'];
+    const catastropheRequired = jobs.has('rust') && outputs.rust_catastrophe !== 'false';
     if (
         jobs.has('publication_policy') !== publicationRequired ||
+        jobs.has('scan_cleanup_catastrophe') !== catastropheRequired ||
         coreJobs.some((job) => !jobs.has(job)) ||
         finalizeSelectedJobs(jobs).length !== jobs.size ||
-        (verifiedTree && (docsOnly || event !== 'push' || jobs.size !== (jobs.has('rust') ? 3 : 2))) ||
+        (verifiedTree && (docsOnly || event !== 'push' || jobs.size !== (jobs.has('rust') ? 4 : 2))) ||
         (docsOnly && jobs.size !== 1 + Number(publicationRequired)) ||
         (event === 'workflow_dispatch' && jobs.size !== ALL_GATED_JOBS.length)
     ) {
@@ -485,7 +488,7 @@ export function classifyChangedFiles(files, options = {}) {
         // A passing PR can have scoped Rust tests. Run the full suite on the merge
         // whenever its diff would select Rust, while reusing the other PR gates.
         if (classifyChangedFiles(files, {lanes: availableLanes}).selected.includes('rust')) {
-            selected.add('rust');
+            addJobs(selected, ['rust', 'scan_cleanup_catastrophe']);
         }
         return {
             ...changedTests,
@@ -686,11 +689,16 @@ export function classifyChangedFiles(files, options = {}) {
         }
     }
 
+    const rustTests =
+        event === 'pull_request' && selected.has('rust')
+            ? selectRustTests(normalizedFiles, options.readCargoWorkspace ?? readCargoWorkspace)
+            : fullRustTests;
+    if (selected.has('rust') && rustTests.rust_catastrophe) {
+        selected.add('scan_cleanup_catastrophe');
+    }
     return {
         ...changedTests,
-        ...(event === 'pull_request' && selected.has('rust')
-            ? selectRustTests(normalizedFiles, options.readCargoWorkspace ?? readCargoWorkspace)
-            : fullRustTests),
+        ...rustTests,
         browser_specs:
             allBrowserSpecsRequired || (event !== 'pull_request' && selected.has('browser_integration'))
                 ? listBrowserSpecs()
