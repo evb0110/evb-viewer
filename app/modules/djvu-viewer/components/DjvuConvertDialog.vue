@@ -12,12 +12,18 @@
         <template #body>
             <div class="flex flex-col gap-4">
                 <dl class="convert-info">
-                    <dt class="convert-info-label">{{ t('djvu.convertDialog.file') }}</dt>
-                    <dd class="convert-info-value">{{ fileName }}</dd>
-                    <dt class="convert-info-label">{{ t('djvu.convertDialog.pages') }}</dt>
-                    <dd class="convert-info-value">{{ pageCountLabel }}</dd>
-                    <dt class="convert-info-label">{{ t('djvu.convertDialog.sourceResolution') }}</dt>
-                    <dd class="convert-info-value">{{ sourceResolutionLabel }}</dd>
+                    <div class="convert-info-row">
+                        <dt class="convert-info-label">{{ t('djvu.convertDialog.file') }}</dt>
+                        <dd class="convert-info-value">{{ fileName }}</dd>
+                    </div>
+                    <div class="convert-info-row">
+                        <dt class="convert-info-label">{{ t('djvu.convertDialog.pages') }}</dt>
+                        <dd class="convert-info-value">{{ pageCountLabel }}</dd>
+                    </div>
+                    <div class="convert-info-row">
+                        <dt class="convert-info-label">{{ t('djvu.convertDialog.sourceResolution') }}</dt>
+                        <dd class="convert-info-value">{{ sourceResolutionLabel }}</dd>
+                    </div>
                 </dl>
 
                 <div class="convert-presets flex flex-col gap-2">
@@ -497,6 +503,10 @@ function handleConvert() {
     align-items: start;
     gap: var(--app-space-sm) var(--app-space-3xl);
     font-size: var(--app-text-size-body-sm);
+}
+
+.convert-info-row {
+    display: contents;
 }
 
 .convert-info-label {

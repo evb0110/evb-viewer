@@ -201,7 +201,13 @@ describe('DjvuConvertDialog', () => {
         const convert = Array.from(host.querySelectorAll('button')).find((button) => button.textContent?.trim() === 'common.convert')!;
         const option = host.querySelector('.convert-option')!;
         const leading = convert.querySelector('[aria-hidden="true"]')!;
-        expect(Array.from(metadata.children, (cell) => cell.tagName)).toEqual(['DT', 'DD', 'DT', 'DD', 'DT', 'DD']);
+        expect(
+            Array.from(metadata.querySelectorAll('.convert-info-row'), (row) => Array.from(row.children, (cell) => cell.tagName)),
+        ).toEqual([
+            ['DT', 'DD'],
+            ['DT', 'DD'],
+            ['DT', 'DD'],
+        ]);
         expect(Array.from(metadata.querySelectorAll('dd'), (value) => value.textContent)).toEqual([
             'book.djvu',
             'common.loading',
