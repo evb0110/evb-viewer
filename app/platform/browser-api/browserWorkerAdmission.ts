@@ -10,9 +10,8 @@ import {HOST_TIER_LOW_CPU_MAX} from '@contracts/hostResourceProfile';
 import type {IWasmLinearMemorySample} from '@contracts/wasmLinearMemory';
 
 /** Lanes admitted by resident bytes, including parked WebAssembly memory or compiled modules. */
-export type TBrowserWeightedWorkerCategory = 'qpdf' | 'pdf-image-combine' | 'djvu' | 'panel-prewarm';
-export type TBrowserHeavyWorkerCategory =
-    'ocr' | 'ocr-preprocess' | 'scan-cleanup' | 'search' | 'page-ops' | TBrowserWeightedWorkerCategory;
+export type TBrowserWeightedWorkerCategory = 'ocr' | 'qpdf' | 'pdf-image-combine' | 'djvu' | 'panel-prewarm';
+export type TBrowserHeavyWorkerCategory = 'ocr-preprocess' | 'scan-cleanup' | 'search' | 'page-ops' | TBrowserWeightedWorkerCategory;
 export type TBrowserHeavyWorkerPriority = 'interactive' | 'batch';
 
 export type TBrowserWorkerCategoryLimit = number | (() => number | undefined);
@@ -133,6 +132,7 @@ interface IWeightedLane {
     bytes: number;
     reclaim: (() => void) | undefined;
     pinnedBy: number;
+    quarantined?: true;
 }
 
 interface IWeightedDemand {
@@ -246,8 +246,9 @@ export class BrowserHeavyWorkerAdmission {
     private residentDelta(demand: IWeightedDemand, priority: TBrowserHeavyWorkerPriority, limit: number) {
         const estimate =
             priority === 'batch' ? Math.min(demand.estimateBytes, this.residentCeiling(priority, limit)) : demand.estimateBytes;
-        const carried = demand.resume?.state === 'parked' ? demand.resume.bytes : 0;
-        return {estimate, carried, delta: Math.max(0, estimate - carried)};
+        const resume = demand.resume?.state === 'parked' && !demand.resume.quarantined ? demand.resume : undefined;
+        const carried = resume?.bytes ?? 0;
+        return {estimate, resume, carried, delta: Math.max(0, estimate - carried)};
     }
 
     private hasReclaimableParkedLane(except?: IWeightedLane) {
@@ -374,7 +375,8 @@ export class BrowserHeavyWorkerAdmission {
             try {
                 reclaim();
             } catch {
-                // An owner that cannot end its lane keeps it charged.
+                // Missing exit proof keeps the charge, even if the client starts a replacement later.
+                lane.quarantined = true;
             }
             return true;
         }
@@ -481,8 +483,8 @@ export class BrowserHeavyWorkerAdmission {
      * parks or is released.
      */
     private grantLane(demand: IWeightedDemand, category: TBrowserWeightedWorkerCategory, priority: TBrowserHeavyWorkerPriority) {
-        const {estimate, carried} = this.residentDelta(demand, priority, this.currentLimit());
-        const lane = demand.resume?.state === 'parked' ? demand.resume : this.createWeightedLane(category);
+        const {estimate, resume, carried} = this.residentDelta(demand, priority, this.currentLimit());
+        const lane = resume ?? this.createWeightedLane(category);
         demand.grant = {lane, carried, reclaim: lane.reclaim};
         this.activeCount += 1;
         this.activeByCategory[category] += 1;
@@ -634,7 +636,7 @@ export class BrowserHeavyWorkerAdmission {
         if (resume === undefined || resume.category !== request.category || resume.state === 'active') {
             throw new TypeError('Only a parked or released lane of this admission and category can resume');
         }
-        return resume.state === 'parked' ? resume : undefined;
+        return resume.state === 'parked' && !resume.quarantined ? resume : undefined;
     }
 
     /**
@@ -783,6 +785,10 @@ export class BrowserWorkerLaneMemory {
         return this.lease?.state === 'active';
     }
 
+    public get residentBytes() {
+        return this.lease?.residentBytes ?? 0;
+    }
+
     /**
      * Admits the next operation, resuming the parked lane in place when it
      * still has one. Returns no promise when the lane fits now, so the caller
@@ -800,13 +806,20 @@ export class BrowserWorkerLaneMemory {
         };
         const immediate = admission.tryAcquireLane(laneRequest);
         if (immediate !== null) {
-            this.lease = immediate;
+            this.acceptLease(immediate);
             return undefined;
         }
         // A worker that ended while this waited released its parked lane, and the grant is then a fresh lane.
         return admission.acquireLane(laneRequest).then((lease) => {
-            this.lease = lease;
+            this.acceptLease(lease);
         });
+    }
+
+    private acceptLease(lease: IBrowserWeightedLaneLease) {
+        if (this.lease !== lease) {
+            this.lifetimePeakBytes = 0;
+        }
+        this.lease = lease;
     }
 
     /**
@@ -814,8 +827,12 @@ export class BrowserWorkerLaneMemory {
      * charge as the lane's least parked charge.
      */
     public observe(sample: Pick<IWasmLinearMemorySample, 'peakLinearBytes' | 'retainedLinearBytes'> | null) {
-        const bytes = sample === null ? (this.lease?.residentBytes ?? 0) : Math.max(sample.peakLinearBytes, sample.retainedLinearBytes);
-        this.lifetimePeakBytes = Math.max(this.lifetimePeakBytes, bytes);
+        this.observeResidentBytes(sample === null ? null : Math.max(sample.peakLinearBytes, sample.retainedLinearBytes));
+    }
+
+    /** Includes measured private memory outside WASM when a worker retains it. */
+    public observeResidentBytes(bytes: number | null) {
+        this.lifetimePeakBytes = Math.max(this.lifetimePeakBytes, bytes ?? this.residentBytes);
         this.lease?.report(this.lifetimePeakBytes);
     }
 

@@ -94,6 +94,30 @@ describe('tryPreprocessOcrImage', () => {
         await expect(tryPreprocessOcrImage('/raw.png', '/clean.png', mocks.log, new AbortController().signal)).rejects.toBe(failure);
     });
 
+    it('keeps the 30-second preprocessing deadline and the raw-render diagnostic on timeout', async ({onTestFinished}) => {
+        vi.useFakeTimers();
+        onTestFinished(() => {
+            vi.useRealTimers();
+        });
+        const {tryPreprocessOcrImage} = await import('@electron/features/ocr/pipeline/tryPreprocessOcrImage');
+        const onDiagnostic = vi.fn();
+        mocks.runScanCleanupEngineCall.mockImplementationOnce(
+            (_request, {timeoutMs}: {timeoutMs: number}) =>
+                new Promise((_resolve, reject) => setTimeout(() => reject(new Error('cleanup timed out')), timeoutMs)),
+        );
+        const pending = tryPreprocessOcrImage('/raw.png', '/clean.pnm', mocks.log, new AbortController().signal, onDiagnostic);
+        await vi.advanceTimersByTimeAsync(29_999);
+        expect(mocks.runScanCleanupEngineCall).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({timeoutMs: 30_000}));
+        expect(onDiagnostic).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        await expect(pending).resolves.toEqual({path: '/raw.png'});
+        expect(onDiagnostic).toHaveBeenCalledExactlyOnceWith({
+            code: 'OCR_PREPROCESSING_FAILED',
+            severity: 'warning',
+            message: 'OCR preprocessing failed; using raw page render',
+        });
+    });
+
     it('returns the inverse transform for same-size deskew output', async () => {
         const inverseTransform = {
             matrix: [
@@ -221,6 +245,10 @@ describe('tryPreprocessOcrImage', () => {
         controller.abort(abortError);
         const {tryPreprocessOcrImage} = await import('@electron/features/ocr/pipeline/tryPreprocessOcrImage');
 
-        await expect(tryPreprocessOcrImage('/tmp/raw.png', '/tmp/clean.pnm', mocks.log, controller.signal)).rejects.toBe(abortError);
+        const onDiagnostic = vi.fn();
+        await expect(tryPreprocessOcrImage('/tmp/raw.png', '/tmp/clean.pnm', mocks.log, controller.signal, onDiagnostic)).rejects.toBe(
+            abortError,
+        );
+        expect(onDiagnostic).not.toHaveBeenCalled();
     });
 });
