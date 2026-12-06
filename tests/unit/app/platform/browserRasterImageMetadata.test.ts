@@ -1,12 +1,7 @@
 import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {describe, expect, it, vi} from 'vitest';
-import {
-    classifyBrowserDirectWasmImage,
-    readBrowserJpegOrientationByRange,
-    readBrowserRasterImageMetadata,
-    readBrowserTiffFrameDpi,
-} from '@app/platform/browser-api/browserRasterImageMetadata';
+import {classifyBrowserDirectWasmImage, readBrowserRasterImageMetadata} from '@app/platform/browser-api/browserRasterImageMetadata';
 import {assertBrowserCombinedPdfOutputBytes} from '@app/platform/browser-api/createCombinedPdfFromPaths';
 import {probeBrowserImageFile, PDF_IMAGE_PLACEMENT_RESOURCE_LIMITS} from '@app/platform/browser-api/browserImageResourcePolicy';
 
@@ -96,7 +91,6 @@ describe('browserRasterImageMetadata', () => {
         const bytes = new Uint8Array([...jpeg.subarray(0, sofOffset), ...app1, ...jpeg.subarray(sofOffset)]);
 
         expect(readBrowserRasterImageMetadata(bytes, '.jpg')).toMatchObject({width: 800, height: 1200, orientation: 6});
-        expect(readBrowserJpegOrientationByRange(bytes.length, (at, length) => bytes.subarray(at, at + length))).toBe(6);
     });
 
     it('reads WebP extended canvas dimensions before decode', () => {
@@ -199,16 +193,6 @@ describe('browserRasterImageMetadata', () => {
         truncatedInfo.view.setInt32(18, 16, true);
         truncatedInfo.view.setInt32(22, 10, true);
         expect(readBrowserRasterImageMetadata(truncatedInfo.bytes, '.bmp')).toBeNull();
-    });
-
-    it('reads rational TIFF resolution values and centimeter units', () => {
-        expect(
-            readBrowserTiffFrameDpi({
-                t282: [300, 2],
-                t283: [[600, 4]],
-                t296: 3,
-            }),
-        ).toBe(381);
     });
 
     it('checks nonempty output', () => {

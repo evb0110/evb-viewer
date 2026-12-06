@@ -42,7 +42,14 @@ import {
 import {waitForBoundedOperation} from '@node-runtime/waitForBoundedOperation';
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
 import {readPdfPageSizeChunks, type IPdfPageSize as IPdfSourcePageSize} from '@evb/scan-cleanup/core/pdfPageSizes';
-import {resolvePdfRasterDimensions, resolvePopplerPageRenderPlan, type IPopplerPageRenderPlan} from '@pdf-core/popplerPageGeometry';
+import {
+    isFinitePositivePdfBox,
+    isPdfRasterWithinLimits,
+    planPdfRasterRequest,
+    resolvePdfRasterDimensions,
+    resolvePopplerPageRenderPlan,
+    type IPopplerPageRenderPlan,
+} from '@pdf-core/popplerPageGeometry';
 
 const logger = createLogger('documents-print');
 // Low-end Windows machines can report the PDF plugin as loaded before it has painted.
@@ -65,7 +72,6 @@ const PRINT_RASTER_MAX_PAGES = 100;
 const PRINT_RASTER_MAX_TOTAL_PIXELS = PDF_RASTER_LIMIT_PRESETS.printRasterFallback.maxJobTotalPixels;
 const PRINT_RASTER_RENDER_TIMEOUT_MS = 3 * 60 * 1000;
 const PRINT_RASTER_IMAGE_LOAD_TIMEOUT_MS = 30_000;
-const BOX_EQUALITY_EPSILON = 1e-4;
 const PDF_HEADER_SCAN_BYTES = 1024;
 const PDF_EOF_SCAN_BYTES = 1024 * 1024;
 const scheduledPrintTempCleanup = new Map<string, ReturnType<typeof setTimeout>>();
@@ -277,38 +283,6 @@ function escapeHtml(value: string) {
     return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
-function hasFinitePositiveBox(
-    x: number | undefined,
-    y: number | undefined,
-    width: number | undefined,
-    height: number | undefined,
-): boolean {
-    return (
-        typeof x === 'number' &&
-        typeof y === 'number' &&
-        typeof width === 'number' &&
-        typeof height === 'number' &&
-        Number.isFinite(x) &&
-        Number.isFinite(y) &&
-        Number.isFinite(width) &&
-        Number.isFinite(height) &&
-        width > 0 &&
-        height > 0
-    );
-}
-
-function isWithinPrintRasterLimits(widthPx: number, heightPx: number) {
-    const preset = PDF_RASTER_LIMIT_PRESETS.printRasterFallback;
-    const pixels = widthPx * heightPx;
-    return (
-        Number.isSafeInteger(pixels) &&
-        pixels > 0 &&
-        widthPx <= preset.maxDimensionPx &&
-        heightPx <= preset.maxDimensionPx &&
-        pixels <= preset.maxPixels
-    );
-}
-
 /**
  * Resolves how a desktop print raster fallback page runs on the isolated
  * hidden-renderer PDF.js raster host (`intent: 'print'`, `annotations: 'enable'`)
@@ -319,150 +293,14 @@ function isWithinPrintRasterLimits(widthPx: number, heightPx: number) {
  */
 export function planPrintPdfRasterPage(pageSize: IPdfSourcePageSize, dpi = PRINT_RASTER_DPI): TPrintPdfRasterPagePlan {
     const plan = resolvePopplerPageRenderPlan(pageSize, dpi);
-    if (typeof pageSize.userUnit !== 'number' || !Number.isFinite(pageSize.userUnit) || pageSize.userUnit <= 0) {
-        return {
-            kind: 'probe',
-            probeReason: 'unprovable-user-unit',
-            pageNumber: pageSize.pageNumber,
-            plan,
-        };
+    const request = planPdfRasterRequest(pageSize, dpi);
+    if (request.kind === 'probe') {
+        return {...request, pageNumber: pageSize.pageNumber, plan};
     }
-    if (
-        !hasFinitePositiveBox(pageSize.xPoints, pageSize.yPoints, pageSize.widthPoints, pageSize.heightPoints) ||
-        !Number.isFinite(pageSize.rotation)
-    ) {
-        return {
-            kind: 'probe',
-            probeReason: 'unprovable-box',
-            pageNumber: pageSize.pageNumber,
-            plan,
-        };
+    if (!isPdfRasterWithinLimits(request.widthPx, request.heightPx, PDF_RASTER_LIMIT_PRESETS.printRasterFallback)) {
+        return {kind: 'refuse', refusalReason: 'raster-too-large', pageNumber: pageSize.pageNumber, plan};
     }
-
-    const hasMediaBox = hasFinitePositiveBox(
-        pageSize.mediaXPoints,
-        pageSize.mediaYPoints,
-        pageSize.mediaWidthPoints,
-        pageSize.mediaHeightPoints,
-    );
-    const hasCropBox = hasFinitePositiveBox(
-        pageSize.cropXPoints,
-        pageSize.cropYPoints,
-        pageSize.cropWidthPoints,
-        pageSize.cropHeightPoints,
-    );
-
-    let effectiveBox: IPdfRasterBox;
-    if (pageSize.renderBox === 'mediabox') {
-        if (!hasMediaBox) {
-            return {
-                kind: 'probe',
-                probeReason: 'unprovable-box',
-                pageNumber: pageSize.pageNumber,
-                plan,
-            };
-        }
-        effectiveBox = {
-            xPoints: pageSize.mediaXPoints!,
-            yPoints: pageSize.mediaYPoints!,
-            widthPoints: pageSize.mediaWidthPoints!,
-            heightPoints: pageSize.mediaHeightPoints!,
-        };
-    } else if (hasMediaBox) {
-        const mx0 = pageSize.mediaXPoints!;
-        const my0 = pageSize.mediaYPoints!;
-        const mx1 = mx0 + pageSize.mediaWidthPoints!;
-        const my1 = my0 + pageSize.mediaHeightPoints!;
-        const cx0 = Math.max(mx0, pageSize.xPoints);
-        const cy0 = Math.max(my0, pageSize.yPoints);
-        const cx1 = Math.min(mx1, pageSize.xPoints + pageSize.widthPoints);
-        const cy1 = Math.min(my1, pageSize.yPoints + pageSize.heightPoints);
-        if (cx1 <= cx0 + BOX_EQUALITY_EPSILON || cy1 <= cy0 + BOX_EQUALITY_EPSILON) {
-            // Disjoint CropBox falls back to MediaBox in both page-ops and PDF.js.
-            effectiveBox = {
-                xPoints: mx0,
-                yPoints: my0,
-                widthPoints: pageSize.mediaWidthPoints!,
-                heightPoints: pageSize.mediaHeightPoints!,
-            };
-        } else {
-            effectiveBox = {
-                xPoints: cx0,
-                yPoints: cy0,
-                widthPoints: cx1 - cx0,
-                heightPoints: cy1 - cy0,
-            };
-        }
-    } else {
-        effectiveBox = {
-            xPoints: pageSize.xPoints,
-            yPoints: pageSize.yPoints,
-            widthPoints: pageSize.widthPoints,
-            heightPoints: pageSize.heightPoints,
-        };
-    }
-
-    // PDF.js clips page drawing to CropBox ∩ MediaBox; any request extending outside
-    // a valid intersecting CropBox renders through a job-scoped D20 `remove-crop` view.
-    let requiresRemoveCrop = false;
-    if (hasCropBox) {
-        let cropX0 = pageSize.cropXPoints!;
-        let cropY0 = pageSize.cropYPoints!;
-        let cropX1 = cropX0 + pageSize.cropWidthPoints!;
-        let cropY1 = cropY0 + pageSize.cropHeightPoints!;
-        let cropIntersectsMedia = true;
-        if (hasMediaBox) {
-            cropX0 = Math.max(cropX0, pageSize.mediaXPoints!);
-            cropY0 = Math.max(cropY0, pageSize.mediaYPoints!);
-            cropX1 = Math.min(cropX1, pageSize.mediaXPoints! + pageSize.mediaWidthPoints!);
-            cropY1 = Math.min(cropY1, pageSize.mediaYPoints! + pageSize.mediaHeightPoints!);
-            cropIntersectsMedia = cropX1 > cropX0 + BOX_EQUALITY_EPSILON && cropY1 > cropY0 + BOX_EQUALITY_EPSILON;
-        }
-        if (cropIntersectsMedia) {
-            const reqX0 = effectiveBox.xPoints;
-            const reqY0 = effectiveBox.yPoints;
-            const reqX1 = reqX0 + effectiveBox.widthPoints;
-            const reqY1 = reqY0 + effectiveBox.heightPoints;
-            if (
-                reqX0 < cropX0 - BOX_EQUALITY_EPSILON ||
-                reqY0 < cropY0 - BOX_EQUALITY_EPSILON ||
-                reqX1 > cropX1 + BOX_EQUALITY_EPSILON ||
-                reqY1 > cropY1 + BOX_EQUALITY_EPSILON
-            ) {
-                requiresRemoveCrop = true;
-            }
-        }
-    }
-
-    const hostDimensions = resolvePdfRasterDimensions(
-        {
-            widthPoints: effectiveBox.widthPoints,
-            heightPoints: effectiveBox.heightPoints,
-            rotation: plan.rotation,
-            userUnit: plan.userUnit,
-        },
-        dpi,
-    );
-    if (!isWithinPrintRasterLimits(hostDimensions.widthPx, hostDimensions.heightPx)) {
-        return {
-            kind: 'refuse',
-            refusalReason: 'raster-too-large',
-            pageNumber: pageSize.pageNumber,
-            plan,
-        };
-    }
-
-    return {
-        kind: 'render',
-        pageNumber: pageSize.pageNumber,
-        plan,
-        box: effectiveBox,
-        rotation: plan.rotation,
-        userUnit: plan.userUnit,
-        widthPx: hostDimensions.widthPx,
-        heightPx: hostDimensions.heightPx,
-        requiresRemoveCrop,
-    };
+    return {...request, pageNumber: pageSize.pageNumber, plan};
 }
 
 /**
@@ -583,7 +421,10 @@ function sumSafePrintTotalPixels(pages: ReadonlyArray<Pick<TResolvedPrintRenderP
     let totalPixels = 0;
     for (const page of pages) {
         const pagePixels = page.widthPx * page.heightPx;
-        if (!isWithinPrintRasterLimits(page.widthPx, page.heightPx) || totalPixels > PRINT_RASTER_MAX_TOTAL_PIXELS - pagePixels) {
+        if (
+            !isPdfRasterWithinLimits(page.widthPx, page.heightPx, PDF_RASTER_LIMIT_PRESETS.printRasterFallback) ||
+            totalPixels > PRINT_RASTER_MAX_TOTAL_PIXELS - pagePixels
+        ) {
             return null;
         }
         totalPixels += pagePixels;
@@ -711,7 +552,7 @@ async function runPrintRasterHostPass(input: {
                     const widthPoints = probed.view[2] - probed.view[0];
                     const heightPoints = probed.view[3] - probed.view[1];
                     if (
-                        !hasFinitePositiveBox(xPoints, yPoints, widthPoints, heightPoints) ||
+                        !isFinitePositivePdfBox(xPoints, yPoints, widthPoints, heightPoints) ||
                         !Number.isFinite(probed.userUnit) ||
                         probed.userUnit <= 0
                     ) {
@@ -732,7 +573,7 @@ async function runPrintRasterHostPass(input: {
                         },
                         PRINT_RASTER_DPI,
                     );
-                    if (!isWithinPrintRasterLimits(probedDims.widthPx, probedDims.heightPx)) {
+                    if (!isPdfRasterWithinLimits(probedDims.widthPx, probedDims.heightPx, PDF_RASTER_LIMIT_PRESETS.printRasterFallback)) {
                         logger.warn('Refusing print raster before handoff: probed page exceeds Print preset limits', {
                             pageNumber: planned.pageNumber,
                             widthPx: probedDims.widthPx,

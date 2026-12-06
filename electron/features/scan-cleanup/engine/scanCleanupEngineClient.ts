@@ -1,9 +1,10 @@
 import {existsSync} from 'node:fs';
-import {lstat, open, realpath, rename, rm, stat, type FileHandle} from 'node:fs/promises';
+import {lstat, open, realpath, rename, rm, stat} from 'node:fs/promises';
 import {basename, dirname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {Worker} from 'node:worker_threads';
 import {reportNativeWasmThreadFault} from '@contracts/nativeWasmThreadHost';
+import {readRasterImageMetadataByRangeAsync} from '@pdf-core/rasterImageMetadata';
 import {WORKER_BUNDLES_BY_ID, type TWorkerBundleId} from '@electron-worker-bundles/electronWorkerBundles.js';
 import {runWithAdmittedExecutionTimeout} from '@electron/native-tools/pdfImageCombineBudget';
 import {
@@ -55,9 +56,6 @@ export {getScanCleanupEngineIdentity};
 
 const logger = createLogger('scan-cleanup-engine-client');
 const moduleDir = dirname(fileURLToPath(import.meta.url));
-const NETPBM_HEADER_MAX_BYTES = 64 * 1024;
-const JPEG_HEADER_MAX_SCAN_BYTES = 2 * 1024 * 1024;
-const TIFF_MAX_IFD_ENTRIES = 4096;
 const LAYERED_FINAL_ROLES = new Set(['background', 'foreground-mask', 'foreground-alpha', 'picture-mask', 'tone-preservation-alpha']);
 const NON_RASTER_ATTACHMENT_ROLES = new Set<TScanCleanupEngineAttachmentRole>(['detail-base-metadata']);
 const PRIMARY_RASTER_ATTACHMENT_ROLES = new Set<TScanCleanupEngineAttachmentRole>(['input']);
@@ -199,332 +197,6 @@ function resolveScanCleanupWorkerBundlePath(bundleId: TWorkerBundleId): string |
     return candidates.find((candidate) => existsSync(candidate)) ?? null;
 }
 
-function isAsciiWhitespace(byte: number): boolean {
-    return byte === 0x20 || (byte >= 0x09 && byte <= 0x0d);
-}
-
-function parseNetpbmDimensions(header: Buffer, length: number): {width: number; height: number} | null {
-    if (length < 4 || header[0] !== 0x50) {
-        return null;
-    }
-    const magic = header[1];
-    if (magic !== 0x34 && magic !== 0x35 && magic !== 0x36) {
-        return null;
-    }
-    const afterMagic = header[2];
-    if (afterMagic === undefined || (!isAsciiWhitespace(afterMagic) && afterMagic !== 0x23)) {
-        return null;
-    }
-
-    let offset = 2;
-    const readToken = (allowCommentTerminator: boolean): number | null => {
-        while (offset < length) {
-            const b = header[offset]!;
-            if (b === 0x23) {
-                offset += 1;
-                while (offset < length) {
-                    const c = header[offset]!;
-                    offset += 1;
-                    if (c === 0x0a || c === 0x0d) {
-                        break;
-                    }
-                }
-                continue;
-            }
-            if (isAsciiWhitespace(b)) {
-                offset += 1;
-                continue;
-            }
-            break;
-        }
-        if (offset >= length) {
-            return null;
-        }
-        let value = 0;
-        let digits = 0;
-        while (offset < length) {
-            const b = header[offset]!;
-            if (b >= 0x30 && b <= 0x39) {
-                if (digits >= 9) {
-                    return null;
-                }
-                value = value * 10 + (b - 0x30);
-                digits += 1;
-                offset += 1;
-                continue;
-            }
-            if (isAsciiWhitespace(b)) {
-                offset += 1;
-                return digits > 0 ? value : null;
-            }
-            if (allowCommentTerminator && b === 0x23) {
-                return digits > 0 ? value : null;
-            }
-            return null;
-        }
-        return null;
-    };
-
-    const width = readToken(true);
-    const height = readToken(magic !== 0x34);
-    if (width === null || height === null || width <= 0 || height <= 0) {
-        return null;
-    }
-    if (magic !== 0x34) {
-        const maxValue = readToken(false);
-        if (maxValue === null || maxValue <= 0 || maxValue > 65_535) {
-            return null;
-        }
-    }
-    return {width, height};
-}
-
-function parsePngDimensions(header: Buffer, length: number): {width: number; height: number} | null {
-    if (
-        length < 24 ||
-        header[0] !== 0x89 ||
-        header[1] !== 0x50 ||
-        header[2] !== 0x4e ||
-        header[3] !== 0x47 ||
-        header[4] !== 0x0d ||
-        header[5] !== 0x0a ||
-        header[6] !== 0x1a ||
-        header[7] !== 0x0a ||
-        header.readUInt32BE(8) !== 13 ||
-        header.toString('ascii', 12, 16) !== 'IHDR'
-    ) {
-        return null;
-    }
-    const width = header.readUInt32BE(16);
-    const height = header.readUInt32BE(20);
-    if (width <= 0 || height <= 0) {
-        return null;
-    }
-    return {width, height};
-}
-
-function isJpegSofMarker(marker: number): boolean {
-    return (
-        (marker >= 0xc0 && marker <= 0xc3) ||
-        (marker >= 0xc5 && marker <= 0xc7) ||
-        (marker >= 0xc9 && marker <= 0xcb) ||
-        (marker >= 0xcd && marker <= 0xcf)
-    );
-}
-
-async function readExactRange(handle: FileHandle, position: number, length: number): Promise<Buffer | null> {
-    if (length <= 0 || position < 0 || !Number.isSafeInteger(position + length)) {
-        return null;
-    }
-    const buffer = Buffer.allocUnsafe(length);
-    let totalRead = 0;
-    while (totalRead < length) {
-        const {bytesRead} = await handle.read(buffer, totalRead, length - totalRead, position + totalRead);
-        if (bytesRead <= 0) {
-            return null;
-        }
-        totalRead += bytesRead;
-    }
-    return buffer;
-}
-
-async function parseJpegDimensions(handle: FileHandle, fileSize: number): Promise<{width: number; height: number} | null> {
-    const scanLimit = Math.min(fileSize, JPEG_HEADER_MAX_SCAN_BYTES);
-    let offset = 2;
-    const singleByte = Buffer.allocUnsafe(1);
-    const lenBuf = Buffer.allocUnsafe(2);
-    const sofBuf = Buffer.allocUnsafe(5);
-
-    while (offset < scanLimit) {
-        const {bytesRead: b1} = await handle.read(singleByte, 0, 1, offset);
-        if (b1 <= 0) {
-            return null;
-        }
-        offset += 1;
-        if (singleByte[0] !== 0xff) {
-            return null;
-        }
-        let marker = 0xff;
-        while (marker === 0xff && offset < scanLimit) {
-            const {bytesRead: b2} = await handle.read(singleByte, 0, 1, offset);
-            if (b2 <= 0) {
-                return null;
-            }
-            offset += 1;
-            marker = singleByte[0]!;
-        }
-        if (marker === 0xff || marker === 0xd9 || marker === 0xda) {
-            return null;
-        }
-        if (marker === 0x00 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) {
-            continue;
-        }
-        const {bytesRead: lb} = await handle.read(lenBuf, 0, 2, offset);
-        if (lb < 2) {
-            return null;
-        }
-        offset += 2;
-        const segmentLength = lenBuf.readUInt16BE(0);
-        if (segmentLength < 2) {
-            return null;
-        }
-        const payloadLength = segmentLength - 2;
-        if (isJpegSofMarker(marker)) {
-            if (payloadLength < 5) {
-                return null;
-            }
-            const {bytesRead: sb} = await handle.read(sofBuf, 0, 5, offset);
-            if (sb < 5) {
-                return null;
-            }
-            const height = sofBuf.readUInt16BE(1);
-            const width = sofBuf.readUInt16BE(3);
-            if (width <= 0 || height <= 0) {
-                return null;
-            }
-            return {width, height};
-        }
-        offset += payloadLength;
-    }
-    return null;
-}
-
-async function parseTiffDimensions(
-    handle: FileHandle,
-    header: Buffer,
-    length: number,
-    fileSize: number,
-): Promise<{width: number; height: number} | null> {
-    if (length < 8) {
-        return null;
-    }
-    const littleEndian = header[0] === 0x49 && header[1] === 0x49;
-    const bigEndian = header[0] === 0x4d && header[1] === 0x4d;
-    if (!littleEndian && !bigEndian) {
-        return null;
-    }
-    const readU16 = (buf: Buffer, pos: number) => (littleEndian ? buf.readUInt16LE(pos) : buf.readUInt16BE(pos));
-    const readU32 = (buf: Buffer, pos: number) => (littleEndian ? buf.readUInt32LE(pos) : buf.readUInt32BE(pos));
-    const readU64 = (buf: Buffer, pos: number) => (littleEndian ? buf.readBigUInt64LE(pos) : buf.readBigUInt64BE(pos));
-
-    const version = readU16(header, 2);
-    let width = 0;
-    let height = 0;
-
-    if (version === 42) {
-        const ifdOffset = readU32(header, 4);
-        if (ifdOffset < 8 || ifdOffset + 2 > fileSize) {
-            return null;
-        }
-        const countBuf = await readExactRange(handle, ifdOffset, 2);
-        if (!countBuf) {
-            return null;
-        }
-        const entryCount = readU16(countBuf, 0);
-        if (entryCount === 0 || entryCount > TIFF_MAX_IFD_ENTRIES) {
-            return null;
-        }
-        const entriesBuf = await readExactRange(handle, ifdOffset + 2, entryCount * 12);
-        if (!entriesBuf) {
-            return null;
-        }
-        for (let i = 0; i < entryCount; i += 1) {
-            const base = i * 12;
-            const tag = readU16(entriesBuf, base);
-            if (tag !== 256 && tag !== 257) {
-                continue;
-            }
-            const fieldType = readU16(entriesBuf, base + 2);
-            const count = readU32(entriesBuf, base + 4);
-            if (count !== 1) {
-                return null;
-            }
-            let value = 0;
-            if (fieldType === 1) {
-                value = entriesBuf[base + 8]!;
-            } else if (fieldType === 3) {
-                value = readU16(entriesBuf, base + 8);
-            } else if (fieldType === 4) {
-                value = readU32(entriesBuf, base + 8);
-            } else {
-                return null;
-            }
-            if (tag === 256) {
-                width = value;
-            } else {
-                height = value;
-            }
-            if (width > 0 && height > 0) {
-                return {width, height};
-            }
-        }
-        return null;
-    }
-
-    if (version === 43 && length >= 16) {
-        const offsetSize = readU16(header, 4);
-        const reserved = readU16(header, 6);
-        if (offsetSize !== 8 || reserved !== 0) {
-            return null;
-        }
-        const ifdOffsetBig = readU64(header, 8);
-        if (ifdOffsetBig < 16n || ifdOffsetBig > BigInt(fileSize)) {
-            return null;
-        }
-        const ifdOffset = Number(ifdOffsetBig);
-        const countBuf = await readExactRange(handle, ifdOffset, 8);
-        if (!countBuf) {
-            return null;
-        }
-        const entryCountBig = readU64(countBuf, 0);
-        if (entryCountBig === 0n || entryCountBig > BigInt(TIFF_MAX_IFD_ENTRIES)) {
-            return null;
-        }
-        const entryCount = Number(entryCountBig);
-        const entriesBuf = await readExactRange(handle, ifdOffset + 8, entryCount * 20);
-        if (!entriesBuf) {
-            return null;
-        }
-        for (let i = 0; i < entryCount; i += 1) {
-            const base = i * 20;
-            const tag = readU16(entriesBuf, base);
-            if (tag !== 256 && tag !== 257) {
-                continue;
-            }
-            const fieldType = readU16(entriesBuf, base + 2);
-            const count = readU64(entriesBuf, base + 4);
-            if (count !== 1n) {
-                return null;
-            }
-            let value = 0;
-            if (fieldType === 1) {
-                value = entriesBuf[base + 12]!;
-            } else if (fieldType === 3) {
-                value = readU16(entriesBuf, base + 12);
-            } else if (fieldType === 4) {
-                value = readU32(entriesBuf, base + 12);
-            } else if (fieldType === 16) {
-                const bigVal = readU64(entriesBuf, base + 12);
-                if (bigVal > BigInt(Number.MAX_SAFE_INTEGER)) {
-                    return null;
-                }
-                value = Number(bigVal);
-            } else {
-                return null;
-            }
-            if (tag === 256) {
-                width = value;
-            } else {
-                height = value;
-            }
-            if (width > 0 && height > 0) {
-                return {width, height};
-            }
-        }
-    }
-    return null;
-}
-
 function parseJbig2PdfDimensions(buf: Buffer, len: number): {width: number; height: number} | null {
     // Matches `native/jbig2-codec/src/segments.rs::decode`:
     // Segment 0 is Page Information (type 48, page 1, data length 19, 0 referred segments),
@@ -565,41 +237,19 @@ function parseJbig2PdfDimensions(buf: Buffer, len: number): {width: number; heig
 async function probeRasterAttachmentPixelCount(path: string, fileSize: number): Promise<number | null> {
     const handle = await open(path, 'r');
     try {
-        const probeSize = Math.min(Math.max(fileSize, 64), NETPBM_HEADER_MAX_BYTES);
-        const header = Buffer.allocUnsafe(probeSize);
-        let bytesRead = 0;
-        while (bytesRead < probeSize) {
-            const chunk = await handle.read(header, bytesRead, probeSize - bytesRead, bytesRead);
-            if (chunk.bytesRead <= 0) {
-                break;
-            }
-            bytesRead += chunk.bytesRead;
-        }
-        if (bytesRead < 2) {
-            return null;
-        }
-
-        let dimensions: {width: number; height: number} | null = null;
-        if (header[0] === 0x50 && (header[1] === 0x34 || header[1] === 0x35 || header[1] === 0x36)) {
-            dimensions = parseNetpbmDimensions(header, bytesRead);
-        } else if (header[0] === 0x89 && header[1] === 0x50) {
-            dimensions = parsePngDimensions(header, bytesRead);
-        } else if (header[0] === 0xff && header[1] === 0xd8) {
-            dimensions = await parseJpegDimensions(handle, fileSize);
-        } else if ((header[0] === 0x49 && header[1] === 0x49) || (header[0] === 0x4d && header[1] === 0x4d)) {
-            dimensions = await parseTiffDimensions(handle, header, bytesRead, fileSize);
-        } else {
-            dimensions = parseJbig2PdfDimensions(header, bytesRead);
-        }
-
+        const read = async (offset: number, length: number) => {
+            const bytes = Buffer.alloc(length);
+            const {bytesRead} = await handle.read(bytes, 0, length, offset);
+            return bytes.subarray(0, bytesRead);
+        };
+        const jbig2Header = await read(0, 64);
+        const dimensions =
+            (await readRasterImageMetadataByRangeAsync(fileSize, read)) ?? parseJbig2PdfDimensions(jbig2Header, jbig2Header.length);
         if (dimensions === null) {
             return null;
         }
         const pixelCount = dimensions.width * dimensions.height;
-        if (!Number.isSafeInteger(pixelCount) || pixelCount <= 0) {
-            return null;
-        }
-        return pixelCount;
+        return Number.isSafeInteger(pixelCount) && pixelCount > 0 ? pixelCount : null;
     } catch {
         return null;
     } finally {

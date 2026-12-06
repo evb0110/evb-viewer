@@ -46,6 +46,7 @@ import type {INativeWasmStandardExports} from '@contracts/admitNativeWasmTool';
 import {getCheckedWasmMemoryView} from '@contracts/getCheckedWasmMemoryView';
 import {NATIVE_ERROR_ENVELOPE_SCHEMA} from '@contracts/nativeErrors';
 import {PDF_COMBINE_MAX_OUTPUT_BYTES} from '@contracts/pdfCombineOutputPolicy';
+import {readRasterImageMetadataByRange} from '@pdf-core/rasterImageMetadata';
 import type {TPdfImageCombineProgress} from '@contracts/pdfImageCombineProgress';
 import {
     decodeHostBuildPdfResponse,
@@ -1840,115 +1841,6 @@ interface IInspectedSourceMeta {
     rawDecodedBytes: number;
 }
 
-function parseNetpbmHeaderFromBuffer(
-    buf: Uint8Array,
-    len: number,
-): {width: number; height: number; channels: number; rawBytes: number} | null {
-    if (len < 6 || buf[0] !== 0x50) {
-        return null;
-    }
-    const kind = buf[1];
-    if (kind !== 0x34 && kind !== 0x35 && kind !== 0x36) {
-        return null;
-    }
-    const isP4 = kind === 0x34;
-    const channels = kind === 0x36 ? 3 : 1;
-    let offset = 2;
-    const tokens: number[] = [];
-    const expectedTokens = isP4 ? 2 : 3;
-    while (offset < len && tokens.length < expectedTokens) {
-        while (offset < len) {
-            const b = buf[offset]!;
-            if (b === 0x20 || b === 0x09 || b === 0x0a || b === 0x0d) {
-                offset += 1;
-                continue;
-            }
-            if (b === 0x23) {
-                while (offset < len && buf[offset] !== 0x0a) {
-                    offset += 1;
-                }
-                continue;
-            }
-            break;
-        }
-        if (offset >= len) {
-            break;
-        }
-        let val = 0;
-        let digits = 0;
-        while (offset < len) {
-            const b = buf[offset]!;
-            if (b >= 0x30 && b <= 0x39) {
-                val = val * 10 + (b - 0x30);
-                digits += 1;
-                offset += 1;
-            } else {
-                break;
-            }
-        }
-        if (digits === 0) {
-            return null;
-        }
-        tokens.push(val);
-    }
-    if (tokens.length < expectedTokens) {
-        return null;
-    }
-    const width = tokens[0]!;
-    const height = tokens[1]!;
-    if (width <= 0 || height <= 0) {
-        return null;
-    }
-    const rawBytes = isP4 ? Math.ceil(width / 8) * height : width * height * channels;
-    return {width, height, channels, rawBytes};
-}
-
-function parseJpegSofDimensions(buf: Uint8Array, len: number): {width: number; height: number; channels: number} | null {
-    if (len < 4 || buf[0] !== 0xff || buf[1] !== 0xd8) {
-        return null;
-    }
-    let pos = 2;
-    while (pos + 3 < len) {
-        while (pos < len && buf[pos] !== 0xff) {
-            pos += 1;
-        }
-        while (pos < len && buf[pos] === 0xff) {
-            pos += 1;
-        }
-        if (pos >= len) {
-            break;
-        }
-        const marker = buf[pos]!;
-        pos += 1;
-        if (marker === 0xd8 || marker === 0xd9 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
-            continue;
-        }
-        if (pos + 2 > len) {
-            break;
-        }
-        const segmentLen = (buf[pos]! << 8) | buf[pos + 1]!;
-        if (segmentLen < 2) {
-            break;
-        }
-        const isSof =
-            (marker >= 0xc0 && marker <= 0xc3) ||
-            (marker >= 0xc5 && marker <= 0xc7) ||
-            (marker >= 0xc9 && marker <= 0xcb) ||
-            (marker >= 0xcd && marker <= 0xcf);
-        if (isSof && pos + 8 <= len) {
-            const height = (buf[pos + 3]! << 8) | buf[pos + 4]!;
-            const width = (buf[pos + 5]! << 8) | buf[pos + 6]!;
-            const channels = buf[pos + 7]!;
-            if (width > 0 && height > 0) {
-                return {width, height, channels: channels > 0 ? channels : 3};
-            }
-            return null;
-        }
-        pos += segmentLen;
-    }
-    return null;
-}
-
 function isTiffHeaderMagic(buf: Uint8Array, len: number): boolean {
     if (len < 4) {
         return false;
@@ -1978,74 +1870,25 @@ function inspectHostSourceMeta(filePath: string, fileName: string): IInspectedSo
             };
         }
         const fileSize = Math.max(0, st.size);
-        const probeLen = Math.min(4096, fileSize);
-        const header = Buffer.allocUnsafe(probeLen);
-        const bytesRead = probeLen > 0 ? readSync(fd, header, 0, probeLen, 0) : 0;
-
-        if (isTiffHeaderMagic(header, bytesRead) || extIsTiff) {
+        const descriptor = fd;
+        const read = (offset: number, length: number) => {
+            const bytes = Buffer.allocUnsafe(length);
+            return bytes.subarray(0, readSync(descriptor, bytes, 0, length, offset));
+        };
+        const header = read(0, Math.min(4, fileSize));
+        if (isTiffHeaderMagic(header, header.length) || extIsTiff) {
             return {fileSize, isTiff: true, format: 'tiff', width: 0, height: 0, channels: 0, rawDecodedBytes: fileSize};
         }
-        const netpbm = parseNetpbmHeaderFromBuffer(header, bytesRead);
-        if (netpbm) {
-            return {
-                fileSize,
-                isTiff: false,
-                format: 'netpbm',
-                width: netpbm.width,
-                height: netpbm.height,
-                channels: netpbm.channels,
-                rawDecodedBytes: netpbm.rawBytes,
-            };
+        const metadata = readRasterImageMetadataByRange(fileSize, read);
+        if (metadata?.format === 'netpbm' || metadata?.format === 'png' || metadata?.format === 'bmp' || metadata?.format === 'jpeg') {
+            const {format, width, height} = metadata;
+            const channels = format === 'bmp' ? 3 : (metadata.channels ?? 3);
+            const rawDecodedBytes =
+                format === 'netpbm' && metadata.bitsPerSample === 1 ? Math.ceil(width / 8) * height : width * height * channels;
+            return {fileSize, isTiff: false, format, width, height, channels, rawDecodedBytes};
         }
-        if (
-            bytesRead >= 26 &&
-            header[0] === 0x89 &&
-            header[1] === 0x50 &&
-            header[2] === 0x4e &&
-            header[3] === 0x47 &&
-            header[4] === 0x0d &&
-            header[5] === 0x0a &&
-            header[6] === 0x1a &&
-            header[7] === 0x0a
-        ) {
-            const width = header.readUInt32BE(16);
-            const height = header.readUInt32BE(20);
-            const colorType = header[25]!;
-            const channels = colorType === 0 ? 1 : colorType === 2 ? 3 : colorType === 4 ? 2 : colorType === 6 ? 4 : 3;
-            return {
-                fileSize,
-                isTiff: false,
-                format: 'png',
-                width,
-                height,
-                channels,
-                rawDecodedBytes: width * height * channels,
-            };
-        }
-        if (bytesRead >= 26 && header[0] === 0x42 && header[1] === 0x4d) {
-            const width = Math.abs(header.readInt32LE(18));
-            const height = Math.abs(header.readInt32LE(22));
-            return {
-                fileSize,
-                isTiff: false,
-                format: 'bmp',
-                width,
-                height,
-                channels: 3,
-                rawDecodedBytes: width * height * 3,
-            };
-        }
-        if (bytesRead >= 4 && header[0] === 0xff && header[1] === 0xd8) {
-            const sof = parseJpegSofDimensions(header, bytesRead);
-            return {
-                fileSize,
-                isTiff: false,
-                format: 'jpeg',
-                width: sof?.width ?? 0,
-                height: sof?.height ?? 0,
-                channels: sof?.channels ?? 3,
-                rawDecodedBytes: sof ? sof.width * sof.height * sof.channels : fileSize,
-            };
+        if (header[0] === 0xff && header[1] === 0xd8) {
+            return {fileSize, isTiff: false, format: 'jpeg', width: 0, height: 0, channels: 3, rawDecodedBytes: fileSize};
         }
         return {fileSize, isTiff: false, format: 'other', width: 0, height: 0, channels: 0, rawDecodedBytes: fileSize};
     } catch {

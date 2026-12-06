@@ -2,10 +2,13 @@ import {describe, expect, it} from 'vitest';
 import UTIF from 'utif';
 import {addJpegJfifDensity, readJpegJfifDensity} from '@pdf-core/addJpegJfifDensity';
 import {
+    isPdfRasterWithinLimits,
     normalizePdfPageRotation,
     normalizePdfUserUnit,
+    planPdfRasterRequest,
     resolvePdfPhysicalPageSize,
     resolvePdfRasterDimensions,
+    resolvePdfRasterRequest,
     resolvePopplerPageRenderPlan,
     type IPdfPageBoxGeometry,
 } from '@pdf-core/popplerPageGeometry';
@@ -248,6 +251,62 @@ describe('popplerPageGeometry', () => {
         );
         expect(plan.kind).toBe('cropbox');
         expect(plan.popplerDpi).toBe(300);
+    });
+
+    it('plans raster host requests for rotated CropBoxes with UserUnit and flags off-crop MediaBox renders', () => {
+        const media = {mediaXPoints: 0, mediaYPoints: 0, mediaWidthPoints: 300, mediaHeightPoints: 400};
+        const crop = {cropXPoints: 10, cropYPoints: 20, cropWidthPoints: 200, cropHeightPoints: 100};
+        const page: IPdfPageBoxGeometry = {xPoints: 10, yPoints: 20, widthPoints: 200, heightPoints: 100, userUnit: 2, ...media, ...crop};
+        for (const rotation of [90, 270]) {
+            expect(planPdfRasterRequest({...page, rotation}, 72)).toEqual({
+                kind: 'render',
+                box: {xPoints: 10, yPoints: 20, widthPoints: 200, heightPoints: 100},
+                requiresRemoveCrop: false,
+                rotation,
+                userUnit: 2,
+                widthPx: 200,
+                heightPx: 400,
+            });
+            expect(planPdfRasterRequest({...page, rotation, renderBox: 'mediabox'}, 72)).toMatchObject({
+                box: {xPoints: 0, yPoints: 0, widthPoints: 300, heightPoints: 400},
+                requiresRemoveCrop: true,
+                widthPx: 800,
+                heightPx: 600,
+            });
+        }
+
+        // A CropBox spilling past MediaBox is clamped; a disjoint one falls back to MediaBox.
+        const spilling = {...page, xPoints: -50, yPoints: 350, widthPoints: 200, heightPoints: 200, rotation: 180, userUnit: 1};
+        expect(
+            resolvePdfRasterRequest({...spilling, cropXPoints: -50, cropYPoints: 350, cropWidthPoints: 200, cropHeightPoints: 200}),
+        ).toEqual({
+            box: {xPoints: 0, yPoints: 350, widthPoints: 150, heightPoints: 50},
+            requiresRemoveCrop: false,
+        });
+        expect(resolvePdfRasterRequest({...page, xPoints: 500, cropXPoints: 500})).toEqual({
+            box: {xPoints: 0, yPoints: 0, widthPoints: 300, heightPoints: 400},
+            requiresRemoveCrop: false,
+        });
+
+        // Unprovable UserUnit or boxes go to a bounded geometry probe.
+        const bare: IPdfPageBoxGeometry = {xPoints: 0, yPoints: 0, widthPoints: 612, heightPoints: 792, rotation: 0};
+        expect(planPdfRasterRequest(bare, 72)).toEqual({kind: 'probe', probeReason: 'unprovable-user-unit'});
+        expect(planPdfRasterRequest({...bare, userUnit: 1, renderBox: 'mediabox'}, 72)).toEqual({
+            kind: 'probe',
+            probeReason: 'unprovable-box',
+        });
+        expect(planPdfRasterRequest({...bare, userUnit: 1, rotation: Number.NaN}, 72)).toEqual({
+            kind: 'probe',
+            probeReason: 'unprovable-box',
+        });
+        expect(planPdfRasterRequest({...bare, userUnit: 1}, 150)).toMatchObject({kind: 'render', widthPx: 1275, heightPx: 1650});
+
+        const limits = {maxPixels: 100, maxDimensionPx: 20};
+        expect([
+            isPdfRasterWithinLimits(10, 10, limits),
+            isPdfRasterWithinLimits(21, 1, limits),
+            isPdfRasterWithinLimits(11, 10, limits),
+        ]).toEqual([true, false, false]);
     });
 
     it('rewrites and reads back JPEG JFIF and little/big-endian TIFF resolution tags accurately', () => {

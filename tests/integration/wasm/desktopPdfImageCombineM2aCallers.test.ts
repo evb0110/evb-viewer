@@ -3,9 +3,9 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import UTIF from 'utif';
 import {afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi} from 'vitest';
-import {readTiffFrameDpi} from '@electron/image/imageDpi';
 import {initializeHostResourceProfile} from '@electron/resources/hostResourceProfile';
 import {runPdfImageCombineHostTiffInWorker} from '@node-runtime/pdfImageCombineHostWasmRunner';
+import {readTiffResolutionDpi} from '@pdf-core/tiffEncoding';
 import {loadStagedWasmFixture} from '../stagedWasmFixture';
 
 function createPpmBytes(width: number, height: number, r: number, g: number, b: number): Uint8Array {
@@ -95,7 +95,7 @@ describe('W04-M2a migrated desktop callers run on host-I/O Wasm with native CLI 
         expect(hostIfds.map((ifd) => readIfdValues(ifd, 't259'))).toEqual([[8], [8], [8]]);
         expect(hostIfds.map((ifd) => readIfdValues(ifd, 't277'))).toEqual([[4], [3], [1]]);
         expect(hostIfds.map((ifd) => readIfdValues(ifd, 't338'))).toEqual([[2], undefined, undefined]);
-        expect(readTiffFrameDpi(hostIfds[0] as unknown as Parameters<typeof readTiffFrameDpi>[0])).toBe(300);
+        expect(readTiffResolutionDpi(hostBytes)).toEqual({xDpi: 300, yDpi: 300});
         UTIF.decodeImage(hostBytes, hostIfds[0]!);
         expect(Array.from(UTIF.toRGBA8(hostIfds[0]!).slice(0, 4))).toEqual([255, 0, 128, 128]);
     });

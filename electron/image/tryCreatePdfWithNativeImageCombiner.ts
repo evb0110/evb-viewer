@@ -16,7 +16,7 @@ import {getErrorMessage} from '@electron/utils/error';
 import {createLogger} from '@electron/utils/createLogger';
 import {abortErrorFromSignal, isAbortError} from '@electron/utils/abort';
 import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
-import {readJpegExifOrientation} from '@electron/image/imageDpi';
+import {exifOrientationRotationDegrees, readRasterImageMetadataByRangeAsync} from '@pdf-core/rasterImageMetadata';
 import {includesAsciiToken} from '@electron/utils/includesAsciiToken';
 import {
     createPdfCombineOutputTooLargeError,
@@ -61,7 +61,6 @@ const SUPPORTED_NATIVE_NETPBM_EXTENSIONS = new Set(['.pgm', '.ppm']);
 const NATIVE_PDF_IMAGE_COMBINE_TIMEOUT_MS = 5 * 60 * 1000;
 const PDF_HEADER_SCAN_BYTES = 1024;
 const PDF_EOF_SCAN_BYTES = 1024 * 1024;
-const JPEG_ORIENTATION_SCAN_MAX_BYTES = 4 * 1024 * 1024;
 const FILE_BACKED_NATIVE_PDF_IMAGE_COMBINE_MAX_OUTPUT_BYTES = Number.MAX_SAFE_INTEGER;
 const NATIVE_PDF_IMAGE_COMBINE_MAX_OUTPUT_BYTES = PDF_COMBINE_MAX_OUTPUT_BYTES;
 
@@ -82,27 +81,6 @@ function canUseHostImageCombine(inputPaths: string[], supportedExtensions: Set<s
 
 export function isNativePdfImageCombineBitmapPath(inputPath: string) {
     return SUPPORTED_NATIVE_BITMAP_EXTENSIONS.has(extname(inputPath).toLowerCase());
-}
-
-function exifOrientationToPdfTransform(orientation: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8) {
-    switch (orientation) {
-        case 1:
-            return 0;
-        case 2:
-            return 360;
-        case 3:
-            return 180;
-        case 4:
-            return 540;
-        case 5:
-            return 450;
-        case 6:
-            return 90;
-        case 7:
-            return 630;
-        case 8:
-            return 270;
-    }
 }
 
 async function isStructurallyPlausiblePdfFile(outputPath: string) {
@@ -257,91 +235,42 @@ export async function tryWritePdfWithNativeImageCombiner(
     if (!canUseHostImageCombine(inputPaths, SUPPORTED_NATIVE_BITMAP_EXTENSIONS)) {
         return false;
     }
-    const rotationDegrees = await readInputRotationDegrees(inputPaths, options?.signal);
-    if (rotationDegrees === null) {
-        return false;
-    }
     return writePdfWithHostWasmCombiner(inputPaths, outputPath, {
         ...options,
-        rotationDegrees,
+        rotationDegrees: await readInputRotationDegrees(inputPaths, options?.signal),
     });
 }
 
-function hasCompleteJpegMetadataPrefix(bytes: Uint8Array) {
-    if (bytes.byteLength < 2 || bytes[0] !== 0xff || bytes[1] !== 0xd8) {
-        return true;
-    }
-    let offset = 2;
-    while (offset < bytes.byteLength) {
-        while (offset < bytes.byteLength && bytes[offset] === 0xff) {
-            offset += 1;
-        }
-        if (offset >= bytes.byteLength) {
-            return false;
-        }
-        const marker = bytes[offset]!;
-        offset += 1;
-        if (marker === 0xda || marker === 0xd9) {
-            return true;
-        }
-        if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
-            continue;
-        }
-        if (offset + 2 > bytes.byteLength) {
-            return false;
-        }
-        const segmentLength = (bytes[offset]! << 8) | bytes[offset + 1]!;
-        if (segmentLength < 2 || offset + segmentLength > bytes.byteLength) {
-            return false;
-        }
-        offset += segmentLength;
-    }
-    return false;
-}
-
-async function readBoundedJpegMetadata(inputPath: string, signal?: AbortSignal) {
+/** A JPEG's EXIF orientation, read segment by segment so metadata of any length is found; reads stop at the first scan. */
+async function readJpegRotationDegrees(inputPath: string, signal?: AbortSignal) {
     const handle = await open(inputPath, 'r');
     try {
         const fileStat = await handle.stat();
         if (!fileStat.isFile()) {
             throw new Error(`Input path is not a regular file: ${inputPath}`);
         }
-        const byteLength = Math.min(fileStat.size, JPEG_ORIENTATION_SCAN_MAX_BYTES);
-        const bytes = Buffer.alloc(byteLength);
-        let bytesRead = 0;
-        while (bytesRead < byteLength) {
+        const metadata = await readRasterImageMetadataByRangeAsync(fileStat.size, async (offset, length) => {
             if (signal?.aborted) {
                 throw abortErrorFromSignal(signal);
             }
-            const result = await handle.read(bytes, bytesRead, byteLength - bytesRead, bytesRead);
-            if (result.bytesRead <= 0) {
-                break;
-            }
-            bytesRead += result.bytesRead;
-        }
-        return bytes.subarray(0, bytesRead);
+            const bytes = Buffer.alloc(length);
+            const {bytesRead} = await handle.read(bytes, 0, length, offset);
+            return bytes.subarray(0, bytesRead);
+        });
+        return exifOrientationRotationDegrees(metadata?.orientation ?? 1);
     } finally {
         await handle.close();
     }
 }
 
-async function readInputRotationDegrees(inputPaths: string[], signal?: AbortSignal): Promise<number[] | null> {
+async function readInputRotationDegrees(inputPaths: string[], signal?: AbortSignal): Promise<number[]> {
     const rotations: number[] = [];
     for (const inputPath of inputPaths) {
         if (signal?.aborted) {
             throw abortErrorFromSignal(signal);
         }
         const extension = extname(inputPath).toLowerCase();
-        if (extension !== '.jpg' && extension !== '.jpeg') {
-            rotations.push(0);
-            continue;
-        }
-        const metadata = await readBoundedJpegMetadata(inputPath, signal);
-        if (!hasCompleteJpegMetadataPrefix(metadata)) {
-            return null;
-        }
-        const orientation = readJpegExifOrientation(metadata);
-        rotations.push(exifOrientationToPdfTransform(orientation));
+        rotations.push(extension === '.jpg' || extension === '.jpeg' ? await readJpegRotationDegrees(inputPath, signal) : 0);
     }
     return rotations;
 }
