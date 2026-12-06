@@ -1,5 +1,5 @@
 import {createServer} from 'node:http';
-import {chmod, mkdtemp, rm, writeFile} from 'node:fs/promises';
+import {chmod, mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
@@ -9,6 +9,7 @@ import {
     PiAssistantSession,
     PiRpcClient,
     probePiAssistant,
+    resolvePiMcpExtensionPath,
     resolvePiModelPair,
     sanitizePiChildEnv,
     type IPiToolActivity,
@@ -90,6 +91,22 @@ describe('piInstanceRuntime', () => {
         expect(cleaned.EVB_PI_VERIFY_NONCE).toBe('fresh-nonce');
         expect(cleaned.OPENAI_API_KEY).toBe('keep-me');
         expect(cleaned.NO_COLOR).toBe('1');
+    });
+
+    it('points external Pi at app.asar.unpacked and fails fast when the packaged extension is missing', async () => {
+        const appAsar = join(tempDir, 'Resources', 'app.asar');
+        const unpackedExtension = join(`${appAsar}.unpacked`, 'scripts', 'evb-pi-mcp-extension.mjs');
+
+        // Pi runs outside Electron, so a path inside the archive would be unreadable to it.
+        expect(() => resolvePiMcpExtensionPath(appAsar)).toThrow(/missing from app\.asar\.unpacked/u);
+
+        await mkdir(join(`${appAsar}.unpacked`, 'scripts'), {recursive: true});
+        await writeFile(unpackedExtension, 'export default {};\n', 'utf8');
+        expect(resolvePiMcpExtensionPath(appAsar)).toBe(unpackedExtension);
+
+        // A dev checkout (or a folder merely named like an archive) keeps its own path.
+        const checkout = join(tempDir, 'my-app.asar-checkout');
+        expect(resolvePiMcpExtensionPath(checkout)).toBe(join(checkout, 'scripts', 'evb-pi-mcp-extension.mjs'));
     });
 
     it('splits Pi provider/model slugs on the first slash while keeping nested model IDs intact', () => {

@@ -1,11 +1,14 @@
 import type {Page} from 'puppeteer-core';
 import {parseDocumentRef, type TDocumentRef} from '@contracts/documentRef';
 import type {IPageOpsMetadataSnapshot} from '@contracts/electronApiPageOps';
-import type {IOcrCompleteResult} from '@contracts/electronApiOcr';
+import type {IOcrCompleteResult, IOcrSearchablePdfOptions} from '@contracts/electronApiOcr';
 import type {IE2EWindow} from '@tests/e2e/electron/helpers/e2EWindow';
 import {evaluateInPage} from '@tests/e2e/electron/helpers/pageRuntime';
 import {readWorkspaceStateValues} from '@tests/e2e/electron/helpers/workspaceExpose';
 import {extractTextWithPdfjs} from '@electron/features/search/pdfjsPageTexts';
+
+/** The OCR request options a test passes into the page; a mapped type so it stays serializable. */
+type TOcrRequestOptions = Pick<IOcrSearchablePdfOptions, 'renderDpi' | 'supersessionPolicy' | 'replaceAllAcknowledged'>;
 
 function normalizeSemanticText(value: string) {
     return value.replace(/\s+/gu, ' ').trim().toLocaleLowerCase();
@@ -83,10 +86,11 @@ export async function runOcrSearchablePdf(
     requestId: string,
     expectedText: string,
     languages = ['eng'],
+    request: {pageNumbers?: readonly number[]; options?: TOcrRequestOptions} = {},
 ): Promise<IOcrSearchablePdfResult> {
     const result = await evaluateInPage(
         page,
-        async ({sourcePath, id, recognitionLanguages}) => {
+        async ({sourcePath, id, recognitionLanguages, pageNumbers, renderDpiOrOptions}) => {
             const api = (
                 window as typeof globalThis &
                     IE2EWindow & {
@@ -101,7 +105,7 @@ export async function runOcrSearchablePdf(
                                         languages: string[];
                                     }>,
                                     requestId: string,
-                                    renderDpi?: number,
+                                    renderDpiOrOptions?: number | TOcrRequestOptions,
                                 ) => Promise<{
                                     started: boolean;
                                     error?: string;
@@ -143,14 +147,12 @@ export async function runOcrSearchablePdf(
 
                 const startResult = await ocr.createSearchablePdf(
                     sourcePath,
-                    [
-                        {
-                            pageNumber: 1,
-                            languages: recognitionLanguages,
-                        },
-                    ],
+                    pageNumbers.map((pageNumber) => ({
+                        pageNumber,
+                        languages: recognitionLanguages,
+                    })),
                     id,
-                    150,
+                    renderDpiOrOptions,
                 );
 
                 if (!startResult.started) {
@@ -187,6 +189,8 @@ export async function runOcrSearchablePdf(
             sourcePath: sourcePdfPath,
             id: requestId,
             recognitionLanguages: languages,
+            pageNumbers: [...(request.pageNumbers ?? [1])],
+            renderDpiOrOptions: request.options ?? 150,
         },
     );
 

@@ -49,6 +49,12 @@ async function run() {
         throw new Error('Invalid PDF text worker payload');
     }
     const port = parentPort;
+    // The main process resolves the PDF.js snapshot once and passes it here, so
+    // this bundle never guesses an asset location from cwd or its own path.
+    const pdfjsAssetRoot = workerData.pdfjsAssetRoot;
+    if (typeof pdfjsAssetRoot !== 'string' || pdfjsAssetRoot.length === 0) {
+        throw new Error('PDF text worker payload has no pdfjsAssetRoot');
+    }
     try {
         if (workerData.op === 'probe-ocr-batch') {
             const firstPage = positiveInteger(workerData.firstPage);
@@ -59,6 +65,7 @@ async function run() {
             }
             const data = await probePdfjsOcrPageBatchInWorker({
                 pdfPath: workerData.pdfPath,
+                pdfjsAssetRoot,
                 firstPage,
                 lastPage,
                 maxOutputBytes,
@@ -95,6 +102,7 @@ async function run() {
                 ...(pageNumbers === undefined ? {} : {pageNumbers}),
                 maxPageBytes,
                 maxBatchBytes,
+                pdfjsAssetRoot,
             },
         );
         port.postMessage({

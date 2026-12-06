@@ -583,6 +583,12 @@ export const NON_EMBEDDED_CJK_SEARCH_FIXTURE_QUERY = '中文检索';
 export async function createNonEmbeddedCjkSearchFixturePdf(filename: string) {
     ensureFixtureDir();
     const filePath = join(getFixtureDir(), filename);
+    writeFileSync(filePath, await buildNonEmbeddedCjkSearchFixtureBytes());
+    return filePath;
+}
+
+/** Bytes of the {@link createNonEmbeddedCjkSearchFixturePdf} document, for callers that own their output path. */
+export async function buildNonEmbeddedCjkSearchFixtureBytes() {
     const doc = await PDFDocument.create();
     const latinFont = await doc.embedFont(StandardFonts.Helvetica);
     doc.addPage([612, 792]).drawText('Latin page before the CJK page', {
@@ -638,8 +644,7 @@ export async function createNonEmbeddedCjkSearchFixturePdf(filename: string) {
         ),
         endText(),
     );
-    writeFileSync(filePath, await doc.save());
-    return filePath;
+    return doc.save();
 }
 
 /**

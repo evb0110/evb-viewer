@@ -1,8 +1,6 @@
 import {createHash, randomUUID} from 'node:crypto';
-import {readFileSync} from 'node:fs';
 import {mkdir, readdir, readFile, rename, rm, stat, utimes, writeFile} from 'node:fs/promises';
-import {dirname, join} from 'node:path';
-import {fileURLToPath} from 'node:url';
+import {join} from 'node:path';
 import {uniqBy} from 'es-toolkit/array';
 import * as v from 'valibot';
 import {BROWSER_OCR_ENGINE_REVISION} from '@contracts/browserOcrEngine';
@@ -29,8 +27,7 @@ import {
 } from '@ocr-core/multilingualFusion';
 import {EARLY_PRINT_REREAD_LANGUAGES, isSingleFraLanguage, type IOcrRecognizedPage} from '@ocr-core/recognizeOcrPages';
 import {createTesseractPassPlan, resolveTesseractRecipe} from '@ocr-core/tesseractRecipe';
-import {config} from '@electron/config';
-import {resolvePdfjsSnapshotFile, resolvePdfjsSnapshotInDir} from '@electron/pdf/pdfjsAssets';
+import {getBundledPdfjsSnapshot} from '@electron/pdf/pdfjsAssets';
 import {OCR_RASTER_PAINT_OPTIONS, OCR_RASTER_POLICY_VERSION} from '@electron/features/ocr/pipeline/popplerStage';
 import {getScanCleanupEngineIdentitySync, type IScanCleanupEngineIdentity} from '@electron/features/scan-cleanup/public/scanCleanupEngine';
 import {getNativeToolBuildIdentity} from '@electron/native-tools/runNativeToolCommand';
@@ -174,47 +171,6 @@ export interface IOcrRasterRecipeIdentity {
     pdfjsAssetDigest: string | null;
 }
 
-interface IBundledPdfjsAssetIdentity {
-    pdfjsVersion: string | null;
-    pdfjsAssetDigest: string | null;
-}
-
-let cachedPdfjsAssetIdentity: IBundledPdfjsAssetIdentity | null = null;
-
-function readBundledPdfjsAssetIdentity(): IBundledPdfjsAssetIdentity {
-    if (cachedPdfjsAssetIdentity !== null) {
-        return cachedPdfjsAssetIdentity;
-    }
-    const moduleDir = dirname(fileURLToPath(import.meta.url));
-    const candidates = [
-        join(config.renderer.staticRoot, 'pdf'),
-        join(moduleDir, '..', '..', 'public', 'pdf'),
-        join(moduleDir, '..', '..', '..', '..', 'public', 'pdf'),
-        join(process.cwd(), 'public', 'pdf'),
-    ];
-    for (const candidate of candidates) {
-        try {
-            const snapshot = resolvePdfjsSnapshotInDir(candidate);
-            const versionPath = resolvePdfjsSnapshotFile(snapshot, '.pdfjs-version');
-            const version = versionPath !== null ? readFileSync(versionPath, 'utf8').trim() || null : null;
-            if (snapshot.snapshotId !== null || version !== null) {
-                cachedPdfjsAssetIdentity = {
-                    pdfjsVersion: version,
-                    pdfjsAssetDigest: snapshot.snapshotId,
-                };
-                return cachedPdfjsAssetIdentity;
-            }
-        } catch {
-            // Try the next candidate directory.
-        }
-    }
-    cachedPdfjsAssetIdentity = {
-        pdfjsVersion: null,
-        pdfjsAssetDigest: null,
-    };
-    return cachedPdfjsAssetIdentity;
-}
-
 /**
  * Resolves the pinned PDF.js/worker asset digest, paint options, and raster
  * policy version included in OCR checkpoint recipes so checkpoints from
@@ -222,7 +178,7 @@ function readBundledPdfjsAssetIdentity(): IBundledPdfjsAssetIdentity {
  * across one another.
  */
 export function resolveOcrRasterRecipeIdentity(): IOcrRasterRecipeIdentity {
-    const pdfjs = readBundledPdfjsAssetIdentity();
+    const pdfjs = getBundledPdfjsSnapshot();
     return {
         backend: 'pdf-raster-host',
         policyVersion: OCR_RASTER_POLICY_VERSION,
@@ -231,8 +187,8 @@ export function resolveOcrRasterRecipeIdentity(): IOcrRasterRecipeIdentity {
             annotations: OCR_RASTER_PAINT_OPTIONS.annotations,
             channels: OCR_RASTER_PAINT_OPTIONS.channels,
         },
-        pdfjsVersion: pdfjs.pdfjsVersion,
-        pdfjsAssetDigest: pdfjs.pdfjsAssetDigest,
+        pdfjsVersion: pdfjs.version,
+        pdfjsAssetDigest: pdfjs.snapshotId,
     };
 }
 

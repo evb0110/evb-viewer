@@ -45,7 +45,7 @@ import {
 } from '@contracts/pdfRasterJob';
 import {computePnmByteLength, parsePnmHeader, type IPnmHeaderInfo} from '@ocr-core/ppmRaster';
 import {normalizePdfPageRotation, resolvePdfRasterDimensions} from '@pdf-core/popplerPageGeometry';
-import {config} from '@electron/config';
+import {getBundledPdfjsSnapshot} from '@electron/pdf/pdfjsAssets';
 import {PdfDerivedViewError, type IPdfDerivedView} from '@electron/pdf/pdfDerivedView';
 import {
     getActiveJobBrokerLease,
@@ -1110,22 +1110,11 @@ function resolveDefaultRasterAssetsDir() {
 }
 
 function resolveDefaultPdfjsAssetsDir() {
-    const moduleDir = dirname(fileURLToPath(import.meta.url));
-    const candidates = [
-        join(config.renderer.staticRoot, 'pdf'),
-        join(moduleDir, '..', '..', 'public', 'pdf'),
-        join(process.cwd(), 'public', 'pdf'),
-    ];
-    for (const candidate of candidates) {
-        if (existsSync(join(candidate, 'assets.json'))) {
-            return candidate;
-        }
+    try {
+        return getBundledPdfjsSnapshot().baseDir;
+    } catch (error) {
+        throw new PdfRasterHostError('handshake', 'INVALID_STATE', `PDF.js runtime assets are unavailable: ${getErrorMessage(error)}`);
     }
-    throw new PdfRasterHostError(
-        'handshake',
-        'INVALID_STATE',
-        `PDF.js runtime assets directory not found (checked: ${candidates.join(', ')})`,
-    );
 }
 
 interface IStaticPathOps {

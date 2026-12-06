@@ -1,7 +1,7 @@
 import {spawn, type ChildProcessWithoutNullStreams} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {existsSync} from 'node:fs';
-import {join} from 'node:path';
+import {basename, join} from 'node:path';
 import electron from 'electron';
 import type {IAgentAssistantImageAttachment, IAgentAssistantModelOption, IAgentAssistantTokenUsage} from '@contracts/agent';
 import {isRecord} from '@contracts/runtimeGuards';
@@ -136,24 +136,20 @@ export function isPiNoModelsError(message: string) {
 }
 
 /**
- * Resolves EVB's unpacked Pi MCP extension path for both dev and packaged app.asar builds.
- * External Pi CLI runs outside Electron, so packaged builds must point at app.asar.unpacked.
+ * Resolves EVB's Pi MCP extension path for dev checkouts and packaged builds.
+ * External Pi CLI runs outside Electron and cannot read inside app.asar, so a
+ * packaged build must find the file in app.asar.unpacked or fail here, before
+ * Pi starts with an extension path it cannot open.
  */
-export function resolvePiMcpExtensionPath(appPath?: string): string {
-    let basePath = appPath;
-    if (!basePath) {
-        try {
-            basePath = electron.app.getAppPath();
-        } catch {
-            basePath = process.cwd();
-        }
+export function resolvePiMcpExtensionPath(appPath: string = electron.app.getAppPath()): string {
+    if (basename(appPath) !== 'app.asar') {
+        return join(appPath, PI_EXTENSION_RELATIVE_PATH);
     }
-    const unpackedBase = basePath.replace(/app\.asar$/u, 'app.asar.unpacked');
-    const unpackedCandidate = join(unpackedBase, PI_EXTENSION_RELATIVE_PATH);
-    if (unpackedBase !== basePath && existsSync(unpackedCandidate)) {
-        return unpackedCandidate;
+    const unpackedPath = join(`${appPath}.unpacked`, PI_EXTENSION_RELATIVE_PATH);
+    if (!existsSync(unpackedPath)) {
+        throw new Error(`EVB Pi MCP extension is missing from app.asar.unpacked: ${unpackedPath}`);
     }
-    return join(basePath, PI_EXTENSION_RELATIVE_PATH);
+    return unpackedPath;
 }
 
 /** Adapted from T3 Code packages/provider-pi/src/server/modelCapabilities.ts (1feecb3713), MIT. */

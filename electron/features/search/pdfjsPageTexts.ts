@@ -1,9 +1,7 @@
 // The legacy build evaluates `new DOMMatrix()` for canvas code that text
 // extraction never runs, so the stub must load before PDF.js.
 import '@electron/features/search/domPolyfill';
-import {existsSync} from 'fs';
 import {open, type FileHandle} from 'node:fs/promises';
-import {join, sep} from 'path';
 import {getDocument, PDFDataRangeTransport, VerbosityLevel} from 'pdfjs-dist/legacy/build/pdf.mjs';
 // PDF.js in Node runs its worker code in the calling thread. Handing it the
 // bundled module keeps it from importing a separate pdf.worker.mjs file.
@@ -14,7 +12,7 @@ import {getUnprovenNativeTerminationDetail} from '@contracts/nativeErrors';
 import type {TPdfOcrNormalizedBox} from '@contracts/pdfOcrTextVisibility';
 import {abortErrorFromSignal, isAbortError} from '@electron/utils/abort';
 import {getErrorMessage} from '@electron/utils/error';
-import {findPdfjsAssetRoot, getDefaultPdfjsBaseDirCandidates} from '@electron/pdf/pdfjsAssets';
+import {readCheckoutPdfjsAssetRoot, resolvePdfjsNodeAssetUrls} from '@electron/pdf/pdfjsSnapshot';
 import {probePdfjsPageTextAndBoxes} from '@ocr-core/paintedTextBoxes';
 import {readPdfjsPageText, type IPdfjsPageTextSource, type TPdfjsPageTextPurpose, type TPdfjsPageTextResult} from '@pdf-core/pdfjsPageText';
 import type {IPageText} from '@electron/features/search/pageText';
@@ -24,39 +22,12 @@ import type {IPageText} from '@electron/features/search/pageText';
 const PDFJS_NODE_MAX_INTERMEDIATE_CANVAS_BYTES = 128 * 1024 * 1024;
 const PDFJS_RANGE_CHUNK_SIZE = 1024 * 1024;
 
-let pdfjsAssetRoot: string | null = null;
-
-function resolvePdfjsAssetRoot() {
-    if (pdfjsAssetRoot === null) {
-        const candidates = getDefaultPdfjsBaseDirCandidates();
-        pdfjsAssetRoot = findPdfjsAssetRoot(candidates);
-        if (pdfjsAssetRoot === null) {
-            throw new Error(`PDF.js asset root is missing. Checked: ${candidates.join(', ')}`);
-        }
-    }
-    return pdfjsAssetRoot;
-}
-
-// PDF.js in Node reads these assets with fs.readFile(`${directory}${name}`),
-// and fs does not open a `file://` string, so the value stays a filesystem
-// path. PDF.js still requires the trailing '/', which Windows fs also accepts.
-function resolvePdfjsAssetDirectory(directoryName: string) {
-    const assetDir = join(resolvePdfjsAssetRoot(), directoryName);
-    if (!existsSync(assetDir)) {
-        throw new Error(`PDF.js asset directory is missing: ${assetDir}`);
-    }
-    return assetDir.endsWith(sep) ? `${assetDir.slice(0, -1)}/` : `${assetDir}/`;
-}
-
 /** Standard fonts and CMaps let PDF.js read text in non-embedded fonts. */
-export function createPdfjsNodeDocumentOptions() {
+export function createPdfjsNodeDocumentOptions(assetRoot: string = readCheckoutPdfjsAssetRoot()) {
     return {
         verbosity: VerbosityLevel.ERRORS,
-        standardFontDataUrl: resolvePdfjsAssetDirectory('standard_fonts'),
-        cMapUrl: resolvePdfjsAssetDirectory('cmaps'),
+        ...resolvePdfjsNodeAssetUrls(assetRoot),
         cMapPacked: true,
-        wasmUrl: resolvePdfjsAssetDirectory('wasm'),
-        iccUrl: resolvePdfjsAssetDirectory('iccs'),
         useSystemFonts: false,
         useWorkerFetch: false,
         canvasMaxAreaInBytes: PDFJS_NODE_MAX_INTERMEDIATE_CANVAS_BYTES,
@@ -85,6 +56,8 @@ export interface IExtractPdfjsPageTextsOptions {
     maxPageBytes?: number | undefined;
     /** Optional aggregate UTF-8 byte ceiling across all emitted pages in one request. */
     maxBatchBytes?: number | undefined;
+    /** Active PDF.js snapshot directory; only direct test imports omit it. */
+    pdfjsAssetRoot?: string | undefined;
 }
 
 export interface IExtractPdfjsPageTextsResult {
@@ -129,7 +102,7 @@ export async function extractPdfjsPageTexts(
         disableAutoFetch: true,
         disableStream: true,
         rangeChunkSize: PDFJS_RANGE_CHUNK_SIZE,
-        ...createPdfjsNodeDocumentOptions(),
+        ...createPdfjsNodeDocumentOptions(options.pdfjsAssetRoot),
     } satisfies DocumentInitParameters);
     try {
         const doc = await loadingTask.promise;
@@ -245,6 +218,7 @@ function isPropagatedProbeError(error: unknown, signal: AbortSignal | undefined)
  */
 export async function probePdfjsOcrPageBatchInWorker(input: {
     pdfPath: string;
+    pdfjsAssetRoot: string;
     firstPage: number;
     lastPage: number;
     maxOutputBytes: number;
@@ -270,7 +244,7 @@ export async function probePdfjsOcrPageBatchInWorker(input: {
         disableAutoFetch: true,
         disableStream: true,
         rangeChunkSize: PDFJS_RANGE_CHUNK_SIZE,
-        ...createPdfjsNodeDocumentOptions(),
+        ...createPdfjsNodeDocumentOptions(input.pdfjsAssetRoot),
         stopAtErrors: true,
     } satisfies DocumentInitParameters);
     loadingTask.promise.catch(() => undefined);
@@ -400,6 +374,7 @@ async function readAppendedPdfRange(
  */
 export async function extractPdfjsAppendedPageTextBoxes(input: {
     pdfPath: string;
+    pdfjsAssetRoot: string;
     increment: Uint8Array;
     pageNumbers: readonly number[];
     signal?: AbortSignal;
@@ -431,7 +406,7 @@ export async function extractPdfjsAppendedPageTextBoxes(input: {
         const totalLength = fileSize + input.increment.byteLength;
         if (totalLength <= APPENDED_PDF_INITIAL_RANGE_BYTES) {
             const combined = await readAppendedPdfRange(handle, fileSize, input.increment, 0, totalLength);
-            loadingTask = getDocument({data: combined, ...createPdfjsNodeDocumentOptions()});
+            loadingTask = getDocument({data: combined, ...createPdfjsNodeDocumentOptions(input.pdfjsAssetRoot)});
         } else {
             const initialData = await readAppendedPdfRange(handle, fileSize, input.increment, 0, APPENDED_PDF_INITIAL_RANGE_BYTES);
             const activeHandle = handle;
@@ -471,7 +446,7 @@ export async function extractPdfjsAppendedPageTextBoxes(input: {
             }
             loadingTask = getDocument({
                 range: new AppendedPdfRangeTransport(),
-                ...createPdfjsNodeDocumentOptions(),
+                ...createPdfjsNodeDocumentOptions(input.pdfjsAssetRoot),
             });
         }
         const pdf = await raceFailure(loadingTask.promise);

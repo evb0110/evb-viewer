@@ -151,9 +151,17 @@ export function createWorkerTaskErrorFrame(
     return frame;
 }
 
+// Matches the `app.asar` archive as a whole path segment, so a parent folder
+// such as `my-app.asar-builds` or an existing `app.asar.unpacked` is left alone.
+const APP_ASAR_SEGMENT_PATTERN = /(^|[\\/])app\.asar(?=[\\/]|$)/u;
+
+/**
+ * Maps a bundle path inside `app.asar` to its `app.asar.unpacked` sibling when
+ * that file exists. Worker threads cannot execute scripts from inside the archive.
+ */
 export function resolveUnpackedWorkerPath(baseDir: string, workerFileName: string) {
     const defaultPath = join(baseDir, workerFileName);
-    const unpackedPath = defaultPath.replace('app.asar', 'app.asar.unpacked');
+    const unpackedPath = defaultPath.replace(APP_ASAR_SEGMENT_PATTERN, '$1app.asar.unpacked');
     if (unpackedPath !== defaultPath && existsSync(unpackedPath)) {
         return unpackedPath;
     }

@@ -2,7 +2,7 @@ import type * as TFsModule from 'fs';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 
 const mocks = vi.hoisted<{
-    existsSync: ReturnType<typeof vi.fn<() => boolean>>;
+    existsSync: ReturnType<typeof vi.fn<(path?: unknown) => boolean>>;
     logged: Array<{
         level: 'debug' | 'info' | 'warn' | 'error';
         message: string;
@@ -188,6 +188,38 @@ describe('workerTask', () => {
         mocks.workerRecords.length = 0;
         mocks.terminateResult = null;
         mocks.logged.length = 0;
+    });
+
+    it.runIf(process.platform !== 'win32')('maps only a whole app.asar path segment to its unpacked worker sibling', async () => {
+        const {resolveUnpackedWorkerPath} = await import('@electron/utils/workerTask');
+        const existing = new Set([
+            '/Applications/EVB Viewer.app/Contents/Resources/app.asar.unpacked/dist-electron/pdf-text-worker.js',
+            '/builds/my-app.asar.unpacked-tools/app.asar.unpacked/dist-electron/pdf-text-worker.js',
+        ]);
+        mocks.existsSync.mockImplementation((path?: unknown) => existing.has(String(path)));
+
+        expect(
+            resolveUnpackedWorkerPath('/Applications/EVB Viewer.app/Contents/Resources/app.asar/dist-electron', 'pdf-text-worker.js'),
+        ).toBe('/Applications/EVB Viewer.app/Contents/Resources/app.asar.unpacked/dist-electron/pdf-text-worker.js');
+        // An earlier `my-app.asar…` folder must not absorb the rewrite.
+        expect(resolveUnpackedWorkerPath('/builds/my-app.asar.unpacked-tools/app.asar/dist-electron', 'pdf-text-worker.js')).toBe(
+            '/builds/my-app.asar.unpacked-tools/app.asar.unpacked/dist-electron/pdf-text-worker.js',
+        );
+        // A path already inside app.asar.unpacked is never rewritten to `.unpacked.unpacked`.
+        expect(resolveUnpackedWorkerPath('/opt/EVB/resources/app.asar.unpacked/dist-electron', 'pdf-text-worker.js')).toBe(
+            '/opt/EVB/resources/app.asar.unpacked/dist-electron/pdf-text-worker.js',
+        );
+        // Dev checkouts outside any archive keep their path.
+        expect(resolveUnpackedWorkerPath('/repo/dist-electron', 'pdf-text-worker.js')).toBe('/repo/dist-electron/pdf-text-worker.js');
+    });
+
+    it.runIf(process.platform === 'win32')('maps a Windows app.asar segment to app.asar.unpacked', async () => {
+        const {resolveUnpackedWorkerPath} = await import('@electron/utils/workerTask');
+        mocks.existsSync.mockImplementation((path?: unknown) => String(path).includes('app.asar.unpacked'));
+
+        expect(resolveUnpackedWorkerPath('C:\\Program Files\\EVB Viewer\\resources\\app.asar\\dist-electron', 'pdf-text-worker.js')).toBe(
+            'C:\\Program Files\\EVB Viewer\\resources\\app.asar.unpacked\\dist-electron\\pdf-text-worker.js',
+        );
     });
 
     it('normalizes streaming worker constructor errors as startup errors', async () => {

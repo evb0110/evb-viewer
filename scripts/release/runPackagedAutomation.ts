@@ -1,7 +1,7 @@
 import {spawn, type ChildProcess, type StdioOptions} from 'node:child_process';
 import {access, lstat, mkdir, open, realpath, readdir, rm} from 'node:fs/promises';
 import {once} from 'node:events';
-import path, {dirname, join, resolve} from 'node:path';
+import path, {dirname, isAbsolute, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {parseArgs} from 'node:util';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -167,6 +167,8 @@ export interface IOwnedPackagedProcess {
     child: ChildProcess;
     userDataPath: string;
     logDirectory: string;
+    /** Working directory the payload was started in: an empty task-owned directory unless the caller chose one. */
+    launchCwd: string;
     /** Path the payload was launched from; on macOS a per-run LSUIElement copy. */
     launchExecutablePath: string;
     exited: Promise<number>;
@@ -186,16 +188,34 @@ export async function startOwnedPackagedProcess(options: {
     sessionName?: string;
     env?: NodeJS.ProcessEnv;
     stdio?: StdioOptions;
+    /**
+     * Absolute working directory for the payload. Defaults to an empty
+     * `launch-cwd` under the work directory, so nothing the app resolves can
+     * come from the checkout that runs the verification. POSIX callers may pass
+     * `/`, the directory Finder and desktop launchers start apps in.
+     */
+    cwd?: string;
 }): Promise<IOwnedPackagedProcess> {
     if (options.args.some((arg) => arg.startsWith('--user-data-dir'))) {
         throw new Error('The runner owns --user-data-dir under --work-directory.');
     }
+    if (options.cwd !== undefined && !isAbsolute(options.cwd)) {
+        throw new Error(`Packaged automation cwd must be absolute: ${options.cwd}`);
+    }
+    // Resolve every path against the caller's directory before the payload
+    // starts somewhere else.
+    const executablePath = resolve(options.executablePath);
     const workDirectory = resolve(options.workDirectory);
-    await claimWorkDirectory(workDirectory, options.executablePath);
+    await claimWorkDirectory(workDirectory, executablePath);
     const userDataPath = join(workDirectory, 'user-data');
     const logDirectory = await resolveOwnedLogDirectory(workDirectory);
+    let launchCwd = options.cwd;
+    if (launchCwd === undefined) {
+        launchCwd = join(workDirectory, 'launch-cwd');
+        await mkdir(launchCwd);
+    }
     const launch = preparePackagedAutomationLaunch({
-        executablePath: options.executablePath,
+        executablePath,
         workDirectory,
         env: {
             ...(options.env ?? process.env),
@@ -208,7 +228,9 @@ export async function startOwnedPackagedProcess(options: {
         },
     });
     console.info(`Packaged automation paths: userData=${userDataPath}; logs=${logDirectory}`);
+    console.info(`Packaged automation cwd: ${launchCwd}`);
     const child = spawn(launch.executablePath, [...options.args, `--user-data-dir=${userDataPath}`], {
+        cwd: launchCwd,
         env: launch.env,
         stdio: options.stdio ?? 'inherit',
         detached: process.platform !== 'win32',
@@ -237,6 +259,7 @@ export async function startOwnedPackagedProcess(options: {
         child,
         userDataPath,
         logDirectory,
+        launchCwd,
         launchExecutablePath: launch.executablePath,
         exited,
         stop(stopOptions = {}) {
@@ -266,16 +289,20 @@ async function run() {
         options: {
             executable: {type: 'string'},
             'work-directory': {type: 'string'},
+            cwd: {type: 'string'},
         },
         allowPositionals: true,
     });
     if (!values.executable || !values['work-directory']) {
-        throw new Error('Usage: runPackagedAutomation.ts --executable <path> --work-directory <task directory> -- <Electron arguments>');
+        throw new Error(
+            'Usage: runPackagedAutomation.ts --executable <path> --work-directory <task directory> [--cwd <absolute directory>] -- <Electron arguments>',
+        );
     }
     const starting = startOwnedPackagedProcess({
         executablePath: values.executable,
         workDirectory: values['work-directory'],
         args: positionals,
+        ...(values.cwd === undefined ? {} : {cwd: values.cwd}),
     });
     let stopRequested = false;
     const stop = () => {
