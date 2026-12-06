@@ -787,7 +787,9 @@ jobs:
 
   gates_ok:
     name: ${{ github.event_name == 'pull_request' && (github.event.pull_request.draft || !contains(github.event.pull_request.labels.*.name, 'land')) && 'draft_gates' || 'gates_ok' }}
-    if: ${{ always() }}
+    # A superseded fast-gate run has no verdict when its classifier was cancelled.
+    # Full required gates still run and reject every non-success classifier.
+    if: ${{ always() && !(github.event_name == 'pull_request' && (github.event.pull_request.draft || !contains(github.event.pull_request.labels.*.name, 'land')) && needs.changed_areas.result == 'cancelled') }}
     needs:
       - publication_policy
       - changed_areas

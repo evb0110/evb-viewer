@@ -422,7 +422,7 @@ describe('changed-area classifier', () => {
         }
         const workflowPath = resolve(process.cwd(), '.github/workflows/ci.yml');
         const {jobs} = getStaticYAMLValue(parseYAML(readFileSync(workflowPath, 'utf8'))) as {
-            jobs: Record<string, {needs?: string | string[]; steps: {name: string; run?: string}[]}>;
+            jobs: Record<string, {if?: string; needs?: string | string[]; steps: {name: string; run?: string}[]}>;
         };
         const gate = jobs.gates_ok!;
         const gateStep = gate.steps.find(({name}) => name === 'Require every applicable gate')!;
@@ -467,6 +467,16 @@ describe('changed-area classifier', () => {
         ])('allows selected successes and applicable skips for $event', ({event, files, verifiedTree}) => {
             const result = runGate(makeNeeds(files, event, verifiedTree), event);
             expect(result.status, result.stderr).toBe(0);
+        });
+
+        it('only bypasses the draft aggregate when the classifier was cancelled', () => {
+            expect(gate.if).toContain("needs.changed_areas.result == 'cancelled'");
+            expect(gate.if).toContain("github.event_name == 'pull_request'");
+            expect(gate.if).toContain("!contains(github.event.pull_request.labels.*.name, 'land')");
+            const needs = makeNeeds([OPTIMIZE_PREVIEW]);
+            needs.changed_areas.result = 'cancelled';
+            expect(runGate(needs).status).toBe(1);
+            expect(runGate(needs, 'push').status).toBe(1);
         });
 
         it.each(['skipped', 'cancelled', 'failure', 'missing'])('rejects a selected job with result %s', (result) => {

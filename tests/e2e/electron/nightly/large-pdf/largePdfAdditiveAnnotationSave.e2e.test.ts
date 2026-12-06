@@ -15,9 +15,12 @@ import {
 } from '@tests/e2e/electron/helpers/viewerCore';
 import {
     clearTextSelection,
+    clickLatestVisibleNoteWindowClose,
     clickAnnotationTool,
     createCanonicalTextBoxWithPointer,
     createCanonicalTextMarkup,
+    createStickyNoteWithPointer,
+    waitForNoOpenNoteWindows,
 } from '@tests/e2e/electron/helpers/viewerAnnotations';
 import {
     LARGE_PDF_TIMEOUT_MS,
@@ -217,6 +220,50 @@ largePdfDescribe('Electron E2E - Large PDF additive annotation saves', () => {
             );
             const textBoxSaveMs = await saveWithinBudget(page, 'Text box save');
 
+            const beforeNote = await readCanonicalEntities(page);
+            await createStickyNoteWithPointer(page, 'large PDF move witness', {x: 0.72, y: 0.24}, PAGE_NUMBER);
+            await clickLatestVisibleNoteWindowClose(page);
+            await waitForNoOpenNoteWindows(page);
+            const note = await waitForNewEntity(page, 'note', beforeNote);
+            await saveWithinBudget(page, 'Note save before move');
+            await clickAnnotationTool(page, 'Select');
+            const noteSelector = `.editor-pane.is-active .pdf-annotation-editor-note[data-annotation-id="${note.id}"]`;
+            const clearPoint = await page.$eval('.editor-pane.is-active .page_container[data-page="1"]', (element) => {
+                const rect = element.getBoundingClientRect();
+                return {x: rect.left + rect.width * 0.24, y: rect.top + rect.height * 0.76};
+            });
+            await page.mouse.click(clearPoint.x, clearPoint.y);
+            await page.waitForFunction(
+                (selector) => !document.querySelector(selector)?.classList.contains('is-selected'),
+                {},
+                noteSelector,
+            );
+            const beforeMove = await page.$eval(noteSelector, (element) => {
+                const noteElement = element as HTMLElement;
+                const bounds = noteElement.getBoundingClientRect();
+                return {
+                    x: bounds.left + bounds.width / 2,
+                    y: bounds.top + bounds.height / 2,
+                    left: noteElement.style.left,
+                    top: noteElement.style.top,
+                };
+            });
+            await page.mouse.move(beforeMove.x, beforeMove.y);
+            await page.mouse.down();
+            await page.mouse.move(beforeMove.x + 110, beforeMove.y + 70, {steps: 8});
+            await page.mouse.up();
+            await page.waitForFunction(
+                (selector, left) => (document.querySelector<HTMLElement>(selector)?.style.left ?? left) !== left,
+                {},
+                noteSelector,
+                beforeMove.left,
+            );
+            const moved = await page.$eval(noteSelector, (element) => ({
+                left: (element as HTMLElement).style.left,
+                top: (element as HTMLElement).style.top,
+            }));
+            await saveWithinBudget(page, 'Moved note save');
+
             const timings = {
                 highlightSaveMs,
                 rectangleSaveMs,
@@ -244,6 +291,20 @@ largePdfDescribe('Electron E2E - Large PDF additive annotation saves', () => {
             const restartedPage = restarted!.page;
             await waitForRestoredDocument(restartedPage, documentPath);
             await expectCleanAnnotationHydration(restartedPage);
+            await restartedPage.waitForFunction(
+                (position) =>
+                    Array.from(
+                        document.querySelectorAll<HTMLElement>(
+                            '.editor-pane.is-active .page_container[data-page="1"] .pdf-annotation-editor-note',
+                        ),
+                    ).some(
+                        (element) =>
+                            Math.abs(parseFloat(element.style.left) - parseFloat(position.left)) < 0.1 &&
+                            Math.abs(parseFloat(element.style.top) - parseFloat(position.top)) < 0.1,
+                    ),
+                {},
+                moved,
+            );
             await openAnnotationsTab(restartedPage, 30_000);
             await expect.poll(() => readPanelAnnotationCount(restartedPage), {timeout: 60_000}).toBe(savedCount);
             await expect
