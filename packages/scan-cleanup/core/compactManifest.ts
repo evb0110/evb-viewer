@@ -85,12 +85,13 @@ export function buildScanCleanupPageOpsInstructions(
     };
 }
 
-export function serializeScanCleanupPageOpsInstructions(instructions: IScanCleanupPageOpsInstructionEnvelope) {
-    return JSON.stringify(instructions);
+/** The envelope an assembler without provenance-stamp support reads: pages only. */
+export function toLegacyScanCleanupPageOpsInstructions(instructions: IScanCleanupPageOpsInstructionEnvelope) {
+    return {pages: instructions.pages};
 }
 
 export function serializeLegacyScanCleanupPageOpsInstructions(instructions: IScanCleanupPageOpsInstructionEnvelope) {
-    return JSON.stringify({pages: instructions.pages});
+    return JSON.stringify(toLegacyScanCleanupPageOpsInstructions(instructions));
 }
 
 export interface IScanCleanupTextLayerInstruction {
@@ -128,13 +129,6 @@ export interface IScanCleanupTextLayerInstructionEnvelope {
     pages: IScanCleanupTextLayerInstruction[];
     /** The run's stamp, recorded by the final pass over a multi-batch document. */
     provenanceStampHex?: string;
-}
-
-export function serializeScanCleanupTextLayerInstructions(pages: readonly IScanCleanupTextLayerInstruction[], provenanceStampHex?: string) {
-    return JSON.stringify({
-        pages,
-        ...(provenanceStampHex === undefined ? {} : {provenanceStampHex}),
-    });
 }
 
 export function isScanCleanupCliFallbackSentinel(value: string | undefined) {

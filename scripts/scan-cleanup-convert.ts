@@ -63,6 +63,8 @@ import {
     resolveCliNativeToolPath,
     resolveCliScanCleanupEngine,
     runCliNativeToolCommand,
+    runCliPageOps,
+    runCliQpdf,
     runCliScanCleanupSidecar,
     snapshotCliDiagnosticMasks,
     writeCliWasmPdfPage,
@@ -749,7 +751,6 @@ export async function main() {
     const renderers = useExternalPdftoppmOracle
         ? createCliRenderers(runCommand)
         : createCliPdfjsRenderers(process.cwd(), {
-              runCommand,
               pdfPageOpsBinary: nativePageOpsBinary,
               tempDir: temporaryRoot,
           });
@@ -773,7 +774,7 @@ export async function main() {
         pages?: readonly number[],
         onProgress?: (completedPages: number, totalPages: number) => void,
     ) =>
-        detectSourceDpiDetails(pdfPath, sourceLog, signal, pages, onProgress, runCommand, {
+        detectSourceDpiDetails(pdfPath, sourceLog, signal, pages, onProgress, runCliPageOps, {
             pdfPageOpsBinary: nativePageOpsBinary,
         });
     const detectRasterPages = async (pdfPath: string, signal: AbortSignal): Promise<IScanCleanupPageRasterSource> =>
@@ -791,7 +792,7 @@ export async function main() {
                 pdfPageOpsBinary: nativePageOpsBinary,
                 qpdfBinary,
                 log,
-                runCommand,
+                runPageOps: runCliPageOps,
                 signal,
                 tempDir: temporaryRoot,
             }),
@@ -853,7 +854,7 @@ export async function main() {
             renderPage: renderers.renderPage,
             renderPagePpm: renderers.renderPagePpm,
             runSidecar: runCliScanCleanupSidecar,
-            runCommand,
+            runQpdf: runCliQpdf,
         };
         const documentRevision = `${String(sourceStats.mtimeMs)}:${String(sourceStats.size)}`;
         const detection: IScanCleanupDetectionRunResult & Pick<IRunScanCleanupPipelineRequest, 'placementAnchorSummary'> =
@@ -941,24 +942,18 @@ export async function main() {
             getPageSizeStore: (pdfPath, options) =>
                 createPdfPageSizeStore(pdfPath, {
                     ...options,
-                    runCommand,
+                    runPageOps: runCliPageOps,
                 }),
             detectSourceDpi,
             renderPage: renderers.renderPage,
             renderPagePpm: renderers.renderPagePpm,
             runSidecar: runCliScanCleanupSidecar,
             runCommand,
+            runPageOps: runCliPageOps,
+            runQpdf: runCliQpdf,
             getAvailableScratchBytes: readAvailableScratchBytes,
-            extractMrcLayers: async (input) =>
-                extractPdfMrcLayers({
-                    ...input,
-                    runCommand,
-                }),
-            extractMrcLayersBatch: async (input) =>
-                extractPdfMrcLayersBatch({
-                    ...input,
-                    runCommand,
-                }),
+            extractMrcLayers: extractPdfMrcLayers,
+            extractMrcLayersBatch: extractPdfMrcLayersBatch,
             requirePublishedRaster: requireCliPublishedRaster,
         };
         const paths: IScanCleanupWorkerPaths = {

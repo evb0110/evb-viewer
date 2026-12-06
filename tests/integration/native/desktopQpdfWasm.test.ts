@@ -6,7 +6,6 @@ import {
     readFile,
     rm,
     stat,
-    writeFile,
 } from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {
@@ -35,13 +34,13 @@ import {
     verifyPdfStructureStrict,
 } from '@electron/features/page-ops/main/qpdf';
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
-import {shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
+import {runDesktopPageOpsWasm, shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
+import type {TDesktopPageOpsMutations} from '@contracts/desktopPdfPageOps';
 import {
     resolveDesktopQpdfPath,
     runDesktopQpdfWasm,
     shutdownQpdfWasmWorkers,
 } from '@electron/native-tools/qpdfWasmWorkerClient';
-import {runNativeToolCommand} from '@electron/native-tools/runNativeToolCommand';
 import {rewritePdfWithQpdf} from '@electron/pdf/pdfAppendBase';
 import {getPdfPageCount} from '@electron/pdf/pdfPageCount';
 
@@ -134,9 +133,8 @@ describe('desktop evb-qpdf.wasm integration', () => {
         expect(await getPdfPageCount(pdfPath)).toBe(1);
 
         // 2. Annotate & Save: append a FreeText annotation via evb-pdf-page-ops.wasm.
-        const mutationsPath = join(tempRoot, 'mutations.json');
         const expectedAnnotationText = 'Saved annotation on 2.1 GiB single-stream PDF';
-        await writeFile(mutationsPath, `${JSON.stringify({freeTextNotes: [{
+        const mutations = {freeTextNotes: [{
             author: 'integration-test',
             color: null,
             createdAt: 1,
@@ -149,21 +147,16 @@ describe('desktop evb-qpdf.wasm integration', () => {
             pageIndex: 0,
             stableKey: 'single-stream-2gib:note-1',
             text: expectedAnnotationText,
-        }]})}\n`, 'utf8');
+        }]} as TDesktopPageOpsMutations;
 
-        await runNativeToolCommand(pageOpsPath!, [
-            'save-mutations',
-            '--input',
-            pdfPath,
-            '--output',
-            pdfPath,
-            '--mutations-file',
-            mutationsPath,
-            '--modified-at',
-            'D:20261127120000Z',
-            '--append',
-            '--append-in-place',
-        ], {timeoutMs: TIMEOUT_MS});
+        await runDesktopPageOpsWasm(pageOpsPath!, {
+            kind: 'saveMutations',
+            inputPath: pdfPath,
+            outputPath: pdfPath,
+            mutations,
+            modifiedAt: 'D:20261127120000Z',
+            mode: 'in-place',
+        }, {timeoutMs: TIMEOUT_MS});
 
         const savedStat = await stat(pdfPath);
         expect(savedStat.size).toBeGreaterThan(originalBytes);
@@ -191,15 +184,12 @@ describe('desktop evb-qpdf.wasm integration', () => {
         // 4. Reopen & verify: parse annotations back via evb-pdf-page-ops.wasm
         //    and confirm the saved annotation persisted intact with zero truncation.
         const parsedSidecarPath = join(tempRoot, 'parsed-annotations.ndjson');
-        await runNativeToolCommand(pageOpsPath!, [
-            'parse-annotations',
-            '--input',
-            pdfPath,
-            '--output',
-            parsedSidecarPath,
-            '--modified-at',
-            'D:20261127120000Z',
-        ], {timeoutMs: TIMEOUT_MS});
+        await runDesktopPageOpsWasm(pageOpsPath!, {
+            kind: 'parseAnnotations',
+            inputPath: pdfPath,
+            outputPath: parsedSidecarPath,
+            modifiedAt: 'D:20261127120000Z',
+        }, {timeoutMs: TIMEOUT_MS});
         const parsedText = await readFile(parsedSidecarPath, 'utf8');
         expect(parsedText).toContain(expectedAnnotationText);
         expect((await stat(pdfPath)).size).toBe(savedStat.size);

@@ -26,7 +26,8 @@ import {readBrowserTiffFrameDpi} from '@app/platform/browser-api/browserRasterIm
 import {readImageDpi} from '@electron/image/imageDpi';
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
 import {extractTextWithPdfjs} from '@electron/features/search/pdfjsPageTexts';
-import {shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
+import {runDesktopPageOpsWasm, shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
+import {runScanCleanupQpdf} from '@electron/features/scan-cleanup/runScanCleanupQpdf';
 import {resolveDesktopQpdfPath} from '@electron/native-tools/qpdfWasmWorkerClient';
 import {runNativeToolCommand} from '@electron/native-tools/runNativeToolCommand';
 import type {IOpenPdfRasterJobOptions, IPdfRasterJob} from '@electron/pdf/pdfRasterHost';
@@ -596,7 +597,7 @@ async function readAllPageSizes(pdfPath: string, tempDir: string) {
         tempDir,
         nativeMetadataOnly: true,
         log: () => undefined,
-        runCommand: runNativeToolCommand,
+        runPageOps: runDesktopPageOpsWasm,
     })) {
         pages.push(...chunk.pages);
     }
@@ -1299,7 +1300,7 @@ describe('Poppler UserUnit and canonical CropBox geometry (WS-14a)', () => {
                 popplerRotation: page.popplerRotation,
             })),
             qpdfBinary: resolveDesktopQpdfPath(),
-            runCommand: runNativeToolCommand,
+            runQpdf: runScanCleanupQpdf,
             signal: new AbortController().signal,
             log: () => undefined,
         });
@@ -1509,7 +1510,7 @@ describe('Poppler UserUnit and canonical CropBox geometry (WS-14a)', () => {
             scratchDir: tempDir,
             pages: pages.map((p) => ({pageNumber: p.pageNumber, rotation: p.rotation, popplerRotation: p.popplerRotation})),
             qpdfBinary: resolveDesktopQpdfPath(),
-            runCommand: runNativeToolCommand,
+            runQpdf: runScanCleanupQpdf,
             signal: new AbortController().signal,
             log: () => undefined,
         });
@@ -1521,7 +1522,7 @@ describe('Poppler UserUnit and canonical CropBox geometry (WS-14a)', () => {
             scratchDir: tempDir,
             pages: pages.slice(5).map((p) => ({pageNumber: p.pageNumber, rotation: p.rotation, popplerRotation: p.popplerRotation})),
             qpdfBinary: resolveDesktopQpdfPath(),
-            runCommand: runNativeToolCommand,
+            runQpdf: runScanCleanupQpdf,
             signal: new AbortController().signal,
             log: () => undefined,
         });

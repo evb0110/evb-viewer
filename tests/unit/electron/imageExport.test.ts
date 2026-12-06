@@ -17,6 +17,7 @@ import {decode as decodePng, encode as encodePng} from 'fast-png';
 import {addPngPhysicalResolution} from '@pdf-core/addPngPhysicalResolution';
 import {resolvePdfRasterDimensions} from '@pdf-core/popplerPageGeometry';
 import type {TQpdfCommand} from '@pdf-core/qpdfCommands';
+import type {TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
 import {requireDocumentRef} from '@contracts/documentRef';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import {readBrowserRasterImageMetadata, readBrowserTiffFrameDpi} from '@app/platform/browser-api/browserRasterImageMetadata';
@@ -51,6 +52,7 @@ interface IRenderedRasterSize {
 
 const mocks = vi.hoisted(() => ({
     runCommand: vi.fn(),
+    runPageOps: vi.fn(),
     /** The named qpdf command behind each CLI-oracle argv the qpdf mock records. */
     qpdfCommandByArgs: new WeakMap<string[], TQpdfCommand>(),
     hostConvertImage: vi.fn(),
@@ -190,6 +192,11 @@ vi.mock('@electron/pdf/pdfDerivedView', async (importOriginal) => {
     };
 });
 vi.mock('@electron/native-tools/runNativeToolCommand', () => ({runNativeToolCommand: mocks.runCommand}));
+vi.mock('@electron/native-tools/pdfPageOpsWorkerClient', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@electron/native-tools/pdfPageOpsWorkerClient')>()),
+    runDesktopPageOpsWasm: (wasmPath: string, request: TDesktopPageOpsRequest, options?: unknown) =>
+        mocks.runPageOps(wasmPath, request, options),
+}));
 vi.mock('@electron/features/page-ops/public/nativePageOpsPath', () => ({
     resolveNativePageOpsPath: () => mocks.pdfPageOpsPath,
 }));
@@ -399,6 +406,7 @@ describe('image export', () => {
         await mkdir(join(process.cwd(), '.devkit'), {recursive: true});
         tempDir = await mkdtemp(join(process.cwd(), '.devkit', 'image-export-test-'));
         mocks.runCommand.mockReset();
+        mocks.runPageOps.mockReset();
         mocks.hostConvertImage.mockReset();
         mocks.openPdfRasterJob.mockReset();
         mocks.createPdfDerivedView.mockReset();
@@ -651,20 +659,10 @@ describe('image export', () => {
         mocks.atomicReplace.mockImplementation(async (sourcePath: string, targetPath: string) => {
             await realFs.rename(sourcePath, targetPath);
         });
-        mocks.runCommand.mockImplementation(async (command: string, args: string[], options?: {onStdout?: (chunk: string) => void}) => {
-            if (command === '/mock/qpdf' && args[0] === '--show-npages') {
-                return {
-                    stdout: String(mocks.pdfPageCount),
-                    stderr: '',
-                    exitCode: 0,
-                };
-            }
-
-            if (command === mocks.pdfPageOpsPath && args[0] === 'page-sizes') {
-                const outputPath = args[args.indexOf('--output') + 1];
-                if (typeof outputPath !== 'string') {
-                    throw new Error('Expected page-sizes --output path');
-                }
+        mocks.runPageOps.mockImplementation(async (wasmPath: string, request: TDesktopPageOpsRequest) => {
+            if (request.kind === 'pageSizes') {
+                expect(wasmPath).toBe(mocks.pdfPageOpsPath);
+                const outputPath = request.outputPath;
                 const header = JSON.stringify({
                     format: 'evb-pdf-page-sizes',
                     schemaVersion: 1,
@@ -705,8 +703,58 @@ describe('image export', () => {
                     lines.push(JSON.stringify({chunkIndex, firstPageNumber: first, pages}));
                 }
                 await realFs.writeFile(outputPath, `${lines.join('\n')}\n`, 'utf8');
+                return {written: true};
+            }
+
+            if (request.kind === 'closeScanCleanupSession') {
+                return {closed: true};
+            }
+            if (request.kind === 'inspectScanCleanupPdf') {
+                const {selector} = request;
+                let requestedPages: number[];
+                if (selector.kind === 'pages') {
+                    requestedPages = [...selector.pages];
+                } else if (selector.kind === 'range') {
+                    const first = Math.max(1, selector.first);
+                    const last = Math.min(mocks.pdfPageCount, selector.last);
+                    requestedPages = Array.from({length: Math.max(0, last - first + 1)}, (_, index) => first + index);
+                } else {
+                    requestedPages = Array.from({length: mocks.pdfPageCount}, (_, index) => index + 1);
+                }
                 return {
-                    stdout: '',
+                    pageCount: mocks.pdfPageCount,
+                    pages: requestedPages.map((pageNumber) => ({
+                        pageNumber,
+                        rasterInventoryComplete: true,
+                        hasAnnotations: false,
+                        rasterUses: mocks.enableI1SourceDpiProbe
+                            ? [
+                                  {
+                                      kind: 'image',
+                                      widthPx: 100,
+                                      heightPx: 100,
+                                      bitsPerComponent: 8,
+                                      objectNumber: 1,
+                                      xPpi: mocks.sourceImageDpi,
+                                      yPpi: mocks.sourceImageDpi,
+                                      filters: ['DCTDecode'],
+                                      encoding: 'jpeg',
+                                      hasJbig2Globals: false,
+                                      hasDecodeParms: false,
+                                      placement: [1, 0, 0, 1, 0, 0],
+                                  },
+                              ]
+                            : [],
+                    })),
+                };
+            }
+
+            throw new Error(`Unexpected PageOps request: ${request.kind}`);
+        });
+        mocks.runCommand.mockImplementation(async (command: string, args: string[], options?: {onStdout?: (chunk: string) => void}) => {
+            if (command === '/mock/qpdf' && args[0] === '--show-npages') {
+                return {
+                    stdout: String(mocks.pdfPageCount),
                     stderr: '',
                     exitCode: 0,
                 };
@@ -735,58 +783,6 @@ describe('image export', () => {
 
                 return {
                     stdout: simulateBoundedStdoutCapture(fullOutput),
-                    stderr: '',
-                    exitCode: 0,
-                };
-            }
-
-            if (args[0] === 'inspect-scan-cleanup-pdf') {
-                if (args.includes('--close-session')) {
-                    return {stdout: '{"closed":true}', stderr: '', exitCode: 0};
-                }
-                const pagesArgIndex = args.indexOf('--pages');
-                const rangeArgIndex = args.indexOf('--pages-range');
-                let requestedPages: number[];
-                if (pagesArgIndex >= 0) {
-                    requestedPages = String(args[pagesArgIndex + 1] ?? '')
-                        .split(',')
-                        .map((value) => Number.parseInt(value, 10))
-                        .filter((value) => Number.isSafeInteger(value) && value > 0);
-                } else if (rangeArgIndex >= 0) {
-                    const [firstStr, lastStr] = String(args[rangeArgIndex + 1] ?? '1:1').split(':');
-                    const first = Math.max(1, Number.parseInt(firstStr ?? '1', 10));
-                    const last = Math.min(mocks.pdfPageCount, Number.parseInt(lastStr ?? String(mocks.pdfPageCount), 10));
-                    requestedPages = Array.from({length: Math.max(0, last - first + 1)}, (_, index) => first + index);
-                } else {
-                    requestedPages = Array.from({length: mocks.pdfPageCount}, (_, index) => index + 1);
-                }
-                return {
-                    stdout: JSON.stringify({
-                        pageCount: mocks.pdfPageCount,
-                        pages: requestedPages.map((pageNumber) => ({
-                            pageNumber,
-                            rasterInventoryComplete: true,
-                            hasAnnotations: false,
-                            rasterUses: mocks.enableI1SourceDpiProbe
-                                ? [
-                                      {
-                                          kind: 'image',
-                                          widthPx: 100,
-                                          heightPx: 100,
-                                          bitsPerComponent: 8,
-                                          objectNumber: 1,
-                                          xPpi: mocks.sourceImageDpi,
-                                          yPpi: mocks.sourceImageDpi,
-                                          filters: ['DCTDecode'],
-                                          encoding: 'jpeg',
-                                          hasJbig2Globals: false,
-                                          hasDecodeParms: false,
-                                          placement: [1, 0, 0, 1, 0, 0],
-                                      },
-                                  ]
-                                : [],
-                        })),
-                    }),
                     stderr: '',
                     exitCode: 0,
                 };
@@ -1118,19 +1114,14 @@ describe('image export', () => {
         expect(renderChunkCount).toBe(9);
         expect(mocks.runCommand).not.toHaveBeenCalledWith('/mock/pdftoppm', expect.any(Array), expect.anything());
 
-        const probedPageCount = mocks.runCommand.mock.calls
-            .filter(([, args]) => args[0] === 'inspect-scan-cleanup-pdf' && !args.includes('--close-session'))
-            .reduce((total, call) => {
-                const args = call[1];
-                const pagesIdx = args.indexOf('--pages');
-                const pagesList =
-                    pagesIdx >= 0
-                        ? String(args[pagesIdx + 1] ?? '')
-                              .split(',')
-                              .filter(Boolean)
-                        : [];
-                return total + pagesList.length;
-            }, 0);
+        const probedPageCount = mocks.runPageOps.mock.calls
+            .map(([, request]) => request as TDesktopPageOpsRequest)
+            .reduce(
+                (total, request) =>
+                    total +
+                    (request.kind === 'inspectScanCleanupPdf' && request.selector.kind === 'pages' ? request.selector.pages.length : 0),
+                0,
+            );
         expect(probedPageCount).toBeGreaterThan(0);
         expect(probedPageCount).toBeLessThanOrEqual(8);
     });
@@ -1288,16 +1279,16 @@ describe('image export', () => {
         mocks.enableI1SourceDpiProbe = true;
         mocks.renderPageCount = 1;
         mocks.pdfPageCount = 1;
-        const defaultRunCommand = mocks.runCommand.getMockImplementation();
-        if (!defaultRunCommand) {
-            throw new Error('Expected default command mock');
+        const defaultRunPageOps = mocks.runPageOps.getMockImplementation();
+        if (!defaultRunPageOps) {
+            throw new Error('Expected default PageOps mock');
         }
 
-        mocks.runCommand.mockImplementation(async (command: string, args: string[]) => {
-            if (args[0] === 'inspect-scan-cleanup-pdf') {
+        mocks.runPageOps.mockImplementation(async (wasmPath: string, request: TDesktopPageOpsRequest) => {
+            if (request.kind === 'inspectScanCleanupPdf') {
                 throw new Error('probe timed out');
             }
-            return defaultRunCommand(command, args);
+            return defaultRunPageOps(wasmPath, request);
         });
 
         const outputPath = join(tempDir, 'fallback.png');
@@ -1310,9 +1301,9 @@ describe('image export', () => {
         });
     });
 
-    it.each(['page-sizes', 'inspect-scan-cleanup-pdf'])(
+    it.each(['pageSizes', 'inspectScanCleanupPdf'] as const)(
         'fails a scoped export and keeps its pages while %s may still read them',
-        async (probeCommand) => {
+        async (probeKind) => {
             mocks.enableI1SourceDpiProbe = true;
             mocks.renderPageCount = 1;
             mocks.pdfPageCount = 2;
@@ -1321,6 +1312,7 @@ describe('image export', () => {
             if (!defaultRunCommand) {
                 throw new Error('Expected default command mock');
             }
+            const defaultRunPageOps = mocks.runPageOps.getMockImplementation()!;
             let probedPdfPath = '';
             mocks.runCommand.mockImplementation(async (command: string, args: string[], options?: unknown) => {
                 if (command === '/mock/qpdf' && args.includes('--pages')) {
@@ -1332,12 +1324,14 @@ describe('image export', () => {
                         exitCode: 0,
                     };
                 }
-                if (args[0] === probeCommand) {
-                    const inputIndex = args.indexOf('--input');
-                    probedPdfPath = inputIndex >= 0 ? args[inputIndex + 1]! : args.at(-1)!;
-                    throw markUnprovenNativeTermination(new Error(`${probeCommand} timed out`), `${probeCommand} was not proven dead`);
-                }
                 return defaultRunCommand(command, args, options);
+            });
+            mocks.runPageOps.mockImplementation(async (wasmPath: string, request: TDesktopPageOpsRequest) => {
+                if (request.kind === probeKind) {
+                    probedPdfPath = request.inputPath;
+                    throw markUnprovenNativeTermination(new Error(`${probeKind} timed out`), `${probeKind} was not proven dead`);
+                }
+                return defaultRunPageOps(wasmPath, request);
             });
             const outputPath = join(tempDir, 'scoped-probe.png');
 
@@ -1346,7 +1340,7 @@ describe('image export', () => {
                     pageNumbers: [2],
                     scratch: {using: (prefix, run) => realManagedScratch.usingManagedScratchScope(prefix, appTempRoot, run)},
                 }),
-            ).rejects.toThrow(`${probeCommand} timed out`);
+            ).rejects.toThrow(`${probeKind} timed out`);
 
             await expect(readFile(probedPdfPath, 'utf8')).resolves.toBe('%PDF-1.7 subset');
             expect(existsSync(outputPath)).toBe(false);
@@ -1361,7 +1355,9 @@ describe('image export', () => {
         const outputPath = join(tempDir, 'i1-wasm-only.png');
         await expect(exportPdfPagesAsImages('/tmp/input.pdf', outputPath)).resolves.toEqual([outputPath]);
 
-        const i1Call = mocks.runCommand.mock.calls.find(([, args]) => args[0] === 'inspect-scan-cleanup-pdf');
+        const i1Call = mocks.runPageOps.mock.calls.find(
+            ([, request]) => (request as TDesktopPageOpsRequest).kind === 'inspectScanCleanupPdf',
+        );
         expect(i1Call).toBeDefined();
         expect(mocks.runCommand.mock.calls.some(([command]) => /pdfimages|pdftoppm/iu.test(command))).toBe(false);
         expect(mocks.openPdfRasterJob).toHaveBeenCalledTimes(1);
@@ -1947,6 +1943,15 @@ describe('image export', () => {
                 },
             };
         });
+        mocks.runPageOps.mockImplementation((_wasmPath: string, request: TDesktopPageOpsRequest, options?: {signal?: AbortSignal}) => {
+            const wasmPath = realPageOpsWasm.resolvePdfPageOpsWasmPath();
+            if (!wasmPath) {
+                throw new Error('Expected evb-pdf-page-ops.wasm for real-PDF image export test');
+            }
+            return realPageOpsWorkerClient.runDesktopPageOpsWasm(wasmPath, request, {
+                ...(options?.signal === undefined ? {} : {signal: options.signal}),
+            });
+        });
         mocks.runCommand.mockImplementation(
             async (
                 command: string,
@@ -1957,17 +1962,6 @@ describe('image export', () => {
                     onStdout?: (chunk: string) => void;
                 },
             ) => {
-                if (command === mocks.pdfPageOpsPath || command.endsWith('evb-pdf-page-ops.wasm')) {
-                    const wasmPath = realPageOpsWasm.resolvePdfPageOpsWasmPath();
-                    if (!wasmPath) {
-                        throw new Error('Expected evb-pdf-page-ops.wasm for real-PDF image export test');
-                    }
-                    const result = await realPageOpsWorkerClient.runDesktopPageOpsWasm(wasmPath, args, {
-                        ...(options?.signal === undefined ? {} : {signal: options.signal}),
-                    });
-                    options?.onStdout?.(result.stdout);
-                    return result;
-                }
                 if (command === '/mock/qpdf') {
                     const result = await realQpdfWasm.runDesktopQpdfWasm(mocks.qpdfCommandByArgs.get(args)!, {
                         ...(options?.signal === undefined ? {} : {signal: options.signal}),
@@ -2212,6 +2206,15 @@ describe('image export', () => {
                 },
             };
         });
+        mocks.runPageOps.mockImplementation((_wasmPath: string, request: TDesktopPageOpsRequest, options?: {signal?: AbortSignal}) => {
+            const wasmPath = realPageOpsWasm.resolvePdfPageOpsWasmPath();
+            if (!wasmPath) {
+                throw new Error('Expected evb-pdf-page-ops.wasm for real-PDF image export test');
+            }
+            return realPageOpsWorkerClient.runDesktopPageOpsWasm(wasmPath, request, {
+                ...(options?.signal === undefined ? {} : {signal: options.signal}),
+            });
+        });
         mocks.runCommand.mockImplementation(
             async (
                 command: string,
@@ -2222,17 +2225,6 @@ describe('image export', () => {
                     onStdout?: (chunk: string) => void;
                 },
             ) => {
-                if (command === mocks.pdfPageOpsPath || command.endsWith('evb-pdf-page-ops.wasm')) {
-                    const wasmPath = realPageOpsWasm.resolvePdfPageOpsWasmPath();
-                    if (!wasmPath) {
-                        throw new Error('Expected evb-pdf-page-ops.wasm for real-PDF image export test');
-                    }
-                    const result = await realPageOpsWorkerClient.runDesktopPageOpsWasm(wasmPath, args, {
-                        ...(options?.signal === undefined ? {} : {signal: options.signal}),
-                    });
-                    options?.onStdout?.(result.stdout);
-                    return result;
-                }
                 if (command === '/mock/qpdf') {
                     const result = await realQpdfWasm.runDesktopQpdfWasm(mocks.qpdfCommandByArgs.get(args)!, {
                         ...(options?.signal === undefined ? {} : {signal: options.signal}),
@@ -4417,116 +4409,109 @@ describe('image export', () => {
         mocks.renderPageCount = 3;
         mocks.pageWidthPts = 612;
         mocks.pageHeightPts = 792;
-        const defaultRunCommand = mocks.runCommand.getMockImplementation()!;
-        mocks.runCommand.mockImplementation(async (command: string, args: string[], options?: {onStdout?: (chunk: string) => void}) => {
-            if (args[0] === 'inspect-scan-cleanup-pdf') {
-                if (args.includes('--close-session')) {
-                    return {stdout: '', stderr: '', exitCode: 0};
-                }
+        const defaultRunPageOps = mocks.runPageOps.getMockImplementation()!;
+        mocks.runPageOps.mockImplementation(async (wasmPath: string, request: TDesktopPageOpsRequest) => {
+            if (request.kind === 'inspectScanCleanupPdf') {
                 // Real I1 inspect-scan-cleanup-pdf wire payload omits hasTransparencyGroup.
                 return {
-                    stdout: JSON.stringify({
-                        pageCount: 3,
-                        pages: [
-                            {
-                                pageNumber: 1,
-                                rasterInventoryComplete: true,
-                                hasAnnotations: false,
-                                rasterUses: [
-                                    {
-                                        kind: 'image',
-                                        widthPx: 3000,
-                                        heightPx: 2000,
-                                        bitsPerComponent: 8,
-                                        objectNumber: 10,
-                                        xPpi: 300,
-                                        yPpi: 300,
-                                        filters: ['DCTDecode'],
-                                        encoding: 'jpeg',
-                                        hasJbig2Globals: false,
-                                        hasDecodeParms: false,
-                                        placement: [1, 0, 0, 1, 0, 0],
-                                    },
-                                    {
-                                        kind: 'image',
-                                        widthPx: 2500,
-                                        heightPx: 2000,
-                                        bitsPerComponent: 8,
-                                        objectNumber: 11,
-                                        xPpi: 300,
-                                        yPpi: 300,
-                                        filters: ['DCTDecode'],
-                                        encoding: 'jpeg',
-                                        hasJbig2Globals: false,
-                                        hasDecodeParms: false,
-                                        placement: [1, 0, 0, 1, 0, 0],
-                                    },
-                                    {
-                                        kind: 'image',
-                                        widthPx: 1000,
-                                        heightPx: 1000,
-                                        bitsPerComponent: 8,
-                                        objectNumber: 12,
-                                        xPpi: 300,
-                                        yPpi: 300,
-                                        filters: ['DCTDecode'],
-                                        encoding: 'jpeg',
-                                        hasJbig2Globals: false,
-                                        hasDecodeParms: false,
-                                        placement: [1, 0, 0, 1, 0, 0],
-                                    },
-                                ],
-                            },
-                            {
-                                pageNumber: 2,
-                                rasterInventoryComplete: true,
-                                hasAnnotations: false,
-                                rasterUses: [
-                                    {
-                                        kind: 'image',
-                                        widthPx: 1200,
-                                        heightPx: 1000,
-                                        bitsPerComponent: 8,
-                                        objectNumber: 20,
-                                        xPpi: 300,
-                                        yPpi: 300,
-                                        filters: ['DCTDecode'],
-                                        encoding: 'jpeg',
-                                        hasJbig2Globals: false,
-                                        hasDecodeParms: false,
-                                        placement: [1, 0, 0, 1, 0, 0],
-                                    },
-                                ],
-                            },
-                            {
-                                pageNumber: 3,
-                                rasterInventoryComplete: false,
-                                rasterInventoryIncompleteReason: 'extgstate-smask-group',
-                                hasAnnotations: false,
-                                rasterUses: [
-                                    {
-                                        kind: 'image',
-                                        widthPx: 1500,
-                                        heightPx: 1000,
-                                        bitsPerComponent: 8,
-                                        objectNumber: 30,
-                                        xPpi: 300,
-                                        yPpi: 300,
-                                        filters: ['DCTDecode'],
-                                        encoding: 'jpeg',
-                                        hasJbig2Globals: false,
-                                        hasDecodeParms: false,
-                                        placement: [1, 0, 0, 1, 0, 0],
-                                    },
-                                ],
-                            },
-                        ],
-                    }),
-                    stderr: '',
-                    exitCode: 0,
+                    pageCount: 3,
+                    pages: [
+                        {
+                            pageNumber: 1,
+                            rasterInventoryComplete: true,
+                            hasAnnotations: false,
+                            rasterUses: [
+                                {
+                                    kind: 'image',
+                                    widthPx: 3000,
+                                    heightPx: 2000,
+                                    bitsPerComponent: 8,
+                                    objectNumber: 10,
+                                    xPpi: 300,
+                                    yPpi: 300,
+                                    filters: ['DCTDecode'],
+                                    encoding: 'jpeg',
+                                    hasJbig2Globals: false,
+                                    hasDecodeParms: false,
+                                    placement: [1, 0, 0, 1, 0, 0],
+                                },
+                                {
+                                    kind: 'image',
+                                    widthPx: 2500,
+                                    heightPx: 2000,
+                                    bitsPerComponent: 8,
+                                    objectNumber: 11,
+                                    xPpi: 300,
+                                    yPpi: 300,
+                                    filters: ['DCTDecode'],
+                                    encoding: 'jpeg',
+                                    hasJbig2Globals: false,
+                                    hasDecodeParms: false,
+                                    placement: [1, 0, 0, 1, 0, 0],
+                                },
+                                {
+                                    kind: 'image',
+                                    widthPx: 1000,
+                                    heightPx: 1000,
+                                    bitsPerComponent: 8,
+                                    objectNumber: 12,
+                                    xPpi: 300,
+                                    yPpi: 300,
+                                    filters: ['DCTDecode'],
+                                    encoding: 'jpeg',
+                                    hasJbig2Globals: false,
+                                    hasDecodeParms: false,
+                                    placement: [1, 0, 0, 1, 0, 0],
+                                },
+                            ],
+                        },
+                        {
+                            pageNumber: 2,
+                            rasterInventoryComplete: true,
+                            hasAnnotations: false,
+                            rasterUses: [
+                                {
+                                    kind: 'image',
+                                    widthPx: 1200,
+                                    heightPx: 1000,
+                                    bitsPerComponent: 8,
+                                    objectNumber: 20,
+                                    xPpi: 300,
+                                    yPpi: 300,
+                                    filters: ['DCTDecode'],
+                                    encoding: 'jpeg',
+                                    hasJbig2Globals: false,
+                                    hasDecodeParms: false,
+                                    placement: [1, 0, 0, 1, 0, 0],
+                                },
+                            ],
+                        },
+                        {
+                            pageNumber: 3,
+                            rasterInventoryComplete: false,
+                            rasterInventoryIncompleteReason: 'extgstate-smask-group',
+                            hasAnnotations: false,
+                            rasterUses: [
+                                {
+                                    kind: 'image',
+                                    widthPx: 1500,
+                                    heightPx: 1000,
+                                    bitsPerComponent: 8,
+                                    objectNumber: 30,
+                                    xPpi: 300,
+                                    yPpi: 300,
+                                    filters: ['DCTDecode'],
+                                    encoding: 'jpeg',
+                                    hasJbig2Globals: false,
+                                    hasDecodeParms: false,
+                                    placement: [1, 0, 0, 1, 0, 0],
+                                },
+                            ],
+                        },
+                    ],
                 };
             }
-            return defaultRunCommand(command, args, options);
+            return defaultRunPageOps(wasmPath, request);
         });
 
         await expect(exportPdfPagesAsImages(sourcePath, join(tempDir, 's2-complexity.png'))).resolves.toHaveLength(3);

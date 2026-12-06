@@ -9,6 +9,9 @@ import {describe, expect, it} from 'vitest';
 import {sessionDir} from '@scripts/electron-run/electronRunSessionPaths';
 import {readWorkspaceRecoveryRecords} from '@scripts/electron-run/electronRunWorkspaceCheckpoint';
 import {decodeWorkspaceCheckpoint} from '@contracts/workspaceCheckpoint';
+import {decodeNativeScanCleanupOutputMetadataJson} from '@contracts/scan-cleanup/nativeArtifactCodecs';
+import {resolveScanCleanupTextLayerInstruction} from '@evb/scan-cleanup/core/sourceTextLayer';
+import type {IScanCleanupRepresentationReport} from '@evb/scan-cleanup/core/types';
 import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
 import {waitForRendererReady} from '@tests/e2e/electron/helpers/startElectronE2ESession';
 import {createLargeScannedFixturePdf, createMultiPageTextFixturePdf, readPdfPageSnapshots} from '@tests/e2e/electron/helpers/fixtures';
@@ -178,13 +181,41 @@ describe('scan cleanup required page ops', () => {
             const pages = await inspect(String(state.originalPath));
             outputs.push(pages);
             if (path === fixture) {
-                const plan: {pages: Array<{matrix: number[]}>} = JSON.parse(readFileSync(join(evidence, 'source-text-layer.json'), 'utf8'));
+                const report: IScanCleanupRepresentationReport = JSON.parse(
+                    readFileSync(join(evidence, 'scan-cleanup-representation-report.json'), 'utf8'),
+                );
                 expect(pages).toHaveLength(3);
+                expect(report.pages.map(({sourcePageNumber}) => sourcePageNumber)).toEqual([1, 2, 3]);
                 for (const [index, page] of pages.entries()) {
                     expect(page.annotations.map((annotation) => [annotation.subtype, annotation.contentsObj?.str])).toEqual(
                         sourcePages[index]!.annotations.map((annotation) => [annotation.subtype, annotation.contentsObj?.str]),
                     );
-                    const [a, b, c, d, e, f] = plan.pages[index]!.matrix;
+                    const rendered = report.pages[index]!;
+                    const sourcePage = source.getPage(index);
+                    const {x, y, width, height} = sourcePage.getCropBox();
+                    const metadata = decodeNativeScanCleanupOutputMetadataJson(
+                        readFileSync(join(evidence, `clean-${rendered.sourcePageNumber}-0.json`), 'utf8'),
+                    );
+                    const instruction = resolveScanCleanupTextLayerInstruction(
+                        {
+                            sourcePageNumber: rendered.sourcePageNumber,
+                            path: join(evidence, `clean-${rendered.sourcePageNumber}-0.png`),
+                            dpi: rendered.renderDpi,
+                            resolvedOutputMode: rendered.semanticMode,
+                            metadata,
+                        },
+                        index,
+                        {
+                            pageNumber: rendered.sourcePageNumber,
+                            xPoints: x,
+                            yPoints: y,
+                            widthPoints: width,
+                            heightPoints: height,
+                            rotation: sourcePage.getRotation().angle,
+                        },
+                    );
+                    expect(instruction).not.toBeNull();
+                    const [a, b, c, d, e, f] = instruction!.matrix;
                     for (const ordinal of page.annotations.keys()) {
                         const [x1, y1, x2, y2] = sourcePages[index]!.rects[ordinal]!;
                         const corners = [
@@ -192,7 +223,7 @@ describe('scan cleanup required page ops', () => {
                             [x1, y2],
                             [x2, y1],
                             [x2, y2],
-                        ].map(([x, y]) => [a! * x! + c! * y! + e!, b! * x! + d! * y! + f!]);
+                        ].map(([x, y]) => [a * x! + c * y! + e, b * x! + d * y! + f]);
                         const expected = [
                             Math.min(...corners.map((point) => point[0]!)),
                             Math.min(...corners.map((point) => point[1]!)),

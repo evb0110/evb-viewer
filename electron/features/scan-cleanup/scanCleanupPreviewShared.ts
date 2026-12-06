@@ -49,7 +49,7 @@ import {
     type TScanCleanupProbePageGeometry,
     type TScanCleanupRenderPage,
     type TScanCleanupRenderPageStructured,
-    type TScanCleanupRunCommand,
+    type TScanCleanupRunQpdf,
 } from '@evb/scan-cleanup/core/types';
 import {chainJobBrokerRunContext, type IJobBrokerRunContext, type TTerminationProofSink} from '@electron/resources/jobBroker';
 
@@ -431,7 +431,7 @@ export interface IScanCleanupPreviewDependencies {
     getTempDir: () => string;
     getPdftoppmBinary: () => string;
     getQpdfBinary?: () => string;
-    runCommand?: TScanCleanupRunCommand;
+    runQpdf?: TScanCleanupRunQpdf;
     detectSourceDpi?: (
         sourcePdfPath: string,
         pageNumber: number,
@@ -506,7 +506,7 @@ export type IScanCleanupRasterDependencies = Pick<
     Partial<
         Pick<
             IScanCleanupPreviewDependencies,
-            'renderPagePpm' | 'renderScanPage' | 'probeScanPageGeometry' | 'getRasterRecipeDigest' | 'getQpdfBinary' | 'runCommand'
+            'renderPagePpm' | 'renderScanPage' | 'probeScanPageGeometry' | 'getRasterRecipeDigest' | 'getQpdfBinary' | 'runQpdf'
         >
     >;
 
@@ -515,7 +515,7 @@ export type IScanCleanupDetectionOwnerDependencies = Pick<
     | 'runWithDetectionLease'
     | 'getPdftoppmBinary'
     | 'getQpdfBinary'
-    | 'runCommand'
+    | 'runQpdf'
     | 'fileSystem'
     | 'resolveRasterAdmissionPolicy'
     | 'getTempDir'
@@ -565,7 +565,7 @@ export type IScanCleanupRenderingDependencies = Pick<
     | 'runSidecar'
     | 'getPdftoppmBinary'
     | 'getQpdfBinary'
-    | 'runCommand'
+    | 'runQpdf'
     | 'renderPage'
     | 'renderPagePpm'
     | 'renderScanPage'

@@ -19,7 +19,10 @@ import type {
     IScanCleanupWorkerPaths,
     TScanCleanupLog,
 } from '@evb/scan-cleanup/core/types';
-import {isScanCleanupCompactLayeredRaster} from '@evb/scan-cleanup/core/types';
+import {isScanCleanupCompactLayeredRaster, type TScanCleanupRunQpdf} from '@evb/scan-cleanup/core/types';
+import type {TQpdfCommand} from '@contracts/qpdfCommand';
+
+import {type TPageOpsTestDouble, pageOpsPort, writingPageOps, writingQpdf} from '@tests/helpers/scanCleanupTestPorts';
 import {resolveScanCleanupPageScopeLazy} from '@evb/scan-cleanup/core/pageScope';
 
 const roots: string[] = [];
@@ -197,20 +200,9 @@ describe('runLosslessScanCleanup', () => {
                     await writeFile(page.pageMetadataPath, JSON.stringify(analysisMetadata()));
                 }
             },
-            runCommand: async (_command, args) => {
-                const outputIndex = args.indexOf('--output');
-                if (outputIndex >= 0) {
-                    await writeFile(args[outputIndex + 1]!, '%PDF-1.7\n%%EOF\n');
-                }
-                if (args[0] === '--empty') {
-                    await writeFile(args.at(-1)!, '%PDF-1.7\n%%EOF\n');
-                }
-                return {
-                    exitCode: 0,
-                    stdout: args[0] === 'split-pages' ? JSON.stringify({accessibilityTagsRemoved: true}) : '',
-                    stderr: '',
-                };
-            },
+            runCommand: vi.fn(),
+            runPageOps: writingPageOps({accessibilityTagsRemoved: true}),
+            runQpdf: writingQpdf,
             getAvailableScratchBytes: async () => null,
             hashNativeBinary: async () => 'a'.repeat(64),
         };
@@ -307,15 +299,9 @@ describe('runLosslessScanCleanup', () => {
             renderPage: renderRaster,
             renderPagePpm: renderRaster,
             runSidecar,
-            runCommand: vi.fn(async (_command, args) => {
-                const outputPath = args[args.indexOf('--output') + 1]!;
-                await writeFile(outputPath, '%PDF-1.7\n%%EOF\n');
-                return {
-                    exitCode: 0,
-                    stdout: JSON.stringify({accessibilityTagsRemoved: true}),
-                    stderr: '',
-                };
-            }),
+            runCommand: vi.fn(),
+            runPageOps: pageOpsPort(vi.fn<TPageOpsTestDouble>(writingPageOps({accessibilityTagsRemoved: true}))),
+            runQpdf: vi.fn<TScanCleanupRunQpdf>(writingQpdf),
             getAvailableScratchBytes: vi.fn(async () => null),
             hashNativeBinary: vi.fn(async () => 'a'.repeat(64)),
         };
@@ -399,18 +385,17 @@ describe('runLosslessScanCleanup', () => {
                     pageNumber: 1,
                 });
             }),
-            runCommand: vi.fn(async (_command, args, commandOptions) => {
-                if (args[0] === 'split-pages') {
-                    commandOptions?.onTerminationProof?.(proof.promise);
-                    throw markUnprovenNativeTermination(new Error('split-pages still alive'), 'pending proof');
-                }
-                await writeFile(args[args.indexOf('--output') + 1]!, '%PDF-1.7\n%%EOF\n');
-                return {
-                    exitCode: 0,
-                    stdout: '',
-                    stderr: '',
-                };
-            }),
+            runCommand: vi.fn(),
+            runPageOps: pageOpsPort(
+                vi.fn<TPageOpsTestDouble>(async (_wasmPath, request, commandOptions) => {
+                    if (request.kind === 'splitPages') {
+                        commandOptions?.onTerminationProof?.(proof.promise);
+                        throw markUnprovenNativeTermination(new Error('split-pages still alive'), 'pending proof');
+                    }
+                    return writingPageOps()(_wasmPath, request, commandOptions);
+                }),
+            ),
+            runQpdf: vi.fn<TScanCleanupRunQpdf>(writingQpdf),
             getAvailableScratchBytes: vi.fn(async () => null),
             hashNativeBinary: vi.fn(async () => 'a'.repeat(64)),
         };
@@ -441,7 +426,6 @@ describe('runLosslessScanCleanup', () => {
 
         expect(onRecoveryPending).toHaveBeenCalledOnce();
         expect(onRecoveryPending.mock.calls[0]![0]).toBe(proof.promise);
-        await expect(stat(join(root, 'split-pages.json'))).resolves.toBeDefined();
         await expect(stat(root)).resolves.toBeDefined();
     });
 
@@ -513,20 +497,14 @@ describe('runLosslessScanCleanup', () => {
                 const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {pages: Array<{pageMetadataPath: string}>};
                 await writeFile(manifest.pages[0]!.pageMetadataPath, JSON.stringify(analysisMetadata(placement)));
             },
-            runCommand: async (_command, args) => {
-                if (args[0] === 'split-pages') {
-                    splitInstructions = JSON.parse(await readFile(args[args.indexOf('--instructions-file') + 1]!, 'utf8'));
+            runCommand: vi.fn(),
+            runPageOps: pageOpsPort(async (wasmPath, request, commandOptions) => {
+                if (request.kind === 'splitPages') {
+                    splitInstructions = request.instructions;
                 }
-                const outputIndex = args.indexOf('--output');
-                if (outputIndex >= 0) {
-                    await writeFile(args[outputIndex + 1]!, '%PDF-1.7\n%%EOF\n');
-                }
-                return {
-                    exitCode: 0,
-                    stdout: '',
-                    stderr: '',
-                };
-            },
+                return writingPageOps()(wasmPath, request, commandOptions);
+            }),
+            runQpdf: writingQpdf,
             getAvailableScratchBytes: async () => null,
             hashNativeBinary: async () => 'a'.repeat(64),
         };
@@ -628,14 +606,9 @@ describe('runLosslessScanCleanup', () => {
                     });
                 }
             },
-            runCommand: async (_command, args) => {
-                await writeFile(args[args.indexOf('--output') + 1]!, '%PDF-1.7\n%%EOF\n');
-                return {
-                    exitCode: 0,
-                    stdout: '',
-                    stderr: '',
-                };
-            },
+            runCommand: vi.fn(),
+            runPageOps: writingPageOps(),
+            runQpdf: writingQpdf,
             getAvailableScratchBytes: async () => null,
             hashNativeBinary: async () => 'a'.repeat(64),
         };
@@ -759,20 +732,9 @@ describe('runLosslessScanCleanup', () => {
                     });
                 }
             },
-            runCommand: async (_command, args) => {
-                const outputIndex = args.indexOf('--output');
-                if (outputIndex >= 0) {
-                    await writeFile(args[outputIndex + 1]!, '%PDF-1.7\n%%EOF\n');
-                }
-                if (args[0] === '--empty') {
-                    await writeFile(args.at(-1)!, '%PDF-1.7\n%%EOF\n');
-                }
-                return {
-                    exitCode: 0,
-                    stdout: '',
-                    stderr: '',
-                };
-            },
+            runCommand: vi.fn(),
+            runPageOps: writingPageOps(),
+            runQpdf: writingQpdf,
             getAvailableScratchBytes: async () => null,
             hashNativeBinary: async () => 'a'.repeat(64),
         };
@@ -892,19 +854,15 @@ describe('runLosslessScanCleanup', () => {
                 submittedPdfPage = manifest.pages[0]!.pdfPage;
                 await writeFile(manifest.pages[0]!.pageMetadataPath, JSON.stringify(analysisMetadata()));
             },
-            runCommand: async (command, args) => {
-                if (command.endsWith('qpdf')) {
-                    const out = args.at(-1)!;
-                    await writeFile(out, '%PDF-1.7\n%%EOF\n');
-                    return {exitCode: 0, stdout: '', stderr: ''};
+            runCommand: vi.fn(),
+            runPageOps: pageOpsPort(async (wasmPath, request, commandOptions) => {
+                if (request.kind === 'splitPages') {
+                    splitPagesInput = request.inputPath;
+                    return writingPageOps({accessibilityTagsRemoved: false})(wasmPath, request, commandOptions);
                 }
-                if (args[0] === 'split-pages') {
-                    splitPagesInput = args[args.indexOf('--input') + 1];
-                    await writeFile(args[args.indexOf('--output') + 1]!, '%PDF-1.7\n%%EOF\n');
-                    return {exitCode: 0, stdout: JSON.stringify({accessibilityTagsRemoved: false}), stderr: ''};
-                }
-                return {exitCode: 0, stdout: '', stderr: ''};
-            },
+                return writingPageOps()(wasmPath, request, commandOptions);
+            }),
+            runQpdf: writingQpdf,
             getAvailableScratchBytes: async () => null,
             hashNativeBinary: async () => 'a'.repeat(64),
         };
@@ -988,13 +946,15 @@ describe('runLosslessScanCleanup', () => {
             renderPage,
             renderPagePpm,
             runSidecar: vi.fn(),
-            runCommand: async (command, args) => {
-                if (command.endsWith('qpdf')) {
-                    partialStagedPath = args.at(-1)!;
-                    await writeFile(partialStagedPath, 'partial');
-                    throw new Error('qpdf failed: disk full');
+            runCommand: vi.fn(),
+            runPageOps: writingPageOps(),
+            runQpdf: async (_qpdfBinary, command) => {
+                if (command.command !== 'rotate') {
+                    throw new Error(`Unexpected qpdf command ${command.command}`);
                 }
-                return {exitCode: 0, stdout: '', stderr: ''};
+                partialStagedPath = command.outputPath;
+                await writeFile(partialStagedPath, 'partial');
+                throw new Error('qpdf failed: disk full');
             },
             getAvailableScratchBytes: async () => null,
             hashNativeBinary: async () => 'a'.repeat(64),
@@ -1036,7 +996,7 @@ describe('runLosslessScanCleanup', () => {
         roots.push(root);
         const sourcePdfPath = join(root, 'large.pdf');
         await writeFile(sourcePdfPath, '%PDF-1.7\n%%EOF\n');
-        const qpdfCalls: string[][] = [];
+        const qpdfCalls: TQpdfCommand[] = [];
 
         const staged = await prepareScanCleanupPopplerRotationPdf({
             sourcePdfPath,
@@ -1047,16 +1007,17 @@ describe('runLosslessScanCleanup', () => {
             ],
             pdftoppmBinary: '/bin/pdftoppm',
             qpdfBinary: '/bin/qpdf',
-            runCommand: async (_command, args) => {
-                qpdfCalls.push([...args]);
-                await writeFile(args.at(-1)!, '%PDF-1.7\n%%EOF\n');
-                return {exitCode: 0, stdout: '', stderr: ''};
+            runQpdf: async (qpdfBinary, command) => {
+                qpdfCalls.push(command);
+                return writingQpdf(qpdfBinary, command);
             },
             signal: new AbortController().signal,
             log: () => undefined,
         });
 
         expect(staged).toContain('canonical-rotation-');
-        expect(qpdfCalls).toEqual([[sourcePdfPath, '--rotate=90:1,5000', staged]]);
+        expect(qpdfCalls).toEqual([
+            {command: 'rotate', inputPath: sourcePdfPath, outputPath: staged, rotations: [{degrees: 90, range: '1,5000'}]},
+        ]);
     });
 });

@@ -38,6 +38,8 @@ import {
 import {estimateRawRasterBytes, resolveStreamingRasterHandoffBudget} from '@evb/scan-cleanup/core/resolveRasterHandoff';
 import {runBoundedRasterProducerConsumer} from '@evb/scan-cleanup/core/streamingRasterHandoff';
 import type {IPdfPageSize, IScanCleanupStreamingHandoffLimits} from '@evb/scan-cleanup/core/types';
+import type {TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
+import {type TPageOpsTestDouble, pageOpsPort, writingPageOps, writingQpdf} from '@tests/helpers/scanCleanupTestPorts';
 import {loadScanCleanupPipelineWithBatchPages} from '@tests/helpers/loadScanCleanupPipelineWithBatchPages';
 
 const roots: string[] = [];
@@ -326,57 +328,7 @@ async function createStreamingFixture(config: {
             const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {pages: ITestManifestPage[]};
             await writeDefaultSidecarOutputs(manifest, onProgress);
         }),
-        runCommand: vi.fn(async (_binary, args) => {
-            if (args[0] === 'annotation-index') {
-                await writeFile(
-                    args[args.indexOf('--output') + 1]!,
-                    `${JSON.stringify({
-                        format: 'evb-pdf-annotation-name-index',
-                        schemaVersion: 1,
-                        pageCount: config.pageCount,
-                        chunkBytes: 4 * 1024 * 1024,
-                    })}\n`,
-                );
-                return {
-                    exitCode: 0,
-                    stdout: '',
-                    stderr: '',
-                };
-            }
-            if (args[0] === 'ocr-text-visibility') {
-                const pages = (await readFile(args[args.indexOf('--pages-file') + 1]!, 'utf8'))
-                    .trim()
-                    .split('\n')
-                    .filter(Boolean)
-                    .map(Number);
-                return {
-                    exitCode: 0,
-                    stderr: '',
-                    stdout: JSON.stringify({
-                        format: 'evb-pdf-ocr-text-visibility',
-                        schemaVersion: 4,
-                        pages: pages.map((pageNumber) => ({
-                            pageNumber,
-                            evbOcrLayer: false,
-                            paintedText: false,
-                            hiddenText: false,
-                            uncertain: null,
-                            unsupported: null,
-                            evbOcrLines: null,
-                            imageCoverage: 0,
-                            bitonalImageCoverage: 0,
-                            rotation: 0,
-                        })),
-                    }),
-                };
-            }
-            if (args[0] === '--check') {
-                return {
-                    exitCode: 0,
-                    stdout: '',
-                    stderr: '',
-                };
-            }
+        runCommand: vi.fn<IRunScanCleanupPipelineDependencies['runCommand']>(async (_binary, args) => {
             const outputIndex = args.indexOf('--output');
             const output = outputIndex >= 0 ? args[outputIndex + 1]! : args.at(-1)!;
             await writeFile(output, '%PDF-1.7\n%%EOF\n');
@@ -386,6 +338,8 @@ async function createStreamingFixture(config: {
                 stderr: '',
             };
         }),
+        runPageOps: pageOpsPort(vi.fn<TPageOpsTestDouble>(writingPageOps())),
+        runQpdf: vi.fn<IRunScanCleanupPipelineDependencies['runQpdf']>(writingQpdf),
         ...(config.streamingHandoff === undefined ? {} : {streamingHandoff: config.streamingHandoff}),
     };
 
@@ -3040,15 +2994,19 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
                         stderr: '',
                     };
                 }
+                return baseRunCommand(binary, args, options);
+            });
+            const baseRunQpdf = fixture.dependencies.runQpdf;
+            fixture.dependencies.runQpdf = vi.fn<IRunScanCleanupPipelineDependencies['runQpdf']>(async (qpdfBinary, command, options) => {
                 // During final qpdf merge, read the batch-0 PDF input from disk
                 // so we can assert its streamed restored bytes match bit-for-bit.
-                if (binary === fixture.workerPaths.qpdfBinary && args.includes('--pages')) {
-                    const batch0Arg = args.find((arg) => arg.endsWith('batch-0.pdf'));
-                    if (batch0Arg !== undefined) {
-                        capturedRestoredBatch0Bytes = await readFile(batch0Arg);
+                if (command.command === 'assemble-pages') {
+                    const batch0 = command.pages.find((page) => page.source === 'file' && page.inputPath.endsWith('batch-0.pdf'));
+                    if (batch0?.source === 'file') {
+                        capturedRestoredBatch0Bytes = await readFile(batch0.inputPath);
                     }
                 }
-                return baseRunCommand(binary, args, options);
+                return baseRunQpdf(qpdfBinary, command, options);
             });
             return {
                 fixture,
@@ -5057,7 +5015,7 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
                 },
                 {
                     pageOpsWasmPath: bundledPageOpsWasmPath,
-                    runCommand: neverCalledWasm as never,
+                    runPageOps: neverCalledWasm as never,
                 },
             ),
         ).toBe('host');
@@ -5073,7 +5031,7 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
                 {
                     pageOpsWasmPath: bundledPageOpsWasmPath,
                     paintPolicy: {annotations: 'enable'},
-                    runCommand: neverCalledWasm as never,
+                    runPageOps: neverCalledWasm as never,
                 },
             ),
         ).toBe('host');
@@ -5108,7 +5066,7 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
                         {
                             pageOpsWasmPath: bundledPageOpsWasmPath,
                             brokerRun,
-                            runCommand: neverCalledWasm as never,
+                            runPageOps: neverCalledWasm as never,
                         },
                     ),
                 ).toBe('host');
@@ -5132,12 +5090,20 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
             {
                 pageOpsWasmPath: bundledPageOpsWasmPath,
                 scratchRoot: k1Scratch,
-                runCommand: vi.fn(async (_cmd: string, args: string[], opts?: {onTerminationProof?: (p: Promise<boolean>) => void}) => {
-                    capturedProbePath = args[args.indexOf('--output') + 1]!;
-                    await writeFile(capturedProbePath, SMALL_PPM);
-                    opts?.onTerminationProof?.(lateProof.promise);
-                    throw markUnprovenNativeTermination(new Error('op47 probe stuck'), 'op47 probe teardown unproven');
-                }) as never,
+                runPageOps: pageOpsPort(
+                    vi.fn(
+                        async (
+                            _wasmPath: string,
+                            request: TDesktopPageOpsRequest,
+                            opts?: {onTerminationProof?: (p: Promise<boolean>) => void},
+                        ) => {
+                            capturedProbePath = (request as TDesktopPageOpsRequest<'renderScanCleanupRaster'>).outputPath;
+                            await writeFile(capturedProbePath, SMALL_PPM);
+                            opts?.onTerminationProof?.(lateProof.promise);
+                            throw markUnprovenNativeTermination(new Error('op47 probe stuck'), 'op47 probe teardown unproven');
+                        },
+                    ),
+                ) as never,
             },
         ).catch((error: unknown) => error);
         expect(getUnprovenNativeTerminationDetail(k1Error)).toContain('op47 probe teardown unproven');
@@ -5184,62 +5150,61 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
             createScanCleanupHostRenderers({
                 pageOpsWasmPath: bundledPageOpsWasmPath,
                 scratchRoot: hostScratch,
-                runCommand: vi.fn(async (_cmd: string, args: string[]) => {
-                    if (args[0] === 'inspect-scan-cleanup-pdf') {
-                        const pageNum = Number(args[args.indexOf('--pages') + 1]);
-                        return {
-                            exitCode: 0,
-                            stderr: '',
-                            stdout: JSON.stringify({
+                runPageOps: pageOpsPort(
+                    vi.fn(async (_wasmPath: string, request: TDesktopPageOpsRequest) => {
+                        if (request.kind === 'inspectScanCleanupPdf') {
+                            const pageNum = (request.selector as {pages: readonly number[]}).pages[0]!;
+                            return {
                                 version: 1,
                                 pages: [{pageNumber: pageNum, rasterInventoryComplete: true, rasterUses: []}],
-                            }),
+                            };
+                        }
+                        if (request.kind !== 'renderScanCleanupRaster') {
+                            throw new Error(`Unexpected PageOps request ${request.kind}`);
+                        }
+                        const outputPath = request.outputPath;
+                        const payload = request.instructions as {
+                            pageNumber: number;
+                            dpi: number;
+                            slice?: {x: number; y: number; width: number; height: number};
                         };
-                    }
-                    const outputPath = args[args.indexOf('--output') + 1]!;
-                    const payload = JSON.parse(args[args.indexOf('--request-json') + 1]!) as {
-                        pageNumber: number;
-                        dpi: number;
-                        slice?: {x: number; y: number; width: number; height: number};
-                    };
-                    const isProbe = payload.slice !== undefined && payload.slice.width === 1 && payload.slice.height === 1;
-                    if (isProbe) {
-                        op47ProbePages.push({pageNumber: payload.pageNumber, dpi: payload.dpi});
-                    } else {
-                        op47FullRenderPages.push({pageNumber: payload.pageNumber, dpi: payload.dpi});
-                    }
-                    if (simulatePage1PrimaryTimeout && payload.pageNumber === 1 && payload.dpi >= 200) {
-                        throw new Error('ETIMEDOUT: recoverable Op 47 timeout');
-                    }
-                    // Page 2 is non-exact (vector/text overlay) -> routes to pdfRasterHost ('host').
-                    if (payload.pageNumber === 2) {
+                        const isProbe = payload.slice !== undefined && payload.slice.width === 1 && payload.slice.height === 1;
+                        if (isProbe) {
+                            op47ProbePages.push({pageNumber: payload.pageNumber, dpi: payload.dpi});
+                        } else {
+                            op47FullRenderPages.push({pageNumber: payload.pageNumber, dpi: payload.dpi});
+                        }
+                        if (simulatePage1PrimaryTimeout && payload.pageNumber === 1 && payload.dpi >= 200) {
+                            throw new Error('ETIMEDOUT: recoverable Op 47 timeout');
+                        }
+                        // Page 2 is non-exact (vector/text overlay) -> routes to pdfRasterHost ('host').
+                        if (payload.pageNumber === 2) {
+                            return {
+                                written: true,
+                                report: {
+                                    status: 'unsupported',
+                                    unsupported: 'page paints vectors or visible text over its images',
+                                    reason: 'page paints vectors or visible text over its images',
+                                },
+                            };
+                        }
+                        const width = isProbe ? 1 : payload.dpi;
+                        const height = isProbe ? 1 : payload.dpi;
+                        const ppm = makePpm(width, height);
+                        await writeFile(outputPath, ppm);
                         return {
-                            exitCode: 0,
-                            stderr: '',
-                            stdout: JSON.stringify({
-                                status: 'unsupported',
-                                unsupported: 'page paints vectors or visible text over its images',
-                                reason: 'page paints vectors or visible text over its images',
-                            }),
+                            written: true,
+                            report: {
+                                status: 'rendered',
+                                format: 'ppm',
+                                width,
+                                height,
+                                compatibility: 'exact',
+                                byteLength: ppm.byteLength,
+                            },
                         };
-                    }
-                    const width = isProbe ? 1 : payload.dpi;
-                    const height = isProbe ? 1 : payload.dpi;
-                    const ppm = makePpm(width, height);
-                    await writeFile(outputPath, ppm);
-                    return {
-                        exitCode: 0,
-                        stderr: '',
-                        stdout: JSON.stringify({
-                            status: 'rendered',
-                            format: 'ppm',
-                            width,
-                            height,
-                            compatibility: 'exact',
-                            byteLength: ppm.byteLength,
-                        }),
-                    };
-                }) as never,
+                    }),
+                ) as never,
                 openRasterJob: vi.fn(async () => ({
                     jobId: 's8-host-job',
                     limits: {maxPixels: 160_000_000, maxDimensionPx: 40_000},

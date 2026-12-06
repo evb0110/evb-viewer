@@ -12,13 +12,17 @@ import {
     verifyPdfPageOpsRasterCapabilities,
 } from '@electron/pdf/sourceDpiDetection';
 import {detectSourceDpiDetails as detectCoreSourceDpiDetails} from '@evb/scan-cleanup/core/sourceDpiDetection';
-import type {IScanCleanupRunCommandOptions} from '@evb/scan-cleanup/core/types';
+import type {IScanCleanupRunPageOpsOptions} from '@evb/scan-cleanup/core/types';
+import type {TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
 import {getUnprovenNativeTerminationDetail, markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
+import {pageOpsPort, type TPageOpsTestDouble} from '@tests/helpers/scanCleanupTestPorts';
 
-const mocks = vi.hoisted(() => ({runOcrCommand: vi.fn()}));
+const mocks = vi.hoisted(() => ({runPageOps: vi.fn()}));
 
-vi.mock('@electron/native-tools/runNativeToolCommand', () => ({runNativeToolCommand: mocks.runOcrCommand}));
-vi.mock('@electron/native-tools/pdfPageOpsWorkerClient', () => ({probeDesktopPageOpsRasterCapabilities: vi.fn()}));
+vi.mock('@electron/native-tools/pdfPageOpsWorkerClient', () => ({
+    probeDesktopPageOpsRasterCapabilities: vi.fn(),
+    runDesktopPageOpsWasm: mocks.runPageOps,
+}));
 
 const tempDirs: string[] = [];
 
@@ -66,32 +70,28 @@ function mockI1SingleResponse(
     }>,
     pageCount = Math.max(1, ...pages.map((page) => page.pageNumber)),
 ) {
-    mocks.runOcrCommand.mockImplementation(async (_command: string, args: string[]) => {
-        if (args.includes('--close-session')) {
-            return {stdout: '{"closed":true}', stderr: '', exitCode: 0};
+    mocks.runPageOps.mockImplementation(async (_wasmPath: string, request: TDesktopPageOpsRequest) => {
+        if (request.kind === 'closeScanCleanupSession') {
+            return {closed: true};
         }
         return {
-            stdout: JSON.stringify({
-                pageCount,
-                pages: pages.map((page) => ({
-                    pageNumber: page.pageNumber,
-                    rasterUses: page.rasterUses,
-                    rasterInventoryComplete: page.rasterInventoryComplete ?? true,
-                    ...(page.rasterInventoryIncompleteReason === undefined
-                        ? {}
-                        : {rasterInventoryIncompleteReason: page.rasterInventoryIncompleteReason}),
-                    hasAnnotations: false,
-                })),
-            }),
-            stderr: '',
-            exitCode: 0,
+            pageCount,
+            pages: pages.map((page) => ({
+                pageNumber: page.pageNumber,
+                rasterUses: page.rasterUses,
+                rasterInventoryComplete: page.rasterInventoryComplete ?? true,
+                ...(page.rasterInventoryIncompleteReason === undefined
+                    ? {}
+                    : {rasterInventoryIncompleteReason: page.rasterInventoryIncompleteReason}),
+                hasAnnotations: false,
+            })),
         };
     });
 }
 
 describe('ocr dpi detection (I1 page-ops Wasm)', () => {
     beforeEach(() => {
-        mocks.runOcrCommand.mockReset();
+        mocks.runPageOps.mockReset();
         clearPdfPageOpsRasterCapabilityCacheForTests();
     });
 
@@ -438,40 +438,41 @@ describe('ocr dpi detection (I1 page-ops Wasm)', () => {
         const result = await detectSourceDpiDetails('/tmp/input.pdf', vi.fn(), undefined, [9, 4, 4]);
 
         expect(result.compactLayeredPageCountComplete).toBe(false);
-        const inspectCalls = mocks.runOcrCommand.mock.calls.filter(([, args]) => !(args as string[]).includes('--close-session'));
-        expect(inspectCalls).toHaveLength(1);
-        expect(inspectCalls[0]?.[1]).toEqual(
-            expect.arrayContaining(['inspect-scan-cleanup-pdf', '--input', '/tmp/input.pdf', '--pages', '4,9', '--session-id']),
-        );
-        const closeCalls = mocks.runOcrCommand.mock.calls.filter(([, args]) => (args as string[]).includes('--close-session'));
-        expect(closeCalls).toHaveLength(1);
+        const requests = mocks.runPageOps.mock.calls.map(([, request]) => request as TDesktopPageOpsRequest);
+        const inspectCalls = requests.filter((request) => request.kind === 'inspectScanCleanupPdf');
+        expect(inspectCalls).toEqual([
+            {
+                kind: 'inspectScanCleanupPdf',
+                inputPath: '/tmp/input.pdf',
+                selector: {kind: 'pages', pages: [4, 9]},
+                sessionId: expect.any(Number),
+            },
+        ]);
+        expect(requests.filter((request) => request.kind === 'closeScanCleanupSession')).toHaveLength(1);
     });
 
     it('probes whole long documents in bounded 256-page I1 windows over one cached session', async () => {
         const seenRanges: string[] = [];
-        const sessionIds = new Set<string>();
-        mocks.runOcrCommand.mockImplementation(async (_command: string, args: string[]) => {
-            if (args.includes('--close-session')) {
-                return {stdout: '{"closed":true}', stderr: '', exitCode: 0};
+        const sessionIds = new Set<number | undefined>();
+        mocks.runPageOps.mockImplementation(async (_wasmPath: string, request: TDesktopPageOpsRequest) => {
+            if (request.kind === 'closeScanCleanupSession') {
+                return {closed: true};
             }
-            const rangeArg = args[args.indexOf('--pages-range') + 1]!;
-            seenRanges.push(rangeArg);
-            sessionIds.add(args[args.indexOf('--session-id') + 1]!);
-            const [firstStr, lastStr] = rangeArg.split(':');
-            const firstPage = Number(firstStr);
-            const lastPage = Math.min(4096, Number(lastStr));
+            if (request.kind !== 'inspectScanCleanupPdf' || request.selector.kind !== 'range') {
+                throw new Error(`unexpected PageOps request ${request.kind}`);
+            }
+            const {first: firstPage, last} = request.selector;
+            seenRanges.push(`${String(firstPage)}:${String(last)}`);
+            sessionIds.add(request.sessionId);
+            const lastPage = Math.min(4096, last);
             return {
-                stdout: JSON.stringify({
-                    pageCount: 4096,
-                    pages: Array.from({length: lastPage - firstPage + 1}, (_unused, idx) => ({
-                        pageNumber: firstPage + idx,
-                        rasterInventoryComplete: true,
-                        hasAnnotations: false,
-                        rasterUses: [makeUse({widthPx: 1800, heightPx: 2700, objectNumber: 3421, xPpi: 360, yPpi: 360})],
-                    })),
-                }),
-                stderr: '',
-                exitCode: 0,
+                pageCount: 4096,
+                pages: Array.from({length: lastPage - firstPage + 1}, (_unused, idx) => ({
+                    pageNumber: firstPage + idx,
+                    rasterInventoryComplete: true,
+                    hasAnnotations: false,
+                    rasterUses: [makeUse({widthPx: 1800, heightPx: 2700, objectNumber: 3421, xPpi: 360, yPpi: 360})],
+                })),
             };
         });
         const progress: Array<[number, number]> = [];
@@ -550,7 +551,7 @@ describe('ocr dpi detection (I1 page-ops Wasm)', () => {
     });
 
     it('propagates failed I1 probes instead of inventing source raster facts', async () => {
-        mocks.runOcrCommand.mockRejectedValueOnce(new Error('evb-pdf-page-ops(inspect-scan-cleanup-pdf) timed out'));
+        mocks.runPageOps.mockRejectedValueOnce(new Error('evb-pdf-page-ops(inspect-scan-cleanup-pdf) timed out'));
         await expect(detectSourceDpiDetails('/tmp/input.pdf', vi.fn())).rejects.toThrow(
             'evb-pdf-page-ops(inspect-scan-cleanup-pdf) timed out',
         );
@@ -561,47 +562,50 @@ describe('ocr dpi detection (I1 page-ops Wasm)', () => {
             new Error('evb-pdf-page-ops(inspect-scan-cleanup-pdf) timed out'),
             'page-ops worker exit not proven',
         );
-        mocks.runOcrCommand.mockRejectedValueOnce(unproven);
+        mocks.runPageOps.mockRejectedValueOnce(unproven);
 
         const failure = await detectSourceDpiDetails('/tmp/input.pdf', vi.fn(), undefined, [1, 9]).catch((error: unknown) => error);
 
         expect(getUnprovenNativeTerminationDetail(failure)).toBe('page-ops worker exit not proven');
-        expect(mocks.runOcrCommand).toHaveBeenCalledTimes(1);
+        expect(mocks.runPageOps).toHaveBeenCalledTimes(1);
     });
 
-    it('passes a 32 MiB stdout ceiling with rejectOnStdoutTruncation on I1 probes', async () => {
-        const seenOptions: IScanCleanupRunCommandOptions[] = [];
-        const runCommand = vi.fn(async (_command: string, args: string[], options?: IScanCleanupRunCommandOptions) => {
-            if (args.includes('--close-session')) {
-                return {stdout: '{"closed":true}', stderr: '', exitCode: 0};
+    it('passes a 32 MiB response ceiling on I1 probes', async () => {
+        const seenOptions: IScanCleanupRunPageOpsOptions[] = [];
+        const runPageOps = vi.fn<TPageOpsTestDouble>(async (_wasmPath, request, options) => {
+            if (request.kind === 'closeScanCleanupSession') {
+                return {closed: true} as never;
             }
             if (options !== undefined) {
                 seenOptions.push(options);
             }
             return {
-                stdout: JSON.stringify({
-                    pageCount: 1,
-                    pages: [
-                        {
-                            pageNumber: 1,
-                            rasterInventoryComplete: true,
-                            hasAnnotations: false,
-                            rasterUses: [makeUse({widthPx: 2400, heightPx: 3600, xPpi: 300, yPpi: 300})],
-                        },
-                    ],
-                }),
-                stderr: '',
-                exitCode: 0,
-            };
+                pageCount: 1,
+                pages: [
+                    {
+                        pageNumber: 1,
+                        rasterInventoryComplete: true,
+                        hasAnnotations: false,
+                        rasterUses: [makeUse({widthPx: 2400, heightPx: 3600, xPpi: 300, yPpi: 300})],
+                    },
+                ],
+            } as never;
         });
 
-        const result = await detectCoreSourceDpiDetails('/tmp/book.pdf', vi.fn(), undefined, undefined, undefined, runCommand, {
-            pdfPageOpsBinary: '/evb-pdf-page-ops.wasm',
-        });
+        const result = await detectCoreSourceDpiDetails(
+            '/tmp/book.pdf',
+            vi.fn(),
+            undefined,
+            undefined,
+            undefined,
+            pageOpsPort(runPageOps),
+            {
+                pdfPageOpsBinary: '/evb-pdf-page-ops.wasm',
+            },
+        );
 
         expect(seenOptions).toHaveLength(1);
-        expect(seenOptions[0]?.maxStdoutBytes).toBe(32 * 1024 * 1024);
-        expect(seenOptions[0]?.rejectOnStdoutTruncation).toBe(true);
+        expect(seenOptions[0]?.maxResponseBytes).toBe(32 * 1024 * 1024);
         expect(result.documentDpi).toBe(300);
     });
 

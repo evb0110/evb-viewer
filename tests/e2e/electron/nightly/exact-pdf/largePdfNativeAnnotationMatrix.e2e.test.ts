@@ -38,7 +38,7 @@ import {
 } from '@scripts/ci/stageExactPdfFixture';
 import type {Page} from 'puppeteer-core';
 import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
-import {runNativeToolCommand} from '@electron/native-tools/runNativeToolCommand';
+import {runDesktopPageOpsWasm} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import {resolvePdfPageOpsWasmPath} from '@node-runtime/pdfPageOpsWasmRunner';
 import {electronAppTempDirPath} from '@scripts/electron-run/electronRunSessionPaths';
 
@@ -147,9 +147,11 @@ async function readShapeIndex(page: Page, documentPath: string) {
     const directory = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), 'evb-shape-index-'));
     const outputPath = join(directory, 'index.jsonl');
     try {
-        await runNativeToolCommand(pageOps, ['embedded-shape-index', '--input', documentPath, '--output', outputPath], {
-            commandLabel: 'pdf-page-ops E2E embedded shape index',
-        });
+        await runDesktopPageOpsWasm(
+            pageOps,
+            {kind: 'embeddedShapeIndex', inputPath: documentPath, outputPath},
+            {commandLabel: 'pdf-page-ops E2E embedded shape index'},
+        );
         const [, ...chunks] = readFileSync(outputPath, 'utf8')
             .split('\n')
             .filter((line) => line.trim().length > 0)

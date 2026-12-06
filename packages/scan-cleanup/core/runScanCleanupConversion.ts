@@ -406,20 +406,24 @@ async function validateStagedPdf(
     stagedPdfPath: string,
     signal: AbortSignal,
     log: TScanCleanupLog,
-    runCommand: IRunScanCleanupPipelineDependencies['runCommand'],
+    runQpdf: IRunScanCleanupPipelineDependencies['runQpdf'],
 ) {
     let result;
     try {
-        result = await runCommand(qpdfBinary, ['--check', stagedPdfPath], {
-            signal,
-            // qpdf exits 3 for a structurally valid file with warnings (for
-            // example a repaired dictionary); only hard failures block
-            // publication.
-            allowedExitCodes: [0, 3],
-            commandLabel: 'qpdf(scan-cleanup:publish-structure-check)',
-            timeoutMs: SCAN_CLEANUP_ASSEMBLY_STEP_TIMEOUT_MS,
-            log,
-        });
+        result = await runQpdf(
+            qpdfBinary,
+            {command: 'check', inputPath: stagedPdfPath},
+            {
+                signal,
+                // qpdf exits 3 for a structurally valid file with warnings (for
+                // example a repaired dictionary); only hard failures block
+                // publication.
+                allowedExitCodes: [0, 3],
+                commandLabel: 'qpdf(scan-cleanup:publish-structure-check)',
+                timeoutMs: SCAN_CLEANUP_ASSEMBLY_STEP_TIMEOUT_MS,
+                log,
+            },
+        );
     } catch (error) {
         if (signal.aborted) {
             throw error;
@@ -1053,7 +1057,7 @@ async function runStreamingScanCleanupConversion({
             qpdfBinary: paths.qpdfBinary,
             signal,
             log,
-            runCommand: dependencies.runCommand,
+            runQpdf: dependencies.runQpdf,
         });
         // The aggregate completion count is authoritative for this final
         // event. Do not attach an empty page list, which the progress schema
@@ -1221,7 +1225,7 @@ export async function runScanCleanupConversion(
                     pdfPageOpsBinary,
                     qpdfBinary: paths.qpdfBinary,
                     log,
-                    runCommand: dependencies.runCommand,
+                    runPageOps: dependencies.runPageOps,
                     signal: opSignal,
                     tempDir: scratch,
                 };
@@ -1567,16 +1571,13 @@ export async function runScanCleanupConversion(
                 summary.sourceTextOmission = await inspectSkippedScanCleanupSourceText({
                     pages: overlaid.omittedSourcePages,
                     pdfPath: prepared.pdfPath,
-                    scratch,
                     pdfPageOpsBinary: paths.pdfPageOpsBinary!,
-                    qpdfBinary: paths.qpdfBinary,
                     signal: opSignal,
-                    runCommand: dependencies.runCommand,
-                    log,
+                    runPageOps: dependencies.runPageOps,
                 });
                 summary.accessibilityTagsRemoved ||= overlaid.accessibilityTagsRemoved;
                 if (!stagedPdfValidated || overlaid.stagedPdfModified) {
-                    await validateStagedPdf(paths.qpdfBinary, stagedPdfPath, opSignal, log, dependencies.runCommand);
+                    await validateStagedPdf(paths.qpdfBinary, stagedPdfPath, opSignal, log, dependencies.runQpdf);
                 }
                 emitProgress('handoff', 0, pageCount, []);
                 await copyFile(stagedPdfPath, publishTempPath);
@@ -2022,7 +2023,7 @@ async function executeScanCleanupBatch({
         if ((await stat(stagedPdfPath)).size <= 0) {
             throw new ScanCleanupContractError('Lossless PDF assembler produced an empty file');
         }
-        await validateStagedPdf(paths.qpdfBinary, stagedPdfPath, signal, log, dependencies.runCommand);
+        await validateStagedPdf(paths.qpdfBinary, stagedPdfPath, signal, log, dependencies.runQpdf);
         return summary;
     }
     const usesHostRaster =
@@ -2040,7 +2041,7 @@ async function executeScanCleanupBatch({
               pageSizeStore,
               pdftoppmBinary: paths.pdftoppmBinary,
               qpdfBinary: paths.qpdfBinary,
-              runCommand: dependencies.runCommand,
+              runQpdf: dependencies.runQpdf,
               signal,
               log,
           });
@@ -2145,6 +2146,7 @@ async function executeScanCleanupBatch({
                     ...(paths.pdfPageOpsBinary === undefined ? {} : {pdfPageOpsBinary: paths.pdfPageOpsBinary}),
                     pdfImageCombineBinary: paths.pdfImageCombineBinary,
                     ...(dependencies.combineImagesToPdf === undefined ? {} : {combineImagesToPdf: dependencies.combineImagesToPdf}),
+                    runPageOps: dependencies.runPageOps,
                     runCommand: dependencies.runCommand,
                     log,
                     rasterConcurrency: policy.rasterConcurrency,
@@ -2183,7 +2185,7 @@ async function executeScanCleanupBatch({
                         backgroundOutputPath: join(scratch, `source-${plan.pageNumber}-mrc-background.png`),
                         foregroundOutputPath: join(scratch, `source-${plan.pageNumber}-mrc-foreground.jp2`),
                         ...(paths.pdfPageOpsBinary === undefined ? {} : {pdfPageOpsBinary: paths.pdfPageOpsBinary}),
-                        runCommand: dependencies.runCommand,
+                        runPageOps: dependencies.runPageOps,
                         log,
                         signal,
                     });
@@ -3000,6 +3002,6 @@ async function executeScanCleanupBatch({
     } satisfies IScanCleanupRepresentationReport;
     await writeFile(join(scratch, 'scan-cleanup-representation-report.json'), JSON.stringify(representationReport, null, 2));
     assertScanCleanupCompactSourceBudget(outputFile.size, compactSourceBudget);
-    await validateStagedPdf(paths.qpdfBinary, stagedPdfPath, signal, log, dependencies.runCommand);
+    await validateStagedPdf(paths.qpdfBinary, stagedPdfPath, signal, log, dependencies.runQpdf);
     return summary;
 }

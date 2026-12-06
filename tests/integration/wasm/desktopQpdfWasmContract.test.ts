@@ -7,9 +7,8 @@ import {afterAll, afterEach, describe, expect, it} from 'vitest';
 import {executeDesktopQpdfCommand, loadQpdfModuleFactory, loadQpdfWasmModule} from '@node-runtime/qpdfWasmRunner';
 import {extractQpdfWarnings, QPDF_SUCCESS_EXIT_CODES, type TQpdfCommand} from '@pdf-core/qpdfCommands';
 import {runQpdfCommand, verifyPdfStructureStrict} from '@electron/features/page-ops/main/qpdf';
-import {shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
+import {runDesktopPageOpsWasm, shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import {runDesktopQpdfWasm, shutdownQpdfWasmWorkers} from '@electron/native-tools/qpdfWasmWorkerClient';
-import {runNativeToolCommand} from '@electron/native-tools/runNativeToolCommand';
 import {getPdfPageCount} from '@electron/pdf/pdfPageCount';
 import {createMultiPagePdf} from '../pdfPageOpsWasmFixture';
 import {loadStagedWasmFixture, resolvePinnedWasmGlue} from '../stagedWasmFixture';
@@ -144,9 +143,13 @@ describe('desktop qpdf WASM contract', () => {
             const duplicateDatesFixture = resolve('native/pdf-page-ops/tests/fixtures/page-engine/duplicate-info-dates.pdf');
             await expect(verifyPdfStructureStrict(duplicateDatesFixture)).rejects.toThrow();
             await expect(
-                runNativeToolCommand(pageOpsPath, ['pdf-conformance', '--input', duplicateDatesFixture, '--strict'], {
-                    timeoutMs: TIMEOUT_MS,
-                }),
+                runDesktopPageOpsWasm(
+                    pageOpsPath,
+                    {kind: 'conformance', inputPath: duplicateDatesFixture, strict: true},
+                    {
+                        timeoutMs: TIMEOUT_MS,
+                    },
+                ),
             ).rejects.toThrow(/duplicate dictionary key/u);
 
             // Corrupt input triggers a clean error without poisoning subsequent commands

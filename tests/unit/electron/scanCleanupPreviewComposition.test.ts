@@ -2352,14 +2352,14 @@ describe('scanCleanupPreviewCompositionTest', () => {
 
     it('bounds concurrent I1 probes to the brokerRun lease nativeProcesses reservation and refuses queued ranges after unproven termination', async () => {
         const {detectSourceDpiDetails} = await import('@electron/pdf/sourceDpiDetection');
-        const runNativeCommandModule = await import('@electron/native-tools/runNativeToolCommand');
+        const pageOpsWorkerClient = await import('@electron/native-tools/pdfPageOpsWorkerClient');
         let inFlight = 0;
         let maxInFlight = 0;
         const firstEntered = Promise.withResolvers<void>();
         const releaseFirst = Promise.withResolvers<void>();
-        const spy = vi.spyOn(runNativeCommandModule, 'runNativeToolCommand').mockImplementation(async (_command, args) => {
-            if (args.includes('--close-session')) {
-                return {exitCode: 0, stdout: '{"closed":true}', stderr: ''};
+        const spy = vi.spyOn(pageOpsWorkerClient, 'runDesktopPageOpsWasm').mockImplementation(async (_wasmPath, request) => {
+            if (request.kind === 'closeScanCleanupSession') {
+                return {closed: true} as never;
             }
             inFlight += 1;
             maxInFlight = Math.max(maxInFlight, inFlight);
@@ -2368,20 +2368,16 @@ describe('scanCleanupPreviewCompositionTest', () => {
                 await releaseFirst.promise;
             }
             inFlight -= 1;
-            const requested = (args[args.indexOf('--pages') + 1] ?? '1').split(',').map(Number);
+            const requested = request.kind === 'inspectScanCleanupPdf' && request.selector.kind === 'pages' ? request.selector.pages : [1];
             return {
-                exitCode: 0,
-                stdout: JSON.stringify({
-                    pageCount: 300,
-                    pages: requested.map((pageNumber) => ({
-                        pageNumber,
-                        rasterInventoryComplete: true,
-                        hasAnnotations: false,
-                        rasterUses: [],
-                    })),
-                }),
-                stderr: '',
-            };
+                pageCount: 300,
+                pages: requested.map((pageNumber) => ({
+                    pageNumber,
+                    rasterInventoryComplete: true,
+                    hasAnnotations: false,
+                    rasterUses: [],
+                })),
+            } as never;
         });
         try {
             const pagesAcrossTwoWindows = Array.from({length: 257}, (_unused, idx) => idx + 1);
@@ -2417,7 +2413,7 @@ describe('scanCleanupPreviewCompositionTest', () => {
                     await probePromise;
                 },
             );
-            const inspectCalls = spy.mock.calls.filter(([, args]) => !(args as string[]).includes('--close-session'));
+            const inspectCalls = spy.mock.calls.filter(([, request]) => request.kind !== 'closeScanCleanupSession');
             expect(inspectCalls).toHaveLength(2);
             expect(maxInFlight).toBe(1);
 

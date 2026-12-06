@@ -6593,18 +6593,14 @@ describe('Electron E2E - Document Output', () => {
             });
         }
         const {resolveNativePageOpsPath} = await import('@electron/features/page-ops/public/nativePageOpsPath');
-        const {runNativeToolCommand} = await import('@electron/native-tools/runNativeToolCommand');
-        await runNativeToolCommand(resolveNativePageOpsPath()!, [
-            'print-layout',
-            '--input',
-            fixturePath,
-            '--output',
-            expectedPath,
-            '--view-mode',
-            'single',
-            '--orientation',
-            'portrait',
-        ]);
+        const {runDesktopPageOpsWasm} = await import('@electron/native-tools/pdfPageOpsWorkerClient');
+        await runDesktopPageOpsWasm(resolveNativePageOpsPath()!, {
+            kind: 'printLayout',
+            inputPath: fixturePath,
+            outputPath: expectedPath,
+            viewMode: 'single',
+            orientation: 'portrait',
+        });
         expect((await PDFDocument.load(await readFile(printedPath))).getPageCount()).toBe(printAnnotations.length);
         await rasterizePrint(printedPath, join(printDirectory, 'app'));
         await rasterizePrint(expectedPath, join(printDirectory, 'native'));
@@ -6787,18 +6783,14 @@ describe('Electron E2E - Document Output', () => {
         await writeDevanagariPdf(devanagariPath, 18 * 1024 * 1024);
         await writeDevanagariPdf(join(printDirectory, 'devanagari-small.pdf'), 1);
         const {resolveNativePageOpsPath} = await import('@electron/features/page-ops/public/nativePageOpsPath');
-        const {runNativeToolCommand} = await import('@electron/native-tools/runNativeToolCommand');
-        await runNativeToolCommand(resolveNativePageOpsPath()!, [
-            'print-layout',
-            '--input',
-            join(printDirectory, 'devanagari-small.pdf'),
-            '--output',
-            devanagariExpectedPath,
-            '--view-mode',
-            'single',
-            '--orientation',
-            'auto',
-        ]);
+        const {runDesktopPageOpsWasm} = await import('@electron/native-tools/pdfPageOpsWorkerClient');
+        await runDesktopPageOpsWasm(resolveNativePageOpsPath()!, {
+            kind: 'printLayout',
+            inputPath: join(printDirectory, 'devanagari-small.pdf'),
+            outputPath: devanagariExpectedPath,
+            viewMode: 'single',
+            orientation: 'auto',
+        });
         // A page without a MediaBox anywhere, which readers take as Letter.
         const noMediaBoxPath = join(printDirectory, 'no-media-box.pdf');
         const noMediaBox = await PDFDocument.create();

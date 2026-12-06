@@ -25,13 +25,11 @@ import {
     type IDesktopPageOpsHostOptions,
     type IPdfPageOpsWasmRunner,
 } from '@node-runtime/pdfPageOpsWasmRunner';
-import {decodeLegacyPageOpsArgv, encodeLegacyPageOpsStdout} from '@node-runtime/pdfPageOpsLegacyArgv';
 import {
     isCommandCancelGroupCanceled,
     registerCommandCancelHandler,
     trackCommandExitProof,
 } from '@electron/native-tools/commandCancellationScope';
-import type {IProcessResult} from '@electron/native-tools/processResult';
 import {
     getActiveJobBrokerLease,
     getConfiguredMainJobBroker,
@@ -176,12 +174,6 @@ export type TRunDesktopPageOps = <K extends TDesktopPageOpsKind>(
     options?: IRunDesktopPageOpsWasmOptions,
 ) => Promise<IDesktopPageOpsReplyMap[K]>;
 
-/** PW-09b: the retired argv entry's stdout options. */
-export interface IRunLegacyDesktopPageOpsWasmOptions extends Omit<IRunDesktopPageOpsWasmOptions, 'maxResponseBytes'> {
-    maxStdoutBytes?: number;
-    rejectOnStdoutTruncation?: boolean;
-}
-
 function getAbortReason(signal: AbortSignal) {
     return signal.reason instanceof Error
         ? signal.reason
@@ -220,12 +212,10 @@ function resolveDecodedMrcResources(bounds: {maxPixels?: number; maxMemoryBytes?
 }
 
 /** The resources a request leases: raster renders and decoded MRC extraction are sized by their pixel and memory bounds. */
-export function resolvePageOpsWasmResources(request: TDesktopPageOpsRequest | readonly string[]): Readonly<IJobResourceVector> {
-    // PW-09b: drop the retired argv form.
-    const typed = isLegacyArgv(request) ? decodeLegacyPageOpsArgv(request).request : request;
-    switch (typed.kind) {
+export function resolvePageOpsWasmResources(request: TDesktopPageOpsRequest): Readonly<IJobResourceVector> {
+    switch (request.kind) {
         case 'renderScanCleanupRaster': {
-            const requestedMaxPixels = readPositiveFiniteNumber(typed.instructions.maxPixels) ?? PAGE_OPS_OP47_FALLBACK_MAX_PIXELS;
+            const requestedMaxPixels = readPositiveFiniteNumber(request.instructions.maxPixels) ?? PAGE_OPS_OP47_FALLBACK_MAX_PIXELS;
             return withResidentBytes(
                 PAGE_OPS_RASTER_BASE_RESIDENT_BYTES +
                     Math.min(requestedMaxPixels, PAGE_OPS_OP47_MAX_BOUND_PIXELS) * PAGE_OPS_OP47_BYTES_PER_PIXEL,
@@ -233,16 +223,12 @@ export function resolvePageOpsWasmResources(request: TDesktopPageOpsRequest | re
         }
         case 'extractMrcDecoded':
             // Single-layer foreground copy streams unaltered JP2 bytes without pixel decode.
-            return typed.instructions.layer === 'foreground' ? PAGE_OPS_WASM_RESOURCES : resolveDecodedMrcResources(typed.instructions);
+            return request.instructions.layer === 'foreground' ? PAGE_OPS_WASM_RESOURCES : resolveDecodedMrcResources(request.instructions);
         case 'extractMrcDecodedTuple':
-            return resolveDecodedMrcResources(typed.instructions);
+            return resolveDecodedMrcResources(request.instructions);
         default:
             return PAGE_OPS_WASM_RESOURCES;
     }
-}
-
-function isLegacyArgv(request: TDesktopPageOpsRequest | readonly string[]): request is readonly string[] {
-    return Array.isArray(request);
 }
 
 function isPixelSizedRequest(request: TDesktopPageOpsRequest) {
@@ -255,28 +241,6 @@ function decodeWorkerError(reply: Extract<TWorkerReply, {ok: false}>) {
         return new PdfPageOpsNativeError(reply.nativeErrorCode, message);
     }
     return new Error(message);
-}
-
-function applyLegacyStdoutLimit(
-    result: IProcessResult,
-    maxStdoutBytes: number | undefined,
-    rejectOnStdoutTruncation: boolean | undefined,
-    commandLabel: string | undefined,
-): IProcessResult {
-    if (maxStdoutBytes === undefined) {
-        return result;
-    }
-    const byteLength = Buffer.byteLength(result.stdout, 'utf8');
-    if (byteLength <= maxStdoutBytes) {
-        return result;
-    }
-    if (rejectOnStdoutTruncation) {
-        throw new Error(`${commandLabel ?? 'evb-pdf-page-ops'} stdout exceeded ${maxStdoutBytes} bytes`);
-    }
-    return {
-        ...result,
-        stdout: Buffer.from(result.stdout, 'utf8').subarray(0, maxStdoutBytes).toString('utf8'),
-    };
 }
 
 function prepareAbortedWriteRollback(request: TDesktopPageOpsRequest): IAbortedWriteRollback {
@@ -1631,39 +1595,9 @@ const pageOpsWorkerPool = createPageOpsWorkerPool();
 export function runDesktopPageOpsWasm<K extends TDesktopPageOpsKind>(
     wasmPath: string,
     request: TDesktopPageOpsRequest<K>,
-    options?: IRunDesktopPageOpsWasmOptions,
-): Promise<IDesktopPageOpsReplyMap[K]>;
-/** @deprecated PW-09b deletes the retired argv form; pass a typed request. */
-export function runDesktopPageOpsWasm(
-    wasmPath: string,
-    args: string[],
-    options?: IRunLegacyDesktopPageOpsWasmOptions,
-): Promise<IProcessResult>;
-export function runDesktopPageOpsWasm(
-    wasmPath: string,
-    request: TDesktopPageOpsRequest | string[],
-    options: IRunLegacyDesktopPageOpsWasmOptions & IRunDesktopPageOpsWasmOptions = {},
-): Promise<unknown> {
-    if (!isLegacyArgv(request)) {
-        return pageOpsWorkerPool.run(wasmPath, request, options);
-    }
-    return runLegacyDesktopPageOpsArgv(wasmPath, request, options);
-}
-
-/** PW-09b: the retired argv bridge for Scan Cleanup and diagnostics. */
-async function runLegacyDesktopPageOpsArgv(
-    wasmPath: string,
-    args: readonly string[],
-    {maxStdoutBytes, rejectOnStdoutTruncation, ...options}: IRunLegacyDesktopPageOpsWasmOptions,
-): Promise<IProcessResult> {
-    const invocation = decodeLegacyPageOpsArgv(args);
-    const data = (await pageOpsWorkerPool.run(wasmPath, invocation.request, options)) as IDesktopPageOpsReplyMap[TDesktopPageOpsKind];
-    return applyLegacyStdoutLimit(
-        {stdout: encodeLegacyPageOpsStdout(invocation, data), stderr: '', exitCode: 0},
-        maxStdoutBytes,
-        rejectOnStdoutTruncation,
-        options.commandLabel,
-    );
+    options: IRunDesktopPageOpsWasmOptions = {},
+): Promise<IDesktopPageOpsReplyMap[K]> {
+    return pageOpsWorkerPool.run(wasmPath, request as TDesktopPageOpsRequest, options) as Promise<IDesktopPageOpsReplyMap[K]>;
 }
 
 /**

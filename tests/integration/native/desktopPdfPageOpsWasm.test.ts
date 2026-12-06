@@ -27,7 +27,8 @@ import {createPdfConformanceProfile, scanPdfMarkerEvidence} from '@pdf-core/pdfC
 import {runDesktopPageOpsWasm, shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import {shutdownQpdfWasmWorkers} from '@electron/native-tools/qpdfWasmWorkerClient';
 import {cancelNativeCommandGroupAndWait} from '@electron/native-tools/runNativeCommand';
-import {runNativeToolCommand} from '@electron/native-tools/runNativeToolCommand';
+import type {TDesktopPageOpsMutations, TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
+import type {IOverlayTextInstructions} from '@contracts/browserPageOpsWriters';
 import {createMultiPagePdf, createSparsePdf, runQpdf, TIMEOUT_MS} from '../pdfPageOpsWasmFixture';
 
 /**
@@ -171,7 +172,6 @@ describe('desktop evb-pdf-page-ops.wasm host-file streaming integration', () => 
         const targetPdf = join(tempRoot, 'target.pdf');
         const largeSourcePdf = join(tempRoot, 'source-513mib.pdf');
         const overlaidOut = join(tempRoot, 'overlaid.pdf');
-        const instructionsPath = join(tempRoot, 'overlay-instructions.json');
 
         const targetDoc = await PDFDocument.create();
         targetDoc.addPage([
@@ -184,7 +184,7 @@ describe('desktop evb-pdf-page-ops.wasm host-file streaming integration', () => 
         const sourceLen = await createSparseLargeOverlaySourcePdf(largeSourcePdf, 513 * 1024 * 1024, sentinel);
         expect(sourceLen).toBeGreaterThan(512 * 1024 * 1024);
 
-        await writeFile(instructionsPath, JSON.stringify({
+        const instructions = {
             pages: [{
                 sourcePageIndex: 0,
                 outputPageIndex: 0,
@@ -197,19 +197,15 @@ describe('desktop evb-pdf-page-ops.wasm host-file streaming integration', () => 
                     0,
                 ],
             }],
-        }), 'utf8');
+        } satisfies IOverlayTextInstructions;
 
-        await runNativeToolCommand(wasmPath, [
-            'overlay-text',
-            '--input',
-            targetPdf,
-            '--source',
-            largeSourcePdf,
-            '--output',
-            overlaidOut,
-            '--instructions-file',
-            instructionsPath,
-        ]);
+        await runDesktopPageOpsWasm(wasmPath, {
+            kind: 'overlayText',
+            inputPath: targetPdf,
+            sourcePath: largeSourcePdf,
+            outputPath: overlaidOut,
+            instructions,
+        });
 
         const overlaidBytes = await readFile(overlaidOut);
         expect((await PDFDocument.load(overlaidBytes)).getPageCount()).toBe(1);
@@ -222,26 +218,21 @@ describe('desktop evb-pdf-page-ops.wasm host-file streaming integration', () => 
         expect(qdfText).toContain(sentinel);
 
         // No-op save-mutations --append must still copy 0 bytes and leave --output untouched.
-        const noopMutationsPath = join(tempRoot, 'noop-shapes.json');
         const noopOut = join(tempRoot, 'noop-out.pdf');
-        await writeFile(noopMutationsPath, JSON.stringify({
-            shapes: {
-                totalPages: 1,
-                shapes: [],
-            },
-        }), 'utf8');
-        await runNativeToolCommand(wasmPath, [
-            'save-mutations',
-            '--input',
-            targetPdf,
-            '--output',
-            noopOut,
-            '--mutations-file',
-            noopMutationsPath,
-            '--modified-at',
-            'D:20260829120000Z',
-            '--append',
-        ]);
+        await runDesktopPageOpsWasm(wasmPath, {
+            kind: 'saveMutations',
+            inputPath: targetPdf,
+            outputPath: noopOut,
+            // A shapes chunk without edits, which the guest saves as a no-op.
+            mutations: {
+                shapes: {
+                    totalPages: 1,
+                    shapes: [],
+                },
+            } as unknown as TDesktopPageOpsMutations,
+            modifiedAt: 'D:20260829120000Z',
+            mode: 'staged',
+        });
         await expect(access(noopOut)).rejects.toMatchObject({code: 'ENOENT'});
     }, TIMEOUT_MS);
 
@@ -253,93 +244,49 @@ describe('desktop evb-pdf-page-ops.wasm host-file streaming integration', () => 
         const originalBytes = await readFile(inputPdf);
 
         // Read-only sidecar commands must refuse overwriting their input PDF.
-        for (const args of [
-            ['parse-annotations', '--input', inputPdf, '--output', inputPdf, '--modified-at', 'D:20260829120000Z'],
-            ['annotation-index', '--input', inputPdf, '--output', inputPdf],
-            ['shape-index', '--input', inputPdf, '--output', inputPdf],
-            ['page-sizes', '--input', inputPdf, '--output', inputPdf],
-        ]) {
-            await expect(runNativeToolCommand(wasmPath, args)).rejects.toThrow(/must not overwrite/u);
+        for (const request of [
+            {kind: 'parseAnnotations', inputPath: inputPdf, outputPath: inputPdf, modifiedAt: 'D:20260829120000Z'},
+            {kind: 'annotationNameIndex', inputPath: inputPdf, outputPath: inputPdf},
+            {kind: 'embeddedShapeIndex', inputPath: inputPdf, outputPath: inputPdf},
+            {kind: 'pageSizes', inputPath: inputPdf, outputPath: inputPdf},
+        ] as const) {
+            await expect(runDesktopPageOpsWasm(wasmPath, request)).rejects.toThrow(/must not overwrite/u);
         }
         expect(await readFile(inputPdf)).toEqual(Buffer.from(originalBytes));
 
-        // --append-in-place must reject distinct --input and --output paths.
-        const mutPath = join(tempRoot, 'empty-muts.json');
-        await writeFile(mutPath, JSON.stringify({}), 'utf8');
-        await expect(runNativeToolCommand(wasmPath, [
-            'save-mutations',
-            '--input',
-            inputPdf,
-            '--output',
-            join(tempRoot, 'other.pdf'),
-            '--mutations-file',
-            mutPath,
-            '--modified-at',
-            'D:20260829120000Z',
-            '--append',
-            '--append-in-place',
-        ])).rejects.toThrow(/identical input and output paths/u);
+        // In-place saves must reject distinct input and output paths.
+        await expect(runDesktopPageOpsWasm(wasmPath, {
+            kind: 'saveMutations',
+            inputPath: inputPdf,
+            outputPath: join(tempRoot, 'other.pdf'),
+            mutations: {},
+            modifiedAt: 'D:20260829120000Z',
+            mode: 'in-place',
+        })).rejects.toThrow(/identical input and output paths/u);
 
-        // --page must reject values above u32::MAX.
-        await expect(runNativeToolCommand(wasmPath, [
-            'page-geometry',
-            '--input',
-            inputPdf,
-            '--page',
-            '4294967297',
-        ])).rejects.toThrow(/32-bit integer/u);
+        // Page numbers must reject values above u32::MAX.
+        await expect(runDesktopPageOpsWasm(wasmPath, {
+            kind: 'pageGeometry',
+            inputPath: inputPdf,
+            pageNumber: 4294967297,
+        })).rejects.toThrow(/32-bit integer/u);
 
-        // crop & remove-crop CLI parity.
-        const cropPages = join(tempRoot, 'crop-pages.txt');
+        // crop & remove-crop parity.
         const croppedPdf = join(tempRoot, 'cropped.pdf');
         const uncroppedPdf = join(tempRoot, 'uncropped.pdf');
-        await writeFile(cropPages, '1\n', 'utf8');
-        await runNativeToolCommand(wasmPath, [
-            'crop',
-            '--input',
-            inputPdf,
-            '--output',
-            croppedPdf,
-            '--pages-file',
-            cropPages,
-            '--top',
-            '36',
-            '--bottom',
-            '36',
-            '--left',
-            '36',
-            '--right',
-            '36',
-        ]);
-        const croppedGeom = JSON.parse((await runNativeToolCommand(wasmPath, [
-            'page-geometry',
-            '--input',
-            croppedPdf,
-            '--page',
-            '1',
-        ])).stdout) as {cropBox: {width: number; height: number}};
-        expect(croppedGeom.cropBox.width).toBeCloseTo(612 - 72, 1);
-        expect(croppedGeom.cropBox.height).toBeCloseTo(792 - 72, 1);
+        await runDesktopPageOpsWasm(wasmPath, {
+            kind: 'crop',
+            inputPath: inputPdf,
+            outputPath: croppedPdf,
+            pages: [1],
+            margins: {top: 36, bottom: 36, left: 36, right: 36},
+        });
+        const croppedGeom = await runDesktopPageOpsWasm(wasmPath, {kind: 'pageGeometry', inputPath: croppedPdf, pageNumber: 1});
+        expect(croppedGeom.cropBox?.width).toBeCloseTo(612 - 72, 1);
+        expect(croppedGeom.cropBox?.height).toBeCloseTo(792 - 72, 1);
 
-        await runNativeToolCommand(wasmPath, [
-            'remove-crop',
-            '--input',
-            croppedPdf,
-            '--output',
-            uncroppedPdf,
-            '--pages-file',
-            cropPages,
-        ]);
-        const uncroppedGeom = JSON.parse((await runNativeToolCommand(wasmPath, [
-            'page-geometry',
-            '--input',
-            uncroppedPdf,
-            '--page',
-            '1',
-        ])).stdout) as {
-            cropBox: {width: number; height: number} | null;
-            mediaBox: {width: number; height: number};
-        };
+        await runDesktopPageOpsWasm(wasmPath, {kind: 'removeCrop', inputPath: croppedPdf, outputPath: uncroppedPdf, pages: [1]});
+        const uncroppedGeom = await runDesktopPageOpsWasm(wasmPath, {kind: 'pageGeometry', inputPath: uncroppedPdf, pageNumber: 1});
         expect(uncroppedGeom.cropBox).toBeNull();
         expect(uncroppedGeom.mediaBox.width).toBeCloseTo(612, 1);
         expect(uncroppedGeom.mediaBox.height).toBeCloseTo(792, 1);
@@ -347,13 +294,7 @@ describe('desktop evb-pdf-page-ops.wasm host-file streaming integration', () => 
         // Cold-start group cancellation must cancel immediately and settle via cancelNativeCommandGroupAndWait.
         shutdownPdfPageOpsWorkers();
         const cancelGroup = `wasm-cancel-test-${Date.now()}`;
-        const pending = runNativeToolCommand(wasmPath, [
-            'page-geometry',
-            '--input',
-            inputPdf,
-            '--page',
-            '1',
-        ], {cancelGroup});
+        const pending = runDesktopPageOpsWasm(wasmPath, {kind: 'pageGeometry', inputPath: inputPdf, pageNumber: 1}, {cancelGroup});
         const canceled = await cancelNativeCommandGroupAndWait(cancelGroup);
         expect(canceled).toBe(true);
         await expect(pending).rejects.toThrow(/canceled|aborted/iu);
@@ -573,8 +514,7 @@ describe('desktop evb-pdf-page-ops.wasm host-file streaming integration', () => 
         ];
 
         for (const fixture of fixtures) {
-            const structuralRes = await runNativeToolCommand(wasmPath, ['pdf-conformance', '--input', fixture.filePath]);
-            const structuralFacts = JSON.parse(structuralRes.stdout) as {
+            const structuralFacts = (await runDesktopPageOpsWasm(wasmPath, {kind: 'conformance', inputPath: fixture.filePath})) as {
                 isSigned: boolean;
                 isEncrypted: boolean;
                 isTagged: boolean;
@@ -599,8 +539,8 @@ describe('desktop evb-pdf-page-ops.wasm host-file streaming integration', () => 
         markerBuf.write('<pdfaid:part>2</pdfaid:part>', rustChunkBytes - 10, 'latin1');
         markerBuf.write('<pdfaid:conformance>u</pdfaid:conformance> /Encrypt 99 0 R', rustChunkBytes + 64, 'latin1');
         const markerFixture = await writeCustomPdf('markers-only-boundary.pdf', {catalogExtra: '', streamBytes: markerBuf});
-        const markersOnlyRes = await runNativeToolCommand(wasmPath, ['pdf-conformance', '--input', markerFixture.filePath, '--markers-only']);
-        expect(JSON.parse(markersOnlyRes.stdout)).toEqual(scanPdfMarkerEvidence(markerFixture.fullBytes));
+        const markersOnly = await runDesktopPageOpsWasm(wasmPath, {kind: 'conformanceMarkers', inputPath: markerFixture.filePath});
+        expect(markersOnly).toEqual(scanPdfMarkerEvidence(markerFixture.fullBytes));
 
         // Corrupt-xref PDF whose /Encrypt and PDF/A markers sit only in a PDF comment:
         // after qpdf repairs xref, authoritative structural facts win (not raw comment markers).
@@ -673,33 +613,25 @@ describe('desktop evb-pdf-page-ops.wasm host-file streaming integration', () => 
         await writeFile(rasterPdf, buildSimpleImagePdf());
 
         const sessionId = 4204;
-        const inspectRes = await runNativeToolCommand(wasmPath, [
-            'inspect-scan-cleanup-pdf',
-            '--input',
-            rasterPdf,
-            '--page',
-            '1',
-            '--session-id',
-            String(sessionId),
-        ]);
-        const inspected = JSON.parse(inspectRes.stdout) as {pages: Array<{rasterUses: Array<{widthPx: number; heightPx: number}>}>};
+        const inspected = (await runDesktopPageOpsWasm(wasmPath, {
+            kind: 'inspectScanCleanupPdf',
+            inputPath: rasterPdf,
+            selector: {kind: 'pages', pages: [1]},
+            sessionId,
+        })) as unknown as {pages: Array<{rasterUses: Array<{widthPx: number; heightPx: number}>}>};
         expect(inspected.pages[0]?.rasterUses[0]?.widthPx).toBe(4);
         expect(inspected.pages[0]?.rasterUses[0]?.heightPx).toBe(2);
 
         const rasterOut = join(tempRoot, 'raster-4x2.ppm');
-        const rasterRes = await runNativeToolCommand(wasmPath, [
-            'render-scan-cleanup-raster',
-            '--input',
-            rasterPdf,
-            '--session-id',
-            String(sessionId),
-            '--keep-partials',
-            '--request-json',
-            JSON.stringify({pageNumber: 1, dpi: 72, renderBox: 'cropBox', maxPixels: 1_000_000}),
-            '--output',
-            rasterOut,
-        ]);
-        const rasterReport = JSON.parse(rasterRes.stdout) as {
+        const rasterRes = await runDesktopPageOpsWasm(wasmPath, {
+            kind: 'renderScanCleanupRaster',
+            inputPath: rasterPdf,
+            outputPath: rasterOut,
+            instructions: {pageNumber: 1, dpi: 72, renderBox: 'cropBox', maxPixels: 1_000_000},
+            sessionId,
+            keepPartials: true,
+        });
+        const rasterReport = {...rasterRes.report, partialPath: rasterRes.partialPath} as {
             status: string;
             width: number;
             height: number;
@@ -723,35 +655,25 @@ describe('desktop evb-pdf-page-ops.wasm host-file streaming integration', () => 
         expect(partialBytes.length).toBe(11 + rgbSamples.length);
         expect(Array.from(partialBytes.subarray(11, 14))).toEqual([10, 20, 30]);
 
-        const closeRes = await runNativeToolCommand(wasmPath, [
-            'render-scan-cleanup-raster',
-            '--close-session',
-            String(sessionId),
-        ]);
-        expect(JSON.parse(closeRes.stdout)).toEqual({});
+        await expect(runDesktopPageOpsWasm(wasmPath, {kind: 'closeScanCleanupSession', sessionId})).resolves.toEqual({closed: true});
 
         // Encrypted input contract: I1, I2, I3, and Op 47 return typed `encrypted` at the trailer
         // without creating any output file, while `decrypt` (Op 35) writes plaintext and returns its outcome.
         const encryptedPdf = join(tempRoot, 'encrypted-empty-user.pdf');
         await runQpdf({command: 'fixture-encrypt', userPassword: '', ownerPassword: 'owner456', revision: 6, inputPath: rasterPdf, outputPath: encryptedPdf});
 
-        const expectEncrypted = async (args: string[]) => {
+        const expectEncrypted = async (request: TDesktopPageOpsRequest) => {
             try {
-                await runNativeToolCommand(wasmPath, args);
-                throw new Error(`Expected encrypted error for ${args[0]}`);
+                await runDesktopPageOpsWasm(wasmPath, request);
+                throw new Error(`Expected encrypted error for ${request.kind}`);
             } catch (error) {
                 expect(String((error as {code?: string}).code ?? '')).toBe('encrypted');
             }
         };
 
-        await expectEncrypted(['inspect-scan-cleanup-pdf', '--input', encryptedPdf, '--page', '1']);
+        await expectEncrypted({kind: 'inspectScanCleanupPdf', inputPath: encryptedPdf, selector: {kind: 'pages', pages: [1]}});
         const encI2Out = join(tempRoot, 'enc-i2.bin');
-        await expectEncrypted([
-            'extract-mrc-layer',
-            '--input',
-            encryptedPdf,
-            '--request-json',
-            JSON.stringify({
+        await expectEncrypted({kind: 'extractMrcLayer', inputPath: encryptedPdf, outputPath: encI2Out, instructions: {
                 pageNumber: 1,
                 role: 'selectionMask',
                 objectNumber: 4,
@@ -763,42 +685,19 @@ describe('desktop evb-pdf-page-ops.wasm host-file streaming integration', () => 
                 expectedHeightPx: 2,
                 expectedBitsPerComponent: 1,
                 expectedStreamLength: 24,
-            }),
-            '--output',
-            encI2Out,
-        ]);
+            }});
         await expect(access(encI2Out)).rejects.toThrow();
 
         const encBg = join(tempRoot, 'enc-bg.png');
         const encFg = join(tempRoot, 'enc-fg.jp2');
         const encMask = join(tempRoot, 'enc-mask.png');
-        await expectEncrypted([
-            'extract-mrc-decoded',
-            '--input',
-            encryptedPdf,
-            '--page',
-            '1',
-            '--background-output',
-            encBg,
-            '--foreground-output',
-            encFg,
-            '--selection-mask-output',
-            encMask,
-        ]);
+        await expectEncrypted({kind: 'extractMrcDecodedTuple', inputPath: encryptedPdf, pageNumber: 1, backgroundOutputPath: encBg, foregroundOutputPath: encFg, selectionMaskOutputPath: encMask});
         await expect(access(encBg)).rejects.toThrow();
         await expect(access(encFg)).rejects.toThrow();
         await expect(access(encMask)).rejects.toThrow();
 
         const encOp47Out = join(tempRoot, 'enc-op47.ppm');
-        await expectEncrypted([
-            'render-scan-cleanup-raster',
-            '--input',
-            encryptedPdf,
-            '--request-json',
-            JSON.stringify({pageNumber: 1, dpi: 72, renderBox: 'cropBox', maxPixels: 1_000_000}),
-            '--output',
-            encOp47Out,
-        ]);
+        await expectEncrypted({kind: 'renderScanCleanupRaster', inputPath: encryptedPdf, outputPath: encOp47Out, instructions: {pageNumber: 1, dpi: 72, renderBox: 'cropBox', maxPixels: 1_000_000}});
         await expect(access(encOp47Out)).rejects.toThrow();
 
         // Plaintext decrypt view (Op 35) allows Op 47 to render cleanly.
@@ -809,15 +708,14 @@ describe('desktop evb-pdf-page-ops.wasm host-file streaming integration', () => 
             wasEncrypted: true,
         });
         const decryptedOut = join(tempRoot, 'decrypted-4x2.ppm');
-        const decryptedRaster = JSON.parse((await runNativeToolCommand(wasmPath, [
-            'render-scan-cleanup-raster',
-            '--input',
-            decryptedPdf,
-            '--request-json',
-            JSON.stringify({pageNumber: 1, dpi: 72, renderBox: 'cropBox', maxPixels: 1_000_000}),
-            '--output',
-            decryptedOut,
-        ])).stdout) as {status: string; compatibility: string};
+        const decryptedRaster = (
+            await runDesktopPageOpsWasm(wasmPath, {
+                kind: 'renderScanCleanupRaster',
+                inputPath: decryptedPdf,
+                outputPath: decryptedOut,
+                instructions: {pageNumber: 1, dpi: 72, renderBox: 'cropBox', maxPixels: 1_000_000},
+            })
+        ).report as {status: string; compatibility: string};
         expect(decryptedRaster.status).toBe('rendered');
         expect(decryptedRaster.compatibility).toBe('exact');
         expect(await readFile(decryptedOut)).toEqual(partialBytes);
@@ -864,24 +762,13 @@ describe('desktop evb-pdf-page-ops.wasm host-file streaming integration', () => 
         push(enc(xref));
         const sourceBytes = Buffer.concat(parts);
         const sourcePath = join(tempRoot, 'id-source.pdf');
-        const reversePagesPath = join(tempRoot, 'id-reverse.txt');
-        const singlePagePath = join(tempRoot, 'id-page1.txt');
         await writeFile(sourcePath, sourceBytes);
-        await writeFile(reversePagesPath, '2\n1\n', 'utf8');
-        await writeFile(singlePagePath, '1\n', 'utf8');
 
         // Reorder preserves source ID[0] and mints a non-zero 16-byte ID[1].
         const reorderedPath = join(tempRoot, 'id-reordered.pdf');
-        const reorderRes = await runNativeToolCommand(wasmPath!, [
-            'reorder-pages',
-            '--input',
-            sourcePath,
-            '--pages-file',
-            reversePagesPath,
-            '--output',
-            reorderedPath,
-        ]);
-        expect(reorderRes.exitCode).toBe(0);
+        await expect(
+            runDesktopPageOpsWasm(wasmPath!, {kind: 'reorderPages', inputPath: sourcePath, outputPath: reorderedPath, pages: [2, 1]}),
+        ).resolves.toEqual({written: true});
         const [reordId0, reordId1] = await readTrailerIds(reorderedPath);
         expect(reordId0).toBe(srcId0);
         expect(reordId1).toMatch(/^[0-9a-f]{32}$/u);
@@ -891,27 +778,13 @@ describe('desktop evb-pdf-page-ops.wasm host-file streaming integration', () => 
         // Repeated extracts across fresh worker/WASM instances yield distinct non-zero 16-byte equal pairs.
         const extract1Path = join(tempRoot, 'id-extract-1.pdf');
         const extract2Path = join(tempRoot, 'id-extract-2.pdf');
-        const extract1Res = await runNativeToolCommand(wasmPath!, [
-            'extract-pages',
-            '--input',
-            sourcePath,
-            '--pages-file',
-            singlePagePath,
-            '--output',
-            extract1Path,
-        ]);
-        expect(extract1Res.exitCode).toBe(0);
+        await expect(
+            runDesktopPageOpsWasm(wasmPath!, {kind: 'extractPages', inputPath: sourcePath, outputPath: extract1Path, pages: [1]}),
+        ).resolves.toEqual({written: true});
         await shutdownPdfPageOpsWorkers();
-        const extract2Res = await runNativeToolCommand(wasmPath!, [
-            'extract-pages',
-            '--input',
-            sourcePath,
-            '--pages-file',
-            singlePagePath,
-            '--output',
-            extract2Path,
-        ]);
-        expect(extract2Res.exitCode).toBe(0);
+        await expect(
+            runDesktopPageOpsWasm(wasmPath!, {kind: 'extractPages', inputPath: sourcePath, outputPath: extract2Path, pages: [1]}),
+        ).resolves.toEqual({written: true});
         const [ext1Id0, ext1Id1] = await readTrailerIds(extract1Path);
         const [ext2Id0, ext2Id1] = await readTrailerIds(extract2Path);
         expect(ext1Id0).toBe(ext1Id1);
@@ -955,8 +828,7 @@ describe('desktop evb-pdf-page-ops.wasm host-file streaming integration', () => 
             add(enc(x));
             return Buffer.concat(p);
         };
-        const rotateMutationsPath = join(tempRoot, 'id-rotate-90.json');
-        await writeFile(rotateMutationsPath, JSON.stringify({pageRotations: [{pageIndex: 0, angle: 90}]}), 'utf8');
+        const rotateMutations = {pageRotations: [{pageIndex: 0, angle: 90}]} as TDesktopPageOpsMutations;
         for (const [label, indirectElement] of [
             ['indirect-array', false],
             ['indirect-elem', true],
@@ -965,42 +837,28 @@ describe('desktop evb-pdf-page-ops.wasm host-file streaming integration', () => 
             const croppedPath = join(tempRoot, `id-${label}-crop.pdf`);
             const rotatedPath = join(tempRoot, `id-${label}-rotate.pdf`);
             await writeFile(indPath, buildIndirectIdPdf(indirectElement));
-            const cropRes = await runNativeToolCommand(wasmPath!, [
-                'crop',
-                '--input',
-                indPath,
-                '--output',
-                croppedPath,
-                '--pages-file',
-                singlePagePath,
-                '--top',
-                '10',
-                '--bottom',
-                '10',
-                '--left',
-                '10',
-                '--right',
-                '10',
-            ]);
-            expect(cropRes.exitCode).toBe(0);
+            await expect(
+                runDesktopPageOpsWasm(wasmPath!, {
+                    kind: 'crop',
+                    inputPath: indPath,
+                    outputPath: croppedPath,
+                    pages: [1],
+                    margins: {top: 10, bottom: 10, left: 10, right: 10},
+                }),
+            ).resolves.toEqual({written: true});
             const [cId0, cId1] = await readTrailerIds(croppedPath);
             expect(cId0).toBe(indId0);
             expect(cId1).toMatch(/^[0-9a-f]{32}$/u);
             expect(cId1).not.toBe(indId1);
 
-            const rotRes = await runNativeToolCommand(wasmPath!, [
-                'save-mutations',
-                '--input',
-                indPath,
-                '--output',
-                rotatedPath,
-                '--mutations-file',
-                rotateMutationsPath,
-                '--modified-at',
-                'D:20261203000000Z',
-                '--append',
-            ]);
-            expect(rotRes.exitCode).toBe(0);
+            await runDesktopPageOpsWasm(wasmPath!, {
+                kind: 'saveMutations',
+                inputPath: indPath,
+                outputPath: rotatedPath,
+                mutations: rotateMutations,
+                modifiedAt: 'D:20261203000000Z',
+                mode: 'staged',
+            });
             const [rId0, rId1] = await readTrailerIds(rotatedPath);
             expect(rId0).toBe(indId0);
             expect(rId1).toMatch(/^[0-9a-f]{32}$/u);

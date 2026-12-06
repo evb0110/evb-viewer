@@ -22,7 +22,7 @@ import {stageBrowserWasmCohorts} from './stage-browser-wasm.mjs';
 import {assertTransferredWasm} from './wasm-transfer.mjs';
 import {getPrebuiltWasmPublicPaths, PREBUILT_WASM_FILES, WASM_ARTIFACTS} from './wasm-artifacts.mjs';
 
-import {readWasmStageRecords, wasmStageRecordsPath} from './wasmStageRecords.mjs';
+import {readWasmStageRecords, wasmStageRecordsPath} from '../packages/node-runtime/wasmStageRecords.mjs';
 
 export {readWasmStageRecords};
 

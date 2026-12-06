@@ -30,7 +30,7 @@ import {requirePageIndex} from '@contracts/pageNumbers';
 import {formatPdfJsAnnotationRef} from '@contracts/pdfAnnotationRefs';
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
 import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
-import {runNativeToolCommand} from '@electron/native-tools/runNativeToolCommand';
+import {runDesktopPageOpsWasm} from '@electron/native-tools/pdfPageOpsWorkerClient';
 
 const NATIVE_LIFECYCLE_TIMEOUT_MS = 120_000;
 const ONE_PIXEL_JPEG = Buffer.from([
@@ -154,20 +154,14 @@ describe('native placed-image lifecycle integration', () => {
             mutation: TPdfNativeMutationSetNativeToolPayload,
             sequence: number,
         ) => {
-            const mutationPath = join(tempRoot, `mutation-${sequence}.json`);
-            await writeFile(mutationPath, `${JSON.stringify(mutation)}\n`, 'utf8');
-            await runNativeToolCommand(binaryPath!, [
-                'save-mutations',
-                '--input',
-                pdfPath,
-                '--output',
-                pdfPath,
-                '--mutations-file',
-                mutationPath,
-                '--modified-at',
-                `D:20260829120${sequence}00+04'00'`,
-                '--append',
-            ], {
+            await runDesktopPageOpsWasm(binaryPath!, {
+                kind: 'saveMutations',
+                inputPath: pdfPath,
+                outputPath: pdfPath,
+                mutations: mutation,
+                modifiedAt: `D:20260829120${sequence}00+04'00'`,
+                mode: 'staged',
+            }, {
                 timeoutMs: NATIVE_LIFECYCLE_TIMEOUT_MS,
             });
             await runDesktopQpdfWasm({command: 'check', inputPath: pdfPath}, {

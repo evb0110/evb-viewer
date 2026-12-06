@@ -1,5 +1,4 @@
-import {createHash} from 'node:crypto';
-import {closeSync, fstatSync, lstatSync, openSync, readFileSync, readSync, realpathSync, statSync, unlinkSync, writeSync} from 'node:fs';
+import {closeSync, fstatSync, lstatSync, openSync, readSync, realpathSync, statSync, unlinkSync, writeSync} from 'node:fs';
 import {basename, dirname, join, resolve} from 'node:path';
 import {parentPort, workerData} from 'worker_threads';
 import {admitNativeWasmTool, type INativeWasmStandardExports} from '@contracts/admitNativeWasmTool';
@@ -101,10 +100,9 @@ interface IParsedOutputView {
 function isValidWorkerData(value: unknown): value is IScanCleanupEngineWorkerData {
     return (
         isRecord(value) &&
-        typeof value.wasmPath === 'string' &&
-        value.wasmPath.length > 0 &&
-        typeof value.expectedSha256 === 'string' &&
-        value.expectedSha256.length > 0
+        value.module instanceof WebAssembly.Module &&
+        typeof value.moduleSha256 === 'string' &&
+        /^[\da-f]{64}$/u.test(value.moduleSha256)
     );
 }
 
@@ -643,7 +641,7 @@ function startWorker() {
     }
 
     let exports: INativeWasmStandardExports | null = null;
-    let compiledSha256 = '';
+    let moduleSha256 = '';
     let activeCallId: number | null = null;
 
     port.on('message', (message: unknown) => {
@@ -651,7 +649,7 @@ function startWorker() {
             return;
         }
         try {
-            const result = executeCall(exports, compiledSha256, message.callId, message.request, (id) => {
+            const result = executeCall(exports, moduleSha256, message.callId, message.request, (id) => {
                 activeCallId = id;
             });
             port.postMessage({
@@ -683,19 +681,8 @@ function startWorker() {
     }
 
     try {
-        const wasmBytes = readFileSync(workerData.wasmPath);
-        compiledSha256 = createHash('sha256').update(wasmBytes).digest('hex');
-        if (compiledSha256 !== workerData.expectedSha256) {
-            // Report the exact compiled digest so main detects the mismatch as `ENGINE_UNAVAILABLE`.
-            port.postMessage({
-                type: 'ready',
-                moduleSha256: compiledSha256,
-                linearMemoryBytes: 0,
-            } satisfies TScanCleanupEngineWorkerReply);
-            return;
-        }
-        const compiledModule = new WebAssembly.Module(wasmBytes);
-        const instance = new WebAssembly.Instance(compiledModule, {
+        moduleSha256 = workerData.moduleSha256;
+        const instance = new WebAssembly.Instance(workerData.module, {
             env: {
                 evb_now_ms: () => performance.now(),
                 evb_progress: (stageCode: number, completed: number, total: number) => {
@@ -723,7 +710,7 @@ function startWorker() {
         exports = admitted.tool;
         port.postMessage({
             type: 'ready',
-            moduleSha256: compiledSha256,
+            moduleSha256,
             linearMemoryBytes: exports.memory.buffer.byteLength,
         } satisfies TScanCleanupEngineWorkerReply);
     } catch (error) {

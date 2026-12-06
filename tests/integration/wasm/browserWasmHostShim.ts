@@ -36,8 +36,13 @@ export function installBrowserWasmHostShim(root: () => string, allowedArtifacts:
             }
         },
         postMessage(reply: unknown) {
-            // The WASM loader can also post a compiled-module notice.
-            if (typeof reply === 'object' && reply !== null && Reflect.get(reply, 'id') === nextId) {
+            // Workers can also post compiled-module notices and request progress.
+            if (
+                typeof reply === 'object' &&
+                reply !== null &&
+                Reflect.get(reply, 'id') === nextId &&
+                typeof Reflect.get(reply, 'ok') === 'boolean'
+            ) {
                 receive?.(reply);
             }
         },

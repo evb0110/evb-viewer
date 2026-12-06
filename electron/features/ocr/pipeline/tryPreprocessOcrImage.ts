@@ -19,6 +19,7 @@ import {mainJobBroker, type IJobBrokerRunContext, type JobBroker} from '@electro
 import {isAbortError} from '@electron/utils/abort';
 import {getErrorMessage} from '@electron/utils/error';
 import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
+import {isWasmIntegrityError} from '@node-runtime/verifiedWasmLoader';
 import type {IOcrDiagnostic} from '@contracts/electronApiOcr';
 import {ocrAffineFromMatrix} from '@contracts/ocrStructuredPageLayer';
 import {decodeNativeScanCleanupOutputMetadataJson} from '@contracts/scan-cleanup/nativeArtifactCodecs';
@@ -203,7 +204,13 @@ export async function tryPreprocessOcrImage(
         }
         return emitFailedFallback(inputPath, log, onDiagnostic, 'Wasm scan cleanup produced no usable image; using raw page render');
     } catch (error) {
-        if (signal.aborted || isAbortError(error) || getUnprovenNativeTerminationDetail(error) !== undefined) {
+        // A tampered engine binary fails closed instead of degrading to the raw page render.
+        if (
+            signal.aborted ||
+            isAbortError(error) ||
+            isWasmIntegrityError(error) ||
+            getUnprovenNativeTerminationDetail(error) !== undefined
+        ) {
             throw error;
         }
         if (isScanCleanupEngineError(error) && error.code === 'ENGINE_UNAVAILABLE') {
@@ -323,7 +330,12 @@ async function runPreprocessWithBrokerLease(input: {
             },
         );
     } catch (error) {
-        if (input.signal.aborted || isAbortError(error) || getUnprovenNativeTerminationDetail(error) !== undefined) {
+        if (
+            input.signal.aborted ||
+            isAbortError(error) ||
+            isWasmIntegrityError(error) ||
+            getUnprovenNativeTerminationDetail(error) !== undefined
+        ) {
             throw error;
         }
         return emitFailedFallback(

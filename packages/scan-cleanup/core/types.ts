@@ -14,6 +14,8 @@ import type {
     TScanCleanupOutputMode,
     TScanCleanupPageRotation,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
+import type {IDesktopPageOpsReplyMap, TDesktopPageOpsKind, TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
+import type {TQpdfCommand} from '@contracts/qpdfCommand';
 import type {IScanCleanupRuntimePolicy} from '@contracts/resourcePolicies';
 import type {IPdfPageSizeStore} from '@evb/scan-cleanup/core/pdfPageSizes';
 
@@ -400,10 +402,47 @@ export interface IScanCleanupProcessResult {
     stderr: string;
 }
 
+/** Runs a real OS or native-oracle command (Poppler, native Scan Cleanup or image Combine). */
 export type TScanCleanupRunCommand = (
     command: string,
     args: string[],
     options?: IScanCleanupRunCommandOptions,
+) => Promise<IScanCleanupProcessResult>;
+
+export interface IScanCleanupRunPageOpsOptions extends Pick<
+    IScanCleanupRunCommandOptions,
+    'signal' | 'timeoutMs' | 'cancelGroup' | 'commandLabel' | 'onTerminationProof'
+> {
+    /** Largest guest JSON or report accepted before decoding; over it the request fails `too-large`. */
+    maxResponseBytes?: number;
+}
+
+/** Runs one typed PageOps request against the PageOps WASM at `wasmPath` and resolves its decoded result. */
+export type TScanCleanupRunPageOps = <K extends TDesktopPageOpsKind>(
+    wasmPath: string,
+    request: TDesktopPageOpsRequest<K>,
+    options?: IScanCleanupRunPageOpsOptions,
+) => Promise<IDesktopPageOpsReplyMap[K]>;
+
+export type TScanCleanupRunQpdfOptions = Pick<
+    IScanCleanupRunCommandOptions,
+    | 'signal'
+    | 'timeoutMs'
+    | 'cancelGroup'
+    | 'commandLabel'
+    | 'allowedExitCodes'
+    | 'maxStdoutBytes'
+    | 'maxStderrBytes'
+    | 'rejectOnStdoutTruncation'
+    | 'onTerminationProof'
+    | 'log'
+>;
+
+/** Runs one named qpdf command with the qpdf at `qpdfBinary`; each host maps it to its own engine. */
+export type TScanCleanupRunQpdf = (
+    qpdfBinary: string,
+    command: TQpdfCommand,
+    options?: TScanCleanupRunQpdfOptions,
 ) => Promise<IScanCleanupProcessResult>;
 
 export type TScanCleanupGetPageCount = (pdfPath: string, options?: {signal?: AbortSignal}) => Promise<number>;
@@ -415,7 +454,7 @@ export interface IReadPdfPageSizesOptions {
     signal?: AbortSignal;
     cancelGroup?: string;
     log: TScanCleanupLog;
-    runCommand: TScanCleanupRunCommand;
+    runPageOps: TScanCleanupRunPageOps;
     /** Skip dominant-image inspection when the sidecar is an exact geometry snapshot. */
     nativeMetadataOnly?: boolean;
 }
@@ -437,7 +476,7 @@ export type TScanCleanupDetectSourceDpi = (
     signal?: AbortSignal,
     pageNumbers?: readonly number[],
     onProgress?: (completedPages: number, totalPages: number) => void,
-    runCommand?: TScanCleanupRunCommand,
+    runPageOps?: TScanCleanupRunPageOps,
     options?: {
         pdfPageOpsBinary?: string | null;
     },
@@ -669,7 +708,7 @@ export type TScanCleanupExtractMrcLayers = (input: {
     foregroundOutputPath: string;
     selectionMaskOutputPath: string;
     pdfPageOpsBinary?: string | null;
-    runCommand: TScanCleanupRunCommand;
+    runPageOps: TScanCleanupRunPageOps;
     log: TScanCleanupLog;
     signal?: AbortSignal;
 }) => Promise<IPdfMrcLayers | null>;
@@ -706,6 +745,8 @@ export type TScanCleanupExtractMrcLayersBatch = (input: {
     pdfPageOpsBinary?: string | null;
     pdfImageCombineBinary: string;
     combineImagesToPdf?: TScanCleanupCombineImagesToPdf;
+    runPageOps: TScanCleanupRunPageOps;
+    /** Runs a native `pdfImageCombineBinary` when no `combineImagesToPdf` is supplied. */
     runCommand: TScanCleanupRunCommand;
     log: TScanCleanupLog;
     rasterConcurrency: number;
@@ -815,6 +856,8 @@ export interface IRunScanCleanupPipelineDependencies {
     resolveRasterProducerIdentity?: () => Promise<IScanCleanupRasterProducerIdentity | null> | IScanCleanupRasterProducerIdentity | null;
     runSidecar: TScanCleanupRunSidecar;
     runCommand: TScanCleanupRunCommand;
+    runPageOps: TScanCleanupRunPageOps;
+    runQpdf: TScanCleanupRunQpdf;
     getAvailableScratchBytes: (directory: string) => Promise<number | null>;
     extractMrcLayers?: TScanCleanupExtractMrcLayers;
     extractMrcLayersBatch?: TScanCleanupExtractMrcLayersBatch;

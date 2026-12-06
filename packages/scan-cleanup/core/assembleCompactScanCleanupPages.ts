@@ -1,11 +1,11 @@
 import * as v from 'valibot';
 import {PDF_ANNOTATION_INDEX_SIDECAR_HEADER_SCHEMA} from '@contracts/pdfAnnotationParseSchemas';
-import {decodeScanCleanupPageOpsResult} from '@contracts/scan-cleanup/nativeArtifactCodecs';
 import {createReadStream} from 'node:fs';
 import {isRecord} from '@contracts/runtimeGuards';
 import {createScanCleanupSidecarProtocolHandler} from '@evb/scan-cleanup/core/createScanCleanupSidecarProtocolHandler';
-import {rename, writeFile} from 'fs/promises';
+import {rename} from 'fs/promises';
 import {join} from 'path';
+import type {TQpdfPageSelection} from '@contracts/qpdfCommand';
 import type {
     TScanCleanupLog,
     IRunScanCleanupPipelineDependencies,
@@ -15,10 +15,8 @@ import type {
 import type {IScanCleanupRenderedOutput} from '@evb/scan-cleanup/core/scanCleanupOutputComposition';
 import {
     buildScanCleanupPageOpsInstructions,
-    serializeLegacyScanCleanupPageOpsInstructions,
-    serializeScanCleanupPageOpsInstructions,
-    serializeScanCleanupTextLayerInstructions,
     isScanCleanupCliFallbackSentinel,
+    toLegacyScanCleanupPageOpsInstructions,
 } from '@evb/scan-cleanup/core/compactManifest';
 import type {IScanCleanupTextLayerPlan} from '@evb/scan-cleanup/core/sourceTextLayer';
 import {ScanCleanupContractError, ScanCleanupNativeToolUnavailableError} from '@evb/scan-cleanup/core/errors';
@@ -27,8 +25,8 @@ export const SCAN_CLEANUP_ASSEMBLY_STEP_TIMEOUT_MS = 10 * 60 * 1000;
 
 export type IRenderedCleanupOutputPage = IScanCleanupRenderedOutput<string>;
 
-function appendQpdfPageSelection(args: string[], path: string, firstPage: number, lastPage: number) {
-    args.push(path, firstPage === lastPage ? String(firstPage) : `${String(firstPage)}-${String(lastPage)}`);
+function formatQpdfPageRun(firstPage: number, lastPage: number) {
+    return firstPage === lastPage ? String(firstPage) : `${String(firstPage)}-${String(lastPage)}`;
 }
 
 /** Non-affine pixels cannot inherit positioned annotations without data loss. */
@@ -49,23 +47,34 @@ async function assertSourceAnnotationsHaveGeometry(
         throw new ScanCleanupNativeToolUnavailableError('evb-pdf-page-ops');
     }
     const sourcePagesPath = join(scratch, 'source-annotation-pages.pdf');
-    await dependencies.runCommand(paths.qpdfBinary, ['--empty', '--pages', preparedPdfPath, pages.join(','), '--', sourcePagesPath], {
-        signal,
-        log,
-        ...(onTerminationProof === undefined ? {} : {onTerminationProof}),
-        commandLabel: 'qpdf(scan-cleanup:refused-annotation-pages)',
-        timeoutMs: SCAN_CLEANUP_ASSEMBLY_STEP_TIMEOUT_MS,
-    });
+    await dependencies.runQpdf(
+        paths.qpdfBinary,
+        {
+            command: 'assemble-pages',
+            pages: [{source: 'file', inputPath: preparedPdfPath, range: pages.join(',')}],
+            outputPath: sourcePagesPath,
+        },
+        {
+            signal,
+            log,
+            ...(onTerminationProof === undefined ? {} : {onTerminationProof}),
+            commandLabel: 'qpdf(scan-cleanup:refused-annotation-pages)',
+            timeoutMs: SCAN_CLEANUP_ASSEMBLY_STEP_TIMEOUT_MS,
+        },
+    );
     // Every annotation the pages carry, links and form fields included: the
     // editor's parser leaves those out, and none survives non-affine geometry.
     const sidecarPath = join(scratch, 'source-annotations.jsonl');
-    await dependencies.runCommand(paths.pdfPageOpsBinary, ['annotation-index', '--input', sourcePagesPath, '--output', sidecarPath], {
-        signal,
-        commandLabel: 'evb-pdf-page-ops(annotation-index:scan-cleanup)',
-        timeoutMs: SCAN_CLEANUP_ASSEMBLY_STEP_TIMEOUT_MS,
-        log,
-        ...(onTerminationProof === undefined ? {} : {onTerminationProof}),
-    });
+    await dependencies.runPageOps(
+        paths.pdfPageOpsBinary,
+        {kind: 'annotationNameIndex', inputPath: sourcePagesPath, outputPath: sidecarPath},
+        {
+            signal,
+            commandLabel: 'evb-pdf-page-ops(annotation-index:scan-cleanup)',
+            timeoutMs: SCAN_CLEANUP_ASSEMBLY_STEP_TIMEOUT_MS,
+            ...(onTerminationProof === undefined ? {} : {onTerminationProof}),
+        },
+    );
     const source = createReadStream(sidecarPath, {signal});
     let protocolError: Error | undefined;
     const protocol = createScanCleanupSidecarProtocolHandler({
@@ -145,36 +154,27 @@ export async function overlayScanCleanupTextLayer(
     if (paths.pdfPageOpsBinary === undefined || isScanCleanupCliFallbackSentinel(paths.pdfPageOpsBinary)) {
         throw new ScanCleanupNativeToolUnavailableError('evb-pdf-page-ops');
     }
-    const textLayerInstructionsPath = join(scratch, 'source-text-layer.json');
     const textLayerPdfPath = join(scratch, 'text-layer-cleaned.pdf');
-    await writeFile(
-        textLayerInstructionsPath,
-        serializeScanCleanupTextLayerInstructions(pages, paths.provenanceStampSupport === false ? undefined : provenanceStampHex),
-    );
-    const pageOps = await dependencies.runCommand(
+    const stampHex = paths.provenanceStampSupport === false ? undefined : provenanceStampHex;
+    const {report} = await dependencies.runPageOps(
         paths.pdfPageOpsBinary,
-        [
-            'overlay-text',
-            '--input',
-            stagedPdfPath,
-            '--source',
-            preparedPdfPath,
-            '--output',
-            textLayerPdfPath,
-            '--instructions-file',
-            textLayerInstructionsPath,
-        ],
+        {
+            kind: 'overlayText',
+            inputPath: stagedPdfPath,
+            sourcePath: preparedPdfPath,
+            outputPath: textLayerPdfPath,
+            instructions: {pages: [...pages], ...(stampHex === undefined ? {} : {provenanceStampHex: stampHex})},
+        },
         {
             signal,
             commandLabel: 'evb-pdf-page-ops(overlay-text:scan-cleanup)',
             timeoutMs: SCAN_CLEANUP_ASSEMBLY_STEP_TIMEOUT_MS,
-            log,
             ...(onTerminationProof === undefined ? {} : {onTerminationProof}),
         },
     );
     await rename(textLayerPdfPath, stagedPdfPath);
     log('debug', `Scan cleanup retained source text and annotations on ${String(pages.length)} output page(s)`);
-    return decodeScanCleanupPageOpsResult(pageOps.stdout);
+    return report;
 }
 
 export async function assembleWithCompactSourcePages(
@@ -210,7 +210,6 @@ export async function assembleWithCompactSourcePages(
         if (!paths.pdfPageOpsBinary) {
             throw new ScanCleanupNativeToolUnavailableError('evb-pdf-page-ops');
         }
-        const instructionsPath = join(scratch, 'preserved-source-pages.json');
         const preservedPdfPath = join(scratch, 'preserved-source-pages.pdf');
         const instructions = buildScanCleanupPageOpsInstructions(
             preservedPages.map((page) => ({
@@ -227,67 +226,70 @@ export async function assembleWithCompactSourcePages(
             provenanceStampHex,
             'assembly',
         );
-        await writeFile(
-            instructionsPath,
-            paths.provenanceStampSupport === false
-                ? serializeLegacyScanCleanupPageOpsInstructions(instructions)
-                : serializeScanCleanupPageOpsInstructions(instructions),
-        );
-        await dependencies.runCommand(
+        await dependencies.runPageOps(
             paths.pdfPageOpsBinary,
-            ['split-pages', '--input', preparedPdfPath, '--output', preservedPdfPath, '--instructions-file', instructionsPath],
+            {
+                kind: 'splitPages',
+                inputPath: preparedPdfPath,
+                outputPath: preservedPdfPath,
+                instructions: paths.provenanceStampSupport === false ? toLegacyScanCleanupPageOpsInstructions(instructions) : instructions,
+            },
             {
                 signal,
                 commandLabel: 'evb-pdf-page-ops(split-pages:compact-scan-cleanup-pages)',
+                timeoutMs: SCAN_CLEANUP_ASSEMBLY_STEP_TIMEOUT_MS,
+                ...(onTerminationProof === undefined ? {} : {onTerminationProof}),
+            },
+        );
+
+        const selections: TQpdfPageSelection[] = [];
+        let preservedPageNumber = 0;
+        let runPrimary: boolean | undefined;
+        let runFirst = 0;
+        let runLast = 0;
+        const flush = () => {
+            if (runPrimary !== undefined) {
+                const range = formatQpdfPageRun(runFirst, runLast);
+                selections.push(runPrimary ? {source: 'primary', range} : {source: 'file', inputPath: rasterizedPdfPath, range});
+            }
+        };
+        outputPages.forEach((output, index) => {
+            const pageNumber = output.preservedSource === undefined ? index + 1 : ++preservedPageNumber;
+            const primary = output.preservedSource !== undefined;
+            if (primary === runPrimary && pageNumber === runLast + 1) {
+                runLast = pageNumber;
+                return;
+            }
+            flush();
+            runPrimary = primary;
+            runFirst = pageNumber;
+            runLast = pageNumber;
+        });
+        flush();
+        await dependencies.runQpdf(
+            paths.qpdfBinary,
+            {
+                command: 'assemble-pages',
+                // The preserved split is the primary input: it carries the output's
+                // catalog and provenance stamp, and each note is copied once.
+                primaryInputPath: preservedPdfPath,
+                // Some otherwise capable PDF consumers only render the first stream in
+                // a page Contents array. split-pages wraps preserved source content in
+                // separate graphics-state streams, so leaving the array intact can make
+                // the page appear blank outside spec-compliant renderers. Coalescing is
+                // lossless: image objects and their compact JPX/JBIG2 data are retained.
+                coalesceContents: true,
+                pages: selections,
+                outputPath: stagedPdfPath,
+            },
+            {
+                signal,
+                commandLabel: 'qpdf(scan-cleanup:retain-compact-source-pages)',
                 timeoutMs: SCAN_CLEANUP_ASSEMBLY_STEP_TIMEOUT_MS,
                 log,
                 ...(onTerminationProof === undefined ? {} : {onTerminationProof}),
             },
         );
-
-        const qpdfArgs = [
-            // The preserved split is the primary input: it carries the output's
-            // catalog and provenance stamp, and each note is copied once.
-            preservedPdfPath,
-            // Some otherwise capable PDF consumers only render the first stream in
-            // a page Contents array. split-pages wraps preserved source content in
-            // separate graphics-state streams, so leaving the array intact can make
-            // the page appear blank outside spec-compliant renderers. Coalescing is
-            // lossless: image objects and their compact JPX/JBIG2 data are retained.
-            '--coalesce-contents',
-            '--pages',
-        ];
-        let preservedPageNumber = 0;
-        let runPath = '';
-        let runFirst = 0;
-        let runLast = 0;
-        const flush = () => {
-            if (runPath !== '') {
-                appendQpdfPageSelection(qpdfArgs, runPath, runFirst, runLast);
-            }
-        };
-        outputPages.forEach((output, index) => {
-            const pageNumber = output.preservedSource === undefined ? index + 1 : ++preservedPageNumber;
-            // qpdf's name for the primary input, which is the preserved split.
-            const path = output.preservedSource === undefined ? rasterizedPdfPath : '.';
-            if (path === runPath && pageNumber === runLast + 1) {
-                runLast = pageNumber;
-                return;
-            }
-            flush();
-            runPath = path;
-            runFirst = pageNumber;
-            runLast = pageNumber;
-        });
-        flush();
-        qpdfArgs.push('--', stagedPdfPath);
-        await dependencies.runCommand(paths.qpdfBinary, qpdfArgs, {
-            signal,
-            commandLabel: 'qpdf(scan-cleanup:retain-compact-source-pages)',
-            timeoutMs: SCAN_CLEANUP_ASSEMBLY_STEP_TIMEOUT_MS,
-            log,
-            ...(onTerminationProof === undefined ? {} : {onTerminationProof}),
-        });
         log(
             'debug',
             `Scan cleanup retained the original compact image layers for ${String(preservedPages.length)} automatic no-raster-change page(s)`,
