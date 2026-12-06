@@ -108,6 +108,13 @@ export function normalizeAsarEntry(entry) {
     return normalizedEntry.startsWith('/') ? normalizedEntry : `/${normalizedEntry}`;
 }
 
+// Entries are compared in their normalized `/a/b` form, but @electron/asar splits
+// lookup names on the platform separator, so Windows needs backslashes.
+/** @param {string} entry */
+function toAsarLookupName(entry) {
+    return path.normalize(entry.slice(1));
+}
+
 /** @param {string[]} entries */
 export function normalizeAsarEntries(entries) {
     return [...new Set(entries.map(normalizeAsarEntry))];
@@ -288,7 +295,7 @@ export async function main() {
             }
             let content;
             try {
-                content = asar.extractFile(asarPath, entry.slice(1));
+                content = asar.extractFile(asarPath, toAsarLookupName(entry));
             } catch {
                 continue;
             }
@@ -301,7 +308,7 @@ export async function main() {
         const entrySet = new Set(entries);
         if (
             !entrySet.has(manifestEntry) ||
-            asar.extractFile(asarPath, manifestEntry.slice(1)).toString('utf8') !== activePdfjsManifest(activePdf)
+            asar.extractFile(asarPath, toAsarLookupName(manifestEntry)).toString('utf8') !== activePdfjsManifest(activePdf)
         ) {
             problems.push('Packaged PDF.js manifest must name only the active snapshot');
         }
