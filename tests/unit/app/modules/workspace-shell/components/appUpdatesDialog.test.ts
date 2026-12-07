@@ -6,7 +6,6 @@ import {afterEach, describe, expect, it, onTestFinished, vi} from 'vitest';
 import type {IAppUpdateStatus} from '@contracts/updatesPlatformFeature';
 import type {IUpdateDialogState} from '@app/composables/useAppUpdates';
 import AppUpdateStatusItem from '@app/modules/workspace-shell/components/AppUpdateStatusItem.vue';
-import AppUpdateToolbarButton from '@app/modules/workspace-shell/components/AppUpdateToolbarButton.vue';
 import {useAppShellUpdatesDialog} from '@app/modules/workspace-shell/composables/useAppShellUpdatesDialog';
 
 afterEach(() => {
@@ -90,21 +89,64 @@ describe('AppUpdateStatusItem', () => {
         expect(announcement()).toBe('updates.readyTitle');
     });
 
+    it('renders available updates as an actionable download button inside the reserved slot without shifting the toolbar', async () => {
+        const host = document.createElement('div');
+        const current = ref<IAppUpdateStatus>({
+            phase: 'available',
+            origin: 'auto',
+            version: '2.0.0',
+            percent: null,
+            message: null,
+        });
+        const download = vi.fn();
+        const openReady = vi.fn();
+        const app = createApp({
+            render: () => h(AppUpdateStatusItem, {status: current.value, onDownload: download, onOpenReady: openReady}),
+        });
+        app.component('AppTooltip', AppTooltip);
+        app.component('UIcon', UIcon);
+        app.mount(host);
+        onTestFinished(() => app.unmount());
+
+        const slot = host.querySelector('.update-status');
+        expect(slot?.classList.contains('update-status--available')).toBe(true);
+        const availableButton = host.querySelector<HTMLButtonElement>('button.update-status-control');
+        expect(availableButton).not.toBeNull();
+        expect(availableButton?.textContent).toContain('updates.availableTitle');
+        expect(availableButton?.getAttribute('aria-label')).toBe('updates.toolbarAvailableTooltip:{"version":"2.0.0"}');
+        expect(availableButton?.querySelector('[data-icon="i-ph-download-simple"]')).not.toBeNull();
+        availableButton?.click();
+        expect(download).toHaveBeenCalledOnce();
+
+        current.value = {...current.value, phase: 'downloaded', percent: 100};
+        await nextTick();
+        expect(host.querySelector('.update-status')).toBe(slot);
+        host.querySelector<HTMLButtonElement>('button.update-status-control')?.click();
+        expect(openReady).toHaveBeenCalledOnce();
+
+        current.value = {...current.value, phase: 'error', reason: 'download-failed', percent: null};
+        await nextTick();
+        host.querySelector<HTMLButtonElement>('button.update-status-control')?.click();
+        expect(download).toHaveBeenCalledTimes(2);
+
+        const shellSource = readFileSync('app/modules/workspace-shell/components/AppShellRoot.vue', 'utf8');
+        expect(shellSource).not.toContain('AppUpdateToolbarButton');
+    });
+
     it('preserves keyboard focus across status control swaps only when the status control owned focus', async () => {
         const host = document.createElement('div');
         document.body.append(host);
         const externalButton = document.createElement('button');
         document.body.append(externalButton);
         const current = ref<IAppUpdateStatus>({
-            phase: 'downloading',
-            origin: 'manual',
+            phase: 'available',
+            origin: 'auto',
             version: '2.0.0',
-            percent: 42,
+            percent: null,
             message: null,
         });
-        const statusRef = ref<{focus: () => void} | null>(null);
         const app = createApp({
-            render: () => h(AppUpdateStatusItem, {ref: statusRef, status: current.value}),
+            render: () => h(AppUpdateStatusItem, {status: current.value}),
         });
         app.component('AppTooltip', AppTooltip);
         app.component('UIcon', UIcon);
@@ -115,8 +157,17 @@ describe('AppUpdateStatusItem', () => {
             externalButton.remove();
         });
 
-        statusRef.value?.focus();
-        expect(document.activeElement).toBe(host.querySelector('.update-status-control'));
+        const availableButton = host.querySelector<HTMLButtonElement>('button.update-status-control');
+        expect(availableButton).not.toBeNull();
+        availableButton?.focus();
+        expect(document.activeElement).toBe(availableButton);
+
+        current.value = {...current.value, phase: 'downloading', percent: 42};
+        await nextTick();
+        await nextTick();
+        const initialProgressControl = host.querySelector<HTMLElement>('span.update-status-control');
+        expect(initialProgressControl).not.toBeNull();
+        expect(document.activeElement).toBe(initialProgressControl);
 
         current.value = {...current.value, phase: 'downloaded', percent: 100};
         await nextTick();
@@ -154,73 +205,6 @@ describe('AppUpdateStatusItem', () => {
 
         const shellSource = readFileSync('app/modules/workspace-shell/components/AppShellRoot.vue', 'utf8');
         expect(shellSource).toMatch(/<AppUpdateStatusItem\s+v-if="isUpdateSupported"/u);
-    });
-});
-
-describe('AppUpdateToolbarButton', () => {
-    it('keeps the same button through download and ready, including progress and retry', async () => {
-        const host = document.createElement('div');
-        document.body.append(host);
-        const status = ref<IAppUpdateStatus>({
-            phase: 'available',
-            origin: 'auto',
-            version: '2.0.0',
-            percent: null,
-            message: null,
-        });
-        const download = vi.fn();
-        const openReady = vi.fn();
-        const app = createApp({
-            render: () => h(AppUpdateToolbarButton, {status: status.value, onDownload: download, onOpenReady: openReady}),
-        });
-        app.component('AppTooltip', AppTooltip);
-        app.component('UIcon', UIcon);
-        app.component(
-            'UProgress',
-            defineComponent({
-                props: {modelValue: {type: Number, default: null}},
-                setup: (props) => () => h('div', {role: 'progressbar', 'aria-valuenow': props.modelValue}),
-            }),
-        );
-        app.mount(host);
-        onTestFinished(() => {
-            app.unmount();
-            host.remove();
-        });
-        const button = host.querySelector('button')!;
-        button.focus();
-        button.click();
-        expect(download).toHaveBeenCalledOnce();
-
-        status.value.phase = 'downloading';
-        await nextTick();
-        expect(host.querySelector('button')).toBe(button);
-        expect(document.activeElement).toBe(button);
-        expect(button.getAttribute('aria-disabled')).toBe('true');
-        expect(button.getAttribute('aria-label')).toBe('updates.downloadingTitle');
-        const progress = button.querySelector('[role="progressbar"]');
-        expect(progress).not.toBeNull();
-        expect(progress?.hasAttribute('aria-valuenow')).toBe(false);
-        expect(progress?.getAttribute('aria-hidden')).toBe('true');
-        button.click();
-        expect(download).toHaveBeenCalledOnce();
-        status.value.percent = 50;
-        await nextTick();
-        expect(progress?.getAttribute('aria-valuenow')).toBe('50');
-
-        status.value.phase = 'downloaded';
-        await nextTick();
-        expect(host.querySelector('button')).toBe(button);
-        expect(button.hasAttribute('aria-disabled')).toBe(false);
-        expect(button.querySelector('[role="progressbar"]')).toBeNull();
-        button.click();
-        expect(openReady).toHaveBeenCalledOnce();
-
-        status.value = {...status.value, phase: 'error', reason: 'download-failed'};
-        await nextTick();
-        expect(host.querySelector('button')).toBe(button);
-        button.click();
-        expect(download).toHaveBeenCalledTimes(2);
     });
 });
 

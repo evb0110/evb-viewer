@@ -93,11 +93,6 @@
                 v-show="showShellMenus"
                 class="shell-toolbar-menu shell-toolbar-menu--end"
             >
-                <AppUpdateToolbarButton
-                    :status="updatesStatus"
-                    @download="handleToolbarUpdateDownload"
-                    @open-ready="showUpdateDialog"
-                />
                 <ToolbarOverflowMenu
                     v-model:open="shellToolbarOverflowMenuOpen"
                     :collapse-tier="shellToolbarCollapseTier"
@@ -213,7 +208,6 @@
             />
             <AppUpdateStatusItem
                 v-if="isUpdateSupported"
-                ref="updateStatusItem"
                 :status="updatesStatus"
                 @download="updatesDialogBindings.handleDownloadUpdate"
                 @open-ready="showUpdateDialog"
@@ -261,7 +255,6 @@ import {resolveAppWindowTitle} from '@app/utils/appWindowTitle';
 import {traceRendererStartup} from '@app/utils/traceRendererStartup';
 import {syncBrowserWindowTitle} from '@app/platform/browserWindowTabs';
 import {setBrowserExtensionAutoHandBackGuard} from '@app/platform/browserExtensionLaunch';
-import AppUpdateToolbarButton from '@app/modules/workspace-shell/components/AppUpdateToolbarButton.vue';
 import AppUpdateStatusItem from '@app/modules/workspace-shell/components/AppUpdateStatusItem.vue';
 import AppUpdatesDialog from '@app/modules/workspace-shell/components/AppUpdatesDialog.vue';
 import DirtyTabCloseDialog from '@app/modules/workspace-shell/components/DirtyTabCloseDialog.vue';
@@ -751,27 +744,6 @@ const updatesDialogBindings = reactive(
         skipUpdateVersion,
         installUpdateNow,
     }),
-);
-
-// After activating Download, keyboard focus follows the download to its status item.
-const updateStatusItem = useTemplateRef<InstanceType<typeof AppUpdateStatusItem>>('updateStatusItem');
-let focusUpdateStatusOnDownload = false;
-function handleToolbarUpdateDownload() {
-    focusUpdateStatusOnDownload = true;
-    updatesDialogBindings.handleDownloadUpdate();
-}
-watch(
-    () => updatesStatus.value.phase,
-    async (phase) => {
-        if (!focusUpdateStatusOnDownload || phase === 'available') {
-            return;
-        }
-        focusUpdateStatusOnDownload = false;
-        if (phase === 'downloading') {
-            await nextTick();
-            updateStatusItem.value?.focus();
-        }
-    },
 );
 
 const {handleIncomingTabTransfer, moveTabToNewWindow, moveTabToWindow, mergeWindowInto} = useWindowTabTransfers({
