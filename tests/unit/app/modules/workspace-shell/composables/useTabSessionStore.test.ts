@@ -1,5 +1,10 @@
 import {describe, expect, it} from 'vitest';
-import {resolveTabLifecycleStates} from '@app/modules/workspace-shell/tabs/resolveTabLifecycleStates';
+import {ref} from 'vue';
+import {
+    resolveHostedDocumentControllers,
+    resolveTabLifecycleStates,
+    type IDocumentHostRetentionContext,
+} from '@app/modules/workspace-shell/tabs/resolveTabLifecycleStates';
 import type {IEditorPaneState} from '@contracts/editorPanes';
 import type {ITab} from '@app/types/tabs';
 import {requirePaneId} from '@contracts/editorPanes';
@@ -115,5 +120,55 @@ describe('tab session memory policy', () => {
 
         expect(resolve(new Set(['combine']))).toMatchObject({temperature: 'warm', shouldMountHost: true});
         expect(resolve(new Set())).toMatchObject({temperature: 'cold', shouldMountHost: false});
+    });
+
+    it('retains the document host under aggressive policy while live jobs or pending Optimize results exist, while evicting viewer presentation', () => {
+        const states = resolveTabLifecycleStates({
+            tabs: [tab('bg'), tab('active')],
+            dirtyTabIds: new Set(),
+            documentTabIds: new Set(['bg', 'active']),
+            panes: [pane('pane-1', 'active', ['bg', 'active'])],
+            activationOrder: ['active', 'bg'],
+            policy: 'aggressive',
+            tier: 'low',
+            targetWarmViewers: 0,
+        });
+        const tabLifecycleById = Object.fromEntries(states.map((state) => [state.tabId, state]));
+        // Viewer presentation is evicted for the background tab independently of document-host retention.
+        expect(tabLifecycleById.bg).toMatchObject({temperature: 'cold', shouldMountHost: false});
+        expect(tabLifecycleById.active).toMatchObject({temperature: 'hot', shouldMountHost: true});
+
+        const bgController = {id: 'bg', operationLease: {isBusy: ref(false)}};
+        const activeController = {id: 'active', operationLease: {isBusy: ref(false)}};
+        const bgActivity = ref<unknown[]>([]);
+        const bgConverting = ref(false);
+        const documentContexts = new Map<typeof bgController, IDocumentHostRetentionContext>([
+            [bgController, {file: {conversionState: ref({isConverting: bgConverting.value})}, documentActivity: bgActivity}],
+            [activeController, {file: {conversionState: ref({isConverting: false})}, documentActivity: ref([])}],
+        ]);
+        const resolveHosted = () =>
+            resolveHostedDocumentControllers({
+                documentSessionsByTabId: {bg: bgController, active: activeController},
+                tabLifecycleById,
+                documentContexts,
+            });
+
+        // Idle background document is evicted.
+        expect(resolveHosted()).toEqual([activeController]);
+
+        // Non-lease-holding jobs (raster-export after pin, OCR recognition, hidden optimize run) retain the host.
+        for (const item of [
+            {id: 'raster-export', kind: 'raster-export'},
+            {id: 'ocr', kind: 'ocr'},
+            {id: 'optimize', kind: 'optimize'},
+            {id: 'optimize', kind: 'optimize', settled: 'success'},
+        ]) {
+            bgActivity.value = [item];
+            expect(resolveHosted()).toEqual([bgController, activeController]);
+        }
+
+        // Once all jobs and pending outcomes clear, the cold background host is released.
+        bgActivity.value = [];
+        expect(resolveHosted()).toEqual([activeController]);
     });
 });

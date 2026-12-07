@@ -2,7 +2,7 @@ import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {effectScope, nextTick, ref, type Ref} from 'vue';
 import {requireDocumentRef, type TDocumentRef} from '@contracts/documentRef';
 import {requireDocumentRevisionToken, type TDocumentRevisionToken} from '@contracts/documentRevision';
-import type {IImageExportLocal} from '@contracts/imageExportPlatformFeature';
+import type {IImageExportLocal, IImageExportProgress} from '@contracts/imageExportPlatformFeature';
 import type * as PlatformDocuments from '@app/utils/platformDocuments';
 import {useWorkspaceExport} from '@app/modules/workspace-shell/composables/useWorkspaceExport';
 import {createWorkspaceDocumentController} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
@@ -25,6 +25,7 @@ const platform = vi.hoisted(() => ({
     releasePinnedDocumentRevision: undefined as undefined | ReturnType<typeof vi.fn>,
     createWorkingCopyFromPath: vi.fn(),
     cleanupFile: vi.fn(async () => undefined),
+    progressListener: null as null | ((progress: IImageExportProgress) => void),
 }));
 vi.mock('@app/utils/platformDocuments', async (importOriginal) => ({
     ...(await importOriginal<typeof PlatformDocuments>()),
@@ -32,7 +33,14 @@ vi.mock('@app/utils/platformDocuments', async (importOriginal) => ({
         exportPdfToImages: platform.exportPdfToImages,
         exportPdfToMultiPageTiff: platform.exportPdfToMultiPageTiff,
         ...(platform.cancelExport ? {cancelExport: platform.cancelExport} : {}),
-        onProgress: () => () => undefined,
+        onProgress: (listener: (progress: IImageExportProgress) => void) => {
+            platform.progressListener = listener;
+            return () => {
+                if (platform.progressListener === listener) {
+                    platform.progressListener = null;
+                }
+            };
+        },
     }),
     getDocumentWorkingCopyCapability: () => ({
         cleanupFile: platform.cleanupFile,
@@ -285,6 +293,52 @@ describe('a raster export', () => {
             expect(platform.cleanupFile).not.toHaveBeenCalled();
             expect(toastAdd).not.toHaveBeenCalled();
         });
+
+        it('passes known totalPages for All Pages without materializing pageNumbers and withholds Cancel once commit starts', async () => {
+            const finished = Promise.withResolvers<{success: boolean; canceled?: boolean; outputPaths?: string[]}>();
+            platform.exportPdfToImages.mockReturnValueOnce(finished.promise);
+            const exporting = exportWorkflow.handleExportImages();
+            exportWorkflow.handleExportScopeDialogSubmit({});
+            await vi.waitFor(() => {
+                expect(platform.exportPdfToImages).toHaveBeenCalledOnce();
+            });
+            const [, pages, , , local] = platform.exportPdfToImages.mock.calls[0]!;
+            expect(pages).toBeUndefined();
+            expect(local?.totalPages).toBe(3);
+            expect(exportWorkflow.runningExport.value?.phase).toBe('rendering');
+
+            local?.onCommitStarted?.();
+            expect(exportWorkflow.runningExport.value?.phase).toBe('committing');
+            exportWorkflow.cancelExport();
+            expect(local?.signal?.aborted).toBe(false);
+
+            finished.resolve({success: true, outputPaths: []});
+            await exporting;
+            expect(toastAdd).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({color: 'success'}));
+        });
+    });
+
+    it('withholds Cancel when desktop progress reports committing phase', async () => {
+        useDesktop();
+        createExportWorkflow();
+        const {exporting, finished, call} = await startExport('images');
+        const requestId = call[2]!;
+        platform.progressListener!({
+            requestId: requestId as IImageExportProgress['requestId'],
+            format: 'images',
+            phase: 'committing',
+            processed: 2,
+            total: 2,
+            percent: 100,
+            status: 'running',
+        });
+        expect(exportWorkflow.runningExport.value).toMatchObject({phase: 'committing', canceling: false});
+        exportWorkflow.cancelExport();
+        expect(platform.cancelExport).not.toHaveBeenCalled();
+
+        finished.resolve({success: true, outputPaths: ['/out/page-1.jpg']});
+        await exporting;
+        expect(toastAdd).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({color: 'success'}));
     });
 
     it('reads a DjVu source as it is, since nothing writes it', async () => {

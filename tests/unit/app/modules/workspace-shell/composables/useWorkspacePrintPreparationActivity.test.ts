@@ -115,4 +115,43 @@ describe('print preparation activity', () => {
         pending.resolve({success: true});
         await submitting;
     });
+
+    it('clears print preparation on native dialog open during DjVu Print Current Page before the IPC returns', async () => {
+        const djvuScope = effectScope();
+        const pendingDriver = Promise.withResolvers<{status: 'completed'}>();
+        let triggerHandoff: (() => void) | undefined;
+        const djvuPrint = djvuScope.run(() =>
+            useWorkspacePrint({
+                totalPages: ref(3),
+                sourcePdf: ref(null),
+                workingCopyPath: ref(null),
+                fileName: ref('scan.djvu'),
+                hasPendingUnsavedChanges: ref(false),
+                getPrintableSourceData: vi.fn(async () => null),
+                preparePrintSource: vi.fn(async (_payload, options) => {
+                    triggerHandoff = options?.onNativePrintHandoffStart;
+                    return pendingDriver.promise;
+                }),
+            }),
+        )!;
+
+        try {
+            const printing = djvuPrint.handlePrintCurrentPage(2);
+            await vi.waitFor(() => {
+                expect(triggerHandoff).toBeDefined();
+            });
+            expect(djvuPrint.isPrintPreparationShown.value).toBe(true);
+
+            // Clearing happens at OS dialog handoff while the DjVu print IPC is still open.
+            triggerHandoff!();
+            expect(djvuPrint.isPrintPreparationShown.value).toBe(false);
+            expect(djvuPrint.isPreparingPrint.value).toBe(true);
+
+            pendingDriver.resolve({status: 'completed'});
+            await printing;
+            expect(djvuPrint.isPreparingPrint.value).toBe(false);
+        } finally {
+            djvuScope.stop();
+        }
+    });
 });

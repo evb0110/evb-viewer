@@ -285,28 +285,33 @@ async function runImageExportJob(
         job: TImageExportJobContext,
         cancelGroup: string,
         reportProgress: (progress: TImageExportProgressPayload) => void,
+        beginCommit: () => void,
     ) => Promise<IImageExportResult>,
 ) {
     const normalizedRequestId = normalizeExportRequestId(requestId);
     // One scope owns the job's PageOps, qpdf and native commands from start until they settle.
     const cancellation = openCommandCancellationScope({prefix: 'image-export'});
     try {
+        const initialProgress: IImageExportProgress = {
+            requestId: normalizedRequestId,
+            format,
+            phase: format === 'images' ? 'rendering' : 'combining',
+            processed: 0,
+            total: 0,
+            percent: 0,
+            status: 'running',
+        };
+        let latestProgress = initialProgress;
+        let commitStarted = false;
         const handle = imageExportJobs.start({
             jobId: normalizedRequestId,
             owner: {sender: context.sender},
             operation: {
-                kind: 'abortable-work',
+                kind: 'critical-write',
                 workingCopyPath,
+                cancelOnWorkingCopyClose: true,
             },
-            initialProgress: {
-                requestId: normalizedRequestId,
-                format,
-                phase: format === 'images' ? 'rendering' : 'combining',
-                processed: 0,
-                total: 0,
-                percent: 0,
-                status: 'running',
-            },
+            initialProgress,
             ownerLifecycle: {
                 destroyed: 'cancel',
                 renderProcessGone: 'cancel',
@@ -317,19 +322,35 @@ async function runImageExportJob(
                 logger.warn('Canceled image export operation', {jobId: handle.jobId, reason});
             },
             run: async (job) =>
-                run(job, cancellation.name, (progress) => {
-                    const total = Math.max(1, Math.trunc(progress.total));
-                    const processed = clamp(Math.trunc(progress.processed), 0, total);
-                    job.publish({
-                        requestId: normalizedRequestId,
-                        format,
-                        phase: progress.phase,
-                        processed,
-                        total,
-                        percent: clamp(progress.percent ?? (processed / total) * 100, 0, 100),
-                        status: 'running',
-                    });
-                }),
+                run(
+                    job,
+                    cancellation.name,
+                    (progress) => {
+                        const total = Math.max(1, Math.trunc(progress.total));
+                        const processed = clamp(Math.trunc(progress.processed), 0, total);
+                        latestProgress = {
+                            requestId: normalizedRequestId,
+                            format,
+                            phase: commitStarted ? 'committing' : progress.phase,
+                            processed,
+                            total,
+                            percent: clamp(progress.percent ?? (processed / total) * 100, 0, 100),
+                            status: 'running',
+                        };
+                        job.publish(latestProgress);
+                    },
+                    () => {
+                        job.signal.throwIfAborted();
+                        commitStarted = true;
+                        latestProgress = {
+                            ...latestProgress,
+                            phase: 'committing',
+                            status: 'running',
+                        };
+                        job.markCommitStarted(latestProgress);
+                        job.publish(latestProgress);
+                    },
+                ),
         });
         const terminal = await handle.terminal;
         await handle.settled;
@@ -405,7 +426,7 @@ export async function handlePdfExportImages(
     canceled?: boolean;
     outputPaths?: string[];
 }> {
-    return runImageExportJob(context, workingCopyPath, requestId, 'images', async (job, cancelGroup, reportProgress) => {
+    return runImageExportJob(context, workingCopyPath, requestId, 'images', async (job, cancelGroup, reportProgress, beginCommit) => {
         const {readSource, normalizedPageNumbers} = await prepareImageExportSource(
             workingCopyPath,
             context.senderId,
@@ -440,10 +461,14 @@ export async function handlePdfExportImages(
                       ...exportOptions,
                       format: imageFormat,
                       beforePublish: assertOriginalUnchanged,
+                      onCommitStarted: beginCommit,
                   })
                 : exportPdfPagesAsImages(physicalReadPath, normalizedPath, {
                       ...exportOptions,
-                      beforePublish: assertOriginalUnchanged,
+                      beforePublish: async () => {
+                          await assertOriginalUnchanged();
+                          beginCommit();
+                      },
                   }),
         );
         if (job.signal.aborted) {
@@ -474,65 +499,74 @@ export async function handlePdfExportMultiPageTiff(
     outputPath?: string;
     outputPaths?: string[];
 }> {
-    return runImageExportJob(context, workingCopyPath, requestId, 'multipage-tiff', async (job, cancelGroup, reportProgress) => {
-        const {readSource, normalizedPageNumbers} = await prepareImageExportSource(
-            workingCopyPath,
-            context.senderId,
-            sourceKind,
-            pageNumbers,
-            {
+    return runImageExportJob(
+        context,
+        workingCopyPath,
+        requestId,
+        'multipage-tiff',
+        async (job, cancelGroup, reportProgress, beginCommit) => {
+            const {readSource, normalizedPageNumbers} = await prepareImageExportSource(
+                workingCopyPath,
+                context.senderId,
+                sourceKind,
+                pageNumbers,
+                {
+                    cancelGroup,
+                    signal: job.signal,
+                },
+            );
+            const result = await showImageExportDialog(
+                context.parentWindow,
+                buildSuggestedName(normalizedPageNumbers, 'multipage-tiff'),
+                'multipage-tiff',
+            );
+            if (result.canceled || !result.filePath || job.signal.aborted) {
+                job.terminal.cancel(createAbortError('Image export canceled'));
+                return {
+                    success: false,
+                    canceled: true,
+                };
+            }
+
+            const outputPath = validateImageExportPath(result.filePath, 'tiff');
+            const exportOptions = {
                 cancelGroup,
+                ...(normalizedPageNumbers ? {pageNumbers: normalizedPageNumbers} : {}),
                 signal: job.signal,
-            },
-        );
-        const result = await showImageExportDialog(
-            context.parentWindow,
-            buildSuggestedName(normalizedPageNumbers, 'multipage-tiff'),
-            'multipage-tiff',
-        );
-        if (result.canceled || !result.filePath || job.signal.aborted) {
-            job.terminal.cancel(createAbortError('Image export canceled'));
-            return {
-                success: false,
-                canceled: true,
+                scratch: job.scratch,
+                onProgress: reportProgress,
             };
-        }
+            const exportTiff = sourceKind === 'djvu' ? exportDjvuAsMultiPageTiff : exportPdfAsMultiPageTiff;
+            const outputPaths = await readSource((physicalReadPath, assertOriginalUnchanged) =>
+                exportTiff(physicalReadPath, outputPath, {
+                    ...exportOptions,
+                    beforePublish: async () => {
+                        await assertOriginalUnchanged();
+                        beginCommit();
+                    },
+                }),
+            );
+            if (job.signal.aborted) {
+                job.terminal.cancel(job.signal.reason);
+                return {
+                    success: false,
+                    canceled: true,
+                };
+            }
 
-        const outputPath = validateImageExportPath(result.filePath, 'tiff');
-        const exportOptions = {
-            cancelGroup,
-            ...(normalizedPageNumbers ? {pageNumbers: normalizedPageNumbers} : {}),
-            signal: job.signal,
-            scratch: job.scratch,
-            onProgress: reportProgress,
-        };
-        const exportTiff = sourceKind === 'djvu' ? exportDjvuAsMultiPageTiff : exportPdfAsMultiPageTiff;
-        const outputPaths = await readSource((physicalReadPath, assertOriginalUnchanged) =>
-            exportTiff(physicalReadPath, outputPath, {
-                ...exportOptions,
-                beforePublish: assertOriginalUnchanged,
-            }),
-        );
-        if (job.signal.aborted) {
-            job.terminal.cancel(job.signal.reason);
-            return {
-                success: false,
-                canceled: true,
+            const firstOutputPath = outputPaths[0];
+            if (!firstOutputPath) {
+                throw new Error('Multi-page TIFF export did not produce an output file');
+            }
+            const exportResult = {
+                success: true,
+                outputPath: firstOutputPath,
+                outputPaths,
             };
-        }
-
-        const firstOutputPath = outputPaths[0];
-        if (!firstOutputPath) {
-            throw new Error('Multi-page TIFF export did not produce an output file');
-        }
-        const exportResult = {
-            success: true,
-            outputPath: firstOutputPath,
-            outputPaths,
-        };
-        job.handoff(exportResult);
-        return exportResult;
-    });
+            job.handoff(exportResult);
+            return exportResult;
+        },
+    );
 }
 
 function createImageExportOperationContext(context: {sender: WebContents; senderId: number}): IImageExportOperationContext {

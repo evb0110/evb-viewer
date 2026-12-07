@@ -430,7 +430,7 @@ export const createDocumentContext = ({controller}: {controller: IWorkspaceDocum
                 ...(selectedLanguages === undefined ? {} : {selectedLanguages}),
             }),
         );
-        if (!exported && cancellationVersion === docxExportCancellationVersion) {
+        if (!exported && docx.docxExportError.value !== null && cancellationVersion === docxExportCancellationVersion) {
             onFailed?.();
         }
     }

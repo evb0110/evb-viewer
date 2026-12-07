@@ -70,7 +70,7 @@ import DocumentWorkspaceTab from '@app/modules/workspace-shell/components/Docume
 import TabBar from '@app/modules/workspace-shell/components/layout/TabBar.vue';
 import {documentViewStagedKey} from '@app/modules/workspace-shell/documentViewContext';
 import {useDocumentContextRegistry} from '@app/modules/workspace-shell/documentContext';
-import {hasRunningDocumentActivity} from '@app/modules/workspace-shell/documentActivity';
+import {documentViewActivatePaneKey, hasRunningDocumentActivity} from '@app/modules/workspace-shell/documentActivity';
 
 const {
     activePaneId,
@@ -123,6 +123,7 @@ const stagedTabId = computed(
     () => pane.tabIds.find((tabId) => tabId !== pane.activeTabId && tabLifecycleById[tabId]?.temperature === 'hot') ?? null,
 );
 provide(documentViewStagedKey, (tabId) => tabId === stagedTabId.value);
+provide(documentViewActivatePaneKey, () => emit('activate-pane', pane.paneId));
 const visibleTabs = computed<TTabView[]>(() =>
     pane.tabIds.flatMap((tabId) => {
         const tab = tabById.value.get(tabId);

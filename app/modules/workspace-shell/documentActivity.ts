@@ -5,7 +5,7 @@ import type {IPageOperationPresentation, usePageOpsHandlers} from '@app/modules/
 import type {IPdfOptimizeDialogNotice} from '@app/modules/workspace-shell/composables/useDocumentWorkspaceOptimizeDialog';
 import type {IOptimizedPdfCandidateSession} from '@app/modules/workspace-shell/composables/file-operations/useWorkspaceSaveService';
 import type {IPdfOptimizeProgress} from '@contracts/electronApiDocuments';
-import type {Ref} from 'vue';
+import type {InjectionKey, Ref} from 'vue';
 import type {IWorkspaceRunningExport} from '@app/modules/workspace-shell/composables/useWorkspaceExport';
 import type {TOcrPopupPresenter} from '@app/modules/ocr-panel/public/runtime';
 import type {IWorkspaceDocumentController} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
@@ -109,9 +109,10 @@ function describeOperationLeaseKind(kind: TDocumentOperationKind, t: TTranslateF
 }
 
 /**
- * Describes what is currently holding close on a document: the active (non-settled)
- * activity row of that document, or a localized fallback label for the held lease
- * turn when that lease holder has no activity row.
+ * Describes what is currently holding close on a document: only actual close
+ * blockers qualify — the activity row matching the held operation lease (or a
+ * localized lease label when no row matches), or an active close-blocking
+ * export (`raster-export` / `docx-export`) when the lease is idle.
  */
 export function describeBlockingActivity(
     session: Pick<IWorkspaceDocumentController, 'operationLease'> | null | undefined,
@@ -126,17 +127,15 @@ export function describeBlockingActivity(
         if (matchedItem) {
             return matchedItem;
         }
+        return {
+            label: describeOperationLeaseKind(activeKind, t),
+        };
     }
-    const firstActive = activeItems[0];
-    if (firstActive) {
-        return firstActive;
+    const blockingExport = activeItems.find((item) => CLOSE_BLOCKING_EXPORT_KINDS.has(item.kind));
+    if (blockingExport) {
+        return blockingExport;
     }
-    if (!activeKind) {
-        return null;
-    }
-    return {
-        label: describeOperationLeaseKind(activeKind, t),
-    };
+    return null;
 }
 
 interface IBlockingCloseToastAction {
@@ -220,6 +219,9 @@ export function syncBlockingCloseToast(
 export interface IDocumentActivityView {
     openDropdown: (dropdown: 'ocr') => void;
 }
+
+/** Activates the pane that owns a chip's view (e.g. keyboard Details inside an inactive split pane). */
+export const documentViewActivatePaneKey: InjectionKey<() => void> = Symbol('documentViewActivatePane');
 
 type TPageOps = ReturnType<typeof usePageOpsHandlers>;
 
@@ -345,6 +347,16 @@ export function describeRasterExportActivity(
     const pageCount = t('export.pageCount', {count: runningExport.pageCount});
     const percent = runningExport.progressPercent;
     const progress = typeof percent === 'number' ? `${pageCount} · ${t('activity.percent', {percent: Math.round(percent)})}` : pageCount;
+    if (runningExport.phase === 'committing') {
+        return {
+            id: 'raster-export',
+            kind: 'raster-export',
+            label,
+            detail: progress,
+            percent: percent ?? null,
+            surface: 'chip',
+        };
+    }
     return {
         id: 'raster-export',
         kind: 'raster-export',

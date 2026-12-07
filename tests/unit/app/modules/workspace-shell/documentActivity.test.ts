@@ -277,6 +277,13 @@ describe('the document activity projection', () => {
         expect(runningExport.value).toMatchObject({phase: 'rendering', canceling: true});
         expect(context.documentActivity.value[0]).toMatchObject({detail: 'export.canceling'});
         expect(context.documentActivity.value[0]!.cancel).toBeUndefined();
+
+        runningExport.value = {kind: 'multipage-tiff', pageCount: 4, phase: 'committing', progressPercent: 100};
+        expect(context.documentActivity.value[0]).toMatchObject({
+            label: 'export.statusTiff',
+            detail: 'export.pageCount:{"count":4} · activity.percent:{"percent":100}',
+        });
+        expect(context.documentActivity.value[0]!.cancel).toBeUndefined();
     });
 
     it('describes print preparation with Cancel until the system print dialog takes over', () => {
@@ -361,6 +368,27 @@ describe('the document activity projection', () => {
         expect(cancel).toHaveBeenCalledOnce();
         context.docx.isExportingDocx.value = false;
         expect(context.documentActivity.value).toEqual([]);
+    });
+
+    it('invokes the DOCX failure callback only on actual export errors, not when the save picker is dismissed', async () => {
+        const onFailed = vi.fn();
+        const exportDocxSpy = vi.spyOn(context.docx, 'exportDocx');
+
+        // Picker dismissal returns false without setting docxExportError.
+        exportDocxSpy.mockImplementationOnce(async () => {
+            context.docx.docxExportError.value = null;
+            return false;
+        });
+        await context.docxExport.handleExportDocx(undefined, onFailed);
+        expect(onFailed).not.toHaveBeenCalled();
+
+        // Real DOCX export failure sets docxExportError before returning false.
+        exportDocxSpy.mockImplementationOnce(async () => {
+            context.docx.docxExportError.value = 'errors.ocr.noText';
+            return false;
+        });
+        await context.docxExport.handleExportDocx(undefined, onFailed);
+        expect(onFailed).toHaveBeenCalledOnce();
     });
 
     it('lists concurrent jobs side by side', () => {
@@ -537,6 +565,45 @@ describe('describeBlockingActivity and hasBlockingExportActivity', () => {
         });
     });
 
+    it('selects only actual close blockers when non-blocking jobs run concurrently with raster export or a lease', () => {
+        const cancelOcr = vi.fn();
+        const cancelRaster = vi.fn();
+        const ocr: IDocumentActivity = {
+            id: 'ocr',
+            kind: 'ocr',
+            label: 'ocr.button',
+            cancel: cancelOcr,
+            surface: 'chip',
+        };
+        const optimize: IDocumentActivity = {
+            id: 'optimize',
+            kind: 'optimize',
+            label: 'optimizePdf.title',
+            cancel: vi.fn(),
+            surface: 'chip',
+        };
+        const raster: IDocumentActivity = {
+            id: 'raster-export',
+            kind: 'raster-export',
+            label: 'export.statusImages',
+            cancel: cancelRaster,
+            surface: 'chip',
+        };
+
+        // Concurrent OCR (listed first) + raster export with idle lease: close waits only on raster export.
+        const blockingExport = describeBlockingActivity(createSessionWithLease(null), [ocr, raster], t);
+        expect(blockingExport).toBe(raster);
+        expect(blockingExport?.cancel).toBe(cancelRaster);
+
+        // Concurrent OCR + lease-holding Save (no activity row): falls back to Save label, never OCR.
+        expect(describeBlockingActivity(createSessionWithLease('save'), [ocr, optimize], t)).toEqual({
+            label: 'status.savingChanges',
+        });
+
+        // Non-close-blocking activities alone with idle lease return null.
+        expect(describeBlockingActivity(createSessionWithLease(null), [ocr, optimize], t)).toBeNull();
+    });
+
     it('treats only active raster and DOCX exports as close-blocking exports', () => {
         expect(
             hasBlockingExportActivity([
@@ -569,13 +636,22 @@ describe('describeBlockingActivity and hasBlockingExportActivity', () => {
             },
         ]);
         const update = vi.fn();
-        const session = createSessionWithLease('save');
+        const leaseKind = ref<'save' | null>('save');
+        const session = {
+            operationLease: {
+                activeKind: computed(() => leaseKind.value),
+                isBusy: computed(() => leaseKind.value !== null),
+                isForegroundBusy: computed(() => leaseKind.value !== null),
+                runExclusive: vi.fn(),
+            },
+        };
         const initial = createBlockingCloseToastOptions(describeBlockingActivity(session, activity.value, t), t);
-        expect(initial.title).toBe('Exporting images...');
+        expect(initial.title).toBe('status.savingChanges');
         expect(initial.actions).toBeUndefined();
 
         const stop = syncBlockingCloseToast({update}, 'busy-1', () => describeBlockingActivity(session, activity.value, t), t);
         try {
+            leaseKind.value = null;
             activity.value = [
                 {
                     id: 'raster-export',

@@ -59,7 +59,7 @@ type TExportSelectionResolution =
 export interface IWorkspaceRunningExport {
     kind: 'images' | 'multipage-tiff';
     pageCount: number;
-    phase: 'saving' | 'rendering';
+    phase: 'saving' | 'rendering' | 'committing';
     canceling?: boolean;
     progressPercent?: number;
 }
@@ -191,6 +191,7 @@ export const useWorkspaceExport = (deps: IWorkspaceExportDeps) => {
             }
             runningExport.value = {
                 ...current,
+                ...(progress.phase === 'committing' ? {phase: 'committing' as const, canceling: false} : {}),
                 progressPercent: progress.percent,
             };
         });
@@ -489,6 +490,17 @@ export const useWorkspaceExport = (deps: IWorkspaceExportDeps) => {
                 exportPageNumbers = bindExportPages(pageNumbers);
                 local = {
                     signal,
+                    ...(totalPages.value > 0 ? {totalPages: totalPages.value} : {}),
+                    onCommitStarted: () => {
+                        const current = runningExport.value;
+                        if (current && isCurrentExport(generation)) {
+                            runningExport.value = {
+                                ...current,
+                                phase: 'committing',
+                                canceling: false,
+                            };
+                        }
+                    },
                     pinSource: async () => {
                         const source = await pinExportSource(identity, targetRef, pageNumbers, signal);
                         held.source = source;

@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
 import {afterEach, describe, expect, it, vi} from 'vitest';
-import {createApp, defineComponent, h, nextTick, ref} from 'vue';
+import {createApp, defineComponent, h, inject, nextTick, ref} from 'vue';
 import type {App} from 'vue';
 import {requirePaneId, type IEditorPaneState} from '@contracts/editorPanes';
 import {requireDocumentRef} from '@contracts/documentRef';
@@ -10,13 +10,17 @@ import type {ITab} from '@app/types/tabs';
 import type {ITabLifecycleState} from '@app/modules/workspace-shell/tabs/tabSessionStoreTypes';
 import {createWorkspaceDocumentController} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
 import {provideDocumentContextRegistry, type TDocumentContext} from '@app/modules/workspace-shell/documentContext';
-import type {IDocumentActivity} from '@app/modules/workspace-shell/documentActivity';
+import {documentViewActivatePaneKey, type IDocumentActivity} from '@app/modules/workspace-shell/documentActivity';
 import type {TTabView} from '@app/types/tabs';
 import {cast} from '@tests/helpers/cast';
 
 // What the pane owns is which tabs it presents. Its children render an
 // identifiable placeholder, so the assertions read the pane's markup instead
 // of a document workspace or a tab strip.
+const workspaceStubHooks = vi.hoisted(() => ({
+    activatePaneByTabId: new Map<string, (() => void) | null>(),
+}));
+
 vi.mock('@app/modules/workspace-shell/components/DocumentWorkspaceTab.vue', () => ({
     default: defineComponent({
         name: 'DocumentWorkspaceTabStub',
@@ -27,6 +31,7 @@ vi.mock('@app/modules/workspace-shell/components/DocumentWorkspaceTab.vue', () =
             },
         },
         setup(props) {
+            workspaceStubHooks.activatePaneByTabId.set(props.tabId, inject(documentViewActivatePaneKey, null));
             return () =>
                 h('div', {
                     class: 'workspace-host-stub',
@@ -141,6 +146,7 @@ async function mountEditorPane({
                   }),
         ]),
     );
+    const onActivatePane = vi.fn();
     const app = createApp(
         defineComponent({
             setup() {
@@ -164,6 +170,7 @@ async function mountEditorPane({
                         zenMode,
                         zenActiveTabId,
                         isWorkspaceLayoutResizing: false,
+                        onActivatePane,
                     });
             },
         }),
@@ -173,7 +180,7 @@ async function mountEditorPane({
     app.mount(host);
     mountedApp = app;
     mountedHost = host;
-    return {host};
+    return {host, onActivatePane};
 }
 
 function readHost(root: HTMLElement, tabId: string) {
@@ -196,6 +203,21 @@ describe('editor pane presentation', () => {
         expect(readHost(host, 'tab-new').style.display).not.toBe('none');
         expect(readHost(host, 'tab-old').style.display).toBe('none');
         expect(readHost(host, 'tab-idle').style.display).toBe('none');
+    });
+
+    it('provides a pane activation hook to descendants so keyboard Details in an inactive split pane activates its pane', async () => {
+        workspaceStubHooks.activatePaneByTabId.clear();
+        const {onActivatePane} = await mountEditorPane({
+            activePaneId: 'pane-2',
+            activeTabId: 'tab-inactive',
+            paneCount: 2,
+            tabIds: ['tab-inactive'],
+        });
+
+        const activatePane = workspaceStubHooks.activatePaneByTabId.get('tab-inactive');
+        expect(activatePane).toBeTypeOf('function');
+        activatePane!();
+        expect(onActivatePane).toHaveBeenCalledExactlyOnceWith('pane-1');
     });
 });
 

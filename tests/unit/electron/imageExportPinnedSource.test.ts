@@ -132,4 +132,51 @@ describe('image export sources and cancellation in main', () => {
         await expect(exporting).resolves.toEqual({success: false, canceled: true});
         expect(exportPdfPagesAsImages).not.toHaveBeenCalled();
     });
+
+    it('rejects late Cancel once publication commit starts and completes with outputPaths instead of canceled: true', async () => {
+        const {pinnedRef} = await openPinnedDocument();
+        const {cancelImageExport, handlePdfExportImages} = await import('@electron/features/image-export/main/ipc');
+        const sender = createSender(7);
+        const target = join(tempRoot, 'out', 'page.jpg');
+        showSaveDialog.mockResolvedValue({canceled: false, filePath: target});
+        const enteredCommit = Promise.withResolvers<void>();
+        const finishCommit = Promise.withResolvers<void>();
+        let observedSignalAbortedDuringCommit = false;
+        exportPdfPagesAsImages.mockImplementation(
+            async (
+                _physicalReadPath: string,
+                _outputPath: string,
+                options?: {signal?: AbortSignal; beforePublish?: () => Promise<void> | void},
+            ) => {
+                await options?.beforePublish?.();
+                enteredCommit.resolve();
+                await finishCommit.promise;
+                observedSignalAbortedDuringCommit = options?.signal?.aborted === true;
+                return [target];
+            },
+        );
+
+        const exporting = handlePdfExportImages(
+            {sender: sender as never, senderId: 7, parentWindow: null},
+            pinnedRef,
+            undefined,
+            'export-commit',
+        );
+        await enteredCommit.promise;
+
+        // A late Cancel during irreversible publication commit must be refused.
+        expect(cancelImageExport(sender as never, 'export-commit')).toEqual({canceled: false});
+        finishCommit.resolve();
+
+        await expect(exporting).resolves.toEqual({success: true, outputPaths: [target]});
+        expect(observedSignalAbortedDuringCommit).toBe(false);
+        expect(sender.send).toHaveBeenCalledWith(
+            expect.any(String),
+            expect.objectContaining({
+                requestId: 'export-commit',
+                format: 'images',
+                phase: 'committing',
+            }),
+        );
+    });
 });

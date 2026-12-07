@@ -502,4 +502,55 @@ describe('native window close', () => {
         expect(decision).toBe('save');
         expect(toastAdd).not.toHaveBeenCalled();
     });
+
+    it('cancels the blocking raster export rather than concurrent hidden OCR during window close', async () => {
+        toastAdd.mockClear();
+        toastRemove.mockClear();
+        toastUpdate.mockClear();
+        const document = createDocument();
+        const cancelOcr = vi.fn();
+        const cancelExport = vi.fn(() => {
+            activity.value = activity.value.filter((item) => item.kind !== 'raster-export');
+        });
+        const activity = ref<readonly IDocumentActivity[]>([
+            {
+                id: 'ocr',
+                kind: 'ocr',
+                label: 'OCR',
+                cancel: cancelOcr,
+                surface: 'chip',
+            },
+            {
+                id: 'raster-export',
+                kind: 'raster-export',
+                label: 'Exporting images...',
+                cancel: cancelExport,
+                surface: 'chip',
+            },
+        ]);
+        const documentContexts = new Map([[document.controller, {documentActivity: activity}]]);
+
+        let resolved: TWindowCloseDecision | null = null;
+        const closePromise = Promise.resolve(listenForWindowClose(document, async () => 'save', documentContexts)()).then((decision) => {
+            resolved = decision;
+            return decision;
+        });
+        await flush();
+
+        expect(resolved).toBeNull();
+        expect(toastAdd).toHaveBeenCalledOnce();
+        const toastOptions = toastAdd.mock.calls[0]?.[0] as {
+            title?: string;
+            actions?: Array<{label: string; onClick: () => void}>;
+        };
+        expect(toastOptions.title).toBe('Exporting images...');
+        expect(toastOptions.actions?.[0]?.label).toBe('notifications.cancelBlockingActivity:{"activity":"Exporting images..."}');
+
+        toastOptions.actions![0]!.onClick();
+        const decision = await closePromise;
+
+        expect(cancelExport).toHaveBeenCalledOnce();
+        expect(cancelOcr).not.toHaveBeenCalled();
+        expect(decision).toBe('save');
+    });
 });

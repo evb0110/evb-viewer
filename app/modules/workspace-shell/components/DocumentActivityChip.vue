@@ -39,7 +39,7 @@
                     variant="ghost"
                     color="neutral"
                     size="xs"
-                    @click="activity.open(view)"
+                    @click="handleOpenDetails(activity)"
                 />
                 <UButton
                     v-if="activity.cancel"
@@ -70,6 +70,7 @@
 <script setup lang="ts">
 import {clamp} from 'es-toolkit/math';
 import AppSpinner from '@app/components/AppSpinner.vue';
+import {documentViewActivatePaneKey, type IDocumentActivity} from '@app/modules/workspace-shell/documentActivity';
 import {useDocumentContext} from '@app/modules/workspace-shell/documentContext';
 import {useDocumentViewContext} from '@app/modules/workspace-shell/documentViewContext';
 
@@ -79,8 +80,15 @@ const MAX_ROWS = 3;
 
 const {t} = useTypedI18n();
 const {documentActivity} = useDocumentContext();
-// Details opens the owner's dialog in this pane's view.
+// Details activates this pane (for keyboard activation inside an inactive split pane)
+// and then opens the owner's dialog in this pane's view.
 const {view} = useDocumentViewContext();
+const activatePane = inject(documentViewActivatePaneKey, null);
+
+function handleOpenDetails(activity: IDocumentActivity) {
+    activatePane?.();
+    activity.open?.(view);
+}
 
 const chipActivity = computed(() => documentActivity.value.filter((activity) => activity.surface === 'chip'));
 const shownIds = reactive(new Set<string>());

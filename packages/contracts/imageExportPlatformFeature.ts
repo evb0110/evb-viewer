@@ -156,6 +156,10 @@ export interface IImageExportLocal {
      * immutable copy of the document to read in place of `workingCopyPath`. The caller owns and releases that copy.
      */
     pinSource?: () => Promise<TDocumentRef>;
+    /** Known total page count when `pageNumbers` is omitted (All Pages), so the browser picker opens before pinning. */
+    totalPages?: number;
+    /** Called once the browser export enters its irreversible output commit step, withholding Cancel. */
+    onCommitStarted?: () => void;
 }
 
 const outputPathsSchema = v.pipe(
@@ -206,7 +210,7 @@ const multiPageTiffResultSchema = v.pipe(
 
 const INVALID_PROGRESS = 'invalid image export progress';
 const imageExportProgressFormatSchema = v.picklist(['images', 'multipage-tiff'], INVALID_PROGRESS);
-const imageExportProgressPhaseSchema = v.picklist(['rendering', 'combining'], INVALID_PROGRESS);
+const imageExportProgressPhaseSchema = v.picklist(['rendering', 'combining', 'committing'], INVALID_PROGRESS);
 const imageExportProgressStatusSchema = v.picklist(['running', 'success', 'canceled', 'failed'], INVALID_PROGRESS);
 const imageExportProgressRequestIdSchema = v.pipe(
     v.unknown(),

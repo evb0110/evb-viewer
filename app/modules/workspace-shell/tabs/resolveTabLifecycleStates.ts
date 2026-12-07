@@ -60,3 +60,35 @@ export function resolveTabLifecycleStates(options: {
         };
     });
 }
+
+export interface IDocumentHostRetentionContext {
+    file: {conversionState: {value: {isConverting: boolean}}};
+    documentActivity: {value: readonly unknown[]};
+}
+
+/**
+ * Resolves which document session hosts must stay mounted, independent of
+ * viewer presentation eviction in `resolveTabLifecycleStates`.
+ * A document stays hosted while any tab viewing it mounts a workspace, while it
+ * converts, while it holds an operation lease, or while any running job or
+ * settled outcome awaiting dismissal remains in `documentActivity`.
+ */
+export function resolveHostedDocumentControllers<TController extends {operationLease: {isBusy: {value: boolean}}}>(options: {
+    documentSessionsByTabId: Record<string, TController>;
+    tabLifecycleById: Record<string, ITabLifecycleState>;
+    documentContexts: ReadonlyMap<TController, IDocumentHostRetentionContext>;
+}): TController[] {
+    return [
+        ...new Set(
+            Object.entries(options.documentSessionsByTabId).flatMap(([tabId, controller]) => {
+                const context = options.documentContexts.get(controller);
+                const keepViewerMounted = options.tabLifecycleById[tabId]?.shouldMountHost !== false;
+                const hasLiveWork =
+                    context?.file.conversionState.value.isConverting === true ||
+                    controller.operationLease.isBusy.value ||
+                    (context?.documentActivity.value.length ?? 0) > 0;
+                return keepViewerMounted || hasLiveWork ? [controller] : [];
+            }),
+        ),
+    ];
+}

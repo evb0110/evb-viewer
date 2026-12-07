@@ -400,11 +400,12 @@ export async function openBrowserOutputSink(
     options: {
         mimeType: string;
         signal?: AbortSignal;
+        onCommitStarted?: () => void;
     },
 ): Promise<IBrowserOutputSink> {
     const controller = new AbortController();
     const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal;
-    const output = await openBrowserOutput(target, options.mimeType, signal);
+    const output = await openBrowserOutput(target, options.mimeType, signal, options.onCommitStarted);
     let closing: Promise<void> | undefined;
     return {
         write: (chunk) => output.write(chunk),
@@ -435,7 +436,12 @@ export async function openBrowserOutputSink(
  * are streamed into the store record `stagingRef` and downloaded as one file
  * on close, so neither path holds the whole output in memory.
  */
-async function openBrowserOutput(target: TBrowserOutputTarget, mimeType: string, signal: AbortSignal): Promise<IBrowserOutput> {
+async function openBrowserOutput(
+    target: TBrowserOutputTarget,
+    mimeType: string,
+    signal: AbortSignal,
+    onCommitStarted?: () => void,
+): Promise<IBrowserOutput> {
     throwIfAborted(signal);
     if ('handle' in target) {
         const {handle} = target;
@@ -452,6 +458,7 @@ async function openBrowserOutput(target: TBrowserOutputTarget, mimeType: string,
             },
             async close() {
                 throwIfAborted(signal);
+                onCommitStarted?.();
                 await closeBrowserFileWritable(writable);
             },
             abort: async () => {
@@ -474,6 +481,8 @@ async function openBrowserOutput(target: TBrowserOutputTarget, mimeType: string,
         async close() {
             throwIfAborted(signal);
             await stream.close();
+            throwIfAborted(signal);
+            onCommitStarted?.();
             await downloadBrowserDocument(stagingRef, target.fileName, mimeType, signal);
         },
         abort: () => stream.abort(),
@@ -484,7 +493,7 @@ async function saveBlobToPickerOrDownload(
     blob: Blob,
     suggestedName: string,
     pickerTypes: IFilePickerAcceptType[],
-    options: {signal?: AbortSignal} = {},
+    options: {signal?: AbortSignal; onCommitStarted?: () => void} = {},
 ) {
     throwIfAborted(options.signal);
     const {saveFilePicker} = resolveBrowserCapabilityTier();
@@ -507,8 +516,8 @@ async function saveBlobToPickerOrDownload(
             } catch (error) {
                 await abortAfterBrowserFileWriteError(writable, error);
             }
+            options.onCommitStarted?.();
             await closeBrowserFileWritable(writable);
-            throwIfAborted(options.signal);
             return {
                 canceled: false,
                 fileName: handle.name,
@@ -535,6 +544,7 @@ async function saveBlobToPickerOrDownload(
         };
     }
 
+    options.onCommitStarted?.();
     downloadBlob(blob, suggestedName, options.signal);
 
     return {
@@ -587,23 +597,37 @@ export async function saveBytesToPickerOrDownload(
         mimeType: string;
         pickerTypes: IFilePickerAcceptType[];
         signal?: AbortSignal;
+        onCommitStarted?: () => void;
     },
 ) {
     return saveBlobToPickerOrDownload(
         bytes instanceof Blob ? bytes : new Blob([toBrowserOwnedArrayBuffer(bytes)], {type: options.mimeType}),
         options.suggestedName,
         options.pickerTypes,
-        options.signal === undefined ? {} : {signal: options.signal},
+        {
+            ...(options.signal === undefined ? {} : {signal: options.signal}),
+            ...(options.onCommitStarted === undefined ? {} : {onCommitStarted: options.onCommitStarted}),
+        },
     );
 }
 
-export async function writeBytesToHandle(handle: FileSystemFileHandle, data: Uint8Array | Blob, signal?: AbortSignal) {
+export async function writeBytesToHandle(
+    handle: FileSystemFileHandle,
+    data: Uint8Array | Blob,
+    signal?: AbortSignal,
+    options?: {onCommitStarted?: () => void},
+) {
     throwIfAborted(signal);
     await ensureFileHandleWritePermission(handle, signal);
-    await writeBytesAfterPermission(handle, data, signal);
+    await writeBytesAfterPermission(handle, data, signal, options);
 }
 
-async function writeBytesAfterPermission(handle: FileSystemFileHandle, data: Uint8Array | Blob, signal?: AbortSignal) {
+async function writeBytesAfterPermission(
+    handle: FileSystemFileHandle,
+    data: Uint8Array | Blob,
+    signal?: AbortSignal,
+    options?: {onCommitStarted?: () => void},
+) {
     throwIfAborted(signal);
     const writable = await handle.createWritable();
     try {
@@ -618,5 +642,6 @@ async function writeBytesAfterPermission(handle: FileSystemFileHandle, data: Uin
         await abortAfterBrowserFileWriteError(writable, error);
     }
 
+    options?.onCommitStarted?.();
     await closeBrowserFileWritable(writable);
 }

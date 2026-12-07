@@ -393,18 +393,26 @@ async function storeTiffAtHandle(handle: FileSystemFileHandle, fileSize: number)
 
 // Writes an already encoded page in the format its chosen name selects and
 // stores the transient output. A canceled download picker stores nothing.
-async function saveImageExport(saveTarget: Pick<Awaited<ReturnType<typeof pickSaveTarget>>, 'fileName' | 'handle'>, bytes: Uint8Array) {
+async function saveImageExport(
+    saveTarget: Pick<Awaited<ReturnType<typeof pickSaveTarget>>, 'fileName' | 'handle'>,
+    bytes: Uint8Array,
+    signal?: AbortSignal,
+    onCommitStarted?: () => void,
+) {
+    signal?.throwIfAborted();
     const format = resolveImageExportFormat(saveTarget.fileName, 'jpeg');
     const mimeType = IMAGE_EXPORT_FORMATS[format].mimeType;
     let saveName = saveTarget.fileName;
     let saveHandle = saveTarget.handle;
     if (saveHandle) {
-        await writeBytesToHandle(saveHandle, bytes);
+        await writeBytesToHandle(saveHandle, bytes, signal, onCommitStarted ? {onCommitStarted} : undefined);
     } else {
         const downloadResult = await saveBytesToPickerOrDownload(bytes, {
             suggestedName: normalizeImageExportFileName(saveName, format),
             mimeType,
             pickerTypes: buildImageExportPickerTypes(format),
+            ...(signal === undefined ? {} : {signal}),
+            ...(onCommitStarted === undefined ? {} : {onCommitStarted}),
         });
         if (downloadResult.canceled) {
             return null;
@@ -539,21 +547,28 @@ async function exportImagePagesToDirectory(
     targetPages: number[],
     renderPage: TImagePageRenderer,
     onPageWritten: (processed: number) => void,
+    signal?: AbortSignal,
+    onCommitStarted?: () => void,
 ) {
     const outputRefs: TDocumentRef[] = [];
     const claimed = new Set<string>();
     try {
         for (const [index, pageNumber] of targetPages.entries()) {
             const bytes = await renderPage(pageNumber, resolveImageExportFormat(names[index]!, 'jpeg'));
+            signal?.throwIfAborted();
             const fileName = await claimDirectoryFileName(directory, names[index]!, claimed);
+            signal?.throwIfAborted();
             const handle = await directory.getFileHandle(fileName, {create: true});
             const initial = await handle.getFile();
+            const isFinalFile = index === targetPages.length - 1;
             const outputRef = await saveImageExport(
                 {
                     fileName,
                     handle,
                 },
                 bytes,
+                signal,
+                isFinalFile ? onCommitStarted : undefined,
             ).catch(async (error: unknown) => {
                 await removeFailedDirectoryExport(directory, handle, initial, error);
                 throw error;
@@ -581,7 +596,10 @@ async function exportImagePagesAsZip(
     targetPages: number[],
     renderPage: TImagePageRenderer,
     onPageWritten: (processed: number) => void,
+    signal?: AbortSignal,
+    onCommitStarted?: () => void,
 ) {
+    signal?.throwIfAborted();
     const zipName = MULTI_PAGE_IMAGE_EXPORT_TEMPLATE.replace(/\.jpg$/u, '.zip');
     const stagingRef = await browserDocumentStore.createStoredDocument(zipName, new Uint8Array(), {
         mimeType: 'application/zip',
@@ -596,7 +614,11 @@ async function exportImagePagesAsZip(
                 fileName: zipName,
                 stagingRef,
             },
-            {mimeType: 'application/zip'},
+            {
+                mimeType: 'application/zip',
+                ...(signal === undefined ? {} : {signal}),
+                ...(onCommitStarted === undefined ? {} : {onCommitStarted}),
+            },
         );
         try {
             const centralHeaders: Uint8Array[] = [];
@@ -604,6 +626,7 @@ async function exportImagePagesAsZip(
             for (const [index, pageNumber] of targetPages.entries()) {
                 const entryName = encodeUtf8(names[index]!);
                 const bytes = await renderPage(pageNumber, resolveImageExportFormat(names[index]!, 'jpeg'));
+                signal?.throwIfAborted();
                 const crc = crc32(bytes);
                 const localHeader = makeLocalHeader(entryName, crc, bytes.byteLength);
                 centralHeaders.push(makeCentralHeader(entryName, crc, bytes.byteLength, offset));
@@ -613,10 +636,13 @@ async function exportImagePagesAsZip(
                 onPageWritten(index + 1);
                 await yieldToBrowser();
             }
+            signal?.throwIfAborted();
             const centralSize = sumBy(centralHeaders, (header) => header.byteLength);
             for (const header of centralHeaders) {
+                signal?.throwIfAborted();
                 await sink.write(header);
             }
+            signal?.throwIfAborted();
             await sink.write(makeEndOfCentralDirectory(centralHeaders.length, centralSize, offset));
         } catch (error) {
             await sink.abort();
@@ -692,6 +718,7 @@ async function writeBrowserImagePages(
     renderPageBytes: TImagePageRenderer,
     requestId: TRequestId | undefined,
     signal: AbortSignal | undefined,
+    onCommitStarted?: () => void,
 ) {
     // A canceled export stops before its next page; what it staged goes as a failed one's does.
     const renderPage: TImagePageRenderer = async (pageNumber, format) => {
@@ -713,7 +740,7 @@ async function writeBrowserImagePages(
     }
     if (destination.kind === 'file') {
         const bytes = await renderPage(firstPage, resolveImageExportFormat(destination.saveTarget.fileName, 'jpeg'));
-        const outputRef = await saveImageExport(destination.saveTarget, bytes);
+        const outputRef = await saveImageExport(destination.saveTarget, bytes, signal, onCommitStarted);
         if (!outputRef) {
             return CANCELED_IMAGE_EXPORT;
         }
@@ -729,11 +756,11 @@ async function writeBrowserImagePages(
         return {
             success: true as const,
             outputPaths: await withDirectoryPublication(destination, () =>
-                exportImagePagesToDirectory(destination.directory, names, targetPages, renderPage, onPageWritten),
+                exportImagePagesToDirectory(destination.directory, names, targetPages, renderPage, onPageWritten, signal, onCommitStarted),
             ),
         };
     }
-    await exportImagePagesAsZip(names, targetPages, renderPage, onPageWritten);
+    await exportImagePagesAsZip(names, targetPages, renderPage, onPageWritten, signal, onCommitStarted);
     // The ZIP is one download, not a stored output: the count of exported
     // pages is the selection's.
     return {
@@ -742,12 +769,28 @@ async function writeBrowserImagePages(
     };
 }
 
+function resolveKnownExportPageCount(pageNumbers: number[] | undefined, totalPages: number | undefined) {
+    if (pageNumbers?.length) {
+        return pageNumbers.length;
+    }
+    return typeof totalPages === 'number' && Number.isInteger(totalPages) && totalPages > 0 ? totalPages : 0;
+}
+
 async function exportBrowserDjvuPagesAsImages(
     workingCopyPath: TDocumentRef,
     pageNumbers: number[] | undefined,
     requestId: TRequestId | undefined,
     signal: AbortSignal | undefined,
+    totalPages?: number,
+    onCommitStarted?: () => void,
 ) {
+    const knownPageCount = resolveKnownExportPageCount(pageNumbers, totalPages);
+    const firstPage = pageNumbers?.length ? pageNumbers[0]! : 1;
+    let destination = knownPageCount > 0 ? await chooseImageExportDestination(knownPageCount, firstPage) : undefined;
+    if (destination === null) {
+        return CANCELED_IMAGE_EXPORT;
+    }
+    signal?.throwIfAborted();
     const worker = await createDjvuWorkerFromPath(workingCopyPath, {priority: 'batch'});
     try {
         const sizes = await getDjvuWorkerPageSizes(worker);
@@ -760,7 +803,10 @@ async function exportBrowserDjvuPagesAsImages(
             assertBrowserDjvuRasterDimensions(pageSize.width, pageSize.height, `DjVu page ${pageNumber}`);
             return pageSize;
         });
-        const destination = targetPages.length ? await chooseImageExportDestination(targetPages.length, targetPages[0]!) : null;
+        if (destination && (destination.kind === 'file') !== (targetPages.length === 1)) {
+            destination = undefined;
+        }
+        destination ??= targetPages.length ? await chooseImageExportDestination(targetPages.length, targetPages[0]!) : null;
         if (!destination) {
             return CANCELED_IMAGE_EXPORT;
         }
@@ -801,6 +847,7 @@ async function exportBrowserDjvuPagesAsImages(
             },
             requestId,
             signal,
+            onCommitStarted,
         );
     } finally {
         worker.terminate();
@@ -851,10 +898,13 @@ async function exportBrowserDjvuAsTiff(
     pageNumbers: number[] | undefined,
     requestId: TRequestId | undefined,
     signal?: AbortSignal,
+    totalPages?: number,
+    onCommitStarted?: () => void,
 ) {
     signal?.throwIfAborted();
     const fileName = normalizeImageExportFileName('document.tiff', 'tiff');
-    const destination = await chooseImageExportDestination(pageNumbers?.length ?? 2, pageNumbers?.[0] ?? 1, {
+    const knownPageCount = resolveKnownExportPageCount(pageNumbers, totalPages) || 2;
+    const destination = await chooseImageExportDestination(knownPageCount, pageNumbers?.[0] ?? 1, {
         suggestedName: fileName,
         pickerTypes: buildTiffSaveTypes(),
     });
@@ -891,7 +941,10 @@ async function exportBrowserDjvuAsTiff(
                 destination,
                 fileName,
                 requestId,
-                signal === undefined ? undefined : {signal},
+                {
+                    ...(signal === undefined ? {} : {signal}),
+                    ...(onCommitStarted === undefined ? {} : {onCommitStarted}),
+                },
             );
         });
     } finally {
@@ -902,6 +955,7 @@ async function exportBrowserDjvuAsTiff(
 
 export interface IExportRenderedPagesAsTiffOptions {
     signal?: AbortSignal;
+    onCommitStarted?: () => void;
     openStageClient?: () => Promise<IBrowserTiffStageClient | null>;
 }
 
@@ -913,6 +967,7 @@ async function publishTiffPartToDestination(
     claimed: Set<string>,
     signal: AbortSignal | undefined,
     writeToSink: (sink: IBrowserOutputSink) => Promise<number>,
+    onCommitStarted?: () => void,
 ): Promise<TDocumentRef> {
     signal?.throwIfAborted();
     let fileName = buildOutputFileNameWithSuffix(suggestedName, suffix);
@@ -952,6 +1007,7 @@ async function publishTiffPartToDestination(
         const sink = await openBrowserOutputSink(target, {
             mimeType: 'image/tiff',
             ...(signal === undefined ? {} : {signal}),
+            ...(onCommitStarted === undefined ? {} : {onCommitStarted}),
         });
         let fileSize: number;
         try {
@@ -1007,7 +1063,7 @@ export async function exportRenderedPagesAsTiff(
     if (stageClient !== null) {
         let isMultiPart = false;
         let publishedParts = 0;
-        const publishStagedPart = async (part: IStagedTiffPart, multiPart: boolean) => {
+        const publishStagedPart = async (part: IStagedTiffPart, multiPart: boolean, isFinalPart: boolean) => {
             const suffix = multiPart ? buildMultiPageTiffOutputSuffixes(Math.max(2, part.partIndex))[part.partIndex - 1]! : '';
             try {
                 const outputRef = await publishTiffPartToDestination(
@@ -1018,6 +1074,7 @@ export async function exportRenderedPagesAsTiff(
                     claimed,
                     signal,
                     (sink) => stageClient.copyStagedPartToSink(part.fileName, sink, signal),
+                    isFinalPart ? options?.onCommitStarted : undefined,
                 );
                 outputRefs.push(outputRef);
                 publishedParts += 1;
@@ -1048,7 +1105,7 @@ export async function exportRenderedPagesAsTiff(
                 });
                 if (completedPart !== null) {
                     isMultiPart = true;
-                    await publishStagedPart(completedPart, true);
+                    await publishStagedPart(completedPart, true, false);
                 }
                 emitPageProgress(index + 1);
                 await yieldToBrowser();
@@ -1056,7 +1113,7 @@ export async function exportRenderedPagesAsTiff(
             signal?.throwIfAborted();
             const {completedPart: finalPart} = await stageClient.finish();
             if (finalPart !== null) {
-                await publishStagedPart(finalPart, isMultiPart);
+                await publishStagedPart(finalPart, isMultiPart, true);
             }
         } catch (error) {
             primaryError = error;
@@ -1095,6 +1152,7 @@ export async function exportRenderedPagesAsTiff(
     try {
         for (const [index, group] of groups.entries()) {
             signal?.throwIfAborted();
+            const isFinalGroup = index === groups.length - 1;
             const outputRef = await publishTiffPartToDestination(
                 destination,
                 suggestedName,
@@ -1103,6 +1161,7 @@ export async function exportRenderedPagesAsTiff(
                 claimed,
                 signal,
                 (sink) => writeRenderedTiff(group, renderPage, sink, (processed) => emitPageProgress(processedPages + processed), signal),
+                isFinalGroup ? options?.onCommitStarted : undefined,
             );
             outputRefs.push(outputRef);
             processedPages += group.length;
@@ -1273,11 +1332,20 @@ export function createBrowserImageExportCapability(): IImageExportCapability {
             const signal = local?.signal;
             signal?.throwIfAborted();
             if (sourceKind === 'djvu') {
-                return exportBrowserDjvuPagesAsImages(workingCopyPath, pageNumbers, requestId, signal);
+                return exportBrowserDjvuPagesAsImages(
+                    workingCopyPath,
+                    pageNumbers,
+                    requestId,
+                    signal,
+                    local?.totalPages,
+                    local?.onCommitStarted,
+                );
             }
-            // An explicit selection knows its size, so its picker opens before
-            // the document is pinned and loads; all pages need the page count first.
-            let destination = pageNumbers?.length ? await chooseImageExportDestination(pageNumbers.length, pageNumbers[0]!) : undefined;
+            // Open the picker inside the click's activation before pinning/loading
+            // whenever the page count is already known (explicit selection or All Pages).
+            const knownPageCount = resolveKnownExportPageCount(pageNumbers, local?.totalPages);
+            const firstPage = pageNumbers?.length ? pageNumbers[0]! : 1;
+            let destination = knownPageCount > 0 ? await chooseImageExportDestination(knownPageCount, firstPage) : undefined;
             if (destination === null) {
                 return CANCELED_IMAGE_EXPORT;
             }
@@ -1287,6 +1355,9 @@ export function createBrowserImageExportCapability(): IImageExportCapability {
             const pdfDocument = await loadBrowserPdfjsDocument(sourceRef);
             try {
                 const targetPages = getTargetPages(pdfDocument, pageNumbers);
+                if (destination && (destination.kind === 'file') !== (targetPages.length === 1)) {
+                    destination = undefined;
+                }
                 destination ??= targetPages.length ? await chooseImageExportDestination(targetPages.length, targetPages[0]!) : null;
                 if (!destination) {
                     return CANCELED_IMAGE_EXPORT;
@@ -1299,6 +1370,7 @@ export function createBrowserImageExportCapability(): IImageExportCapability {
                     (pageNumber, format) => renderPdfPageToImageBytes(pdfDocument, pageNumber, format, dpi),
                     requestId,
                     signal,
+                    local?.onCommitStarted,
                 );
             } finally {
                 await pdfDocument.loadingTask.destroy();
@@ -1309,13 +1381,14 @@ export function createBrowserImageExportCapability(): IImageExportCapability {
             const signal = local?.signal;
             signal?.throwIfAborted();
             if (sourceKind === 'djvu') {
-                return exportBrowserDjvuAsTiff(workingCopyPath, pageNumbers, requestId, signal);
+                return exportBrowserDjvuAsTiff(workingCopyPath, pageNumbers, requestId, signal, local?.totalPages, local?.onCommitStarted);
             }
             const outputFileName = normalizeImageExportFileName(
                 getBrowserDocumentFileName(workingCopyPath).replace(/\.pdf$/iu, ''),
                 'tiff',
             );
-            const destination = await chooseImageExportDestination(pageNumbers?.length ?? 2, pageNumbers?.[0] ?? 1, {
+            const knownPageCount = resolveKnownExportPageCount(pageNumbers, local?.totalPages) || 2;
+            const destination = await chooseImageExportDestination(knownPageCount, pageNumbers?.[0] ?? 1, {
                 suggestedName: outputFileName,
                 pickerTypes: buildTiffSaveTypes(),
             });
@@ -1352,7 +1425,10 @@ export function createBrowserImageExportCapability(): IImageExportCapability {
                         destination,
                         outputFileName,
                         requestId,
-                        signal === undefined ? undefined : {signal},
+                        {
+                            ...(signal === undefined ? {} : {signal}),
+                            ...(local?.onCommitStarted === undefined ? {} : {onCommitStarted: local.onCommitStarted}),
+                        },
                     );
                 });
             } finally {

@@ -1,10 +1,10 @@
 // @vitest-environment happy-dom
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {createApp, defineComponent, h, nextTick, ref, type App} from 'vue';
+import {createApp, defineComponent, h, nextTick, provide, ref, type App} from 'vue';
 import DocumentActivityChip from '@app/modules/workspace-shell/components/DocumentActivityChip.vue';
 import {provideDocumentContext, type TDocumentContext} from '@app/modules/workspace-shell/documentContext';
 import {provideDocumentViewContext, type TDocumentViewContext} from '@app/modules/workspace-shell/documentViewContext';
-import type {IDocumentActivity} from '@app/modules/workspace-shell/documentActivity';
+import {documentViewActivatePaneKey, type IDocumentActivity} from '@app/modules/workspace-shell/documentActivity';
 import {cast} from '@tests/helpers/cast';
 
 // Every key reads back with its parameters, plural ones included.
@@ -49,17 +49,21 @@ describe('DocumentActivityChip', () => {
     const activity = ref<IDocumentActivity[]>([]);
     // The pane's view, where Details opens the owner's dialog.
     const paneView = {openDropdown: vi.fn()};
+    const activatePane = vi.fn();
     let app!: App;
     let host!: HTMLElement;
 
     beforeEach(() => {
         vi.useFakeTimers();
         activity.value = [];
+        activatePane.mockReset();
+        paneView.openDropdown.mockReset();
         app = createApp(
             defineComponent({
                 setup() {
                     provideDocumentContext(cast<TDocumentContext>({documentActivity: activity}));
                     provideDocumentViewContext(cast<TDocumentViewContext>({view: paneView}));
+                    provide(documentViewActivatePaneKey, activatePane);
                     return () => h(DocumentActivityChip);
                 },
             }),
@@ -165,7 +169,9 @@ describe('DocumentActivityChip', () => {
         expect(buttons.map((button) => button.textContent)).toEqual(['activity.details', 'common.cancel']);
         (buttons[0] as HTMLButtonElement).click();
         (buttons[1] as HTMLButtonElement).click();
+        expect(activatePane).toHaveBeenCalledOnce();
         expect(open).toHaveBeenCalledExactlyOnceWith(paneView);
+        expect(activatePane.mock.invocationCallOrder[0]).toBeLessThan(open.mock.invocationCallOrder[0]!);
         expect(cancel).toHaveBeenCalledOnce();
     });
 
