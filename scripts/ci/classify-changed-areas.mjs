@@ -249,9 +249,10 @@ const PRESENTATION_LEAVES = new Map([
 
 /** @typedef {{changed_electron_tests: Record<string, string[]>, changed_browser_tests: string[], burn_in_landing: boolean}} IChangedRealAppTests */
 /** @typedef {{rust_crates: string[], rust_catastrophe: boolean}} IRustTestSelection */
-/** @typedef {IChangedRealAppTests & IRustTestSelection & {browser_specs: string[], docsOnly: boolean, lanes: string[], packaged_smoke: boolean, selected: string[], verifiedTree: boolean}} IChangedAreaSelection */
+/** @typedef {{file: string | null, pattern: string, selected: string}} IFallbackReason */
+/** @typedef {IChangedRealAppTests & IRustTestSelection & {browser_specs: string[], docsOnly: boolean, fallback_reasons: IFallbackReason[], lanes: string[], packaged_smoke: boolean, selected: string[], verifiedTree: boolean}} IChangedAreaSelection */
 /** @typedef {{event?: string, fastGateOnly?: boolean, fileExists?: (file: string) => boolean, hasBurnInChanges?: (file: string) => boolean, lanes?: Array<{directory: string, name: string}>, readCargoWorkspace?: () => ICargoWorkspacePackage[], verifiedTree?: boolean}} IClassifyOptions */
-/** @typedef {{unit_projects: string[], browser_specs: string[], electron_lanes: string[], needs_wasm: boolean, needs_rust: boolean, needs_desktop_build: boolean, needs_native_integration: boolean, needs_scan_cleanup_oracles: boolean, required_host_gates: {host: string, gates: string[]}[], recommend_linux_host: boolean, commands: string[]}} ILocalPrelandPlan */
+/** @typedef {{unit_projects: string[], browser_specs: string[], electron_lanes: string[], needs_wasm: boolean, needs_rust: boolean, needs_desktop_build: boolean, needs_native_integration: boolean, needs_scan_cleanup_oracles: boolean, required_host_gates: {host: string, gates: string[]}[], recommend_linux_host: boolean, fallback_reasons: IFallbackReason[], commands: string[]}} ILocalPrelandPlan */
 
 /** @param {string} filePath @returns {string} */
 function normalizePath(filePath) {
@@ -475,6 +476,7 @@ export function classifyChangedFiles(files, options = {}) {
             ...fullRustTests,
             browser_specs: [],
             docsOnly,
+            fallback_reasons: [],
             lanes: [],
             packaged_smoke: false,
             selected: finalizeSelectedJobs(selected),
@@ -491,6 +493,7 @@ export function classifyChangedFiles(files, options = {}) {
             ...fullRustTests,
             browser_specs: listBrowserSpecs(),
             docsOnly,
+            fallback_reasons: [],
             lanes: allLaneNames,
             packaged_smoke: false,
             selected: [...ALL_GATED_JOBS],
@@ -513,6 +516,7 @@ export function classifyChangedFiles(files, options = {}) {
             ...fullRustTests,
             browser_specs: [],
             docsOnly,
+            fallback_reasons: [],
             lanes: [],
             packaged_smoke: false,
             selected: finalizeSelectedJobs(selected),
@@ -524,7 +528,15 @@ export function classifyChangedFiles(files, options = {}) {
         event === 'pull_request' &&
         (normalizedFiles?.some((file) => !isDocsPath(file) && matchesAny(file, BUILD_AND_PACKAGING_PATTERNS)) ?? true);
 
-    const selectAll = () => {
+    /** @type {IFallbackReason[]} */
+    const fallbackReasons = [];
+    /** @param {string | null} file @param {string} pattern @param {string} selectedLabel */
+    const recordFallback = (file, pattern, selectedLabel) => {
+        fallbackReasons.push({file, pattern, selected: selectedLabel});
+    };
+
+    /** @param {string | null} [file] @param {string} [pattern] @returns {IChangedAreaSelection} */
+    const selectAll = (file = null, pattern = 'unclassified_fallback') => {
         const selected = new Set(ALL_GATED_JOBS);
         if (includePublicationPolicy) {
             selected.add('publication_policy');
@@ -534,6 +546,7 @@ export function classifyChangedFiles(files, options = {}) {
             ...fullRustTests,
             browser_specs: listBrowserSpecs(),
             docsOnly,
+            fallback_reasons: [...fallbackReasons, {file, pattern, selected: 'all_gated_jobs'}],
             lanes: allLaneNames,
             packaged_smoke: packagedSmoke,
             selected: finalizeSelectedJobs(selected),
@@ -542,7 +555,7 @@ export function classifyChangedFiles(files, options = {}) {
     };
 
     if (!normalizedFiles) {
-        return selectAll();
+        return selectAll(null, 'null_file_list');
     }
 
     const testsOnly = normalizedFiles.every((file) => isDocsPath(file) || (file.startsWith('tests/') && file.endsWith('.test.ts')));
@@ -610,7 +623,7 @@ export function classifyChangedFiles(files, options = {}) {
                 presentation.electronLanes.some((lane) => !allLaneNames.includes(lane)) ||
                 presentation.browserSpecs.some((spec) => !fileExists(spec))
             ) {
-                return selectAll();
+                return selectAll(file, 'presentation_leaf_missing_target');
             }
             addJobs(selected, APP_JOBS);
             for (const lane of presentation.electronLanes) {
@@ -625,12 +638,18 @@ export function classifyChangedFiles(files, options = {}) {
         if (matchesAny(file, APP_PATTERNS)) {
             addJobs(selected, APP_JOBS);
             selectAllRealAppTests();
+            recordFallback(file, 'APP_PATTERNS', 'all_real_app_tests');
             matched = true;
         }
 
         if (matchesAny(file, [...PRODUCT_PATTERNS, ...BUILD_AND_PACKAGING_PATTERNS])) {
             addJobs(selected, PRODUCT_JOBS);
             selectAllRealAppTests();
+            recordFallback(
+                file,
+                matchesAny(file, PRODUCT_PATTERNS) ? 'PRODUCT_PATTERNS' : 'BUILD_AND_PACKAGING_PATTERNS',
+                'all_real_app_tests',
+            );
             matched = true;
         }
 
@@ -639,12 +658,14 @@ export function classifyChangedFiles(files, options = {}) {
             for (const lane of allLaneNames) {
                 selectedLanes.add(lane);
             }
+            recordFallback(file, 'DESKTOP_WASM_MANIFEST', 'all_electron_lanes');
             matched = true;
         }
 
         if (matchesAny(file, NATIVE_PATTERNS)) {
             addJobs(selected, ['rust', ...PRODUCT_JOBS, 'scan_cleanup_oracles']);
             selectAllRealAppTests();
+            recordFallback(file, 'NATIVE_PATTERNS', 'all_real_app_tests');
             matched = true;
         }
 
@@ -666,6 +687,7 @@ export function classifyChangedFiles(files, options = {}) {
         if (matchesAny(file, SCOPED_SCRIPT_ELECTRON_RUN_PATTERNS)) {
             addJobs(selected, ['strict_build', 'electron_e2e', 'browser_integration', 'landing']);
             selectAllRealAppTests();
+            recordFallback(file, 'SCOPED_SCRIPT_ELECTRON_RUN_PATTERNS', 'all_real_app_tests');
             matched = true;
         }
 
@@ -712,6 +734,7 @@ export function classifyChangedFiles(files, options = {}) {
         if (matchesAny(file, ELECTRON_E2E_HELPER_PATTERNS)) {
             addJobs(selected, ['strict_build', 'electron_e2e', 'browser_integration', 'native_pdf_integration']);
             selectAllRealAppTests();
+            recordFallback(file, 'ELECTRON_E2E_HELPER_PATTERNS', 'all_real_app_tests');
             matched = true;
         }
 
@@ -720,6 +743,7 @@ export function classifyChangedFiles(files, options = {}) {
             for (const lane of allLaneNames) {
                 selectedLanes.add(lane);
             }
+            recordFallback(file, 'ELECTRON_E2E_GLOBAL_SETUP', 'all_electron_lanes');
             matched = true;
         }
 
@@ -731,7 +755,7 @@ export function classifyChangedFiles(files, options = {}) {
         }
 
         if (!matched) {
-            return selectAll();
+            return selectAll(file, 'unmatched_path');
         }
     }
 
@@ -750,6 +774,7 @@ export function classifyChangedFiles(files, options = {}) {
                 ? listBrowserSpecs()
                 : [...selectedBrowserSpecs].sort(),
         docsOnly,
+        fallback_reasons: fallbackReasons,
         lanes: [...selectedLanes].sort(),
         packaged_smoke: packagedSmoke,
         selected: finalizeSelectedJobs(selected),
@@ -905,6 +930,7 @@ export function selectLocalPrelandChecks(files, options = {}) {
         needs_scan_cleanup_oracles: needsScanCleanupOracles,
         required_host_gates: requiredHostGates,
         recommend_linux_host: shouldRecommendLinuxHost,
+        fallback_reasons: ciSelection.fallback_reasons ?? [],
         commands,
     };
 }

@@ -197,19 +197,20 @@ describe('Electron E2E - App updater UX (AP-17b)', () => {
                 label: 'Checking for updates...',
             });
 
-        // Release metadata so the available update dialog appears.
+        // Release metadata so the available update dialog and status bar action appear.
         fakeServer.releaseMetadataCheck();
         await expect
             .poll(
                 () =>
                     evaluateInPage(page, () => {
                         const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
+                        const availableStatus = document.querySelector<HTMLElement>(
+                            '.update-status.is-visible.update-status--available button.update-status-control.is-actionable',
+                        );
                         return {
                             dialogVisible: Boolean(dialog?.checkVisibility()),
                             dialogText: dialog?.textContent?.replace(/\s+/gu, ' ').trim() ?? '',
-                            toolbarAvailable: Boolean(
-                                document.querySelector<HTMLElement>('.update-toolbar-btn--available')?.checkVisibility(),
-                            ),
+                            statusAvailable: Boolean(availableStatus?.checkVisibility()),
                         };
                     }),
                 {timeout: 15_000},
@@ -217,10 +218,10 @@ describe('Electron E2E - App updater UX (AP-17b)', () => {
             .toMatchObject({
                 dialogVisible: true,
                 dialogText: expect.stringContaining(targetVersion),
-                toolbarAvailable: true,
+                statusAvailable: true,
             });
 
-        // 2. Approve download and verify visible download progress/loader in status bar, settings, and toolbar.
+        // 2. Approve download and verify visible download progress/loader in status bar and settings.
         await clickFoundAsUser(
             page,
             () =>
@@ -239,14 +240,10 @@ describe('Electron E2E - App updater UX (AP-17b)', () => {
                         const status = document.querySelector<HTMLElement>('.update-status.is-visible.update-status--downloading');
                         const spinner = status?.querySelector<HTMLElement>('.update-status-spinner') ?? null;
                         const percentText = status?.querySelector('.update-status-percent')?.textContent?.trim() ?? null;
-                        const toolbarProgress = document.querySelector<HTMLElement>(
-                            '.update-toolbar-btn--downloading [role="progressbar"]',
-                        );
                         const settingsProgress = document.querySelector<HTMLElement>('.settings-updates-progress [role="progressbar"]');
                         return {
                             statusVisible: Boolean(status?.checkVisibility() && spinner?.checkVisibility()),
                             percentText,
-                            toolbarProgressVisible: Boolean(toolbarProgress?.checkVisibility()),
                             settingsProgressVisible: Boolean(settingsProgress?.checkVisibility()),
                         };
                     }),
@@ -255,7 +252,6 @@ describe('Electron E2E - App updater UX (AP-17b)', () => {
             .toEqual({
                 statusVisible: true,
                 percentText: '50%',
-                toolbarProgressVisible: true,
                 settingsProgressVisible: true,
             });
 
@@ -266,14 +262,13 @@ describe('Electron E2E - App updater UX (AP-17b)', () => {
                 () =>
                     evaluateInPage(page, () => {
                         const readyStatus = document.querySelector<HTMLElement>('.update-status.is-visible.update-status--ready');
-                        const readyToolbar = document.querySelector<HTMLElement>('.update-toolbar-btn--downloaded');
+                        const readyButton = readyStatus?.querySelector<HTMLButtonElement>('button.update-status-control.is-actionable');
                         const readyToast = Array.from(document.querySelectorAll<HTMLElement>('[data-slot="title"]')).some(
                             (node) => node.checkVisibility() && node.textContent?.trim() === 'Update ready to install',
                         );
                         return {
-                            readyStatusVisible: Boolean(readyStatus?.checkVisibility()),
+                            readyStatusVisible: Boolean(readyStatus?.checkVisibility() && readyButton?.checkVisibility()),
                             readyStatusLabel: readyStatus?.querySelector('.update-status-label')?.textContent?.trim() ?? null,
-                            readyToolbarVisible: Boolean(readyToolbar?.checkVisibility()),
                             readyToast,
                         };
                     }),
@@ -282,7 +277,6 @@ describe('Electron E2E - App updater UX (AP-17b)', () => {
             .toEqual({
                 readyStatusVisible: true,
                 readyStatusLabel: 'Restart to update',
-                readyToolbarVisible: true,
                 readyToast: true,
             });
 

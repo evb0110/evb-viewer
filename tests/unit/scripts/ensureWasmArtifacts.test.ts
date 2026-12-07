@@ -1,11 +1,12 @@
 import {createHash} from 'node:crypto';
-import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import {stageWasmArtifact} from '@scripts/build-wasm-tool.mjs';
 import type {IWasmArtifact} from '@scripts/wasm-artifacts.mjs';
-import {restoreCachedWasmArtifact, storeCachedWasmArtifact} from '@scripts/ensure-wasm-artifacts.mjs';
+import {getPrebuiltWasmPublicPaths, PREBUILT_WASM_FILES} from '@scripts/wasm-artifacts.mjs';
+import {ensureWasmArtifacts, restoreCachedWasmArtifact, storeCachedWasmArtifact} from '@scripts/ensure-wasm-artifacts.mjs';
 
 const {fakeBytes} = vi.hoisted(() => ({fakeBytes: (label: string) => `fake bytes of ${label}`}));
 
@@ -146,5 +147,49 @@ describe('ensure-wasm-artifacts prebuilt staleness', () => {
         expect(restoreCachedWasmArtifact(cacheOptions)).toBeNull();
         expect(existsSync(cachedPath)).toBe(false);
         expect(readFileSync(path.join(rootB, artifact.publicRelativePath)).equals(minimalWasm)).toBe(true);
+    });
+
+    it('fails fast with an actionable message in --restore-only mode when cache misses', async () => {
+        const emptyCacheDir = mkdtempSync(path.join(tmpdir(), 'evb-empty-wasm-cache-'));
+        const tempWorktree = mkdtempSync(path.join(tmpdir(), 'evb-restore-only-wt-'));
+        tempRoots.push(emptyCacheDir, tempWorktree);
+
+        for (const rel of ['native', 'packages', 'scripts', 'public/fonts', 'public/pdf']) {
+            const target = path.join(process.cwd(), rel);
+            const dest = path.join(tempWorktree, rel);
+            mkdirSync(path.dirname(dest), {recursive: true});
+            symlinkSync(target, dest);
+        }
+        for (const file of PREBUILT_WASM_FILES) {
+            const bytes = fakeBytes(file.label);
+            writeFixtureFile(tempWorktree, path.join('.cache', 'prebuilt-wasm', file.sha256), bytes);
+            for (const publicPath of getPrebuiltWasmPublicPaths(file)) {
+                writeFixtureFile(tempWorktree, publicPath, bytes);
+            }
+        }
+
+        const cacheMissEnv: NodeJS.ProcessEnv = {...process.env, EVB_LOCAL_ARTIFACT_CACHE_DIR: emptyCacheDir};
+        delete cacheMissEnv.EVB_CONSUME_WASM_TRANSFER;
+
+        await expect(
+            ensureWasmArtifacts({
+                env: cacheMissEnv,
+                restoreOnly: true,
+                root: tempWorktree,
+            }),
+        ).rejects.toThrow(/WASM cache miss in --restore-only mode for:/u);
+
+        const {spawnSync} = await import('node:child_process');
+        const scriptPath = path.resolve(process.cwd(), 'scripts/ensure-wasm-artifacts.mjs');
+        const result = spawnSync(process.execPath, [scriptPath, '--restore-only'], {
+            cwd: process.cwd(),
+            encoding: 'utf8',
+            env: {
+                ...process.env,
+                EVB_LOCAL_ARTIFACT_CACHE_DIR: emptyCacheDir,
+            },
+        });
+        // On a worktree that already has current staged WASM files, --restore-only exits 0 cleanly without building.
+        expect(result.status, result.stderr).toBe(0);
     });
 });
