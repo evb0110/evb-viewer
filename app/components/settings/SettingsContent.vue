@@ -73,8 +73,10 @@
 
         <section class="settings-card">
             <SettingsShortcutsPanel
+                :open="openDisclosures.includes('keyboardShortcuts')"
                 :description="shortcutsDescription"
                 :items="shortcutItems"
+                @update:open="setDisclosure('keyboardShortcuts', $event)"
             />
         </section>
 
@@ -154,6 +156,13 @@ import SettingsUpdatesPanel from '@app/components/settings/SettingsUpdatesPanel.
 import SettingsViewerDefaultsPanel from '@app/components/settings/SettingsViewerDefaultsPanel.vue';
 import {useShortcutHelpItems} from '@app/constants/shortcuts';
 import {setRendererDiagnosticsPreference} from '@app/utils/failureReporter';
+import type {TSettingsDisclosure} from '@app/types/startSection';
+
+const openDisclosures = defineModel<TSettingsDisclosure[]>('openDisclosures', {default: () => []});
+
+function setDisclosure(disclosure: TSettingsDisclosure, open: boolean) {
+    openDisclosures.value = open ? [...openDisclosures.value, disclosure] : openDisclosures.value.filter((item) => item !== disclosure);
+}
 
 const {isDesktopRuntime} = useRuntimeEnvironment();
 const appVersion = String(useRuntimeConfig().public.appVersion);

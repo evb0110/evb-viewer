@@ -126,11 +126,13 @@ export const usePositionedMenu = <TMenuState extends IPositionedMenuState>(
             dismissMenu();
         }
     });
+    // A menu taller than the window scrolls itself; that wheel or keyboard
+    // scroll is the user reading the menu, not the page moving under it.
     useEventListener(
         windowTarget,
         'scroll',
-        () => {
-            if (options.autoDismiss?.onScroll) {
+        (event) => {
+            if (options.autoDismiss?.onScroll && !(event.target instanceof Node && menuElement.value?.contains(event.target))) {
                 dismissMenu();
             }
         },

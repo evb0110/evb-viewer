@@ -55,7 +55,7 @@ const activeUnmounts = new Set<() => void>();
 
 const FRUIT = ['apple', 'apricot', 'banana'];
 
-function mount() {
+function mount(actionCount?: number) {
     const host = document.createElement('div');
     document.body.append(host);
     const query = ref('');
@@ -65,6 +65,7 @@ function mount() {
             setup: () => () =>
                 h('div', [
                     h(AppSearchInput, {
+                        ...(actionCount === undefined ? {} : {actionCount}),
                         modelValue: query.value,
                         'aria-label': 'search',
                         'onUpdate:modelValue': (value: string) => {
@@ -127,5 +128,15 @@ describe('AppSearchInput', () => {
         expect(query.value).toBe('');
         expect(listed()).toEqual(FRUIT);
         expect(clearButton()).toBeNull();
+    });
+    it('reserves room for every trailing button whether or not the buttons show', async () => {
+        const {type} = mount(2);
+        const input = () => document.querySelector<HTMLInputElement>('input')!;
+        const reservedButtons = () => input().style.getPropertyValue('--app-search-input-button-count');
+
+        // Previous, Next and Clear: the reservation is identical before and after typing.
+        expect(reservedButtons()).toBe('3');
+        await type('ap');
+        expect(reservedButtons()).toBe('3');
     });
 });

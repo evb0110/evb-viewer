@@ -3,7 +3,6 @@
         class="document-sidebar-pages-panel"
         data-document-sidebar-pages-panel
     >
-        <slot name="header" />
         <div
             class="document-sidebar-pages-panel__rail"
             :data-pdf-thumbnail-drop-target="acceptsExternalPdfDrop ? '' : undefined"
@@ -28,8 +27,8 @@ const {acceptsExternalPdfDrop = false} = defineProps<{acceptsExternalPdfDrop?: b
 }
 
 .document-sidebar-pages-panel__rail {
-    flex: 1;
-    min-height: var(--app-sidebar-content-min-height);
+    flex: 1 1 0;
+    min-height: 0;
     overflow: hidden;
 }
 </style>

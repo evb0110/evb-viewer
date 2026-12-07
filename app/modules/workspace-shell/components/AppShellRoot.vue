@@ -166,9 +166,10 @@
                 :panes="panes"
                 :tabs="tabs"
                 :active-pane-id="isShellActive ? activePaneId : null"
+                :is-shell-active="isShellActive"
                 :is-tab-transition-busy="isTabTransitionBusy"
                 :tab-context-availability-by-pane="tabContextAvailabilityByPane"
-                :start-section-by-tab-id="startSectionByTabId"
+                :start-presentation-by-tab-id="startPresentationByTabId"
                 :start-busy-tab-ids="startBusyTabIds"
                 :tab-lifecycle-by-id="tabLifecycleById"
                 :document-sessions-by-tab-id="documentSessionsByTabId"
@@ -183,6 +184,7 @@
                 @move-tab-direction="handleTabMoveDirection"
                 @tab-context-command="handleTabContextCommand"
                 @update-tab-start-section="setTabStartSection"
+                @save-tab-settings-presentation="saveTabSettingsPresentation"
                 @update-tab-start-busy="setTabStartBusy"
                 @open-in-new-tab="handleOpenInNewTab"
                 @request-close-tab="handleCloseTab"
@@ -212,6 +214,7 @@
                 class="editor-global-status-host"
             />
             <AppUpdateStatusItem
+                v-if="isUpdateSupported"
                 ref="updateStatusItem"
                 :status="updatesStatus"
                 @download="updatesDialogBindings.handleDownloadUpdate"
@@ -315,8 +318,8 @@ import {
 } from '@app/modules/scan-cleanup/public/runtime';
 import {resolveTabLifecycleStates} from '@app/modules/workspace-shell/tabs/resolveTabLifecycleStates';
 import {useScanCleanupRunCoordinator} from '@app/modules/workspace-shell/composables/useScanCleanupRunCoordinator';
-import {pruneStartSectionByTabId} from '@app/modules/workspace-shell/tabs/pruneStartSectionByTabId';
-import type {TStartSection} from '@app/types/startSection';
+import {pruneStartPresentationByTabId} from '@app/modules/workspace-shell/tabs/pruneStartPresentationByTabId';
+import type {ISettingsPresentation, IStartPresentation, TStartSection} from '@app/types/startSection';
 import type {ITab} from '@app/types/tabs';
 import type {IHostZenModeState} from '@contracts/hostPlatformFeature';
 import {getHostCapability} from '@app/utils/getHostCapability';
@@ -389,7 +392,7 @@ onActivated(() => {
 onDeactivated(() => {
     isShellActive.value = false;
 });
-const startSectionByTabId = ref<Record<string, TStartSection>>({});
+const startPresentationByTabId = ref<Record<string, IStartPresentation>>({});
 // Start tabs running a combine: unmounting one would cancel the run.
 const startBusyTabIds = ref<ReadonlySet<string>>(new Set());
 const isStartupOpenClaimPending = ref(true);
@@ -425,10 +428,7 @@ watch(
         if (prevTabs !== undefined && nextTabs !== prevTabs) {
             const tabIds = new Set(nextTabs.map((tab) => tab.id));
             nextOrder = nextOrder.filter((candidate) => tabIds.has(candidate));
-            const nextStartSectionByTabId = pruneStartSectionByTabId(startSectionByTabId.value, nextTabs);
-            if (nextStartSectionByTabId !== startSectionByTabId.value) {
-                startSectionByTabId.value = nextStartSectionByTabId;
-            }
+            startPresentationByTabId.value = pruneStartPresentationByTabId(startPresentationByTabId.value, nextTabs);
             if ([...startBusyTabIds.value].some((tabId) => !tabIds.has(tabId))) {
                 startBusyTabIds.value = new Set([...startBusyTabIds.value].filter((tabId) => tabIds.has(tabId)));
             }
@@ -479,6 +479,7 @@ const {
     downloadUpdate,
     ensureInitialized: ensureUpdatesInitialized,
     installUpdateNow,
+    isUpdateSupported,
     showUpdateDialog,
     skipUpdateVersion,
     status: updatesStatus,
@@ -754,8 +755,7 @@ const updatesDialogBindings = reactive(
     }),
 );
 
-// The toolbar Download button leaves once the download starts, so keyboard
-// focus follows the download to its status item.
+// After activating Download, keyboard focus follows the download to its status item.
 const updateStatusItem = useTemplateRef<InstanceType<typeof AppUpdateStatusItem>>('updateStatusItem');
 let focusUpdateStatusOnDownload = false;
 function handleToolbarUpdateDownload() {
@@ -819,10 +819,14 @@ const {
     mergeWindowInto,
 });
 function setTabStartSection(tabId: string, section: TStartSection) {
-    startSectionByTabId.value = {
-        ...startSectionByTabId.value,
-        [tabId]: section,
-    };
+    startPresentationByTabId.value[tabId] = {...startPresentationByTabId.value[tabId], section};
+}
+
+function saveTabSettingsPresentation(tabId: string, settings: ISettingsPresentation) {
+    const presentation = startPresentationByTabId.value[tabId];
+    if (presentation) {
+        presentation.settings = settings;
+    }
 }
 
 function setTabStartBusy(tabId: string, busy: boolean) {
@@ -895,7 +899,7 @@ const {openCombinePage, openSettingsPage} = useAppShellToolPages({
     activateTabById,
     createTab,
     findEmptyTab,
-    getTabStartSection: (tabId) => startSectionByTabId.value[tabId] ?? 'recent',
+    getTabStartSection: (tabId) => startPresentationByTabId.value[tabId]?.section ?? 'recent',
     setTabStartSection,
 });
 const {

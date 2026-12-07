@@ -10,6 +10,7 @@
                 :sidebar-wrapper-style="sidebarWrapperStyle"
                 :sidebar-content-width="search.sidebarContentWidth.value"
                 :sidebar-max-width="search.sidebarMaxWidth.value"
+                :is-overlay="search.isSidebarOverlay.value"
                 :is-resizing-sidebar="isPointerResizingSidebar"
                 :resize-aria-label="t('sidebar.resize')"
                 @resize-start="startSidebarResize"

@@ -590,10 +590,18 @@ function handleToolbarCommand(command: TToolbarCommand) {
 }
 
 .toolbar-center {
+    --pdf-toolbar-page-field-width: 8rem;
+
     margin-inline: auto;
     min-width: max-content;
     gap: var(--toolbar-cluster-gap);
     overflow: visible;
+}
+
+@container (max-width: 520px) {
+    .toolbar-center {
+        --pdf-toolbar-page-field-width: 4.5rem;
+    }
 }
 
 .toolbar-right {

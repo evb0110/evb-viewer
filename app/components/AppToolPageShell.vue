@@ -49,6 +49,7 @@
         </h1>
 
         <main
+            ref="body"
             class="tool-page-body"
             :class="bodyScroll ? 'app-scrollbar app-scroll-region--balanced' : 'tool-page-body--no-scroll'"
         >
@@ -82,6 +83,9 @@ const emit = defineEmits<{close: []}>();
 
 const {t} = useTypedI18n();
 const titleId = useId();
+const body = useTemplateRef<HTMLElement>('body');
+
+defineExpose({body});
 
 function close() {
     emit('close');

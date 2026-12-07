@@ -134,13 +134,16 @@ async function mountSidebar(
     overrides: {
         activeTab?: TPdfSidebarTab;
         isOpen?: boolean;
+        isOverlay?: boolean;
         width?: number;
     } = {},
 ) {
     const state = reactive({
         activeTab: overrides.activeTab ?? ('thumbnails' as TPdfSidebarTab),
         isOpen: overrides.isOpen ?? true,
+        isOverlay: overrides.isOverlay ?? false,
     });
+    const annotationToolUpdates: string[] = [];
     const host = document.createElement('div');
     document.body.append(host);
     const renderSidebar = () =>
@@ -159,6 +162,7 @@ async function mountSidebar(
             currentResultIndex: -1,
             currentResultNavigationId: 0,
             isOpen: state.isOpen,
+            isOverlay: state.isOverlay,
             isSearching: false,
             pdfDocument: null,
             pageSource: null,
@@ -175,6 +179,9 @@ async function mountSidebar(
             'onUpdate:activeTab': (value: TPdfSidebarTab) => {
                 state.activeTab = value;
             },
+            'onUpdate:annotation-tool': (value: string) => {
+                annotationToolUpdates.push(value);
+            },
         });
     const app = createApp(
         defineComponent({
@@ -182,6 +189,7 @@ async function mountSidebar(
                 h(
                     WorkspaceSidebarHost,
                     {
+                        isOverlay: state.isOverlay,
                         isResizingSidebar: false,
                         resizeAriaLabel: 'Resize sidebar',
                         showSidebar: state.isOpen,
@@ -193,6 +201,7 @@ async function mountSidebar(
                 ),
         }),
     );
+    app.component('UButton', {setup: () => () => h('button')});
     app.mount(host);
     await nextTick();
     const unmount = () => {
@@ -209,6 +218,7 @@ async function mountSidebar(
     }
 
     return {
+        annotationToolUpdates,
         host,
         selectTab,
         state,
@@ -239,5 +249,39 @@ describe('PdfSidebar bookmark panel retention', () => {
         expect(outlineLifecycle.mounts).toBe(1);
         expect(outlinePanel(host)?.style.display).not.toBe('none');
         expect(host.querySelector<HTMLInputElement>('[data-outline-state]')?.value).toBe('chapter three');
+    });
+    it('mounts page selection actions below the thumbnail rail so selecting never shifts thumbnails', async () => {
+        const {host} = await mountSidebar();
+
+        const thumbnails = host.querySelector('[data-thumbnails-stub]')!;
+        const selectionActions = host.querySelector('[data-page-selection-stub]')!;
+
+        expect(thumbnails.compareDocumentPosition(selectionActions) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
+    it('keeps the active annotation tool when an overlay sidebar dismisses, while docked close and tab leave reset it', async () => {
+        const overlay = await mountSidebar({
+            activeTab: 'annotations',
+            isOpen: true,
+            isOverlay: true,
+        });
+        overlay.state.isOpen = false;
+        await nextTick();
+        await nextTick();
+        expect(overlay.annotationToolUpdates).toEqual([]);
+
+        overlay.state.isOpen = true;
+        await nextTick();
+        await overlay.selectTab('thumbnails');
+        expect(overlay.annotationToolUpdates).toEqual(['none']);
+
+        const docked = await mountSidebar({
+            activeTab: 'annotations',
+            isOpen: true,
+            isOverlay: false,
+        });
+        docked.state.isOpen = false;
+        await nextTick();
+        await nextTick();
+        expect(docked.annotationToolUpdates).toEqual(['none']);
     });
 });

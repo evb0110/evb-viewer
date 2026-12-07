@@ -35,21 +35,6 @@
             class="pdf-sidebar-pages"
             accepts-external-pdf-drop
         >
-            <template #header>
-                <PdfPageSelectionBar
-                    :selected-count="
-                        selectedPageSelectionProp ? pageSelectionCount(selectedPageSelectionProp) : selectedThumbnailPages.length
-                    "
-                    :is-operation-in-progress="isPageOperationInProgress ?? false"
-                    :is-djvu-mode="isDjvuMode"
-                    @rotate-cw="rotateSelectedPagesClockwise"
-                    @rotate-ccw="rotateSelectedPagesCounterClockwise"
-                    @extract-pages="extractSelectedPages"
-                    @export-pages="exportSelectedPages"
-                    @delete-pages="deleteSelectedPages"
-                    @deselect="clearPageSelection"
-                />
-            </template>
             <PdfThumbnails
                 :source="pageSource"
                 :page-geometry="pageGeometry"
@@ -72,7 +57,22 @@
                 @move="movePages"
                 @file-drop="dropPageFiles"
             />
+            <!-- Selection actions live in the footer: mounting them above the
+                 rail would push every thumbnail down when page 1 is checked. -->
             <template #footer>
+                <PdfPageSelectionBar
+                    :selected-count="
+                        selectedPageSelectionProp ? pageSelectionCount(selectedPageSelectionProp) : selectedThumbnailPages.length
+                    "
+                    :is-operation-in-progress="isPageOperationInProgress ?? false"
+                    :is-djvu-mode="isDjvuMode"
+                    @rotate-cw="rotateSelectedPagesClockwise"
+                    @rotate-ccw="rotateSelectedPagesCounterClockwise"
+                    @extract-pages="extractSelectedPages"
+                    @export-pages="exportSelectedPages"
+                    @delete-pages="deleteSelectedPages"
+                    @deselect="clearPageSelection"
+                />
                 <PdfSidebarPageNumbering
                     :total-pages="totalPages"
                     :selected-page-selection="selectedPageSelectionProp ?? null"
@@ -148,6 +148,7 @@ type TPageSelectionInput = number[] | TPageSelection;
 
 interface IProps {
     isOpen: boolean;
+    isOverlay?: boolean | undefined;
     isActive?: boolean | undefined;
     isResizing?: boolean | undefined;
     pdfDocument: IPdfDocument | null;
@@ -226,6 +227,7 @@ const {
     isDjvuMode = false,
     isActive = true,
     isOpen,
+    isOverlay = false,
     isResizing = false,
     isPageOperationInProgress = false,
     isSearching,
@@ -451,7 +453,9 @@ watch(
     ([_isOpen, activeSidebarTab], [wasOpen, previousTab]) => {
         const leftAnnotations = previousTab === 'annotations' && activeSidebarTab !== 'annotations';
         const sidebarClosed = wasOpen && !isOpen;
-        if (leftAnnotations || sidebarClosed) {
+        // Overlay dismissal uncovers the document so the picked annotation tool
+        // or text-box edit can be used on the page; only docked close resets it.
+        if (leftAnnotations || (sidebarClosed && !isOverlay)) {
             emit('update:annotation-tool', 'none');
         }
         // A search the user has navigated away from is wasted work: drop the

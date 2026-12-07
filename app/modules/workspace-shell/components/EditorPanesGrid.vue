@@ -34,6 +34,7 @@
 
         <div
             v-if="!zenMode"
+            ref="sashRef"
             class="editor-sash"
             :class="splitNode.orientation === 'horizontal' ? 'is-vertical-line' : 'is-horizontal-line'"
             role="separator"
@@ -68,7 +69,7 @@
 
 <script setup lang="ts">
 import type {ComponentPublicInstance} from 'vue';
-import {useEventListener, useResizeObserver} from '@vueuse/core';
+import {useElementSize, useEventListener, useResizeObserver} from '@vueuse/core';
 import {clamp} from 'es-toolkit/math';
 import type {IEditorLayoutSplitNode, TEditorLayoutNode, TPaneOrientation} from '@contracts/editorPanes';
 import {createRafCoalescedCallback} from '@app/utils/createRafCoalescedCallback';
@@ -93,10 +94,16 @@ const {t} = useTypedI18n();
 const PANE_SPLIT_KEYBOARD_STEP_RATIO = 0.02;
 
 const splitContainerRef = ref<HTMLElement | null>(null);
+const sashRef = useTemplateRef<HTMLElement>('sashRef');
+const {width: sashWidth, height: sashHeight} = useElementSize(sashRef);
 const splitAxisSize = ref(0);
 const leafNode = computed(() => (node.type === 'leaf' ? node : null));
 const splitNode = computed<IEditorLayoutSplitNode | null>(() => (node.type === 'split' ? node : null));
-const splitRatioBounds = computed(() => resolveEditorPaneSplitBounds(splitAxisSize.value));
+const splitRatioBounds = computed(() =>
+    resolveEditorPaneSplitBounds(
+        splitAxisSize.value - (splitNode.value?.orientation === 'horizontal' ? sashWidth.value : sashHeight.value),
+    ),
+);
 
 useResizeObserver(splitContainerRef, ([entry]) => {
     const split = splitNode.value;
@@ -113,7 +120,7 @@ const firstPaneStyle = computed(() => {
     if (!splitNode.value || zenMode) {
         return undefined;
     }
-    return {flexBasis: `${String(splitRatio.value * 100)}%`};
+    return {flexBasis: `calc((100% - var(--app-editor-sash-size)) * ${splitRatio.value})`};
 });
 
 function nodeContainsPane(candidate: TEditorLayoutNode, paneId: string | null): boolean {
@@ -164,28 +171,40 @@ function clearResizeListeners() {
 
 function startResize(event: PointerEvent, splitId: string, orientation: TPaneOrientation) {
     const container = splitContainerRef.value;
-    if (!container) {
+    const sash = sashRef.value;
+    if (!container || !sash) {
         return;
     }
-    const startRect = container.getBoundingClientRect();
-    const axisSize = orientation === 'horizontal' ? startRect.width : startRect.height;
-    const ratioBounds = resolveEditorPaneSplitBounds(axisSize);
+    const isHorizontal = orientation === 'horizontal';
+    const containerRect = container.getBoundingClientRect();
+    const sashRect = sash.getBoundingClientRect();
+    const availableSize = isHorizontal ? containerRect.width - sashRect.width : containerRect.height - sashRect.height;
+    if (availableSize <= 0) {
+        return;
+    }
+    const ratioBounds = resolveEditorPaneSplitBounds(availableSize);
+    const startRatio = splitRatio.value;
+    const startPosition = isHorizontal ? event.clientX : event.clientY;
+    const direction = isHorizontal && getComputedStyle(container).direction === 'rtl' ? -1 : 1;
+    let lastRatio = startRatio;
     isSplitResizing = true;
     emit('update-layout-resizing', true);
     moveListener = (nextEvent: PointerEvent) => {
-        const raw =
-            orientation === 'horizontal'
-                ? (nextEvent.clientX - startRect.left) / startRect.width
-                : (nextEvent.clientY - startRect.top) / startRect.height;
-        emit('update-split-ratio', splitId, clamp(raw, ratioBounds.minRatio, ratioBounds.maxRatio));
+        const position = isHorizontal ? nextEvent.clientX : nextEvent.clientY;
+        const ratio = clamp(
+            startRatio + (direction * (position - startPosition)) / availableSize,
+            ratioBounds.minRatio,
+            ratioBounds.maxRatio,
+        );
+        if (ratio !== lastRatio) {
+            lastRatio = ratio;
+            emit('update-split-ratio', splitId, ratio);
+        }
     };
     upListener = clearResizeListeners;
     resizeWindowTarget.value = window;
-    const sash = event.currentTarget;
-    if (sash instanceof HTMLElement) {
-        sash.focus();
-        sash.setPointerCapture(event.pointerId);
-    }
+    sash.focus();
+    sash.setPointerCapture(event.pointerId);
 }
 
 function handleSplitResizePointerDown(event: PointerEvent) {

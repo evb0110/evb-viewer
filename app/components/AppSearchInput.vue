@@ -2,6 +2,9 @@
     <UInput
         ref="inputRef"
         v-model="model"
+        class="app-search-input"
+        :style="{'--app-search-input-button-count': String(actionCount + 1)}"
+        :ui="{trailing: 'app-search-input-trailing'}"
     >
         <template
             v-if="model.length > 0"
@@ -28,6 +31,10 @@ interface IAppSearchInputExpose {
     focus: () => void;
 }
 
+const {actionCount = 0} = defineProps<{
+    /** Buttons the `actions` slot renders before Clear; the input reserves room for all of them. */
+    actionCount?: number;
+}>();
 const model = defineModel<string>({required: true});
 const emit = defineEmits<{cleared: []}>();
 
@@ -48,14 +55,39 @@ defineExpose<IAppSearchInputExpose>({focus});
 </script>
 
 <style scoped>
+/* Every trailing button is one fixed square, so the input reserves the whole
+   cluster (buttons, gaps, inset) whether or not it is showing. The text box
+   keeps one width while typing and text never runs under the buttons. UInput
+   forwards `style` to the input, which carries the button count. */
+.app-search-input {
+    --app-search-input-button-size: var(--app-control-height-xs);
+    --app-search-input-button-gap: var(--app-space-3xs);
+    --app-search-input-trailing-inset: var(--app-space-xs);
+}
+
+.app-search-input :deep([data-slot='base']) {
+    --app-search-input-button-track: calc(var(--app-search-input-button-size) + var(--app-search-input-button-gap));
+    --app-search-input-cluster-size: calc(var(--app-search-input-button-count, 1) * var(--app-search-input-button-track));
+
+    padding-inline-end: calc(
+        var(--app-search-input-cluster-size) + 2 * var(--app-search-input-trailing-inset) - var(--app-search-input-button-gap)
+    );
+}
+
+.app-search-input :deep(.app-search-input-trailing) {
+    padding-inline-end: var(--app-search-input-trailing-inset);
+}
+
 .app-search-input-actions {
     display: flex;
     align-items: center;
-    gap: var(--app-space-3xs);
+    gap: var(--app-search-input-button-gap);
 }
 
-.app-search-input-clear {
-    min-width: auto;
-    padding-inline: var(--app-space-2xs);
+.app-search-input-actions :deep(button) {
+    justify-content: center;
+    inline-size: var(--app-search-input-button-size);
+    min-inline-size: var(--app-search-input-button-size);
+    padding-inline: 0;
 }
 </style>

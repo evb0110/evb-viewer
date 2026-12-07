@@ -359,6 +359,11 @@ describe('checkpointed annotation recovery', () => {
             }
             await clickAsUser(session.page, `.editor-pane.is-active [data-annotation-id="${id}"]`, {count: 2});
             await session.page.waitForSelector('.editor-pane.is-active [contenteditable="true"]', {visible: true});
+            const selectAllModifier = process.platform === 'darwin' ? 'Meta' : 'Control';
+            await session.page.keyboard.down(selectAllModifier);
+            await session.page.keyboard.press('KeyA');
+            await session.page.keyboard.up(selectAllModifier);
+            await session.page.keyboard.press('ArrowRight');
             await session.page.keyboard.type(' newest');
             await expect.poll(() => existsSync(`${gate}.held`), {timeout: 30_000}).toBe(true);
             await activatePaneByTab(session.page, targetPane);

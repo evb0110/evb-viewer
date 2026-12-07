@@ -930,6 +930,16 @@ function getMenuShortcut(item: unknown) {
     min-width: min(var(--app-toolbar-app-menu-min-width), var(--app-floating-panel-viewport-width));
 }
 
+@media (width <= 640px) {
+    .app-menu.toolbar-menu-panel {
+        inline-size: min(20rem, var(--app-floating-panel-viewport-width));
+    }
+
+    .app-menu .app-menu-label {
+        @include app.truncate-single-line;
+    }
+}
+
 .app-menu-submenu-icon {
     width: var(--app-icon-size-xs);
     height: var(--app-icon-size-xs);

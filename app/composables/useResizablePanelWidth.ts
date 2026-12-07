@@ -86,21 +86,21 @@ export function useResizablePanelWidth(options: {
     const drag = createRafCoalescedCallback(handleDrag);
     let detachDragListeners: (() => void) | null = null;
     let activePointerId: number | null = null;
-    let capturedTarget: {element: HTMLElement; pointerId: number} | null = null;
+    let capturedElement: HTMLElement | null = null;
 
     function releaseDrag() {
         drag.cancel();
         detachDragListeners?.();
         detachDragListeners = null;
-        if (capturedTarget !== null) {
+        if (capturedElement !== null && activePointerId !== null) {
             try {
-                if (capturedTarget.element.hasPointerCapture?.(capturedTarget.pointerId)) {
-                    capturedTarget.element.releasePointerCapture(capturedTarget.pointerId);
+                if (capturedElement.hasPointerCapture?.(activePointerId)) {
+                    capturedElement.releasePointerCapture(activePointerId);
                 }
             } catch {
                 // Ignore if the element detached or capture was already released.
             }
-            capturedTarget = null;
+            capturedElement = null;
         }
         activePointerId = null;
     }
@@ -145,10 +145,7 @@ export function useResizablePanelWidth(options: {
         if (captureEl !== null && typeof captureEl.setPointerCapture === 'function') {
             try {
                 captureEl.setPointerCapture(event.pointerId);
-                capturedTarget = {
-                    element: captureEl,
-                    pointerId: event.pointerId,
-                };
+                capturedElement = captureEl;
             } catch {
                 // Synthetic pointer events in tests or unsupported browsers may reject capture.
             }
@@ -160,11 +157,7 @@ export function useResizablePanelWidth(options: {
             useEventListener(target, 'pointercancel', stopDrag),
             ...(captureEl === null ? [] : [useEventListener(captureEl, 'lostpointercapture', stopDrag)]),
         ];
-        detachDragListeners = () => {
-            for (const stop of stops) {
-                stop();
-            }
-        };
+        detachDragListeners = () => stops.forEach((stop) => stop());
     }
 
     // A keyboard step moves the presented width within the bounds a drag has.
@@ -192,6 +185,7 @@ export function useResizablePanelWidth(options: {
     onScopeDispose(releaseDrag, true);
 
     return {
+        containerWidth: readonly(containerWidth),
         presentedWidth,
         effectiveMaxWidth,
         isDragging,

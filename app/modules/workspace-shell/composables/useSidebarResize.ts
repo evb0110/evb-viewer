@@ -7,8 +7,10 @@ import {BrowserLogger} from '@app/utils/browserLogger';
 const SIDEBAR_BOUNDS: IResizablePanelBounds = {
     minWidth: SIDEBAR.MIN_WIDTH,
     maxWidth: SIDEBAR.MAX_WIDTH,
-    minNeighborWidth: SIDEBAR.MIN_VIEWER_WIDTH,
+    minNeighborWidth: SIDEBAR.RESIZER_WIDTH + SIDEBAR.MIN_VIEWER_WIDTH,
 };
+
+const SIDEBAR_DOCK_MIN_WIDTH = SIDEBAR_BOUNDS.minWidth + SIDEBAR_BOUNDS.minNeighborWidth;
 
 export function resolveSidebarEffectiveMaxWidth(containerWidth: number) {
     return resolvePanelEffectiveMaxWidth(containerWidth, SIDEBAR_BOUNDS);
@@ -21,14 +23,15 @@ export const useSidebarResize = (deps: {showSidebar: Ref<boolean>; initialWidth?
     // wide the sidebar is presented, so a hidden or narrow pane never rewrites it.
     const sidebarWidth = ref(clamp(deps.initialWidth ?? SIDEBAR.DEFAULT_WIDTH, SIDEBAR.MIN_WIDTH, SIDEBAR.MAX_WIDTH));
     const {
-        presentedWidth: sidebarContentWidth,
+        containerWidth,
+        presentedWidth,
         effectiveMaxWidth,
         isDragging: isPointerResizingSidebar,
         startDrag,
         stopDrag: stopSidebarResize,
         releaseDrag: cleanupSidebarResizeListeners,
-        resizeBy: resizeSidebarBy,
-        setContainerWidth: setSidebarContainerWidth,
+        resizeBy,
+        setContainerWidth,
     } = useResizablePanelWidth({
         width: sidebarWidth,
         bounds: SIDEBAR_BOUNDS,
@@ -47,14 +50,31 @@ export const useSidebarResize = (deps: {showSidebar: Ref<boolean>; initialWidth?
     // resizing continuously and must not commit a fit scale per frame.
     const isSlidingSidebar = ref(false);
     const isResizingSidebar = computed(() => isPointerResizingSidebar.value || isSlidingSidebar.value);
+    const isSidebarOverlay = computed(() => containerWidth.value < SIDEBAR_DOCK_MIN_WIDTH);
+    const sidebarContentWidth = computed(() =>
+        isSidebarOverlay.value ? Math.min(sidebarWidth.value, containerWidth.value) : presentedWidth.value,
+    );
 
     const sidebarWrapperStyle = computed(() => ({
-        width: `${sidebarContentWidth.value + SIDEBAR.RESIZER_WIDTH}px`,
+        width: `${sidebarContentWidth.value + (isSidebarOverlay.value ? 0 : SIDEBAR.RESIZER_WIDTH)}px`,
         minWidth: '0',
     }));
 
+    function setSidebarContainerWidth(width: number) {
+        if (width > 0 && width < SIDEBAR_DOCK_MIN_WIDTH) {
+            stopSidebarResize();
+        }
+        setContainerWidth(width);
+    }
+
+    function resizeSidebarBy(delta: number) {
+        if (!isSidebarOverlay.value) {
+            resizeBy(delta);
+        }
+    }
+
     function startSidebarResize(event: PointerEvent) {
-        if (!showSidebar.value) {
+        if (!showSidebar.value || isSidebarOverlay.value) {
             return;
         }
         startDrag(event);
@@ -94,6 +114,7 @@ export const useSidebarResize = (deps: {showSidebar: Ref<boolean>; initialWidth?
         sidebarWidth,
         sidebarContentWidth,
         sidebarWrapperStyle,
+        isSidebarOverlay,
         isResizingSidebar,
         isPointerResizingSidebar,
         isSlidingSidebar,

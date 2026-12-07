@@ -10,6 +10,7 @@
             :class="`update-toolbar-btn--${buttonKind}`"
             :data-update-phase="status.phase"
             :aria-label="tooltip"
+            :aria-disabled="buttonKind === 'downloading' || undefined"
             @click="handleClick"
         >
             <span
@@ -37,14 +38,24 @@
                     name="i-ph-download-simple"
                     class="update-toolbar-icon"
                 />
-                <span class="update-toolbar-available-dot" />
+                <span
+                    v-if="buttonKind === 'available'"
+                    class="update-toolbar-available-dot"
+                />
             </span>
+            <AppProgressBar
+                v-if="buttonKind === 'downloading'"
+                class="update-toolbar-progress"
+                :value="status.percent"
+                aria-hidden="true"
+            />
         </button>
     </AppTooltip>
 </template>
 
 <script setup lang="ts">
 import type {IAppUpdateStatus} from '@contracts/updatesPlatformFeature';
+import AppProgressBar from '@app/components/AppProgressBar.vue';
 
 const {status} = defineProps<{status: IAppUpdateStatus}>();
 
@@ -55,13 +66,9 @@ const emit = defineEmits<{
 
 const {t} = useTypedI18n();
 
-// Only states the user can act on; download progress lives in the status bar.
-const buttonKind = computed<'available' | 'downloaded' | null>(() => {
-    if (status.phase === 'available') {
-        return 'available';
-    }
-    if (status.phase === 'downloaded') {
-        return 'downloaded';
+const buttonKind = computed(() => {
+    if (status.phase === 'available' || status.phase === 'downloading' || status.phase === 'downloaded') {
+        return status.phase;
     }
     if (status.phase === 'error' && status.reason === 'download-failed' && status.version) {
         return 'available';
@@ -73,6 +80,9 @@ const tooltip = computed(() => {
     const version = status.version ?? t('updates.unknownVersion');
     if (status.phase === 'downloaded') {
         return t('updates.toolbarReadyTooltip', {version});
+    }
+    if (status.phase === 'downloading') {
+        return t('updates.downloadingTitle');
     }
     if (status.phase === 'error' && status.reason === 'download-failed') {
         return t('updates.toolbarDownloadFailedTooltip', {version});
@@ -93,6 +103,7 @@ function handleClick() {
 .update-toolbar-btn {
     position: relative;
     display: inline-flex;
+    flex: 0 0 auto;
     align-items: center;
     justify-content: center;
     width: var(--toolbar-control-height, var(--app-toolbar-control-size));
@@ -124,6 +135,18 @@ function handleClick() {
 
 .update-toolbar-btn--downloaded {
     color: var(--ui-primary);
+}
+
+.update-toolbar-btn--downloading {
+    cursor: default;
+}
+
+.update-toolbar-progress {
+    position: absolute;
+    inset-inline: var(--app-space-sm);
+    inset-block-end: var(--app-space-sm);
+    width: auto;
+    pointer-events: none;
 }
 
 .update-toolbar-icon-wrap {

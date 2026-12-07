@@ -28,8 +28,8 @@
             class="batch-progress-bar"
         />
         <p
-            v-if="etaText"
             class="batch-progress-eta"
+            :aria-hidden="etaText ? undefined : 'true'"
         >
             {{ etaText }}
         </p>
@@ -42,6 +42,7 @@
                 color="primary"
                 variant="soft"
                 size="sm"
+                icon="i-ph-arrow-square-out"
                 :loading="primaryActionLoading"
                 :disabled="primaryActionLoading"
                 :label="primaryActionLabel"
@@ -118,6 +119,7 @@ const emit = defineEmits<{
 .batch-progress-subtitle,
 .batch-progress-detail,
 .batch-progress-eta {
+    min-block-size: 1lh;
     margin: var(--app-space-3xl) 0 0;
     font-size: var(--app-text-size-kicker);
 }

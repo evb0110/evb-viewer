@@ -465,7 +465,6 @@
     --app-thumbnail-selection-offset: calc(var(--app-sidebar-row-padding-block) + var(--app-space-sm));
     --app-thumbnail-row-radius: var(--app-radius-xs);
     --app-thumbnail-min-label-height: 1rem;
-    --app-thumbnail-drop-offset: var(--app-space-md);
     --app-thumbnail-drop-inset: var(--app-space-3xl);
     --app-thumbnail-drop-radius: 1px;
     --app-opacity-disabled: 0.5;
@@ -533,7 +532,6 @@
     --app-ocr-dialog-gutter-y: 5rem;
     --app-fatal-runtime-card-max-width: 36rem;
     --app-fatal-runtime-card-radius: 1rem;
-    --app-sidebar-content-min-height: 5rem;
     --app-crop-dialog-input-width: 7.5rem;
     --app-zoom-menu-separator-height: var(--app-hairline-height);
     --app-zoom-control-min-height: 1.875rem;

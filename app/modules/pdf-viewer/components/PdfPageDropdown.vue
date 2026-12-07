@@ -32,7 +32,8 @@
                 :class="{'is-loading': !hasPages}"
                 :disabled="disabled || totalPages === 0"
                 :aria-busy="!hasPages ? 'true' : undefined"
-                :style="pageDisplayStyle"
+                :aria-label="pageDisplayLabel"
+                :title="pageDisplayLabel"
                 @click="startEditing"
             >
                 <span
@@ -49,22 +50,14 @@
                             >{{ pageIndicatorParts.secondary }}</span
                         >
                     </span>
-                    <span
-                        v-if="showTotalInDisplay"
-                        class="page-controls-slash"
-                        >/</span
-                    >
-                    <span
-                        v-if="showTotalInDisplay"
-                        class="page-controls-total"
-                        >{{ totalPages }}</span
-                    >
+                    <span class="page-controls-compact">{{ displayPage }}</span>
+                    <span class="page-controls-slash">/</span>
+                    <span class="page-controls-total">{{ totalPages }}</span>
                 </template>
             </button>
             <div
                 v-else
                 class="page-controls-display is-editing"
-                :style="pageDisplayStyle"
             >
                 <span class="page-controls-current">
                     <input
@@ -72,24 +65,20 @@
                         v-model="pageInputValue"
                         class="page-controls-inline-input"
                         :inputmode="effectivePageLabels ? 'text' : 'numeric'"
+                        :aria-label="pageDisplayLabel"
                         @keydown.enter.prevent="closeByKeyboard(commitPageInput)"
                         @keydown.escape.prevent="closeByKeyboard(cancelEditing)"
                         @blur="commitPageInput"
                     />
-                    <span
-                        v-if="pageIndicatorParts.secondary"
-                        class="page-controls-current-secondary"
-                        >{{ pageIndicatorParts.secondary }}</span
-                    >
                 </span>
                 <span
-                    v-if="showTotalInDisplay"
-                    :class="['page-controls-slash', {'is-hidden': !hasPages}]"
+                    v-if="hasPages"
+                    class="page-controls-slash"
                     >/</span
                 >
                 <span
-                    v-if="showTotalInDisplay"
-                    :class="['page-controls-total', {'is-hidden': !hasPages}]"
+                    v-if="hasPages"
+                    class="page-controls-total"
                     >{{ totalPages }}</span
                 >
             </div>
@@ -122,7 +111,7 @@
 import {onClickOutside} from '@vueuse/core';
 import type {TPdfViewMode} from '@contracts/shared';
 import ToolbarButton from '@app/components/ToolbarButton.vue';
-import {findPageByPageLabelInput, getPageIndicatorLayoutMetrics, type TDocumentPageLabelLookup} from '@app/modules/document-viewer/public';
+import {findPageByPageLabelInput, type TDocumentPageLabelLookup} from '@app/modules/document-viewer/public';
 import {
     getPdfPageDropdownIndicatorParts,
     getPdfPageDropdownInputLabel,
@@ -166,7 +155,6 @@ const pageInputRef = ref<HTMLInputElement | null>(null);
 const pageControlsRef = ref<HTMLElement | null>(null);
 const pageDisplayRef = ref<HTMLButtonElement | null>(null);
 
-const showTotalInDisplay = computed(() => true);
 const hasPages = computed(() => totalPages > 0);
 const commandPage = computed(() =>
     resolvePdfPageDropdownDisplayPage({
@@ -210,14 +198,13 @@ const pageIndicatorParts = computed(() => {
     });
 });
 
-const pageLayoutMetrics = computed(() => getPageIndicatorLayoutMetrics(totalPages, effectivePageLabels.value, showTotalInDisplay.value));
-
-const pageDisplayStyle = computed(() => ({
-    '--page-current-width-ch': `${pageLayoutMetrics.value.currentWidthCh}ch`,
-    '--page-total-width-ch': `${pageLayoutMetrics.value.totalWidthCh}ch`,
-    '--page-separator-width-ch': `${pageLayoutMetrics.value.separatorWidthCh}ch`,
-    '--page-display-width-ch': `${pageLayoutMetrics.value.displayWidthCh}ch`,
-}));
+const pageDisplayLabel = computed(() => {
+    if (!hasPages.value) {
+        return undefined;
+    }
+    const {primary, secondary} = pageIndicatorParts.value;
+    return `${secondary ? `${primary} ${secondary}` : primary} / ${totalPages}`;
+});
 
 function startEditing() {
     if (disabled || totalPages === 0) {
@@ -296,33 +283,15 @@ onClickOutside(
 </script>
 
 <style lang="scss" scoped>
-@container (max-width: 520px) {
-    .page-controls-item--edge {
-        display: none;
-    }
-
-    .page-controls-item:nth-child(2) {
-        --toolbar-segmented-radius-start: var(--app-toolbar-segmented-inner-radius);
-    }
-
-    .page-controls-item:nth-last-child(2) {
-        --toolbar-segmented-radius-end: var(--app-toolbar-segmented-inner-radius);
-    }
-}
-
 .page-controls-display {
     display: grid;
     grid-template-columns:
         minmax(0, 1fr)
-        var(--page-separator-width-ch)
-        var(--page-total-width-ch);
+        1.5ch
+        minmax(4ch, max-content);
     align-items: center;
     padding: 0 var(--app-space-3xl);
-    width: min(
-        var(--page-display-width-ch),
-        var(--app-toolbar-app-menu-trigger-max-width),
-        var(--app-toolbar-app-menu-trigger-max-viewport-width)
-    );
+    inline-size: var(--pdf-toolbar-page-field-width);
     min-width: 0;
     height: var(--toolbar-control-height, var(--app-toolbar-control-size));
     font-family: var(--app-font-mono);
@@ -367,6 +336,7 @@ onClickOutside(
 }
 
 .page-controls-current,
+.page-controls-compact,
 .page-controls-total,
 .page-controls-slash,
 .page-controls-inline-input {
@@ -403,15 +373,13 @@ onClickOutside(
     text-align: center;
 }
 
-.page-controls-slash.is-hidden,
-.page-controls-total.is-hidden {
-    visibility: hidden;
+.page-controls-compact {
+    display: none;
 }
 
 .page-controls-total {
     color: var(--ui-text-dimmed);
     text-align: left;
-    min-width: var(--page-total-width-ch);
 }
 
 .page-controls-inline-input {
@@ -424,5 +392,32 @@ onClickOutside(
     padding: 0;
     min-width: 0;
     width: auto;
+}
+
+@container (max-width: 520px) {
+    .page-controls-item--edge,
+    .page-controls-display:not(.is-editing) .page-controls-current,
+    .page-controls-slash,
+    .page-controls-total {
+        display: none;
+    }
+
+    .page-controls-item:nth-child(2) {
+        --toolbar-segmented-radius-start: var(--app-toolbar-segmented-inner-radius);
+    }
+
+    .page-controls-item:nth-last-child(2) {
+        --toolbar-segmented-radius-end: var(--app-toolbar-segmented-inner-radius);
+    }
+
+    .page-controls-display {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .page-controls-compact {
+        display: block;
+
+        @include app.truncate-single-line;
+    }
 }
 </style>
