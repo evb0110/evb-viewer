@@ -14,6 +14,7 @@ const diffNameOnlyArguments = ['--no-renames', '--name-only', '--diff-filter=ACD
 export const ALL_GATED_JOBS = Object.freeze([
     'lint',
     'typecheck',
+    'unit_app',
     'unit',
     'build_wasm',
     'rust',
@@ -37,6 +38,7 @@ const PRODUCT_JOBS = Object.freeze([...APP_JOBS, 'native_pdf_integration', 'wind
 const STRICT_BUILD_CONSUMERS = Object.freeze(['electron_e2e', 'native_pdf_integration', 'scan_cleanup_oracles']);
 
 const WASM_CONSUMERS = Object.freeze([
+    'unit_app',
     'unit',
     'strict_build',
     'browser_integration',
@@ -325,13 +327,100 @@ function isUniqueSubset(values, allowed) {
     return Array.isArray(values) && new Set(values).size === values.length && values.every((value) => allowed.includes(value));
 }
 
+/** @typedef {{shard: string, cache_key: string, save_cache: boolean, crates: string[], exclude: string[], targets: 'all' | 'lib-bins' | 'suite', clippy: boolean, workspace_checks: boolean, needs_pdf_tools: boolean}} IRustShard */
+
+const DEDICATED_RUST_SHARD_CRATES = Object.freeze(['evb-scan-cleanup', 'evb-pdf-page-ops']);
+
+/**
+ * Splits Rust compilation and test execution into balanced parallel shards
+ * while preserving single-crate PR scoping and running workspace-wide checks
+ * (`cargo fmt --check`, `cargo-deny`) exactly once.
+ * @param {boolean} rustSelected
+ * @param {readonly string[]} rustCrates
+ * @returns {IRustShard[]}
+ */
+export function expandRustShardMatrix(rustSelected, rustCrates = []) {
+    if (!rustSelected) {
+        return [];
+    }
+    const fullWorkspace = rustCrates.length === 0;
+    const includeScanCleanup = fullWorkspace || rustCrates.includes('evb-scan-cleanup');
+    const includePdfPageOps = fullWorkspace || rustCrates.includes('evb-pdf-page-ops');
+    const otherCrates = fullWorkspace ? [] : rustCrates.filter((crate) => !DEDICATED_RUST_SHARD_CRATES.includes(crate));
+    const includeOther = fullWorkspace || otherCrates.length > 0;
+
+    /** @type {IRustShard[]} */
+    const shards = [];
+    if (includeScanCleanup) {
+        shards.push(
+            {
+                shard: 'scan-cleanup-lib',
+                cache_key: 'scan-cleanup',
+                save_cache: true,
+                crates: ['evb-scan-cleanup'],
+                exclude: [],
+                targets: 'lib-bins',
+                clippy: true,
+                workspace_checks: false,
+                needs_pdf_tools: false,
+            },
+            {
+                shard: 'scan-cleanup-suite',
+                cache_key: 'scan-cleanup',
+                save_cache: false,
+                crates: ['evb-scan-cleanup'],
+                exclude: [],
+                targets: 'suite',
+                clippy: false,
+                workspace_checks: false,
+                needs_pdf_tools: false,
+            },
+        );
+    }
+    if (includePdfPageOps) {
+        shards.push({
+            shard: 'pdf-page-ops',
+            cache_key: 'pdf-page-ops',
+            save_cache: true,
+            crates: ['evb-pdf-page-ops'],
+            exclude: [],
+            targets: 'all',
+            clippy: true,
+            workspace_checks: false,
+            needs_pdf_tools: true,
+        });
+    }
+    if (includeOther) {
+        shards.push({
+            shard: 'other',
+            cache_key: 'other',
+            save_cache: true,
+            crates: otherCrates,
+            exclude: fullWorkspace ? [...DEDICATED_RUST_SHARD_CRATES] : [],
+            targets: 'all',
+            clippy: true,
+            workspace_checks: true,
+            needs_pdf_tools: true,
+        });
+    }
+    if (shards.length > 0 && !shards.some((entry) => entry.workspace_checks)) {
+        const owner = shards.find((entry) => entry.clippy) ?? shards[0];
+        if (owner) {
+            owner.workspace_checks = true;
+        }
+    }
+    return shards;
+}
+
 /**
  * @param {Set<string>} jobs
  * @param {unknown} lanes
  * @param {unknown} browserSpecs
  * @param {NonNullable<IClassifyOptions['lanes']>} availableLanes
+ * @param {unknown} [rustCrates]
+ * @param {unknown} [rustShards]
  */
-function validateRequiredMatrices(jobs, lanes, browserSpecs, availableLanes) {
+function validateRequiredMatrices(jobs, lanes, browserSpecs, availableLanes, rustCrates = [], rustShards = undefined) {
     const laneNames = Array.isArray(lanes) ? [...new Set(lanes.map((entry) => entry?.lane))] : [];
     if (
         !isUniqueSubset(
@@ -349,6 +438,15 @@ function validateRequiredMatrices(jobs, lanes, browserSpecs, availableLanes) {
         Boolean(browserSpecs.length) !== jobs.has('browser_integration')
     ) {
         throw new Error('Invalid browser_integration selection matrix');
+    }
+    if (rustShards !== undefined) {
+        if (
+            !Array.isArray(rustCrates) ||
+            !rustCrates.every((crate) => typeof crate === 'string' && crate.length > 0) ||
+            !isDeepStrictEqual(rustShards, expandRustShardMatrix(jobs.has('rust'), rustCrates))
+        ) {
+            throw new Error('Invalid rust selection matrix');
+        }
     }
 }
 
@@ -370,7 +468,7 @@ function requireWorkflowGates(needs, event) {
     /** @type {Set<string>} */
     const jobs = new Set(selected);
     const publicationRequired = event === 'push' || event === 'pull_request';
-    const coreJobs = verifiedTree ? ['build_wasm'] : docsOnly ? ['lint'] : ['lint', 'typecheck', 'unit'];
+    const coreJobs = verifiedTree ? ['build_wasm'] : docsOnly ? ['lint'] : ['lint', 'typecheck', 'unit_app', 'unit'];
     const catastropheRequired = jobs.has('rust') && outputs.rust_catastrophe !== 'false';
     if (
         jobs.has('publication_policy') !== publicationRequired ||
@@ -389,6 +487,8 @@ function requireWorkflowGates(needs, event) {
         JSON.parse(outputs.lanes ?? 'null'),
         JSON.parse(outputs.browser_specs ?? 'null'),
         listRequiredElectronE2ELanes(),
+        JSON.parse(outputs.rust_crates ?? '[]'),
+        JSON.parse(outputs.rust_shards ?? 'null'),
     );
 
     const rejected = CANONICAL_JOB_ORDER.flatMap((job) => {
@@ -469,7 +569,7 @@ export function classifyChangedFiles(files, options = {}) {
             selected.add('publication_policy');
         }
         if (!docsOnly) {
-            addJobs(selected, ['typecheck', 'unit']);
+            addJobs(selected, ['typecheck', 'unit_app', 'unit']);
         }
         return {
             ...changedTests,
@@ -583,7 +683,7 @@ export function classifyChangedFiles(files, options = {}) {
         }
     }
 
-    const selected = new Set(['lint', 'typecheck', 'unit']);
+    const selected = new Set(['lint', 'typecheck', 'unit_app', 'unit']);
     if (includePublicationPolicy) {
         selected.add('publication_policy');
     }
@@ -1257,6 +1357,7 @@ export function runChangedAreaClassifier({argv = process.argv.slice(2), outputFi
         `burn_in_landing=${JSON.stringify(selection.burn_in_landing)}`,
         `packaged_smoke=${JSON.stringify(selection.packaged_smoke)}`,
         `rust_crates=${JSON.stringify(selection.rust_crates)}`,
+        `rust_shards=${JSON.stringify(expandRustShardMatrix(selection.selected.includes('rust'), selection.rust_crates))}`,
         `rust_catastrophe=${JSON.stringify(selection.rust_catastrophe)}`,
     ];
 

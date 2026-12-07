@@ -64,6 +64,7 @@ function createUnitTestProject(
         setupFiles,
         // Policy specs run process-changing CLI checks in child processes.
         isolate = name !== vitestProjectNames.unitPolicy,
+        pool = name.startsWith('unit-') ? ('threads' as const) : undefined,
         fileParallelism,
         maxWorkers,
         groupOrder,
@@ -73,6 +74,7 @@ function createUnitTestProject(
         exclude?: string[];
         setupFiles?: string[];
         isolate?: boolean;
+        pool?: 'forks' | 'threads';
         fileParallelism?: boolean;
         maxWorkers?: number;
         groupOrder?: number;
@@ -90,6 +92,7 @@ function createUnitTestProject(
             exclude: [...electronBundleStaticIntegrityTestFiles, ...exclude],
             globals: false,
             isolate,
+            ...(pool === undefined ? {} : {pool}),
             ...(fileParallelism === undefined ? {} : {fileParallelism}),
             ...(maxWorkers === undefined ? {} : {maxWorkers}),
             ...(groupOrder === undefined ? {} : {sequence: {groupOrder}}),

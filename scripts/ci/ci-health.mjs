@@ -994,7 +994,24 @@ function reportVerdictTimes() {
 
 const REUSE_JOBS = new Set(['Changed Area Detection', 'Publication Policy', 'Build Browser WASM', 'gates_ok']);
 const REUSE_RUST_JOBS = new Set([...REUSE_JOBS, 'Rust', 'Scan Cleanup Catastrophe Oracle']);
-const DRAFT_JOBS = new Set(['Publication Policy', 'Lint', 'Typecheck', 'Unit Tests', 'Typecheck And Unit Tests', 'Build Browser WASM']);
+const REUSE_SHARDED_RUST_JOBS = new Set([
+    ...REUSE_JOBS,
+    'Rust (scan-cleanup-lib)',
+    'Rust (scan-cleanup-suite)',
+    'Rust (pdf-page-ops)',
+    'Rust (other)',
+    'Scan Cleanup Catastrophe Oracle',
+]);
+const DRAFT_JOBS = new Set([
+    'Publication Policy',
+    'Lint',
+    'Typecheck',
+    'Unit App & Core',
+    'Unit Electron & Scripts',
+    'Unit Tests',
+    'Typecheck And Unit Tests',
+    'Build Browser WASM',
+]);
 
 /** @param {string | null | undefined} start @param {string | null | undefined} end */
 function elapsedMinutes(start, end) {
@@ -1217,7 +1234,8 @@ export function summarizeLanding(inspected, prs, {from, to, branch}) {
         );
         return (
             (ran.size === REUSE_JOBS.size && [...ran].every((name) => REUSE_JOBS.has(name))) ||
-            (ran.size === REUSE_RUST_JOBS.size && [...ran].every((name) => REUSE_RUST_JOBS.has(name)))
+            (ran.size === REUSE_RUST_JOBS.size && [...ran].every((name) => REUSE_RUST_JOBS.has(name))) ||
+            (ran.size === REUSE_SHARDED_RUST_JOBS.size && [...ran].every((name) => REUSE_SHARDED_RUST_JOBS.has(name)))
         );
     }).length;
 

@@ -1,39 +1,51 @@
 import type {TLocale, TTranslateFn} from '@i18n-app';
-import EN_MESSAGE_SCHEMA from '@i18n-app/messages/en';
-import {flattenObject} from 'es-toolkit/object';
-import {ref} from 'vue';
 import {beforeEach, vi} from 'vitest';
 import {setBrowserPlatformApi} from '@app/utils/platform';
 import {createPlatformApiFixture} from '@tests/helpers/createPlatformApiFixture';
 
-const EN_TRANSLATION_KEYS = new Set(
-    Object.entries(flattenObject(EN_MESSAGE_SCHEMA))
-        .filter((entry) => typeof entry[1] === 'string')
-        .map((entry) => entry[0]),
-);
+const EN_TRANSLATION_KEYS_SYMBOL = Symbol.for('evb.test.enTranslationKeys');
 
-const translate: TTranslateFn = (key, ...args) => {
-    if (!EN_TRANSLATION_KEYS.has(key)) {
-        throw new Error(`Unknown i18n key in test: "${key}"`);
+async function loadEnTranslationKeys(): Promise<ReadonlySet<string>> {
+    const cached: unknown = Reflect.get(process, EN_TRANSLATION_KEYS_SYMBOL);
+    if (cached instanceof Set) {
+        return cached as ReadonlySet<string>;
     }
-    const rawParams = args[0];
-    if (typeof rawParams === 'number') {
-        return `${key}:${rawParams}`;
-    }
-    if (rawParams && typeof rawParams === 'object') {
-        return `${key}:${JSON.stringify(rawParams)}`;
-    }
-    return key;
-};
+    const [{default: EN_MESSAGE_SCHEMA}, {flattenObject}] = await Promise.all([
+        import('@i18n-app/messages/en'),
+        import('es-toolkit/object'),
+    ]);
+    const keys = new Set(
+        Object.entries(flattenObject(EN_MESSAGE_SCHEMA))
+            .filter((entry) => typeof entry[1] === 'string')
+            .map((entry) => entry[0]),
+    );
+    Reflect.set(process, EN_TRANSLATION_KEYS_SYMBOL, keys);
+    return keys;
+}
 
-const i18nComposer = {
-    locale: ref<TLocale>('en'),
-    t: translate,
-    setLocale: async (_locale: TLocale) => {},
-    loadLocaleMessages: async (_locale: TLocale) => {},
-};
-
-vi.mock('vue-i18n', () => ({useI18n: () => i18nComposer}));
+vi.mock('vue-i18n', async () => {
+    const [{ref}, enTranslationKeys] = await Promise.all([import('vue'), loadEnTranslationKeys()]);
+    const translate: TTranslateFn = (key, ...args) => {
+        if (!enTranslationKeys.has(key)) {
+            throw new Error(`Unknown i18n key in test: "${key}"`);
+        }
+        const rawParams = args[0];
+        if (typeof rawParams === 'number') {
+            return `${key}:${rawParams}`;
+        }
+        if (rawParams && typeof rawParams === 'object') {
+            return `${key}:${JSON.stringify(rawParams)}`;
+        }
+        return key;
+    };
+    const i18nComposer = {
+        locale: ref<TLocale>('en'),
+        t: translate,
+        setLocale: async (_locale: TLocale) => {},
+        loadLocaleMessages: async (_locale: TLocale) => {},
+    };
+    return {useI18n: () => i18nComposer};
+});
 
 vi.stubGlobal('useRuntimeConfig', () => ({
     public: {

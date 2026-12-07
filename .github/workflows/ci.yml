@@ -95,6 +95,7 @@ jobs:
       burn_in_landing: ${{ steps.classify.outputs.burn_in_landing }}
       packaged_smoke: ${{ steps.classify.outputs.packaged_smoke }}
       rust_crates: ${{ steps.classify.outputs.rust_crates }}
+      rust_shards: ${{ steps.classify.outputs.rust_shards }}
       rust_catastrophe: ${{ steps.classify.outputs.rust_catastrophe }}
 
     steps:
@@ -267,8 +268,46 @@ jobs:
       - name: Typecheck
         run: pnpm run typecheck
 
+  unit_app:
+    name: Unit App & Core
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    needs: [changed_areas, build_wasm]
+    if: ${{ contains(fromJSON(needs.changed_areas.outputs.selected), 'unit_app') }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup CI environment
+        uses: ./.github/actions/setup-ci-env
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          ubuntu-package-group: pdf
+          runtime-data-cache: 'false'
+
+      - name: Download browser WASM builds
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: browser-wasm
+
+      - name: Verify and restore browser WASM
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVB_WASM_PRODUCER_ATTEMPT: ${{ needs.build_wasm.outputs.attempt }}
+        run: |
+          node scripts/run-wasm-transfer.mjs restore browser browser-wasm.tar
+          rm browser-wasm.tar
+          echo "EVB_CONSUME_WASM_TRANSFER=1" >> "$GITHUB_ENV"
+
+      - name: Unit app, core, and policy tests
+        run: pnpm exec vitest run --project unit-core --project unit-app --project unit-policy
+
   unit:
-    name: Unit Tests
+    name: Unit Electron & Scripts
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     needs: [changed_areas, build_wasm]
@@ -321,16 +360,20 @@ jobs:
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: pnpm run build:electron
 
-      - name: Unit tests
+      - name: Unit electron and script tests
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: pnpm run test:unit
+        run: pnpm exec vitest run --project unit-electron --project unit-scripts
 
   rust:
-    name: Rust
+    name: Rust (${{ matrix.shard }})
     if: ${{ contains(fromJSON(needs.changed_areas.outputs.selected), 'rust') }}
     needs: changed_areas
     runs-on: ubuntu-26.04
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.changed_areas.outputs.rust_shards) }}
 
     steps:
       - name: Checkout
@@ -338,15 +381,28 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Setup CI environment
+      - name: Setup PDF oracle tools
+        if: ${{ matrix.needs_pdf_tools }}
         uses: ./.github/actions/setup-ci-env
         with:
-          node-version: ${{ env.NODE_VERSION }}
+          setup-node: 'false'
           install-dependencies: 'false'
           ubuntu-package-group: pdf
 
       - name: Install Rust lint components
-        run: rustup component add rustfmt clippy
+        if: ${{ matrix.clippy || matrix.workspace_checks }}
+        env:
+          ADD_FMT: ${{ matrix.workspace_checks }}
+          ADD_CLIPPY: ${{ matrix.clippy }}
+        run: |
+          components=()
+          if [ "$ADD_FMT" = 'true' ]; then
+            components+=(rustfmt)
+          fi
+          if [ "$ADD_CLIPPY" = 'true' ]; then
+            components+=(clippy)
+          fi
+          rustup component add "${components[@]}"
 
       # Dependencies only: Cargo rebuilds workspace crates in a fresh
       # checkout anyway, and only main saves, so branches cannot add copies.
@@ -354,33 +410,49 @@ jobs:
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           workspaces: native -> target
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: ${{ matrix.cache_key }}
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.save_cache }}
 
       - name: Rust formatting and clippy
+        if: ${{ matrix.clippy || matrix.workspace_checks }}
         shell: bash
         env:
-          RUST_CRATES: ${{ needs.changed_areas.outputs.rust_crates }}
+          SHARD_CRATES: ${{ toJSON(matrix.crates) }}
+          SHARD_EXCLUDE: ${{ toJSON(matrix.exclude) }}
+          RUN_FMT: ${{ matrix.workspace_checks }}
+          RUN_CLIPPY: ${{ matrix.clippy }}
         run: |
-          mapfile -t crates < <(jq -er '.[]' <<< "${RUST_CRATES:-[]}")
-          pkg_args=(--workspace)
-          if ((${#crates[@]} > 0)); then
-            pkg_args=()
-            for crate in "${crates[@]}"; do
-              pkg_args+=(-p "$crate")
-            done
+          if [ "$RUN_FMT" = 'true' ]; then
+            cargo fmt --manifest-path native/Cargo.toml --all --check
           fi
-          cargo fmt --manifest-path native/Cargo.toml --all --check
-          cargo clippy --manifest-path native/Cargo.toml --locked "${pkg_args[@]}" --all-targets -- -D warnings
+          if [ "$RUN_CLIPPY" = 'true' ]; then
+            mapfile -t crates < <(jq -er '.[]' <<< "${SHARD_CRATES:-[]}")
+            mapfile -t excludes < <(jq -er '.[]' <<< "${SHARD_EXCLUDE:-[]}")
+            pkg_args=()
+            if ((${#crates[@]} > 0)); then
+              for crate in "${crates[@]}"; do
+                pkg_args+=(-p "$crate")
+              done
+            else
+              pkg_args=(--workspace)
+              for crate in "${excludes[@]}"; do
+                pkg_args+=(--exclude "$crate")
+              done
+            fi
+            cargo clippy --manifest-path native/Cargo.toml --locked "${pkg_args[@]}" --all-targets -- -D warnings
+          fi
 
       # Pinned release binary, not a Docker image: the image pulled a base
       # layer from Docker Hub, whose auth endpoint outage failed unrelated PRs.
       - name: Restore cargo-deny archive
+        if: ${{ matrix.workspace_checks }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/cargo-deny-0.20.2-x86_64-unknown-linux-musl.tar.gz
           key: cargo-deny-0.20.2-x86_64-unknown-linux-musl
 
       - name: Install cargo-deny
+        if: ${{ matrix.workspace_checks }}
         env:
           CARGO_DENY_ARCHIVE: ${{ runner.temp }}/cargo-deny-0.20.2-x86_64-unknown-linux-musl.tar.gz
         run: |
@@ -396,6 +468,7 @@ jobs:
       # Advisory publication time is checked daily in dependency-audit.yml;
       # push/PR CI enforces bans, licenses, and sources only.
       - name: Rust dependency policy
+        if: ${{ matrix.workspace_checks }}
         env:
           CARGO_TERM_COLOR: always
         run: '"$RUNNER_TEMP/cargo-deny-bin/cargo-deny" --log-level warn --manifest-path native/Cargo.toml --all-features check bans licenses sources'
@@ -423,17 +496,31 @@ jobs:
       - name: Rust tests
         shell: bash
         env:
-          RUST_CRATES: ${{ needs.changed_areas.outputs.rust_crates }}
+          SHARD_CRATES: ${{ toJSON(matrix.crates) }}
+          SHARD_EXCLUDE: ${{ toJSON(matrix.exclude) }}
+          SHARD_TARGETS: ${{ matrix.targets }}
         run: |
-          mapfile -t crates < <(jq -er '.[]' <<< "${RUST_CRATES:-[]}")
-          pkg_args=(--workspace)
+          mapfile -t crates < <(jq -er '.[]' <<< "${SHARD_CRATES:-[]}")
+          mapfile -t excludes < <(jq -er '.[]' <<< "${SHARD_EXCLUDE:-[]}")
+          pkg_args=()
           if ((${#crates[@]} > 0)); then
-            pkg_args=()
             for crate in "${crates[@]}"; do
               pkg_args+=(-p "$crate")
             done
+          else
+            pkg_args=(--workspace)
+            for crate in "${excludes[@]}"; do
+              pkg_args+=(--exclude "$crate")
+            done
           fi
-          cargo nextest run --manifest-path native/Cargo.toml --locked "${pkg_args[@]}"
+          target_args=()
+          case "$SHARD_TARGETS" in
+            lib-bins) target_args=(--lib --bins --examples) ;;
+            suite) target_args=(--test suite) ;;
+            all) ;;
+            *) echo "Unknown Rust shard target set: $SHARD_TARGETS" >&2; exit 2 ;;
+          esac
+          cargo nextest run --manifest-path native/Cargo.toml --locked "${pkg_args[@]}" "${target_args[@]}"
 
   scan_cleanup_catastrophe:
     name: Scan Cleanup Catastrophe Oracle
@@ -448,17 +535,11 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Setup CI environment
-        uses: ./.github/actions/setup-ci-env
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          install-dependencies: 'false'
-          ubuntu-package-group: pdf
-
       - name: Restore Rust dependency cache
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           workspaces: native -> target
+          shared-key: scan-cleanup-catastrophe
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Scan-cleanup catastrophe baseline
@@ -925,6 +1006,7 @@ jobs:
       - build_wasm
       - lint
       - typecheck
+      - unit_app
       - unit
       - rust
       - scan_cleanup_catastrophe

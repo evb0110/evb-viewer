@@ -706,9 +706,45 @@ fn qpdf_text_note_objects(pdf: &Path) -> Vec<((u32, u16), String)> {
         .collect()
 }
 
+/// Reads the final trailer `/Size` directly from the end of a classic-trailer
+/// PDF so callers do not need a separate `qpdf` spawn just to list object IDs.
+fn pdf_trailer_size(pdf: &Path) -> Option<u32> {
+    let mut file = File::open(pdf).ok()?;
+    let len = file.metadata().ok()?.len();
+    let tail_len = len.min(8 * 1024);
+    file.seek(SeekFrom::Start(len - tail_len)).ok()?;
+    let mut tail = Vec::with_capacity(tail_len as usize);
+    file.read_to_end(&mut tail).ok()?;
+    let pos = tail.windows(6).rposition(|window| window == b"/Size ")?;
+    let digits = tail[pos + 6..]
+        .iter()
+        .take_while(|byte| byte.is_ascii_digit())
+        .copied()
+        .collect::<Vec<_>>();
+    std::str::from_utf8(&digits).ok()?.parse().ok()
+}
+
+fn qpdf_non_padding_objects(pdf: &Path, padded: bool) -> Value {
+    if !padded {
+        return qpdf_selected_objects(pdf, []);
+    }
+    // Read every revision object except the fixture's unreferenced padding
+    // arrays, which would serialize millions of irrelevant JSON numbers.
+    let size = pdf_trailer_size(pdf).unwrap_or_else(|| {
+        let trailer = qpdf_selected_objects(pdf, ["trailer".to_string()]);
+        u32::try_from(trailer["trailer"]["/Size"].as_u64().unwrap()).unwrap()
+    });
+    qpdf_selected_objects(
+        pdf,
+        (1..size)
+            .filter(|id| !PAGE_LOCAL_NOTE_PADDING_ARRAYS.contains(id))
+            .map(|id| id.to_string()),
+    )
+}
+
 /// Each `/Annots` entry on the fixture's two pages, with its object number and
 /// what a reader sees: subtype, name, text and rectangle.
-fn note_page_annotations(pdf: &Path) -> [Vec<(u32, String)>; 2] {
+fn note_page_annotations(pdf: &Path, padded: bool) -> [Vec<(u32, String)>; 2] {
     let pages = [4_u32, 12];
     let number = |reference: &str| -> u32 {
         reference
@@ -718,38 +754,19 @@ fn note_page_annotations(pdf: &Path) -> [Vec<(u32, String)>; 2] {
             .parse()
             .unwrap()
     };
-    let mut objects = qpdf_selected_objects(pdf, pages.map(|page| page.to_string()));
-    let annots = pages.map(|page| objects[format!("{page} 0 R")]["/Annots"].take());
-    let indirect_ids = annots
-        .iter()
-        .filter_map(Value::as_str)
-        .map(|reference| number(reference).to_string())
-        .collect::<Vec<_>>();
-    let indirect = if indirect_ids.is_empty() {
-        Value::Null
-    } else {
-        qpdf_selected_objects(pdf, indirect_ids)
-    };
-    let references = annots.each_ref().map(|annots| {
+    let objects = qpdf_non_padding_objects(pdf, padded);
+    let references = pages.map(|page| {
+        let annots = &objects[format!("{page} 0 R")]["/Annots"];
         let array = annots
             .as_str()
-            .map_or(annots, |reference| &indirect[reference]);
+            .map_or(annots, |reference| &objects[reference]);
         array.as_array().map(Vec::as_slice).unwrap_or_default()
     });
-    let ids = references
-        .iter()
-        .flat_map(|page| page.iter())
-        .map(|reference| number(reference.as_str().unwrap()).to_string())
-        .collect::<Vec<_>>();
-    if ids.is_empty() {
-        return [Vec::new(), Vec::new()];
-    }
-    let annotations = qpdf_selected_objects(pdf, ids);
     references.map(|page| {
         page.iter()
             .map(|reference| {
                 let reference = reference.as_str().unwrap();
-                let annotation = &annotations[reference];
+                let annotation = &objects[reference];
                 let rect = annotation["/Rect"]
                     .as_array()
                     .unwrap()
@@ -773,20 +790,7 @@ fn note_page_annotations(pdf: &Path) -> [Vec<(u32, String)>; 2] {
 /// reads them, with each outline item's own object number left out: files that
 /// number their objects differently compare equal when their outlines do.
 fn catalog_outline_as_read(pdf: &Path, padded: bool) -> Value {
-    let objects = if padded {
-        // Read every revision object except the fixture's unreferenced padding
-        // arrays, which would serialize millions of irrelevant JSON numbers.
-        let trailer = qpdf_selected_objects(pdf, ["trailer".to_string()]);
-        let size = u32::try_from(trailer["trailer"]["/Size"].as_u64().unwrap()).unwrap();
-        qpdf_selected_objects(
-            pdf,
-            (1..size)
-                .filter(|id| !PAGE_LOCAL_NOTE_PADDING_ARRAYS.contains(id))
-                .map(|id| id.to_string()),
-        )
-    } else {
-        qpdf_selected_objects(pdf, [])
-    };
+    let objects = qpdf_non_padding_objects(pdf, padded);
     let object = |id: &str| objects[id].clone();
     fn items(object: &dyn Fn(&str) -> Value, mut next: Value) -> Vec<Value> {
         let mut read = Vec::new();
@@ -1272,7 +1276,7 @@ fn note_saves_on_a_pdf_too_large_to_load_whole_match_the_eager_reader() {
                 pdf.display(),
                 String::from_utf8_lossy(&output.error)
             );
-            let annotations = note_page_annotations(pdf);
+            let annotations = note_page_annotations(pdf, pdf == &large);
             if index == 1 {
                 added = annotations[0]
                     .iter()

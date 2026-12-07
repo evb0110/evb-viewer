@@ -1,4 +1,4 @@
-import {mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync} from 'node:fs';
+import {mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -45,6 +45,18 @@ interface ILocalPrelandPlan {
     unit_projects: string[];
 }
 
+interface IRustShard {
+    cache_key: string;
+    clippy: boolean;
+    crates: string[];
+    exclude: string[];
+    needs_pdf_tools: boolean;
+    save_cache: boolean;
+    shard: string;
+    targets: 'all' | 'lib-bins' | 'suite';
+    workspace_checks: boolean;
+}
+
 interface IChangedAreaClassifierModule {
     ALL_GATED_JOBS: readonly string[];
     classifyChangedFiles: (
@@ -59,6 +71,7 @@ interface IChangedAreaClassifierModule {
             verifiedTree?: boolean;
         },
     ) => IChangedAreaSelection;
+    expandRustShardMatrix: (rustSelected: boolean, rustCrates?: readonly string[]) => IRustShard[];
     selectLocalPrelandChecks: (
         files: string[] | null,
         options?: {
@@ -142,7 +155,7 @@ function runPushDiffBase(root: string, before: string, head: string, extraEnv: R
     return result.stdout.trim();
 }
 
-const {ALL_GATED_JOBS, classifyChangedFiles, selectLocalPrelandChecks} = (await import(
+const {ALL_GATED_JOBS, classifyChangedFiles, expandRustShardMatrix, selectLocalPrelandChecks} = (await import(
     pathToFileURL(classifierPath).href
 )) as IChangedAreaClassifierModule;
 const {expandElectronE2ELaneMatrix, listRequiredElectronE2ELanes} = (await import(
@@ -151,7 +164,7 @@ const {expandElectronE2ELaneMatrix, listRequiredElectronE2ELanes} = (await impor
 const ALL_LANES = listRequiredElectronE2ELanes()
     .map((lane) => lane.name)
     .sort();
-const BASE_JOBS = ['publication_policy', 'lint', 'typecheck', 'unit', 'build_wasm'];
+const BASE_JOBS = ['publication_policy', 'lint', 'typecheck', 'unit_app', 'unit', 'build_wasm'];
 const BROWSER_AND_ELECTRON_JOBS = [...BASE_JOBS, 'strict_build', 'browser_integration', 'electron_e2e'];
 const ELECTRON_HELPER_JOBS = [...BASE_JOBS, 'strict_build', 'native_pdf_integration', 'browser_integration', 'electron_e2e'];
 const PRODUCT_JOBS = [
@@ -202,7 +215,7 @@ describe('changed-area classifier', () => {
         for (const extraFile of ['.github/workflows/ci-nightly.yml', '.husky/pre-commit', 'app/app.vue']) {
             expect(classifyChangedFiles([...files, extraFile], options)).toMatchObject({
                 docsOnly: false,
-                selected: expect.arrayContaining(['typecheck', 'unit', 'build_wasm']),
+                selected: expect.arrayContaining(['typecheck', 'unit_app', 'unit', 'build_wasm']),
             });
         }
         expect(selectLocalPrelandChecks(files)).toMatchObject({unit_projects: [], needs_wasm: false});
@@ -656,6 +669,8 @@ describe('changed-area classifier', () => {
                         verified_tree: JSON.stringify(selection.verifiedTree),
                         lanes: JSON.stringify(expandElectronE2ELaneMatrix(selection.lanes)),
                         browser_specs: JSON.stringify(selection.browser_specs),
+                        rust_crates: JSON.stringify(selection.rust_crates),
+                        rust_shards: JSON.stringify(expandRustShardMatrix(selection.selected.includes('rust'), selection.rust_crates)),
                         rust_catastrophe: JSON.stringify(selection.rust_catastrophe),
                     },
                 },
@@ -746,22 +761,63 @@ describe('changed-area classifier', () => {
             expect(gate.needs).toEqual(expect.arrayContaining(['changed_areas', ...ALL_JOBS]));
             expect(gate.needs).toHaveLength(ALL_JOBS.length + 1);
             expect(jobs.typecheck?.needs).toBe('changed_areas');
+            expect(jobs.unit_app?.needs).toEqual(['changed_areas', 'build_wasm']);
             expect(jobs.unit?.needs).toEqual(['changed_areas', 'build_wasm']);
             expect(jobs.unit?.steps.some(({name}) => name === 'Typecheck')).toBe(false);
+            expect(jobs.unit_app?.steps.some(({name}) => name === 'Install unit-test image dependency')).toBe(false);
+            expect(jobs.unit_app?.steps.some(({name}) => name === 'Build Electron bundle')).toBe(false);
             expect(jobs.electron_e2e?.needs).toEqual(['changed_areas', 'strict_build']);
             expect(jobs.native_pdf_integration?.needs).toEqual(['changed_areas', 'strict_build']);
             expect(jobs.windows_atomic_pdf_replacement?.needs).toEqual(['changed_areas', 'build_wasm']);
             expect(jobs.browser_integration?.needs).toEqual(['changed_areas', 'build_wasm']);
         });
 
-        it('scopes Rust clippy and nextest compilation with -p when rust_crates is non-empty', () => {
-            const clippyStep = jobs.rust!.steps.find(({name}) => name === 'Rust formatting and clippy')!;
-            const testStep = jobs.rust!.steps.find(({name}) => name === 'Rust tests')!;
-            expect(clippyStep.env).toEqual({RUST_CRATES: '${{ needs.changed_areas.outputs.rust_crates }}'});
-            expect(testStep.env).toEqual({RUST_CRATES: '${{ needs.changed_areas.outputs.rust_crates }}'});
+        it('shards Rust clippy and nextest compilation while preserving single-crate scoping', () => {
+            const rustJob = jobs.rust!;
+            expect(jobs.changed_areas?.outputs?.rust_shards).toBe('${{ steps.classify.outputs.rust_shards }}');
+            expect(rustJob.strategy).toEqual({
+                'fail-fast': false,
+                matrix: {include: '${{ fromJSON(needs.changed_areas.outputs.rust_shards) }}'},
+            });
+            const clippyStep = rustJob.steps.find(({name}) => name === 'Rust formatting and clippy')!;
+            const testStep = rustJob.steps.find(({name}) => name === 'Rust tests')!;
+            expect(clippyStep.env).toEqual({
+                SHARD_CRATES: '${{ toJSON(matrix.crates) }}',
+                SHARD_EXCLUDE: '${{ toJSON(matrix.exclude) }}',
+                RUN_FMT: '${{ matrix.workspace_checks }}',
+                RUN_CLIPPY: '${{ matrix.clippy }}',
+            });
+            expect(testStep.env).toEqual({
+                SHARD_CRATES: '${{ toJSON(matrix.crates) }}',
+                SHARD_EXCLUDE: '${{ toJSON(matrix.exclude) }}',
+                SHARD_TARGETS: '${{ matrix.targets }}',
+            });
             expect(clippyStep.run).toContain('pkg_args+=(-p "$crate")');
             expect(testStep.run).toContain('pkg_args+=(-p "$crate")');
+            expect(testStep.run).toContain('suite) target_args=(--test suite) ;;');
             expect(testStep.run).not.toContain('rdeps(');
+            expect(
+                readdirSync(resolve(process.cwd(), 'native/scan-cleanup/tests'))
+                    .filter((entry) => entry.endsWith('.rs'))
+                    .sort(),
+            ).toEqual(['suite.rs']);
+
+            expect(expandRustShardMatrix(false, [])).toEqual([]);
+            const fullShards = expandRustShardMatrix(true, []);
+            expect(fullShards.map(({shard}) => shard)).toEqual(['scan-cleanup-lib', 'scan-cleanup-suite', 'pdf-page-ops', 'other']);
+            expect(fullShards.filter(({workspace_checks}) => workspace_checks).map(({shard}) => shard)).toEqual(['other']);
+            expect(expandRustShardMatrix(true, ['evb-pdf-search'])).toMatchObject([
+                {shard: 'other', crates: ['evb-pdf-search'], exclude: [], workspace_checks: true},
+            ]);
+            expect(
+                expandRustShardMatrix(true, ['evb-scan-cleanup']).map(({shard, workspace_checks}) => ({shard, workspace_checks})),
+            ).toEqual([
+                {shard: 'scan-cleanup-lib', workspace_checks: true},
+                {shard: 'scan-cleanup-suite', workspace_checks: false},
+            ]);
+            expect(expandRustShardMatrix(true, ['evb-pdf-page-ops'])).toMatchObject([
+                {shard: 'pdf-page-ops', crates: ['evb-pdf-page-ops'], workspace_checks: true},
+            ]);
         });
 
         it('runs the packaged smoke after restoring build and OCR inputs, keyed to the classifier output', () => {
@@ -784,9 +840,11 @@ describe('changed-area classifier', () => {
                 'timeout-minutes': 20,
             });
             expect(catastrophe.steps.at(-1)).toEqual({name: 'Scan-cleanup catastrophe baseline', run: command});
-            expect(catastrophe.steps.find(({name}) => name === 'Restore Rust dependency cache')?.with).toEqual(
-                jobs.rust!.steps.find(({name}) => name === 'Restore Rust dependency cache')?.with,
-            );
+            expect(catastrophe.steps.find(({name}) => name === 'Restore Rust dependency cache')?.with).toEqual({
+                workspaces: 'native -> target',
+                'shared-key': 'scan-cleanup-catastrophe',
+                'save-if': "${{ github.ref == 'refs/heads/main' }}",
+            });
             expect(jobs.rust!.steps.some(({run}) => /scan-cleanup-(?:oracles|harness)/u.test(run ?? ''))).toBe(false);
         });
 
@@ -960,6 +1018,7 @@ describe('changed-area classifier', () => {
                 'burn_in_landing=false',
                 'packaged_smoke=false',
                 'rust_crates=[]',
+                'rust_shards=[]',
                 'rust_catastrophe=true',
             ]);
         } finally {

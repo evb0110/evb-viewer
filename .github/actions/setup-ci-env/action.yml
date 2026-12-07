@@ -4,7 +4,11 @@ description: Set up the pinned Node and pnpm toolchain and install the locked de
 inputs:
   node-version:
     description: Exact Node version to install.
-    required: true
+    required: false
+    default: ''
+  setup-node:
+    description: Set up Node.js via actions/setup-node (disable for pure Rust jobs).
+    default: 'true'
   install-dependencies:
     description: Run scripts/ci-install-dependencies.mjs --frozen-lockfile.
     default: 'true'
@@ -54,6 +58,7 @@ runs:
         printf 'PNPM_HOME=%s\n' "$pnpm_home" >> "$GITHUB_ENV"
 
     - name: Setup Node.js
+      if: inputs.setup-node == 'true' || inputs.install-dependencies == 'true'
       uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
       with:
         node-version: ${{ inputs.node-version }}

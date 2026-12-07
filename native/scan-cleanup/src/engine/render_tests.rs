@@ -8382,86 +8382,100 @@ mod tests {
         );
     }
 
+    fn acquisition_bar_l_page() -> &'static GrayImage {
+        static PAGE: std::sync::OnceLock<GrayImage> = std::sync::OnceLock::new();
+        PAGE.get_or_init(|| {
+            let (w, h) = (900usize, 1_200usize);
+            let mut page = GrayImage::new(w, h, 255);
+            // Continuous-tone book paper inset inside a white scanner surround.
+            for y in 14..h - 14 {
+                for x in 16..w - 14 {
+                    let grain = ((x.wrapping_mul(17) ^ y.wrapping_mul(29)) % 14) as u8;
+                    page.set(x, y, 246u8.saturating_sub(grain));
+                }
+            }
+            // L-shaped acquisition scanner bar along left and top sheet edges.
+            for y in 14..h - 14 {
+                for x in 16..24 {
+                    page.set(x, y, 18);
+                }
+                page.set(24, y, 180);
+            }
+            for x in 16..380 {
+                let thick = 7usize.saturating_sub(x / 100).max(3);
+                for y in 14..14 + thick {
+                    page.set(x, y, 18);
+                }
+                page.set(x, 14 + thick, 180);
+            }
+            // Detached folio, running head, header rule, and body text lines.
+            for y in 104..122 {
+                for x in 140..154 {
+                    page.set(x, y, 20);
+                }
+            }
+            for word in 0..5 {
+                let x0 = 300 + word * 50;
+                for y in 102..118 {
+                    for x in x0..x0 + 32 {
+                        page.set(x, y, 22);
+                    }
+                }
+            }
+            for y in 134..136 {
+                for x in 140..780 {
+                    page.set(x, y, 24);
+                }
+            }
+            for line in 0..14 {
+                let y0 = 190 + line * 54;
+                for glyph in 0..22 {
+                    let x0 = 140 + glyph * 28;
+                    for y in y0..y0 + 14 {
+                        for x in x0..x0 + 14 {
+                            page.set(x, y, 26);
+                        }
+                    }
+                }
+            }
+            // Midtone illustration block in the lower interior so Mixed exercises
+            // its picture-backed final composition path too.
+            for y in 920..1_080 {
+                for x in 200..700 {
+                    let tone = 110u8.saturating_add(((x + y) % 50) as u8);
+                    page.set(x, y, tone);
+                }
+            }
+            page
+        })
+    }
+
+    fn dark_pixels_in_rect(
+        raster: &CleanupRaster,
+        x0: usize,
+        y0: usize,
+        x1: usize,
+        y1: usize,
+    ) -> usize {
+        let mut count = 0usize;
+        for y in y0.min(raster.height())..y1.min(raster.height()) {
+            for x in x0.min(raster.width())..x1.min(raster.width()) {
+                if raster.get(x, y) < 128 {
+                    count += 1;
+                }
+            }
+        }
+        count
+    }
+
     #[test]
-    fn shared_acquisition_bar_verdict_removes_l_bar_in_bw_and_mixed_but_respects_ocr_and_manual_crop()
-    {
-        let (w, h) = (900usize, 1_200usize);
-        let mut page = GrayImage::new(w, h, 255);
-        // Continuous-tone book paper inset inside a white scanner surround.
-        for y in 14..h - 14 {
-            for x in 16..w - 14 {
-                let grain = ((x.wrapping_mul(17) ^ y.wrapping_mul(29)) % 14) as u8;
-                page.set(x, y, 246u8.saturating_sub(grain));
-            }
-        }
-        // L-shaped acquisition scanner bar along left and top sheet edges.
-        for y in 14..h - 14 {
-            for x in 16..24 {
-                page.set(x, y, 18);
-            }
-            page.set(24, y, 180);
-        }
-        for x in 16..380 {
-            let thick = 7usize.saturating_sub(x / 100).max(3);
-            for y in 14..14 + thick {
-                page.set(x, y, 18);
-            }
-            page.set(x, 14 + thick, 180);
-        }
-        // Detached folio, running head, header rule, and body text lines.
-        for y in 104..122 {
-            for x in 140..154 {
-                page.set(x, y, 20);
-            }
-        }
-        for word in 0..5 {
-            let x0 = 300 + word * 50;
-            for y in 102..118 {
-                for x in x0..x0 + 32 {
-                    page.set(x, y, 22);
-                }
-            }
-        }
-        for y in 134..136 {
-            for x in 140..780 {
-                page.set(x, y, 24);
-            }
-        }
-        for line in 0..14 {
-            let y0 = 190 + line * 54;
-            for glyph in 0..22 {
-                let x0 = 140 + glyph * 28;
-                for y in y0..y0 + 14 {
-                    for x in x0..x0 + 14 {
-                        page.set(x, y, 26);
-                    }
-                }
-            }
-        }
-        // Midtone illustration block in the lower interior so Mixed exercises
-        // its picture-backed final composition path too.
-        for y in 920..1_080 {
-            for x in 200..700 {
-                let tone = 110u8.saturating_add(((x + y) % 50) as u8);
-                page.set(x, y, tone);
-            }
-        }
+    fn shared_acquisition_bar_verdict_removes_l_bar_in_uncropped_bw() {
+        let page = acquisition_bar_l_page();
+        let (w, h) = (page.width(), page.height());
 
-        let dark_in_rect = |raster: &CleanupRaster, x0: usize, y0: usize, x1: usize, y1: usize| {
-            let mut count = 0usize;
-            for y in y0.min(raster.height())..y1.min(raster.height()) {
-                for x in x0.min(raster.width())..x1.min(raster.width()) {
-                    if raster.get(x, y) < 128 {
-                        count += 1;
-                    }
-                }
-            }
-            count
-        };
-
-        // 1. Uncropped B&W removes the L scanner bar while keeping folio and rule.
+        // Uncropped B&W removes the L scanner bar while keeping folio and rule.
         let bw = clean_page_with_color(
-            &page,
+            page,
             None,
             &CleanupOptions {
                 dpi: 200.0,
@@ -8478,21 +8492,21 @@ mod tests {
         let bw_out = &bw.outputs[0];
         let bw_scale_x = bw_out.image.width() as f64 / w as f64;
         let bw_scale_y = bw_out.image.height() as f64 / h as f64;
-        let bw_top_bar = dark_in_rect(
+        let bw_top_bar = dark_pixels_in_rect(
             &bw_out.image,
             0,
             0,
             (400.0 * bw_scale_x) as usize,
             (32.0 * bw_scale_y) as usize,
         );
-        let bw_left_bar = dark_in_rect(
+        let bw_left_bar = dark_pixels_in_rect(
             &bw_out.image,
             0,
             0,
             (36.0 * bw_scale_x) as usize,
             bw_out.image.height(),
         );
-        let bw_folio = dark_in_rect(
+        let bw_folio = dark_pixels_in_rect(
             &bw_out.image,
             (132.0 * bw_scale_x) as usize,
             (96.0 * bw_scale_y) as usize,
@@ -8502,10 +8516,15 @@ mod tests {
         assert_eq!(bw_top_bar, 0, "B&W must remove top acquisition scanner bar");
         assert_eq!(bw_left_bar, 0, "B&W must remove left acquisition scanner bar");
         assert!(bw_folio > 0, "B&W must preserve detached folio");
+    }
 
-        // 2. Cropped B&W tightens crop bounds past the L bar onto the folio/header.
+    #[test]
+    fn shared_acquisition_bar_verdict_tightens_cropped_bw_past_l_bar() {
+        let page = acquisition_bar_l_page();
+
+        // Cropped B&W tightens crop bounds past the L bar onto the folio/header.
         let bw_cropped = clean_page_with_color(
-            &page,
+            page,
             None,
             &CleanupOptions {
                 dpi: 200.0,
@@ -8557,10 +8576,16 @@ mod tests {
             cropped_folio_dark >= 40,
             "cropped raster must retain the authored folio (got {cropped_folio_dark} dark samples)"
         );
+    }
 
-        // 3. Uncropped Mixed removes the bar from both foreground and background.
+    #[test]
+    fn shared_acquisition_bar_verdict_removes_l_bar_in_uncropped_mixed() {
+        let page = acquisition_bar_l_page();
+        let h = page.height();
+
+        // Uncropped Mixed removes the bar from both foreground and background.
         let mixed = clean_page_with_color(
-            &page,
+            page,
             None,
             &CleanupOptions {
                 dpi: 200.0,
@@ -8576,23 +8601,28 @@ mod tests {
         .unwrap();
         let mixed_out = &mixed.outputs[0];
         assert_eq!(
-            dark_in_rect(&mixed_out.image, 0, 0, 400, 32),
+            dark_pixels_in_rect(&mixed_out.image, 0, 0, 400, 32),
             0,
             "Mixed background must not repaint removed top acquisition bar"
         );
         assert_eq!(
-            dark_in_rect(&mixed_out.image, 0, 0, 36, h),
+            dark_pixels_in_rect(&mixed_out.image, 0, 0, 36, h),
             0,
             "Mixed background must not repaint removed left acquisition bar"
         );
         assert!(
-            dark_in_rect(&mixed_out.image, 132, 96, 162, 130) > 0,
+            dark_pixels_in_rect(&mixed_out.image, 132, 96, 162, 130) > 0,
             "Mixed must preserve detached folio"
         );
+    }
 
-        // 4. OCR mode bypasses the acquisition-edge bar removal path.
+    #[test]
+    fn shared_acquisition_bar_verdict_respects_ocr_mode() {
+        let page = acquisition_bar_l_page();
+
+        // OCR mode bypasses the acquisition-edge bar removal path.
         let ocr = clean_page_with_color(
-            &page,
+            page,
             None,
             &CleanupOptions {
                 dpi: 200.0,
@@ -8608,11 +8638,17 @@ mod tests {
         )
         .unwrap();
         assert!(
-            dark_in_rect(&ocr.outputs[0].image, 0, 0, 400, 32) > 500,
+            dark_pixels_in_rect(&ocr.outputs[0].image, 0, 0, 400, 32) > 500,
             "OCR mode must not run the new acquisition-edge bar removal path"
         );
+    }
 
-        // 5. Explicit manual content box protects pixels inside the user crop.
+    #[test]
+    fn shared_acquisition_bar_verdict_respects_manual_crop() {
+        let page = acquisition_bar_l_page();
+        let (w, h) = (page.width(), page.height());
+
+        // Explicit manual content box protects pixels inside the user crop.
         let manual_boxes = crate::ManualContentBoxes {
             full: Some(crate::NormalizedRect {
                 x: 0.0,
@@ -8624,7 +8660,7 @@ mod tests {
             ..Default::default()
         };
         let manual = clean_page_with_color(
-            &page,
+            page,
             None,
             &CleanupOptions {
                 dpi: 200.0,
@@ -8645,7 +8681,7 @@ mod tests {
         let m_sx = m_out.image.width() as f64 / w as f64;
         let m_sy = m_out.image.height() as f64 / h as f64;
         assert!(
-            dark_in_rect(
+            dark_pixels_in_rect(
                 &m_out.image,
                 0,
                 0,
@@ -8826,45 +8862,51 @@ mod tests {
         }
     }
 
-    #[test]
-    fn manual_zone_on_opposite_leaf_does_not_change_acquisition_bar_verdict() {
-        let (w, h) = (1600usize, 1100usize);
-        let mut spread = GrayImage::new(w, h, 255);
-        for y in 14..h - 14 {
-            for x in 14..w - 14 {
-                let paper = 242 + (((x * 17 + y * 11) % 4) as u8);
-                spread.set(x, y, paper);
+    fn opposite_leaf_bar_spread() -> &'static GrayImage {
+        static SPREAD: std::sync::OnceLock<GrayImage> = std::sync::OnceLock::new();
+        SPREAD.get_or_init(|| {
+            let (w, h) = (1600usize, 1100usize);
+            let mut spread = GrayImage::new(w, h, 255);
+            for y in 14..h - 14 {
+                for x in 14..w - 14 {
+                    let paper = 242 + (((x * 17 + y * 11) % 4) as u8);
+                    spread.set(x, y, paper);
+                }
             }
-        }
-        // Dark center fold at x = 785..815.
-        for y in 14..h - 14 {
-            for x in 785..815 {
-                let d = (x as f64 - 800.0).abs() / 15.0;
-                spread.set(x, y, (110.0 + 130.0 * d).min(242.0) as u8);
+            // Dark center fold at x = 785..815.
+            for y in 14..h - 14 {
+                for x in 785..815 {
+                    let d = (x as f64 - 800.0).abs() / 15.0;
+                    spread.set(x, y, (110.0 + 130.0 * d).min(242.0) as u8);
+                }
             }
-        }
-        // 450 px inset top bar away from corners on the 800 px left leaf
-        // (clears half-span on the 800 px leaf, would fail on a 1,600 px spread).
-        for x in 150..600 {
-            for y in 14..22 {
-                spread.set(x, y, 16);
+            // 450 px inset top bar away from corners on the 800 px left leaf
+            // (clears half-span on the 800 px leaf, would fail on a 1,600 px spread).
+            for x in 150..600 {
+                for y in 14..22 {
+                    spread.set(x, y, 16);
+                }
+                spread.set(x, 22, 185);
             }
-            spread.set(x, 22, 185);
-        }
-        // Text lines on both leaves so layout splits cleanly into two leaves.
-        for row in 0..10 {
-            let y0 = 160 + row * 72;
-            for &(x0, x1) in &[(120usize, 680usize), (920usize, 1480usize)] {
-                for x in x0..x1 {
-                    if (x / 12) % 6 != 0 {
-                        for y in y0..y0 + 16 {
-                            spread.set(x, y, 24);
+            // Text lines on both leaves so layout splits cleanly into two leaves.
+            for row in 0..10 {
+                let y0 = 160 + row * 72;
+                for &(x0, x1) in &[(120usize, 680usize), (920usize, 1480usize)] {
+                    for x in x0..x1 {
+                        if (x / 12) % 6 != 0 {
+                            for y in y0..y0 + 16 {
+                                spread.set(x, y, 24);
+                            }
                         }
                     }
                 }
             }
-        }
-        let base_options = CleanupOptions {
+            spread
+        })
+    }
+
+    fn opposite_leaf_bar_base_options() -> CleanupOptions {
+        CleanupOptions {
             dpi: 150.0,
             output_mode: OutputMode::Bw,
             layout: crate::LayoutMode::TwoPage,
@@ -8872,9 +8914,40 @@ mod tests {
             match_page_size: false,
             manual_skew_degrees: Some(0.0),
             ..CleanupOptions::default()
-        };
-        let without_zone = clean_page_with_color(&spread, None, &base_options, 0).unwrap();
-        let mut with_zone_options = base_options.clone();
+        }
+    }
+
+    fn opposite_leaf_bar_ink(img: &CleanupRaster, source_height: usize) -> usize {
+        let sx = img.width() as f64 / 800.0;
+        let sy = img.height() as f64 / source_height as f64;
+        let mut count = 0usize;
+        for y in 0..(28.0 * sy) as usize {
+            for x in (140.0 * sx) as usize..(610.0 * sx) as usize {
+                if img.get(x, y) < 128 {
+                    count += 1;
+                }
+            }
+        }
+        count
+    }
+
+    #[test]
+    fn left_leaf_acquisition_bar_is_removed_without_opposite_leaf_manual_zone() {
+        let spread = opposite_leaf_bar_spread();
+        let without_zone =
+            clean_page_with_color(spread, None, &opposite_leaf_bar_base_options(), 0).unwrap();
+        assert_eq!(without_zone.outputs.len(), 2);
+        assert_eq!(
+            opposite_leaf_bar_ink(&without_zone.outputs[0].image, spread.height()),
+            0,
+            "left leaf bar removed without manual zone"
+        );
+    }
+
+    #[test]
+    fn manual_zone_on_opposite_leaf_does_not_change_acquisition_bar_verdict() {
+        let spread = opposite_leaf_bar_spread();
+        let mut with_zone_options = opposite_leaf_bar_base_options();
         with_zone_options
             .manual_zones
             .fill
@@ -8887,27 +8960,10 @@ mod tests {
                 ],
                 rotation: OrthogonalRotation::None,
             });
-        let with_zone = clean_page_with_color(&spread, None, &with_zone_options, 0).unwrap();
-        assert_eq!(without_zone.outputs.len(), 2);
+        let with_zone = clean_page_with_color(spread, None, &with_zone_options, 0).unwrap();
         assert_eq!(with_zone.outputs.len(), 2);
-        let left_no_zone = &without_zone.outputs[0];
-        let left_with_zone = &with_zone.outputs[0];
-        let bar_ink = |img: &CleanupRaster| {
-            let sx = img.width() as f64 / 800.0;
-            let sy = img.height() as f64 / h as f64;
-            let mut count = 0usize;
-            for y in 0..(28.0 * sy) as usize {
-                for x in (140.0 * sx) as usize..(610.0 * sx) as usize {
-                    if img.get(x, y) < 128 {
-                        count += 1;
-                    }
-                }
-            }
-            count
-        };
-        assert_eq!(bar_ink(&left_no_zone.image), 0, "left leaf bar removed without manual zone");
         assert_eq!(
-            bar_ink(&left_with_zone.image),
+            opposite_leaf_bar_ink(&with_zone.outputs[0].image, spread.height()),
             0,
             "manual zone on right leaf must not bring back left leaf acquisition bar"
         );
