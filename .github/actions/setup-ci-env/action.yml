@@ -201,17 +201,15 @@ runs:
     # restored build is current exactly when the key matches. A hand-written
     # list of crates missed scan-cleanup, whose changes then restored a stale
     # build that the strict build rebuilt without the WASM target.
-    # Swatinem/rust-cache exports CARGO_INCREMENTAL=0 on cache misses, and
-    # computeWasmBuildIdentity() fingerprints all CARGO_* variables. Export it
-    # unconditionally before hashing so cache hits, misses, and later steps in
-    # the same job (ci-nightly.yml, release.yml) always share one build ID.
+    # Swatinem/rust-cache exports CARGO_INCREMENTAL=0 on cache misses;
+    # getCargoFingerprintEnvironment() treats that release default as unset so
+    # hits, misses, and downstream jobs unpacking electron-e2e-build.tar share
+    # one build ID.
     - name: Identify browser WASM sources
       if: inputs.wasm == 'true'
       id: wasm-sources
       shell: bash
       run: |
-        export CARGO_INCREMENTAL=0
-        echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
         node --input-type=module -e "
           import {createHash} from 'node:crypto';
           import {computeWasmBuildIdentity} from './scripts/ensure-wasm-artifacts.mjs';
