@@ -18,7 +18,6 @@ import {dispatchStartupOpenVisualReady} from '@app/modules/workspace-shell/compo
 export const useWorkspacePresentation = (document: TDocumentContext, viewContext: TDocumentViewContext) => {
     const {file, save, history, isOpeningDocument} = document;
     const {tabId, openSurface, view, search} = viewContext;
-    const {t} = useTypedI18n();
     const {isExternallyRestoring} = useDocumentWorkspaceRestoreState({
         tabId,
         workspaceRestoreTracker: useWorkspaceRestoreTracker(),
@@ -83,9 +82,6 @@ export const useWorkspacePresentation = (document: TDocumentContext, viewContext
     const canRepairSave = computed(() => isPdfIdle.value && capabilities.value?.repairSave === true);
     const canOptimizePdf = computed(
         () => isPdfIdle.value && capabilities.value?.optimizePdf === true && typeof file.optimizeWorkingCopyAsCopy === 'function',
-    );
-    const statusZoomLabel = computed(() =>
-        initialVisualPending.value ? t('status.zoomUnknown') : viewContext.statusBar.statusZoomLabel.value,
     );
     const documentMetadataReady = computed(() => toolbarHasPdf.value && view.totalPages.value > 0 && !isOpeningDocumentForDisplay.value);
     const {pageLabelState} = document.metadata;
@@ -170,7 +166,6 @@ export const useWorkspacePresentation = (document: TDocumentContext, viewContext
         toolbarDocumentBusyForDisplay,
         canRepairSave,
         canOptimizePdf,
-        statusZoomLabel,
         documentMetadataReady,
         toolbarPageLabels,
         toolbarControlsDisabled,

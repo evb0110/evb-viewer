@@ -79,6 +79,38 @@ describe('usePageStatusBar', () => {
         expect(statusBar.statusSaveDotClass.value).toBe('is-clean');
         expect(statusBar.statusSaveDotTooltip.value).toBe('status.allSaved');
     });
+
+    it('holds size, zoom, and save state quiet until initial visual paint settles', async () => {
+        vi.stubGlobal('useTypedI18n', () => ({
+            locale: {value: 'en'},
+            t: (key: string, params?: Record<string, unknown>) => (params ? `${key}:${JSON.stringify(params)}` : key),
+        }));
+        const isDocumentVisualPending = ref(true);
+        const statusBar = usePageStatusBar(
+            createDeps({
+                pdfSrc: ref<TPdfSource | null>(pathPdfSource('/tmp/example.pdf', 2048)),
+                originalPath: documentPathRef('/tmp/example.pdf'),
+                workingCopyPath: documentPathRef('/tmp/work.pdf'),
+                effectiveZoom: ref(1.24),
+                isDocumentVisualPending,
+                canSave: ref(true),
+            }),
+        );
+
+        expect(statusBar.statusFilePath.value).toBe('/tmp/example.pdf');
+        expect(statusBar.statusFileSizeLabel.value).toBe('');
+        expect(statusBar.statusZoomLabel.value).toBe('');
+        expect(statusBar.statusSaveDotClass.value).toBe('is-idle');
+        expect(statusBar.statusSaveDotCanSave.value).toBe(false);
+        expect(statFileMock).not.toHaveBeenCalled();
+
+        isDocumentVisualPending.value = false;
+
+        expect(statusBar.statusFileSizeLabel.value).toContain('status.fileSizeValue');
+        expect(statusBar.statusZoomLabel.value).toBe('status.zoomValue:{"zoom":124}');
+        expect(statusBar.statusSaveDotClass.value).toBe('is-dirty');
+        expect(statusBar.statusSaveDotCanSave.value).toBe(true);
+    });
 });
 
 // The status-bar reveal button must acknowledge a shell failure (I1).

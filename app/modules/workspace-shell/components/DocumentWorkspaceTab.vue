@@ -27,19 +27,26 @@
             @close="emit('request-close-tab')"
             @retry="retry"
         />
+        <DocumentOpeningOverlay
+            :show-progress="isOpening && !isStartVisible"
+            :show-indicator="showOpeningIndicator"
+            :indicator-label="openingIndicatorLabel"
+        />
         <!-- The tab's only Start page. It is not part of the workspace chunk,
         so it paints while the workspace loads; every action on it goes through
         the tab's controller to the mounted workspace. The host owns its lifetime,
         so returning to Start restores its state without mounting it again. -->
         <div
+            ref="startHostRef"
             v-show="isStartVisible"
             class="workspace-host__start"
         >
             <PdfEmptyState
+                :inert="isHoldingStartDuringOpen"
                 :recent-files="recentFiles"
                 :recent-files-resolved="recentFilesResolved"
                 :recent-files-error="recentFilesError"
-                :open-in-progress="isOpening"
+                :open-in-progress="isOpening && !isHoldingStartDuringOpen"
                 :is-recent-open-ready="isRecentOpenReady"
                 :is-visible="isStartVisible && isRenderActive"
                 :start-section="startSection"
@@ -76,30 +83,6 @@
                 @secondary-action="activeExtensionLaunch?.cancel()"
             />
         </div>
-        <div
-            v-if="isOpening"
-            class="workspace-host__opening-progress"
-        >
-            <AppProgressBar
-                variant="edge"
-                :aria-label="t('common.loading')"
-            />
-        </div>
-        <div
-            v-if="showOpeningIndicator"
-            class="workspace-host__opening-indicator"
-            data-testid="document-opening-indicator"
-            role="status"
-            aria-live="polite"
-        >
-            <div class="workspace-host__opening-status">
-                <span
-                    class="workspace-host__opening-spinner animate-spin motion-reduce:animate-none"
-                    aria-hidden="true"
-                />
-                <span class="workspace-host__opening-label">{{ openingIndicatorLabel }}</span>
-            </div>
-        </div>
     </div>
 </template>
 
@@ -117,8 +100,9 @@ import {takePendingBrowserExtensionLaunch, type IBrowserExtensionLaunchHandle} f
 import {formatBytes} from '@app/utils/formatters';
 import {formatEtaDuration} from '@app/utils/progressFormatting';
 import {describeDocumentTarget, describeOpenResult} from '@app/modules/workspace-shell/document-sessions/describeDocumentTarget';
+import DocumentOpeningOverlay from '@app/modules/workspace-shell/components/DocumentOpeningOverlay.vue';
 import DocumentWorkspaceFailurePanel from '@app/modules/workspace-shell/components/DocumentWorkspaceFailurePanel.vue';
-import AppProgressBar from '@app/components/AppProgressBar.vue';
+import {useWorkspaceStartOpenHold} from '@app/modules/workspace-shell/composables/useWorkspaceStartOpenHold';
 import {handleDocumentWorkspaceCrash} from '@app/modules/workspace-shell/checkpoint/handleDocumentWorkspaceCrash';
 import {describeRefusedDocumentOpen} from '@app/modules/workspace-shell/composables/document-session/classifyDocumentOpenError';
 import type {
@@ -137,7 +121,7 @@ import {
 
 const DocumentWorkspace = defineAsyncComponent(() => import('@app/modules/workspace-shell/components/DocumentWorkspace.vue'));
 
-const {documentSession, tabId} = defineProps<{
+const {documentSession, isRenderActive, tabId} = defineProps<{
     tabId: string;
     isActive: boolean;
     isRenderActive: boolean;
@@ -281,14 +265,14 @@ if (activeExtensionLaunch.value) {
         },
     );
 }
+const startHostRef = useTemplateRef<HTMLElement>('startHostRef');
 const isOpening = computed(() => (snapshot.value.activeTransaction?.kind ?? 'close') !== 'close');
-const showOpeningIndicator = computed(
-    () =>
-        isOpening.value &&
-        !extensionLaunchCard.value &&
-        !documentView.value?.toolbarSnapshot.value.initialVisualReady &&
-        !documentView.value?.toolbarSnapshot.value.hasOpeningPageShell,
-);
+const hasOpeningVisualSurface = computed(() => {
+    const toolbar = documentView.value?.toolbarSnapshot.value;
+    return Boolean(toolbar?.hasOpeningPageShell || toolbar?.initialVisualReady);
+});
+const hasExtensionLaunchCard = computed(() => extensionLaunchCard.value !== null);
+const showOpeningIndicator = computed(() => isOpening.value && !hasExtensionLaunchCard.value && !hasOpeningVisualSurface.value);
 const openingIndicatorLabel = computed(() => {
     const fileName = snapshot.value.openingLabel ?? snapshot.value.activeTransaction?.target?.fileName ?? null;
     return fileName ? t('emptyState.openingFile', {name: fileName}) : t('emptyState.openingDocument');
@@ -296,7 +280,7 @@ const openingIndicatorLabel = computed(() => {
 // Start belongs to a tab without a document on screen, including one whose
 // open just failed. A tab that owns a document, is opening or closing one, or
 // is about to receive a transferred document does not show it.
-const isStartVisible = computed(() => {
+const isIdleStartVisible = computed(() => {
     const phase = snapshot.value.phase;
     const toolbar = documentView.value?.toolbarSnapshot.value;
     return (
@@ -307,6 +291,16 @@ const isStartVisible = computed(() => {
         !workspaceRestoreTracker.has(tabId)
     );
 });
+const isHoldingStartDuringOpen = useWorkspaceStartOpenHold({
+    startHostRef,
+    isOpening,
+    isIdleStartVisible,
+    isRenderActive: () => isRenderActive,
+    hasExtensionLaunchCard,
+    hasOpeningVisualSurface,
+    phase: () => snapshot.value.phase,
+});
+const isStartVisible = computed(() => isIdleStartVisible.value || isHoldingStartDuringOpen.value);
 function isRecentOpenReady(file: IRecentFile) {
     return snapshot.value.activeTransaction?.target?.originalPath !== file.originalPath;
 }
@@ -474,53 +468,5 @@ onMounted(() => {
     justify-content: center;
     overflow: hidden;
     background: var(--app-document-viewer-bg, var(--app-window-bg));
-}
-
-.workspace-host__opening-progress {
-    position: absolute;
-    inset: 0 0 auto;
-    z-index: var(--app-workspace-transition-overlay-z-index);
-    pointer-events: none;
-}
-
-.workspace-host__opening-indicator {
-    position: absolute;
-    inset: 0;
-    z-index: var(--app-workspace-transition-overlay-z-index);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: var(--app-space-6xl);
-    pointer-events: none;
-}
-
-.workspace-host__opening-status {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--app-space-3xl);
-    max-width: min(100%, var(--app-content-width-sm));
-    min-width: 0;
-}
-
-.workspace-host__opening-spinner {
-    flex: 0 0 auto;
-    width: var(--app-icon-size-sm);
-    height: var(--app-icon-size-sm);
-    border: var(--app-space-3xs) solid color-mix(in oklab, var(--ui-text-muted) 24%, transparent);
-    border-top-color: var(--ui-text-muted);
-    border-radius: var(--app-radius-full);
-}
-
-.workspace-host__opening-label {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    color: var(--ui-text-muted);
-    font-size: var(--app-text-size-body-sm);
-}
-
-html.app-low-graphics .workspace-host__opening-spinner {
-    animation: none;
 }
 </style>

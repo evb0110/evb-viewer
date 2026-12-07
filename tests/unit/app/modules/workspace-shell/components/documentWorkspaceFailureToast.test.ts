@@ -312,3 +312,182 @@ it('ends a cold Start Recent open whose claim another open took while its worksp
         Reflect.deleteProperty(window, 'electronAPI');
     }
 });
+
+describe('Start-page hold during file open', () => {
+    function mountStartTab(options: {preClaimOpen?: boolean} = {}) {
+        vi.stubGlobal('useToast', () => ({add: () => undefined}));
+        const state = new Map<string, unknown>();
+        vi.stubGlobal('useState', (key: string, initial: () => unknown) => {
+            if (!state.has(key)) {
+                state.set(key, ref(initial()));
+            }
+            return state.get(key);
+        });
+        return Promise.all([
+            import('@app/modules/workspace-shell/document-sessions/workspaceDocumentController'),
+            import('@app/modules/workspace-shell/components/DocumentWorkspaceTab.vue'),
+            import('@app/types/workspaceExpose'),
+        ]).then(([{createWorkspaceDocumentController}, {default: DocumentWorkspaceTab}, {createDefaultWorkspaceToolbarSnapshot}]) => {
+            host = document.createElement('div');
+            document.body.append(host);
+            const session = createWorkspaceDocumentController({tabId: 'start-hold'});
+            if (options.preClaimOpen) {
+                session.claimOpen({
+                    kind: 'open',
+                    target: {originalPath: requireDocumentRef('/docs/new-tab.pdf'), fileName: 'new-tab.pdf', isDjvu: false},
+                });
+            }
+            app = createApp({
+                render: () =>
+                    h(DocumentWorkspaceTab, {
+                        tabId: 'start-hold',
+                        documentSession: session,
+                        isActive: true,
+                        isRenderActive: true,
+                        isTabTransitionBusy: false,
+                        startSection: 'recent',
+                        isWorkspaceLayoutResizing: false,
+                    }),
+            });
+            app.component(
+                'ClientOnly',
+                defineComponent({
+                    setup:
+                        (_props, {slots}) =>
+                        () =>
+                            slots.default?.(),
+                }),
+            );
+            app.component('UProgress', defineComponent({setup: () => () => h('div', {role: 'progressbar'})}));
+            app.mount(host);
+            const readStart = () => host!.querySelector<HTMLElement>('.workspace-host__start')!;
+            const readStartContent = () => readStart().firstElementChild as HTMLElement;
+            const isStartShown = () => readStart().style.display !== 'none';
+            return {session, readStart, readStartContent, isStartShown, createDefaultWorkspaceToolbarSnapshot};
+        });
+    }
+
+    it('holds Start inert inside an intercepting overlay until the opening page shell arrives and suppresses the edge bar while held', async () => {
+        vi.useFakeTimers();
+        try {
+            const {session, readStart, readStartContent, isStartShown, createDefaultWorkspaceToolbarSnapshot} = await mountStartTab();
+            expect(isStartShown()).toBe(true);
+            expect(readStart().inert).toBe(false);
+            expect(readStartContent().inert).toBe(false);
+
+            session.claimOpen({
+                kind: 'open',
+                target: {originalPath: requireDocumentRef('/docs/fast.pdf'), fileName: 'fast.pdf', isDjvu: false},
+            });
+            await nextTick();
+
+            expect(isStartShown()).toBe(true);
+            // Outer overlay stays non-inert to intercept clicks; inner Start content is inert.
+            expect(readStart().inert).toBe(false);
+            expect(readStartContent().inert).toBe(true);
+            expect(host!.querySelector('.workspace-host__opening-progress')).toBeNull();
+
+            // Page shell commits before the 250 ms cap: Start yields immediately.
+            session.getView('start-hold')!.publishToolbarSnapshot({
+                ...createDefaultWorkspaceToolbarSnapshot(),
+                hasOpeningPageShell: true,
+            });
+            await nextTick();
+
+            expect(isStartShown()).toBe(false);
+            expect(readStartContent().inert).toBe(false);
+            expect(host!.querySelector('.workspace-host__opening-progress')).not.toBeNull();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('yields Start at the 250 ms cap on slow opens and never shows Start on a pre-claimed new tab', async () => {
+        vi.useFakeTimers();
+        try {
+            const {session, readStartContent, isStartShown} = await mountStartTab();
+            session.claimOpen({
+                kind: 'open',
+                target: {originalPath: requireDocumentRef('/docs/slow.pdf'), fileName: 'slow.pdf', isDjvu: false},
+            });
+            await nextTick();
+            expect(isStartShown()).toBe(true);
+
+            vi.advanceTimersByTime(250);
+            await nextTick();
+
+            expect(isStartShown()).toBe(false);
+            expect(readStartContent().inert).toBe(false);
+            expect(host!.querySelector('.workspace-host__opening-progress')).not.toBeNull();
+            expect(host!.querySelector('[data-testid="document-opening-indicator"]')).not.toBeNull();
+        } finally {
+            vi.useRealTimers();
+        }
+
+        app?.unmount();
+        host?.remove();
+        app = null;
+        host = null;
+
+        const {isStartShown: isNewTabStartShown} = await mountStartTab({preClaimOpen: true});
+        expect(isNewTabStartShown()).toBe(false);
+        expect(host!.querySelector('.workspace-host__opening-progress')).not.toBeNull();
+    });
+
+    it('keeps Start on screen and restores focus when an open cancels or fails after adopting a PDF during the hold window', async () => {
+        vi.useFakeTimers();
+        try {
+            const {session, readStartContent, isStartShown, createDefaultWorkspaceToolbarSnapshot} = await mountStartTab();
+            const button = host!.querySelector<HTMLButtonElement>('.workspace-host__start button')!;
+            button.focus();
+            expect(document.activeElement).toBe(button);
+
+            const txId = session.claimOpen({
+                kind: 'open',
+                target: {originalPath: requireDocumentRef('/docs/cancel.pdf'), fileName: 'cancel.pdf', isDjvu: false},
+            });
+            await nextTick();
+            expect(isStartShown()).toBe(true);
+            expect(readStartContent().inert).toBe(true);
+            button.blur();
+
+            session.cancelOpen(txId);
+            await nextTick();
+            await nextTick();
+
+            expect(isStartShown()).toBe(true);
+            expect(readStartContent().inert).toBe(false);
+            expect(document.activeElement).toBe(button);
+
+            // Adopted PDF fails before its opening shell appears: hasPdf stays true until cleanup runs.
+            session.claimOpen({
+                kind: 'open',
+                target: {originalPath: requireDocumentRef('/docs/fail.pdf'), fileName: 'fail.pdf', isDjvu: false},
+            });
+            await nextTick();
+            expect(readStartContent().inert).toBe(true);
+            button.blur();
+
+            const view = session.getView('start-hold')!;
+            view.publishToolbarSnapshot({
+                ...createDefaultWorkspaceToolbarSnapshot(),
+                hasPdf: true,
+            });
+            session.markFailed({title: 'Open failed', message: 'Corrupt PDF', failure: null});
+            await nextTick();
+            expect(isStartShown()).toBe(false);
+            expect(document.activeElement).toBe(document.body);
+
+            // Cleanup clears hasPdf and Start returns; focus restores to the initiating control.
+            view.publishToolbarSnapshot(createDefaultWorkspaceToolbarSnapshot());
+            await nextTick();
+            await nextTick();
+
+            expect(isStartShown()).toBe(true);
+            expect(readStartContent().inert).toBe(false);
+            expect(document.activeElement).toBe(button);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+});
