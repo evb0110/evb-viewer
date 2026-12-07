@@ -9,7 +9,7 @@
             'page_container--spread-single': spreadSingle,
             'page_container--buffered': buffered,
             'page_container--rendered': rendered,
-            'page_container--paint-hidden': paintMode === 'hidden',
+            'page_container--paint-hidden': paintHidden,
         }"
         :data-page="page"
         :data-document-page-number="page"
@@ -18,10 +18,7 @@
         :style="[placeholderStyle ?? undefined, pageScaleStyle]"
         @click="handlePageClick"
     >
-        <div
-            class="page_canvas"
-            :class="{'page_canvas--shell-owned': paintMode === 'shell-owned'}"
-        >
+        <div class="page_canvas">
             <div
                 class="page_canvas__render-layer canvasWrapper"
                 :class="{'document-page-visual--committed': raster !== null}"
@@ -70,7 +67,7 @@ interface IProps {
     page: TPageNumber;
     shouldShowSkeleton: (page: TPageNumber) => boolean;
     deferSkeleton?: boolean;
-    paintMode?: 'normal' | 'hidden' | 'shell-owned';
+    paintHidden?: boolean;
     isPageRenderFailed: (page: TPageNumber) => boolean;
     renderErrorLabel?: string;
     spreadSingle?: boolean;
@@ -90,7 +87,7 @@ const {
     page,
     shouldShowSkeleton,
     deferSkeleton = false,
-    paintMode = 'normal',
+    paintHidden = false,
     isPageRenderFailed,
     renderErrorLabel = '',
     spreadSingle = false,
@@ -146,17 +143,10 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-/* Until an open knows its page shape the viewer shows only its background
-   (behavior contract T5). The renderer may already have laid its pages out
-   underneath at a scale it has not fitted, at the page it has not reached. */
+/* Until an open knows its page shape (behavior contract T5), and while the
+   chassis's single opening shell owns presentation, keep the live page track
+   mounted for layout and rendering without painting underneath. */
 .page_container--paint-hidden {
     visibility: hidden;
-}
-
-/* The opening shell is the sole visible page-frame owner until commit. The
-   renderer still mounts underneath so it can prepare pixels, but its matching
-   shadow must not composite through the opening shell's translucent shadow. */
-.page_canvas--shell-owned {
-    box-shadow: none;
 }
 </style>

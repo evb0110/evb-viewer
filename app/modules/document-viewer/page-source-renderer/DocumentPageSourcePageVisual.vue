@@ -110,7 +110,7 @@ const {t} = useTypedI18n();
 }
 
 .document-source-viewer__image.document-page-visual--committed {
-    visibility: visible;
+    visibility: inherit;
 }
 
 .document-source-viewer__pending-frame,

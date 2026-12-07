@@ -596,4 +596,60 @@ describe('document viewer chassis authority', () => {
         expect(authority.currentPage.value).toBe(1);
         expect(authority.navigationPage.value).toBe(1);
     });
+
+    it('hides live page paint both before geometry and while the opening shell owns presentation', () => {
+        const openSurface = createDocumentOpenSurfaceSession();
+        const authority = createDocumentViewerRuntime(ref('pdf'), openSurface);
+
+        expect(authority.isLivePagePaintHidden.value).toBe(false);
+
+        const generation = openSurface.begin({
+            documentId: 'book.pdf',
+            documentRevision: 'rev-1',
+        });
+        expect(authority.isLivePagePaintHidden.value).toBe(true);
+
+        openSurface.commitOpeningPageFrame(generation, {
+            generation,
+            ownerId: 'chassis-1',
+            pageNumber: 1,
+            intentKey: 'fit-width:1',
+            style: {width: '600px', height: '800px'},
+        });
+        openSurface.commitGeometry(generation, {width: 600, height: 800, margin: 16});
+        expect(openSurface.snapshot.value.presentation).toBe('page-shell');
+        expect(authority.isLivePagePaintHidden.value).toBe(true);
+
+        const renderFence = openSurface.createRenderFence({
+            generation,
+            documentRevision: 'rev-1',
+            renderVersion: 1,
+            requestId: 1,
+            pageNumber: 1,
+        });
+        expect(renderFence).not.toBeNull();
+        expect(openSurface.commitCanvas(renderFence!)).toBe(true);
+        expect(
+            openSurface.commitViewport({
+                generation,
+                documentRevision: 'rev-1',
+                viewportIntentId: renderFence!.viewportIntentId,
+                documentGeometryRevision: 1,
+                interactionEpoch: 0,
+                pageNumber: 1,
+                left: 0,
+                top: 0,
+            }),
+        ).toBe(true);
+        expect(openSurface.markReady(renderFence!)).toBe(true);
+        expect(authority.isLivePagePaintHidden.value).toBe(false);
+
+        const failedGeneration = openSurface.begin({
+            documentId: 'broken.pdf',
+            documentRevision: 'rev-2',
+        });
+        expect(authority.isLivePagePaintHidden.value).toBe(true);
+        expect(openSurface.fail(failedGeneration, 'decode failed')).toBe(true);
+        expect(authority.isLivePagePaintHidden.value).toBe(false);
+    });
 });

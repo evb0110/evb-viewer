@@ -8,7 +8,6 @@ import {scanCleanupSourceIdentityKey} from '@app/modules/scan-cleanup/public/sou
 import {useDjvuProjectionActions} from '@app/modules/workspace-shell/composables/useDjvuProjectionActions';
 import {useWorkspaceViewerShellState} from '@app/modules/workspace-shell/composables/useWorkspaceViewerShellState';
 import {useWorkspaceSearchSidebar} from '@app/modules/workspace-shell/composables/useWorkspaceSearchSidebar';
-import {usePageStatusBar} from '@app/modules/workspace-shell/composables/usePageStatusBar';
 import {usePageShortcuts} from '@app/modules/workspace-shell/composables/usePageShortcuts';
 import {useWorkspaceCrop} from '@app/modules/workspace-shell/composables/useWorkspaceCrop';
 import {useWorkspaceViewerDefaults} from '@app/modules/workspace-shell/composables/useWorkspaceViewerDefaults';
@@ -264,21 +263,6 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
         getAnnotationCommentsSnapshot: () => annotations.annotationComments.value,
         discardAnnotationNote: annotations.discardAnnotationNote,
         handleAnnotationModified: annotations.handleAnnotationModified,
-    });
-
-    const statusBar = usePageStatusBar({
-        hasDocument: document.hasOpenDocument,
-        pdfSrc,
-        pdfData,
-        originalPath: computed(() => document.pendingDocumentPath.value ?? originalPath.value),
-        workingCopyPath,
-        effectiveZoom: view.effectiveZoom,
-        knownFileSizeBytes: file.djvuSourceSizeBytes,
-        canSave: saveService.canSave,
-        hasSaveFailure: saveService.hasSaveFailure,
-        isAnySaving: saveService.isAnySaving,
-        isHistoryBusy: document.history.isHistoryBusy,
-        handleSave: save.handleSave,
     });
 
     const effectiveViewMode = computed(() => resolveWorkspaceViewerViewMode(document.viewerCapabilities.value, view.viewMode.value));
@@ -603,7 +587,6 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
         annotationActions,
         // The annotations this view's viewer has selected.
         selectedAnnotations: computed(() => pdfViewerRef.value?.selectedAnnotations ?? []),
-        statusBar,
         viewerDefaults,
         crop,
         handleCaptureRegion,

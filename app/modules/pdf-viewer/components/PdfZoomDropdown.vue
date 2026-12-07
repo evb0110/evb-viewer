@@ -604,6 +604,6 @@ function selectCustomZoomInput(event: FocusEvent) {
 .zoom-controls-skeleton {
     width: var(--app-control-height-md);
 
-    @include app.toolbar-skeleton-pulse;
+    @include app.toolbar-skeleton;
 }
 </style>

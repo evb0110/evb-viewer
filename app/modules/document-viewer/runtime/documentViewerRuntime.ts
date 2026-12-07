@@ -16,6 +16,7 @@ import {
 import {createDocumentViewerRenderCoordinator} from '@app/modules/document-viewer/runtime/createDocumentViewerRenderCoordinator';
 import {
     createDocumentOpenSurfaceSession,
+    isDocumentOpenEmptySurfaceTransition,
     type IDocumentOpenSurfaceSession,
     resolveDocumentViewportCurrentPage,
 } from '@app/modules/document-viewer/runtime/documentOpenSurfaceSession';
@@ -34,6 +35,7 @@ export interface IDocumentViewerRuntime {
     readonly openSurface: ReturnType<typeof createDocumentOpenSurfaceSession>;
     readonly openingPageElement: Readonly<ShallowRef<HTMLElement | null>>;
     readonly openingPageVisual: Readonly<Ref<TDocumentOpeningPageVisual>>;
+    readonly isLivePagePaintHidden: Readonly<Ref<boolean>>;
     readonly source: Readonly<ShallowRef<IDocumentPageSource | null>>;
     readonly sourceKind: Ref<TDocumentPageSourceKind>;
     readonly surfaceBudget: typeof workspaceSurfaceBudgetController;
@@ -90,6 +92,26 @@ export function createDocumentViewerRuntime(
             : visual.kind === 'page' && visual.presentation === 'skeleton'
               ? 'skeleton'
               : 'none';
+    });
+    // Hide the underlying page track both before geometry arrives (T5) and
+    // while the chassis's single opening page shell owns visible presentation,
+    // so neighbor pages never leak through before the atomic ready handoff.
+    const isLivePagePaintHidden = computed(() => {
+        const snapshot = openSurface.snapshot.value;
+        if (!isDocumentOpenEmptySurfaceTransition(snapshot)) {
+            return false;
+        }
+        if (snapshot.presentation === 'idle') {
+            return true;
+        }
+        const frame = snapshot.openingPageFrame;
+        return (
+            snapshot.presentation === 'page-shell' &&
+            frame !== null &&
+            frame.generation === snapshot.generation &&
+            frame.pageNumber === openSurface.viewportSession.value.requestedPage &&
+            openingPageVisual.value !== 'fresh'
+        );
     });
     const source = shallowRef<IDocumentPageSource | null>(null);
     const viewportElement = shallowRef<HTMLElement | null>(null);
@@ -173,6 +195,7 @@ export function createDocumentViewerRuntime(
         openSurface,
         openingPageElement,
         openingPageVisual,
+        isLivePagePaintHidden,
         source,
         sourceKind,
         surfaceBudget: workspaceSurfaceBudgetController,

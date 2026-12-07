@@ -318,7 +318,7 @@ onClickOutside(
 .page-controls-skeleton {
     width: var(--app-control-height-lg);
 
-    @include app.toolbar-skeleton-pulse;
+    @include app.toolbar-skeleton;
 }
 
 .page-controls-display:focus {

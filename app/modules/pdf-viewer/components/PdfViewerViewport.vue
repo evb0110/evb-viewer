@@ -53,7 +53,6 @@ import {
 } from '@app/modules/pdf-viewer/runtime/composables/flattenPdfVirtualPageSegments';
 import {
     injectDocumentViewerRuntime,
-    isDocumentOpenEmptySurfaceTransition,
     resolveDocumentWheelInteraction,
     type IDocumentViewportFlingBackdrop,
     type IDocumentWheelInteraction,
@@ -136,7 +135,7 @@ interface IPdfViewerPageBindings {
     page: TPageNumber;
     shouldShowSkeleton: (page: TPageNumber) => boolean;
     deferSkeleton: boolean;
-    paintMode: 'normal' | 'hidden' | 'shell-owned';
+    paintHidden: boolean;
     isPageRenderFailed: (page: TPageNumber) => boolean;
     renderErrorLabel: string;
     spreadSingle: boolean;
@@ -240,23 +239,14 @@ const deferPageSkeleton = computed(() => {
     return visual?.kind === 'page' && visual.deferSkeleton === true;
 });
 
-const pagePaintMode = computed<'normal' | 'hidden' | 'shell-owned'>(() => {
-    const snapshot = chassisAuthority?.openSurface.snapshot.value;
-    if (!snapshot) {
-        return 'normal';
-    }
-    if (isDocumentOpenEmptySurfaceTransition(snapshot) && snapshot.presentation === 'idle') {
-        return 'hidden';
-    }
-    return snapshot.presentation === 'page-shell' ? 'shell-owned' : 'normal';
-});
+const isPagePaintHidden = computed(() => chassisAuthority?.isLivePagePaintHidden.value ?? false);
 
 function buildPageProps(page: TPageNumber): IPdfViewerPageBindings {
     return {
         page,
         shouldShowSkeleton,
         deferSkeleton: deferPageSkeleton.value,
-        paintMode: pagePaintMode.value,
+        paintHidden: isPagePaintHidden.value,
         isPageRenderFailed,
         renderErrorLabel: pageRenderErrorLabel,
         spreadSingle: isSpreadSingle(page),
