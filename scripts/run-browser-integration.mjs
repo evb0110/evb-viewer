@@ -322,6 +322,26 @@ function reraiseSignal(signal) {
 }
 
 /**
+ * Confirm that the HTTP response on the Nuxt dev origin is the rendered Nuxt
+ * HTML document rather than another local listener (such as Playwright's
+ * browser server returning `200 text/plain "Running"`).
+ *
+ * @param {Response} response
+ * @param {string} body
+ * @returns {boolean}
+ */
+export function isNuxtAppReadyResponse(response, body) {
+    if (!response.ok) {
+        return false;
+    }
+    const contentType = response.headers.get('content-type')?.toLowerCase() ?? '';
+    if (!contentType.includes('text/html')) {
+        return false;
+    }
+    return body.includes('id="__nuxt"') || body.includes('__NUXT__');
+}
+
+/**
  * @param {{
  *   abortSignal?: AbortSignal,
  *   launchChromiumServer: boolean,
@@ -336,8 +356,6 @@ async function startBrowserIntegrationHarness({abortSignal, launchChromiumServer
     ]);
     const {findFreePort} = processTree;
 
-    const port = await findFreePort();
-    const origin = `http://127.0.0.1:${String(port)}`;
     const sessionName = `browser-lifecycle-${process.pid}`;
     const outputPath = resolve('.devkit', `${sessionName}.log`);
     mkdirSync(resolve('.devkit'), {recursive: true});
@@ -346,38 +364,9 @@ async function startBrowserIntegrationHarness({abortSignal, launchChromiumServer
     let browserServerPromise = null;
     /** @type {ITrackedProcess | null} */
     let trackedBrowser = null;
+    /** @type {ITrackedProcess | null} */
+    let trackedDevServer = null;
     let serverOutput = '';
-    // Give Nuxt its own POSIX process group so descendants remain targetable
-    // even if the Nuxt leader exits before teardown and workers reparent.
-    const devServer = spawn(
-        process.execPath,
-        [resolve(process.cwd(), 'node_modules/nuxt/bin/nuxt.mjs'), 'dev', '--host', '127.0.0.1', '--port', String(port)],
-        {
-            cwd: process.cwd(),
-            detached: process.platform !== 'win32',
-            env: buildNuxtDevServerEnv(
-                {
-                    ...process.env,
-                    // Match Vitest's globalSetup environment so Nuxt sets `import.meta.test = true`
-                    // (disabling the dev-error-overlay HMR client plugin on Playwright-routed pages).
-                    TEST: process.env.TEST ?? 'true',
-                    VITEST: process.env.VITEST ?? 'true',
-                    SENTRY_BROWSER_DSN: `http://consenttest@127.0.0.1:${String(port)}/1`,
-                },
-                port,
-                sessionName,
-            ),
-            stdio: ['ignore', 'pipe', 'pipe'],
-        },
-    );
-    const trackedDevServer = createTrackedProcess(devServer, processTree);
-    /** @param {Buffer} chunk */
-    const captureOutput = (chunk) => {
-        serverOutput = `${serverOutput}${chunk.toString()}`.slice(-20_000);
-        writeFileSync(outputPath, serverOutput);
-    };
-    devServer.stdout.on('data', captureOutput);
-    devServer.stderr.on('data', captureOutput);
 
     // Synchronous fallback for abrupt process.exit() or rejected async teardown.
     // Targets only live unreaped roots and currently owned POSIX process groups
@@ -419,6 +408,7 @@ async function startBrowserIntegrationHarness({abortSignal, launchChromiumServer
     const stopDevServer = async () => {
         try {
             await terminateTrackedProcessTree(trackedDevServer, 'browser lifecycle Nuxt', processTree);
+            trackedDevServer = null;
         } finally {
             rmSync(outputPath, {force: true});
         }
@@ -444,7 +434,14 @@ async function startBrowserIntegrationHarness({abortSignal, launchChromiumServer
     };
 
     try {
+        if (abortSignal?.aborted) {
+            throw new Error('Aborted while waiting for browser integration harness');
+        }
+        let wsEndpoint = null;
         if (playwrightModule) {
+            // Bind Playwright's shared Chromium server before allocating the
+            // Nuxt port so launchServer cannot claim the ephemeral port
+            // findFreePort() just released while Nuxt is still booting.
             browserServerPromise = playwrightModule.chromium
                 .launchServer({
                     headless: true,
@@ -460,9 +457,52 @@ async function startBrowserIntegrationHarness({abortSignal, launchChromiumServer
                     }
                     return server;
                 });
-            // Prevent unhandled rejection if devServer startup fails before we await browserServerPromise.
+            // Prevent unhandled rejection if startup aborts before we await browserServerPromise.
             browserServerPromise.catch(() => {});
+            const activeBrowserServer = await browserServerPromise;
+            if (!activeBrowserServer) {
+                throw new Error('Failed to launch shared Chromium server for browser integration tests');
+            }
+            wsEndpoint = activeBrowserServer.wsEndpoint();
+            if (abortSignal?.aborted) {
+                throw new Error('Aborted while waiting for browser integration harness');
+            }
         }
+
+        const port = await findFreePort();
+        const origin = `http://127.0.0.1:${String(port)}`;
+        // Give Nuxt its own POSIX process group so descendants remain targetable
+        // even if the Nuxt leader exits before teardown and workers reparent.
+        const devServer = spawn(
+            process.execPath,
+            [resolve(process.cwd(), 'node_modules/nuxt/bin/nuxt.mjs'), 'dev', '--host', '127.0.0.1', '--port', String(port)],
+            {
+                cwd: process.cwd(),
+                detached: process.platform !== 'win32',
+                env: buildNuxtDevServerEnv(
+                    {
+                        ...process.env,
+                        // Match Vitest's globalSetup environment so Nuxt sets `import.meta.test = true`
+                        // (disabling the dev-error-overlay HMR client plugin on Playwright-routed pages).
+                        TEST: process.env.TEST ?? 'true',
+                        VITEST: process.env.VITEST ?? 'true',
+                        SENTRY_BROWSER_DSN: `http://consenttest@127.0.0.1:${String(port)}/1`,
+                    },
+                    port,
+                    sessionName,
+                ),
+                stdio: ['ignore', 'pipe', 'pipe'],
+            },
+        );
+        trackedDevServer = createTrackedProcess(devServer, processTree);
+        /** @param {Buffer} chunk */
+        const captureOutput = (chunk) => {
+            serverOutput = `${serverOutput}${chunk.toString()}`.slice(-20_000);
+            writeFileSync(outputPath, serverOutput);
+        };
+        devServer.stdout.on('data', captureOutput);
+        devServer.stderr.on('data', captureOutput);
+
         await once(devServer, 'spawn');
         const deadline = Date.now() + 90_000;
         while (true) {
@@ -480,9 +520,14 @@ async function startBrowserIntegrationHarness({abortSignal, launchChromiumServer
                     ? AbortSignal.any([abortSignal, AbortSignal.timeout(Math.max(1, deadline - Date.now()))])
                     : AbortSignal.timeout(Math.max(1, deadline - Date.now()));
                 const response = await fetch(origin, {signal: requestSignal});
-                await response.body?.cancel();
-                if (response.ok) {
-                    break;
+                const contentType = response.headers.get('content-type')?.toLowerCase() ?? '';
+                if (response.ok && contentType.includes('text/html')) {
+                    const body = await response.text();
+                    if (isNuxtAppReadyResponse(response, body)) {
+                        break;
+                    }
+                } else {
+                    await response.body?.cancel();
                 }
             } catch {
                 // The development server is still compiling or binding.
@@ -502,14 +547,6 @@ async function startBrowserIntegrationHarness({abortSignal, launchChromiumServer
                 }
                 abortSignal.addEventListener('abort', onAbort, {once: true});
             });
-        }
-        let wsEndpoint = null;
-        if (browserServerPromise) {
-            const activeBrowserServer = await browserServerPromise;
-            if (!activeBrowserServer) {
-                throw new Error('Failed to launch shared Chromium server for browser integration tests');
-            }
-            wsEndpoint = activeBrowserServer.wsEndpoint();
         }
         return {
             origin,
