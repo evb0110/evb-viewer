@@ -151,13 +151,14 @@ describe('DOCX export of an OCR layer on a skewed two-column scan', () => {
         await clickVisibleButton(page, '#editor-global-toolbar-host', 'OCR');
         await page.waitForSelector('[role="dialog"]', {visible: true});
         await clickVisibleButton(page, '[role="dialog"]', 'Start OCR');
+        await page.waitForSelector('[role="dialog"]', {hidden: true});
         await waitForFunctionInPage(
             page,
-            () => document.querySelector('[role="dialog"]')?.textContent?.includes('OCR complete - PDF is now searchable') === true,
+            () =>
+                document.querySelector('.document-activity-row[data-activity-kind="ocr"]') === null &&
+                document.body.innerText.includes('OCR complete - PDF is now searchable'),
             {timeout: OCR_TIMEOUT_MS},
         );
-        await clickVisibleButton(page, '[role="dialog"]', 'Close');
-        await page.waitForSelector('[role="dialog"]', {hidden: true});
 
         // The document reopens with its new text layer after OCR; Export DOCX
         // stays disabled until it is interactive again.

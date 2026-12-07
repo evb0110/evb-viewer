@@ -40,15 +40,7 @@
             </button>
 
             <template #print-current-page-leading>
-                <UIcon
-                    v-if="isPreparingCurrentPagePrint"
-                    name="i-ph-circle-notch"
-                    class="app-menu-icon toolbar-menu-icon animate-spin motion-reduce:animate-none"
-                />
-                <PrintCurrentPageIcon
-                    v-else
-                    class="app-menu-icon toolbar-menu-icon"
-                />
+                <PrintCurrentPageIcon class="app-menu-icon toolbar-menu-icon" />
             </template>
 
             <template #facing-first-single-leading>
@@ -156,7 +148,6 @@ interface IProps {
     isHistoryBusy: boolean;
     isExportingDocx: boolean;
     isPreparingPrint: boolean;
-    isPreparingCurrentPagePrint?: boolean;
     isDjvuMode: boolean;
     documentBusy?: boolean;
 }
@@ -176,7 +167,6 @@ const {
     isDjvuMode,
     isExportingDocx,
     isHistoryBusy,
-    isPreparingCurrentPagePrint,
     isPreparingPrint,
     open,
 } = defineProps<IProps>();
@@ -610,16 +600,10 @@ function buildFileItems(): TToolbarAppMenuItem[] {
             disabled: writeBlocked || !canSaveAs,
             shortcut: shortcutLabels.value.saveAs,
         }),
-        createMenuEventItem(
-            'onMenuPrint',
-            t('menu.print'),
-            isPreparingPrint && !isPreparingCurrentPagePrint ? 'i-ph-circle-notch' : getReaderCommandMenuIcon('print'),
-            {
-                disabled: isPrintCommandDisabled.value,
-                loading: isPreparingPrint && !isPreparingCurrentPagePrint,
-                shortcut: shortcutLabels.value.print,
-            },
-        ),
+        createMenuEventItem('onMenuPrint', t('menu.print'), getReaderCommandMenuIcon('print'), {
+            disabled: isPrintCommandDisabled.value,
+            shortcut: shortcutLabels.value.print,
+        }),
         createMenuEventItem('onMenuPrintCurrentPage', t('menu.printCurrentPage'), undefined, {
             disabled: isPrintCommandDisabled.value,
             slot: 'print-current-page',

@@ -19,6 +19,8 @@ const useOcrMock = vi.hoisted(() => vi.fn());
 const copyClipboardTextMock = vi.hoisted(() => vi.fn());
 const getDebugLogsMock = vi.hoisted(() => vi.fn());
 const browserLoggerWarnMock = vi.hoisted(() => vi.fn());
+const toastAddMock = vi.hoisted(() => vi.fn());
+vi.stubGlobal('useToast', () => ({add: toastAddMock}));
 const timeoutStartMock = vi.hoisted(() => vi.fn());
 const timeoutStopMock = vi.hoisted(() => vi.fn());
 const translateMock = vi.hoisted(() => (key: string, params?: Record<string, unknown>) => {
@@ -305,7 +307,6 @@ describe('useOcrPopupPresenter', () => {
             });
             await nextTick();
             expect(settled).toBe(false);
-            expect(harness.presenter.showSuccessState.value).toBe(false);
             expect(harness.presenter.viewState.value).toBe('applying');
             await harness.completeApply();
             const result = await resultPromise;
@@ -335,7 +336,6 @@ describe('useOcrPopupPresenter', () => {
                     selectedLanguages: ['rus', 'eng', 'ell', 'heb'],
                 },
             });
-            expect(harness.presenter.showSuccessState.value).toBe(true);
             expect(harness.presenter.viewState.value).toBe('results');
         } finally {
             stopHarness(harness.scope);
@@ -903,8 +903,7 @@ describe('useOcrPopupPresenter', () => {
             expect(harness.documentPresenter.isActive.value).toBe(false);
             harness.isOpen.value = true;
             await nextTick();
-            expect(harness.presenter.viewState.value).toBe('results');
-            expect(harness.presenter.showSuccessState.value).toBe(true);
+            expect(harness.presenter.viewState.value).toBe('configure');
             expect(harness.ocr.results.value.searchablePdfResult?.requestId).toBe('req-applying');
         } finally {
             stopHarness(harness.scope);
@@ -938,7 +937,6 @@ describe('useOcrPopupPresenter', () => {
             await harness.completeApply();
             expect(harness.documentPresenter.isActive.value).toBe(false);
             expect(harness.presenter.viewState.value).toBe('results');
-            expect(harness.presenter.showSuccessState.value).toBe(true);
         } finally {
             stopHarness(harness.scope);
         }
@@ -961,10 +959,9 @@ describe('useOcrPopupPresenter', () => {
             harness.isOpen.value = true;
             await nextTick();
             harness.presenter.handleRunOcr();
+            // An admitted UI Start immediately hides the dialog into the chip.
+            expect(harness.isOpen.value).toBe(false);
             harness.ocr.progress.value = {...harness.ocr.progress.value, processedCount: 5};
-
-            // Esc while recognizing hides the dialog and keeps the run.
-            harness.isOpen.value = false;
             await nextTick();
             expect(harness.ocr.cancelOcr).not.toHaveBeenCalled();
             expect(harness.ocr.clearRunSettingsHistory).not.toHaveBeenCalled();
@@ -975,6 +972,7 @@ describe('useOcrPopupPresenter', () => {
                 label: 'ocr.button',
                 detail: 'activity.count:{"completed":5,"total":12}',
                 surface: 'chip',
+                immediate: true,
             });
 
             // Details reopens this view's dialog at the live progress.
@@ -991,17 +989,125 @@ describe('useOcrPopupPresenter', () => {
             expect(activity()).toMatchObject({detail: 'ocr.progressStage.applying', percent: null, open: expect.any(Function)});
             expect(activity()).not.toHaveProperty('cancel');
 
+            // Clean hidden completion keeps Agent hasResults intact while reopening Aa goes to Configure.
             await harness.completeApply();
             expect(activity()).toBeNull();
+            expect(harness.documentPresenter.getAgentOcrSnapshot().hasResults).toBe(true);
             harness.isOpen.value = true;
             await nextTick();
-            expect(harness.presenter.viewState.value).toBe('results');
+            expect(harness.presenter.viewState.value).toBe('configure');
 
-            // Closing the finished run's dialog dismisses it, as before.
+            // Closing the dialog clears completed results as before.
             harness.isOpen.value = false;
             await nextTick();
             expect(harness.ocr.clearResults).toHaveBeenCalled();
             expect(harness.presenter.viewState.value).toBe('configure');
+        } finally {
+            stopHarness(harness.scope);
+        }
+    });
+
+    it('surfaces hidden OCR failures and partial warnings via a dismissible settled row, without firing on offline language-load errors', async () => {
+        toastAddMock.mockReset();
+        const harness = createPresenterHarness();
+        const activity = () => describeOcrActivity(harness.documentPresenter, cast<TTranslateFn>(translateMock));
+
+        try {
+            // Opening offline sets error.value without running OCR: must never produce a settled warning chip.
+            harness.ocr.loadLanguages.mockImplementationOnce(async () => {
+                harness.ocr.error.value = 'errors.ocr.loadLanguages';
+            });
+            harness.isOpen.value = true;
+            await nextTick();
+            await nextTick();
+            harness.isOpen.value = false;
+            await nextTick();
+            expect(activity()).toBeNull();
+
+            // Inline validation failure leaves the dialog open (progress.isRunning stays false).
+            harness.ocr.error.value = null;
+            harness.ocr.runOcr.mockImplementationOnce(async () => {
+                harness.ocr.error.value = 'errors.ocr.noValidPages';
+            });
+            harness.isOpen.value = true;
+            await nextTick();
+            harness.presenter.handleRunOcr();
+            expect(harness.isOpen.value).toBe(true);
+            expect(activity()).toBeNull();
+
+            // Admitted run that ends with a blank-scan diagnostic while hidden shows a settled warning row synchronously
+            // before runOcr's trailing loadLanguages() resolves (preventing background host eviction).
+            const failedRun = Promise.withResolvers<undefined>();
+            const trailingReload = Promise.withResolvers<undefined>();
+            harness.ocr.runOcr.mockImplementationOnce(async () => {
+                harness.ocr.error.value = null;
+                harness.ocr.progress.value = {...harness.ocr.progress.value, isRunning: true, phase: 'processing', totalPages: 1};
+                await failedRun.promise;
+                harness.ocr.error.value = 'Page 1: no text was recognized; the page was left unchanged.';
+                harness.ocr.lastRunReport.value = {
+                    requestId: requireRequestId('req-blank'),
+                    success: false,
+                    outcome: null,
+                    errorCode: null,
+                    processedCount: 1,
+                    totalPages: 1,
+                    errors: [],
+                    diagnostics: [],
+                    omittedCount: 0,
+                };
+                harness.ocr.progress.value = {...harness.ocr.progress.value, isRunning: false};
+                await trailingReload.promise;
+            });
+            harness.presenter.handleRunOcr();
+            expect(harness.isOpen.value).toBe(false);
+            failedRun.resolve(undefined);
+            await nextTick();
+            expect(activity()).toMatchObject({
+                id: 'ocr',
+                settled: 'warning',
+                detail: 'Page 1: no text was recognized; the page was left unchanged.',
+            });
+            trailingReload.resolve(undefined);
+            expect(toastAddMock).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    color: 'warning',
+                    description: 'Page 1: no text was recognized; the page was left unchanged.',
+                }),
+            );
+
+            // An admitted Agent rerun clears a leftover unread UI warning so it cannot resurface afterward.
+            harness.ocr.runOcr.mockImplementationOnce(async () => {
+                harness.ocr.error.value = null;
+                harness.ocr.progress.value = {...harness.ocr.progress.value, isRunning: true, phase: 'processing', totalPages: 1};
+                setSearchableResult(harness.ocr, 'req-agent-clean', '/tmp/agent-clean.pdf');
+                harness.ocr.progress.value = {...harness.ocr.progress.value, isRunning: false};
+            });
+            const agentPromise = harness.documentPresenter.runOcrForAgent({pageRange: 'current'});
+            await vi.waitFor(() => {
+                expect(harness.events.onOcrComplete).toHaveBeenCalled();
+            });
+            await harness.completeApply();
+            expect((await agentPromise).ok).toBe(true);
+            expect(activity()).toBeNull();
+
+            // Dismissing a settled warning clears both the row and the stored error.
+            const secondFailedRun = Promise.withResolvers<undefined>();
+            harness.ocr.runOcr.mockImplementationOnce(async () => {
+                harness.ocr.error.value = null;
+                harness.ocr.results.value = {...harness.ocr.results.value, searchablePdfResult: null};
+                harness.ocr.progress.value = {...harness.ocr.progress.value, isRunning: true, phase: 'processing', totalPages: 1};
+                await secondFailedRun.promise;
+                harness.ocr.error.value = 'Page 1: no text was recognized; the page was left unchanged.';
+                harness.ocr.progress.value = {...harness.ocr.progress.value, isRunning: false};
+            });
+            harness.presenter.handleRunOcr();
+            secondFailedRun.resolve(undefined);
+            await nextTick();
+            expect(activity()).toMatchObject({id: 'ocr', settled: 'warning'});
+            activity()!.dismiss!();
+            await nextTick();
+            expect(activity()).toBeNull();
+            expect(harness.ocr.error.value).toBeNull();
         } finally {
             stopHarness(harness.scope);
         }

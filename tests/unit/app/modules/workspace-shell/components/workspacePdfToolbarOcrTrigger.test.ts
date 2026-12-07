@@ -78,14 +78,14 @@ function mountToolbar(ocrActive: Ref<boolean>) {
 }
 
 describe('reader toolbar OCR trigger', () => {
-    it('marks a hidden OCR run with a running dot and reopens its dialog', async () => {
+    it('keeps the OCR trigger enabled during a hidden run without rendering a duplicate pulsing dot', async () => {
         const ocrActive = ref(false);
         const {host, onOpen} = mountToolbar(ocrActive);
         expect(host.querySelector('.ocr-running-dot')).toBeNull();
 
         ocrActive.value = true;
         await nextTick();
-        expect(host.querySelector('.ocr-running-dot')).not.toBeNull();
+        expect(host.querySelector('.ocr-running-dot')).toBeNull();
         const trigger = host.querySelector('button')!;
         expect(trigger.disabled).toBe(false);
         trigger.click();

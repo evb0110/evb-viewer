@@ -504,4 +504,19 @@ describe('live Optimize draft', () => {
         expect(state.optimizeDraft.value).toBeNull();
         expect(state.optimizeNotice.value?.kind).toBe('documentChanged');
     });
+
+    it('preserves a candidate that settles concurrently with an explicit Hide click', async () => {
+        const {service} = createSaveService();
+        service.prepareOptimizedPdfCandidate.mockResolvedValueOnce({status: 'ready', session: readySession('race-candidate')});
+        const {state} = mountDialogState(service);
+        state.openOptimizeDialog();
+        await flush();
+        await state.handleOptimizeDialogSubmit({preset: 'highQuality'});
+        expect(state.optimizeCandidate.value?.candidate.candidateId).toBe('race-candidate');
+
+        state.handleHideOptimizeDialog();
+        expect(state.optimizeDialogOpen.value).toBe(false);
+        expect(state.optimizeCandidate.value?.candidate.candidateId).toBe('race-candidate');
+        expect(service.discardOptimizedPdfCandidate).not.toHaveBeenCalled();
+    });
 });

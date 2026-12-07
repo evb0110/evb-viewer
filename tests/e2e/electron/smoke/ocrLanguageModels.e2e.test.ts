@@ -131,13 +131,14 @@ async function recognizeScan(scanPath: string, ppi: number, languageCode: string
     // Select only the target language (deselecting default English or any prior selection) so this test measures one model.
     await chooseSingleLanguage(page, languageCode);
     await clickButton(page, '[role="dialog"]', 'Start OCR');
+    await page.waitForSelector('[role="dialog"]', {hidden: true});
     await waitForFunctionInPage(
         page,
-        () => document.querySelector('[role="dialog"]')?.textContent?.includes('OCR complete - PDF is now searchable') === true,
+        () =>
+            document.querySelector('.document-activity-row[data-activity-kind="ocr"]') === null &&
+            document.body.innerText.includes('OCR complete - PDF is now searchable'),
         {timeout: 180_000},
     );
-    await clickButton(page, '[role="dialog"]', 'Close');
-    await page.waitForSelector('[role="dialog"]', {hidden: true});
     await waitForFunctionInPage(
         page,
         (selector: string, length: number) => (document.querySelector(selector)?.textContent?.length ?? 0) > length,

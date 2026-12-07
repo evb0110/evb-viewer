@@ -67,28 +67,34 @@ describe('browser OCR progress', () => {
             await dialog.getByText('English', {exact: true}).click({timeout: 15_000});
             const ocrStartedAt = Date.now();
             await dialog.getByRole('button', {name: /^(Download and start OCR|Start OCR)$/u}).click();
+            await dialog.waitFor({state: 'hidden'});
             const completionText = 'OCR complete - PDF is now searchable';
-            let terminalText: string;
+            let terminalText = '';
             try {
-                await dialog.getByText(completionText, {exact: true}).or(dialog.getByRole('alert')).first().waitFor({timeout: 90_000});
+                await page.waitForFunction(
+                    (expected: string) => {
+                        const ocrChip = document.querySelector('.document-activity-row[data-activity-kind="ocr"]');
+                        const settledWarning = ocrChip?.querySelector('.document-activity-outcome-warning');
+                        if (settledWarning) {
+                            return true;
+                        }
+                        return ocrChip === null && document.body.innerText.includes(expected);
+                    },
+                    completionText,
+                    {timeout: 90_000},
+                );
             } finally {
-                terminalText = await dialog.innerText();
+                terminalText = await page.locator('body').innerText();
                 console.log(
                     'Hebrew OCR terminal',
                     JSON.stringify({
                         elapsedMs: Date.now() - ocrStartedAt,
-                        dialog: terminalText,
+                        hasCompletion: terminalText.includes(completionText),
                     }),
                 );
             }
             expect(terminalText).toContain(completionText);
-            await dialog
-                .getByRole('button', {
-                    name: 'Close',
-                    exact: true,
-                })
-                .last()
-                .click();
+            expect(await page.locator('.document-activity-row[data-activity-kind="ocr"]').count()).toBe(0);
             const download = page.waitForEvent('download');
             await page
                 .getByRole('button', {

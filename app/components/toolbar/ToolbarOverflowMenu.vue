@@ -24,15 +24,7 @@
                 />
 
                 <template #print-current-page-leading>
-                    <UIcon
-                        v-if="isPreparingCurrentPagePrint"
-                        name="i-ph-circle-notch"
-                        class="overflow-menu-icon toolbar-menu-icon animate-spin motion-reduce:animate-none"
-                    />
-                    <PrintCurrentPageIcon
-                        v-else
-                        class="overflow-menu-icon toolbar-menu-icon"
-                    />
+                    <PrintCurrentPageIcon class="overflow-menu-icon toolbar-menu-icon" />
                 </template>
 
                 <template #facing-first-single-leading>
@@ -52,11 +44,6 @@
                 <template #scan-cleanup-leading>
                     <span class="overflow-menu-icon overflow-menu-scan-cleanup-icon">
                         <ScanCleanupScissorsIcon class="size-[var(--app-toolbar-icon-size)]" />
-                        <span
-                            v-if="scanCleanupRunning"
-                            class="overflow-menu-running-dot"
-                            aria-hidden="true"
-                        />
                     </span>
                 </template>
 
@@ -180,7 +167,6 @@ interface IProps {
     canToggleContinuousScroll?: boolean;
     canUseViewModes?: boolean;
     isPreparingPrint?: boolean;
-    isPreparingCurrentPagePrint?: boolean;
     isAnySaving?: boolean;
     isHistoryBusy?: boolean;
     isSaving?: boolean;
@@ -226,7 +212,6 @@ const {
     isFitWidthActive,
     isFullscreen: isFullscreenProp,
     isPlacingPageNote,
-    isPreparingCurrentPagePrint,
     isPreparingPrint,
     isAnySaving = false,
     isHistoryBusy = false,
@@ -776,31 +761,6 @@ function shouldShowRelocatedCommand(command: TReaderCommandId) {
 
 .overflow-menu-scan-cleanup-icon {
     position: relative;
-}
-
-.overflow-menu-running-dot {
-    position: absolute;
-    inset-inline-end: calc(-1 * var(--app-space-xs));
-    inset-block-end: calc(-1 * var(--app-space-xs));
-    width: var(--app-space-3xl);
-    height: var(--app-space-3xl);
-    border: 1px solid var(--ui-bg);
-    border-radius: var(--app-radius-full);
-    background: var(--ui-primary);
-    animation: overflow-menu-running-pulse 1.4s ease-in-out infinite;
-}
-
-@media (prefers-reduced-motion: reduce) {
-    .overflow-menu-running-dot {
-        animation: none;
-    }
-}
-
-@keyframes overflow-menu-running-pulse {
-    50% {
-        opacity: 0.45;
-        transform: scale(0.8);
-    }
 }
 
 .overflow-menu-check {

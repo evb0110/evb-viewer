@@ -17,7 +17,6 @@
         :is-exporting-docx="snapshot.isExportingDocx"
         :is-opening-document="isOpeningDocument"
         :is-preparing-print="snapshot.isPreparingPrint"
-        :is-preparing-current-page-print="snapshot.isPreparingCurrentPagePrint"
         :is-fit-width-active="snapshot.isFitWidthActive"
         :is-fit-height-active="snapshot.isFitHeightActive"
         :show-sidebar="snapshot.showSidebar"
@@ -58,38 +57,24 @@
         <!-- Every slot is passed unconditionally: a conditional slot makes PdfToolbar
              re-render slotted components on each of its own updates. -->
         <template #scan-cleanup>
-            <span class="scan-cleanup-trigger-wrap running-trigger-wrap">
-                <ToolbarButton
-                    :tooltip="scanCleanupTrigger.label"
-                    :active="scanCleanupTrigger.running"
-                    :disabled="snapshot.scanCleanupDisabled"
-                    @click="emit('open-scan-cleanup')"
-                >
-                    <ScanCleanupScissorsIcon class="size-full" />
-                </ToolbarButton>
-                <span
-                    v-if="scanCleanupTrigger.running"
-                    class="scan-cleanup-running-dot running-dot"
-                    aria-hidden="true"
-                />
-            </span>
+            <ToolbarButton
+                :tooltip="scanCleanupTrigger.label"
+                :active="scanCleanupTrigger.running"
+                :disabled="snapshot.scanCleanupDisabled"
+                @click="emit('open-scan-cleanup')"
+            >
+                <ScanCleanupScissorsIcon class="size-full" />
+            </ToolbarButton>
         </template>
         <template #ocr>
             <!-- A hidden run stays reachable: the trigger reopens its dialog at the live progress. -->
-            <span class="running-trigger-wrap">
-                <ToolbarButton
-                    :icon="getReaderCommandToolbarIcon('ocr')"
-                    :active="ocrPopupOpen"
-                    :tooltip="t('ocr.button')"
-                    :disabled="snapshot.ocrTriggerDisabled"
-                    @click="emit('update:ocrPopupOpen', true)"
-                />
-                <span
-                    v-if="ocr?.isActive.value"
-                    class="ocr-running-dot running-dot"
-                    aria-hidden="true"
-                />
-            </span>
+            <ToolbarButton
+                :icon="getReaderCommandToolbarIcon('ocr')"
+                :active="ocrPopupOpen"
+                :tooltip="t('ocr.button')"
+                :disabled="snapshot.ocrTriggerDisabled"
+                @click="emit('update:ocrPopupOpen', true)"
+            />
         </template>
         <template #zoom-dropdown>
             <PdfZoomDropdown
@@ -135,7 +120,6 @@
                 :disabled="snapshot.ocrActionDisabled"
                 @update:open="emit('update:ocrPopupOpen', $event)"
                 @export-docx="emit('ocr-export-docx', $event)"
-                @cancel-docx-export="emit('ocr-cancel-docx-export')"
             />
         </template>
     </PdfToolbar>
@@ -240,7 +224,6 @@ const emit = defineEmits<{
     'print-current-page': [];
     'export-docx': [];
     'ocr-export-docx': [selectedLanguages: string[]];
-    'ocr-cancel-docx-export': [];
     undo: [];
     redo: [];
     'navigate-back': [];
@@ -301,36 +284,3 @@ const {currentPage, navigationPage, handleGoToPage} = useWorkspaceToolbarPageMod
     goToPage: (page) => emit('go-to-page', page),
 });
 </script>
-
-<style scoped>
-.running-trigger-wrap {
-    position: relative;
-    display: inline-flex;
-}
-
-.running-dot {
-    position: absolute;
-    inset-inline-end: var(--app-space-xs);
-    inset-block-end: var(--app-space-xs);
-    width: var(--app-space-3xl);
-    height: var(--app-space-3xl);
-    border: 1px solid var(--ui-bg);
-    border-radius: var(--app-radius-full);
-    background: var(--ui-primary);
-    animation: running-dot-pulse 1.4s ease-in-out infinite;
-    pointer-events: none;
-}
-
-@media (prefers-reduced-motion: reduce) {
-    .running-dot {
-        animation: none;
-    }
-}
-
-@keyframes running-dot-pulse {
-    50% {
-        opacity: 0.45;
-        transform: scale(0.8);
-    }
-}
-</style>

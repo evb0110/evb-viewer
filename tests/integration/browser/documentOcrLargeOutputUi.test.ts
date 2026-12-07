@@ -52,30 +52,38 @@ describe('browser OCR output admission', () => {
                 if (repeat) {
                     await dialog.getByText('Recognize scanned text again', {exact: true}).click();
                 }
+                const priorCompleteToasts = await page.evaluate(
+                    () =>
+                        Array.from(document.querySelectorAll('[role="status"], [data-slot="title"]')).filter((node) =>
+                            node.textContent?.includes('OCR complete - PDF is now searchable'),
+                        ).length,
+                );
                 await dialog.getByRole('button', {name: /^(Download and start OCR|Start OCR)$/u}).click();
+                await dialog.waitFor({state: 'hidden'});
                 await page.waitForFunction(
-                    () => {
-                        const dialog = document.querySelector('[role="dialog"]');
-                        return (
-                            dialog?.querySelector('[role="alert"]') || dialog?.textContent?.includes('OCR complete - PDF is now searchable')
+                    (minToasts: number) => {
+                        const ocrChip = document.querySelector('.document-activity-row[data-activity-kind="ocr"]');
+                        if (ocrChip?.querySelector('.document-activity-outcome-warning')) {
+                            return true;
+                        }
+                        if (ocrChip !== null) {
+                            return false;
+                        }
+                        const toasts = Array.from(document.querySelectorAll('[role="status"], [data-slot="title"]')).filter((node) =>
+                            node.textContent?.includes('OCR complete - PDF is now searchable'),
                         );
+                        return toasts.length > minToasts || document.body.innerText.includes('OCR complete - PDF is now searchable');
                     },
-                    undefined,
+                    priorCompleteToasts,
                     {timeout: 90_000},
                 );
-                const terminal = await dialog.innerText();
+                const terminal = await page.locator('body').innerText();
                 if (evidence) {
                     await page.screenshot({path: join(evidence, repeat ? 'repeat.png' : 'first.png')});
                     await writeFile(join(evidence, repeat ? 'repeat.txt' : 'first.txt'), terminal);
                 }
                 expect(terminal).toContain('OCR complete - PDF is now searchable');
-                await dialog
-                    .getByRole('button', {
-                        name: 'Close',
-                        exact: true,
-                    })
-                    .last()
-                    .click();
+                expect(await page.locator('.document-activity-row[data-activity-kind="ocr"]').count()).toBe(0);
                 await expect.poll(async () => (await page.locator('.textLayer').allTextContents()).join(' ')).toContain('lantern');
             }
             const download = page.waitForEvent('download');

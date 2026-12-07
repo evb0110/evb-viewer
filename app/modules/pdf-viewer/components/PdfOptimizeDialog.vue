@@ -443,9 +443,8 @@
                     @click="handleSaveCopy"
                 />
             </template>
-            <template v-else>
+            <template v-else-if="isRunning">
                 <UButton
-                    v-if="isRunning"
                     color="neutral"
                     variant="outline"
                     :label="isCancelling ? t('optimizePdf.cancelling') : t('common.cancel')"
@@ -454,7 +453,15 @@
                     @click="emit('cancel')"
                 />
                 <UButton
-                    v-else
+                    color="neutral"
+                    variant="outline"
+                    :label="t('common.hide')"
+                    data-testid="optimize-pdf-hide"
+                    @click="emit('hide')"
+                />
+            </template>
+            <template v-else>
+                <UButton
                     color="neutral"
                     variant="outline"
                     :label="t('common.close')"
@@ -464,14 +471,14 @@
                 <UButton
                     color="primary"
                     class="justify-center"
-                    :disabled="isRunning || isIneligible || inspection.status === 'loading'"
+                    :disabled="isIneligible || inspection.status === 'loading'"
                     data-testid="optimize-pdf-submit"
                     @click="handleSubmit"
                 >
                     <span class="inline-flex items-center justify-center gap-2">
                         <UIcon
-                            :name="isRunning ? 'i-ph-circle-notch' : 'i-ph-gauge'"
-                            :class="['size-4 shrink-0', {'animate-spin motion-reduce:animate-none': isRunning}]"
+                            name="i-ph-gauge"
+                            class="size-4 shrink-0"
                             aria-hidden="true"
                         />
                         <span>{{ t('optimizePdf.optimizeAction') }}</span>
@@ -583,6 +590,7 @@ const emit = defineEmits<{
     draftOptions: [options: TPdfOptimizeDraftOptions | null];
     submit: [payload: IPdfOptimizeOptions];
     cancel: [];
+    hide: [];
     adjust: [];
     saveCopy: [];
 }>();

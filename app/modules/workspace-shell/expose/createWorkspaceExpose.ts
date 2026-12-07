@@ -114,7 +114,6 @@ export function createWorkspaceExpose(
             hasOpeningPageShell: openSurface.snapshot.value.openingPageFrame !== null,
             hasOpenError: hasOpenError(),
             isPreparingPrint: print.isPreparingPrint.value,
-            isPreparingCurrentPagePrint: print.isPreparingCurrentPagePrint.value,
             canRepairSave: owners.canRepairSave.value,
             canOptimizePdf: owners.canOptimizePdf.value,
             canNavigateBack: !document.isMoving.value && viewContext.navigationHistory.canNavigateBack.value,

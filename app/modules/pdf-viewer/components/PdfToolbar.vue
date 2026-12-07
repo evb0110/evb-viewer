@@ -61,7 +61,6 @@
                         :tooltip="t('toolbar.print')"
                         :shortcut="shortcutLabels.print"
                         :disabled="isPrintCommandDisabled"
-                        :loading="isPreparingPrint && !isPreparingCurrentPagePrint"
                         @click="handleToolbarCommand('print')"
                     />
                 </div>
@@ -71,7 +70,6 @@
                         icon="ph:printer"
                         :tooltip="t('toolbar.printCurrentPage')"
                         :disabled="isPrintCommandDisabled"
-                        :loading="isPreparingCurrentPagePrint"
                         @click="handleToolbarCommand('print-current-page')"
                     >
                         <PrintCurrentPageIcon class="size-full" />
@@ -401,7 +399,6 @@ const {
     isExportingDocx: boolean;
     isOpeningDocument?: boolean;
     isPreparingPrint?: boolean;
-    isPreparingCurrentPagePrint?: boolean;
     isFitWidthActive: boolean;
     isFitHeightActive: boolean;
     showSidebar: boolean;

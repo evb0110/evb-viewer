@@ -320,7 +320,14 @@ async function runTrial({isolated, mv3}: (typeof modes)[number], run: 'unused' |
                     await ocr.getByText('Hebrew', {exact: true}).click();
                     await ocr.getByText('English', {exact: true}).click();
                     await ocr.getByRole('button', {name: /^(Download and start OCR|Start OCR)$/u}).click();
-                    await expect.poll(() => ocr.innerText(), {timeout: 30_000}).toContain('OCR complete - PDF is now searchable');
+                    await ocr.waitFor({state: 'hidden'});
+                    await page.waitForFunction(
+                        () =>
+                            document.querySelector('.document-activity-row[data-activity-kind="ocr"]') === null &&
+                            document.body.innerText.includes('OCR complete - PDF is now searchable'),
+                        undefined,
+                        {timeout: 30_000},
+                    );
                     expect(
                         trace
                             .requests()
@@ -338,7 +345,6 @@ async function runTrial({isolated, mv3}: (typeof modes)[number], run: 'unused' |
                                 .filter(({url}) => url.endsWith(tesseractPath))
                                 .map(({target}) => target),
                         ).toEqual([expect.stringContaining(compileWorker)]);
-                        await ocr.getByRole('button', {name: 'Close', exact: true}).last().click();
                         const search = page.getByRole('tab', {name: 'Search', exact: true});
                         if (!(await search.isVisible())) {
                             await page.getByRole('button', {name: 'Toggle Sidebar', exact: true}).click();

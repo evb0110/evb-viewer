@@ -67,6 +67,7 @@ export async function readPdfDocumentHasAcroFormFields(pdfDocument: IPdfDocument
 
 interface IOcrCompletePayload extends IOcrSearchablePdfResult {
     sourceWorkingCopyPath: TDocumentRef;
+    hasWarnings?: boolean;
 }
 
 interface IWorkspaceDocumentLifecycleEffectsOptions extends Omit<
@@ -388,10 +389,17 @@ export const useWorkspaceDocumentLifecycleEffects = (options: IWorkspaceDocument
         if (result.outcome?.status === 'failed') {
             BrowserLogger.warn('ocr', 'OCR result was applied but the view failed to load it', {error: result.outcome.error});
         } else {
-            toast.add({
-                color: 'success',
-                title: t('ocr.complete'),
-            });
+            toast.add(
+                payload.hasWarnings
+                    ? {
+                          color: 'warning',
+                          title: t('ocr.partialComplete'),
+                      }
+                    : {
+                          color: 'success',
+                          title: t('ocr.complete'),
+                      },
+            );
         }
         return true;
     }
