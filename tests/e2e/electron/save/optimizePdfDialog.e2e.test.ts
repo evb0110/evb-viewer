@@ -310,17 +310,27 @@ describe('Optimize PDF stages a smaller copy and saves it from Save Copy…', ()
                 return {left: Math.round(rect.left), right: Math.round(rect.right)};
             });
         const tabIsBusy = () => page.evaluate(() => Boolean(document.querySelector('.tab.is-active.is-busy')));
+        const activeTabSpinnerContent = () =>
+            page.evaluate(() => {
+                const closeButton = document.querySelector('.tab.is-active .tab-close');
+                return closeButton ? getComputedStyle(closeButton, '::before').content : null;
+            });
 
         await openOptimizeDialog(page);
         const edges = await dialogEdges();
         await choosePresetAsUser(page, 'Compact');
         await clickDialogButtonAsUser(page, 'optimize-pdf-submit', 'Optimize in Optimize PDF');
         await page.waitForSelector(inDialog('optimize-pdf-progress'), {visible: true});
+        // While the dialog is open, it owns the progress indicator: no duplicate chip row and no spinning submit button.
+        expect(await page.$(row)).toBeNull();
+        expect(await page.$(inDialog('optimize-pdf-submit'))).toBeNull();
+        expect(await activeTabSpinnerContent()).toBe('none');
 
-        await page.keyboard.press('Escape');
+        await clickDialogButtonAsUser(page, 'optimize-pdf-hide', 'Hide in Optimize PDF');
         await page.waitForSelector(inDialog('optimize-pdf-dialog'), {hidden: true});
         await page.waitForSelector(`${row} .document-activity-cancel`, {visible: true, timeout: TIMEOUT_MS});
         expect(await tabIsBusy()).toBe(true);
+        expect(await activeTabSpinnerContent(), 'active tab shows no duplicate spinner while its pane chip is visible').toBe('none');
 
         await clickFoundAsUser(
             page,

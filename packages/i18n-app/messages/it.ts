@@ -1219,6 +1219,8 @@ export default {
         retry: 'Riprova',
         cancel: 'Annulla',
         close: 'Chiudi',
+        hide: 'Nascondi',
+        dismiss: 'Ignora',
         back: 'Indietro',
         convert: 'Converti',
         unitDpi: 'DPI',

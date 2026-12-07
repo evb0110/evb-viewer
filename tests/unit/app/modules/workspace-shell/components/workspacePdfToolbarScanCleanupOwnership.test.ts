@@ -115,7 +115,8 @@ describe('reader toolbar scan cleanup ownership', () => {
 
         // Positive control: suppressing every toolbar's progress is not a fix.
         expect(toolbarA.querySelector('button')?.getAttribute('aria-label')).toContain('scanCleanup.runStatus');
-        expect(toolbarA.querySelector('.scan-cleanup-running-dot')).not.toBeNull();
+        expect(toolbarA.querySelector('button')?.getAttribute('aria-pressed')).toBe('true');
+        expect(toolbarA.querySelector('.scan-cleanup-running-dot')).toBeNull();
         expect.soft(buttonB.getAttribute('aria-label')).toBe('scanCleanup.button');
         expect.soft(buttonB.getAttribute('aria-pressed')).toBe('false');
         expect.soft(toolbarB.querySelector('.scan-cleanup-running-dot')).toBeNull();

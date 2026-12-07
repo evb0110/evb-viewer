@@ -1232,6 +1232,8 @@ export default {
         retry: 'Повторить',
         cancel: 'Отмена',
         close: 'Закрыть',
+        hide: 'Скрыть',
+        dismiss: 'Убрать',
         back: 'Назад',
         convert: 'Конвертировать',
         unitDpi: 'DPI',

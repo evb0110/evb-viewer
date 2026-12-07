@@ -126,6 +126,33 @@ async function acceptBookmarkAndPageLabel(page: Page) {
     await expect.poll(async () => (await readToolbarPageIndicator(page)).primaryText, {timeout: 15_000}).toBe(`${ACCEPTED_LABEL_PREFIX}1`);
 }
 
+async function startOcrAndWaitForComplete(page: Page, startLabels: string | string[] = 'Start OCR') {
+    const priorToastCount = await page.evaluate(
+        () =>
+            Array.from(document.querySelectorAll('[role="status"], [data-slot="title"]')).filter((node) =>
+                node.textContent?.includes('OCR complete - PDF is now searchable'),
+            ).length,
+    );
+    await clickVisibleButton(page, '[role="dialog"]', startLabels);
+    await page.waitForSelector('[role="dialog"]', {hidden: true});
+    await waitForFunctionInPage(
+        page,
+        (minToasts: number) => {
+            const chipActive = document.querySelector('.document-activity-row[data-activity-kind="ocr"]') !== null;
+            if (chipActive) {
+                return false;
+            }
+            const toasts = Array.from(document.querySelectorAll('[role="status"], [data-slot="title"]')).filter((node) =>
+                node.textContent?.includes('OCR complete - PDF is now searchable'),
+            );
+            return toasts.length > minToasts || document.body.innerText.includes('OCR complete - PDF is now searchable');
+        },
+        {timeout: OCR_TIMEOUT_MS},
+        priorToastCount,
+    );
+    await waitForViewerInteractive(page, 90_000);
+}
+
 async function completeOcrFromMenu(page: Page) {
     await clickVisibleButton(page, '.editor-global-toolbar-shell', 'More tools');
     const ocrItem = await page.waitForFunction(
@@ -141,15 +168,7 @@ async function completeOcrFromMenu(page: Page) {
     );
     await clickAsUser(page, ocrItem.asElement() as ElementHandle<HTMLElement>);
     await page.waitForSelector('[role="dialog"]', {visible: true});
-    await clickVisibleButton(page, '[role="dialog"]', 'Start OCR');
-    await waitForFunctionInPage(
-        page,
-        () => document.querySelector('[role="dialog"]')?.textContent?.includes('OCR complete - PDF is now searchable') === true,
-        {timeout: OCR_TIMEOUT_MS},
-    );
-    await clickVisibleButton(page, '[role="dialog"]', 'Close');
-    await page.waitForSelector('[role="dialog"]', {hidden: true});
-    await waitForViewerInteractive(page, 90_000);
+    await startOcrAndWaitForComplete(page);
 }
 
 async function waitForTextLayerWord(page: Page) {
@@ -507,15 +526,16 @@ describe('Electron E2E - OCR journey', () => {
         }
 
         await startAllPagesOcr(session.page);
-        await clickVisibleButton(session.page, '[role="dialog"]', 'Cancel OCR');
-        await session.page.waitForFunction(
-            () =>
-                Array.from(document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')).some(
-                    (button) => button.textContent?.trim() === 'Start OCR' && !button.disabled,
-                ),
-            {timeout: 30_000},
-        );
-        await clickVisibleButton(session.page, '[role="dialog"]', 'Close');
+        await session.page.waitForSelector('[role="dialog"]', {hidden: true});
+        await session.page.waitForSelector('.document-activity-row[data-activity-kind="ocr"] .document-activity-cancel', {
+            visible: true,
+            timeout: 30_000,
+        });
+        await clickAsUser(session.page, '.document-activity-row[data-activity-kind="ocr"] .document-activity-cancel');
+        await session.page.waitForSelector('.document-activity-row[data-activity-kind="ocr"]', {
+            hidden: true,
+            timeout: 30_000,
+        });
         expect(await readFile(sourcePath)).toEqual(originalBytes);
 
         await expect
@@ -560,11 +580,14 @@ describe('Electron E2E - OCR journey', () => {
         await session.page.screenshot({path: join(evidence, 'recovered-note.png')});
 
         await startAllPagesOcr(session.page);
-        await session.page.waitForFunction(
-            () => document.querySelector('[role="dialog"]')?.textContent?.includes('OCR complete - PDF is now searchable'),
+        await session.page.waitForSelector('[role="dialog"]', {hidden: true});
+        await waitForFunctionInPage(
+            session.page,
+            () =>
+                document.querySelector('.document-activity-row[data-activity-kind="ocr"]') === null &&
+                document.body.innerText.includes('OCR complete - PDF is now searchable'),
             {timeout: OCR_TIMEOUT_MS},
         );
-        await clickVisibleButton(session.page, '[role="dialog"]', 'Close');
         await waitForViewerInteractive(session.page, 90_000);
         await writeFile(join(evidence, 'after-resumed-ocr.pdf'), await readDocumentBytes(session.page, workingPath));
         await session.page.screenshot({path: join(evidence, 'after-resumed-ocr.png')});
@@ -725,15 +748,7 @@ describe('Electron E2E - OCR journey', () => {
         );
         await clickAsUser(page, item.asElement() as ElementHandle<HTMLElement>);
         await page.waitForSelector('[role="dialog"]', {visible: true});
-        await clickVisibleButton(page, '[role="dialog"]', 'Start OCR');
-        await waitForFunctionInPage(
-            page,
-            () => document.querySelector('[role="dialog"]')?.textContent?.includes('OCR complete - PDF is now searchable') === true,
-            {timeout: OCR_TIMEOUT_MS},
-        );
-        await clickVisibleButton(page, '[role="dialog"]', 'Close');
-        await page.waitForSelector('[role="dialog"]', {hidden: true});
-        await waitForViewerInteractive(page, 90_000);
+        await startOcrAndWaitForComplete(page);
         await saveViaVisibleToolbar(page, 90_000, sourcePath);
         expect(await readIntent()).toEqual(expected);
         const saved = await PDFDocument.load(await readFile(sourcePath));
@@ -932,14 +947,8 @@ describe('Electron E2E - OCR journey', () => {
             ),
         );
         expect(checkedOptions).toEqual(expect.arrayContaining(['All pages (3)', 'Recognize scanned text again']));
-        await clickVisibleButton(page, '[role="dialog"]', 'Start OCR');
-        await waitForFunctionInPage(page, () => document.querySelector('[role="dialog"]')?.textContent?.includes('OCR complete') === true, {
-            timeout: OCR_TIMEOUT_MS,
-        });
         // Preserving a page's own text is the outcome asked for, not a failure.
-        expect(await page.$eval('[role="dialog"]', (dialog) => dialog.textContent ?? '')).toContain('OCR complete - PDF is now searchable');
-        await clickVisibleButton(page, '[role="dialog"]', 'Close');
-        await page.waitForSelector('[role="dialog"]', {hidden: true});
+        await startOcrAndWaitForComplete(page);
         await saveViaVisibleToolbar(page, 90_000);
 
         const savedPages = await extractTextWithPdfjs(sourcePath);
@@ -975,13 +984,7 @@ describe('Electron E2E - OCR journey', () => {
 
         await clickVisibleButton(page, '#editor-global-toolbar-host', 'OCR');
         await page.waitForSelector('[role="dialog"]', {visible: true});
-        await clickVisibleButton(page, '[role="dialog"]', 'Start OCR');
-        await waitForFunctionInPage(page, () => document.querySelector('[role="dialog"]')?.textContent?.includes('OCR complete') === true, {
-            timeout: OCR_TIMEOUT_MS,
-        });
-        expect(await page.$eval('[role="dialog"]', (dialog) => dialog.textContent ?? '')).toContain('OCR complete - PDF is now searchable');
-        await clickVisibleButton(page, '[role="dialog"]', 'Close');
-        await page.waitForSelector('[role="dialog"]', {hidden: true});
+        await startOcrAndWaitForComplete(page);
         await saveViaVisibleToolbar(page, 90_000, sourcePath);
 
         expect((await extractTextWithPdfjs(sourcePath))[1]?.text).toContain('meadow');
@@ -989,12 +992,7 @@ describe('Electron E2E - OCR journey', () => {
         // Repeat OCR ("Recognize scanned text again") must still preserve painted folios and footnotes once.
         await clickVisibleButton(page, '#editor-global-toolbar-host', 'OCR');
         await page.waitForSelector('[role="dialog"]', {visible: true});
-        await clickVisibleButton(page, '[role="dialog"]', 'Start OCR');
-        await waitForFunctionInPage(page, () => document.querySelector('[role="dialog"]')?.textContent?.includes('OCR complete') === true, {
-            timeout: OCR_TIMEOUT_MS,
-        });
-        await clickVisibleButton(page, '[role="dialog"]', 'Close');
-        await page.waitForSelector('[role="dialog"]', {hidden: true});
+        await startOcrAndWaitForComplete(page);
         await saveViaVisibleToolbar(page, 90_000, sourcePath);
 
         expect((await extractTextWithPdfjs(sourcePath))[2]?.text).toContain('lantern');
@@ -1020,12 +1018,19 @@ describe('Electron E2E - OCR journey', () => {
         );
         expect(checkedOptions).toContain('Recognize scanned text again');
         await clickVisibleButton(page, '[role="dialog"]', 'Start OCR');
+        await page.waitForSelector('[role="dialog"]', {hidden: true});
+        // A blank scan settles to a warning activity row; clicking Details opens the exact diagnostic.
+        await page.waitForSelector('.document-activity-row[data-activity-kind="ocr"] .document-activity-outcome-warning', {
+            visible: true,
+            timeout: OCR_TIMEOUT_MS,
+        });
+        await clickAsUser(page, '.document-activity-row[data-activity-kind="ocr"] .document-activity-open');
         const notice = await page.waitForFunction(
             () => {
                 const text = document.querySelector<HTMLElement>('[role="dialog"] .error-text');
                 return text?.checkVisibility() ? text.textContent?.trim() : undefined;
             },
-            {timeout: OCR_TIMEOUT_MS},
+            {timeout: 30_000},
         );
         expect(await notice.jsonValue()).toBe('Page 1: no text was recognized; the page was left unchanged.');
 
@@ -1058,12 +1063,19 @@ describe('Electron E2E - OCR journey', () => {
         );
         await clickAsUser(page, allPagesOption.asElement() as ElementHandle<HTMLElement>);
         await clickVisibleButton(page, '[role="dialog"]', 'Start OCR');
-        await page.waitForSelector('xpath///*[@role="dialog"]//button[normalize-space()="Cancel OCR"]', {visible: true});
+        await page.waitForSelector('[role="dialog"]', {hidden: true});
+        await page.waitForSelector('.document-activity-row[data-activity-kind="ocr"] .document-activity-cancel', {
+            visible: true,
+            timeout: 30_000,
+        });
         await waitForFunctionInPage(
             page,
             () => {
-                const text = document.querySelector('[role="dialog"] .ocr-progress-panel .progress-text')?.textContent?.trim() ?? '';
-                return /^Processing pages: \d+\/4 completed$/u.test(text);
+                const text =
+                    document
+                        .querySelector('.document-activity-row[data-activity-kind="ocr"] .document-activity-detail')
+                        ?.textContent?.trim() ?? '';
+                return /^\d+\/4$/u.test(text);
             },
             {timeout: OCR_TIMEOUT_MS},
         );
@@ -1206,15 +1218,7 @@ describe('Electron E2E - OCR journey', () => {
                 ),
             ).toEqual(['eng', 'heb', 'grc', 'rus']);
 
-            await clickVisibleButton(page, '[role="dialog"]', ['Start OCR', 'Download and start OCR']);
-            await waitForFunctionInPage(
-                page,
-                () => document.querySelector('[role="dialog"]')?.textContent?.includes('OCR complete - PDF is now searchable') === true,
-                {timeout: OCR_TIMEOUT_MS},
-            );
-            await clickVisibleButton(page, '[role="dialog"]', 'Close');
-            await page.waitForSelector('[role="dialog"]', {hidden: true});
-            await waitForViewerInteractive(page, 90_000);
+            await startOcrAndWaitForComplete(page, ['Start OCR', 'Download and start OCR']);
 
             // Verify rendered .text-layer contains recognized words across all 4 scripts.
             await waitForFunctionInPage(

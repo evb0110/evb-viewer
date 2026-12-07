@@ -63,7 +63,6 @@
                     :is-history-busy="shellToolbarSnapshot.isHistoryBusy"
                     :is-exporting-docx="shellToolbarSnapshot.isExportingDocx"
                     :is-preparing-print="shellToolbarSnapshot.isPreparingPrint"
-                    :is-preparing-current-page-print="shellToolbarSnapshot.isPreparingCurrentPagePrint"
                     :is-djvu-mode="shellToolbarSnapshot.viewerCapabilities.conversionBanner"
                     :document-busy="shellToolbarDocumentBusy || shellToolbarMutationLocked"
                     @combine-files="openCombinePage"
@@ -142,7 +141,6 @@
                     can-print-current-page
                     :can-convert-to-pdf="shellToolbarSnapshot.viewerCapabilities.conversionDialog"
                     :is-preparing-print="shellToolbarSnapshot.isPreparingPrint"
-                    :is-preparing-current-page-print="shellToolbarSnapshot.isPreparingCurrentPagePrint"
                     :is-any-saving="shellToolbarSnapshot.isAnySaving"
                     :is-history-busy="shellToolbarSnapshot.isHistoryBusy"
                     :is-saving="shellToolbarSnapshot.isSaving"

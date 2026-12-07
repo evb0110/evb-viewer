@@ -56,6 +56,7 @@ vi.mock('@app/utils/platform', () => ({
     requestBrowserToolPanelPrewarm: vi.fn(),
 }));
 
+vi.stubGlobal('useToast', () => ({add: vi.fn()}));
 const {useOcrPopupPresenter} = await import('@app/modules/ocr-panel/runtime/useOcrPopupPresenter');
 const {default: OcrPopup} = await import('@app/modules/ocr-panel/components/OcrPopup.vue');
 
@@ -347,7 +348,7 @@ describe('OcrPopup layout', () => {
         await nextTick();
         expect(dialog.classList.contains('is-configuring')).toBe(false);
         expect(dialog.querySelector('.ocr-dialog-footer')).toBe(footer);
-        expect(footer.querySelector('button')).toBeNull();
+        expect(footer.querySelector('button')?.textContent).toBe('Hide');
 
         applyResult.resolve(true);
         await applyResult.promise;
@@ -393,6 +394,11 @@ describe('OcrPopup layout', () => {
         progress.value.isRunning = true;
         await nextTick();
         expect(dialog.dataset.dismissible).toBe('true');
+        const hideRunning = Array.from(dialog.querySelectorAll('button')).find((button) => button.textContent === 'Hide')!;
+        expect(hideRunning).toBeDefined();
+        hideRunning.click();
+        expect(updateOpen).toHaveBeenCalledWith(false);
+        updateOpen.mockClear();
 
         progress.value.isRunning = false;
         results.value.searchablePdfResult = {

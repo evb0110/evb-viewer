@@ -787,19 +787,20 @@ function runContextCommand(command: TTabContextCommand) {
     display: inline;
 }
 
-/* A running job takes the dirty dot's place, so the mark adds no width. Hover
+/* A running job in a background tab takes the dirty dot's place, so the mark
+   adds no width. Active tabs already show the job in their visible pane. Hover
    still reveals the close icon; the dot returns when the job ends. */
-.tab.is-busy .tab-close {
+.tab.is-busy:not(.is-active) .tab-close {
     opacity: 1;
     color: var(--ui-text-muted);
 }
 
-.tab.is-busy .tab-close :deep(svg),
-.tab.is-busy .tab-close :deep(.iconify) {
+.tab.is-busy:not(.is-active) .tab-close :deep(svg),
+.tab.is-busy:not(.is-active) .tab-close :deep(.iconify) {
     display: none;
 }
 
-.tab.is-busy .tab-close::before {
+.tab.is-busy:not(.is-active) .tab-close::before {
     content: '';
     display: block;
     box-sizing: border-box;
@@ -813,21 +814,21 @@ function runContextCommand(command: TTabContextCommand) {
     animation: tab-busy-spin 0.9s linear infinite;
 }
 
-.tab.is-busy .tab-close:hover:not(:disabled)::before {
+.tab.is-busy:not(.is-active) .tab-close:hover:not(:disabled)::before {
     display: none;
 }
 
-.tab.is-busy .tab-close:hover:not(:disabled) :deep(svg),
-.tab.is-busy .tab-close:hover:not(:disabled) :deep(.iconify) {
+.tab.is-busy:not(.is-active) .tab-close:hover:not(:disabled) :deep(svg),
+.tab.is-busy:not(.is-active) .tab-close:hover:not(:disabled) :deep(.iconify) {
     display: inline;
 }
 
-html.app-low-graphics .tab.is-busy .tab-close::before {
+html.app-low-graphics .tab.is-busy:not(.is-active) .tab-close::before {
     animation: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .tab.is-busy .tab-close::before {
+    .tab.is-busy:not(.is-active) .tab-close::before {
         animation: none;
     }
 }
@@ -851,7 +852,7 @@ html.app-low-graphics .tab.is-busy .tab-close::before {
 }
 
 .tab.is-dirty .tab-close:disabled,
-.tab.is-busy .tab-close:disabled {
+.tab.is-busy:not(.is-active) .tab-close:disabled {
     opacity: 1;
 }
 

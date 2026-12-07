@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import {readFileSync} from 'node:fs';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {createApp, defineComponent, h, nextTick, ref, type App} from 'vue';
 import TabBar from '@app/modules/workspace-shell/components/layout/TabBar.vue';
@@ -87,6 +88,9 @@ describe('the tab bar', () => {
         await nextTick();
         expect(tab('both').classList.contains('is-busy')).toBe(false);
         expect(tab('both').classList.contains('is-dirty')).toBe(true);
+        const tabBarSource = readFileSync('app/modules/workspace-shell/components/layout/TabBar.vue', 'utf8');
+        expect(tabBarSource).toContain('.tab.is-busy:not(.is-active) .tab-close::before');
+        expect(tabBarSource).not.toMatch(/\.tab\.is-busy\s+\.tab-close/u);
     });
 
     it('scrolls the tab that becomes active into view', async () => {

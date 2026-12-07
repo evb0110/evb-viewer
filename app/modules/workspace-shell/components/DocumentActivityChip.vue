@@ -5,6 +5,14 @@
         :aria-label="t('activity.regionLabel')"
         :hidden="rows.length === 0"
     >
+        <span
+            class="sr-only"
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+        >
+            {{ liveAnnouncement }}
+        </span>
         <div
             v-for="activity in rows"
             :key="activity.id"
@@ -50,6 +58,16 @@
                     size="xs"
                     @click="activity.cancel()"
                 />
+                <UButton
+                    v-if="activity.dismiss"
+                    class="document-activity-dismiss"
+                    icon="i-ph-x"
+                    :aria-label="t('common.dismiss')"
+                    variant="ghost"
+                    color="neutral"
+                    size="xs"
+                    @click="activity.dismiss()"
+                />
             </div>
             <span
                 v-if="typeof activity.percent === 'number'"
@@ -70,7 +88,11 @@
 <script setup lang="ts">
 import {clamp} from 'es-toolkit/math';
 import AppSpinner from '@app/components/AppSpinner.vue';
-import {documentViewActivatePaneKey, type IDocumentActivity} from '@app/modules/workspace-shell/documentActivity';
+import {
+    documentViewActivatePaneKey,
+    type IDocumentActivity,
+    type IDocumentActivityView,
+} from '@app/modules/workspace-shell/documentActivity';
 import {useDocumentContext} from '@app/modules/workspace-shell/documentContext';
 import {useDocumentViewContext} from '@app/modules/workspace-shell/documentViewContext';
 
@@ -78,28 +100,67 @@ import {useDocumentViewContext} from '@app/modules/workspace-shell/documentViewC
 const DISPLAY_DELAY_MS = 400;
 const MAX_ROWS = 3;
 
+const {surfaceMode = 'reader'} = defineProps<{
+    surfaceMode?: 'reader' | 'scan-cleanup';
+}>();
+
 const {t} = useTypedI18n();
-const {documentActivity} = useDocumentContext();
+const documentContext = useDocumentContext();
+const {documentActivity} = documentContext;
 // Details activates this pane (for keyboard activation inside an inactive split pane)
-// and then opens the owner's dialog in this pane's view.
-const {view} = useDocumentViewContext();
+// and then opens the owner's dialog or workspace in this pane's view.
+const viewContext = useDocumentViewContext();
+const {view} = viewContext;
 const activatePane = inject(documentViewActivatePaneKey, null);
+
+const activityView: IDocumentActivityView = {
+    openDropdown: (dropdown) => view.openDropdown(dropdown),
+    openScanCleanup: () => {
+        if (documentContext.isMutationLocked?.value || documentContext.isMoving?.value || !documentContext.file?.workingCopyPath?.value) {
+            return;
+        }
+        viewContext.scanCleanup?.openScanCleanup();
+    },
+};
 
 function handleOpenDetails(activity: IDocumentActivity) {
     activatePane?.();
-    activity.open?.(view);
+    activity.open?.(activityView);
+}
+
+function isSuppressedByPresentedSurface(activity: IDocumentActivity) {
+    if (activity.kind === 'scan-cleanup' && surfaceMode === 'scan-cleanup') {
+        return true;
+    }
+    if (activity.kind === 'ocr' && documentContext.ocr?.isDialogPresented?.value === true) {
+        return true;
+    }
+    if (activity.kind === 'optimize' && documentContext.save?.optimizeDialog?.isDialogPresented?.value === true) {
+        return true;
+    }
+    return false;
 }
 
 const chipActivity = computed(() => documentActivity.value.filter((activity) => activity.surface === 'chip'));
 const shownIds = reactive(new Set<string>());
 const pendingTimers = new Map<string, ReturnType<typeof setTimeout>>();
+let initialized = false;
 
 watch(
-    () => chipActivity.value.map((activity) => activity.id),
-    (ids) => {
-        const current = new Set(ids);
-        for (const id of ids) {
-            if (!shownIds.has(id) && !pendingTimers.has(id)) {
+    () => chipActivity.value.map((activity) => `${activity.id}:${activity.immediate ? '1' : '0'}`),
+    () => {
+        const items = chipActivity.value;
+        const current = new Set(items.map((activity) => activity.id));
+        for (const activity of items) {
+            const {id} = activity;
+            if (!initialized || activity.immediate) {
+                const pending = pendingTimers.get(id);
+                if (pending) {
+                    clearTimeout(pending);
+                    pendingTimers.delete(id);
+                }
+                shownIds.add(id);
+            } else if (!shownIds.has(id) && !pendingTimers.has(id)) {
                 pendingTimers.set(
                     id,
                     setTimeout(() => {
@@ -109,6 +170,7 @@ watch(
                 );
             }
         }
+        initialized = true;
         for (const [id, timer] of pendingTimers) {
             if (!current.has(id)) {
                 clearTimeout(timer);
@@ -131,9 +193,34 @@ onBeforeUnmount(() => {
     pendingTimers.clear();
 });
 
-const shownActivity = computed(() => chipActivity.value.filter((activity) => shownIds.has(activity.id)));
+const shownActivity = computed(() =>
+    chipActivity.value.filter((activity) => shownIds.has(activity.id) && !isSuppressedByPresentedSurface(activity)),
+);
 const rows = computed(() => shownActivity.value.slice(0, MAX_ROWS));
 const overflowCount = computed(() => Math.max(0, shownActivity.value.length - MAX_ROWS));
+const liveAnnouncement = ref('');
+const announcedStates = new Map<string, string>();
+
+watch(
+    () =>
+        rows.value.map((activity) => ({id: activity.id, label: activity.label, detail: activity.detail, settled: activity.settled ?? ''})),
+    (nextRows) => {
+        const currentIds = new Set(nextRows.map((row) => row.id));
+        for (const id of [...announcedStates.keys()]) {
+            if (!currentIds.has(id)) {
+                announcedStates.delete(id);
+            }
+        }
+        for (const row of nextRows) {
+            const stateKey = row.settled ? `settled:${row.settled}:${row.detail ?? ''}` : 'running';
+            if (announcedStates.get(row.id) !== stateKey) {
+                announcedStates.set(row.id, stateKey);
+                liveAnnouncement.value = row.settled && row.detail ? `${row.label}: ${row.detail}` : row.label;
+            }
+        }
+    },
+    {immediate: true},
+);
 </script>
 
 <style scoped>

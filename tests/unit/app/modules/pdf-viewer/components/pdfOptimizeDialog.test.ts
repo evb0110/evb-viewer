@@ -266,6 +266,7 @@ function mountDialog(initial: TDialogProps = {}) {
     const events = {
         submit: [] as IPdfOptimizeOptions[],
         cancel: 0,
+        hide: 0,
         adjust: 0,
         saveCopy: 0,
         draft: [] as Array<TPdfOptimizeDraftOptions | null>,
@@ -295,6 +296,9 @@ function mountDialog(initial: TDialogProps = {}) {
                     onSubmit: (payload: IPdfOptimizeOptions) => events.submit.push(payload),
                     onCancel: () => {
                         events.cancel += 1;
+                    },
+                    onHide: () => {
+                        events.hide += 1;
                     },
                     onAdjust: () => {
                         events.adjust += 1;
@@ -616,4 +620,20 @@ it('keeps one comparison stage and the same-page draft under a loading indicator
     expect(byTestId(stage, 'optimize-pdf-preview-unavailable')).not.toBeNull();
     makeUrl.mockRestore();
     revoke.mockRestore();
+});
+
+it('replaces the spinning disabled Optimize submit button with Hide while running', async () => {
+    const {host, props, events} = mountDialog({isRunning: true});
+    await nextTick();
+    expect(byTestId(host, 'optimize-pdf-submit')).toBeNull();
+    expect(byTestId(host, 'optimize-pdf-cancel')).not.toBeNull();
+    const hideButton = byTestId<HTMLButtonElement>(host, 'optimize-pdf-hide')!;
+    expect(hideButton).not.toBeNull();
+    expect(host.querySelector('[name="i-ph-circle-notch"]')).toBeNull();
+    hideButton.click();
+    expect(events.hide).toBe(1);
+    props.value.isRunning = false;
+    await nextTick();
+    expect(byTestId(host, 'optimize-pdf-hide')).toBeNull();
+    expect(byTestId(host, 'optimize-pdf-submit')).not.toBeNull();
 });

@@ -32,10 +32,14 @@ export interface IDocumentActivity {
     percent?: number | null;
     /** Absent while this phase cannot be canceled. */
     cancel?: () => void;
-    /** Reveals the owner's dialog in the view whose chip asked. */
+    /** Reveals the owner's dialog or workspace in the view whose chip asked. */
     open?: (view: IDocumentActivityView) => void;
+    /** Dismisses a settled outcome row. */
+    dismiss?: () => void;
     /** 'overlay': the owner draws its own pane overlay, so only the tab mark shows it. */
     surface: 'chip' | 'overlay';
+    /** Skip the 400 ms anti-flicker delay (used for user-confirmed modal handoffs and settled outcomes). */
+    immediate?: boolean;
     /**
      * Set once the job has ended and the row only holds its outcome for the
      * owner's dialog: the row shows this tone instead of a spinner, and the tab
@@ -215,9 +219,10 @@ export function syncBlockingCloseToast(
     );
 }
 
-/** The view a chip belongs to; owners whose dialog is per view reveal it there. */
+/** The view a chip belongs to; owners whose dialog or surface is per view reveal it there. */
 export interface IDocumentActivityView {
     openDropdown: (dropdown: 'ocr') => void;
+    openScanCleanup?: () => void;
 }
 
 /** Activates the pane that owns a chip's view (e.g. keyboard Details inside an inactive split pane). */
@@ -395,6 +400,7 @@ export function describeScanCleanupActivity(documentRef: string | null, totalPag
         label: t('scanCleanup.button'),
         detail: trigger.label,
         percent: scanCleanupRun.jobState?.progress.percent ?? null,
+        open: (view: IDocumentActivityView) => view.openScanCleanup?.(),
         surface: 'chip',
     };
 }
@@ -444,17 +450,27 @@ export function describeDjvuConversionActivity(
  * commits under its own lease and cannot be canceled.
  */
 export function describeOcrActivity(ocr: TOcrPopupPresenter, t: TTranslateFn): IDocumentActivity | null {
-    if (!ocr.isActive.value) {
-        return null;
-    }
-    const progress = ocr.progress.value;
     const shared = {
         id: 'ocr',
         kind: 'ocr',
         label: t('ocr.button'),
         open: (view: IDocumentActivityView) => view.openDropdown('ocr'),
         surface: 'chip',
+        immediate: true,
     } as const;
+    if (!ocr.isActive.value) {
+        const outcome = ocr.unseenOutcome?.value ?? null;
+        if (!outcome) {
+            return null;
+        }
+        return {
+            ...shared,
+            detail: outcome.title,
+            dismiss: ocr.dismissUnseenOutcome,
+            settled: 'warning',
+        };
+    }
+    const progress = ocr.progress.value;
     if (!progress.isRunning) {
         return {...shared, detail: ocr.applyingStatusText.value, percent: null};
     }
@@ -485,7 +501,6 @@ export function describeDocxExportActivity(isExporting: boolean, cancel: () => v
 
 /** What the Optimize dialog's owner says about its session. */
 interface IOptimizeActivitySource {
-    optimizeDialogOpen: Readonly<Ref<boolean>>;
     isOptimizeDialogRunning: Readonly<Ref<boolean>>;
     isOptimizeDialogCancelling: Readonly<Ref<boolean>>;
     optimizeProgress: Readonly<Ref<IPdfOptimizeProgress | null>>;
@@ -518,11 +533,8 @@ export function describeOptimizeActivity(optimize: IOptimizeActivitySource, t: T
             ...(cancelling ? {} : {cancel: optimize.handleCancelOptimize}),
             open,
             surface: 'chip',
+            immediate: true,
         };
-    }
-    // An open dialog shows its own outcome.
-    if (optimize.optimizeDialogOpen.value) {
-        return null;
     }
     if (optimize.optimizeCandidate.value) {
         return {
@@ -532,6 +544,7 @@ export function describeOptimizeActivity(optimize: IOptimizeActivitySource, t: T
             detail: t('optimizePdf.ready.title'),
             open,
             surface: 'chip',
+            immediate: true,
             settled: 'success',
         };
     }
@@ -544,6 +557,7 @@ export function describeOptimizeActivity(optimize: IOptimizeActivitySource, t: T
             detail: notice.title,
             open,
             surface: 'chip',
+            immediate: true,
             settled: 'warning',
         };
     }

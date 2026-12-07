@@ -351,6 +351,7 @@ describe('the document activity projection', () => {
                 open: expect.any(Function),
                 cancel: expect.any(Function),
                 surface: 'chip',
+                immediate: true,
             },
         ]);
         const view = {openDropdown: vi.fn((_dropdown: 'ocr') => {})};
@@ -443,12 +444,9 @@ describe('the Optimize activity', () => {
         expect(cancelling.cancel).toBeUndefined();
     });
 
-    it('holds a ready copy behind the hidden dialog with Details only, and leaves the open dialog to show it', () => {
+    it('projects a ready copy with Details only (chip suppresses while the dialog is presented)', () => {
         const owner = createOptimizeOwner();
         owner.optimizeCandidate.value = cast<IOptimizedPdfCandidateSession>({candidate: {candidateId: 'candidate-1'}});
-        expect(describeOptimizeActivity(owner, t)).toBeNull();
-
-        owner.optimizeDialogOpen.value = false;
         const activity = describeOptimizeActivity(owner, t)!;
         expect(activity).toMatchObject({
             id: 'optimize',
@@ -456,6 +454,7 @@ describe('the Optimize activity', () => {
             detail: 'optimizePdf.ready.title',
             settled: 'success',
             surface: 'chip',
+            immediate: true,
         });
         expect(activity.cancel).toBeUndefined();
         expect(hasRunningDocumentActivity([activity])).toBe(false);
