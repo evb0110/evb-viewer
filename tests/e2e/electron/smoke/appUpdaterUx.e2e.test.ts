@@ -1,0 +1,366 @@
+import {createServer, type IncomingMessage, type Server, type ServerResponse} from 'node:http';
+import type {AddressInfo} from 'node:net';
+import {afterEach, describe, expect, it} from 'vitest';
+import type {Page} from 'puppeteer-core';
+import {startElectronE2ESession, type IElectronE2ESession} from '@tests/e2e/electron/helpers/startElectronE2ESession';
+import {clickAsUser, clickFoundAsUser} from '@tests/e2e/electron/helpers/userInput';
+import {evaluateInPage} from '@tests/e2e/electron/helpers/pageRuntime';
+
+interface IFakeUpdateServerOptions {
+    version: string;
+    artifactSizeBytes?: number;
+    failDownloadStatus?: number;
+    holdMetadataCheck?: boolean;
+    holdDownloadAtHalf?: boolean;
+}
+
+interface IFakeUpdateServerHandle {
+    baseUrl: string;
+    requests: string[];
+    waitForMetadataRequest: () => Promise<void>;
+    releaseMetadataCheck: () => void;
+    waitForHalfDownloadSent: () => Promise<void>;
+    releaseRemainingDownload: () => void;
+    close: () => Promise<void>;
+}
+
+async function startFakeUpdateServer(options: IFakeUpdateServerOptions): Promise<IFakeUpdateServerHandle> {
+    const requests: string[] = [];
+    const totalBytes = options.artifactSizeBytes ?? 65_536;
+    const halfBytes = Math.floor(totalBytes / 2);
+    const artifactName = `update-${options.version}.zip`;
+    const tag = `v${options.version}`;
+
+    const metadataArrived = Promise.withResolvers<void>();
+    const metadataRelease = Promise.withResolvers<void>();
+    if (!options.holdMetadataCheck) {
+        metadataRelease.resolve();
+    }
+
+    const halfDownloadSent = Promise.withResolvers<void>();
+    const remainingDownloadRelease = Promise.withResolvers<void>();
+    if (!options.holdDownloadAtHalf) {
+        remainingDownloadRelease.resolve();
+    }
+
+    const server: Server = createServer((req: IncomingMessage, res: ServerResponse) => {
+        const method = req.method ?? 'GET';
+        const url = (req.url ?? '/').split('?')[0] ?? '/';
+        requests.push(`${method} ${url}`);
+
+        if (method === 'GET' && url === '/latest') {
+            metadataArrived.resolve();
+            void metadataRelease.promise.then(() => {
+                if (res.writableEnded) {
+                    return;
+                }
+                const payload = Buffer.from(JSON.stringify({release: {tag}}), 'utf8');
+                res.writeHead(200, {
+                    'content-type': 'application/json',
+                    'content-length': String(payload.byteLength),
+                });
+                res.end(payload);
+            });
+            return;
+        }
+
+        if (url.startsWith(`/${tag}/latest-`) && url.endsWith('.yml')) {
+            const yaml = Buffer.from(
+                [`version: ${options.version}`, `path: ${artifactName}`, `size: ${totalBytes}`, ''].join('\n'),
+                'utf8',
+            );
+            res.writeHead(200, {
+                'content-type': 'text/yaml; charset=utf-8',
+                'content-length': String(yaml.byteLength),
+            });
+            if (method === 'HEAD') {
+                res.end();
+            } else {
+                res.end(yaml);
+            }
+            return;
+        }
+
+        if (method === 'GET' && url === `/${tag}/${artifactName}`) {
+            if (options.failDownloadStatus) {
+                const body = Buffer.from('Simulated updater artifact failure', 'utf8');
+                res.writeHead(options.failDownloadStatus, {
+                    'content-type': 'text/plain; charset=utf-8',
+                    'content-length': String(body.byteLength),
+                });
+                res.end(body);
+                return;
+            }
+
+            res.writeHead(200, {
+                'content-type': 'application/octet-stream',
+                'content-length': String(totalBytes),
+            });
+            res.write(Buffer.alloc(halfBytes, 0x55), () => {
+                halfDownloadSent.resolve();
+                void remainingDownloadRelease.promise.then(() => {
+                    if (res.writableEnded || res.destroyed) {
+                        return;
+                    }
+                    res.end(Buffer.alloc(totalBytes - halfBytes, 0xaa));
+                });
+            });
+            return;
+        }
+
+        res.writeHead(404);
+        res.end();
+    });
+
+    await new Promise<void>((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(0, '127.0.0.1', () => resolve());
+    });
+    const address = server.address() as AddressInfo;
+
+    return {
+        baseUrl: `http://127.0.0.1:${address.port}`,
+        requests,
+        waitForMetadataRequest: () => metadataArrived.promise,
+        releaseMetadataCheck: () => metadataRelease.resolve(),
+        waitForHalfDownloadSent: () => halfDownloadSent.promise,
+        releaseRemainingDownload: () => remainingDownloadRelease.resolve(),
+        close: () =>
+            new Promise<void>((resolve) => {
+                metadataRelease.resolve();
+                remainingDownloadRelease.resolve();
+                server.close(() => resolve());
+            }),
+    };
+}
+
+async function openSettingsAndClickCheckForUpdates(page: Page) {
+    await page.waitForFunction(() => document.querySelector('#evb-startup-overlay') === null, {timeout: 30_000});
+    await clickAsUser(page, 'button[aria-label="Settings"]');
+    await clickFoundAsUser(
+        page,
+        () =>
+            Array.from(document.querySelectorAll<HTMLButtonElement>('.settings-updates-actions button')).find(
+                (button) => button.checkVisibility() && button.textContent?.trim() === 'Check for Updates',
+            ),
+        undefined,
+        {description: 'Settings Check for Updates button'},
+    );
+}
+
+describe('Electron E2E - App updater UX (AP-17b)', () => {
+    let session: IElectronE2ESession | null = null;
+    let fakeServer: IFakeUpdateServerHandle | null = null;
+
+    afterEach(async (context) => {
+        if (context.task.result?.state === 'fail') {
+            await session?.captureFailureArtifacts('app-updater-ux');
+        }
+        await session?.stop();
+        session = null;
+        await fakeServer?.close();
+        fakeServer = null;
+    });
+
+    it('shows check loader, live download progress, and restart prompt against a local update feed', async () => {
+        const targetVersion = '99.0.0';
+        fakeServer = await startFakeUpdateServer({
+            version: targetVersion,
+            holdMetadataCheck: true,
+            holdDownloadAtHalf: true,
+        });
+        session = await startElectronE2ESession(`e2e-updater-ux-success-${Date.now()}`, {
+            clean: true,
+            extraEnv: {EVB_E2E_UPDATE_FEED_URL: fakeServer.baseUrl},
+        });
+        const {page} = session;
+
+        await openSettingsAndClickCheckForUpdates(page);
+        await fakeServer.waitForMetadataRequest();
+
+        // 1. Visible checking loader in the status bar while metadata check is in flight.
+        await expect
+            .poll(
+                () =>
+                    evaluateInPage(page, () => {
+                        const status = document.querySelector<HTMLElement>('.update-status.is-visible.update-status--checking');
+                        const spinner = status?.querySelector<HTMLElement>('.update-status-spinner') ?? null;
+                        return {
+                            checkingVisible: Boolean(status?.checkVisibility() && spinner?.checkVisibility()),
+                            label: status?.querySelector('.update-status-label')?.textContent?.trim() ?? null,
+                        };
+                    }),
+                {timeout: 15_000},
+            )
+            .toEqual({
+                checkingVisible: true,
+                label: 'Checking for updates...',
+            });
+
+        // Release metadata so the available update dialog appears.
+        fakeServer.releaseMetadataCheck();
+        await expect
+            .poll(
+                () =>
+                    evaluateInPage(page, () => {
+                        const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
+                        return {
+                            dialogVisible: Boolean(dialog?.checkVisibility()),
+                            dialogText: dialog?.textContent?.replace(/\s+/gu, ' ').trim() ?? '',
+                            toolbarAvailable: Boolean(
+                                document.querySelector<HTMLElement>('.update-toolbar-btn--available')?.checkVisibility(),
+                            ),
+                        };
+                    }),
+                {timeout: 15_000},
+            )
+            .toMatchObject({
+                dialogVisible: true,
+                dialogText: expect.stringContaining(targetVersion),
+                toolbarAvailable: true,
+            });
+
+        // 2. Approve download and verify visible download progress/loader in status bar, settings, and toolbar.
+        await clickFoundAsUser(
+            page,
+            () =>
+                Array.from(document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')).find(
+                    (button) => button.checkVisibility() && button.textContent?.trim() === 'Download',
+                ),
+            undefined,
+            {description: 'Update available dialog Download button'},
+        );
+        await fakeServer.waitForHalfDownloadSent();
+
+        await expect
+            .poll(
+                () =>
+                    evaluateInPage(page, () => {
+                        const status = document.querySelector<HTMLElement>('.update-status.is-visible.update-status--downloading');
+                        const spinner = status?.querySelector<HTMLElement>('.update-status-spinner') ?? null;
+                        const percentText = status?.querySelector('.update-status-percent')?.textContent?.trim() ?? null;
+                        const toolbarProgress = document.querySelector<HTMLElement>(
+                            '.update-toolbar-btn--downloading [role="progressbar"]',
+                        );
+                        const settingsProgress = document.querySelector<HTMLElement>('.settings-updates-progress [role="progressbar"]');
+                        return {
+                            statusVisible: Boolean(status?.checkVisibility() && spinner?.checkVisibility()),
+                            percentText,
+                            toolbarProgressVisible: Boolean(toolbarProgress?.checkVisibility()),
+                            settingsProgressVisible: Boolean(settingsProgress?.checkVisibility()),
+                        };
+                    }),
+                {timeout: 15_000},
+            )
+            .toEqual({
+                statusVisible: true,
+                percentText: '50%',
+                toolbarProgressVisible: true,
+                settingsProgressVisible: true,
+            });
+
+        // 3. Complete download and assert restart/install prompt surfaces cleanly.
+        fakeServer.releaseRemainingDownload();
+        await expect
+            .poll(
+                () =>
+                    evaluateInPage(page, () => {
+                        const readyStatus = document.querySelector<HTMLElement>('.update-status.is-visible.update-status--ready');
+                        const readyToolbar = document.querySelector<HTMLElement>('.update-toolbar-btn--downloaded');
+                        const readyToast = Array.from(document.querySelectorAll<HTMLElement>('[data-slot="title"]')).some(
+                            (node) => node.checkVisibility() && node.textContent?.trim() === 'Update ready to install',
+                        );
+                        return {
+                            readyStatusVisible: Boolean(readyStatus?.checkVisibility()),
+                            readyStatusLabel: readyStatus?.querySelector('.update-status-label')?.textContent?.trim() ?? null,
+                            readyToolbarVisible: Boolean(readyToolbar?.checkVisibility()),
+                            readyToast,
+                        };
+                    }),
+                {timeout: 15_000},
+            )
+            .toEqual({
+                readyStatusVisible: true,
+                readyStatusLabel: 'Restart to update',
+                readyToolbarVisible: true,
+                readyToast: true,
+            });
+
+        // Clicking the status bar Restart control opens the restart/install prompt dialog.
+        await clickAsUser(page, '.update-status--ready button.update-status-control');
+        await expect
+            .poll(
+                () =>
+                    evaluateInPage(page, () => {
+                        const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
+                        const installButton = Array.from(dialog?.querySelectorAll<HTMLButtonElement>('button') ?? []).find(
+                            (button) => button.checkVisibility() && button.textContent?.trim() === 'Install and Restart',
+                        );
+                        return {
+                            dialogVisible: Boolean(dialog?.checkVisibility()),
+                            dialogText: dialog?.textContent?.replace(/\s+/gu, ' ').trim() ?? '',
+                            hasInstallAction: Boolean(installButton),
+                        };
+                    }),
+                {timeout: 15_000},
+            )
+            .toMatchObject({
+                dialogVisible: true,
+                dialogText: expect.stringContaining(targetVersion),
+                hasInstallAction: true,
+            });
+
+        expect(fakeServer.requests).toEqual(expect.arrayContaining(['GET /latest', `GET /v${targetVersion}/update-${targetVersion}.zip`]));
+    });
+
+    it('surfaces a visible error toast and retry control when update download fails', async () => {
+        const targetVersion = '99.1.0';
+        fakeServer = await startFakeUpdateServer({
+            version: targetVersion,
+            failDownloadStatus: 503,
+        });
+        session = await startElectronE2ESession(`e2e-updater-ux-error-${Date.now()}`, {
+            clean: true,
+            extraEnv: {EVB_E2E_UPDATE_FEED_URL: fakeServer.baseUrl},
+        });
+        const {page} = session;
+
+        await openSettingsAndClickCheckForUpdates(page);
+        await clickFoundAsUser(
+            page,
+            () =>
+                Array.from(document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')).find(
+                    (button) => button.checkVisibility() && button.textContent?.trim() === 'Download',
+                ),
+            undefined,
+            {description: 'Update available dialog Download button'},
+        );
+
+        await expect
+            .poll(
+                () =>
+                    evaluateInPage(page, () => {
+                        const failedStatus = document.querySelector<HTMLElement>('.update-status.is-visible.update-status--failed');
+                        const toastTitles = Array.from(document.querySelectorAll<HTMLElement>('[data-slot="title"]'))
+                            .filter((node) => node.checkVisibility())
+                            .map((node) => node.textContent?.trim() ?? '');
+                        const toastDescriptions = Array.from(document.querySelectorAll<HTMLElement>('[data-slot="description"]'))
+                            .filter((node) => node.checkVisibility())
+                            .map((node) => node.textContent?.trim() ?? '');
+                        return {
+                            failedStatusVisible: Boolean(failedStatus?.checkVisibility()),
+                            failedStatusLabel: failedStatus?.querySelector('.update-status-label')?.textContent?.trim() ?? null,
+                            hasErrorToastTitle: toastTitles.includes('Update failed'),
+                            hasDownloadFailedDescription: toastDescriptions.some((text) => text.includes('The update download failed.')),
+                        };
+                    }),
+                {timeout: 15_000},
+            )
+            .toEqual({
+                failedStatusVisible: true,
+                failedStatusLabel: 'Retry update',
+                hasErrorToastTitle: true,
+                hasDownloadFailedDescription: true,
+            });
+    });
+});
