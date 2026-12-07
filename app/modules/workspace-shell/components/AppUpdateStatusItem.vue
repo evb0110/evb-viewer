@@ -1,7 +1,8 @@
 <template>
     <div
+        v-if="status.phase !== 'unsupported'"
         class="update-status"
-        :class="kind ? `update-status--${kind}` : null"
+        :class="kind ? ['is-visible', `update-status--${kind}`] : null"
     >
         <AppTooltip
             v-if="kind !== null"
@@ -37,10 +38,9 @@
                 />
                 <span class="update-status-label">{{ label }}</span>
                 <span
-                    v-if="compactPercent"
-                    class="update-status-compact"
-                    aria-hidden="true"
-                    >{{ compactPercent }}</span
+                    v-if="downloadPercent"
+                    class="update-status-percent"
+                    >{{ downloadPercent }}</span
                 >
             </span>
         </AppTooltip>
@@ -89,7 +89,7 @@ const kind = computed<TUpdateStatusKind | null>(() => {
 
 const version = computed(() => status.version ?? t('updates.unknownVersion'));
 const percent = computed(() => clamp(Math.round(status.percent ?? 0), 0, 100));
-const compactPercent = computed(() => (kind.value === 'downloading' ? `${percent.value}%` : null));
+const downloadPercent = computed(() => (kind.value === 'downloading' ? `${percent.value}%` : null));
 
 const label = computed(() => {
     switch (kind.value) {
@@ -98,7 +98,7 @@ const label = computed(() => {
         case 'preparing':
             return t('updates.preparingStatus');
         case 'downloading':
-            return t('updates.downloadingStatus', {version: version.value, percent: percent.value});
+            return t('updates.downloadingTitle');
         case 'ready':
             return t('updates.restartStatus');
         case 'restarting':
@@ -111,11 +111,14 @@ const label = computed(() => {
 });
 
 const tooltip = computed(() => {
-    if (kind.value === 'downloading' && status.bytes) {
-        return t('updates.downloadedBytes', {
-            transferred: formatBytes(status.bytes.transferred, {t, locale}),
-            total: formatBytes(status.bytes.total, {t, locale}),
-        });
+    if (kind.value === 'downloading') {
+        const detail = t('updates.downloadingStatus', {version: version.value, percent: percent.value});
+        return status.bytes
+            ? `${detail} · ${t('updates.downloadedBytes', {
+                  transferred: formatBytes(status.bytes.transferred, {t, locale}),
+                  total: formatBytes(status.bytes.total, {t, locale}),
+              })}`
+            : detail;
     }
     if (kind.value === 'ready') {
         return t('updates.toolbarReadyTooltip', {version: version.value});
@@ -153,6 +156,26 @@ function handleClick() {
     }
 }
 
+// Keep keyboard focus on the status control when it swaps between the
+// non-interactive progress span and the actionable Restart / Retry button.
+watch(kind, (nextKind, previousKind) => {
+    const previousTarget = focusTarget.value;
+    if (
+        nextKind === null ||
+        previousKind === null ||
+        previousTarget === null ||
+        typeof document === 'undefined' ||
+        !previousTarget.contains(document.activeElement)
+    ) {
+        return;
+    }
+    void nextTick(() => {
+        if (focusTarget.value && focusTarget.value !== previousTarget) {
+            focusTarget.value.focus();
+        }
+    });
+});
+
 defineExpose({
     focus: () => focusTarget.value?.focus(),
 });
@@ -163,24 +186,23 @@ defineExpose({
     display: flex;
     align-items: center;
     flex: 0 0 auto;
-    min-width: 0;
-}
-
-.update-status--checking,
-.update-status--preparing,
-.update-status--downloading,
-.update-status--ready,
-.update-status--restarting,
-.update-status--failed {
+    inline-size: 34ch;
     padding: var(--app-statusbar-padding);
     border-top: 1px solid var(--ui-border);
-    border-inline-start: 1px solid var(--app-status-bar-divider);
+    border-inline-start: 1px solid transparent;
     background: var(--app-status-bar-bg);
+    font-size: var(--app-statusbar-font-size);
+}
+
+.update-status.is-visible {
+    border-inline-start-color: var(--app-status-bar-divider);
 }
 
 .update-status-control {
     display: inline-flex;
     align-items: center;
+    min-inline-size: 0;
+    max-inline-size: 100%;
     gap: var(--app-statusbar-file-gap);
     height: var(--app-statusbar-action-size);
     padding-inline: var(--app-space-sm);
@@ -224,8 +246,15 @@ defineExpose({
     height: var(--app-statusbar-folder-icon-size);
 }
 
-.update-status-compact {
-    display: none;
+.update-status-label {
+    @include app.truncate-single-line;
+}
+
+.update-status-percent {
+    flex: 0 0 auto;
+    inline-size: 4ch;
+    font-variant-numeric: tabular-nums;
+    text-align: end;
 }
 
 html.app-low-graphics .update-status-spinner {
@@ -234,12 +263,12 @@ html.app-low-graphics .update-status-spinner {
 
 /* A phone keeps the icon, with the percentage while downloading. */
 @media (width <= 640px) {
-    .update-status-label {
-        display: none;
+    .update-status {
+        inline-size: 12ch;
     }
 
-    .update-status-compact {
-        display: inline;
+    .update-status-label {
+        display: none;
     }
 }
 </style>

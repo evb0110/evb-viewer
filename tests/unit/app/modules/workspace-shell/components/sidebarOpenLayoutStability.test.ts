@@ -9,6 +9,7 @@ function mountHost() {
     const host = document.createElement('div');
     document.body.append(host);
     const showSidebar = ref(false);
+    const isOverlay = ref(false);
     const slideEvents: string[] = [];
     const app = createApp(
         defineComponent({
@@ -17,6 +18,7 @@ function mountHost() {
                     WorkspaceSidebarHost,
                     {
                         isResizingSidebar: false,
+                        isOverlay: isOverlay.value,
                         resizeAriaLabel: 'Resize sidebar',
                         showSidebar: showSidebar.value,
                         sidebarContentWidth: SIDEBAR.DEFAULT_WIDTH,
@@ -24,11 +26,15 @@ function mountHost() {
                         sidebarWrapperStyle: {width: `${String(SIDEBAR.DEFAULT_WIDTH + SIDEBAR.RESIZER_WIDTH)}px`},
                         onSlideStart: () => slideEvents.push('start'),
                         onSlideEnd: () => slideEvents.push('end'),
+                        onDismiss: () => {
+                            showSidebar.value = false;
+                        },
                     },
                     {sidebar: () => h('div', {class: 'panel'})},
                 ),
         }),
     );
+    app.component('UButton', {setup: () => () => h('button')});
     app.mount(host);
     return {
         dispose() {
@@ -36,6 +42,8 @@ function mountHost() {
             host.remove();
         },
         content: () => host.querySelector<HTMLElement>('.sidebar-wrapper__content'),
+        host,
+        isOverlay,
         showSidebar,
         slideEvents,
         wrapper: () => host.querySelector<HTMLElement>('.sidebar-wrapper'),
@@ -86,5 +94,23 @@ describe('sidebar open layout stability', () => {
 
         dispatchTransitionEnd(view.wrapper() as HTMLElement, 'width');
         expect(view.slideEvents).toEqual(['start', 'end']);
+    });
+
+    it('offers a close button inside the overlay even when the neighboring scrim is covered', async () => {
+        const view = mountHost();
+        onTestFinished(view.dispose);
+        view.isOverlay.value = true;
+        view.showSidebar.value = true;
+        await nextTick();
+
+        expect(view.host.querySelector('.workspace-main.is-overlay')).not.toBeNull();
+        expect(view.wrapper()?.querySelector('[role="separator"]')).toBeNull();
+        const close = view.wrapper()?.querySelector<HTMLButtonElement>('button[aria-label="common.close"]');
+        expect(close).not.toBeNull();
+        close?.click();
+        await nextTick();
+
+        expect(view.wrapper()?.inert).toBe(true);
+        expect(view.host.querySelector('.sidebar-scrim')).toBeNull();
     });
 });

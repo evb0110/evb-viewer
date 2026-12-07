@@ -119,7 +119,7 @@
                         </div>
                     </div>
 
-                    <div class="flex items-center gap-1.5">
+                    <div class="pdf-sidebar-pages-summary-row">
                         <span
                             id="page-label-target-summary"
                             :class="['pdf-sidebar-pages-selection-text', {'pdf-sidebar-pages-selection-text--error': rangeErrorMessage}]"
@@ -612,17 +612,31 @@ function clearAll() {
     letter-spacing: 0.04em;
 }
 
+/* The summary owns the row and always holds two caption lines, so Clear stays
+   pinned to the inline end and the row keeps its height as the range grows. */
+.pdf-sidebar-pages-summary-row {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--app-space-md);
+}
+
 .pdf-sidebar-pages-selection-text {
+    display: -webkit-box;
+    flex: 1 1 0;
+    min-width: 0;
+    block-size: 2lh;
+    overflow: hidden;
     font-size: var(--app-sidebar-caption-font-size);
     color: var(--ui-text-muted);
     line-height: 1.3;
-    min-width: 0;
-
-    @include app.truncate-single-line;
+    overflow-wrap: anywhere;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
 }
 
 .pdf-sidebar-pages-clear-button {
     flex-shrink: 0;
+    margin-inline-start: auto;
     font-size: var(--app-sidebar-caption-font-size);
     padding: 0;
 }

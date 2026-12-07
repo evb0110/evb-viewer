@@ -80,9 +80,31 @@ describe('useSidebarResize', () => {
         const resize = useSidebarResize({showSidebar});
         resize.setSidebarContainerWidth(760);
 
-        expect(resolveSidebarEffectiveMaxWidth(760)).toBe(440);
-        expect(resize.effectiveMaxWidth.value).toBe(440);
+        expect(resolveSidebarEffectiveMaxWidth(760)).toBe(432);
+        expect(resize.effectiveMaxWidth.value).toBe(432);
         expect(resolveSidebarEffectiveMaxWidth(400)).toBe(SIDEBAR.MIN_WIDTH);
+    });
+
+    it('fits an overlay to a split pane and restores the saved width when there is room to dock', async () => {
+        const {useSidebarResize} = await import('@app/modules/workspace-shell/composables/useSidebarResize');
+        const resize = useSidebarResize({showSidebar: ref(true), initialWidth: 396});
+
+        resize.setSidebarContainerWidth(277);
+        expect(resize.isSidebarOverlay.value).toBe(true);
+        expect(resize.sidebarContentWidth.value).toBe(277);
+        expect(resize.sidebarWrapperStyle.value.width).toBe('277px');
+
+        resize.setSidebarContainerWidth(180);
+        resize.resizeSidebarBy(-16);
+        expect(resize.sidebarContentWidth.value).toBe(180);
+
+        resize.setSidebarContainerWidth(548);
+        expect(resize.isSidebarOverlay.value).toBe(false);
+        expect(resize.sidebarWrapperStyle.value.width).toBe('228px');
+
+        resize.setSidebarContainerWidth(900);
+        expect(resize.sidebarWidth.value).toBe(396);
+        expect(resize.sidebarContentWidth.value).toBe(396);
     });
 
     it('restores the tab-owned width without snapping back on reopen', async () => {
@@ -167,7 +189,7 @@ it.each([SIDEBAR.KEYBOARD_STEP, Number.POSITIVE_INFINITY])(
             showSidebar: ref(true),
             initialWidth: 500,
         });
-        resize.setSidebarContainerWidth(SIDEBAR.MIN_VIEWER_WIDTH + 300);
+        resize.setSidebarContainerWidth(SIDEBAR.MIN_VIEWER_WIDTH + SIDEBAR.RESIZER_WIDTH + 300);
         expect(resize.sidebarContentWidth.value).toBe(300);
         resize.resizeSidebarBy(step);
         resize.setSidebarContainerWidth(1200);

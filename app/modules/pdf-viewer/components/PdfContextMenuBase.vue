@@ -122,7 +122,30 @@ function handleMenuKeydown(event: KeyboardEvent) {
             : event.key === 'End'
               ? items.length - 1
               : (activeIndex < 0 ? 0 : activeIndex + (event.key === 'ArrowUp' ? -1 : 1) + items.length) % items.length;
-    items[nextIndex]?.focus({preventScroll: true});
+    const item = items[nextIndex];
+    if (item) {
+        item.focus({preventScroll: true});
+        revealMenuItem(item);
+    }
+}
+
+/**
+ * Scrolls only the menu's own scrollport so a keyboard-focused item is fully
+ * visible; `scrollIntoView` would also scroll the panes behind a fixed menu.
+ */
+function revealMenuItem(item: HTMLElement) {
+    const root = menuElement.value;
+    if (!root) {
+        return;
+    }
+    const scrollportTop = root.getBoundingClientRect().top + root.clientTop;
+    const scrollportBottom = scrollportTop + root.clientHeight;
+    const itemRect = item.getBoundingClientRect();
+    if (itemRect.top < scrollportTop) {
+        root.scrollTop -= scrollportTop - itemRect.top;
+    } else if (itemRect.bottom > scrollportBottom) {
+        root.scrollTop += Math.min(itemRect.bottom - scrollportBottom, itemRect.top - scrollportTop);
+    }
 }
 
 function containMenuFocus(event: FocusEvent) {

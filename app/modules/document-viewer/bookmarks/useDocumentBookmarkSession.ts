@@ -5,7 +5,7 @@ import {
     createDocumentBookmarkTree,
     findDocumentBookmark,
     getDocumentBookmarkActivePath,
-    isDocumentBookmarkExpanded,
+    toggleDocumentBookmarkExpansion,
     type IDocumentBookmarkTreeItem,
     type TDocumentBookmarkDisplayMode,
     type TDocumentBookmarkStatus,
@@ -17,6 +17,19 @@ interface IUseDocumentBookmarkSessionOptions {
     isActive: Readonly<Ref<boolean>>;
 }
 
+function collectBranchIds(items: readonly IDocumentBookmarkTreeItem[]) {
+    const ids: string[] = [];
+    const pending = [...items];
+    while (pending.length > 0) {
+        const item = pending.pop();
+        if (item && item.children.length > 0) {
+            ids.push(item.id);
+            pending.push(...item.children);
+        }
+    }
+    return ids;
+}
+
 export const useDocumentBookmarkSession = (options: IUseDocumentBookmarkSessionOptions) => {
     const items = ref<IDocumentBookmarkTreeItem[]>([]);
     const isLoading = ref(false);
@@ -24,6 +37,10 @@ export const useDocumentBookmarkSession = (options: IUseDocumentBookmarkSessionO
     const displayMode = ref<TDocumentBookmarkDisplayMode>('current-expanded');
     const expandedIds = ref<Set<string>>(new Set());
     let controller: AbortController | null = null;
+    // The source whose outline settled (ready or empty). Reactivating the panel
+    // keeps that outline instead of reloading it, so the tree neither flashes
+    // the loading state nor loses its scroll position.
+    let settledSource: IDocumentPageSource | null = null;
 
     const status = computed<TDocumentBookmarkStatus>(() => {
         if (isLoading.value) {
@@ -47,7 +64,7 @@ export const useDocumentBookmarkSession = (options: IUseDocumentBookmarkSessionO
     async function load() {
         const source = options.source.value;
         const provider = source?.outlineProvider;
-        if (!source || !provider || !options.isActive.value) {
+        if (!source || !provider || !options.isActive.value || settledSource === source) {
             return;
         }
 
@@ -61,6 +78,7 @@ export const useDocumentBookmarkSession = (options: IUseDocumentBookmarkSessionO
             // The outline belongs to the source it was read from, whichever loaded last.
             if (options.source.value === source && !runController.signal.aborted) {
                 items.value = createDocumentBookmarkTree(outline);
+                settledSource = source;
             }
         } catch (reason) {
             if (!runController.signal.aborted) {
@@ -82,21 +100,17 @@ export const useDocumentBookmarkSession = (options: IUseDocumentBookmarkSessionO
     }
 
     function toggleExpanded(id: string) {
-        const wasExpanded = isDocumentBookmarkExpanded(id, {
-            displayMode: displayMode.value,
-            expandedIds: expandedIds.value,
-            activePathIds: activePathIds.value,
-        });
-        if (displayMode.value !== 'top-level') {
-            displayMode.value = 'top-level';
-        }
-        const next = new Set(expandedIds.value);
-        if (wasExpanded) {
-            next.delete(id);
-        } else {
-            next.add(id);
-        }
-        expandedIds.value = next;
+        const next = toggleDocumentBookmarkExpansion(
+            id,
+            {
+                displayMode: displayMode.value,
+                expandedIds: expandedIds.value,
+                activePathIds: activePathIds.value,
+            },
+            collectBranchIds(items.value),
+        );
+        displayMode.value = next.displayMode;
+        expandedIds.value = next.expandedIds;
     }
 
     function getPageNumber(id: string) {
@@ -108,6 +122,7 @@ export const useDocumentBookmarkSession = (options: IUseDocumentBookmarkSessionO
         options.source,
         () => {
             cancel();
+            settledSource = null;
             items.value = [];
             error.value = null;
             expandedIds.value = new Set();

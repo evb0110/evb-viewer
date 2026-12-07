@@ -123,6 +123,33 @@ export function isDocumentBookmarkExpanded(id: string, display: IDocumentBookmar
 }
 
 /**
+ * Display state after the user toggles one branch. A toggle hands expansion to
+ * the user ('top-level' plus a manual set), so the manual set starts from every
+ * branch the current mode shows expanded and only the clicked branch changes.
+ */
+export function toggleDocumentBookmarkExpansion(
+    id: string,
+    display: IDocumentBookmarkDisplayState,
+    branchIds: Iterable<string>,
+): {displayMode: 'top-level'; expandedIds: Set<string>} {
+    const expandedIds = new Set<string>();
+    for (const branchId of branchIds) {
+        if (isDocumentBookmarkExpanded(branchId, display)) {
+            expandedIds.add(branchId);
+        }
+    }
+    if (isDocumentBookmarkExpanded(id, display)) {
+        expandedIds.delete(id);
+    } else {
+        expandedIds.add(id);
+    }
+    return {
+        displayMode: 'top-level',
+        expandedIds,
+    };
+}
+
+/**
  * Rows the tree renders for a display state, in document order.
  */
 export function getDocumentBookmarkVisibleRows(

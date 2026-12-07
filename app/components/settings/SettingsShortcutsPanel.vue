@@ -59,7 +59,7 @@ defineProps<{
 }>();
 
 const {t} = useTypedI18n();
-const shortcutsOpen = ref(false);
+const shortcutsOpen = defineModel<boolean>('open', {required: true});
 </script>
 
 <style lang="scss" scoped>

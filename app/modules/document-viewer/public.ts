@@ -126,6 +126,7 @@ export {
     getDocumentBookmarkVisibleRows,
     isDocumentBookmarkExpanded,
     resolveDocumentBookmarkRevealRowIndex,
+    toggleDocumentBookmarkExpansion,
     type IDocumentBookmarkTreeItem,
     type TDocumentBookmarkDisplayMode,
     type TDocumentBookmarkPersistenceRefusal,

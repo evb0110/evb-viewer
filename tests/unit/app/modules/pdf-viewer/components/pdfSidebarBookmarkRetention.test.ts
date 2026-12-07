@@ -182,6 +182,7 @@ async function mountSidebar(
                 h(
                     WorkspaceSidebarHost,
                     {
+                        isOverlay: false,
                         isResizingSidebar: false,
                         resizeAriaLabel: 'Resize sidebar',
                         showSidebar: state.isOpen,
@@ -193,6 +194,7 @@ async function mountSidebar(
                 ),
         }),
     );
+    app.component('UButton', {setup: () => () => h('button')});
     app.mount(host);
     await nextTick();
     const unmount = () => {
@@ -239,5 +241,13 @@ describe('PdfSidebar bookmark panel retention', () => {
         expect(outlineLifecycle.mounts).toBe(1);
         expect(outlinePanel(host)?.style.display).not.toBe('none');
         expect(host.querySelector<HTMLInputElement>('[data-outline-state]')?.value).toBe('chapter three');
+    });
+    it('mounts page selection actions below the thumbnail rail so selecting never shifts thumbnails', async () => {
+        const {host} = await mountSidebar();
+
+        const thumbnails = host.querySelector('[data-thumbnails-stub]')!;
+        const selectionActions = host.querySelector('[data-page-selection-stub]')!;
+
+        expect(thumbnails.compareDocumentPosition(selectionActions) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     });
 });

@@ -2,11 +2,10 @@
     <main
         ref="workspaceMainRef"
         class="workspace-main"
+        :class="{'is-overlay': isOverlay}"
     >
-        <!-- Phone widths only: the open sidebar covers the page, and a tap
-        beside it closes it. -->
         <div
-            v-if="showSidebar"
+            v-if="showSidebar && isOverlay"
             class="sidebar-scrim"
             aria-hidden="true"
             @click="emit('dismiss')"
@@ -28,9 +27,22 @@
                 class="sidebar-wrapper__content"
                 :style="sidebarContentStyle"
             >
+                <UButton
+                    v-if="isOverlay"
+                    class="sidebar-close"
+                    type="button"
+                    icon="i-ph-x"
+                    variant="ghost"
+                    color="neutral"
+                    square
+                    :aria-label="t('common.close')"
+                    :title="t('common.close')"
+                    @click="emit('dismiss')"
+                />
                 <slot name="sidebar" />
             </div>
             <AppResizeSash
+                v-if="!isOverlay"
                 v-show="showSidebar || isSliding"
                 class="sidebar-resizer"
                 edge="end"
@@ -57,7 +69,9 @@ import {BrowserLogger} from '@app/utils/browserLogger';
 import {SIDEBAR} from '@app/constants/pdfLayout';
 import AppResizeSash from '@app/components/AppResizeSash.vue';
 
+const {t} = useTypedI18n();
 const {
+    isOverlay,
     isResizingSidebar,
     showSidebar,
     sidebarContentWidth,
@@ -69,6 +83,7 @@ const {
     sidebarMaxWidth: number;
     sidebarWrapperStyle?: CSSProperties | null;
     isResizingSidebar: boolean;
+    isOverlay: boolean;
     resizeAriaLabel: string;
 }>();
 
@@ -286,41 +301,38 @@ watch(
     inset-inline-end: 0;
 }
 
-.sidebar-scrim {
-    display: none;
+.workspace-main.is-overlay .sidebar-wrapper {
+    position: absolute;
+    inset-block: 0;
+    inset-inline-start: 0;
+    z-index: var(--app-z-workspace-overlay);
+    box-shadow: var(--shadow-popup);
 }
 
-/* Below 548 px the sidebar at its minimum (220 px plus the 8 px sash) cannot
-   sit beside the page's 320 px minimum viewer width (SIDEBAR in
-   app/constants/pdfLayout.ts): on a phone the page would refit to a sliver.
-   There the sidebar opens over the page instead, so the page keeps its size
-   and position. */
-@media (width < 548px) {
-    .sidebar-wrapper {
-        position: absolute;
-        inset-block: 0;
-        inset-inline-start: 0;
-        z-index: var(--app-z-workspace-overlay);
-        box-shadow: var(--shadow-popup);
-    }
+.workspace-main.is-overlay .sidebar-wrapper.is-closed {
+    box-shadow: none;
+}
 
-    .sidebar-wrapper.is-closed {
-        box-shadow: none;
-    }
+.workspace-main.is-overlay .sidebar-wrapper__content {
+    flex-direction: column;
+}
 
-    /* Viewer layers such as the crop and snip overlays stack above the
-       workspace overlay level; keep all of them below the open sidebar. */
-    .workspace-main__viewer {
-        isolation: isolate;
-    }
+.sidebar-close {
+    align-self: flex-end;
+    flex-shrink: 0;
+    max-inline-size: 100%;
+}
 
-    .sidebar-scrim {
-        position: absolute;
-        inset: 0;
-        z-index: var(--app-z-workspace-overlay);
-        display: block;
-        background: var(--app-sidebar-scrim-bg);
-    }
+/* Keep the viewer's crop and snip overlays below the open sidebar. */
+.workspace-main.is-overlay .workspace-main__viewer {
+    isolation: isolate;
+}
+
+.workspace-main.is-overlay .sidebar-scrim {
+    position: absolute;
+    inset: 0;
+    z-index: var(--app-z-workspace-overlay);
+    background: var(--app-sidebar-scrim-bg);
 }
 
 @media (prefers-reduced-motion: reduce) {

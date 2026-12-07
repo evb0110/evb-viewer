@@ -57,8 +57,11 @@
     opacity: 0.35;
 }
 
+/* Rows clip their paint (`contain: paint`), so the insertion guide sits inside
+   the row's top or bottom edge instead of in the gap between rows. */
 .pdf-thumbnail-drop {
     position: absolute;
+    z-index: var(--app-z-local-overlay);
     left: var(--app-thumbnail-drop-inset);
     right: var(--app-thumbnail-drop-inset);
     height: var(--app-drop-indicator-height);
@@ -68,11 +71,11 @@
 }
 
 .pdf-thumbnail-drop--before {
-    top: calc(var(--app-thumbnail-drop-offset) * -1);
+    top: 0;
 }
 
 .pdf-thumbnail-drop--after {
-    bottom: calc(var(--app-thumbnail-drop-offset) * -1);
+    bottom: 0;
 }
 
 .pdf-thumbnails.is-reorder-dragging [data-document-thumbnail-item] {

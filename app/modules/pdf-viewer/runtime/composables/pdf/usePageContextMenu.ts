@@ -18,7 +18,10 @@ export const usePageContextMenu = () => {
         showPositionedMenu,
         resetMenu,
     } = usePositionedMenu<IPageContextMenuState>('.page-context-menu', createInitialPageContextMenuState, {
-        autoDismiss: {onOutsideClick: true},
+        autoDismiss: {
+            onOutsideClick: true,
+            onResize: true,
+        },
     });
 
     function showPageContextMenu(payload: {

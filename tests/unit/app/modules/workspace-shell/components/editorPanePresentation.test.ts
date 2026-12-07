@@ -21,12 +21,17 @@ vi.mock('@app/modules/workspace-shell/components/DocumentWorkspaceTab.vue', () =
                 type: String,
                 required: true,
             },
+            isRenderActive: {
+                type: Boolean,
+                default: false,
+            },
         },
         setup(props) {
             return () =>
                 h('div', {
                     class: 'workspace-host-stub',
                     'data-host-tab-id': props.tabId,
+                    'data-render-active': props.isRenderActive ? 'true' : 'false',
                 });
         },
     }),
@@ -75,7 +80,9 @@ async function mountEditorPane({
     activePaneId = 'pane-1',
     activeTabId,
     inPlace = false,
+    isShellActive = true,
     paneCount = 1,
+    startBusyTabIds,
     tabIds,
     tabLifecycleById = {},
     zenActiveTabId = null,
@@ -84,7 +91,9 @@ async function mountEditorPane({
     activePaneId?: string | null;
     activeTabId: string | null;
     inPlace?: boolean;
+    isShellActive?: boolean;
     paneCount?: number;
+    startBusyTabIds?: ReadonlySet<string>;
     tabIds: string[];
     tabLifecycleById?: Record<string, ITabLifecycleState>;
     zenActiveTabId?: string | null;
@@ -120,9 +129,11 @@ async function mountEditorPane({
                         inPlace,
                         tabs: tabIds.map(createTab),
                         activePaneId,
+                        isShellActive,
                         isTabTransitionBusy: false,
                         tabContextAvailability: null,
-                        startSectionByTabId: {},
+                        startPresentationByTabId: {},
+                        startBusyTabIds,
                         tabLifecycleById,
                         documentSessionsByTabId,
                         zenMode,
@@ -160,6 +171,21 @@ describe('editor pane presentation', () => {
         expect(readHost(host, 'tab-new').style.display).not.toBe('none');
         expect(readHost(host, 'tab-old').style.display).toBe('none');
         expect(readHost(host, 'tab-idle').style.display).toBe('none');
+    });
+
+    it('marks tabs render-inactive when the shell deactivates while keeping busy Start tabs mounted', async () => {
+        const {host} = await mountEditorPane({
+            activePaneId: null,
+            activeTabId: 'tab-settings',
+            isShellActive: false,
+            tabIds: ['tab-settings', 'tab-combine'],
+            startBusyTabIds: new Set(['tab-combine']),
+            zenMode: true,
+            zenActiveTabId: 'tab-settings',
+        });
+
+        expect(readHost(host, 'tab-settings').dataset.renderActive).toBe('false');
+        expect(readHost(host, 'tab-combine').dataset.renderActive).toBe('false');
     });
 });
 

@@ -1,5 +1,8 @@
 <template>
-    <div class="empty-state">
+    <div
+        ref="startScroll"
+        class="empty-state"
+    >
         <div class="start-shell">
             <aside
                 class="start-rail"
@@ -143,15 +146,18 @@
                 />
                 <component
                     :is="settingsComponent"
-                    v-else-if="settingsLoadState === 'loaded' && settingsComponent"
+                    v-else-if="isVisible && settingsLoadState === 'loaded' && settingsComponent"
                     class="start-tool-page"
                     :show-back="false"
                     :show-eyebrow="false"
                     :show-header="false"
+                    :presentation="settingsPresentation"
+                    :start-scroll="startScroll"
                     @close="activeSection = 'recent'"
+                    @save-presentation="emit('save-settings-presentation', $event)"
                 />
                 <div
-                    v-else-if="settingsLoadState === 'error'"
+                    v-else-if="isVisible && settingsLoadState === 'error'"
                     class="start-settings-status"
                     data-testid="settings-load-error"
                 >
@@ -178,7 +184,7 @@
                     </div>
                 </div>
                 <div
-                    v-else
+                    v-else-if="isVisible"
                     class="start-settings-status"
                     role="status"
                     aria-busy="true"
@@ -337,7 +343,7 @@ function loadSettingsPage() {
 import type {TOpenFileResult} from '@contracts/electronApiDocuments';
 import type {IRecentFile} from '@contracts/shared';
 import FileTypeIcon from '@app/components/icons/FileTypeIcon.vue';
-import type {TStartSection} from '@app/types/startSection';
+import type {ISettingsPresentation, TStartSection} from '@app/types/startSection';
 import StartRecentFiles from '@app/modules/pdf-viewer/components/StartRecentFiles.vue';
 
 // User-initiated surfaces: stay out of the startup chunk and load on first open,
@@ -362,12 +368,14 @@ const {
     isRecentOpenReady?: ((file: IRecentFile) => boolean) | undefined;
     canCombineFiles?: boolean | undefined;
     startSection?: TStartSection | undefined;
+    settingsPresentation?: ISettingsPresentation | undefined;
     openCombineResult?: (result: TOpenFileResult) => Promise<boolean>;
     /** Whether Start is on screen; its host keeps it mounted while hidden. */
     isVisible?: boolean | undefined;
 }>();
 const emit = defineEmits<{
     'update:start-section': [section: TStartSection];
+    'save-settings-presentation': [settings: ISettingsPresentation];
     /** Whether this Start runs a combine, which its tab must stay mounted for. */
     'update:busy': [busy: boolean];
     'open-file': [];
@@ -380,6 +388,7 @@ const emit = defineEmits<{
 }>();
 const {t} = useTypedI18n();
 const openPanelButtonId = useId();
+const startScroll = useTemplateRef<HTMLElement>('startScroll');
 // The shell owns the chosen section per tab; this view reads and requests it.
 const activeSection = computed({
     get: () => startSection,

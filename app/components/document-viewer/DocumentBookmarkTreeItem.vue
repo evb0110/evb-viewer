@@ -61,6 +61,10 @@
             type="text"
             dir="auto"
             class="pdf-bookmark-item-input"
+            :class="{
+                'is-bold': item.bold,
+                'is-italic': item.italic,
+            }"
             @click.stop
             @keydown.stop
             @keydown.enter.prevent="commitEdit"
@@ -400,16 +404,32 @@ function handleDrop(event: DragEvent) {
     font-style: italic;
 }
 
+/* Renaming keeps the title's typography, and the negative start margin cancels
+   the border and inline padding so the text does not move when the input opens. */
 .pdf-bookmark-item-input {
+    --bookmark-input-border-width: 1px;
+    --bookmark-input-padding-inline: var(--app-space-3xs);
+
     flex: 1;
     min-width: 0;
-    border: 1px solid color-mix(in srgb, var(--ui-primary) 45%, var(--ui-border) 55%);
+    margin-inline-start: calc(-1 * (var(--bookmark-input-border-width) + var(--bookmark-input-padding-inline)));
+    border: var(--bookmark-input-border-width) solid color-mix(in srgb, var(--ui-primary) 45%, var(--ui-border) 55%);
     border-radius: var(--app-outline-action-radius);
     background: var(--ui-bg);
     color: var(--ui-text-highlighted);
-    font-size: var(--app-sidebar-caption-font-size);
+    font-size: var(--app-sidebar-row-font-size);
+    font-weight: 500;
+    font-style: normal;
     line-height: 1.4;
-    padding: var(--app-space-3xs) var(--app-space-2xl);
+    padding: var(--app-space-3xs) var(--bookmark-input-padding-inline);
+}
+
+.pdf-bookmark-item-input.is-bold {
+    font-weight: 600;
+}
+
+.pdf-bookmark-item-input.is-italic {
+    font-style: italic;
 }
 
 .pdf-bookmark-item-input:focus {

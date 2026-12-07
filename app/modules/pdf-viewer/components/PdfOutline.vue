@@ -134,7 +134,7 @@ import type {
     TDocumentBookmarkPersistenceRefusal,
     TDocumentBookmarkStatus,
 } from '@app/modules/document-viewer/public';
-import {isDocumentBookmarkExpanded} from '@app/modules/document-viewer/public';
+import {toggleDocumentBookmarkExpansion} from '@app/modules/document-viewer/public';
 import type {IScrollToPageOptions} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfScroll';
 import {isPdfDocumentOperational} from '@app/services/pdfjs/isPdfDocumentOperational';
 import {
@@ -869,22 +869,17 @@ function activateSharedBookmark(id: string, event?: MouseEvent | KeyboardEvent) 
 }
 
 function toggleExpanded(id: string) {
-    const wasExpanded = isDocumentBookmarkExpanded(id, {
-        displayMode: displayMode.value,
-        expandedIds: expandedBookmarkIds.value,
-        activePathIds: activePathBookmarkIds.value,
-    });
-    if (displayMode.value !== 'top-level') {
-        displayMode.value = 'top-level';
-    }
-
-    const nextExpanded = new Set(expandedBookmarkIds.value);
-    if (wasExpanded) {
-        nextExpanded.delete(id);
-    } else {
-        nextExpanded.add(id);
-    }
-    expandedBookmarkIds.value = nextExpanded;
+    const next = toggleDocumentBookmarkExpansion(
+        id,
+        {
+            displayMode: displayMode.value,
+            expandedIds: expandedBookmarkIds.value,
+            activePathIds: activePathBookmarkIds.value,
+        },
+        flatBookmarks.value.filter((item) => item.items.length > 0).map((item) => item.id),
+    );
+    displayMode.value = next.displayMode;
+    expandedBookmarkIds.value = next.expandedIds;
 }
 
 function handleBookmarkDrop(payload: IBookmarkDropPayload) {

@@ -31,23 +31,32 @@
             v-if="editable"
             class="document-bookmarks-toolbar__actions"
         >
-            <AppTooltip
-                v-if="isEditMode && selectedDeleteCount > 0"
-                :text="t('bookmarks.removeSelectedBookmarks', {count: selectedDeleteCount})"
-                :delay-duration="800"
+            <!-- Edit mode keeps the delete slot while nothing is selected, so
+                 selecting a bookmark never changes the toolbar's width or rows. -->
+            <span
+                v-if="isEditMode"
+                class="document-bookmarks-toolbar__slot"
+                :class="{'is-reserved': selectedDeleteCount === 0}"
+                :inert="selectedDeleteCount === 0"
+                data-testid="bookmarks-remove-selected-slot"
             >
-                <UButton
-                    type="button"
-                    class="document-bookmarks-toolbar__button"
-                    color="error"
-                    variant="ghost"
-                    size="sm"
-                    square
-                    icon="i-ph-trash"
-                    :aria-label="t('bookmarks.removeSelectedBookmarks', {count: selectedDeleteCount})"
-                    @click="emit('remove-selected-bookmarks')"
-                />
-            </AppTooltip>
+                <AppTooltip
+                    :text="t('bookmarks.removeSelectedBookmarks', {count: selectedDeleteCount})"
+                    :delay-duration="800"
+                >
+                    <UButton
+                        type="button"
+                        class="document-bookmarks-toolbar__button"
+                        color="error"
+                        variant="ghost"
+                        size="sm"
+                        square
+                        icon="i-ph-trash"
+                        :aria-label="t('bookmarks.removeSelectedBookmarks', {count: selectedDeleteCount})"
+                        @click="emit('remove-selected-bookmarks')"
+                    />
+                </AppTooltip>
+            </span>
             <AppTooltip
                 v-if="isEditMode"
                 :text="t('bookmarks.addTopLevel')"
@@ -134,11 +143,13 @@ const displayModeOptions = computed<
 </script>
 
 <style scoped>
+/* Each group keeps its intrinsic width. A sidebar too narrow for both groups
+   wraps the actions onto a second row, pinned to the inline end. */
 .document-bookmarks-toolbar {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    justify-content: space-between;
-    gap: var(--app-space-3xl);
+    gap: var(--app-space-sm) var(--app-space-3xl);
     padding: var(--app-space-lg) var(--app-space-3xl);
     border-bottom: 1px solid var(--app-sidebar-border);
 }
@@ -146,9 +157,21 @@ const displayModeOptions = computed<
 .document-bookmarks-toolbar__display,
 .document-bookmarks-toolbar__actions {
     display: inline-flex;
+    flex: none;
     align-items: center;
     gap: var(--app-space-sm);
-    min-width: 0;
+}
+
+.document-bookmarks-toolbar__actions {
+    margin-inline-start: auto;
+}
+
+.document-bookmarks-toolbar__slot {
+    display: inline-flex;
+}
+
+.document-bookmarks-toolbar__slot.is-reserved {
+    visibility: hidden;
 }
 
 .document-bookmarks-toolbar__button {

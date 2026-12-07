@@ -39,9 +39,10 @@
                 :in-place="host.disabled"
                 :tabs="tabs"
                 :active-pane-id="activePaneId"
+                :is-shell-active="isShellActive"
                 :is-tab-transition-busy="isTabTransitionBusy"
                 :tab-context-availability="host.tabContextAvailability"
-                :start-section-by-tab-id="startSectionByTabId"
+                :start-presentation-by-tab-id="startPresentationByTabId"
                 :start-busy-tab-ids="startBusyTabIds"
                 :tab-lifecycle-by-id="tabLifecycleById"
                 :document-sessions-by-tab-id="documentSessionsByTabId"
@@ -56,6 +57,7 @@
                 @move-tab-direction="handleMoveTabDirection"
                 @tab-context-command="handleTabContextCommand"
                 @update-tab-start-section="handleUpdateTabStartSection"
+                @save-tab-settings-presentation="(tabId, settings) => emit('save-tab-settings-presentation', tabId, settings)"
                 @update-tab-start-busy="handleUpdateTabStartBusy"
                 @open-in-new-tab="handleOpenInNewTab"
                 @request-close-tab="handleRequestCloseTab"
@@ -78,7 +80,7 @@ import {parsePaneId} from '@contracts/editorPanes';
 import {parseTabId} from '@contracts/windowTabs';
 import type {ITabContextAvailability, TTabContextCommand} from '@app/types/tabContextMenu';
 import type {ITab} from '@app/types/tabs';
-import type {TStartSection} from '@app/types/startSection';
+import type {ISettingsPresentation, IStartPresentation, TStartSection} from '@app/types/startSection';
 import type {ITabLifecycleState} from '@app/modules/workspace-shell/tabs/tabSessionStoreTypes';
 import type {IWorkspaceDocumentController} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
 import {
@@ -92,12 +94,13 @@ defineOptions({name: 'EditorPanesHost'});
 const {
     activePaneId,
     documentSessionsByTabId,
+    isShellActive = true,
     isTabTransitionBusy,
     isWorkspaceLayoutResizing = false,
     layout,
     panes,
     startBusyTabIds,
-    startSectionByTabId,
+    startPresentationByTabId,
     tabContextAvailabilityByPane,
     tabLifecycleById,
     tabs,
@@ -108,9 +111,10 @@ const {
     panes: IEditorPaneState[];
     tabs: ITab[];
     activePaneId: string | null;
+    isShellActive?: boolean | undefined;
     isTabTransitionBusy: boolean;
     tabContextAvailabilityByPane: Record<string, ITabContextAvailability>;
-    startSectionByTabId: Record<string, TStartSection>;
+    startPresentationByTabId: Record<string, IStartPresentation>;
     startBusyTabIds?: ReadonlySet<string> | undefined;
     tabLifecycleById: Record<string, ITabLifecycleState>;
     documentSessionsByTabId: Record<string, IWorkspaceDocumentController>;
@@ -176,6 +180,7 @@ const emit = defineEmits<{
     'move-tab-direction': [paneId: string, tabId: string, direction: 'left' | 'right', targetIndex?: number | null];
     'tab-context-command': [paneId: string, tabId: string, command: TTabContextCommand];
     'update-tab-start-section': [tabId: string, section: TStartSection];
+    'save-tab-settings-presentation': [tabId: string, settings: ISettingsPresentation];
     'update-tab-start-busy': [tabId: string, busy: boolean];
     'open-in-new-tab': [result: TDocumentRef | TOpenFileResult, paneId?: string];
     'request-close-tab': [paneId: string, tabId: string];

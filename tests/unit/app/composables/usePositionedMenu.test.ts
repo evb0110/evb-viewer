@@ -94,4 +94,38 @@ describe('usePositionedMenu', () => {
         expect(positionedMenu.menu.value.visible).toBe(false);
         scope.stop();
     });
+    it('stays open while the menu scrolls itself and closes when the page scrolls', async () => {
+        const scope = effectScope();
+        const positionedMenu = scope.run(() =>
+            usePositionedMenu<ITestPositionedMenuState>('.test-positioned-menu', createInitialMenuState, {
+                autoDismiss: {onScroll: true},
+            }),
+        )!;
+        const menuElement = document.createElement('div');
+        menuElement.className = 'test-positioned-menu';
+        const menuItem = document.createElement('button');
+        menuElement.append(menuItem);
+        const pageScroller = document.createElement('div');
+        document.body.append(menuElement, pageScroller);
+
+        positionedMenu.showPositionedMenu({
+            x: 10,
+            y: 10,
+            fallbackWidth: 5,
+            fallbackHeight: 5,
+            buildState: (position) => ({
+                visible: true,
+                ...position,
+            }),
+        });
+        await nextTick();
+
+        menuElement.dispatchEvent(new Event('scroll'));
+        menuItem.dispatchEvent(new Event('scroll'));
+        expect(positionedMenu.menu.value.visible).toBe(true);
+
+        pageScroller.dispatchEvent(new Event('scroll'));
+        expect(positionedMenu.menu.value.visible).toBe(false);
+        scope.stop();
+    });
 });

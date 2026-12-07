@@ -35,21 +35,6 @@
             class="pdf-sidebar-pages"
             accepts-external-pdf-drop
         >
-            <template #header>
-                <PdfPageSelectionBar
-                    :selected-count="
-                        selectedPageSelectionProp ? pageSelectionCount(selectedPageSelectionProp) : selectedThumbnailPages.length
-                    "
-                    :is-operation-in-progress="isPageOperationInProgress ?? false"
-                    :is-djvu-mode="isDjvuMode"
-                    @rotate-cw="rotateSelectedPagesClockwise"
-                    @rotate-ccw="rotateSelectedPagesCounterClockwise"
-                    @extract-pages="extractSelectedPages"
-                    @export-pages="exportSelectedPages"
-                    @delete-pages="deleteSelectedPages"
-                    @deselect="clearPageSelection"
-                />
-            </template>
             <PdfThumbnails
                 :source="pageSource"
                 :page-geometry="pageGeometry"
@@ -72,7 +57,22 @@
                 @move="movePages"
                 @file-drop="dropPageFiles"
             />
+            <!-- Selection actions live in the footer: mounting them above the
+                 rail would push every thumbnail down when page 1 is checked. -->
             <template #footer>
+                <PdfPageSelectionBar
+                    :selected-count="
+                        selectedPageSelectionProp ? pageSelectionCount(selectedPageSelectionProp) : selectedThumbnailPages.length
+                    "
+                    :is-operation-in-progress="isPageOperationInProgress ?? false"
+                    :is-djvu-mode="isDjvuMode"
+                    @rotate-cw="rotateSelectedPagesClockwise"
+                    @rotate-ccw="rotateSelectedPagesCounterClockwise"
+                    @extract-pages="extractSelectedPages"
+                    @export-pages="exportSelectedPages"
+                    @delete-pages="deleteSelectedPages"
+                    @deselect="clearPageSelection"
+                />
                 <PdfSidebarPageNumbering
                     :total-pages="totalPages"
                     :selected-page-selection="selectedPageSelectionProp ?? null"

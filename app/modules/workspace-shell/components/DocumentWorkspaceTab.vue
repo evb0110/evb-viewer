@@ -43,11 +43,13 @@
                 :is-recent-open-ready="isRecentOpenReady"
                 :is-visible="isStartVisible && isRenderActive"
                 :start-section="startSection"
+                :settings-presentation="settingsPresentation"
                 can-combine-files
                 :open-combine-result="(result) => withWorkspace((workspace) => workspace.handleOpenFileWithResult(result))"
                 @update:start-section="emit('update:start-section', $event)"
+                @save-settings-presentation="emit('save-settings-presentation', $event)"
                 @update:busy="emit('update:start-busy', $event)"
-                @open-file="openPicked(() => platformDocuments.getDocumentPickerCapability().openDocumentDialog())"
+                @open-file="openPicked(() => getDocumentPickerCapability().openDocumentDialog())"
                 @press-recent="pressRecentFile"
                 @open-recent="openRecentFile"
                 @remove-recent="removeRecentFile"
@@ -70,8 +72,8 @@
                 :primary-action-label="extensionLaunchCard.canOpenInChrome ? t('browserExtension.openInChrome') : null"
                 :primary-action-loading="extensionLaunchCard.isOpeningInChrome"
                 :secondary-action-label="t('common.cancel')"
-                @primary-action="handleExtensionLaunchOpenInChrome"
-                @secondary-action="handleExtensionLaunchCancel"
+                @primary-action="activeExtensionLaunch?.openInChrome()"
+                @secondary-action="activeExtensionLaunch?.cancel()"
             />
         </div>
         <div
@@ -108,7 +110,7 @@ import {BrowserLogger} from '@app/utils/browserLogger';
 import type {TDocumentRef} from '@contracts/documentRef';
 import type {TOpenFileResult} from '@contracts/electronApiDocuments';
 import type {IRecentFile} from '@contracts/shared';
-import type {TStartSection} from '@app/types/startSection';
+import type {ISettingsPresentation, TStartSection} from '@app/types/startSection';
 import type {IWorkspaceExpose} from '@app/types/workspaceExpose';
 import {PdfEmptyState, PdfOpenBatchProgress} from '@app/modules/pdf-viewer/public/component-exports/pdfEmptyState';
 import {takePendingBrowserExtensionLaunch, type IBrowserExtensionLaunchHandle} from '@app/platform/browserExtensionLaunch';
@@ -125,7 +127,7 @@ import type {
 } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
 import {useWorkspaceRestoreTracker} from '@app/modules/workspace-shell/composables/useWorkspaceRestoreTracker';
 import {useRecentFiles} from '@app/composables/useRecentFiles';
-import * as platformDocuments from '@app/utils/platformDocuments';
+import {getDocumentPickerCapability, getDocumentWindowCapability} from '@app/utils/platformDocuments';
 import {onDocumentPickerSelection} from '@app/utils/documentPickerSelection';
 import {getErrorMessage} from '@app/utils/error';
 import {
@@ -142,10 +144,12 @@ const {documentSession, tabId} = defineProps<{
     isTabTransitionBusy: boolean;
     documentSession: IWorkspaceDocumentController;
     startSection: TStartSection;
+    settingsPresentation?: ISettingsPresentation | undefined;
     isWorkspaceLayoutResizing: boolean;
 }>();
 const emit = defineEmits<{
     'update:start-section': [section: TStartSection];
+    'save-settings-presentation': [settings: ISettingsPresentation];
     'update:start-busy': [busy: boolean];
     'open-in-new-tab': [result: TDocumentRef | TOpenFileResult];
     'request-close-tab': [];
@@ -197,14 +201,6 @@ const extensionLaunchCard = computed(() => {
         isOpeningInChrome: snap.isOpeningInChrome,
     };
 });
-
-function handleExtensionLaunchCancel() {
-    activeExtensionLaunch.value?.cancel();
-}
-
-function handleExtensionLaunchOpenInChrome() {
-    void activeExtensionLaunch.value?.openInChrome();
-}
 
 if (activeExtensionLaunch.value) {
     const launch = activeExtensionLaunch.value;
@@ -285,10 +281,7 @@ if (activeExtensionLaunch.value) {
         },
     );
 }
-const isOpening = computed(() => {
-    const transaction = snapshot.value.activeTransaction;
-    return transaction !== null && transaction.kind !== 'close';
-});
+const isOpening = computed(() => (snapshot.value.activeTransaction?.kind ?? 'close') !== 'close');
 const showOpeningIndicator = computed(
     () =>
         isOpening.value &&
@@ -407,7 +400,7 @@ function openInWorkspace(request: IWorkspaceOpenRequest, open: (workspace: IWork
 
 async function revealRecentFile(file: IRecentFile) {
     try {
-        if (!(await platformDocuments.getDocumentWindowCapability().showItemInFolder(file.originalPath))) {
+        if (!(await getDocumentWindowCapability().showItemInFolder(file.originalPath))) {
             throw new Error('File manager did not reveal the file');
         }
     } catch (error) {
@@ -430,13 +423,14 @@ onErrorCaptured((error, instance, info) => {
     if (crashDescription.value !== null) {
         return false;
     }
+    const message = getErrorMessage(error);
     const failure = handleDocumentWorkspaceCrash(error, instance?.$options.name ?? null, info, {tabId});
     documentSession.markFailed({
-        message: getErrorMessage(error),
+        message,
         failure,
         title: t('errors.workspace.loadTitle'),
     });
-    crashDescription.value = t('errors.workspace.loadDescriptionWithMessage', {message: getErrorMessage(error)});
+    crashDescription.value = t('errors.workspace.loadDescriptionWithMessage', {message});
     return false;
 });
 
@@ -528,11 +522,5 @@ onMounted(() => {
 
 html.app-low-graphics .workspace-host__opening-spinner {
     animation: none;
-}
-
-@media (prefers-reduced-motion: reduce) {
-    .workspace-host__opening-spinner {
-        animation: none;
-    }
 }
 </style>

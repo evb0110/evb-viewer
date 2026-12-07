@@ -631,8 +631,11 @@ function confirmClearRecent() {
 }
 
 .recent-table {
+    --recent-actions-width: calc(var(--app-action-size-sm) + var(--app-start-row-actions-padding-right));
+
     display: grid;
-    grid-template-columns: minmax(0, 1.75fr) minmax(0, 1fr) auto var(--app-start-table-time-width);
+    grid-template-columns: minmax(0, 1.75fr) minmax(0, 1fr) var(--app-start-table-time-width) var(--recent-actions-width);
+    column-gap: var(--app-start-row-column-gap);
     grid-auto-rows: min-content;
     align-content: start;
     border-top: 1px solid var(--app-start-row-divider);
@@ -643,14 +646,13 @@ function confirmClearRecent() {
 }
 
 .recent-table--compact {
-    grid-template-columns: minmax(0, 1fr) auto var(--app-start-table-time-width);
+    grid-template-columns: minmax(0, 1fr) var(--app-start-table-time-width) var(--recent-actions-width);
 }
 
 .recent-row {
     display: grid;
     grid-template-columns: subgrid;
     grid-column: 1 / -1;
-    column-gap: var(--app-start-row-column-gap);
     align-items: center;
     width: 100%;
     padding: var(--app-start-row-padding);
@@ -825,8 +827,9 @@ html[data-recent-count='0'] .recent-table[aria-busy='true'] ~ .recent-footer {
 }
 
 .recent-col--time {
-    white-space: nowrap;
-    text-align: right;
+    text-align: end;
+
+    @include app.truncate-single-line;
 }
 
 .recent-row--data .recent-col--time {
@@ -839,7 +842,7 @@ html[data-recent-count='0'] .recent-table[aria-busy='true'] ~ .recent-footer {
     align-items: center;
     justify-content: flex-end;
     gap: var(--app-start-control-gap);
-    padding-right: var(--app-start-row-actions-padding-right);
+    padding-inline-end: var(--app-start-row-actions-padding-right);
 }
 
 .recent-file-icon {
@@ -914,6 +917,7 @@ html[data-recent-count='0'] .recent-table[aria-busy='true'] ~ .recent-footer {
 
 .recent-action {
     display: inline-flex;
+    flex-shrink: 0;
     align-items: center;
     justify-content: center;
     width: var(--app-action-size-sm);
@@ -1030,10 +1034,6 @@ html.app-low-graphics .recent-skeleton-line::after {
 
 @container (max-width: 640px) {
     .recent-table {
-        grid-template-columns: minmax(0, 1fr) auto var(--app-start-table-time-width-compact);
-    }
-
-    .recent-row {
         column-gap: var(--app-start-row-column-gap-compact);
     }
 
@@ -1065,7 +1065,7 @@ html.app-low-graphics .recent-skeleton-line::after {
 
     .recent-table,
     .recent-table--compact {
-        grid-template-columns: minmax(0, 1fr) auto;
+        grid-template-columns: minmax(0, 1fr) var(--recent-actions-width);
     }
 
     .recent-row--data {
