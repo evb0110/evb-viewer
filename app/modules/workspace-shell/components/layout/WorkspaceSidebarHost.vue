@@ -178,6 +178,10 @@ function handleWrapperTransitionEnd(event: TransitionEvent) {
 watch(
     () => showSidebar,
     () => {
+        if (isOverlay) {
+            finishSlide();
+            return;
+        }
         const wrapper = sidebarWrapperRef.value;
         const hadSlidingClass = wrapper?.classList.contains('is-sliding') ?? false;
         if (wrapper && !hadSlidingClass) {
