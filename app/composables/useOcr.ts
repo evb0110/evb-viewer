@@ -4,13 +4,7 @@ import {isAbortError} from '@contracts/isAbortError';
 import {createRequestId} from '@contracts/shared';
 import type {IOcrLanguage, TRequestId} from '@contracts/shared';
 import type {TDocumentRef} from '@contracts/documentRef';
-import type {
-    IOcrCancelResult,
-    IOcrErrorEnvelope,
-    IOcrSearchablePdfOptions,
-    IOcrDiagnostic,
-    TOcrSearchablePdfPages,
-} from '@contracts/electronApiOcr';
+import type {IOcrCancelResult, IOcrErrorEnvelope, IOcrSearchablePdfOptions, TOcrSearchablePdfPages} from '@contracts/electronApiOcr';
 import {validateOcrLanguageSelection} from '@contracts/ocrLanguages';
 import {DEFAULT_OCR_RECOGNITION_OPTIONS} from '@contracts/electronApiOcr';
 import {requirePageNumber} from '@contracts/pageNumbers';
@@ -28,6 +22,7 @@ import {
 } from '@app/utils/ocr/ocrTypes';
 import {parseOcrPageSelection, type TOcrPageSelectionScope} from '@app/utils/ocr/parsePageRange';
 import {hasRtlOcrLanguage} from '@app/utils/ocr/hasRtlOcrLanguage';
+import {countKeptExistingTextPages, formatOcrNoPagesToProcessDescription, localizeOcrDiagnostic} from '@app/utils/ocr/ocrDiagnostics';
 import {resolveOcrExportLanguages} from '@app/utils/ocr/resolveOcrExportLanguages';
 import {JobCanceledError, JobTimeoutError, runJob, type IJobRun} from '@app/utils/jobs/runJob';
 import {useOcrErrorLocalizer} from '@app/composables/useOcrErrorLocalizer';
@@ -262,12 +257,7 @@ export const useOcr = () => {
 
     function applyOcrResponseErrors(response: TOcrCompleteResult, requestId: TRequestId) {
         if (response.outcome === 'no-pages-to-process') {
-            const descriptions = uniq(
-                (response.diagnostics ?? [])
-                    .filter((diagnostic) => diagnostic.severity === 'info')
-                    .map(localizeOcrDiagnostic)
-                    .filter((message): message is string => Boolean(message)),
-            );
+            const description = formatOcrNoPagesToProcessDescription(response.diagnostics, response.omittedCount, t);
             BrowserLogger.info('ocr', 'OCR skipped; existing text was preserved', {
                 requestId,
                 outcome: response.outcome,
@@ -275,15 +265,13 @@ export const useOcr = () => {
             toast.add({
                 color: 'info',
                 title: t('ocr.noPagesToProcess'),
-                ...(descriptions.length > 0 ? {description: descriptions.join('; ')} : {}),
+                ...(description ? {description} : {}),
             });
             return;
         }
 
         // A page whose own text the run kept is not a recognized one; say how many there were.
-        const keptPages =
-            response.diagnostics?.filter((diagnostic) => diagnostic.code === 'OCR_EXISTING_TEXT_SKIPPED' && diagnostic.severity === 'info')
-                .length ?? 0;
+        const keptPages = countKeptExistingTextPages(response.diagnostics);
         if (response.success && keptPages > 0) {
             toast.add({
                 color: 'info',
@@ -317,7 +305,7 @@ export const useOcr = () => {
         const localizedErrors = response.success
             ? response.errors
             : response.errors.map((err) => localizeOcrError(err, 'errors.ocr.createSearchablePdf'));
-        const localizedWarnings = diagnosticWarnings.map((diagnostic) => localizeOcrDiagnostic(diagnostic) ?? diagnostic.message);
+        const localizedWarnings = diagnosticWarnings.map((diagnostic) => localizeOcrDiagnostic(diagnostic, t) || diagnostic.message);
         error.value = uniq([...localizedErrors, ...localizedWarnings]).join('\n');
     }
 
@@ -340,26 +328,6 @@ export const useOcr = () => {
             diagnostics: diagnostics.slice(0, MAX_OCR_RUN_REPORT_ITEMS),
             omittedCount,
         };
-    }
-
-    function localizeOcrDiagnostic(diagnostic: IOcrDiagnostic) {
-        const params = {page: diagnostic.pageNumber ?? 0};
-        switch (diagnostic.code) {
-            case 'OCR_PREPROCESSING_UNAVAILABLE':
-                return t('ocr.diagnostic.preprocessingUnavailable', params);
-            case 'OCR_PREPROCESSING_FAILED':
-                return t('ocr.diagnostic.preprocessingFailed', params);
-            case 'OCR_PREPROCESSING_GEOMETRY_CHANGED':
-                return t('ocr.diagnostic.preprocessingGeometryChanged', params);
-            case 'OCR_SOURCE_DPI_LIMITED':
-                return t('ocr.diagnostic.sourceDpiLimited', params);
-            case 'OCR_EXISTING_TEXT_SKIPPED':
-                return t('ocr.diagnostic.existingTextSkipped', params);
-            case 'OCR_EARLY_PRINT_UNAVAILABLE':
-                return t('ocr.diagnostic.earlyPrintUnavailable', params);
-            case 'OCR_NO_TEXT_RECOGNIZED':
-                return t('ocr.diagnostic.noTextRecognized', params);
-        }
     }
 
     function storeOcrPdfResult(requestId: TRequestId, response: TOcrCompleteResult, runSettings: IOcrSettings) {
