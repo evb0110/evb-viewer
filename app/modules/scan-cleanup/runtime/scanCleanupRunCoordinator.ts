@@ -279,7 +279,11 @@ export interface IScanCleanupCoordinatorDependencies {
      */
     openGeneratedPdf: (path: string, signal: AbortSignal, foreground: boolean) => Promise<boolean>;
     createCompletedOutputSaveAs: (outputPath: string) => () => Promise<unknown>;
-    openScanCleanupForDocument?: (documentRef: string) => Promise<boolean> | boolean;
+    openScanCleanupForDocument?: (documentRef: string, ownerId?: string | null) => Promise<boolean> | boolean;
+    /** Whether a live tab holds the owning cleanup view. */
+    hasScanCleanupOwner?: (documentRef: string, ownerId?: string | null) => boolean;
+    /** The name the reader knows a document by, or null when no tab holds it. */
+    describeDocument?: (documentRef: string, ownerId?: string | null) => string | null;
     t: TTranslateFn;
     /** The app's language now, for the numbers a message carries. */
     locale: () => string;
@@ -860,10 +864,28 @@ function acceptScanCleanupJobState(state: TScanCleanupJobState | TScanCleanupJob
     }
 }
 
-function requestOwningScanCleanupWorkspace() {
-    if (scanCleanupRun.ownerDocumentRef) {
-        void dependencies?.openScanCleanupForDocument?.(scanCleanupRun.ownerDocumentRef);
+/** Whether a live tab holds the cleanup that owns the window's one run. */
+export function canShowScanCleanupRunOwner() {
+    const documentRef = scanCleanupRun.ownerDocumentRef;
+    if (!documentRef || !dependencies?.openScanCleanupForDocument) {
+        return false;
     }
+    return dependencies.hasScanCleanupOwner ? dependencies.hasScanCleanupOwner(documentRef, scanCleanupRun.ownerId) : true;
+}
+
+function requestOwningScanCleanupWorkspace() {
+    if (scanCleanupRun.ownerDocumentRef && canShowScanCleanupRunOwner()) {
+        void dependencies?.openScanCleanupForDocument?.(scanCleanupRun.ownerDocumentRef, scanCleanupRun.ownerId);
+    }
+}
+
+/** Brings the cleanup that holds the window's one run to the front, in its own tab. */
+export const showScanCleanupRunOwner = requestOwningScanCleanupWorkspace;
+
+/** The name of the document the window's one run belongs to, for a notice shown in another document. */
+export function describeScanCleanupRunOwnerDocument() {
+    const documentRef = scanCleanupRun.ownerDocumentRef;
+    return documentRef ? (dependencies?.describeDocument?.(documentRef, scanCleanupRun.ownerId) ?? null) : null;
 }
 
 async function startScanCleanupRequest(

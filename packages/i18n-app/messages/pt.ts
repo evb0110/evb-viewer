@@ -449,6 +449,13 @@ export default {
             unavailable: 'A limpeza de digitalizações não está disponível neste sistema.',
             otherDocumentRunning: 'Outro documento está a ser limpo. Inicie este quando terminar.',
         },
+        otherDocumentRun: {
+            label: 'Em curso em {document}',
+            unnamed: 'outro documento',
+            show: 'Mostrar',
+            showLabel: 'Mostrar a limpeza de {document}',
+            cancelLabel: 'Cancelar a limpeza de {document}',
+        },
         completedTitle: 'Limpeza de digitalizações concluída',
         completedPartialTitle: 'Páginas selecionadas limpas',
         openResultFailed: 'O PDF limpo não pôde ser aberto',

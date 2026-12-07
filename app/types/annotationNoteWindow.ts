@@ -3,6 +3,10 @@ import type {IAnnotationMarkerRect} from '@app/types/annotations';
 export interface IAnnotationNotePosition {
     x: number;
     y: number;
+    /**
+     * The size the reader gave the window. A smaller pane displays it clamped
+     * without changing it, so the window regains this size when the pane does.
+     */
     width?: number;
     height?: number;
 }

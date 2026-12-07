@@ -42,7 +42,7 @@ export function getCurrentSpreadRenderedBoundsFromDom(options: {
         }
 
         const pageLeft = Number.isFinite(pageRect.left)
-            ? pageRect.left - containerRect.left + options.container.scrollLeft
+            ? pageRect.left - (containerRect.left + (options.container.clientLeft || 0)) + options.container.scrollLeft
             : pageElement.offsetLeft;
         if (!Number.isFinite(pageLeft)) {
             return null;

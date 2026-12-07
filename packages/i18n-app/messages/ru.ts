@@ -1070,6 +1070,13 @@ export default {
             unavailable: 'Очистка сканов недоступна в этой системе.',
             otherDocumentRunning: 'Сейчас очищается другой документ. Запустите этот, когда очистка завершится.',
         },
+        otherDocumentRun: {
+            label: 'Идёт очистка: {document}',
+            unnamed: 'другой документ',
+            show: 'Показать',
+            showLabel: 'Показать очистку: {document}',
+            cancelLabel: 'Отменить очистку: {document}',
+        },
         completedTitle: 'Очистка скана завершена',
         completedPartialTitle: 'Выбранные страницы очищены',
         openResultFailed: 'Не удалось открыть очищенный PDF',

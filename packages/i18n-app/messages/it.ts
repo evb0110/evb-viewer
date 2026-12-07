@@ -447,6 +447,13 @@ export default {
             unavailable: 'La pulizia delle scansioni non è disponibile su questo sistema.',
             otherDocumentRunning: 'È in corso la pulizia di un altro documento. Avvia questo al termine.',
         },
+        otherDocumentRun: {
+            label: 'In corso in {document}',
+            unnamed: 'un altro documento',
+            show: 'Mostra',
+            showLabel: 'Mostra la pulizia di {document}',
+            cancelLabel: 'Annulla la pulizia di {document}',
+        },
         completedTitle: 'Pulizia delle scansioni completata',
         completedPartialTitle: 'Pagine selezionate pulite',
         openResultFailed: 'Non è stato possibile aprire il PDF pulito',

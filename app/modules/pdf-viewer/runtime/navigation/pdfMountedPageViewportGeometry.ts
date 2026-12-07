@@ -36,8 +36,8 @@ export function resolvePagedAnchorFromViewport(
     }
     const viewportRect = container.getBoundingClientRect();
     const pageRect = element.getBoundingClientRect();
-    const x = viewportRect.left + viewport.width * viewportFraction.x;
-    const y = viewportRect.top + viewport.height * viewportFraction.y;
+    const x = viewportRect.left + (container.clientLeft || 0) + viewport.width * viewportFraction.x;
+    const y = viewportRect.top + (container.clientTop || 0) + viewport.height * viewportFraction.y;
     return {
         page,
         pageXFraction: clamp((x - pageRect.left) / Math.max(1, pageRect.width), 0, 1),
@@ -65,8 +65,8 @@ export function resolvePagedScrollForAnchor(
     const pageRect = element.getBoundingClientRect();
     return resolveScrollForPageRect(
         {
-            left: container.scrollLeft + pageRect.left - viewportRect.left,
-            top: container.scrollTop + pageRect.top - viewportRect.top,
+            left: container.scrollLeft + pageRect.left - (viewportRect.left + (container.clientLeft || 0)),
+            top: container.scrollTop + pageRect.top - (viewportRect.top + (container.clientTop || 0)),
             width: pageRect.width,
             height: pageRect.height,
         },

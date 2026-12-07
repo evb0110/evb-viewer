@@ -79,7 +79,7 @@ describe('scan cleanup activity', () => {
             ['detect', 'done'],
             ['compare', 'active'],
         ]);
-        expect(activity.steps.find((step) => step.id === 'compare')?.count).toEqual({completed: 12});
+        expect(activity.steps.find((step) => step.id === 'compare')?.count).toEqual({completed: 12, bound: 148});
     });
 
     it('maps every run stage onto a named run step with earlier steps done', () => {

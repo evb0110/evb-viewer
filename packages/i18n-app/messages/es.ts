@@ -444,6 +444,13 @@ export default {
             unavailable: 'La limpieza de escaneos no está disponible en este sistema.',
             otherDocumentRunning: 'Se está limpiando otro documento. Inicia este cuando termine.',
         },
+        otherDocumentRun: {
+            label: 'En curso en {document}',
+            unnamed: 'otro documento',
+            show: 'Mostrar',
+            showLabel: 'Mostrar la limpieza de {document}',
+            cancelLabel: 'Cancelar la limpieza de {document}',
+        },
         completedTitle: 'Limpieza del escaneo completada',
         completedPartialTitle: 'Páginas seleccionadas limpiadas',
         openResultFailed: 'El PDF limpio no se pudo abrir',

@@ -11,6 +11,7 @@
         @contextmenu.prevent.stop
     >
         <div
+            ref="transformRef"
             class="pdf-image-placement__transform"
             :style="transformStyle"
         >
@@ -42,6 +43,7 @@
                     @pointerdown.stop.prevent="handleResizePointerDown(handle, $event)"
                 />
                 <button
+                    ref="rotateHandleRef"
                     type="button"
                     class="pdf-image-placement__rotate-handle"
                     :disabled="busy"
@@ -51,7 +53,12 @@
                 />
             </div>
         </div>
-        <div class="pdf-image-placement__controls">
+        <div
+            ref="controlsRef"
+            class="pdf-image-placement__controls"
+            :data-side="controlsPosition?.side ?? 'below'"
+            :style="controlsStyle"
+        >
             <button
                 type="button"
                 class="pdf-image-placement__action pdf-image-placement__action--secondary"
@@ -76,7 +83,7 @@
 
 <script setup lang="ts">
 import {isReleasedMouseCapture} from '@app/modules/pdf-viewer/annotations/editor/isReleasedMouseCapture';
-import {useEventListener} from '@vueuse/core';
+import {useEventListener, useResizeObserver} from '@vueuse/core';
 import {annotationEditorSurfaceKey} from '@app/modules/pdf-viewer/runtime/annotations/usePdfAnnotationEditorSurface';
 import type {IPdfImagePlacementDraft, IPdfImagePlacementRectUpdate} from '@app/types/pdfImagePlacement';
 import {getImagePlacementResizeCursorStyle} from '@app/modules/pdf-viewer/engine/pdf-image-placement-sizing/getImagePlacementResizeCursorStyle';
@@ -88,6 +95,11 @@ import type {
     IImagePlacementRectPx,
     TImagePlacementResizeHandle,
 } from '@app/modules/pdf-viewer/engine/pdf-image-placement-sizing/pdfImagePlacementSizingTypes';
+import {
+    resolveImagePlacementControlsPosition,
+    type IImagePlacementClientBox,
+    type IImagePlacementControlsPosition,
+} from '@app/modules/pdf-viewer/engine/pdf-image-placement-sizing/resolveImagePlacementControlsPosition';
 import {resizeImagePlacementRect} from '@app/modules/pdf-viewer/engine/pdf-image-placement-sizing/resizeImagePlacementRect';
 import {rotateImagePlacementRect} from '@app/modules/pdf-viewer/engine/pdf-image-placement-sizing/rotateImagePlacementRect';
 import {createRafCoalescedCallback} from '@app/utils/createRafCoalescedCallback';
@@ -135,6 +147,94 @@ const transformStyle = computed((): Record<string, string> => ({
 function getResizeHandleStyle(handle: TImagePlacementResizeHandle) {
     return {cursor: getImagePlacementResizeCursorStyle(handle, placement?.rotationDegrees ?? 0)};
 }
+
+const transformRef = ref<HTMLElement | null>(null);
+const rotateHandleRef = ref<HTMLElement | null>(null);
+const controlsRef = ref<HTMLElement | null>(null);
+// The scroll viewport that clips the page; the controls stay inside it.
+const viewerElement = shallowRef<HTMLElement | null>(null);
+const controlsPosition = ref<IImagePlacementControlsPosition | null>(null);
+const CONTROLS_OFFSET_PROPERTY = '--app-pdf-image-placement-controls-offset';
+
+const controlsStyle = computed((): Record<string, string> => {
+    const position = controlsPosition.value;
+    return position ? {left: `${position.left}px`, top: `${position.top}px`} : {};
+});
+
+function toClientBox(rect: DOMRect): IImagePlacementClientBox {
+    return {
+        left: rect.left,
+        top: rect.top,
+        right: rect.right,
+        bottom: rect.bottom,
+    };
+}
+
+function unionClientBoxes(boxes: IImagePlacementClientBox[]): IImagePlacementClientBox {
+    return {
+        left: Math.min(...boxes.map((box) => box.left)),
+        top: Math.min(...boxes.map((box) => box.top)),
+        right: Math.max(...boxes.map((box) => box.right)),
+        bottom: Math.max(...boxes.map((box) => box.bottom)),
+    };
+}
+
+function readControlsGapPx(frame: HTMLElement) {
+    const value = getComputedStyle(frame).getPropertyValue(CONTROLS_OFFSET_PROPERTY).trim();
+    const amount = Number.parseFloat(value);
+    if (!Number.isFinite(amount)) {
+        return 0;
+    }
+    return value.endsWith('rem') ? amount * getRemPx() : amount;
+}
+
+function updateControlsPosition() {
+    const frame = frameRef.value;
+    const controls = controlsRef.value;
+    const viewer = frame?.closest<HTMLElement>('.pdfViewer') ?? null;
+    viewerElement.value = viewer;
+    if (!frame || !controls || !viewer) {
+        controlsPosition.value = null;
+        return;
+    }
+    const viewerRect = viewer.getBoundingClientRect();
+    const visibleLeft = viewerRect.left + viewer.clientLeft;
+    const visibleTop = viewerRect.top + viewer.clientTop;
+    const frameBox = toClientBox(frame.getBoundingClientRect());
+    const drawnBoxes = [transformRef.value, rotateHandleRef.value].flatMap((element) =>
+        element ? [toClientBox(element.getBoundingClientRect())] : [],
+    );
+    controlsPosition.value = resolveImagePlacementControlsPosition({
+        frame: frameBox,
+        occupied: unionClientBoxes([frameBox, ...drawnBoxes]),
+        visible: {
+            left: visibleLeft,
+            top: visibleTop,
+            right: visibleLeft + viewer.clientWidth,
+            bottom: visibleTop + viewer.clientHeight,
+        },
+        controlsWidth: controls.offsetWidth,
+        controlsHeight: controls.offsetHeight,
+        gapPx: readControlsGapPx(frame),
+    });
+}
+
+watch(
+    [
+        frameRef,
+        () => placement?.x,
+        () => placement?.y,
+        () => placement?.width,
+        () => placement?.height,
+        () => placement?.rotationDegrees,
+        () => placement?.viewRotation,
+    ],
+    updateControlsPosition,
+    {flush: 'post'},
+);
+const pageContainerElement = computed(() => frameRef.value?.parentElement ?? null);
+useResizeObserver([viewerElement, pageContainerElement, frameRef, controlsRef], updateControlsPosition);
+useEventListener(viewerElement, 'scroll', updateControlsPosition, {passive: true});
 
 interface IActiveInteraction {
     mode: 'move' | 'resize' | 'rotate';

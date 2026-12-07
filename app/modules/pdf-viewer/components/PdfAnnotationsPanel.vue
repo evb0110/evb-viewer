@@ -1,5 +1,5 @@
 <template>
-    <div class="notes-panel">
+    <div class="notes-panel app-scrollbar">
         <div class="annotation-tools">
             <PdfAnnotationToolbar
                 :tool="tool"
@@ -150,13 +150,30 @@ function deleteComment(comment: IAnnotationCommentSummary) {
 
 <style scoped>
 .notes-panel {
+    /* The inspector's floor in a short pane: its rule, padding, title and one
+       control row. Below it the annotations panel scrolls instead. */
+    --app-annotation-inspector-head-height: calc(
+        var(--app-divider-width) + var(--app-sidebar-content-padding) + var(--app-sidebar-caption-font-size) * 1.5
+    );
+    --app-annotation-inspector-row-height: calc(var(--app-sidebar-row-gap) + var(--app-space-sm) * 2 + var(--app-control-height-sm));
+    --app-annotation-inspector-min-height: calc(var(--app-annotation-inspector-head-height) + var(--app-annotation-inspector-row-height));
+
+    /* What the tool picker, the list header and one comment card need above
+       the inspector. The inspector yields this much of a short pane first. */
+    --app-annotation-list-reserve-height: 17rem;
+
     display: flex;
     flex-direction: column;
     gap: var(--app-sidebar-row-gap);
     padding: var(--app-sidebar-content-padding);
     min-height: 0;
     height: 100%;
-    overflow: hidden;
+
+    /* Below the list's and the inspector's combined floors the panel scrolls,
+       so neither is squeezed to nothing. The inspector is then at its floor
+       and pinned at the bottom; focus scrolling keeps rows above it. */
+    overflow: hidden auto;
+    scroll-padding-block-end: calc(var(--app-annotation-inspector-min-height) + var(--app-sidebar-content-padding));
     box-sizing: border-box;
     position: relative;
 }
@@ -177,13 +194,18 @@ function deleteComment(comment: IAnnotationCommentSummary) {
 }
 
 .annotation-properties-inline {
-    /* The tallest editor's height, or half the panel in a short window. The
-       card list's one-card minimum wins over both: at the default window that
-       leaves every control in reach and only the Draw editor scrolling. */
-    flex: 0 1 min(var(--app-annotation-inspector-height), 50%);
+    /* The tallest editor's height, or half the panel in a short window. In a
+       shorter one the inspector yields first, so the list keeps a whole card,
+       down to one control row; then the list shrinks to its floor, and only
+       below both floors does the panel scroll. While it scrolls, the inspector
+       stays pinned at the bottom and the tools and list move above it. */
+    flex: 0 1 max(0px, min(var(--app-annotation-inspector-height), 50%, 100% - var(--app-annotation-list-reserve-height)));
+    position: sticky;
+    bottom: 0;
     display: flex;
     flex-direction: column;
-    min-height: 0;
+    min-height: var(--app-annotation-inspector-min-height);
+    background: var(--app-sidebar-bg);
     gap: var(--app-sidebar-row-gap);
     padding-top: var(--app-sidebar-content-padding);
     border-top: 1px solid var(--ui-border);

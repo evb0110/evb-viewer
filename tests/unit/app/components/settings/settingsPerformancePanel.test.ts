@@ -2,6 +2,7 @@
 
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
+import {readFileSync} from 'node:fs';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {createApp, defineComponent, h, nextTick, ref} from 'vue';
 import {DEFAULT_SETTINGS} from '@contracts/settings';
@@ -137,5 +138,19 @@ describe('SettingsPerformancePanel', () => {
         expect(restarted.host.querySelector(RESTART_NOTICE_SELECTOR)).toBeNull();
         await restarted.setPersistedMode('auto');
         expect(restarted.host.querySelector(RESTART_NOTICE_SELECTOR)).not.toBeNull();
+    });
+
+    it('fills a persistent status slot instead of mounting a new row below the selector', async () => {
+        const {host, setPersistedMode} = mount('auto');
+        const slot = host.querySelector('.settings-performance-status');
+        expect(slot?.getAttribute('role')).toBe('status');
+        expect(slot?.previousElementSibling?.querySelector('[data-ui-select]')).not.toBeNull();
+        expect(slot?.nextElementSibling).toBeNull();
+        expect(slot?.textContent?.trim()).toBe('');
+        await setPersistedMode('low');
+        expect(host.querySelector('.settings-performance-status')).toBe(slot);
+        expect(slot?.querySelector(RESTART_NOTICE_SELECTOR)?.textContent).toContain('settings.performanceRestartNotice');
+        const source = readFileSync('app/components/settings/SettingsPerformancePanel.vue', 'utf8');
+        expect(source).toMatch(/\.settings-performance-status \{\n\s+min-block-size: calc\(var\(--app-line-height-text\) \* 1em\);/u);
     });
 });

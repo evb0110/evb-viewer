@@ -9,7 +9,16 @@ import type {VNodeChild} from 'vue';
 import AssistantHighlightedCode from '@app/modules/agent-panel/components/AssistantHighlightedCode.vue';
 import {useTypedI18n} from '@app/composables/useTypedI18n';
 
-const {text} = defineProps<{text: string}>();
+// Code blocks copy under `${copyScope}:code-N`; `copiedId` is the panel's last copied ID.
+const {
+    text,
+    copyScope,
+    copiedId = null,
+} = defineProps<{
+    text: string;
+    copyScope: string;
+    copiedId?: string | null;
+}>();
 const emit = defineEmits<{copy: [id: string, text: string]}>();
 const {t} = useTypedI18n();
 const UButton = resolveComponent('UButton');
@@ -105,14 +114,16 @@ function renderBlocks(list: Token[], code: {count: number}): VNodeChild[] {
             case 'table':
                 return renderTable(token as Tokens.Table);
             case 'code': {
-                const id = `code-${code.count++}`;
+                const id = `${copyScope}:code-${code.count++}`;
+                const copied = copiedId === id;
                 const language = token.lang?.split(/\s/u)[0] || null;
                 return h('div', {class: 'markdown-code'}, [
                     h('div', {class: 'markdown-code-header'}, [
                         h('span', language ?? ''),
+                        // One button whose icon and name swap, so the header never reflows.
                         h(UButton, {
-                            'aria-label': t('assistant.copyCode'),
-                            icon: 'i-ph-copy',
+                            'aria-label': t(copied ? 'assistant.copyMessageCopied' : 'assistant.copyCode'),
+                            icon: copied ? 'i-ph-check' : 'i-ph-copy',
                             color: 'neutral',
                             variant: 'ghost',
                             size: 'xs',

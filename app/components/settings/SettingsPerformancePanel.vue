@@ -18,18 +18,23 @@
             />
         </UFormField>
 
-        <p
-            v-if="showRestartNotice"
-            class="settings-performance-restart-notice"
+        <!-- A persistent status line: the notice fills it instead of pushing later cards down. -->
+        <div
+            class="settings-performance-status"
             role="status"
             aria-live="polite"
         >
-            <UIcon
-                name="i-ph-arrows-clockwise"
-                class="settings-performance-restart-icon"
-            />
-            <span>{{ t('settings.performanceRestartNotice') }}</span>
-        </p>
+            <p
+                v-if="showRestartNotice"
+                class="settings-performance-restart-notice"
+            >
+                <UIcon
+                    name="i-ph-arrows-clockwise"
+                    class="settings-performance-restart-icon"
+                />
+                <span>{{ t('settings.performanceRestartNotice') }}</span>
+            </p>
+        </div>
     </fieldset>
 </template>
 
@@ -82,6 +87,12 @@ const performanceModeItems = computed(() =>
 </script>
 
 <style lang="scss" scoped>
+.settings-performance-status {
+    min-block-size: calc(var(--app-line-height-text) * 1em);
+    font-size: var(--app-text-size-kicker);
+    line-height: var(--app-line-height-text);
+}
+
 .settings-performance-restart-notice {
     display: flex;
     align-items: center;

@@ -1051,6 +1051,13 @@ export default {
             unavailable: 'Scan cleanup is unavailable on this system.',
             otherDocumentRunning: 'Another document is being cleaned up. Start this one when it finishes.',
         },
+        otherDocumentRun: {
+            label: 'Running in {document}',
+            unnamed: 'another document',
+            show: 'Show',
+            showLabel: 'Show the cleanup of {document}',
+            cancelLabel: 'Cancel the cleanup of {document}',
+        },
         completedTitle: 'Scan cleanup complete',
         completedPartialTitle: 'Selected pages cleaned',
         openResultFailed: 'The cleaned PDF could not be opened',

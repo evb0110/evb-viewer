@@ -14,6 +14,7 @@ afterEach(() => {
 function render(text: string, onCopy?: (id: string, code: string) => void) {
     const props = reactive({
         text,
+        copyScope: 'answer',
         onCopy,
     });
     const host = document.createElement('div');
@@ -69,7 +70,7 @@ describe('assistant message rendering', () => {
         expect(host.querySelector('table')).toBeNull();
         expect(cellTexts(host, '.assistant-markdown > p')).toEqual(['Before', 'After']);
         host.querySelector<HTMLButtonElement>('.markdown-code-header button')?.click();
-        expect(copy).toHaveBeenCalledWith('code-0', code);
+        expect(copy).toHaveBeenCalledWith('answer:code-0', code);
     });
 
     it.each([

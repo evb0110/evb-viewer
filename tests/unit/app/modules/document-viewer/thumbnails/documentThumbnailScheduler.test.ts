@@ -281,4 +281,51 @@ describe('createDocumentThumbnailScheduler', () => {
         ]);
         scheduler.dispose();
     });
+
+    it('moves committed pixels to the rows that show their pages and releases only the pages that left', async () => {
+        const releases = new Map<number, ReturnType<typeof vi.fn>>();
+        const states = new Map<number, string>();
+        const render = vi.fn(async ({pageNumber}: {pageNumber: number}) => {
+            const release = vi.fn();
+            releases.set(pageNumber, release);
+            return {...lease(128, release), surface: `page-${String(pageNumber)}`};
+        });
+        const scheduler = createDocumentThumbnailScheduler({
+            maxConcurrency: 3,
+            onStateChange(page, state) {
+                if (state) {
+                    states.set(page, String(state.surface));
+                } else {
+                    states.delete(page);
+                }
+            },
+            prepareSurface: vi.fn(async () => undefined),
+            render,
+        });
+        scheduler.reconcile([demand(1, 128), demand(2, 128), demand(3, 128)]);
+        await scheduler.whenIdle();
+        expect(render).toHaveBeenCalledTimes(3);
+
+        // Row 1 leaves the filtered list; rows 2 and 3 move up one row.
+        scheduler.rebind((row) => (row === 1 ? null : row - 1));
+
+        expect(states).toEqual(
+            new Map([
+                [1, 'page-2'],
+                [2, 'page-3'],
+            ]),
+        );
+        expect(scheduler.getSnapshot().committedPages.sort()).toEqual([1, 2]);
+        expect(releases.get(1)).toHaveBeenCalledOnce();
+        expect(releases.get(2)).not.toHaveBeenCalled();
+        expect(releases.get(3)).not.toHaveBeenCalled();
+
+        // The moved rows are already satisfied, so nothing renders again.
+        scheduler.reconcile([demand(1, 128), demand(2, 128)]);
+        await scheduler.whenIdle();
+        expect(render).toHaveBeenCalledTimes(3);
+        scheduler.dispose();
+        expect(releases.get(2)).toHaveBeenCalledOnce();
+        expect(releases.get(3)).toHaveBeenCalledOnce();
+    });
 });

@@ -250,8 +250,8 @@ export const useDocumentViewportLayoutLifecycle = (options: IUseDocumentViewport
         if (startsNewGesture) {
             const rect = container.getBoundingClientRect();
             activePointerAnchor = captureAnchor(container, options.pageLayouts.value, {
-                x: point.clientX - rect.left,
-                y: point.clientY - rect.top,
+                x: point.clientX - rect.left - (container.clientLeft || 0),
+                y: point.clientY - rect.top - (container.clientTop || 0),
             });
             if (activeLayoutTransaction !== null) {
                 activeLayoutTransaction.pointerAnchor = activePointerAnchor;

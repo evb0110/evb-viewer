@@ -693,6 +693,7 @@ describe('timeline presentation and following', () => {
             retryable: false,
             copyIcon: () => 'i-ph-copy',
             copyLabel: () => 'Copy',
+            copiedId: null,
         });
         expect(host.querySelectorAll('.work-group')).toHaveLength(2);
         expect(host.querySelector('strong')?.textContent).toBe('Partial');

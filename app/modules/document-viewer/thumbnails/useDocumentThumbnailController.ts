@@ -844,9 +844,17 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
         options.source,
         async (source, previous) => {
             measureSlotShape(source);
+            const previousPageAt = previous?.sourcePageAt;
+            const nextPageAt = source?.sourcePageAt;
+            const isSameProjection =
+                Boolean(previousPageAt && nextPageAt) &&
+                source?.sourceIdentity !== undefined &&
+                source.sourceIdentity === previous?.sourceIdentity &&
+                source.documentRef === previous?.documentRef;
             // With page revisions, a reloaded source of the same document keeps
             // the rows and their thumbnails; pages re-render as keys change.
             if (
+                !isSameProjection &&
                 options.pageRevision.value &&
                 source &&
                 previous &&
@@ -857,16 +865,27 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
                 scheduleRefresh();
                 return;
             }
-            // A same-document source with another page count keeps the
-            // reader's place in the rail by page number.
+            // A same-document source keeps the reader's place in the rail (remapped
+            // by source page across projections, or by page number otherwise).
             const pendingAnchor = resolvePendingScrollAnchor(options.scrollRoot.value);
             if (pendingAnchor && !options.isResizing.value) {
                 lastKnownAnchor = pendingAnchor;
             }
-            const keptAnchor = source && previous?.documentRef === source.documentRef ? lastKnownAnchor : null;
+            let keptAnchor = source && previous?.documentRef === source.documentRef ? lastKnownAnchor : null;
             lastManualInteractionAtMs = 0;
-            scheduler.reset();
-            states.clear();
+            if (isSameProjection && source && previousPageAt && nextPageAt) {
+                const nextRowBySourcePage = new Map<number, number>();
+                for (let row = 1; row <= source.pageCount; row += 1) {
+                    nextRowBySourcePage.set(nextPageAt(row), row);
+                }
+                const nextRow = (row: number) => nextRowBySourcePage.get(previousPageAt(row)) ?? null;
+                const anchorRow = lastKnownAnchor ? nextRow(lastKnownAnchor.page) : null;
+                keptAnchor = lastKnownAnchor && anchorRow !== null ? {page: anchorRow, ratio: lastKnownAnchor.ratio} : null;
+                scheduler.rebind(nextRow);
+            } else {
+                scheduler.reset();
+                states.clear();
+            }
             clearRenderFailures();
             lastKnownAnchor = null;
             layout.reset({
@@ -874,7 +893,9 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
                 pageCount: source?.pageCount ?? 0,
                 renderWidth: cssWidth.value,
             });
-            activeScrollSegmentIndex.value = source ? layout.getScrollSegmentIndexForPage(options.currentPage.value) : 0;
+            activeScrollSegmentIndex.value = source
+                ? layout.getScrollSegmentIndexForPage(keptAnchor?.page ?? options.currentPage.value)
+                : 0;
             lastObservedScrollTop = 0;
             layoutRevision.value += 1;
             await nextTick();

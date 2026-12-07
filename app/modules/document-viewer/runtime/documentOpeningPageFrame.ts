@@ -47,6 +47,7 @@ import {
     resolveDocumentPageSourceOpeningFrame,
 } from '@app/modules/document-viewer/layout/resolveDocumentPageSourceOpeningFrame';
 import {DOCUMENT_PAGE_GUTTER_PX} from '@app/modules/document-viewer/layout/documentPageGutterPx';
+import {readScrollbarGutterThickness} from '@app/modules/document-viewer/layout/readScrollbarGutterThickness';
 
 export interface IDocumentOpeningPageFramePolicy {
     readonly viewRotation?: TPdfViewRotation | undefined;
@@ -94,7 +95,7 @@ interface ICreateDocumentOpeningPageFrameOptions {
 // viewport adds a horizontal bar of that thickness, which the viewer's
 // viewport height excludes.
 function readScrollbar(viewport: HTMLElement | null | undefined) {
-    return viewport ? viewport.offsetWidth - viewport.clientWidth : 0;
+    return viewport ? readScrollbarGutterThickness(viewport) : 0;
 }
 
 let nextOpeningPageFrameId = 0;

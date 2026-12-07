@@ -4,11 +4,16 @@ import type {ComputedRef, Ref} from 'vue';
 import {installScanCleanupRunCoordinator, pruneScanCleanupOutputs} from '@app/modules/scan-cleanup/public/runtime';
 import type {IWorkspaceExpose} from '@app/types/workspaceExpose';
 import type {IWorkspaceDocumentController} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
-import {findDocumentTabId, createScanCleanupOutputSaveAs} from '@app/modules/workspace-shell/composables/scanCleanupOutputTab';
+import {
+    findDocumentTabId,
+    resolveScanCleanupOwnerTabId,
+    createScanCleanupOutputSaveAs,
+} from '@app/modules/workspace-shell/composables/scanCleanupOutputTab';
 import {getDocumentOpenCapability, getDocumentWorkingCopyCapability} from '@app/utils/platformDocuments';
 import type {TOpenFileResult} from '@contracts/electronApiDocuments';
 import {createRequestId} from '@contracts/shared';
 import {parseDocumentRef, type TDocumentRef} from '@contracts/documentRef';
+import {getDocumentRefBaseName} from '@app/utils/documentRef';
 import type {TTranslateFn} from '@i18n-app';
 import type {ITabViewSessionState} from '@app/modules/workspace-shell/tabs/tabSessionStoreTypes';
 import type {ITabPlacement} from '@app/types/tabs';
@@ -28,8 +33,9 @@ export async function recoverScanCleanupWorkspaceForDocument(
     documentRef: string,
     documentSessionsByTabId: Readonly<Record<string, IWorkspaceDocumentController>>,
     activateTab: (tabId: string) => void,
+    ownerId?: string | null,
 ) {
-    const tabId = findDocumentTabId(documentRef, documentSessionsByTabId);
+    const tabId = resolveScanCleanupOwnerTabId(documentRef, documentSessionsByTabId, ownerId);
     const session = tabId ? documentSessionsByTabId[tabId] : undefined;
     if (!tabId || !session) {
         return false;
@@ -239,8 +245,17 @@ export const useScanCleanupRunCoordinator = (
         },
         createCompletedOutputSaveAs: (outputPath) =>
             createScanCleanupOutputSaveAs(outputPath, documentSessionsByTabId, activateTab, toast, t),
-        openScanCleanupForDocument: (documentRef) =>
-            recoverScanCleanupWorkspaceForDocument(documentRef, documentSessionsByTabId.value, activateTab),
+        hasScanCleanupOwner: (documentRef, ownerId) =>
+            resolveScanCleanupOwnerTabId(documentRef, documentSessionsByTabId.value, ownerId) !== null,
+        openScanCleanupForDocument: (documentRef, ownerId) =>
+            recoverScanCleanupWorkspaceForDocument(documentRef, documentSessionsByTabId.value, activateTab, ownerId),
+        describeDocument: (documentRef, ownerId) => {
+            const tabId =
+                resolveScanCleanupOwnerTabId(documentRef, documentSessionsByTabId.value, ownerId) ??
+                findDocumentTabId(documentRef, documentSessionsByTabId.value);
+            const identity = tabId ? documentSessionsByTabId.value[tabId]?.snapshot.value.identity : undefined;
+            return identity ? (identity.fileName ?? getDocumentRefBaseName(identity.originalPath)) : null;
+        },
         t,
         locale: () => locale.value,
         toast,
