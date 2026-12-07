@@ -6,7 +6,13 @@
 //! for PDF.js, and isolating vertical outliers (such as drop caps and floating
 //! speckles) from neighbor rows.
 
-use crate::ocr_layer::{OcrStructuredLine, OcrStructuredWord, OCR_FONT_ASCENT, OCR_FONT_DESCENT};
+use super::{
+    actual_text_utf16be, encode_companion_cids, number_object, utf16be, word_has_astral,
+    LayerContent, OcrPageFonts, OcrStructuredLine, OcrStructuredWord, MIN_OCR_SHOW_NUMBER,
+    OCR_FONT_ADVANCE, OCR_FONT_ASCENT, OCR_FONT_DESCENT,
+};
+use crate::Result;
+use lopdf::{content::Operation as ContentOperation, dictionary, Object, StringFormat};
 
 /// The share of a box's extent a fitted word keeps at least, when a turned
 /// box is too short to hold the word's run and height.
@@ -35,6 +41,17 @@ const SLOPED_VERTICAL_STEP_RATIO: f64 = 0.30;
 /// (`SPACE_IN_FLOW_MIN_FACTOR = 0.102`) instead of emitting an unscaled
 /// standalone space span that overlaps the following word.
 const MIN_INLINE_SPACE_GAP_RATIO: f64 = 0.11;
+/// Target maximum effective horizontal gap (as a share of `Tf` font size)
+/// inside an upright inline run so PDF.js merges wider normal/justified spaces
+/// inline (`SPACE_IN_FLOW_MAX_FACTOR = 0.60`) via a uniform run-wide `Tm`
+/// horizontal advance scale compensated in `Tz` (leaving each word's rendered
+/// `Trm` and glyph box unchanged).
+const MAX_INLINE_SPACE_GAP_RATIO: f64 = 0.55;
+/// Maximum inter-word gap (as a share of `Tf` font size) still treated as an
+/// inline word space rather than a column or tab separation.
+const MAX_INLINE_WORD_GAP_RATIO: f64 = 2.0;
+/// Upper bound on a run's `Tm` horizontal advance scale (`2.0 / 0.55 ≈ 3.64`).
+const MAX_HORIZONTAL_ADVANCE_SCALE: f64 = 3.65;
 /// Minimum fraction of a word's horizontal width preserved when trimming its
 /// right edge to open an inline space gap.
 const MIN_WORD_LENGTH_AFTER_GAP_TRIM_RATIO: f64 = 0.50;
@@ -43,13 +60,15 @@ const MIN_WORD_LENGTH_AFTER_GAP_TRIM_RATIO: f64 = 0.50;
 const MAX_LINE_BAND_TO_WORD_RATIO: f64 = 2.0;
 
 /// A word fitted to its box: where its glyph box starts (the descent line's
-/// start), the run's direction and up axes, its length and its height.
+/// start), the run's direction and up axes, its length, its height, and its
+/// horizontal `Tm` advance scale (compensated in `Tz` so `Trm` is invariant).
 pub(crate) struct WordFrame {
     pub(crate) start: (f64, f64),
     pub(crate) along: (f64, f64),
     pub(crate) up: (f64, f64),
     pub(crate) length: f64,
     pub(crate) height: f64,
+    pub(crate) advance_scale: f64,
 }
 
 #[derive(Clone, Copy)]
@@ -174,6 +193,7 @@ fn fit_word(bbox: [f64; 4], page_height: f64, axes: (f64, f64)) -> WordFrame {
         up,
         length,
         height: run_height,
+        advance_scale: 1.0,
     }
 }
 
@@ -553,6 +573,74 @@ fn is_plain_ltr_bmp_word(word: &OcrStructuredWord) -> bool {
     !crate::text_layer::contains_rtl(&word.text) && !word.text.chars().any(|ch| ch as u32 > 0xFFFF)
 }
 
+fn same_vertical_band(left: UprightBandPlacement, right: UprightBandPlacement) -> bool {
+    (left.bottom - right.bottom).abs() < 1e-6 && (left.height - right.height).abs() < 1e-6
+}
+
+fn band_font_size_pt(height_pt: f64) -> f64 {
+    (height_pt * 1000.0 / (OCR_FONT_ASCENT - OCR_FONT_DESCENT)).max(0.001)
+}
+
+/// Computes a uniform horizontal `Tm` advance scale (`>= 1.0`) for each
+/// contiguous run of plain LTR BMP words sharing an upright vertical band.
+///
+/// Compensating `Tm` horizontal scale `k` with `Tz = scale / k` leaves the
+/// rendered text matrix `Trm` and every word's exact glyph box invariant while
+/// scaling PDF.js's `textAdvanceScale` so normal and justified inter-word gaps
+/// up to `MAX_INLINE_WORD_GAP_RATIO * Tf` fall inside PDF.js's inline merge
+/// window (`<= 0.60 * Tf`) instead of emitting overlapping `" "` spans.
+fn upright_run_advance_scales(
+    line: &OcrStructuredLine,
+    bands: &[Option<UprightBandPlacement>],
+    sx: f64,
+    sy: f64,
+) -> Vec<f64> {
+    let mut scales = vec![1.0; line.words.len()];
+    let mut run_start = 0usize;
+    while run_start < line.words.len() {
+        let Some(start_band) = bands[run_start] else {
+            run_start += 1;
+            continue;
+        };
+        if !is_plain_ltr_bmp_word(&line.words[run_start]) {
+            run_start += 1;
+            continue;
+        }
+        let height_pt = start_band.height * sy;
+        let size_pt = band_font_size_pt(height_pt);
+        let mut run_end = run_start;
+        let mut max_gap_pt = f64::NEG_INFINITY;
+        while run_end + 1 < line.words.len() {
+            let word = &line.words[run_end];
+            let next_word = &line.words[run_end + 1];
+            let Some(next_band) = bands[run_end + 1] else {
+                break;
+            };
+            if !word.space_after
+                || !same_vertical_band(start_band, next_band)
+                || !is_plain_ltr_bmp_word(next_word)
+            {
+                break;
+            }
+            let gap_pt = (next_word.bbox[0] - word.bbox[2]) * sx;
+            if gap_pt < -height_pt * 0.25 || gap_pt > size_pt * MAX_INLINE_WORD_GAP_RATIO {
+                break;
+            }
+            max_gap_pt = max_gap_pt.max(gap_pt);
+            run_end += 1;
+        }
+        if run_end > run_start && max_gap_pt > size_pt * MAX_INLINE_SPACE_GAP_RATIO {
+            let run_scale = (max_gap_pt / (size_pt * MAX_INLINE_SPACE_GAP_RATIO))
+                .clamp(1.0, MAX_HORIZONTAL_ADVANCE_SCALE);
+            for scale in &mut scales[run_start..=run_end] {
+                *scale = run_scale;
+            }
+        }
+        run_start = run_end + 1;
+    }
+    scales
+}
+
 /// Computes the `WordFrame` for every word in `line`, along with the resolved
 /// bottom edge of the line's body for row-intrusion checks on the following row.
 pub(crate) fn layout_line_word_frames(
@@ -578,6 +666,9 @@ pub(crate) fn layout_line_word_frames(
     } else {
         (None, None)
     };
+    let advance_scales = upright_bands
+        .as_deref()
+        .map(|bands| upright_run_advance_scales(line, bands, sx, sy));
     let frames = line
         .words
         .iter()
@@ -588,24 +679,33 @@ pub(crate) fn layout_line_word_frames(
                 Some(band) => {
                     let mut length = (right - left) * sx;
                     let height = band.height * sy;
+                    let advance_scale = advance_scales
+                        .as_ref()
+                        .map_or(1.0, |scales| scales[word_index]);
                     // On tight gaps (such as italic overhang), PDF.js flushes a
-                    // standalone unscaled space span when the gap is at or below
-                    // 0.102 * fontSize. Trimming the preceding word's right edge
-                    // slightly opens an inline gap while preserving exact merged
-                    // line width and next-word start position.
+                    // standalone unscaled space span when the effective gap is
+                    // at or below 0.102 * fontSize. Trimming the preceding
+                    // word's right edge slightly opens an inline gap while
+                    // preserving exact merged line width and next-word start
+                    // position.
                     if word.space_after && is_plain_ltr_bmp_word(word) {
-                        if let (Some(next_word), Some(Some(_))) = (
+                        if let (Some(next_word), Some(Some(next_band))) = (
                             line.words.get(word_index + 1),
                             upright_bands
                                 .as_ref()
                                 .and_then(|bands| bands.get(word_index + 1)),
                         ) {
-                            if is_plain_ltr_bmp_word(next_word) {
+                            let next_scale = advance_scales
+                                .as_ref()
+                                .map_or(1.0, |scales| scales[word_index + 1]);
+                            if same_vertical_band(band, *next_band)
+                                && (advance_scale - next_scale).abs() < 1e-9
+                                && is_plain_ltr_bmp_word(next_word)
+                            {
                                 let gap_pt = (next_word.bbox[0] - right) * sx;
-                                let size_pt = (height * 1000.0
-                                    / (OCR_FONT_ASCENT - OCR_FONT_DESCENT))
-                                    .max(0.001);
-                                let min_gap_pt = size_pt * MIN_INLINE_SPACE_GAP_RATIO;
+                                let size_pt = band_font_size_pt(height);
+                                let min_gap_pt =
+                                    size_pt * MIN_INLINE_SPACE_GAP_RATIO * advance_scale;
                                 if gap_pt < min_gap_pt && gap_pt >= -height * 0.25 {
                                     let trimmed = length - (min_gap_pt - gap_pt);
                                     if trimmed >= length * MIN_WORD_LENGTH_AFTER_GAP_TRIM_RATIO
@@ -623,6 +723,7 @@ pub(crate) fn layout_line_word_frames(
                         up: (0.0, 1.0),
                         length,
                         height,
+                        advance_scale,
                     }
                 }
                 None => fit_word(
@@ -634,6 +735,190 @@ pub(crate) fn layout_line_word_frames(
         })
         .collect();
     (frames, next_prev_edge)
+}
+
+/// Draws one word. BMP-only words use Tesseract's glyphless font with one
+/// UTF-16 code per advance, keeping their operations byte-stable. Words
+/// containing an astral scalar use the page's compact 2-byte companion font
+/// with one advance per emitted CID; mirrored RTL companion words compensate
+/// each `Tf` size step with `Tz = Z * S / S_i` and wrap the word (excluding
+/// trailing space) in a word-scoped `/Span /ActualText` marked-content span.
+pub(crate) fn word_operations(
+    word: &OcrStructuredWord,
+    frame: &WordFrame,
+    fonts: &OcrPageFonts,
+    content: &mut LayerContent,
+) -> Result<()> {
+    let matrix = |direction: f64, x: f64, y: f64| {
+        ContentOperation::new(
+            "Tm",
+            vec![
+                number_object(direction * frame.along.0 * frame.advance_scale),
+                number_object(direction * frame.along.1 * frame.advance_scale),
+                number_object(frame.up.0),
+                number_object(frame.up.1),
+                number_object(x),
+                number_object(y),
+            ],
+        )
+    };
+    let size =
+        (frame.height * 1000.0 / (OCR_FONT_ASCENT - OCR_FONT_DESCENT)).max(MIN_OCR_SHOW_NUMBER);
+    let baseline = -OCR_FONT_DESCENT * size / 1000.0;
+    let origin = (
+        frame.start.0 + frame.up.0 * baseline,
+        frame.start.1 + frame.up.1 * baseline,
+    );
+    let right_to_left_letters = crate::text_layer::contains_rtl(&word.text);
+    let unit = OCR_FONT_ADVANCE * size * frame.advance_scale;
+
+    if !word_has_astral(&word.text) {
+        let font = fonts
+            .bmp
+            .as_deref()
+            .ok_or("BMP OCR font is missing for a BMP word")?;
+        let glyphs = word.text.encode_utf16().count() as f64;
+        let scale = (frame.length * 100_000.0 / (glyphs * unit)).max(MIN_OCR_SHOW_NUMBER);
+        let text = if word.space_after {
+            format!("{} ", word.text)
+        } else {
+            word.text.clone()
+        };
+        let select = |size: f64| {
+            ContentOperation::new("Tf", vec![Object::Name(font.to_vec()), number_object(size)])
+        };
+        let show = |units: &[u16]| {
+            ContentOperation::new(
+                "TJ",
+                vec![Object::Array(vec![Object::String(
+                    utf16be(units),
+                    StringFormat::Hexadecimal,
+                )])],
+            )
+        };
+        content.push(select(size))?;
+        content.push(ContentOperation::new("Tz", vec![number_object(scale)]))?;
+        if !right_to_left_letters {
+            content.push(matrix(1.0, origin.0, origin.1))?;
+            return content.push(show(&text.encode_utf16().collect::<Vec<_>>()));
+        }
+        let end = (
+            origin.0 + frame.along.0 * frame.length,
+            origin.1 + frame.along.1 * frame.length,
+        );
+        let advance = size * OCR_FONT_ADVANCE / 1000.0 * scale / 100.0;
+        let mut index = 0;
+        for character in text.chars() {
+            if unicode_bidi::bidi_class(character) != unicode_bidi::BidiClass::NSM {
+                content.push(select(size + (index as f64 + 1.0) * 0.001))?;
+            }
+            let offset = advance * index as f64;
+            content.push(matrix(
+                -1.0,
+                end.0 - frame.along.0 * offset,
+                end.1 - frame.along.1 * offset,
+            ))?;
+            content.push(show(character.encode_utf16(&mut [0; 2])))?;
+            index += character.len_utf16();
+        }
+        return content.push(select(size));
+    }
+
+    let companion = fonts
+        .companion
+        .as_ref()
+        .ok_or("Astral companion OCR font is missing for an astral word")?;
+    let scalar_count = word.text.chars().count();
+    let scale = (frame.length * 100_000.0 / (scalar_count as f64 * unit)).max(MIN_OCR_SHOW_NUMBER);
+    let select = |size: f64| {
+        ContentOperation::new(
+            "Tf",
+            vec![Object::Name(companion.name.clone()), number_object(size)],
+        )
+    };
+    let show_cids = |bytes: Vec<u8>| {
+        ContentOperation::new(
+            "TJ",
+            vec![Object::Array(vec![Object::String(
+                bytes,
+                StringFormat::Hexadecimal,
+            )])],
+        )
+    };
+    content.push(select(size))?;
+    content.push(ContentOperation::new("Tz", vec![number_object(scale)]))?;
+    if !right_to_left_letters {
+        content.push(matrix(1.0, origin.0, origin.1))?;
+        let trailing = word.space_after.then_some(' ');
+        return content.push(show_cids(encode_companion_cids(
+            &companion.codebook,
+            word.text.chars().chain(trailing),
+        )?));
+    }
+
+    let end = (
+        origin.0 + frame.along.0 * frame.length,
+        origin.1 + frame.along.1 * frame.length,
+    );
+    let advance = size * OCR_FONT_ADVANCE / 1000.0 * scale / 100.0;
+    content.uses_actual_text = true;
+    content.push(ContentOperation::new(
+        "BDC",
+        vec![
+            Object::Name(b"Span".to_vec()),
+            Object::Dictionary(dictionary! {
+                "ActualText" => Object::String(
+                    actual_text_utf16be(&word.text),
+                    StringFormat::Hexadecimal,
+                ),
+                "EVBOcrWord" => true,
+            }),
+        ],
+    ))?;
+
+    for (index, character) in word.text.chars().enumerate() {
+        if unicode_bidi::bidi_class(character) != unicode_bidi::BidiClass::NSM {
+            let stepped_size = size + (index as f64 + 1.0) * 0.001;
+            let compensated_scale = (scale * size / stepped_size).max(MIN_OCR_SHOW_NUMBER);
+            content.push(select(stepped_size))?;
+            content.push(ContentOperation::new(
+                "Tz",
+                vec![number_object(compensated_scale)],
+            ))?;
+        }
+        let offset = advance * index as f64;
+        content.push(matrix(
+            -1.0,
+            end.0 - frame.along.0 * offset,
+            end.1 - frame.along.1 * offset,
+        ))?;
+        content.push(show_cids(encode_companion_cids(
+            &companion.codebook,
+            std::iter::once(character),
+        )?))?;
+    }
+    content.push(ContentOperation::new("EMC", Vec::new()))?;
+    if word.space_after {
+        let stepped_size = size + (scalar_count as f64 + 1.0) * 0.001;
+        let compensated_scale = (scale * size / stepped_size).max(MIN_OCR_SHOW_NUMBER);
+        content.push(select(stepped_size))?;
+        content.push(ContentOperation::new(
+            "Tz",
+            vec![number_object(compensated_scale)],
+        ))?;
+        let offset = advance * scalar_count as f64;
+        content.push(matrix(
+            -1.0,
+            end.0 - frame.along.0 * offset,
+            end.1 - frame.along.1 * offset,
+        ))?;
+        content.push(show_cids(encode_companion_cids(
+            &companion.codebook,
+            std::iter::once(' '),
+        )?))?;
+    }
+    content.push(select(size))?;
+    content.push(ContentOperation::new("Tz", vec![number_object(scale)]))
 }
 
 #[cfg(test)]
@@ -1054,7 +1339,86 @@ mod tests {
             gap > size * 0.105 && gap < size * 0.15,
             "gap={gap}, size={size}"
         );
+        assert!((frames[0].advance_scale - 1.0).abs() < 1e-6);
         assert!((frames[1].start.0 - 132.0).abs() < 1e-3);
         assert!((frames[1].length - 148.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn scales_horizontal_advance_for_justified_and_x_height_gaps_without_crossing_columns() {
+        // 1. Justified line (cap-to-baseline height 44 px, gaps 42..45 px = ~1.0x size):
+        //    assigns one uniform run advance_scale keeping every word's exact ink width
+        //    and mapping every gap inside PDF.js's [0.102, 0.60] * fontSize inline window.
+        let justified = line_from_words(
+            vec![
+                word("к", [1184.0, 2822.0, 1212.0, 2851.0], true),
+                word("печати", [1254.0, 2821.0, 1430.0, 2851.0], true),
+                word("большую", [1474.0, 2808.0, 1715.0, 2864.0], true),
+                word("помощь,", [1758.0, 2821.0, 1976.0, 2860.0], true),
+                word("свя-", [2021.0, 2821.0, 2123.0, 2851.0], false),
+            ],
+            Some(OcrLineBaseline {
+                slope: 0.0,
+                intercept: -13.0,
+            }),
+        );
+        let (j_frames, _) = layout_line_word_frames(&justified, 3508.0, (0.24, 0.24), None, None);
+        let j_scale = j_frames[0].advance_scale;
+        assert!(j_scale > 1.5 && j_scale <= MAX_HORIZONTAL_ADVANCE_SCALE);
+        let j_size = band_font_size_pt(j_frames[0].height);
+        for (idx, (entry, frame)) in justified.words.iter().zip(&j_frames).enumerate() {
+            assert!((frame.advance_scale - j_scale).abs() < 1e-9);
+            assert!(
+                (frame.length - (entry.bbox[2] - entry.bbox[0]) * 0.24).abs() < 1e-6,
+                "word {idx} width changed"
+            );
+            if idx + 1 < j_frames.len() {
+                let eff_gap =
+                    (j_frames[idx + 1].start.0 - (frame.start.0 + frame.length)) / j_scale;
+                assert!(
+                    eff_gap > j_size * 0.105 && eff_gap <= j_size * 0.56,
+                    "idx={idx} eff_gap={eff_gap} j_size={j_size}"
+                );
+            }
+        }
+
+        // 2. Column/tab gap (> 2.0 * size) splits runs so left/right columns keep
+        //    independent advance_scale and do not collapse the tab gap.
+        let columns = line_from_words(
+            vec![
+                word("Chapter", [40.0, 100.0, 140.0, 140.0], true),
+                word("One", [156.0, 100.0, 210.0, 140.0], true),
+                word("42", [500.0, 100.0, 540.0, 140.0], false),
+            ],
+            None,
+        );
+        let (c_frames, _) = layout_line_word_frames(&columns, 400.0, (1.0, 1.0), None, None);
+        for frame in &c_frames {
+            assert!((frame.advance_scale - 1.0).abs() < 1e-9);
+        }
+
+        // 3. Mixed wide + tight gap in one run opens the tight gap relative to the
+        //    run's advance_scale so both gaps stay inside PDF.js's inline range.
+        let mixed = line_from_words(
+            vec![
+                word("italic", [50.0, 100.0, 170.0, 140.0], true),
+                word("word", [173.0, 100.0, 260.0, 140.0], true),
+                word("stretched", [305.0, 100.0, 440.0, 140.0], false),
+            ],
+            None,
+        );
+        let (m_frames, _) = layout_line_word_frames(&mixed, 400.0, (1.0, 1.0), None, None);
+        let m_scale = m_frames[0].advance_scale;
+        assert!(m_scale > 1.8);
+        let m_size = band_font_size_pt(m_frames[0].height);
+        for idx in 0..2 {
+            let eff_gap = (m_frames[idx + 1].start.0
+                - (m_frames[idx].start.0 + m_frames[idx].length))
+                / m_scale;
+            assert!(
+                eff_gap > m_size * 0.105 && eff_gap <= m_size * 0.56,
+                "mixed idx={idx} eff_gap={eff_gap} m_size={m_size}"
+            );
+        }
     }
 }

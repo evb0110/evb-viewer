@@ -567,15 +567,70 @@ describe('OCR text layers the page tool writes', () => {
             ],
         };
 
+        // Page 3: justified Russian book lines (gaps 0.61x..1.36x fontSize) and a
+        // column-tab line (gap > 2.0x fontSize). Justified lines merge into 1 span each
+        // with 0 standalone space spans while preserving Poppler per-word boxes, and the
+        // tab gap stays separated.
+        const justifiedAndColumnsLayer: IOcrStructuredPageLayer = {
+            rasterWidthPx: 2550,
+            rasterHeightPx: 600,
+            blocks: [
+                {
+                    lines: [
+                        {
+                            bbox: [356, 108, 2123, 164],
+                            direction: 'ltr',
+                            baseline: {slope: 0, intercept: -13},
+                            words: [
+                                {text: 'При', bbox: [451, 108, 560, 151], direction: 'ltr', spaceAfter: true},
+                                {text: 'подготовке', bbox: [604, 121, 885, 164], direction: 'ltr', spaceAfter: true},
+                                {text: 'пособия', bbox: [930, 108, 1140, 151], direction: 'ltr', spaceAfter: true},
+                                {text: 'к', bbox: [1184, 122, 1212, 151], direction: 'ltr', spaceAfter: true},
+                                {text: 'печати', bbox: [1254, 121, 1430, 151], direction: 'ltr', spaceAfter: true},
+                                {text: 'большую', bbox: [1474, 108, 1715, 164], direction: 'ltr', spaceAfter: true},
+                                {text: 'помощь,', bbox: [1758, 121, 1976, 160], direction: 'ltr', spaceAfter: true},
+                                {text: 'свя-', bbox: [2021, 121, 2123, 151], direction: 'ltr', spaceAfter: false},
+                            ],
+                        },
+                        {
+                            bbox: [356, 230, 1900, 275],
+                            direction: 'ltr',
+                            baseline: {slope: 0, intercept: -14},
+                            words: [
+                                {text: 'держится', bbox: [356, 230, 608, 274], direction: 'ltr', spaceAfter: true},
+                                {text: 'первая', bbox: [648, 230, 823, 275], direction: 'ltr', spaceAfter: true},
+                                {text: 'часть', bbox: [861, 230, 1003, 261], direction: 'ltr', spaceAfter: true},
+                                {text: 'курса,', bbox: [1042, 230, 1204, 271], direction: 'ltr', spaceAfter: false},
+                            ],
+                        },
+                        {
+                            bbox: [356, 360, 1500, 405],
+                            direction: 'ltr',
+                            words: [
+                                {text: 'Глава', bbox: [356, 360, 510, 405], direction: 'ltr', spaceAfter: true},
+                                {text: '1', bbox: [540, 360, 565, 405], direction: 'ltr', spaceAfter: true},
+                                {text: '42', bbox: [1420, 360, 1500, 405], direction: 'ltr', spaceAfter: false},
+                            ],
+                        },
+                    ],
+                },
+            ],
+        };
+
         const input = join(tempRoot, 'input.pdf');
         const output = join(tempRoot, 'output.pdf');
-        await createBlankPdf(input, [{layer: tightItalicLayer}, {layer: slopedLayer}]);
+        await createBlankPdf(input, [
+            {layer: tightItalicLayer},
+            {layer: slopedLayer},
+            {layer: justifiedAndColumnsLayer},
+        ]);
         await applyOcrLayers(pageOps!, tempRoot, 'tight-sloped', input, output, [
             {pageNumber: 1, layer: tightItalicLayer},
             {pageNumber: 2, layer: slopedLayer},
+            {pageNumber: 3, layer: justifiedAndColumnsLayer},
         ]);
 
-        const rawPages = await readPdfjsRawPageItems(output, [1, 2]);
+        const rawPages = await readPdfjsRawPageItems(output, [1, 2, 3]);
 
         // Page 1: tight 2 px gap merges into 1 span with exact line width and 0 standalone space spans.
         const tightItems = rawPages.get(1)!.items.filter((item) => item.str.length > 0);
@@ -596,5 +651,36 @@ describe('OCR text layers the page tool writes', () => {
         const expectedDropPt = (slope * (slopedWords.at(-1)!.bbox[0] - slopedWords[0]!.bbox[0]) * 72) / 300;
         expect(firstY - lastY).toBeGreaterThan(expectedDropPt * 0.7);
         expect(firstY - lastY).toBeLessThan(expectedDropPt * 1.3);
+
+        // Page 3: both justified lines merge into 1 span each with 0 standalone space spans,
+        // and the wide column gap stays split into two separate spans.
+        const page3Items = rawPages.get(3)!.items.filter((item) => item.str.length > 0);
+        const justifiedLine1 = page3Items.find((item) => item.str.startsWith('При'));
+        expect(justifiedLine1?.str).toBe('При подготовке пособия к печати большую помощь, свя-');
+        expect(Math.abs(justifiedLine1!.width - ((2123 - 451) * 72) / 300)).toBeLessThan(0.25);
+
+        const justifiedLine2 = page3Items.find((item) => item.str.startsWith('держится'));
+        expect(justifiedLine2?.str).toBe('держится первая часть курса,');
+        expect(Math.abs(justifiedLine2!.width - ((1204 - 356) * 72) / 300)).toBeLessThan(0.25);
+
+        const columnItems = page3Items.filter((item) => item.str.trim().length > 0 && (item.str.includes('Глава') || item.str === '42'));
+        expect(columnItems.map((item) => item.str)).toEqual(['Глава 1', '42']);
+
+        // Every standalone space on page 3 belongs exclusively to the wide column gap, never to the justified rows.
+        const page3Spaces = page3Items.filter((item) => item.str === ' ');
+        expect(page3Spaces.every((space) => Math.abs(space.transform[5]! - columnItems[0]!.transform[5]!) < 1)).toBe(true);
+
+        const pdftotext = resolveExternalPdfOracle('pdftotext');
+        if (pdftotext) {
+            const {stdout} = await runPdftotextPage(pdftotext, output, 3, ['-bbox']);
+            const popplerWords = parsePopplerBboxWords(stdout);
+            const expectedJustified = justifiedAndColumnsLayer.blocks[0]!.lines[0]!.words;
+            for (const word of expectedJustified) {
+                const match = popplerWords.find((entry) => entry.text === word.text);
+                expect(match).toBeDefined();
+                expect(Math.abs(match!.xMin - (word.bbox[0] * 72) / 300)).toBeLessThan(0.25);
+                expect(Math.abs(match!.xMax - (word.bbox[2] * 72) / 300)).toBeLessThan(0.25);
+            }
+        }
     });
 });
