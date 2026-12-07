@@ -462,108 +462,10 @@ pub(crate) fn strip_previous_ocr_text(
     Ok(stripped)
 }
 
-/// The direction in the layer's text space of a line turned `degrees`
-/// counterclockwise in the raster, whose pixels the layer scales by `scale`;
-/// exact at quarter turns.
-fn line_axes(degrees: f64, scale: (f64, f64)) -> (f64, f64) {
-    let quarter = degrees / 90.0;
-    let (cos, sin) = if quarter.fract() == 0.0 {
-        match quarter.rem_euclid(4.0) as i64 {
-            0 => (1.0, 0.0),
-            1 => (0.0, 1.0),
-            2 => (-1.0, 0.0),
-            _ => (0.0, -1.0),
-        }
-    } else {
-        let (sin, cos) = degrees.to_radians().sin_cos();
-        (cos, sin)
-    };
-    let (x, y) = (cos * scale.0, sin * scale.1);
-    let length = x.hypot(y);
-    (x / length, y / length)
-}
+#[path = "ocr_layer_layout.rs"]
+mod layout;
 
-/// The share of a box's extent a fitted word keeps at least, when a turned
-/// box is too short to hold the word's run and height.
-const MIN_FIT_SHARE: f64 = 0.25;
-
-/// A word fitted to its box: where its glyph box starts (the descent line's
-/// start), the run's direction and up axes, its length and its height.
-pub(crate) struct WordFrame {
-    pub(crate) start: (f64, f64),
-    pub(crate) along: (f64, f64),
-    pub(crate) up: (f64, f64),
-    pub(crate) length: f64,
-    pub(crate) height: f64,
-}
-
-/// Fits a word's run to its ink box in text space (the displayed page's
-/// points, y up), given in points from the top. An upright line keeps the box
-/// exactly: the run spans its width and the glyph box its height. A line its
-/// text angle turns by `axes` fits the turned rectangle whose bounding box is
-/// the word's box, so the run follows the line. When no such rectangle keeps a
-/// quarter of the box's extent each way, the rectangle that keeps it shrinks
-/// about the box's centre until its bounding box fits the word's box.
-fn fit_word(bbox: [f64; 4], page_height: f64, axes: (f64, f64)) -> WordFrame {
-    let [left, top, right, bottom] = bbox;
-    let (width, height) = (right - left, bottom - top);
-    let low = (left, page_height - bottom);
-    let (cos, sin) = axes;
-    let along = (cos, sin);
-    let up = (-sin, cos);
-    let (major, minor, extent_along, extent_across) = if cos.abs() >= sin.abs() {
-        (cos.abs(), sin.abs(), width, height)
-    } else {
-        (sin.abs(), cos.abs(), height, width)
-    };
-    let determinant = major * major - minor * minor;
-    let run_height = if determinant > 1e-6 {
-        (major * extent_across - minor * extent_along) / determinant
-    } else {
-        0.0
-    }
-    .max(extent_across * MIN_FIT_SHARE);
-    let length = ((extent_along - minor * run_height) / major).max(extent_along * MIN_FIT_SHARE);
-    let envelope = |length: f64, run_height: f64| {
-        (
-            length * cos.abs() + run_height * sin.abs(),
-            length * sin.abs() + run_height * cos.abs(),
-        )
-    };
-    let (envelope_width, envelope_height) = envelope(length, run_height);
-    let shrink = (width / envelope_width)
-        .min(height / envelope_height)
-        .min(1.0);
-    let (length, run_height) = (length * shrink, run_height * shrink);
-    let (envelope_width, envelope_height) = envelope(length, run_height);
-    let corners = [
-        (0.0, 0.0),
-        (length * along.0, length * along.1),
-        (run_height * up.0, run_height * up.1),
-        (
-            length * along.0 + run_height * up.0,
-            length * along.1 + run_height * up.1,
-        ),
-    ];
-    let min_x = corners
-        .iter()
-        .map(|corner| corner.0)
-        .fold(f64::INFINITY, f64::min);
-    let min_y = corners
-        .iter()
-        .map(|corner| corner.1)
-        .fold(f64::INFINITY, f64::min);
-    WordFrame {
-        start: (
-            low.0 - min_x + (width - envelope_width).max(0.0) / 2.0,
-            low.1 - min_y + (height - envelope_height).max(0.0) / 2.0,
-        ),
-        along,
-        up,
-        length,
-        height: run_height,
-    }
-}
+pub(crate) use layout::WordFrame;
 
 /// The layer's content: in text space (the displayed page's points, raster
 /// pixels scaled by `scale`) mapped by `matrix`, one invisible text object per
@@ -574,31 +476,33 @@ fn layer_content(
     scale: (f64, f64),
     fonts: &OcrPageFonts,
 ) -> Result<LayerContent> {
-    let (sx, sy) = scale;
     let mut content = LayerContent::default();
     content.push(ContentOperation::new("q", Vec::new()))?;
     content.push(placement_cm(matrix)?)?;
-    for block in &layer.blocks {
+    let mut prev_bottom_edge = None;
+    for (block_index, block) in layer.blocks.iter().enumerate() {
         content.push(ContentOperation::new("BT", Vec::new()))?;
         content.push(ContentOperation::new("Tr", vec![3.into()]))?;
         for (index, line) in block.lines.iter().enumerate() {
             if index > 0 {
                 content.push(ContentOperation::new("T*", Vec::new()))?;
             }
-            // A line keeps the upright page's axes unless it is turned: a
-            // baseline's slope is Tesseract's fit to its ink, and words turned
-            // by it read worse in PDF.js, Poppler and PDFKit than words that
-            // fill their upright boxes, as earlier layers drew them.
-            let axes = line_axes(line.text_angle.unwrap_or(0.0), scale);
-            let page_height = layer.raster_height_px * sy;
-            for word in &line.words {
-                let [left, top, right, bottom] = word.bbox;
-                let frame = fit_word(
-                    [left * sx, top * sy, right * sx, bottom * sy],
-                    page_height,
-                    axes,
-                );
-                word_operations(word, &frame, fonts, &mut content)?;
+            let next_line = block.lines.get(index + 1).or_else(|| {
+                layer
+                    .blocks
+                    .get(block_index + 1)
+                    .and_then(|next_block| next_block.lines.first())
+            });
+            let (frames, next_prev_edge) = layout::layout_line_word_frames(
+                line,
+                layer.raster_height_px,
+                scale,
+                prev_bottom_edge,
+                next_line,
+            );
+            prev_bottom_edge = next_prev_edge;
+            for (word, frame) in line.words.iter().zip(&frames) {
+                word_operations(word, frame, fonts, &mut content)?;
             }
         }
         content.push(ContentOperation::new("ET", Vec::new()))?;

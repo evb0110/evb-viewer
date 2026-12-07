@@ -618,7 +618,8 @@ describe('W05-raster Cutover 2 (Desktop OCR) multilingual English and Greek reco
         expect(candAlpha).toBeDefined();
         expect(candAlpha!.xMin).toBeGreaterThan(10);
         expect(candAlpha!.xMax).toBeLessThan(200);
-        expect(candAlpha!.yMin).toBeGreaterThan(80);
+        // Line 3 baseline is at 281 px / 3 = 93.7 pt; cap overshoot on C/O/2/6 reaches ~79.7 pt.
+        expect(candAlpha!.yMin).toBeGreaterThan(75);
         expect(candAlpha!.yMax).toBeLessThan(260);
 
         const p2CandText = extractPdftotext(multiCandPdf, 2);
