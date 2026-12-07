@@ -123,6 +123,10 @@ export const runtimeConfig = {
                 // unset; answer the native save dialog in automation
                 return process.env.EVB_E2E_SAVE_DIALOG_PATH?.trim();
             },
+            get e2eUpdateFeedUrl() {
+                // unset; loopback HTTP update feed URL for unpackaged Electron E2E
+                return process.env.EVB_E2E_UPDATE_FEED_URL?.trim();
+            },
             get holdDjvuOpenMs() {
                 // 0; pause unpackaged DjVu open probes in cancellation tests
                 return integer(process.env.EVB_E2E_HOLD_DJVU_OPEN_MS, 0, 0, 60_000);
