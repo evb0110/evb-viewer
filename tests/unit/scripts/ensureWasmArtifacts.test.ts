@@ -168,7 +168,7 @@ describe('ensure-wasm-artifacts prebuilt staleness', () => {
             }
         }
 
-        const cacheMissEnv = {...process.env, EVB_LOCAL_ARTIFACT_CACHE_DIR: emptyCacheDir};
+        const cacheMissEnv: NodeJS.ProcessEnv = {...process.env, EVB_LOCAL_ARTIFACT_CACHE_DIR: emptyCacheDir};
         delete cacheMissEnv.EVB_CONSUME_WASM_TRANSFER;
 
         await expect(
