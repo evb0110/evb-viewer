@@ -2,28 +2,28 @@
     <div
         v-if="status.phase !== 'unsupported'"
         class="update-status"
-        :class="kind ? ['is-visible', `update-status--${kind}`] : null"
+        :class="presentation.kind ? ['is-visible', `update-status--${presentation.kind}`] : null"
     >
         <AppTooltip
-            v-if="kind !== null"
-            :text="tooltip"
-            :usefulness="tooltip === label ? 'auto' : 'always'"
+            v-if="presentation.kind !== null"
+            :text="presentation.tooltip"
+            :usefulness="presentation.tooltip === presentation.label ? 'auto' : 'always'"
             :delay-duration="400"
         >
             <button
-                v-if="kind === 'ready' || kind === 'failed'"
+                v-if="presentation.actionable"
                 ref="focusTarget"
                 type="button"
                 class="update-status-control is-actionable"
-                :aria-label="tooltip"
+                :aria-label="presentation.tooltip"
                 @click="handleClick"
             >
                 <UIcon
-                    :name="kind === 'ready' ? 'i-ph-arrows-clockwise' : 'i-ph-warning'"
+                    :name="presentation.icon"
                     class="update-status-icon"
                     aria-hidden="true"
                 />
-                <span class="update-status-label">{{ label }}</span>
+                <span class="update-status-label">{{ presentation.label }}</span>
             </button>
             <span
                 v-else
@@ -32,15 +32,15 @@
                 tabindex="-1"
             >
                 <UIcon
-                    name="i-ph-circle-notch"
+                    :name="presentation.icon"
                     class="update-status-icon update-status-spinner animate-spin motion-reduce:animate-none"
                     aria-hidden="true"
                 />
-                <span class="update-status-label">{{ label }}</span>
+                <span class="update-status-label">{{ presentation.label }}</span>
                 <span
-                    v-if="downloadPercent"
+                    v-if="presentation.downloadPercent"
                     class="update-status-percent"
-                    >{{ downloadPercent }}</span
+                    >{{ presentation.downloadPercent }}</span
                 >
             </span>
         </AppTooltip>
@@ -48,17 +48,14 @@
         <span
             class="sr-only"
             role="status"
-            >{{ announcement }}</span
+            >{{ presentation.announcement }}</span
         >
     </div>
 </template>
 
 <script setup lang="ts">
-import {clamp} from 'es-toolkit/math';
 import type {IAppUpdateStatus} from '@contracts/updatesPlatformFeature';
-import {formatBytes} from '@app/utils/formatters';
-
-type TUpdateStatusKind = 'checking' | 'preparing' | 'downloading' | 'ready' | 'restarting' | 'failed';
+import {resolveUpdateStatusPresentation} from '@app/modules/workspace-shell/updateStatusPresentation';
 
 const {status} = defineProps<{status: IAppUpdateStatus}>();
 
@@ -69,116 +66,38 @@ const emit = defineEmits<{
 
 const {t, locale} = useTypedI18n();
 const focusTarget = useTemplateRef<HTMLElement>('focusTarget');
-
-const kind = computed<TUpdateStatusKind | null>(() => {
-    switch (status.phase) {
-        case 'checking':
-            return status.origin === 'manual' ? 'checking' : null;
-        case 'downloading':
-            return status.percent === null ? 'preparing' : 'downloading';
-        case 'downloaded':
-            return 'ready';
-        case 'installing':
-            return 'restarting';
-        case 'error':
-            return status.reason === 'download-failed' && status.version ? 'failed' : null;
-        default:
-            return null;
-    }
-});
-
-const version = computed(() => status.version ?? t('updates.unknownVersion'));
-const percent = computed(() => clamp(Math.round(status.percent ?? 0), 0, 100));
-const downloadPercent = computed(() => (kind.value === 'downloading' ? `${percent.value}%` : null));
-
-const label = computed(() => {
-    switch (kind.value) {
-        case 'checking':
-            return t('updates.checkingStatus');
-        case 'preparing':
-            return t('updates.preparingStatus');
-        case 'downloading':
-            return t('updates.downloadingTitle');
-        case 'ready':
-            return t('updates.restartStatus');
-        case 'restarting':
-            return t('updates.restartingStatus');
-        case 'failed':
-            return t('updates.retryStatus');
-        default:
-            return '';
-    }
-});
-
-const tooltip = computed(() => {
-    if (kind.value === 'downloading') {
-        const detail = t('updates.downloadingStatus', {version: version.value, percent: percent.value});
-        return status.bytes
-            ? `${detail} · ${t('updates.downloadedBytes', {
-                  transferred: formatBytes(status.bytes.transferred, {t, locale}),
-                  total: formatBytes(status.bytes.total, {t, locale}),
-              })}`
-            : detail;
-    }
-    if (kind.value === 'ready') {
-        return t('updates.toolbarReadyTooltip', {version: version.value});
-    }
-    if (kind.value === 'failed') {
-        return t('updates.toolbarDownloadFailedTooltip', {version: version.value});
-    }
-    return label.value;
-});
-
-const announcement = computed(() => {
-    switch (kind.value) {
-        case 'checking':
-            return t('updates.checkingStatus');
-        case 'preparing':
-            return t('updates.preparingStatus');
-        case 'downloading':
-            return t('updates.downloadingTitle');
-        case 'ready':
-            return t('updates.readyTitle');
-        case 'restarting':
-            return t('updates.restartingStatus');
-        case 'failed':
-            return t('updates.errorTitle');
-        default:
-            return '';
-    }
-});
+const presentation = computed(() => resolveUpdateStatusPresentation(status, t, locale));
 
 function handleClick() {
-    if (kind.value === 'ready') {
+    if (presentation.value.kind === 'ready') {
         emit('openReady');
-    } else if (kind.value === 'failed') {
+    } else if (presentation.value.kind === 'available' || presentation.value.kind === 'failed') {
         emit('download');
     }
 }
 
 // Keep keyboard focus on the status control when it swaps between the
-// non-interactive progress span and the actionable Restart / Retry button.
-watch(kind, (nextKind, previousKind) => {
-    const previousTarget = focusTarget.value;
-    if (
-        nextKind === null ||
-        previousKind === null ||
-        previousTarget === null ||
-        typeof document === 'undefined' ||
-        !previousTarget.contains(document.activeElement)
-    ) {
-        return;
-    }
-    void nextTick(() => {
-        if (focusTarget.value && focusTarget.value !== previousTarget) {
-            focusTarget.value.focus();
+// non-interactive progress span and the actionable Available / Restart / Retry button.
+watch(
+    () => presentation.value.kind,
+    (nextKind, previousKind) => {
+        const previousTarget = focusTarget.value;
+        if (
+            nextKind === null ||
+            previousKind === null ||
+            previousTarget === null ||
+            typeof document === 'undefined' ||
+            !previousTarget.contains(document.activeElement)
+        ) {
+            return;
         }
-    });
-});
-
-defineExpose({
-    focus: () => focusTarget.value?.focus(),
-});
+        void nextTick(() => {
+            if (focusTarget.value && focusTarget.value !== previousTarget) {
+                focusTarget.value.focus();
+            }
+        });
+    },
+);
 </script>
 
 <style lang="scss" scoped>
@@ -232,6 +151,7 @@ defineExpose({
     border-color: var(--app-status-folder-hover-border);
 }
 
+.update-status--available .update-status-control,
 .update-status--ready .update-status-control {
     color: var(--ui-primary);
 }
