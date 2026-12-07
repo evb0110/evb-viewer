@@ -52,7 +52,7 @@
         @go-to-page="navigation.handleGoToPage"
         @go-to-result="goToResult"
         @update:page-label-ranges="pageLabelState.handlePageLabelRangesUpdate"
-        @update:annotation-tool="annotationToolState.handleAnnotationToolChange"
+        @update:annotation-tool="handleSidebarAnnotationToolChange"
         @update:annotation-keep-active="annotations.annotationKeepActive.value = $event"
         @annotation-setting="annotations.handleAnnotationSettingChange"
         @annotation-edit-text-box="editTextBox"
@@ -148,9 +148,19 @@ function handleDeleteAnnotationComment(comment: IAnnotationCommentSummary) {
     return annotationActions.handleDeleteAnnotationComment(comment);
 }
 
+async function handleSidebarAnnotationToolChange(tool: Parameters<typeof annotationToolState.handleAnnotationToolChange>[0]) {
+    await annotationToolState.handleAnnotationToolChange(tool);
+    if (search.isSidebarOverlay.value && tool !== 'none' && tool !== 'select' && annotationTool.value === tool) {
+        view.showSidebar.value = false;
+    }
+}
+
 async function editTextBox(comment: IAnnotationCommentSummary) {
     if (document.isMutationLocked.value || (await annotationToolState.handleAnnotationToolChange('select')) === false) {
         return;
+    }
+    if (search.isSidebarOverlay.value) {
+        view.showSidebar.value = false;
     }
     try {
         await pdfViewer.value?.editAnnotationTextBox?.(comment);
