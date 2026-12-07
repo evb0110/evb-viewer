@@ -147,9 +147,18 @@ export function getCargoFingerprintEnvironment(env) {
         'SDKROOT',
     ]);
     const prefixes = ['AR_', 'CARGO_', 'EVB_CARGO_', 'CC_', 'CFLAGS_', 'CXX_', 'CXXFLAGS_', 'LDFLAGS_', 'OPENSSL_', 'PKG_CONFIG_', 'RUST'];
+    // Cargo's release profile defaults to incremental=false, so CARGO_INCREMENTAL=0
+    // (exported by Swatinem/rust-cache on CI cache misses) is a no-op unless
+    // release incremental compilation is explicitly configured.
+    const ignoreDefaultNoIncremental = !env.CARGO_PROFILE_RELEASE_INCREMENTAL;
     return Object.fromEntries(
         Object.entries(env)
-            .filter(([key]) => exactKeys.has(key) || prefixes.some((prefix) => key.startsWith(prefix)))
+            .filter(([key, value]) => {
+                if (ignoreDefaultNoIncremental && key === 'CARGO_INCREMENTAL' && value === '0') {
+                    return false;
+                }
+                return exactKeys.has(key) || prefixes.some((prefix) => key.startsWith(prefix));
+            })
             .sort(([left], [right]) => left.localeCompare(right, 'en')),
     );
 }

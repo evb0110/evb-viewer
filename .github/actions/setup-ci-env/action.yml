@@ -201,6 +201,10 @@ runs:
     # restored build is current exactly when the key matches. A hand-written
     # list of crates missed scan-cleanup, whose changes then restored a stale
     # build that the strict build rebuilt without the WASM target.
+    # Swatinem/rust-cache exports CARGO_INCREMENTAL=0 on cache misses;
+    # getCargoFingerprintEnvironment() treats that release default as unset so
+    # hits, misses, and downstream jobs unpacking electron-e2e-build.tar share
+    # one build ID.
     - name: Identify browser WASM sources
       if: inputs.wasm == 'true'
       id: wasm-sources
@@ -223,7 +227,26 @@ runs:
           public/wasm
           resources/wasm
           .tmp/wasm-build-ids.json
-        key: wasm-v5-${{ runner.os }}-${{ steps.wasm-sources.outputs.build-ids }}-${{ hashFiles('scripts/build-wasm-tool.mjs', 'scripts/wasm-artifacts.mjs', 'scripts/lib/build-environment.mjs', 'scripts/lib/lower-wasm-bulk-memory.mjs', 'scripts/build-libjpeg-wasm32.sh', 'scripts/build-openjpeg-wasm32.sh') }}
+        key: wasm-v6-${{ runner.os }}-${{ steps.wasm-sources.outputs.build-ids }}-${{ hashFiles('scripts/build-wasm-tool.mjs', 'scripts/wasm-artifacts.mjs', 'scripts/lib/build-environment.mjs', 'scripts/lib/lower-wasm-bulk-memory.mjs', 'scripts/build-libjpeg-wasm32.sh', 'scripts/build-openjpeg-wasm32.sh') }}
+        # ensure-wasm-artifacts.mjs checks each artifact's buildId and sha256
+        # individually, so a prefix restore keeps unchanged binaries and
+        # rebuilds only the modified crate(s).
+        restore-keys: |
+          wasm-v6-${{ runner.os }}-
+
+    # On a WASM cache miss, restore compiled wasm32 dependency crates so a
+    # single edited crate does not recompile the dependency graph cold. Keep
+    # the wrapper-flag stamps outside native/target because rust-cache cleans
+    # non-Cargo files under target/<triple>/<profile> before saving.
+    - name: Restore Rust WASM dependency cache
+      if: inputs.wasm == 'true' && steps.wasm-cache.outputs.cache-hit != 'true'
+      uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      with:
+        prefix-key: v1-rust-wasm
+        shared-key: ${{ hashFiles('scripts/wasm-artifacts.mjs', 'scripts/build-wasm-tool.mjs', 'scripts/lib/build-environment.mjs', 'scripts/lib/cargo-rustc-*') }}
+        workspaces: native -> target
+        cache-directories: .tmp/rust-wasm-wrapper-flags
+        save-if: ${{ github.ref == 'refs/heads/main' }}
 
     - name: Ensure browser and OCR WASM
       if: inputs.wasm == 'true'
@@ -231,5 +254,24 @@ runs:
       run: |
         if [ '${{ steps.wasm-cache.outputs.cache-hit }}' != 'true' ]; then
           rustup target add wasm32-unknown-unknown wasm32-wasip1-threads
+          for profile in \
+            wasm32-unknown-unknown/release \
+            wasm32-wasip1-threads/release \
+            wasm-host/wasm32-unknown-unknown/release; do
+            if [ -f ".tmp/rust-wasm-wrapper-flags/$profile/.evb-wrapper-flags" ] && [ -d "native/target/$profile" ]; then
+              cp ".tmp/rust-wasm-wrapper-flags/$profile/.evb-wrapper-flags" "native/target/$profile/.evb-wrapper-flags"
+            fi
+          done
         fi
         node scripts/ensure-wasm-artifacts.mjs
+        if [ '${{ steps.wasm-cache.outputs.cache-hit }}' != 'true' ]; then
+          for profile in \
+            wasm32-unknown-unknown/release \
+            wasm32-wasip1-threads/release \
+            wasm-host/wasm32-unknown-unknown/release; do
+            if [ -f "native/target/$profile/.evb-wrapper-flags" ]; then
+              mkdir -p ".tmp/rust-wasm-wrapper-flags/$profile"
+              cp "native/target/$profile/.evb-wrapper-flags" ".tmp/rust-wasm-wrapper-flags/$profile/.evb-wrapper-flags"
+            fi
+          done
+        fi

@@ -13,6 +13,7 @@ const diffNameOnlyArguments = ['--no-renames', '--name-only', '--diff-filter=ACD
 
 export const ALL_GATED_JOBS = Object.freeze([
     'lint',
+    'typecheck',
     'unit',
     'build_wasm',
     'rust',
@@ -179,7 +180,16 @@ const WINDOWS_ATOMIC_WITNESS_TEST_PATTERNS = Object.freeze([
     'tests/unit/packages/documentStore.test.ts',
 ]);
 
-const SCOPED_UNIT_AND_NIGHTLY_PATTERNS = Object.freeze(['tests/e2e/electron/nightly/**', 'tests/unit/**']);
+const SCOPED_NIGHTLY_TEST_PATTERNS = Object.freeze(['tests/e2e/electron/nightly/**/*.test.ts']);
+
+// Unit-directory helpers imported by browser or native integration tests.
+// Verified by changedAreaClassifier.test.ts against actual imports.
+const CROSS_SUITE_UNIT_HELPERS = Object.freeze(['tests/unit/app/platform/browserPlatformTestDoubles.ts']);
+
+// Electron E2E helpers are imported by Electron E2E lanes, browser integration,
+// native PDF integration, integration-wasm, and unit tests, never Rust or Landing.
+const ELECTRON_E2E_HELPER_PATTERNS = Object.freeze(['tests/e2e/electron/helpers/**']);
+const ELECTRON_E2E_GLOBAL_SETUP = 'tests/e2e/electron/globalSetup.ts';
 
 const SCOPED_BROWSER_TEST_PATTERNS = Object.freeze(['tests/integration/browser/**']);
 
@@ -359,7 +369,7 @@ function requireWorkflowGates(needs, event) {
     /** @type {Set<string>} */
     const jobs = new Set(selected);
     const publicationRequired = event === 'push' || event === 'pull_request';
-    const coreJobs = verifiedTree ? ['build_wasm'] : docsOnly ? ['lint'] : ['lint', 'unit'];
+    const coreJobs = verifiedTree ? ['build_wasm'] : docsOnly ? ['lint'] : ['lint', 'typecheck', 'unit'];
     const catastropheRequired = jobs.has('rust') && outputs.rust_catastrophe !== 'false';
     if (
         jobs.has('publication_policy') !== publicationRequired ||
@@ -458,7 +468,7 @@ export function classifyChangedFiles(files, options = {}) {
             selected.add('publication_policy');
         }
         if (!docsOnly) {
-            selected.add('unit');
+            addJobs(selected, ['typecheck', 'unit']);
         }
         return {
             ...changedTests,
@@ -560,7 +570,7 @@ export function classifyChangedFiles(files, options = {}) {
         }
     }
 
-    const selected = new Set(['lint', 'unit']);
+    const selected = new Set(['lint', 'typecheck', 'unit']);
     if (includePublicationPolicy) {
         selected.add('publication_policy');
     }
@@ -659,11 +669,19 @@ export function classifyChangedFiles(files, options = {}) {
             matched = true;
         }
 
-        if (file.endsWith('.test.ts') && matchesAny(file, SCOPED_UNIT_AND_NIGHTLY_PATTERNS)) {
+        if (matchesAny(file, SCOPED_NIGHTLY_TEST_PATTERNS)) {
             matched = true;
         }
 
-        if (matchesChangedAreaPattern(file, 'tests/integration/wasm/**/*.test.ts')) {
+        if (matchesChangedAreaPattern(file, 'tests/unit/**')) {
+            if (matchesAny(file, CROSS_SUITE_UNIT_HELPERS)) {
+                addJobs(selected, ['strict_build', 'browser_integration', 'native_pdf_integration']);
+                allBrowserSpecsRequired = true;
+            }
+            matched = true;
+        }
+
+        if (matchesChangedAreaPattern(file, 'tests/integration/wasm/**')) {
             // The baseline unit job runs integration-wasm and pulls build_wasm in its dependency closure.
             matched = true;
         }
@@ -683,10 +701,24 @@ export function classifyChangedFiles(files, options = {}) {
             matched = true;
         }
 
-        if (matchesChangedAreaPattern(file, 'tests/integration/native/**/*.test.ts')) {
+        if (matchesChangedAreaPattern(file, 'tests/integration/native/**')) {
             selected.add('native_pdf_integration');
             if (!testsOnly || !REVIEWED_NATIVE_PDF_TESTS.has(file)) {
                 selected.add('windows_atomic_pdf_replacement');
+            }
+            matched = true;
+        }
+
+        if (matchesAny(file, ELECTRON_E2E_HELPER_PATTERNS)) {
+            addJobs(selected, ['strict_build', 'electron_e2e', 'browser_integration', 'native_pdf_integration']);
+            selectAllRealAppTests();
+            matched = true;
+        }
+
+        if (file === ELECTRON_E2E_GLOBAL_SETUP) {
+            addJobs(selected, ['strict_build', 'electron_e2e']);
+            for (const lane of allLaneNames) {
+                selectedLanes.add(lane);
             }
             matched = true;
         }
@@ -744,7 +776,7 @@ export function selectLocalPrelandChecks(files, options = {}) {
         if (matchesAny(file, ['packages/**', 'types/**', 'tests/unit/packages/**', 'tests/unit/core/**'])) {
             unitProjects.add('unit-core');
         }
-        if (matchesAny(file, ['app/**', 'landing/**', 'nuxt.config.ts', 'tests/unit/app/**'])) {
+        if (matchesAny(file, ['app/**', 'landing/**', 'nuxt.config.ts', 'tests/unit/app/**', ...ELECTRON_E2E_HELPER_PATTERNS])) {
             unitProjects.add('unit-app');
         }
         if (
@@ -756,6 +788,7 @@ export function selectLocalPrelandChecks(files, options = {}) {
                 'packages/document-store/**',
                 DESKTOP_WASM_MANIFEST,
                 'tests/unit/electron/**',
+                ...ELECTRON_E2E_HELPER_PATTERNS,
             ])
         ) {
             unitProjects.add('unit-electron');
