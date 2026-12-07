@@ -155,14 +155,14 @@ it('recognizes a scanned page with browser OCR so search finds its words', async
             .getByRole('button', {name: /start OCR/u})
             .first()
             .click();
-        await dialog.getByText('OCR complete').first().waitFor({timeout: 120_000});
-        await dialog
-            .getByRole('button', {
-                name: 'Close',
-                exact: true,
-            })
-            .first()
-            .click();
+        await dialog.waitFor({state: 'hidden'});
+        await page.waitForFunction(
+            () =>
+                document.querySelector('.document-activity-row[data-activity-kind="ocr"]') === null &&
+                document.body.innerText.includes('OCR complete'),
+            undefined,
+            {timeout: 120_000},
+        );
 
         // The same query again would step to its next result; start a new search.
         await searchInput.fill('');

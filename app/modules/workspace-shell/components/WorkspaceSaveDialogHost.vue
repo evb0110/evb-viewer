@@ -30,7 +30,7 @@
         />
 
         <PdfOptimizeDialog
-            :open="presentsDocumentDialogs && optimize.optimizeDialogOpen.value"
+            :open="isOptimizePresented"
             :session="optimize.optimizeSession.value"
             :file-name="file.fileName.value"
             :has-unsaved-changes="optimize.hasUnsavedChanges.value"
@@ -47,6 +47,7 @@
             @draft-options="optimize.handleOptimizeDraftOptions"
             @submit="optimize.handleOptimizeDialogSubmit"
             @cancel="optimize.handleCancelOptimize"
+            @hide="optimize.handleHideOptimizeDialog"
             @adjust="optimize.handleAdjustOptimizeSettings"
             @save-copy="optimize.handleSaveOptimizedCopy"
             @update:open="optimize.handleOptimizeDialogOpenChange"
@@ -105,6 +106,20 @@ const {isActive, view, crop, pageOps} = useDocumentViewContext();
 // opened them, with its page and layout; another view of the document would
 // offer its own page for the same command.
 const presentsDocumentDialogs = computed(() => visible && isActive.value);
+// Optimize can be revealed from the activity chip over Scan Cleanup as well as reader.
+const isOptimizePresented = computed(() => isActive.value && optimize.optimizeDialogOpen.value);
+let countedOptimizePresented = false;
+function syncOptimizePresented(shown: boolean) {
+    if (shown === countedOptimizePresented) {
+        return;
+    }
+    countedOptimizePresented = shown;
+    optimize.adjustDialogPresentedCount(shown ? 1 : -1);
+}
+watch(isOptimizePresented, syncOptimizePresented, {immediate: true});
+onScopeDispose(() => {
+    syncOptimizePresented(false);
+});
 const {totalPages, currentPage, viewMode, selectedThumbnailPages, selectedPageSelection} = view;
 </script>
 

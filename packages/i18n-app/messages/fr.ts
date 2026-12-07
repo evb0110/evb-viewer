@@ -1221,6 +1221,8 @@ export default {
         retry: 'Réessayer',
         cancel: 'Annuler',
         close: 'Fermer',
+        hide: 'Masquer',
+        dismiss: 'Ignorer',
         back: 'Retour',
         convert: 'Convertir',
         unitDpi: 'DPI',

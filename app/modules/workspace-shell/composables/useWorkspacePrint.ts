@@ -147,10 +147,8 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
     const printDialogSelectedPages = ref<number[]>([]);
     const printDialogPageSelection = shallowRef<TPageSelection | null>(null);
     const isPreparingPrint = ref(false);
-    const activePrintAction = ref<'default' | 'current-page' | null>(null);
     const activePrintFrame = ref<HTMLIFrameElement | null>(null);
     const printStatus = computed(() => (isPreparingPrint.value ? t('print.preparing') : null));
-    const isPreparingCurrentPagePrint = computed(() => isPreparingPrint.value && activePrintAction.value === 'current-page');
     let removeAfterPrintListener: (() => void) | null = null;
     let browserPrintCleanupTimer: number | null = null;
     let activePrintAbortController: AbortController | null = null;
@@ -219,10 +217,9 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
         activePrintAbortController?.abort();
         cleanupPrintFrame();
         isPreparingPrint.value = false;
-        activePrintAction.value = null;
     }
 
-    function beginPrintRun(intent: IPrintDialogSubmitPayload, action: 'default' | 'current-page' = 'default'): IPrintRunOwner | null {
+    function beginPrintRun(intent: IPrintDialogSubmitPayload): IPrintRunOwner | null {
         if (printScopeDisposed) {
             return null;
         }
@@ -244,7 +241,6 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
         closeDialogForSystemPrint = false;
         isPrintHandedOff.value = false;
         isPreparingPrint.value = true;
-        activePrintAction.value = action;
         return owner;
     }
 
@@ -335,7 +331,6 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
         }
         activePrintAbortController = null;
         isPreparingPrint.value = false;
-        activePrintAction.value = null;
         closeDialogForSystemPrint = false;
     }
 
@@ -348,7 +343,6 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
         activePrintAbortController = null;
         cleanupPrintFrame();
         isPreparingPrint.value = false;
-        activePrintAction.value = null;
         closeDialogForSystemPrint = false;
     }
 
@@ -874,7 +868,7 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
             reopenDialogOnError?: boolean;
         } = {},
     ) {
-        const printOwner = beginPrintRun(payload, options.action ?? 'default');
+        const printOwner = beginPrintRun(payload);
         if (!printOwner) {
             return;
         }
@@ -1089,7 +1083,6 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
         printDialogOpen.value = false;
         printDialogSelectedPages.value = [];
         isPreparingPrint.value = false;
-        activePrintAction.value = null;
         closeDialogForSystemPrint = false;
     });
 
@@ -1104,7 +1097,6 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
         printDialogSelectedPages,
         printDialogPageSelection,
         isPreparingPrint,
-        isPreparingCurrentPagePrint,
         isPrintPreparationShown,
         cancelPrintPreparation: cancelActivePrintPreparation,
         printStatus,

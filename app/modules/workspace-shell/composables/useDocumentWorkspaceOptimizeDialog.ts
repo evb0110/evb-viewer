@@ -136,7 +136,8 @@ export const useDocumentWorkspaceOptimizeDialog = (saveService: TOptimizeSaveSer
     const {t, locale} = useTypedI18n();
     const toast = useToast();
     const optimizeDialogOpen = ref(false);
-    useBrowserToolPanelPrewarm('optimize', () => optimizeDialogOpen.value);
+    const presentedDialogCount = ref(0);
+    const isDialogPresented = computed(() => presentedDialogCount.value > 0);
     const optimizeInspection = shallowRef<IPdfOptimizeDialogInspection>(IDLE_INSPECTION);
     const optimizeCandidate = shallowRef<IOptimizedPdfCandidateSession | null>(null);
     const optimizeProgress = ref<IPdfOptimizeProgress | null>(null);
@@ -145,6 +146,7 @@ export const useDocumentWorkspaceOptimizeDialog = (saveService: TOptimizeSaveSer
     const isOptimizeDialogSaving = ref(false);
     const optimizeNotice = shallowRef<IPdfOptimizeDialogNotice | null>(null);
     const isOptimizeDialogRunning = computed(() => optimizeRequestId.value !== null);
+    useBrowserToolPanelPrewarm('optimize', () => optimizeDialogOpen.value || isOptimizeDialogRunning.value);
     // Each session is a generation; work an earlier one started lands nowhere.
     // Hiding the dialog keeps the session, so a reveal shows the same run and
     // the dialog keeps its own form state.
@@ -408,6 +410,18 @@ export const useDocumentWorkspaceOptimizeDialog = (saveService: TOptimizeSaveSer
         optimizeDialogOpen.value = true;
         void loadInspection(optimizeSession.value);
         return true;
+    }
+
+    function adjustDialogPresentedCount(delta: 1 | -1) {
+        presentedDialogCount.value = Math.max(0, presentedDialogCount.value + delta);
+    }
+
+    /** Hiding keeps any running or just-settled session intact for Details. */
+    function handleHideOptimizeDialog() {
+        if (isOptimizeDialogSaving.value) {
+            return;
+        }
+        optimizeDialogOpen.value = false;
     }
 
     function handleOptimizeDialogOpenChange(value: boolean) {
@@ -680,13 +694,16 @@ export const useDocumentWorkspaceOptimizeDialog = (saveService: TOptimizeSaveSer
     });
 
     return {
+        adjustDialogPresentedCount,
         handleAdjustOptimizeSettings,
         handleCancelOptimize,
+        handleHideOptimizeDialog,
         handleOptimizeDialogOpenChange,
         handleOptimizeDialogSubmit,
         handleOptimizeDraftOptions,
         handleSaveOptimizedCopy,
         hasUnsavedChanges: saveService.canSave,
+        isDialogPresented,
         isOptimizeDialogCancelling,
         isOptimizeDialogRunning,
         isOptimizeDialogSaving,

@@ -3,15 +3,9 @@ import type {TDocumentRef} from '@contracts/documentRef';
 import type {TDocumentCommitReceipt} from '@contracts/documentRevision';
 import type {IDebugLogEntry} from '@contracts/electronApiCommon';
 import type {TOcrProgressPhase} from '@contracts/electronApiOcr';
-import {
-    isAvailableOcrLanguageCode,
-    OCR_MAX_LANGUAGES_PER_PAGE,
-    validateOcrLanguageSelection,
-    type TOcrLanguageCode,
-    type TOcrModelCode,
-} from '@contracts/ocrLanguages';
+import {OCR_MAX_LANGUAGES_PER_PAGE, validateOcrLanguageSelection, type TOcrLanguageCode} from '@contracts/ocrLanguages';
 import type {IOcrLanguage} from '@contracts/shared';
-import type {TLocale, TTranslationKey} from '@i18n-app';
+import type {TTranslationKey} from '@i18n-app';
 import {useClipboard, useTimeoutFn} from '@vueuse/core';
 import type {MaybeRefOrGetter} from 'vue';
 import {useOcr} from '@app/composables/useOcr';
@@ -24,6 +18,16 @@ import {getSettingsCapability} from '@app/utils/getSettingsCapability';
 import type {IOcrRunReport, IOcrSearchablePdfResult, IOcrSettings} from '@app/utils/ocr/ocrTypes';
 import {resolveOcrExportLanguages} from '@app/utils/ocr/resolveOcrExportLanguages';
 import {
+    buildOcrLanguagePickerItems,
+    findFailedOcrLanguageCodes,
+    OCR_LANGUAGE_ENGLISH_FALLBACK_NAMES,
+    OCR_LANGUAGE_NAME_KEYS,
+    resolveOcrLanguageDisplayName,
+    resolveOcrLanguageShortCode,
+    shouldShowOcrLanguageSearch,
+    type TOcrLanguageModelDisplayState,
+} from '@app/modules/ocr-panel/runtime/ocrPopupLanguagePicker';
+import {
     applyAgentOcrOptionsToSettings,
     findAgentOcrRunProblem,
     cloneOcrSettingsSnapshot,
@@ -34,241 +38,28 @@ import {
     resolveQualityProfileSettings,
 } from '@app/modules/ocr-panel/runtime/ocrPopupSettings';
 
+export {
+    buildOcrLanguagePickerItems,
+    findFailedOcrLanguageCodes,
+    OCR_LANGUAGE_ENGLISH_FALLBACK_NAMES,
+    resolveOcrLanguageDisplayName,
+    resolveOcrLanguageShortCode,
+    shouldShowOcrLanguageSearch,
+    type TOcrLanguageModelDisplayState,
+};
+
 type TOcrViewState = 'configure' | 'running' | 'applying' | 'results' | 'error';
-type TOcrLanguagePickerGroup = 'selected' | 'installed' | 'missing' | 'unavailable';
 type TOcrSupersessionChoice = 'missing-only' | 'repeat';
-export type TOcrLanguageModelDisplayState = 'ready' | 'missing' | 'downloading' | 'error' | 'unavailable';
-
-const OCR_LANGUAGE_BCP47_OVERRIDES: Partial<Record<TOcrLanguageCode, string>> = {
-    grc: 'grc',
-    kmr: 'kmr',
-    nor: 'no',
-    srp: 'sr-Cyrl',
-    syr: 'syr',
-} as const satisfies Partial<Record<TOcrLanguageCode, string>>;
-
-export const OCR_LANGUAGE_ENGLISH_FALLBACK_NAMES = {
-    ara: 'Arabic',
-    bul: 'Bulgarian',
-    ces: 'Czech',
-    dan: 'Danish',
-    deu: 'German',
-    ell: 'Greek',
-    eng: 'English',
-    fin: 'Finnish',
-    fra: 'French',
-    grc: 'Ancient Greek',
-    heb: 'Hebrew',
-    hrv: 'Croatian',
-    hun: 'Hungarian',
-    ind: 'Indonesian',
-    isl: 'Icelandic',
-    ita: 'Italian',
-    kat: 'Georgian',
-    kmr: 'Kurdish (Kurmanji)',
-    lat: 'Latin',
-    lav: 'Latvian',
-    lit: 'Lithuanian',
-    nld: 'Dutch',
-    nor: 'Norwegian',
-    pol: 'Polish',
-    por: 'Portuguese',
-    ron: 'Romanian',
-    rus: 'Russian',
-    slk: 'Slovak',
-    spa: 'Spanish',
-    sqi: 'Albanian',
-    srp: 'Serbian (Cyrillic)',
-    swe: 'Swedish',
-    syr: 'Syriac',
-    tur: 'Turkish',
-    ukr: 'Ukrainian',
-    vie: 'Vietnamese',
-} as const satisfies Record<TOcrLanguageCode, string>;
-
-const OCR_LANGUAGE_NAME_KEYS = {
-    ara: 'ocr.languagePicker.names.ara',
-    bul: 'ocr.languagePicker.names.bul',
-    ces: 'ocr.languagePicker.names.ces',
-    dan: 'ocr.languagePicker.names.dan',
-    deu: 'ocr.languagePicker.names.deu',
-    ell: 'ocr.languagePicker.names.ell',
-    eng: 'ocr.languagePicker.names.eng',
-    fin: 'ocr.languagePicker.names.fin',
-    fra: 'ocr.languagePicker.names.fra',
-    grc: 'ocr.languagePicker.names.grc',
-    heb: 'ocr.languagePicker.names.heb',
-    hrv: 'ocr.languagePicker.names.hrv',
-    hun: 'ocr.languagePicker.names.hun',
-    ind: 'ocr.languagePicker.names.ind',
-    isl: 'ocr.languagePicker.names.isl',
-    ita: 'ocr.languagePicker.names.ita',
-    kat: 'ocr.languagePicker.names.kat',
-    kmr: 'ocr.languagePicker.names.kmr',
-    lat: 'ocr.languagePicker.names.lat',
-    lav: 'ocr.languagePicker.names.lav',
-    lit: 'ocr.languagePicker.names.lit',
-    nld: 'ocr.languagePicker.names.nld',
-    nor: 'ocr.languagePicker.names.nor',
-    pol: 'ocr.languagePicker.names.pol',
-    por: 'ocr.languagePicker.names.por',
-    ron: 'ocr.languagePicker.names.ron',
-    rus: 'ocr.languagePicker.names.rus',
-    slk: 'ocr.languagePicker.names.slk',
-    spa: 'ocr.languagePicker.names.spa',
-    sqi: 'ocr.languagePicker.names.sqi',
-    srp: 'ocr.languagePicker.names.srp',
-    swe: 'ocr.languagePicker.names.swe',
-    syr: 'ocr.languagePicker.names.syr',
-    tur: 'ocr.languagePicker.names.tur',
-    ukr: 'ocr.languagePicker.names.ukr',
-    vie: 'ocr.languagePicker.names.vie',
-    ita_old: 'ocr.languagePicker.names.ita',
-    lat_dictionary: 'ocr.languagePicker.names.lat',
-    spa_old: 'ocr.languagePicker.names.spa',
-} as const satisfies Record<TOcrModelCode, TTranslationKey>;
-
-function createLanguageDisplayNames(locale: TLocale) {
-    try {
-        return new Intl.DisplayNames(locale, {type: 'language'});
-    } catch {
-        return null;
-    }
-}
-
-export function resolveOcrLanguageDisplayName(
-    code: string,
-    locale: TLocale,
-    displayNames: Intl.DisplayNames | null = createLanguageDisplayNames(locale),
-) {
-    const fallbackName = code in OCR_LANGUAGE_ENGLISH_FALLBACK_NAMES ? OCR_LANGUAGE_ENGLISH_FALLBACK_NAMES[code as TOcrLanguageCode] : code;
-    const languageTag = isAvailableOcrLanguageCode(code) ? (OCR_LANGUAGE_BCP47_OVERRIDES[code] ?? code) : code;
-    try {
-        const localizedName = displayNames?.of(languageTag)?.trim();
-        if (
-            localizedName &&
-            localizedName.toLocaleLowerCase(locale) !== languageTag.toLocaleLowerCase(locale) &&
-            localizedName.toLocaleLowerCase(locale) !== code.toLocaleLowerCase(locale)
-        ) {
-            return localizedName;
-        }
-    } catch {
-        // Fall through to the canonical English name when ICU rejects a tag.
-    }
-    return fallbackName;
-}
-
-export function resolveOcrLanguageShortCode(code: string) {
-    try {
-        const shortCode = Intl.getCanonicalLocales(code)[0]?.split('-')[0];
-        return shortCode && shortCode !== code ? shortCode : null;
-    } catch {
-        return null;
-    }
-}
-
-function matchesOcrLanguageQuery(
-    haystack: ReadonlyArray<string | null>,
-    normalizedQuery: string,
-    canonicalQuery: string | null,
-    locale: TLocale,
-) {
-    return haystack.some(
-        (candidate) =>
-            candidate !== null &&
-            (candidate.toLocaleLowerCase(locale).includes(normalizedQuery) || (canonicalQuery !== null && candidate === canonicalQuery)),
-    );
-}
-
-export function findFailedOcrLanguageCodes(languages: readonly IOcrLanguage[], error: string | null) {
-    if (!error) {
-        return new Set<string>();
-    }
-    const normalizedError = error.toLocaleLowerCase();
-    return new Set(languages.map((language) => language.code).filter((code) => normalizedError.includes(`"${code}"`)));
-}
-
-export function buildOcrLanguagePickerItems(
-    languages: readonly IOcrLanguage[],
-    groupingSelection: readonly string[],
-    locale: TLocale,
-    searchQuery: string,
-    failedLanguageCodes: ReadonlySet<string>,
-    displayNameResolver?: (code: TOcrLanguageCode) => string,
-) {
-    const selectedOrder = new Map(groupingSelection.map((code, index) => [code, index]));
-    const isLimitReached = selectedOrder.size >= OCR_MAX_LANGUAGES_PER_PAGE;
-    const displayNames = createLanguageDisplayNames(locale);
-    const normalizedQuery = searchQuery.trim().toLocaleLowerCase(locale);
-    const canonicalQuery = normalizedQuery.length === 0 ? null : (resolveOcrLanguageShortCode(normalizedQuery) ?? normalizedQuery);
-    const groupOrder: Record<TOcrLanguagePickerGroup, number> = {
-        selected: 0,
-        installed: 1,
-        missing: 2,
-        unavailable: 3,
-    };
-    return languages
-        .map((language) => {
-            const label = displayNameResolver?.(language.code) ?? resolveOcrLanguageDisplayName(language.code, locale, displayNames);
-            const selectedIndex = selectedOrder.get(language.code);
-            const isSelected = selectedIndex !== undefined;
-            const group: TOcrLanguagePickerGroup = isSelected
-                ? 'selected'
-                : language.modelState === 'installed'
-                  ? 'installed'
-                  : language.modelState === undefined
-                    ? 'unavailable'
-                    : 'missing';
-            return {
-                value: language.code,
-                label,
-                shortCode: resolveOcrLanguageShortCode(language.code),
-                group,
-                isSelected,
-                isPrimary: selectedIndex === 0,
-                isDisabled: !isSelected && isLimitReached,
-                isLastSelected: isSelected && selectedOrder.size <= 1,
-                modelState: failedLanguageCodes.has(language.code)
-                    ? ('error' as const)
-                    : language.modelState === 'installed'
-                      ? ('ready' as const)
-                      : (language.modelState ?? 'unavailable'),
-            };
-        })
-        .filter(
-            (item) =>
-                normalizedQuery.length === 0 ||
-                matchesOcrLanguageQuery(
-                    [
-                        item.value,
-                        item.shortCode,
-                        item.label,
-                        item.value in OCR_LANGUAGE_ENGLISH_FALLBACK_NAMES ? OCR_LANGUAGE_ENGLISH_FALLBACK_NAMES[item.value] : null,
-                    ],
-                    normalizedQuery,
-                    canonicalQuery,
-                    locale,
-                ),
-        )
-        .sort((left, right) => {
-            const groupDelta = groupOrder[left.group] - groupOrder[right.group];
-            if (groupDelta !== 0) {
-                return groupDelta;
-            }
-            if (left.group === 'selected') {
-                return (selectedOrder.get(left.value) ?? 0) - (selectedOrder.get(right.value) ?? 0);
-            }
-            return left.label.localeCompare(right.label, locale) || left.value.localeCompare(right.value);
-        });
-}
-
-export function shouldShowOcrLanguageSearch(languageCount: number) {
-    return languageCount > 12;
-}
 
 interface IOcrPopupCompletePayload extends IOcrSearchablePdfResult {
     sourceWorkingCopyPath: TDocumentRef;
     sourcePageToRestore: number;
+    hasWarnings?: boolean;
+}
+
+export interface IOcrUnseenOutcome {
+    title: string;
+    detail: string;
 }
 
 interface IOcrPopupPresenterContext {
@@ -286,7 +77,6 @@ export interface IOcrPopupPresenterOptions {
 }
 
 const OCR_COPY_LOGS_FEEDBACK_MS = 2500;
-const OCR_SUCCESS_FEEDBACK_MS = 3000;
 
 const ocrProgressStageKeys = {
     preparing: 'ocr.preparing',
@@ -323,6 +113,15 @@ function formatDebugLogEntry(entry: IDebugLogEntry) {
     return `[${entry.timestamp}] [${entry.source}] ${entry.message}`;
 }
 
+function firstNonEmptyLine(value: string) {
+    return (
+        value
+            .split(/\r?\n/u)
+            .map((line) => line.trim())
+            .find((line) => line.length > 0) ?? value.trim()
+    );
+}
+
 /**
  * One OCR presenter per document: the run, its settings and its result belong
  * to the document, so they outlive the popup that shows them and the view that
@@ -331,6 +130,7 @@ function formatDebugLogEntry(entry: IDebugLogEntry) {
 export const useOcrPopupPresenter = ({context, applyResult}: IOcrPopupPresenterOptions) => {
     const {locale, t} = useTypedI18n();
     const {copy: copyClipboardText} = useClipboard();
+    const toast = useToast();
     const {
         settings,
         activeRunSettings,
@@ -353,10 +153,14 @@ export const useOcrPopupPresenter = ({context, applyResult}: IOcrPopupPresenterO
 
     const isCopyingLogs = ref(false);
     const copyLogsState = ref<'idle' | 'copied' | 'failed'>('idle');
-    const showSuccessState = ref(false);
     const activeOcrSourcePath = ref<TDocumentRef | null>(null);
     const activeOcrSourcePage = ref<number | null>(null);
     const pendingAppliedOcrRequestId = ref<string | null>(null);
+    const openViewCount = ref(0);
+    const isDialogPresented = computed(() => openViewCount.value > 0);
+    const suppressResultsInDialog = ref(false);
+    const unseenOutcome = ref<IOcrUnseenOutcome | null>(null);
+    let isUiRunActive = false;
     let activeOcrCommitReceipt: TDocumentCommitReceipt | undefined;
     let activeAgentApplyCapture: ((promise: Promise<boolean>) => void) | undefined;
     const languageSearchQuery = ref('');
@@ -368,13 +172,6 @@ export const useOcrPopupPresenter = ({context, applyResult}: IOcrPopupPresenterO
             copyLogsState.value = 'idle';
         },
         OCR_COPY_LOGS_FEEDBACK_MS,
-        {immediate: false},
-    );
-    const {start: startSuccessStateReset, stop: stopSuccessStateReset} = useTimeoutFn(
-        () => {
-            showSuccessState.value = false;
-        },
-        OCR_SUCCESS_FEEDBACK_MS,
         {immediate: false},
     );
 
@@ -539,17 +336,6 @@ export const useOcrPopupPresenter = ({context, applyResult}: IOcrPopupPresenterO
         return t(ocrProgressStageKeys[progress.value.phase], undefined);
     });
     const applyingStatusText = computed(() => t('ocr.progressStage.applying'));
-    const triggerTooltip = computed(() => {
-        if (progress.value.isRunning) {
-            return progressStatusText.value;
-        }
-
-        if (showSuccessState.value) {
-            return t('ocr.complete');
-        }
-
-        return t('ocr.button');
-    });
     const copyLogsTooltip = computed(() => {
         if (copyLogsState.value === 'copied') {
             return t('ocr.logsCopied');
@@ -749,16 +535,62 @@ export const useOcrPopupPresenter = ({context, applyResult}: IOcrPopupPresenterO
         }
     }
 
+    function recordHiddenFailureOutcome(message: string) {
+        const detail = firstNonEmptyLine(message);
+        if (!detail) {
+            return;
+        }
+        unseenOutcome.value = {title: detail, detail};
+        const isHardFailure = lastRunReport.value === null || lastRunReport.value.errorCode === 'OCR_INTERNAL_ERROR';
+        toast.add({
+            color: isHardFailure ? 'error' : 'warning',
+            title: t('ocr.button'),
+            description: detail,
+        });
+    }
+
+    function dismissUnseenOutcome() {
+        unseenOutcome.value = null;
+        suppressResultsInDialog.value = true;
+        error.value = null;
+    }
+
     function handleRunOcr() {
         if (!canRunOcr.value || !workingCopyPath.value) {
-            return;
+            return false;
         }
         activeOcrCommitReceipt = undefined;
         activeAgentApplyCapture = undefined;
         activeOcrSourcePath.value = workingCopyPath.value;
         activeOcrSourcePage.value = currentPage.value;
         void runOcr(currentPage.value, totalPages.value, workingCopyPath.value);
+        if (!progress.value.isRunning) {
+            return false;
+        }
+        isUiRunActive = true;
+        unseenOutcome.value = null;
+        suppressResultsInDialog.value = false;
+        return true;
     }
+
+    // Publish hidden failure outcomes synchronously before `isRunning` leaves documentActivity
+    // so aggressive tab eviction never unmounts the document host while loadLanguages() runs.
+    watch(
+        () => progress.value.isRunning,
+        (running, wasRunning) => {
+            if (!wasRunning || running || !isUiRunActive) {
+                return;
+            }
+            if (results.value.searchablePdfResult !== null || pendingAppliedOcrRequestId.value !== null) {
+                return;
+            }
+            isUiRunActive = false;
+            if (error.value && !isDialogPresented.value) {
+                recordHiddenFailureOutcome(error.value);
+            }
+        },
+        {flush: 'sync'},
+    );
 
     function refuseAgentRun(error: string) {
         return {
@@ -811,6 +643,9 @@ export const useOcrPopupPresenter = ({context, applyResult}: IOcrPopupPresenterO
 
         activeOcrSourcePath.value = workingCopyPath.value;
         activeOcrSourcePage.value = currentPage.value;
+        isUiRunActive = false;
+        unseenOutcome.value = null;
+        suppressResultsInDialog.value = false;
         const commitReceipt = admission?.recordDocumentCommit;
         activeOcrCommitReceipt = commitReceipt;
         let capturedApplyPromise: Promise<boolean> | null = null;
@@ -882,7 +717,12 @@ export const useOcrPopupPresenter = ({context, applyResult}: IOcrPopupPresenterO
     async function handleCancel() {
         const cancelResult = await cancelOcr();
         if (cancelResult.canceled || cancelResult.reason !== 'failed') {
+            isUiRunActive = false;
             clearActiveOcrSource();
+            return;
+        }
+        if (!unseenOutcome.value && error.value && !isDialogPresented.value) {
+            recordHiddenFailureOutcome(error.value);
         }
     }
 
@@ -903,12 +743,14 @@ export const useOcrPopupPresenter = ({context, applyResult}: IOcrPopupPresenterO
         activeOcrSourcePath.value = null;
         activeOcrSourcePage.value = null;
         pendingAppliedOcrRequestId.value = null;
+        suppressResultsInDialog.value = false;
         clearResults();
         clearRunSettingsHistory();
     }
 
     /** The dialog showing this run opened. */
     function handleDialogOpened() {
+        unseenOutcome.value = null;
         void loadLanguages();
     }
 
@@ -932,11 +774,21 @@ export const useOcrPopupPresenter = ({context, applyResult}: IOcrPopupPresenterO
             get: () => toValue(view.open),
             set: view.setOpen,
         });
-        useBrowserToolPanelPrewarm('ocr', () => isOpen.value);
+        useBrowserToolPanelPrewarm('ocr', () => isOpen.value || isActive.value);
+        let countedOpen = false;
+        const syncOpenCount = (opened: boolean) => {
+            if (opened === countedOpen) {
+                return;
+            }
+            countedOpen = opened;
+            openViewCount.value = Math.max(0, openViewCount.value + (opened ? 1 : -1));
+        };
         if (isOpen.value) {
+            syncOpenCount(true);
             handleDialogOpened();
         }
         watch(isOpen, (value) => {
+            syncOpenCount(value);
             if (value) {
                 handleDialogOpened();
                 return;
@@ -947,6 +799,14 @@ export const useOcrPopupPresenter = ({context, applyResult}: IOcrPopupPresenterO
             }
             handleDialogClosed();
         });
+        onScopeDispose(() => {
+            syncOpenCount(false);
+        });
+        function handleStartOcrFromDialog() {
+            if (handleRunOcr()) {
+                isOpen.value = false;
+            }
+        }
         const effectiveError = computed(() => error.value ?? toValue(view.externalError) ?? null);
         const hasResultWarning = computed(() => hasResults.value && effectiveError.value !== null);
         return {
@@ -955,10 +815,8 @@ export const useOcrPopupPresenter = ({context, applyResult}: IOcrPopupPresenterO
             showCustomRange,
             isCopyingLogs,
             copyLogsTooltip,
-            showSuccessState,
             progressStatusText,
             applyingStatusText,
-            triggerTooltip,
             languageSearchQueryModel,
             languageSearchFrame,
             languagePickerItems,
@@ -980,7 +838,7 @@ export const useOcrPopupPresenter = ({context, applyResult}: IOcrPopupPresenterO
             pageSegmentationModeSelectValue,
             qualityProfileModel,
             handleCopyLogs,
-            handleRunOcr,
+            handleRunOcr: handleStartOcrFromDialog,
             handleCancel,
             getExportLanguages,
             isOpen,
@@ -995,7 +853,7 @@ export const useOcrPopupPresenter = ({context, applyResult}: IOcrPopupPresenterO
                 if (pendingAppliedOcrRequestId.value !== null) {
                     return 'applying';
                 }
-                if (hasResults.value) {
+                if (hasResults.value && !suppressResultsInDialog.value) {
                     return 'results';
                 }
                 return effectiveError.value !== null ? 'error' : 'configure';
@@ -1012,6 +870,8 @@ export const useOcrPopupPresenter = ({context, applyResult}: IOcrPopupPresenterO
         if (progress.value.isRunning) {
             void cancelOcr();
         }
+        isUiRunActive = false;
+        unseenOutcome.value = null;
         resetCompletedOcrState();
         clearLastRunReport();
     });
@@ -1024,11 +884,15 @@ export const useOcrPopupPresenter = ({context, applyResult}: IOcrPopupPresenterO
             if (searchablePdfResult && sourceWorkingCopyPath) {
                 pendingAppliedOcrRequestId.value = searchablePdfResult.requestId;
                 const commitReceipt = activeOcrCommitReceipt;
+                const runHasWarnings = error.value !== null;
+                const wasUiRun = isUiRunActive;
+                isUiRunActive = false;
                 const applying = applyResult(
                     {
                         ...searchablePdfResult,
                         sourceWorkingCopyPath,
                         sourcePageToRestore,
+                        ...(runHasWarnings ? {hasWarnings: true} : {}),
                     },
                     ...(commitReceipt ? [commitReceipt] : []),
                 );
@@ -1041,11 +905,20 @@ export const useOcrPopupPresenter = ({context, applyResult}: IOcrPopupPresenterO
                             return applied;
                         }
                         if (applied) {
-                            showSuccessState.value = true;
-                            stopSuccessStateReset();
-                            startSuccessStateReset();
+                            if (runHasWarnings) {
+                                suppressResultsInDialog.value = false;
+                                if (wasUiRun && !isDialogPresented.value) {
+                                    unseenOutcome.value = {
+                                        title: t('ocr.partialComplete'),
+                                        detail: firstNonEmptyLine(error.value ?? t('ocr.partialComplete')),
+                                    };
+                                }
+                            } else if (wasUiRun && !isDialogPresented.value) {
+                                suppressResultsInDialog.value = true;
+                            }
                             return true;
                         }
+                        suppressResultsInDialog.value = false;
                         clearResults();
                         return false;
                     } catch (applyError) {
@@ -1057,6 +930,7 @@ export const useOcrPopupPresenter = ({context, applyResult}: IOcrPopupPresenterO
                         );
                         if (pendingAppliedOcrRequestId.value === searchablePdfResult.requestId) {
                             error.value = t('errors.ocr.createSearchablePdf');
+                            suppressResultsInDialog.value = false;
                             clearResults();
                         }
                         return false;
@@ -1074,7 +948,6 @@ export const useOcrPopupPresenter = ({context, applyResult}: IOcrPopupPresenterO
 
     onScopeDispose(() => {
         stopCopyLogsStateReset();
-        stopSuccessStateReset();
     });
 
     return {
@@ -1083,6 +956,9 @@ export const useOcrPopupPresenter = ({context, applyResult}: IOcrPopupPresenterO
         progressStatusText,
         applyingStatusText,
         isActive,
+        isDialogPresented,
+        unseenOutcome,
+        dismissUnseenOutcome,
         /** Cancels the recognition; applying has no cancel. */
         cancel: handleCancel,
         createViewState,

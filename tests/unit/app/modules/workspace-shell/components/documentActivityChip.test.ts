@@ -47,8 +47,12 @@ function createActivity(overrides: Partial<IDocumentActivity> & Pick<IDocumentAc
 
 describe('DocumentActivityChip', () => {
     const activity = ref<IDocumentActivity[]>([]);
+    const surfaceMode = ref<'reader' | 'scan-cleanup'>('reader');
+    const ocrDialogPresented = ref(false);
+    const optimizeDialogPresented = ref(false);
     // The pane's view, where Details opens the owner's dialog.
     const paneView = {openDropdown: vi.fn()};
+    const openScanCleanup = vi.fn();
     const activatePane = vi.fn();
     let app!: App;
     let host!: HTMLElement;
@@ -56,15 +60,33 @@ describe('DocumentActivityChip', () => {
     beforeEach(() => {
         vi.useFakeTimers();
         activity.value = [];
+        surfaceMode.value = 'reader';
+        ocrDialogPresented.value = false;
+        optimizeDialogPresented.value = false;
         activatePane.mockReset();
         paneView.openDropdown.mockReset();
+        openScanCleanup.mockReset();
         app = createApp(
             defineComponent({
                 setup() {
-                    provideDocumentContext(cast<TDocumentContext>({documentActivity: activity}));
-                    provideDocumentViewContext(cast<TDocumentViewContext>({view: paneView}));
+                    provideDocumentContext(
+                        cast<TDocumentContext>({
+                            documentActivity: activity,
+                            ocr: {isDialogPresented: ocrDialogPresented},
+                            save: {optimizeDialog: {isDialogPresented: optimizeDialogPresented}},
+                            isMutationLocked: ref(false),
+                            isMoving: ref(false),
+                            file: {workingCopyPath: ref('/managed/test.pdf')},
+                        }),
+                    );
+                    provideDocumentViewContext(
+                        cast<TDocumentViewContext>({
+                            view: paneView,
+                            scanCleanup: {openScanCleanup},
+                        }),
+                    );
                     provide(documentViewActivatePaneKey, activatePane);
-                    return () => h(DocumentActivityChip);
+                    return () => h(DocumentActivityChip, {surfaceMode: surfaceMode.value});
                 },
             }),
         );
@@ -170,9 +192,47 @@ describe('DocumentActivityChip', () => {
         (buttons[0] as HTMLButtonElement).click();
         (buttons[1] as HTMLButtonElement).click();
         expect(activatePane).toHaveBeenCalledOnce();
-        expect(open).toHaveBeenCalledExactlyOnceWith(paneView);
+        expect(open).toHaveBeenCalledOnce();
+        open.mock.calls[0]![0].openDropdown('ocr');
+        expect(paneView.openDropdown).toHaveBeenCalledExactlyOnceWith('ocr');
         expect(activatePane.mock.invocationCallOrder[0]).toBeLessThan(open.mock.invocationCallOrder[0]!);
         expect(cancel).toHaveBeenCalledOnce();
+    });
+
+    it('shows immediate rows right away, suppresses rows while their modal is presented, and supports Scan Cleanup & Dismiss', async () => {
+        const dismiss = vi.fn();
+        activity.value = [
+            createActivity({id: 'ocr', kind: 'ocr', immediate: true, detail: '1/10'}),
+            createActivity({id: 'optimize', kind: 'optimize', immediate: true, detail: '50%'}),
+            createActivity({id: 'scan-cleanup', kind: 'scan-cleanup', immediate: true}),
+            createActivity({id: 'raster-export', kind: 'raster-export', immediate: true}),
+        ];
+        await nextTick();
+        // Immediate rows appear without waiting 400 ms; MAX_ROWS caps at 3 + overflow.
+        expect(rows()).toHaveLength(3);
+        expect(host.querySelector('.document-activity-overflow')!.textContent!.trim()).toBe('activity.more:{"count":1}');
+
+        // Presenting OCR and Optimize dialogs suppresses those rows without restarting the timer.
+        ocrDialogPresented.value = true;
+        optimizeDialogPresented.value = true;
+        await nextTick();
+        expect(rows().map((row) => row.dataset.activityKind)).toEqual(['scan-cleanup', 'raster-export']);
+
+        // In Scan Cleanup surface, only the scan-cleanup row hides while raster-export stays visible.
+        surfaceMode.value = 'scan-cleanup';
+        await nextTick();
+        expect(rows().map((row) => row.dataset.activityKind)).toEqual(['raster-export']);
+
+        // Closing the OCR dialog restores the OCR row immediately without a 400 ms re-delay.
+        surfaceMode.value = 'reader';
+        ocrDialogPresented.value = false;
+        activity.value = [createActivity({id: 'ocr', kind: 'ocr', immediate: true, settled: 'warning', detail: 'No text', dismiss})];
+        await nextTick();
+        expect(rows().map((row) => row.dataset.activityKind)).toEqual(['ocr']);
+        const dismissButton = rows()[0]!.querySelector<HTMLButtonElement>('.document-activity-dismiss')!;
+        expect(dismissButton).not.toBeNull();
+        dismissButton.click();
+        expect(dismiss).toHaveBeenCalledOnce();
     });
 
     it('shows two concurrent jobs as two rows, at most three rows and then a "+N" row', async () => {

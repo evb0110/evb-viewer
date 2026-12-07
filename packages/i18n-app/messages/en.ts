@@ -1204,6 +1204,8 @@ export default {
         retry: 'Retry',
         cancel: 'Cancel',
         close: 'Close',
+        hide: 'Hide',
+        dismiss: 'Dismiss',
         back: 'Back',
         convert: 'Convert',
         unitDpi: 'DPI',

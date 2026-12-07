@@ -437,16 +437,14 @@
                     :disabled="progress.status === 'cancel-requested' && !effectiveError"
                     @click="handleCancel"
                 />
-            </template>
-            <template v-else-if="viewState === 'results'">
                 <UButton
-                    v-if="isExporting"
                     color="neutral"
                     variant="outline"
-                    icon="i-ph-x"
-                    :label="t('ocr.cancel')"
-                    @click="handleCancelDocxExport"
+                    :label="t('common.hide')"
+                    @click="isOpen = false"
                 />
+            </template>
+            <template v-else-if="viewState === 'results'">
                 <UButton
                     color="neutral"
                     variant="outline"
@@ -457,9 +455,7 @@
                     color="primary"
                     icon="i-ph-file-text"
                     :label="t('ocr.exportDocx')"
-                    :loading="isExporting"
-                    :ui="{leadingIcon: 'motion-reduce:animate-none'}"
-                    :disabled="isExporting || !workingCopyPath"
+                    :disabled="isExportingDocx || !workingCopyPath"
                     @click="handleExportDocx"
                 />
             </template>
@@ -574,10 +570,8 @@ const {
 const emit = defineEmits<{
     'update:open': [value: boolean];
     'export-docx': [selectedLanguages: string[]];
-    'cancel-docx-export': [];
 }>();
 
-const isExporting = computed(() => isExportingDocx);
 // The run, its progress and its results are the document's. Whether this
 // view's dialog is open, and what only this view knows, stay here.
 const {
@@ -627,10 +621,7 @@ const {
 
 function handleExportDocx() {
     emit('export-docx', getExportLanguages());
-}
-
-function handleCancelDocxExport() {
-    emit('cancel-docx-export');
+    isOpen.value = false;
 }
 
 const isConfiguring = computed(() => viewState.value === 'configure' || viewState.value === 'error');

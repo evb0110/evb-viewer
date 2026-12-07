@@ -197,29 +197,24 @@ describe('browser OCR preprocessing', () => {
                 await preprocessing.getByText(mode, {exact: true}).click();
                 await expect.poll(() => preprocessing.getByRole('radio', {name: mode}).isChecked()).toBe(true);
                 await dialog.getByRole('button', {name: /^(Download and start OCR|Start OCR)$/u}).click();
+                await dialog.waitFor({state: 'hidden'});
                 await page.waitForFunction(
                     () => {
-                        const element = document.querySelector('[role="dialog"]');
-                        return (
-                            element?.querySelector('[role="alert"]') ||
-                            element?.textContent?.includes('OCR complete - PDF is now searchable')
-                        );
+                        const ocrChip = document.querySelector('.document-activity-row[data-activity-kind="ocr"]');
+                        if (ocrChip?.querySelector('.document-activity-outcome-warning')) {
+                            return true;
+                        }
+                        return ocrChip === null && document.body.innerText.includes('OCR complete - PDF is now searchable');
                     },
                     undefined,
                     {timeout: 150_000},
                 );
-                const terminal = await dialog.innerText();
+                const terminal = await page.locator('body').innerText();
                 if (evidence) {
                     await page.screenshot({path: join(evidence, `${kind}-complete.png`)});
                 }
                 expect(terminal).toContain('OCR complete - PDF is now searchable');
-                await dialog
-                    .getByRole('button', {
-                        name: 'Close',
-                        exact: true,
-                    })
-                    .last()
-                    .click();
+                expect(await page.locator('.document-activity-row[data-activity-kind="ocr"]').count()).toBe(0);
                 await page.waitForFunction(
                     () =>
                         document.querySelector('.page_container[data-page="1"] .textLayer')?.getAttribute('data-pdf-text-layer-ready') ===

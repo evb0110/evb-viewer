@@ -54,7 +54,7 @@
                 </div>
             </WorkspaceSidebarHost>
             <WorkspaceScanCleanupSurface :can-teleport-toolbar="canTeleportToolbar" />
-            <DocumentActivityChip v-show="surfaceMode === 'reader'" />
+            <DocumentActivityChip :surface-mode="surfaceMode" />
             <Teleport
                 v-if="isActive && canTeleportStatus"
                 to="#editor-global-status-host"
@@ -190,7 +190,7 @@ const {file, history, save, saveService, docxExport} = documentContext;
 const {zoomDropdownOpen, pageDropdownOpen, ocrPopupOpen, closeAllDropdowns, viewMode, totalPages, showSidebar} = view;
 const {sidebarWrapperStyle, isResizingSidebar, isPointerResizingSidebar, isSlidingSidebar, startSidebarResize, setSidebarContainerWidth} =
     search;
-const {error: docxExportError, isExporting: isExportingDocx, cancel: cancelDocxExportDirect} = docxExport;
+const {error: docxExportError, isExporting: isExportingDocx} = docxExport;
 const {
     ensureEditProjection,
     handleDropdownOpen,
@@ -348,7 +348,6 @@ const readerToolbar: IReaderToolbarBinding = {
         'print-current-page': () => print.handlePrintCurrentPage(),
         'export-docx': () => runToolbarAction(handleExportDocx),
         'ocr-export-docx': () => handleExportDocx(),
-        'ocr-cancel-docx-export': () => cancelDocxExportDirect(),
         undo: () => runToolbarAction(history.handleUndo),
         redo: () => runToolbarAction(history.handleRedo),
         'navigate-back': () => runToolbarAction(workspaceExpose.handleNavigateBack),
