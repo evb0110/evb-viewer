@@ -4,8 +4,8 @@ import type {IAppUpdateStatus} from '@contracts/updatesPlatformFeature';
 import {useFailureToast} from '@app/composables/useFailureToast';
 import type {IUpdateDialogState} from '@app/composables/useAppUpdates';
 
-// A ready update keeps its Restart item in the status bar and toolbar, so its
-// notice may leave on its own instead of waiting over the document.
+// A ready update keeps its Restart item in the status bar, so its notice may
+// leave on its own instead of waiting over the document.
 const READY_TOAST_DURATION_MS = 8_000;
 
 interface IUseAppShellUpdatesDialogOptions {
@@ -27,8 +27,8 @@ export const useAppShellUpdatesDialog = (options: IUseAppShellUpdatesDialogOptio
 
     // Offers and finished background downloads must not block the reader with
     // a modal, so they appear as non-blocking corner toasts alongside the
-    // toolbar indicator. Dismissing a toast keeps the toolbar button available
-    // without skipping the version or triggering an install.
+    // fixed-width status bar control. Dismissing a toast keeps the status bar
+    // action available without skipping the version or triggering an install.
     // Each notice keeps the id the toaster generated: a removed id is filtered
     // out of the toaster later, which would also drop a new notice reusing it.
     let offerToastId: string | number | null = null;
