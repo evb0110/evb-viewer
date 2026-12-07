@@ -44,6 +44,7 @@ function createAgentOptions(overrides: Partial<IUseDocumentWorkspaceAgentOptions
         canSave: ref(false),
         canUndo: ref(false),
         canRedo: ref(false),
+        isMutationLocked: ref(false),
         closeAllDropdowns: vi.fn(),
         continuousScroll: ref(false),
         currentPage: ref(1),
@@ -209,5 +210,61 @@ describe('createDocumentWorkspaceAgent', () => {
 
         await expect(agent.runAgentAction('ocr.start', input)).rejects.toThrow(reason);
         expect(runOcrForAgent).not.toHaveBeenCalled();
+    });
+
+    it('allows export.docx to cancel an in-flight DOCX export while refusing it when another job holds the lock', async () => {
+        const isMutationLocked = ref(true);
+        const isExportingDocx = ref(false);
+        const handleExportDocx = vi.fn(async () => undefined);
+        const agent = createDocumentWorkspaceAgent(
+            createAgentOptions({
+                isMutationLocked,
+                isExportingDocx,
+                handleExportDocx,
+            }),
+        );
+
+        await expect(agent.runAgentAction('export.docx', {})).resolves.toMatchObject({
+            ok: false,
+            blocked: true,
+            reason: 'document-busy',
+            retryable: true,
+        });
+        expect(handleExportDocx).not.toHaveBeenCalled();
+
+        isExportingDocx.value = true;
+        await expect(agent.runAgentAction('export.docx', {})).resolves.toMatchObject({
+            ok: true,
+            actionId: 'export.docx',
+        });
+        expect(handleExportDocx).toHaveBeenCalledTimes(1);
+    });
+
+    it('rechecks isMutationLocked after whenPageLabelsSettled before mutating page label ranges', async () => {
+        const isMutationLocked = ref(false);
+        const settled = Promise.withResolvers<void>();
+        const handlePageLabelRangesUpdate = vi.fn();
+        const agent = createDocumentWorkspaceAgent(
+            createAgentOptions({
+                isMutationLocked,
+                whenPageLabelsSettled: () => settled.promise,
+                handlePageLabelRangesUpdate,
+            }),
+        );
+
+        const pending = agent.runAgentAction('page_labels.set_ranges', {
+            ranges: [{startPage: 1, style: 'r', prefix: '', startNumber: 1}],
+        });
+
+        isMutationLocked.value = true;
+        settled.resolve();
+
+        await expect(pending).resolves.toMatchObject({
+            ok: false,
+            blocked: true,
+            reason: 'document-busy',
+            retryable: true,
+        });
+        expect(handlePageLabelRangesUpdate).not.toHaveBeenCalled();
     });
 });

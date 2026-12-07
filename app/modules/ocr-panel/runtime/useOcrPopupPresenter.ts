@@ -382,6 +382,8 @@ export const useOcrPopupPresenter = ({context, applyResult}: IOcrPopupPresenterO
     const totalPages = computed(() => toValue(context.totalPages));
     const workingCopyPath = computed(() => toValue(context.workingCopyPath));
     const isRunSettingsLocked = computed(() => progress.value.isRunning);
+    /** The run holds the document from recognition through applying its searchable PDF. */
+    const isActive = computed(() => progress.value.isRunning || pendingAppliedOcrRequestId.value !== null);
     const availableLanguageCodes = computed(() => new Set<string>(availableLanguages.value.map((language) => language.code)));
     const selectedLanguagesModel = computed<TOcrLanguageCode[]>({
         get: () => normalizeSelectedOcrLanguages(settings.value.selectedLanguages, availableLanguageCodes.value),
@@ -910,7 +912,7 @@ export const useOcrPopupPresenter = ({context, applyResult}: IOcrPopupPresenterO
         void loadLanguages();
     }
 
-    /** The dialog closed while no run was going: the finished run is dismissed. */
+    /** The dialog closed while no run was recognizing or applying: the finished run is dismissed. */
     function handleDialogClosed() {
         resetCompletedOcrState();
     }
@@ -939,7 +941,8 @@ export const useOcrPopupPresenter = ({context, applyResult}: IOcrPopupPresenterO
                 handleDialogOpened();
                 return;
             }
-            if (progress.value.isRunning) {
+            // A run that is recognizing or applying keeps its state; the reopened dialog shows it.
+            if (isActive.value) {
                 return;
             }
             handleDialogClosed();
@@ -1013,12 +1016,6 @@ export const useOcrPopupPresenter = ({context, applyResult}: IOcrPopupPresenterO
         clearLastRunReport();
     });
 
-    watch(error, (nextError) => {
-        if (nextError !== null && pendingAppliedOcrRequestId.value !== null) {
-            pendingAppliedOcrRequestId.value = null;
-        }
-    });
-
     watch(
         () => results.value.searchablePdfResult,
         async (searchablePdfResult) => {
@@ -1082,6 +1079,7 @@ export const useOcrPopupPresenter = ({context, applyResult}: IOcrPopupPresenterO
 
     return {
         progress,
+        isActive,
         createViewState,
         runOcrForAgent,
         cancelOcrForAgent,

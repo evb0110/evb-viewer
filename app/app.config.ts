@@ -51,15 +51,16 @@ export default defineAppConfig({
         modal: {
             slots: {
                 body: 'app-scrollbar',
-                footer: 'justify-end gap-2',
+                footer: 'shrink-0 flex-wrap justify-end gap-2',
             },
             variants: {
                 scrollable: {
                     false: {
                         // Keep fixed chrome aligned with a classically scrolling body.
-                        body: 'app-scroll-region--balanced',
-                        footer: 'overflow-hidden app-scroll-region--balanced',
-                        header: 'overflow-hidden app-scroll-region--balanced',
+                        // Tighten vertical spacing in short windows so wrapped actions leave room to scroll.
+                        body: 'app-scroll-region--balanced [@media(max-height:320px)]:py-2',
+                        footer: 'overflow-hidden app-scroll-region--balanced [@media(max-height:320px)]:gap-y-1 [@media(max-height:320px)]:py-2',
+                        header: 'overflow-hidden app-scroll-region--balanced [@media(max-height:320px)]:py-2',
                     },
                     // In this mode Nuxt UI moves scroll ownership to the overlay.
                     true: {overlay: 'app-scrollbar app-scroll-region--balanced'},

@@ -11,7 +11,7 @@
         </template>
 
         <template #body>
-            <div class="flex flex-col gap-4">
+            <div class="@container flex flex-col gap-4">
                 <PdfPageScopeRadioGroup
                     v-model:scope="scope"
                     v-model:range-input="rangeInput"
@@ -67,7 +67,8 @@
 
                 <p
                     :id="summaryId"
-                    :class="['m-0 text-xs', rangeError ? 'text-error' : 'text-muted']"
+                    class="m-0 text-xs @max-[27rem]:[min-block-size:2lh]"
+                    :class="rangeError ? 'text-error' : 'text-muted'"
                 >
                     {{ rangeError ?? printSummary }}
                 </p>

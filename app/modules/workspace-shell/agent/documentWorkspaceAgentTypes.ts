@@ -41,6 +41,7 @@ export interface IUseDocumentWorkspaceAgentOptions extends Record<
     | 'hasPdf'
     | 'isAnySaving'
     | 'isDjvuMode'
+    | 'isMutationLocked'
     | 'ocrPopupOpen'
     | 'pageLabelsDirty'
     | 'showConvertDialog'
@@ -84,6 +85,7 @@ export interface IUseDocumentWorkspaceAgentOptions extends Record<
     handleSaveAs: () => Promise<boolean>;
     handleZoomIn: () => void;
     handleZoomOut: () => void;
+    isExportingDocx?: Ref<boolean>;
     isSameAnnotationComment: (left: IAnnotationCommentSummary, right: IAnnotationCommentSummary) => boolean;
     /** Resolves once the note's open draft is in the store, or false when it could not be. */
     persistAnnotationNote: (annotationId: string) => boolean | Promise<boolean>;

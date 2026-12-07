@@ -11,6 +11,8 @@ export function resolveTabLifecycleStates(options: {
     dirtyTabIds: ReadonlySet<string>;
     /** Tabs with an active open transaction stay mounted until the open settles or closes. */
     openingTabIds?: ReadonlySet<string>;
+    /** Tabs whose Start runs a combine stay mounted until it ends; unmounting would cancel it. */
+    startBusyTabIds?: ReadonlySet<string>;
     documentTabIds: ReadonlySet<string>;
     panes: IEditorPaneState[];
     /** Tabs staged behind their pane's shown tab are laid out and painting, as shown tabs are. */
@@ -46,7 +48,8 @@ export function resolveTabLifecycleStates(options: {
         const isHot = tabId !== null && visibleTabIds.has(tabId);
         const isSaveProtected = options.dirtyTabIds.has(tab.id);
         const isOpenProtected = options.openingTabIds?.has(tab.id) === true;
-        const isProtected = isSaveProtected || isOpenProtected;
+        const isStartProtected = options.startBusyTabIds?.has(tab.id) === true;
+        const isProtected = isSaveProtected || isOpenProtected || isStartProtected;
         const isWarm = !isHot && ((tabId !== null && warmTabIds.has(tabId)) || isProtected);
         const temperature: TTabTemperature = isHot ? 'hot' : isWarm ? 'warm' : 'cold';
 

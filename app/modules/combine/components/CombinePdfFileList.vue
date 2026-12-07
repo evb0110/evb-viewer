@@ -195,6 +195,10 @@ function startReorder(event: PointerEvent, visibleIndex: number) {
 .combine-file-list {
     flex: 1;
     min-height: 0;
+
+    /* Where Start scrolls as one page, this list would otherwise take the
+       height of every row: all of them mount and the actions end up far below. */
+    max-height: var(--start-page-scroll-list-max-height, none);
     margin: 0;
     padding: 0;
     overflow: auto;

@@ -12,36 +12,6 @@
             </span>
         </template>
 
-        <AppTooltip
-            v-if="!hideTrigger"
-            :text="triggerTooltip"
-            :delay-duration="1200"
-        >
-            <UButton
-                :class="[
-                    'ocr-trigger',
-                    {
-                        'is-active': isOpen || progress.isRunning,
-                    },
-                ]"
-                :disabled="disabled && !progress.isRunning"
-                color="neutral"
-                variant="ghost"
-                size="md"
-                square
-                :icon="triggerButtonIcon"
-                :aria-label="triggerTooltip"
-                :aria-pressed="isOpen || progress.isRunning"
-                type="button"
-                :ui="{leadingIcon: progress.isRunning ? 'size-5 animate-spin motion-reduce:animate-none' : 'size-5'}"
-            />
-        </AppTooltip>
-        <span
-            v-else
-            class="hidden-trigger"
-            aria-hidden="true"
-        />
-
         <template #body>
             <div
                 ref="ocrBodyRef"
@@ -260,18 +230,6 @@
                                 class="language-search"
                             />
                         </div>
-                        <p
-                            v-if="hasMultipleSelectedLanguages"
-                            class="language-multilingual-note"
-                            role="note"
-                        >
-                            <UIcon
-                                name="i-ph-info"
-                                class="language-multilingual-note-icon size-3.5"
-                                aria-hidden="true"
-                            />
-                            <span>{{ t('ocr.languagePicker.multiLanguageNote') }}</span>
-                        </p>
                         <div
                             ref="languagePickerListRef"
                             class="language-picker-list app-scrollbar app-scroll-region--balanced"
@@ -326,7 +284,7 @@
                                                 :aria-checked="item.isSelected ? 'true' : 'false'"
                                                 :aria-disabled="item.isDisabled || item.isLastSelected ? 'true' : undefined"
                                                 :disabled="item.isDisabled"
-                                                @click="handleToggleLanguageChip(item.value)"
+                                                @click="handleToggleLanguageChip(item.value, $event)"
                                             >
                                                 <span class="chip-name">{{ item.label }}</span>
                                                 <span
@@ -379,6 +337,18 @@
                                 {{ t('ocr.languagePicker.noResults') }}
                             </p>
                         </div>
+                        <p
+                            v-if="hasMultipleSelectedLanguages"
+                            class="language-multilingual-note"
+                            role="note"
+                        >
+                            <UIcon
+                                name="i-ph-info"
+                                class="language-multilingual-note-icon size-3.5"
+                                aria-hidden="true"
+                            />
+                            <span>{{ t('ocr.languagePicker.multiLanguageNote') }}</span>
+                        </p>
                     </div>
                 </template>
 
@@ -389,7 +359,25 @@
                     aria-live="polite"
                 >
                     <AppProgressBar :value="progressPercent" />
-                    <span class="progress-text">{{ viewState === 'applying' ? applyingStatusText : progressStatusText }}</span>
+                    <span class="progress-text">
+                        <I18nT
+                            v-if="viewState === 'running' && progress.phase === 'processing'"
+                            keypath="ocr.processingPages"
+                            scope="global"
+                        >
+                            <template #processed>
+                                <span
+                                    class="progress-page-count"
+                                    :style="{minInlineSize: `${String(progress.totalPages).length}ch`}"
+                                    >{{ progress.processedCount }}</span
+                                >
+                            </template>
+                            <template #total>
+                                <span class="progress-page-count">{{ progress.totalPages }}</span>
+                            </template>
+                        </I18nT>
+                        <template v-else>{{ viewState === 'applying' ? applyingStatusText : progressStatusText }}</template>
+                    </span>
                     <span
                         v-if="progress.status === 'cancel-requested' && effectiveError"
                         class="progress-error"
@@ -509,21 +497,15 @@ import AppProgressBar from '@app/components/AppProgressBar.vue';
 import OcrSettingHelpTooltip from '@app/modules/ocr-panel/components/OcrSettingHelpTooltip.vue';
 import {OCR_PAGE_SEGMENTATION_AUTOMATIC_VALUE} from '@app/modules/ocr-panel/runtime/ocrPopupSettings';
 import type {TOcrLanguageModelDisplayState, TOcrPopupPresenter} from '@app/modules/ocr-panel/runtime/useOcrPopupPresenter';
-import {getReaderCommandToolbarIcon} from '@app/utils/readerCommandIcons';
 import type {TOcrPageRange} from '@app/utils/ocr/ocrTypes';
 import AppSearchInput from '@app/components/AppSearchInput.vue';
 import {useWindowSize} from '@vueuse/core';
+import {I18nT} from 'vue-i18n';
 
 const {t} = useTypedI18n();
-type TOcrQualityProfileLabelKey = Extract<TTranslationKey, `ocr.qualityProfile.options.${string}`>;
-type TOcrPreprocessingModeLabelKey = Extract<TTranslationKey, `ocr.preprocessing.options.${string}`>;
 type TOcrPageSegmentationLabelKey = Extract<TTranslationKey, `ocr.pageSegmentation.options.${string}`>;
-type TOcrQualityProfileHelpKey = Extract<TTranslationKey, `ocr.qualityProfile.help.${string}`>;
-type TOcrPreprocessingModeHelpKey = Extract<TTranslationKey, `ocr.preprocessing.help.${string}`>;
 type TOcrPageSegmentationHelpKey = Extract<TTranslationKey, `ocr.pageSegmentation.help.${string}`>;
 type TOcrSupersessionChoice = 'missing-only' | 'repeat';
-type TOcrSupersessionChoiceLabelKey = Extract<TTranslationKey, `ocr.supersession.primaryOptions.${string}`>;
-type TOcrSupersessionChoiceDescriptionKey = Extract<TTranslationKey, `ocr.supersession.primaryDescriptions.${string}`>;
 type TOcrLanguageModelStateLabelKey = Extract<TTranslationKey, `ocr.languageModelState.${string}`>;
 
 const ocrQualityProfileOptions = ['balanced', 'accurate', 'poor-scan'] as const satisfies readonly TOcrQualityProfile[];
@@ -564,8 +546,8 @@ const listRadioGroupUi = {
 const segmentedRadioGroupUi = {
     fieldset: 'w-full gap-x-1',
     legend: 'label ocr-setting-legend',
-    item: 'flex-1 cursor-pointer items-center justify-center px-2 py-1.5',
-    label: 'w-full truncate text-center text-xs font-medium',
+    item: 'min-w-0 flex-1 cursor-pointer items-center justify-center px-2 py-1.5',
+    label: 'ocr-segmented-label w-full truncate text-center text-xs font-medium',
 } as const;
 
 interface IProps {
@@ -578,14 +560,12 @@ interface IProps {
     isExportingDocx?: boolean;
     externalError?: string | null;
     disabled?: boolean;
-    hideTrigger?: boolean;
 }
 
 const {
     currentPage,
     disabled = false,
     externalError = undefined,
-    hideTrigger = false,
     isExportingDocx,
     open,
     presenter,
@@ -608,10 +588,8 @@ const {
     showCustomRange,
     isCopyingLogs,
     copyLogsTooltip,
-    showSuccessState,
     progressStatusText,
     applyingStatusText,
-    triggerTooltip,
     languageSearchQueryModel,
     languageSearchFrame,
     languagePickerItems,
@@ -664,12 +642,7 @@ const ocrModalUi = computed(() => ({
     footer: 'ocr-dialog-footer',
 }));
 
-// The dialog grows with its content, so filtering languages would shrink it
-// under the pointer. For as long as a query stays (the document keeps both
-// across closing the dialog and switching tabs) the body keeps the height the
-// full list gave it; the watcher runs before the filtered list renders. A
-// shorter window takes its loss out of that height, so the held frame never
-// passes the window cap.
+// Keep the dialog body height while filtering languages so the list does not shrink under the pointer.
 const ocrBodyRef = useTemplateRef<HTMLElement>('ocrBodyRef');
 const {height: windowHeight} = useWindowSize();
 watch(
@@ -690,14 +663,26 @@ const searchFrameStyle = computed(() => {
 const repeatAdvancedOpen = ref(false);
 const languagePickerListRef = useTemplateRef<HTMLElement>('languagePickerListRef');
 
-async function focusLanguageChipToggle(code: TOcrLanguageCode) {
+async function focusLanguageChipToggle(code: TOcrLanguageCode, options?: FocusOptions) {
     await nextTick();
-    languagePickerListRef.value?.querySelector<HTMLButtonElement>(`[data-language-code="${code}"] .language-chip-toggle`)?.focus();
+    languagePickerListRef.value?.querySelector<HTMLButtonElement>(`[data-language-code="${code}"] .language-chip-toggle`)?.focus(options);
 }
 
-function handleToggleLanguageChip(code: TOcrLanguageCode) {
+async function handleToggleLanguageChip(code: TOcrLanguageCode, event: MouseEvent) {
+    if (event.detail === 0) {
+        toggleLanguageSelection(code);
+        await focusLanguageChipToggle(code);
+        return;
+    }
+
+    const list = languagePickerListRef.value;
+    const scrollRegion = list && list.scrollHeight > list.clientHeight ? list : list?.closest<HTMLElement>('.ocr-dialog-body');
+    const scrollTop = scrollRegion?.scrollTop ?? 0;
     toggleLanguageSelection(code);
-    void focusLanguageChipToggle(code);
+    await focusLanguageChipToggle(code, {preventScroll: true});
+    if (scrollRegion) {
+        scrollRegion.scrollTop = scrollTop;
+    }
 }
 
 function handlePromotePrimaryLanguage(code: TOcrLanguageCode) {
@@ -715,74 +700,26 @@ const visibleLanguagePickerGroups = computed(() =>
         })),
 );
 
-const triggerIcon = computed(() => (showSuccessState.value ? 'ph:check-circle' : getReaderCommandToolbarIcon('ocr')));
-const triggerButtonIcon = computed(() => (progress.value.isRunning ? 'ph:circle-notch' : triggerIcon.value));
-const pageRangeOptions = computed<
-    Array<{
-        value: TOcrPageRange;
-        label: string;
-    }>
->(() => [
-    {
-        value: 'all',
-        label: t('ocr.allPages', {total: totalPages}),
-    },
-    {
-        value: 'current',
-        label: t('ocr.currentPage', {page: currentPage}),
-    },
-    {
-        value: 'custom',
-        label: t('ocr.customRange'),
-    },
+const pageRangeOptions = computed<Array<{value: TOcrPageRange; label: string}>>(() => [
+    {value: 'all', label: t('ocr.allPages', {total: totalPages})},
+    {value: 'current', label: t('ocr.currentPage', {page: currentPage})},
+    {value: 'custom', label: t('ocr.customRange')},
 ]);
-const qualityProfileItems = computed<
-    Array<{
-        value: TOcrQualityProfile;
-        label: string;
-    }>
->(() =>
-    ocrQualityProfileOptions.map((profile) => ({
-        value: profile,
-        label: t(getQualityProfileLabelKey(profile), undefined),
-    })),
+const qualityProfileItems = computed(() =>
+    ocrQualityProfileOptions.map((profile) => ({value: profile, label: t(`ocr.qualityProfile.options.${profile}`, undefined)})),
 );
-const preprocessingModeItems = computed<
-    Array<{
-        value: TOcrPreprocessingMode;
-        label: string;
-    }>
->(() =>
-    ocrPreprocessingModeOptions.map((mode) => ({
-        value: mode,
-        label: t(getPreprocessingModeLabelKey(mode), undefined),
-    })),
+const preprocessingModeItems = computed(() =>
+    ocrPreprocessingModeOptions.map((mode) => ({value: mode, label: t(`ocr.preprocessing.options.${mode}`, undefined)})),
 );
-const supersessionChoiceItems = computed<
-    Array<{
-        value: TOcrSupersessionChoice;
-        label: string;
-        description: string;
-    }>
->(() =>
+const supersessionChoiceItems = computed(() =>
     ocrSupersessionChoices.map((choice) => ({
         value: choice,
-        label: t(getSupersessionChoiceLabelKey(choice), undefined),
-        description: t(getSupersessionChoiceDescriptionKey(choice), undefined),
+        label: t(`ocr.supersession.primaryOptions.${choice}`, undefined),
+        description: t(`ocr.supersession.primaryDescriptions.${choice}`, undefined),
     })),
 );
-const supersessionPolicyHelpItems = computed(() =>
-    ocrSupersessionChoices.map((choice) => ({
-        label: t(getSupersessionChoiceLabelKey(choice), undefined),
-        description: t(getSupersessionChoiceDescriptionKey(choice), undefined),
-    })),
-);
-const pageSegmentationItems = computed<
-    Array<{
-        value: string;
-        label: string;
-    }>
->(() =>
+const supersessionPolicyHelpItems = computed(() => supersessionChoiceItems.value.map(({label, description}) => ({label, description})));
+const pageSegmentationItems = computed(() =>
     ocrPageSegmentationOptions.map((option) => ({
         value: option.value === '' ? OCR_PAGE_SEGMENTATION_AUTOMATIC_VALUE : option.value,
         label: t(option.labelKey, undefined),
@@ -790,14 +727,14 @@ const pageSegmentationItems = computed<
 );
 const qualityProfileHelpItems = computed(() =>
     ocrQualityProfileOptions.map((profile) => ({
-        label: t(getQualityProfileLabelKey(profile), undefined),
-        description: t(getQualityProfileHelpKey(profile), undefined),
+        label: t(`ocr.qualityProfile.options.${profile}`, undefined),
+        description: t(`ocr.qualityProfile.help.${profile}`, undefined),
     })),
 );
 const preprocessingModeHelpItems = computed(() =>
     ocrPreprocessingModeOptions.map((mode) => ({
-        label: t(getPreprocessingModeLabelKey(mode), undefined),
-        description: t(getPreprocessingModeHelpKey(mode), undefined),
+        label: t(`ocr.preprocessing.options.${mode}`, undefined),
+        description: t(`ocr.preprocessing.help.${mode}`, undefined),
     })),
 );
 const pageSegmentationHelpItems = computed(() =>
@@ -806,52 +743,24 @@ const pageSegmentationHelpItems = computed(() =>
         description: t(option.helpKey, undefined),
     })),
 );
-function getQualityProfileLabelKey(profile: TOcrQualityProfile): TOcrQualityProfileLabelKey {
-    return `ocr.qualityProfile.options.${profile}`;
-}
+const languageModelStateIcons: Record<TOcrLanguageModelDisplayState, string> = {
+    ready: 'i-ph-check-circle',
+    missing: 'i-ph-download-simple',
+    downloading: 'i-ph-circle-notch',
+    error: 'i-ph-warning-circle',
+    unavailable: 'i-ph-question',
+};
 
-function getQualityProfileHelpKey(profile: TOcrQualityProfile): TOcrQualityProfileHelpKey {
-    return `ocr.qualityProfile.help.${profile}`;
-}
-
-function getPreprocessingModeLabelKey(mode: TOcrPreprocessingMode): TOcrPreprocessingModeLabelKey {
-    return `ocr.preprocessing.options.${mode}`;
-}
-
-function getPreprocessingModeHelpKey(mode: TOcrPreprocessingMode): TOcrPreprocessingModeHelpKey {
-    return `ocr.preprocessing.help.${mode}`;
-}
-
-function getSupersessionChoiceLabelKey(choice: TOcrSupersessionChoice): TOcrSupersessionChoiceLabelKey {
-    return `ocr.supersession.primaryOptions.${choice}`;
-}
-
-function getSupersessionChoiceDescriptionKey(choice: TOcrSupersessionChoice): TOcrSupersessionChoiceDescriptionKey {
-    return `ocr.supersession.primaryDescriptions.${choice}`;
+function normalizeLanguageModelState(state: string): TOcrLanguageModelDisplayState {
+    return state in languageModelStateIcons ? (state as TOcrLanguageModelDisplayState) : 'unavailable';
 }
 
 function getLanguageModelStateLabelKey(state: string): TOcrLanguageModelStateLabelKey {
-    const normalizedState: TOcrLanguageModelDisplayState =
-        state === 'ready' || state === 'missing' || state === 'downloading' || state === 'error' || state === 'unavailable'
-            ? state
-            : 'unavailable';
-    return `ocr.languageModelState.${normalizedState}`;
+    return `ocr.languageModelState.${normalizeLanguageModelState(state)}`;
 }
 
 function getLanguageModelStateIcon(state: string) {
-    if (state === 'ready') {
-        return 'i-ph-check-circle';
-    }
-    if (state === 'missing') {
-        return 'i-ph-download-simple';
-    }
-    if (state === 'downloading') {
-        return 'i-ph-circle-notch';
-    }
-    if (state === 'error') {
-        return 'i-ph-warning-circle';
-    }
-    return 'i-ph-question';
+    return languageModelStateIcons[normalizeLanguageModelState(state)];
 }
 </script>
 
@@ -865,13 +774,19 @@ function getLanguageModelStateIcon(state: string) {
     width: calc(100vw - var(--app-ocr-dialog-gutter-x));
     max-width: var(--app-content-width-md);
     max-height: calc(100dvh - var(--app-ocr-dialog-gutter-y));
-    top: var(--app-ocr-dialog-top);
-    translate: -50% 0;
 }
 
 .ocr-dialog-content.is-configuring {
     max-width: var(--app-ocr-dialog-max-width);
     min-height: min(var(--app-ocr-dialog-min-height), calc(100dvh - var(--app-ocr-dialog-gutter-y)));
+    top: var(--app-ocr-dialog-top);
+    translate: -50% 0;
+}
+
+@media (width <= 30rem) {
+    .ocr-dialog-content {
+        width: var(--app-overlay-viewport-width);
+    }
 }
 
 .ocr-dialog-body {
@@ -887,32 +802,13 @@ function getLanguageModelStateIcon(state: string) {
 }
 
 .ocr-dialog-footer {
+    min-block-size: calc(var(--app-control-height-sm) + 2 * var(--app-space-12xl));
     justify-content: flex-end;
     gap: var(--app-space-3xl);
 }
 </style>
 
 <style lang="scss" scoped>
-.hidden-trigger {
-    display: none;
-}
-
-.ocr-trigger {
-    width: var(--toolbar-control-height, var(--app-toolbar-control-size));
-    height: var(--toolbar-control-height, var(--app-toolbar-control-size));
-}
-
-.ocr-trigger.is-active {
-    background: var(--app-toolbar-control-active-bg);
-    border-color: var(--app-toolbar-control-active-border);
-    color: var(--app-toolbar-control-hover-fg);
-}
-
-.ocr-trigger:disabled {
-    color: var(--app-toolbar-control-disabled-fg);
-    opacity: var(--app-toolbar-control-disabled-opacity);
-}
-
 .label,
 :deep(.label) {
     font-size: var(--app-text-size-micro);
@@ -988,6 +884,18 @@ function getLanguageModelStateIcon(state: string) {
     align-items: start;
 }
 
+@container ocr-dialog (width <= 28rem) {
+    .section-row {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    :deep(.ocr-segmented-label) {
+        white-space: normal;
+        overflow-wrap: anywhere;
+        text-overflow: clip;
+    }
+}
+
 /* The heading keeps one line; the search takes the column's width below it. */
 .language-picker-header {
     display: flex;
@@ -1015,9 +923,10 @@ function getLanguageModelStateIcon(state: string) {
 
 .language-multilingual-note {
     display: flex;
+    flex: none;
     align-items: flex-start;
     gap: var(--app-space-sm);
-    margin: 0 0 var(--app-space-3xl);
+    margin: var(--app-space-3xl) 0 0;
     padding: var(--app-space-md) var(--app-space-3xl);
     border: var(--app-hairline-height) solid var(--ui-border);
     border-radius: var(--app-radius-md);
@@ -1269,6 +1178,12 @@ function getLanguageModelStateIcon(state: string) {
     font-size: var(--app-text-size-kicker);
     color: var(--ui-text-muted);
     text-align: center;
+}
+
+.progress-page-count {
+    display: inline-block;
+    font-variant-numeric: tabular-nums;
+    text-align: end;
 }
 
 .ocr-results-panel {

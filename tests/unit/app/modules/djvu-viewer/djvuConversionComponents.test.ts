@@ -1,0 +1,240 @@
+// @vitest-environment happy-dom
+
+import {afterEach, describe, expect, it, vi} from 'vitest';
+import {createApp, defineComponent, h, nextTick, ref, type VNode} from 'vue';
+import DjvuBanner from '@app/modules/djvu-viewer/components/DjvuBanner.vue';
+import DjvuConversionOverlay from '@app/modules/djvu-viewer/components/DjvuConversionOverlay.vue';
+import DjvuConvertDialog from '@app/modules/djvu-viewer/components/DjvuConvertDialog.vue';
+import {setBrowserPlatformApi} from '@app/utils/platform';
+import {requireDocumentRef} from '@contracts/documentRef';
+import type {IDjvuInfo, IDjvuPageSize} from '@contracts/electronApiDjvu';
+import {createPlatformApiFixture} from '@tests/helpers/createPlatformApiFixture';
+
+const ButtonStub = defineComponent({
+    props: {
+        label: String,
+        disabled: Boolean,
+        loading: Boolean,
+    },
+    setup:
+        (props, {slots}) =>
+        () =>
+            h('button', {disabled: props.disabled || props.loading}, [slots.leading?.(), props.label]),
+});
+
+const ModalStub = defineComponent({
+    props: {open: Boolean},
+    setup:
+        (props, {slots}) =>
+        () =>
+            props.open ? h('div', {role: 'dialog'}, [slots.body?.(), slots.footer?.({close: () => {}})]) : null,
+});
+
+const CheckboxStub = defineComponent({
+    props: {
+        label: String,
+        disabled: Boolean,
+    },
+    setup: (props) => () => h('label', [h('input', {type: 'checkbox', disabled: props.disabled}), props.label]),
+});
+
+const EmptyStub = defineComponent({setup: () => () => null});
+const cleanups = new Set<() => void>();
+
+function mount(render: () => VNode) {
+    const host = document.createElement('div');
+    document.body.append(host);
+    const app = createApp(defineComponent({setup: () => render}));
+    app.component('UButton', ButtonStub);
+    app.component('UModal', ModalStub);
+    app.component('UCheckbox', CheckboxStub);
+    app.component('UBadge', EmptyStub);
+    app.component('UCollapsible', EmptyStub);
+    app.component('URadioGroup', EmptyStub);
+    app.component('UIcon', defineComponent({setup: () => () => h('span')}));
+    app.component('UProgress', defineComponent({setup: () => () => h('div', {role: 'progressbar'})}));
+    app.mount(host);
+    cleanups.add(() => {
+        app.unmount();
+        host.remove();
+    });
+    return host;
+}
+
+afterEach(async () => {
+    for (const cleanup of cleanups) {
+        cleanup();
+    }
+    cleanups.clear();
+    await nextTick();
+});
+
+function press(element: HTMLElement, key: string, shiftKey = false) {
+    const event = new KeyboardEvent('keydown', {key, shiftKey, bubbles: true, cancelable: true});
+    element.dispatchEvent(event);
+    return event;
+}
+
+describe('DjvuConversionOverlay', () => {
+    it('keeps focus on controls outside the converting pane and handles keys within it', async () => {
+        const converting = ref(false);
+        const modal = ref(true);
+        const cancel = vi.fn();
+        const host = mount(() =>
+            h('main', [
+                h('input', {id: 'toolbar-page'}),
+                h('button', {id: 'tab'}, 'Other tab'),
+                h('section', [
+                    h('div', {id: 'pane-content'}, [h('button', {id: 'start'}, 'Start conversion')]),
+                    h('div', {id: 'already-inert', inert: true}),
+                    h(DjvuConversionOverlay, {
+                        isConverting: converting.value,
+                        modal: modal.value,
+                        percent: 42,
+                        phase: 'converting',
+                        onCancel: cancel,
+                    }),
+                ]),
+                h('button', {id: 'other-pane'}, 'Other pane control'),
+            ]),
+        );
+        const start = host.querySelector<HTMLButtonElement>('#start')!;
+        start.focus();
+        converting.value = true;
+        await nextTick();
+        await nextTick();
+
+        const overlay = host.querySelector<HTMLElement>('[role="dialog"]')!;
+        const cancelButton = overlay.querySelector<HTMLButtonElement>('button')!;
+        const paneContent = host.querySelector<HTMLElement>('#pane-content')!;
+        expect(document.activeElement).toBe(cancelButton);
+        expect(paneContent.inert).toBe(true);
+
+        for (const selector of ['#toolbar-page', '#tab', '#other-pane']) {
+            const control = host.querySelector<HTMLElement>(selector)!;
+            control.focus();
+            expect(document.activeElement).toBe(control);
+            expect(control.closest('[inert]')).toBeNull();
+            expect(paneContent.inert).toBe(true);
+            expect(press(control, 'Escape').defaultPrevented).toBe(false);
+        }
+        expect(cancel).not.toHaveBeenCalled();
+
+        overlay.focus();
+        expect(press(overlay, 'Tab').defaultPrevented).toBe(true);
+        expect(document.activeElement).toBe(cancelButton);
+        expect(press(cancelButton, 'Tab', true).defaultPrevented).toBe(true);
+        expect(document.activeElement).toBe(cancelButton);
+        expect(press(cancelButton, 'Escape').defaultPrevented).toBe(true);
+        expect(cancel).toHaveBeenCalledOnce();
+
+        const tab = host.querySelector<HTMLButtonElement>('#tab')!;
+        tab.focus();
+        modal.value = false;
+        await nextTick();
+        await nextTick();
+        expect(document.activeElement).toBe(tab);
+        expect(paneContent.inert).toBe(true);
+
+        converting.value = false;
+        await nextTick();
+        expect(document.activeElement).toBe(tab);
+        expect(paneContent.inert).toBe(false);
+        expect(host.querySelector<HTMLElement>('#already-inert')!.inert).toBe(true);
+    });
+
+    it('keeps Cancel outside the status body and reuses the clock slot across phases', async () => {
+        const phase = ref<'converting' | 'assembling'>('converting');
+        const host = mount(() => h(DjvuConversionOverlay, {isConverting: true, modal: false, percent: 42, phase: phase.value}));
+        const status = host.querySelector('[role="status"]')!;
+        const body = status.querySelector('.app-progress-overlay-body')!;
+        const cancel = status.querySelector('button')!;
+        const clock = body.querySelector('.app-progress-overlay-sub-detail')!;
+        expect(status.getAttribute('aria-live')).toBe('polite');
+        expect(body.contains(status.querySelector('[role="progressbar"]'))).toBe(true);
+        expect(cancel.parentElement).toBe(body.parentElement);
+        expect(clock.getAttribute('aria-hidden')).toBe('true');
+        expect(clock.textContent?.trim()).toBe('');
+
+        phase.value = 'assembling';
+        await nextTick();
+        expect(body.querySelector('.app-progress-overlay-sub-detail')).toBe(clock);
+        expect(clock.getAttribute('aria-hidden')).toBeNull();
+        expect(clock.textContent?.trim()).toBe('0:00');
+    });
+});
+
+describe('DjvuBanner', () => {
+    it('keeps the read-only explanation and both actions inside the banner query container', () => {
+        const convert = vi.fn();
+        const dismiss = vi.fn();
+        const host = mount(() => h(DjvuBanner, {onConvert: convert, onDismiss: dismiss}));
+        const banner = host.querySelector('.djvu-banner')!;
+        const text = banner.querySelector('.djvu-banner-text')!;
+        const actions = banner.querySelector('.djvu-banner-actions')!;
+        expect(text.textContent?.trim()).toBe('djvu.bannerHint');
+        expect(text.nextElementSibling).toBe(actions);
+        actions.querySelector<HTMLButtonElement>('[data-focus-restore="djvu-convert"]')!.click();
+        actions.querySelector<HTMLButtonElement>('[aria-label="common.close"]')!.click();
+        expect(convert).toHaveBeenCalledOnce();
+        expect(dismiss).toHaveBeenCalledOnce();
+    });
+});
+
+describe('DjvuConvertDialog', () => {
+    it.each([true, false])('shares metadata tracks and reserves the loading slots (bookmarks: %s)', async (hasBookmarks) => {
+        const info = Promise.withResolvers<IDjvuInfo>();
+        const pageSizes = Promise.withResolvers<IDjvuPageSize[]>();
+        setBrowserPlatformApi(
+            createPlatformApiFixture({
+                backend: 'browser',
+                overrides: {djvu: {getInfo: () => info.promise, getPageSizes: () => pageSizes.promise}},
+            }),
+        );
+        const open = ref(false);
+        const djvuPath = requireDocumentRef('/documents/book.djvu');
+        const host = mount(() => h(DjvuConvertDialog, {open: open.value, djvuPath}));
+        open.value = true;
+        await nextTick();
+
+        const metadata = host.querySelector('dl')!;
+        const convert = Array.from(host.querySelectorAll('button')).find((button) => button.textContent?.trim() === 'common.convert')!;
+        const option = host.querySelector('.convert-option')!;
+        const leading = convert.querySelector('[aria-hidden="true"]')!;
+        expect(
+            Array.from(metadata.querySelectorAll('.convert-info-row'), (row) => Array.from(row.children, (cell) => cell.tagName)),
+        ).toEqual([
+            ['DT', 'DD'],
+            ['DT', 'DD'],
+            ['DT', 'DD'],
+        ]);
+        expect(Array.from(metadata.querySelectorAll('dd'), (value) => value.textContent)).toEqual([
+            'book.djvu',
+            'common.loading',
+            'common.loading',
+        ]);
+        expect(option.classList.contains('invisible')).toBe(true);
+        expect(option.querySelector('input')?.disabled).toBe(true);
+        expect(convert.disabled).toBe(true);
+        expect(leading.firstElementChild).not.toBeNull();
+
+        info.resolve({pageCount: 18, sourceDpi: 300, hasBookmarks, hasText: false, metadata: {}});
+        await info.promise;
+        await nextTick();
+        expect(Array.from(metadata.querySelectorAll('dd'), (value) => value.textContent)).toEqual([
+            'book.djvu',
+            '18',
+            '300 common.unitDpi',
+        ]);
+        expect(option.classList.contains('invisible')).toBe(!hasBookmarks);
+        expect(convert.disabled).toBe(true);
+
+        pageSizes.resolve([]);
+        await vi.waitFor(() => expect(convert.disabled).toBe(false));
+        expect(host.querySelector('.convert-option')).toBe(option);
+        expect(option.classList.contains('invisible')).toBe(!hasBookmarks);
+        expect(option.querySelector('input')?.disabled).toBe(!hasBookmarks);
+        expect(convert.querySelector('[aria-hidden="true"]')).toBe(leading);
+        expect(leading.firstElementChild).toBeNull();
+    });
+});

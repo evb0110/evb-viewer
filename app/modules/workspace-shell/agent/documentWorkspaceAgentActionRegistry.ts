@@ -6,9 +6,11 @@ export interface IAgentActionExecutionPolicy {
     requiresLoadedDocument: boolean;
     mutatesDocument: boolean;
     cancelsOnDocumentChange: boolean;
+    /** Refused with a busy result while a job owns the document; by default, every action that mutates it. */
+    refusedWhileMutationLocked: boolean;
 }
 
-const DEFAULT_AGENT_ACTION_EXECUTION_POLICY: IAgentActionExecutionPolicy = {
+const DEFAULT_AGENT_ACTION_EXECUTION_POLICY: Omit<IAgentActionExecutionPolicy, 'refusedWhileMutationLocked'> = {
     requiresLoadedDocument: true,
     mutatesDocument: false,
     cancelsOnDocumentChange: true,
@@ -42,8 +44,10 @@ export interface IAgentActionHandlerDefinition<TParsedInput> {
 }
 
 function createAgentActionHandler<TParsedInput>(definition: IAgentActionHandlerDefinition<TParsedInput>): IAgentActionHandler {
-    const policy = {
+    const mutatesDocument = definition.policy?.mutatesDocument ?? DEFAULT_AGENT_ACTION_EXECUTION_POLICY.mutatesDocument;
+    const policy: IAgentActionExecutionPolicy = {
         ...DEFAULT_AGENT_ACTION_EXECUTION_POLICY,
+        refusedWhileMutationLocked: mutatesDocument,
         ...definition.policy,
     };
     return {

@@ -1678,6 +1678,7 @@ export default {
             other: '{count} nicht unterstützte Dateien wurden übersprungen.',
         }),
         discardPending: 'Ausstehendes Ergebnis verwerfen',
+        leaveWhileRunning: 'Brechen Sie das Zusammenführen ab oder warten Sie, bis es abgeschlossen ist.',
     },
     viewerInvariants: {
         bugReportSaved: 'Fehlerbericht gespeichert',

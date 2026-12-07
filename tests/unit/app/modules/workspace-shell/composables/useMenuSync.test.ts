@@ -132,6 +132,58 @@ describe('useMenuSync', () => {
         );
     });
 
+    it('disables every commit while a job owns the document and keeps reading items live', async () => {
+        const menu = mountMenuSync(
+            presentedSnapshot({
+                canSave: true,
+                canUndo: true,
+                canRedo: true,
+                canRepairSave: true,
+                canOptimizePdf: true,
+                canExportDocx: true,
+                canNavigateBack: true,
+                selectedPageCount: 2,
+                viewerCapabilities: {
+                    ...createDefaultWorkspaceViewerCapabilities(),
+                    pdfDocument: true,
+                    pdfMutationActions: true,
+                    saveAs: true,
+                    print: true,
+                    continuousScroll: true,
+                    viewMode: true,
+                },
+            }),
+        );
+        const commits = {
+            canSave: true,
+            canSaveAs: true,
+            canRepairSave: true,
+            canOptimizePdf: true,
+            canPrint: true,
+            canExportDocx: true,
+            canExportRaster: true,
+            canUndo: true,
+            canRedo: true,
+            canMutatePages: true,
+        };
+        const reading = {interactive: true, canNavigateBack: true, canContinuousScroll: true, supportsViewMode: true};
+        await nextTick();
+        expect(mocks.setMenuDocumentState).toHaveBeenLastCalledWith(expect.objectContaining({...commits, ...reading}));
+
+        menu.publish({isMutationLocked: true});
+        await nextTick();
+        expect(mocks.setMenuDocumentState).toHaveBeenLastCalledWith(
+            expect.objectContaining({
+                ...Object.fromEntries(Object.keys(commits).map((key) => [key, false])),
+                ...reading,
+            }),
+        );
+
+        menu.publish({isMutationLocked: false});
+        await nextTick();
+        expect(mocks.setMenuDocumentState).toHaveBeenLastCalledWith(expect.objectContaining({...commits, ...reading}));
+    });
+
     it('keeps the DOCX menu command available as a cancellation action while exporting', async () => {
         const menu = mountMenuSync(presentedSnapshot({canExportDocx: true}));
         await nextTick();

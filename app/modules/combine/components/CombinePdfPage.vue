@@ -172,6 +172,8 @@ import {createBrowserSafeId} from '@app/utils/browserSafe';
 const emit = defineEmits<{
     close: [];
     'open-result': [result: TOpenFileResult];
+    /** Whether a combine or its result's open is under way. */
+    'running-change': [running: boolean];
 }>();
 
 function closePage() {
@@ -417,7 +419,12 @@ function handleReorder(fromIndex: number, toIndex: number) {
     announceReorder(toIndex);
 }
 
-onBeforeUnmount(cancelCombine);
+const hasActiveOrPendingCombine = computed(() => isCombining.value || pendingCombinedResult.value !== null);
+watch(hasActiveOrPendingCombine, (busy) => emit('running-change', busy), {immediate: true});
+onBeforeUnmount(() => {
+    cancelCombine();
+    emit('running-change', false);
+});
 </script>
 
 <style scoped>

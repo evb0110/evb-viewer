@@ -338,6 +338,8 @@ export interface IWorkspaceSaveDependencies {
     };
     /** The document lease: the one queue every Save and recovery copy waits in. */
     runWithDocumentOperationLease: TRunWithDocumentOperationLease;
+    /** A job owns the document's bytes: a Save the user asks for is refused, one a lease holder runs is the job's own. */
+    isMutationLocked?: Readonly<Ref<boolean>>;
     failureSurface?: TWorkspaceFailureSurface;
 }
 

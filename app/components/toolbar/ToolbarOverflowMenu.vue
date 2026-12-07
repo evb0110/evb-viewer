@@ -161,6 +161,7 @@ interface IProps {
     isCropSelecting: boolean;
     isPlacingPageNote: boolean;
     documentBusy?: boolean;
+    mutationLocked?: boolean;
     isFullscreen?: boolean;
     fullscreenSupported?: boolean;
     surface?: IReaderCommandSurface;
@@ -214,6 +215,7 @@ const {
     navigationHistoryCollapsed = false,
     continuousScroll,
     documentBusy,
+    mutationLocked,
     dragMode,
     fullscreenSupported: fullscreenSupportedProp,
     hasPdf,
@@ -302,9 +304,10 @@ const isOpen = computed({
     set: (value: boolean) => emit('update:open', value && hasOverflowMenuCommands.value),
 });
 const hasInteractiveDocument = computed(() => hasPdf && documentBusy !== true);
+const hasMutableDocument = computed(() => hasInteractiveDocument.value && mutationLocked !== true);
 const isPrintCommandDisabled = computed(() =>
     isReaderPrintCommandDisabled({
-        hasInteractiveDocument: hasInteractiveDocument.value,
+        hasInteractiveDocument: hasMutableDocument.value,
         canPrint,
         isPreparingPrint: isPreparingPrint === true,
         isAnySaving,
@@ -420,19 +423,20 @@ function buildDocumentItems() {
         return items;
     }
 
-    const saveDisabled = !hasInteractiveDocument.value || !canSave || isAnySaving || isHistoryBusy || isDjvuMode;
-    const saveAsDisabled = !hasInteractiveDocument.value || !canSaveAs || isAnySaving || isHistoryBusy || isDjvuMode;
+    const saveBaseDisabled = !hasMutableDocument.value || isAnySaving || isHistoryBusy || isDjvuMode;
 
     if (shouldShowMenuCommand('open-file', 8)) {
         items.push(createReaderCommandItem('open-file', 'open-file', t('toolbar.openPdf')));
     }
 
     if (shouldShowRelocatedCommand('save')) {
-        items.push(createReaderCommandItem('save', 'save', t('toolbar.save'), {disabled: saveDisabled || isSaving}));
+        items.push(createReaderCommandItem('save', 'save', t('toolbar.save'), {disabled: saveBaseDisabled || !canSave || isSaving}));
     }
 
     if (shouldShowRelocatedCommand('save-as')) {
-        items.push(createReaderCommandItem('save-as', 'save-as', t('toolbar.saveAs'), {disabled: saveAsDisabled || isSavingAs}));
+        items.push(
+            createReaderCommandItem('save-as', 'save-as', t('toolbar.saveAs'), {disabled: saveBaseDisabled || !canSaveAs || isSavingAs}),
+        );
     }
 
     if (shouldShowRelocatedCommand('print')) {
@@ -454,7 +458,7 @@ function buildDocumentItems() {
 
     if (canConvertToPdf === true) {
         items.push(
-            createCommandItem('convert-to-pdf', t('menu.convertToPdf'), 'i-ph-arrows-clockwise', {disabled: !hasInteractiveDocument.value}),
+            createCommandItem('convert-to-pdf', t('menu.convertToPdf'), 'i-ph-arrows-clockwise', {disabled: !hasMutableDocument.value}),
         );
     }
 
@@ -468,7 +472,7 @@ function buildEditItems() {
         return items;
     }
 
-    const historyDisabled = !hasInteractiveDocument.value || isHistoryBusy || isAnySaving || isDjvuMode;
+    const historyDisabled = !hasMutableDocument.value || isHistoryBusy || isAnySaving || isDjvuMode;
     if (shouldShowRelocatedCommand('undo')) {
         items.push(createReaderCommandItem('undo', 'undo', t('toolbar.undo'), {disabled: historyDisabled || !canUndo}));
     }
@@ -499,7 +503,7 @@ function buildToolItems() {
         items.push(
             createReaderCommandItem('crop', 'crop', t('toolbar.crop'), {
                 checked: isCropSelecting,
-                disabled: !hasInteractiveDocument.value || isDjvuMode,
+                disabled: !hasMutableDocument.value || isDjvuMode,
             }),
         );
     }
@@ -508,7 +512,7 @@ function buildToolItems() {
         items.push(
             createReaderCommandItem('quick-note', 'quick-note', t('annotations.createNotes'), {
                 checked: isPlacingPageNote,
-                disabled: !hasInteractiveDocument.value || isDjvuMode,
+                disabled: !hasMutableDocument.value || isDjvuMode,
             }),
         );
     }
@@ -533,7 +537,7 @@ function buildToolItems() {
                 'export-docx',
                 isExportingDocx ? t('ocr.cancel') : t('toolbar.exportDocx'),
                 isExportingDocx ? 'i-ph-stop' : getReaderCommandMenuIcon('export-docx'),
-                {disabled: !isExportingDocx && (!hasInteractiveDocument.value || !canExportDocx || isAnySaving || isHistoryBusy)},
+                {disabled: !isExportingDocx && (!hasMutableDocument.value || !canExportDocx || isAnySaving || isHistoryBusy)},
             ),
         );
     }
@@ -674,88 +678,53 @@ function createMenuSection(label: string, sectionItems: IToolbarOverflowMenuComm
           ];
 }
 
+interface IOverflowMenuItemOptions {
+    checked?: boolean;
+    disabled?: boolean;
+    slot?: string | undefined;
+}
+
+function buildMenuItem(
+    label: string,
+    onSelect: () => void,
+    icon?: string,
+    options: IOverflowMenuItemOptions = {},
+): IToolbarOverflowMenuCommandItem {
+    return {
+        label,
+        onSelect,
+        ...(icon !== undefined ? {icon} : {}),
+        ...(options.checked !== undefined ? {checked: options.checked} : {}),
+        ...(options.disabled !== undefined ? {disabled: options.disabled} : {}),
+        ...(options.slot !== undefined ? {slot: options.slot} : {}),
+        ...(options.checked ? {class: 'is-active'} : {}),
+    };
+}
+
 function createCommandItem(
     command: TToolbarOverflowMenuCommand,
     label: string,
     icon?: string,
-    options: {
-        checked?: boolean;
-        disabled?: boolean;
-        slot?: string;
-    } = {},
+    options?: IOverflowMenuItemOptions,
 ): IToolbarOverflowMenuCommandItem {
-    const item: IToolbarOverflowMenuCommandItem = {
-        label,
-        onSelect: () => handleMenuCommand(command),
-    };
-
-    if (icon !== undefined) {
-        item.icon = icon;
-    }
-
-    applyMenuItemOptions(item, options);
-    return item;
+    return buildMenuItem(label, () => handleMenuCommand(command), icon, options);
 }
 
 function createReaderCommandItem(
     readerCommand: TReaderCommandId,
     command: TToolbarOverflowMenuCommand,
     label: string,
-    options: {
-        checked?: boolean;
-        disabled?: boolean;
-        slot?: string;
-    } = {},
+    options?: IOverflowMenuItemOptions,
 ) {
     return createCommandItem(command, label, getReaderCommandMenuIcon(readerCommand), options);
 }
 
 function createViewModeItem(mode: TPdfViewMode, label: string, icon?: string, slot?: string) {
-    const item: IToolbarOverflowMenuCommandItem = {
-        label,
+    return buildMenuItem(label, () => handleViewModeCommand(mode), icon, {
         checked: viewMode === mode,
         disabled: !hasInteractiveDocument.value || !canUseViewModes,
-        onSelect: () => handleViewModeCommand(mode),
-    };
-
-    if (icon !== undefined) {
-        item.icon = icon;
-    }
-
-    if (slot !== undefined) {
-        item.slot = slot;
-    }
-
-    if (item.checked) {
-        item.class = 'is-active';
-    }
-
-    return item;
-}
-
-function applyMenuItemOptions(
-    item: IToolbarOverflowMenuCommandItem,
-    options: {
-        checked?: boolean;
-        disabled?: boolean;
-        slot?: string;
-    },
-) {
-    if (options.checked !== undefined) {
-        item.checked = options.checked;
-    }
-
-    if (options.disabled !== undefined) {
-        item.disabled = options.disabled;
-    }
-
-    if (options.slot !== undefined) {
-        item.slot = options.slot;
-    }
-
-    if (item.checked) {
-        item.class = 'is-active';
-    }
+        slot,
+    });
 }
 
 function isOverflowMenuItemChecked(item: unknown) {

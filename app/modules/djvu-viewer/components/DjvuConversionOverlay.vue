@@ -4,6 +4,8 @@
         :title="overlayTitle"
         :value="percent"
         :sub-detail="stageClock"
+        reserve-sub-detail
+        inert-pane
         :modal="modal"
         :cancel-label="t('common.cancel')"
         @cancel="emit('cancel')"

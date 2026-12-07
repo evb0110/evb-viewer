@@ -98,12 +98,7 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
         capabilities: computed(() => {
             const source = view.documentPageSource.value;
             return renderedSidebar.value === 'pdf'
-                ? {
-                      annotations: !file.isDjvuMode.value,
-                      bookmarks: true,
-                      pages: true,
-                      search: true,
-                  }
+                ? {annotations: !file.isDjvuMode.value, bookmarks: true, pages: true, search: true}
                 : {
                       annotations: false,
                       bookmarks: Boolean(source?.outlineProvider),
@@ -139,10 +134,7 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
             }
             current.setCommandSink?.(metadata.workspaceCommandSink);
         },
-        {
-            flush: 'post',
-            immediate: true,
-        },
+        {flush: 'post', immediate: true},
     );
     const scanCleanup = useDocumentWorkspaceScanCleanupSurface({
         documentSession: document.controller,
@@ -215,6 +207,7 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
         showSidebar: view.showSidebar,
         sidebarTab: view.sidebarTab,
         annotationKeepActive: annotations.annotationKeepActive,
+        isMutationLocked: document.isMutationLocked,
         closeAnnotationContextMenu: annotationContextMenu.closeAnnotationContextMenu,
     });
     const {annotationTool, handleAnnotationToolChange} = annotationToolState;
@@ -260,6 +253,7 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
         dragMode: view.dragMode,
         currentPage,
         workingCopyPath,
+        isMutationLocked: document.isMutationLocked,
         closeAnnotationContextMenu: annotationContextMenu.closeAnnotationContextMenu,
         showAnnotationContextMenu: annotationContextMenu.showAnnotationContextMenu,
         handleAnnotationToolChange,
@@ -287,8 +281,7 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
         handleSave: save.handleSave,
     });
 
-    const viewerCapabilities = document.viewerCapabilities;
-    const effectiveViewMode = computed(() => resolveWorkspaceViewerViewMode(viewerCapabilities.value, view.viewMode.value));
+    const effectiveViewMode = computed(() => resolveWorkspaceViewerViewMode(document.viewerCapabilities.value, view.viewMode.value));
     const navigationHistory = useViewNavigationHistory({
         state: documentView.navigationHistory,
         documentSessionKey: computed(() => controller.snapshot.value.identity.documentSessionKey),
@@ -441,7 +434,7 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
         const hiddenSearchPageMatches = new Map<number, IPdfPageMatches>();
         const searchShown = computed(() => isActive.value && view.showSidebar.value);
         function handleLoadError(error: unknown) {
-            if (error === null || error === undefined) {
+            if (error == null) {
                 file.pdfError.value = null;
                 file.pdfFailurePresentation.value = null;
                 return;
@@ -489,18 +482,15 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
             onAnnotationSetting: annotations.handleAnnotationSettingChange,
             onAnnotationState: annotations.handleAnnotationState,
             onAnnotationToolAutoReset: annotationToolState.handleAnnotationToolAutoReset,
-            onAnnotationToolCancel: () => {
-                void annotationToolState.handleAnnotationToolCancel();
-            },
+            onAnnotationToolCancel: () => void annotationToolState.handleAnnotationToolCancel(),
             onDocumentUpdate: (value) => {
                 pdfDocument.value = value as typeof pdfDocument.value;
             },
             onInitialVisualReady: options.onInitialVisualReady,
             onLoadError: handleLoadError,
             onShapeContextMenu: annotationActions.handleShapeContextMenu,
-            onSourceCapabilitiesUpdate: (capabilities) => {
-                document.reportSourceCapabilities(document.sourceCapabilitiesKey.value, capabilities);
-            },
+            onSourceCapabilitiesUpdate: (capabilities) =>
+                document.reportSourceCapabilities(document.sourceCapabilitiesKey.value, capabilities),
         });
         const activeViewerListeners = computed<Record<string, unknown>>(() => {
             const boundSourceKey = document.sourceCapabilitiesKey.value;
@@ -511,19 +501,12 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
                 },
             };
         });
-        return {
-            ...binding,
-            activeViewerListeners,
-        };
+        return {...binding, activeViewerListeners};
     }
 
     const detachDocumentView = inject(documentViewDetachKey, null);
     const detachAndOpen = async (open: (workspace: IWorkspaceExpose) => Promise<boolean>, handoffDjvuPaths?: readonly TDocumentRef[]) => {
-        if (handoffDjvuPaths && handoffDjvuPaths.length > 0) {
-            await detachDocumentView?.(tabId, open, handoffDjvuPaths);
-        } else {
-            await detachDocumentView?.(tabId, open);
-        }
+        await (handoffDjvuPaths?.length ? detachDocumentView?.(tabId, open, handoffDjvuPaths) : detachDocumentView?.(tabId, open));
     };
     // Opening another file in a view of a shared document detaches only this
     // view (T4); the document stays with its other views, asking nothing. A
@@ -654,9 +637,7 @@ export const documentViewDetachKey: InjectionKey<TDocumentViewDetach> = Symbol('
 /** Whether a tab is staged behind its pane's shown tab, to be shown once its open presents. */
 export const documentViewStagedKey: InjectionKey<(tabId: string) => boolean> = Symbol('documentViewStaged');
 
-export const provideDocumentViewContext = (context: TDocumentViewContext) => {
-    provide(documentViewContextKey, context);
-};
+export const provideDocumentViewContext = (context: TDocumentViewContext) => provide(documentViewContextKey, context);
 
 export const useDocumentViewContext = () => {
     const context = inject(documentViewContextKey);

@@ -9,24 +9,31 @@
                     class="rail-section"
                     :aria-label="t('emptyState.start')"
                 >
-                    <button
-                        type="button"
-                        class="rail-item"
-                        :class="{'is-active': activeSection === 'recent'}"
-                        :aria-current="activeSection === 'recent' ? 'page' : undefined"
-                        @click="activeSection = 'recent'"
+                    <AppTooltip
+                        :text="t('combinePdf.leaveWhileRunning')"
+                        :disabled="!isCombineRunning"
+                        usefulness="always"
                     >
-                        <UIcon
-                            name="i-ph-clock"
-                            class="rail-item-icon"
-                        />
-                        <span>{{ t('emptyState.recentFiles') }}</span>
-                        <span
-                            v-if="recentFiles.length > 0"
-                            class="rail-count"
-                            >{{ recentFiles.length }}</span
+                        <button
+                            type="button"
+                            class="rail-item"
+                            :class="{'is-active': activeSection === 'recent'}"
+                            :aria-current="activeSection === 'recent' ? 'page' : undefined"
+                            :aria-disabled="isCombineRunning || undefined"
+                            @click="selectSection('recent')"
                         >
-                    </button>
+                            <UIcon
+                                name="i-ph-clock"
+                                class="rail-item-icon"
+                            />
+                            <span>{{ t('emptyState.recentFiles') }}</span>
+                            <span
+                                v-if="recentFiles.length > 0"
+                                class="rail-count"
+                                >{{ recentFiles.length }}</span
+                            >
+                        </button>
+                    </AppTooltip>
                 </nav>
 
                 <nav
@@ -40,7 +47,7 @@
                         :class="{'is-active': activeSection === 'combine'}"
                         :aria-current="activeSection === 'combine' ? 'page' : undefined"
                         :disabled="openInProgress"
-                        @click="activeSection = 'combine'"
+                        @click="selectSection('combine')"
                     >
                         <UIcon
                             name="i-ph-stack-plus"
@@ -54,19 +61,26 @@
                     class="rail-section"
                     :aria-label="t('emptyState.workspace')"
                 >
-                    <button
-                        type="button"
-                        class="rail-item"
-                        :class="{'is-active': activeSection === 'settings'}"
-                        :aria-current="activeSection === 'settings' ? 'page' : undefined"
-                        @click="activeSection = 'settings'"
+                    <AppTooltip
+                        :text="t('combinePdf.leaveWhileRunning')"
+                        :disabled="!isCombineRunning"
+                        usefulness="always"
                     >
-                        <UIcon
-                            name="i-ph-gear"
-                            class="rail-item-icon"
-                        />
-                        <span>{{ t('toolbar.settings') }}</span>
-                    </button>
+                        <button
+                            type="button"
+                            class="rail-item"
+                            :class="{'is-active': activeSection === 'settings'}"
+                            :aria-current="activeSection === 'settings' ? 'page' : undefined"
+                            :aria-disabled="isCombineRunning || undefined"
+                            @click="selectSection('settings')"
+                        >
+                            <UIcon
+                                name="i-ph-gear"
+                                class="rail-item-icon"
+                            />
+                            <span>{{ t('toolbar.settings') }}</span>
+                        </button>
+                    </AppTooltip>
                 </nav>
             </aside>
 
@@ -125,6 +139,7 @@
                     :show-header="false"
                     :open-result="openCombineResult"
                     @close="activeSection = 'recent'"
+                    @running-change="handleCombineRunningChange"
                 />
                 <component
                     :is="settingsComponent"
@@ -353,6 +368,8 @@ const {
 }>();
 const emit = defineEmits<{
     'update:start-section': [section: TStartSection];
+    /** Whether this Start runs a combine, which its tab must stay mounted for. */
+    'update:busy': [busy: boolean];
     'open-file': [];
     'press-recent': [file: IRecentFile];
     'open-recent': [file: IRecentFile, pressed: boolean, follow: (opening: Promise<unknown>) => void];
@@ -369,6 +386,26 @@ const activeSection = computed({
     set: (section: TStartSection) => emit('update:start-section', section),
 });
 const recentSearch = ref('');
+// Leaving the Combine section unmounts its page, which cancels a running
+// combine, so the other sections wait until it ends; the page's Cancel is the
+// way out.
+const isCombineRunning = ref(false);
+
+// Reported as it changes, including when the page unmounts with its tab.
+function handleCombineRunningChange(running: boolean) {
+    if (running === isCombineRunning.value) {
+        return;
+    }
+    isCombineRunning.value = running;
+    emit('update:busy', running);
+}
+
+function selectSection(section: TStartSection) {
+    if (isCombineRunning.value && section !== 'combine') {
+        return;
+    }
+    activeSection.value = section;
+}
 
 function recoverSettingsLoad() {
     if (settingsNeedsReload.value) {
@@ -406,6 +443,11 @@ function openFile() {
     }
 
     .start-main {
+        /* A section whose list scrolls on its own, such as Combine's queue,
+           keeps that list to this height, so the list stays a scroller and
+           the controls under it stay a short scroll away. */
+        --start-page-scroll-list-max-height: 50svh;
+
         height: auto;
         flex: 0 0 auto;
         overflow: visible;
@@ -479,7 +521,7 @@ function openFile() {
 }
 
 @media (hover: hover) {
-    .rail-item:hover:not(.is-active, :disabled) {
+    .rail-item:hover:not(.is-active, :disabled, [aria-disabled='true']) {
         background: var(--app-start-rail-item-hover-bg);
         color: var(--app-start-rail-item-active-fg);
     }
@@ -497,7 +539,8 @@ function openFile() {
     }
 }
 
-.rail-item:disabled {
+.rail-item:disabled,
+.rail-item[aria-disabled='true'] {
     opacity: var(--app-opacity-muted);
     cursor: default;
 }

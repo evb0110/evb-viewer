@@ -11,20 +11,20 @@
 
         <template #body>
             <div class="flex flex-col gap-4">
-                <div class="flex flex-col gap-1">
+                <dl class="convert-info">
                     <div class="convert-info-row">
-                        <span class="convert-info-label">{{ t('djvu.convertDialog.file') }}</span>
-                        <span class="convert-info-value">{{ fileName }}</span>
+                        <dt class="convert-info-label">{{ t('djvu.convertDialog.file') }}</dt>
+                        <dd class="convert-info-value">{{ fileName }}</dd>
                     </div>
                     <div class="convert-info-row">
-                        <span class="convert-info-label">{{ t('djvu.convertDialog.pages') }}</span>
-                        <span class="convert-info-value">{{ pageCountLabel }}</span>
+                        <dt class="convert-info-label">{{ t('djvu.convertDialog.pages') }}</dt>
+                        <dd class="convert-info-value">{{ pageCountLabel }}</dd>
                     </div>
                     <div class="convert-info-row">
-                        <span class="convert-info-label">{{ t('djvu.convertDialog.sourceResolution') }}</span>
-                        <span class="convert-info-value">{{ sourceResolutionLabel }}</span>
+                        <dt class="convert-info-label">{{ t('djvu.convertDialog.sourceResolution') }}</dt>
+                        <dd class="convert-info-value">{{ sourceResolutionLabel }}</dd>
                     </div>
-                </div>
+                </dl>
 
                 <div class="convert-presets flex flex-col gap-2">
                     <URadioGroup
@@ -133,12 +133,13 @@
                 </div>
 
                 <div
-                    v-if="info?.hasBookmarks"
                     class="convert-option"
+                    :class="{invisible: !info?.hasBookmarks}"
                 >
                     <UCheckbox
                         v-model="preserveBookmarks"
                         :label="t('djvu.convertDialog.preserveBookmarks')"
+                        :disabled="!info?.hasBookmarks"
                     />
                 </div>
             </div>
@@ -156,14 +157,26 @@
                 color="primary"
                 :loading="infoLoading"
                 :disabled="infoLoading"
-                :ui="{leadingIcon: 'motion-reduce:animate-none'}"
                 @click="handleConvert"
-            />
+            >
+                <template #leading>
+                    <span
+                        class="size-5 shrink-0"
+                        aria-hidden="true"
+                    >
+                        <AppSpinner
+                            v-if="infoLoading"
+                            tone="inherit"
+                        />
+                    </span>
+                </template>
+            </UButton>
         </template>
     </UModal>
 </template>
 
 <script setup lang="ts">
+import AppSpinner from '@app/components/AppSpinner.vue';
 import {formatBytes} from '@app/utils/formatters';
 
 import type {TDocumentRef} from '@contracts/documentRef';
@@ -483,12 +496,16 @@ function handleConvert() {
 </script>
 
 <style lang="scss" scoped>
-.convert-info-row {
+.convert-info {
     display: grid;
-    grid-template-columns: max-content minmax(0, 1fr);
+    grid-template-columns: fit-content(50%) minmax(0, 1fr);
     align-items: start;
-    gap: var(--app-space-3xl);
+    gap: var(--app-space-sm) var(--app-space-3xl);
     font-size: var(--app-text-size-body-sm);
+}
+
+.convert-info-row {
+    display: contents;
 }
 
 .convert-info-label {

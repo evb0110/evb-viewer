@@ -608,6 +608,7 @@ describe('linked views of one document', () => {
             canSave: false,
             canUndo: false,
             canRedo: false,
+            isMutationLocked: false,
             isSaving: false,
             isSavingAs: false,
             isAnySaving: false,
@@ -695,5 +696,55 @@ describe('linked views of one document', () => {
         });
         expect(running).not.toBe(edited);
         expect(controller.readMutationFrontier()).toBe(edited);
+    });
+
+    it('routes fallback toolbar open to a fresh tab when the active Start tab becomes busy while awaiting mount', async () => {
+        const tabs = ref<ITab[]>([{id: 'tab-combine'}]);
+        const activeTabId = ref<string | null>('tab-combine');
+        const busyTabs = new Set<string>();
+        const documentSessions = useWorkspaceDocumentSessions({
+            activeTabId,
+            tabs,
+        });
+        const activeOpenFile = vi.fn(async () => true);
+        const fallbackOpenFile = vi.fn(async () => true);
+        const activeWorkspace = createWorkspaceExposeFixture({handleOpenFileFromUi: activeOpenFile});
+        const fallbackWorkspace = createWorkspaceExposeFixture({handleOpenFileFromUi: fallbackOpenFile});
+
+        const routing = useAppShellWorkspaceRouting({
+            activePaneId: ref('pane-1'),
+            activeTabId,
+            documentSessions,
+            tabLifecycleById: ref({}),
+            createTab: ({activate}) => {
+                const tab = {id: 'tab-fresh'};
+                tabs.value = [...tabs.value, tab];
+                if (activate) {
+                    activeTabId.value = tab.id;
+                }
+                documentSessions.getSession(tab.id)?.attachWorkspace(tab.id, fallbackWorkspace);
+                return tab;
+            },
+            getTabById: (tabId) => tabs.value.find((tab) => tab.id === tabId) ?? null,
+            isTabStartBusy: (tabId) => busyTabs.has(tabId),
+            removeTabFromState: (tabId) => {
+                tabs.value = tabs.value.filter((tab) => tab.id !== tabId);
+            },
+            resolveTabForAction: () => null,
+            handleCloseTab: vi.fn(),
+            moveTabToNewWindow: vi.fn(),
+            moveTabToWindow: vi.fn(),
+            mergeWindowInto: vi.fn(),
+        });
+
+        const pendingOpen = routing.handleFallbackToolbarOpenFile();
+        // Tab becomes busy (e.g. Combine starts) before the initial view finishes mounting.
+        busyTabs.add('tab-combine');
+        documentSessions.getSession('tab-combine')?.attachWorkspace('tab-combine', activeWorkspace);
+        await pendingOpen;
+
+        expect(activeOpenFile).not.toHaveBeenCalled();
+        expect(fallbackOpenFile).toHaveBeenCalledTimes(1);
+        expect(tabs.value.map((tab) => tab.id)).toEqual(['tab-combine', 'tab-fresh']);
     });
 });

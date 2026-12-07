@@ -1655,6 +1655,7 @@ export default {
             other: 'Se omitieron {count} archivos no compatibles.',
         }),
         discardPending: 'Descartar resultado pendiente',
+        leaveWhileRunning: 'Cancele la combinación o espere a que termine.',
     },
     viewerInvariants: {
         bugReportSaved: 'Informe de error guardado',

@@ -11,7 +11,7 @@
         </template>
 
         <template #body>
-            <div class="flex flex-col gap-4">
+            <div class="@container flex flex-col gap-4">
                 <div
                     v-if="loading"
                     class="flex min-h-56 items-center justify-center rounded-lg border border-default bg-elevated/40 px-4 text-center text-sm text-muted"
@@ -20,7 +20,7 @@
                 </div>
 
                 <template v-else>
-                    <div class="flex gap-4">
+                    <div class="flex flex-col gap-4 @min-[20rem]:flex-row">
                         <div class="crop-preview-container">
                             <div
                                 class="crop-preview-page"
@@ -38,7 +38,7 @@
                             </div>
                         </div>
 
-                        <div class="flex flex-col gap-2 flex-1">
+                        <div class="flex min-w-0 flex-1 flex-col gap-2">
                             <p class="m-0 mb-0.5 text-xs text-muted">
                                 {{ t('crop.margins') }}
                             </p>
@@ -57,7 +57,7 @@
                                     :format-options="displayNumberFormatOptions"
                                     :increment="false"
                                     :decrement="false"
-                                    class="w-24"
+                                    class="w-full"
                                     @update:model-value="updateMargin(field.side, $event)"
                                 />
                             </UFormField>
@@ -92,7 +92,7 @@
                 :disabled="loading || pageSelectionCount(cropSelection) === 0"
                 @click="handleRemoveCrop"
             />
-            <div class="flex gap-2">
+            <div class="ms-auto flex min-w-0 flex-wrap justify-end gap-2">
                 <UButton
                     color="neutral"
                     variant="outline"
@@ -161,7 +161,9 @@ const {t} = useTypedI18n();
 
 const marginFieldUi = {
     root: 'flex items-center justify-start gap-2',
-    label: 'w-14 text-sm font-normal',
+    wrapper: 'w-14 min-w-0',
+    label: 'wrap-anywhere text-sm font-normal',
+    container: 'w-24 min-w-0',
 } as const;
 
 const horizontalRadioGroupUi = {
@@ -423,6 +425,7 @@ watch(
 <style scoped>
 .crop-preview-container {
     width: var(--app-crop-dialog-input-width);
+    max-width: 100%;
     flex-shrink: 0;
 }
 

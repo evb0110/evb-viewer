@@ -34,7 +34,8 @@ export const useMenuSync = (deps: IUseMenuSyncDeps) => {
         const documentInteractive = shellState.activeWorkspaceInteractive.value;
         const isAnySaving = toolbar?.isAnySaving === true;
         const isHistoryBusy = toolbar?.isHistoryBusy === true;
-        const isDocumentBusy = !documentInteractive || isAnySaving || isHistoryBusy;
+        // A job that owns the document (OCR, DjVu conversion, a long export) disables what the toolbar disables.
+        const isDocumentBusy = !documentInteractive || isAnySaving || isHistoryBusy || toolbar?.isMutationLocked === true;
         const supportsPdfMutation = capabilities?.pdfMutationActions === true;
         const next: IApplicationMenuDocumentState = {
             hasDocument,

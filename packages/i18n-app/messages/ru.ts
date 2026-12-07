@@ -1695,6 +1695,7 @@ export default {
             other: '{count} неподдерживаемых файлов пропущено.',
         }),
         discardPending: 'Отбросить ожидающий результат',
+        leaveWhileRunning: 'Отмените объединение или дождитесь его завершения.',
     },
     viewerInvariants: {
         bugReportSaved: 'Отчёт об ошибке сохранён',

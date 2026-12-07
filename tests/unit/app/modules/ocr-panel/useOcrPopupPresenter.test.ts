@@ -862,6 +862,86 @@ describe('useOcrPopupPresenter', () => {
         }
     });
 
+    it('stays active from recognition through applying, and a dialog closed while it applies keeps the results', async () => {
+        const harness = createPresenterHarness();
+        const recognized = Promise.withResolvers<undefined>();
+        harness.ocr.runOcr.mockImplementation(async () => {
+            harness.ocr.progress.value = {...harness.ocr.progress.value, isRunning: true};
+            await recognized.promise;
+            setSearchableResult(harness.ocr, 'req-applying', '/tmp/applying.pdf');
+            // useOcr ends its run before the searchable PDF is applied.
+            harness.ocr.progress.value = {...harness.ocr.progress.value, isRunning: false};
+        });
+
+        try {
+            expect(harness.documentPresenter.isActive.value).toBe(false);
+            harness.isOpen.value = true;
+            await nextTick();
+            harness.presenter.handleRunOcr();
+            expect(harness.documentPresenter.isActive.value).toBe(true);
+            expect(harness.presenter.viewState.value).toBe('running');
+
+            recognized.resolve(undefined);
+            await vi.waitFor(() => {
+                expect(harness.events.onOcrComplete).toHaveBeenCalled();
+            });
+            await nextTick();
+            expect(harness.ocr.progress.value.isRunning).toBe(false);
+            expect(harness.presenter.viewState.value).toBe('applying');
+            expect(harness.documentPresenter.isActive.value).toBe(true);
+
+            // Closing the dialog while the result applies dismisses nothing.
+            harness.isOpen.value = false;
+            await nextTick();
+            expect(harness.ocr.clearResults).not.toHaveBeenCalled();
+            expect(harness.ocr.clearRunSettingsHistory).not.toHaveBeenCalled();
+            expect(harness.presenter.viewState.value).toBe('applying');
+
+            await harness.completeApply();
+            expect(harness.documentPresenter.isActive.value).toBe(false);
+            harness.isOpen.value = true;
+            await nextTick();
+            expect(harness.presenter.viewState.value).toBe('results');
+            expect(harness.presenter.showSuccessState.value).toBe(true);
+            expect(harness.ocr.results.value.searchablePdfResult?.requestId).toBe('req-applying');
+        } finally {
+            stopHarness(harness.scope);
+        }
+    });
+
+    it('keeps applying active when an unrelated language-loading error arrives before applyResult settles', async () => {
+        const harness = createPresenterHarness();
+        harness.ocr.loadLanguages.mockImplementation(async () => {
+            harness.ocr.error.value = 'errors.ocr.loadLanguages';
+        });
+
+        try {
+            harness.presenter.handleRunOcr();
+            setSearchableResult(harness.ocr, 'req-applying-lang-error', '/tmp/applying-lang-error.pdf');
+            await vi.waitFor(() => {
+                expect(harness.events.onOcrComplete).toHaveBeenCalledTimes(1);
+            });
+            await nextTick();
+            expect(harness.documentPresenter.isActive.value).toBe(true);
+            expect(harness.presenter.viewState.value).toBe('applying');
+
+            // Reopening the dialog triggers loadLanguages(), which sets error.value while applyResult is still pending.
+            harness.isOpen.value = true;
+            await nextTick();
+            await nextTick();
+            expect(harness.ocr.error.value).toBe('errors.ocr.loadLanguages');
+            expect(harness.documentPresenter.isActive.value).toBe(true);
+            expect(harness.presenter.viewState.value).toBe('applying');
+
+            await harness.completeApply();
+            expect(harness.documentPresenter.isActive.value).toBe(false);
+            expect(harness.presenter.viewState.value).toBe('results');
+            expect(harness.presenter.showSuccessState.value).toBe(true);
+        } finally {
+            stopHarness(harness.scope);
+        }
+    });
+
     it('refuses an agent run while the document is busy and starts none', async () => {
         const harness = createPresenterHarness();
 

@@ -42,6 +42,7 @@
                 :is-tab-transition-busy="isTabTransitionBusy"
                 :tab-context-availability="host.tabContextAvailability"
                 :start-section-by-tab-id="startSectionByTabId"
+                :start-busy-tab-ids="startBusyTabIds"
                 :tab-lifecycle-by-id="tabLifecycleById"
                 :document-sessions-by-tab-id="documentSessionsByTabId"
                 :zen-mode="zenMode"
@@ -55,6 +56,7 @@
                 @move-tab-direction="handleMoveTabDirection"
                 @tab-context-command="handleTabContextCommand"
                 @update-tab-start-section="handleUpdateTabStartSection"
+                @update-tab-start-busy="handleUpdateTabStartBusy"
                 @open-in-new-tab="handleOpenInNewTab"
                 @request-close-tab="handleRequestCloseTab"
             />
@@ -94,6 +96,7 @@ const {
     isWorkspaceLayoutResizing = false,
     layout,
     panes,
+    startBusyTabIds,
     startSectionByTabId,
     tabContextAvailabilityByPane,
     tabLifecycleById,
@@ -108,6 +111,7 @@ const {
     isTabTransitionBusy: boolean;
     tabContextAvailabilityByPane: Record<string, ITabContextAvailability>;
     startSectionByTabId: Record<string, TStartSection>;
+    startBusyTabIds?: ReadonlySet<string> | undefined;
     tabLifecycleById: Record<string, ITabLifecycleState>;
     documentSessionsByTabId: Record<string, IWorkspaceDocumentController>;
     zenMode: boolean;
@@ -172,6 +176,7 @@ const emit = defineEmits<{
     'move-tab-direction': [paneId: string, tabId: string, direction: 'left' | 'right', targetIndex?: number | null];
     'tab-context-command': [paneId: string, tabId: string, command: TTabContextCommand];
     'update-tab-start-section': [tabId: string, section: TStartSection];
+    'update-tab-start-busy': [tabId: string, busy: boolean];
     'open-in-new-tab': [result: TDocumentRef | TOpenFileResult, paneId?: string];
     'request-close-tab': [paneId: string, tabId: string];
     'update-split-ratio': [splitId: string, ratio: number];
@@ -208,6 +213,10 @@ function handleTabContextCommand(paneId: string, tabId: string, command: TTabCon
 
 function handleUpdateTabStartSection(tabId: string, section: TStartSection) {
     emit('update-tab-start-section', tabId, section);
+}
+
+function handleUpdateTabStartBusy(tabId: string, busy: boolean) {
+    emit('update-tab-start-busy', tabId, busy);
 }
 
 function handleOpenInNewTab(result: TDocumentRef | TOpenFileResult, paneId?: string) {

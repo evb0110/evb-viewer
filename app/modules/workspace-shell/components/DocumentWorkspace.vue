@@ -70,7 +70,9 @@
                     :save-dot-class="statusBar.statusSaveDotClass.value"
                     :save-dot-tooltip="statusBar.statusSaveDotTooltip.value"
                     :save-dot-aria-label="statusBar.statusSaveDotAriaLabel.value"
-                    :can-save="!documentContext.isMoving.value && statusBar.statusSaveDotCanSave.value"
+                    :can-save="
+                        statusBar.statusSaveDotCanSave.value && !documentContext.isMoving.value && !documentContext.isMutationLocked.value
+                    "
                     @show-in-folder="statusBar.handleStatusShowInFolderClick"
                     @save="statusBar.handleStatusSaveClick"
                 />
@@ -265,7 +267,13 @@ const {activeViewerComponent, activeViewerProps, activeViewerListeners, bindActi
     },
 });
 const {mountedDocumentDriver} = documentContext.driver;
-const canExportDocx = computed(() => Boolean(file.workingCopyPath.value) && !save.isAnySaving.value && !history.isHistoryBusy.value);
+const canExportDocx = computed(
+    () =>
+        Boolean(file.workingCopyPath.value) &&
+        !save.isAnySaving.value &&
+        !history.isHistoryBusy.value &&
+        !documentContext.isMutationLocked.value,
+);
 const handleCropAction = () => runPdfEditAction(context.crop.handleCrop);
 // A toolbar action closes the open menus and logs its failure.
 function runToolbarAction(action: () => unknown) {

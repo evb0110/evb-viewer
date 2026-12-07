@@ -166,6 +166,8 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
         hasPdf,
         isAnySaving,
         isDjvuMode,
+        isExportingDocx,
+        isMutationLocked,
         ocrPopupOpen,
         ocr,
         openConvertDialog,
@@ -396,6 +398,24 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
         return result;
     }
 
+    const documentBusyAgentResult = {
+        ok: false,
+        blocked: true,
+        reason: 'document-busy',
+        retryable: true,
+    } as const;
+
+    async function runPageLabelMutationAfterSettled(apply: () => Record<string, unknown>, context?: IWorkspaceAgentCommandContext) {
+        await whenPageLabelsSettled?.();
+        context?.assertCurrentDocument();
+        if (isMutationLocked.value) {
+            return documentBusyAgentResult;
+        }
+        const snapshot = apply();
+        await nextTick();
+        return snapshot;
+    }
+
     const agentActionHandlers = createAgentActionHandlerRegistry([
         {
             ids: ['ui.open_sidebar_tab'],
@@ -470,7 +490,8 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
         },
         {
             ids: ['ocr.cancel'],
-            policy: {mutatesDocument: true},
+            // Cancelling the job that holds the document is what the lock leaves open.
+            policy: {mutatesDocument: true, refusedWhileMutationLocked: false},
             parse: parseEmptyAgentActionInput,
             async run(_input, _actionId, context) {
                 context?.assertCurrentDocument();
@@ -512,49 +533,29 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
                 }
                 return parseAgentActionInput(planInput);
             },
-            async run(planInput: Record<string, unknown>, actionId, context) {
-                await whenPageLabelsSettled?.();
-                context?.assertCurrentDocument();
-                const snapshot = applyAgentPageLabelPlan(planInput, actionId);
-                await nextTick();
-                return snapshot;
-            },
+            run: (planInput: Record<string, unknown>, actionId, context) =>
+                runPageLabelMutationAfterSettled(() => applyAgentPageLabelPlan(planInput, actionId), context),
         },
         {
             ids: ['page_labels.set_ranges', 'page_numbering.set_ranges'],
             policy: {mutatesDocument: true},
             parse: (input, actionId) => getAgentPageLabelRangesInput(input, actionId),
-            async run(ranges: ReturnType<typeof getAgentPageLabelRangesInput>, _actionId, context) {
-                await whenPageLabelsSettled?.();
-                context?.assertCurrentDocument();
-                const snapshot = updateAgentPageLabelRanges(ranges);
-                await nextTick();
-                return snapshot;
-            },
+            run: (ranges: ReturnType<typeof getAgentPageLabelRangesInput>, _actionId, context) =>
+                runPageLabelMutationAfterSettled(() => updateAgentPageLabelRanges(ranges), context),
         },
         {
             ids: ['page_labels.apply_range', 'page_numbering.apply_range'],
             policy: {mutatesDocument: true},
             parse: parseAgentPageLabelApplyRangeInput,
-            async run(rangeInput: Record<string, unknown>, actionId, context) {
-                await whenPageLabelsSettled?.();
-                context?.assertCurrentDocument();
-                const snapshot = applyAgentPageLabelsToRange(rangeInput, actionId);
-                await nextTick();
-                return snapshot;
-            },
+            run: (rangeInput: Record<string, unknown>, actionId, context) =>
+                runPageLabelMutationAfterSettled(() => applyAgentPageLabelsToRange(rangeInput, actionId), context),
         },
         {
             ids: ['page_labels.set_labels', 'page_numbering.set_labels'],
             policy: {mutatesDocument: true},
             parse: parseAgentPageLabelSetLabelsInput,
-            async run(labelsInput: Record<string, unknown>, actionId, context) {
-                await whenPageLabelsSettled?.();
-                context?.assertCurrentDocument();
-                const snapshot = setAgentPageLabels(labelsInput, actionId);
-                await nextTick();
-                return snapshot;
-            },
+            run: (labelsInput: Record<string, unknown>, actionId, context) =>
+                runPageLabelMutationAfterSettled(() => setAgentPageLabels(labelsInput, actionId), context),
         },
         {
             ids: ['page_labels.clear', 'page_numbering.clear'],
@@ -852,6 +853,7 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
         },
         {
             ids: ['export.docx'],
+            policy: {refusedWhileMutationLocked: true},
             parse: parseEmptyAgentActionInput,
             async run(_input, _actionId, context) {
                 context?.assertCurrentDocument();
@@ -861,6 +863,7 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
         },
         {
             ids: ['export.images'],
+            policy: {refusedWhileMutationLocked: true},
             parse: parseEmptyAgentActionInput,
             async run(_input, _actionId, context) {
                 context?.assertCurrentDocument();
@@ -870,6 +873,7 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
         },
         {
             ids: ['export.multi_page_tiff'],
+            policy: {refusedWhileMutationLocked: true},
             parse: parseEmptyAgentActionInput,
             async run(_input, _actionId, context) {
                 context?.assertCurrentDocument();
@@ -1069,6 +1073,15 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
         };
         const parsedAction = await handler.parse(input, actionId, guardedContext, Boolean(actionOptions.dryRun));
         assertAgentCommandContext(context, parsedAction.policy);
+        // A job owns the document (OCR, DjVu conversion, a long export): the change is refused, as the toolbar refuses it.
+        // Calling export.docx while a DOCX export is already running cancels that export instead of starting a new job.
+        if (
+            parsedAction.policy.refusedWhileMutationLocked &&
+            isMutationLocked.value &&
+            !(actionId === 'export.docx' && isExportingDocx?.value)
+        ) {
+            return createAgentActionResult(actionId, documentBusyAgentResult);
+        }
         if (actionOptions.dryRun) {
             return createAgentActionResult(actionId, {
                 dryRun: true,
@@ -1120,6 +1133,8 @@ export const useDocumentWorkspaceAgent = (
         ...viewContext.pageOps,
         ...viewContext.print,
         documentIdentity: document.file.documentRevisionInfo,
+        isExportingDocx: document.docx.isExportingDocx,
+        isMutationLocked: document.isMutationLocked,
         viewerCapabilities,
         ocr: document.ocr,
         tabId: viewContext.tabId,

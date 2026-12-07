@@ -33,12 +33,10 @@ export const useWorkspacePresentation = (document: TDocumentContext, viewContext
     const isDjvuOpening = computed(() => Boolean(file.djvuOpeningPath.value) && !showsDjvuSource.value);
     const isRestoring = isExternallyRestoring;
     const isOpeningForToolbar = computed(() => isOpeningDocument.value || isDjvuOpening.value || isRestoring.value);
+    // Reading controls wait only for an open, a conversion or a tab move. A
+    // running OCR or export locks commits alone, through `isMutationLocked`.
     const toolbarDocumentBusy = computed(
-        () =>
-            document.isMoving.value ||
-            file.conversionState.value.isConverting ||
-            document.ocr.progress.value.isRunning ||
-            isOpeningForToolbar.value,
+        () => document.isMoving.value || file.conversionState.value.isConverting || isOpeningForToolbar.value,
     );
     const toolbarHasPdf = computed(
         () => file.hasPdf.value || isOpeningDocument.value || showsDjvuSource.value || isDjvuOpening.value || isRestoring.value,
@@ -77,6 +75,7 @@ export const useWorkspacePresentation = (document: TDocumentContext, viewContext
         () =>
             file.hasPdf.value &&
             !toolbarDocumentBusy.value &&
+            !document.isMutationLocked.value &&
             !save.isAnySaving.value &&
             !history.isHistoryBusy.value &&
             !initialVisualPending.value,
@@ -107,7 +106,9 @@ export const useWorkspacePresentation = (document: TDocumentContext, viewContext
               });
     });
     const toolbarControlsDisabled = computed(() => !documentMetadataReady.value || toolbarDocumentBusyForDisplay.value);
-    const ocrActionDisabled = computed(() => toolbarControlsDisabled.value || save.isAnySaving.value || history.isHistoryBusy.value);
+    const ocrActionDisabled = computed(
+        () => toolbarControlsDisabled.value || save.isAnySaving.value || history.isHistoryBusy.value || document.isMutationLocked.value,
+    );
 
     const showDjvuConversionUi = computed(
         () =>
@@ -174,8 +175,8 @@ export const useWorkspacePresentation = (document: TDocumentContext, viewContext
         toolbarPageLabels,
         toolbarControlsDisabled,
         ocrActionDisabled,
-        // A running OCR can always be opened to see its progress or cancel it.
-        ocrTriggerDisabled: computed(() => ocrActionDisabled.value && !document.ocr.progress.value.isRunning),
+        // A running or applying OCR can always be opened to see its progress or cancel it.
+        ocrTriggerDisabled: computed(() => ocrActionDisabled.value && !document.ocr.isActive.value),
         scanCleanupDisabled: computed(() => ocrActionDisabled.value || !file.workingCopyPath.value),
         showDjvuConversionUi,
         showDjvuConversionBanner,

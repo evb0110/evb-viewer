@@ -159,6 +159,46 @@ describe('createDocumentWorkspaceAgent', () => {
         expect(options.pageLabelRanges.value).toEqual(applied);
     });
 
+    it('refuses changes with a structured busy result while a job owns the document, and keeps reading and OCR cancel live', async () => {
+        const isMutationLocked = ref(true);
+        const options = createAgentOptions({isMutationLocked, canSave: ref(true), canUndo: ref(true)});
+        const {runAgentAction} = createDocumentWorkspaceAgent(options);
+        const refused: Array<[string, Record<string, unknown>]> = [
+            ['file.save', {}],
+            ['file.save_as', {}],
+            ['history.undo', {}],
+            ['page_ops.crop', {pages: [1], margins: {top: 1, right: 1, bottom: 1, left: 1}}],
+            ['export.images', {}],
+            ['export.docx', {}],
+        ];
+
+        for (const [actionId, input] of refused) {
+            await expect(runAgentAction(actionId, input)).resolves.toMatchObject({
+                ok: false,
+                actionId,
+                blocked: true,
+                reason: 'document-busy',
+                retryable: true,
+            });
+        }
+        expect(options.handleSave).not.toHaveBeenCalled();
+        expect(options.handleSaveAs).not.toHaveBeenCalled();
+        expect(options.handleUndo).not.toHaveBeenCalled();
+        expect(options.handleCropPages).not.toHaveBeenCalled();
+        expect(options.handleExportImages).not.toHaveBeenCalled();
+        expect(options.handleExportDocx).not.toHaveBeenCalled();
+
+        await expect(runAgentAction('ui.toggle_sidebar', {})).resolves.toMatchObject({ok: true, showSidebar: true});
+        await expect(runAgentAction('view.zoom_in', {})).resolves.toMatchObject({ok: true});
+        expect(options.handleZoomIn).toHaveBeenCalledOnce();
+        await expect(runAgentAction('ocr.cancel', {})).resolves.toMatchObject({ok: true});
+        expect(options.ocr.cancelOcrForAgent).toHaveBeenCalledOnce();
+
+        isMutationLocked.value = false;
+        await expect(runAgentAction('export.images', {})).resolves.toMatchObject({ok: true});
+        expect(options.handleExportImages).toHaveBeenCalledOnce();
+    });
+
     it('keeps an explicit null style as a literal label through page_labels.apply_plan', async () => {
         const options = createAgentOptions();
         const agent = createDocumentWorkspaceAgent(options);

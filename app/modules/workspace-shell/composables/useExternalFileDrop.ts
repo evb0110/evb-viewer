@@ -1,5 +1,4 @@
 import {useEventListener} from '@vueuse/core';
-import type {Ref} from 'vue';
 import type {TDocumentRef} from '@contracts/documentRef';
 import {classifyDocumentOpenError} from '@app/modules/workspace-shell/composables/document-session/classifyDocumentOpenError';
 import {getDocumentPickerCapability, getDocumentWorkingCopyCapability} from '@app/utils/platformDocuments';
@@ -12,7 +11,6 @@ import {browserDocumentStore} from '@app/platform/browserDocumentStore';
 
 interface IUseExternalFileDropOptions {
     openPathsInAppropriateTab: (paths: TDocumentRef[]) => Promise<void>;
-    isEnabled?: Ref<boolean>;
 }
 
 function hasExternalFilePayload(dataTransfer: DataTransfer | null) {
@@ -113,7 +111,7 @@ async function getDroppedDocumentPaths(
 }
 
 export const useExternalFileDrop = (options: IUseExternalFileDropOptions) => {
-    const {openPathsInAppropriateTab, isEnabled} = options;
+    const {openPathsInAppropriateTab} = options;
     const {t} = useTypedI18n();
     const {presentFailureToast} = useFailureToast();
     let queue: Promise<void> = Promise.resolve();
@@ -149,9 +147,6 @@ export const useExternalFileDrop = (options: IUseExternalFileDropOptions) => {
 
     function shouldHandleDropEvent(event: DragEvent) {
         if (disposed) {
-            return false;
-        }
-        if (isEnabled && !isEnabled.value) {
             return false;
         }
         if (isSidebarDropArea(event)) {

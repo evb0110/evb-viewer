@@ -34,6 +34,8 @@ export const usePdfHistory = (deps: {
     clearOcrCache: (path: TDocumentRef) => void;
     undoHistory: () => Promise<boolean>;
     redoHistory: () => Promise<boolean>;
+    /** A job owns the document: Undo and Redo are refused when asked, before they queue for the lease. */
+    isMutationLocked?: Readonly<Ref<boolean>>;
 }) => {
     const {
         prepareReload,
@@ -94,8 +96,11 @@ export const usePdfHistory = (deps: {
         return didRun;
     }
 
-    const runHistory = (direction: THistoryDirection, onCommitted?: TDocumentCommitReceipt) =>
-        (deps.runWithDocumentOperationLease ?? runWithoutDocumentOperationLease)('history', async () => {
+    function runHistory(direction: THistoryDirection, onCommitted?: TDocumentCommitReceipt) {
+        if (deps.isMutationLocked?.value === true) {
+            return Promise.resolve(false);
+        }
+        return (deps.runWithDocumentOperationLease ?? runWithoutDocumentOperationLease)('history', async () => {
             const didRun = await runTimelineHistoryRoute(direction, direction === 'undo' ? undoHistory : redoHistory);
             const revision = deps.documentRevisionToken?.value;
             if (didRun && revision) {
@@ -103,6 +108,7 @@ export const usePdfHistory = (deps: {
             }
             return didRun;
         });
+    }
 
     return {
         canUndo,
