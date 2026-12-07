@@ -79,7 +79,7 @@ const runtime = reactive(
     }),
 );
 const viewerRuntime = injectDocumentViewerRuntime();
-const isPagePaintHidden = computed(() => viewerRuntime?.isLivePagePaintHidden.value ?? false);
+const isPagePaintHidden = computed(() => (viewerRuntime?.livePagePaintMode.value ?? 'visible') !== 'visible');
 function shouldDeferSkeleton(pageNumber: number) {
     const visual = viewerRuntime?.openSurface.viewportSession.value.visual;
     return (

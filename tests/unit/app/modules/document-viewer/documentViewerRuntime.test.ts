@@ -597,17 +597,17 @@ describe('document viewer chassis authority', () => {
         expect(authority.navigationPage.value).toBe(1);
     });
 
-    it('hides live page paint both before geometry and while the opening shell owns presentation', () => {
+    it('tracks live page paint mode across pre-geometry hidden, shell-owned, ready, and failed transitions', () => {
         const openSurface = createDocumentOpenSurfaceSession();
         const authority = createDocumentViewerRuntime(ref('pdf'), openSurface);
 
-        expect(authority.isLivePagePaintHidden.value).toBe(false);
+        expect(authority.livePagePaintMode.value).toBe('visible');
 
         const generation = openSurface.begin({
             documentId: 'book.pdf',
             documentRevision: 'rev-1',
         });
-        expect(authority.isLivePagePaintHidden.value).toBe(true);
+        expect(authority.livePagePaintMode.value).toBe('hidden');
 
         openSurface.commitOpeningPageFrame(generation, {
             generation,
@@ -618,7 +618,7 @@ describe('document viewer chassis authority', () => {
         });
         openSurface.commitGeometry(generation, {width: 600, height: 800, margin: 16});
         expect(openSurface.snapshot.value.presentation).toBe('page-shell');
-        expect(authority.isLivePagePaintHidden.value).toBe(true);
+        expect(authority.livePagePaintMode.value).toBe('shell-owned');
 
         const renderFence = openSurface.createRenderFence({
             generation,
@@ -642,14 +642,14 @@ describe('document viewer chassis authority', () => {
             }),
         ).toBe(true);
         expect(openSurface.markReady(renderFence!)).toBe(true);
-        expect(authority.isLivePagePaintHidden.value).toBe(false);
+        expect(authority.livePagePaintMode.value).toBe('visible');
 
         const failedGeneration = openSurface.begin({
             documentId: 'broken.pdf',
             documentRevision: 'rev-2',
         });
-        expect(authority.isLivePagePaintHidden.value).toBe(true);
+        expect(authority.livePagePaintMode.value).toBe('hidden');
         expect(openSurface.fail(failedGeneration, 'decode failed')).toBe(true);
-        expect(authority.isLivePagePaintHidden.value).toBe(false);
+        expect(authority.livePagePaintMode.value).toBe('visible');
     });
 });

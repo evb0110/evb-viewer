@@ -56,6 +56,7 @@ import {
     resolveDocumentWheelInteraction,
     type IDocumentViewportFlingBackdrop,
     type IDocumentWheelInteraction,
+    type TDocumentLivePagePaintMode,
 } from '@app/modules/document-viewer/public';
 import type {IPdfImagePlacementDraft, IPdfImagePlacementRectUpdate} from '@app/types/pdfImagePlacement';
 import type {IPdfVirtualPageSegment} from '@app/modules/pdf-viewer/runtime/composables/usePdfViewerVirtualization';
@@ -135,7 +136,7 @@ interface IPdfViewerPageBindings {
     page: TPageNumber;
     shouldShowSkeleton: (page: TPageNumber) => boolean;
     deferSkeleton: boolean;
-    paintHidden: boolean;
+    paintMode: TDocumentLivePagePaintMode;
     isPageRenderFailed: (page: TPageNumber) => boolean;
     renderErrorLabel: string;
     spreadSingle: boolean;
@@ -239,14 +240,14 @@ const deferPageSkeleton = computed(() => {
     return visual?.kind === 'page' && visual.deferSkeleton === true;
 });
 
-const isPagePaintHidden = computed(() => chassisAuthority?.isLivePagePaintHidden.value ?? false);
+const pagePaintMode = computed<TDocumentLivePagePaintMode>(() => chassisAuthority?.livePagePaintMode.value ?? 'visible');
 
 function buildPageProps(page: TPageNumber): IPdfViewerPageBindings {
     return {
         page,
         shouldShowSkeleton,
         deferSkeleton: deferPageSkeleton.value,
-        paintHidden: isPagePaintHidden.value,
+        paintMode: pagePaintMode.value,
         isPageRenderFailed,
         renderErrorLabel: pageRenderErrorLabel,
         spreadSingle: isSpreadSingle(page),

@@ -9,7 +9,7 @@
             'page_container--spread-single': spreadSingle,
             'page_container--buffered': buffered,
             'page_container--rendered': rendered,
-            'page_container--paint-hidden': paintHidden,
+            'page_container--paint-hidden': paintMode === 'hidden',
         }"
         :data-page="page"
         :data-document-page-number="page"
@@ -18,7 +18,10 @@
         :style="[placeholderStyle ?? undefined, pageScaleStyle]"
         @click="handlePageClick"
     >
-        <div class="page_canvas">
+        <div
+            class="page_canvas"
+            :class="{'page_canvas--shell-owned': paintMode === 'shell-owned'}"
+        >
             <div
                 class="page_canvas__render-layer canvasWrapper"
                 :class="{'document-page-visual--committed': raster !== null}"
@@ -60,6 +63,7 @@ import {shouldClearPdfPageSelection} from '@app/modules/pdf-viewer/engine/annota
 import {usePdfSkeletonContext} from '@app/modules/pdf-viewer/runtime/skeleton/usePdfSkeletonInsets';
 import type {IPdfImagePlacementDraft, IPdfImagePlacementRectUpdate} from '@app/types/pdfImagePlacement';
 import type {TPageNumber} from '@contracts/pageNumbers';
+import type {TDocumentLivePagePaintMode} from '@app/modules/document-viewer/public';
 import {buildPdfPageScaleStyle, type IPdfPageScale} from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageScale';
 import {annotationEditorSurfaceKey} from '@app/modules/pdf-viewer/runtime/annotations/usePdfAnnotationEditorSurface';
 
@@ -67,7 +71,7 @@ interface IProps {
     page: TPageNumber;
     shouldShowSkeleton: (page: TPageNumber) => boolean;
     deferSkeleton?: boolean;
-    paintHidden?: boolean;
+    paintMode?: TDocumentLivePagePaintMode;
     isPageRenderFailed: (page: TPageNumber) => boolean;
     renderErrorLabel?: string;
     spreadSingle?: boolean;
@@ -87,7 +91,7 @@ const {
     page,
     shouldShowSkeleton,
     deferSkeleton = false,
-    paintHidden = false,
+    paintMode = 'visible',
     isPageRenderFailed,
     renderErrorLabel = '',
     spreadSingle = false,
@@ -143,10 +147,17 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-/* Until an open knows its page shape (behavior contract T5), and while the
-   chassis's single opening shell owns presentation, keep the live page track
-   mounted for layout and rendering without painting underneath. */
+/* Until an open knows its page shape the viewer shows only its background
+   (behavior contract T5). The renderer may already have laid its pages out
+   underneath at a scale it has not fitted, at the page it has not reached. */
 .page_container--paint-hidden {
+    visibility: hidden;
+}
+
+/* The opening shell is the sole visible page-frame owner until commit. Hide the
+   underlying paper, shadow, and skeleton on every page (including neighbors)
+   while keeping the page container laid out for measurement and overlays. */
+.page_canvas--shell-owned {
     visibility: hidden;
 }
 </style>
