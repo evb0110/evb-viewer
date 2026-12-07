@@ -58,7 +58,8 @@ vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
         t: (key: string, params?: Record<string, unknown>) => (params ? `${key}:${JSON.stringify(params)}` : key),
     }),
 }));
-vi.stubGlobal('useToast', () => ({add: vi.fn()}));
+const toastAdd = vi.hoisted(() => vi.fn());
+vi.stubGlobal('useToast', () => ({add: toastAdd}));
 
 const {useOcr} = await import('@app/composables/useOcr');
 const {useOcrPopupPresenter} = await import('@app/modules/ocr-panel/runtime/useOcrPopupPresenter');
@@ -71,6 +72,15 @@ function warning(pageNumber: number): IOcrDiagnostic {
         severity: 'warning',
         pageNumber: requirePageNumber(pageNumber),
         message: 'OCR preprocessing failed; using raw page render',
+    };
+}
+
+function existingTextSkipped(pageNumber: number): IOcrDiagnostic {
+    return {
+        code: 'OCR_EXISTING_TEXT_SKIPPED',
+        severity: 'info',
+        pageNumber: requirePageNumber(pageNumber),
+        message: `Skipped page ${pageNumber}: classified native-text under replace-all policy`,
     };
 }
 
@@ -250,6 +260,70 @@ describe('useOcr run state', () => {
         expect(state.error.value).toBe('ocr.diagnostic.noTextRecognized:{"page":1}');
         expect(state.results.value.searchablePdfResult).toBeNull();
         expect(browserLogger.error).not.toHaveBeenCalled();
+    });
+
+    it('summarizes multi-page no-pages-to-process runs as a count and keeps a single-page notice specific', async () => {
+        const state = mountOcr();
+
+        const multi = await startRun(state);
+        emitComplete({
+            requestId: multi.requestId,
+            success: false,
+            outcome: 'no-pages-to-process',
+            errors: [],
+            diagnostics: Array.from({length: 198}, (_, index) => existingTextSkipped(index + 1)),
+        });
+        await multi.run;
+        expect(toastAdd).toHaveBeenLastCalledWith({
+            color: 'info',
+            title: 'ocr.noPagesToProcess',
+            description: 'ocr.existingTextKept:{"count":198}',
+        });
+
+        const capped = await startRun(state);
+        emitComplete({
+            requestId: capped.requestId,
+            success: false,
+            outcome: 'no-pages-to-process',
+            errors: [],
+            diagnostics: [existingTextSkipped(1), existingTextSkipped(2)],
+            omittedCount: 15,
+        });
+        await capped.run;
+        expect(toastAdd).toHaveBeenLastCalledWith({
+            color: 'info',
+            title: 'ocr.noPagesToProcess',
+            description: 'ocr.existingTextKept:{"count":17}',
+        });
+
+        const single = await startRun(state);
+        emitComplete({
+            requestId: single.requestId,
+            success: false,
+            outcome: 'no-pages-to-process',
+            errors: [],
+            diagnostics: [existingTextSkipped(6)],
+        });
+        await single.run;
+        expect(toastAdd).toHaveBeenLastCalledWith({
+            color: 'info',
+            title: 'ocr.noPagesToProcess',
+            description: 'ocr.diagnostic.existingTextSkipped:{"page":6}',
+        });
+
+        const empty = await startRun(state);
+        emitComplete({
+            requestId: empty.requestId,
+            success: false,
+            outcome: 'no-pages-to-process',
+            errors: [],
+            diagnostics: [],
+        });
+        await empty.run;
+        expect(toastAdd).toHaveBeenLastCalledWith({
+            color: 'info',
+            title: 'ocr.noPagesToProcess',
+        });
     });
 
     it("gives the assistant's ocr.status the model download counters and the retained report of each run", async () => {
