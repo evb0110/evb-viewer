@@ -1,6 +1,7 @@
 import {spawnSync} from 'node:child_process';
 import {resolve} from 'node:path';
 import {LANDING_BROWSER_ENTRY_TEST, listBrowserSpecs, selectBrowserShardSpecs} from '@scripts/lib/browser-integration-shards.mjs';
+import {isNuxtAppReadyResponse} from '@scripts/run-browser-integration.mjs';
 import {describe, expect, it} from 'vitest';
 
 const shardNumbers = ['1', '2', '3', '4'];
@@ -36,5 +37,31 @@ describe('browser integration shards', () => {
         expect(() => selectBrowserShardSpecs(JSON.stringify([LANDING_BROWSER_ENTRY_TEST]), '1')).toThrow('non-landing');
         expect(() => selectBrowserShardSpecs('["tests/integration/browser/missing.test.ts"]', '1')).toThrow('existing');
         expect(() => selectBrowserShardSpecs('[]', '5')).toThrow('shard number from 1 to 4');
+    });
+
+    it('accepts only Nuxt HTML responses when probing browser harness readiness', () => {
+        const playwrightPlainResponse = new Response('Running', {
+            status: 200,
+            headers: {'content-type': 'text/plain'},
+        });
+        expect(isNuxtAppReadyResponse(playwrightPlainResponse, 'Running')).toBe(false);
+
+        const loadingHtmlResponse = new Response('<!DOCTYPE html><html><body>Loading...</body></html>', {
+            status: 200,
+            headers: {'content-type': 'text/html; charset=utf-8'},
+        });
+        expect(isNuxtAppReadyResponse(loadingHtmlResponse, '<!DOCTYPE html><html><body>Loading...</body></html>')).toBe(false);
+
+        const errorNuxtResponse = new Response('<div id="__nuxt"></div>', {
+            status: 503,
+            headers: {'content-type': 'text/html; charset=utf-8'},
+        });
+        expect(isNuxtAppReadyResponse(errorNuxtResponse, '<div id="__nuxt"></div>')).toBe(false);
+
+        const nuxtAppResponse = new Response('<!DOCTYPE html><html><body><div id="__nuxt"></div></body></html>', {
+            status: 200,
+            headers: {'content-type': 'text/html; charset=utf-8'},
+        });
+        expect(isNuxtAppReadyResponse(nuxtAppResponse, '<!DOCTYPE html><html><body><div id="__nuxt"></div></body></html>')).toBe(true);
     });
 });
