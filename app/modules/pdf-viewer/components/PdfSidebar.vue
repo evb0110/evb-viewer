@@ -148,6 +148,7 @@ type TPageSelectionInput = number[] | TPageSelection;
 
 interface IProps {
     isOpen: boolean;
+    isOverlay?: boolean | undefined;
     isActive?: boolean | undefined;
     isResizing?: boolean | undefined;
     pdfDocument: IPdfDocument | null;
@@ -226,6 +227,7 @@ const {
     isDjvuMode = false,
     isActive = true,
     isOpen,
+    isOverlay = false,
     isResizing = false,
     isPageOperationInProgress = false,
     isSearching,
@@ -451,7 +453,9 @@ watch(
     ([_isOpen, activeSidebarTab], [wasOpen, previousTab]) => {
         const leftAnnotations = previousTab === 'annotations' && activeSidebarTab !== 'annotations';
         const sidebarClosed = wasOpen && !isOpen;
-        if (leftAnnotations || sidebarClosed) {
+        // Overlay dismissal uncovers the document so the picked annotation tool
+        // or text-box edit can be used on the page; only docked close resets it.
+        if (leftAnnotations || (sidebarClosed && !isOverlay)) {
             emit('update:annotation-tool', 'none');
         }
         // A search the user has navigated away from is wasted work: drop the

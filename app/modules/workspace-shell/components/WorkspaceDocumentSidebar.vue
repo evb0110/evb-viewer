@@ -7,6 +7,7 @@
         :submitted-search-query="search.submittedSearchQuery.value"
         :search-options="search.searchOptions.value"
         :is-open="isOpen"
+        :is-overlay="search.isSidebarOverlay.value"
         :is-active="isActive"
         :is-resizing="search.isPointerResizingSidebar.value"
         :pdf-document="view.pdfDocument.value"
