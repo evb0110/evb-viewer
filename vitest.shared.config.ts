@@ -66,6 +66,7 @@ function createUnitTestProject(
         isolate = name !== vitestProjectNames.unitPolicy,
         fileParallelism,
         maxWorkers,
+        groupOrder,
     }: {
         autoImport?: boolean;
         vueComponents?: boolean;
@@ -74,6 +75,7 @@ function createUnitTestProject(
         isolate?: boolean;
         fileParallelism?: boolean;
         maxWorkers?: number;
+        groupOrder?: number;
     } = {},
 ) {
     const sourceRunImageCombine = (
@@ -90,6 +92,7 @@ function createUnitTestProject(
             isolate,
             ...(fileParallelism === undefined ? {} : {fileParallelism}),
             ...(maxWorkers === undefined ? {} : {maxWorkers}),
+            ...(groupOrder === undefined ? {} : {sequence: {groupOrder}}),
             // Timeouts catch hangs; they are not speed budgets. Each limit sits
             // several times above the slowest passing test of its layer on a
             // loaded CI runner, so runner noise cannot fail a correct test.
@@ -181,7 +184,10 @@ export const vitestProjects = [
         // share one module graph: about twice as fast as a fresh one per file.
         {autoImport: true, isolate: false},
     ),
-    createUnitTestProject(vitestProjectNames.integrationWasm, ['tests/integration/wasm/**/*.test.ts'], {maxWorkers: 2}),
+    createUnitTestProject(vitestProjectNames.integrationWasm, ['tests/integration/wasm/**/*.test.ts'], {
+        maxWorkers: 2,
+        groupOrder: 1,
+    }),
     // This lane also needs external PDF oracles and the desktop build. nativePdfSearch
     // uses dist-electron/pdf-text-worker.js; ocrRasterCutoverHiddenElectron also needs
     // resources/tesseract/tessdata from the separately staged OCR archive.
@@ -189,6 +195,7 @@ export const vitestProjects = [
         setupFiles: unitTestSetupFiles,
         fileParallelism: false,
         maxWorkers: 1,
+        groupOrder: 2,
     }),
     createUnitTestProject(vitestProjectNames.browserIntegration, browserIntegrationTestFiles, {
         // Nuxt builds the app served to browsers. Vitest only loads the Node-side specs.

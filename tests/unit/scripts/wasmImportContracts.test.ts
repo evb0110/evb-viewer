@@ -4,7 +4,7 @@ import path from 'node:path';
 import {describe, expect, it} from 'vitest';
 import {checkStagedWasmImportContracts} from '@scripts/check-wasm-import-contracts.mjs';
 import {assertWasmImportContract, parseWasmImports} from '@scripts/lib/wasmImportContracts.mjs';
-import {TESSERACT_ENGINE_REVISION} from '@scripts/wasm-artifacts.mjs';
+import {BROWSER_WASM_ENGINES, TESSERACT_ENGINE_REVISION} from '@scripts/wasm-artifacts.mjs';
 
 const wasmHeader = [0, 0x61, 0x73, 0x6d, 1, 0, 0, 0];
 const i32 = 0x7f;
@@ -114,4 +114,14 @@ describe('exact WASM import allowlists', () => {
             }
         },
     );
+
+    it('declares every staged browser WASM asset key in browserWasmAssets.generated.d.json.ts', () => {
+        const declaration = readFileSync(
+            new URL('../../../app/platform/browser/browserWasmAssets.generated.d.json.ts', import.meta.url),
+            'utf8',
+        );
+        const declaredKeys = [...declaration.matchAll(/'([^']+)':\s*IBrowserWasmAssetEntry/gu)].map((match) => match[1]).sort();
+        const manifestKeys = BROWSER_WASM_ENGINES.flatMap(({members}) => members.map((member) => path.posix.basename(member))).sort();
+        expect(declaredKeys).toEqual(manifestKeys);
+    });
 });
