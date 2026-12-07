@@ -462,10 +462,7 @@ pub(crate) fn strip_previous_ocr_text(
     Ok(stripped)
 }
 
-#[path = "ocr_layer_layout.rs"]
-mod layout;
-
-pub(crate) use layout::WordFrame;
+use crate::ocr_layer::layout;
 
 /// The layer's content: in text space (the displayed page's points, raster
 /// pixels scaled by `scale`) mapped by `matrix`, one invisible text object per
@@ -502,7 +499,7 @@ fn layer_content(
             );
             prev_bottom_edge = next_prev_edge;
             for (word, frame) in line.words.iter().zip(&frames) {
-                word_operations(word, frame, fonts, &mut content)?;
+                layout::word_operations(word, frame, fonts, &mut content)?;
             }
         }
         content.push(ContentOperation::new("ET", Vec::new()))?;

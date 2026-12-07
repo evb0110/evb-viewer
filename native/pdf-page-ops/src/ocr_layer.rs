@@ -21,6 +21,8 @@ use std::fmt::Write as _;
 #[cfg(test)]
 use std::path::{Path, PathBuf};
 
+#[path = "ocr_layer_layout.rs"]
+pub(crate) mod layout;
 #[path = "ocr_layer_visibility.rs"]
 pub(crate) mod visibility;
 
@@ -911,191 +913,6 @@ fn encode_companion_cids(
     Ok(bytes)
 }
 
-/// Draws one word. BMP-only words use Tesseract's glyphless font with one
-/// UTF-16 code per advance, keeping their operations byte-stable. Words
-/// containing an astral scalar use the page's compact 2-byte companion font
-/// with one advance per emitted CID; mirrored RTL companion words compensate
-/// each `Tf` size step with `Tz = Z * S / S_i` and wrap the word (excluding
-/// trailing space) in a word-scoped `/Span /ActualText` marked-content span.
-pub(crate) fn word_operations(
-    word: &OcrStructuredWord,
-    frame: &WordFrame,
-    fonts: &OcrPageFonts,
-    content: &mut LayerContent,
-) -> Result<()> {
-    let matrix = |direction: f64, x: f64, y: f64| {
-        ContentOperation::new(
-            "Tm",
-            vec![
-                number_object(direction * frame.along.0),
-                number_object(direction * frame.along.1),
-                number_object(frame.up.0),
-                number_object(frame.up.1),
-                number_object(x),
-                number_object(y),
-            ],
-        )
-    };
-    let size =
-        (frame.height * 1000.0 / (OCR_FONT_ASCENT - OCR_FONT_DESCENT)).max(MIN_OCR_SHOW_NUMBER);
-    let baseline = -OCR_FONT_DESCENT * size / 1000.0;
-    let origin = (
-        frame.start.0 + frame.up.0 * baseline,
-        frame.start.1 + frame.up.1 * baseline,
-    );
-    let right_to_left_letters = crate::text_layer::contains_rtl(&word.text);
-
-    if !word_has_astral(&word.text) {
-        let font = fonts
-            .bmp
-            .as_deref()
-            .ok_or("BMP OCR font is missing for a BMP word")?;
-        let glyphs = word.text.encode_utf16().count() as f64;
-        let scale = (frame.length * 100_000.0 / (glyphs * OCR_FONT_ADVANCE * size))
-            .max(MIN_OCR_SHOW_NUMBER);
-        let text = if word.space_after {
-            format!("{} ", word.text)
-        } else {
-            word.text.clone()
-        };
-        let select = |size: f64| {
-            ContentOperation::new("Tf", vec![Object::Name(font.to_vec()), number_object(size)])
-        };
-        let show = |units: &[u16]| {
-            ContentOperation::new(
-                "TJ",
-                vec![Object::Array(vec![Object::String(
-                    utf16be(units),
-                    StringFormat::Hexadecimal,
-                )])],
-            )
-        };
-        content.push(select(size))?;
-        content.push(ContentOperation::new("Tz", vec![number_object(scale)]))?;
-        if !right_to_left_letters {
-            content.push(matrix(1.0, origin.0, origin.1))?;
-            return content.push(show(&text.encode_utf16().collect::<Vec<_>>()));
-        }
-        let end = (
-            origin.0 + frame.along.0 * frame.length,
-            origin.1 + frame.along.1 * frame.length,
-        );
-        let advance = size * OCR_FONT_ADVANCE / 1000.0 * scale / 100.0;
-        let mut index = 0;
-        for character in text.chars() {
-            if unicode_bidi::bidi_class(character) != unicode_bidi::BidiClass::NSM {
-                content.push(select(size + (index as f64 + 1.0) * 0.001))?;
-            }
-            let offset = advance * index as f64;
-            content.push(matrix(
-                -1.0,
-                end.0 - frame.along.0 * offset,
-                end.1 - frame.along.1 * offset,
-            ))?;
-            content.push(show(character.encode_utf16(&mut [0; 2])))?;
-            index += character.len_utf16();
-        }
-        return content.push(select(size));
-    }
-
-    let companion = fonts
-        .companion
-        .as_ref()
-        .ok_or("Astral companion OCR font is missing for an astral word")?;
-    let scalar_count = word.text.chars().count();
-    let scale = (frame.length * 100_000.0 / (scalar_count as f64 * OCR_FONT_ADVANCE * size))
-        .max(MIN_OCR_SHOW_NUMBER);
-    let select = |size: f64| {
-        ContentOperation::new(
-            "Tf",
-            vec![Object::Name(companion.name.clone()), number_object(size)],
-        )
-    };
-    let show_cids = |bytes: Vec<u8>| {
-        ContentOperation::new(
-            "TJ",
-            vec![Object::Array(vec![Object::String(
-                bytes,
-                StringFormat::Hexadecimal,
-            )])],
-        )
-    };
-    content.push(select(size))?;
-    content.push(ContentOperation::new("Tz", vec![number_object(scale)]))?;
-    if !right_to_left_letters {
-        content.push(matrix(1.0, origin.0, origin.1))?;
-        let trailing = word.space_after.then_some(' ');
-        return content.push(show_cids(encode_companion_cids(
-            &companion.codebook,
-            word.text.chars().chain(trailing),
-        )?));
-    }
-
-    let end = (
-        origin.0 + frame.along.0 * frame.length,
-        origin.1 + frame.along.1 * frame.length,
-    );
-    let advance = size * OCR_FONT_ADVANCE / 1000.0 * scale / 100.0;
-    content.uses_actual_text = true;
-    content.push(ContentOperation::new(
-        "BDC",
-        vec![
-            Object::Name(b"Span".to_vec()),
-            Object::Dictionary(dictionary! {
-                "ActualText" => Object::String(
-                    actual_text_utf16be(&word.text),
-                    StringFormat::Hexadecimal,
-                ),
-                "EVBOcrWord" => true,
-            }),
-        ],
-    ))?;
-
-    for (index, character) in word.text.chars().enumerate() {
-        if unicode_bidi::bidi_class(character) != unicode_bidi::BidiClass::NSM {
-            let stepped_size = size + (index as f64 + 1.0) * 0.001;
-            let compensated_scale = (scale * size / stepped_size).max(MIN_OCR_SHOW_NUMBER);
-            content.push(select(stepped_size))?;
-            content.push(ContentOperation::new(
-                "Tz",
-                vec![number_object(compensated_scale)],
-            ))?;
-        }
-        let offset = advance * index as f64;
-        content.push(matrix(
-            -1.0,
-            end.0 - frame.along.0 * offset,
-            end.1 - frame.along.1 * offset,
-        ))?;
-        content.push(show_cids(encode_companion_cids(
-            &companion.codebook,
-            std::iter::once(character),
-        )?))?;
-    }
-    content.push(ContentOperation::new("EMC", Vec::new()))?;
-    if word.space_after {
-        let stepped_size = size + (scalar_count as f64 + 1.0) * 0.001;
-        let compensated_scale = (scale * size / stepped_size).max(MIN_OCR_SHOW_NUMBER);
-        content.push(select(stepped_size))?;
-        content.push(ContentOperation::new(
-            "Tz",
-            vec![number_object(compensated_scale)],
-        ))?;
-        let offset = advance * scalar_count as f64;
-        content.push(matrix(
-            -1.0,
-            end.0 - frame.along.0 * offset,
-            end.1 - frame.along.1 * offset,
-        ))?;
-        content.push(show_cids(encode_companion_cids(
-            &companion.codebook,
-            std::iter::once(' '),
-        )?))?;
-    }
-    content.push(select(size))?;
-    content.push(ContentOperation::new("Tz", vec![number_object(scale)]))
-}
-
 type Matrix3 = [[f64; 3]; 3];
 
 fn multiply(left: Matrix3, right: Matrix3) -> Matrix3 {
@@ -1743,7 +1560,7 @@ fn evb_ocr_layer_lines_from_operations(
             "Tm" => {
                 if let Some(next) = crate::split_pages::PdfMatrix::from_operation(operation) {
                     matrix = next;
-                    origin = (matrix.e, matrix.f, matrix.a.hypot(matrix.b));
+                    origin = (matrix.e, matrix.f, matrix.c.hypot(matrix.d));
                 }
             }
             "Td" | "TD" => {
@@ -1752,7 +1569,7 @@ fn evb_ocr_layer_lines_from_operations(
                         break_line(&mut line, &mut lines);
                     }
                     matrix = matrix.concat(crate::split_pages::PdfMatrix::translation(x, y));
-                    origin = (matrix.e, matrix.f, matrix.a.hypot(matrix.b));
+                    origin = (matrix.e, matrix.f, matrix.c.hypot(matrix.d));
                 }
             }
             "Tj" | "TJ" => {
