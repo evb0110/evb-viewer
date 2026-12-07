@@ -28,6 +28,7 @@ function project(source: IDocumentPageSource, pages: readonly number[]): IDocume
         kind: source.kind,
         documentRef: source.documentRef,
         pageCount: pages.length,
+        sourceIdentity: source,
         sourcePageAt: pageAt,
         getPageMetrics: (row, signal) => source.getPageMetrics(pageAt(row), signal),
         renderPage: (request) => source.renderPage({...request, pageNumber: pageAt(request.pageNumber)}),
@@ -45,6 +46,8 @@ describe('DocumentThumbnailList projections', () => {
         await settleDocumentThumbnailList();
         const renderedBefore = new Set(harness.renderCalls);
         expect(renderedBefore.has(1) && renderedBefore.has(3)).toBe(true);
+        const row3CanvasBefore = list.host.querySelector<HTMLCanvasElement>('[data-thumbnail-page="3"] canvas');
+        expect(row3CanvasBefore).not.toBeNull();
         const callsBefore = harness.renderCalls.length;
 
         // Page 2's flag is resolved, so the filtered rail lists it no more and
@@ -55,5 +58,25 @@ describe('DocumentThumbnailList projections', () => {
         const renderedAfter = harness.renderCalls.slice(callsBefore);
         expect(renderedAfter.filter((page) => renderedBefore.has(page))).toEqual([]);
         expect(renderedAfter.every((page) => page === 4 || page === 5)).toBe(true);
+        expect(list.host.querySelector<HTMLCanvasElement>('[data-thumbnail-page="2"] canvas')).toBe(row3CanvasBefore);
+    });
+
+    it('re-renders instead of retaining thumbnails when a same-path reload swaps the backing source', async () => {
+        const firstHarness = createDocumentThumbnailSourceHarness(4, '/review.pdf');
+        const list = mountDocumentThumbnailList(project(firstHarness.source, [1, 2, 3, 4]));
+        await settleDocumentThumbnailList();
+        const row2CanvasBefore = list.host.querySelector<HTMLCanvasElement>('[data-thumbnail-page="2"] canvas');
+        expect(row2CanvasBefore).not.toBeNull();
+
+        // Reloading the same path after deleting a page produces a new backing source.
+        const reloadedHarness = createDocumentThumbnailSourceHarness(3, '/review.pdf');
+        list.setSource(project(reloadedHarness.source, [1, 2, 3]));
+        await settleDocumentThumbnailList();
+
+        expect(reloadedHarness.renderCalls).toContain(1);
+        expect(reloadedHarness.renderCalls).toContain(2);
+        const row2CanvasAfter = list.host.querySelector<HTMLCanvasElement>('[data-thumbnail-page="2"] canvas');
+        expect(row2CanvasAfter).not.toBeNull();
+        expect(row2CanvasAfter).not.toBe(row2CanvasBefore);
     });
 });

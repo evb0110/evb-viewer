@@ -204,6 +204,53 @@ describe('assistant timeline', () => {
         expect(host.querySelector('.scroll-to-end')).not.toBeNull();
     });
 
+    it('UI-71 cancels a pending disclosure check when a new user message explicitly follows to the end', async () => {
+        const frames: FrameRequestCallback[] = [];
+        vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+            frames.push(callback);
+            return frames.length;
+        });
+        vi.stubGlobal('cancelAnimationFrame', (id: number) => {
+            if (id >= 1 && id <= frames.length) {
+                frames[id - 1] = () => undefined;
+            }
+        });
+        const timelineItems = ref<IAssistantItem[]>([
+            item('user-1', 'user', 'Question'),
+            item('tool-1', 'tool', '', {toolName: 'read_page'}),
+        ]);
+        const host = mount(AssistantTimeline, () => ({
+            sessionKey: 'codex:a',
+            items: timelineItems.value,
+            turn: null,
+            running: false,
+            hasDocument: true,
+            copyIcon: () => 'i-ph-copy',
+            copyLabel: () => 'Copy',
+            copiedId: null,
+        }));
+        await settle();
+        const viewport = host.querySelector<HTMLElement>('.assistant-timeline')!;
+        const size = {scrollHeight: 400, clientHeight: 400};
+        stubViewport(viewport, size);
+
+        // Clicking the disclosure schedules a follow-check on the next animation frame.
+        host.querySelector<HTMLElement>('.work-summary')!.click();
+        expect(frames).toHaveLength(1);
+
+        // Before that frame runs, a new user message arrives and grows the timeline below the viewport.
+        size.scrollHeight = 900;
+        timelineItems.value = [...timelineItems.value, item('user-2', 'user', 'Follow-up', {turnId: 'turn-2'})];
+        await settle();
+        for (const frame of frames.splice(0)) {
+            frame(0);
+        }
+        await settle();
+
+        expect(host.querySelector('.scroll-to-end')).toBeNull();
+        expect(viewport.scrollTop).toBe(500);
+    });
+
     it('UI-73 swaps the icon and name of the same code-block Copy button once copied', async () => {
         const fence = 'Run:\n\n```sh\nls -la\n```';
         const {host, copied} = mountTimeline([item('answer', 'assistant', fence), item('think', 'reasoning', fence, {turnId: 'turn-2'})]);

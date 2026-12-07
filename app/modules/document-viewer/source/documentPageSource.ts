@@ -80,6 +80,12 @@ export interface IDocumentPageSource {
      * across projections of one document by this identity.
      */
     readonly sourcePageAt?: ((position: number) => number) | undefined;
+    /**
+     * Backing source identity for a projection. Thumbnails are retained across
+     * `sourcePageAt` remaps only when both projections share the same backing
+     * source identity.
+     */
+    readonly sourceIdentity?: unknown;
     getPageMetrics(pageNumber: number, signal?: AbortSignal): Promise<IDocumentPageMetrics>;
     renderPage(request: IDocumentPageRenderRequest): Promise<IDocumentRenderLease>;
     dispose(): void;

@@ -128,7 +128,7 @@
                         v-if="selectedCard"
                         :card="selectedCard"
                         :disabled="!!activeAction"
-                        :environment-error="environmentError?.instanceId === selectedCard.instance.id ? environmentError.message : ''"
+                        :environment-error="environmentErrors.get(selectedCard.instance.id) ?? ''"
                         @refresh="refreshInstance(selectedCard.instance.id)"
                         @reset="requestConfirm('reset', selectedCard)"
                         @remove="requestConfirm('delete', selectedCard)"
@@ -404,7 +404,7 @@ const detailPaneRef = ref<HTMLElement | null>(null);
 const liveState = ref<IAssistantState | null>(null);
 const instanceError = ref('');
 // An environment draft that cannot be saved is reported beside its own rows, for its provider only.
-const environmentError = ref<{instanceId: string; message: string} | null>(null);
+const environmentErrors = ref(new Map<string, string>());
 const activeAction = ref<'refresh' | 'save' | null>(null);
 const nowMs = ref(Date.now());
 useIntervalFn(() => {
@@ -585,9 +585,6 @@ function applyInstances(result: IAssistantInstancesResult, preserveExistingError
                 discardEnvironmentDraft(id);
             }
         }
-        if (environmentError.value && !validIds.has(environmentError.value.instanceId)) {
-            environmentError.value = null;
-        }
         if (!selectedInstanceId.value || !instances.value.some((item) => item.id === selectedInstanceId.value)) {
             selectedInstanceId.value = instances.value[0]?.id ?? null;
         }
@@ -753,14 +750,12 @@ function commitEnvironmentEntries(id: string) {
     }
     const validation = validateEnvironmentEntries(draft);
     if (!validation.ok) {
-        environmentError.value = {instanceId: id, message: validation.message};
+        environmentErrors.value.set(id, validation.message);
         return;
     }
     const nextEnvironment = validation.entries;
     const acknowledged = instances.value.find((item) => item.id === id)?.environment ?? [];
-    if (environmentError.value?.instanceId === id) {
-        environmentError.value = null;
-    }
+    environmentErrors.value.delete(id);
     if (areEnvironmentListsEqual(acknowledged, nextEnvironment)) {
         return;
     }
@@ -784,9 +779,7 @@ function commitEnvironmentEntries(id: string) {
 
 function discardEnvironmentDraft(id: string) {
     environmentDrafts.value.delete(id);
-    if (environmentError.value?.instanceId === id) {
-        environmentError.value = null;
-    }
+    environmentErrors.value.delete(id);
 }
 
 function removeEnvironmentEntry(id: string, uiId: string) {
@@ -802,9 +795,13 @@ function removeEnvironmentEntry(id: string, uiId: string) {
             discardEnvironmentDraft(id);
             return;
         }
-        if (environmentError.value?.instanceId === id) {
+        if (environmentErrors.value.has(id)) {
             const validation = validateEnvironmentEntries(draft);
-            environmentError.value = validation.ok ? null : {instanceId: id, message: validation.message};
+            if (validation.ok) {
+                environmentErrors.value.delete(id);
+            } else {
+                environmentErrors.value.set(id, validation.message);
+            }
         }
         return;
     }

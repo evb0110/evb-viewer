@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
 import {computed, createApp, nextTick, ref} from 'vue';
-import {expect, it, onTestFinished, vi} from 'vitest';
+import {beforeEach, expect, it, onTestFinished, vi} from 'vitest';
 import {useScanCleanupRunSession} from '@app/modules/scan-cleanup/composables/useScanCleanupRunSession';
 import {installScanCleanupRunCoordinator, scanCleanupRun} from '@app/modules/scan-cleanup/runtime/scanCleanupRunCoordinator';
 import {resolveScanCleanupOwnerTabId} from '@app/modules/workspace-shell/composables/scanCleanupOutputTab';
@@ -15,6 +15,11 @@ import {DEFAULT_SCAN_CLEANUP_PREFERENCES} from '@contracts/scan-cleanup/scanClea
 import type {TTranslateFn} from '@i18n-app';
 
 const {cancel, start} = vi.hoisted(() => ({cancel: vi.fn(), start: vi.fn()}));
+
+beforeEach(() => {
+    cancel.mockReset();
+    start.mockReset();
+});
 
 vi.mock('@app/utils/getScanCleanupCapability', () => ({
     getScanCleanupCapability: () => ({
@@ -232,6 +237,72 @@ it('activates the owning linked view on Show and hides Show when the owning view
     cancel.mockResolvedValueOnce(true);
     await runSession.cancelOtherDocumentRun();
     expect(cancel).toHaveBeenCalledWith(jobId, {ownerId: 'second-view-owner', documentRevision: 'split-revision'});
+});
+
+it("treats another document's completed run during open handoff as finishing and non-cancelable", async () => {
+    const t: TTranslateFn = (key, ...args) => (args.length === 0 ? key : `${key}:${JSON.stringify(args[0])}`);
+    vi.stubGlobal('useTypedI18n', () => ({t}));
+    const disposeCoordinator = installScanCleanupRunCoordinator({
+        openGeneratedPdf: async () => false,
+        createCompletedOutputSaveAs: () => async () => undefined,
+        describeDocument: () => 'Ledger 1898.pdf',
+        t,
+        locale: () => 'en',
+        toast: {add: vi.fn()},
+    });
+    const jobId = requireJobId('completed-handoff-job');
+    Object.assign(scanCleanupRun, {
+        activeJobId: jobId,
+        inFlight: true,
+        jobState: {
+            jobId,
+            status: 'completed',
+            sourcePdfPath: '/tmp/ledger-working-copy.pdf',
+            outputPdfPath: '/tmp/ledger-cleaned.pdf',
+            startedAtMs: 0,
+            completedAtMs: 1,
+            processedPages: 1,
+            totalPages: 1,
+            skippedPages: 0,
+            warnings: [],
+        },
+        ownerDocumentRef: '/tmp/ledger-working-copy.pdf',
+        ownerDocumentRevision: 'ledger-revision',
+        ownerId: 'ledger-owner',
+    });
+    onTestFinished(() => {
+        Object.assign(scanCleanupRun, {
+            activeJobId: null,
+            inFlight: false,
+            jobState: null,
+            ownerDocumentRef: null,
+            ownerDocumentRevision: null,
+            ownerId: null,
+        });
+        disposeCoordinator();
+        vi.unstubAllGlobals();
+    });
+
+    let runSession!: ReturnType<typeof useScanCleanupRunSession>;
+    const app = createApp({
+        setup() {
+            runSession = useScanCleanupRunSession(runSessionOptions('reader-owner'));
+            return () => null;
+        },
+    });
+    app.mount(document.createElement('div'));
+    onTestFinished(() => app.unmount());
+
+    expect(runSession.otherDocumentRun.value).toMatchObject({
+        documentName: 'Ledger 1898.pdf',
+        finishing: true,
+        cancelable: false,
+        canceling: false,
+    });
+
+    await runSession.cancelOtherDocumentRun();
+    expect(cancel).not.toHaveBeenCalled();
+    expect(runSession.otherDocumentRun.value?.canceling).toBe(false);
 });
 
 it('retires queued cleanup without a failure toast when its workspace unmounts during analysis', async () => {

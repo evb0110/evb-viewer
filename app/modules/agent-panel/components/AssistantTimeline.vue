@@ -304,25 +304,18 @@ const contentSignature = computed(() =>
 watch(
     () => [sessionKey, latestUser.value?.id, running, turn?.id, contentSignature.value] as const,
     ([session, userId], [previousSession, previousUserId]) => {
-        if (session !== previousSession) {
-            anchorId.value = null;
+        const resetSession = session !== previousSession;
+        const user = userId && userId !== previousUserId ? latestUser.value : null;
+        if (resetSession || (user && (user === items.at(-1) || (running && user.turnId === turn?.id)))) {
+            anchorId.value = resetSession ? null : (userId ?? null);
+            disclosurePending = false;
             follow.value = 'following';
-        } else if (userId && userId !== previousUserId) {
-            // Only a message that starts the newest turn anchors; loading history does not.
-            const user = latestUser.value;
-            if (user && (user === items.at(-1) || (running && user.turnId === turn?.id))) {
-                anchorId.value = userId;
-                follow.value = 'following';
-            }
         }
         void layout();
     },
     {flush: 'post'},
 );
-useResizeObserver(content, () => {
-    void layout();
-});
-useResizeObserver(viewport, () => {
+useResizeObserver([content, viewport], () => {
     void layout();
 });
 onMounted(scrollToEnd);

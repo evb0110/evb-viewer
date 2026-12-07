@@ -671,12 +671,14 @@ export const useScanCleanupRunSession = (options: IUseScanCleanupRunSessionOptio
             return null;
         }
         const status = scanCleanupRun.jobState?.status;
+        const isFinishing = status === 'committing' || status === 'completed';
         return {
             documentName: describeScanCleanupRunOwnerDocument() ?? t('scanCleanup.otherDocumentRun.unnamed'),
-            canceling: status === 'canceling' || (otherDocumentRunCancelRequested.value && status !== 'committing'),
-            finishing: status === 'committing',
-            // A run still crossing the bridge has no job to cancel yet.
-            cancelable: scanCleanupRun.activeJobId !== null,
+            canceling: status === 'canceling' || (otherDocumentRunCancelRequested.value && !isFinishing),
+            finishing: isFinishing,
+            // A run still crossing the bridge has no job to cancel yet, and a
+            // committing or completed run is already in its non-cancelable handoff.
+            cancelable: scanCleanupRun.activeJobId !== null && !isFinishing,
             showable: canShowScanCleanupRunOwner(),
         };
     });

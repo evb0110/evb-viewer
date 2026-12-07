@@ -270,9 +270,9 @@ describe('UI-68 Reset clears stale environment-variable validation errors', () =
             status: null,
             isBusy: false,
         });
-        for (let i = 0; i < 6; i++) {
-            await nextTick();
-        }
+        await vi.waitFor(() => {
+            expect(buttonByText(host, 'assistant.addEnvironment')).toBeTruthy();
+        });
 
         // Add an env var row and commit an invalid name to trigger the inline error.
         buttonByText(host, 'assistant.addEnvironment').click();
@@ -289,11 +289,9 @@ describe('UI-68 Reset clears stale environment-variable validation errors', () =
         await nextTick();
         const dialog = host.querySelector<HTMLElement>('[role="dialog"]')!;
         buttonByText(dialog, 'assistant.resetProvider').click();
-        for (let i = 0; i < 6; i++) {
-            await nextTick();
-        }
-
-        expect(host.querySelector('.environment-error')?.textContent).toBe('');
+        await vi.waitFor(() => {
+            expect(host.querySelector('.environment-error')?.textContent).toBe('');
+        });
     });
 
     it('revalidates and clears an inline env-var error when removing an invalid unnamed row while another empty draft row remains', async () => {
@@ -315,9 +313,9 @@ describe('UI-68 Reset clears stale environment-variable validation errors', () =
             status: null,
             isBusy: false,
         });
-        for (let i = 0; i < 6; i++) {
-            await nextTick();
-        }
+        await vi.waitFor(() => {
+            expect(buttonByText(host, 'assistant.addEnvironment')).toBeTruthy();
+        });
 
         // Add two draft rows: the first is invalid (value with empty name), the second stays empty.
         buttonByText(host, 'assistant.addEnvironment').click();
@@ -341,5 +339,96 @@ describe('UI-68 Reset clears stale environment-variable validation errors', () =
         expect(host.querySelectorAll('.environment-row')).toHaveLength(1);
         expect(host.querySelector('.environment-error')?.textContent).toBe('');
         expect(agentApi.saveAssistantInstances).not.toHaveBeenCalled();
+    });
+
+    it('retains independent env-var validation errors per provider when switching back and forth', async () => {
+        const codex: IAssistantInstanceConfig = {
+            id: 'codex',
+            driver: 'codex',
+            displayName: 'Codex',
+            enabled: true,
+            customized: false,
+            environment: [],
+        };
+        const claude: IAssistantInstanceConfig = {
+            id: 'claude',
+            driver: 'claude',
+            displayName: 'Claude',
+            enabled: true,
+            customized: false,
+            environment: [],
+        };
+        agentApi.onAssistantEvent.mockReturnValue(() => undefined);
+        agentApi.getAssistantInstances.mockResolvedValue({ok: true, instances: [codex, claude]});
+        agentApi.getAssistantState.mockResolvedValue(
+            createAssistantState({
+                instances: [
+                    createAssistantInstance({id: 'codex'}),
+                    createAssistantInstance({id: 'claude', driver: 'claude', label: 'Claude'}),
+                ],
+            }),
+        );
+        agentApi.saveAssistantInstances.mockResolvedValue({
+            ok: true,
+            instances: [{...codex, customized: true, environment: [{name: 'GOOD_KEY', value: '', secret: false}]}, claude],
+        });
+
+        const host = mount(SettingsAgentPanel, {
+            assistantPanelEnabled: true,
+            status: null,
+            isBusy: false,
+        });
+        await vi.waitFor(() => {
+            expect(host.querySelectorAll('.provider-rail-select')).toHaveLength(2);
+            expect(buttonByText(host, 'assistant.addEnvironment')).toBeTruthy();
+        });
+
+        const [codexTab, claudeTab] = [...host.querySelectorAll<HTMLButtonElement>('.provider-rail-select')];
+
+        // Trigger an invalid-name error on Codex.
+        buttonByText(host, 'assistant.addEnvironment').click();
+        await nextTick();
+        const codexName = host.querySelector<HTMLInputElement>('[aria-label="assistant.environmentName"]')!;
+        codexName.value = '1BAD';
+        codexName.dispatchEvent(new Event('input'));
+        codexName.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}));
+        await nextTick();
+        expect(host.querySelector('.environment-error')?.textContent).toBe('assistant.invalidEnvironmentName');
+
+        // Switch to Claude and trigger a duplicate-name error.
+        claudeTab!.click();
+        await nextTick();
+        expect(host.querySelector('.environment-error')?.textContent).toBe('');
+        buttonByText(host, 'assistant.addEnvironment').click();
+        buttonByText(host, 'assistant.addEnvironment').click();
+        await nextTick();
+        const claudeNames = host.querySelectorAll<HTMLInputElement>('[aria-label="assistant.environmentName"]');
+        expect(claudeNames).toHaveLength(2);
+        claudeNames[0]!.value = 'DUP_KEY';
+        claudeNames[0]!.dispatchEvent(new Event('input'));
+        claudeNames[1]!.value = 'DUP_KEY';
+        claudeNames[1]!.dispatchEvent(new Event('input'));
+        claudeNames[1]!.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}));
+        await nextTick();
+        expect(host.querySelector('.environment-error')?.textContent).toBe('assistant.duplicateEnvironmentName');
+
+        // Switch back to Codex: its own error is still retained.
+        codexTab!.click();
+        await nextTick();
+        expect(host.querySelector('.environment-error')?.textContent).toBe('assistant.invalidEnvironmentName');
+
+        // Fix Codex's draft; only Codex's error clears.
+        const fixedCodexName = host.querySelector<HTMLInputElement>('[aria-label="assistant.environmentName"]')!;
+        fixedCodexName.value = 'GOOD_KEY';
+        fixedCodexName.dispatchEvent(new Event('input'));
+        fixedCodexName.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}));
+        await vi.waitFor(() => {
+            expect(host.querySelector('.environment-error')?.textContent).toBe('');
+        });
+
+        // Switch back to Claude: Claude's duplicate-name error is still retained.
+        claudeTab!.click();
+        await nextTick();
+        expect(host.querySelector('.environment-error')?.textContent).toBe('assistant.duplicateEnvironmentName');
     });
 });
