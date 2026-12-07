@@ -46,9 +46,24 @@ import {createReadingViewLifecycleHooks} from '@app/modules/workspace-shell/docu
 import {createDocumentJobReleaser} from '@app/modules/workspace-shell/document-sessions/documentJobRelease';
 import {beginOpenSurfaceWithPageShape} from '@app/modules/workspace-shell/composables/document-session/resolvePdfOpeningGeometry';
 import type {TDocumentOperationKind} from '@app/types/documentOperationKind';
+import {isNotNil} from 'es-toolkit/predicate';
+import {
+    describeDjvuConversionActivity,
+    describeDocxExportActivity,
+    describeOcrActivity,
+    describeOptimizeActivity,
+    describePrintPreparationActivity,
+    describeRasterExportActivity,
+    describeScanCleanupActivity,
+    usePageOperationActivity,
+    type IDocumentActivity,
+} from '@app/modules/workspace-shell/documentActivity';
 
-/** Jobs that hold the document's lease for their whole run, so a commit queued behind them would wait out the job. */
-const LONG_LEASE_KINDS: ReadonlySet<TDocumentOperationKind> = new Set<TDocumentOperationKind>(['raster-export', 'docx-export']);
+/**
+ * Jobs that hold the document's lease for their whole run, so a commit queued behind them would wait out the job.
+ * A raster export holds it only while it pins the revision it renders.
+ */
+const LONG_LEASE_KINDS: ReadonlySet<TDocumentOperationKind> = new Set<TDocumentOperationKind>(['docx-export']);
 
 /**
  * One document's context: the controller, the working copy and its
@@ -112,10 +127,10 @@ export const createDocumentContext = ({controller}: {controller: IWorkspaceDocum
         resetDocumentPresentation: () => resetDocumentPresentation(),
     });
     // Commits on this document wait while a job owns its bytes: OCR from recognition through applying its result, a
-    // DjVu conversion, and the exports that hold the lease for their whole run. Reading stays live. The lock is a flag
-    // each owner's state sets, never a lease turn: OCR apply takes its own turn. It is checked where Save, Undo, Redo
-    // and page operations are admitted, never inside a lease turn, so a job's own saves are not refused by it. OCR's
-    // run is created further down; nothing reads the lock before then.
+    // DjVu conversion, and a DOCX export, which holds the lease for its whole run. Reading stays live. The lock is a
+    // flag each owner's state sets, never a lease turn: OCR apply takes its own turn. It is checked where Save, Undo,
+    // Redo and page operations are admitted, never inside a lease turn, so a job's own saves are not refused by it.
+    // OCR's run is created further down; nothing reads the lock before then.
     const isMutationLocked = computed(() => {
         const leaseKind = controller.operationLease.activeKind.value;
         return ocr.isActive.value || file.conversionState.value.isConverting || (leaseKind !== null && LONG_LEASE_KINDS.has(leaseKind));
@@ -415,7 +430,7 @@ export const createDocumentContext = ({controller}: {controller: IWorkspaceDocum
                 ...(selectedLanguages === undefined ? {} : {selectedLanguages}),
             }),
         );
-        if (!exported && cancellationVersion === docxExportCancellationVersion) {
+        if (!exported && docx.docxExportError.value !== null && cancellationVersion === docxExportCancellationVersion) {
             onFailed?.();
         }
     }
@@ -427,6 +442,7 @@ export const createDocumentContext = ({controller}: {controller: IWorkspaceDocum
         },
         documentRevisionToken: file.documentRevisionToken,
         totalPages,
+        hasUnsavedChanges: hasPendingUnsavedChanges,
         ensureWorkingCopyFreshForRead: saveService.saveForExternalRead,
         runWithDocumentOperationLease: runExclusive,
     });
@@ -594,6 +610,22 @@ export const createDocumentContext = ({controller}: {controller: IWorkspaceDocum
         runWithDocumentOperationLease: runAfterDrafts,
     });
 
+    // The jobs running on this document, read from their owners' own state. Each pane's activity chip shows the
+    // 'chip' rows and every tab of the document shows a busy mark while the list is not empty.
+    const pageOperationActivity = usePageOperationActivity(pageOps, t);
+    const documentActivity = computed<readonly IDocumentActivity[]>(() =>
+        [
+            describeOcrActivity(ocr, t),
+            pageOperationActivity.value,
+            describeRasterExportActivity(exportWorkflow.runningExport.value, exportWorkflow.cancelExport, t),
+            describeDocxExportActivity(docx.isExportingDocx.value, cancelDocxExport, t),
+            describePrintPreparationActivity(print.isPrintPreparationShown.value, print.cancelPrintPreparation, t),
+            describeScanCleanupActivity(file.workingCopyPath.value, totalPages.value, t),
+            describeOptimizeActivity(save.optimizeDialog, t),
+            describeDjvuConversionActivity(file.conversionState.value, () => void file.handleDjvuCancel(), t),
+        ].filter(isNotNil),
+    );
+
     // Every view of the document shows this, whether or not its workspace is mounted.
     const editState = computed<TDocumentEditState>(() => ({
         canSave: !isMutationLocked.value && save.canSave.value,
@@ -690,6 +722,7 @@ export const createDocumentContext = ({controller}: {controller: IWorkspaceDocum
         },
         history: pdfHistory,
         editState,
+        documentActivity,
         hasOpenDocument,
         pageOps,
         print,
@@ -715,15 +748,22 @@ export const useDocumentContext = () => {
     return context;
 };
 
-type TDocumentContextRegistry = Map<IWorkspaceDocumentController, TDocumentContext>;
+export type TDocumentContextRegistry = Map<IWorkspaceDocumentController, TDocumentContext>;
 const documentContextRegistryKey: InjectionKey<TDocumentContextRegistry> = Symbol('documentContextRegistry');
 
 /** The document contexts the editor panes host, by controller; views find theirs here. */
 export const provideDocumentContextRegistry = () => {
+    const existing = getCurrentInstance() ? inject(documentContextRegistryKey, null) : null;
+    if (existing) {
+        return existing;
+    }
     const registry: TDocumentContextRegistry = shallowReactive(new Map());
     provide(documentContextRegistryKey, registry);
     return registry;
 };
+
+export const useOptionalDocumentContextRegistry = (): ReadonlyMap<IWorkspaceDocumentController, TDocumentContext> | null =>
+    getCurrentInstance() ? inject(documentContextRegistryKey, null) : null;
 
 export const useDocumentContextRegistry = () => {
     const registry = inject(documentContextRegistryKey);

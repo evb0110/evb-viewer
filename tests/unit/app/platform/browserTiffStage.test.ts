@@ -1193,13 +1193,9 @@ describe('browser multi-page Deflate TIFF OPFS staging (W06-3)', () => {
 
             // 1. Production PDF entry point receives and honors workspace/export AbortSignal.
             await expect(
-                capability.exportPdfToMultiPageTiff(
-                    docRef,
-                    [requirePageNumber(1), requirePageNumber(2)],
-                    undefined,
-                    'pdf',
-                    pdfController.signal,
-                ),
+                capability.exportPdfToMultiPageTiff(docRef, [requirePageNumber(1), requirePageNumber(2)], undefined, 'pdf', {
+                    signal: pdfController.signal,
+                }),
             ).rejects.toMatchObject({name: 'AbortError'});
             expect(observedSignals[0]).toBe(pdfController.signal);
             expect(disposeCalls).toBe(1);
@@ -1208,13 +1204,9 @@ describe('browser multi-page Deflate TIFF OPFS staging (W06-3)', () => {
 
             // 2. Production DjVu entry point receives and honors workspace/export AbortSignal.
             await expect(
-                capability.exportPdfToMultiPageTiff(
-                    docRef,
-                    [requirePageNumber(1), requirePageNumber(2)],
-                    undefined,
-                    'djvu',
-                    djvuController.signal,
-                ),
+                capability.exportPdfToMultiPageTiff(docRef, [requirePageNumber(1), requirePageNumber(2)], undefined, 'djvu', {
+                    signal: djvuController.signal,
+                }),
             ).rejects.toMatchObject({name: 'AbortError'});
             expect(observedSignals[1]).toBe(djvuController.signal);
             expect(disposeCalls).toBe(2);
@@ -1244,5 +1236,111 @@ describe('browser multi-page Deflate TIFF OPFS staging (W06-3)', () => {
         await expect(session.open()).rejects.toMatchObject({name: 'NotSupportedError'});
         expect(session.hasCreatedScratch).toBe(false);
         expect(root.hasAnyFiles()).toBe(false);
+    });
+
+    it('forwards AbortSignal into browser image file writes so canceling mid-write aborts without replacing the file', async () => {
+        const pickerAdapter = await import('@app/platform/browser-api/browserFilePickerAdapter');
+        const docRef = requireDocumentRef('browser://documents/cancel-write-test.pdf');
+        const controller = new AbortController();
+        const writeStarted = Promise.withResolvers<void>();
+        const allowWrite = Promise.withResolvers<void>();
+        const writableAbort = vi.fn(async () => undefined);
+        const writableClose = vi.fn(async () => undefined);
+        const handle = {
+            kind: 'file' as const,
+            name: 'page-1.png',
+            queryPermission: vi.fn(async () => 'granted'),
+            createWritable: vi.fn(async () => ({
+                write: vi.fn(async () => {
+                    writeStarted.resolve();
+                    await allowWrite.promise;
+                }),
+                close: writableClose,
+                abort: writableAbort,
+            })),
+        } as unknown as FileSystemFileHandle;
+
+        const pickSaveSpy = vi.spyOn(pickerAdapter, 'pickSaveTarget').mockResolvedValue({
+            canceled: false,
+            fileName: 'page-1.png',
+            handle,
+        });
+        const loadPdfSpy = vi.spyOn(loadBrowserPdfjsDocumentModule, 'loadBrowserPdfjsDocument').mockResolvedValue({
+            numPages: 1,
+            getPage: vi.fn(async () => ({
+                getViewport: ({scale}: {scale: number}) => ({width: 2 * scale, height: 2 * scale}),
+                getOperatorList: async () => ({fnArray: [], argsArray: []}),
+                render: () => ({promise: Promise.resolve()}),
+                cleanup: vi.fn(),
+            })),
+            loadingTask: {destroy: vi.fn(async () => undefined)},
+        } as unknown as Awaited<ReturnType<typeof loadBrowserPdfjsDocumentModule.loadBrowserPdfjsDocument>>);
+        const fakeContext = {
+            fillStyle: '#ffffff',
+            fillRect: vi.fn(),
+            getImageData: () => ({data: new Uint8ClampedArray(2 * 2 * 4)}),
+        };
+        vi.stubGlobal('document', {
+            createElement: () => ({
+                width: 2,
+                height: 2,
+                getContext: () => fakeContext,
+                toBlob: (cb: (blob: Blob | null) => void) => cb(new Blob([Uint8Array.of(137, 80, 78, 71)], {type: 'image/png'})),
+            }),
+        });
+        const onCommitStarted = vi.fn();
+
+        try {
+            const capability = createBrowserImageExportCapability();
+            const exporting = capability.exportPdfToImages(docRef, [requirePageNumber(1)], undefined, 'pdf', {
+                signal: controller.signal,
+                onCommitStarted,
+            });
+            await writeStarted.promise;
+            controller.abort(new DOMException('Canceled during write', 'AbortError'));
+            allowWrite.resolve();
+
+            await expect(exporting).rejects.toMatchObject({name: 'AbortError'});
+            expect(writableAbort).toHaveBeenCalled();
+            expect(writableClose).not.toHaveBeenCalled();
+            expect(onCommitStarted).not.toHaveBeenCalled();
+        } finally {
+            vi.unstubAllGlobals();
+            pickSaveSpy.mockRestore();
+            loadPdfSpy.mockRestore();
+        }
+    });
+
+    it('opens the browser destination picker BEFORE pinning on All Pages image export using local.totalPages', async () => {
+        const docRef = requireDocumentRef('browser://documents/all-pages-picker-first.pdf');
+        const callOrder: string[] = [];
+        const showDirectoryPicker = vi.fn(async () => {
+            callOrder.push('picker');
+            throw new DOMException('User dismissed picker', 'AbortError');
+        });
+        const pinSource = vi.fn(async () => {
+            callOrder.push('pin');
+            return docRef;
+        });
+        const loadPdfSpy = vi.spyOn(loadBrowserPdfjsDocumentModule, 'loadBrowserPdfjsDocument').mockImplementation(async () => {
+            callOrder.push('loadPdf');
+            throw new Error('should not load PDF when picker was dismissed');
+        });
+        vi.stubGlobal('window', {showDirectoryPicker});
+
+        try {
+            const capability = createBrowserImageExportCapability();
+            const result = await capability.exportPdfToImages(docRef, undefined, undefined, 'pdf', {
+                totalPages: 500,
+                pinSource,
+            });
+            expect(result).toEqual({success: false, canceled: true});
+            expect(callOrder).toEqual(['picker']);
+            expect(pinSource).not.toHaveBeenCalled();
+            expect(loadPdfSpy).not.toHaveBeenCalled();
+        } finally {
+            vi.unstubAllGlobals();
+            loadPdfSpy.mockRestore();
+        }
     });
 });

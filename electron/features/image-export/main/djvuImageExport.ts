@@ -41,6 +41,7 @@ interface IDjvuImageExportOptions {
     cancelGroup?: string;
     onProgress?: (progress: Pick<IImageExportProgress, 'phase' | 'processed' | 'total' | 'percent'>) => void;
     beforePublish?: () => Promise<void> | void;
+    onCommitStarted?: () => void;
     scratch?: {using<T>(prefix: TManagedScratchPrefix, run: (scratchPath: string) => Promise<T>): Promise<T>};
 }
 
@@ -486,6 +487,8 @@ async function renderDjvuImagePages(
             }
             throwIfAborted(options.signal);
             await promoteBatch();
+            throwIfAborted(options.signal);
+            options.onCommitStarted?.();
             await commitStagedFilePublications(publicationLedger);
             return outputPaths;
         } catch (error) {

@@ -25,6 +25,7 @@ import {
     type FailureReceipt,
 } from '@contracts/diagnostics/failureReceipt';
 import {DJVU_PLATFORM_FEATURE, type IDjvuEventMap} from '@contracts/djvuPlatformFeature';
+import {PLATFORM_FEATURE_TRANSPORTS} from '@contracts/platformFeatureTransport';
 import type {IPlatformMainSenderContext} from '@contracts/platformFeature';
 import {cancelConversion, convertDjvuToPdfFile, withDjvuNativeResourceLease} from '@electron/features/djvu/main/ddjvuConversion';
 import {buildCompactDjvuAwarePdfFromDjvu} from '@electron/features/djvu/main/buildCompactDjvuAwarePdfFromDjvu';
@@ -874,7 +875,21 @@ async function runDjvuPrintPath(
                     {window: BrowserWindow.fromWebContents(context.sender)},
                     printablePdfPath,
                     resolveDjvuPrintDocumentTitle(djvuPath, options.fileName, selectedPages),
-                    {signal: job.signal},
+                    {
+                        signal: job.signal,
+                        ...(progressScope.requestId === undefined
+                            ? {}
+                            : {
+                                  onNativeDialogOpened: () => {
+                                      if (!context.sender.isDestroyed()) {
+                                          context.sender.send(
+                                              PLATFORM_FEATURE_TRANSPORTS.documentPdf.members.onNativePrintDialogOpened.event,
+                                              {requestId: progressScope.requestId},
+                                          );
+                                      }
+                                  },
+                              }),
+                    },
                 );
                 if (job.signal.aborted) {
                     return {

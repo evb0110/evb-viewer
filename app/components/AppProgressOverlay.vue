@@ -323,11 +323,6 @@ const formattedPercent = computed(() =>
     overflow: auto;
 }
 
-/* Keep the inline page-operation controls in the card's existing flex row. */
-.workspace-page-op-progress-overlay .app-progress-overlay-body {
-    display: contents;
-}
-
 .app-progress-overlay-cancel {
     flex-shrink: 0;
 }

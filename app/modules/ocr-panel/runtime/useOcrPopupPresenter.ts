@@ -1079,7 +1079,12 @@ export const useOcrPopupPresenter = ({context, applyResult}: IOcrPopupPresenterO
 
     return {
         progress,
+        progressPercent,
+        progressStatusText,
+        applyingStatusText,
         isActive,
+        /** Cancels the recognition; applying has no cancel. */
+        cancel: handleCancel,
         createViewState,
         runOcrForAgent,
         cancelOcrForAgent,

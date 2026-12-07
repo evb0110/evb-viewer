@@ -2,7 +2,9 @@
     <UModal
         v-model:open="open"
         :title="t('optimizePdf.title')"
-        :ui="modalUi"
+        :ui="MODAL_UI"
+        :dismissible="!isSaving"
+        :close="!isSaving"
     >
         <template #description>
             <span class="sr-only">
@@ -537,6 +539,7 @@ interface IChoiceGroup {
 const open = defineModel<boolean>('open', {required: true});
 
 const {
+    session,
     fileName,
     hasUnsavedChanges,
     inspection,
@@ -550,6 +553,8 @@ const {
     loadPreview,
     draft,
 } = defineProps<{
+    /** Changes when a new Optimize session starts; hiding and revealing the dialog keeps the session's choices. */
+    session: number;
     fileName: string | null;
     hasUnsavedChanges: boolean;
     inspection: {
@@ -612,9 +617,10 @@ const radioGroupUi = {
     label: 'font-normal',
     description: 'text-xs',
 } as const;
-const modalUi = computed(() => ({
-    content: candidate && inspectSampleOpen.value ? 'sm:max-w-3xl' : 'sm:max-w-xl',
-}));
+// One width for the whole session, clamped to the viewport by the theme's
+// `w-[calc(100vw-2rem)]`, so neither edge moves when a candidate arrives or a
+// section opens; the comparison columns share it inside the scrolling body.
+const MODAL_UI = {content: 'sm:max-w-3xl'} as const;
 
 // Custom settings match no card, so none is selected.
 const presetSelection = computed({
@@ -1083,15 +1089,16 @@ function syncCandidateState(next: Extract<IPdfOptimizeCandidateResult, {outcome:
     inspectSampleOpen.value = lossyChanged && previewPageNumbers.value.length > 0;
 }
 
-watch(open, (isOpen) => {
-    if (isOpen) {
+watch(
+    () => session,
+    () => {
         userSelectedPreset.value = false;
         presetResults.value = {};
         applyPreset(recommendedPreset.value ?? 'lossless');
         customOpen.value = false;
         syncCandidateState(candidate);
-    }
-});
+    },
+);
 watch(
     recommendedPreset,
     (recommended) => {

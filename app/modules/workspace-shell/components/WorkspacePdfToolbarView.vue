@@ -58,7 +58,7 @@
         <!-- Every slot is passed unconditionally: a conditional slot makes PdfToolbar
              re-render slotted components on each of its own updates. -->
         <template #scan-cleanup>
-            <span class="scan-cleanup-trigger-wrap">
+            <span class="scan-cleanup-trigger-wrap running-trigger-wrap">
                 <ToolbarButton
                     :tooltip="scanCleanupTrigger.label"
                     :active="scanCleanupTrigger.running"
@@ -69,19 +69,27 @@
                 </ToolbarButton>
                 <span
                     v-if="scanCleanupTrigger.running"
-                    class="scan-cleanup-running-dot"
+                    class="scan-cleanup-running-dot running-dot"
                     aria-hidden="true"
                 />
             </span>
         </template>
         <template #ocr>
-            <ToolbarButton
-                :icon="getReaderCommandToolbarIcon('ocr')"
-                :active="ocrPopupOpen"
-                :tooltip="t('ocr.button')"
-                :disabled="snapshot.ocrTriggerDisabled"
-                @click="emit('update:ocrPopupOpen', true)"
-            />
+            <!-- A hidden run stays reachable: the trigger reopens its dialog at the live progress. -->
+            <span class="running-trigger-wrap">
+                <ToolbarButton
+                    :icon="getReaderCommandToolbarIcon('ocr')"
+                    :active="ocrPopupOpen"
+                    :tooltip="t('ocr.button')"
+                    :disabled="snapshot.ocrTriggerDisabled"
+                    @click="emit('update:ocrPopupOpen', true)"
+                />
+                <span
+                    v-if="ocr?.isActive.value"
+                    class="ocr-running-dot running-dot"
+                    aria-hidden="true"
+                />
+            </span>
         </template>
         <template #zoom-dropdown>
             <PdfZoomDropdown
@@ -295,12 +303,12 @@ const {currentPage, navigationPage, handleGoToPage} = useWorkspaceToolbarPageMod
 </script>
 
 <style scoped>
-.scan-cleanup-trigger-wrap {
+.running-trigger-wrap {
     position: relative;
     display: inline-flex;
 }
 
-.scan-cleanup-running-dot {
+.running-dot {
     position: absolute;
     inset-inline-end: var(--app-space-xs);
     inset-block-end: var(--app-space-xs);
@@ -309,17 +317,17 @@ const {currentPage, navigationPage, handleGoToPage} = useWorkspaceToolbarPageMod
     border: 1px solid var(--ui-bg);
     border-radius: var(--app-radius-full);
     background: var(--ui-primary);
-    animation: scan-cleanup-pulse 1.4s ease-in-out infinite;
+    animation: running-dot-pulse 1.4s ease-in-out infinite;
     pointer-events: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .scan-cleanup-running-dot {
+    .running-dot {
         animation: none;
     }
 }
 
-@keyframes scan-cleanup-pulse {
+@keyframes running-dot-pulse {
     50% {
         opacity: 0.45;
         transform: scale(0.8);

@@ -531,7 +531,11 @@ export function createMainJobRegistry<
                 }
             },
             markCommitStarted: (progress) => {
-                if (record.terminalAtMs === null && record.snapshot.operationKind === 'critical-write') {
+                if (
+                    record.terminalAtMs === null &&
+                    record.snapshot.status !== 'canceling' &&
+                    record.snapshot.operationKind === 'critical-write'
+                ) {
                     operation.markCommitStarted();
                     update(record, {
                         status: 'committing',

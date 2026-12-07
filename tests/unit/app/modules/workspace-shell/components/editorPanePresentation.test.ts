@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
 import {afterEach, describe, expect, it, vi} from 'vitest';
-import {createApp, defineComponent, h, nextTick} from 'vue';
+import {createApp, defineComponent, h, inject, nextTick, ref} from 'vue';
 import type {App} from 'vue';
 import {requirePaneId, type IEditorPaneState} from '@contracts/editorPanes';
 import {requireDocumentRef} from '@contracts/documentRef';
@@ -9,10 +9,18 @@ import {requireTabId} from '@contracts/windowTabs';
 import type {ITab} from '@app/types/tabs';
 import type {ITabLifecycleState} from '@app/modules/workspace-shell/tabs/tabSessionStoreTypes';
 import {createWorkspaceDocumentController} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
+import {provideDocumentContextRegistry, type TDocumentContext} from '@app/modules/workspace-shell/documentContext';
+import {documentViewActivatePaneKey, type IDocumentActivity} from '@app/modules/workspace-shell/documentActivity';
+import type {TTabView} from '@app/types/tabs';
+import {cast} from '@tests/helpers/cast';
 
 // What the pane owns is which tabs it presents. Its children render an
 // identifiable placeholder, so the assertions read the pane's markup instead
 // of a document workspace or a tab strip.
+const workspaceStubHooks = vi.hoisted(() => ({
+    activatePaneByTabId: new Map<string, (() => void) | null>(),
+}));
+
 vi.mock('@app/modules/workspace-shell/components/DocumentWorkspaceTab.vue', () => ({
     default: defineComponent({
         name: 'DocumentWorkspaceTabStub',
@@ -23,6 +31,7 @@ vi.mock('@app/modules/workspace-shell/components/DocumentWorkspaceTab.vue', () =
             },
         },
         setup(props) {
+            workspaceStubHooks.activatePaneByTabId.set(props.tabId, inject(documentViewActivatePaneKey, null));
             return () =>
                 h('div', {
                     class: 'workspace-host-stub',
@@ -40,13 +49,21 @@ vi.mock('@app/modules/workspace-shell/components/layout/TabBar.vue', () => ({
                 type: String,
                 default: 'single',
             },
+            tabs: {
+                type: Array as () => TTabView[],
+                default: () => [],
+            },
         },
         setup(props) {
             return () =>
-                h('div', {
-                    class: 'tab-bar-stub',
-                    'data-pane-presentation': props.panePresentation,
-                });
+                h(
+                    'div',
+                    {
+                        class: 'tab-bar-stub',
+                        'data-pane-presentation': props.panePresentation,
+                    },
+                    props.tabs.map((tab) => h('span', {'data-stub-tab-id': tab.id, 'data-busy': String(tab.isBusy)})),
+                );
         },
     }),
 }));
@@ -80,6 +97,8 @@ async function mountEditorPane({
     tabLifecycleById = {},
     zenActiveTabId = null,
     zenMode = false,
+    sharedDocumentTabIds = [],
+    activityByTabId = {},
 }: {
     activePaneId?: string | null;
     activeTabId: string | null;
@@ -89,6 +108,9 @@ async function mountEditorPane({
     tabLifecycleById?: Record<string, ITabLifecycleState>;
     zenActiveTabId?: string | null;
     zenMode?: boolean;
+    /** Tabs that are linked views of one document. */
+    sharedDocumentTabIds?: string[];
+    activityByTabId?: Record<string, IDocumentActivity[]>;
 }) {
     const {default: EditorPaneView} = await import('@app/modules/workspace-shell/components/EditorPaneView.vue');
     const pane: IEditorPaneState = {
@@ -96,23 +118,43 @@ async function mountEditorPane({
         tabIds: tabIds.map((tabId) => requireTabId(tabId)),
         activeTabId: activeTabId === null ? null : requireTabId(activeTabId),
     };
+    const sharedController = sharedDocumentTabIds.length
+        ? createWorkspaceDocumentController({
+              tabId: sharedDocumentTabIds[0]!,
+              assignment: {
+                  fileName: 'shared.pdf',
+                  originalPath: requireDocumentRef('/documents/shared.pdf'),
+                  isDirty: false,
+                  isDjvu: false,
+              },
+          })
+        : null;
+    sharedDocumentTabIds.slice(1).forEach((tabId) => sharedController!.addView(tabId));
     const documentSessionsByTabId = Object.fromEntries(
         tabIds.map((tabId) => [
             tabId,
-            createWorkspaceDocumentController({
-                tabId,
-                assignment: {
-                    fileName: `${tabId}.pdf`,
-                    originalPath: requireDocumentRef(`/documents/${tabId}.pdf`),
-                    isDirty: false,
-                    isDjvu: false,
-                },
-            }),
+            sharedDocumentTabIds.includes(tabId)
+                ? sharedController!
+                : createWorkspaceDocumentController({
+                      tabId,
+                      assignment: {
+                          fileName: `${tabId}.pdf`,
+                          originalPath: requireDocumentRef(`/documents/${tabId}.pdf`),
+                          isDirty: false,
+                          isDjvu: false,
+                      },
+                  }),
         ]),
     );
+    const onActivatePane = vi.fn();
     const app = createApp(
         defineComponent({
             setup() {
+                // The pane's host registers each document's context; a tab reads its jobs there.
+                const registry = provideDocumentContextRegistry();
+                for (const [tabId, activity] of Object.entries(activityByTabId)) {
+                    registry.set(documentSessionsByTabId[tabId]!, cast<TDocumentContext>({documentActivity: ref(activity)}));
+                }
                 return () =>
                     h(EditorPaneView, {
                         pane,
@@ -128,6 +170,7 @@ async function mountEditorPane({
                         zenMode,
                         zenActiveTabId,
                         isWorkspaceLayoutResizing: false,
+                        onActivatePane,
                     });
             },
         }),
@@ -137,7 +180,7 @@ async function mountEditorPane({
     app.mount(host);
     mountedApp = app;
     mountedHost = host;
-    return {host};
+    return {host, onActivatePane};
 }
 
 function readHost(root: HTMLElement, tabId: string) {
@@ -161,6 +204,37 @@ describe('editor pane presentation', () => {
         expect(readHost(host, 'tab-old').style.display).toBe('none');
         expect(readHost(host, 'tab-idle').style.display).toBe('none');
     });
+
+    it('provides a pane activation hook to descendants so keyboard Details in an inactive split pane activates its pane', async () => {
+        workspaceStubHooks.activatePaneByTabId.clear();
+        const {onActivatePane} = await mountEditorPane({
+            activePaneId: 'pane-2',
+            activeTabId: 'tab-inactive',
+            paneCount: 2,
+            tabIds: ['tab-inactive'],
+        });
+
+        const activatePane = workspaceStubHooks.activatePaneByTabId.get('tab-inactive');
+        expect(activatePane).toBeTypeOf('function');
+        activatePane!();
+        expect(onActivatePane).toHaveBeenCalledExactlyOnceWith('pane-1');
+    });
+});
+
+describe('the tab busy mark', () => {
+    it('marks every tab of a document that runs a job, linked views included, and no other tab', async () => {
+        const job: IDocumentActivity = {id: 'page-op', kind: 'page-op', label: 'Rotating', surface: 'chip'};
+        const {host} = await mountEditorPane({
+            activeTabId: 'tab-a',
+            tabIds: ['tab-a', 'tab-b', 'tab-other'],
+            sharedDocumentTabIds: ['tab-a', 'tab-b'],
+            activityByTabId: {'tab-a': [job]},
+        });
+        const busy = Object.fromEntries(
+            [...host.querySelectorAll<HTMLElement>('[data-stub-tab-id]')].map((tab) => [tab.dataset.stubTabId, tab.dataset.busy]),
+        );
+        expect(busy).toEqual({'tab-a': 'true', 'tab-b': 'true', 'tab-other': 'false'});
+    });
 });
 
 describe('#1608 desktop window transfer target feedback', () => {
@@ -178,7 +252,7 @@ describe('#1608 desktop window transfer target feedback', () => {
         const app = createApp({
             render: () =>
                 h(TabBar, {
-                    tabs: [{id: 'tab-1', fileName: 'a.pdf', originalPath: null, isDirty: false, isDjvu: false}],
+                    tabs: [{id: 'tab-1', fileName: 'a.pdf', originalPath: null, isDirty: false, isDjvu: false, isBusy: false}],
                     activeTabId: 'tab-1',
                 }),
         });

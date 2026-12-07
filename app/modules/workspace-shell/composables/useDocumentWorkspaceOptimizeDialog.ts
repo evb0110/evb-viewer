@@ -145,8 +145,10 @@ export const useDocumentWorkspaceOptimizeDialog = (saveService: TOptimizeSaveSer
     const isOptimizeDialogSaving = ref(false);
     const optimizeNotice = shallowRef<IPdfOptimizeDialogNotice | null>(null);
     const isOptimizeDialogRunning = computed(() => optimizeRequestId.value !== null);
-    // Each opening is a generation; work an earlier one started lands nowhere.
-    let dialogGeneration = 0;
+    // Each session is a generation; work an earlier one started lands nowhere.
+    // Hiding the dialog keeps the session, so a reveal shows the same run and
+    // the dialog keeps its own form state.
+    const optimizeSession = ref(0);
     const optimizeDraft = shallowRef<IPdfOptimizeDraft | null>(null);
     let inspectedDraftSource: TDraftSource | null = null;
     let draftIntent = 0;
@@ -213,7 +215,10 @@ export const useDocumentWorkspaceOptimizeDialog = (saveService: TOptimizeSaveSer
 
     function canPublishDraft(work: IDraftWork, intent: TDraftIntent) {
         return (
-            dialogGeneration === work.generation && draftIntent === intent.id && !work.controller.signal.aborted && draftSourceCurrent(work)
+            optimizeSession.value === work.generation &&
+            draftIntent === intent.id &&
+            !work.controller.signal.aborted &&
+            draftSourceCurrent(work)
         );
     }
 
@@ -288,7 +293,7 @@ export const useDocumentWorkspaceOptimizeDialog = (saveService: TOptimizeSaveSer
             const controller = new AbortController();
             const {signal} = controller;
             draftWork = {
-                generation: dialogGeneration,
+                generation: optimizeSession.value,
                 source,
                 pageNumber,
                 editGeneration: saveService.optimizeCandidateEditGeneration.value,
@@ -304,7 +309,9 @@ export const useDocumentWorkspaceOptimizeDialog = (saveService: TOptimizeSaveSer
             };
         }
         draftWork.pending = {id: ++draftIntent, options};
-        optimizeDraft.value = {pageNumber, status: 'loading', frame: null};
+        // The last frame of this page stays under the loading indicator until the new quality replaces it.
+        const shown = optimizeDraft.value;
+        optimizeDraft.value = {pageNumber, status: 'loading', frame: shown?.pageNumber === pageNumber ? shown.frame : null};
         if (optimizeNotice.value?.kind === 'documentChanged') {
             optimizeNotice.value = null;
         }
@@ -333,7 +340,7 @@ export const useDocumentWorkspaceOptimizeDialog = (saveService: TOptimizeSaveSer
         const source = saveService.optimizeDraftSource.value;
         try {
             const data = await saveService.inspectPdfForOptimization();
-            if (generation !== dialogGeneration) {
+            if (generation !== optimizeSession.value) {
                 return;
             }
             inspectedDraftSource = data && source === saveService.optimizeDraftSource.value ? source : null;
@@ -349,7 +356,7 @@ export const useDocumentWorkspaceOptimizeDialog = (saveService: TOptimizeSaveSer
                       ineligibleReason: null,
                   };
         } catch (error) {
-            if (generation !== dialogGeneration) {
+            if (generation !== optimizeSession.value) {
                 return;
             }
             const ineligibleReason = readPdfOptimizeIneligibleReason(error);
@@ -365,7 +372,7 @@ export const useDocumentWorkspaceOptimizeDialog = (saveService: TOptimizeSaveSer
     }
 
     function resetDialogState() {
-        dialogGeneration += 1;
+        optimizeSession.value += 1;
         inspectedDraftSource = null;
         clearDraft();
         // A run the closed dialog started ends there; its late result lands nowhere.
@@ -380,10 +387,26 @@ export const useDocumentWorkspaceOptimizeDialog = (saveService: TOptimizeSaveSer
         optimizeInspection.value = IDLE_INSPECTION;
     }
 
-    function openOptimizePdfForInteractionDialog() {
+    /**
+     * A run, its candidate or its outcome outlives a hidden dialog; reopening
+     * shows it. Nothing else holds state across a close.
+     */
+    function hasLiveSession() {
+        return optimizeRequestId.value !== null || optimizeCandidate.value !== null || optimizeNotice.value !== null;
+    }
+
+    /**
+     * The one way to show the dialog. A live session is revealed as it is; only
+     * an idle one starts over with a fresh inspection.
+     */
+    function openOptimizeDialog() {
+        if (optimizeDialogOpen.value || hasLiveSession()) {
+            optimizeDialogOpen.value = true;
+            return true;
+        }
         resetDialogState();
         optimizeDialogOpen.value = true;
-        void loadInspection(dialogGeneration);
+        void loadInspection(optimizeSession.value);
         return true;
     }
 
@@ -392,15 +415,19 @@ export const useDocumentWorkspaceOptimizeDialog = (saveService: TOptimizeSaveSer
             return;
         }
         if (value) {
-            openOptimizePdfForInteractionDialog();
+            openOptimizeDialog();
             return;
         }
         // The copy is being written; desktop's own Save dialog is still open.
+        // The dialog offers no way to close meanwhile.
         if (isOptimizeDialogSaving.value) {
             return;
         }
-        resetDialogState();
         optimizeDialogOpen.value = false;
+        // A hidden run keeps going in the pane's activity row; only its Cancel ends it.
+        if (!isOptimizeDialogRunning.value) {
+            resetDialogState();
+        }
     }
 
     /** Why a run made no candidate, and what to try instead. */
@@ -453,7 +480,7 @@ export const useDocumentWorkspaceOptimizeDialog = (saveService: TOptimizeSaveSer
         }
         clearDraft();
         dropCandidate();
-        const generation = dialogGeneration;
+        const generation = optimizeSession.value;
         const requestId = createRequestId('pdf-optimize');
         optimizeRequestId.value = requestId;
         isOptimizeDialogCancelling.value = false;
@@ -468,7 +495,7 @@ export const useDocumentWorkspaceOptimizeDialog = (saveService: TOptimizeSaveSer
         };
         try {
             const outcome = await saveService.prepareOptimizedPdfCandidate(options, requestId);
-            if (generation !== dialogGeneration) {
+            if (generation !== optimizeSession.value) {
                 if (outcome.status === 'ready') {
                     saveService.discardOptimizedPdfCandidate(outcome.session.candidate.candidateId);
                 }
@@ -497,7 +524,7 @@ export const useDocumentWorkspaceOptimizeDialog = (saveService: TOptimizeSaveSer
                     break;
             }
         } catch (error) {
-            if (generation !== dialogGeneration) {
+            if (generation !== optimizeSession.value) {
                 return;
             }
             const ineligibleReason = readPdfOptimizeIneligibleReason(error);
@@ -575,14 +602,14 @@ export const useDocumentWorkspaceOptimizeDialog = (saveService: TOptimizeSaveSer
         if (!session || isOptimizeDialogSaving.value) {
             return;
         }
-        const generation = dialogGeneration;
+        const generation = optimizeSession.value;
         optimizeNotice.value = null;
         isOptimizeDialogSaving.value = true;
         const saving = saveService.saveOptimizedPdfCandidate(session);
         void (async () => {
             try {
                 const outcome = await saving;
-                if (generation !== dialogGeneration) {
+                if (generation !== optimizeSession.value) {
                     return;
                 }
                 switch (outcome.outcome) {
@@ -608,7 +635,7 @@ export const useDocumentWorkspaceOptimizeDialog = (saveService: TOptimizeSaveSer
                 }
             } catch (error) {
                 BrowserLogger.warn('workspace', 'Saving the optimized PDF copy failed', {error});
-                if (generation === dialogGeneration) {
+                if (generation === optimizeSession.value) {
                     optimizeNotice.value = {
                         kind: 'failed',
                         title: t('optimizePdf.notice.failedTitle'),
@@ -664,7 +691,7 @@ export const useDocumentWorkspaceOptimizeDialog = (saveService: TOptimizeSaveSer
         isOptimizeDialogRunning,
         isOptimizeDialogSaving,
         loadOptimizePreview,
-        openOptimizePdfForInteractionDialog,
+        openOptimizeDialog,
         optimizeCandidate,
         optimizeDialogOpen,
         optimizeDraft,
@@ -672,5 +699,6 @@ export const useDocumentWorkspaceOptimizeDialog = (saveService: TOptimizeSaveSer
         optimizeNotice,
         optimizeProgress,
         optimizeReadySizes,
+        optimizeSession,
     };
 };

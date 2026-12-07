@@ -32,10 +32,24 @@ const passthrough = defineComponent({
 });
 
 const ModalStub = defineComponent({
+    props: {
+        ui: {type: Object as PropType<{content?: string}>, default: () => ({})},
+        dismissible: {type: Boolean, default: true},
+        close: {type: Boolean, default: true},
+    },
     setup:
-        (_props, {slots}) =>
+        (props, {slots}) =>
         () =>
-            h('section', [slots.description?.(), slots.body?.(), h('footer', slots.footer?.())]),
+            h(
+                'section',
+                {
+                    'data-testid': 'modal',
+                    'data-content-class': props.ui.content ?? '',
+                    'data-dismissible': String(props.dismissible),
+                    'data-close': String(props.close),
+                },
+                [slots.description?.(), slots.body?.(), h('footer', slots.footer?.())],
+            ),
 });
 
 const ButtonStub = defineComponent({
@@ -220,6 +234,7 @@ const READY_CANDIDATE: Extract<IPdfOptimizeCandidateResult, {outcome: 'ready'}> 
 };
 
 type TDialogProps = Partial<{
+    session: number;
     hasUnsavedChanges: boolean;
     draft: IPdfOptimizeDraft | null;
     inspection: {
@@ -263,6 +278,7 @@ function mountDialog(initial: TDialogProps = {}) {
                     'onUpdate:open': (value: boolean) => {
                         open.value = value;
                     },
+                    session: props.value.session ?? 1,
                     fileName: 'scan.pdf',
                     hasUnsavedChanges: props.value.hasUnsavedChanges ?? false,
                     inspection: props.value.inspection ?? {status: 'ready', data: INSPECTION, ineligibleReason: null},
@@ -432,6 +448,68 @@ describe('PdfOptimizeDialog', () => {
         expect(events.adjust).toBe(1);
     });
 
+    it('keeps one modal width across settings, a ready candidate, its sample and Adjust', async () => {
+        const {host, props} = await openDialog();
+        const width = () => byTestId(host, 'modal')!.dataset.contentClass;
+        const settingsWidth = width();
+        expect(settingsWidth).toBe('sm:max-w-3xl');
+
+        byTestId(host, 'optimize-pdf-custom-toggle')!.click();
+        await nextTick();
+        expect(width()).toBe(settingsWidth);
+
+        props.value = {...props.value, candidate: READY_CANDIDATE};
+        await nextTick();
+        // A lossy candidate opens its sample comparison.
+        expect(byTestId(host, 'optimize-pdf-preview')).not.toBeNull();
+        expect(width()).toBe(settingsWidth);
+
+        byTestId(host, 'optimize-pdf-inspect-toggle')!.click();
+        await nextTick();
+        expect(byTestId(host, 'optimize-pdf-preview')).toBeNull();
+        expect(width()).toBe(settingsWidth);
+
+        props.value = {...props.value, candidate: null};
+        await nextTick();
+        expect(width()).toBe(settingsWidth);
+    });
+
+    it('cannot be dismissed and shows no close button while the copy is being written', async () => {
+        const {host, props} = await openDialog({candidate: READY_CANDIDATE});
+        const modal = () => byTestId(host, 'modal')!;
+        expect(modal().dataset.dismissible).toBe('true');
+        expect(modal().dataset.close).toBe('true');
+
+        props.value = {...props.value, isSaving: true};
+        await nextTick();
+        expect(modal().dataset.dismissible).toBe('false');
+        expect(modal().dataset.close).toBe('false');
+
+        props.value = {...props.value, isSaving: false};
+        await nextTick();
+        expect(modal().dataset.dismissible).toBe('true');
+        expect(modal().dataset.close).toBe('true');
+    });
+
+    it('keeps its choices when hidden and revealed, and starts over only for a new session', async () => {
+        const {host, open, props} = await openDialog();
+        presetButton(host, 'smallScanned').click();
+        byTestId(host, 'optimize-pdf-custom-toggle')!.click();
+        await nextTick();
+
+        open.value = false;
+        await nextTick();
+        open.value = true;
+        await nextTick();
+        expect(presetButton(host, 'smallScanned').getAttribute('aria-checked')).toBe('true');
+        expect(byTestId(host, 'optimize-pdf-custom-settings')).not.toBeNull();
+
+        props.value = {...props.value, session: 2};
+        await nextTick();
+        expect(presetButton(host, 'smallScanned').getAttribute('aria-checked')).toBe('false');
+        expect(byTestId(host, 'optimize-pdf-custom-settings')).toBeNull();
+    });
+
     it('does not emit a second save while one is in flight', async () => {
         const {host, events} = await openDialog({
             candidate: READY_CANDIDATE,
@@ -487,6 +565,55 @@ it('labels a one-page JPEG draft, retires its URLs immediately, and keeps Save C
     expect(byTestId(host, 'optimize-pdf-draft')).toBeNull();
     expect(byTestId(host, 'optimize-pdf-save-copy')).not.toBeNull();
     expect(revoke.mock.calls.flat()).toEqual(makeUrl.mock.results.map(({value}) => value));
+    makeUrl.mockRestore();
+    revoke.mockRestore();
+});
+
+it('keeps one comparison stage and the same-page draft under a loading indicator while the quality changes', async () => {
+    const makeUrl = vi.spyOn(URL, 'createObjectURL');
+    const revoke = vi.spyOn(URL, 'revokeObjectURL');
+    const {host, props} = await openDialog();
+    presetButton(host, 'highQuality').click();
+    await nextTick();
+    byTestId(host, 'optimize-pdf-custom-toggle')!.click();
+    await nextTick();
+
+    props.value.draft = {pageNumber: 3, status: 'loading', frame: null};
+    await nextTick();
+    const stage = byTestId(host, 'optimize-pdf-preview-stage')!;
+    expect(byTestId(stage, 'optimize-pdf-preview-loading')).not.toBeNull();
+    expect(byTestId(stage, 'optimize-pdf-preview-after')).toBeNull();
+
+    const sample = {pageNumber: 3, width: 200, height: 300, dpi: 96, png: new Uint8Array([1])};
+    const frame = {sample, jpeg: new Uint8Array([2])};
+    props.value.draft = {pageNumber: 3, status: 'ready', frame};
+    await nextTick();
+    expect(byTestId(host, 'optimize-pdf-preview-stage')).toBe(stage);
+    expect(byTestId(stage, 'optimize-pdf-preview-loading')).toBeNull();
+    const shownAfter = byTestId<HTMLImageElement>(stage, 'optimize-pdf-preview-after')!.src;
+    const urlCount = makeUrl.mock.calls.length;
+
+    // Another quality for the same page: the last frame stays under the indicator.
+    props.value.draft = {pageNumber: 3, status: 'loading', frame};
+    await nextTick();
+    expect(byTestId(host, 'optimize-pdf-preview-stage')).toBe(stage);
+    expect(byTestId(stage, 'optimize-pdf-preview-loading')).not.toBeNull();
+    expect(byTestId<HTMLImageElement>(stage, 'optimize-pdf-preview-after')!.src).toBe(shownAfter);
+    expect(makeUrl.mock.calls.length).toBe(urlCount);
+    expect(revoke).not.toHaveBeenCalled();
+
+    // Another page: the stage empties, keeping its place.
+    props.value.draft = {pageNumber: 4, status: 'loading', frame: null};
+    await nextTick();
+    expect(byTestId(host, 'optimize-pdf-preview-stage')).toBe(stage);
+    expect(byTestId(stage, 'optimize-pdf-preview-after')).toBeNull();
+    expect(byTestId(stage, 'optimize-pdf-preview-loading')).not.toBeNull();
+    expect(revoke).toHaveBeenCalledTimes(2);
+
+    props.value.draft = {pageNumber: 4, status: 'unavailable', frame: null};
+    await nextTick();
+    expect(byTestId(host, 'optimize-pdf-preview-stage')).toBe(stage);
+    expect(byTestId(stage, 'optimize-pdf-preview-unavailable')).not.toBeNull();
     makeUrl.mockRestore();
     revoke.mockRestore();
 });

@@ -303,7 +303,7 @@
                     <ToolbarButton
                         v-if="isCommandInline('export-docx')"
                         :icon="isExportingDocx ? 'ph:stop' : getReaderCommandToolbarIcon('export-docx')"
-                        :tooltip="isExportingDocx ? t('ocr.cancel') : t('toolbar.exportDocx')"
+                        :tooltip="isExportingDocx ? t('toolbar.cancelDocxExport') : t('toolbar.exportDocx')"
                         :shortcut="shortcutLabels.exportDocx"
                         :disabled="isExportDocxCommandDisabled"
                         @click="handleToolbarCommand('export-docx')"

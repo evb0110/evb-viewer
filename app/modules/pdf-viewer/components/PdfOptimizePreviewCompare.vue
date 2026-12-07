@@ -76,105 +76,82 @@
         </p>
 
         <div
-            v-if="status === 'loading'"
-            class="optimize-preview-state min-h-48"
-            data-testid="optimize-pdf-preview-loading"
+            v-if="layout === 'beforeAfter'"
+            class="optimize-preview-segment self-start"
+            role="group"
+            :aria-label="t('optimizePdf.preview.beforeAfter')"
         >
-            <UIcon
-                name="i-ph-circle-notch"
-                class="optimize-preview-spinner animate-spin motion-reduce:animate-none"
-                aria-hidden="true"
-            />
-            <span>{{ t('optimizePdf.preview.loading') }}</span>
-        </div>
-
-        <div
-            v-else-if="status === 'unavailable' || !images"
-            class="optimize-preview-state min-h-48"
-            data-testid="optimize-pdf-preview-unavailable"
-        >
-            <UIcon
-                name="i-ph-image"
-                class="optimize-preview-spinner"
-                aria-hidden="true"
-            />
-            <span>{{ t('optimizePdf.preview.unavailable') }}</span>
-        </div>
-
-        <div
-            v-else-if="layout === 'sideBySide'"
-            class="optimize-preview-pair"
-        >
-            <figure class="optimize-preview-figure">
-                <figcaption class="optimize-preview-caption">{{ t('optimizePdf.preview.before') }}</figcaption>
-                <div
-                    class="optimize-preview-stage"
-                    :class="{'optimize-preview-stage-actual': zoom === 'actual'}"
-                >
-                    <img
-                        :src="images.before"
-                        :width="images.width"
-                        :height="images.height"
-                        :alt="t('optimizePdf.preview.beforeAlt', {page: images.pageNumber})"
-                        :class="['optimize-preview-image', {'optimize-preview-image-actual': zoom === 'actual'}]"
-                        data-testid="optimize-pdf-preview-before"
-                    />
-                </div>
-            </figure>
-            <figure class="optimize-preview-figure">
-                <figcaption class="optimize-preview-caption">{{ t('optimizePdf.preview.after') }}</figcaption>
-                <div
-                    class="optimize-preview-stage"
-                    :class="{'optimize-preview-stage-actual': zoom === 'actual'}"
-                >
-                    <img
-                        :src="images.after"
-                        :width="images.width"
-                        :height="images.height"
-                        :alt="t('optimizePdf.preview.afterAlt', {page: images.pageNumber})"
-                        :class="['optimize-preview-image', {'optimize-preview-image-actual': zoom === 'actual'}]"
-                        data-testid="optimize-pdf-preview-after"
-                    />
-                </div>
-            </figure>
-        </div>
-
-        <div
-            v-else
-            class="optimize-preview-figure"
-        >
-            <div
-                class="optimize-preview-segment"
-                role="group"
-                :aria-label="t('optimizePdf.preview.beforeAfter')"
+            <UButton
+                v-for="option in sideOptions"
+                :key="option.value"
+                size="xs"
+                :color="side === option.value ? 'primary' : 'neutral'"
+                :variant="side === option.value ? 'soft' : 'ghost'"
+                :aria-pressed="side === option.value"
+                :data-testid="`optimize-pdf-preview-side-${option.value}`"
+                @click="side = option.value"
             >
-                <UButton
-                    v-for="option in sideOptions"
-                    :key="option.value"
-                    size="xs"
-                    :color="side === option.value ? 'primary' : 'neutral'"
-                    :variant="side === option.value ? 'soft' : 'ghost'"
-                    :aria-pressed="side === option.value"
-                    :data-testid="`optimize-pdf-preview-side-${option.value}`"
-                    @click="side = option.value"
+                {{ option.label }}
+            </UButton>
+        </div>
+
+        <!-- One stage of one size for loading, unavailable, fit and actual size; only its contents change. -->
+        <div
+            class="optimize-preview-stage"
+            :aria-busy="status === 'loading'"
+            data-testid="optimize-pdf-preview-stage"
+        >
+            <figure
+                v-for="pane in stagePanes"
+                :key="pane"
+                class="optimize-preview-figure"
+            >
+                <figcaption
+                    v-if="layout === 'sideBySide'"
+                    class="optimize-preview-caption"
                 >
-                    {{ option.label }}
-                </UButton>
+                    {{ pane === 'before' ? t('optimizePdf.preview.before') : t('optimizePdf.preview.after') }}
+                </figcaption>
+                <div :class="['optimize-preview-viewport', {'optimize-preview-viewport-actual': zoom === 'actual'}]">
+                    <img
+                        v-if="images"
+                        :src="pane === 'before' ? images.before : images.after"
+                        :width="images.width"
+                        :height="images.height"
+                        :alt="
+                            t(pane === 'before' ? 'optimizePdf.preview.beforeAlt' : 'optimizePdf.preview.afterAlt', {
+                                page: images.pageNumber,
+                            })
+                        "
+                        :class="['optimize-preview-image', {'optimize-preview-image-actual': zoom === 'actual'}]"
+                        :data-testid="`optimize-pdf-preview-${pane}`"
+                    />
+                </div>
+            </figure>
+
+            <div
+                v-if="status === 'loading'"
+                :class="['optimize-preview-state', {'optimize-preview-state-over-image': images}]"
+                data-testid="optimize-pdf-preview-loading"
+            >
+                <UIcon
+                    name="i-ph-circle-notch"
+                    class="optimize-preview-spinner animate-spin motion-reduce:animate-none"
+                    aria-hidden="true"
+                />
+                <span>{{ t('optimizePdf.preview.loading') }}</span>
             </div>
             <div
-                class="optimize-preview-stage"
-                :class="{'optimize-preview-stage-actual': zoom === 'actual'}"
+                v-else-if="!images"
+                class="optimize-preview-state"
+                data-testid="optimize-pdf-preview-unavailable"
             >
-                <img
-                    :src="side === 'before' ? images.before : images.after"
-                    :width="images.width"
-                    :height="images.height"
-                    :alt="
-                        t(side === 'before' ? 'optimizePdf.preview.beforeAlt' : 'optimizePdf.preview.afterAlt', {page: images.pageNumber})
-                    "
-                    :class="['optimize-preview-image', {'optimize-preview-image-actual': zoom === 'actual'}]"
-                    :data-testid="`optimize-pdf-preview-${side}`"
+                <UIcon
+                    name="i-ph-image"
+                    class="optimize-preview-spinner"
+                    aria-hidden="true"
                 />
+                <span>{{ t('optimizePdf.preview.unavailable') }}</span>
             </div>
         </div>
     </div>
@@ -218,6 +195,9 @@ const zoom = ref<TZoom>('fit');
 const side = ref<TSide>('after');
 const status = ref<'loading' | 'ready' | 'unavailable'>('loading');
 const images = shallowRef<IPreviewImages | null>(null);
+// The draft frame the images show, so a loading draft that carries it on keeps them.
+let shownDraftFrame: IPdfOptimizeDraft['frame'] = null;
+const stagePanes = computed<readonly TSide[]>(() => (layout.value === 'sideBySide' ? ['before', 'after'] : [side.value]));
 // Each request is a generation; a page picked meanwhile wins.
 let loadGeneration = 0;
 
@@ -282,6 +262,7 @@ const sideOptions = computed(
 function releaseImages() {
     const current = images.value;
     images.value = null;
+    shownDraftFrame = null;
     if (current) {
         URL.revokeObjectURL(current.before);
         URL.revokeObjectURL(current.after);
@@ -301,7 +282,6 @@ function showImages(
         before: URL.createObjectURL(new Blob([before.slice()], {type: 'image/png'})),
         after: URL.createObjectURL(new Blob([after.slice()], {type: afterType})),
     };
-    status.value = 'ready';
 }
 
 async function loadPage(page: number) {
@@ -319,6 +299,7 @@ async function loadPage(page: number) {
             return;
         }
         showImages(pair, pair.originalPng, pair.optimizedPng, 'image/png');
+        status.value = 'ready';
     } catch (error) {
         if (generation !== loadGeneration) {
             return;
@@ -340,16 +321,23 @@ function selectPage(value: number | undefined) {
 if (load) {
     watch(pageNumber, (page) => void loadPage(page), {immediate: true});
 }
+// A loading draft that still carries the shown frame keeps it under the
+// loading indicator; one without a frame (another page, or none) clears the
+// stage, which keeps its size.
 watch(
     () => draft,
     (current) => {
-        if (current) {
+        if (!current) {
+            return;
+        }
+        status.value = current.status;
+        if (!current.frame) {
             releaseImages();
-            status.value = current.status;
-            if (current.frame) {
-                const {sample, jpeg} = current.frame;
-                showImages(sample, sample.png, jpeg, 'image/jpeg');
-            }
+        } else if (current.frame !== shownDraftFrame) {
+            releaseImages();
+            const {sample, jpeg} = current.frame;
+            showImages(sample, sample.png, jpeg, 'image/jpeg');
+            shownDraftFrame = current.frame;
         }
     },
     {immediate: true, flush: 'sync'},
@@ -389,14 +377,19 @@ onBeforeUnmount(() => {
 }
 
 .optimize-preview-state {
+    position: absolute;
+    inset: 0;
     display: flex;
     align-items: center;
     justify-content: center;
     gap: var(--app-space-md);
-    border: 1px dashed var(--ui-border);
-    border-radius: var(--app-radius-md);
     font-size: var(--app-text-size-body-sm);
     color: var(--ui-text-muted);
+}
+
+.optimize-preview-state-over-image {
+    background: color-mix(in srgb, var(--ui-bg) 60%, transparent);
+    color: var(--ui-text);
 }
 
 .optimize-preview-spinner {
@@ -404,10 +397,18 @@ onBeforeUnmount(() => {
     height: var(--app-icon-size-sm);
 }
 
-.optimize-preview-pair {
+/* The stage's size depends only on the dialog's width and the window's height. */
+.optimize-preview-stage {
+    position: relative;
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-auto-columns: minmax(0, 1fr);
+    grid-auto-flow: column;
     gap: var(--app-space-lg);
+    block-size: clamp(12rem, 45vh, 28rem);
+    padding: var(--app-space-sm);
+    border: 1px solid var(--ui-border);
+    border-radius: var(--app-radius-md);
+    background: var(--ui-bg-muted);
 }
 
 .optimize-preview-figure {
@@ -415,6 +416,7 @@ onBeforeUnmount(() => {
     flex-direction: column;
     gap: var(--app-space-sm);
     min-width: 0;
+    min-height: 0;
     margin: 0;
 }
 
@@ -424,28 +426,31 @@ onBeforeUnmount(() => {
     color: var(--ui-text-muted);
 }
 
-.optimize-preview-stage {
+.optimize-preview-viewport {
     display: flex;
+    flex: 1;
+    align-items: center;
     justify-content: center;
-    max-height: 50vh;
+    min-height: 0;
     overflow: auto;
-    border: 1px solid var(--ui-border);
-    border-radius: var(--app-radius-md);
-    background: var(--ui-bg-muted);
 }
 
-.optimize-preview-stage-actual {
+.optimize-preview-viewport-actual {
+    align-items: flex-start;
     justify-content: flex-start;
 }
 
 .optimize-preview-image {
     display: block;
     max-width: 100%;
+    max-height: 100%;
+    width: auto;
     height: auto;
     object-fit: contain;
 }
 
 .optimize-preview-image-actual {
     max-width: none;
+    max-height: none;
 }
 </style>
