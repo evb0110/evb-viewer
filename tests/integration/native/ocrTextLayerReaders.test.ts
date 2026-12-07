@@ -501,7 +501,7 @@ describe('OCR text layers the page tool writes', () => {
         expect(items).toHaveLength(1);
         expect(items[0]!.str).toBe('Еще вопрос: имели ли Вы, — право обнажать');
         const expectedLineWidthPt = ((1180 - 100) * 72) / 300;
-        const expectedLineHeightPt = ((142 - 100) * 72) / 300;
+        const expectedLineHeightPt = ((132.54 - 100) * 72) / 300;
         expect(Math.abs(items[0]!.width - expectedLineWidthPt)).toBeLessThan(0.2);
         expect(Math.abs(items[0]!.height - expectedLineHeightPt)).toBeLessThan(0.2);
     });

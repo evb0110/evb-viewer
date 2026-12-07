@@ -81,6 +81,7 @@ struct UprightBandCandidate {
     slope: f64,
     core: Vec<bool>,
     min_rel_top: f64,
+    band_rel_bottom: f64,
     max_rel_bottom: f64,
     band_height: f64,
     min_mid_x: f64,
@@ -189,40 +190,69 @@ fn median_f64(values: &mut [f64]) -> Option<f64> {
     })
 }
 
-fn line_trusted_slope(line: &OcrStructuredLine) -> f64 {
-    line.baseline
-        .filter(|baseline| baseline.slope.abs() <= MAX_TRUSTED_BASELINE_SLOPE)
-        .map_or(0.0, |baseline| baseline.slope)
-}
-
-/// Estimates the top edge of `line`'s body words along its baseline slope so
-/// the preceding line can detect words (such as drop caps) intruding into it.
+/// Estimates the top edge of `line`'s body words along its validated baseline
+/// slope so the preceding line can detect words (such as drop caps) intruding
+/// into it.
 fn neighbor_top_edge(line: &OcrStructuredLine) -> Option<LineRowEdge> {
     if line.text_angle.is_some_and(|angle| angle % 360.0 != 0.0) || line.words.is_empty() {
         return None;
     }
-    let slope = line_trusted_slope(line);
-    let origin_x = line.bbox[0];
+    if let Some(candidate) = select_upright_band_candidate(line, None, None) {
+        return Some(LineRowEdge {
+            left: line.bbox[0],
+            right: line.bbox[2],
+            origin_x: line.bbox[0],
+            slope: candidate.slope,
+            rel_y: candidate.min_rel_top,
+        });
+    }
+    // Without a validated shared band, do not extrapolate an unvalidated
+    // baseline slope; keep body words while rejecting oversized and floating
+    // vertical outliers.
     let ref_height = reference_word_height(&line.words);
-    let mut min_rel_top = f64::INFINITY;
-    for word in &line.words {
-        if ref_height
+    let height_ok = |word: &OcrStructuredWord| {
+        !ref_height
             .is_some_and(|h| (word.bbox[3] - word.bbox[1]) > h * MAX_LINE_BAND_WORD_HEIGHT_RATIO)
-        {
+    };
+    let mut alnum_centers: Vec<f64> = line
+        .words
+        .iter()
+        .filter(|word| height_ok(word) && word.text.chars().any(char::is_alphanumeric))
+        .map(|word| (word.bbox[1] + word.bbox[3]) * 0.5)
+        .collect();
+    let med_center = if alnum_centers.is_empty() {
+        let mut centers: Vec<f64> = line
+            .words
+            .iter()
+            .filter(|word| height_ok(word))
+            .map(|word| (word.bbox[1] + word.bbox[3]) * 0.5)
+            .collect();
+        median_f64(&mut centers)
+    } else {
+        median_f64(&mut alnum_centers)
+    };
+    let mut min_top = f64::INFINITY;
+    for word in &line.words {
+        if !height_ok(word) {
             continue;
         }
-        let mid_x = (word.bbox[0] + word.bbox[2]) * 0.5;
-        min_rel_top = min_rel_top.min(word.bbox[1] - slope * (mid_x - origin_x));
+        if let (Some(h), Some(center)) = (ref_height, med_center) {
+            let word_center = (word.bbox[1] + word.bbox[3]) * 0.5;
+            if (word_center - center).abs() > h * MAX_WORD_CENTER_OFFSET_RATIO {
+                continue;
+            }
+        }
+        min_top = min_top.min(word.bbox[1]);
     }
-    if !min_rel_top.is_finite() {
+    if !min_top.is_finite() {
         return None;
     }
     Some(LineRowEdge {
         left: line.bbox[0],
         right: line.bbox[2],
-        origin_x,
-        slope,
-        rel_y: min_rel_top,
+        origin_x: line.bbox[0],
+        slope: 0.0,
+        rel_y: min_top,
     })
 }
 
@@ -249,8 +279,15 @@ fn reference_word_height(words: &[OcrStructuredWord]) -> Option<f64> {
     let height = if alnum_words.len() == 2 {
         let (short_height, short_alnum) = alnum_words[0];
         let (tall_height, _) = alnum_words[1];
-        if tall_height > short_height * MAX_LINE_BAND_WORD_HEIGHT_RATIO && short_alnum >= 2 {
-            short_height
+        if tall_height > short_height * MAX_LINE_BAND_WORD_HEIGHT_RATIO {
+            if short_alnum >= 2 {
+                short_height
+            } else {
+                // Ambiguous 2-word height mismatch (e.g. drop cap beside a
+                // 1-char body word): retain individual boxes instead of
+                // inflating the shorter word.
+                return None;
+            }
         } else {
             tall_height
         }
@@ -308,6 +345,7 @@ fn evaluate_upright_band(
     let mut max_core_word_height = 0.0f64;
     let mut min_mid_x = f64::INFINITY;
     let mut max_mid_x = f64::NEG_INFINITY;
+    let mut core_alnum_rel_bottoms = Vec::with_capacity(line.words.len());
 
     for (index, (word, &ok)) in line.words.iter().zip(height_ok).enumerate() {
         if !ok {
@@ -335,18 +373,48 @@ fn evaluate_upright_band(
         max_core_word_height = max_core_word_height.max(word.bbox[3] - word.bbox[1]);
         min_mid_x = min_mid_x.min(mid_x);
         max_mid_x = max_mid_x.max(mid_x);
+        if word.text.chars().any(char::is_alphanumeric) {
+            core_alnum_rel_bottoms.push(rel_bottom);
+        }
     }
 
-    let band_height = max_rel_bottom - min_rel_top;
+    let full_height = max_rel_bottom - min_rel_top;
     if core_count < 2
-        || !(band_height > 0.0 && band_height <= max_core_word_height * MAX_LINE_BAND_TO_WORD_RATIO)
+        || !(full_height > 0.0 && full_height <= max_core_word_height * MAX_LINE_BAND_TO_WORD_RATIO)
     {
         return None;
     }
+
+    // Anchor the line band bottom at the typographical baseline (hOCR baseline
+    // when sane inside the line, else the median alphanumeric word bottom)
+    // rather than the deepest descender. PDF.js places `TextLayer` spans at
+    // `baseline - 0.8 * Tf .. baseline + 0.2 * Tf`, so anchoring at the
+    // descender bottom double-counts descenders and shifts selection downward.
+    let min_sane_bottom = min_rel_top + ref_height * 0.5;
+    let baseline_rel_bottom = line
+        .baseline
+        .filter(|baseline| baseline.slope.abs() <= MAX_TRUSTED_BASELINE_SLOPE)
+        .map(|baseline| {
+            line.bbox[3] + baseline.intercept + (baseline.slope - slope) * (line_mid_x - line_left)
+        })
+        .filter(|&y| y >= min_sane_bottom && y <= max_rel_bottom + 1.0)
+        .map(|y| y.min(max_rel_bottom));
+    let band_rel_bottom = baseline_rel_bottom
+        .or_else(|| {
+            median_f64(&mut core_alnum_rel_bottoms)
+                .filter(|&y| y >= min_sane_bottom && y <= max_rel_bottom)
+        })
+        .unwrap_or(max_rel_bottom);
+    let band_height = band_rel_bottom - min_rel_top;
+    if !band_height.is_finite() || band_height <= 0.0 {
+        return None;
+    }
+
     Some(UprightBandCandidate {
         slope,
         core,
         min_rel_top,
+        band_rel_bottom,
         max_rel_bottom,
         band_height,
         min_mid_x,
@@ -354,45 +422,22 @@ fn evaluate_upright_band(
     })
 }
 
-fn upright_line_word_vertical_bands(
+fn select_upright_band_candidate(
     line: &OcrStructuredLine,
-    raster_height: f64,
     prev_bottom_edge: Option<LineRowEdge>,
     next_top_edge: Option<LineRowEdge>,
-) -> (
-    Option<Vec<Option<UprightBandPlacement>>>,
-    Option<LineRowEdge>,
-) {
-    let fallback_bottom_edge = || {
-        let slope = line_trusted_slope(line);
-        let origin_x = line.bbox[0];
-        let mut max_rel_bottom = f64::NEG_INFINITY;
-        for word in &line.words {
-            let mid_x = (word.bbox[0] + word.bbox[2]) * 0.5;
-            max_rel_bottom = max_rel_bottom.max(word.bbox[3] - slope * (mid_x - origin_x));
-        }
-        max_rel_bottom.is_finite().then_some(LineRowEdge {
-            left: line.bbox[0],
-            right: line.bbox[2],
-            origin_x,
-            slope,
-            rel_y: max_rel_bottom,
-        })
-    };
-
+) -> Option<UprightBandCandidate> {
     if line.words.len() < 2 {
-        return (None, fallback_bottom_edge());
+        return None;
     }
-    let Some(ref_height) = reference_word_height(&line.words) else {
-        return (None, fallback_bottom_edge());
-    };
+    let ref_height = reference_word_height(&line.words)?;
     let height_ok: Vec<bool> = line
         .words
         .iter()
         .map(|word| (word.bbox[3] - word.bbox[1]) <= ref_height * MAX_LINE_BAND_WORD_HEIGHT_RATIO)
         .collect();
     if height_ok.iter().filter(|&&ok| ok).count() < 2 {
-        return (None, fallback_bottom_edge());
+        return None;
     }
 
     let flat = evaluate_upright_band(
@@ -419,19 +464,47 @@ fn upright_line_word_vertical_bands(
             )
         });
 
-    let chosen = match (flat, sloped) {
+    match (flat, sloped) {
         (Some(flat), Some(sloped)) => {
             if sloped.drift <= FLAT_BASELINE_DRIFT_RATIO * sloped.band_height
                 || flat.band_height <= sloped.band_height
             {
-                flat
+                Some(flat)
             } else {
-                sloped
+                Some(sloped)
             }
         }
-        (Some(flat), None) => flat,
-        (None, Some(sloped)) => sloped,
-        (None, None) => return (None, fallback_bottom_edge()),
+        (Some(flat), None) => Some(flat),
+        (None, Some(sloped)) => Some(sloped),
+        (None, None) => None,
+    }
+}
+
+fn upright_line_word_vertical_bands(
+    line: &OcrStructuredLine,
+    raster_height: f64,
+    prev_bottom_edge: Option<LineRowEdge>,
+    next_top_edge: Option<LineRowEdge>,
+) -> (
+    Option<Vec<Option<UprightBandPlacement>>>,
+    Option<LineRowEdge>,
+) {
+    let fallback_bottom_edge = || {
+        let mut max_bottom = f64::NEG_INFINITY;
+        for word in &line.words {
+            max_bottom = max_bottom.max(word.bbox[3]);
+        }
+        max_bottom.is_finite().then_some(LineRowEdge {
+            left: line.bbox[0],
+            right: line.bbox[2],
+            origin_x: line.bbox[0],
+            slope: 0.0,
+            rel_y: max_bottom,
+        })
+    };
+
+    let Some(chosen) = select_upright_band_candidate(line, prev_bottom_edge, next_top_edge) else {
+        return (None, fallback_bottom_edge());
     };
 
     let line_left = line.bbox[0];
@@ -453,7 +526,7 @@ fn upright_line_word_vertical_bands(
                 ((raw_offset - base_offset) / step).round() * step + base_offset
             };
             let raw_top = chosen.min_rel_top + offset;
-            let raw_bottom = chosen.max_rel_bottom + offset;
+            let raw_bottom = chosen.band_rel_bottom + offset;
             let (bottom, height) = if chosen.band_height >= raster_height {
                 (raster_height, raster_height)
             } else if raw_top < 0.0 {
@@ -653,9 +726,10 @@ mod tests {
         for (entry, frame) in line.words.iter().zip(&frames) {
             assert_eq!(frame.height, frames[0].height);
             assert_eq!(frame.start.1, frames[0].start.1);
+            // Anchored at cap-top (100) to typographical baseline (~132.17).
             assert_frame_box(
                 frame,
-                [entry.bbox[0], 100.0, entry.bbox[2], 142.0],
+                [entry.bbox[0], 100.0, entry.bbox[2], 132.165],
                 400.0,
                 &entry.text,
             );
@@ -665,10 +739,10 @@ mod tests {
     #[test]
     fn tracks_skewed_baseline_in_quantized_steps_and_handles_noisy_or_unbaselined_lines() {
         // 1. Skewed 3-degree upright line (~0.052 slope): words keep a constant
-        //    true line height (42 px) stepping cleanly along the baseline.
+        //    cap-to-baseline height (32 px) stepping cleanly along the baseline.
         let slope = 0.052;
         let base_at = |x: f64| 132.0 + slope * (x - 40.0);
-        let skewed = line_from_words(
+        let mut skewed = line_from_words(
             vec![
                 word(
                     "Left",
@@ -686,15 +760,16 @@ mod tests {
                     false,
                 ),
             ],
-            Some(OcrLineBaseline {
-                slope,
-                intercept: -10.0,
-            }),
+            None,
         );
+        skewed.baseline = Some(OcrLineBaseline {
+            slope,
+            intercept: 132.0 - skewed.bbox[3],
+        });
         let (frames, _) = layout_line_word_frames(&skewed, 400.0, (1.0, 1.0), None, None);
         for (entry, frame) in skewed.words.iter().zip(&frames) {
             assert_eq!(frame.height, frames[0].height);
-            assert!((frame.height - 42.0).abs() < 1e-2);
+            assert!((frame.height - 32.0).abs() < 1e-2);
             assert!((frame.start.0 - entry.bbox[0]).abs() < 1e-2);
             assert!((frame.length - (entry.bbox[2] - entry.bbox[0])).abs() < 1e-2);
         }
@@ -764,7 +839,7 @@ mod tests {
             let bbox = outlier_line.words[idx].bbox;
             assert_frame_box(
                 &frames[idx],
-                [bbox[0], 100.0, bbox[2], 142.0],
+                [bbox[0], 100.0, bbox[2], 132.0],
                 400.0,
                 "body",
             );
@@ -793,23 +868,23 @@ mod tests {
         assert_frame_box(&row1_frames[0], [40.0, 100.0, 140.0, 171.0], 400.0, "When");
         assert_frame_box(
             &row1_frames[1],
-            [155.0, 120.0, 250.0, 159.0],
+            [155.0, 120.0, 250.0, 155.0],
             400.0,
             "people",
         );
         assert_frame_box(
             &row1_frames[2],
-            [265.0, 120.0, 350.0, 159.0],
+            [265.0, 120.0, 350.0, 155.0],
             400.0,
             "speak",
         );
         assert_frame_box(
             &row2_frames[0],
-            [155.0, 169.0, 255.0, 208.0],
+            [155.0, 169.0, 255.0, 204.0],
             400.0,
             "quietly",
         );
-        assert_frame_box(&row2_frames[1], [270.0, 169.0, 340.0, 208.0], 400.0, "here");
+        assert_frame_box(&row2_frames[1], [270.0, 169.0, 340.0, 204.0], 400.0, "here");
 
         // 3. Upward outlier in a following block stays isolated from the upper row.
         let upper = line_from_words(
@@ -834,11 +909,11 @@ mod tests {
         assert_frame_box(&lower_frames[0], [40.0, 93.0, 55.0, 118.0], 400.0, "*");
         assert_frame_box(
             &lower_frames[1],
-            [70.0, 111.0, 170.0, 150.0],
+            [70.0, 111.0, 170.0, 146.0],
             400.0,
             "Lower",
         );
-        assert_frame_box(&lower_frames[2], [185.0, 111.0, 270.0, 150.0], 400.0, "row");
+        assert_frame_box(&lower_frames[2], [185.0, 111.0, 270.0, 146.0], 400.0, "row");
 
         // 4. Sloped upper row clamps its edge projection to its own horizontal
         //    extent so clear words in a wider lower row stay aligned.
@@ -869,6 +944,98 @@ mod tests {
             assert_eq!(frame.height, wide_frames[0].height);
             assert_eq!(frame.start.1, wide_frames[0].start.1);
         }
+
+        // 5. Noisy baseline slope on a flat next row does not disable
+        //    drop-cap isolation on the preceding row.
+        let noisy_next = line_from_words(
+            vec![
+                word("alpha", [40.0, 169.0, 140.0, 208.0], true),
+                word("beta", [200.0, 169.0, 300.0, 208.0], true),
+                word("gamma", [400.0, 169.0, 500.0, 208.0], false),
+            ],
+            Some(OcrLineBaseline {
+                slope: 0.15,
+                intercept: 0.0,
+            }),
+        );
+        let (noisy_row1_frames, _) =
+            layout_line_word_frames(&row1, 400.0, (1.0, 1.0), None, Some(&noisy_next));
+        assert_frame_box(
+            &noisy_row1_frames[0],
+            [40.0, 100.0, 140.0, 171.0],
+            400.0,
+            "When (noisy next)",
+        );
+        assert_frame_box(
+            &noisy_row1_frames[1],
+            [155.0, 120.0, 250.0, 155.0],
+            400.0,
+            "people (noisy next)",
+        );
+        assert_frame_box(
+            &noisy_row1_frames[2],
+            [265.0, 120.0, 350.0, 155.0],
+            400.0,
+            "speak (noisy next)",
+        );
+
+        // 6. A floating mark above the next row's body words does not pull the
+        //    neighbor edge upward and disable drop-cap isolation.
+        let upper_drop = line_from_words(
+            vec![
+                word("W", [40.0, 100.0, 70.0, 170.0], true),
+                word("Hello", [80.0, 100.0, 150.0, 132.0], true),
+                word("world", [160.0, 100.0, 240.0, 132.0], false),
+            ],
+            None,
+        );
+        let next_with_speckle = line_from_words(
+            vec![
+                word("next", [80.0, 150.0, 150.0, 182.0], true),
+                word("line", [160.0, 150.0, 240.0, 182.0], true),
+                word(".", [300.0, 120.0, 306.0, 128.0], false),
+            ],
+            None,
+        );
+        let (drop_frames, _) = layout_line_word_frames(
+            &upper_drop,
+            400.0,
+            (1.0, 1.0),
+            None,
+            Some(&next_with_speckle),
+        );
+        assert_frame_box(&drop_frames[0], [40.0, 100.0, 70.0, 170.0], 400.0, "W");
+        assert_frame_box(&drop_frames[1], [80.0, 100.0, 150.0, 132.0], 400.0, "Hello");
+        assert_frame_box(
+            &drop_frames[2],
+            [160.0, 100.0, 240.0, 132.0],
+            400.0,
+            "world",
+        );
+
+        // 7. Two-word line with a drop cap beside a 1-character body word
+        //    retains individual boxes instead of inflating the body word.
+        let drop_pair = line_from_words(
+            vec![
+                word("Я", [40.0, 100.0, 110.0, 220.0], true),
+                word("и", [125.0, 110.0, 145.0, 142.0], false),
+            ],
+            None,
+        );
+        let (drop_pair_frames, _) =
+            layout_line_word_frames(&drop_pair, 400.0, (1.0, 1.0), None, None);
+        assert_frame_box(
+            &drop_pair_frames[0],
+            [40.0, 100.0, 110.0, 220.0],
+            400.0,
+            "Я",
+        );
+        assert_frame_box(
+            &drop_pair_frames[1],
+            [125.0, 110.0, 145.0, 142.0],
+            400.0,
+            "и",
+        );
     }
 
     #[test]

@@ -1904,14 +1904,14 @@ fn ocr_places_each_word_box_where_recognition_found_its_ink() {
     let input = path("ocr-word-box-input", "pdf");
     let output = path("ocr-word-box-output", "pdf");
     // Words of one upright line keep their own horizontal extents (compressed
-    // and stretched alike) and share one uniform vertical line band [8, 21],
-    // preventing jagged per-word selection boxes in PDF.js.
+    // and stretched alike) and share one uniform cap-to-baseline band [8, 17],
+    // preventing jagged per-word selection boxes and downward descender drift in PDF.js.
     let boxes = [
         ("One", 10.0, 8.0, 27.0, 9.0),
         ("Two", 65.0, 10.0, 84.0, 7.0),
         ("Три", 180.0, 9.0, 42.0, 12.0),
     ];
-    let (line_top, line_bottom) = (8.0, 21.0);
+    let (line_top, line_bottom) = (8.0, 17.0);
     save_page_layer_words(
         &source,
         [400, 120],

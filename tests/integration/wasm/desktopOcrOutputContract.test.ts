@@ -147,7 +147,7 @@ describe('scanned text OCR assembly', () => {
         const words = SCANNED_TEXT.split(' ');
         const wordMetrics = words.map((word) => context.measureText(word));
         const expectedLineYMin = Math.min(...wordMetrics.map((metrics) => (270 - metrics.actualBoundingBoxAscent) / 2));
-        const expectedLineYMax = Math.max(...wordMetrics.map((metrics) => (270 + metrics.actualBoundingBoxDescent) / 2));
+        const expectedLineYMax = 270 / 2;
         let scanX = 60;
         const actualYBounds: Array<[number, number]> = [];
         for (const [index, word] of words.entries()) {
