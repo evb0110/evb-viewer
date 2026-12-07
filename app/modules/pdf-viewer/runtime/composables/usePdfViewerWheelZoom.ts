@@ -95,8 +95,8 @@ export const usePdfViewerWheelZoom = (options: IUsePdfViewerWheelZoomOptions) =>
             options.relayout(
                 undefined,
                 options.captureRelayoutAnchor({
-                    x: clamp(event.clientX - rect.left, 0, Math.max(container.clientWidth, 0)),
-                    y: clamp(event.clientY - rect.top, 0, Math.max(container.clientHeight, 0)),
+                    x: clamp(event.clientX - rect.left - (container.clientLeft || 0), 0, Math.max(container.clientWidth, 0)),
+                    y: clamp(event.clientY - rect.top - (container.clientTop || 0), 0, Math.max(container.clientHeight, 0)),
                 }),
             );
         },
@@ -123,8 +123,8 @@ export const usePdfViewerWheelZoom = (options: IUsePdfViewerWheelZoomOptions) =>
                 if (container && options.resolveScaleAtPoint) {
                     const rect = container.getBoundingClientRect();
                     pendingPointerScale = options.resolveScaleAtPoint({
-                        x: clamp(event.clientX - rect.left, 0, Math.max(container.clientWidth, 0)),
-                        y: clamp(event.clientY - rect.top, 0, Math.max(container.clientHeight, 0)),
+                        x: clamp(event.clientX - rect.left - (container.clientLeft || 0), 0, Math.max(container.clientWidth, 0)),
+                        y: clamp(event.clientY - rect.top - (container.clientTop || 0), 0, Math.max(container.clientHeight, 0)),
                     });
                 } else {
                     pendingPointerScale = null;

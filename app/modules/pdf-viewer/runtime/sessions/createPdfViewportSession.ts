@@ -966,8 +966,8 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
             return;
         }
         const scrollEventSequence = ++physicalScrollTransitionSequence;
-        viewModel.syncHorizontalScrollForZoomMode();
         const wasAuthorityScroll = viewportWritePort.consumeAuthorityScroll(container);
+        viewModel.syncHorizontalScrollForZoomMode();
         if (consumeDocumentViewportPaneRelocationScrollFence(container)) {
             // Teleport can reset the native scroll offset while moving a pane.
             // The workspace marks that move explicitly, so only this lifecycle

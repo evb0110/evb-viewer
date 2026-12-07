@@ -304,4 +304,57 @@ describe('Scan cleanup stable layout', () => {
         expect(notice.querySelector('[data-other-document-run-show]')).toBeNull();
         expect(cancel().disabled).toBe(false);
     });
+
+    it('keeps another document run cancelable even when this view has an analysis error (JOB-11)', async () => {
+        const show = vi.fn();
+        const cancelOther = vi.fn();
+        const otherDocumentRun = ref<{
+            cancelable: boolean;
+            canceling: boolean;
+            documentName: string;
+            finishing: boolean;
+            showable: boolean;
+        } | null>({
+            cancelable: true,
+            canceling: false,
+            documentName: 'Closed Book.pdf',
+            finishing: false,
+            showable: false,
+        });
+        const host = mount(
+            defineComponent({
+                setup: () => () =>
+                    h(ScanCleanupToolbar, {
+                        canRun: false,
+                        cancelRequested: false,
+                        detectionCancelRequested: false,
+                        detectionError: 'Analysis failed on page 3',
+                        isDetecting: false,
+                        isRunning: false,
+                        outputEstimate: '',
+                        runLabel: 'Clean up',
+                        runDisabledReason: 'Another document is being cleaned up.',
+                        otherDocumentRun: otherDocumentRun.value,
+                        onShowOtherDocumentRun: show,
+                        onCancelOtherDocumentRun: cancelOther,
+                    }),
+            }),
+        );
+
+        const notice = () => host.querySelector<HTMLElement>('[data-other-document-run]');
+        expect(notice()?.textContent).toContain('Running in Closed Book.pdf');
+        expect(notice()?.querySelector('[data-other-document-run-show]')).toBeNull();
+        notice()!.querySelector<HTMLButtonElement>('[data-other-document-run-cancel]')!.click();
+        expect(cancelOther).toHaveBeenCalledOnce();
+
+        otherDocumentRun.value = {...otherDocumentRun.value!, showable: true};
+        await nextTick();
+        notice()!.querySelector<HTMLButtonElement>('[data-other-document-run-show]')!.click();
+        expect(show).toHaveBeenCalledOnce();
+
+        otherDocumentRun.value = null;
+        await nextTick();
+        expect(notice()).toBeNull();
+        expect(host.querySelector('.scan-cleanup-toolbar-error')?.textContent).toBe('Analysis failed on page 3');
+    });
 });

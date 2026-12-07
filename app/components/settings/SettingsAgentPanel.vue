@@ -715,39 +715,48 @@ function areEnvironmentListsEqual(
     });
 }
 
-function commitEnvironmentEntries(id: string) {
-    const draft = environmentDrafts.value.get(id);
-    if (!draft) {
-        return;
-    }
+function validateEnvironmentEntries(
+    draft: readonly IEditableAssistantEnvironmentEntry[],
+): {ok: true; entries: NonNullable<IAssistantInstanceConfig['environment']>} | {ok: false; message: string} {
     const seen = new Set<string>();
-    const nextEnvironment: NonNullable<IAssistantInstanceConfig['environment']> = [];
+    const entries: NonNullable<IAssistantInstanceConfig['environment']> = [];
     for (const entry of draft) {
         const trimmedName = entry.name.trim();
         if (!trimmedName) {
             if (entry.isNew && !entry.value) {
                 continue;
             }
-            environmentError.value = {instanceId: id, message: t('assistant.invalidEnvironmentName', {name: entry.name})};
-            return;
+            return {ok: false, message: t('assistant.invalidEnvironmentName', {name: entry.name})};
         }
         if (!ENV_NAME_PATTERN.test(trimmedName)) {
-            environmentError.value = {instanceId: id, message: t('assistant.invalidEnvironmentName', {name: trimmedName})};
-            return;
+            return {ok: false, message: t('assistant.invalidEnvironmentName', {name: trimmedName})};
         }
         const key = normalizeEnvComparisonKey(trimmedName);
         if (seen.has(key)) {
-            environmentError.value = {instanceId: id, message: t('assistant.duplicateEnvironmentName', {name: trimmedName})};
-            return;
+            return {ok: false, message: t('assistant.duplicateEnvironmentName', {name: trimmedName})};
         }
         seen.add(key);
-        nextEnvironment.push({
+        entries.push({
             name: trimmedName,
             value: entry.value,
             secret: entry.secret,
             ...(entry.configured !== undefined ? {configured: entry.configured} : {}),
         });
     }
+    return {ok: true, entries};
+}
+
+function commitEnvironmentEntries(id: string) {
+    const draft = environmentDrafts.value.get(id);
+    if (!draft) {
+        return;
+    }
+    const validation = validateEnvironmentEntries(draft);
+    if (!validation.ok) {
+        environmentError.value = {instanceId: id, message: validation.message};
+        return;
+    }
+    const nextEnvironment = validation.entries;
     const acknowledged = instances.value.find((item) => item.id === id)?.environment ?? [];
     if (environmentError.value?.instanceId === id) {
         environmentError.value = null;
@@ -791,6 +800,11 @@ function removeEnvironmentEntry(id: string, uiId: string) {
         const acknowledged = instances.value.find((item) => item.id === id)?.environment ?? [];
         if (draft.length === acknowledged.length && draft.every((entry, idx) => entry.uiId === acknowledged[idx]?.uiId)) {
             discardEnvironmentDraft(id);
+            return;
+        }
+        if (environmentError.value?.instanceId === id) {
+            const validation = validateEnvironmentEntries(draft);
+            environmentError.value = validation.ok ? null : {instanceId: id, message: validation.message};
         }
         return;
     }

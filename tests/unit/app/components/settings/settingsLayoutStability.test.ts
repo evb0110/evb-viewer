@@ -295,4 +295,51 @@ describe('UI-68 Reset clears stale environment-variable validation errors', () =
 
         expect(host.querySelector('.environment-error')?.textContent).toBe('');
     });
+
+    it('revalidates and clears an inline env-var error when removing an invalid unnamed row while another empty draft row remains', async () => {
+        const codex: IAssistantInstanceConfig = {
+            id: 'codex',
+            driver: 'codex',
+            displayName: 'Codex',
+            enabled: true,
+            customized: false,
+            environment: [],
+        };
+        agentApi.onAssistantEvent.mockReturnValue(() => undefined);
+        agentApi.getAssistantInstances.mockResolvedValue({ok: true, instances: [codex]});
+        agentApi.getAssistantState.mockResolvedValue(createAssistantState({instances: [createAssistantInstance({id: 'codex'})]}));
+        agentApi.saveAssistantInstances.mockClear();
+
+        const host = mount(SettingsAgentPanel, {
+            assistantPanelEnabled: true,
+            status: null,
+            isBusy: false,
+        });
+        for (let i = 0; i < 6; i++) {
+            await nextTick();
+        }
+
+        // Add two draft rows: the first is invalid (value with empty name), the second stays empty.
+        buttonByText(host, 'assistant.addEnvironment').click();
+        buttonByText(host, 'assistant.addEnvironment').click();
+        await nextTick();
+
+        const valueInputs = host.querySelectorAll<HTMLInputElement>('[aria-label="assistant.environmentValue"]');
+        expect(valueInputs).toHaveLength(2);
+        valueInputs[0]!.value = 'secret-value';
+        valueInputs[0]!.dispatchEvent(new Event('input'));
+        valueInputs[0]!.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}));
+        await nextTick();
+        expect(host.querySelector('.environment-error')?.textContent).toBe('assistant.invalidEnvironmentName');
+
+        // Remove the invalid unnamed row; the remaining empty draft row is valid so the error clears.
+        const removeButtons = host.querySelectorAll<HTMLButtonElement>('[aria-label="assistant.removeEnvironment"]');
+        expect(removeButtons).toHaveLength(2);
+        removeButtons[0]!.click();
+        await nextTick();
+
+        expect(host.querySelectorAll('.environment-row')).toHaveLength(1);
+        expect(host.querySelector('.environment-error')?.textContent).toBe('');
+        expect(agentApi.saveAssistantInstances).not.toHaveBeenCalled();
+    });
 });

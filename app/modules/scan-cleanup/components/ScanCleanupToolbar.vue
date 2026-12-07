@@ -67,21 +67,9 @@
                                 @click="emit('dismiss-run-error')"
                             />
                         </template>
-                        <AppTooltip
-                            v-else-if="detectionError"
-                            :text="detectionError"
-                            usefulness="overflow"
-                        >
-                            <span
-                                class="scan-cleanup-toolbar-error"
-                                role="alert"
-                                tabindex="0"
-                            >
-                                {{ detectionError }}
-                            </span>
-                        </AppTooltip>
                         <!-- The window holds one cleanup. Another document's run is
-                             named with what the reader can do about it. -->
+                             named with what the reader can do about it, and stays
+                             reachable even when this view's own analysis failed. -->
                         <div
                             v-else-if="otherDocumentRun"
                             class="scan-cleanup-toolbar-other-run"
@@ -120,6 +108,19 @@
                                 @click="emit('cancel-other-document-run')"
                             />
                         </div>
+                        <AppTooltip
+                            v-else-if="detectionError"
+                            :text="detectionError"
+                            usefulness="overflow"
+                        >
+                            <span
+                                class="scan-cleanup-toolbar-error"
+                                role="alert"
+                                tabindex="0"
+                            >
+                                {{ detectionError }}
+                            </span>
+                        </AppTooltip>
                         <!-- A disabled button shows no tooltip, so the reason it is
                              disabled is said where the estimate would be. -->
                         <span
