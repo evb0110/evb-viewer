@@ -239,8 +239,36 @@ jobs:
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: pnpm run check:locales
 
+  typecheck:
+    name: Typecheck
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    needs: changed_areas
+    if: ${{ contains(fromJSON(needs.changed_areas.outputs.selected), 'typecheck') }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup CI environment
+        uses: ./.github/actions/setup-ci-env
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          runtime-data-cache: 'false'
+
+      - name: Restore typecheck cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .devkit/cache/typecheck
+          key: typecheck-${{ runner.os }}-${{ runner.arch }}-node-${{ env.NODE_VERSION }}-${{ hashFiles('pnpm-lock.yaml', 'tsconfig*.json', 'electron/tsconfig.json', 'landing/tsconfig.json', 'packages/*/tsconfig.json', 'scripts/tsconfig.json', 'server/tsconfig.json', 'tests/tsconfig.json') }}
+
+      - name: Typecheck
+        run: pnpm run typecheck
+
   unit:
-    name: Typecheck And Unit Tests
+    name: Unit Tests
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     needs: [changed_areas, build_wasm]
@@ -273,12 +301,6 @@ jobs:
           rm browser-wasm.tar
           echo "EVB_CONSUME_WASM_TRANSFER=1" >> "$GITHUB_ENV"
 
-      - name: Restore typecheck cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .devkit/cache/typecheck
-          key: typecheck-${{ runner.os }}-${{ runner.arch }}-node-${{ env.NODE_VERSION }}-${{ hashFiles('pnpm-lock.yaml', 'tsconfig*.json', 'electron/tsconfig.json', 'landing/tsconfig.json', 'packages/*/tsconfig.json', 'scripts/tsconfig.json', 'server/tsconfig.json', 'tests/tsconfig.json') }}
-
       - name: Cache Pillow wheel
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -288,10 +310,6 @@ jobs:
       - name: Install unit-test image dependency
         id: setup
         run: python3 -m pip install --disable-pip-version-check Pillow==11.3.0
-
-      - name: Typecheck
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: pnpm run typecheck
 
       # The required gates_ok job already requires unit to pass. Run the Node
       # WASM contracts against the upstream artifacts before building Electron.
@@ -339,9 +357,20 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Rust formatting and clippy
+        shell: bash
+        env:
+          RUST_CRATES: ${{ needs.changed_areas.outputs.rust_crates }}
         run: |
+          mapfile -t crates < <(jq -er '.[]' <<< "${RUST_CRATES:-[]}")
+          pkg_args=(--workspace)
+          if ((${#crates[@]} > 0)); then
+            pkg_args=()
+            for crate in "${crates[@]}"; do
+              pkg_args+=(-p "$crate")
+            done
+          fi
           cargo fmt --manifest-path native/Cargo.toml --all --check
-          cargo clippy --manifest-path native/Cargo.toml --workspace --all-targets -- -D warnings
+          cargo clippy --manifest-path native/Cargo.toml --locked "${pkg_args[@]}" --all-targets -- -D warnings
 
       # Pinned release binary, not a Docker image: the image pulled a base
       # layer from Docker Hub, whose auth endpoint outage failed unrelated PRs.
@@ -396,12 +425,15 @@ jobs:
         env:
           RUST_CRATES: ${{ needs.changed_areas.outputs.rust_crates }}
         run: |
-          filter="$(jq -er 'map("rdeps(=" + . + ")") | join(" | ")' <<< "${RUST_CRATES:-[]}")"
-          args=()
-          if [ -n "$filter" ]; then
-            args=(-E "$filter")
+          mapfile -t crates < <(jq -er '.[]' <<< "${RUST_CRATES:-[]}")
+          pkg_args=(--workspace)
+          if ((${#crates[@]} > 0)); then
+            pkg_args=()
+            for crate in "${crates[@]}"; do
+              pkg_args+=(-p "$crate")
+            done
           fi
-          cargo nextest run --manifest-path native/Cargo.toml --workspace --locked "${args[@]}"
+          cargo nextest run --manifest-path native/Cargo.toml --locked "${pkg_args[@]}"
 
   scan_cleanup_catastrophe:
     name: Scan Cleanup Catastrophe Oracle
@@ -826,6 +858,8 @@ jobs:
 
       - name: Admission burn-in (4x extra passes for changed Electron tests)
         # Run the complete changed-file set once per lane, without shard filters.
+        # Run two passes concurrently per wave (two Electron instances total,
+        # matching EVB_E2E_MAX_WORKERS=2) using private Xvfb displays.
         if: >-
           ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft
           && contains(github.event.pull_request.labels.*.name, 'land')
@@ -844,13 +878,35 @@ jobs:
           while IFS= read -r file; do
             files+=("$file")
           done <<< "$changed_files"
-          report="$RUNNER_TEMP/electron-burn-in.json"
-          for attempt in 2 3 4 5; do
-            echo "Admission burn-in pass $attempt of 5"
-            rm -f "$report"
-            bash scripts/test-electron-e2e-headless.sh --no-build "$LANE" "${files[@]}" --reporter verbose --reporter json --outputFile.json="$report" || exit 1
-            node -e 'if (!(JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).numPassedTests > 0)) throw new Error("No Electron burn-in tests ran");' "$report"
-          done
+          run_wave() {
+            local pids=()
+            local attempts=("$@")
+            for attempt in "${attempts[@]}"; do
+              local report="$RUNNER_TEMP/electron-burn-in-$attempt.json"
+              local log="$RUNNER_TEMP/electron-burn-in-$attempt.log"
+              rm -f "$report" "$log"
+              (
+                set -euo pipefail
+                echo "Admission burn-in pass $attempt of 5"
+                EVB_E2E_MAX_WORKERS=1 EVB_E2E_PER_WORKER_XVFB=1 \
+                  bash scripts/test-electron-e2e-headless.sh --no-build "$LANE" "${files[@]}" --reporter verbose --reporter json --outputFile.json="$report"
+                node -e 'if (!(JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).numPassedTests > 0)) throw new Error("No Electron burn-in tests ran");' "$report"
+              ) >"$log" 2>&1 &
+              pids+=("$!")
+            done
+            local failed=0
+            for index in "${!attempts[@]}"; do
+              local attempt="${attempts[$index]}"
+              local log="$RUNNER_TEMP/electron-burn-in-$attempt.log"
+              if ! wait "${pids[$index]}"; then
+                failed=1
+              fi
+              cat "$log"
+            done
+            return "$failed"
+          }
+          run_wave 2 3
+          run_wave 4 5
 
       - name: Upload Electron E2E artifacts
         if: ${{ always() }}
@@ -868,6 +924,7 @@ jobs:
       - changed_areas
       - build_wasm
       - lint
+      - typecheck
       - unit
       - rust
       - scan_cleanup_catastrophe

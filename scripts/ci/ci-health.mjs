@@ -993,7 +993,8 @@ function reportVerdictTimes() {
 /** @typedef {(args: string[]) => string | Promise<string>} IGhRunner */
 
 const REUSE_JOBS = new Set(['Changed Area Detection', 'Publication Policy', 'Build Browser WASM', 'gates_ok']);
-const DRAFT_JOBS = new Set(['Publication Policy', 'Lint', 'Typecheck And Unit Tests', 'Build Browser WASM']);
+const REUSE_RUST_JOBS = new Set([...REUSE_JOBS, 'Rust', 'Scan Cleanup Catastrophe Oracle']);
+const DRAFT_JOBS = new Set(['Publication Policy', 'Lint', 'Typecheck', 'Unit Tests', 'Typecheck And Unit Tests', 'Build Browser WASM']);
 
 /** @param {string | null | undefined} start @param {string | null | undefined} end */
 function elapsedMinutes(start, end) {
@@ -1214,7 +1215,10 @@ export function summarizeLanding(inspected, prs, {from, to, branch}) {
         const ran = new Set(
             attempts.flatMap(({jobs}) => jobs.filter((job) => job.conclusion !== 'skipped' && job.started_at).map((job) => job.name)),
         );
-        return ran.size === REUSE_JOBS.size && [...ran].every((name) => REUSE_JOBS.has(name));
+        return (
+            (ran.size === REUSE_JOBS.size && [...ran].every((name) => REUSE_JOBS.has(name))) ||
+            (ran.size === REUSE_RUST_JOBS.size && [...ran].every((name) => REUSE_RUST_JOBS.has(name)))
+        );
     }).length;
 
     let queued = 0;

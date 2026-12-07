@@ -74,13 +74,14 @@ if [ "$host_display_isolation" = "xvfb" ]; then
   # Fit the canonical 900x672 content window at native scale 2, including
   # its frame. A 1200-pixel screen clips its height at that scale.
   export EVB_XVFB_SCREEN="${EVB_XVFB_SCREEN:-1920x1440x24}"
-  if [ "$max_workers" -gt 1 ]; then
+  if [ "$max_workers" -gt 1 ] || [ "${EVB_E2E_PER_WORKER_XVFB:-0}" = "1" ]; then
     if ! command -v Xvfb >/dev/null 2>&1; then
       echo "Xvfb is required for headless Linux Electron E2E. Run bash scripts/setup-linux-dev-host.sh." >&2
       exit 1
     fi
     # One X server per Vitest worker (tests/e2e/electron/helpers/workerXvfbSetup.ts),
-    # so parallel files never share a clipboard, focus or xdotool window search.
+    # so parallel files or concurrent burn-in passes never share a display,
+    # clipboard, focus or xdotool window search.
     export EVB_E2E_PER_WORKER_XVFB=1
     exec "${test_command[@]}"
   fi

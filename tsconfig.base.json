@@ -9,6 +9,7 @@
     "useUnknownInCatchVariables": true,
     "strictBuiltinIteratorReturn": true,
     "verbatimModuleSyntax": true,
+    "allowArbitraryExtensions": true,
     "moduleDetection": "force",
     "isolatedModules": true,
     "forceConsistentCasingInFileNames": true,
