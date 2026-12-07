@@ -34,6 +34,7 @@ interface ILocalPrelandPlan {
     browser_specs: string[];
     commands: string[];
     electron_lanes: string[];
+    fallback_reasons: {file: string | null; pattern: string; selected: string}[];
     needs_desktop_build: boolean;
     needs_native_integration: boolean;
     needs_rust: boolean;
@@ -1091,12 +1092,28 @@ describe('changed-area classifier', () => {
             expect(parsed.unit_projects).toEqual(['unit-app']);
             expect(parsed.electron_lanes).toEqual(['e2e-save']);
             expect(parsed.browser_specs).toEqual([OPTIMIZE_BROWSER_SPEC]);
+            expect(parsed.fallback_reasons).toEqual([]);
             expect(parsed.commands).toEqual(
                 expect.arrayContaining([
                     'pnpm run lint && pnpm run typecheck',
                     'bash scripts/test-electron-e2e-headless.sh --no-build e2e-save',
                 ]),
             );
+        });
+
+        it('records fallback_reasons when broad patterns or unknown paths widen selection', () => {
+            const appCss = selectLocalPrelandChecks(['app/assets/css/toolbar-menu.scss']);
+            expect(appCss.fallback_reasons).toEqual([
+                {file: 'app/assets/css/toolbar-menu.scss', pattern: 'APP_PATTERNS', selected: 'all_real_app_tests'},
+            ]);
+
+            const unknown = selectLocalPrelandChecks(['unknown-folder/new-file.txt']);
+            expect(unknown.fallback_reasons).toEqual([
+                {file: 'unknown-folder/new-file.txt', pattern: 'unmatched_path', selected: 'all_gated_jobs'},
+            ]);
+
+            const docs = selectLocalPrelandChecks(['README.md']);
+            expect(docs.fallback_reasons).toEqual([]);
         });
     });
 });

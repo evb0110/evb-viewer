@@ -390,37 +390,38 @@ export function syncDesktopWasmCopies(root = projectRoot) {
  * native sources, and fetches the prebuilt ones that are missing or differ from
  * their pin. Staged first-party files must pass ABI validation even when no
  * native/ sources are available. `browserOnly` leaves the desktop copies alone.
- * @param {{browserOnly?: boolean, env?: NodeJS.ProcessEnv}} [options]
+ * `restoreOnly` restores from the local artifact cache without invoking Cargo.
+ * @param {{browserOnly?: boolean, restoreOnly?: boolean, env?: NodeJS.ProcessEnv, root?: string}} [options]
  */
-export async function ensureWasmArtifacts({browserOnly = false, env = process.env} = {}) {
+export async function ensureWasmArtifacts({browserOnly = false, restoreOnly = false, env = process.env, root = projectRoot} = {}) {
     if (env.EVB_CONSUME_WASM_TRANSFER === '1') {
-        assertTransferredWasm(projectRoot);
-        stageBrowserWasmCohorts(projectRoot);
+        assertTransferredWasm(root);
+        stageBrowserWasmCohorts(root);
         return;
     }
-    await ensureBrowserWasmArtifacts({env});
-    stageBrowserWasmCohorts(projectRoot);
+    await ensureBrowserWasmArtifacts({env, restoreOnly, root});
+    stageBrowserWasmCohorts(root);
     if (!browserOnly) {
-        syncDesktopWasmCopies(projectRoot);
+        syncDesktopWasmCopies(root);
     }
 }
 
-/** @param {{env: NodeJS.ProcessEnv}} options */
-async function ensureBrowserWasmArtifacts({env}) {
-    if (!existsSync(path.join(projectRoot, 'native', 'Cargo.toml'))) {
-        assertWasmArtifactsCurrent(projectRoot);
+/** @param {{env: NodeJS.ProcessEnv, restoreOnly?: boolean, root?: string}} options */
+async function ensureBrowserWasmArtifacts({env, restoreOnly = false, root = projectRoot}) {
+    if (!existsSync(path.join(root, 'native', 'Cargo.toml'))) {
+        assertWasmArtifactsCurrent(root);
         for (const artifact of WASM_ARTIFACTS) {
-            const bytes = readFileSync(path.join(projectRoot, artifact.publicRelativePath));
+            const bytes = readFileSync(path.join(root, artifact.publicRelativePath));
             assertWasmBinaryAbi(bytes, artifact.abi, `${artifact.label} (${artifact.publicRelativePath})`);
         }
         return;
     }
-    await ensurePrebuiltWasmFiles(projectRoot, {env});
-    const stale = findWasmArtifactsToBuild(projectRoot, {env});
+    await ensurePrebuiltWasmFiles(root, {env});
+    const stale = findWasmArtifactsToBuild(root, {env});
     const staleIds = new Set(stale.map(({artifact}) => artifact.id));
     for (const artifact of WASM_ARTIFACTS) {
         if (!staleIds.has(artifact.id)) {
-            const bytes = readFileSync(path.join(projectRoot, artifact.publicRelativePath));
+            const bytes = readFileSync(path.join(root, artifact.publicRelativePath));
             assertWasmBinaryAbi(bytes, artifact.abi, `${artifact.label} (${artifact.publicRelativePath})`);
         }
     }
@@ -429,19 +430,19 @@ async function ensureBrowserWasmArtifacts({env}) {
     }
 
     const localCacheDir = resolveLocalArtifactCacheDir(env);
-    const recorded = readWasmStageRecords(projectRoot);
+    const recorded = readWasmStageRecords(root);
     /** @type {Array<{artifact: import('./wasm-artifacts.mjs').IWasmArtifact, buildId: string | null, cacheKey: string | null}>} */
     const toBuild = [];
     let restoredAny = false;
     for (const entry of stale) {
-        const cacheKey = localCacheDir && entry.buildId ? computeWasmCacheKey(projectRoot, entry.artifact, env) : null;
+        const cacheKey = localCacheDir && entry.buildId ? computeWasmCacheKey(root, entry.artifact, env) : null;
         const sha256 =
             localCacheDir && cacheKey
                 ? restoreCachedWasmArtifact({
                       artifact: entry.artifact,
                       cacheDir: localCacheDir,
                       cacheKey,
-                      root: projectRoot,
+                      root,
                   })
                 : null;
         if (sha256 && entry.buildId) {
@@ -459,10 +460,16 @@ async function ensureBrowserWasmArtifacts({env}) {
         });
     }
     if (restoredAny) {
-        writeWasmStageRecords(projectRoot, recorded);
+        writeWasmStageRecords(root, recorded);
     }
     if (toBuild.length === 0) {
         return;
+    }
+    if (restoreOnly) {
+        const missing = toBuild.map(({artifact}) => artifact.label).join(', ');
+        throw new Error(
+            `WASM cache miss in --restore-only mode for: ${missing}. Run \`node scripts/ensure-wasm-artifacts.mjs\` to build and populate the cache.`,
+        );
     }
 
     /** @type {Map<string, typeof toBuild>} */
@@ -480,7 +487,7 @@ async function ensureBrowserWasmArtifacts({env}) {
     const cargoTargetDirectory = [...groups.values()].some((group) => group.length > 1)
         ? resolveCargoTargetDirectory({
               manifestPath: 'native/Cargo.toml',
-              projectRoot,
+              projectRoot: root,
           })
         : null;
 
@@ -491,7 +498,7 @@ async function ensureBrowserWasmArtifacts({env}) {
             await buildWasmArtifactBatch(group, /** @type {string} */ (cargoTargetDirectory));
         }
         for (const {artifact, buildId, cacheKey} of group) {
-            const bytes = readFileSync(path.join(projectRoot, artifact.publicRelativePath));
+            const bytes = readFileSync(path.join(root, artifact.publicRelativePath));
             const sha256 = sha256Hex(bytes);
             recorded[artifact.id] = {
                 buildId: /** @type {string} */ (buildId),
@@ -507,12 +514,15 @@ async function ensureBrowserWasmArtifacts({env}) {
                 });
             }
         }
-        writeWasmStageRecords(projectRoot, recorded);
+        writeWasmStageRecords(root, recorded);
     }
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-    await ensureWasmArtifacts({browserOnly: process.argv.includes('--browser-only')}).catch((error) => {
+    await ensureWasmArtifacts({
+        browserOnly: process.argv.includes('--browser-only'),
+        restoreOnly: process.argv.includes('--restore-only'),
+    }).catch((error) => {
         console.error(getCliErrorMessage(error));
         process.exitCode = 1;
     });
