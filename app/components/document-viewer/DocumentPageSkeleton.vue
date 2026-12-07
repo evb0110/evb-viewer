@@ -5,7 +5,7 @@
     long task. -->
     <div
         class="document-page-skeleton"
-        :class="{'is-deferred': isDeferred}"
+        :class="{'is-deferred': isDeferred, 'is-opening': opening}"
         :style="paddingStyle"
         aria-hidden="true"
     >
@@ -67,6 +67,12 @@ interface IProps {
      * claims must show at once.
      */
     deferred?: boolean;
+    /**
+     * Initial document opens take slightly longer than in-reader page jumps;
+     * widen the deferred reveal delay so quick opens do not flash skeleton
+     * lines for a single frame.
+     */
+    opening?: boolean;
 }
 
 // Mirrors the desktop ceiling of the `--skeleton-*` container-query rules below.
@@ -110,7 +116,7 @@ const FIXED_RESERVED_HEIGHT_PX =
     ROOT_FONT_SIZE_PX;
 const PARAGRAPH_STRIDE_PX = (SKELETON_LAYOUT_REM.innerGap + PARAGRAPH_HEIGHT_REM) * ROOT_FONT_SIZE_PX;
 
-const {padding, contentHeight, deferred = false} = defineProps<IProps>();
+const {padding, contentHeight, deferred = false, opening = false} = defineProps<IProps>();
 
 const isDeferred = ref(deferred);
 watch(
@@ -169,6 +175,10 @@ const repeatParagraphs = computed(() => {
 .is-deferred {
     animation: document-page-skeleton-reveal var(--app-document-page-skeleton-reveal-duration) ease-out
         var(--app-document-page-skeleton-reveal-delay) both;
+}
+
+.is-deferred.is-opening {
+    animation-delay: 0.35s;
 }
 
 .inner {
@@ -282,6 +292,10 @@ const repeatParagraphs = computed(() => {
 
 html.app-low-graphics .inner {
     animation: none;
+}
+
+html.app-low-graphics .is-deferred {
+    animation-timing-function: step-start;
 }
 
 @media (prefers-reduced-motion: reduce) {

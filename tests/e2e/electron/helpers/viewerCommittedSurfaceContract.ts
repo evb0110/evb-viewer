@@ -767,8 +767,16 @@ export async function installCommittedSurfaceSampler(page: Page, options: ICommi
                     const visibleToolSurface =
                         Array.from(host?.querySelectorAll<HTMLElement>('.scan-cleanup-surface') ?? []).find(ownsVisibleCenter) ?? null;
                     const outerPlaceholder = host?.querySelector<HTMLElement>('.workspace-host__start') ?? null;
+                    // While Start holds briefly over a fast open its inner
+                    // `.empty-state` is marked `inert` while `.workspace-host__start`
+                    // intercepts pointer input. Chromium skips `inert` nodes in
+                    // `elementFromPoint`, so confirm ownership via the outer overlay.
                     const visibleLiveEmptyState =
-                        Array.from(outerPlaceholder?.querySelectorAll<HTMLElement>('.empty-state') ?? []).find(ownsVisibleCenter) ?? null;
+                        Array.from(outerPlaceholder?.querySelectorAll<HTMLElement>('.empty-state') ?? []).find(
+                            (candidate) =>
+                                ownsVisibleCenter(candidate) ||
+                                (candidate.inert && isVisible(candidate) && ownsVisibleCenter(outerPlaceholder)),
+                        ) ?? null;
                     const committedEmptyElement = visibleLiveEmptyState;
                     const committedEmptySource: TCommittedEmptySource | null = visibleLiveEmptyState ? 'live-empty-state' : null;
                     const chassis = host?.querySelector<HTMLElement>('.document-viewer-chassis') ?? null;

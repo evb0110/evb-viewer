@@ -53,10 +53,10 @@ import {
 } from '@app/modules/pdf-viewer/runtime/composables/flattenPdfVirtualPageSegments';
 import {
     injectDocumentViewerRuntime,
-    isDocumentOpenEmptySurfaceTransition,
     resolveDocumentWheelInteraction,
     type IDocumentViewportFlingBackdrop,
     type IDocumentWheelInteraction,
+    type TDocumentLivePagePaintMode,
 } from '@app/modules/document-viewer/public';
 import type {IPdfImagePlacementDraft, IPdfImagePlacementRectUpdate} from '@app/types/pdfImagePlacement';
 import type {IPdfVirtualPageSegment} from '@app/modules/pdf-viewer/runtime/composables/usePdfViewerVirtualization';
@@ -136,7 +136,7 @@ interface IPdfViewerPageBindings {
     page: TPageNumber;
     shouldShowSkeleton: (page: TPageNumber) => boolean;
     deferSkeleton: boolean;
-    paintMode: 'normal' | 'hidden' | 'shell-owned';
+    paintMode: TDocumentLivePagePaintMode;
     isPageRenderFailed: (page: TPageNumber) => boolean;
     renderErrorLabel: string;
     spreadSingle: boolean;
@@ -240,16 +240,7 @@ const deferPageSkeleton = computed(() => {
     return visual?.kind === 'page' && visual.deferSkeleton === true;
 });
 
-const pagePaintMode = computed<'normal' | 'hidden' | 'shell-owned'>(() => {
-    const snapshot = chassisAuthority?.openSurface.snapshot.value;
-    if (!snapshot) {
-        return 'normal';
-    }
-    if (isDocumentOpenEmptySurfaceTransition(snapshot) && snapshot.presentation === 'idle') {
-        return 'hidden';
-    }
-    return snapshot.presentation === 'page-shell' ? 'shell-owned' : 'normal';
-});
+const pagePaintMode = computed<TDocumentLivePagePaintMode>(() => chassisAuthority?.livePagePaintMode.value ?? 'visible');
 
 function buildPageProps(page: TPageNumber): IPdfViewerPageBindings {
     return {

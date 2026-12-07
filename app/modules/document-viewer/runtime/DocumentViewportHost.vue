@@ -33,7 +33,8 @@
             >
                 <DocumentPageSkeleton
                     :content-height="openingPageShell.height"
-                    :deferred="deferOpeningSkeleton"
+                    deferred
+                    opening
                 />
             </section>
         </div>
@@ -54,14 +55,12 @@ import type {IDocumentOpeningPageShell} from '@app/modules/document-viewer/runti
 import type {TDocumentOpeningPageVisual} from '@app/modules/document-viewer/runtime/documentViewerRuntime';
 
 const {
-    deferOpeningSkeleton = true,
     openingPageShell,
     openingPageVisual,
     setOpeningPage,
     setViewport,
     viewportId = undefined,
 } = defineProps<{
-    deferOpeningSkeleton?: boolean | undefined;
     openingPageShell: IDocumentOpeningPageShell | null;
     openingPageVisual: TDocumentOpeningPageVisual;
     setOpeningPage: (element: HTMLElement | null) => void;

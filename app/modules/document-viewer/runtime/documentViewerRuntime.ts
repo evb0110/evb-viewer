@@ -16,6 +16,7 @@ import {
 import {createDocumentViewerRenderCoordinator} from '@app/modules/document-viewer/runtime/createDocumentViewerRenderCoordinator';
 import {
     createDocumentOpenSurfaceSession,
+    isDocumentOpenEmptySurfaceTransition,
     type IDocumentOpenSurfaceSession,
     resolveDocumentViewportCurrentPage,
 } from '@app/modules/document-viewer/runtime/documentOpenSurfaceSession';
@@ -34,6 +35,7 @@ export interface IDocumentViewerRuntime {
     readonly openSurface: ReturnType<typeof createDocumentOpenSurfaceSession>;
     readonly openingPageElement: Readonly<ShallowRef<HTMLElement | null>>;
     readonly openingPageVisual: Readonly<Ref<TDocumentOpeningPageVisual>>;
+    readonly livePagePaintMode: Readonly<Ref<TDocumentLivePagePaintMode>>;
     readonly source: Readonly<ShallowRef<IDocumentPageSource | null>>;
     readonly sourceKind: Ref<TDocumentPageSourceKind>;
     readonly surfaceBudget: typeof workspaceSurfaceBudgetController;
@@ -55,6 +57,7 @@ export interface IDocumentViewerRuntime {
 export type TDocumentViewportEventType =
     'scroll' | 'mousedown' | 'mousemove' | 'mouseup' | 'mouseleave' | 'click' | 'dblclick' | 'contextmenu' | 'selectstart';
 export type TDocumentOpeningPageVisual = 'none' | 'skeleton' | 'fresh';
+export type TDocumentLivePagePaintMode = 'visible' | 'hidden' | 'shell-owned';
 
 export interface IDocumentViewportFeatureBinding {
     getClass: () => HTMLAttributes['class'];
@@ -90,6 +93,26 @@ export function createDocumentViewerRuntime(
             : visual.kind === 'page' && visual.presentation === 'skeleton'
               ? 'skeleton'
               : 'none';
+    });
+    // Hide the underlying page track before geometry arrives (T5), and yield
+    // page-canvas painting to the chassis's single opening page shell while it
+    // owns presentation so neighbor pages never leak through before commit.
+    const livePagePaintMode = computed<TDocumentLivePagePaintMode>(() => {
+        const snapshot = openSurface.snapshot.value;
+        if (!isDocumentOpenEmptySurfaceTransition(snapshot)) {
+            return 'visible';
+        }
+        if (snapshot.presentation === 'idle') {
+            return 'hidden';
+        }
+        const frame = snapshot.openingPageFrame;
+        return snapshot.presentation === 'page-shell' &&
+            frame !== null &&
+            frame.generation === snapshot.generation &&
+            frame.pageNumber === openSurface.viewportSession.value.requestedPage &&
+            openingPageVisual.value !== 'fresh'
+            ? 'shell-owned'
+            : 'visible';
     });
     const source = shallowRef<IDocumentPageSource | null>(null);
     const viewportElement = shallowRef<HTMLElement | null>(null);
@@ -173,6 +196,7 @@ export function createDocumentViewerRuntime(
         openSurface,
         openingPageElement,
         openingPageVisual,
+        livePagePaintMode,
         source,
         sourceKind,
         surfaceBudget: workspaceSurfaceBudgetController,

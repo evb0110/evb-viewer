@@ -18,31 +18,9 @@
     @include focus-ring-forced-colors;
 }
 
-@mixin toolbar-skeleton-pulse {
+@mixin toolbar-skeleton {
     max-width: 100%;
     height: var(--app-space-lg);
     border-radius: var(--app-radius-xs);
     background: color-mix(in oklab, var(--ui-text-muted) 14%, var(--ui-bg-muted) 86%);
-    animation: toolbar-skeleton-pulse var(--app-animation-duration-skeleton) ease-in-out infinite;
-
-    @at-root {
-        @keyframes toolbar-skeleton-pulse {
-            0%,
-            100% {
-                opacity: 0.55;
-            }
-
-            50% {
-                opacity: 1;
-            }
-        }
-    }
-
-    html.app-low-graphics & {
-        animation: none;
-    }
-
-    @media (prefers-reduced-motion: reduce) {
-        animation: none;
-    }
 }

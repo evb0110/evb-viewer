@@ -22,7 +22,7 @@ interface IPageStatusBarDeps {
     workingCopyPath: Ref<TDocumentRef | null>;
     effectiveZoom: Ref<number>;
     knownFileSizeBytes?: TReadableRef<number | null> | undefined;
-    isDocumentVisualPending?: Ref<boolean>;
+    isDocumentVisualPending?: TReadableRef<boolean> | undefined;
     canSave: Ref<boolean>;
     isAnySaving: Ref<boolean>;
     isHistoryBusy: Ref<boolean>;
@@ -108,9 +108,10 @@ export const usePageStatusBar = (deps: IPageStatusBarDeps) => {
         {immediate: true},
     );
     const statusFileSizeBytes = computed(() => inMemoryFileSizeBytes.value ?? knownFileSizeBytes?.value ?? statFileSizeBytes.value);
-    // With no document the metrics describe nothing, so the bar leaves them out.
+    // With no document or while an open's first page has not painted yet,
+    // keep metrics and save state quiet so they land together with the page.
     const statusFileSizeLabel = computed(() => {
-        if (!hasDocument.value) {
+        if (!hasDocument.value || isDocumentVisualPending?.value) {
             return '';
         }
         if (statusFileSizeBytes.value === null) {
@@ -124,16 +125,13 @@ export const usePageStatusBar = (deps: IPageStatusBarDeps) => {
         });
     });
     const statusZoomLabel = computed(() => {
-        if (!hasDocument.value) {
+        if (!hasDocument.value || isDocumentVisualPending?.value) {
             return '';
-        }
-        if (isDocumentVisualPending?.value) {
-            return t('status.zoomUnknown');
         }
         return t('status.zoomValue', {zoom: Math.round(effectiveZoom.value * 100)});
     });
     const statusSaveDotState = computed<TSaveDotState>(() => {
-        if (!pdfSrc.value) {
+        if (!pdfSrc.value || isDocumentVisualPending?.value) {
             return 'idle';
         }
         if (isAnySaving.value) {
@@ -151,7 +149,12 @@ export const usePageStatusBar = (deps: IPageStatusBarDeps) => {
     });
     const statusSaveDotClass = computed(() => `is-${statusSaveDotState.value}`);
     const statusSaveDotCanSave = computed(
-        () => !!pdfSrc.value && (canSave.value || statusSaveDotState.value === 'failed') && !isAnySaving.value && !isHistoryBusy.value,
+        () =>
+            !!pdfSrc.value &&
+            !isDocumentVisualPending?.value &&
+            (canSave.value || statusSaveDotState.value === 'failed') &&
+            !isAnySaving.value &&
+            !isHistoryBusy.value,
     );
     const statusSaveDotTooltip = computed(() => {
         if (statusSaveDotState.value === 'idle') {

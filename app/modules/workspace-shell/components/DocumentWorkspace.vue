@@ -62,7 +62,7 @@
                 <PdfStatusBar
                     :file-path="statusBar.statusFilePath.value"
                     :file-size-label="statusBar.statusFileSizeLabel.value"
-                    :zoom-label="presentation.statusZoomLabel.value"
+                    :zoom-label="statusBar.statusZoomLabel.value"
                     :can-show-in-folder="statusBar.statusCanShowInFolder.value"
                     :show-in-folder-tooltip="statusBar.statusShowInFolderTooltip.value"
                     :show-in-folder-aria-label="statusBar.statusShowInFolderAriaLabel.value"
@@ -122,6 +122,7 @@ import {useDocumentWorkspaceAgent} from '@app/modules/workspace-shell/agent/useD
 import {createDocumentViewContext, documentViewStagedKey} from '@app/modules/workspace-shell/documentViewContext';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import {useWorkspacePresentation} from '@app/modules/workspace-shell/composables/useWorkspacePresentation';
+import {usePageStatusBar} from '@app/modules/workspace-shell/composables/usePageStatusBar';
 import {useWorkspaceHostTeleportAvailability} from '@app/modules/workspace-shell/composables/useWorkspaceHostTeleportAvailability';
 import {createDefaultWorkspaceViewerCapabilities} from '@app/types/workspaceExpose';
 import {createDocumentWorkspaceAutomationHandlers} from '@app/modules/workspace-shell/automation/createDocumentWorkspaceAutomationHandlers';
@@ -179,14 +180,13 @@ const {
     scanCleanup: {surfaceMode},
     view,
     search,
-    statusBar,
     navigation,
     navigationHistory,
     handleCaptureRegion,
     fileOps,
     print,
 } = context;
-const {file, history, save, docxExport} = documentContext;
+const {file, history, save, saveService, docxExport} = documentContext;
 const {zoomDropdownOpen, pageDropdownOpen, ocrPopupOpen, closeAllDropdowns, viewMode, totalPages, showSidebar} = view;
 const {sidebarWrapperStyle, isResizingSidebar, isPointerResizingSidebar, isSlidingSidebar, startSidebarResize, setSidebarContainerWidth} =
     search;
@@ -203,6 +203,21 @@ const {
 } = context.djvuProjection;
 const {openOptimizeDialog} = save.optimizeDialog;
 const presentation = useWorkspacePresentation(documentContext, context);
+const statusBar = usePageStatusBar({
+    hasDocument: documentContext.hasOpenDocument,
+    pdfSrc: file.pdfSrc,
+    pdfData: file.pdfData,
+    originalPath: computed(() => documentContext.pendingDocumentPath.value ?? file.originalPath.value),
+    workingCopyPath: file.workingCopyPath,
+    effectiveZoom: view.effectiveZoom,
+    knownFileSizeBytes: file.djvuSourceSizeBytes,
+    isDocumentVisualPending: presentation.isOpeningDocumentForDisplay,
+    canSave: saveService.canSave,
+    hasSaveFailure: saveService.hasSaveFailure,
+    isAnySaving: saveService.isAnySaving,
+    isHistoryBusy: history.isHistoryBusy,
+    handleSave: save.handleSave,
+});
 
 const isExternalWorkspaceLayoutResizingRef = toRef(() => isExternalWorkspaceLayoutResizing === true);
 const isActiveViewerLayoutResizing = computed(

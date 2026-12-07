@@ -60,7 +60,6 @@ function mountPresentation() {
         openSurface: createDocumentOpenSurfaceSession(),
         view: {isLoading: ref(false), showSidebar: ref(true), totalPages: ref(3), currentPage: ref(1)},
         search: {cleanupSidebarResizeListeners: vi.fn()},
-        statusBar: {statusZoomLabel: ref('100%')},
     });
     let presentation!: ReturnType<typeof useWorkspacePresentation>;
     const app = createApp({

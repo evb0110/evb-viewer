@@ -92,6 +92,7 @@ export {
     documentViewerRuntimeKey,
     injectDocumentViewerRuntime,
     type IDocumentViewerRuntime,
+    type TDocumentLivePagePaintMode,
 } from '@app/modules/document-viewer/runtime/documentViewerRuntime';
 export type {IDocumentViewportFlingBackdrop} from '@app/modules/document-viewer/runtime/documentViewportFlingBackdrop';
 export {

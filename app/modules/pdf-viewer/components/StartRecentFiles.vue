@@ -121,6 +121,7 @@
                 class="recent-row recent-row--data"
                 role="row"
                 :class="{'is-disabled': row.disabled}"
+                :aria-busy="row.disabled ? 'true' : undefined"
                 :data-recent-open-actionable="row.actionableAttr"
                 :data-recent-open-ready="row.readyAttr"
                 :data-recent-source="row.source"
@@ -467,6 +468,7 @@ interface IRenderedRecentFile {
 
 const renderedRecentFiles = computed<IRenderedRecentFile[]>(() =>
     filteredRecentFiles.value.map((file): IRenderedRecentFile => {
+        // The host predicate owns transaction conflicts, not a disabled-command gate.
         const ready = isRecentOpenReady(file);
         const nameParts = displayRecentFileName(file.fileName);
         const canReveal = canRevealInFolder(file);
@@ -497,7 +499,7 @@ const pendingRecentOpenPath = ref<string | null>(null);
 // nothing.
 function pressRecent(file: IRecentFile, event: PointerEvent) {
     const button = event.target instanceof Element ? event.target.closest('button') : null;
-    if (event.button === 0 && !isRecentRowDisabled(file) && (!button || button.classList.contains('recent-open'))) {
+    if (event.button === 0 && isRecentOpenReady(file) && (!button || button.classList.contains('recent-open'))) {
         emit('press-recent', file);
     }
 }
@@ -520,15 +522,9 @@ function openRecent(file: IRecentFile, event: MouseEvent) {
 }
 
 function openRecentFromRow(file: IRecentFile, event: MouseEvent) {
-    if (!isRecentRowDisabled(file)) {
+    if (isRecentOpenReady(file)) {
         openRecent(file, event);
     }
-}
-
-function isRecentRowDisabled(file: IRecentFile) {
-    // The host's row-specific predicate owns transaction conflicts; owner
-    // readiness is an open-path concern, never a disabled-command gate.
-    return !isRecentOpenReady(file);
 }
 
 function revealRecent(file: IRecentFile) {
@@ -708,7 +704,7 @@ function confirmClearRecent() {
 }
 
 .recent-row--data.is-disabled {
-    cursor: default;
+    background: var(--app-start-row-hover-bg);
     opacity: var(--app-opacity-muted);
 }
 

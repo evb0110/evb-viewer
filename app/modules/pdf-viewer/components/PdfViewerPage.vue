@@ -63,6 +63,7 @@ import {shouldClearPdfPageSelection} from '@app/modules/pdf-viewer/engine/annota
 import {usePdfSkeletonContext} from '@app/modules/pdf-viewer/runtime/skeleton/usePdfSkeletonInsets';
 import type {IPdfImagePlacementDraft, IPdfImagePlacementRectUpdate} from '@app/types/pdfImagePlacement';
 import type {TPageNumber} from '@contracts/pageNumbers';
+import type {TDocumentLivePagePaintMode} from '@app/modules/document-viewer/public';
 import {buildPdfPageScaleStyle, type IPdfPageScale} from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageScale';
 import {annotationEditorSurfaceKey} from '@app/modules/pdf-viewer/runtime/annotations/usePdfAnnotationEditorSurface';
 
@@ -70,7 +71,7 @@ interface IProps {
     page: TPageNumber;
     shouldShowSkeleton: (page: TPageNumber) => boolean;
     deferSkeleton?: boolean;
-    paintMode?: 'normal' | 'hidden' | 'shell-owned';
+    paintMode?: TDocumentLivePagePaintMode;
     isPageRenderFailed: (page: TPageNumber) => boolean;
     renderErrorLabel?: string;
     spreadSingle?: boolean;
@@ -90,7 +91,7 @@ const {
     page,
     shouldShowSkeleton,
     deferSkeleton = false,
-    paintMode = 'normal',
+    paintMode = 'visible',
     isPageRenderFailed,
     renderErrorLabel = '',
     spreadSingle = false,
@@ -153,10 +154,10 @@ onBeforeUnmount(() => {
     visibility: hidden;
 }
 
-/* The opening shell is the sole visible page-frame owner until commit. The
-   renderer still mounts underneath so it can prepare pixels, but its matching
-   shadow must not composite through the opening shell's translucent shadow. */
+/* The opening shell is the sole visible page-frame owner until commit. Hide the
+   underlying paper, shadow, and skeleton on every page (including neighbors)
+   while keeping the page container laid out for measurement and overlays. */
 .page_canvas--shell-owned {
-    box-shadow: none;
+    visibility: hidden;
 }
 </style>
