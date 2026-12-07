@@ -1,3 +1,4 @@
+import {isEqual} from 'es-toolkit/predicate';
 import type {DeepReadonly, ShallowRef} from 'vue';
 
 interface IScanCleanupDragPoint {
@@ -132,12 +133,22 @@ export const useScanCleanupDragTransaction = <TGeometry>(): IScanCleanupDragTran
         return true;
     }
 
+    // A pointer still at its press point has not edited anything: the draft is
+    // the canonical geometry, never a value mapped from where the press landed.
+    function resolveGeometry(current: IScanCleanupDragTransaction<TGeometry>, event: PointerEvent) {
+        const {pointerStart} = current.snapshot;
+        if (event.clientX === pointerStart.x && event.clientY === pointerStart.y) {
+            return cloneGeometry(current.snapshot.canonicalGeometry) as TGeometry;
+        }
+        return current.update(event, current.snapshot);
+    }
+
     function move(event: PointerEvent) {
         const current = transaction.value;
         if (!current || current.snapshot.pointerId !== event.pointerId) {
             return;
         }
-        draftGeometry.value = current.update(event, current.snapshot);
+        draftGeometry.value = resolveGeometry(current, event);
     }
 
     function finish(event: PointerEvent) {
@@ -145,12 +156,15 @@ export const useScanCleanupDragTransaction = <TGeometry>(): IScanCleanupDragTran
         if (!current || current.snapshot.pointerId !== event.pointerId) {
             return;
         }
-        const geometry = current.update(event, current.snapshot);
+        const geometry = resolveGeometry(current, event);
         draftGeometry.value = geometry;
         const {commit} = current;
         const currentSnapshot = current.snapshot;
         clear(true);
-        commit(geometry, currentSnapshot);
+        // A release that leaves the geometry where it started is a click, not an edit.
+        if (!isEqual(geometry, currentSnapshot.canonicalGeometry)) {
+            commit(geometry, currentSnapshot);
+        }
     }
 
     function abort(event: PointerEvent) {

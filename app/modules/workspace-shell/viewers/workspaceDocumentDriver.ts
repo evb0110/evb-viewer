@@ -24,6 +24,7 @@ import type {
 import type {IDocumentPageSource, IDocumentSourceCapabilities, IDocumentSearchMatch} from '@app/modules/document-viewer/public';
 import {getDocumentKindFromPath} from '@app/utils/supportedDocumentPaths';
 import {getDjvuCapability} from '@app/utils/getDjvuCapability';
+import {getDocumentPdfCapability} from '@app/utils/platformDocuments';
 import {createDocumentProjectionSession, ensurePdfProjection, PDF_SOURCE_CAPABILITIES} from '@app/modules/document-viewer/public';
 
 export type {TWorkspaceDocumentDriverId} from '@app/modules/workspace-shell/viewers/workspaceViewerAdapterTypes';
@@ -189,6 +190,19 @@ async function prepareDjvuPrint(
     throwIfDriverPrintAborted(command.signal);
     command.signal?.addEventListener('abort', cancelPrint, {once: true});
     let printablePdfPath: TDocumentRef | null = null;
+    let nativePrintHandoffNotified = false;
+    const notifyNativePrintHandoff = () => {
+        if (nativePrintHandoffNotified) {
+            return;
+        }
+        nativePrintHandoffNotified = true;
+        command.onNativePrintHandoffStart?.();
+    };
+    const stopNativeDialogOpenedListener = getDocumentPdfCapability().onNativePrintDialogOpened?.((event) => {
+        if (event.requestId === requestId) {
+            notifyNativePrintHandoff();
+        }
+    });
     try {
         const printSession = createDocumentProjectionSession({
             id: `${String(sourcePath)}:${requestId}`,
@@ -244,7 +258,7 @@ async function prepareDjvuPrint(
                 release: () => getDjvuCapability().cleanupTemp(documentRef),
             };
         }
-        command.onNativePrintHandoffStart?.();
+        notifyNativePrintHandoff();
         return {status: 'completed'};
     } catch (error) {
         // A print that ends here, a late cancel included, keeps nothing it prepared.
@@ -255,6 +269,7 @@ async function prepareDjvuPrint(
         }
         throw error;
     } finally {
+        stopNativeDialogOpenedListener?.();
         command.signal?.removeEventListener('abort', cancelPrint);
     }
 }

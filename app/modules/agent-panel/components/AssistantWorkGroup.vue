@@ -47,7 +47,9 @@
                     <AssistantMarkdown
                         v-if="entry.item.kind === 'reasoning'"
                         :text="entry.item.text"
-                        @copy="(id, text) => emit('copy', `${entry.item.id}:${id}`, text)"
+                        :copy-scope="entry.item.id"
+                        :copied-id="copiedId"
+                        @copy="(id, text) => emit('copy', id, text)"
                     />
                     <template v-else>
                         <code
@@ -75,7 +77,7 @@ import {
     summarizeAssistantWork,
 } from '@app/modules/agent-panel/utils/assistantWorkPresentation';
 import {useTypedI18n} from '@app/composables/useTypedI18n';
-const {items} = defineProps<{items: IAssistantItem[]}>();
+const {items, copiedId} = defineProps<{items: IAssistantItem[]; copiedId: string | null}>();
 const emit = defineEmits<{copy: [id: string, text: string]}>();
 const {t} = useTypedI18n();
 const summary = computed(() => summarizeAssistantWork(items));

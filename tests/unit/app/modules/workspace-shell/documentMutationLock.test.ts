@@ -191,11 +191,11 @@ describe('the document mutation lock', () => {
         expect(context.isMutationLocked.value).toBe(false);
     });
 
-    it.each(['raster-export', 'docx-export'] as const)('locks commits while a %s holds the lease', async (kind) => {
+    it('locks commits while a DOCX export holds the lease', async () => {
         const finished = Promise.withResolvers<undefined>();
-        const running = controller.operationLease.runExclusive(kind, () => finished.promise);
+        const running = controller.operationLease.runExclusive('docx-export', () => finished.promise);
         await vi.waitFor(() => {
-            expect(controller.operationLease.activeKind.value).toBe(kind);
+            expect(controller.operationLease.activeKind.value).toBe('docx-export');
         });
         expect(context.isMutationLocked.value).toBe(true);
         expect(context.editState.value.isMutationLocked).toBe(true);
@@ -204,14 +204,18 @@ describe('the document mutation lock', () => {
         expect(context.isMutationLocked.value).toBe(false);
     });
 
-    it('leaves the document unlocked while an ordinary turn holds the lease, which queues later turns itself', async () => {
-        const finished = Promise.withResolvers<undefined>();
-        const running = controller.operationLease.runExclusive('page-operation', () => finished.promise);
-        await vi.waitFor(() => {
-            expect(controller.operationLease.activeKind.value).toBe('page-operation');
-        });
-        expect(context.isMutationLocked.value).toBe(false);
-        finished.resolve(undefined);
-        await running;
-    });
+    // A raster export holds the lease only while it pins the revision it renders; its short turn queues like Save's.
+    it.each(['raster-export', 'page-operation'] as const)(
+        'leaves the document unlocked while a %s turn holds the lease, which queues later turns itself',
+        async (kind) => {
+            const finished = Promise.withResolvers<undefined>();
+            const running = controller.operationLease.runExclusive(kind, () => finished.promise);
+            await vi.waitFor(() => {
+                expect(controller.operationLease.activeKind.value).toBe(kind);
+            });
+            expect(context.isMutationLocked.value).toBe(false);
+            finished.resolve(undefined);
+            await running;
+        },
+    );
 });

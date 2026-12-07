@@ -1,30 +1,15 @@
 <template>
     <fieldset class="settings-section flex flex-col gap-2.5">
         <legend class="settings-section-title">{{ t('settings.updates') }}</legend>
-        <template v-if="status.phase === 'downloading'">
-            <p class="settings-updates-status">
-                {{
-                    downloadPercent === null
-                        ? t('updates.preparingStatus')
-                        : t('updates.downloadingDescription', {
-                              version: versionLabel,
-                              percent: downloadPercent,
-                          })
-                }}
-            </p>
-            <AppProgressBar :value="downloadPercent" />
-        </template>
-        <p
-            v-else-if="status.phase === 'installing'"
-            class="settings-updates-status"
-        >
-            {{ t('updates.restartingStatus') }}
-        </p>
-        <template v-else-if="status.phase === 'downloaded'">
-            <p class="settings-updates-status">
-                {{ t('updates.readyDescription', {version: versionLabel}) }}
-            </p>
-            <div class="settings-updates-actions">
+        <!-- Two stable rows in every phase: a status line, then the actions or progress. -->
+        <p class="settings-updates-status">{{ statusText }}</p>
+        <div class="settings-updates-actions">
+            <AppProgressBar
+                v-if="status.phase === 'downloading'"
+                class="settings-updates-progress"
+                :value="downloadPercent"
+            />
+            <template v-else-if="status.phase === 'downloaded'">
                 <UButton
                     :label="t('updates.installAction')"
                     color="primary"
@@ -36,13 +21,8 @@
                     variant="outline"
                     @click="emit('skip')"
                 />
-            </div>
-        </template>
-        <template v-else-if="isDownloadable">
-            <p class="settings-updates-status">
-                {{ t('updates.offerDescription', {version: versionLabel}) }}
-            </p>
-            <div class="settings-updates-actions">
+            </template>
+            <template v-else-if="isDownloadable">
                 <UButton
                     :label="t('updates.downloadAction')"
                     color="primary"
@@ -54,16 +34,9 @@
                     variant="outline"
                     @click="emit('skip')"
                 />
-            </div>
-        </template>
-        <template v-else>
-            <p
-                v-if="status.phase === 'no-update'"
-                class="settings-updates-status"
-            >
-                {{ t('updates.upToDateDescription', {version: versionLabel}) }}
-            </p>
+            </template>
             <UButton
+                v-else-if="status.phase !== 'installing'"
                 :label="isCheckInProgress ? t('updates.checkingAction') : t('settings.checkForUpdates')"
                 color="neutral"
                 variant="outline"
@@ -71,7 +44,7 @@
                 :disabled="isCheckInProgress"
                 @click="emit('check')"
             />
-        </template>
+        </div>
     </fieldset>
 </template>
 
@@ -105,18 +78,43 @@ const downloadPercent = computed(() => {
 const isDownloadable = computed(
     () => status.phase === 'available' || (status.phase === 'error' && status.reason === 'download-failed' && Boolean(status.version)),
 );
+const statusText = computed(() => {
+    switch (status.phase) {
+        case 'downloading':
+            return downloadPercent.value === null
+                ? t('updates.preparingStatus')
+                : t('updates.downloadingDescription', {version: versionLabel.value, percent: downloadPercent.value});
+        case 'installing':
+            return t('updates.restartingStatus');
+        case 'downloaded':
+            return t('updates.readyDescription', {version: versionLabel.value});
+        case 'no-update':
+            return t('updates.upToDateDescription', {version: versionLabel.value});
+        default:
+            return isDownloadable.value ? t('updates.offerDescription', {version: versionLabel.value}) : '';
+    }
+});
 </script>
 
 <style scoped>
 .settings-updates-status {
+    min-block-size: 1lh;
     margin: 0;
     color: var(--ui-text-muted);
     font-size: var(--app-text-size-body-sm);
 }
 
 .settings-updates-actions {
+    --app-settings-action-row-min-height: var(--app-control-height-md);
+
     display: flex;
     flex-wrap: wrap;
+    align-items: center;
     gap: var(--app-space-md);
+    min-block-size: var(--app-settings-action-row-min-height);
+}
+
+.settings-updates-progress {
+    flex: 1 1 100%;
 }
 </style>

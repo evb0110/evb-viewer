@@ -16,15 +16,31 @@
                 class="swatch-row"
             >
                 <button
-                    v-for="swatch in selectionColorSwatches"
+                    v-for="swatch in colorSwatches"
                     :key="swatch"
                     type="button"
                     class="swatch"
-                    :class="{'is-active': swatch === selectionColor}"
+                    :class="{'is-active': isSameColor(swatch, selectionColor)}"
                     :style="{backgroundColor: swatch}"
                     :aria-label="swatch"
-                    :aria-pressed="swatch === selectionColor"
+                    :aria-pressed="isSameColor(swatch, selectionColor)"
                     @click="emit('update-properties', {color: swatch})"
+                />
+                <button
+                    v-if="selectionCustomColor"
+                    type="button"
+                    class="swatch is-active"
+                    data-swatch-custom
+                    :style="{backgroundColor: selectionCustomColor}"
+                    :aria-label="selectionCustomColor"
+                    aria-pressed="true"
+                    @click="emit('update-properties', {color: selectionCustomColor})"
+                />
+                <span
+                    v-else
+                    class="swatch-slot"
+                    data-swatch-custom-slot
+                    aria-hidden="true"
                 />
             </div>
             <label
@@ -134,7 +150,7 @@
         <template v-else-if="hasStyleControls">
             <div class="swatch-row">
                 <AppTooltip
-                    v-for="swatch in displayColorSwatches"
+                    v-for="swatch in colorSwatches"
                     :key="swatch"
                     :text="swatch"
                     :delay-duration="600"
@@ -142,13 +158,34 @@
                     <button
                         type="button"
                         class="swatch"
-                        :class="{'is-active': swatch === activeColorSwatch}"
+                        :class="{'is-active': isSameColor(swatch, activeColorSwatch)}"
                         :style="{backgroundColor: swatch}"
                         :aria-label="swatch"
-                        :aria-pressed="swatch === activeColorSwatch"
+                        :aria-pressed="isSameColor(swatch, activeColorSwatch)"
                         @click="handleColorInput(swatch)"
                     />
                 </AppTooltip>
+                <AppTooltip
+                    v-if="customColorSwatch"
+                    :text="customColorSwatch"
+                    :delay-duration="600"
+                >
+                    <button
+                        type="button"
+                        class="swatch is-active"
+                        data-swatch-custom
+                        :style="{backgroundColor: customColorSwatch}"
+                        :aria-label="customColorSwatch"
+                        aria-pressed="true"
+                        @click="handleColorInput(customColorSwatch)"
+                    />
+                </AppTooltip>
+                <span
+                    v-else
+                    class="swatch-slot"
+                    data-swatch-custom-slot
+                    aria-hidden="true"
+                />
             </div>
 
             <div
@@ -322,12 +359,12 @@ const selectionHasColor = computed(() => selectedAnnotations.every((entity) => e
 const selectionColor = computed(() =>
     commonSelectionValue((entity) => (entity.kind === 'shape' ? entity.strokeColor : entity.kind === 'placed-image' ? null : entity.color)),
 );
-const selectionColorSwatches = computed(() => {
-    const color = selectionColor.value;
-    return color && !colorSwatches.some((swatch) => swatch.toLowerCase() === color.toLowerCase())
-        ? [color, ...colorSwatches]
-        : colorSwatches;
-});
+// A color outside the presets takes the reserved cell after them, so choosing
+// a preset never moves the preset grid.
+function customColorFor(color: string | null | undefined) {
+    return color && !colorSwatches.some((swatch) => isSameColor(swatch, color)) ? color : null;
+}
+const selectionCustomColor = computed(() => customColorFor(selectionColor.value));
 interface ISelectedWidthControl {
     property: 'fontSize' | 'strokeWidth';
     label: string;
@@ -441,6 +478,10 @@ function updateDefaultOpacity(event: Event) {
 }
 
 const colorSwatches = ANNOTATION_COLOR_SWATCHES;
+
+function isSameColor(left: string | null | undefined, right: string | null | undefined) {
+    return Boolean(left && right) && left?.trim().toLowerCase() === right?.trim().toLowerCase();
+}
 const hasStyleControls = computed(() => isAuthoringAnnotationTool(tool));
 const widthSliderUi = {
     track: 'style-range-track',
@@ -543,20 +584,7 @@ const activeColorSwatch = computed(() => {
     return settings.highlightColor;
 });
 
-function normalizeColorValue(color: string | null | undefined) {
-    return color?.trim().toLowerCase() ?? '';
-}
-
-const displayColorSwatches = computed(() => {
-    const active = activeColorSwatch.value;
-    if (!active) {
-        return colorSwatches;
-    }
-
-    const normalizedActive = normalizeColorValue(active);
-    const hasMatchingPreset = colorSwatches.some((swatch) => normalizeColorValue(swatch) === normalizedActive);
-    return hasMatchingPreset ? colorSwatches : [active, ...colorSwatches];
-});
+const customColorSwatch = computed(() => customColorFor(activeColorSwatch.value));
 
 const activeDrawStyle = computed(() => {
     const thickness = settings.inkThickness;
@@ -718,10 +746,16 @@ function applyDrawStyle(style: TDrawStyle) {
     color: var(--ui-text-muted);
 }
 
+/* Fixed cells: the presets, then one cell reserved for a custom color. */
 .swatch-row {
-    display: flex;
-    flex-wrap: wrap;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, var(--app-annotation-color-control-size));
     gap: var(--app-space-sm);
+}
+
+.swatch-slot {
+    width: var(--app-annotation-color-control-size);
+    height: var(--app-annotation-color-control-size);
 }
 
 .swatch {

@@ -2470,6 +2470,73 @@ describe('PdfViewportSession behavior', () => {
             fixture.app.unmount();
         }
     });
+
+    it('advances observed page on user vertical scroll in Fit Width under classic both-edges scrollbar gutters', async () => {
+        const surface = createDocumentOpenSurfaceSession();
+        const generation = surface.begin({
+            documentId: 'classic-gutter.pdf',
+            documentRevision: 'revision-1',
+        });
+        surface.metadataReady(10);
+        surface.commitGeometry(generation, {
+            width: 612,
+            height: 792,
+            margin: 20,
+        });
+        const renderFence = surface.createRenderFence({
+            generation,
+            documentRevision: 'revision-1',
+            renderVersion: 1,
+            requestId: 1,
+            pageNumber: 1,
+        });
+        expect(renderFence).not.toBeNull();
+        expect(surface.commitCanvas(renderFence!)).toBe(true);
+        const chassisAuthority = createChassisAuthority(surface);
+        const writePort = createDocumentViewportWritePort();
+        const fixture = createViewportFixture({
+            chassisAuthority,
+            isPageFreshlyRenderedForNavigation: () => true,
+            pageCount: 10,
+            viewportWritePort: writePort,
+            zoomMode: 'fit-width',
+        });
+        try {
+            // Classic 15px scrollbar gutter on both edges (UI-59):
+            // outer box 1440px, clientLeft 15px, clientWidth 1410px, page width 1370px.
+            defineDimension(fixture.container, 'offsetWidth', 1440);
+            defineDimension(fixture.container, 'clientLeft', 15);
+            defineDimension(fixture.container, 'clientWidth', 1410);
+            defineDimension(fixture.container, 'clientHeight', 800);
+            defineDimension(fixture.container, 'scrollWidth', 1410);
+            defineDimension(fixture.container, 'scrollHeight', 20_000);
+            vi.spyOn(fixture.container, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 1440, 800));
+
+            const page1 = appendPageBox(fixture.container, 1, {height: 1773, left: 20, top: 20, width: 1370});
+            vi.spyOn(page1, 'getBoundingClientRect').mockReturnValue(new DOMRect(35, 20, 1370, 1773));
+
+            await vi.waitFor(() => expect(surface.snapshot.value.committedViewport?.pageNumber).toBe(1));
+            expect(surface.markReady(renderFence!)).toBe(true);
+            await vi.waitFor(() => expect(surface.viewportSession.value.lifecycle).toBe('ready'));
+            await fixture.viewport.whenLayoutPlaced();
+            expect(fixture.viewport.currentPage.value).toBe(1);
+
+            const applySpy = vi.spyOn(writePort, 'apply');
+            const layout = fixture.viewport.viewModel.pageLayout.value!;
+            const page2Top = getLayoutPageTop(layout, requirePageIndex(1, 10))!;
+            fixture.container.scrollTop = page2Top + 100;
+            fixture.viewport.handleTrustedScroll({isTrusted: true} as Event);
+            await nextTick();
+
+            expect(applySpy).not.toHaveBeenCalled();
+            expect(fixture.viewport.currentPage.value).toBe(2);
+            expect(chassisAuthority.currentPage.value).toBe(2);
+            expect(surface.viewportSession.value.observedPage).toBe(2);
+        } finally {
+            fixture.app.unmount();
+            vi.restoreAllMocks();
+        }
+    });
 });
 
 // happy-dom delivers no ResizeObserver callbacks: the receipt must not wait for one.

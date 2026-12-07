@@ -24,7 +24,6 @@
         aria-busy="true"
         role="status"
     >
-        <span class="sr-only">{{ t('scanCleanup.preview.loading') }}</span>
         <aside class="scan-cleanup-loading-rail is-pages">
             <span class="scan-cleanup-loading-block is-heading" />
             <span
@@ -38,8 +37,14 @@
                 <span class="scan-cleanup-loading-block is-navigation" />
                 <span class="scan-cleanup-loading-block is-controls" />
             </header>
+            <!-- The preview's own skeleton geometry: the framed surface, a
+                 default paper silhouette and its caption row, so the loaded
+                 preview takes over without moving the page. -->
             <div class="scan-cleanup-loading-preview-stage">
-                <span class="scan-cleanup-loading-block is-paper" />
+                <span class="scan-cleanup-loading-paper-area">
+                    <span class="scan-cleanup-loading-block is-paper" />
+                </span>
+                <span class="scan-cleanup-loading-caption">{{ t('scanCleanup.preview.loading') }}</span>
             </div>
         </main>
         <aside class="scan-cleanup-loading-rail is-settings">
@@ -125,16 +130,37 @@ const settingsColumnWidth = computed(() => resolveScanCleanupSettingsColumnCss(s
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding-inline: var(--app-space-3xl);
+    padding-inline: var(--app-space-12xl);
     border-block-end: var(--app-hairline-height) solid var(--ui-border);
 }
 
+/* The same box as the preview surface and its viewport layout. */
 .scan-cleanup-loading-preview-stage {
     display: grid;
     min-height: 0;
-    place-items: center;
+    grid-template-rows: minmax(0, 1fr) var(--app-control-height-sm);
+    border: 1px solid var(--ui-border);
+    border-radius: var(--app-radius-lg);
     background: var(--ui-bg-muted);
+    padding: var(--app-space-9xl);
     margin: var(--app-space-12xl);
+    overflow: hidden;
+}
+
+.scan-cleanup-loading-paper-area {
+    display: grid;
+    min-height: 0;
+    place-items: center;
+}
+
+.scan-cleanup-loading-caption {
+    display: flex;
+    min-width: 0;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    color: var(--ui-text-muted);
+    font-size: var(--app-text-size-body-sm);
 }
 
 .scan-cleanup-loading-block {
@@ -183,11 +209,14 @@ const settingsColumnWidth = computed(() => resolveScanCleanupSettingsColumnCss(s
     height: var(--app-control-height-sm);
 }
 
+/* The preview's placeholder paper before a page reports its size. */
 .scan-cleanup-loading-block.is-paper {
-    width: min(42%, 28rem);
-    height: min(78%, 42rem);
+    max-width: 100%;
+    height: var(--app-scan-preview-skeleton-height);
+    max-height: 100%;
+    aspect-ratio: 1 / 1.4142;
     border-radius: var(--app-radius-md);
-    background: var(--ui-bg);
+    background: var(--ui-bg-accented);
     box-shadow: var(--app-document-page-shadow);
 }
 

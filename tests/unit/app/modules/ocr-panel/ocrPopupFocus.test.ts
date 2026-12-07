@@ -62,13 +62,14 @@ const {default: OcrPopup} = await import('@app/modules/ocr-panel/components/OcrP
 const ModalStub = defineComponent({
     props: {
         open: {type: Boolean, default: false},
+        dismissible: {type: Boolean, default: true},
         ui: {type: Object, required: true},
     },
     setup:
         (props, {slots}) =>
         () =>
             props.open
-                ? h('div', {role: 'dialog', class: props.ui.content}, [
+                ? h('div', {role: 'dialog', class: props.ui.content, 'data-dismissible': String(props.dismissible)}, [
                       slots.description?.(),
                       slots.default?.(),
                       h('div', {class: props.ui.body}, slots.body?.()),
@@ -109,8 +110,9 @@ const ButtonStub = defineComponent({
 });
 
 const activeCleanups = new Set<() => void>();
+const updateOpen = vi.fn();
 
-function mountPopup() {
+function mountPopup(options: {isExportingDocx?: boolean} = {}) {
     const languages = ref<IOcrLanguage[]>([
         {code: 'eng', script: 'latin', direction: 'ltr', modelState: 'installed'},
         {code: 'heb', script: 'hebrew', direction: 'rtl', modelState: 'installed'},
@@ -189,6 +191,8 @@ function mountPopup() {
                     totalPages: 3,
                     workingCopyPath: workingCopyPath.value,
                     open: true,
+                    isExportingDocx: options.isExportingDocx,
+                    'onUpdate:open': updateOpen,
                 }),
         }),
     );
@@ -381,5 +385,32 @@ describe('OcrPopup layout', () => {
         await nextTick();
         expect(status.textContent).toBe('Processing pages: 10/500 completed');
         expect(counter.style.minInlineSize).toBe('3ch');
+    });
+
+    it('hides on Esc or Close in every state: running, applying, and results with a DOCX export underway', async () => {
+        const {host, progress, results, applyResult} = mountPopup({isExportingDocx: true});
+        const dialog = host.querySelector<HTMLElement>('[role="dialog"]')!;
+        progress.value.isRunning = true;
+        await nextTick();
+        expect(dialog.dataset.dismissible).toBe('true');
+
+        progress.value.isRunning = false;
+        results.value.searchablePdfResult = {
+            requestId: requireRequestId('ocr-dismiss'),
+            pdfPath: requireDocumentRef('/tmp/ocr-dismiss-result.pdf'),
+            sourceDocumentRevisionToken: requireDocumentRevisionToken('ocr-dismiss-source'),
+            requiresCleanupAck: true,
+        };
+        await nextTick();
+        expect(dialog.dataset.dismissible).toBe('true');
+
+        applyResult.resolve(true);
+        await applyResult.promise;
+        await nextTick();
+        expect(dialog.dataset.dismissible).toBe('true');
+        const close = Array.from(dialog.querySelectorAll('button')).find((button) => button.textContent === 'Close')!;
+        expect(close.disabled).toBe(false);
+        close.click();
+        expect(updateOpen).toHaveBeenCalledWith(false);
     });
 });

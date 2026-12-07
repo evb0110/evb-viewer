@@ -31,6 +31,7 @@
 
         <PdfOptimizeDialog
             :open="presentsDocumentDialogs && optimize.optimizeDialogOpen.value"
+            :session="optimize.optimizeSession.value"
             :file-name="file.fileName.value"
             :has-unsaved-changes="optimize.hasUnsavedChanges.value"
             :inspection="optimize.optimizeInspection.value"

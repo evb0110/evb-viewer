@@ -121,6 +121,7 @@ export {
     type IDocumentSearchMatch,
 } from '@app/modules/document-viewer/providers/documentSearch';
 export {DOCUMENT_PAGE_GUTTER_PX} from '@app/modules/document-viewer/layout/documentPageGutterPx';
+export {readScrollbarGutterThickness} from '@app/modules/document-viewer/layout/readScrollbarGutterThickness';
 export {formatDocumentSearchResultsSummary} from '@app/modules/document-viewer/providers/formatDocumentSearchResultsSummary';
 export {
     getDocumentBookmarkVisibleRows,

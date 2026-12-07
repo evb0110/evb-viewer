@@ -30,27 +30,18 @@
         </div>
         <div class="status-bar-metrics">
             <span
-                v-if="materializationLabel"
-                class="status-materialization"
-                role="status"
-            >
-                <UIcon
-                    name="i-ph-circle-notch"
-                    class="status-materialization-icon animate-spin motion-reduce:animate-none"
-                    aria-hidden="true"
-                />
-                <span>{{ materializationLabel }}</span>
-            </span>
-            <span
                 v-if="fileSizeLabel"
                 class="status-bar-item"
                 >{{ fileSizeLabel }}</span
             >
+            <!-- The zoom keeps the box of its widest value, so a zoom change never moves the size or the path. -->
             <span
                 v-if="zoomLabel"
-                class="status-bar-item"
-                >{{ zoomLabel }}</span
+                class="status-bar-item status-bar-zoom"
+                :data-zoom-widest="zoomWidestLabel"
             >
+                <span class="status-bar-zoom-value">{{ zoomLabel }}</span>
+            </span>
             <AppTooltip
                 :text="saveDotTooltip"
                 :delay-duration="800"
@@ -71,11 +62,12 @@
 </template>
 
 <script setup lang="ts">
+import {ZOOM} from '@app/constants/pdfLayout';
+
 defineProps<{
     filePath: string;
     fileSizeLabel: string;
     zoomLabel: string;
-    materializationLabel: string | null;
     canShowInFolder: boolean;
     showInFolderTooltip: string;
     showInFolderAriaLabel: string;
@@ -84,6 +76,10 @@ defineProps<{
     saveDotAriaLabel: string;
     canSave: boolean;
 }>();
+
+const {t} = useTypedI18n();
+// Digits are tabular, so the largest zoom is the widest value in every locale, wider than the unknown zoom's dash.
+const zoomWidestLabel = computed(() => t('status.zoomValue', {zoom: Math.round(ZOOM.MAX * 100)}));
 
 const emit = defineEmits<{
     showInFolder: [];
@@ -160,16 +156,20 @@ function onSave() {
     white-space: nowrap;
 }
 
-.status-materialization {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--app-statusbar-file-gap);
-    white-space: nowrap;
+.status-bar-zoom {
+    display: inline-grid;
+    justify-items: end;
+    font-variant-numeric: tabular-nums;
 }
 
-.status-materialization-icon {
-    width: var(--app-statusbar-folder-icon-size);
-    height: var(--app-statusbar-folder-icon-size);
+.status-bar-zoom::after {
+    content: attr(data-zoom-widest);
+    grid-area: 1 / 1;
+    visibility: hidden;
+}
+
+.status-bar-zoom-value {
+    grid-area: 1 / 1;
 }
 
 .status-save-dot-button {
@@ -260,7 +260,7 @@ html.app-low-graphics .status-save-dot-button.is-saving .status-save-dot {
 }
 
 /* A phone shows the file name in its tab and the zoom in its toolbar; the
-   row keeps what only it shows: long work and the save state. */
+   row keeps what only it shows: the save state. */
 @media (width <= 640px) {
     .status-bar-file,
     .status-bar-item {

@@ -535,7 +535,7 @@ function buildToolItems() {
         items.push(
             createCommandItem(
                 'export-docx',
-                isExportingDocx ? t('ocr.cancel') : t('toolbar.exportDocx'),
+                isExportingDocx ? t('toolbar.cancelDocxExport') : t('toolbar.exportDocx'),
                 isExportingDocx ? 'i-ph-stop' : getReaderCommandMenuIcon('export-docx'),
                 {disabled: !isExportingDocx && (!hasMutableDocument.value || !canExportDocx || isAnySaving || isHistoryBusy)},
             ),

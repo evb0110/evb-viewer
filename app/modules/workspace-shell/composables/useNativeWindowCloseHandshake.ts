@@ -6,6 +6,14 @@ import {
     type IWorkspaceDocumentController,
 } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
 import {rememberReadingView} from '@app/modules/workspace-shell/document-sessions/recentReadingView';
+import {useOptionalDocumentContextRegistry} from '@app/modules/workspace-shell/documentContext';
+import {
+    createBlockingCloseToastOptions,
+    describeBlockingActivity,
+    hasBlockingExportActivity,
+    syncBlockingCloseToast,
+    type IDocumentActivityHolder,
+} from '@app/modules/workspace-shell/documentActivity';
 import {BrowserLogger} from '@app/utils/browserLogger';
 import {getSystemCapability} from '@app/utils/getSystemCapability';
 
@@ -13,12 +21,16 @@ type TReadableRef<T> = ComputedRef<T> | Ref<T>;
 
 interface IUseNativeWindowCloseHandshakeOptions {
     documentSessionsByTabId: TReadableRef<Record<string, IWorkspaceDocumentController>>;
+    documentContexts?: ReadonlyMap<IWorkspaceDocumentController, IDocumentActivityHolder> | undefined;
     requestDirtyCloseConfirmation: () => Promise<TWindowCloseDecision>;
     flushSettings?: () => Promise<boolean>;
     systemCapability?: Pick<ISystemCapability, 'onWindowCloseRequest'>;
 }
 
 export const useNativeWindowCloseHandshake = (options: IUseNativeWindowCloseHandshakeOptions) => {
+    const {t} = useTypedI18n();
+    const toast = useToast();
+    const documentContexts = options.documentContexts ?? useOptionalDocumentContextRegistry();
     const systemCapability = options.systemCapability ?? getSystemCapability();
     let closeRequestInFlight = false;
 
@@ -26,19 +38,45 @@ export const useNativeWindowCloseHandshake = (options: IUseNativeWindowCloseHand
     function getDocuments() {
         return [...new Set(Object.values(options.documentSessionsByTabId.value))];
     }
+
+    function getDocumentActivity(session: IWorkspaceDocumentController) {
+        return documentContexts?.get(session)?.documentActivity.value ?? [];
+    }
+
+    function isDocumentBusy(session: IWorkspaceDocumentController) {
+        return session.operationLease.isBusy.value || hasBlockingExportActivity(getDocumentActivity(session));
+    }
+
+    function findBlockingDocumentActivity() {
+        const busySession = getDocuments().find((session) => isDocumentBusy(session));
+        return busySession ? describeBlockingActivity(busySession, getDocumentActivity(busySession), t) : null;
+    }
+
+    async function waitForDocumentsToSettle() {
+        if (getDocuments().every((session) => !isDocumentBusy(session))) {
+            return;
+        }
+        const busyToast = toast.add(createBlockingCloseToastOptions(findBlockingDocumentActivity(), t));
+        const stopSync = syncBlockingCloseToast(toast, busyToast.id, findBlockingDocumentActivity, t);
+        try {
+            await until(() => getDocuments().every((session) => !isDocumentBusy(session))).toBe(true);
+        } finally {
+            stopSync();
+            toast.remove(busyToast.id);
+        }
+    }
+
     // A close that goes ahead first remembers where each document was left,
     // after any save has published its new source, one tab at a time in the
     // order the window holds them: of two tabs that show one file, as linked
     // views or opened on their own, the later one's place is the one kept.
     async function closeWith(decision: 'save' | 'discard'): Promise<TWindowCloseDecision> {
         // A Save's lease ends a few turns after its released adoption.
-        await until(() => getDocuments().every((session) => !session.operationLease.isBusy.value)).toBe(true);
+        await waitForDocumentsToSettle();
         for (const [tabId, session] of Object.entries(options.documentSessionsByTabId.value)) {
             await rememberReadingView(session, tabId);
         }
-        return getDocuments().some(
-            (session) => session.operationLease.isBusy.value || (decision === 'save' && session.snapshot.value.dirty),
-        )
+        return getDocuments().some((session) => isDocumentBusy(session) || (decision === 'save' && session.snapshot.value.dirty))
             ? 'cancel'
             : decision;
     }
@@ -62,7 +100,7 @@ export const useNativeWindowCloseHandshake = (options: IUseNativeWindowCloseHand
         try {
             // A cleared source still owns its provisional transfer until commit
             // or restoration. Read the live registry as departing tabs leave it.
-            await until(() => getDocuments().every((session) => !session.operationLease.isBusy.value)).toBe(true);
+            await waitForDocumentsToSettle();
             if (options.flushSettings && !(await options.flushSettings())) {
                 return 'cancel';
             }

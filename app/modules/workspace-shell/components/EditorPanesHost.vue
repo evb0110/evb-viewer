@@ -82,6 +82,7 @@ import type {ITabContextAvailability, TTabContextCommand} from '@app/types/tabCo
 import type {ITab} from '@app/types/tabs';
 import type {ISettingsPresentation, IStartPresentation, TStartSection} from '@app/types/startSection';
 import type {ITabLifecycleState} from '@app/modules/workspace-shell/tabs/tabSessionStoreTypes';
+import {resolveHostedDocumentControllers} from '@app/modules/workspace-shell/tabs/resolveTabLifecycleStates';
 import type {IWorkspaceDocumentController} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
 import {
     clearDocumentViewportPaneRelocationScrollFence,
@@ -125,18 +126,15 @@ const {
 
 const documentContexts = provideDocumentContextRegistry();
 // A document is hosted while any tab that views it keeps a mounted workspace,
-// and while it converts or owns an operation: that work belongs to the document.
-const hostedDocumentControllers = computed(() => [
-    ...new Set(
-        Object.entries(documentSessionsByTabId).flatMap(([tabId, controller]) =>
-            tabLifecycleById[tabId]?.shouldMountHost === false &&
-            !documentContexts.get(controller)?.file.conversionState.value.isConverting &&
-            !controller.operationLease.isBusy.value
-                ? []
-                : [controller],
-        ),
-    ),
-]);
+// and while it converts, owns an operation, or has live jobs or pending results:
+// that work belongs to the document, independent of viewer presentation eviction.
+const hostedDocumentControllers = computed(() =>
+    resolveHostedDocumentControllers({
+        documentSessionsByTabId,
+        tabLifecycleById,
+        documentContexts,
+    }),
+);
 // A document that fails in its host fails for every view of it; the tabs
 // then show why, as they do for a workspace crash.
 onErrorCaptured((error, instance, info) => {

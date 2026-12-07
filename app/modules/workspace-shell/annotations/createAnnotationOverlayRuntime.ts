@@ -128,6 +128,23 @@ function collectTrackedPageElements(viewportRoot: HTMLElement | null, trackedPag
     return pageContainers;
 }
 
+function readViewportClientBounds(viewportRoot: HTMLElement): DOMRect {
+    const rect = viewportRoot.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+        if (viewportRoot.clientWidth > 0 && viewportRoot.clientHeight > 0) {
+            return new DOMRect(
+                rect.left + viewportRoot.clientLeft,
+                rect.top + viewportRoot.clientTop,
+                viewportRoot.clientWidth,
+                viewportRoot.clientHeight,
+            );
+        }
+        return rect;
+    }
+    const viewportWindow = viewportRoot.ownerDocument.defaultView;
+    return new DOMRect(0, 0, viewportWindow?.innerWidth ?? 0, viewportWindow?.innerHeight ?? 0);
+}
+
 function collectViewportDomSnapshot(
     viewportRoot: HTMLElement | null,
     trackedPageElements: ReadonlyMap<number, HTMLElement>,
@@ -156,13 +173,8 @@ function collectViewportDomSnapshot(
         });
     });
 
-    const bounds = viewportRoot.getBoundingClientRect();
-    const viewportWindow = viewportRoot.ownerDocument.defaultView;
     return {
-        bounds:
-            bounds.width > 0 && bounds.height > 0
-                ? bounds
-                : new DOMRect(0, 0, viewportWindow?.innerWidth ?? 0, viewportWindow?.innerHeight ?? 0),
+        bounds: readViewportClientBounds(viewportRoot),
         pageContainers,
     };
 }

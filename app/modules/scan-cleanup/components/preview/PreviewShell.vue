@@ -1230,11 +1230,7 @@ const {selectedPictureLayer, selectedZone, updateSelectedPictureLayer, zoneCount
     pageNumber: () => pageNumber,
     updateManualZones: (value) => emit('update:manualZones', value),
 });
-const {
-    frame: frozenViewportFrame,
-    placeholderHalves,
-    sourceMetricsReady,
-} = useScanCleanupViewportFrame({
+const {frame: frozenViewportFrame, placeholderHalves} = useScanCleanupViewportFrame({
     activeDrag: dragTransaction.active,
     layoutClassification: () => layoutClassification,
     requestedPage: () => pageNumber,
@@ -1269,23 +1265,21 @@ const loadingFrames = computed(() => {
         const width = size?.width ?? 0;
         const height = size?.height ?? 0;
         const measured = (fitArea?.width ?? 0) > 0 && (fitArea?.height ?? 0) > 0 && width > 0 && height > 0;
-        const visibility: CSSProperties['visibility'] = sourceMetricsReady.value ? undefined : 'hidden';
+        const style: CSSProperties = measured
+            ? {
+                  width: `${width}px`,
+                  height: `${height}px`,
+              }
+            : {
+                  width: 'auto',
+                  maxWidth: '100%',
+                  height: 'var(--app-scan-preview-skeleton-height)',
+                  maxHeight: '100%',
+                  aspectRatio: `${frame.width} / ${frame.height}`,
+              };
         return {
             ...frame,
-            style: measured
-                ? {
-                      width: `${width}px`,
-                      height: `${height}px`,
-                      visibility,
-                  }
-                : {
-                      width: 'auto',
-                      maxWidth: '100%',
-                      height: 'var(--app-scan-preview-skeleton-height)',
-                      maxHeight: '100%',
-                      aspectRatio: `${frame.width} / ${frame.height}`,
-                      visibility,
-                  },
+            style,
         };
     });
 });
@@ -1513,18 +1507,21 @@ function startCutterDrag(event: PointerEvent) {
         kind: 'cutter',
         value: manualSplit ? {...manualSplit} : normalizeManualSplitX(cutterXPx.value, analysisWidth.value, rotation),
     };
+    // The handle is drawn where the cut lands in the shown view, which in
+    // Cleaned is the gap between the output pages rather than the source
+    // column. The pointer's travel from the press moves the canonical cut, so a
+    // press anywhere on the handle never jumps the cut to that screen X.
+    const canonicalRatio = canonicalGeometry.value.xNormalized;
     const started = dragTransaction.start(event, {
         canonicalGeometry,
         stageRect,
         fitScale: (sourceFrame.width * transformScale) / Math.max(1, analysisWidth.value),
         update: (pointerEvent, snapshot) => {
             const {horizontal, mirrored} = originalCutterAxis.value;
-            const frameRatio = horizontal
-                ? (pointerEvent.clientY - snapshot.stageRect.y) / (sourceFrame.height * transformScale) -
-                  sourceFrame.top / Math.max(1, sourceFrame.height)
-                : (pointerEvent.clientX - snapshot.stageRect.x) / snapshot.fitScale / Math.max(1, analysisWidth.value) -
-                  sourceFrame.left / sourceFrame.width;
-            const ratio = mirrored ? 1 - frameRatio : frameRatio;
+            const frameDelta = horizontal
+                ? (pointerEvent.clientY - snapshot.pointerStart.y) / Math.max(0.001, sourceFrame.height * transformScale)
+                : (pointerEvent.clientX - snapshot.pointerStart.x) / snapshot.fitScale / Math.max(1, analysisWidth.value);
+            const ratio = canonicalRatio + (mirrored ? -frameDelta : frameDelta);
             return {
                 kind: 'cutter',
                 value: normalizeManualSplitX(scanCleanupCutterXFromRatio(ratio, analysisWidth.value), analysisWidth.value, rotation),
@@ -1584,18 +1581,29 @@ function startContentDrag(event: PointerEvent, output: IScanCleanupContentOverla
     if (!stageRect) {
         return;
     }
+    // The grabbed edge moves by the pointer's travel from the press, so a press
+    // a few pixels off the handle's center never snaps the edge to the pointer.
+    const pressPoint = sourcePointFromClient(event.clientX, event.clientY, output, canvasClientRect);
+    const startEdge = contentHandleEdgePoint(startRect, handle);
     const started = dragTransaction.start(event, {
         canonicalGeometry,
         stageRect,
         fitScale: canvasClientRect.width / Math.max(1, output.placement.canvasWidthPx),
         update: (pointerEvent) => {
             const point = sourcePointFromClient(pointerEvent.clientX, pointerEvent.clientY, output, canvasClientRect);
+            const edge =
+                point && pressPoint
+                    ? {
+                          x: startEdge.x + point.x - pressPoint.x,
+                          y: startEdge.y + point.y - pressPoint.y,
+                      }
+                    : null;
             return {
                 kind: 'content',
                 half: output.metadata.half,
                 value: normalizePreviewContentBox(
                     output.metadata,
-                    point ? resizedContentRect(startRect, handle, point, output.metadata) : startRect,
+                    edge ? resizedContentRect(startRect, handle, edge, output.metadata) : startRect,
                 ),
             };
         },
@@ -1609,6 +1617,13 @@ function startContentDrag(event: PointerEvent, output: IScanCleanupContentOverla
         captureDragOutputSnapshot();
         dragTransaction.move(event);
     }
+}
+
+function contentHandleEdgePoint(rect: IScanCleanupPixelRect, handle: TScanCleanupContentHandle) {
+    return {
+        x: handle.includes('w') ? rect.xPx : rect.xPx + rect.widthPx,
+        y: handle.includes('n') ? rect.yPx : rect.yPx + rect.heightPx,
+    };
 }
 
 function resizedContentRect(
@@ -1663,10 +1678,7 @@ function nudgeContentBox(event: KeyboardEvent, output: IRenderedScanCleanupOutpu
         1,
         Math.min(output.metadata.sourceRegion.widthPx, output.metadata.sourceRegion.heightPx) * (event.shiftKey ? 0.05 : 0.01),
     );
-    const point = {
-        x: handle.includes('w') ? output.contentRect.xPx : output.contentRect.xPx + output.contentRect.widthPx,
-        y: handle.includes('n') ? output.contentRect.yPx : output.contentRect.yPx + output.contentRect.heightPx,
-    };
+    const point = contentHandleEdgePoint(output.contentRect, handle);
     if (event.key === 'ArrowLeft') {
         point.x -= step;
     }

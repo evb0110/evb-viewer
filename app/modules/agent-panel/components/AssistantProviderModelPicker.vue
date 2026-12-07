@@ -63,11 +63,14 @@
                             @back="content?.focusSearch()"
                         />
                     </div>
+                    <!-- Reserved even without Fast: the popover opens upward, so a footer that
+                         mounted only for Fast models would move the search box. -->
                     <div
-                        v-if="supportsFast"
                         class="picker-footer"
+                        data-model-picker-footer
                     >
                         <div
+                            v-if="supportsFast"
                             ref="speedControl"
                             class="speed-control"
                             role="radiogroup"
@@ -254,23 +257,34 @@ defineExpose({
     height: var(--app-space-9xl);
 }
 
+/* One fixed height for the body and the reserved footer together, clamped to the
+   room above the trigger, so neither more levels nor the Fast control resizes the popup (T3 Code). */
 .model-picker {
+    --picker-body-height: var(--app-assistant-picker-height);
+
+    /* Reserved for the Fast speed control so the upward popover keeps one height. */
+    --app-assistant-picker-footer-height: calc(var(--app-space-16xl) + 2 * var(--app-space-3xs) + 2 * var(--app-space-3xl) + 1px);
+
     display: flex;
     max-width: calc(100vw - var(--app-space-16xl));
-    max-height: var(--reka-popover-content-available-height, var(--app-assistant-picker-height));
+    height: min(
+        calc(var(--picker-body-height) + var(--app-assistant-picker-footer-height)),
+        var(--reka-popover-content-available-height, 100dvh)
+    );
     flex-direction: column;
     overflow: hidden;
 }
 
-/* One fixed height, so a model with more levels never resizes the popup (T3 Code). */
 .picker-body {
     display: flex;
-    height: var(--app-assistant-picker-height);
     min-height: 0;
+    flex: 1 1 0;
 }
 
 .picker-footer {
     display: flex;
+    height: var(--app-assistant-picker-footer-height);
+    flex: 0 0 auto;
     flex-wrap: wrap;
     align-items: center;
     gap: var(--app-space-3xl);
@@ -342,9 +356,11 @@ defineExpose({
 
 /* A phone-width window stacks the levels under the list, as T3 Code does. */
 @media (width < 40rem) {
+    .model-picker {
+        --picker-body-height: calc(var(--app-assistant-picker-stacked-list-height) + var(--app-assistant-picker-stacked-effort-height));
+    }
+
     .picker-body {
-        height: auto;
-        flex: 1 1 auto;
         flex-direction: column;
     }
 

@@ -259,4 +259,44 @@ describe('createAnnotationOverlayRuntime', () => {
         expect(harness.getMeasuredPages()).toEqual([]);
         expect(harness.getViewportMeasurements()).toBe(0);
     });
+
+    it('insets viewport bounds by clientLeft/clientTop and clientWidth/clientHeight for classic scrollbar gutters', async () => {
+        const harness = setupViewportHarness(1);
+        harness.setViewportRect(new DOMRect(280, 94, 900, 696));
+        Object.defineProperties(harness.viewportRoot, {
+            clientLeft: {configurable: true, value: 15},
+            clientTop: {configurable: true, value: 2},
+            clientWidth: {configurable: true, value: 870},
+            clientHeight: {configurable: true, value: 692},
+        });
+        harness.notes.push(
+            createNoteEntry({
+                annotationId: 'note-classic-gutter',
+                pageIndex: 0,
+                pageNumber: 1,
+                isMinimized: false,
+            }),
+        );
+        await nextTick();
+        await flushAnimationFrames();
+        await nextTick();
+
+        const bounds = harness.runtime.viewportDomSnapshot.value?.bounds;
+        expect(bounds).toBeDefined();
+        expect({
+            left: bounds?.left,
+            top: bounds?.top,
+            width: bounds?.width,
+            height: bounds?.height,
+            right: bounds?.right,
+            bottom: bounds?.bottom,
+        }).toEqual({
+            left: 295,
+            top: 96,
+            width: 870,
+            height: 692,
+            right: 1165,
+            bottom: 788,
+        });
+    });
 });

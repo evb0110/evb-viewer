@@ -19,11 +19,14 @@
             :output-estimate="outputEstimate"
             :run-label="runLabel"
             :run-disabled-reason="runDisabledReason"
+            :other-document-run="otherDocumentRun"
             @cancel="cancel"
             @cancel-detection="cancelDetection"
+            @cancel-other-document-run="cancelOtherDocumentRun"
             @dismiss-run-error="dismissRunError"
             @done="done"
             @run="run"
+            @show-other-document-run="showOtherDocumentRun"
         />
     </Teleport>
     <section
@@ -444,6 +447,9 @@ const {
     error: runError,
     finishing,
     isRunning,
+    otherDocumentRun,
+    cancelOtherDocumentRun,
+    showOtherDocumentRun,
     processedPages,
     runLabel,
     runDisabledReason,

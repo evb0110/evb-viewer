@@ -867,6 +867,12 @@ function mockPointerCapture(element: HTMLElement) {
     };
 }
 
+// A page's findings open from their one-line summary.
+async function expandPageFindings(host: HTMLElement) {
+    host.querySelector<HTMLButtonElement>('[data-page-findings-summary]')!.click();
+    await nextTick();
+}
+
 function mockPreviewGeometry(host: HTMLElement, canvasRects: DOMRect[]) {
     vi.spyOn(host.querySelector<HTMLElement>('.preview-surface')!, 'getBoundingClientRect').mockReturnValue(domRect(0, 0, 1000, 800));
     vi.spyOn(host.querySelector<HTMLElement>('.cutter-stage')!, 'getBoundingClientRect').mockReturnValue(domRect(0, 0, 1000, 800));
@@ -1166,6 +1172,8 @@ describe('Scan cleanup components', () => {
                 harness.session.settings.values.pageOverrideDefaults,
             );
         const prior = override()[field];
+        // The summary names the first finding; the rest open with it.
+        await expandPageFindings(harness.host);
         expect(findings().textContent).toContain(finding);
         const button = findings().querySelector<HTMLButtonElement>(`[data-page-finding-action="${action}"]`);
         expect(button).not.toBeNull();
@@ -1191,6 +1199,7 @@ describe('Scan cleanup components', () => {
             harness.session.selection.setSettingsTab('pages');
             await nextTick();
             const finding = () => harness.host.querySelector<HTMLElement>('[data-page-finding]');
+            await expandPageFindings(harness.host);
             expect(finding()?.dataset.pageFinding).toBe('cohort-conflict');
             expect(finding()?.textContent).toContain("This page's crop sets the matched width.");
 
@@ -1216,6 +1225,7 @@ describe('Scan cleanup components', () => {
             const override = () => getScanCleanupPageOverride(harness.session.settings.values.pageOverrides, requirePageNumber(1));
             const kept = () => ({layoutOverride: override().layoutOverride, manualSplit: override().manualSplit});
 
+            await expandPageFindings(harness.host);
             harness.host.querySelector<HTMLButtonElement>('[data-page-finding-action="keep-right"]')!.click();
             await nextTick();
             // Keeping the right half at the middle would slice the column
@@ -1995,7 +2005,7 @@ describe('Scan cleanup components', () => {
         cutter.dispatchEvent(
             new PointerEvent('pointerdown', {
                 bubbles: true,
-                clientX: 600,
+                clientX: 500,
                 clientY: 400,
                 pointerId: 11,
             }),
@@ -2034,6 +2044,142 @@ describe('Scan cleanup components', () => {
         expect(sessionWrites.previewCache).not.toHaveBeenCalled();
         expect(sessionWrites.classification).not.toHaveBeenCalled();
         expect(sessionWrites.ipc).not.toHaveBeenCalled();
+    });
+
+    it('keeps an off-center Cleaned cut in place on a stationary handle click and moves it by the drag delta', async () => {
+        const commitManualSplit = vi.fn();
+        const harness = mount(
+            defineComponent({
+                setup: () => () =>
+                    h(ScanCleanupPreviewPane, {
+                        result: spreadPreviewResult(),
+                        resultCurrent: true,
+                        loading: false,
+                        error: '',
+                        viewMode: 'cleaned',
+                        matchPageSize: true,
+                        alignment: 'top-center',
+                        pageNumber: 1,
+                        totalPages: 3,
+                        manualSplit: {
+                            xNormalized: 0.4,
+                            rotationDegrees: 0,
+                        },
+                        readingOrder: 'ltr',
+                        'onUpdate:manualSplit': commitManualSplit,
+                    }),
+            }),
+        );
+        mockPreviewGeometry(harness.host, [domRect(0, 0, 500, 800), domRect(500, 0, 500, 800)]);
+        const cutter = harness.host.querySelector<HTMLButtonElement>('.cutter-control')!;
+        mockPointerCapture(cutter);
+        // Cleaned draws the handle in the gap between the pages, 100 px right
+        // of the source column the cut is at.
+        const press = (clientX: number, pointerId: number) =>
+            cutter.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true, clientX, clientY: 400, pointerId}));
+        const pointer = (type: 'pointermove' | 'pointerup', clientX: number, pointerId: number) =>
+            cutter.dispatchEvent(new PointerEvent(type, {bubbles: true, clientX, clientY: 400, pointerId}));
+
+        press(500, 21);
+        await nextTick();
+        expect(cutter.style.insetInlineStart).toBe('400px');
+        pointer('pointerup', 500, 21);
+        await nextTick();
+        expect(commitManualSplit).not.toHaveBeenCalled();
+
+        press(500, 22);
+        pointer('pointermove', 560, 22);
+        await nextTick();
+        expect(cutter.style.insetInlineStart).toBe('460px');
+        pointer('pointerup', 560, 22);
+        expect(commitManualSplit).toHaveBeenCalledOnce();
+        expect(commitManualSplit.mock.calls[0]![0].xNormalized).toBeCloseTo(0.46, 10);
+    });
+
+    it('records no crop override for a stationary off-center content handle click and resizes by the drag delta', async () => {
+        const commitContentBox = vi.fn();
+        const result = spreadPreviewResult();
+        result.outputs[0]!.metadata.contentBox = {
+            xPx: 50,
+            yPx: 100,
+            widthPx: 400,
+            heightPx: 600,
+        };
+        const harness = mount(
+            defineComponent({
+                setup: () => () =>
+                    h(ScanCleanupPreviewPane, {
+                        result,
+                        resultCurrent: true,
+                        loading: false,
+                        error: '',
+                        viewMode: 'cleaned',
+                        matchPageSize: false,
+                        alignment: 'top-center',
+                        pageNumber: 1,
+                        totalPages: 3,
+                        manualSplit: null,
+                        readingOrder: 'ltr',
+                        'onUpdate:manualContentBox': commitContentBox,
+                    }),
+            }),
+        );
+        mockPreviewGeometry(harness.host, [domRect(0, 0, 500, 800), domRect(500, 0, 500, 800)]);
+        await nextTick();
+        const handle = () => harness.host.querySelector<HTMLButtonElement>('.content-overlay .content-handle.is-e')!;
+        mockPointerCapture(handle());
+        const pointer = (type: 'pointerdown' | 'pointermove' | 'pointerup', clientX: number, pointerId: number) =>
+            handle().dispatchEvent(new PointerEvent(type, {bubbles: true, button: 0, clientX, clientY: 400, pointerId}));
+
+        // 5 px right of the east edge at x = 450.
+        pointer('pointerdown', 455, 31);
+        pointer('pointerup', 455, 31);
+        await nextTick();
+        expect(commitContentBox).not.toHaveBeenCalled();
+
+        mockPointerCapture(handle());
+        pointer('pointerdown', 455, 32);
+        pointer('pointermove', 475, 32);
+        pointer('pointerup', 475, 32);
+        expect(commitContentBox).toHaveBeenCalledOnce();
+        const [half, box] = commitContentBox.mock.calls[0]!;
+        expect(half).toBe('left');
+        expect(box.xNormalized).toBeCloseTo(0.05, 10);
+        expect(box.widthNormalized).toBeCloseTo(0.42, 10);
+    });
+
+    it('keeps the placeholder paper visible while the page metrics load', async () => {
+        const metrics = Promise.withResolvers<never>();
+        const harness = mount(
+            defineComponent({
+                setup: () => () =>
+                    h(ScanCleanupPreviewPane, {
+                        result: null,
+                        loading: true,
+                        error: '',
+                        viewMode: 'cleaned',
+                        matchPageSize: true,
+                        alignment: 'top-center',
+                        pageNumber: 1,
+                        totalPages: 3,
+                        manualSplit: null,
+                        readingOrder: 'ltr',
+                        source: {
+                            kind: 'pdf',
+                            documentRef: requireDocumentRef('/tmp/metrics-pending.pdf'),
+                            pageCount: 3,
+                            getPageMetrics: () => metrics.promise,
+                            renderPage: () => new Promise(() => undefined),
+                            dispose: () => undefined,
+                        },
+                    }),
+            }),
+        );
+        await nextTick();
+        const paper = harness.host.querySelector<HTMLElement>('.preview-skeleton-page');
+        expect(paper).not.toBeNull();
+        expect(paper!.style.visibility).toBe('');
+        expect(paper!.style.aspectRatio.replaceAll(' ', '')).toBe(`1/${String(Math.SQRT2)}`);
     });
 
     it('rolls an active cutter back on Escape and aborts lost capture without committing', async () => {

@@ -27,6 +27,7 @@
                     :class="{
                         'is-active': tab.isActive,
                         'is-dirty': tab.isDirty,
+                        'is-busy': tab.isBusy,
                         'is-dragging': tab.isDragging,
                     }"
                     :aria-label="tab.title"
@@ -472,8 +473,11 @@ const tabRows = computed(() => {
             label: tab.fileName ?? t('tabs.newTab'),
             isActive,
             isDirty: tab.isDirty,
+            isBusy: tab.isBusy,
             isDragging: dragging && activeDragIndex === index,
-            ariaDescription: tab.isDirty ? t('tabs.unsavedChanges') : undefined,
+            ariaDescription:
+                [tab.isBusy ? t('tabs.busy') : null, tab.isDirty ? t('tabs.unsavedChanges') : null].filter(Boolean).join(' · ') ||
+                undefined,
             tabindex: tab.id === tabStopId ? 0 : -1,
             closeTabindex: isActive && closable ? 0 : -1,
         };
@@ -491,9 +495,26 @@ function handleTabFocus(tabId: string) {
     focusedTabId.value = tabId;
 }
 
-function focusTab(tabId: string) {
-    tabBarRef.value?.querySelector<HTMLElement>(`[data-tab-id="${CSS.escape(tabId)}"]`)?.focus({preventScroll: true});
+function findTabElement(tabId: string) {
+    return tabBarRef.value?.querySelector<HTMLElement>(`[data-tab-id="${CSS.escape(tabId)}"]`) ?? null;
 }
+
+function focusTab(tabId: string) {
+    findTabElement(tabId)?.focus({preventScroll: true});
+}
+
+// The strip hides its scrollbar, so the tab that becomes active scrolls into
+// view itself. A reorder drag activates the tab it lifts; scrolling then would
+// move the strip under the pointer.
+watch(
+    () => activeTabId,
+    (tabId) => {
+        if (tabId && !isDragging.value) {
+            findTabElement(tabId)?.scrollIntoView({inline: 'nearest', block: 'nearest'});
+        }
+    },
+    {flush: 'post'},
+);
 
 // The closed menu hands focus to its tab, or to the tab that replaced it when
 // the menu closed it, never to the invisible anchor, and only while nothing
@@ -766,6 +787,57 @@ function runContextCommand(command: TTabContextCommand) {
     display: inline;
 }
 
+/* A running job takes the dirty dot's place, so the mark adds no width. Hover
+   still reveals the close icon; the dot returns when the job ends. */
+.tab.is-busy .tab-close {
+    opacity: 1;
+    color: var(--ui-text-muted);
+}
+
+.tab.is-busy .tab-close :deep(svg),
+.tab.is-busy .tab-close :deep(.iconify) {
+    display: none;
+}
+
+.tab.is-busy .tab-close::before {
+    content: '';
+    display: block;
+    box-sizing: border-box;
+    width: var(--app-tab-busy-mark-size);
+    height: var(--app-tab-busy-mark-size);
+    flex: 0 0 var(--app-tab-busy-mark-size);
+    border: var(--app-tab-busy-mark-stroke) solid currentcolor;
+    border-inline-end-color: transparent;
+    border-radius: 50%;
+    background: transparent;
+    animation: tab-busy-spin 0.9s linear infinite;
+}
+
+.tab.is-busy .tab-close:hover:not(:disabled)::before {
+    display: none;
+}
+
+.tab.is-busy .tab-close:hover:not(:disabled) :deep(svg),
+.tab.is-busy .tab-close:hover:not(:disabled) :deep(.iconify) {
+    display: inline;
+}
+
+html.app-low-graphics .tab.is-busy .tab-close::before {
+    animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .tab.is-busy .tab-close::before {
+        animation: none;
+    }
+}
+
+@keyframes tab-busy-spin {
+    to {
+        transform: rotate(360deg);
+    }
+}
+
 .tab-close:disabled {
     opacity: 0.35;
 }
@@ -778,7 +850,8 @@ function runContextCommand(command: TTabContextCommand) {
     @include app.focus-ring-forced-colors(2px);
 }
 
-.tab.is-dirty .tab-close:disabled {
+.tab.is-dirty .tab-close:disabled,
+.tab.is-busy .tab-close:disabled {
     opacity: 1;
 }
 

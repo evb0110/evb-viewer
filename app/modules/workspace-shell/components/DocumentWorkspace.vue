@@ -54,8 +54,7 @@
                 </div>
             </WorkspaceSidebarHost>
             <WorkspaceScanCleanupSurface :can-teleport-toolbar="canTeleportToolbar" />
-            <WorkspacePageOpProgressOverlay v-show="surfaceMode === 'reader'" />
-            <WorkspaceExportProgressOverlay v-show="surfaceMode === 'reader'" />
+            <DocumentActivityChip v-show="surfaceMode === 'reader'" />
             <Teleport
                 v-if="isActive && canTeleportStatus"
                 to="#editor-global-status-host"
@@ -64,7 +63,6 @@
                     :file-path="statusBar.statusFilePath.value"
                     :file-size-label="statusBar.statusFileSizeLabel.value"
                     :zoom-label="presentation.statusZoomLabel.value"
-                    :materialization-label="statusActivityLabel"
                     :can-show-in-folder="statusBar.statusCanShowInFolder.value"
                     :show-in-folder-tooltip="statusBar.statusShowInFolderTooltip.value"
                     :show-in-folder-aria-label="statusBar.statusShowInFolderAriaLabel.value"
@@ -108,12 +106,10 @@ import '@app/assets/css/pdf-search-highlights.scss';
 import '@app/assets/css/pdf-animations.scss';
 import '@app/assets/css/pdf-debug-overlays.scss';
 import {PdfStatusBar} from '@app/modules/pdf-viewer/public/component-exports/pdfStatusBar';
-import {formatScanCleanupProgress, isScanCleanupRunning, scanCleanupRun} from '@app/modules/scan-cleanup/public/runtime';
 import {createWorkspaceExpose} from '@app/modules/workspace-shell/expose/createWorkspaceExpose';
 import WorkspaceAnnotationOverlays from '@app/modules/workspace-shell/components/WorkspaceAnnotationOverlays.vue';
+import DocumentActivityChip from '@app/modules/workspace-shell/components/DocumentActivityChip.vue';
 import WorkspaceDocumentAlerts from '@app/modules/workspace-shell/components/WorkspaceDocumentAlerts.vue';
-import WorkspaceExportProgressOverlay from '@app/modules/workspace-shell/components/WorkspaceExportProgressOverlay.vue';
-import WorkspacePageOpProgressOverlay from '@app/modules/workspace-shell/components/WorkspacePageOpProgressOverlay.vue';
 import WorkspaceSaveDialogHost from '@app/modules/workspace-shell/components/WorkspaceSaveDialogHost.vue';
 import WorkspaceShell from '@app/modules/workspace-shell/components/layout/WorkspaceShell.vue';
 import WorkspaceSidebarHost from '@app/modules/workspace-shell/components/layout/WorkspaceSidebarHost.vue';
@@ -191,23 +187,6 @@ const {
     print,
 } = context;
 const {file, history, save, docxExport} = documentContext;
-// A cleanup started from this document keeps running after Done. While the
-// reader is shown, the status bar names its step and count beside a spinner,
-// so the work is never invisible.
-const statusActivityLabel = computed(() => {
-    const workingCopyPath = file.workingCopyPath.value;
-    const job = scanCleanupRun.jobState;
-    if (
-        surfaceMode.value === 'reader' &&
-        workingCopyPath &&
-        job &&
-        isScanCleanupRunning.value &&
-        scanCleanupRun.ownerDocumentRef === workingCopyPath
-    ) {
-        return `${t('scanCleanup.button')}: ${formatScanCleanupProgress(job.progress, t).text}`;
-    }
-    return null;
-});
 const {zoomDropdownOpen, pageDropdownOpen, ocrPopupOpen, closeAllDropdowns, viewMode, totalPages, showSidebar} = view;
 const {sidebarWrapperStyle, isResizingSidebar, isPointerResizingSidebar, isSlidingSidebar, startSidebarResize, setSidebarContainerWidth} =
     search;
@@ -222,7 +201,7 @@ const {
     handleSaveAs,
     runEdit: runPdfEditAction,
 } = context.djvuProjection;
-const {openOptimizePdfForInteractionDialog} = save.optimizeDialog;
+const {openOptimizeDialog} = save.optimizeDialog;
 const presentation = useWorkspacePresentation(documentContext, context);
 
 const isExternalWorkspaceLayoutResizingRef = toRef(() => isExternalWorkspaceLayoutResizing === true);
@@ -376,7 +355,7 @@ const {runAgentAction, readAgentResource} = useDocumentWorkspaceAgent(documentCo
 const workspaceExpose = createWorkspaceExpose(documentContext, context, {
     ensurePdfProjectionForEdit: ensureEditProjection,
     handleSave: handleSaveWithAutomationEvent,
-    handleOptimizePdfForInteraction: () => Promise.resolve(openOptimizePdfForInteractionDialog()),
+    handleOptimizePdfForInteraction: () => Promise.resolve(openOptimizeDialog()),
     handleSaveAs,
     handleExportDocx,
     handleGoToPage: (page, options) => documentLifecycle.goToPage(page, options),

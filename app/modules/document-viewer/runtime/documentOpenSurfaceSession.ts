@@ -61,7 +61,10 @@ export function resolveDocumentOpenSurfaceViewportPolicy(snapshot: IDocumentOpen
         snapshot.phase === 'viewport-committed';
     return {
         overflow: isTransitioning ? 'hidden' : 'auto',
-        scrollbarGutter: 'stable',
+        // Reserved in every phase so the client box never changes size, and on
+        // both edges so a page centred in it is centred in the pane: one edge
+        // left classic-scrollbar pages half a bar off centre.
+        scrollbarGutter: 'stable both-edges',
         committedMargin: snapshot.geometry?.margin ?? null,
     } as const;
 }

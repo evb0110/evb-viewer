@@ -7,13 +7,14 @@
             v-if="showRail"
             ref="rail"
             class="picker-rail"
+            :class="{'is-searching': isSearching}"
             role="toolbar"
             aria-orientation="vertical"
             :aria-label="t('assistant.providers')"
             @keydown="handleRailKeydown"
         >
             <span
-                v-if="indicatorTop !== null"
+                v-if="indicatorTop !== null && !isSearching"
                 class="rail-indicator"
                 :style="{top: `${indicatorTop}px`}"
                 aria-hidden="true"
@@ -27,7 +28,7 @@
                     class="rail-button"
                     data-rail-tab="favorites"
                     :aria-label="t('assistant.favorites')"
-                    :aria-pressed="tab === 'favorites'"
+                    :aria-pressed="tab === 'favorites' && !isSearching"
                     :tabindex="tab === 'favorites' ? 0 : -1"
                     @click="selectTab('favorites')"
                 >
@@ -322,19 +323,20 @@ const rows = computed((): TRow[] => {
 });
 const modelRows = computed(() => rows.value.flatMap((row) => (row.kind === 'model' ? [row] : [])));
 const jumpLabels = computed(() => new Map(modelRows.value.slice(0, 9).map((row, index) => [row.key, modelJumpLabel(index)])));
-const showRail = computed(() => !isSearching.value && railInstances.value.length > 0);
+// Search ranks every provider's models: the rail keeps its place, with no tab pressed.
+const showRail = computed(() => railInstances.value.length > 0);
 const railItems = computed(() =>
     railInstances.value.map((instance) => {
-        const isSelected = tab.value === instance.id;
+        const isCurrentTab = tab.value === instance.id;
         return {
             id: instance.id,
             driver: instance.driver,
             badge: instanceBadge(instance, instances),
             accentColor: instance.accentColor,
             description: describeInstance(instance),
-            isSelected,
+            isSelected: isCurrentTab && !isSearching.value,
             disabled: !isPickableInstance(instance),
-            tabindex: isSelected ? 0 : -1,
+            tabindex: isCurrentTab ? 0 : -1,
         };
     }),
 );
@@ -415,6 +417,8 @@ function focusSearch() {
 
 function selectTab(next: TModelPickerTab) {
     chosenTab.value = next;
+    // Picking a provider leaves the all-providers search for that provider's list.
+    query.value = '';
     requestAnimationFrame(focusSearch);
 }
 

@@ -344,8 +344,13 @@
     --app-choice-selected-bg: color-mix(in oklab, var(--ui-bg-elevated) 70%, var(--ui-bg-accented) 30%);
     --app-choice-selected-border: color-mix(in oklab, var(--ui-border) 55%, var(--ui-text-dimmed) 45%);
     --app-accent-soft-bg: color-mix(in oklab, var(--ui-primary) 12%, var(--ui-bg));
-    --app-progress-chip-offset-low: 3rem;
-    --app-progress-chip-offset-high: 7rem;
+    --app-activity-chip-gutter: var(--app-space-9xl);
+    --app-activity-chip-max-inline-size: 24rem;
+    --app-activity-row-block-size: 2.75rem;
+    --app-activity-detail-font-size: var(--app-text-size-micro);
+    --app-activity-progress-block-size: var(--app-space-3xs);
+    --app-tab-busy-mark-size: 0.625rem;
+    --app-tab-busy-mark-stroke: 0.09375rem;
     --app-space-3xs: 0.125rem;
     --app-space-2xs: 0.15rem;
     --app-space-xs: 0.2rem;

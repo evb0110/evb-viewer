@@ -2,6 +2,7 @@ import {clamp} from 'es-toolkit/math';
 import type {IPdfSemanticAnchor} from '@contracts/recentReadingView';
 import type {IDocumentOpenSurfacePageGeometry} from '@app/modules/document-viewer/runtime/documentOpenSurfaceSession';
 import {DOCUMENT_PAGE_GUTTER_PX} from '@app/modules/document-viewer/layout/documentPageGutterPx';
+import {readScrollbarGutterThickness} from '@app/modules/document-viewer/layout/readScrollbarGutterThickness';
 import {
     resolveFitAvailableHeight,
     resolveFitAvailableWidth,
@@ -71,9 +72,7 @@ export function readArrivedViewportClientSize(viewport: HTMLElement, isHorizonta
     }
     const style = getComputedStyle(viewport);
     const px = (value: string) => Number.parseFloat(value) || 0;
-    // The stable gutter is one bar thick, or one on each side with both-edges.
-    const gutter = viewport.offsetWidth - viewport.clientWidth - px(style.borderLeftWidth) - px(style.borderRightWidth);
-    const bar = Math.max(0, gutter / (style.getPropertyValue('scrollbar-gutter').includes('both-edges') ? 2 : 1));
+    const bar = readScrollbarGutterThickness(viewport);
     // Only the part of the bar not shown yet takes height from the live box.
     const shown = Math.max(0, viewport.offsetHeight - viewport.clientHeight - px(style.borderTopWidth) - px(style.borderBottomWidth));
     return {

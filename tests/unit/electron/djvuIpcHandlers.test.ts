@@ -9,6 +9,7 @@ import {tmpdir} from 'os';
 import {join} from 'path';
 import {beforeEach, describe, expect, it, vi} from 'vitest';
 import {DJVU_PLATFORM_FEATURE} from '@contracts/djvuPlatformFeature';
+import {PLATFORM_FEATURE_TRANSPORTS} from '@contracts/platformFeatureTransport';
 import {requireJobId, requireRequestId} from '@contracts/shared';
 import * as v from 'valibot';
 import {registerPlatformFeatureHandlers} from '@electron/platform-ipc/validatedIpcRegistrar';
@@ -45,6 +46,8 @@ const mocks = vi.hoisted(() => ({
     readDjvuPageText: vi.fn(),
     sendPlatformEvent: vi.fn(),
     senderSend: vi.fn(),
+    printManagedTempPdfPath: vi.fn(),
+    optimizeGeneratedPdfForInteraction: vi.fn(async () => undefined),
     hostResourceTier: 'high' as 'low' | 'medium' | 'high',
     embedBookmarksIntoPdfFile: null as
         | ((
@@ -110,6 +113,13 @@ vi.mock('@electron/features/djvu/main/textSearch', () => ({
     readDjvuPageText: mocks.readDjvuPageText,
 }));
 vi.mock('@electron/utils/sendPlatformEvent', () => ({sendPlatformEvent: mocks.sendPlatformEvent}));
+vi.mock('@electron/utils/printHandoff', () => ({
+    PRINT_DJVU_TEMP_PREFIX: 'evb-djvu-print-',
+    printManagedTempPdfPath: mocks.printManagedTempPdfPath,
+}));
+vi.mock('@electron/features/documents/public/pdfSaveAsOptimization', () => ({
+    optimizeGeneratedPdfForInteraction: mocks.optimizeGeneratedPdfForInteraction,
+}));
 vi.mock('@electron/resources/hostResourceProfile', () => ({
     getHostResourceProfileSnapshot: () => ({
         logicalCpus: 8,
@@ -925,6 +935,64 @@ describe('native DjVu open admission', async () => {
             } else {
                 expect(result).toMatchObject({notice: 'source-text-not-preserved'});
             }
+        } finally {
+            rmSync(directory, {
+                force: true,
+                recursive: true,
+            });
+        }
+    });
+
+    it('emits pdf:print:native-dialog-opened with the DjVu print requestId when the native print dialog opens', async () => {
+        const {handleDjvuPrintPath} = await vi.importActual<typeof TPdfExportModule>('@electron/features/djvu/main/pdfExport');
+        const {withDjvuNativeResourceLease} = await vi.importActual<typeof TDdjvuConversionModule>(
+            '@electron/features/djvu/main/ddjvuConversion',
+        );
+        const {PDFDocument} = await import('pdf-lib');
+        const pdf = await PDFDocument.create();
+        pdf.addPage([100, 100]);
+        const pdfBytes = await pdf.save();
+        const directory = mkdtempSync(join(tmpdir(), 'evb-djvu-print-dialog-event-'));
+        const djvuPath = join(directory, 'source.djvu');
+        writeFileSync(djvuPath, readFileSync(join(DJVU_FIXTURE_SOURCES, 'layered.djvu')));
+        const senderId = 110;
+        const event = createIpcEvent(senderId);
+        const requestId = requireRequestId('djvu-print-current-page-1');
+
+        mocks.withDjvuNativeResourceLease.mockImplementation(withDjvuNativeResourceLease);
+        mocks.getDjvuPageCount.mockResolvedValueOnce(2);
+        mocks.getDjvuResolution.mockResolvedValueOnce(300);
+        mocks.buildCompactDjvuAwarePdfFromDjvu.mockImplementationOnce(async (options: {outputPath: string}) => {
+            writeFileSync(options.outputPath, pdfBytes);
+            return {success: true, outputPath: options.outputPath, fileSize: pdfBytes.byteLength};
+        });
+        mocks.printManagedTempPdfPath.mockImplementationOnce(
+            async (_context: unknown, _pdfPath: string, _title: string, handoffOptions?: {onNativeDialogOpened?: () => void}) => {
+                handoffOptions?.onNativeDialogOpened?.();
+                return {success: true};
+            },
+        );
+
+        try {
+            const result = await handleDjvuPrintPath(
+                {
+                    ...event,
+                    senderId,
+                } as never,
+                djvuPath as never,
+                {
+                    pageNumbers: [1 as never],
+                    viewMode: 'single',
+                    orientation: 'auto',
+                    requestId,
+                    pdfStrategy: 'compact-djvu-aware',
+                },
+            );
+
+            expect(result).toMatchObject({success: true});
+            expect(mocks.senderSend).toHaveBeenCalledWith(PLATFORM_FEATURE_TRANSPORTS.documentPdf.members.onNativePrintDialogOpened.event, {
+                requestId,
+            });
         } finally {
             rmSync(directory, {
                 force: true,

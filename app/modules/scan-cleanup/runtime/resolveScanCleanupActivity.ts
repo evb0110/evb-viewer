@@ -47,6 +47,8 @@ export interface IScanCleanupActivityCount {
     completed: number;
     /** Absent when the work has no known size, such as pages re-checked. */
     total?: number;
+    /** Without a total, the most the count can reach, so its text can reserve its width. */
+    bound?: number;
 }
 
 interface IScanCleanupActivityStepView {
@@ -171,7 +173,14 @@ function resolveAnalysis(detection: IScanCleanupDetectionActivityInput, queuedRu
         // Every page has a verdict. "158 of 158" would read as finished while
         // the document-wide pass still runs, so the bar sweeps and the sentence
         // counts only the pages the re-check re-read.
-        const recheckCount = !detection.calibrating && rechecked > 0 ? {completed: rechecked} : null;
+        // A re-check reads each of the job's pages at most once.
+        const recheckCount =
+            !detection.calibrating && rechecked > 0
+                ? {
+                      completed: rechecked,
+                      bound: Math.max(total, rechecked),
+                  }
+                : null;
         return {
             ...base,
             step: 'compare',

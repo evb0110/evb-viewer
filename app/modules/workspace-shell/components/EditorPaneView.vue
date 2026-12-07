@@ -71,6 +71,8 @@ import {
 import DocumentWorkspaceTab from '@app/modules/workspace-shell/components/DocumentWorkspaceTab.vue';
 import TabBar from '@app/modules/workspace-shell/components/layout/TabBar.vue';
 import {documentViewStagedKey} from '@app/modules/workspace-shell/documentViewContext';
+import {useDocumentContextRegistry} from '@app/modules/workspace-shell/documentContext';
+import {documentViewActivatePaneKey, hasRunningDocumentActivity} from '@app/modules/workspace-shell/documentActivity';
 
 const {
     activePaneId,
@@ -118,6 +120,7 @@ const emit = defineEmits<{
 }>();
 
 const tabById = computed(() => new Map(tabs.map((tab) => [tab.id, tab])));
+const documentContexts = useDocumentContextRegistry();
 // A hot tab its pane does not show is staged: laid out at the pane's size and
 // painting behind the shown tab, out of the tab bar and inert to input and
 // assistive technology, until its open presents and the pane shows it.
@@ -125,6 +128,7 @@ const stagedTabId = computed(
     () => pane.tabIds.find((tabId) => tabId !== pane.activeTabId && tabLifecycleById[tabId]?.temperature === 'hot') ?? null,
 );
 provide(documentViewStagedKey, (tabId) => tabId === stagedTabId.value);
+provide(documentViewActivatePaneKey, () => emit('activate-pane', pane.paneId));
 const visibleTabs = computed<TTabView[]>(() =>
     pane.tabIds.flatMap((tabId) => {
         const tab = tabById.value.get(tabId);
@@ -136,6 +140,8 @@ const visibleTabs = computed<TTabView[]>(() =>
             {
                 ...describeTabDocument(session.snapshot.value),
                 id: tab.id,
+                // Linked views share the document, so each of its tabs shows its jobs.
+                isBusy: hasRunningDocumentActivity(documentContexts.get(session)?.documentActivity.value ?? []),
             },
         ];
     }),

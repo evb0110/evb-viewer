@@ -5,8 +5,8 @@ export interface ITab {
     id: string;
 }
 
-/** What the tab bar shows for one tab. */
-export type TTabView = ITab & ITabMetadataCore;
+/** What the tab bar shows for one tab. `isBusy`: a job runs on the tab's document. */
+export type TTabView = ITab & ITabMetadataCore & {isBusy: boolean};
 
 export interface ICreateTabOptions {
     paneId?: string | null;

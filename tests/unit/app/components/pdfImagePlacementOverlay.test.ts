@@ -42,9 +42,9 @@ afterEach(() => {
     }
 });
 
-function mountOverlay(busy = false, echoRectangleUpdates = false, active?: boolean) {
+function mountOverlay(busy = false, echoRectangleUpdates = false, active?: boolean, parent: HTMLElement = document.body) {
     const host = document.createElement('div');
-    document.body.append(host);
+    parent.append(host);
     const currentPlacement = ref(placement);
     const updates: IPdfImagePlacementRectUpdate[] = [];
     const events = {
@@ -258,6 +258,53 @@ describe('PdfImagePlacementOverlay', () => {
         expect(currentPlacement.value.y).toBeCloseTo(placement.y + 32 / 800);
     });
 
+    describe('Apply to Page bar', () => {
+        function stubRect(element: Element, left: number, top: number, width: number, height: number) {
+            vi.spyOn(element, 'getBoundingClientRect').mockReturnValue(new DOMRect(left, top, width, height));
+        }
+
+        // A small image at the bottom-right corner of a page in Fit Width: the
+        // bar below it would leave the pane, which clips it at the edge.
+        it('stays inside the visible viewer at the page corner, above the image', async () => {
+            const viewer = document.createElement('div');
+            viewer.className = 'pdfViewer';
+            document.body.append(viewer);
+            try {
+                Object.defineProperties(viewer, {
+                    clientWidth: {value: 800},
+                    clientHeight: {value: 600},
+                });
+                stubRect(viewer, 0, 0, 815, 600);
+                const {host} = mountOverlay(false, false, undefined, viewer);
+                await nextTick();
+                const frame = host.querySelector<HTMLElement>('.pdf-image-placement')!;
+                // The theme's 0.6rem gap, resolved here because this DOM loads no stylesheet.
+                frame.style.setProperty('--app-pdf-image-placement-controls-offset', '10px');
+                stubRect(frame, 700, 520, 80, 60);
+                stubRect(host.querySelector('.pdf-image-placement__transform')!, 700, 520, 80, 60);
+                stubRect(host.querySelector('.pdf-image-placement__rotate-handle')!, 731, 473, 18, 18);
+                const controls = host.querySelector<HTMLElement>('.pdf-image-placement__controls')!;
+                Object.defineProperties(controls, {
+                    offsetWidth: {value: 220},
+                    offsetHeight: {value: 34},
+                });
+
+                viewer.dispatchEvent(new Event('scroll'));
+                await nextTick();
+
+                expect(controls.dataset.side).toBe('above');
+                const left = 700 + Number.parseFloat(controls.style.left);
+                const top = 520 + Number.parseFloat(controls.style.top);
+                expect(left).toBeGreaterThanOrEqual(10);
+                expect(left + 220).toBeLessThanOrEqual(790);
+                expect(top).toBeGreaterThanOrEqual(10);
+                expect(top + 34).toBeLessThanOrEqual(473 - 10);
+            } finally {
+                viewer.remove();
+            }
+        });
+    });
+
     describe('keyboard', () => {
         const press = (target: EventTarget, key: string) =>
             target.dispatchEvent(
@@ -304,5 +351,75 @@ describe('PdfImagePlacementOverlay', () => {
             expect(active.events.finalize).toBe(1);
             expect(inactive.events.finalize, 'the other pane keeps its placement').toBe(0);
         });
+    });
+
+    it('repositions the Apply bar when page zoom resizes the placement frame without changing viewer size or scroll (UI-20)', async () => {
+        const observers: Array<{callback: ResizeObserverCallback; targets: Set<Element>}> = [];
+        class FakeResizeObserver {
+            private readonly record: {callback: ResizeObserverCallback; targets: Set<Element>};
+            constructor(callback: ResizeObserverCallback) {
+                this.record = {callback, targets: new Set()};
+                observers.push(this.record);
+            }
+            observe(target: Element) {
+                this.record.targets.add(target);
+            }
+            unobserve(target: Element) {
+                this.record.targets.delete(target);
+            }
+            disconnect() {
+                this.record.targets.clear();
+            }
+        }
+        vi.stubGlobal('ResizeObserver', FakeResizeObserver);
+
+        const viewer = document.createElement('div');
+        viewer.className = 'pdfViewer';
+        document.body.append(viewer);
+        try {
+            let frameRect = new DOMRect(120, 120, 180, 140);
+            const viewerRect = new DOMRect(0, 0, 500, 400);
+            vi.spyOn(viewer, 'getBoundingClientRect').mockReturnValue(viewerRect);
+            Object.defineProperties(viewer, {
+                clientLeft: {configurable: true, value: 0},
+                clientTop: {configurable: true, value: 0},
+                clientWidth: {configurable: true, value: 500},
+                clientHeight: {configurable: true, value: 400},
+            });
+
+            const overlay = mountOverlay(false, false, true, viewer);
+            const frame = overlay.host.querySelector<HTMLElement>('.pdf-image-placement')!;
+            const transform = overlay.host.querySelector<HTMLElement>('.pdf-image-placement__transform')!;
+            const rotateHandle = overlay.host.querySelector<HTMLElement>('.pdf-image-placement__rotate-handle')!;
+            const controls = overlay.host.querySelector<HTMLElement>('.pdf-image-placement__controls')!;
+
+            vi.spyOn(frame, 'getBoundingClientRect').mockImplementation(() => frameRect);
+            vi.spyOn(transform, 'getBoundingClientRect').mockImplementation(() => frameRect);
+            vi.spyOn(rotateHandle, 'getBoundingClientRect').mockImplementation(
+                () => new DOMRect(frameRect.left + frameRect.width / 2 - 8, frameRect.top - 24, 16, 16),
+            );
+            Object.defineProperties(controls, {
+                offsetWidth: {configurable: true, value: 160},
+                offsetHeight: {configurable: true, value: 36},
+            });
+
+            await nextTick();
+            expect(controls.dataset.side).toBe('below');
+
+            // Zooming the page pushes the frame near the bottom of the unchanged scroll viewport
+            // without changing viewer dimensions or scroll offsets.
+            frameRect = new DOMRect(120, 240, 260, 150);
+            const frameObservers = observers.filter((record) => record.targets.has(frame) || record.targets.has(overlay.host));
+            expect(frameObservers.length).toBeGreaterThan(0);
+            for (const record of frameObservers) {
+                record.callback([], cast<ResizeObserver>(record));
+            }
+            await nextTick();
+
+            expect(controls.dataset.side).toBe('above');
+        } finally {
+            viewer.remove();
+            vi.unstubAllGlobals();
+        }
     });
 });

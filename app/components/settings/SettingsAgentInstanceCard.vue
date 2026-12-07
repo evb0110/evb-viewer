@@ -286,6 +286,13 @@
                     />
                 </div>
 
+                <!-- Always laid out, so a validation message never moves the rows below it. -->
+                <p
+                    class="environment-error"
+                    role="alert"
+                    >{{ environmentError }}</p
+                >
+
                 <div
                     v-if="card.instance.environment.length"
                     class="environment-list"
@@ -559,6 +566,7 @@ export interface ISettingsAgentInstanceCardModel {
 const props = defineProps<{
     card: ISettingsAgentInstanceCardModel;
     disabled: boolean;
+    environmentError: string;
 }>();
 
 const emit = defineEmits<{
@@ -1116,6 +1124,15 @@ function removeCustomModel(slug: string) {
     justify-items: center;
 }
 
+.environment-error {
+    min-block-size: calc(var(--app-line-height-text) * 1em);
+    margin: 0;
+    color: var(--ui-error);
+    font-size: var(--app-text-size-kicker);
+    line-height: var(--app-line-height-text);
+    overflow-wrap: anywhere;
+}
+
 .environment-list {
     display: flex;
     flex-direction: column;
@@ -1217,23 +1234,30 @@ function removeCustomModel(slug: string) {
     opacity: var(--app-opacity-muted);
 }
 
+/* The copy column shrinks and long unbroken slugs wrap, so the row's buttons stay visible. */
 .model-row-info {
     display: flex;
     align-items: baseline;
+    flex: 1 1 auto;
     flex-wrap: wrap;
     gap: var(--app-space-sm);
     min-width: 0;
+    max-width: 100%;
 }
 
 .model-row-label {
+    min-width: 0;
     color: var(--ui-text);
     font-size: var(--app-text-size-body-sm);
+    overflow-wrap: anywhere;
 }
 
 .model-row-slug {
+    min-width: 0;
     color: var(--ui-text-dimmed);
     font-family: var(--app-font-mono);
     font-size: var(--app-text-size-caption);
+    overflow-wrap: anywhere;
 }
 
 .model-custom-tag {

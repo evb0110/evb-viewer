@@ -289,6 +289,7 @@ import {useMenuSync} from '@app/modules/workspace-shell/composables/useMenuSync'
 import {useWorkspaceShellState} from '@app/modules/workspace-shell/composables/useWorkspaceShellState';
 import {useWorkspaceDocumentSessions} from '@app/modules/workspace-shell/document-sessions/useWorkspaceDocumentSessions';
 import {documentViewDetachKey} from '@app/modules/workspace-shell/documentViewContext';
+import {provideDocumentContextRegistry} from '@app/modules/workspace-shell/documentContext';
 import {describeTabDocument, snapshotOccupiesTab} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
 import {useTabsShellBindings} from '@app/modules/workspace-shell/composables/useTabsShellBindings';
 import {useAgentWorkspaceSnapshot} from '@app/modules/workspace-shell/composables/useAgentWorkspaceSnapshot';
@@ -525,8 +526,10 @@ const changeWorkspaceLayout = createWorkspaceLayoutChange({
     },
     documentSessionsByTabId,
 });
+const documentContexts = provideDocumentContextRegistry();
 useNativeWindowCloseHandshake({
     documentSessionsByTabId,
+    documentContexts,
     flushSettings: flushDesktopSettings,
     requestDirtyCloseConfirmation: requestDirtyWindowCloseConfirmation,
 });
@@ -592,6 +595,7 @@ const {
     activePaneId,
     activeTabId,
     documentSessionsByTabId,
+    documentContexts,
     workspaceRestoreTracker,
     getPaneById,
     getTabById,

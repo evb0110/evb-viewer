@@ -143,8 +143,15 @@ const noteInputRef = ref<HTMLTextAreaElement | null>(null);
 const noteWindowRef = ref<HTMLElement | null>(null);
 const offsetX = ref(NOTE_WINDOW_INITIAL_OFFSET_X);
 const offsetY = ref(NOTE_WINDOW_INITIAL_OFFSET_Y);
+// The displayed size, which a short or narrow pane clamps. The size the reader
+// asked for is kept apart and is what the window reports, so a pane that
+// shrinks for a moment gives the note its size back when it grows again.
 const width = ref(NOTE_WINDOW.DEFAULT_WIDTH);
 const height = ref(NOTE_WINDOW.DEFAULT_HEIGHT);
+const requestedSize = {
+    width: NOTE_WINDOW.DEFAULT_WIDTH,
+    height: NOTE_WINDOW.DEFAULT_HEIGHT,
+};
 const dragStartX = ref(0);
 const dragStartY = ref(0);
 const frameStartX = ref(0);
@@ -256,28 +263,28 @@ function scheduleInitialFocusRepair() {
 // update emitted below, so a prop sync after the first capture must retain the
 // page anchor instead of treating feedback as a new placement.
 function syncPosition(position: IAnnotationNotePosition | null) {
-    const previous = {
-        x: offsetX.value,
-        y: offsetY.value,
-        width: width.value,
-        height: height.value,
-    };
-    const nextSize = clampSize(position?.width ?? width.value, position?.height ?? height.value);
-    width.value = nextSize.width;
-    height.value = nextSize.height;
+    const previous = getCurrentPosition();
+    requestedSize.width = position?.width ?? requestedSize.width;
+    requestedSize.height = position?.height ?? requestedSize.height;
+    const nextSize = applyRequestedSize();
 
     placeClamped(position?.x ?? offsetX.value, position?.y ?? offsetY.value, nextSize.width, nextSize.height, pageAnchor === null);
-    return (
-        previous.x !== offsetX.value || previous.y !== offsetY.value || previous.width !== width.value || previous.height !== height.value
-    );
+    return positionChanged(previous);
+}
+
+function applyRequestedSize() {
+    const nextSize = clampSize(requestedSize.width, requestedSize.height);
+    width.value = nextSize.width;
+    height.value = nextSize.height;
+    return nextSize;
 }
 
 function emitPositionUpdate() {
     emit('update:position', {
         x: offsetX.value,
         y: offsetY.value,
-        width: width.value,
-        height: height.value,
+        width: requestedSize.width,
+        height: requestedSize.height,
     });
 }
 
@@ -409,9 +416,7 @@ function startDrag(event: MouseEvent) {
 
 function handleViewportResize() {
     const previous = getCurrentPosition();
-    const clampedSize = clampSize(width.value, height.value);
-    width.value = clampedSize.width;
-    height.value = clampedSize.height;
+    const clampedSize = applyRequestedSize();
     if (pageAnchor) {
         followPage();
     } else {
@@ -462,7 +467,17 @@ useResizeObserver(
         if (nextSize.width === width.value && nextSize.height === height.value) {
             return;
         }
+        // Only the reader's resize handle draws the window at a size other
+        // than the displayed one; that is the size they now ask for. Update
+        // each axis independently so resizing one does not save the other's
+        // temporary pane clamp.
         const previous = getCurrentPosition();
+        if (nextSize.width !== width.value) {
+            requestedSize.width = nextSize.width;
+        }
+        if (nextSize.height !== height.value) {
+            requestedSize.height = nextSize.height;
+        }
         width.value = nextSize.width;
         height.value = nextSize.height;
         if (pageAnchor) {

@@ -96,6 +96,8 @@ export const useAssistantPanelClipboard = (options: {t: TTranslateFn}) => {
         handleAssistantCopyShortcut,
         handleCopyMessageText,
         panelRef,
+        // Messages and fenced code blocks share it: a code block's ID is `${messageId}:code-N`.
+        copiedMessageId: readonly(copiedMessageId),
         copyMessageIcon: (messageId: string) => (copiedMessageId.value === messageId ? 'i-ph-check' : 'i-ph-copy'),
         copyMessageTooltip: (messageId: string) =>
             copiedMessageId.value === messageId ? options.t('assistant.copyMessageCopied') : options.t('assistant.copyMessage'),
