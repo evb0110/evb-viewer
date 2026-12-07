@@ -138,26 +138,39 @@ describe('scanned text OCR assembly', () => {
         expect(await assertOcrPdfSemanticOutput(output, SCANNED_TEXT)).toContain('lantern');
     });
 
-    it('writes every scanned word with its Poppler selection box within two points of the ink', async () => {
+    it('writes every scanned word with its horizontal ink box and uniform line vertical band within two points', async () => {
         const bbox = execFileSync(resolveExternalPdfOracle('pdftotext'), ['-bbox', output, '-'], {encoding: 'utf8'});
         const boxes = Array.from(bbox.matchAll(/<word ([^>]+)>(.*?)<\/word>/gu));
         expect(boxes.map((match) => match[2])).toEqual(SCANNED_TEXT.split(' '));
         const context = createCanvas(1200, 500).getContext('2d');
         context.font = SCANNED_FONT;
+        const words = SCANNED_TEXT.split(' ');
+        const wordMetrics = words.map((word) => context.measureText(word));
+        const expectedLineYMin = Math.min(...wordMetrics.map((metrics) => (270 - metrics.actualBoundingBoxAscent) / 2));
+        const expectedLineYMax = 270 / 2;
         let scanX = 60;
-        for (const [index, word] of SCANNED_TEXT.split(' ').entries()) {
-            const metrics = context.measureText(word);
+        const actualYBounds: Array<[number, number]> = [];
+        for (const [index, word] of words.entries()) {
+            const metrics = wordMetrics[index]!;
             const expected = [
-                scanX - metrics.actualBoundingBoxLeft,
-                270 - metrics.actualBoundingBoxAscent,
-                scanX + metrics.actualBoundingBoxRight,
-                270 + metrics.actualBoundingBoxDescent,
-            ].map((value) => value / 2);
+                (scanX - metrics.actualBoundingBoxLeft) / 2,
+                expectedLineYMin,
+                (scanX + metrics.actualBoundingBoxRight) / 2,
+                expectedLineYMax,
+            ];
+            const actualValues: number[] = [];
             for (const [coordinate, key] of ['xMin', 'yMin', 'xMax', 'yMax'].entries()) {
                 const actual = Number(new RegExp(`${key}="([^"]+)"`, 'u').exec(boxes[index]![1]!)?.[1]);
+                actualValues.push(actual);
                 expect(Math.abs(actual - expected[coordinate]!), `${word} ${key}`).toBeLessThan(2);
             }
+            actualYBounds.push([actualValues[1]!, actualValues[3]!]);
             scanX += context.measureText(`${word} `).width;
+        }
+        // All words on the same upright line must share one uniform vertical selection band.
+        for (const [yMin, yMax] of actualYBounds.slice(1)) {
+            expect(Math.abs(yMin - actualYBounds[0]![0]!)).toBeLessThan(0.05);
+            expect(Math.abs(yMax - actualYBounds[0]![1]!)).toBeLessThan(0.05);
         }
     });
 });

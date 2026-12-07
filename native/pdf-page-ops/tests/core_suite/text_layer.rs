@@ -1903,13 +1903,15 @@ fn ocr_places_each_word_box_where_recognition_found_its_ink() {
     let source = path("ocr-word-box-source", "json");
     let input = path("ocr-word-box-input", "pdf");
     let output = path("ocr-word-box-output", "pdf");
-    // Words of one line keep their own heights and baselines, compressed and
-    // stretched alike, on a raster of the page at one pixel per point.
+    // Words of one upright line keep their own horizontal extents (compressed
+    // and stretched alike) and share one uniform cap-to-baseline band [8, 17],
+    // preventing jagged per-word selection boxes and downward descender drift in PDF.js.
     let boxes = [
         ("One", 10.0, 8.0, 27.0, 9.0),
         ("Two", 65.0, 10.0, 84.0, 7.0),
         ("Три", 180.0, 9.0, 42.0, 12.0),
     ];
+    let (line_top, line_bottom) = (8.0, 17.0);
     save_page_layer_words(
         &source,
         [400, 120],
@@ -1925,7 +1927,7 @@ fn ocr_places_each_word_box_where_recognition_found_its_ink() {
     let result = run_ocr_text_layer(&input, &output, &source);
     assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
     let actual = pdftotext_all(&output, &["-bbox"]);
-    for (word, x, y, width, height) in boxes {
+    for (word, x, _y, width, _height) in boxes {
         let tag = actual
             .lines()
             .find(|line| line.ends_with(&format!(">{word}</word>")))
@@ -1933,7 +1935,7 @@ fn ocr_places_each_word_box_where_recognition_found_its_ink() {
         for (key, expected) in
             ["xMin", "yMin", "xMax", "yMax"]
                 .into_iter()
-                .zip([x, y, x + width, y + height])
+                .zip([x, line_top, x + width, line_bottom])
         {
             let value: f64 = tag
                 .split(&format!("{key}=\""))

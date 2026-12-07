@@ -455,4 +455,146 @@ describe('OCR text layers the page tool writes', () => {
             expect(Math.abs(mixedWords[index]!.xMax - (expectedLeft + wordWidthPt))).toBeLessThan(1.0);
         }
     });
+
+    it('merges mixed-height words of a flat upright line into one uniform PDF.js text item without standalone space overlaps', async () => {
+        tempRoot = await mkdtemp(join(tmpdir(), 'evb-ocr-line-alignment-'));
+        const pageOps = resolveNativePageOpsPath();
+        expect(pageOps).not.toBeNull();
+
+        // Realistic Russian book line at 300 DPI: mixed capitals, descenders,
+        // x-height-only words, and a thin em-dash sliver separated by ~14 px gaps.
+        const lineLayerFixture: IOcrStructuredPageLayer = {
+            rasterWidthPx: 2550,
+            rasterHeightPx: 330,
+            blocks: [
+                {
+                    lines: [
+                        {
+                            bbox: [100, 100, 1180, 142],
+                            direction: 'ltr',
+                            baseline: {slope: 0.001, intercept: -10},
+                            words: [
+                                {text: 'Еще', bbox: [100, 100, 210, 132], direction: 'ltr', spaceAfter: true},
+                                {text: 'вопрос:', bbox: [224, 110, 410, 142], direction: 'ltr', spaceAfter: true},
+                                {text: 'имели', bbox: [424, 110, 560, 132], direction: 'ltr', spaceAfter: true},
+                                {text: 'ли', bbox: [574, 110, 626, 132], direction: 'ltr', spaceAfter: true},
+                                {text: 'Вы,', bbox: [640, 100, 725, 138], direction: 'ltr', spaceAfter: true},
+                                {text: '—', bbox: [739, 119, 785, 123], direction: 'ltr', spaceAfter: true},
+                                {text: 'право', bbox: [799, 110, 955, 142], direction: 'ltr', spaceAfter: true},
+                                {text: 'обнажать', bbox: [969, 102, 1180, 132], direction: 'ltr', spaceAfter: false},
+                            ],
+                        },
+                    ],
+                },
+            ],
+        };
+
+        const input = join(tempRoot, 'input.pdf');
+        const output = join(tempRoot, 'output.pdf');
+        await createBlankPdf(input, [{layer: lineLayerFixture}]);
+        await applyOcrLayers(pageOps!, tempRoot, 'line-align', input, output, [{pageNumber: 1, layer: lineLayerFixture}]);
+
+        const rawPages = await readPdfjsRawPageItems(output, [1]);
+        const items = rawPages.get(1)!.items.filter((item) => item.str.length > 0);
+        // Uniform Tf and Tm.y across the line let PDF.js merge all words into a single span
+        // with no standalone unscaled space spans between words.
+        expect(items).toHaveLength(1);
+        expect(items[0]!.str).toBe('Еще вопрос: имели ли Вы, — право обнажать');
+        const expectedLineWidthPt = ((1180 - 100) * 72) / 300;
+        const expectedLineHeightPt = ((132.54 - 100) * 72) / 300;
+        expect(Math.abs(items[0]!.width - expectedLineWidthPt)).toBeLessThan(0.2);
+        expect(Math.abs(items[0]!.height - expectedLineHeightPt)).toBeLessThan(0.2);
+    });
+
+    it('keeps tight italic gaps inline and steps sloped lines across PDF.js spans without vertical drift', async () => {
+        tempRoot = await mkdtemp(join(tmpdir(), 'evb-ocr-tight-and-sloped-'));
+        const pageOps = resolveNativePageOpsPath();
+        expect(pageOps).not.toBeNull();
+
+        // Page 1: flat italic line with a 2 px (0.48 pt) tight word gap.
+        const tightItalicLayer: IOcrStructuredPageLayer = {
+            rasterWidthPx: 2550,
+            rasterHeightPx: 330,
+            blocks: [
+                {
+                    lines: [
+                        {
+                            bbox: [100, 100, 540, 140],
+                            direction: 'ltr',
+                            words: [
+                                {text: 'this', bbox: [100, 100, 240, 140], direction: 'ltr', spaceAfter: true},
+                                {text: 'justified', bbox: [242, 100, 540, 140], direction: 'ltr', spaceAfter: false},
+                            ],
+                        },
+                    ],
+                },
+            ],
+        };
+
+        // Page 2: 2-degree skewed line (~55 px vertical drop across 1550 px).
+        const slope = 0.035;
+        const slopedWords = Array.from({length: 10}, (_, index) => {
+            const left = 100 + index * 160;
+            const right = left + 140;
+            const midX = (left + right) * 0.5;
+            const yBase = 120 + slope * (midX - 100);
+            return {
+                text: `word${index}`,
+                bbox: [left, yBase - 32, right, yBase + 8] as [number, number, number, number],
+                direction: 'ltr' as const,
+                spaceAfter: index < 9,
+            };
+        });
+        const slopedLayer: IOcrStructuredPageLayer = {
+            rasterWidthPx: 2550,
+            rasterHeightPx: 400,
+            blocks: [
+                {
+                    lines: [
+                        {
+                            bbox: [
+                                100,
+                                Math.min(...slopedWords.map((w) => w.bbox[1])),
+                                slopedWords.at(-1)!.bbox[2],
+                                Math.max(...slopedWords.map((w) => w.bbox[3])),
+                            ],
+                            direction: 'ltr',
+                            baseline: {slope, intercept: -8},
+                            words: slopedWords,
+                        },
+                    ],
+                },
+            ],
+        };
+
+        const input = join(tempRoot, 'input.pdf');
+        const output = join(tempRoot, 'output.pdf');
+        await createBlankPdf(input, [{layer: tightItalicLayer}, {layer: slopedLayer}]);
+        await applyOcrLayers(pageOps!, tempRoot, 'tight-sloped', input, output, [
+            {pageNumber: 1, layer: tightItalicLayer},
+            {pageNumber: 2, layer: slopedLayer},
+        ]);
+
+        const rawPages = await readPdfjsRawPageItems(output, [1, 2]);
+
+        // Page 1: tight 2 px gap merges into 1 span with exact line width and 0 standalone space spans.
+        const tightItems = rawPages.get(1)!.items.filter((item) => item.str.length > 0);
+        expect(tightItems).toHaveLength(1);
+        expect(tightItems[0]!.str).toBe('this justified');
+        expect(Math.abs(tightItems[0]!.width - ((540 - 100) * 72) / 300)).toBeLessThan(0.2);
+
+        // Page 2: 2-degree skewed line flushes into multiple stepped spans tracking the slope
+        // (never collapsing all 55 px of drift into one horizontal span) with 0 standalone spaces.
+        const slopedItems = rawPages.get(2)!.items.filter((item) => item.str.length > 0);
+        expect(slopedItems.length).toBeGreaterThan(2);
+        expect(slopedItems.filter((item) => item.str.trim() === '')).toHaveLength(0);
+        expect(slopedItems.map((item) => item.str).join('').replace(/\s+/gu, ' ').trim()).toBe(
+            slopedWords.map((w) => w.text).join(' '),
+        );
+        const firstY = slopedItems[0]!.transform[5]!;
+        const lastY = slopedItems.at(-1)!.transform[5]!;
+        const expectedDropPt = (slope * (slopedWords.at(-1)!.bbox[0] - slopedWords[0]!.bbox[0]) * 72) / 300;
+        expect(firstY - lastY).toBeGreaterThan(expectedDropPt * 0.7);
+        expect(firstY - lastY).toBeLessThan(expectedDropPt * 1.3);
+    });
 });
