@@ -1,4 +1,5 @@
 import {app, systemPreferences} from 'electron';
+import {EventEmitter} from 'node:events';
 import {accessSync, constants} from 'node:fs';
 import {resolve} from 'node:path';
 import {clamp} from 'es-toolkit/math';
@@ -10,6 +11,7 @@ import {
     type TAppUpdateReason,
 } from '@contracts/updatesPlatformFeature';
 import {config} from '@electron/config';
+import {runtimeConfig} from '@electron/runtimeConfig';
 import {loadSettings, updateSettings} from '@electron/settings';
 import {isAbortError} from '@electron/utils/abort';
 import {createLogger} from '@electron/utils/createLogger';
@@ -177,9 +179,38 @@ function setIdleStatus(origin: TAppUpdateCheckOrigin, version: string | null = g
     });
 }
 
+// Unpackaged automation-only loopback update feed seam for Electron E2E tests.
+// Packaged builds always ignore this env var and use production feeds only.
+function resolveAutomationUpdateFeedBaseUrl(): string | null {
+    if (app.isPackaged || !runtimeConfig.automationRendererHooksEnabled) {
+        return null;
+    }
+    const raw = runtimeConfig.test.e2eUpdateFeedUrl;
+    if (!raw) {
+        return null;
+    }
+    try {
+        const parsed = new URL(raw);
+        if (parsed.protocol !== 'http:' || (parsed.hostname !== '127.0.0.1' && parsed.hostname !== 'localhost')) {
+            return null;
+        }
+        return `${parsed.origin}${parsed.pathname}`.replace(/\/+$/u, '');
+    } catch {
+        return null;
+    }
+}
+
+function resolveMetadataUrl() {
+    const automationFeedBaseUrl = resolveAutomationUpdateFeedBaseUrl();
+    return automationFeedBaseUrl ? `${automationFeedBaseUrl}/latest` : config.updates.metadataUrl;
+}
+
 // Store builds use Store updates. Standalone Windows installers have separate
 // architecture feeds; electron-updater verifies publisher signatures when configured.
 function isUpdaterRuntimeSupported() {
+    if (resolveAutomationUpdateFeedBaseUrl() !== null) {
+        return true;
+    }
     return (
         app.isPackaged &&
         process.windowsStore !== true &&
@@ -212,6 +243,9 @@ function getUpdateFailureReason(error: unknown, operation: 'check' | 'download' 
 }
 
 async function ensureUpdaterSupported() {
+    if (resolveAutomationUpdateFeedBaseUrl() !== null) {
+        return true;
+    }
     if (!isUpdaterRuntimeSupported()) {
         return false;
     }
@@ -274,6 +308,9 @@ function getUpdaterMetadataAssetName() {
     if (process.platform === 'darwin') {
         return 'latest-mac.yml';
     }
+    if (resolveAutomationUpdateFeedBaseUrl() !== null) {
+        return 'latest-linux.yml';
+    }
     return null;
 }
 
@@ -304,11 +341,15 @@ async function hasUpdaterMetadataForVersion(version: string) {
         return false;
     }
 
+    const automationFeedBaseUrl = resolveAutomationUpdateFeedBaseUrl();
+    const candidateBaseUrls = automationFeedBaseUrl
+        ? [automationFeedBaseUrl]
+        : [GITHUB_RELEASE_DOWNLOAD_BASE_URL, config.updates.mirrorReleaseBaseUrl];
     const errors: Array<{
         baseUrl: string;
         error: unknown;
     }> = [];
-    for (const baseUrl of [GITHUB_RELEASE_DOWNLOAD_BASE_URL, config.updates.mirrorReleaseBaseUrl]) {
+    for (const baseUrl of candidateBaseUrls) {
         try {
             const url = `${getUpdaterReleaseFeedUrl(version, baseUrl)}/${assetName}`;
             const response = await fetch(url, {
@@ -379,7 +420,7 @@ async function maybeClearSupersededDownloadedVersion() {
     }
 
     try {
-        const latestVersion = await fetchLatestReleaseMetadataVersion(config.updates.metadataUrl, logger);
+        const latestVersion = await fetchLatestReleaseMetadataVersion(resolveMetadataUrl(), logger);
         const comparison = compareVersions(latestVersion, downloadedVersion);
         if (comparison < 0) {
             logger.warn('Discarding cached downloaded update because release metadata rolled back', {downloadedVersion, latestVersion});
@@ -457,12 +498,126 @@ function schedulePollTimer(delayMs: number, failureLogPrefix: string) {
     }, delayMs);
 }
 
+function createAutomationLoopbackUpdaterModule() {
+    class LoopbackCancellationToken extends EventEmitter {
+        cancelled = false;
+
+        cancel() {
+            if (!this.cancelled) {
+                this.cancelled = true;
+                this.emit('cancel');
+            }
+        }
+
+        dispose() {
+            this.removeAllListeners();
+        }
+    }
+
+    let feedUrl = '';
+    let offeredVersion: string | null = null;
+    let offeredArtifactPath: string | null = null;
+    let offeredArtifactSize = 0;
+
+    const emitter = new EventEmitter();
+    const loopbackUpdater = Object.assign(emitter, {
+        autoDownload: false,
+        autoInstallOnAppQuit: false,
+        setFeedURL(options: string | {url?: string}) {
+            feedUrl = (typeof options === 'string' ? options : (options.url ?? '')).replace(/\/+$/u, '');
+        },
+        async checkForUpdates() {
+            const assetName = getUpdaterMetadataAssetName() ?? 'latest-linux.yml';
+            const response = await fetch(`${feedUrl}/${assetName}`, {
+                signal: AbortSignal.timeout(METADATA_REQUEST_TIMEOUT_MS),
+            });
+            if (!response.ok) {
+                throw new Error(`Loopback updater feed responded with ${response.status}`);
+            }
+            const yaml = await response.text();
+            const versionMatch = /^version:\s*["']?([^\s"']+)["']?/mu.exec(yaml);
+            const pathMatch = /^path:\s*["']?([^\s"']+)["']?/mu.exec(yaml);
+            const sizeMatch = /^size:\s*(\d+)/mu.exec(yaml);
+            const version = normalizeVersion(versionMatch?.[1]) || pendingVersion || '';
+            offeredVersion = version || null;
+            offeredArtifactPath = pathMatch?.[1] ?? null;
+            offeredArtifactSize = sizeMatch ? Number(sizeMatch[1]) : 0;
+            const current = getCurrentVersion();
+            if (version && (!current || compareVersions(version, current) > 0)) {
+                emitter.emit('update-available', {version} as UpdateInfo);
+            } else {
+                emitter.emit('update-not-available', {version: current ?? version} as UpdateInfo);
+            }
+            return null;
+        },
+        async downloadUpdate(cancellationToken?: LoopbackCancellationToken) {
+            if (!feedUrl || !offeredArtifactPath || !offeredVersion) {
+                throw new Error('No loopback update artifact is available to download');
+            }
+            const controller = new AbortController();
+            const onCancel = () => controller.abort();
+            cancellationToken?.once('cancel', onCancel);
+            try {
+                const response = await fetch(`${feedUrl}/${offeredArtifactPath.replace(/^\/+/u, '')}`, {
+                    signal: controller.signal,
+                });
+                if (!response.ok) {
+                    throw new Error(`Loopback update artifact responded with ${response.status}`);
+                }
+                if (!response.body) {
+                    throw new Error('Loopback update artifact returned an empty body');
+                }
+                const headerLength = Number(response.headers.get('content-length') ?? '0');
+                const total = Number.isFinite(headerLength) && headerLength > 0 ? headerLength : offeredArtifactSize;
+                const reader = response.body.getReader();
+                let transferred = 0;
+                for (;;) {
+                    const {done, value} = await reader.read();
+                    if (done) {
+                        break;
+                    }
+                    transferred += value.byteLength;
+                    const percent = total > 0 ? clamp((transferred / total) * 100, 0, 100) : 0;
+                    emitter.emit('download-progress', {
+                        bytesPerSecond: 0,
+                        delta: value.byteLength,
+                        percent,
+                        total,
+                        transferred,
+                    } as ProgressInfo);
+                }
+                if (total > 0 && transferred < total) {
+                    throw new Error(`Loopback update download truncated (${transferred}/${total} bytes)`);
+                }
+                emitter.emit('update-downloaded', {version: offeredVersion} as UpdateDownloadedEvent);
+                return [];
+            } finally {
+                cancellationToken?.removeListener('cancel', onCancel);
+            }
+        },
+        quitAndInstall() {
+            // Unpackaged automation never overwrites the running Electron binary.
+        },
+    });
+
+    return {
+        autoUpdater: loopbackUpdater as unknown as TAutoUpdater,
+        CancellationToken: LoopbackCancellationToken as unknown as TCancellationTokenConstructor,
+    };
+}
+
 async function loadElectronUpdaterModule() {
     if (loadedAutoUpdater && loadedCancellationToken) {
         return {
             autoUpdater: loadedAutoUpdater,
             CancellationToken: loadedCancellationToken,
         };
+    }
+    if (resolveAutomationUpdateFeedBaseUrl() !== null) {
+        const loopback = createAutomationLoopbackUpdaterModule();
+        loadedAutoUpdater = loopback.autoUpdater;
+        loadedCancellationToken = loopback.CancellationToken;
+        return loopback;
     }
     electronUpdaterModulePromise ??= import('electron-updater').catch((error) => {
         electronUpdaterModulePromise = null;
@@ -673,7 +828,7 @@ async function resolveUpdaterCheckDecision(): Promise<IUpdaterCheckDecision> {
     resolvedReleaseFeedBaseUrl = GITHUB_RELEASE_DOWNLOAD_BASE_URL;
 
     try {
-        latestVersion = await fetchLatestReleaseMetadataVersion(config.updates.metadataUrl, logger);
+        latestVersion = await fetchLatestReleaseMetadataVersion(resolveMetadataUrl(), logger);
     } catch (error) {
         const message = isAbortError(error) ? 'Timed out while checking for updates.' : `Update check failed: ${getErrorMessage(error)}`;
         logger.warn('Unable to query update metadata', {error: message});
