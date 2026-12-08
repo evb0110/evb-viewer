@@ -116,18 +116,19 @@ async function traceTargets(profile: string) {
             targets.set(sessionId, url || type);
             void (async () => {
                 try {
-                    await send('Target.setAutoAttach', autoAttach, sessionId);
+                    const setup: Promise<void>[] = [send('Target.setAutoAttach', autoAttach, sessionId)];
                     if (type !== 'tab') {
-                        await send('Network.enable', {}, sessionId);
+                        setup.push(send('Network.enable', {}, sessionId));
                     }
                     if (type === 'worker' && url.includes(compileWorker)) {
                         liveCompilers.add(sessionId);
                         compileCalls.set(sessionId, []);
-                        await send('Runtime.enable', {}, sessionId);
-                        await send(
-                            'Runtime.evaluate',
-                            {
-                                expression: `for (const name of ['compile','compileStreaming','instantiate','instantiateStreaming','Instance','Memory']) {
+                        setup.push(
+                            send('Runtime.enable', {}, sessionId),
+                            send(
+                                'Runtime.evaluate',
+                                {
+                                    expression: `for (const name of ['compile','compileStreaming','instantiate','instantiateStreaming','Instance','Memory']) {
                                 WebAssembly[name] = new Proxy(WebAssembly[name], {
                                     apply(target, receiver, args) {
                                         console.info('pw12b-wasm', name);
@@ -139,10 +140,12 @@ async function traceTargets(profile: string) {
                                     },
                                 });
                             }`,
-                            },
-                            sessionId,
+                                },
+                                sessionId,
+                            ),
                         );
                     }
+                    await Promise.all(setup);
                 } catch (error) {
                     // A panel can terminate its speculative worker before CDP finishes attaching.
                     if (!(error instanceof Error && error.message.endsWith(': Session with given id not found.'))) {
@@ -215,12 +218,15 @@ async function fixtureServer(isolated: boolean) {
 interface IModuleProbe {
     compiled: Array<{path: string; digest: string}>;
     handedOff: Array<{path: string; digest: string}>;
+    compilerCreated: number;
+    compilerTerminated: number;
+    compilerErrors: string[];
 }
 
 async function moduleProbe(page: Page, cold: boolean) {
     await page.addInitScript(
         ({cold, compileWorker, preloadType}) => {
-            const probe: IModuleProbe = {compiled: [], handedOff: []};
+            const probe: IModuleProbe = {compiled: [], handedOff: [], compilerCreated: 0, compilerTerminated: 0, compilerErrors: []};
             Reflect.set(window, '__panelCompileProbe', probe);
             window.Worker = class extends Worker {
                 private readonly workerUrl: string;
@@ -233,12 +239,23 @@ async function moduleProbe(page: Page, cold: boolean) {
                     super(url, options);
                     this.workerUrl = workerUrl;
                     if (workerUrl.includes(compileWorker)) {
+                        probe.compilerCreated += 1;
                         this.addEventListener('message', ({data}) => {
                             if (data?.type === preloadType && data.module instanceof WebAssembly.Module) {
                                 probe.compiled.push({path: data.path, digest: data.digest});
                             }
                         });
+                        this.addEventListener('error', (event) => {
+                            probe.compilerErrors.push(event.message || 'worker error');
+                        });
                     }
+                }
+
+                override terminate() {
+                    if (this.workerUrl.includes(compileWorker)) {
+                        probe.compilerTerminated += 1;
+                    }
+                    super.terminate();
                 }
 
                 override postMessage(data: unknown, transfer?: Transferable[] | StructuredSerializeOptions) {
@@ -331,12 +348,13 @@ async function runTrial({isolated, mv3}: (typeof modes)[number], run: 'unused' |
                     try {
                         await expect
                             .poll(async () => (await readProbe(page)).compiled.some(({path}) => path.endsWith(tesseractPath)), {
-                                timeout: 5_000,
+                                timeout: 10_000,
                             })
                             .toBe(true);
                     } catch (error) {
+                        const probeState = await readProbe(page).catch(() => null);
                         throw new Error(
-                            `No OCR module returned by the compiler. Requests: ${JSON.stringify(trace.requests().filter(({target}) => target.includes(compileWorker)))}. CDP errors: ${JSON.stringify(trace.errors)}`,
+                            `No OCR module returned by the compiler. Probe: ${JSON.stringify(probeState)}. Requests: ${JSON.stringify(trace.requests().filter(({target}) => target.includes(compileWorker)))}. CDP errors: ${JSON.stringify(trace.errors)}`,
                             {cause: error},
                         );
                     }

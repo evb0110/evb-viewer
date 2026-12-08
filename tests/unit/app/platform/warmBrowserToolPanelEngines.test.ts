@@ -77,6 +77,16 @@ describe('panel compile prewarm', () => {
         expect(instances).toHaveLength(0);
         releases.forEach((release) => release());
         expect(admission.snapshot().queuedBatch).toBe(0);
+
+        // Even when spare admission capacity remains (8-core desktop limit), skip starting a
+        // speculative compiler if foreground work for the same engine is already active.
+        vi.stubGlobal('navigator', {userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', hardwareConcurrency: 8, deviceMemory: 8});
+        const releaseActiveOcr = admission.tryAcquire('ocr', 'interactive')!;
+        expect(admission.snapshot().limit).toBeGreaterThan(2);
+        warm('ocr', signal);
+        await paintAndIdle();
+        expect(instances).toHaveLength(0);
+        releaseActiveOcr();
     });
 
     it.each([false, true])('selects one exact Scan Cleanup URL (isolated=%s) when duplicate opens race', async (isolated) => {
@@ -98,7 +108,8 @@ describe('panel compile prewarm', () => {
         'terminates before releasing on %s and fences late replies',
         async (reason) => {
             const {browserHeavyWorkerAdmission: admission} = await import('@app/platform/browser-api/browserWorkerAdmission');
-            const {warmBrowserToolPanelEngines: warm} = await import('@app/platform/browser-api/warmBrowserToolPanelEngines');
+            const {PANEL_PREWARM_WORKER_LIFETIME_MS, warmBrowserToolPanelEngines: warm} =
+                await import('@app/platform/browser-api/warmBrowserToolPanelEngines');
             const {hasPrecompiledWasmModule} = await import('@app/platform/browser/loadWasmWithDeadline');
             const module = await WebAssembly.compile(wasm);
             const controller = new AbortController();
@@ -114,10 +125,12 @@ describe('panel compile prewarm', () => {
                 vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
                 document.dispatchEvent(new Event('visibilitychange'));
             } else if (reason === 'deadline') {
-                await vi.advanceTimersByTimeAsync(1_500);
+                await vi.advanceTimersByTimeAsync(PANEL_PREWARM_WORKER_LIFETIME_MS);
             } else {
                 admission.tryAcquire('search')!();
             }
+            expect(worker.terminate).toHaveBeenCalledTimes(1);
+            expect(admission.snapshot()).toMatchObject({active: 0, activeResidentBytes: 0, parkedResidentBytes: 0});
             worker.reply(worker.path, module);
             controller.abort();
             expect(worker.terminate).toHaveBeenCalledTimes(1);
