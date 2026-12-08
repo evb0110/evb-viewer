@@ -8,6 +8,9 @@ import {fileURLToPath} from 'node:url';
 import {isDeepStrictEqual} from 'node:util';
 import {expandElectronE2ELaneMatrix, listRequiredElectronE2ELanes} from '../electron-e2e-lanes.mjs';
 import {BROWSER_SPECS_PATTERN, LANDING_BROWSER_ENTRY_TEST, listBrowserSpecs} from '../lib/browser-integration-shards.mjs';
+import {expandUnitAppShardMatrix} from '../lib/unit-app-shards.mjs';
+
+export {expandUnitAppShardMatrix};
 
 const diffNameOnlyArguments = ['--no-renames', '--name-only', '--diff-filter=ACDMRT', '-z'];
 
@@ -419,8 +422,17 @@ export function expandRustShardMatrix(rustSelected, rustCrates = []) {
  * @param {NonNullable<IClassifyOptions['lanes']>} availableLanes
  * @param {unknown} [rustCrates]
  * @param {unknown} [rustShards]
+ * @param {unknown} [unitAppShards]
  */
-function validateRequiredMatrices(jobs, lanes, browserSpecs, availableLanes, rustCrates = [], rustShards = undefined) {
+function validateRequiredMatrices(
+    jobs,
+    lanes,
+    browserSpecs,
+    availableLanes,
+    rustCrates = [],
+    rustShards = undefined,
+    unitAppShards = undefined,
+) {
     const laneNames = Array.isArray(lanes) ? [...new Set(lanes.map((entry) => entry?.lane))] : [];
     if (
         !isUniqueSubset(
@@ -446,6 +458,11 @@ function validateRequiredMatrices(jobs, lanes, browserSpecs, availableLanes, rus
             !isDeepStrictEqual(rustShards, expandRustShardMatrix(jobs.has('rust'), rustCrates))
         ) {
             throw new Error('Invalid rust selection matrix');
+        }
+    }
+    if (unitAppShards !== undefined) {
+        if (!isDeepStrictEqual(unitAppShards, expandUnitAppShardMatrix(jobs.has('unit_app')))) {
+            throw new Error('Invalid unit_app selection matrix');
         }
     }
 }
@@ -489,6 +506,7 @@ function requireWorkflowGates(needs, event) {
         listRequiredElectronE2ELanes(),
         JSON.parse(outputs.rust_crates ?? '[]'),
         JSON.parse(outputs.rust_shards ?? 'null'),
+        JSON.parse(outputs.unit_app_shards ?? 'null'),
     );
 
     const rejected = CANONICAL_JOB_ORDER.flatMap((job) => {
@@ -1359,6 +1377,7 @@ export function runChangedAreaClassifier({argv = process.argv.slice(2), outputFi
         `rust_crates=${JSON.stringify(selection.rust_crates)}`,
         `rust_shards=${JSON.stringify(expandRustShardMatrix(selection.selected.includes('rust'), selection.rust_crates))}`,
         `rust_catastrophe=${JSON.stringify(selection.rust_catastrophe)}`,
+        `unit_app_shards=${JSON.stringify(expandUnitAppShardMatrix(selection.selected.includes('unit_app')))}`,
     ];
 
     if (outputFile) {
