@@ -15,7 +15,7 @@ import {prepareScanCleanupEngine} from '@app/platform/browser-api/scanCleanupEng
 import {scheduleIdleWork} from '@app/utils/scheduleIdleWork';
 import {parsePrecompiledWasmModuleMessage} from '@contracts/precompiledWasmModule';
 
-const WORKER_LIFETIME_MS = 1_500;
+export const PANEL_PREWARM_WORKER_LIFETIME_MS = 4_500;
 const MODULE_TTL_MS = 10_000;
 const attempted = new Set<string>();
 
@@ -106,14 +106,14 @@ export function warmBrowserToolPanelEngines(panel: TBrowserToolPanel, signal: Ab
             timeout = setTimeout(finish, MODULE_TTL_MS);
             lease?.park(BROWSER_PARKED_LANE_FLOOR_BYTES, finish);
         });
-        timeout = setTimeout(finish, WORKER_LIFETIME_MS);
+        timeout = setTimeout(finish, PANEL_PREWARM_WORKER_LIFETIME_MS);
         compiler.postMessage(path);
     }
 
     // The first animation frame paints the open transition before we ask for idle time.
     let frame = window.requestAnimationFrame(() => {
         frame = window.requestAnimationFrame(() => {
-            cancelIdle = scheduleIdleWork(() => start().catch(finish), {timeoutMs: null});
+            cancelIdle = scheduleIdleWork(() => start().catch(finish), {timeoutMs: 1_000});
         });
     });
     signal.addEventListener('abort', finish, {once: true});

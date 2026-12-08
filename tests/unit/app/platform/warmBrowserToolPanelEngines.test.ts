@@ -98,7 +98,8 @@ describe('panel compile prewarm', () => {
         'terminates before releasing on %s and fences late replies',
         async (reason) => {
             const {browserHeavyWorkerAdmission: admission} = await import('@app/platform/browser-api/browserWorkerAdmission');
-            const {warmBrowserToolPanelEngines: warm} = await import('@app/platform/browser-api/warmBrowserToolPanelEngines');
+            const {PANEL_PREWARM_WORKER_LIFETIME_MS, warmBrowserToolPanelEngines: warm} =
+                await import('@app/platform/browser-api/warmBrowserToolPanelEngines');
             const {hasPrecompiledWasmModule} = await import('@app/platform/browser/loadWasmWithDeadline');
             const module = await WebAssembly.compile(wasm);
             const controller = new AbortController();
@@ -114,7 +115,7 @@ describe('panel compile prewarm', () => {
                 vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
                 document.dispatchEvent(new Event('visibilitychange'));
             } else if (reason === 'deadline') {
-                await vi.advanceTimersByTimeAsync(1_500);
+                await vi.advanceTimersByTimeAsync(PANEL_PREWARM_WORKER_LIFETIME_MS);
             } else {
                 admission.tryAcquire('search')!();
             }
