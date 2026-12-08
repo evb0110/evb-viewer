@@ -50,10 +50,15 @@ fn open_destination_without_following_symlinks(path: &Path) -> io::Result<File> 
 pub struct AtomicOutput {
     file: Option<File>,
     temporary_path: PathBuf,
+    temporary_ownership: TemporaryOwnership,
     destination_path: PathBuf,
     destination_state: Option<DestinationState>,
     published: bool,
-    owns_temporary: bool,
+}
+
+enum TemporaryOwnership {
+    Unowned,
+    Owned(Option<FileIdentity>),
 }
 
 struct DestinationState {
@@ -163,14 +168,22 @@ impl AtomicOutput {
             ));
             match create_exclusive_temporary_file(&temporary_path) {
                 Ok(file) => {
+                    let temporary_ownership = match file_identity(&file) {
+                        Ok(identity) => TemporaryOwnership::Owned(identity),
+                        Err(error) => {
+                            drop(file);
+                            let _ = fs::remove_file(&temporary_path);
+                            return Err(error);
+                        }
+                    };
                     return Ok(Self {
                         file: Some(file),
                         temporary_path,
+                        temporary_ownership,
                         destination_path: destination.to_path_buf(),
                         destination_state,
                         published: false,
-                        owns_temporary: true,
-                    })
+                    });
                 }
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(error) => return Err(error),
@@ -198,26 +211,44 @@ impl AtomicOutput {
     /// Seeds the unpublished sibling with a filesystem clone or sparse copy.
     /// Returns `false` when neither is supported so callers can stream a copy.
     pub fn seed_from_path(&mut self, source: &Path) -> io::Result<bool> {
-        self.seed_from_path_with_hooks(source, || {}, || {})
+        self.seed_from_path_with_hooks(source, seed_file, || {}, || {})
     }
 
     #[cfg(test)]
     fn seed_from_path_after(
         &mut self,
         source: &Path,
+        seeder: impl FnOnce(&Path, &Path) -> io::Result<bool>,
         after_seed: impl FnOnce(),
         before_restat: impl FnOnce(),
     ) -> io::Result<bool> {
-        self.seed_from_path_with_hooks(source, after_seed, before_restat)
+        self.seed_from_path_with_hooks(source, seeder, after_seed, before_restat)
+    }
+
+    fn recreate_empty_temporary(&mut self) -> io::Result<()> {
+        let file = create_exclusive_temporary_file(&self.temporary_path)?;
+        let identity = match file_identity(&file) {
+            Ok(identity) => identity,
+            Err(error) => {
+                drop(file);
+                let _ = fs::remove_file(&self.temporary_path);
+                return Err(error);
+            }
+        };
+        self.temporary_ownership = TemporaryOwnership::Owned(identity);
+        self.file = Some(file);
+        Ok(())
     }
 
     fn seed_from_path_with_hooks(
         &mut self,
         source: &Path,
+        seeder: impl FnOnce(&Path, &Path) -> io::Result<bool>,
         after_seed: impl FnOnce(),
         before_restat: impl FnOnce(),
     ) -> io::Result<bool> {
         drop(self.file.take());
+        self.temporary_ownership = TemporaryOwnership::Unowned;
         match fs::remove_file(&self.temporary_path) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -225,18 +256,20 @@ impl AtomicOutput {
         }
         let source_length = fs::metadata(source)?.len();
 
-        let seeded = seed_file(source, &self.temporary_path).unwrap_or(false);
+        let seeded = seeder(source, &self.temporary_path).unwrap_or(false);
         if !seeded {
             let _ = fs::remove_file(&self.temporary_path);
-            self.file = Some(create_exclusive_temporary_file(&self.temporary_path)?);
+            self.recreate_empty_temporary()?;
             return Ok(false);
         }
+        self.temporary_ownership = capture_path_ownership(&self.temporary_path);
 
         after_seed();
         let metadata = fs::symlink_metadata(&self.temporary_path)?;
         if !metadata.file_type().is_file() || metadata.len() != source_length {
+            self.temporary_ownership = TemporaryOwnership::Unowned;
             fs::remove_file(&self.temporary_path)?;
-            self.file = Some(create_exclusive_temporary_file(&self.temporary_path)?);
+            self.recreate_empty_temporary()?;
             return Ok(false);
         }
         #[cfg(unix)]
@@ -260,6 +293,7 @@ impl AtomicOutput {
             ));
         }
         file.seek(SeekFrom::End(0))?;
+        self.temporary_ownership = TemporaryOwnership::Owned(file_identity(&file)?);
         self.file = Some(file);
         Ok(true)
     }
@@ -296,11 +330,10 @@ impl AtomicOutput {
         Ok(())
     }
 
-    fn assert_temporary_unchanged(&mut self, staged_metadata: &fs::Metadata) -> io::Result<()> {
+    fn assert_temporary_unchanged(&self, staged_metadata: &fs::Metadata) -> io::Result<()> {
         let path_metadata = match fs::symlink_metadata(&self.temporary_path) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                self.owns_temporary = false;
                 return Err(io::Error::other(
                     "Temporary output disappeared before publication",
                 ));
@@ -308,18 +341,13 @@ impl AtomicOutput {
             Err(error) => return Err(error),
         };
         if !path_metadata.file_type().is_file() {
-            self.owns_temporary = false;
             return Err(io::Error::other(
                 "Temporary output changed into a symlink or non-file before publication",
             ));
         }
         #[cfg(unix)]
         {
-            use std::os::unix::fs::MetadataExt;
-            if path_metadata.dev() != staged_metadata.dev()
-                || path_metadata.ino() != staged_metadata.ino()
-            {
-                self.owns_temporary = false;
+            if metadata_identity(&path_metadata) != metadata_identity(staged_metadata) {
                 return Err(io::Error::other(
                     "Temporary output identity changed before publication",
                 ));
@@ -332,7 +360,6 @@ impl AtomicOutput {
             {
                 Ok(file) => file,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    self.owns_temporary = false;
                     return Err(io::Error::other(
                         "Temporary output disappeared before publication",
                     ));
@@ -341,7 +368,6 @@ impl AtomicOutput {
             };
             let path_identity = file_identity(&path_file)?;
             if staged_identity != path_identity {
-                self.owns_temporary = false;
                 return Err(io::Error::other(
                     "Temporary output identity changed before publication",
                 ));
@@ -353,6 +379,41 @@ impl AtomicOutput {
             ));
         }
         Ok(())
+    }
+
+    fn owns_temporary_path(&self) -> bool {
+        match &self.temporary_ownership {
+            TemporaryOwnership::Unowned => false,
+            TemporaryOwnership::Owned(expected_identity) => {
+                let Ok(metadata) = fs::symlink_metadata(&self.temporary_path) else {
+                    return false;
+                };
+                if !metadata.file_type().is_file() {
+                    return false;
+                }
+                let Some(expected_identity) = expected_identity else {
+                    return true;
+                };
+                #[cfg(unix)]
+                {
+                    metadata_identity(&metadata) == *expected_identity
+                }
+                #[cfg(windows)]
+                {
+                    open_destination_without_following_symlinks(&self.temporary_path)
+                        .and_then(|file| file_identity(&file))
+                        .ok()
+                        .flatten()
+                        .as_ref()
+                        == Some(expected_identity)
+                }
+                #[cfg(not(any(unix, windows)))]
+                {
+                    let _ = expected_identity;
+                    true
+                }
+            }
+        }
     }
 
     pub fn publish_if_unchanged(self) -> io::Result<()> {
@@ -550,11 +611,38 @@ fn destination_snapshots_match(left: &DestinationSnapshot, right: &DestinationSn
 impl Drop for AtomicOutput {
     fn drop(&mut self) {
         if !self.published {
+            let should_remove = self.owns_temporary_path();
             drop(self.file.take());
-            if self.owns_temporary {
+            if should_remove {
                 let _ = fs::remove_file(&self.temporary_path);
             }
         }
+    }
+}
+
+fn capture_path_ownership(path: &Path) -> TemporaryOwnership {
+    let Ok(metadata) = fs::symlink_metadata(path) else {
+        return TemporaryOwnership::Unowned;
+    };
+    if !metadata.file_type().is_file() {
+        return TemporaryOwnership::Unowned;
+    }
+    #[cfg(unix)]
+    {
+        TemporaryOwnership::Owned(Some(metadata_identity(&metadata)))
+    }
+    #[cfg(windows)]
+    {
+        match open_destination_without_following_symlinks(path)
+            .and_then(|file| file_identity(&file))
+        {
+            Ok(Some(identity)) => TemporaryOwnership::Owned(Some(identity)),
+            _ => TemporaryOwnership::Unowned,
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        TemporaryOwnership::Owned(None)
     }
 }
 
@@ -660,14 +748,18 @@ pub struct FileIdentity {
 }
 
 #[cfg(unix)]
-fn file_identity(file: &File) -> io::Result<Option<FileIdentity>> {
+fn metadata_identity(metadata: &fs::Metadata) -> FileIdentity {
     use std::os::unix::fs::MetadataExt;
 
-    let metadata = file.metadata()?;
-    Ok(Some(FileIdentity {
+    FileIdentity {
         volume: metadata.dev(),
         index: metadata.ino(),
-    }))
+    }
+}
+
+#[cfg(unix)]
+fn file_identity(file: &File) -> io::Result<Option<FileIdentity>> {
+    Ok(Some(metadata_identity(&file.metadata()?)))
 }
 
 #[cfg(windows)]
@@ -1286,6 +1378,37 @@ mod tests {
     }
 
     #[cfg(unix)]
+    fn copy_stage_seeder(source: &Path, destination: &Path) -> io::Result<bool> {
+        let permissions = fs::metadata(source)?.permissions();
+        fs::copy(source, destination)?;
+        fs::set_permissions(destination, permissions)?;
+        Ok(true)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn temp_dir_supports_clonefile() -> bool {
+        use std::{ffi::CString, os::unix::ffi::OsStrExt};
+
+        let probe_source = test_path("clonefile-capability-source");
+        let probe_destination = test_path("clonefile-capability-destination");
+        fs::write(&probe_source, b"probe").unwrap();
+        let source_c = CString::new(probe_source.as_os_str().as_bytes()).unwrap();
+        let destination_c = CString::new(probe_destination.as_os_str().as_bytes()).unwrap();
+        let result = unsafe { libc::clonefile(source_c.as_ptr(), destination_c.as_ptr(), 0) };
+        let error = io::Error::last_os_error();
+        let _ = fs::remove_file(&probe_destination);
+        let _ = fs::remove_file(&probe_source);
+        if result == 0 {
+            return true;
+        }
+        assert!(
+            matches!(error.raw_os_error(), Some(libc::ENOTSUP | libc::EOPNOTSUPP)),
+            "unexpected clonefile capability probe error: {error}"
+        );
+        false
+    }
+
+    #[cfg(unix)]
     #[test]
     fn seeding_rejects_same_length_symlink_before_changing_referent_permissions() {
         use std::os::unix::{ffi::OsStrExt, fs::symlink};
@@ -1305,6 +1428,7 @@ mod tests {
         let seeded = output
             .seed_from_path_after(
                 &source,
+                copy_stage_seeder,
                 || {
                     fs::remove_file(&temp_path).unwrap();
                     symlink(&victim, &temp_path).unwrap();
@@ -1340,21 +1464,60 @@ mod tests {
         let source = test_path("seed-length-source");
         let destination = test_path("seed-length-destination");
         fs::write(&source, b"exact-seed-bytes").unwrap();
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o444)).unwrap();
 
         let mut exact_output = AtomicOutput::create(&destination).unwrap();
-        let exact_seeded = exact_output.seed_from_path(&source).unwrap();
+        let exact_seeded = exact_output
+            .seed_from_path_after(&source, copy_stage_seeder, || {}, || {})
+            .unwrap();
         assert!(exact_seeded);
         assert_eq!(
+            fs::symlink_metadata(exact_output.temporary_path())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o600,
+            0o600
+        );
+        exact_output
+            .file_mut()
+            .unwrap()
+            .write_all(b"-appended")
+            .unwrap();
+        assert_eq!(
             fs::read(exact_output.temporary_path()).unwrap(),
-            b"exact-seed-bytes"
+            b"exact-seed-bytes-appended"
         );
         drop(exact_output);
+
+        let mut unsupported_output = AtomicOutput::create(&destination).unwrap();
+        let unsupported_seeded = unsupported_output
+            .seed_from_path_after(&source, |_, _| Ok(false), || {}, || {})
+            .unwrap();
+        assert!(!unsupported_seeded);
+        assert_eq!(
+            unsupported_output.file().unwrap().metadata().unwrap().len(),
+            0
+        );
+        unsupported_output
+            .file_mut()
+            .unwrap()
+            .write_all(b"fallback")
+            .unwrap();
+        assert_eq!(
+            fs::read(unsupported_output.temporary_path()).unwrap(),
+            b"fallback"
+        );
+        drop(unsupported_output);
+
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o600)).unwrap();
 
         let mut wrong_output = AtomicOutput::create(&destination).unwrap();
         let temp_path = wrong_output.temporary_path().to_path_buf();
         let wrong_seeded = wrong_output
             .seed_from_path_after(
                 &source,
+                copy_stage_seeder,
                 || {
                     fs::write(&temp_path, b"short").unwrap();
                 },
@@ -1382,6 +1545,7 @@ mod tests {
 
         let result = output.seed_from_path_after(
             &source,
+            copy_stage_seeder,
             || {},
             || {
                 fs::write(&temp_path, b"short").unwrap();
@@ -1425,23 +1589,38 @@ mod tests {
         fs::write(&source, b"readonly-source-bytes").unwrap();
         fs::set_permissions(&source, fs::Permissions::from_mode(0o444)).unwrap();
 
+        let clone_supported = temp_dir_supports_clonefile();
         let mut output = AtomicOutput::create(&destination).unwrap();
         let seeded = output.seed_from_path(&source).unwrap();
-        assert!(seeded);
-        assert_eq!(
-            fs::symlink_metadata(output.temporary_path())
+        if clone_supported {
+            assert!(seeded);
+            assert_eq!(
+                fs::symlink_metadata(output.temporary_path())
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o600,
+                0o600
+            );
+            output.file_mut().unwrap().write_all(b"-appended").unwrap();
+            assert_eq!(
+                fs::read(output.temporary_path()).unwrap(),
+                b"readonly-source-bytes-appended"
+            );
+            assert_eq!(fs::read(&source).unwrap(), b"readonly-source-bytes");
+        } else {
+            assert!(!seeded);
+            assert_eq!(output.file().unwrap().metadata().unwrap().len(), 0);
+            output
+                .file_mut()
                 .unwrap()
-                .permissions()
-                .mode()
-                & 0o600,
-            0o600
-        );
-        output.file_mut().unwrap().write_all(b"-appended").unwrap();
-        assert_eq!(
-            fs::read(output.temporary_path()).unwrap(),
-            b"readonly-source-bytes-appended"
-        );
-        assert_eq!(fs::read(&source).unwrap(), b"readonly-source-bytes");
+                .write_all(b"non-cloneable-fallback")
+                .unwrap();
+            assert_eq!(
+                fs::read(output.temporary_path()).unwrap(),
+                b"non-cloneable-fallback"
+            );
+        }
         drop(output);
 
         // `/dev/null` lives on devfs and cannot be APFS-cloned, so `clonefile`
@@ -1464,6 +1643,65 @@ mod tests {
 
         fs::set_permissions(&source, fs::Permissions::from_mode(0o600)).unwrap();
         fs::remove_file(source).unwrap();
+    }
+
+    #[test]
+    fn publication_preserves_substituted_stage_when_destination_validation_fails() {
+        let destination = test_path("substituted-stage-dest-failed");
+        let replacement_source = test_path("substituted-stage-dest-failed-foreign");
+        fs::write(&destination, b"existing-destination").unwrap();
+
+        let mut output = AtomicOutput::create(&destination).unwrap();
+        let temporary_path = output.temporary_path().to_path_buf();
+        output
+            .file_mut()
+            .unwrap()
+            .write_all(b"staged-output-12")
+            .unwrap();
+
+        fs::write(&replacement_source, b"foreign-entry-12").unwrap();
+        #[cfg(unix)]
+        fs::set_permissions(&replacement_source, fs::Permissions::from_mode(0o640)).unwrap();
+
+        let error = output
+            .publish_if_unchanged_after(|| {
+                fs::remove_file(&destination).unwrap();
+                fs::rename(&replacement_source, &temporary_path).unwrap();
+            })
+            .unwrap_err();
+
+        assert!(error.to_string().contains("Destination disappeared"));
+        assert!(!destination.exists());
+        assert_eq!(fs::read(&temporary_path).unwrap(), b"foreign-entry-12");
+        #[cfg(unix)]
+        assert_eq!(
+            fs::symlink_metadata(&temporary_path)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o640
+        );
+        fs::remove_file(&temporary_path).unwrap();
+
+        // Also verify dropping without calling `publish` preserves a substituted stage.
+        fs::write(&destination, b"existing-destination").unwrap();
+        let mut dropped_output = AtomicOutput::create(&destination).unwrap();
+        let dropped_temp = dropped_output.temporary_path().to_path_buf();
+        dropped_output
+            .file_mut()
+            .unwrap()
+            .write_all(b"staged-output-12")
+            .unwrap();
+        fs::write(&replacement_source, b"dropped-foreign-12").unwrap();
+        fs::rename(&replacement_source, &dropped_temp).unwrap();
+
+        drop(dropped_output);
+
+        assert_eq!(fs::read(&destination).unwrap(), b"existing-destination");
+        assert_eq!(fs::read(&dropped_temp).unwrap(), b"dropped-foreign-12");
+        fs::remove_file(&dropped_temp).unwrap();
+        fs::remove_file(&destination).unwrap();
     }
 
     #[test]
