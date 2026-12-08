@@ -1,12 +1,13 @@
 use super::requests::{self, Op};
+use evb_native_support::{bounded_io::read_file_bounded, NativeErrorCode};
 use std::{
-    fs::{self, OpenOptions},
-    io::{Read, Seek, SeekFrom, Write},
+    fs::{self, File, OpenOptions},
+    io::{BufWriter, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use lopdf::{dictionary, Document, Object, Stream, StringFormat};
+use lopdf::{dictionary, Document, Object, ObjectId, Stream, StringFormat, Writer};
 use serde_json::Value;
 
 fn temporary_path(label: &str, extension: &str) -> PathBuf {
@@ -430,41 +431,97 @@ fn metadata_command(operation: Op, input: &Path, output: Option<&Path>) -> Value
     }
 }
 
-/// A valid sparse stream selects structural admission without allocating or
-/// writing its payload in the test process.
+const EAGER_PDF_BYTE_CEILING: usize = 512 * 1024 * 1024;
+const STRUCTURAL_METADATA_STREAM_BYTES: i64 = EAGER_PDF_BYTE_CEILING as i64 + 1;
+
+struct MetadataFixtureBase {
+    bytes: Vec<u8>,
+    xref: u64,
+    root: ObjectId,
+}
+
+impl MetadataFixtureBase {
+    fn serialize(document: &mut Document) -> Self {
+        let mut bytes = Vec::new();
+        document.save_to(&mut bytes).unwrap();
+        let marker = b"startxref\n";
+        let offset = bytes
+            .windows(marker.len())
+            .rposition(|part| part == marker)
+            .unwrap();
+        let xref = std::str::from_utf8(&bytes[offset + marker.len()..])
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let root = document
+            .trailer
+            .get(b"Root")
+            .unwrap()
+            .as_reference()
+            .unwrap();
+        // lopdf writes its xref stream after max_id without advancing it.
+        document.new_object_id();
+        Self { bytes, xref, root }
+    }
+
+    /// Every variant has the immutable base xref and one terminal xref that
+    /// lists only the changed objects and the sparse stream.
+    fn write_variant(
+        &self,
+        input: &Path,
+        stream_bytes: i64,
+        padding_id: u32,
+        changed: &[ObjectId],
+        mut write_body: impl FnMut(&mut BufWriter<File>, ObjectId),
+    ) {
+        let mut file = BufWriter::new(File::create(input).unwrap());
+        file.write_all(&self.bytes).unwrap();
+        let mut entries = Vec::with_capacity(changed.len());
+        for &id @ (number, generation) in changed {
+            let offset = file.stream_position().unwrap();
+            writeln!(file, "{number} {generation} obj").unwrap();
+            write_body(&mut file, id);
+            write!(file, "\nendobj\n").unwrap();
+            entries.push((number, generation, offset));
+        }
+        entries.sort_unstable();
+        let padding_offset = file.stream_position().unwrap();
+        write!(
+            file,
+            "{padding_id} 0 obj\n<< /Length {stream_bytes} >>\nstream\n"
+        )
+        .unwrap();
+        // A valid sparse stream selects structural admission without writing its payload.
+        file.seek(SeekFrom::Current(stream_bytes)).unwrap();
+        write!(file, "\nendstream\nendobj\n").unwrap();
+        let xref = file.stream_position().unwrap();
+        writeln!(file, "xref").unwrap();
+        for (number, generation, offset) in entries {
+            write!(file, "{number} 1\n{offset:010} {generation:05} n \n").unwrap();
+        }
+        let (root, generation) = self.root;
+        write!(file, "{padding_id} 1\n{padding_offset:010} 00000 n \ntrailer\n<< /Size {} /Root {root} {generation} R /Prev {} >>\nstartxref\n{xref}\n%%EOF\n", padding_id + 1, self.xref).unwrap();
+        file.flush().unwrap();
+    }
+
+    fn save(&self, document: &Document, input: &Path, stream_bytes: i64, changed: &[ObjectId]) {
+        self.write_variant(
+            input,
+            stream_bytes,
+            document.max_id + 1,
+            changed,
+            |file, id| {
+                Writer::write_object(file, document.get_object(id).unwrap()).unwrap();
+            },
+        );
+    }
+}
+
 fn save_metadata_fixture(document: &mut Document, input: &Path, stream_bytes: i64) {
-    document.save(input).unwrap();
-    let bytes = fs::read(input).unwrap();
-    let marker = b"startxref\n";
-    let offset = bytes
-        .windows(marker.len())
-        .rposition(|part| part == marker)
-        .unwrap();
-    let previous_xref: u64 = std::str::from_utf8(&bytes[offset + marker.len()..])
-        .unwrap()
-        .lines()
-        .next()
-        .unwrap()
-        .parse()
-        .unwrap();
-    let root = document
-        .trailer
-        .get(b"Root")
-        .unwrap()
-        .as_reference()
-        .unwrap();
-    let padding_id = document.max_id + 1;
-    let mut file = OpenOptions::new().write(true).open(input).unwrap();
-    let object_offset = file.seek(SeekFrom::End(0)).unwrap();
-    write!(
-        file,
-        "{padding_id} 0 obj\n<< /Length {stream_bytes} >>\nstream\n"
-    )
-    .unwrap();
-    file.seek(SeekFrom::Current(stream_bytes)).unwrap();
-    write!(file, "\nendstream\nendobj\n").unwrap();
-    let xref = file.stream_position().unwrap();
-    write!(file, "xref\n{padding_id} 1\n{object_offset:010} 00000 n \ntrailer\n<< /Size {} /Root {} {} R /Prev {previous_xref} >>\nstartxref\n{xref}\n%%EOF\n", padding_id + 1, root.0, root.1).unwrap();
+    MetadataFixtureBase::serialize(document).save(document, input, stream_bytes, &[]);
 }
 
 #[test]
@@ -650,7 +707,14 @@ fn large_metadata_reads_keep_inherited_geometry_catalog_and_note_recovery_depend
     let outlines = document.add_object(dictionary! {"First" => outline});
     let root = document.add_object(dictionary! {"Type" => "Catalog", "Pages" => pages, "PageLabels" => labels, "Outlines" => outlines});
     document.trailer.set("Root", root);
-    save_metadata_fixture(&mut document, &input, 512 * 1024 * 1024 + 1);
+    let base = MetadataFixtureBase::serialize(&mut document);
+    base.save(&document, &input, STRUCTURAL_METADATA_STREAM_BYTES, &[]);
+    assert_eq!(
+        read_file_bounded(&input, EAGER_PDF_BYTE_CEILING, "PDF input")
+            .unwrap_err()
+            .code,
+        NativeErrorCode::TooLarge
+    );
 
     let geometry = metadata_command(Op::ReadPageSizesSidecar, &input, Some(&sizes));
     assert_eq!(geometry[0]["pageCount"], 2);
@@ -855,7 +919,7 @@ fn large_metadata_reads_keep_inherited_geometry_catalog_and_note_recovery_depend
         .get_dictionary_mut(root)
         .unwrap()
         .set("Outlines", 7);
-    save_metadata_fixture(&mut document, &input, 512 * 1024 * 1024 + 1);
+    base.save(&document, &input, STRUCTURAL_METADATA_STREAM_BYTES, &[root]);
     let broken_outline = metadata_command(Op::ReadCatalog, &input, None);
     assert!(broken_outline["bookmarksError"].is_string());
     assert_eq!(broken_outline["pageLabels"][0]["prefix"], "Part-");
@@ -867,13 +931,19 @@ fn large_metadata_reads_keep_inherited_geometry_catalog_and_note_recovery_depend
         .get_dictionary_mut(label)
         .unwrap()
         .set("S", "invalid");
-    save_metadata_fixture(&mut document, &input, 512 * 1024 * 1024 + 1);
+    base.save(
+        &document,
+        &input,
+        STRUCTURAL_METADATA_STREAM_BYTES,
+        &[label],
+    );
     let skipped_labels = metadata_command(Op::ReadCatalog, &input, None);
     assert_eq!(skipped_labels["pageLabels"], serde_json::json!([]));
     assert_eq!(
         skipped_labels["bookmarks"][0]["title"],
         "External reference"
     );
+    let first_deep_label = document.max_id + 1;
     let mut deep_labels = labels;
     for _ in 0..260 {
         deep_labels =
@@ -883,7 +953,16 @@ fn large_metadata_reads_keep_inherited_geometry_catalog_and_note_recovery_depend
         .get_dictionary_mut(root)
         .unwrap()
         .set("PageLabels", Object::Reference(deep_labels));
-    save_metadata_fixture(&mut document, &input, 512 * 1024 * 1024 + 1);
+    let changed = std::iter::once(root)
+        .chain(std::iter::once(label))
+        .chain((first_deep_label..=deep_labels.0).map(|number| (number, 0)))
+        .collect::<Vec<_>>();
+    base.save(
+        &document,
+        &input,
+        STRUCTURAL_METADATA_STREAM_BYTES,
+        &changed,
+    );
     let broken_labels = metadata_command(Op::ReadCatalog, &input, None);
     assert!(broken_labels["pageLabelsError"].is_string());
     assert_eq!(broken_labels["bookmarks"][0]["title"], "External reference");
@@ -897,7 +976,12 @@ fn large_metadata_reads_keep_inherited_geometry_catalog_and_note_recovery_depend
         .get_dictionary_mut(root)
         .unwrap()
         .set("Outlines", direct_outline);
-    save_metadata_fixture(&mut document, &input, 512 * 1024 * 1024 + 1);
+    base.save(
+        &document,
+        &input,
+        STRUCTURAL_METADATA_STREAM_BYTES,
+        &[root, label],
+    );
     let direct_outline = metadata_command(Op::ReadCatalog, &input, None);
     assert_eq!(direct_outline["bookmarks"], catalog["bookmarks"]);
     assert_eq!(
@@ -939,7 +1023,19 @@ fn large_metadata_reads_keep_inherited_geometry_catalog_and_note_recovery_depend
             .get_dictionary_mut(root)
             .unwrap()
             .set("Names", shared_names);
-        save_metadata_fixture(&mut document, &input, 512 * 1024 * 1024 + 1);
+        base.save(
+            &document,
+            &input,
+            STRUCTURAL_METADATA_STREAM_BYTES,
+            &[
+                root,
+                label,
+                next,
+                destinations,
+                shared_names,
+                alias_outlines,
+            ],
+        );
         let catalog = metadata_command(Op::ReadCatalog, &input, None);
         assert_eq!(catalog["bookmarks"][0]["title"], "Alias target");
         assert_eq!(catalog["bookmarks"][0]["pageIndex"], 1);
@@ -950,54 +1046,78 @@ fn large_metadata_reads_keep_inherited_geometry_catalog_and_note_recovery_depend
 
 #[test]
 fn selected_and_complete_metadata_values_keep_object_resource_limits() {
-    for (elements, managed) in [(false, false), (true, false), (false, true), (true, true)] {
-        let input = temporary_path("metadata-limits", "pdf");
-        let output = temporary_path("metadata-limits", "jsonl");
-        let _cleanup = RemoveOnDrop(vec![input.clone(), output.clone()]);
-        let mut document = Document::with_version("1.7");
-        let pages = document.new_object_id();
-        let (subtype, name) = if elements {
-            let values = vec![Object::Integer(1); 1_100_000];
-            (Object::Array(values.clone()), Object::Array(values))
+    let input = temporary_path("metadata-limits", "pdf");
+    let output = temporary_path("metadata-limits", "jsonl");
+    let _cleanup = RemoveOnDrop(vec![input.clone(), output.clone()]);
+    let mut document = Document::with_version("1.7");
+    let pages = document.new_object_id();
+    let annotation = document.add_object(Object::Null);
+    let page = document.add_object(dictionary! {
+        "Type" => "Page", "Parent" => pages,
+        "MediaBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+        "Annots" => vec![Object::Reference(annotation)],
+    });
+    document.set_object(
+        pages,
+        dictionary! {"Type" => "Pages", "Kids" => vec![Object::Reference(page)], "Count" => 1},
+    );
+    let root = document.add_object(dictionary! {"Type" => "Catalog", "Pages" => pages});
+    document.trailer.set("Root", root);
+    let base = MetadataFixtureBase::serialize(&mut document);
+
+    for elements in [false, true] {
+        let payload = if elements {
+            b"1 ".repeat(1_100_000)
         } else {
-            let bytes = vec![b'x'; 33 * 1024 * 1024];
-            (
-                Object::Name(bytes.clone()),
-                Object::String(bytes, StringFormat::Literal),
-            )
+            vec![b'x'; 33 * 1024 * 1024]
         };
-        // A managed note keeps its complete graph, so its private values take
-        // the general conversion instead of the selected annotation fields.
-        let annotation = if managed {
-            document
-                .add_object(dictionary! {"Subtype" => "Text", "Vendor" => subtype, "NM" => name})
-        } else {
-            document.add_object(dictionary! {"Subtype" => subtype, "NM" => name})
-        };
-        let page = document.add_object(dictionary! {
-            "Type" => "Page", "Parent" => pages,
-            "MediaBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
-            "Annots" => vec![Object::Reference(annotation)],
-        });
-        document.set_object(
-            pages,
-            dictionary! {"Type" => "Pages", "Kids" => vec![Object::Reference(page)], "Count" => 1},
-        );
-        let root = document.add_object(dictionary! {"Type" => "Catalog", "Pages" => pages});
-        document.trailer.set("Root", root);
-        save_metadata_fixture(&mut document, &input, 512 * 1024 * 1024 + 1);
-        let result = requests::run(
-            Op::ParseAnnotationsToSink,
-            &[&input],
-            Some(&output),
-            0,
-            &[],
-            "D:20260830130000Z".as_bytes(),
-        );
-        assert!(!result.is_ok());
-        let error: Value = serde_json::from_slice(&result.error).unwrap();
-        assert_eq!(error["code"], "too-large");
-        assert!(!output.exists());
+        for managed in [false, true] {
+            base.write_variant(
+                &input,
+                STRUCTURAL_METADATA_STREAM_BYTES,
+                document.max_id + 1,
+                &[annotation],
+                |file, _| {
+                    // Managed notes must read private values for their recovery graph.
+                    let prefix = if managed {
+                        "<< /Subtype /Text /Vendor "
+                    } else {
+                        "<< /Subtype "
+                    };
+                    let (subtype_open, subtype_close, name_open, name_close) = if elements {
+                        ("[", "]", "[", "]")
+                    } else {
+                        ("/", "", "(", ")")
+                    };
+                    write!(file, "{prefix}{subtype_open}").unwrap();
+                    file.write_all(&payload).unwrap();
+                    write!(file, "{subtype_close} /NM {name_open}").unwrap();
+                    file.write_all(&payload).unwrap();
+                    write!(file, "{name_close} >>").unwrap();
+                },
+            );
+            let result = requests::run(
+                Op::ParseAnnotationsToSink,
+                &[&input],
+                Some(&output),
+                0,
+                &[],
+                "D:20260830130000Z".as_bytes(),
+            );
+            assert!(!result.is_ok());
+            let error: Value = serde_json::from_slice(&result.error).unwrap();
+            assert_eq!(error["code"], "too-large");
+            let ceiling = if elements {
+                "2000000-value ceiling"
+            } else {
+                "67108864-byte ceiling"
+            };
+            assert!(
+                error["message"].as_str().unwrap().contains(ceiling),
+                "{error}"
+            );
+            assert!(!output.exists());
+        }
     }
 }
 

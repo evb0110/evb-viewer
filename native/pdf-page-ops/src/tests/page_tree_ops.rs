@@ -2252,13 +2252,13 @@ fn encrypted_streams_with_a_named_crypt_filter_are_refused() {
 }
 
 /// A PDF of `objects`, numbered from 1, with a classic cross-reference table.
-fn numbered_objects_pdf(objects: &[Vec<u8>]) -> Vec<u8> {
+fn numbered_objects_pdf(objects: &[impl AsRef<[u8]>]) -> Vec<u8> {
     let mut pdf = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
     for (index, body) in objects.iter().enumerate() {
         offsets.push(pdf.len());
         pdf.extend(format!("{} 0 obj\n", index + 1).as_bytes());
-        pdf.extend(body);
+        pdf.extend_from_slice(body.as_ref());
         pdf.extend(b"\nendobj\n");
     }
     let xref = pdf.len();
@@ -2372,22 +2372,34 @@ fn a_stream_length_taken_from_an_object_stream_earlier_still_bounds_the_stream()
 
 #[test]
 fn objects_that_together_exceed_the_value_ceiling_are_too_large() {
-    // Each array fits the per-object ceiling; together they do not.
-    let array = format!("[{}]", "0 ".repeat(1_900_000)).into_bytes();
-    let arrays = 11;
+    const AGGREGATE_CEILING: usize = 20_000_000;
+    const ARRAYS: usize = 11;
+    // The catalog, pages and page contribute 15, 5 and 8 values. Count each
+    // array itself as well, and put the division remainder in the final array.
+    let elements = AGGREGATE_CEILING - 28 - ARRAYS;
+    let repeated = "0 ".repeat(elements / ARRAYS);
+    let array = format!("[{repeated}]");
+    let catalog = format!(
+        "<< /Type /Catalog /Pages 2 0 R /Bulk [{}] >>",
+        (0..ARRAYS)
+            .map(|index| format!("{} 0 R ", index + 5))
+            .collect::<String>()
+    );
     let mut objects = vec![
-        format!(
-            "<< /Type /Catalog /Pages 2 0 R /Bulk [{}] >>",
-            (0..arrays).map(|index| format!("{} 0 R ", index + 5)).collect::<String>()
-        )
-        .into_bytes(),
-        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
-        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>".to_vec(),
-        b"null".to_vec(),
+        catalog.as_bytes(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>",
+        b"null",
     ];
-    objects.extend(std::iter::repeat_n(array, arrays));
+    objects.extend(std::iter::repeat_n(array.as_bytes(), ARRAYS - 1));
+    let final_array = format!("[{repeated}{}]", "0 ".repeat(elements % ARRAYS + 1));
+    objects.push(final_array.as_bytes());
     let pdf = numbered_objects_pdf(&objects);
     let error = SourcePdf::open(&pdf[..], pdf.len() as u64).err().unwrap();
+    assert!(
+        error.to_string().contains("20000000-value ceiling"),
+        "{error}"
+    );
     assert_eq!(refusal_code(error), NativeErrorCode::TooLarge);
 }
 
