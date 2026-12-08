@@ -683,6 +683,301 @@ mod tests {
     }
 
     #[test]
+    fn prior_uses_only_valid_dense_pages_and_interpolates_their_survival() {
+        let eligible: Vec<_> = (0..13)
+            .map(|i| DocumentInkSample {
+                metrics: StrokeMassMetrics {
+                    ink_fraction: 0.16,
+                    erosion_survival: 0.20 + 0.04 * i as f64,
+                },
+                width: 100 + 2 * i,
+                height: 210 - 2 * i,
+            })
+            .collect();
+        let valid = eligible[0];
+        let noise = [
+            DocumentInkSample {
+                metrics: StrokeMassMetrics {
+                    ink_fraction: 0.05,
+                    ..valid.metrics
+                },
+                ..valid
+            },
+            DocumentInkSample {
+                metrics: StrokeMassMetrics {
+                    erosion_survival: 1.20,
+                    ..valid.metrics
+                },
+                ..valid
+            },
+            DocumentInkSample {
+                metrics: StrokeMassMetrics {
+                    erosion_survival: f64::NAN,
+                    ..valid.metrics
+                },
+                ..valid
+            },
+            DocumentInkSample { width: 0, ..valid },
+            DocumentInkSample { height: 0, ..valid },
+        ];
+        let prior = |count| {
+            DocumentInkPrior::from_page_samples(
+                eligible[..count].iter().rev().copied().chain(noise),
+            )
+        };
+        assert!(prior(11).is_none());
+        for (count, height, expected_quantiles) in [
+            (12, 200, [0.244, 0.420, 0.596]),
+            (13, 198, [0.248, 0.440, 0.632]),
+        ] {
+            let actual = prior(count).unwrap();
+            assert_eq!(actual.sample_count, count);
+            assert_eq!(
+                (actual.reference_width, actual.reference_height),
+                (112, height),
+            );
+            for (actual, expected) in [
+                actual.survival_p10,
+                actual.survival_median,
+                actual.survival_p90,
+            ]
+            .into_iter()
+            .zip(expected_quantiles)
+            {
+                assert!((actual - expected).abs() < 1e-12, "{actual} != {expected}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_blank_mask_has_no_stroke_mass_sample() {
+        assert_eq!(stroke_mass_metrics(&BinaryImage::new(4, 3)), None);
+    }
+
+    #[test]
+    fn exterior_paper_reaches_each_edge_without_entering_a_diagonal_counter() {
+        let corridors = [
+            (0, 2),
+            (1, 2),
+            (2, 2),
+            (6, 4),
+            (5, 4),
+            (4, 4),
+            (4, 0),
+            (4, 1),
+            (4, 2),
+            (2, 6),
+            (2, 5),
+            (2, 4),
+        ];
+        let mut expected = BinaryImage::new(7, 7);
+        for (x, y) in corridors {
+            expected.set(x, y, true);
+        }
+        let mut ink = expected.invert();
+        ink.set(3, 3, false);
+        assert_eq!(exterior_white_components(&ink), expected);
+    }
+
+    fn paint_ink_block(
+        binary: &mut BinaryImage,
+        left: usize,
+        top: usize,
+        width: usize,
+        height: usize,
+    ) {
+        for y in top..top + height {
+            for x in left..left + width {
+                binary.set(x, y, true);
+            }
+        }
+    }
+
+    fn raw_page(binary: &BinaryImage, paper: u8) -> GrayImage {
+        let mut raw = GrayImage::new(binary.width(), binary.height(), paper);
+        for y in 0..binary.height() {
+            for x in 0..binary.width() {
+                if binary.get(x, y) {
+                    raw.set(x, y, 32);
+                }
+            }
+        }
+        raw
+    }
+
+    fn dense_page_context(binary: &BinaryImage, target: f64) -> PageInkConsistencyContext {
+        let (width, height) = (binary.width(), binary.height());
+        page_context(
+            DocumentInkPrior {
+                sample_count: 17,
+                survival_p10: target,
+                survival_median: target,
+                survival_p90: target,
+                reference_width: width,
+                reference_height: height,
+            },
+            DocumentInkSample {
+                metrics: StrokeMassMetrics {
+                    ink_fraction: 0.16,
+                    erosion_survival: 0.0,
+                },
+                width,
+                height,
+            },
+        )
+    }
+
+    #[test]
+    fn raw_supported_inner_fringe_stays_paper() {
+        let mut ring = BinaryImage::new(16, 16);
+        paint_ink_block(&mut ring, 4, 4, 7, 7);
+        for y in 6..9 {
+            for x in 6..9 {
+                ring.set(x, y, false);
+            }
+        }
+        let mut raw = raw_page(&ring, 250);
+        for y in 6..9 {
+            raw.set(6, y, 180);
+        }
+
+        let (stabilized, diagnostics) = stabilize_trusted_stroke_mass(
+            &ring,
+            &raw,
+            None,
+            dense_page_context(&ring, 0.85),
+            16,
+            16,
+            300.0,
+        );
+        assert_eq!(stabilized, ring);
+        assert_eq!(diagnostics.added_ink_pixels, 0);
+        assert!(!diagnostics.applied);
+    }
+
+    #[test]
+    fn growth_obeys_area_aspect_ratio_and_physical_extent_limits() {
+        let square_support = [(7, 5), (7, 6), (7, 7), (5, 7), (6, 7)];
+        let short_bar_support = [(5, 4), (6, 4), (7, 4), (5, 6), (6, 6), (7, 6)];
+        let thin_stem_support = [(4, 6), (6, 6), (4, 7), (6, 7), (4, 8), (6, 8)];
+        let wide_stem_support = [(8, 6), (8, 7), (8, 8)];
+        // At 40 DPI an 8 mm maximum extent rounds to 13 pixels.
+        for (width, height, support, grows) in [
+            (2, 2, square_support.as_slice(), true),
+            (3, 1, short_bar_support.as_slice(), false),
+            (1, 10, thin_stem_support.as_slice(), true),
+            (1, 11, thin_stem_support.as_slice(), false),
+            (3, 13, wide_stem_support.as_slice(), true),
+            (3, 14, wide_stem_support.as_slice(), false),
+        ] {
+            let mut ink = BinaryImage::new(40, 28);
+            paint_ink_block(&mut ink, 5, 5, width, height);
+            // An inert second component supplies enough ink budget in every case.
+            paint_ink_block(&mut ink, 24, 15, 5, 4);
+            let mut raw = raw_page(&ink, 250);
+            let mut expected = ink.clone();
+            for &(x, y) in support {
+                raw.set(x, y, 180);
+                if grows {
+                    expected.set(x, y, true);
+                }
+            }
+
+            let (stabilized, diagnostics) = stabilize_trusted_stroke_mass(
+                &ink,
+                &raw,
+                None,
+                dense_page_context(&ink, 0.70),
+                40,
+                28,
+                40.0,
+            );
+            assert_eq!(stabilized, expected, "component {width}x{height}");
+            assert_eq!(diagnostics.applied, grows);
+        }
+    }
+
+    #[test]
+    fn growth_uses_the_measured_paper_tone_and_the_scaled_prior() {
+        let mut ink = BinaryImage::new(14, 12);
+        paint_ink_block(&mut ink, 3, 3, 3, 4);
+        paint_ink_block(&mut ink, 9, 6, 4, 4);
+        let mut raw = raw_page(&ink, 200);
+        let mut expected = ink.clone();
+        // Paper is 200, so a 12-level difference qualifies and an 11-level one does not.
+        for y in 3..6 {
+            raw.set(6, y, 188);
+            raw.set(2, y, 189);
+            expected.set(6, y, true);
+        }
+        let mut context = dense_page_context(&ink, 0.50);
+        context.prior.reference_width = 7;
+        context.prior.reference_height = 6;
+
+        let (stabilized, diagnostics) =
+            stabilize_trusted_stroke_mass(&ink, &raw, None, context, 14, 12, 300.0);
+        assert_eq!(stabilized, expected);
+        assert!((diagnostics.prior_survival_median - 0.75).abs() < 1e-12);
+        assert_eq!(diagnostics.prior_sample_count, 17);
+        assert_eq!(diagnostics.added_ink_pixels, 3);
+    }
+
+    #[test]
+    fn growth_stops_at_the_projected_target_with_pixel_budget_remaining() {
+        let mut ink = BinaryImage::new(15, 10);
+        paint_ink_block(&mut ink, 2, 2, 3, 2);
+        paint_ink_block(&mut ink, 8, 2, 3, 2);
+        paint_ink_block(&mut ink, 2, 6, 3, 4);
+        let mut raw = raw_page(&ink, 250);
+        let mut expected = ink.clone();
+        for x in [2, 3, 4, 8, 9, 10] {
+            raw.set(x, 4, 180);
+        }
+        paint_ink_block(&mut expected, 2, 4, 3, 1);
+
+        let (stabilized, diagnostics) = stabilize_trusted_stroke_mass(
+            &ink,
+            &raw,
+            None,
+            dense_page_context(&ink, 0.09),
+            15,
+            10,
+            300.0,
+        );
+        assert_eq!(stabilized, expected);
+        assert_eq!(diagnostics.added_ink_pixels, 3);
+        assert!((diagnostics.survival_before - 2.0 / 24.0).abs() < 1e-12);
+        assert!((diagnostics.survival_after - 3.0 / 27.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn growth_respects_the_page_ink_budget_below_the_target() {
+        let mut ink = BinaryImage::new(16, 8);
+        paint_ink_block(&mut ink, 2, 2, 3, 2);
+        paint_ink_block(&mut ink, 9, 2, 3, 2);
+        let mut raw = raw_page(&ink, 250);
+        for x in [2, 3, 4, 9, 10, 11] {
+            raw.set(x, 4, 180);
+        }
+        let mut expected = ink.clone();
+        paint_ink_block(&mut expected, 2, 4, 3, 1);
+
+        let (stabilized, diagnostics) = stabilize_trusted_stroke_mass(
+            &ink,
+            &raw,
+            None,
+            dense_page_context(&ink, 0.50),
+            16,
+            8,
+            300.0,
+        );
+        // A quarter of 12 ink pixels buys one three-pixel row.
+        assert_eq!(stabilized, expected);
+        assert_eq!(diagnostics.added_ink_pixels, 3);
+        assert!((diagnostics.survival_after - 1.0 / 15.0).abs() < 1e-12);
+    }
+
+    #[test]
     fn document_prior_normalizes_both_source_mask_polarities() {
         let mut selection = GrayImage::new(30, 20, 0);
         for y in 5..15 {

@@ -1421,4 +1421,529 @@ mod tests {
             );
         }
     }
+
+    fn decode_word(
+        word: &OcrStructuredWord,
+        frame: &WordFrame,
+        fonts: &OcrPageFonts,
+    ) -> Vec<ContentOperation> {
+        let mut content = LayerContent::default();
+        word_operations(word, frame, fonts, &mut content).unwrap();
+        lopdf::content::Content::decode(&content.bytes)
+            .unwrap()
+            .operations
+    }
+
+    fn bmp_fonts() -> OcrPageFonts {
+        OcrPageFonts {
+            bmp: Some(b"OcrBmp".to_vec()),
+            companion: None,
+        }
+    }
+
+    fn decode_bmp_line(
+        line: &OcrStructuredLine,
+        page_height: f64,
+        scale: (f64, f64),
+        next_line: Option<&OcrStructuredLine>,
+    ) -> Vec<Vec<ContentOperation>> {
+        let (frames, _) = layout_line_word_frames(line, page_height, scale, None, next_line);
+        assert_eq!(frames.len(), line.words.len());
+        let fonts = bmp_fonts();
+        line.words
+            .iter()
+            .zip(&frames)
+            .map(|(word, frame)| decode_word(word, frame, &fonts))
+            .collect()
+    }
+
+    fn assert_operators(operations: &[ContentOperation], expected: &[&str]) {
+        let operators: Vec<_> = operations.iter().map(|op| op.operator.as_str()).collect();
+        assert_eq!(operators, expected);
+    }
+
+    fn number(operation: &ContentOperation, index: usize) -> f64 {
+        f64::from(operation.operands[index].as_float().unwrap())
+    }
+
+    fn assert_near(actual: f64, expected: f64, label: &str) {
+        let tolerance = 1e-4_f64.max(expected.abs() * 1e-7);
+        assert!(
+            (actual - expected).abs() <= tolerance,
+            "{label}: expected {expected}, got {actual}"
+        );
+    }
+
+    fn assert_font(operation: &ContentOperation, name: &[u8], size: f64) {
+        assert_eq!(operation.operands.len(), 2);
+        assert_eq!(operation.operands[0].as_name().unwrap(), name);
+        assert_near(number(operation, 1), size, "Tf");
+    }
+
+    fn assert_scale(operation: &ContentOperation, scale: f64) {
+        assert_eq!(operation.operands.len(), 1);
+        assert_near(number(operation, 0), scale, "Tz");
+    }
+
+    fn matrix(operation: &ContentOperation) -> [f64; 6] {
+        assert_eq!(operation.operands.len(), 6);
+        std::array::from_fn(|index| number(operation, index))
+    }
+
+    fn assert_matrix(operation: &ContentOperation, expected: [f64; 6]) {
+        for (index, (actual, expected)) in matrix(operation).into_iter().zip(expected).enumerate() {
+            assert_near(
+                actual,
+                expected,
+                ["Tm.a", "Tm.b", "Tm.c", "Tm.d", "Tm.e", "Tm.f"][index],
+            );
+        }
+    }
+
+    fn assert_show(operation: &ContentOperation, codes: &[u16]) {
+        let bytes: Vec<_> = codes.iter().flat_map(|code| code.to_be_bytes()).collect();
+        assert_eq!(
+            operation.operands,
+            [Object::Array(vec![Object::String(
+                bytes,
+                StringFormat::Hexadecimal
+            )])]
+        );
+    }
+
+    fn assert_bmp_word(
+        operations: &[ContentOperation],
+        size: f64,
+        scale: f64,
+        text_matrix: [f64; 6],
+        codes: &[u16],
+    ) {
+        assert_operators(operations, &["Tf", "Tz", "Tm", "TJ"]);
+        assert_font(&operations[0], b"OcrBmp", size);
+        assert_scale(&operations[1], scale);
+        assert_matrix(&operations[2], text_matrix);
+        assert_show(&operations[3], codes);
+    }
+
+    // The embedded glyphless font advances by 500 units per code on a 1000-unit em.
+    fn show_advance(size: f64, scale: f64, code_count: usize) -> f64 {
+        0.5 * size * (scale / 100.0) * code_count as f64
+    }
+
+    fn bmp_ink_width(operations: &[ContentOperation], ink_codes: usize) -> f64 {
+        number(&operations[2], 0)
+            * show_advance(
+                number(&operations[0], 1),
+                number(&operations[1], 0),
+                ink_codes,
+            )
+    }
+
+    fn assert_ink_envelope(operations: &[ContentOperation], code_count: usize, expected: [f64; 4]) {
+        let [a, b, c, d, x, y] = matrix(&operations[2]);
+        let size = number(&operations[0], 1);
+        let run = show_advance(size, number(&operations[1], 0), code_count);
+        // The font has an ascent of 1000 units and a descent of 1 unit.
+        let corners = [0.0, run].into_iter().flat_map(|along| {
+            [-size / 1000.0, size].map(|up| [x + a * along + c * up, y + b * along + d * up])
+        });
+        let bounds = corners.fold(
+            [
+                f64::INFINITY,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::NEG_INFINITY,
+            ],
+            |[left, bottom, right, top], [x, y]| {
+                [left.min(x), bottom.min(y), right.max(x), top.max(y)]
+            },
+        );
+        for ((actual, expected), label) in
+            bounds
+                .into_iter()
+                .zip(expected)
+                .zip(["ink left", "ink bottom", "ink right", "ink top"])
+        {
+            assert_near(actual, expected, label);
+        }
+    }
+
+    fn rotated_rtl_line(text: &str) -> OcrStructuredLine {
+        let mut entry = word(text, [10.0, 20.0, 30.02, 50.0], true);
+        entry.direction = OcrTextDirection::Rtl;
+        let mut line = line_from_words(vec![entry], None);
+        line.direction = OcrTextDirection::Rtl;
+        line.text_angle = Some(90.0);
+        line
+    }
+
+    fn assert_rotated_rtl_shows(operations: &[ContentOperation], codes: [u16; 4]) {
+        let matrices = operations.iter().filter(|op| op.operator == "Tm");
+        let shows = operations.iter().filter(|op| op.operator == "TJ");
+        for (((matrix, show), code), y) in
+            matrices.zip(shows).zip(codes).zip([80.0, 70.0, 60.0, 50.0])
+        {
+            assert_matrix(matrix, [0.0, -1.0, -1.0, 0.0, 30.0, y]);
+            assert_show(show, &[code]);
+        }
+    }
+
+    #[test]
+    fn rotated_bmp_rtl_keeps_point_and_trailing_space_in_separate_slots() {
+        let line = rotated_rtl_line("ש\u{05B8}ל");
+        let words = decode_bmp_line(&line, 100.0, (1.0, 1.0), None);
+        let operations = &words[0];
+        assert_operators(
+            operations,
+            &[
+                "Tf", "Tz", "Tf", "Tm", "TJ", "Tm", "TJ", "Tf", "Tm", "TJ", "Tf", "Tm", "TJ", "Tf",
+            ],
+        );
+        // The point consumes a slot while retaining the preceding letter's Tf.
+        for (index, size) in [
+            (0, 20.0),
+            (2, 20.001),
+            (7, 20.003),
+            (10, 20.004),
+            (13, 20.0),
+        ] {
+            assert_font(&operations[index], b"OcrBmp", size);
+        }
+        assert_scale(&operations[1], 100.0);
+        assert_rotated_rtl_shows(operations, [0x05E9, 0x05B8, 0x05DC, 0x0020]);
+    }
+
+    #[test]
+    fn rotated_astral_rtl_wraps_word_and_keeps_space_outside_actual_text() {
+        use crate::ocr_layer::{
+            CompanionCodebook, OcrCompanionPageFont, OcrStructuredBlock, OcrStructuredPageLayer,
+        };
+
+        let page = OcrStructuredPageLayer {
+            raster_width_px: 100.0,
+            raster_height_px: 100.0,
+            preprocess_inverse: None,
+            blocks: vec![OcrStructuredBlock {
+                lines: vec![rotated_rtl_line("ש\u{05B8}😀")],
+            }],
+            has_bmp_words: false,
+            has_astral_words: true,
+        };
+        let fonts = OcrPageFonts {
+            bmp: None,
+            companion: Some(OcrCompanionPageFont {
+                name: b"OcrAstral".to_vec(),
+                codebook: CompanionCodebook::from_layer(&page).unwrap().unwrap(),
+            }),
+        };
+        let line = &page.blocks[0].lines[0];
+        let (frames, _) =
+            layout_line_word_frames(line, page.raster_height_px, (1.0, 1.0), None, None);
+        let operations = decode_word(&line.words[0], &frames[0], &fonts);
+        assert_operators(
+            &operations,
+            &[
+                "Tf", "Tz", "BDC", "Tf", "Tz", "Tm", "TJ", "Tm", "TJ", "Tf", "Tz", "Tm", "TJ",
+                "EMC", "Tf", "Tz", "Tm", "TJ", "Tf", "Tz",
+            ],
+        );
+        let span = &operations[2].operands;
+        assert_eq!(span.len(), 2);
+        assert_eq!(span[0].as_name().unwrap(), b"Span");
+        let properties = span[1].as_dict().unwrap();
+        assert_eq!(
+            properties.get(b"ActualText").unwrap(),
+            &Object::String(
+                vec![0xFE, 0xFF, 0x05, 0xE9, 0x05, 0xB8, 0xD8, 0x3D, 0xDE, 0x00],
+                StringFormat::Hexadecimal,
+            )
+        );
+        assert_eq!(
+            properties.get(b"EVBOcrWord").unwrap(),
+            &Object::Boolean(true)
+        );
+        assert!(operations[13].operands.is_empty());
+        for (index, size) in [
+            (0, 20.0),
+            (3, 20.001),
+            (9, 20.003),
+            (14, 20.004),
+            (18, 20.0),
+        ] {
+            assert_font(&operations[index], b"OcrAstral", size);
+            assert_scale(&operations[index + 1], 2000.0 / size);
+            assert_near(
+                show_advance(
+                    number(&operations[index], 1),
+                    number(&operations[index + 1], 0),
+                    1,
+                ),
+                10.0,
+                "CID advance",
+            );
+        }
+        assert_rotated_rtl_shows(&operations, [3, 2, 4, 1]);
+    }
+
+    #[test]
+    fn anisotropic_rotation_fits_ink_through_both_negative_axes() {
+        let mut line = line_from_words(vec![word("AB", [5.0, 10.0, 15.0, 25.0], false)], None);
+        line.text_angle = Some(-135.0);
+        let words = decode_bmp_line(&line, 50.0, (4.0, 2.0), None);
+        assert_bmp_word(
+            &words[0],
+            14.892228,
+            250.25,
+            [
+                -0.894427, -0.447214, 0.447214, -0.894427, 53.339993, 79.986680,
+            ],
+            &[0x0041, 0x0042],
+        );
+        assert_ink_envelope(&words[0], 2, [20.0, 50.0, 60.0, 80.0]);
+    }
+
+    #[test]
+    fn shallow_rotated_word_stays_centered_in_its_box() {
+        let mut line = line_from_words(vec![word("A", [10.0, 20.0, 50.0, 30.0], false)], None);
+        line.text_angle = Some(30.0);
+        let words = decode_bmp_line(&line, 100.0, (1.0, 1.0), None);
+        assert_bmp_word(
+            &words[0],
+            1.017836,
+            3583.15124,
+            [0.866025, 0.5, -0.5, 0.866025, 22.358090, 70.000881],
+            &[0x0041],
+        );
+        assert_ink_envelope(&words[0], 1, [21.849173, 70.0, 38.150827, 80.0]);
+    }
+
+    #[test]
+    fn sloped_words_keep_the_complete_font_band_at_both_page_edges() {
+        let size = 10000.0 / 1001.0;
+        for (slope, intercept, first_y, second_y, pdf_bottoms) in [
+            (0.2, -15.6, [76.4, 86.4], [90.0, 100.0], [13.6, 0.0]),
+            (-0.2, 2.0, [13.6, 23.6], [0.0, 10.0], [76.4, 90.0]),
+        ] {
+            let line = line_from_words(
+                vec![
+                    word("AB", [10.0, first_y[0], 30.0, first_y[1]], false),
+                    word("CD", [78.0, second_y[0], 98.0, second_y[1]], false),
+                ],
+                Some(OcrLineBaseline { slope, intercept }),
+            );
+            let words = decode_bmp_line(&line, 100.0, (1.0, 1.0), None);
+            for (((operations, bottom), x), codes) in words
+                .iter()
+                .zip(pdf_bottoms)
+                .zip([10.0, 78.0])
+                .zip([[0x0041, 0x0042], [0x0043, 0x0044]])
+            {
+                assert_bmp_word(
+                    operations,
+                    size,
+                    200.2,
+                    [1.0, 0.0, 0.0, 1.0, x, bottom + 10.0 / 1001.0],
+                    &codes,
+                );
+                assert_ink_envelope(operations, 2, [x, bottom, x + 20.0, bottom + 10.0]);
+            }
+        }
+    }
+
+    #[test]
+    fn neighbor_edge_rejects_floating_speckle_and_requires_upright_overlap() {
+        let line = line_from_words(
+            vec![
+                word("AB", [10.0, 20.0, 20.0, 30.0], false),
+                word("CD", [24.0, 20.0, 34.0, 30.0], false),
+                word(".", [36.0, 26.0, 40.0, 33.0], false),
+            ],
+            None,
+        );
+        for (angle, dx, mark_height, mark_bottom) in [
+            (360.0, 0.0, 7.0, 67.0),
+            (90.0, 0.0, 10.0, 70.0),
+            (360.0, 30.0, 10.0, 70.0),
+        ] {
+            let mut next = line_from_words(
+                vec![
+                    word("X", [10.0 + dx, 32.0, 42.0 + dx, 42.0], false),
+                    word(".", [11.0 + dx, 5.0, 12.0 + dx, 6.0], false),
+                ],
+                None,
+            );
+            next.text_angle = Some(angle);
+            let words = decode_bmp_line(&line, 100.0, (1.0, 1.0), Some(&next));
+            let mark_size = 1000.0 * mark_height / 1001.0;
+            assert_bmp_word(
+                &words[2],
+                mark_size,
+                800.0 / mark_size,
+                [1.0, 0.0, 0.0, 1.0, 36.0, mark_bottom + mark_height / 1001.0],
+                &[0x002E],
+            );
+            assert_ink_envelope(
+                &words[2],
+                1,
+                [36.0, mark_bottom, 40.0, mark_bottom + mark_height],
+            );
+        }
+    }
+
+    #[test]
+    fn larger_pdfjs_advance_preserves_ink_width_and_gap_at_anisotropic_scale() {
+        let line = line_from_words(
+            vec![
+                word("AB", [10.0, 20.0, 20.0, 40.02], true),
+                word("CD", [25.5, 20.0, 35.5, 40.02], false),
+            ],
+            None,
+        );
+        let words = decode_bmp_line(&line, 100.0, (2.0, 0.5), None);
+        assert_bmp_word(
+            &words[0],
+            10.0,
+            100.0,
+            [2.0, 0.0, 0.0, 1.0, 20.0, 30.0],
+            &[0x0041, 0x0042, 0x0020],
+        );
+        assert_bmp_word(
+            &words[1],
+            10.0,
+            100.0,
+            [2.0, 0.0, 0.0, 1.0, 51.0, 30.0],
+            &[0x0043, 0x0044],
+        );
+        let first_ink_width = bmp_ink_width(&words[0], 2);
+        assert_near(first_ink_width, 20.0, "AB ink width");
+        assert_near(bmp_ink_width(&words[1], 2), 20.0, "CD ink width");
+        let gap = number(&words[1][2], 4) - (number(&words[0][2], 4) + first_ink_width);
+        assert_near(gap, 11.0, "gap between ink spans");
+    }
+
+    #[test]
+    fn run_advances_stop_at_script_spacing_and_column_boundaries() {
+        for (text, direction, space_after) in [
+            ("של", OcrTextDirection::Rtl, true),
+            ("A😀", OcrTextDirection::Ltr, true),
+            ("CD", OcrTextDirection::Ltr, false),
+        ] {
+            let mut next = word(text, [31.0, 0.0, 41.0, 10.01], false);
+            next.direction = direction;
+            let line = line_from_words(
+                vec![word("AB", [10.0, 0.0, 20.0, 10.01], space_after), next],
+                None,
+            );
+            let (frames, _) = layout_line_word_frames(&line, 100.0, (1.0, 1.0), None, None);
+            let operations = decode_word(&line.words[0], &frames[0], &bmp_fonts());
+            let codes: &[u16] = if space_after {
+                &[0x0041, 0x0042, 0x0020]
+            } else {
+                &[0x0041, 0x0042]
+            };
+            assert_bmp_word(
+                &operations,
+                10.0,
+                100.0,
+                [1.0, 0.0, 0.0, 1.0, 10.0, 90.0],
+                codes,
+            );
+            assert_near(bmp_ink_width(&operations, 2), 10.0, text);
+        }
+
+        for (next_x, advance, scale) in [(40.0, 20.0 / 5.5, 27.5), (40.25, 1.0, 100.0)] {
+            let line = line_from_words(
+                vec![
+                    word("AB", [10.0, 0.0, 20.0, 10.01], true),
+                    word("CD", [next_x, 0.0, next_x + 10.0, 10.01], false),
+                ],
+                None,
+            );
+            let words = decode_bmp_line(&line, 100.0, (1.0, 1.0), None);
+            for ((operations, x), codes) in words
+                .iter()
+                .zip([10.0, next_x])
+                .zip([&[0x0041, 0x0042, 0x0020][..], &[0x0043, 0x0044][..]])
+            {
+                assert_bmp_word(
+                    operations,
+                    10.0,
+                    scale,
+                    [advance, 0.0, 0.0, 1.0, x, 90.0],
+                    codes,
+                );
+                assert_near(bmp_ink_width(operations, 2), 10.0, "column ink width");
+            }
+        }
+    }
+
+    #[test]
+    fn small_italic_overlap_trims_only_spaced_words_above_the_width_floor() {
+        for (space_after, first_right, next_left, first_width, first_scale) in [
+            (true, 10.0, 9.5, 7.9, 79.0),
+            (false, 10.0, 9.5, 10.0, 100.0),
+            (true, 10.0, 8.5, 10.0, 100.0),
+            (true, 6.0, 6.0, 2.0, 20.0),
+        ] {
+            let line = line_from_words(
+                vec![
+                    word("AB", [5.0, 20.0, first_right, 40.02], space_after),
+                    word("CD", [next_left, 20.0, next_left + 5.0, 40.02], false),
+                ],
+                None,
+            );
+            let words = decode_bmp_line(&line, 100.0, (2.0, 0.5), None);
+            let codes: &[u16] = if space_after {
+                &[0x0041, 0x0042, 0x0020]
+            } else {
+                &[0x0041, 0x0042]
+            };
+            assert_bmp_word(
+                &words[0],
+                10.0,
+                first_scale,
+                [1.0, 0.0, 0.0, 1.0, 10.0, 30.0],
+                codes,
+            );
+            assert_bmp_word(
+                &words[1],
+                10.0,
+                100.0,
+                [1.0, 0.0, 0.0, 1.0, next_left * 2.0, 30.0],
+                &[0x0043, 0x0044],
+            );
+            assert_near(bmp_ink_width(&words[0], 2), first_width, "AB ink width");
+            assert_near(bmp_ink_width(&words[1], 2), 10.0, "CD ink width");
+        }
+    }
+
+    #[test]
+    fn punctuation_only_row_keeps_body_band_and_isolates_tall_exclamation() {
+        let line = line_from_words(
+            vec![
+                word(".", [10.0, 23.0, 20.0, 25.0], false),
+                word(":", [24.0, 22.0, 34.0, 26.0], false),
+                word("—", [38.0, 20.0, 48.0, 28.0], false),
+                word("!", [52.0, 14.0, 62.0, 34.0], false),
+            ],
+            None,
+        );
+        let words = decode_bmp_line(&line, 100.0, (1.0, 1.0), None);
+        for (operations, (x, bottom, height, code)) in words.iter().zip([
+            (10.0, 72.0, 8.0, 0x002E),
+            (24.0, 72.0, 8.0, 0x003A),
+            (38.0, 72.0, 8.0, 0x2014),
+            (52.0, 66.0, 20.0, 0x0021),
+        ]) {
+            let size = 1000.0 * height / 1001.0;
+            assert_bmp_word(
+                operations,
+                size,
+                2000.0 / size,
+                [1.0, 0.0, 0.0, 1.0, x, bottom + height / 1001.0],
+                &[code],
+            );
+            assert_ink_envelope(operations, 1, [x, bottom, x + 10.0, bottom + height]);
+        }
+    }
 }

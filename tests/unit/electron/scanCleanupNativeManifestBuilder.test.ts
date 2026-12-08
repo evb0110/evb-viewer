@@ -202,7 +202,7 @@ describe('native scan-cleanup manifest builder', () => {
         ).toEqual(preview.pages[0]?.options);
     });
 
-    it('carries the certified raster plan and the complete Ink anchor into the render manifest', () => {
+    it('replays sealed source geometry only in the render manifest', () => {
         const sourceCleanupGeometry = scanCleanupSourceGeometry({
             leafBoundaries: {leftEndXNormalized: 0.485, rightStartXNormalized: 0.505, certification: 'kept'},
         });
@@ -217,27 +217,53 @@ describe('native scan-cleanup manifest builder', () => {
             },
         };
         const automaticSplit = {xNormalized: 0.5, rotationDegrees: 0 as const};
-        const manifest = buildGeometryOnlyNativeScanCleanupManifest({
-            operation: 'render',
+        const documentPrior = {
+            dominantLayout: 'two-page-spread' as const,
+            cutterRatioMedian: 0.5,
+            clusterDims: {widthPx: 1_600, heightPx: 1_250},
+            agreementStrength: 0.8,
+            strokeWidthMedianPx: 2.5,
+            xHeightMedianPx: 13,
+            cutterCorridor: {lowRatio: 0.49, highRatio: 0.52, expectedRatio: 0.5, anchorCount: 3, consideredCount: 4},
+        };
+        const page: IScanCleanupManifestPageInput = {
+            pageNumber: 1,
+            dpi: 150,
+            inputPath: '/fixtures/input/page-1.png',
+            pageMetadataPath: '/fixtures/output/page-1.json',
+            observedLayout: 'two-page-spread',
+            sourceCleanupGeometry,
+            placementAnchors,
+            automaticSplit,
+            documentPrior,
+        };
+        const input = {
             renderMode: 'preview',
             canvasScope: 'document',
             qualityPath: 'raster',
             options: {...options, pageAlignment: 'ink'},
+        } as const;
+        const pagePlan = buildGeometryOnlyNativeScanCleanupManifest({
+            ...input,
+            operation: 'analyze',
+            analysisPurpose: 'page-plan',
+            pages: [page],
+        });
+        const render = buildGeometryOnlyNativeScanCleanupManifest({
+            ...input,
+            operation: 'render',
             pages: [
                 {
-                    pageNumber: 1,
-                    dpi: 150,
-                    inputPath: '/fixtures/input/page-1.png',
-                    pageMetadataPath: '/fixtures/output/page-1.json',
-                    observedLayout: 'two-page-spread',
-                    sourceCleanupGeometry,
-                    placementAnchors,
-                    automaticSplit,
+                    ...page,
                     outputs: [{outputPath: '/fixtures/output/page-1.png', metadataPath: '/fixtures/output/page-1-output.json'}],
                 },
             ],
         });
-        expect(manifest.pages[0]?.options).toMatchObject({sourceCleanupGeometry, placementAnchors, automaticSplit});
+
+        expect(pagePlan.pages[0]?.options).not.toHaveProperty('sourceCleanupGeometry');
+        expect(render.pages[0]?.options.sourceCleanupGeometry).toStrictEqual(sourceCleanupGeometry);
+        expect(render.pages[0]?.options).toMatchObject({placementAnchors, automaticSplit});
+        expect(render.pages[0]?.documentPrior).toStrictEqual(documentPrior);
     });
 
     it('derives native layout and output mode from reusable detection evidence', () => {
@@ -310,6 +336,37 @@ describe('native scan-cleanup manifest builder', () => {
         ).toThrow(ScanCleanupContractError);
     });
 
+    it.each([
+        {label: 'oversized replay', maxPixels: 160_000_000, maxDimensionPx: 99_999},
+        {label: 'at both limits', maxPixels: 80_000_000, maxDimensionPx: 40_000},
+        {label: 'one pixel over the area limit', maxPixels: 80_000_001, maxDimensionPx: 40_000},
+        {label: 'one pixel over the dimension limit', maxPixels: 80_000_000, maxDimensionPx: 40_001},
+    ])('clamps trusted Color render limits ($label)', ({maxPixels, maxDimensionPx}) => {
+        const manifest = buildGeometryOnlyNativeScanCleanupManifest({
+            operation: 'render',
+            renderMode: 'final',
+            canvasScope: 'document',
+            qualityPath: 'raster',
+            options,
+            rasterMaxPixels: 120_000_000,
+            pages: [
+                {
+                    inputPath: '/fixtures/input/page-1.png',
+                    pageNumber: 1,
+                    dpi: 300,
+                    pageMetadataPath: '/fixtures/output/page-1.json',
+                    resolvedOptions: {outputMode: 'color', maxPixels, maxDimensionPx},
+                },
+            ],
+        });
+
+        expect(manifest.pages[0]?.options).toMatchObject({
+            outputMode: 'color',
+            maxPixels: 80_000_000,
+            maxDimensionPx: 40_000,
+        });
+    });
+
     it('rejects a soft-alpha output plane without a base layer', () => {
         expect(() =>
             buildGeometryOnlyNativeScanCleanupManifest({
@@ -337,7 +394,7 @@ describe('native scan-cleanup manifest builder', () => {
         ).toThrow(ScanCleanupContractError);
     });
 
-    it('includes additive option keys when they carry new behavior', () => {
+    it.each(['fill', 'picture'] as const)('includes additive option keys for %s-only zones', (kind) => {
         const polygon: IScanCleanupNormalizedZonePolygon = {
             points: [
                 {
@@ -355,6 +412,10 @@ describe('native scan-cleanup manifest builder', () => {
             ],
             rotationDegrees: 0,
         };
+        const manualZones = {
+            picture: kind === 'picture' ? [{polygon, layer: 'painter2' as const}] : [],
+            fill: kind === 'fill' ? [polygon] : [],
+        };
         const effective = resolveEffectiveScanCleanupOptions({
             options: {
                 ...options,
@@ -365,10 +426,7 @@ describe('native scan-cleanup manifest builder', () => {
                         layoutOverride: 'auto',
                         excluded: false,
                         manualSplit: null,
-                        manualZones: {
-                            picture: [],
-                            fill: [polygon],
-                        },
+                        manualZones,
                     },
                 },
             },
@@ -378,10 +436,7 @@ describe('native scan-cleanup manifest builder', () => {
                 excluded: false,
                 manualSplit: null,
                 manualSkewDegrees: -2.3,
-                manualZones: {
-                    picture: [],
-                    fill: [polygon],
-                },
+                manualZones,
             },
             dpi: 300,
             qualityPath: 'raster',
@@ -396,10 +451,7 @@ describe('native scan-cleanup manifest builder', () => {
         });
 
         expect(serialized.despeckleLevel).toBe('aggressive');
-        expect(serialized.manualZones).toEqual({
-            picture: [],
-            fill: [polygon],
-        });
+        expect(serialized.manualZones).toEqual(manualZones);
         expect(serialized.outputMode).toBe('mixed');
         expect(serialized.manualSkewDegrees).toBe(-2.3);
         expect(serialized.experimental.autoDewarpDepth).toBe(1.8);

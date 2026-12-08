@@ -395,37 +395,45 @@ afterEach(async () => {
 
 describe('scan cleanup pipeline', () => {
     it('checks only refused source pages and reports their original page number', async () => {
-        const {PDFDocument, PDFName} = await import('pdf-lib');
+        const {PDFDict, PDFDocument, PDFName, PDFString} = await import('pdf-lib');
         const fixture = await setup();
         const source = await PDFDocument.create();
-        for (let index = 0; index < 100; index += 1) {
+        for (let index = 0; index < 7; index += 1) {
             source.addPage([200, 120]);
         }
-        const page = source.getPage(72);
-        page.node.set(
-            PDFName.of('Annots'),
-            source.context.obj([
-                source.context.register(
-                    source.context.obj({
-                        Type: 'Annot',
-                        Subtype: 'Text',
-                        Rect: [10, 10, 20, 20],
-                        P: page.ref,
-                    }),
-                ),
-            ]),
-        );
+        for (const [pageNumber, subtype, name] of [
+            [4, 'Text', 'unselected-note'],
+            [6, 'Link', null],
+        ] as const) {
+            const page = source.getPage(pageNumber - 1);
+            page.node.set(
+                PDFName.of('Annots'),
+                source.context.obj([
+                    source.context.register(
+                        source.context.obj({
+                            Type: 'Annot',
+                            Subtype: subtype,
+                            ...(name === null ? {} : {NM: PDFString.of(name)}),
+                            Rect: [10, 10, 20, 20],
+                            P: page.ref,
+                        }),
+                    ),
+                ]),
+            );
+        }
         await writeFile(fixture.sourcePdfPath, await source.save());
         const raster = join(fixture.dir, 'rasterized.pdf');
         const staged = join(fixture.dir, 'staged.pdf');
         await writeFile(raster, 'unpublished raster');
         const inspectedPageCounts: number[] = [];
+        const inspectedAnnotations: Array<{pageIndex: number; name: string | null; subtype: string}> = [];
         const deps = dependencies(vi.fn());
         deps.runQpdf = async (_qpdfBinary, command) => {
             const selection = command.command === 'assemble-pages' ? command.pages[0] : undefined;
             if (selection?.source !== 'file' || selection.range === undefined || command.command !== 'assemble-pages') {
                 throw new Error(`Unexpected qpdf command ${command.command}`);
             }
+            expect(selection.range).toBe('2,6');
             const subset = await PDFDocument.create();
             const original = await PDFDocument.load(await readFile(selection.inputPath));
             const selected = selection.range.split(',').map((value) => Number(value) - 1);
@@ -442,21 +450,17 @@ describe('scan cleanup pipeline', () => {
             // The index lists every /Annots entry, links included.
             const parsed = await PDFDocument.load(await readFile(request.inputPath));
             inspectedPageCounts.push(parsed.getPageCount());
-            const entries = parsed.getPages().flatMap((candidate, pageIndex) =>
-                candidate.node.Annots() === undefined
-                    ? []
-                    : [
-                          {
-                              pageIndex,
-                              objectNumber: 1,
-                              generationNumber: 0,
-                              subtype: 'Link',
-                              name: null,
-                              popupRef: null,
-                              parentRef: null,
-                          },
-                      ],
-            );
+            const entries = parsed.getPages().flatMap((candidate, pageIndex) => {
+                const annotations = candidate.node.Annots();
+                if (!annotations) {
+                    return [];
+                }
+                const annotation = annotations.lookup(0, PDFDict);
+                const name = annotation.lookupMaybe(PDFName.of('NM'), PDFString)?.decodeText() ?? null;
+                const subtype = annotation.lookup(PDFName.of('Subtype'), PDFName).decodeText();
+                inspectedAnnotations.push({pageIndex, name, subtype});
+                return [{pageIndex, objectNumber: 1, generationNumber: 0, subtype, name, popupRef: null, parentRef: null}];
+            });
             await writeFile(
                 request.outputPath,
                 [
@@ -490,12 +494,13 @@ describe('scan cleanup pipeline', () => {
                 undefined,
                 {
                     pages: [],
-                    skippedNonAffine: [5, 73],
+                    skippedNonAffine: [2, 6],
                     alreadyPreserved: [],
                 },
             ),
-        ).rejects.toThrow('Cannot preserve annotations on source page 73 without affine cleanup geometry');
+        ).rejects.toThrow('Cannot preserve annotations on source page 6 without affine cleanup geometry');
         expect(inspectedPageCounts).toEqual([2]);
+        expect(inspectedAnnotations).toEqual([{pageIndex: 1, name: null, subtype: 'Link'}]);
         await expect(stat(staged)).rejects.toMatchObject({code: 'ENOENT'});
         expect(await readFile(raster, 'utf8')).toBe('unpublished raster');
     });

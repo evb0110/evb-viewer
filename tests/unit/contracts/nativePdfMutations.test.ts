@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import {parseNativePdfSaveReport, mergeNativeAnnotationDeleteEffects} from '@contracts/nativePdfSaveReport';
 import {describe, expect, it} from 'vitest';
 import {
@@ -6,7 +7,12 @@ import {
     normalizePdfNativeMutationSet,
 } from '@contracts/nativePdfMutations';
 import {requirePageIndex} from '@contracts/pageNumbers';
+import {requireDocumentRef} from '@contracts/documentRef';
+import {requireLeaseId} from '@contracts/shared';
 import {collectExpectedNativeIdentityIds, splitPdfNativeMutationSetIntoBoundedChunks} from '@pdf-core/nativePdfMutationPolicy';
+import type {TPdfNativeMutationChunk} from '@pdf-core/nativePdfMutationPolicy';
+import type {IPdfNativeShapeAnnotation} from '@contracts/electronApiDocuments';
+import type {TPdfNativeMutationContinuationFamily} from '@contracts/nativePdfMutations';
 
 const validNoteTextUpdate = {
     objectNumber: 42,
@@ -151,6 +157,176 @@ function createDeepBookmarkItems(depth: number) {
 function countBookmarkItems(items: readonly INativeBookmarkTestItem[]): number {
     return items.reduce((count, item) => count + 1 + countBookmarkItems(item.items), 0);
 }
+
+function createShapeMutation(shapes: IPdfNativeShapeAnnotation[]) {
+    return {
+        totalPages: 1,
+        rewriteShapeState: true,
+        shapes,
+        deletedAnnotationIds: [],
+        deletedStableKeys: [],
+    };
+}
+
+function createNewShapes(count: number, idLength: number) {
+    return Array.from({length: count}, (_, index) => ({
+        ...validShape,
+        type: 'rectangle' as const,
+        pageIndex: requirePageIndex(0),
+        stableKey: `shape-${index}`.padEnd(idLength, 'x'),
+    }));
+}
+
+function expectFamilyContinuation<T>(
+    chunks: TPdfNativeMutationChunk[],
+    family: TPdfNativeMutationContinuationFamily,
+    payload: (chunk: TPdfNativeMutationChunk) => readonly T[],
+    items: readonly NoInfer<T>[],
+) {
+    expect(chunks).toHaveLength(2);
+    expect(chunks[0]).not.toHaveProperty('continuation');
+    expect(chunks[1]?.continuation).toEqual({
+        family,
+        chunkIndex: 1,
+        chunkCount: 2,
+    });
+    expect(chunks.map((chunk) => payload(chunk).length)).toEqual([items.length - 1, 1]);
+    expect(chunks.flatMap(payload)).toEqual(items);
+}
+
+describe('native PDF save packets', () => {
+    it('emits the mixed note and rotation sidecars checked by Rust admission', () => {
+        const mutations = normalizePdfNativeMutationSet(
+            {
+                updates: Array.from({length: 257}, (_, index) => ({
+                    ...validNoteTextUpdate,
+                    objectNumber: index + 1,
+                    text: 'Edited',
+                })),
+                pageRotations: [{pageIndex: 0, angle: 90}],
+            },
+            'mutations',
+        );
+
+        // Match the exact wire bytes replayed by typescript_save_packets_cross_native_admission in input.rs.
+        const chunks = splitPdfNativeMutationSetIntoBoundedChunks(mutations);
+        expect(chunks.map((chunk) => createHash('sha256').update(JSON.stringify(chunk)).digest('hex'))).toEqual([
+            '6bca566a6d0ffc8fc49d556d5dcb5c3af58a255c5194e35571886497c0edbf5b',
+            '220f1355bd265fa783e82b3f5111798dc92c7c4bec38cdc85b254cc08e23b6ef',
+        ]);
+    });
+
+    it('preserves page labels in the pageLabels continuation', () => {
+        const ranges = Array.from({length: 2_049}, (_, index) => ({
+            ...validPageLabelRange,
+            style: 'D' as const,
+            startPage: index + 1,
+        }));
+        const chunks = splitPdfNativeMutationSetIntoBoundedChunks({pageLabels: {totalPages: 2_049, ranges}});
+        expectFamilyContinuation(chunks, 'pageLabels', (chunk) => chunk.pageLabels?.ranges ?? [], ranges);
+    });
+
+    it('preserves shapes in the shapes continuation', () => {
+        const shapes = createNewShapes(4_097, 10);
+        const chunks = splitPdfNativeMutationSetIntoBoundedChunks({shapes: createShapeMutation(shapes)});
+        expectFamilyContinuation(chunks, 'shapes', (chunk) => chunk.shapes?.shapes ?? [], shapes);
+    });
+
+    it('preserves markup hints in the markup continuation', () => {
+        const markerRect = {left: 0.1, top: 0.2, width: 0.3, height: 0.2};
+        const hints = Array.from({length: 513}, (_, index) => ({
+            subtype: 'Highlight' as const,
+            pageIndex: requirePageIndex(0),
+            source: 'editor',
+            appAnnotationId: `highlight-${index}`,
+            markerRect,
+            markupGeometry: [markerRect],
+        }));
+        const chunks = splitPdfNativeMutationSetIntoBoundedChunks({markup: {hints}});
+        expectFamilyContinuation(chunks, 'markup', (chunk) => chunk.markup?.hints ?? [], hints);
+    });
+
+    it('preserves placed images in the placedImages continuation', () => {
+        const placedImages = Array.from({length: 17}, (_, index) => ({
+            ...validImage,
+            mimeType: 'image/jpeg' as const,
+            pageIndex: requirePageIndex(0),
+            stableKey: `image-${index}`,
+            source: {
+                ...validImage.source,
+                path: requireDocumentRef(validImage.source.path),
+                leaseId: requireLeaseId(validImage.source.leaseId),
+            },
+        }));
+        const chunks = splitPdfNativeMutationSetIntoBoundedChunks({placedImages});
+        expectFamilyContinuation(chunks, 'placedImages', (chunk) => chunk.placedImages ?? [], placedImages);
+    });
+
+    it.each([
+        {budget: '4,096 IDs', shapeCount: 4_095, shapeIdLength: 10, noteIdLength: 10, chunkCount: 1},
+        {budget: '4,097 IDs', shapeCount: 4_096, shapeIdLength: 10, noteIdLength: 10, chunkCount: 2},
+        // Each worst-case binding costs 50 bytes plus the ID, with one additional byte for the array.
+        {budget: '262,144 report bytes', shapeCount: 2_047, shapeIdLength: 78, noteIdLength: 77, chunkCount: 1},
+        {budget: '262,145 report bytes', shapeCount: 2_047, shapeIdLength: 78, noteIdLength: 78, chunkCount: 2},
+    ])('packs mixed families at $budget into $chunkCount packet(s)', ({shapeCount, shapeIdLength, noteIdLength, chunkCount}) => {
+        const shapes = createNewShapes(shapeCount, shapeIdLength);
+        const freeTextNotes = [
+            {
+                ...validFreeTextNote,
+                pageIndex: requirePageIndex(0),
+                stableKey: 'note'.padEnd(noteIdLength, 'x'),
+            },
+        ];
+        const chunks = splitPdfNativeMutationSetIntoBoundedChunks({freeTextNotes, shapes: createShapeMutation(shapes)});
+        const familySizes = chunks.map((chunk) => [chunk.freeTextNotes?.length ?? 0, chunk.shapes?.shapes.length ?? 0]);
+        expect(familySizes).toEqual(
+            chunkCount === 1
+                ? [[1, shapeCount]]
+                : [
+                      [1, 0],
+                      [0, shapeCount],
+                  ],
+        );
+    });
+
+    it.each([
+        {itemCount: 100_000, finalPoints: 19_994, chunkCount: 1},
+        {itemCount: 100_001, finalPoints: 19_995, chunkCount: 2},
+    ])('packs $itemCount weighted items into $chunkCount packet(s)', ({finalPoints, chunkCount}) => {
+        const point = {x: 0.2, y: 0.2};
+        const points = Array.from({length: 20_000}, () => point);
+        const pointCounts = [20_000, 20_000, 20_000, 20_000, finalPoints];
+        const shapes = createShapeMutation(
+            pointCounts.map((count) => ({
+                ...validShape,
+                type: 'polyline',
+                pageIndex: requirePageIndex(0),
+                points: points.slice(0, count),
+            })),
+        );
+        const pageRotations = [{pageIndex: requirePageIndex(0), angle: 90 as const}];
+        const chunks = splitPdfNativeMutationSetIntoBoundedChunks({pageRotations, shapes});
+        expect(
+            chunks.map((chunk) => ({
+                rotations: chunk.pageRotations?.length ?? 0,
+                points: chunk.shapes?.shapes.map((shape) => shape.points?.length) ?? [],
+            })),
+        ).toEqual(
+            chunkCount === 1
+                ? [{rotations: 1, points: pointCounts}]
+                : [
+                      {rotations: 1, points: []},
+                      {rotations: 0, points: pointCounts},
+                  ],
+        );
+    });
+
+    it('reserves the report array delimiter when splitting 78-byte IDs', () => {
+        const shapes = createNewShapes(2_048, 78);
+        const chunks = splitPdfNativeMutationSetIntoBoundedChunks({shapes: createShapeMutation(shapes)});
+        expectFamilyContinuation(chunks, 'shapes', (chunk) => chunk.shapes?.shapes ?? [], shapes);
+    });
+});
 
 describe('native PDF mutation contracts', () => {
     it('preserves bounded source destinations through save and rejects invalid coordinate shapes', () => {

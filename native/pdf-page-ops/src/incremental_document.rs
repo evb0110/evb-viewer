@@ -514,18 +514,11 @@ pub(crate) fn is_unread_base_stream(document: &impl PdfObjectSource, stream: &St
 pub(crate) struct AppendedRevision<'a> {
     base: &'a Document,
     appended: &'a Document,
-    base_reals: Option<&'a HashMap<ObjectId, RealSpellings>>,
-    appended_reals: Option<&'a HashMap<ObjectId, RealSpellings>>,
 }
 
 impl<'a> AppendedRevision<'a> {
     pub(crate) fn from_documents(base: &'a Document, appended: &'a Document) -> Self {
-        Self {
-            base,
-            appended,
-            base_reals: None,
-            appended_reals: None,
-        }
+        Self { base, appended }
     }
 }
 
@@ -559,23 +552,6 @@ fn overlay_page_ids(base: &Document, located: Option<&LocatedPages>) -> BTreeMap
 impl PdfObjectSource for AppendedRevision<'_> {
     fn header_version(&self) -> Option<&str> {
         Some(self.base.version.as_str())
-    }
-
-    fn real_spelling(&self, id: ObjectId, path: &[u8], value: f32) -> Option<&str> {
-        if self.appended.objects.contains_key(&id) {
-            if let Some(text) = self
-                .appended_reals
-                .and_then(|reals| lookup_real_spelling(reals, id, path, value))
-            {
-                return Some(text);
-            }
-        }
-        self.base_reals
-            .and_then(|reals| lookup_real_spelling(reals, id, path, value))
-    }
-
-    fn has_real_spellings(&self) -> bool {
-        self.base_reals.is_some() || self.appended_reals.is_some()
     }
 
     fn stored_object(&self, object_id: ObjectId) -> Option<&Object> {
@@ -877,33 +853,441 @@ mod tests {
             value
         };
 
-        // Exactly MAX_PDF_STRUCTURAL_NESTING (256) levels from root to leaf is allowed.
+        let make_nested_array = |levels: usize| {
+            let mut value = Object::Integer(1);
+            for _ in 0..levels {
+                value = Object::Array(vec![value]);
+            }
+            value
+        };
+
+        let make_nested_stream = |levels: usize| {
+            let inner = make_nested_dict(levels - 1);
+            Object::Stream(Stream::new(dictionary! { "N" => inner }, b"x".to_vec()))
+        };
+
+        // Ordinary top-level array and stream pass, and exact MAX_PDF_STRUCTURAL_NESTING (256)
+        // passes for dicts, arrays, and stream dictionaries.
         let mut source = SourcePdf::open_append_base(bytes.as_slice(), bytes.len() as u64).unwrap();
         let mut budget = source.xref_budget();
         let mut inc_ok = source.take_append_base().unwrap();
-        let ok_id = inc_ok
-            .new_document
-            .add_object(make_nested_dict(MAX_PDF_STRUCTURAL_NESTING));
+        let ok_ids = vec![
+            inc_ok
+                .new_document
+                .add_object(Object::Array(vec![1.into(), 2.into()])),
+            inc_ok.new_document.add_object(Object::Stream(Stream::new(
+                dictionary! { "Length" => 1 },
+                b"x".to_vec(),
+            ))),
+            inc_ok
+                .new_document
+                .add_object(make_nested_dict(MAX_PDF_STRUCTURAL_NESTING)),
+            inc_ok
+                .new_document
+                .add_object(make_nested_array(MAX_PDF_STRUCTURAL_NESTING)),
+            inc_ok
+                .new_document
+                .add_object(make_nested_stream(MAX_PDF_STRUCTURAL_NESTING)),
+        ];
         let ok_rev = build_incremental_revision(&mut inc_ok).unwrap();
         inc_ok
-            .check_xref_budget(&mut budget, &ok_rev, &[ok_id])
-            .expect("depth == MAX_PDF_STRUCTURAL_NESTING must pass");
+            .check_xref_budget(&mut budget, &ok_rev, &ok_ids)
+            .expect("shallow containers and depth == MAX_PDF_STRUCTURAL_NESTING must pass");
 
-        // MAX_PDF_STRUCTURAL_NESTING + 1 (257) levels must be refused before publishing.
-        let mut source2 =
-            SourcePdf::open_append_base(bytes.as_slice(), bytes.len() as u64).unwrap();
-        let mut budget2 = source2.xref_budget();
-        let mut inc_too_deep = source2.take_append_base().unwrap();
-        let deep_id = inc_too_deep
-            .new_document
-            .add_object(make_nested_dict(MAX_PDF_STRUCTURAL_NESTING + 1));
-        let deep_rev = build_incremental_revision(&mut inc_too_deep).unwrap();
-        let err = inc_too_deep
-            .check_xref_budget(&mut budget2, &deep_rev, &[deep_id])
-            .expect_err("depth > MAX_PDF_STRUCTURAL_NESTING must be refused");
-        assert_eq!(
-            err.downcast_ref::<NativeError>().map(|e| e.code),
-            Some(NativeErrorCode::TooLarge)
+        // MAX_PDF_STRUCTURAL_NESTING + 1 (257) levels must be refused before publishing
+        // for dicts, arrays, and stream dictionaries alike.
+        for (label, too_deep_object) in [
+            ("dict", make_nested_dict(MAX_PDF_STRUCTURAL_NESTING + 1)),
+            ("array", make_nested_array(MAX_PDF_STRUCTURAL_NESTING + 1)),
+            ("stream", make_nested_stream(MAX_PDF_STRUCTURAL_NESTING + 1)),
+        ] {
+            let mut source2 =
+                SourcePdf::open_append_base(bytes.as_slice(), bytes.len() as u64).unwrap();
+            let mut budget2 = source2.xref_budget();
+            let mut inc_too_deep = source2.take_append_base().unwrap();
+            let deep_id = inc_too_deep.new_document.add_object(too_deep_object);
+            let deep_rev = build_incremental_revision(&mut inc_too_deep).unwrap();
+            let err = inc_too_deep
+                .check_xref_budget(&mut budget2, &deep_rev, &[deep_id])
+                .expect_err(&format!(
+                    "{label} depth > MAX_PDF_STRUCTURAL_NESTING must be refused"
+                ));
+            assert_eq!(
+                err.downcast_ref::<NativeError>().map(|e| e.code),
+                Some(NativeErrorCode::TooLarge)
+            );
+        }
+    }
+
+    #[test]
+    fn check_xref_budget_enforces_entry_value_and_promotion_ceilings() {
+        let make_base = |xref_type: lopdf::xref::XrefType| -> (Vec<u8>, ObjectId) {
+            let mut document = Document::with_version("1.5");
+            let pages_id = document.new_object_id();
+            let page_id = document.add_object(dictionary! {
+                "Type" => "Page",
+                "Parent" => pages_id,
+                "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            });
+            document.objects.insert(
+                pages_id,
+                Object::Dictionary(dictionary! {
+                    "Type" => "Pages",
+                    "Kids" => vec![page_id.into()],
+                    "Count" => 1,
+                }),
+            );
+            let catalog_id = document.add_object(dictionary! {
+                "Type" => "Catalog",
+                "Pages" => pages_id,
+            });
+            document.trailer.set("Root", catalog_id);
+            document.reference_table.cross_reference_type = xref_type;
+            let mut bytes = Vec::new();
+            document.save_to(&mut bytes).unwrap();
+            (bytes, page_id)
+        };
+
+        let (classic_bytes, page_id) = make_base(lopdf::xref::XrefType::CrossReferenceTable);
+        let setup_rewrite_plus_new = |bytes: &[u8], stream_base: bool| {
+            let mut source = SourcePdf::open_append_base(bytes, bytes.len() as u64).unwrap();
+            let budget = source.xref_budget();
+            let mut inc = source.take_append_base().unwrap();
+            if stream_base {
+                inc.previous_document.reference_table.cross_reference_type =
+                    lopdf::xref::XrefType::CrossReferenceStream;
+            }
+            inc.opt_clone_object_to_new_document(page_id).unwrap();
+            inc.new_document
+                .get_dictionary_mut(page_id)
+                .unwrap()
+                .set("Rotate", 90);
+            let fresh_id = inc.new_document.add_object(dictionary! { "EVB" => 1 });
+            (inc, budget, vec![page_id, fresh_id])
+        };
+
+        // Entry budget one below ceiling, 1 rewritten + 1 new object:
+        // classic at MAX_CLASSIC_XREF_OFFSET fits; promoted (+1) and stream-base fail.
+        let (inc_classic, mut b_classic, ids_classic) =
+            setup_rewrite_plus_new(&classic_bytes, false);
+        b_classic.entries = MAX_PDF_OBJECTS - 1;
+        let rev_at_cap = format!("startxref\n{MAX_CLASSIC_XREF_OFFSET}\n%%EOF");
+        inc_classic
+            .check_xref_budget(&mut b_classic, rev_at_cap.as_bytes(), &ids_classic)
+            .expect("classic append with 1 new object must fit at MAX_PDF_OBJECTS - 1");
+        assert_eq!(b_classic.entries, MAX_PDF_OBJECTS);
+
+        let (inc_promoted, mut b_promoted, ids_promoted) =
+            setup_rewrite_plus_new(&classic_bytes, false);
+        b_promoted.entries = MAX_PDF_OBJECTS - 1;
+        let rev_over_cap = format!("startxref\n{}\n%%EOF", MAX_CLASSIC_XREF_OFFSET + 1);
+        assert!(
+            inc_promoted
+                .check_xref_budget(&mut b_promoted, rev_over_cap.as_bytes(), &ids_promoted)
+                .is_err(),
+            "promoted append needs an extra xref stream entry and must fail at MAX_PDF_OBJECTS - 1"
         );
+
+        let (inc_stream, mut b_stream, ids_stream) = setup_rewrite_plus_new(&classic_bytes, true);
+        b_stream.entries = MAX_PDF_OBJECTS - 1;
+        assert!(
+            inc_stream
+                .check_xref_budget(&mut b_stream, b"startxref\n120\n%%EOF", &ids_stream)
+                .is_err(),
+            "already-stream base needs an xref stream entry even at small offsets"
+        );
+
+        // At ceiling: rewriting existing object fits; adding one fresh object fails before write callback,
+        // leaving previous revision bytes unchanged.
+        let mut source_ceil =
+            SourcePdf::open_append_base(classic_bytes.as_slice(), classic_bytes.len() as u64)
+                .unwrap();
+        let mut b_rewrite = source_ceil.xref_budget();
+        b_rewrite.entries = MAX_PDF_OBJECTS;
+        let mut inc_ceil = source_ceil.take_append_base().unwrap();
+        inc_ceil.opt_clone_object_to_new_document(page_id).unwrap();
+        inc_ceil
+            .new_document
+            .get_dictionary_mut(page_id)
+            .unwrap()
+            .set("Rotate", 180);
+        let rev_rewrite = build_incremental_revision(&mut inc_ceil).unwrap();
+        inc_ceil
+            .check_xref_budget(&mut b_rewrite, &rev_rewrite, &[page_id])
+            .expect("rewriting an existing object adds zero xref entries");
+
+        let fresh_id = inc_ceil
+            .new_document
+            .add_object(dictionary! { "Fresh" => 1 });
+        let rev_fresh = build_incremental_revision(&mut inc_ceil).unwrap();
+        let mut disk_bytes = classic_bytes.clone();
+        let mut write_called = false;
+        let pre_write_gate = inc_ceil
+            .check_xref_budget(&mut b_rewrite, &rev_fresh, &[page_id, fresh_id])
+            .map(|()| {
+                write_called = true;
+                disk_bytes.extend_from_slice(&rev_fresh);
+            });
+        assert!(pre_write_gate.is_err());
+        assert!(
+            !write_called,
+            "write callback must not run after budget refusal"
+        );
+        assert_eq!(disk_bytes, classic_bytes);
+
+        // Stream without /Length charges +1 reopened value for synthesized /Length, and rewriting
+        // an existing object with equal value count adds net delta 0 (not new + old).
+        let mut source_val =
+            SourcePdf::open_append_base(classic_bytes.as_slice(), classic_bytes.len() as u64)
+                .unwrap();
+        let mut b_val = source_val.xref_budget();
+        let mut inc_val = source_val.take_append_base().unwrap();
+        let mut raw_stream = Stream::new(Dictionary::new(), b"hi".to_vec());
+        raw_stream.dict.remove(b"Length");
+        let stream_obj = Object::Stream(raw_stream);
+        let stream_raw_values = crate::pdf_source::object_value_count(&stream_obj);
+        let stream_id = inc_val.new_document.add_object(stream_obj);
+        b_val.values = 20_000_000 - stream_raw_values;
+        assert!(
+            inc_val
+                .check_xref_budget(&mut b_val, b"startxref\n120\n%%EOF", &[stream_id])
+                .is_err(),
+            "stream without /Length must charge 1 extra value for serialized /Length"
+        );
+        b_val.values = 20_000_000 - stream_raw_values - 1;
+        inc_val
+            .check_xref_budget(&mut b_val, b"startxref\n120\n%%EOF", &[stream_id])
+            .expect("exact value budget including synthesized /Length must pass");
+
+        // Equal-value rewrite at the value ceiling passes (net_value_delta == 0).
+        let mut source_eq =
+            SourcePdf::open_append_base(classic_bytes.as_slice(), classic_bytes.len() as u64)
+                .unwrap();
+        let mut b_eq = source_eq.xref_budget();
+        let mut inc_eq = source_eq.take_append_base().unwrap();
+        inc_eq.opt_clone_object_to_new_document(page_id).unwrap();
+        b_eq.values = 20_000_000;
+        inc_eq
+            .check_xref_budget(&mut b_eq, b"startxref\n120\n%%EOF", &[page_id])
+            .expect("rewriting an existing object with equal values has zero net value delta");
+    }
+
+    #[test]
+    fn advance_verified_revision_bytes_switches_xref_type_only_above_ten_digit_cap() {
+        let mut doc = Document::with_version("1.5");
+        let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog" });
+        doc.trailer.set("Root", catalog_id);
+        doc.reference_table.cross_reference_type = lopdf::xref::XrefType::CrossReferenceTable;
+
+        // At MAX_CLASSIC_XREF_OFFSET: stays classic, max_id not bumped for xref stream,
+        // written object promoted, non-emitted ObjStm skipped.
+        let mut inc_cap = IncrementalDocument::from_document(doc.clone(), 100, Some(b'\n'));
+        let kept_id = inc_cap.new_document.add_object(dictionary! { "EVB" => 1 });
+        let skipped_id = inc_cap
+            .new_document
+            .add_object(dictionary! { "Type" => "ObjStm" });
+        let pre_max = inc_cap.new_document.max_id;
+        let rev_cap = format!("startxref\n{MAX_CLASSIC_XREF_OFFSET}\n%%EOF");
+        inc_cap
+            .advance_verified_revision_bytes(rev_cap.as_bytes())
+            .unwrap();
+        assert!(matches!(
+            inc_cap
+                .previous_document
+                .reference_table
+                .cross_reference_type,
+            lopdf::xref::XrefType::CrossReferenceTable
+        ));
+        assert_eq!(inc_cap.previous_document.max_id, pre_max);
+        assert!(inc_cap.previous_document.objects.contains_key(&kept_id));
+        assert!(!inc_cap.previous_document.objects.contains_key(&skipped_id));
+
+        // One byte over MAX_CLASSIC_XREF_OFFSET: switches to CrossReferenceStream and reserves xref ID.
+        let mut inc_over = IncrementalDocument::from_document(doc, 100, Some(b'\n'));
+        let _ = inc_over.new_document.add_object(dictionary! { "EVB" => 1 });
+        let over_pre_max = inc_over.new_document.max_id;
+        let rev_over = format!("startxref\n{}\n%%EOF", MAX_CLASSIC_XREF_OFFSET + 1);
+        inc_over
+            .advance_verified_revision_bytes(rev_over.as_bytes())
+            .unwrap();
+        assert!(matches!(
+            inc_over
+                .previous_document
+                .reference_table
+                .cross_reference_type,
+            lopdf::xref::XrefType::CrossReferenceStream
+        ));
+        assert_eq!(inc_over.previous_document.max_id, over_pre_max + 1);
+    }
+
+    #[test]
+    fn document_with_spellings_preserves_shortest_f32_decimals_for_print_form_box() {
+        let mut raw = b"%PDF-1.7\n".to_vec();
+        let objects: &[(u32, &str)] = &[
+            (1, "<< /Type /Catalog /Pages 2 0 R >>"),
+            (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+            (
+                3,
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0.1 0.2 100.3 100.4] /Resources << >> /Contents 4 0 R >>",
+            ),
+            (4, "<< /Length 0 >>\nstream\n\nendstream"),
+        ];
+        let mut offsets = [0usize; 5];
+        for &(id, body) in objects {
+            offsets[id as usize] = raw.len();
+            raw.extend_from_slice(format!("{id} 0 obj\n{body}\nendobj\n").as_bytes());
+        }
+        let xref_offset = raw.len();
+        raw.extend_from_slice(b"xref\n0 5\n0000000000 65535 f \n");
+        for offset in offsets.iter().skip(1) {
+            raw.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        raw.extend_from_slice(
+            format!("trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n{xref_offset}\n%%EOF\n")
+                .as_bytes(),
+        );
+
+        // Confirm SourcePdf stores no retained spelling entries for shortest-decimal reals.
+        let source = SourcePdf::open_plaintext(raw.as_slice(), raw.len() as u64).unwrap();
+        assert!(
+            !source.reals().contains_key(&(3, 0)),
+            "0.1/0.2/100.3/100.4 match shortest f32 decimals and must have no stored spelling entries"
+        );
+
+        // Direct DocumentWithSpellings check: Some(&empty) keeps shortest f64; None widens binary f32.
+        let empty_reals = HashMap::new();
+        let box_with_map = crate::page_geometry::resolve_inherited_box(
+            &DocumentWithSpellings::new(&source.document, Some(&empty_reals)),
+            (3, 0),
+            b"MediaBox",
+        )
+        .unwrap();
+        assert_eq!(box_with_map.x1, 0.1_f64);
+        assert_eq!(box_with_map.y1, 0.2_f64);
+        assert_eq!(box_with_map.x2, 100.3_f64);
+        assert_eq!(box_with_map.y2, 100.4_f64);
+
+        let box_without_map = crate::page_geometry::resolve_inherited_box(
+            &DocumentWithSpellings::new(&source.document, None),
+            (3, 0),
+            b"MediaBox",
+        )
+        .unwrap();
+        assert_eq!(box_without_map.x1, f64::from(0.1_f32));
+        assert_ne!(box_without_map.x1, 0.1_f64);
+
+        // End-to-end print composition emits shortest decimal /BBox and translation /Matrix numbers.
+        let printed =
+            print_layout_bytes(&raw, None, PrintViewMode::Facing, PrintOrientation::Auto).unwrap();
+        assert!(
+            find_bytes(&printed.data, b"/BBox[0.1 0.2 100.3 100.4]").is_some()
+                || find_bytes(&printed.data, b"/BBox [0.1 0.2 100.3 100.4]").is_some(),
+            "expected shortest decimal /BBox in composed print form"
+        );
+        assert!(
+            find_bytes(&printed.data, b"/Matrix[1 0 0 1 -0.1 -0.2]").is_some()
+                || find_bytes(&printed.data, b"/Matrix [1 0 0 1 -0.1 -0.2]").is_some(),
+            "expected shortest decimal translation in composed print form /Matrix"
+        );
+    }
+
+    #[test]
+    fn incremental_document_tracks_real_spellings_located_pages_and_stored_objects() {
+        let mut doc = Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let page1_id = doc.add_object(dictionary! { "Type" => "Page", "Parent" => pages_id });
+        let page3_id = doc.add_object(dictionary! { "Type" => "Page", "Parent" => pages_id });
+        doc.set_object(
+            pages_id,
+            dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![page1_id.into(), page3_id.into()],
+                "Count" => 2,
+            },
+        );
+        let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        doc.trailer.set("Root", catalog_id);
+
+        let mut inc = IncrementalDocument::from_document(doc, 100, Some(b'\n'));
+        assert!(!PdfObjectSource::has_real_spellings(&inc));
+
+        let bits = 1.5_f32.to_bits();
+        inc.record_real_spellings(
+            page1_id,
+            b"MediaBox",
+            vec![(b"MediaBox[0]".as_slice().into(), bits, "1.500".into())],
+        );
+        inc.record_real_spellings(
+            page1_id,
+            b"CropBox",
+            vec![(b"CropBox[0]".as_slice().into(), bits, "1.50".into())],
+        );
+        assert!(PdfObjectSource::has_real_spellings(&inc));
+        assert_eq!(
+            inc.real_spelling(page1_id, b"MediaBox[0]", 1.5),
+            Some("1.500")
+        );
+        assert_eq!(
+            inc.real_spelling(page1_id, b"CropBox[0]", 1.5),
+            Some("1.50")
+        );
+
+        // Replacing MediaBox spellings clears only MediaBox while keeping CropBox,
+        // and does not duplicate cleared prefixes.
+        inc.record_real_spellings(
+            page1_id,
+            b"MediaBox",
+            vec![(b"MediaBox[0]".as_slice().into(), bits, "1.5000".into())],
+        );
+        assert_eq!(inc.cleared_real_prefixes[&page1_id].len(), 2);
+        assert_eq!(
+            inc.real_spelling(page1_id, b"MediaBox[0]", 1.5),
+            Some("1.5000")
+        );
+        assert_eq!(
+            inc.real_spelling(page1_id, b"CropBox[0]", 1.5),
+            Some("1.50")
+        );
+
+        // Advance verified revision moves pending spellings into base_reals; clearing MediaBox
+        // afterward removes base_reals for MediaBox while retaining CropBox.
+        inc.opt_clone_object_to_new_document(page1_id).unwrap();
+        inc.advance_verified_revision(200, Some(b'\n'), 150, false)
+            .unwrap();
+        assert_eq!(
+            inc.real_spelling(page1_id, b"MediaBox[0]", 1.5),
+            Some("1.5000")
+        );
+        assert_eq!(
+            inc.real_spelling(page1_id, b"CropBox[0]", 1.5),
+            Some("1.50")
+        );
+        inc.record_real_spellings(page1_id, b"MediaBox", Vec::new());
+        inc.opt_clone_object_to_new_document(page1_id).unwrap();
+        inc.advance_verified_revision(300, Some(b'\n'), 250, false)
+            .unwrap();
+        assert_eq!(inc.real_spelling(page1_id, b"MediaBox[0]", 1.5), None);
+        assert_eq!(
+            inc.real_spelling(page1_id, b"CropBox[0]", 1.5),
+            Some("1.50")
+        );
+
+        // Located pages use 1-based numbers (index + 1).
+        inc.located_pages = Some(LocatedPages {
+            count: 3,
+            ids: BTreeMap::from([(0, page1_id), (2, page3_id)]),
+        });
+        let located_map = PdfObjectSource::page_ids(&inc);
+        assert_eq!(located_map.get(&1), Some(&page1_id));
+        assert_eq!(located_map.get(&3), Some(&page3_id));
+        assert_eq!(located_map.len(), 2);
+
+        // stored_objects yields overwritten objects from new_document once plus untouched base objects.
+        inc.put_object(page1_id, Object::Dictionary(dictionary! { "Updated" => 1 }));
+        let stored: Vec<(ObjectId, &Object)> = PdfObjectStore::stored_objects(&inc).collect();
+        let page1_entries: Vec<_> = stored.iter().filter(|(id, _)| *id == page1_id).collect();
+        assert_eq!(page1_entries.len(), 1);
+        assert!(page1_entries[0].1.as_dict().unwrap().has(b"Updated"));
+        assert!(stored.iter().any(|(id, _)| *id == catalog_id));
     }
 }

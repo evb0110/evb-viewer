@@ -2,11 +2,30 @@ import {constants} from 'node:fs';
 import {copyFile, link, mkdtemp, chmod, readFile, readdir, rename, rm, writeFile, stat} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {afterEach, describe, expect, it, vi} from 'vitest';
+import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import {createNodeStorePort} from '@document-store/nodeStorePort';
+import type {IStoreFile} from '@document-store/storePort';
+import {createDesktopPublication} from '@electron/file-access/documentPublication';
 import {capturePathSaveWitness} from '@electron/file-access/originalPathSaveWitness';
+import {resolveNativeProcessSupervisorPath} from '@electron/native-tools/resolveNativeToolsBase';
 import {atomicReplace, recoverWindowsAtomicReplace} from '@electron/utils/atomicReplace';
 
 vi.mock('fs/promises', {spy: true});
+vi.mock('@electron/native-tools/resolveNativeToolsBase', {spy: true});
+
+const execExchange = vi.hoisted(() => vi.fn<(command: string, args: string[]) => Promise<{stdout: string}>>());
+vi.mock('node:child_process', async (importOriginal) => {
+    const original = await importOriginal<typeof import('node:child_process')>();
+    const {promisify} = await import('node:util');
+    const execFile = (command: string, _args: string[], callback: (error: Error) => void) => {
+        if (command !== '/bin/df') {
+            throw new Error(`Unexpected executable: ${command}`);
+        }
+        // Use the ordinary exclusive copy path and keep subprocesses out of the fixture.
+        callback(new Error('Fixture volume does not support APFS clones'));
+    };
+    return {...original, execFile: Object.assign(execFile, {[promisify.custom]: execExchange})};
+});
 
 describe('atomicReplace real filesystem policy', () => {
     let root = '';
@@ -185,5 +204,118 @@ describe('atomicReplace real filesystem policy', () => {
         expect((await stat(sourcePath)).mode & 0o777).toBe(0o644);
         await expect(readFile(stagingPath, 'utf8')).resolves.toBe('private new document');
         expect((await readdir(root)).sort()).toEqual(['destination.pdf', 'source.pdf', 'staging.pdf']);
+    });
+});
+
+describe('desktop document publication', () => {
+    const launcher = '/tools/evb-process-supervisor';
+    const recordStage = async () => undefined;
+    let root: string;
+    let destination: string;
+    let revision: IStoreFile;
+    let publication: ReturnType<typeof createDesktopPublication>;
+
+    beforeEach(async () => {
+        root = await mkdtemp(join(tmpdir(), 'evb-publication-'));
+        destination = join(root, 'report.pdf');
+        const revisionPath = join(root, 'revision.pdf');
+        await Promise.all([writeFile(destination, 'original'), writeFile(revisionPath, 'new text')]);
+        const port = createNodeStorePort(root);
+        revision = await port.open('revision.pdf');
+        publication = createDesktopPublication((path) => join(root, path));
+        vi.mocked(resolveNativeProcessSupervisorPath).mockReturnValue(null);
+    });
+
+    afterEach(async () => {
+        vi.mocked(resolveNativeProcessSupervisorPath).mockReset();
+        execExchange.mockReset();
+        vi.restoreAllMocks();
+        await revision.close();
+        await rm(root, {recursive: true, force: true});
+    });
+
+    const source = (length = 8) => ({path: 'revision.pdf', length, file: revision});
+
+    it.skipIf(process.platform === 'win32').each(['error after exchange', 'success without exchange'] as const)(
+        'publishes according to the exchange on disk when the helper reports %s',
+        async (outcome) => {
+            vi.mocked(resolveNativeProcessSupervisorPath).mockReturnValue(launcher);
+            const expected = await publication.witness(destination);
+            let stagedPath = '';
+            execExchange.mockImplementationOnce(async (_command, [_exchange, staged, target]) => {
+                if (outcome === 'error after exchange') {
+                    // Model the resulting filesystem state without executing the native helper.
+                    const old = join(root, 'exchanging');
+                    await rename(target!, old);
+                    await rename(staged!, target!);
+                    await rename(old, staged!);
+                    throw new Error('exchange response lost');
+                }
+                return {stdout: 'exchanged'};
+            });
+
+            const result = await publication.publish(destination, source(), expected, recordStage, async (temp) => {
+                stagedPath = temp;
+            });
+
+            expect(result).toEqual({status: 'published', witness: await publication.witness(destination)});
+            expect(execExchange).toHaveBeenCalledExactlyOnceWith(
+                launcher,
+                ['--exchange-paths', stagedPath, destination],
+                expect.objectContaining({maxBuffer: 4096, timeout: 30_000}),
+            );
+            await expect(readFile(destination, 'utf8')).resolves.toBe('new text');
+            expect((await readdir(root)).sort()).toEqual(['report.pdf', 'revision.pdf']);
+        },
+    );
+
+    it('publishes only the committed bytes of a revision and stages its witness before replacing the destination', async () => {
+        let staged: string | undefined;
+        const result = await publication.publish(destination, source(3), null, async (witness) => {
+            await expect(readFile(destination, 'utf8')).resolves.toBe('original');
+            staged = witness;
+        });
+
+        expect(result).toEqual({status: 'published', witness: staged});
+        await expect(readFile(destination, 'utf8')).resolves.toBe('new');
+        await expect(readFile(join(root, 'revision.pdf'), 'utf8')).resolves.toBe('new text');
+        expect((await readdir(root)).sort()).toEqual(['report.pdf', 'revision.pdf']);
+    });
+
+    it('returns a conflict and removes its staged copy if the destination changes after staging', async () => {
+        const expected = await publication.witness(destination);
+        const result = await publication.publish(destination, source(), expected, async () => {
+            await writeFile(destination, 'outside edit');
+        });
+
+        expect(result).toEqual({status: 'conflict'});
+        await expect(readFile(destination, 'utf8')).resolves.toBe('outside edit');
+        expect((await readdir(root)).sort()).toEqual(['report.pdf', 'revision.pdf']);
+    });
+
+    it('propagates a fallback install error and restores the displaced bytes on settlement', async () => {
+        const expected = await publication.witness(destination);
+        const denied = Object.assign(new Error('install denied'), {code: 'EACCES'});
+        vi.mocked(link).mockRejectedValueOnce(denied);
+        let temp: string | undefined;
+        let witness: string | undefined;
+        const publish = publication.publish(
+            destination,
+            source(),
+            expected,
+            async (staged) => {
+                witness = staged;
+            },
+            async (reserved) => {
+                temp = reserved;
+                await expect(stat(reserved)).rejects.toMatchObject({code: 'ENOENT'});
+            },
+        );
+
+        await expect(publish).rejects.toBe(denied);
+        expect((await readdir(root)).sort()).toEqual(['.report.pdf.evb-replaced', 'revision.pdf']);
+        await expect(publication.settle!({destination, witness, temp}, expected)).resolves.toBe(expected);
+        await expect(readFile(destination, 'utf8')).resolves.toBe('original');
+        expect((await readdir(root)).sort()).toEqual(['report.pdf', 'revision.pdf']);
     });
 });

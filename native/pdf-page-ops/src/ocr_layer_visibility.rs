@@ -1733,4 +1733,486 @@ mod tests {
         )
         .is_err());
     }
+
+    #[test]
+    fn coverage_geometry_clips_disjoint_bands_optional_forms_and_sheared_zero_clips() {
+        let one_bit_gray = || {
+            Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Image",
+                    "Width" => 100,
+                    "Height" => 100,
+                    "ColorSpace" => "DeviceGray",
+                    "BitsPerComponent" => 1,
+                },
+                vec![0u8; 16],
+            )
+        };
+
+        let assert_exact_cov = |label: &str, content: &[u8], expected: f64| {
+            let page = inspect_single_page(
+                (100.0, 100.0),
+                0,
+                vec![content.to_vec()],
+                vec![(b"Im", one_bit_gray())],
+            );
+            assert_eq!(page.image_coverage, expected, "{label}: image_coverage");
+            assert_eq!(
+                page.bitonal_image_coverage, expected,
+                "{label}: bitonal_image_coverage"
+            );
+        };
+
+        // 1. Negative-height and negative-width clips.
+        assert_exact_cov(
+            "negative-height clip",
+            b"q 0 30 100 -10 re W n 100 0 0 100 0 0 cm /Im Do Q",
+            0.10,
+        );
+        assert_exact_cov(
+            "negative-width clip",
+            b"q 30 0 -10 100 re W n 100 0 0 100 0 0 cm /Im Do Q",
+            0.10,
+        );
+
+        // Non-rectangular path after `re` clears pending_rect so clip does not narrow to 10x10.
+        assert_exact_cov(
+            "non-rect path invalidates pending re",
+            b"q 0 0 10 10 re 0 0 m 100 0 l 100 100 l h W n 100 0 0 100 0 0 cm /Im Do Q",
+            1.00,
+        );
+
+        // 2. One image in page, second image above / right / touching page edges.
+        assert_exact_cov(
+            "second image above page",
+            b"q 100 0 0 20 0 0 cm /Im Do Q q 100 0 0 20 0 120 cm /Im Do Q",
+            0.20,
+        );
+        assert_exact_cov(
+            "second image right and touching edges",
+            b"q 20 0 0 100 0 0 cm /Im Do Q q 20 0 0 100 120 0 cm /Im Do Q q 20 0 0 100 100 0 cm /Im Do Q q 100 0 0 20 0 100 cm /Im Do Q",
+            0.20,
+        );
+
+        // 3. Two disjoint y-bands sharing x, and two disjoint x-bands.
+        assert_exact_cov(
+            "two disjoint y-bands sharing x",
+            b"q 100 0 0 20 0 10 cm /Im Do Q q 100 0 0 20 0 60 cm /Im Do Q",
+            0.40,
+        );
+        assert_exact_cov(
+            "two disjoint x-bands",
+            b"q 20 0 0 100 0 0 cm /Im Do Q q 20 0 0 100 80 0 cm /Im Do Q",
+            0.40,
+        );
+
+        // Non-qualifying image dimensions: 200x4 (short edge < 8) and 50x50 (long edge < 100).
+        for (w, h) in [(200, 4), (50, 50)] {
+            let page = inspect_single_page(
+                (100.0, 100.0),
+                0,
+                vec![b"q 100 0 0 100 0 0 cm /Im Do Q".to_vec()],
+                vec![(b"Im", image_stream(w, h, false))],
+            );
+            assert_eq!(page.image_coverage, 0.0, "{w}x{h} must not qualify");
+        }
+
+        // Near-axis-aligned ~85.3° rotated image passes quad_area >= 0.85 * bbox_area only with `-`.
+        let near_rot = inspect_single_page(
+            (100.0, 100.0),
+            0,
+            vec![b"q 8.2 100 -100 8.2 100 0 cm /Im Do Q".to_vec()],
+            vec![(b"Im", one_bit_gray())],
+        );
+        assert!(
+            near_rot.image_coverage > 0.80,
+            "near-axis-aligned rotated image must count, got {}",
+            near_rot.image_coverage
+        );
+
+        // Exact MAX_IMAGE_COVERAGE_RECTS cap: 256 rects at x=0 (width 1) + 257th rect of width 50 -> 0.01.
+        let mut cap_ops = String::new();
+        for _ in 0..MAX_IMAGE_COVERAGE_RECTS {
+            cap_ops.push_str("q 1 0 0 100 0 0 cm /Im Do Q\n");
+        }
+        cap_ops.push_str("q 50 0 0 100 20 0 cm /Im Do Q\n");
+        let capped = inspect_single_page(
+            (100.0, 100.0),
+            0,
+            vec![cap_ops.into_bytes()],
+            vec![(b"Im", one_bit_gray())],
+        );
+        assert_eq!(capped.image_coverage, 0.01);
+
+        // 4. Plain Form (1.00) vs same Form with /OC (0.00), plus nested /OC outer -> plain inner (0.00).
+        let inspect_form_cov = |outer_oc: bool,
+                                nested_plain_inner: bool|
+         -> OcrPageTextVisibility {
+            let mut doc = Document::with_version("1.5");
+            let pages_id = doc.new_object_id();
+            let ocg_id = doc.add_object(dictionary! { "Type" => "OCG", "Name" => "Layer" });
+            let img_id = doc.add_object(one_bit_gray());
+            let (form_body, form_xobjs) = if nested_plain_inner {
+                let inner_id = doc.add_object(Stream::new(
+                    dictionary! {
+                        "Type" => "XObject",
+                        "Subtype" => "Form",
+                        "BBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+                        "Resources" => dictionary! { "XObject" => dictionary! { "Im" => img_id } },
+                    },
+                    b"q 100 0 0 100 0 0 cm /Im Do Q".to_vec(),
+                ));
+                (b"/Inner Do".to_vec(), dictionary! { "Inner" => inner_id })
+            } else {
+                (
+                    b"q 100 0 0 100 0 0 cm /Im Do Q".to_vec(),
+                    dictionary! { "Im" => img_id },
+                )
+            };
+            let mut form_dict = dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+                "Resources" => dictionary! { "XObject" => form_xobjs },
+            };
+            if outer_oc {
+                form_dict.set("OC", ocg_id);
+            }
+            let form_id = doc.add_object(Stream::new(form_dict, form_body));
+            let content_id = doc.add_object(Stream::new(Dictionary::new(), b"/Fm Do".to_vec()));
+            let page_id = doc.add_object(dictionary! {
+                "Type" => "Page",
+                "Parent" => pages_id,
+                "MediaBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+                "Resources" => dictionary! { "XObject" => dictionary! { "Fm" => form_id } },
+                "Contents" => content_id,
+            });
+            doc.set_object(
+                pages_id,
+                dictionary! { "Type" => "Pages", "Kids" => vec![page_id.into()], "Count" => 1 },
+            );
+            let catalog_id =
+                doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+            doc.trailer.set("Root", catalog_id);
+            let mut bytes = Vec::new();
+            doc.save_to(&mut bytes).unwrap();
+            let report: OcrTextVisibilityReport = serde_json::from_slice(
+                &ocr_text_visibility_from_source(bytes.as_slice(), bytes.len() as u64, &[1], false)
+                    .unwrap(),
+            )
+            .unwrap();
+            report.pages.into_iter().next().unwrap()
+        };
+
+        let plain_form = inspect_form_cov(false, false);
+        assert_eq!(plain_form.image_coverage, 1.0);
+        assert_eq!(plain_form.bitonal_image_coverage, 1.0);
+
+        let oc_form = inspect_form_cov(true, false);
+        assert_eq!(oc_form.image_coverage, 0.0);
+        assert_eq!(oc_form.bitonal_image_coverage, 0.0);
+
+        let nested_oc_form = inspect_form_cov(true, true);
+        assert_eq!(nested_oc_form.image_coverage, 0.0);
+        assert_eq!(nested_oc_form.bitonal_image_coverage, 0.0);
+
+        // 5. Sheared Form with touching zero-width and touching zero-height local clips -> 0.00.
+        let inspect_sheared = |bbox: [i64; 4],
+                               matrix: [i64; 6],
+                               body: &[u8]|
+         -> OcrPageTextVisibility {
+            let mut doc = Document::with_version("1.5");
+            let pages_id = doc.new_object_id();
+            let img_id = doc.add_object(one_bit_gray());
+            let form_id = doc.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Form",
+                    "BBox" => bbox.into_iter().map(Object::Integer).collect::<Vec<_>>(),
+                    "Matrix" => matrix.into_iter().map(Object::Integer).collect::<Vec<_>>(),
+                    "Resources" => dictionary! { "XObject" => dictionary! { "Im" => img_id } },
+                },
+                body.to_vec(),
+            ));
+            let content_id = doc.add_object(Stream::new(Dictionary::new(), b"/Fm Do".to_vec()));
+            let page_id = doc.add_object(dictionary! {
+                "Type" => "Page",
+                "Parent" => pages_id,
+                "MediaBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+                "Resources" => dictionary! { "XObject" => dictionary! { "Fm" => form_id } },
+                "Contents" => content_id,
+            });
+            doc.set_object(
+                pages_id,
+                dictionary! { "Type" => "Pages", "Kids" => vec![page_id.into()], "Count" => 1 },
+            );
+            let catalog_id =
+                doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+            doc.trailer.set("Root", catalog_id);
+            let mut bytes = Vec::new();
+            doc.save_to(&mut bytes).unwrap();
+            let report: OcrTextVisibilityReport = serde_json::from_slice(
+                &ocr_text_visibility_from_source(bytes.as_slice(), bytes.len() as u64, &[1], false)
+                    .unwrap(),
+            )
+            .unwrap();
+            report.pages.into_iter().next().unwrap()
+        };
+
+        let zero_w = inspect_sheared(
+            [-100, 0, 100, 100],
+            [1, 0, 1, 1, 0, 0],
+            b"q 0 10 10 30 re W n 10 10 10 30 re W n 100 0 -100 100 0 0 cm /Im Do Q",
+        );
+        assert_eq!(zero_w.image_coverage, 0.0);
+        assert_eq!(zero_w.bitonal_image_coverage, 0.0);
+
+        let zero_h = inspect_sheared(
+            [0, -100, 100, 100],
+            [1, 1, 0, 1, 0, 0],
+            b"q 10 0 30 10 re W n 10 10 30 10 re W n 100 -100 0 100 0 0 cm /Im Do Q",
+        );
+        assert_eq!(zero_h.image_coverage, 0.0);
+        assert_eq!(zero_h.bitonal_image_coverage, 0.0);
+
+        // transform_rect_bbox returns None when only x overflows to infinity.
+        assert!(transform_rect_bbox(
+            PdfMatrix::from_values([1e308, 0.0, 0.0, 1.0, 0.0, 0.0]),
+            PdfRect {
+                x1: 0.0,
+                y1: 0.0,
+                x2: 10.0,
+                y2: 10.0,
+            }
+        )
+        .is_none());
+
+        // PageFormBudget::charge_bytes allows exact remaining bytes and exhausts on +1.
+        let budget = PageFormBudget::new(10, 4);
+        assert!(budget.charge_bytes(10));
+        assert!(!budget.is_exhausted());
+        assert_eq!(budget.remaining_bytes(), 0);
+        assert!(!budget.charge_bytes(1));
+        assert!(budget.is_exhausted());
+    }
+
+    #[test]
+    fn dispatcher_enforces_session_identity_length_guard_options_and_eviction() {
+        let make_text_pdf = |content: &[u8]| -> Vec<u8> {
+            let mut doc = Document::with_version("1.5");
+            let pages_id = doc.new_object_id();
+            let font_id = doc.add_object(dictionary! {
+                "Type" => "Font",
+                "Subtype" => "Type1",
+                "BaseFont" => "Helvetica",
+            });
+            let content_id = doc.add_object(Stream::new(Dictionary::new(), content.to_vec()));
+            let page_id = doc.add_object(dictionary! {
+                "Type" => "Page",
+                "Parent" => pages_id,
+                "MediaBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+                "Resources" => dictionary! { "Font" => dictionary! { "F1" => font_id } },
+                "Contents" => content_id,
+            });
+            doc.set_object(
+                pages_id,
+                dictionary! { "Type" => "Pages", "Kids" => vec![page_id.into()], "Count" => 1 },
+            );
+            let catalog_id =
+                doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+            doc.trailer.set("Root", catalog_id);
+            let mut bytes = Vec::new();
+            doc.save_to(&mut bytes).unwrap();
+            bytes
+        };
+
+        let pdf_a = make_text_pdf(b"BT /F1 12 Tf 0 Tr 10 10 Td (x) Tj ET");
+        let pdf_b = make_text_pdf(b"BT /F1 12 Tf 3 Tr 10 10 Td (x) Tj ET");
+        let pdf_c = make_text_pdf(b"BT /F1 12 Tf 3 Tr 10 10 Td (x) Tj ET\n% longer-stream-comment");
+        assert_eq!(pdf_a.len(), pdf_b.len());
+        assert!(pdf_c.len() > pdf_b.len());
+
+        type SessionCache<'a> = std::cell::RefCell<Vec<(u32, OcrTextVisibilitySession<&'a [u8]>)>>;
+        let sessions: SessionCache<'_> = std::cell::RefCell::new(Vec::new());
+
+        fn dispatch<'a>(
+            sessions: &SessionCache<'a>,
+            pdf: &'a [u8],
+            session_id: u32,
+            tail: &[u8],
+        ) -> OcrTextVisibilityReport {
+            let json = dispatch_ocr_text_visibility_with_cache(
+                pdf,
+                pdf.len() as u64,
+                session_id,
+                &[1],
+                tail,
+                sessions,
+                2,
+            )
+            .unwrap();
+            serde_json::from_slice(&json).unwrap()
+        }
+
+        // Two ID-0 calls on equal-length A and B must never cache or alias.
+        let r_a0 = dispatch(&sessions, pdf_a.as_slice(), 0, b"");
+        assert_eq!(
+            (r_a0.pages[0].painted_text, r_a0.pages[0].hidden_text),
+            (true, false)
+        );
+        let r_b0 = dispatch(&sessions, pdf_b.as_slice(), 0, b"");
+        assert_eq!(
+            (r_b0.pages[0].painted_text, r_b0.pages[0].hidden_text),
+            (false, true)
+        );
+        assert!(sessions.borrow().is_empty());
+
+        // Two ID-7 calls on A open the source once; a third ID-7 call with longer C reopens.
+        crate::pdf_source::reset_source_pdf_open_count();
+        let r_a7_1 = dispatch(&sessions, pdf_a.as_slice(), 7, b"");
+        assert_eq!(
+            (r_a7_1.pages[0].painted_text, r_a7_1.pages[0].hidden_text),
+            (true, false)
+        );
+        assert_eq!(crate::pdf_source::source_pdf_open_count(), 1);
+
+        let r_a7_2 = dispatch(&sessions, pdf_a.as_slice(), 7, b"");
+        assert_eq!(
+            (r_a7_2.pages[0].painted_text, r_a7_2.pages[0].hidden_text),
+            (true, false)
+        );
+        assert_eq!(crate::pdf_source::source_pdf_open_count(), 1);
+
+        let r_c7 = dispatch(&sessions, pdf_c.as_slice(), 7, b"");
+        assert_eq!(
+            (r_c7.pages[0].painted_text, r_c7.pages[0].hidden_text),
+            (false, true)
+        );
+        assert_eq!(crate::pdf_source::source_pdf_open_count(), 2);
+
+        // Second session ID 8 reuses its own entry; third ID 9 evicts oldest (cap == 2).
+        let r_a8 = dispatch(&sessions, pdf_a.as_slice(), 8, b"");
+        assert_eq!(
+            (r_a8.pages[0].painted_text, r_a8.pages[0].hidden_text),
+            (true, false)
+        );
+        assert_eq!(crate::pdf_source::source_pdf_open_count(), 3);
+        assert_eq!(sessions.borrow().len(), 2);
+
+        let _ = dispatch(&sessions, pdf_a.as_slice(), 8, b"");
+        assert_eq!(crate::pdf_source::source_pdf_open_count(), 3);
+
+        let r_b9 = dispatch(&sessions, pdf_b.as_slice(), 9, b"");
+        assert_eq!(
+            (r_b9.pages[0].painted_text, r_b9.pages[0].hidden_text),
+            (false, true)
+        );
+        assert_eq!(crate::pdf_source::source_pdf_open_count(), 4);
+        assert_eq!(sessions.borrow().len(), 2);
+
+        // Option tails: with-evb-ocr-text, strip-evb-ocr-increment, and invalid option.
+        let r_lines = dispatch(&sessions, pdf_b.as_slice(), 0, b"with-evb-ocr-text");
+        assert!(r_lines.pages[0].hidden_text);
+        let r_strip = dispatch(&sessions, pdf_b.as_slice(), 0, b"strip-evb-ocr-increment");
+        assert!(r_strip.strip_increment_base64.is_some());
+        assert!(dispatch_ocr_text_visibility_with_cache(
+            pdf_a.as_slice(),
+            pdf_a.len() as u64,
+            0,
+            &[1],
+            b"unknown-option",
+            &sessions,
+            2,
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn form_text_omission_and_visibility_handle_images_null_resources_depth_and_bad_tr() {
+        let build_chain_doc =
+            |depth: usize, leaf_body: &[u8], null_leaf_resources: bool| -> (Document, ObjectId) {
+                let mut doc = Document::with_version("1.5");
+                let img_id = doc.add_object(image_stream(100, 100, false));
+                let mut leaf_dict = dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Form",
+                    "BBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+                };
+                if null_leaf_resources {
+                    leaf_dict.set("Resources", Object::Null);
+                } else {
+                    leaf_dict.set(
+                        "Resources",
+                        dictionary! { "XObject" => dictionary! { "Im" => img_id } },
+                    );
+                }
+                let mut child_id = doc.add_object(Stream::new(leaf_dict, leaf_body.to_vec()));
+                for level in (0..depth - 1).rev() {
+                    let child_name = format!("F{}", level + 1);
+                    let body = format!("/{child_name} Do").into_bytes();
+                    child_id = doc.add_object(Stream::new(
+                        dictionary! {
+                            "Type" => "XObject",
+                            "Subtype" => "Form",
+                            "BBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+                            "Resources" => dictionary! {
+                                "XObject" => dictionary! { child_name.as_str() => child_id },
+                            },
+                        },
+                        body,
+                    ));
+                }
+                let content_id = doc.add_object(Stream::new(Dictionary::new(), b"/F0 Do".to_vec()));
+                let pages_id = doc.new_object_id();
+                let page_id = doc.add_object(dictionary! {
+                    "Type" => "Page",
+                    "Parent" => pages_id,
+                    "MediaBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+                    "Resources" => dictionary! {
+                        "XObject" => dictionary! { "F0" => child_id, "Im" => img_id },
+                    },
+                    "Contents" => content_id,
+                });
+                doc.set_object(
+                    pages_id,
+                    dictionary! { "Type" => "Pages", "Kids" => vec![page_id.into()], "Count" => 1 },
+                );
+                let catalog_id =
+                    doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+                doc.trailer.set("Root", catalog_id);
+                (doc, page_id)
+            };
+
+        // Explicit resources and /Resources null Forms drawing an Image pass form_text_omission.
+        let (doc_explicit, page_explicit) = build_chain_doc(1, b"/Im Do", false);
+        form_text_omission(&doc_explicit, page_explicit).unwrap();
+
+        let (doc_null_res, page_null_res) = build_chain_doc(1, b"/Im Do", true);
+        form_text_omission(&doc_null_res, page_null_res).unwrap();
+
+        // Depth 16 passes, depth 17 is rejected.
+        let (doc_16, page_16) = build_chain_doc(16, b"/Im Do", false);
+        form_text_omission(&doc_16, page_16).unwrap();
+
+        let (doc_17, page_17) = build_chain_doc(17, b"/Im Do", false);
+        assert!(form_text_omission(&doc_17, page_17).is_err());
+
+        // Malformed Tr inside Form with no painted text fails both form_text_omission and visibility.
+        let (mut doc_bad_tr, page_bad_tr) = build_chain_doc(1, b"BT 3.5 Tr ET", false);
+        assert!(form_text_omission(&doc_bad_tr, page_bad_tr).is_err());
+        let mut bytes_bad_tr = Vec::new();
+        doc_bad_tr.save_to(&mut bytes_bad_tr).unwrap();
+        let vis_bad_tr: OcrTextVisibilityReport = serde_json::from_slice(
+            &ocr_text_visibility_from_source(
+                bytes_bad_tr.as_slice(),
+                bytes_bad_tr.len() as u64,
+                &[1],
+                false,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(vis_bad_tr.pages[0].uncertain.is_some());
+    }
 }

@@ -33,6 +33,9 @@ inputs:
   wasm:
     description: Restore or build the browser WASM files in public/wasm.
     default: 'false'
+  scan-simd-oracle:
+    description: Restore or build the test-only scan-primitives wasm32+simd128 oracle sidecar.
+    default: 'false'
 
 runs:
   using: composite
@@ -140,11 +143,20 @@ runs:
         path: ${{ steps.pnpm-store.outputs.path }}
         key: ${{ steps.pnpm-store-cache.outputs.cache-primary-key }}
 
-    - name: Identify Ubuntu runner image
+    - name: Identify Ubuntu package cache key
       if: inputs.ubuntu-package-group != ''
-      id: runner_image
+      id: apt_cache_key
       shell: bash
-      run: echo "version=${ImageVersion:-ubuntu-26.04}" >> "$GITHUB_OUTPUT"
+      env:
+        APT_GROUP: ${{ inputs.ubuntu-package-group }}
+      run: |
+        image_version=$(printf '%s' "${ImageVersion:-ubuntu-26.04}" | tr -dc 'A-Za-z0-9._-')
+        os_codename=$(sed -n 's/^VERSION_CODENAME=//p' /etc/os-release 2>/dev/null | tr -dc 'A-Za-z0-9._-' || true)
+        ubuntu_release="${os_codename:-ubuntu-26.04}"
+        manifest=$(scripts/ci/apt-install.sh --print-group-manifest "$APT_GROUP")
+        group_digest=$(printf '%s\n' "$manifest" | sha256sum | cut -c 1-16)
+        printf 'image_version=%s\nubuntu_release=%s\ngroup_digest=%s\n' \
+          "${image_version:-ubuntu-26.04}" "$ubuntu_release" "$group_digest" >> "$GITHUB_OUTPUT"
 
     - name: Cache Ubuntu package archives
       if: inputs.ubuntu-package-group != ''
@@ -152,27 +164,14 @@ runs:
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: .cache/apt-debs
-        key: apt-debs-v1-ubuntu-26.04-${{ steps.runner_image.outputs.version }}-${{ inputs.ubuntu-package-group }}-${{ hashFiles('scripts/ci/apt-install.sh', '.github/actions/setup-ci-env/action.yml') }}
+        key: apt-debs-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.apt_cache_key.outputs.ubuntu_release }}-${{ steps.apt_cache_key.outputs.image_version }}-${{ inputs.ubuntu-package-group }}-${{ steps.apt_cache_key.outputs.group_digest }}-${{ hashFiles('scripts/ci/apt-install.sh') }}
 
     - name: Install Ubuntu package group
       if: inputs.ubuntu-package-group != '' && (inputs.warm-ubuntu-package-cache != 'true' || steps.apt-debs.outputs.cache-hit != 'true')
       shell: bash
       env:
         APT_GROUP: ${{ inputs.ubuntu-package-group }}
-      run: |
-        case "$APT_GROUP" in
-          pdf) packages=(poppler-utils qpdf) ;;
-          pdf-imagemagick) packages=(poppler-utils qpdf imagemagick) ;;
-          pdf-poppler) packages=(poppler-utils) ;;
-          pdf-ffmpeg-xdotool) packages=(poppler-utils qpdf ffmpeg xdotool) ;;
-          chromium) packages=(--playwright-chromium) ;;
-          chromium-poppler) packages=(--playwright-chromium poppler-utils) ;;
-          chromium-djvu-print) packages=(--playwright-chromium djvulibre-bin poppler-utils qpdf) ;;
-          chromium-pdf-ffmpeg) packages=(--playwright-chromium poppler-utils qpdf ffmpeg) ;;
-          scan-cleanup-oracles) packages=(img2pdf poppler-utils python3-numpy python3-opencv python3-pil qpdf) ;;
-          *) echo "Unknown Ubuntu package group: $APT_GROUP" >&2; exit 2 ;;
-        esac
-        timeout 900 scripts/ci/apt-install.sh --cache-dir .cache/apt-debs "${packages[@]}"
+      run: timeout 900 scripts/ci/apt-install.sh --cache-dir .cache/apt-debs --package-group "$APT_GROUP"
 
     - name: Restore Playwright Chromium
       if: inputs.chromium == 'true'
@@ -232,7 +231,8 @@ runs:
           public/wasm
           resources/wasm
           .tmp/wasm-build-ids.json
-        key: wasm-v6-${{ runner.os }}-${{ steps.wasm-sources.outputs.build-ids }}-${{ hashFiles('scripts/build-wasm-tool.mjs', 'scripts/wasm-artifacts.mjs', 'scripts/lib/build-environment.mjs', 'scripts/lib/lower-wasm-bulk-memory.mjs', 'scripts/build-libjpeg-wasm32.sh', 'scripts/build-openjpeg-wasm32.sh') }}
+          ${{ inputs.scan-simd-oracle == 'true' && '.tmp/wasm-tests' || '' }}
+        key: wasm-v6-${{ runner.os }}-${{ steps.wasm-sources.outputs.build-ids }}-${{ hashFiles('scripts/build-wasm-tool.mjs', 'scripts/wasm-artifacts.mjs', 'scripts/lib/build-environment.mjs', 'scripts/lib/lower-wasm-bulk-memory.mjs', 'scripts/build-libjpeg-wasm32.sh', 'scripts/build-openjpeg-wasm32.sh') }}${{ inputs.scan-simd-oracle == 'true' && format('-simd-oracle-{0}', hashFiles('scripts/build-scan-primitives-simd-oracle.mjs')) || '' }}
         # ensure-wasm-artifacts.mjs checks each artifact's buildId and sha256
         # individually, so a prefix restore keeps unchanged binaries and
         # rebuilds only the modified crate(s).
@@ -269,6 +269,14 @@ runs:
           done
         fi
         node scripts/ensure-wasm-artifacts.mjs
+        if [ '${{ inputs.scan-simd-oracle }}' = 'true' ]; then
+          if ! node scripts/build-scan-primitives-simd-oracle.mjs --check; then
+            if [ '${{ steps.wasm-cache.outputs.cache-hit }}' = 'true' ]; then
+              rustup target add wasm32-unknown-unknown
+            fi
+            node scripts/build-scan-primitives-simd-oracle.mjs
+          fi
+        fi
         if [ '${{ steps.wasm-cache.outputs.cache-hit }}' != 'true' ]; then
           for profile in \
             wasm32-unknown-unknown/release \

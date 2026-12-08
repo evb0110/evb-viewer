@@ -27,6 +27,8 @@ describe('djvuOutline', () => {
             {
                 title: 'Глава café 📖 続き',
                 pageIndex: 1,
+                bold: false,
+                italic: false,
                 items: [],
             },
             {
@@ -37,11 +39,11 @@ describe('djvuOutline', () => {
         ]);
     });
 
-    it('resolves component ID targets through the DjVu document page map', () => {
+    it('resolves component IDs and aliases while preserving earlier aliases and IDs', () => {
         const pageComponents = buildDjvuPageComponentMap([
             {
                 id: 'p0001.djvu',
-                name: 'p0001.djvu',
+                name: 'saved.djvu',
                 title: '',
                 pageNumber: 1,
                 size: 100,
@@ -49,7 +51,7 @@ describe('djvuOutline', () => {
             },
             {
                 id: 'p0002.djvu',
-                name: 'p0002.djvu',
+                name: 'saved.djvu',
                 title: '',
                 pageNumber: 2,
                 size: 100,
@@ -65,7 +67,7 @@ describe('djvuOutline', () => {
             },
             {
                 id: 'nb0003.djvu',
-                name: 'nb0003.djvu',
+                name: 'p0002.djvu',
                 title: '',
                 pageNumber: 3,
                 size: 100,
@@ -73,19 +75,47 @@ describe('djvuOutline', () => {
             },
         ]);
 
+        expect(pageComponents).toEqual(
+            new Map([
+                ['p0001.djvu', 0],
+                ['saved.djvu', 0],
+                ['p0002.djvu', 1],
+                ['nb0003.djvu', 2],
+            ]),
+        );
+        expect(resolveDjvuOutlineUrlToPageIndex('#saved.djvu', pageComponents)).toBe(0);
         expect(resolveDjvuOutlineUrlToPageIndex('#p0002.djvu', pageComponents)).toBe(1);
         expect(resolveDjvuOutlineUrlToPageIndex('#nb0003.djvu', pageComponents)).toBe(2);
         expect(resolveDjvuOutlineUrlToPageIndex('#shared.djbz', pageComponents)).toBeNull();
         expect(resolveDjvuOutlineUrlToPageIndex('#99', pageComponents, 3)).toBeNull();
     });
 
-    it('rejects outlines deeper than the interactive nesting limit', () => {
+    it('accepts the final component index and rejects an index equal to the page count', () => {
+        const pageComponents = new Map([
+            ['last.djvu', 2],
+            ['past-end.djvu', 3],
+        ]);
+
+        expect(resolveDjvuOutlineUrlToPageIndex('#last.djvu', pageComponents, 3)).toBe(2);
+        expect(resolveDjvuOutlineUrlToPageIndex('#past-end.djvu', pageComponents, 3)).toBeNull();
+    });
+
+    it.each(['#+1', '#12tail', '#0', '#9007199254740992', '#', 'x2'])('rejects malformed destination %s', (url) => {
+        const pageComponents = new Map([['', 0]]);
+        expect(resolveDjvuOutlineUrlToPageIndex(url, pageComponents)).toBeNull();
+    });
+
+    it('accepts a decimal destination on the final page', () => {
+        expect(resolveDjvuOutlineUrlToPageIndex('#12', undefined, 12)).toBe(11);
+    });
+
+    it('accepts a leaf at depth 64 and rejects depth 65', () => {
         let node: IDjvuOutlineRawItem = {
             title: 'Leaf',
-            url: '#1',
+            url: '#3',
             children: [],
         };
-        for (let depth = 0; depth < 65; depth += 1) {
+        for (let depth = 1; depth < 64; depth += 1) {
             node = {
                 title: `Level ${depth}`,
                 url: '#1',
@@ -93,7 +123,40 @@ describe('djvuOutline', () => {
             };
         }
 
-        expect(() => normalizeDjvuOutlineTree([node])).toThrow('nesting is capped at 64');
+        let [leaf] = normalizeDjvuOutlineTree([node], undefined, 3);
+        for (let depth = 1; depth < 64; depth += 1) {
+            [leaf] = leaf!.items;
+        }
+        expect(leaf).toMatchObject({title: 'Leaf', pageIndex: 2, items: []});
+
+        const deeper = {title: 'Root', url: '#1', children: [node]};
+        expect(() => normalizeDjvuOutlineTree([deeper])).toThrow('DjVu outline nesting is capped at 64');
+    });
+
+    it('accepts 10,000 flat bookmarks and rejects 10,001', () => {
+        const entries = Array.from({length: 10_000}, (_unused, index) => ({
+            title: `Entry ${index + 1}`,
+            url: '#2',
+            children: [],
+        }));
+        const outline = normalizeDjvuOutlineTree(entries, undefined, 2);
+        expect(outline).toHaveLength(10_000);
+        expect(outline.at(-1)).toMatchObject({title: 'Entry 10000', pageIndex: 1});
+
+        const extra = {title: 'Extra entry', url: '#1', children: []};
+        expect(() => normalizeDjvuOutlineTree([...entries, extra], undefined, 2)).toThrow(
+            'DjVu outline node count exceeds the supported limit',
+        );
+    });
+
+    it('accepts 1,000,000 UTF-16 units across titles and rejects 1,000,001', () => {
+        const first = {title: '📖'.repeat(250_000), url: '#1', children: []};
+        const second = {title: 'a'.repeat(500_000), url: '#2', children: []};
+        const outline = normalizeDjvuOutlineTree([first, second]);
+        expect(outline.map(({title}) => title.length)).toEqual([500_000, 500_000]);
+
+        const longer = {...second, title: `${second.title}a`};
+        expect(() => normalizeDjvuOutlineTree([first, longer])).toThrow('DjVu outline text exceeds the supported limit');
     });
 
     it('accepts serialized outlines above 256 KiB up to 1 MiB and rejects payloads above 1 MiB', async () => {
