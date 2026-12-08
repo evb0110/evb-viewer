@@ -982,7 +982,9 @@ function reportVerdictTimes() {
     );
 }
 
-/** @typedef {IRun & {event: 'pull_request' | 'push', head_branch: string, html_url: string, repositoryId: number | null, pullNumbers: number[], run_started_at?: string}} ILandingRun */
+/** @typedef {'opened' | 'synchronize' | 'labeled' | 'reopened' | 'ready_for_review'} TPrTriggerAction */
+/** @typedef {IRun & {event: 'pull_request' | 'push', head_branch: string, html_url: string, repositoryId: number | null, pullNumbers: number[], run_started_at?: string, trigger_action?: TPrTriggerAction}} ILandingRun */
+/** @typedef {{workflow: string, runs: number, sampledRuns?: number, runnerMinutes: number, unavailable: boolean}} INonLandingWorkflowSummary */
 /** @typedef {{number: number, created_at: string, closed_at: string | null, updated_at: string, merged_at: string | null, merge_commit_sha: string | null, base: string, head: string, headBranch: string, repositoryId: number | null}} ILandingPr */
 /** @typedef {{number: number, jobs: IJob[]}} IAttempt */
 /** @typedef {{run: ILandingRun, attempts: IAttempt[]}} ILandingRunAttempts */
@@ -1014,6 +1016,8 @@ const DRAFT_JOBS = new Set([
     'Typecheck And Unit Tests',
     'Build Browser WASM',
 ]);
+const NON_LANDING_WORKFLOWS = ['ci-nightly.yml', 'release.yml', 'store-appx.yml'];
+const PR_TRIGGER_ACTIONS = new Set(['opened', 'synchronize', 'labeled', 'reopened', 'ready_for_review']);
 
 /** @param {string | null | undefined} start @param {string | null | undefined} end */
 function elapsedMinutes(start, end) {
@@ -1153,6 +1157,8 @@ export function summarizeLanding(inspected, prs, {from, to, branch}) {
         .sort((left, right) => Date.parse(left.run.created_at) - Date.parse(right.run.created_at) || left.run.id - right.run.id);
     /** @type {Map<number, ILandingRunAttempts[]>} */
     const byPr = new Map();
+    /** @type {Map<number, number[]>} */
+    const matchesByRunId = new Map();
     for (const entry of chronological.filter(({run}) => run.event === 'pull_request')) {
         const {run} = entry;
         // Actions clears pull_requests after a PR closes. Match a missing
@@ -1170,6 +1176,7 @@ export function summarizeLanding(inspected, prs, {from, to, branch}) {
                               (pr.closed_at === null || run.created_at <= pr.closed_at),
                       )
                       .map((pr) => pr.number);
+        matchesByRunId.set(run.id, matches);
         for (const number of matches) {
             const entries = byPr.get(number) ?? [];
             entries.push(entry);
@@ -1218,6 +1225,7 @@ export function summarizeLanding(inspected, prs, {from, to, branch}) {
         }
     }
 
+    const mergedPrNumbers = new Set(merged.map((pr) => pr.number));
     const mergedShas = new Set(merged.map((pr) => pr.merge_commit_sha));
     const mainRuns = chronological.filter(
         ({run, attempts}) =>
@@ -1259,8 +1267,119 @@ export function summarizeLanding(inspected, prs, {from, to, branch}) {
         }
     }
 
+    const triggerCauses = {
+        opened: 0,
+        synchronize: 0,
+        labeled: 0,
+        reopened: 0,
+        ready_for_review: 0,
+        pull_request_unknown: 0,
+        push: 0,
+        rerun: 0,
+    };
+    const inferredPrRunPatterns = {
+        firstSeenInWindow: 0,
+        newHead: 0,
+        sameHeadRetrigger: 0,
+    };
+    /** @type {Map<string, string>} */
+    const lastShaByPrKey = new Map();
+    /** @type {Set<number>} */
+    const seenRunnerJobIds = new Set();
+    let prRunnerMinutes = 0;
+    let mainRunnerMinutes = 0;
+    let failedOrCancelledRunnerMinutes = 0;
+    let unmatchedRunnerMinutes = 0;
+    let missingTimestampJobCount = 0;
+    for (const {run, attempts} of chronological) {
+        const isPrRun = run.event === 'pull_request';
+        const isMainPush = run.event === 'push' && run.head_branch === branch;
+        if (!isPrRun && !isMainPush) {
+            continue;
+        }
+        if (isMainPush) {
+            triggerCauses.push += 1;
+        } else if (run.trigger_action && PR_TRIGGER_ACTIONS.has(run.trigger_action)) {
+            triggerCauses[run.trigger_action] += 1;
+        } else {
+            triggerCauses.pull_request_unknown += 1;
+            const matchedPrs = matchesByRunId.get(run.id) ?? [];
+            const key = matchedPrs.length > 0 ? `pr:${matchedPrs[0]}` : `branch:${run.repositoryId ?? 'unknown'}:${run.head_branch}`;
+            const previousSha = lastShaByPrKey.get(key);
+            if (previousSha === undefined) {
+                inferredPrRunPatterns.firstSeenInWindow += 1;
+            } else if (previousSha !== run.head_sha) {
+                inferredPrRunPatterns.newHead += 1;
+            } else {
+                inferredPrRunPatterns.sameHeadRetrigger += 1;
+            }
+            lastShaByPrKey.set(key, run.head_sha);
+        }
+        const isMatchedToMergedPr = isPrRun
+            ? (matchesByRunId.get(run.id) ?? []).some((number) => mergedPrNumbers.has(number))
+            : mergedShas.has(run.head_sha);
+        for (const attempt of attempts) {
+            if (attempt.number > 1) {
+                triggerCauses.rerun += 1;
+            }
+            const isFinalAttempt = attempt.number === (run.run_attempt ?? 1);
+            const attemptFailedOrCancelled =
+                attempt.jobs.some(
+                    (job) => job.conclusion === 'failure' || job.conclusion === 'cancelled' || job.conclusion === 'timed_out',
+                ) ||
+                (isFinalAttempt && (run.conclusion === 'failure' || run.conclusion === 'cancelled'));
+            for (const job of attempt.jobs) {
+                if (seenRunnerJobIds.has(job.id)) {
+                    continue;
+                }
+                seenRunnerJobIds.add(job.id);
+                if (job.conclusion === 'skipped') {
+                    continue;
+                }
+                if (!job.conclusion && !job.completed_at) {
+                    continue;
+                }
+                const completedMs = job.completed_at ? Date.parse(job.completed_at) : Number.NaN;
+                if (Number.isFinite(completedMs) && completedMs > to) {
+                    continue;
+                }
+                if (!job.started_at) {
+                    // A job cancelled before starting consumed no runner time;
+                    // a verdict-bearing job without started_at is a timestamp gap.
+                    if (job.conclusion === 'success' || job.conclusion === 'failure' || job.conclusion === 'timed_out') {
+                        missingTimestampJobCount += 1;
+                    }
+                    continue;
+                }
+                const work = elapsedMinutes(job.started_at, job.completed_at);
+                if (work === null) {
+                    missingTimestampJobCount += 1;
+                    continue;
+                }
+                if (isPrRun) {
+                    prRunnerMinutes += work;
+                } else {
+                    mainRunnerMinutes += work;
+                }
+                if (
+                    attemptFailedOrCancelled ||
+                    job.conclusion === 'failure' ||
+                    job.conclusion === 'cancelled' ||
+                    job.conclusion === 'timed_out'
+                ) {
+                    failedOrCancelledRunnerMinutes += work;
+                }
+                if (!isMatchedToMergedPr) {
+                    unmatchedRunnerMinutes += work;
+                }
+            }
+        }
+    }
+    const totalRunnerMinutes = prRunnerMinutes + mainRunnerMinutes;
+
     return {
         matrixRunsPerPr: merged.length ? readyAttempts / merged.length : null,
+        runnerMinutesPerLandedPr: merged.length ? totalRunnerMinutes / merged.length : null,
         prOpenToMergeMedianMin: landingMedian(landingTimes),
         prOpenToMergeP90Min: nearestRank(landingTimes, 0.9),
         readyMatrixVerdictMedianMin: landingMedian(verdictTimes),
@@ -1271,12 +1390,20 @@ export function summarizeLanding(inspected, prs, {from, to, branch}) {
         ),
         queuedJobMinutesShare: jobMinutes ? queued / jobMinutes : null,
         mainReuseShare: mainRuns.length ? reused / mainRuns.length : null,
+        triggerCauses,
+        inferredPrRunPatterns,
         samples: {
             mergedPrs: merged.length,
             readyAttempts,
             readyVerdicts: verdictTimes.length,
             queuedJobMinutes: queued,
             totalJobMinutes: jobMinutes,
+            totalRunnerMinutes,
+            prRunnerMinutes,
+            mainRunnerMinutes,
+            failedOrCancelledRunnerMinutes,
+            unmatchedRunnerMinutes,
+            missingTimestampJobCount,
             greenMainMergeRuns: mainRuns.length,
             reusedMainMergeRuns: reused,
             runs: chronological.length,
@@ -1289,8 +1416,17 @@ export function summarizeLanding(inspected, prs, {from, to, branch}) {
 
 /** @param {ILandingMetrics} metrics */
 export function evaluateLandingTargets(metrics) {
+    /** @type {{metric: string, value: number | null, limit: number, standingLimit?: number, operator: '≤' | '<' | '=' | '≥', suffix: string}[]} */
     const measurements = [
         {metric: 'matrixRunsPerPr', value: metrics.matrixRunsPerPr, limit: 1.2, operator: '≤', suffix: ''},
+        {
+            metric: 'runnerMinutesPerLandedPr',
+            value: metrics.runnerMinutesPerLandedPr,
+            limit: 200,
+            standingLimit: 150,
+            operator: '≤',
+            suffix: 'm',
+        },
         {metric: 'prOpenToMergeMedianMin', value: metrics.prOpenToMergeMedianMin, limit: 25, operator: '≤', suffix: 'm'},
         {metric: 'prOpenToMergeP90Min', value: metrics.prOpenToMergeP90Min, limit: 35, operator: '≤', suffix: 'm'},
         {metric: 'readyMatrixVerdictMedianMin', value: metrics.readyMatrixVerdictMedianMin, limit: 12, operator: '≤', suffix: 'm'},
@@ -1299,7 +1435,7 @@ export function evaluateLandingTargets(metrics) {
         {metric: 'queuedJobMinutesShare', value: metrics.queuedJobMinutesShare, limit: 0.05, operator: '<', suffix: '%'},
         {metric: 'mainReuseShare', value: metrics.mainReuseShare, limit: 0.75, operator: '≥', suffix: '%'},
     ];
-    const targets = measurements.map(({metric, value, operator, limit, suffix}) => {
+    const targets = measurements.map(({metric, value, operator, limit, standingLimit, suffix}) => {
         const meets =
             value === null
                 ? null
@@ -1315,7 +1451,10 @@ export function evaluateLandingTargets(metrics) {
             value,
             meets,
             actual: value === null ? 'n/a' : `${Number((value * scale).toFixed(2))}${suffix}`,
-            target: `${operator} ${limit * scale}${suffix}`,
+            target:
+                standingLimit === undefined
+                    ? `${operator} ${limit * scale}${suffix}`
+                    : `${operator} ${limit * scale}${suffix} (standing ${operator} ${standingLimit * scale}${suffix})`,
         };
     });
     return {
@@ -1399,10 +1538,70 @@ async function listAttemptJobs(runGh, runId, attempt) {
     }
 }
 
+const NON_LANDING_RUN_SAMPLE_CAP = 15;
+
+/** @param {IGhRunner} runGh @param {ILandingScope} scope @returns {Promise<INonLandingWorkflowSummary[]>} */
+export async function collectNonLandingWorkflows(runGh, scope) {
+    const range = `${new Date(scope.from).toISOString()}..${new Date(scope.to).toISOString()}`;
+    return Promise.all(
+        NON_LANDING_WORKFLOWS.map(async (workflow) => {
+            try {
+                const output = await runGh([
+                    'api',
+                    '-H',
+                    'Accept: application/vnd.github+json',
+                    `repos/{owner}/{repo}/actions/workflows/${encodeURIComponent(workflow)}/runs?per_page=100&created=${range}`,
+                    '--jq',
+                    '.workflow_runs[] | {id, run_attempt, status, conclusion, created_at, run_started_at, updated_at}',
+                ]);
+                const runs = output
+                    .split('\n')
+                    .filter(Boolean)
+                    .map((line) => JSON.parse(line));
+                const sampled = runs.slice(0, NON_LANDING_RUN_SAMPLE_CAP);
+                /** @type {Set<number>} */
+                const seenJobIds = new Set();
+                let runnerMinutes = 0;
+                await readLandingBatch(sampled, async (run) => {
+                    for (let attempt = 1; attempt <= (run.run_attempt ?? 1); attempt += 1) {
+                        const jobs = await listAttemptJobs(runGh, run.id, attempt);
+                        for (const job of jobs) {
+                            if (seenJobIds.has(job.id) || job.conclusion === 'skipped' || !job.started_at) {
+                                continue;
+                            }
+                            if (!job.conclusion && !job.completed_at) {
+                                continue;
+                            }
+                            const completedMs = job.completed_at ? Date.parse(job.completed_at) : Number.NaN;
+                            if (Number.isFinite(completedMs) && completedMs > scope.to) {
+                                continue;
+                            }
+                            seenJobIds.add(job.id);
+                            const minutes = elapsedMinutes(job.started_at, job.completed_at);
+                            if (minutes !== null) {
+                                runnerMinutes += minutes;
+                            }
+                        }
+                    }
+                });
+                return {
+                    workflow,
+                    runs: runs.length,
+                    sampledRuns: sampled.length,
+                    runnerMinutes,
+                    unavailable: false,
+                };
+            } catch {
+                return {workflow, runs: 0, sampledRuns: 0, runnerMinutes: 0, unavailable: true};
+            }
+        }),
+    );
+}
+
 /** @param {IGhRunner} runGh @param {ILandingScope} scope */
 export async function collectLanding(runGh, scope) {
     const range = `${new Date(scope.from).toISOString()}..${new Date(scope.to).toISOString()}`;
-    const [runLists, prs] = await Promise.all([
+    const [runLists, prs, nonLandingWorkflows] = await Promise.all([
         Promise.all(
             ['pull_request', 'push'].map(async (event) => {
                 const runs = /** @type {ILandingRun[]} */ (
@@ -1421,6 +1620,7 @@ export async function collectLanding(runGh, scope) {
             }),
         ),
         listLandingPrs(runGh, scope.from),
+        collectNonLandingWorkflows(runGh, scope),
     ]);
     const inspected = await readLandingBatch(runLists.flat(), async (run) => {
         const attempts = [];
@@ -1453,7 +1653,7 @@ export async function collectLanding(runGh, scope) {
         }
         return {...flip, evidence};
     });
-    return {scope, metrics, ...evaluateLandingTargets(metrics), flipFindings};
+    return {scope, metrics, ...evaluateLandingTargets(metrics), flipFindings, nonLandingWorkflows};
 }
 
 /** @typedef {Awaited<ReturnType<typeof collectLanding>>} ILandingReport */
@@ -1465,8 +1665,32 @@ function markdownCode(value) {
 }
 
 /** @param {ILandingReport} report */
-export function formatLandingReport({scope, metrics, targets, breaches, allGreen, flipFindings}) {
-    const {samples} = metrics;
+export function formatLandingReport({scope, metrics, targets, breaches, allGreen, flipFindings, nonLandingWorkflows = []}) {
+    const {samples, triggerCauses, inferredPrRunPatterns} = metrics;
+    const triggerSummary =
+        Object.entries(triggerCauses)
+            .filter(([, count]) => count > 0)
+            .map(([cause, count]) => `${cause} ${count}`)
+            .join(', ') || 'none';
+    const inferredParts = inferredPrRunPatterns
+        ? Object.entries(inferredPrRunPatterns)
+              .filter(([, count]) => count > 0)
+              .map(([pattern, count]) => `${pattern} ${count}`)
+        : [];
+    const inferredLine = inferredParts.length > 0 ? [`Inferred PR SHA patterns (action unavailable): ${inferredParts.join(', ')}.`] : [];
+    const nonLandingLine = nonLandingWorkflows.length
+        ? [
+              `Non-landing workflows (outside PR denominator): ${nonLandingWorkflows
+                  .map(({workflow, runs, sampledRuns, runnerMinutes, unavailable}) => {
+                      if (unavailable) {
+                          return `${workflow} unavailable`;
+                      }
+                      const sampleLabel = sampledRuns !== undefined && sampledRuns < runs ? `${sampledRuns}/${runs} runs` : `${runs} runs`;
+                      return `${workflow} ${runnerMinutes.toFixed(1)}m (${sampleLabel})`;
+                  })
+                  .join(', ')}.`,
+          ]
+        : [];
     return [
         `## CI landing telemetry for ${scope.workflow}`,
         '',
@@ -1475,6 +1699,10 @@ export function formatLandingReport({scope, metrics, targets, breaches, allGreen
         `${samples.runs} workflow runs, ${samples.attempts} attempts, ${samples.mergedPrs} PRs merged into ${scope.branch}.`,
         `${samples.readyAttempts} ready attempts in the window, ${samples.readyVerdicts} successful final-head verdicts, ${samples.reusedMainMergeRuns}/${samples.greenMainMergeRuns} green merge runs reused PR proof.`,
         `${samples.queuedJobMinutes.toFixed(1)} of ${samples.totalJobMinutes.toFixed(1)} measured job-minutes were queued.`,
+        `Runner-minutes: ${samples.totalRunnerMinutes.toFixed(1)}m total (pr ${samples.prRunnerMinutes.toFixed(1)}m, main ${samples.mainRunnerMinutes.toFixed(1)}m, failed/cancelled ${samples.failedOrCancelledRunnerMinutes.toFixed(1)}m, unmatched ${samples.unmatchedRunnerMinutes.toFixed(1)}m, missing timestamps ${samples.missingTimestampJobCount} jobs).`,
+        `Trigger causes: ${triggerSummary}.`,
+        ...inferredLine,
+        ...nonLandingLine,
         '',
         '| Metric | Observed | Target | Result |',
         '| --- | ---: | ---: | --- |',
@@ -1487,7 +1715,7 @@ export function formatLandingReport({scope, metrics, targets, breaches, allGreen
         '',
         ...(breaches.length
             ? breaches.map(({metric, actual, target}) => `- ${metric} was ${actual} (target ${target}).`)
-            : [allGreen ? 'All standing targets met.' : 'No measured target breached. Some targets have no sample.']),
+            : [allGreen ? 'All evaluated limits met.' : 'No measured target breached. Some targets have no sample.']),
         ...flipFindings.flatMap(({jobName, sha, attempts, evidence}) => [
             `- ${markdownCode(jobName)} flipped on ${markdownCode(sha)}. ${attempts.map(({attempt, conclusion, url}) => `[${conclusion} on attempt ${attempt}](${url})`).join(', ')}.`,
             ...evidence.flatMap(({tests, failedSteps, logAvailable}) =>

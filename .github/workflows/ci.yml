@@ -1,8 +1,8 @@
 name: CI
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'land' && format('ci-noop-label-{0}', github.run_id) || format('ci-{0}-{1}-{2}', github.workflow, github.event_name, (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.ref || github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && !(github.event.action == 'labeled' && github.event.label.name != 'land') }}
 
 on:
   pull_request:
@@ -17,13 +17,14 @@ on:
       - main
       - '*/integration'
       - 't3code/*integration*'
-    # Every push to main gets its own exact-SHA run that runs to completion.
-    # The release cutter trusts only push runs, so a path filter would leave
-    # commits it cannot release from, and cancelling the previous run on a
-    # newer push left main without any finished verdict when several
-    # writers pushed minutes apart. The changed-area classifier diffs from
-    # the last push whose run finished, so a run that starts while the
-    # previous one is unfinished or was cancelled by hand covers both.
+    # Main push runs coalesce with cancel-in-progress: false so the active
+    # run finishes to a verdict and at most one latest pending push queues,
+    # dropping superseded intermediate pushes instead of fanning out in
+    # parallel. Integration branch pushes keep per-run concurrency and their
+    # original before-SHA range. The release cutter trusts only push runs, so a
+    # path filter would leave commits it cannot release from. The changed-area
+    # classifier diffs from the last push whose run finished, so the queued run
+    # covers any coalesced commits in between.
   workflow_dispatch:
 
 # The one required CI verdict: gates_ok. A release is cut from a commit whose
@@ -51,8 +52,8 @@ env:
 
 jobs:
   publication_policy:
-    name: Publication Policy
-    if: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
+    name: ${{ github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'land' && 'publication_policy_noop_label' || 'Publication Policy' }}
+    if: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') && !(github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'land') }}
     runs-on: ubuntu-26.04
     timeout-minutes: 5
 
@@ -69,19 +70,30 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PUSH_REF: ${{ github.ref }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
           PUSH_HEAD_SHA: ${{ github.sha }}
-        # This widens to the pushed head's complete history when the before SHA is
-        # absent or unreachable, so a force-push cannot bypass publication checks.
+          GH_TOKEN: ${{ github.token }}
+        # On main pushes, resolve the nearest ancestor with a completed green
+        # push run so coalesced intermediate commits are never skipped; when
+        # none is reachable, passing an empty base widens to full history (fail
+        # closed). Non-main integration pushes preserve GitHub's before SHA.
         run: |
           if [ "$EVENT_NAME" = "pull_request" ]; then
             node scripts/check-publication-policy.mjs --pushed-range "$PR_BASE_SHA" "$PR_HEAD_SHA"
+          elif [ "$PUSH_REF" = "refs/heads/main" ]; then
+            policy_before="$(bash scripts/ci/push-diff-base.sh --ancestor-only "$PUSH_BEFORE_SHA" "$PUSH_HEAD_SHA" ci.yml)"
+            if [ "$policy_before" = "unavailable-push-base" ]; then
+              policy_before=""
+            fi
+            node scripts/check-publication-policy.mjs --pushed-range "$policy_before" "$PUSH_HEAD_SHA"
           else
             node scripts/check-publication-policy.mjs --pushed-range "$PUSH_BEFORE_SHA" "$PUSH_HEAD_SHA"
           fi
 
   changed_areas:
     name: ${{ github.event_name == 'pull_request' && format('Changed Area Detection (base:{0})', github.base_ref) || 'Changed Area Detection' }}
+    if: ${{ !(github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'land') }}
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     outputs:
@@ -1016,10 +1028,11 @@ jobs:
           artifact-name: electron-${{ matrix.lane }}${{ matrix.shard && format('-shard-{0}', matrix.shard) || '' }}-${{ github.run_attempt }}
 
   gates_ok:
-    name: ${{ github.event_name == 'pull_request' && (github.event.pull_request.draft || !contains(github.event.pull_request.labels.*.name, 'land')) && 'draft_gates' || 'gates_ok' }}
+    name: ${{ github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'land' && 'gates_noop_label' || (github.event_name == 'pull_request' && (github.event.pull_request.draft || !contains(github.event.pull_request.labels.*.name, 'land')) && 'draft_gates' || 'gates_ok') }}
     # A superseded fast-gate run has no verdict when its classifier was cancelled.
+    # Non-land label events skip cleanly without touching required status checks.
     # Full required gates still run and reject every non-success classifier.
-    if: ${{ always() && !(github.event_name == 'pull_request' && (github.event.pull_request.draft || !contains(github.event.pull_request.labels.*.name, 'land')) && needs.changed_areas.result == 'cancelled') }}
+    if: ${{ always() && !(github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'land') && !(github.event_name == 'pull_request' && (github.event.pull_request.draft || !contains(github.event.pull_request.labels.*.name, 'land')) && needs.changed_areas.result == 'cancelled') }}
     needs:
       - publication_policy
       - changed_areas
