@@ -14,6 +14,12 @@ import {createEvbLayerTextReader} from '@app/platform/browser-api/browserOcrText
 import {range} from 'es-toolkit/math';
 
 export const BACKGROUND_SEARCH_PDF_MAX_PAGES_PER_TASK = 32;
+/**
+ * Bounds idle range-chunk retention on large range-backed scans (e.g. externally
+ * OCRed books) without discarding PDF.js's font cache after every page on small
+ * and medium vector PDFs.
+ */
+export const BACKGROUND_SEARCH_PDF_RANGE_CLEANUP_BYTES = 16 * 1024 * 1024;
 
 function measureUtf8Bytes(value: string): number {
     let bytes = 0;
@@ -159,15 +165,26 @@ function createBrowserPageCropStatusReader(path: string, pageCount: number) {
 
 export async function loadBrowserSearchDocument(pdfPath: string, loadOptions: ILoadBrowserSearchDocumentOptions = {}) {
     const assertSourceRevisionCurrent = await pinBrowserSearchSourceRevision(pdfPath);
-    const openBackgroundDocument = async (signal?: AbortSignal): Promise<{pdfDocument: IPdfDocument; rangeFailureSignal: AbortSignal}> => {
+    interface IActiveBackgroundSearchDocument {
+        pdfDocument: IPdfDocument;
+        rangeFailureSignal: AbortSignal;
+        getRangeBytesSinceCleanup: () => number;
+        resetRangeBytesSinceCleanup: () => void;
+    }
+
+    const openBackgroundDocument = async (signal?: AbortSignal): Promise<IActiveBackgroundSearchDocument> => {
         await assertSourceRevisionCurrent();
         const rangeFailure = new AbortController();
+        let rangeBytesSinceCleanup = 0;
         const opened = await loadBrowserPdfjsDocument(pdfPath, {
             ...(signal === undefined ? {} : {signal}),
             onRangeReadFailure: (error) => {
                 if (!rangeFailure.signal.aborted) {
                     rangeFailure.abort(error);
                 }
+            },
+            onRangeBytesLoaded: (byteLength) => {
+                rangeBytesSinceCleanup += byteLength;
             },
         });
         try {
@@ -183,12 +200,14 @@ export async function loadBrowserSearchDocument(pdfPath: string, loadOptions: IL
         return {
             pdfDocument: opened,
             rangeFailureSignal: rangeFailure.signal,
+            getRangeBytesSinceCleanup: () => rangeBytesSinceCleanup,
+            resetRangeBytesSinceCleanup: () => {
+                rangeBytesSinceCleanup = 0;
+            },
         };
     };
 
-    let activeDocument: {pdfDocument: IPdfDocument; rangeFailureSignal: AbortSignal} | null = await openBackgroundDocument(
-        loadOptions.signal,
-    );
+    let activeDocument: IActiveBackgroundSearchDocument | null = await openBackgroundDocument(loadOptions.signal);
     const pageCount = activeDocument.pdfDocument.numPages;
     let requestedPagesInTask = 0;
     let destroyed = false;
@@ -207,7 +226,7 @@ export async function loadBrowserSearchDocument(pdfPath: string, loadOptions: IL
         }
     };
 
-    const ensureActiveDocument = async (signal?: AbortSignal): Promise<{pdfDocument: IPdfDocument; rangeFailureSignal: AbortSignal}> => {
+    const ensureActiveDocument = async (signal?: AbortSignal): Promise<IActiveBackgroundSearchDocument> => {
         if (destroyed) {
             throw new Error('Browser search document has already been destroyed');
         }
@@ -264,7 +283,8 @@ export async function loadBrowserSearchDocument(pdfPath: string, loadOptions: IL
                 };
             }
         }
-        const {pdfDocument, rangeFailureSignal} = await ensureActiveDocument(options.signal);
+        const active = await ensureActiveDocument(options.signal);
+        const {pdfDocument, rangeFailureSignal} = active;
         if (rangeFailureSignal.aborted) {
             throw rangeFailureSignal.reason;
         }
@@ -313,7 +333,13 @@ export async function loadBrowserSearchDocument(pdfPath: string, loadOptions: IL
                     // Best-effort page cleanup on early cancellation.
                 }
             }
-            if (!rangeFailureSignal.aborted && !options.signal?.aborted && (await options.shouldContinue?.()) !== false) {
+            if (
+                active.getRangeBytesSinceCleanup() >= BACKGROUND_SEARCH_PDF_RANGE_CLEANUP_BYTES &&
+                !rangeFailureSignal.aborted &&
+                !options.signal?.aborted &&
+                (await options.shouldContinue?.()) !== false
+            ) {
+                active.resetRangeBytesSinceCleanup();
                 await cleanupBackgroundPdfDocument(pdfDocument);
             }
         }
