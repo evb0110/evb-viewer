@@ -9,6 +9,7 @@ import {
     PDF_OPTIMIZE_SCALE_BOUNDS,
     recommendPdfOptimizePreset,
     resolveEffectiveRenderDpi,
+    resolvePdfOptimizePercent,
     resolvePdfOptimizeSettings,
 } from '@pdf-core/pdfOptimization';
 
@@ -209,7 +210,7 @@ describe('resolveEffectiveRenderDpi', () => {
 function inspection(overrides: {
     pageCount?: number;
     bytesBreakdown?: Partial<IPdfOptimizeInspection['bytesBreakdown']>;
-    imageCount?: number;
+    imageSummary?: Partial<IPdfOptimizeInspection['imageSummary']>;
     pageSummary?: Partial<IPdfOptimizeInspection['pageSummary']>;
 }): IPdfOptimizeInspection {
     const pageCount = overrides.pageCount ?? 10;
@@ -229,13 +230,14 @@ function inspection(overrides: {
             ...overrides.bytesBreakdown,
         },
         imageSummary: {
-            imageCount: overrides.imageCount ?? 10,
+            imageCount: 10,
             jpegCount: 0,
             flateOrRawCount: 0,
             monochromeCount: 0,
             minDpi: null,
             maxDpi: null,
             medianDpi: null,
+            ...overrides.imageSummary,
         },
         pageSummary: {
             scannedEligiblePages: 0,
@@ -249,7 +251,7 @@ function inspection(overrides: {
 describe('recommendPdfOptimizePreset', () => {
     it('suggests lossless for empty documents and documents without images', () => {
         expect(recommendPdfOptimizePreset(inspection({pageCount: 0}))).toBe('lossless');
-        expect(recommendPdfOptimizePreset(inspection({imageCount: 0, bytesBreakdown: {fonts: 500}}))).toBe('lossless');
+        expect(recommendPdfOptimizePreset(inspection({imageSummary: {imageCount: 0}, bytesBreakdown: {fonts: 500}}))).toBe('lossless');
         expect(recommendPdfOptimizePreset(inspection({bytesBreakdown: {fonts: 500}}))).toBe('lossless');
     });
 
@@ -268,6 +270,47 @@ describe('recommendPdfOptimizePreset', () => {
                 }),
             ),
         ).toBe('lossless');
+    });
+
+    it.each([
+        ['lossless', 399, 601],
+        ['highQuality', 400, 600],
+    ])('suggests %s with %i image bytes out of 1,000 near the 40% cutoff', (expected, jpegImages, fonts) => {
+        expect(
+            recommendPdfOptimizePreset(
+                inspection({
+                    bytesBreakdown: {jpegImages, fonts},
+                    pageSummary: {mixedPages: 10, vectorOrTextOnlyPages: 0},
+                }),
+            ),
+        ).toBe(expected);
+    });
+
+    it.each([
+        ['highQuality', 499, 501],
+        ['lossless', 500, 500],
+    ])('suggests %s with %i monochrome bytes out of 1,000 image bytes near the 50% cutoff', (expected, monochromeImages, jpegImages) => {
+        expect(
+            recommendPdfOptimizePreset(
+                inspection({
+                    bytesBreakdown: {monochromeImages, jpegImages},
+                    pageSummary: {mixedPages: 10, vectorOrTextOnlyPages: 0},
+                }),
+            ),
+        ).toBe(expected);
+    });
+
+    it('counts a Flate-only image toward the image share of document stream bytes', () => {
+        expect(
+            recommendPdfOptimizePreset(
+                inspection({
+                    pageCount: 1,
+                    bytesBreakdown: {flateOrRawImages: 600, fonts: 400},
+                    imageSummary: {imageCount: 1, flateOrRawCount: 1},
+                    pageSummary: {mixedPages: 1, vectorOrTextOnlyPages: 0},
+                }),
+            ),
+        ).toBe('highQuality');
     });
 
     it('suggests balancedScanned for mostly scanned documents', () => {
@@ -303,5 +346,14 @@ describe('recommendPdfOptimizePreset', () => {
                 ),
             );
         }
+    });
+});
+
+describe('resolvePdfOptimizePercent', () => {
+    it.each([
+        ['rendering', {total: 4, rendered: 1, assembled: 0}, 15],
+        ['assembling', {total: 4, rendered: 4, assembled: 2}, 70],
+    ] as const)('reports whole-job progress during %s in a four-page optimization', (phase, pages, expected) => {
+        expect(resolvePdfOptimizePercent(phase, pages)).toBe(expected);
     });
 });
