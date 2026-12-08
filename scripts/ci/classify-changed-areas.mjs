@@ -145,6 +145,11 @@ const BROWSER_IMPORTED_ELECTRON_FILES = new Set([
     'electron/utils/workerTask.ts',
 ]);
 
+// Fuzz crates declare their own [workspace] outside native/Cargo.toml and run only in nightly.
+const NATIVE_FUZZ_PATTERNS = Object.freeze(['native/*/fuzz/**']);
+
+const OCR_QUALITY_CORPUS_FIXTURE = 'scripts/fixtures/ocr-quality-corpus.json';
+
 const RUST_WORKSPACE_PATTERNS = Object.freeze(['**/Cargo.*', '**/rust-toolchain*', '**/nextest.toml', '**/.cargo/**']);
 
 const NATIVE_PATTERNS = Object.freeze([
@@ -192,6 +197,12 @@ const SCOPED_SCRIPT_UNIT_ONLY_PATTERNS = Object.freeze([
     '.github/workflows/process-safety-platform.yml',
     'scripts/release/**',
     'scripts/ci/ci-health.mjs',
+    'scripts/ci/eval-history.mjs',
+    'scripts/test-ocr-quality-corpus.mjs',
+    'scripts/ocrLanguageQualityFixtures.mjs',
+    'scripts/ocrQualityMetrics.mjs',
+    OCR_QUALITY_CORPUS_FIXTURE,
+    'scripts/mutation/**',
     'scripts/deployVercelPrivate.*',
     'scripts/deployYandex.ts',
     'scripts/worktrees-prune.mjs',
@@ -653,12 +664,13 @@ function readCargoWorkspace() {
 
 /** @param {string[]} files @param {() => ICargoWorkspacePackage[]} loadWorkspace @returns {IRustTestSelection} */
 function selectRustTests(files, loadWorkspace) {
-    if (files.some((file) => matchesAny(file, [...RUST_WORKSPACE_PATTERNS, ...RUST_EXTERNAL_INPUT_PATTERNS]))) {
+    const rustRelevantFiles = files.filter((file) => !matchesAny(file, NATIVE_FUZZ_PATTERNS) && file !== OCR_QUALITY_CORPUS_FIXTURE);
+    if (rustRelevantFiles.some((file) => matchesAny(file, [...RUST_WORKSPACE_PATTERNS, ...RUST_EXTERNAL_INPUT_PATTERNS]))) {
         return fullRustTests;
     }
 
     // A non-source change may affect another crate through an embedded fixture.
-    const nativeFiles = files.filter((file) => file.startsWith('native/') && !isDocsPath(file));
+    const nativeFiles = rustRelevantFiles.filter((file) => file.startsWith('native/') && !isDocsPath(file));
     if (nativeFiles.length === 0 || nativeFiles.some((file) => !file.endsWith('.rs'))) {
         return fullRustTests;
     }
@@ -858,6 +870,12 @@ export function classifyChangedFiles(files, options = {}) {
         // Checked before the generic `packages/**` product pattern so an
         // extension-only edit runs lint and unit tests alone.
         if (matchesAny(file, CHROME_EXTENSION_PATTERNS)) {
+            continue;
+        }
+
+        // Checked before NATIVE_PATTERNS and RUST_WORKSPACE_PATTERNS (`**/Cargo.*`)
+        // so standalone nightly fuzz crates stay on the baseline.
+        if (matchesAny(file, NATIVE_FUZZ_PATTERNS)) {
             continue;
         }
 
@@ -1072,6 +1090,9 @@ export function selectLocalPrelandChecks(files, options = {}) {
     for (const file of normalizedFiles) {
         if (file === ELECTRON_BUNDLE_STATIC_INTEGRITY_TEST) {
             needsElectronBundleStaticIntegrity = true;
+            continue;
+        }
+        if (matchesAny(file, NATIVE_FUZZ_PATTERNS)) {
             continue;
         }
         if (

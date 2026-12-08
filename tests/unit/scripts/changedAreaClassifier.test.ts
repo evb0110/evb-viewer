@@ -760,6 +760,74 @@ describe('changed-area classifier', () => {
         }
     });
 
+    it('routes standalone fuzz crates, OCR corpus scripts, eval-history, and mutation configs to the baseline only', () => {
+        for (const file of [
+            'native/pdf-page-ops/fuzz/Cargo.toml',
+            'native/pdf-page-ops/fuzz/fuzz_targets/xref_table.rs',
+            'native/jbig2-codec/fuzz/corpus/decode/seed1',
+            'native/pdf-search/fuzz/Cargo.toml',
+        ]) {
+            const selection = classifyChangedFiles([file], RUST_PR);
+            expect(selection.selected, file).toEqual(BASE_JOBS);
+            expect(selection.selected, file).not.toContain('rust');
+            expect(selection.lanes, file).toEqual([]);
+            expect(selection.browser_specs, file).toEqual([]);
+            expect(selection.fallback_reasons, file).toEqual([]);
+            expect(selectLocalPrelandChecks([file]), file).toMatchObject({
+                unit_projects: [],
+                needs_wasm: false,
+                needs_rust: false,
+                electron_lanes: [],
+                browser_specs: [],
+                fallback_reasons: [],
+            });
+        }
+
+        const mixedLeafAndFuzz = classifyChangedFiles(['native/pdf-search/src/lib.rs', 'native/pdf-search/fuzz/Cargo.toml'], RUST_PR);
+        expect(mixedLeafAndFuzz).toMatchObject({
+            rust_crates: ['evb-pdf-search'],
+            rust_catastrophe: false,
+        });
+
+        for (const file of [
+            'scripts/test-ocr-quality-corpus.mjs',
+            'scripts/ocrLanguageQualityFixtures.mjs',
+            'scripts/ocrQualityMetrics.mjs',
+            'scripts/fixtures/ocr-quality-corpus.json',
+            'scripts/ci/eval-history.mjs',
+            'scripts/mutation/run.mjs',
+            'scripts/mutation/mutants.toml',
+            'scripts/mutation/stryker.config.mjs',
+        ]) {
+            const selection = classifyChangedFiles([file], {event: 'pull_request'});
+            expect(selection.selected, file).toEqual(BASE_JOBS);
+            expect(selection.lanes, file).toEqual([]);
+            expect(selection.browser_specs, file).toEqual([]);
+            expect(selection.fallback_reasons, file).toEqual([]);
+            expect(selectLocalPrelandChecks([file]), file).toMatchObject({
+                unit_projects: ['unit-scripts'],
+                needs_wasm: false,
+                needs_rust: false,
+                electron_lanes: [],
+                browser_specs: [],
+                fallback_reasons: [],
+            });
+        }
+
+        // Only the exact OCR corpus JSON file is narrowed; other scripts/fixtures/** files stay broad.
+        expect(classifyChangedFiles(['scripts/fixtures/scan-cleanup/fixture.pdf'], {event: 'pull_request'}).selected).toEqual(ALL_JOBS);
+    });
+
+    it.each([
+        'app/modules/pdf-viewer/runtime/composables/pdf/usePdfCanvasRenderer.ts',
+        'app/modules/pdf-viewer/runtime/rendering/usePdfPageRenderer.ts',
+        'app/modules/pdf-viewer/runtime/rendering/usePdfAnnotationLayerRenderer.ts',
+    ])('pins both e2e-documents and e2e-annotations for shared renderer %s', (file) => {
+        const selection = classifyChangedFiles([file], {event: 'pull_request'});
+        expect(selection.lanes).toEqual(expect.arrayContaining(['e2e-documents', 'e2e-annotations']));
+        expect(selectLocalPrelandChecks([file]).electron_lanes).toEqual(expect.arrayContaining(['e2e-documents', 'e2e-annotations']));
+    });
+
     describe('workflow aggregate gate', () => {
         interface IWorkflowNeeds {
             [job: string]: {result: string; outputs?: Record<string, string | undefined>};
