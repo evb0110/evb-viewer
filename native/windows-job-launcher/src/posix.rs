@@ -1129,9 +1129,305 @@ pub fn run_start_time_host() -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use std::io::{BufReader, Read};
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::{net::UnixStream, process::ExitStatusExt};
+    use std::process::{Child, ExitStatus};
+
+    const FIXTURE_TIMEOUT: Duration = Duration::from_secs(2);
+    const FIXTURE_TEST: &str = "posix::tests::subprocess_fixture";
+    const MEMORY_LIMIT: u64 = 16 * 1024 * 1024;
+
+    struct Job {
+        supervisor: Child,
+        events: BufReader<UnixStream>,
+        commands: UnixStream,
+        fixture: BufReader<UnixStream>,
+        pgid: Option<libc::pid_t>,
+    }
+
+    impl Job {
+        fn spawn(script: &str, memory_limit: Option<u64>) -> Self {
+            let (events, event_writer) = UnixStream::pair().unwrap();
+            let (commands, command_reader) = UnixStream::pair().unwrap();
+            let (fixture, fixture_child) = UnixStream::pair().unwrap();
+            for channel in [&events, &fixture] {
+                channel.set_read_timeout(Some(FIXTURE_TIMEOUT)).unwrap();
+            }
+
+            // Keep the source fds above the destination fds so the two dup2s
+            // cannot overwrite each other's source in the child.
+            let duplicate = |socket: UnixStream| {
+                let fd = unsafe { libc::fcntl(socket.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 5) };
+                assert!(fd >= 0, "{}", io::Error::last_os_error());
+                unsafe { OwnedFd::from_raw_fd(fd) }
+            };
+            let (event_writer, command_reader) =
+                (duplicate(event_writer), duplicate(command_reader));
+            let (event_fd, command_fd) = (event_writer.as_raw_fd(), command_reader.as_raw_fd());
+            let mut command = Command::new(std::env::current_exe().unwrap());
+            command
+                .args(["--ignored", "--exact", FIXTURE_TEST])
+                .env("EVB_TEST_POSIX_MODE", "supervisor")
+                .env("EVB_TEST_POSIX_SCRIPT", script)
+                .env(
+                    "EVB_TEST_POSIX_LIMIT",
+                    memory_limit.unwrap_or(0).to_string(),
+                )
+                .stdin(OwnedFd::from(fixture_child))
+                .stdout(Stdio::null());
+            unsafe {
+                command.pre_exec(move || {
+                    // libtest starts a worker thread. Block the supervisor's
+                    // signals before exec so every thread inherits the mask
+                    // and signalfd receives them.
+                    #[cfg(target_os = "linux")]
+                    {
+                        let mut mask: libc::sigset_t = std::mem::zeroed();
+                        libc::sigemptyset(&mut mask);
+                        libc::sigaddset(&mut mask, libc::SIGCHLD);
+                        libc::sigaddset(&mut mask, libc::SIGTERM);
+                        if libc::sigprocmask(libc::SIG_BLOCK, &mask, std::ptr::null_mut()) != 0 {
+                            return Err(io::Error::last_os_error());
+                        }
+                    }
+                    if libc::dup2(event_fd, 3) == -1 || libc::dup2(command_fd, 4) == -1 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+            let mut job = Self {
+                supervisor: command.spawn().unwrap(),
+                events: BufReader::new(events),
+                commands,
+                fixture: BufReader::new(fixture),
+                pgid: None,
+            };
+            job.pgid = Some(read_pid(&mut job.events, "pid="));
+            job
+        }
+
+        fn finish(&mut self) -> ExitStatus {
+            assert_eq!(read_line(&mut self.events), "empty\n");
+            let pgid = self.pgid.unwrap();
+            assert_eq!(
+                unsafe { libc::kill(-pgid, 0) },
+                -1,
+                "group {pgid} still exists"
+            );
+            assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
+            let mut trailing = String::new();
+            assert_eq!(
+                self.events.read_line(&mut trailing).unwrap(),
+                0,
+                "{trailing:?}"
+            );
+            let mut exit = None;
+            wait_until("supervisor to exit", || {
+                exit = self.supervisor.try_wait().unwrap();
+                exit.is_some()
+            });
+            self.pgid = None;
+            exit.unwrap()
+        }
+    }
+
+    impl Drop for Job {
+        fn drop(&mut self) {
+            if let Some(pgid) = self.pgid {
+                unsafe { libc::kill(-pgid, libc::SIGKILL) };
+            }
+            let _ = self.fixture.get_ref().shutdown(std::net::Shutdown::Both);
+            let _ = self.commands.shutdown(std::net::Shutdown::Both);
+            // Give the supervisor a chance to reap its fixture children before
+            // killing it on a failed assertion.
+            let deadline = Instant::now() + Duration::from_millis(100);
+            while Instant::now() < deadline {
+                if matches!(self.supervisor.try_wait(), Ok(Some(_))) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let _ = self.supervisor.kill();
+            let _ = self.supervisor.wait();
+        }
+    }
+
+    fn read_line(reader: &mut impl BufRead) -> String {
+        let mut line = String::new();
+        assert_ne!(
+            reader.read_line(&mut line).expect("read fixture line"),
+            0,
+            "unexpected EOF"
+        );
+        line
+    }
+
+    fn read_pid(reader: &mut impl BufRead, prefix: &str) -> libc::pid_t {
+        let line = read_line(reader);
+        let pid: libc::pid_t = line
+            .strip_prefix(prefix)
+            .and_then(|value| value.strip_suffix('\n'))
+            .unwrap_or_else(|| panic!("expected {prefix}<pid>, got {line:?}"))
+            .parse()
+            .unwrap();
+        assert!(pid > 1, "invalid fixture PID {pid}");
+        pid
+    }
+
+    fn wait_until(description: &str, mut ready: impl FnMut() -> bool) {
+        let deadline = Instant::now() + FIXTURE_TIMEOUT;
+        while !ready() {
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for {description}"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn assert_process_gone(pid: libc::pid_t) {
+        assert_eq!(
+            unsafe { libc::kill(pid, 0) },
+            -1,
+            "process {pid} still exists"
+        );
+        assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
+    }
+
+    #[test]
+    #[ignore = "subprocess entry point for isolated launcher and memory fixtures"]
+    fn subprocess_fixture() {
+        match std::env::var("EVB_TEST_POSIX_MODE").as_deref() {
+            Ok("supervisor") => {
+                let limit = std::env::var("EVB_TEST_POSIX_LIMIT")
+                    .unwrap()
+                    .parse::<u64>()
+                    .unwrap();
+                let args = [
+                    OsString::from("/bin/sh"),
+                    OsString::from("-c"),
+                    std::env::var_os("EVB_TEST_POSIX_SCRIPT").unwrap(),
+                    OsString::from("fixture"),
+                    std::env::current_exe().unwrap().into_os_string(),
+                    OsString::from(FIXTURE_TEST),
+                ];
+                let code = run_job_mode(3, 4, (limit != 0).then_some(limit), &args).unwrap();
+                std::process::exit(code);
+            }
+            Ok("allocate") => {
+                let mut input = io::stdin().lock();
+                input.read_exact(&mut [0]).unwrap();
+                let mut bytes = vec![0u8; 32 * 1024 * 1024];
+                // The test owns the allocation and keeps its pages dirty while
+                // the supervisor samples the group's memory.
+                for page in bytes.chunks_mut(4096) {
+                    unsafe { page.as_mut_ptr().write_volatile(1) };
+                }
+                let _ = input.read(&mut [0]);
+                std::hint::black_box(bytes);
+            }
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn preserves_root_exit_code_and_forwards_signal_death() {
+        let mut normal = Job::spawn("IFS= read -r _; exit 7", None);
+        normal.fixture.get_mut().write_all(b"go\n").unwrap();
+        let status = normal.finish();
+        assert_eq!(status.code(), Some(7));
+        assert_eq!(status.signal(), None);
+
+        let mut signaled = Job::spawn(r#"IFS= read -r _; kill -TERM "$$""#, None);
+        signaled.fixture.get_mut().write_all(b"go\n").unwrap();
+        let status = signaled.finish();
+        assert_eq!(status.signal(), Some(libc::SIGTERM));
+        assert_eq!(status.code(), None);
+    }
+
+    #[test]
+    fn control_allows_term_handler_then_kills_remaining_group() {
+        let mut job = Job::spawn(
+            r#"
+                trap 'printf "handled TERM\n" >&0; exit 7' TERM
+                exec 9<&0
+                /bin/sh -c 'trap "" TERM; printf "leaf=%s\n" "$$" >&0; IFS= read -r _' 0<&9 9<&- &
+                wait
+            "#,
+            None,
+        );
+        let root = job.pgid.unwrap();
+        let leaf = read_pid(&mut job.fixture, "leaf=");
+        job.commands.write_all(b"terminate 60\n").unwrap();
+        assert_eq!(read_line(&mut job.fixture), "handled TERM\n");
+        assert_eq!(job.finish().code(), Some(1));
+        assert_process_gone(root);
+        assert_process_gone(leaf);
+    }
+
+    #[test]
+    fn descendant_memory_trips_cap_and_supervisor_proves_group_empty() {
+        let mut job = Job::spawn(
+            r#"
+                exec 9<&0
+                EVB_TEST_POSIX_MODE=allocate "$1" --ignored --exact "$2" 0<&9 9<&- &
+                printf "leaf=%s\n" "$!" >&0
+                wait
+            "#,
+            Some(MEMORY_LIMIT),
+        );
+        let root = job.pgid.unwrap();
+        let leaf = read_pid(&mut job.fixture, "leaf=");
+        job.fixture.get_mut().write_all(b"g").unwrap();
+        let event = read_line(&mut job.events);
+        let bytes: u64 = event
+            .strip_prefix("memory_limit=")
+            .and_then(|value| value.strip_suffix('\n'))
+            .unwrap_or_else(|| panic!("expected memory_limit=<bytes>, got {event:?}"))
+            .parse()
+            .unwrap();
+        assert!(bytes > MEMORY_LIMIT, "observed {bytes} bytes");
+        assert_eq!(job.finish().code(), Some(1));
+        assert_process_gone(root);
+        assert_process_gone(leaf);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn reaps_adopted_grandchild_before_root_exits_with_its_own_status() {
+        let mut job = Job::spawn(
+            r#"
+                (/bin/sh -c 'kill -STOP "$$"; exit 23' </dev/null &
+                 printf "leaf=%s\n" "$!" >&0)
+                IFS= read -r _
+                exit 7
+            "#,
+            None,
+        );
+        let leaf = read_pid(&mut job.fixture, "leaf=");
+        let status_path = format!("/proc/{leaf}/status");
+        let adoptive_parent = job.supervisor.id();
+        wait_until("the stopped leaf to be adopted by the supervisor", || {
+            let status = std::fs::read_to_string(&status_path).unwrap();
+            let ppid = status.lines().find_map(|line| line.strip_prefix("PPid:"));
+            let state = status.lines().find_map(|line| line.strip_prefix("State:"));
+            ppid.and_then(|value| value.trim().parse().ok()) == Some(adoptive_parent)
+                && state.is_some_and(|value| value.trim_start().starts_with('T'))
+        });
+        assert_eq!(unsafe { libc::kill(leaf, libc::SIGCONT) }, 0);
+        wait_until(
+            "the supervisor to reap the adopted leaf",
+            || matches!(std::fs::metadata(&status_path), Err(error) if error.kind() == io::ErrorKind::NotFound),
+        );
+        assert_eq!(unsafe { libc::kill(job.pgid.unwrap(), 0) }, 0);
+        job.fixture.get_mut().write_all(b"go\n").unwrap();
+        assert_eq!(job.finish().code(), Some(7));
+    }
 
     #[test]
     fn reads_current_process_start_time_and_identity() {
@@ -1180,6 +1476,19 @@ mod tests {
 
         assert_eq!(
             platform::parse_status_memory_bytes(b"RssAnon:\tinvalid\n"),
+            0
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn distinguishes_missing_rss_anon_from_zero_without_trailing_newline() {
+        assert_eq!(
+            platform::parse_status_memory_bytes(b"VmRSS: 64 kB\nRssAnon: \t"),
+            65_536
+        );
+        assert_eq!(
+            platform::parse_status_memory_bytes(b"VmRSS: 64 kB\nRssAnon: 0"),
             0
         );
     }
