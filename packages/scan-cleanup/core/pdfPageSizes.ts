@@ -219,7 +219,14 @@ function parsePdfPageSizeSidecarChunk(
  * stop reading the sidecar without waiting for the whole document.
  */
 export async function* readPdfPageSizeSidecarChunks(sidecarPath: string, signal?: AbortSignal): AsyncGenerator<IPdfPageSizeChunk> {
+    if (signal?.aborted) {
+        throw signal.reason instanceof Error ? signal.reason : new Error('Page-size read aborted');
+    }
     const stream = createReadStream(sidecarPath, {highWaterMark: PDF_PAGE_SIZE_SIDECAR_READ_WINDOW_BYTES});
+    const onAbort = () => {
+        stream.destroy(signal?.reason instanceof Error ? signal.reason : new Error('Page-size read aborted'));
+    };
+    signal?.addEventListener('abort', onAbort, {once: true});
     let pending: Buffer = Buffer.alloc(0);
     let offset = 0n;
     let header: IPdfPageSizeSidecarHeader | null = null;
@@ -287,6 +294,7 @@ export async function* readPdfPageSizeSidecarChunks(sidecarPath: string, signal?
             );
         }
     } finally {
+        signal?.removeEventListener('abort', onAbort);
         stream.destroy();
     }
 }

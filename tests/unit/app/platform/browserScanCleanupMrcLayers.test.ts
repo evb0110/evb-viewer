@@ -6,6 +6,7 @@ import {afterAll, beforeAll, beforeEach, describe, expect, it, vi} from 'vitest'
 import {createScanCleanupMrcPdf, SCAN_CLEANUP_MRC_FIXTURE, type IScanCleanupMrcFixturePage} from '@tests/helpers/scanCleanupMrcFixture';
 import {removeTemporaryDirectory} from '@tests/helpers/removeTemporaryDirectory';
 import {cast} from '@tests/helpers/cast';
+import {SCAN_CLEANUP_PREVIEW_MAX_MRC_MEMORY_BYTES, SCAN_CLEANUP_PREVIEW_MAX_PIXELS} from '@contracts/scan-cleanup/previewPageInput';
 import type {IBrowserScanCleanupSource} from '@app/platform/browser-api/browserScanCleanupJob';
 import type {IPdfPageSize} from '@evb/scan-cleanup/core/types';
 import {pageOpsPort} from '@tests/helpers/scanCleanupTestPorts';
@@ -221,7 +222,7 @@ describe('browser compact MRC layer reads (real page-ops WASM)', () => {
         expect(thickMask.data[10 * FOREGROUND_PX + 10]).not.toBe(thickMask.data[2 * FOREGROUND_PX + 2]);
         expect(invertedMask.data.length).toBe(FOREGROUND_PX * FOREGROUND_PX);
 
-        // Every layer read named the revision's session.
+        // Every layer read named the revision's session and bounded itself to the 4 MP preview ceiling.
         const decodedCalls = mocks.calls.filter((call) => call.type === 'extractMrcDecoded');
         expect(decodedCalls.map((call) => call.payload.sessionId)).toEqual(Array(6).fill(41));
         expect(decodedCalls.slice(0, 3).map((call) => (call.payload.request as {layer: string}).layer)).toEqual([
@@ -229,6 +230,12 @@ describe('browser compact MRC layer reads (real page-ops WASM)', () => {
             'foreground',
             'background',
         ]);
+        for (const call of decodedCalls) {
+            expect(call.payload.request).toMatchObject({
+                maxPixels: SCAN_CLEANUP_PREVIEW_MAX_PIXELS,
+                maxMemoryBytes: SCAN_CLEANUP_PREVIEW_MAX_MRC_MEMORY_BYTES,
+            });
+        }
 
         mocks.calls.length = 0;
         expect(await extractBrowserPreviewMrcLayers(source, alignedPageSize(3), signal)).toBeNull();

@@ -9,38 +9,35 @@ import {createLogger} from '@electron/utils/createLogger';
 import {getErrorMessage} from '@electron/utils/error';
 import type {IDetectedPageRaster, IScanCleanupPageRasterSource} from '@evb/scan-cleanup/core/types';
 import {detectPageRasterFromPageSize, normalizeScanCleanupUserUnit, scaleDetectedPageRasterForUserUnit} from '@evb/scan-cleanup/core/types';
-import {PREVIEW_DPI} from '@evb/scan-cleanup/core/detection';
 import {
     RAW_RASTER_RETENTION_PREFIX,
     RASTER_PAGE_SOURCE_CACHE_LIMIT,
     RASTER_PAGE_SOURCE_PROBE_BATCH_PAGES,
-} from '@electron/features/scan-cleanup/scanCleanupPreviewShared';
-import {readScanCleanupPngDimensions as readPngDimensions} from '@evb/scan-cleanup/core/rasterValidation';
+} from '@electron/features/scan-cleanup/scanCleanupRasterRetentionContracts';
 import type {
     IRetainedDocument,
     IRetainedRawRaster,
     IScanCleanupRasterRetention,
     IScanCleanupRasterDependencies,
-} from '@electron/features/scan-cleanup/scanCleanupPreviewShared';
+} from '@electron/features/scan-cleanup/scanCleanupRasterRetentionContracts';
 import {
-    readPreviewBytes,
-    readPreviewMetadata,
-    renderUnretainedRawRaster,
     createScanCleanupPathOperationQueue,
-    createScanCleanupReadLifecycle,
     closeScanCleanupPageSizeStores,
-    readRetainedRaster,
     createScanCleanupRasterKey,
     createScanCleanupRasterRemovalCoordinator,
     stableScanCleanupRasterPath,
     requireScanCleanupRasterDependencies,
-    type IScanCleanupRetainedReadOperation,
 } from '@electron/features/scan-cleanup/scanCleanupRasterRetentionIo';
 import {getActiveJobBrokerLease, type IJobBrokerRunContext} from '@electron/resources/jobBroker';
 import {
+    createScanCleanupOwnerBoundProbeLifecycle,
+    createScanCleanupRasterMeasurements,
     resolveScanCleanupDocumentMeasurement,
     resolveScanCleanupDocumentPageMeasurement,
-    createScanCleanupRasterMeasurements,
+    runWithScanCleanupPageSizeCallerContext,
+    ScanCleanupOwnerAbandonedProbeError,
+    unwrapScanCleanupOwnerAbandonedError,
+    wrapScanCleanupOwnerAbandonedError,
 } from '@electron/features/scan-cleanup/scanCleanupRasterMeasurement';
 const logger = createLogger('scan-cleanup-raster-retention');
 // Enough for switching between a few open documents without reopening them.
@@ -58,8 +55,6 @@ export function scanCleanupRasterRetention(dependencies: IScanCleanupRasterDepen
     let budget: Promise<number> | null = null;
     const pendingStoreClosures = new Set<Promise<void>>();
     const documentGenerations = new WeakMap<IRetainedDocument, number>();
-    const inFlightReads = new Map<string, IScanCleanupRetainedReadOperation>();
-    const pendingRasterReleases = new Set<symbol>();
     const rasterClaims = new Map<string, Set<string>>();
     const canceledClaims = new Set<string>();
     const activeClaimOperations = new Map<string, number>();
@@ -104,31 +99,9 @@ export function scanCleanupRasterRetention(dependencies: IScanCleanupRasterDepen
         removePath: fileSystem.rm,
     });
     const {pendingCleanups: pendingPathCleanups, remove, removeQuietly, removeRaster} = removal;
-    const pendingDocumentCleanups = new Set<IRetainedDocument>();
-    const readLifecycle = createScanCleanupReadLifecycle();
     let disposed = false;
     const documentKey = (sourcePdfPath: string, documentRevision: string, sourceStatIdentity: string, rasterRecipeDigest?: string) =>
         JSON.stringify([sourcePdfPath, documentRevision, sourceStatIdentity, rasterRecipeDigest ?? null]);
-    const finishRead = (key: string, operation: IScanCleanupRetainedReadOperation) => {
-        if (inFlightReads.get(key)?.token === operation.token) {
-            inFlightReads.delete(key);
-        }
-        if (pendingRasterReleases.delete(operation.token)) {
-            if (rasters.get(key) === operation.raster) {
-                forget(key, operation.raster);
-            }
-            removeRaster(operation.raster);
-        }
-        readLifecycle.finish();
-        if (readLifecycle.pendingCount === 0) {
-            for (const document of pendingDocumentCleanups) {
-                if (![...inFlightReads.values()].some((read) => read.raster.document === document)) {
-                    pendingDocumentCleanups.delete(document);
-                    discard(document);
-                }
-            }
-        }
-    };
     const forget = (key: string, raster: IRetainedRawRaster) => {
         rasters.delete(key);
         adoptedRasters.delete(key);
@@ -170,47 +143,11 @@ export function scanCleanupRasterRetention(dependencies: IScanCleanupRasterDepen
             }
         }
         document.lifetime.abort(new DOMException('Scan cleanup document was closed', 'AbortError'));
-        if ([...inFlightReads.values()].some((read) => read.raster.document === document)) {
-            pendingDocumentCleanups.add(document);
-            return;
-        }
         const storesClosed = closeScanCleanupPageSizeStores(document, pendingStoreClosures);
         void Promise.all([document.dir, storesClosed]).then(
             ([directory]) => remove(directory),
             () => undefined,
         );
-    };
-    const readRetained = async <TValue>(
-        document: IRetainedDocument,
-        pageNumber: number,
-        dpi: number,
-        load: (raster: IRetainedRawRaster) => Promise<TValue>,
-        refresh: (raster: IRetainedRawRaster, value: TValue) => IRetainedRawRaster,
-        view?: 'mediabox',
-    ) => {
-        const key = createScanCleanupRasterKey(document, pageNumber, dpi, view);
-        const raster = rasters.get(key);
-        if (!raster || document.removeWhenIdle) {
-            return null;
-        }
-        return readRetainedRaster({
-            key,
-            generation: documentGenerations.get(document) ?? 0,
-            document,
-            raster,
-            rasters,
-            inFlightReads,
-            pendingRasterReleases,
-            currentGeneration: () => documentGenerations.get(document) ?? 0,
-            beginRead: readLifecycle.begin,
-            finishRead,
-            adjustBytes: (delta) => {
-                retainedBytes += delta;
-            },
-            adopt: (keyToAdopt) => adoptedRasters.add(keyToAdopt),
-            load,
-            refresh,
-        });
     };
     const discard = (document: IRetainedDocument) => {
         documentGenerations.set(document, (documentGenerations.get(document) ?? 0) + 1);
@@ -336,70 +273,12 @@ export function scanCleanupRasterRetention(dependencies: IScanCleanupRasterDepen
         documentGenerations,
         disposed: () => disposed,
     });
-    const {resolvePageCount, resolvePageSizeStore} = measurements;
+    const {resolveBasePageSizeStore, resolvePageCount, resolvePageSizeStore} = measurements;
     interface ISharedProbeCaller {
         brokerRun?: IJobBrokerRunContext;
         signal: AbortSignal;
         decryptScope?: IPdfJobDecryptScope;
     }
-    class OwnerAbandonedProbeError extends Error {
-        constructor(readonly originalError: unknown) {
-            super('Scan cleanup probe owner canceled');
-        }
-    }
-    const createOwnerBoundProbeLifecycle = (
-        documentSignal: AbortSignal,
-        owner: ISharedProbeCaller | undefined,
-        onOwnerAbort: () => void,
-    ) => {
-        const probeBrokerRun = owner !== undefined && getActiveJobBrokerLease(owner.brokerRun) !== undefined ? owner.brokerRun : undefined;
-        if (probeBrokerRun === undefined || owner === undefined) {
-            return {
-                probeSignal: documentSignal,
-                probeBrokerRun: undefined,
-                abandonedByOwner: () => false,
-                cleanup: () => undefined,
-            };
-        }
-        const probeAbort = new AbortController();
-        let ownerAbandoned = false;
-        const onDocumentAbort = () => {
-            if (!probeAbort.signal.aborted) {
-                probeAbort.abort(documentSignal.reason);
-            }
-        };
-        const onOwnerSignalAbort = () => {
-            if (!documentSignal.aborted) {
-                ownerAbandoned = true;
-                onOwnerAbort();
-            }
-            if (!probeAbort.signal.aborted) {
-                probeAbort.abort(owner.signal.reason);
-            }
-        };
-        if (documentSignal.aborted) {
-            onDocumentAbort();
-        } else {
-            documentSignal.addEventListener('abort', onDocumentAbort, {once: true});
-        }
-        if (owner.signal.aborted) {
-            onOwnerSignalAbort();
-        } else {
-            owner.signal.addEventListener('abort', onOwnerSignalAbort, {once: true});
-        }
-        return {
-            probeSignal: probeAbort.signal,
-            probeBrokerRun,
-            abandonedByOwner: () => ownerAbandoned && !documentSignal.aborted,
-            cleanup: () => {
-                documentSignal.removeEventListener('abort', onDocumentAbort);
-                owner.signal.removeEventListener('abort', onOwnerSignalAbort);
-            },
-        };
-    };
-    const wrapOwnerAbandonedError = (error: unknown) =>
-        error instanceof OwnerAbandonedProbeError ? error : new OwnerAbandonedProbeError(error);
-    const unwrapOwnerAbandonedError = (error: unknown) => (error instanceof OwnerAbandonedProbeError ? error.originalError : error);
     const resolveRasterPageSource = async (
         document: IRetainedDocument,
         signal: AbortSignal,
@@ -419,7 +298,7 @@ export function scanCleanupRasterRetention(dependencies: IScanCleanupRasterDepen
                 document.lifetime.signal.throwIfAborted();
                 let pageSizeStore: IPdfPageSizeStore | null = null;
                 try {
-                    pageSizeStore = await resolvePageSizeStore(document, signal);
+                    pageSizeStore = await resolveBasePageSizeStore(document, signal, brokerRun);
                     document.lifetime.signal.throwIfAborted();
                     document.rasterPageSourceStore = pageSizeStore;
                 } catch (error) {
@@ -479,28 +358,40 @@ export function scanCleanupRasterRetention(dependencies: IScanCleanupRasterDepen
                         entries
                             .flatMap(([, entry]) => entry.callers)
                             .find((caller) => !caller.signal.aborted && caller.decryptScope !== undefined)?.decryptScope;
-                    const batchLifecycle = createOwnerBoundProbeLifecycle(document.lifetime.signal, ownerCaller, () => {
+                    const batchLifecycle = createScanCleanupOwnerBoundProbeLifecycle(document.lifetime.signal, ownerCaller, () => {
                         for (const [pageNumber, {waiter}] of entries) {
                             if (pageRasterCache.get(pageNumber) === waiter.promise) {
                                 pageRasterCache.delete(pageNumber);
                             }
                         }
                     });
-                    void Promise.all(
-                        pageNumbers.map(async (pageNumber) => {
-                            try {
-                                return await readPageSize(pageNumber);
-                            } catch (error) {
-                                if (document.lifetime.signal.aborted) {
-                                    throw error;
-                                }
-                                logger.warn('Scan cleanup could not read page geometry for raster facts', {
-                                    pageNumber,
-                                    error: getErrorMessage(error),
-                                });
-                                return undefined;
-                            }
-                        }),
+                    void runWithScanCleanupPageSizeCallerContext(
+                        {
+                            documentSignal: document.lifetime.signal,
+                            callerSignal: batchLifecycle.probeSignal,
+                            ...(batchLifecycle.probeBrokerRun === undefined ? {} : {brokerRun: batchLifecycle.probeBrokerRun}),
+                        },
+                        () =>
+                            Promise.all(
+                                pageNumbers.map(async (pageNumber) => {
+                                    try {
+                                        return await readPageSize(pageNumber);
+                                    } catch (error) {
+                                        if (
+                                            document.lifetime.signal.aborted ||
+                                            batchLifecycle.probeSignal.aborted ||
+                                            getUnprovenNativeTerminationDetail(error) !== undefined
+                                        ) {
+                                            throw error;
+                                        }
+                                        logger.warn('Scan cleanup could not read page geometry for raster facts', {
+                                            pageNumber,
+                                            error: getErrorMessage(error),
+                                        });
+                                        return undefined;
+                                    }
+                                }),
+                            ),
                     )
                         .then(async (pageSizes) => {
                             const rasters = pageSizes.map((pageSize) =>
@@ -526,7 +417,7 @@ export function scanCleanupRasterRetention(dependencies: IScanCleanupRasterDepen
                                           )
                                           .catch((error: unknown) => {
                                               if (batchLifecycle.abandonedByOwner()) {
-                                                  throw wrapOwnerAbandonedError(error);
+                                                  throw wrapScanCleanupOwnerAbandonedError(error);
                                               }
                                               if (
                                                   document.lifetime.signal.aborted ||
@@ -599,7 +490,7 @@ export function scanCleanupRasterRetention(dependencies: IScanCleanupRasterDepen
                             }
                         })
                         .catch((error: unknown) => {
-                            const rejection = batchLifecycle.abandonedByOwner() ? wrapOwnerAbandonedError(error) : error;
+                            const rejection = batchLifecycle.abandonedByOwner() ? wrapScanCleanupOwnerAbandonedError(error) : error;
                             // These waiters already left the pending map, so whatever
                             // fails, the geometry read or the probe after it, must
                             // settle them here; resolved waiters ignore the rejection.
@@ -667,10 +558,14 @@ export function scanCleanupRasterRetention(dependencies: IScanCleanupRasterDepen
                         try {
                             return await pending;
                         } catch (error) {
-                            if (error instanceof OwnerAbandonedProbeError && !document.lifetime.signal.aborted && !caller?.signal.aborted) {
+                            if (
+                                error instanceof ScanCleanupOwnerAbandonedProbeError &&
+                                !document.lifetime.signal.aborted &&
+                                !caller?.signal.aborted
+                            ) {
                                 continue;
                             }
-                            throw unwrapOwnerAbandonedError(error);
+                            throw unwrapScanCleanupOwnerAbandonedError(error);
                         }
                     }
                 };
@@ -717,7 +612,7 @@ export function scanCleanupRasterRetention(dependencies: IScanCleanupRasterDepen
                         return Promise.resolve(null);
                     }
                     let startedPromise: Promise<number | null> | null = null;
-                    const probeLifecycle = createOwnerBoundProbeLifecycle(
+                    const probeLifecycle = createScanCleanupOwnerBoundProbeLifecycle(
                         document.lifetime.signal,
                         {
                             ...(brokerRun === undefined ? {} : {brokerRun}),
@@ -741,7 +636,7 @@ export function scanCleanupRasterRetention(dependencies: IScanCleanupRasterDepen
                             );
                         } catch (error) {
                             if (probeLifecycle.abandonedByOwner()) {
-                                throw wrapOwnerAbandonedError(error);
+                                throw wrapScanCleanupOwnerAbandonedError(error);
                             }
                             throw error;
                         } finally {
@@ -751,10 +646,10 @@ export function scanCleanupRasterRetention(dependencies: IScanCleanupRasterDepen
                     return startedPromise;
                 });
             } catch (error) {
-                if (error instanceof OwnerAbandonedProbeError && !signal.aborted && !document.lifetime.signal.aborted) {
+                if (error instanceof ScanCleanupOwnerAbandonedProbeError && !signal.aborted && !document.lifetime.signal.aborted) {
                     continue;
                 }
-                throw unwrapOwnerAbandonedError(error);
+                throw unwrapScanCleanupOwnerAbandonedError(error);
             }
         }
     };
@@ -809,11 +704,6 @@ export function scanCleanupRasterRetention(dependencies: IScanCleanupRasterDepen
         }
         const raster = rasters.get(key);
         if (raster === undefined) {
-            const read = inFlightReads.get(key);
-            if (read !== undefined) {
-                pendingRasterReleases.add(read.token);
-                return;
-            }
             if (
                 claimId === undefined &&
                 documents.get(
@@ -836,11 +726,6 @@ export function scanCleanupRasterRetention(dependencies: IScanCleanupRasterDepen
             return;
         }
         if (raster.document !== document) {
-            return;
-        }
-        const read = inFlightReads.get(key);
-        if (read?.raster === raster) {
-            pendingRasterReleases.add(read.token);
             return;
         }
         // A page claim is a read/use lease, not a cache eviction request.
@@ -941,162 +826,6 @@ export function scanCleanupRasterRetention(dependencies: IScanCleanupRasterDepen
                 retained.set(pageNumber, raster);
             }
             return retained;
-        },
-        async materializeRawRaster(document, pageNumber, signal, deps, knownTotalPages, dpi = PREVIEW_DPI, pageSize, claimId) {
-            const view = pageSize?.renderBox === 'mediabox' ? ('mediabox' as const) : undefined;
-            const claimedForRead = claimId !== undefined && this.claimRaster(document, pageNumber, dpi, claimId, view);
-            const claimOperationKey = claimedForRead && claimId !== undefined ? beginClaimOperation(document, claimId) : undefined;
-            let retained;
-            try {
-                retained = await this.read(document, pageNumber, dpi, view);
-            } catch (error) {
-                if (claimedForRead) {
-                    await this.releaseRaster(document, pageNumber, dpi, claimId, view);
-                }
-                if (claimOperationKey !== undefined) {
-                    finishClaimOperation(claimOperationKey);
-                }
-                throw error;
-            }
-            if (claimOperationKey !== undefined) {
-                finishClaimOperation(claimOperationKey);
-            }
-            if (retained) {
-                return {
-                    ...retained.raster,
-                    bytes: retained.bytes,
-                    totalPages: knownTotalPages ?? (await this.pageCount(document, signal)),
-                };
-            }
-            if (claimedForRead) {
-                await this.releaseRaster(document, pageNumber, dpi, claimId, view);
-            }
-            const {scratchPath, totalPages} = await renderUnretainedRawRaster(
-                document,
-                pageNumber,
-                signal,
-                this,
-                deps,
-                knownTotalPages,
-                dpi,
-                pageSize,
-            );
-            const bytes = await readPreviewBytes(scratchPath, dependencies);
-            if (signal.aborted) {
-                this.remove(scratchPath);
-                throw signal.reason;
-            }
-            let raster: IRetainedRawRaster;
-            try {
-                raster = await this.retain(
-                    {
-                        document,
-                        dpi,
-                        ...readPngDimensions(bytes, undefined, 'preview'),
-                        pageNumber,
-                        scratchPath,
-                        ...(view === undefined ? {} : {view}),
-                        sizeBytes: bytes.byteLength,
-                    },
-                    claimId,
-                );
-            } catch (error) {
-                this.remove(scratchPath);
-                throw error;
-            }
-            return {
-                ...raster,
-                bytes,
-                totalPages,
-            };
-        },
-        async materializeRawRasterPath(document, pageNumber, signal, deps, knownTotalPages, dpi = PREVIEW_DPI, pageSize, claimId) {
-            const view = pageSize?.renderBox === 'mediabox' ? ('mediabox' as const) : undefined;
-            const claimedForRead = claimId !== undefined && this.claimRaster(document, pageNumber, dpi, claimId, view);
-            const claimOperationKey = claimedForRead && claimId !== undefined ? beginClaimOperation(document, claimId) : undefined;
-            let retained;
-            try {
-                retained = await this.readPath(document, pageNumber, dpi, view);
-            } catch (error) {
-                if (claimedForRead) {
-                    await this.releaseRaster(document, pageNumber, dpi, claimId, view);
-                }
-                if (claimOperationKey !== undefined) {
-                    finishClaimOperation(claimOperationKey);
-                }
-                throw error;
-            }
-            if (claimOperationKey !== undefined) {
-                finishClaimOperation(claimOperationKey);
-            }
-            if (retained) {
-                return retained;
-            }
-            if (claimedForRead) {
-                await this.releaseRaster(document, pageNumber, dpi, claimId, view);
-            }
-            const {scratchPath} = await renderUnretainedRawRaster(
-                document,
-                pageNumber,
-                signal,
-                this,
-                deps,
-                knownTotalPages,
-                dpi,
-                pageSize,
-                'ppm',
-            );
-            const metadata = await readPreviewMetadata(scratchPath, deps);
-            if (signal.aborted) {
-                this.remove(scratchPath);
-                throw signal.reason;
-            }
-            try {
-                return await this.retain(
-                    {
-                        document,
-                        dpi,
-                        ...metadata,
-                        pageNumber,
-                        scratchPath,
-                        ...(view === undefined ? {} : {view}),
-                    },
-                    claimId,
-                );
-            } catch (error) {
-                this.remove(scratchPath);
-                throw error;
-            }
-        },
-        async read(document: IRetainedDocument, pageNumber: number, dpi: number, view?: 'mediabox') {
-            const retained = await readRetained(
-                document,
-                pageNumber,
-                dpi,
-                (current) => readPreviewBytes(current.path, dependencies),
-                (current) => current,
-                view,
-            );
-            return retained === null
-                ? null
-                : {
-                      bytes: retained.value,
-                      raster: retained.raster,
-                  };
-        },
-        async readPath(document: IRetainedDocument, pageNumber: number, dpi: number, view?: 'mediabox') {
-            const retained = await readRetained(
-                document,
-                pageNumber,
-                dpi,
-                (current) => readPreviewMetadata(current.path, dependencies),
-                (current, metadata) => ({
-                    ...current,
-                    ...metadata,
-                }),
-                view,
-            );
-            return retained?.raster ?? null;
         },
         async retain(rendered: Omit<IRetainedRawRaster, 'path'> & {scratchPath: string}, claimId?: string) {
             if (disposed) {
@@ -1267,12 +996,9 @@ export function scanCleanupRasterRetention(dependencies: IScanCleanupRasterDepen
             const pendingOpenings = [...opening.values()];
             opening.clear();
             await Promise.all(pendingOpenings).catch(() => undefined);
-            await readLifecycle.settled;
             await enqueuePathOperation.drain();
             await Promise.all([...pendingPathCleanups]);
             await enqueuePathOperation.drain();
-            inFlightReads.clear();
-            pendingRasterReleases.clear();
             rasterClaims.clear();
             activeClaimOperations.clear();
             canceledClaims.clear();

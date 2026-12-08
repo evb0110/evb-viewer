@@ -23,7 +23,14 @@ import {
 import {detectPageRasterFromPageSize, type IPdfPageSize} from '@evb/scan-cleanup/core/types';
 import {resolveScanCleanupPipelineMaxPixels, resolveScanCleanupRequestedRenderDpi} from '@evb/scan-cleanup/core/policy/effectiveOptions';
 import {describeScanCleanupNativeWarnings, formatScanCleanupWarningEvent} from '@evb/scan-cleanup/core/policy/scanCleanupWarningEvents';
-import {PREVIEW_DPI, resolveScanCleanupHostPageGeometry, toCropBoxPageSize} from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
+import {PDF_RASTER_LIMIT_PRESETS} from '@contracts/pdfRasterJob';
+import {
+    clampScanCleanupPreviewDpi,
+    PREVIEW_DPI,
+    resolveScanCleanupHostPageGeometry,
+    SCAN_CLEANUP_PREVIEW_MAX_DIMENSION_PX,
+    toCropBoxPageSize,
+} from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
 import {
     createScanCleanupFacingPairGeometry,
     type IScanCleanupFacingPairGeometry,
@@ -81,7 +88,7 @@ export function resolveScanCleanupPreviewPageFacts(facts: IScanCleanupPreviewDoc
 }
 
 /** A detail tile's pixel budget, apron included. */
-export const DETAIL_TILE_MAX_PIXELS = 4_000_000;
+export const DETAIL_TILE_MAX_PIXELS = PDF_RASTER_LIMIT_PRESETS.scanCleanupBasePreview.maxPixels;
 const DETAIL_TILE_PIXEL_BUDGET_UTILIZATION = 0.98;
 const DETAIL_TILE_TARGET_PIXELS = DETAIL_TILE_MAX_PIXELS * DETAIL_TILE_PIXEL_BUDGET_UTILIZATION;
 /** The source resolution assumed for a page whose scan resolution is unknown. */
@@ -110,6 +117,7 @@ export function resolveFallbackDetailDpi(
     sourceRasterDetected: boolean,
     documentCanvas: IScanCleanupDocumentCanvasPlan | null,
     baseRenderDpi: number,
+    pageSize?: IPdfPageSize | undefined,
 ) {
     const pageOverride = getScanCleanupPageOverride(
         request.options.pageOverrides,
@@ -133,7 +141,10 @@ export function resolveFallbackDetailDpi(
         outputCarriesBinaryLayer: request.detail.outputMode === 'bw' || request.detail.outputMode === 'mixed',
         sourceRasterDetected,
     });
-    const renderDpi = Math.max(1, Math.floor(Math.min(requestedRenderDpi, budgetDpi)));
+    let renderDpi = Math.max(1, Math.floor(Math.min(requestedRenderDpi, budgetDpi)));
+    if (pageSize !== undefined) {
+        renderDpi = clampScanCleanupPreviewDpi(pageSize, renderDpi, DETAIL_TILE_MAX_PIXELS);
+    }
     return renderDpi <= baseRenderDpi ? null : {renderDpi, requestedRenderDpi};
 }
 function applyPreviewAffine(affine: NonNullable<IScanCleanupPreviewMetadata['forwardTransform']>, point: IScanCleanupPixelPoint) {
@@ -410,56 +421,92 @@ export function planScanCleanupDetailPreview(input: {
         outputCarriesBinaryLayer: request.detail.outputMode === 'bw',
         sourceRasterDetected: input.sourceRasterDetected,
     });
-    const renderDpi = resolveDetailRenderDpi(pendingViewports, input.baseOutputs, requestedRenderDpi, input.baseRenderDpi);
+    let renderDpi = resolveDetailRenderDpi(pendingViewports, input.baseOutputs, requestedRenderDpi, input.baseRenderDpi);
     if (renderDpi <= input.baseRenderDpi) {
         return {kind: 'base-suffices'};
     }
-    const renderScale = renderDpi / input.baseRenderDpi;
-    const rawRenderScale = renderDpi / baseRaw.dpi;
-    const geometryExtent = input.pageSize === undefined ? null : resolveScanCleanupHostPageGeometry(input.pageSize, renderDpi);
-    const fullSourceWidthPx = geometryExtent?.expectedWidthPx ?? Math.max(1, Math.round(baseRaw.width * rawRenderScale));
-    const fullSourceHeightPx = geometryExtent?.expectedHeightPx ?? Math.max(1, Math.round(baseRaw.height * rawRenderScale));
-    const maxSourcePixels = resolveScanCleanupPipelineMaxPixels(request.detail.outputMode, input.rasterMaxPixels);
+    const maxSourcePixels = Math.min(
+        resolveScanCleanupPipelineMaxPixels(request.detail.outputMode, input.rasterMaxPixels),
+        input.rasterMaxPixels ?? DETAIL_TILE_MAX_PIXELS,
+    );
     const pageOverride = getScanCleanupPageOverride(
         request.options.pageOverrides,
         request.pageNumber,
         request.options.pageOverrideDefaults,
         request.options.marginsMm,
     );
-    const halves: IScanCleanupDetailHalfPlan[] = [];
-    for (const half of ['full', 'left', 'right'] as const) {
-        const viewport = pendingViewports[half];
-        const baseMetadata = input.baseOutputs[half];
-        if (!viewport || !baseMetadata) {
-            continue;
+    const buildHalvesAtDpi = (candidateDpi: number) => {
+        const renderScale = candidateDpi / input.baseRenderDpi;
+        const rawRenderScale = candidateDpi / baseRaw.dpi;
+        const geometryExtent = input.pageSize === undefined ? null : resolveScanCleanupHostPageGeometry(input.pageSize, candidateDpi);
+        const fullSourceWidthPx = geometryExtent?.expectedWidthPx ?? Math.max(1, Math.round(baseRaw.width * rawRenderScale));
+        const fullSourceHeightPx = geometryExtent?.expectedHeightPx ?? Math.max(1, Math.round(baseRaw.height * rawRenderScale));
+        const halves: IScanCleanupDetailHalfPlan[] = [];
+        for (const half of ['full', 'left', 'right'] as const) {
+            const viewport = pendingViewports[half];
+            const baseMetadata = input.baseOutputs[half];
+            if (!viewport || !baseMetadata) {
+                continue;
+            }
+            if (viewport.rotationDegrees !== pageOverride.rotationDegrees) {
+                throw new Error('Scan cleanup detail viewport rotation is stale');
+            }
+            const renderRegion = resolveDetailViewport(viewport, baseMetadata, renderScale);
+            const outputWidth = Math.max(1, Math.round(baseMetadata.outputWidthPx * renderScale));
+            const outputHeight = Math.max(1, Math.round(baseMetadata.outputHeightPx * renderScale));
+            const processingApron = request.detail.outputMode === 'bw' || request.detail.outputMode === 'mixed' ? 256 : 8;
+            const sampledLeft = Math.max(0, renderRegion.xPx - processingApron);
+            const sampledTop = Math.max(0, renderRegion.yPx - processingApron);
+            const sampledRegion = {
+                xPx: sampledLeft,
+                yPx: sampledTop,
+                widthPx: Math.min(outputWidth, renderRegion.xPx + renderRegion.widthPx + processingApron) - sampledLeft,
+                heightPx: Math.min(outputHeight, renderRegion.yPx + renderRegion.heightPx + processingApron) - sampledTop,
+            };
+            const sourceCrop = resolveDetailSourceCrop(baseMetadata, sampledRegion, renderScale, fullSourceWidthPx, fullSourceHeightPx);
+            halves.push({
+                half,
+                renderRegion,
+                sampledRegion,
+                sourceCrop,
+            });
         }
-        if (viewport.rotationDegrees !== pageOverride.rotationDegrees) {
-            throw new Error('Scan cleanup detail viewport rotation is stale');
+        return {renderScale, fullSourceWidthPx, fullSourceHeightPx, halves};
+    };
+
+    const halfExceedsDetailCap = ({sourceCrop, sampledRegion}: IScanCleanupDetailHalfPlan) =>
+        sourceCrop.width > SCAN_CLEANUP_PREVIEW_MAX_DIMENSION_PX ||
+        sourceCrop.height > SCAN_CLEANUP_PREVIEW_MAX_DIMENSION_PX ||
+        sourceCrop.width * sourceCrop.height > maxSourcePixels ||
+        sampledRegion.widthPx > SCAN_CLEANUP_PREVIEW_MAX_DIMENSION_PX ||
+        sampledRegion.heightPx > SCAN_CLEANUP_PREVIEW_MAX_DIMENSION_PX ||
+        sampledRegion.widthPx * sampledRegion.heightPx > maxSourcePixels;
+
+    // Walk integer DPI down if the source crop or sampled apron plane pushes any detail tile over the pixel/edge cap.
+    const minHigherDpi = Math.floor(input.baseRenderDpi) + 1;
+    let built = buildHalvesAtDpi(renderDpi);
+    while (built.halves.some(halfExceedsDetailCap)) {
+        const worstRatio = built.halves.reduce((worst, {sourceCrop, sampledRegion}) => {
+            const sourceAreaRatio = Math.sqrt((sourceCrop.width * sourceCrop.height) / Math.max(1, maxSourcePixels));
+            const sourceEdgeRatio = Math.max(sourceCrop.width, sourceCrop.height) / SCAN_CLEANUP_PREVIEW_MAX_DIMENSION_PX;
+            const sampledAreaRatio = Math.sqrt((sampledRegion.widthPx * sampledRegion.heightPx) / Math.max(1, maxSourcePixels));
+            const sampledEdgeRatio = Math.max(sampledRegion.widthPx, sampledRegion.heightPx) / SCAN_CLEANUP_PREVIEW_MAX_DIMENSION_PX;
+            return Math.max(worst, sourceAreaRatio, sourceEdgeRatio, sampledAreaRatio, sampledEdgeRatio);
+        }, 1);
+        const nextDpi = Math.min(renderDpi - 1, Math.floor(renderDpi / Math.max(1.01, worstRatio)));
+        if (nextDpi < minHigherDpi) {
+            if (renderDpi > minHigherDpi) {
+                renderDpi = minHigherDpi;
+                built = buildHalvesAtDpi(renderDpi);
+                continue;
+            }
+            return {kind: 'base-suffices'};
         }
-        const renderRegion = resolveDetailViewport(viewport, baseMetadata, renderScale);
-        const outputWidth = Math.max(1, Math.round(baseMetadata.outputWidthPx * renderScale));
-        const outputHeight = Math.max(1, Math.round(baseMetadata.outputHeightPx * renderScale));
-        const processingApron = request.detail.outputMode === 'bw' || request.detail.outputMode === 'mixed' ? 256 : 8;
-        const sampledLeft = Math.max(0, renderRegion.xPx - processingApron);
-        const sampledTop = Math.max(0, renderRegion.yPx - processingApron);
-        const sampledRegion = {
-            xPx: sampledLeft,
-            yPx: sampledTop,
-            widthPx: Math.min(outputWidth, renderRegion.xPx + renderRegion.widthPx + processingApron) - sampledLeft,
-            heightPx: Math.min(outputHeight, renderRegion.yPx + renderRegion.heightPx + processingApron) - sampledTop,
-        };
-        const sourceCrop = resolveDetailSourceCrop(baseMetadata, sampledRegion, renderScale, fullSourceWidthPx, fullSourceHeightPx);
-        if (sourceCrop.width > 40_000 || sourceCrop.height > 40_000 || sourceCrop.width * sourceCrop.height > maxSourcePixels) {
-            throw new Error(`Scan cleanup detail source crop ${sourceCrop.width}x${sourceCrop.height} exceeds native limits`);
-        }
-        halves.push({
-            half,
-            renderRegion,
-            sampledRegion,
-            sourceCrop,
-        });
+        renderDpi = nextDpi;
+        built = buildHalvesAtDpi(renderDpi);
     }
-    if (halves.length === 0) {
+
+    if (built.halves.length === 0) {
         throw new Error('Scan cleanup detail request has no matching base output');
     }
     return {
@@ -467,11 +514,11 @@ export function planScanCleanupDetailPreview(input: {
         renderDpi,
         requestedRenderDpi,
         sourceDpi,
-        renderScale,
-        fullSourceWidthPx,
-        fullSourceHeightPx,
+        renderScale: built.renderScale,
+        fullSourceWidthPx: built.fullSourceWidthPx,
+        fullSourceHeightPx: built.fullSourceHeightPx,
         maxSourcePixels,
-        halves,
+        halves: built.halves,
     };
 }
 

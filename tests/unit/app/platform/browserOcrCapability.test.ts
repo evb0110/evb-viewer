@@ -339,6 +339,7 @@ const destroyed = {count: 0};
 /** The source boundary and the job's renders, settled by each test. */
 function mockScanCleanupPreviewSource() {
     vi.doMock('@app/platform/browser-api/browserScanCleanupJob', () => ({
+        resolveBrowserPreviewPageInput: vi.fn(async () => cast({})),
         renderBrowserScanCleanupWorkspacePreview: (input: IRenderBrowserScanCleanupPreviewInput) =>
             new Promise<IBrowserScanCleanupPreviewRendering>((resolve, reject) => {
                 input.signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), {once: true});

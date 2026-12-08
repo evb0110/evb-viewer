@@ -36,7 +36,7 @@ export interface IPagePreviewSource {
     getPageSizes(): Promise<readonly IPreviewPageSize[]>;
     getPageSize?(pageNumber: number): Promise<IPreviewPageSize>;
     getPageSourceInfo?(pageNumber: number): Promise<IPagePreviewSourceInfo>;
-    getPageText?(pageNumber: number): Promise<string>;
+    getPageText?(pageNumber: number, signal?: AbortSignal): Promise<string>;
     searchText?(request: {
         resultOffset?: TSearchResultOffset;
         matchOptions: IResolvedSearchMatchOptions;
@@ -46,7 +46,7 @@ export interface IPagePreviewSource {
         requestId: string;
         signal: AbortSignal;
     }): Promise<IPdfSearchResponse>;
-    getOutline?(): Promise<IPagePreviewOutlineItem[]>;
+    getOutline?(signal?: AbortSignal): Promise<IPagePreviewOutlineItem[]>;
     renderPageObjectUrl(pageNumber: number, options?: unknown): Promise<IPagePreviewRenderedObjectUrl>;
     revokeObjectURL(url: string): void;
     terminate(): void;

@@ -37,6 +37,7 @@ import {
     SCAN_CLEANUP_PREVIEW_CACHE_KEY_SEPARATOR,
 } from '@app/modules/scan-cleanup/runtime/createScanCleanupPreviewCache';
 import {toPlainScanCleanupOptions} from '@contracts/scan-cleanup/scanCleanupSettings';
+import {registerDesktopScanCleanupPdfPageBorrow, type IScanCleanupPdfPageBorrow} from '@app/utils/desktopScanCleanupPdfPageBorrow';
 import {getScanCleanupCapability} from '@app/utils/getScanCleanupCapability';
 import {toBridgeSafeScanCleanupPayload} from '@app/modules/scan-cleanup/runtime/toBridgeSafeScanCleanupPayload';
 import {formatScanCleanupErrorByCode} from '@app/modules/scan-cleanup/runtime/formatScanCleanupErrorMessage';
@@ -48,100 +49,9 @@ import {
 
 type TScanCleanupLayoutClassification = IScanCleanupPreviewResult['pageMetadata']['layoutClassification'];
 
-interface IScanCleanupPreviewPrefetchCandidate<TRequest> {
-    key: string;
-    request: TRequest;
-}
-
-export interface IScanCleanupPreviewPrefetchDependencies<TRequest, TResult> {
-    isCached: (key: string) => boolean;
-    preview: (request: TRequest) => Promise<TResult | null>;
-    store: (key: string, result: TResult) => void;
-}
-
-export interface IScanCleanupPreviewPrefetcher<TRequest> {
-    schedule: (candidates: Array<IScanCleanupPreviewPrefetchCandidate<TRequest>>) => void;
-    supersede: () => void;
-}
-
-interface IQueuedPrefetch<TRequest> {
-    candidates: Array<IScanCleanupPreviewPrefetchCandidate<TRequest>>;
-    generation: number;
-}
-
-export function createScanCleanupPreviewPrefetcher<TRequest, TResult>(
-    dependencies: IScanCleanupPreviewPrefetchDependencies<TRequest, TResult>,
-): IScanCleanupPreviewPrefetcher<TRequest> {
-    let generation = 0;
-    let queued: IQueuedPrefetch<TRequest> | null = null;
-    let worker: Promise<void> | null = null;
-
-    async function drainQueue() {
-        while (queued) {
-            const current = queued;
-            queued = null;
-            for (const candidate of current.candidates) {
-                if (current.generation !== generation) {
-                    break;
-                }
-                if (dependencies.isCached(candidate.key)) {
-                    continue;
-                }
-                try {
-                    // A prefetch that reached the renderer is stored even when
-                    // navigation has already moved past it. The key names the
-                    // page and the options that produced it, so a late entry is
-                    // never stale, and discarding it threw away the whole cost
-                    // of the request for nothing.
-                    // A cancelled or dropped prefetch answers with nothing;
-                    // the page is requested again when the user reaches it.
-                    const prefetched = await dependencies.preview(candidate.request);
-                    if (prefetched !== null) {
-                        dependencies.store(candidate.key, prefetched);
-                    }
-                } catch {
-                    // Aborted or failed: the next schedule re-queues whatever
-                    // the user still wants.
-                }
-                if (current.generation !== generation) {
-                    break;
-                }
-            }
-        }
-    }
-
-    function startWorker() {
-        if (worker) {
-            return;
-        }
-        const current = drainQueue();
-        worker = current;
-        void current
-            .finally(() => {
-                if (worker === current) {
-                    worker = null;
-                }
-                if (queued) {
-                    startWorker();
-                }
-            })
-            .catch(() => undefined);
-    }
-
-    return {
-        schedule(candidates) {
-            generation += 1;
-            queued = {
-                candidates,
-                generation,
-            };
-            startWorker();
-        },
-        supersede() {
-            generation += 1;
-            queued = null;
-        },
-    };
+interface ICancelPreviewTarget {
+    readonly sourcePdfPath: TDocumentRef;
+    readonly documentRevision: string;
 }
 
 /**
@@ -177,6 +87,7 @@ interface IUseScanCleanupPreviewSessionOptions {
     placementAnchorCalibrationPending?: Readonly<Ref<boolean>>;
     placementAnchorsByPage: ComputedRef<TScanCleanupPlacementAnchorsByPage>;
     resolvePlacementAnchorsForPage?: (pageNumber: number) => Promise<IScanCleanupPlacementAnchorCalibration | undefined>;
+    pdfPageBorrow?: (() => IScanCleanupPdfPageBorrow | null | undefined) | undefined;
     previewPage: Ref<number>;
     resolvedOptions?: ComputedRef<IScanCleanupOptions>;
     sourceSha256?: ComputedRef<string | null>;
@@ -275,13 +186,15 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
     // numbers would remove the wrong entry when the older one settles last.
     const inFlightPreviewPages = new Map<TRequestId, number>();
     const inFlightPreviewRequestIds = new Set<TRequestId>();
+    let lastCancelTarget: ICancelPreviewTarget | null = options.sourcePath.value
+        ? {
+              sourcePdfPath: options.sourcePath.value,
+              documentRevision: options.documentRevision.value,
+          }
+        : null;
+    let pendingCancelPromise: Promise<void> = Promise.resolve();
     // A base preview pushes its page's raster the moment it exists and leaves
-    // it out of the result it resolves with, so the bytes cross once. They wait
-    // here for the result they belong to — which two callers can share, when a
-    // navigation adopts a prefetch — and the window covers the visible page,
-    // its two neighbours and the one still rendering. A retained entry is the
-    // same buffer the cached result holds, so it costs nothing while that page
-    // is cached.
+    // it out of the result it resolves with, so the bytes cross once.
     const streamedRawByRequest = new Map<TRequestId, IScanCleanupRawPreviewEvent>();
     const STREAMED_RAW_PAGES_MAX = 4;
 
@@ -334,24 +247,29 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
         }
         return differences;
     });
-    const prefetcher = createScanCleanupPreviewPrefetcher<IScanCleanupPreviewRequest, IScanCleanupPreviewResult>({
-        isCached: (key) => cache.has(key),
-        preview: (request) => {
-            const capability = getScanCleanupCapability();
-            if (!capability) {
-                return Promise.reject(new Error('Scan cleanup preview is unavailable'));
-            }
-            inFlightPreviewRequestIds.add(request.requestId);
-            return capability
-                .preview(toBridgeSafeScanCleanupPayload(narrowScanCleanupPreviewRequestToPage(request)))
-                .then((previewResult) => withStreamedRaw(previewResult, request.requestId))
-                .finally(() => {
-                    inFlightPreviewRequestIds.delete(request.requestId);
-                    trimStreamedRaw();
-                });
-        },
-        store: cachePreview,
-    });
+
+    function enqueueCancelPreview(target: ICancelPreviewTarget, invalidateRawCache: boolean): Promise<void> {
+        const capability = getScanCleanupCapability();
+        if (!capability) {
+            return Promise.resolve();
+        }
+        const cancellation = capability
+            .cancelPreview({
+                sourcePdfPath: target.sourcePdfPath,
+                ownerId: options.ownerId,
+                documentRevision: target.documentRevision,
+                invalidateRawCache,
+            })
+            .then(
+                () => undefined,
+                () => undefined,
+            );
+        pendingCancelPromise = pendingCancelPromise.then(
+            () => cancellation,
+            () => cancellation,
+        );
+        return pendingCancelPromise;
+    }
 
     function acceptStreamedRaw(raw: IScanCleanupRawPreviewEvent) {
         if (raw.ownerId !== options.ownerId || raw.documentRevision !== options.documentRevision.value) {
@@ -642,7 +560,6 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
 
     function cancel(invalidateRawCache = true) {
         sequence += 1;
-        prefetcher.supersede();
         previewRequest.stop();
         invalidateDetailRequest();
         staleBaseRebuiltFor = null;
@@ -655,58 +572,25 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
         inFlightPreviewRequestIds.clear();
         activeVisibleRequestId = null;
         loading.value = false;
-        if (!options.sourcePath.value) {
+        const target =
+            lastCancelTarget ??
+            (options.sourcePath.value
+                ? {
+                      sourcePdfPath: options.sourcePath.value,
+                      documentRevision: options.documentRevision.value,
+                  }
+                : null);
+        if (invalidateRawCache) {
+            lastCancelTarget = null;
+        }
+        if (target === null) {
             return;
         }
-        const capability = getScanCleanupCapability();
-        if (!capability) {
-            return;
-        }
-        void capability
-            .cancelPreview({
-                sourcePdfPath: options.sourcePath.value,
-                ownerId: options.ownerId,
-                documentRevision: options.documentRevision.value,
-                invalidateRawCache,
-            })
-            .catch(() => undefined);
+        void enqueueCancelPreview(target, invalidateRawCache);
     }
 
     function pauseForRun() {
         cancel(false);
-    }
-
-    async function scheduleAdjacentPrefetch(
-        previewResult: IScanCleanupPreviewResult,
-        previewOptions: IScanCleanupOptions,
-        previewSourcePath: TDocumentRef,
-        requestSequence = sequence,
-    ) {
-        const adjacentPages = [previewResult.pageNumber + 1, previewResult.pageNumber - 1].filter(
-            (pageNumber) => pageNumber >= 1 && pageNumber <= previewResult.totalPages,
-        );
-        const candidates = (
-            await Promise.all(
-                adjacentPages.map(async (pageNumber) => {
-                    if (
-                        options.resolvePlacementAnchorsForPage !== undefined &&
-                        !cache.has(cacheKey(pageNumber, previewOptions, previewSourcePath, placementAnchorsFor(pageNumber))) &&
-                        !(await retainStorePlacementAnchors(pageNumber).catch(() => false))
-                    ) {
-                        return null;
-                    }
-                    const placementAnchors = placementAnchorsFor(pageNumber);
-                    return {
-                        key: cacheKey(pageNumber, previewOptions, previewSourcePath, placementAnchors),
-                        request: pageRequest(nextRequestId(), pageNumber, previewOptions, previewSourcePath, placementAnchors),
-                    };
-                }),
-            )
-        ).filter((candidate): candidate is NonNullable<typeof candidate> => candidate !== null);
-        if (requestSequence !== sequence) {
-            return;
-        }
-        prefetcher.schedule(candidates);
     }
 
     function schedule(immediate = false) {
@@ -728,6 +612,12 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
         const requestPage = options.previewPage.value;
         const requestOptions = resolvedOptions.value;
         const requestSourcePath = options.sourcePath.value;
+        const requestDocumentRevision = options.documentRevision.value;
+        const previousTarget = lastCancelTarget;
+        lastCancelTarget = {
+            sourcePdfPath: requestSourcePath,
+            documentRevision: requestDocumentRevision,
+        };
         const key = cacheKey(requestPage, requestOptions, requestSourcePath);
         if (staleBaseRebuiltFor !== key) {
             staleBaseRebuiltFor = null;
@@ -741,7 +631,7 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
         const initialRequest = scheduledPage === null;
         // A navigation reaches the previous page's key unchanged; anything else
         // — a settings change, a new document prior, another source — makes
-        // every page's work stale and keeps no window.
+        // every page's work stale.
         const navigated = scheduledPage !== null && scheduledKey === cacheKey(scheduledPage, requestOptions, requestSourcePath);
         scheduledPage = requestPage;
         scheduledKey = key;
@@ -754,8 +644,6 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
         ) {
             detail.value = null;
         }
-        // Look the page up before cancelling anything: a navigation that the
-        // cache can answer has no reason to disturb work in flight at all.
         const cached = requiresAuthoritativePlacement(requestOptions, key) ? undefined : cache.get(key);
         // Original must never keep painting the raw bytes from the page that
         // was just left while this page has no cached raster of its own.
@@ -763,38 +651,17 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
             rawResult.value = null;
         }
         if (cached) {
+            if (inFlightPreviewPages.size > 0) {
+                void enqueueCancelPreview(previousTarget ?? lastCancelTarget, false);
+            }
             showFrame(key, cached);
             rawResult.value = cached;
             loading.value = false;
             error.value = '';
             errorCode.value = null;
-            void scheduleAdjacentPrefetch(cached, requestOptions, requestSourcePath);
             return;
         }
-        if (!navigated) {
-            prefetcher.supersede();
-        }
-        void capability
-            .cancelPreview({
-                sourcePdfPath: requestSourcePath,
-                ownerId: options.ownerId,
-                documentRevision: options.documentRevision.value,
-                invalidateRawCache: false,
-                // The page being opened, its neighbours, and the page still
-                // rendering: the adjacent prefetch of the page the user is about to
-                // reach used to be the first casualty of reaching it. Only the most
-                // recent render is held, so a sustained walk retires the older one
-                // instead of accumulating pipelines. Anything that is not a
-                // navigation names no window and cancels the document, as before.
-                ...(navigated
-                    ? {
-                          retainPages: [
-                              ...new Set([...[...inFlightPreviewPages.values()].slice(-1), requestPage - 1, requestPage, requestPage + 1]),
-                          ].filter((pageNumber) => pageNumber >= 1 && pageNumber <= totalPages.value),
-                      }
-                    : {}),
-            })
-            .catch(() => undefined);
+        void enqueueCancelPreview(previousTarget ?? lastCancelTarget, false);
         if (placementCalibrationIsPending(requestOptions)) {
             loading.value = true;
             error.value = '';
@@ -806,6 +673,12 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
         errorCode.value = null;
         const runPreview = async () => {
             try {
+                // Join retirement of any previously aborted page or lifecycle
+                // preview before starting the next page's heavy work.
+                await pendingCancelPromise;
+                if (requestSequence !== sequence) {
+                    return;
+                }
                 if (options.resolvePlacementAnchorsForPage !== undefined && !(await retainStorePlacementAnchors(requestPage))) {
                     return;
                 }
@@ -819,13 +692,12 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
                     showFrame(resolvedKey, resolvedCached);
                     rawResult.value = resolvedCached;
                     loading.value = false;
-                    void scheduleAdjacentPrefetch(resolvedCached, requestOptions, requestSourcePath, requestSequence);
                     return;
                 }
                 // One request per page switch. Its raw raster arrives over
-                // `onPreviewRaw` a sidecar run ahead of the cleaned outputs and
-                // is displayed there; this promise settles with the cleaned
-                // result that supersedes it.
+                // `onPreviewRaw` ahead of the cleaned outputs and is displayed
+                // there; this promise settles with the cleaned result that
+                // supersedes it.
                 const previewResult = withStreamedRaw(
                     await capability.preview(
                         toBridgeSafeScanCleanupPayload(
@@ -837,24 +709,15 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
                     ),
                     requestId,
                 );
-                // A canceled request has no result. The owner keeps the
-                // visible page's run through supersession, so it cancels one
-                // only for a newer request or a closed source, and each of
-                // those brings its own successor.
                 if (previewResult === null) {
                     return;
                 }
-                // Cached before the staleness check: the key names the page and
-                // the options that produced this result, so a preview that
-                // outlived the navigation that asked for it is still exactly
-                // what the next visit to that page needs.
                 cachePreview(resolvedKey, previewResult);
                 if (requestSequence !== sequence) {
                     return;
                 }
                 retainPageMetadata(previewResult.pageNumber, previewResult.pageMetadata);
                 showFrame(resolvedKey, previewResult);
-                void scheduleAdjacentPrefetch(previewResult, requestOptions, requestSourcePath, requestSequence);
             } catch (caught) {
                 if (requestSequence !== sequence || isAbortError(caught)) {
                     return;
@@ -951,7 +814,6 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
         ) {
             return;
         }
-        prefetcher.supersede();
         const requestPage = options.previewPage.value;
         const requestOptions = resolvedOptions.value;
         const requestSourcePath = options.sourcePath.value;
@@ -1044,6 +906,15 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
     }
 
     const stopRawStream = getScanCleanupCapability()?.onPreviewRaw(acceptStreamedRaw) ?? null;
+    let unregisterPdfPageBorrow: (() => void) | null = null;
+    watch(
+        () => options.pdfPageBorrow?.() ?? null,
+        (borrow) => {
+            unregisterPdfPageBorrow?.();
+            unregisterPdfPageBorrow = borrow ? registerDesktopScanCleanupPdfPageBorrow(options.ownerId, borrow) : null;
+        },
+        {immediate: true},
+    );
 
     watch(
         options.active,
@@ -1083,6 +954,12 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
         // cancel() retires every request and its streamed rasters; what is
         // left is what the retired document had published.
         cancel();
+        lastCancelTarget = options.sourcePath.value
+            ? {
+                  sourcePdfPath: options.sourcePath.value,
+                  documentRevision: options.documentRevision.value,
+              }
+            : null;
         lifecycleGeneration.value += 1;
         error.value = '';
         errorCode.value = null;
@@ -1110,6 +987,8 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
     );
     watch([cacheKey, () => options.placementAnchorCalibrationPending?.value], () => schedule());
     onBeforeUnmount(() => {
+        unregisterPdfPageBorrow?.();
+        unregisterPdfPageBorrow = null;
         stopRawStream?.();
         cancel();
     });

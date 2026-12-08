@@ -386,7 +386,7 @@ export async function createDjvuPageSource(
                       async getPageText(pageNumber, signal) {
                           assertDocumentPageNumber(pageNumber, pageCount);
                           signal.throwIfAborted();
-                          const text = await getPageText(pageNumber);
+                          const text = await getPageText(pageNumber, signal);
                           signal.throwIfAborted();
                           return text;
                       },
@@ -410,7 +410,7 @@ export async function createDjvuPageSource(
                   outlineProvider: {
                       async getOutline(signal) {
                           signal.throwIfAborted();
-                          const outline = await getOutline();
+                          const outline = await getOutline(signal);
                           signal.throwIfAborted();
                           return outline;
                       },

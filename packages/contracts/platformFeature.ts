@@ -395,12 +395,17 @@ export type TFeatureEventMap<T> = T extends {events: infer E extends TEvents}
     ? {[K in keyof E as E[K]['channel']]: v.InferOutput<E[K]['payload']>}
     : never;
 
-export interface IPlatformMainSenderContext<TSender> {
+export interface IPlatformMainSenderContext<TSender, TSenderFrame = unknown> {
     sender: TSender;
     senderId: number;
+    senderFrame?: TSenderFrame;
 }
 
-type TSender<TEvent> = TEvent extends {sender: infer S} ? IPlatformMainSenderContext<S> : never;
+type TSender<TEvent> = TEvent extends {sender: infer S; senderFrame?: infer F}
+    ? IPlatformMainSenderContext<S, F>
+    : TEvent extends {sender: infer S}
+      ? IPlatformMainSenderContext<S>
+      : never;
 
 type TMainMethod<TSpec extends IPlatformIpcMethodSpec, TEvent> = (
     ...args: TSpec['main']['context'] extends 'sender'

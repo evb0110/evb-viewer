@@ -1,5 +1,11 @@
 import {describe, expect, it, vi} from 'vitest';
 import {BrowserHeavyWorkerAdmission} from '@app/platform/browser-api/browserWorkerAdmission';
+import {
+    DESKTOP_RENDERER_HEAVY_WORK_ENVELOPE_BYTES,
+    RendererHeavyWorkClient,
+    type IDesktopRendererHeavyWorkBridge,
+} from '@app/platform/browser-api/rendererHeavyWork';
+import type {IAcquireRendererHeavyWorkResult, IRendererHeavyWorkReclaimEvent} from '@contracts/systemPlatformFeature';
 
 describe('browserHeavyWorkerAdmission', () => {
     it('keeps the interactive reserve free and reclaims an active panel prewarm on demand', () => {
@@ -444,5 +450,415 @@ describe('weighted browser worker admission', () => {
         } finally {
             vi.unstubAllGlobals();
         }
+    });
+});
+
+function createControlledDesktopBridge() {
+    let generation = 0;
+    const reclaimListeners = new Set<(event: IRendererHeavyWorkReclaimEvent) => void>();
+    const pendingGrants: Array<{
+        cycleId: string;
+        workload: string;
+        signal: AbortSignal | undefined;
+        resolve: (result: IAcquireRendererHeavyWorkResult) => void;
+        reject: (error: Error) => void;
+    }> = [];
+    const releaseCalls: Array<{cycleId: string; leaseId?: string | undefined; retainDjvuDecoder: boolean; workload?: string}> = [];
+    const acquireCalls: Array<{cycleId: string; workload: string}> = [];
+    const releaseWaiters: Array<{targetCount: number; resolve: () => void}> = [];
+
+    const notifyReleaseWaiters = () => {
+        for (let index = releaseWaiters.length - 1; index >= 0; index -= 1) {
+            if (releaseCalls.length >= releaseWaiters[index]!.targetCount) {
+                releaseWaiters[index]!.resolve();
+                releaseWaiters.splice(index, 1);
+            }
+        }
+    };
+
+    const bridge: IDesktopRendererHeavyWorkBridge = {
+        acquireRendererHeavyWork: vi.fn((request, options) => {
+            acquireCalls.push({cycleId: request.cycleId, workload: request.workload});
+            return new Promise<IAcquireRendererHeavyWorkResult>((resolve, reject) => {
+                const signal = options?.signal;
+                if (signal?.aborted) {
+                    reject(new DOMException('IPC invoke aborted', 'AbortError'));
+                    return;
+                }
+                const onAbort = () => {
+                    reject(new DOMException('IPC invoke aborted', 'AbortError'));
+                };
+                signal?.addEventListener('abort', onAbort, {once: true});
+                pendingGrants.push({
+                    cycleId: request.cycleId,
+                    workload: request.workload,
+                    signal,
+                    resolve: (result) => {
+                        signal?.removeEventListener('abort', onAbort);
+                        resolve(result);
+                    },
+                    reject: (error) => {
+                        signal?.removeEventListener('abort', onAbort);
+                        reject(error);
+                    },
+                });
+            });
+        }),
+        releaseRendererHeavyWork: vi.fn(async (request) => {
+            releaseCalls.push({...request});
+            notifyReleaseWaiters();
+            return true;
+        }),
+        onRendererHeavyWorkReclaim: vi.fn((callback) => {
+            reclaimListeners.add(callback);
+            return () => {
+                reclaimListeners.delete(callback);
+            };
+        }),
+    };
+
+    return {
+        bridge,
+        acquireCalls,
+        releaseCalls,
+        pendingGrants,
+        waitForReleaseCount(targetCount: number): Promise<void> {
+            if (releaseCalls.length >= targetCount) {
+                return Promise.resolve();
+            }
+            return new Promise<void>((resolve) => {
+                releaseWaiters.push({targetCount, resolve});
+            });
+        },
+        notifyReleaseWaiters,
+        grantNext() {
+            const next = pendingGrants.shift();
+            if (!next) {
+                throw new Error('No pending acquire to grant');
+            }
+            generation += 1;
+            const result: IAcquireRendererHeavyWorkResult = {
+                cycleId: next.cycleId,
+                leaseId: `lease-${generation}`,
+                generation,
+            };
+            next.resolve(result);
+            return result;
+        },
+        emitReclaim(event: IRendererHeavyWorkReclaimEvent) {
+            for (const listener of [...reclaimListeners]) {
+                listener(event);
+            }
+        },
+    };
+}
+
+describe('desktop renderer heavy work lease integration', () => {
+    it('acquires the desktop window lease before starting work, serializes to one 512 MiB lane, and releases at idle', async () => {
+        const harness = createControlledDesktopBridge();
+        const client = new RendererHeavyWorkClient(() => harness.bridge);
+        const admission = new BrowserHeavyWorkerAdmission(() => 4, {desktopLease: client});
+
+        try {
+            // Synchronous tryAcquire must refuse while the window holds no desktop lease.
+            expect(admission.tryAcquire('scan-cleanup')).toBeNull();
+            expect(admission.snapshot()).toMatchObject({
+                limit: 1,
+                residentBudgetBytes: DESKTOP_RENDERER_HEAVY_WORK_ENVELOPE_BYTES,
+            });
+
+            const started: string[] = [];
+            const firstStarted = Promise.withResolvers<void>();
+            const secondStarted = Promise.withResolvers<void>();
+            const firstGate = Promise.withResolvers<string>();
+            const secondGate = Promise.withResolvers<string>();
+
+            const firstTask = admission.run({category: 'scan-cleanup'}, () => {
+                started.push('first');
+                firstStarted.resolve();
+                return firstGate.promise;
+            });
+            const secondTask = admission.run({category: 'page-ops'}, () => {
+                started.push('second');
+                secondStarted.resolve();
+                return secondGate.promise;
+            });
+
+            // Both callers share ONE pending main acquire, and neither runs before main grants.
+            expect(harness.acquireCalls).toHaveLength(1);
+            expect(started).toEqual([]);
+
+            const grant = harness.grantNext();
+            await firstStarted.promise;
+
+            // Serialized to 1 active heavy lane: only `first` starts while `second` queues locally.
+            expect(started).toEqual(['first']);
+            expect(admission.snapshot()).toMatchObject({active: 1, queuedInteractive: 1});
+            expect(harness.releaseCalls).toHaveLength(0);
+
+            // Finishing `first` retires only its scan-cleanup-preview workload tag and hands the same busy cycle directly to `second`.
+            firstGate.resolve('first-done');
+            await expect(firstTask).resolves.toBe('first-done');
+            await Promise.all([secondStarted.promise, harness.waitForReleaseCount(1)]);
+            expect(started).toEqual(['first', 'second']);
+            expect(harness.acquireCalls).toHaveLength(1);
+            expect(harness.releaseCalls).toEqual([
+                {
+                    cycleId: grant.cycleId,
+                    leaseId: grant.leaseId,
+                    retainDjvuDecoder: false,
+                    workload: 'scan-cleanup-preview',
+                },
+            ]);
+
+            // Finishing the last active hold tears down the desktop busy cycle.
+            secondGate.resolve('second-done');
+            await expect(secondTask).resolves.toBe('second-done');
+            await harness.waitForReleaseCount(2);
+            expect(harness.releaseCalls).toEqual([
+                {
+                    cycleId: grant.cycleId,
+                    leaseId: grant.leaseId,
+                    retainDjvuDecoder: false,
+                    workload: 'scan-cleanup-preview',
+                },
+                {
+                    cycleId: grant.cycleId,
+                    leaseId: grant.leaseId,
+                    retainDjvuDecoder: false,
+                },
+            ]);
+            expect(admission.snapshot()).toMatchObject({active: 0, queuedInteractive: 0});
+        } finally {
+            client.reset();
+        }
+    });
+
+    it('cancels a queued main acquisition when the caller aborts before grant', async () => {
+        const harness = createControlledDesktopBridge();
+        const client = new RendererHeavyWorkClient(() => harness.bridge);
+        const admission = new BrowserHeavyWorkerAdmission(() => 4, {desktopLease: client});
+
+        try {
+            const controller = new AbortController();
+            const task = vi.fn(async () => 'never');
+            const pending = admission.run({category: 'scan-cleanup', signal: controller.signal}, task);
+
+            expect(harness.pendingGrants).toHaveLength(1);
+            expect(harness.pendingGrants[0]!.signal?.aborted).toBe(false);
+
+            controller.abort();
+            await expect(pending).rejects.toMatchObject({name: 'AbortError'});
+            await harness.waitForReleaseCount(1);
+            expect(harness.pendingGrants[0]!.signal?.aborted).toBe(true);
+            expect(task).not.toHaveBeenCalled();
+            // Renderer sends a best-effort cycleId cleanup release without leaseId in case
+            // main granted the lease just before preload's abort race discarded the reply.
+            expect(harness.releaseCalls).toEqual([
+                {
+                    cycleId: harness.acquireCalls[0]!.cycleId,
+                    retainDjvuDecoder: false,
+                },
+            ]);
+        } finally {
+            client.reset();
+        }
+    });
+
+    it('honors a reclaim event delivered synchronously while idle release is still in flight', async () => {
+        const harness = createControlledDesktopBridge();
+        const releaseGate = Promise.withResolvers<boolean>();
+        let callIndex = 0;
+        harness.bridge.releaseRendererHeavyWork = vi.fn(async (request) => {
+            harness.releaseCalls.push({...request});
+            harness.notifyReleaseWaiters();
+            callIndex += 1;
+            if (callIndex === 1 && request.retainDjvuDecoder && request.leaseId) {
+                // Emit reclaim BEFORE the idle release IPC reply resolves.
+                harness.emitReclaim({
+                    cycleId: request.cycleId,
+                    leaseId: request.leaseId,
+                    generation: 1,
+                });
+                return releaseGate.promise;
+            }
+            return true;
+        });
+        const client = new RendererHeavyWorkClient(() => harness.bridge);
+
+        try {
+            const terminated = vi.fn();
+            let unregister = () => {};
+            unregister = client.registerRetainedDjvuDecoder({
+                terminate() {
+                    terminated();
+                    unregister();
+                },
+            });
+
+            const acquirePromise = client.acquire('djvu-decode');
+            const grant = harness.grantNext();
+            const hold = await acquirePromise;
+
+            const releasePromise = hold.release();
+            releaseGate.resolve(true);
+            await releasePromise;
+            await harness.waitForReleaseCount(2);
+
+            expect(terminated).toHaveBeenCalledOnce();
+            expect(harness.releaseCalls).toEqual([
+                {cycleId: grant.cycleId, leaseId: grant.leaseId, retainDjvuDecoder: true},
+                {cycleId: grant.cycleId, leaseId: grant.leaseId, retainDjvuDecoder: false},
+            ]);
+            expect(client.getSnapshot().parkedLease).toBeNull();
+        } finally {
+            client.reset();
+        }
+    });
+
+    it('preserves prior parked lease on abort-before-grant and tracks parked cycle on abort-after-grant with retained DjVu', async () => {
+        const harness = createControlledDesktopBridge();
+        let abortReleaseResult = false;
+        harness.bridge.releaseRendererHeavyWork = vi.fn(async (request) => {
+            harness.releaseCalls.push({...request});
+            harness.notifyReleaseWaiters();
+            return request.leaseId === undefined ? abortReleaseResult : true;
+        });
+        const client = new RendererHeavyWorkClient(() => harness.bridge);
+
+        try {
+            const terminated = vi.fn();
+            let unregister = () => {};
+            unregister = client.registerRetainedDjvuDecoder({
+                terminate() {
+                    terminated();
+                    unregister();
+                },
+            });
+
+            // Establish a parked cycle c1.
+            const firstAcquire = client.acquire('djvu-decode');
+            const firstGrant = harness.grantNext();
+            const firstHold = await firstAcquire;
+            await firstHold.release();
+            expect(client.getSnapshot().parkedLease).toEqual(firstGrant);
+
+            // Abort c2 before main grants (main returns false) -> c1 remains parked intact.
+            abortReleaseResult = false;
+            const c2Abort = new AbortController();
+            const c2Acquire = client.acquire('djvu-decode', {signal: c2Abort.signal});
+            c2Abort.abort();
+            await expect(c2Acquire).rejects.toMatchObject({name: 'AbortError'});
+            await harness.waitForReleaseCount(2);
+            await vi.waitFor(() => expect(client.getSnapshot().pendingRelease).toBe(false));
+            expect(client.getSnapshot().parkedLease).toEqual(firstGrant);
+
+            // Abort c3 after main granted and parked c3 (main returns true) -> c3 tracks parked
+            // cycle without leaseId and honors subsequent reclaim with main's leaseId.
+            abortReleaseResult = true;
+            const c3Abort = new AbortController();
+            const c3Acquire = client.acquire('djvu-decode', {signal: c3Abort.signal});
+            const c3CycleId = harness.acquireCalls.at(-1)!.cycleId;
+            c3Abort.abort();
+            await expect(c3Acquire).rejects.toMatchObject({name: 'AbortError'});
+            await harness.waitForReleaseCount(3);
+            await vi.waitFor(() =>
+                expect(client.getSnapshot().parkedLease).toEqual({
+                    cycleId: c3CycleId,
+                    leaseId: null,
+                    generation: null,
+                }),
+            );
+
+            harness.emitReclaim({cycleId: c3CycleId, leaseId: 'lease-raced-3', generation: 3});
+            await harness.waitForReleaseCount(4);
+            expect(terminated).toHaveBeenCalledOnce();
+            expect(harness.releaseCalls.at(-1)).toEqual({
+                cycleId: c3CycleId,
+                leaseId: 'lease-raced-3',
+                retainDjvuDecoder: false,
+            });
+            expect(client.getSnapshot().parkedLease).toBeNull();
+        } finally {
+            client.reset();
+        }
+    });
+
+    it('parks retained DjVu decoders on idle, evicts and acknowledges on reclaim, and ignores stale reclaim after resume', async () => {
+        const harness = createControlledDesktopBridge();
+        const client = new RendererHeavyWorkClient(() => harness.bridge);
+
+        try {
+            const terminated = vi.fn();
+            let unregister = () => {};
+            unregister = client.registerRetainedDjvuDecoder({
+                terminate() {
+                    terminated();
+                    unregister();
+                },
+            });
+
+            const firstAcquire = client.acquire('djvu-decode');
+            const firstGrant = harness.grantNext();
+            const firstHold = await firstAcquire;
+            await firstHold.release();
+
+            expect(harness.releaseCalls).toEqual([{cycleId: firstGrant.cycleId, leaseId: firstGrant.leaseId, retainDjvuDecoder: true}]);
+            expect(client.getSnapshot().parkedLease).toEqual(firstGrant);
+
+            // Reclaim event terminates the idle DjVu decoder and sends retainDjvuDecoder: false on the same cycle.
+            harness.emitReclaim(firstGrant);
+            await Promise.resolve();
+            expect(terminated).toHaveBeenCalledOnce();
+            expect(harness.releaseCalls).toEqual([
+                {cycleId: firstGrant.cycleId, leaseId: firstGrant.leaseId, retainDjvuDecoder: true},
+                {cycleId: firstGrant.cycleId, leaseId: firstGrant.leaseId, retainDjvuDecoder: false},
+            ]);
+            expect(client.getSnapshot().parkedLease).toBeNull();
+
+            // Re-register a decoder, resume into a new cycle, and verify a stale reclaim for the old generation is ignored.
+            const terminated2 = vi.fn();
+            const unregister2 = client.registerRetainedDjvuDecoder({terminate: terminated2});
+            const secondAcquire = client.acquire('djvu-decode');
+            const secondGrant = harness.grantNext();
+            const secondHold = await secondAcquire;
+            await secondHold.release();
+
+            harness.emitReclaim(firstGrant);
+            expect(terminated2).not.toHaveBeenCalled();
+
+            // Closing the idle decoder locally also acknowledges retainDjvuDecoder: false on the active parked cycle.
+            unregister2();
+            await Promise.resolve();
+            expect(harness.releaseCalls.at(-1)).toEqual({
+                cycleId: secondGrant.cycleId,
+                leaseId: secondGrant.leaseId,
+                retainDjvuDecoder: false,
+            });
+        } finally {
+            client.reset();
+        }
+    });
+
+    it('passes through with zero overhead and full browser concurrency when no desktop bridge is present', async () => {
+        const client = new RendererHeavyWorkClient(() => null);
+        const admission = new BrowserHeavyWorkerAdmission(() => 3, {desktopLease: client});
+
+        expect(client.isEnabled()).toBe(false);
+        const hold = await client.acquire('scan-cleanup-preview');
+        expect(hold.isDesktopLeased).toBe(false);
+        await hold.release();
+
+        // Browser concurrency limit (3) and synchronous tryAcquire stay intact.
+        const r1 = admission.tryAcquire('ocr', 'batch');
+        const r2 = admission.tryAcquire('scan-cleanup', 'batch');
+        const r3 = admission.tryAcquire('search', 'interactive');
+        expect(r1).not.toBeNull();
+        expect(r2).not.toBeNull();
+        expect(r3).not.toBeNull();
+        expect(admission.snapshot()).toMatchObject({active: 3, limit: 3, residentBudgetBytes: 768 * MIB});
+        r1!();
+        r2!();
+        r3!();
     });
 });

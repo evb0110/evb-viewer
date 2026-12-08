@@ -55,12 +55,14 @@ import {createScanCleanupScratchDir} from '@evb/scan-cleanup/core/scratchCleanup
 import {reclaimScanCleanupCheckpoint} from '@evb/scan-cleanup/core/conversionCheckpoint';
 import {
     SCAN_CLEANUP_JOB_RETENTION_POLICY,
-    classifyScanCleanupPreviewError as classifyPreviewError,
-    resolveScanCleanupPreviewRasterAdmissionPolicy as resolvePreviewRasterAdmissionPolicy,
-    resolveScanCleanupPreviewRasterMaxPixels,
-    resolveScanCleanupPreviewRasterSlotResidentBytes,
+    classifyScanCleanupNativeError as classifyPreviewError,
     scanCleanupScratchShortfall,
-} from '@electron/features/scan-cleanup/scanCleanupPreviewPolicy';
+} from '@electron/features/scan-cleanup/scanCleanupNativeJobPolicy';
+import {
+    resolveScanCleanupRasterAdmissionPolicy as resolvePreviewRasterAdmissionPolicy,
+    resolveScanCleanupRasterMaxPixels as resolveScanCleanupPreviewRasterMaxPixels,
+    resolveScanCleanupRasterSlotResidentBytes as resolveScanCleanupPreviewRasterSlotResidentBytes,
+} from '@electron/features/scan-cleanup/scanCleanupRasterAdmission';
 import {
     getScanCleanupEngineIdentity,
     recoverAndSweepAbandonedScanCleanupScratchDirs,

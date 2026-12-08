@@ -272,6 +272,7 @@ export function registerPlatformFeatureHandlers<TFeature extends TAnyDefinedPlat
     const senderContext = (event: IpcMainInvokeEvent) => ({
         sender: event.sender,
         senderId: event.sender.id,
+        senderFrame: event.senderFrame,
     });
     for (const spec of Object.values(feature.methods)) {
         if (spec.kind === 'sync' || 'local' in spec) {

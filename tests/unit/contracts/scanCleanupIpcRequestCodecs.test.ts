@@ -5,10 +5,15 @@ import * as v from 'valibot';
 import {
     SCAN_CLEANUP_DETECTION_ARGS_SCHEMA,
     SCAN_CLEANUP_OWNED_JOB_ARGS_SCHEMA,
-    SCAN_CLEANUP_PREVIEW_ARGS_SCHEMA,
+    SCAN_CLEANUP_PREVIEW_REQUEST_SCHEMA,
     SCAN_CLEANUP_SOURCE_PAGE_METADATA_SCHEMA,
     SCAN_CLEANUP_START_ARGS_SCHEMA,
 } from '@contracts/scan-cleanup/ipcRequestCodecs';
+import {
+    SCAN_CLEANUP_PREVIEW_MAX_DPI,
+    SCAN_CLEANUP_PREVIEW_PAGE_FACTS_ARGS_SCHEMA,
+    SCAN_CLEANUP_READ_PREVIEW_SOURCE_PLANE_ARGS_SCHEMA,
+} from '@contracts/scan-cleanup/previewPageInput';
 import {
     SCAN_CLEANUP_INPUT_MAX_ID_BYTES,
     SCAN_CLEANUP_INPUT_MAX_PATH_BYTES,
@@ -144,7 +149,7 @@ describe('scan-cleanup IPC request codecs', () => {
         const preview = {...request, requestId: 'preview-12', pageNumber: 12};
         const viewports = {full: {xNormalized: 0, yNormalized: 0, widthNormalized: 0.5, heightNormalized: 0.5, rotationDegrees: 0}};
         const parse = (detail: Record<string, unknown>) =>
-            v.parse(SCAN_CLEANUP_PREVIEW_ARGS_SCHEMA, [{...preview, detail}], {abortEarly: true})[0];
+            v.parse(SCAN_CLEANUP_PREVIEW_REQUEST_SCHEMA, {...preview, detail}, {abortEarly: true});
         expect(parse({basePreviewId: 'base-1', viewports, outputMode: 'bw'}).detail).toEqual({
             basePreviewId: 'base-1',
             viewports,
@@ -317,15 +322,13 @@ describe('scan-cleanup IPC request codecs', () => {
         ]) {
             expect(() =>
                 v.parse(
-                    SCAN_CLEANUP_PREVIEW_ARGS_SCHEMA,
-                    [
-                        {
-                            ...request,
-                            requestId: 'preview-12',
-                            pageNumber: 12,
-                            placementAnchors,
-                        },
-                    ],
+                    SCAN_CLEANUP_PREVIEW_REQUEST_SCHEMA,
+                    {
+                        ...request,
+                        requestId: 'preview-12',
+                        pageNumber: 12,
+                        placementAnchors,
+                    },
                     {abortEarly: true},
                 ),
             ).toThrow();
@@ -546,7 +549,20 @@ describe('scan-cleanup IPC request codecs', () => {
                 {abortEarly: true},
             ),
         ).toThrow('page override number');
-        expect(() => v.parse(SCAN_CLEANUP_PREVIEW_ARGS_SCHEMA, [preview], {abortEarly: true})).toThrow('page override number');
+        expect(() => v.parse(SCAN_CLEANUP_PREVIEW_REQUEST_SCHEMA, preview, {abortEarly: true})).toThrow('page override number');
+        expect(() =>
+            v.parse(
+                SCAN_CLEANUP_PREVIEW_PAGE_FACTS_ARGS_SCHEMA,
+                [
+                    {
+                        ...preview,
+                        leaseId: 'heavy-lease-1',
+                        leaseGeneration: 1,
+                    },
+                ],
+                {abortEarly: true},
+            ),
+        ).toThrow('page override number');
         expect(() => v.parse(SCAN_CLEANUP_DETECTION_ARGS_SCHEMA, [detection], {abortEarly: true})).toThrow('page override number');
         expect(() =>
             decodeScanCleanupSettingsUpdateRequest({
@@ -572,28 +588,67 @@ describe('scan-cleanup IPC request codecs', () => {
         };
         expect(() =>
             v.parse(
-                SCAN_CLEANUP_PREVIEW_ARGS_SCHEMA,
-                [
-                    {
-                        ...preview,
-                        requestId: 'x'.repeat(SCAN_CLEANUP_INPUT_MAX_ID_BYTES + 1),
-                    },
-                ],
+                SCAN_CLEANUP_PREVIEW_REQUEST_SCHEMA,
+                {
+                    ...preview,
+                    requestId: 'x'.repeat(SCAN_CLEANUP_INPUT_MAX_ID_BYTES + 1),
+                },
                 {abortEarly: true},
             ),
         ).toThrow('request id');
         expect(() =>
             v.parse(
-                SCAN_CLEANUP_PREVIEW_ARGS_SCHEMA,
+                SCAN_CLEANUP_PREVIEW_REQUEST_SCHEMA,
+                {
+                    ...preview,
+                    ownerId: 'owner\0suffix',
+                },
+                {abortEarly: true},
+            ),
+        ).toThrow('owner id');
+        expect(() =>
+            v.parse(
+                SCAN_CLEANUP_READ_PREVIEW_SOURCE_PLANE_ARGS_SCHEMA,
                 [
                     {
-                        ...preview,
-                        ownerId: 'owner\0suffix',
+                        sourcePdfPath: request.sourcePdfPath,
+                        ownerId: request.ownerId,
+                        documentRevision: request.documentRevision,
+                        requestId: 'preview-1',
+                        leaseId: 'heavy-lease-1',
+                        leaseGeneration: 1,
+                        inputGeneration: 1,
+                        pageNumber: 1,
+                        kind: 'exactRaster',
+                        physicalDpi: SCAN_CLEANUP_PREVIEW_MAX_DPI + 1,
+                        renderBox: 'cropbox',
                     },
                 ],
                 {abortEarly: true},
             ),
-        ).toThrow('owner id');
+        ).toThrow();
+        expect(() =>
+            v.parse(
+                SCAN_CLEANUP_READ_PREVIEW_SOURCE_PLANE_ARGS_SCHEMA,
+                [
+                    {
+                        sourcePdfPath: request.sourcePdfPath,
+                        ownerId: request.ownerId,
+                        documentRevision: request.documentRevision,
+                        requestId: 'preview-1',
+                        leaseId: 'heavy-lease-1',
+                        leaseGeneration: 1,
+                        inputGeneration: 1,
+                        pageNumber: 1,
+                        kind: 'mediaViewRange',
+                        viewId: '../escape',
+                        offset: 0,
+                        length: 1024,
+                    },
+                ],
+                {abortEarly: true},
+            ),
+        ).toThrow();
         expect(() =>
             v.parse(
                 SCAN_CLEANUP_DETECTION_ARGS_SCHEMA,

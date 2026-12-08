@@ -1,5 +1,6 @@
 import type {IPdfDocument} from '@app/types/pdfDocument';
 import {AnnotationMode} from '@app/services/pdfjs/runtimeLib';
+import {resolvePdfDefaultOptionalContentConfig} from '@app/platform/pdf-raster/layerPolicy';
 import {createBrowserPdfBoxRaster, renderBrowserPdfRaster} from '@app/platform/browser-api/browserPdfRaster';
 import {
     estimateBrowserScanCleanupEngineBytes,
@@ -48,9 +49,11 @@ import type {
 } from '@contracts/scan-cleanup/nativeWire.generated';
 import type {TScanCleanupWasmOutcome} from '@contracts/scan-cleanup/browserScanCleanupWorker';
 import {SCAN_CLEANUP_MAX_DIMENSION_PX} from '@contracts/scan-cleanup/inputLimits';
+import type {TScanCleanupWarningEvent} from '@contracts/scan-cleanup/nativeProtocolV3';
 import {
     buildScanCleanupPdfPageGeometry,
     detectPageRasterFromPageSize,
+    type IDetectedPageRaster,
     type IPdfPageSize,
     type IScanCleanupDetectionResultStore,
 } from '@evb/scan-cleanup/core/types';
@@ -62,8 +65,9 @@ import {
     PREVIEW_DPI,
     resolvePagePreviewDpi,
     resolvePreviewProcessingDpi,
-    resolveScanCleanupAnalysisDpi,
-    SCAN_CLEANUP_RASTER_MAX_PIXELS,
+    resolveScanCleanupPreviewAnalysisDpi,
+    SCAN_CLEANUP_PREVIEW_MAX_DIMENSION_PX,
+    SCAN_CLEANUP_PREVIEW_MAX_PIXELS,
 } from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
 import {
     createScanCleanupPreviewDocumentFacts,
@@ -88,6 +92,7 @@ import {
 import {
     resolveScanCleanupMatchedSizeReviewFromAccumulator,
     resolveScanCleanupPreviewCanvasPlan,
+    type IScanCleanupDocumentCanvasAccumulator,
 } from '@evb/scan-cleanup/core/policy/documentCanvas';
 import {createScanCleanupMatchedSizeSignature} from '@contracts/scan-cleanup/createScanCleanupDetectionSignature';
 import {resolveReusablePagePlan} from '@evb/scan-cleanup/core/policy/effectiveOptions';
@@ -96,40 +101,25 @@ import {
     resolveSourceMrcReuseRejection,
     shouldExtractTrustedMrcForeground,
 } from '@evb/scan-cleanup/core/policy/scanCleanupRepresentationPolicy';
-import {extractBrowserPreviewMrcLayers} from '@app/platform/browser-api/browserScanCleanupMrcLayers';
+import {extractBrowserPreviewMrcLayers, type IBrowserSourceMrcLayers} from '@app/platform/browser-api/browserScanCleanupMrcLayers';
 import type {TBrowserScanCleanupEngineRole} from '@app/platform/browser-api/browserScanCleanupWorkerClient';
 import type {IPageRasterDetectionResult} from '@evb/scan-cleanup/core/sourceRasterFacts';
 
-/**
- * One immutable revision of a source document, opened once for every page a
- * cleanup operation reads: its page records, the ones desktop's page-size
- * sidecar writes, and the PDF.js document its rasters are painted from.
- */
 export interface IBrowserScanCleanupSource {
     ref: string;
     revision: string;
     pageSizes: readonly IPdfPageSize[];
-    /** The page-ops module that inspected this source, as its worker identified it. */
     pageOpsEngineSha256: string | null;
-    /** Pages whose images the inventory could not all measure. */
     incompleteRasterPages: ReadonlySet<number>;
-    /** Verifies this source's pinned revision instance and byte epoch are still current. */
     assertCurrent?: () => Promise<void>;
-    /** The whole document's raster facts, as desktop reduces its pdfimages listing. */
     rasterFacts: IPageRasterDetectionResult;
-    /** Pages carrying any annotation, links and widgets included. */
     annotatedPages: ReadonlySet<number>;
-    /** The revision's Blob, which the page-ops engine reads by range and rasterizes as pdftoppm does. */
     source?: Blob;
-    /** Refreshes `source` after verifying the borrowed revision is still current (recovers from stale OPFS File handles). */
     refreshSource?: () => Promise<Blob>;
-    /** The page-ops session this revision's inspection parsed it under, which its rasters reuse; absent once closed. */
     readonly sessionId?: number | undefined;
-    /** Paints the pages the page-ops engine does not rasterize. */
     pdf: IPdfDocument;
 }
 
-/** A page raster the engine reads: a binary PPM and its size and resolution. */
 export interface IPageRaster {
     ppm: Uint8Array<ArrayBuffer>;
     width: number;
@@ -137,16 +127,9 @@ export interface IPageRaster {
     dpi: number;
 }
 
-/**
- * What a detail render of this base needs: the base's source raster and each
- * output's metadata and cleaned composite, as desktop keeps them on disk.
- */
 export interface IBrowserScanCleanupPreviewBase {
-    /** The page view the base rendered, so a detail renders the same pixels. */
     pageSize: IPdfPageSize;
-    /** The displayed original's size and resolution. */
     raw: Omit<IPageRaster, 'ppm'>;
-    /** The cleanup input the base rendered at its render resolution. */
     source: IPageRaster;
     sourceDpiCandidate: number | undefined;
     sourceRasterDetected: boolean;
@@ -274,9 +257,13 @@ export async function renderPageRaster(
     signal.throwIfAborted();
     const page = await source.pdf.getPage(pageSize.pageNumber);
     try {
+        const resolvedOcg = await resolvePdfDefaultOptionalContentConfig(source.pdf, 'display').catch(() => undefined);
+        signal.throwIfAborted();
         const {viewport, ...box} = createBrowserPdfBoxRaster(page, pageSize, dpi, region);
         const painted = await renderBrowserPdfRaster(page, viewport, signal, {
+            intent: 'display',
             annotationMode: AnnotationMode.DISABLE,
+            ...(resolvedOcg === undefined ? {} : {optionalContentConfigPromise: Promise.resolve(resolvedOcg)}),
             maxPixels,
             maxDimensionPx: SCAN_CLEANUP_MAX_DIMENSION_PX,
             region: box,
@@ -315,11 +302,38 @@ function readDocumentFacts(source: IBrowserScanCleanupSource, pageSize: IPdfPage
     return resolveScanCleanupPreviewPageFacts(facts.seal(), pageSize);
 }
 
+export interface IScanCleanupPreviewPageInput {
+    readonly totalPages: number;
+    readonly pageSize: IPdfPageSize;
+    readonly previewDpi: number;
+    readonly pageSourceDpi: number | undefined;
+    readonly facingPair: boolean;
+    readonly sourceDpiCandidate: number | undefined;
+    readonly sourceRasterDetected: boolean;
+    readonly sourceHasBilevelLayer: boolean;
+    readonly sourceBackgroundDpi: number | undefined;
+    readonly dominantRaster: IDetectedPageRaster | undefined;
+    readonly accumulator: IScanCleanupDocumentCanvasAccumulator | null;
+    readonly rasterizedByMatching: boolean;
+    readonly warningEvents: readonly TScanCleanupWarningEvent[];
+    readonly renderRaster: (
+        pageSize: IPdfPageSize,
+        dpi: number,
+        maxPixels: number,
+        signal: AbortSignal,
+        region?: {x: number; y: number; width: number; height: number},
+    ) => Promise<IPageRaster>;
+    readonly extractPreviewMrc?: ((pageSize: IPdfPageSize, signal: AbortSignal) => Promise<IBrowserSourceMrcLayers | null>) | undefined;
+    readonly assertCurrent?: (() => Promise<void>) | undefined;
+    readonly serializeRawEncode?: boolean | undefined;
+    readonly keepWarmOnCancel?: boolean | undefined;
+}
+
 export interface IRenderBrowserScanCleanupPreviewInput {
     request: IScanCleanupPreviewRequest;
-    source: IBrowserScanCleanupSource;
+    source?: IBrowserScanCleanupSource | undefined;
+    pageInput?: IScanCleanupPreviewPageInput | undefined;
     signal: AbortSignal;
-    /** The base preview of this page under the same identity, for a detail request. */
     base: IBrowserScanCleanupPreviewBase | null;
     detectionResultStore?: IScanCleanupDetectionResultStore;
     emitRaw: (event: IScanCleanupRawPreviewEvent) => void;
@@ -327,26 +341,20 @@ export interface IRenderBrowserScanCleanupPreviewInput {
 
 export interface IBrowserScanCleanupPreviewRendering {
     result: TScanCleanupPreviewWireResult;
-    /** Set when this render is a base a later detail can refine. */
     base: IBrowserScanCleanupPreviewBase | null;
 }
 
-/** Renders one workspace preview page or detail tile using the shared preview policy. */
-export async function renderBrowserScanCleanupWorkspacePreview(
-    input: IRenderBrowserScanCleanupPreviewInput,
-): Promise<IBrowserScanCleanupPreviewRendering> {
-    const {request, source, signal} = input;
-    if (request.detail === undefined) {
-        warmBrowserRasterIoPngWasm?.();
-    }
-    attachScanCleanupPageOverrideDefaults(request.options.pageOverrides, request.options.pageOverrideDefaults, request.options.marginsMm);
+export async function resolveBrowserPreviewPageInput(
+    request: IScanCleanupPreviewRequest,
+    source: IBrowserScanCleanupSource,
+    detectionResultStore: IScanCleanupDetectionResultStore | undefined,
+    signal: AbortSignal,
+): Promise<IScanCleanupPreviewPageInput> {
     const totalPages = source.pageSizes.length;
     const recordedPageSize = source.pageSizes[request.pageNumber - 1];
     if (recordedPageSize === undefined) {
         throw new RangeError(`Scan cleanup preview page ${String(request.pageNumber)} is outside the document`);
     }
-    // A page whose plan detection measured on its MediaBox view is previewed
-    // through that view, as cleanup renders it.
     const pageSize: IPdfPageSize =
         request.sourcePageMetadata?.renderBox === 'mediabox'
             ? {
@@ -360,48 +368,100 @@ export async function renderBrowserScanCleanupWorkspacePreview(
             : recordedPageSize;
     const facts = readDocumentFacts(source, recordedPageSize);
     const pageRaster = detectPageRasterFromPageSize(pageSize);
-    const sourceDpiCandidate = pageRaster?.dpi;
+    const dominantRaster = source.rasterFacts.rasterByPage.get(request.pageNumber) ?? pageRaster;
+    const sourceDpiCandidate = dominantRaster?.dpi;
     let previewDpi = facts.previewDpi;
     let pageSourceDpi = facts.pageSourceDpi;
-    let pagePreviewRenderDpi = resolvePagePreviewDpi(pageSize, Math.min(PREVIEW_DPI, pageSourceDpi ?? previewDpi));
     if (!request.options.matchPageSize && sourceDpiCandidate !== undefined) {
         previewDpi = Math.min(PREVIEW_DPI, sourceDpiCandidate);
         pageSourceDpi = sourceDpiCandidate;
-        pagePreviewRenderDpi = resolvePagePreviewDpi(pageSize, previewDpi);
     }
     const accumulator = request.options.matchPageSize
         ? await buildScanCleanupCanvasAccumulator(
               source.pageSizes,
-              resolveScanCleanupPreviewCanvasLeafEvidence(request, input.detectionResultStore !== undefined),
-              input.detectionResultStore,
+              resolveScanCleanupPreviewCanvasLeafEvidence(request, detectionResultStore !== undefined),
+              detectionResultStore,
               signal,
           )
         : null;
     const canvasPlan = resolveScanCleanupPreviewCanvasPlan({
         accumulator,
         previewDpi,
-        pagePreviewRenderDpi,
+        pagePreviewRenderDpi: resolvePagePreviewDpi(pageSize, Math.min(PREVIEW_DPI, pageSourceDpi ?? previewDpi)),
         options: request.options,
         layoutEvidenceComplete: request.layoutDetectionComplete === true,
+        rasterMaxPixels: SCAN_CLEANUP_PREVIEW_MAX_PIXELS,
     });
-    const {documentCanvas, matchingCanvas, basePreviewDpi} = canvasPlan;
     const rasterizedByMatching =
-        matchingCanvas !== null &&
+        canvasPlan.matchingCanvas !== null &&
         source.pageSizes.some((page) =>
             scanCleanupPageNeedsMatchedResample({
                 page,
                 carriesRaster: detectPageRasterFromPageSize(page) !== undefined,
-                canvas: matchingCanvas,
+                canvas: canvasPlan.matchingCanvas!,
                 options: request.options,
                 layoutByPage: request.layoutByPage,
             }),
         );
-    if (request.detail !== undefined) {
-        return renderDetail(input, pageSize, documentCanvas, sourceDpiCandidate, facts.facingPair);
+    const layerFacts = sourceLayerFacts(source, request.pageNumber);
+    return {
+        totalPages,
+        pageSize,
+        previewDpi,
+        pageSourceDpi,
+        facingPair: facts.facingPair,
+        sourceDpiCandidate,
+        sourceRasterDetected: dominantRaster !== undefined,
+        sourceHasBilevelLayer: layerFacts.sourceHasBilevelLayer,
+        sourceBackgroundDpi: layerFacts.sourceBackgroundDpi,
+        dominantRaster,
+        accumulator,
+        rasterizedByMatching,
+        warningEvents: [],
+        renderRaster: (targetPageSize, dpi, maxPixels, rasterSignal, region) =>
+            renderPageRaster(source, targetPageSize, dpi, Math.min(maxPixels, SCAN_CLEANUP_PREVIEW_MAX_PIXELS), rasterSignal, region),
+        extractPreviewMrc: (targetPageSize, mrcSignal) => extractBrowserPreviewMrcLayers(source, targetPageSize, mrcSignal),
+        ...(source.assertCurrent === undefined ? {} : {assertCurrent: source.assertCurrent}),
+    };
+}
+
+/** Renders one workspace preview page or detail tile using the shared preview policy. */
+export async function renderBrowserScanCleanupWorkspacePreview(
+    input: IRenderBrowserScanCleanupPreviewInput,
+): Promise<IBrowserScanCleanupPreviewRendering> {
+    const {request, signal} = input;
+    attachScanCleanupPageOverrideDefaults(request.options.pageOverrides, request.options.pageOverrideDefaults, request.options.marginsMm);
+    const pageInput =
+        input.pageInput ??
+        (input.source !== undefined
+            ? await resolveBrowserPreviewPageInput(request, input.source, input.detectionResultStore, signal)
+            : (() => {
+                  throw new Error('Scan cleanup preview requires a page input or browser source');
+              })());
+    if (request.detail === undefined && pageInput.serializeRawEncode !== true) {
+        warmBrowserRasterIoPngWasm?.();
     }
-    const baseRaw = await renderPageRaster(source, pageSize, basePreviewDpi, SCAN_CLEANUP_RASTER_MAX_PIXELS, signal);
+    await pageInput.assertCurrent?.();
+    signal.throwIfAborted();
+    const {totalPages, pageSize, previewDpi, pageSourceDpi, sourceDpiCandidate, accumulator, rasterizedByMatching} = pageInput;
+    const pagePreviewRenderDpi = resolvePagePreviewDpi(pageSize, Math.min(PREVIEW_DPI, pageSourceDpi ?? previewDpi));
+    const canvasPlan = resolveScanCleanupPreviewCanvasPlan({
+        accumulator,
+        previewDpi,
+        pagePreviewRenderDpi,
+        options: request.options,
+        layoutEvidenceComplete: request.layoutDetectionComplete === true,
+        rasterMaxPixels: SCAN_CLEANUP_PREVIEW_MAX_PIXELS,
+    });
+    const {documentCanvas, basePreviewDpi} = canvasPlan;
+    if (request.detail !== undefined) {
+        return renderDetail(input, pageInput, pageSize, documentCanvas, sourceDpiCandidate, pageInput.facingPair);
+    }
+    const baseRaw = await pageInput.renderRaster(pageSize, basePreviewDpi, SCAN_CLEANUP_PREVIEW_MAX_PIXELS, signal);
+    await pageInput.assertCurrent?.();
+    signal.throwIfAborted();
     const lossless = request.options.preserveOriginalQuality && !rasterizedByMatching;
-    const sourceDpi = pageRaster?.dpi ?? pageSourceDpi ?? previewDpi;
+    const sourceDpi = sourceDpiCandidate ?? pageSourceDpi ?? previewDpi;
     const pageOverride = getScanCleanupPageOverride(request.options.pageOverrides, request.pageNumber);
     const outputMode = resolveScanCleanupEffectiveOutputMode({
         options: request.options,
@@ -412,17 +472,24 @@ export async function renderBrowserScanCleanupWorkspacePreview(
         displayDpi: basePreviewDpi,
         outputMode,
         sourceDpi,
+        pageSize,
+        maxPixels: SCAN_CLEANUP_PREVIEW_MAX_PIXELS,
     });
-    const renderDpi = canvasPlan.resolveProcessingDpi(requestedProcessingDpi);
-    const analysisDpi = resolveScanCleanupAnalysisDpi(pageSize);
+    const renderDpi = resolvePagePreviewDpi(pageSize, canvasPlan.resolveProcessingDpi(requestedProcessingDpi));
+    const analysisDpi = resolveScanCleanupPreviewAnalysisDpi(pageSize, SCAN_CLEANUP_PREVIEW_MAX_PIXELS);
     const baseRawReused = baseRaw.dpi === analysisDpi || (!lossless && baseRaw.dpi === renderDpi);
-    // Start encoding the original PNG immediately so it streams as soon as ready
-    // while raster preview rendering runs in parallel on another worker lane.
-    const rawPngPromise = runBrowserScanCleanupWorkerRequest(
-        'encode-png',
-        {ppm: baseRawReused ? copy(baseRaw.ppm) : baseRaw.ppm},
-        signal,
-    ).then(({png}) => {
+    const workerOptions = pageInput.keepWarmOnCancel === undefined ? undefined : {keepWarmOnCancel: pageInput.keepWarmOnCancel};
+    const encodeAndEmitRaw = async () => {
+        const {png} = await runBrowserScanCleanupWorkerRequest(
+            'encode-png',
+            {ppm: baseRawReused ? copy(baseRaw.ppm) : baseRaw.ppm},
+            signal,
+            undefined,
+            undefined,
+            undefined,
+            workerOptions,
+        );
+        await pageInput.assertCurrent?.();
         signal.throwIfAborted();
         input.emitRaw({
             ownerId: request.ownerId,
@@ -435,7 +502,7 @@ export async function renderBrowserScanCleanupWorkspacePreview(
             rawHeightPx: baseRaw.height,
         });
         return png;
-    });
+    };
     const basePlan: Omit<IBaseRenderPlan, 'rawPng'> = {
         raw: {
             width: baseRaw.width,
@@ -448,7 +515,7 @@ export async function renderBrowserScanCleanupWorkspacePreview(
         sourceDpiCandidate,
         documentCanvas,
         lossless,
-        facingPair: facts.facingPair,
+        facingPair: pageInput.facingPair,
         resolvedOutputMode: request.outputModeRecommendation,
         retainBase: true,
     };
@@ -468,50 +535,53 @@ export async function renderBrowserScanCleanupWorkspacePreview(
                       documentRevision: request.documentRevision,
                       matchedSizeSignature: createScanCleanupMatchedSizeSignature(request.options),
                   },
+                  rasterMaxPixels: SCAN_CLEANUP_PREVIEW_MAX_PIXELS,
               });
     const withMatchedSizeReview = (rendering: IBrowserScanCleanupPreviewRendering): IBrowserScanCleanupPreviewRendering =>
         matchedSizeReview === null || rendering.result.canceled === true
             ? rendering
             : {...rendering, result: {...rendering.result, matchedSizeReview}};
     if (lossless) {
+        const rawPng = await encodeAndEmitRaw();
         return withMatchedSizeReview(
-            await renderBase(input, pageSize, {
+            await renderBase(input, pageInput, pageSize, {
                 ...basePlan,
-                rawPng: await rawPngPromise,
+                rawPng,
             }),
         );
     }
-    const [rendering] = await Promise.all([renderBase(input, pageSize, basePlan), rawPngPromise]);
-    return withMatchedSizeReview(rendering);
+    if (pageInput.serializeRawEncode === true) {
+        await encodeAndEmitRaw();
+        return withMatchedSizeReview(await renderBase(input, pageInput, pageSize, basePlan));
+    }
+    // Settle BOTH raw and cleanup branches after cancel or failure before
+    // relinquishing resources, never returning on an early Promise.all reject.
+    const [cleanupOutcome, rawOutcome] = await Promise.allSettled([renderBase(input, pageInput, pageSize, basePlan), encodeAndEmitRaw()]);
+    if (cleanupOutcome.status === 'rejected') {
+        throw cleanupOutcome.reason;
+    }
+    if (rawOutcome.status === 'rejected') {
+        throw rawOutcome.reason;
+    }
+    return withMatchedSizeReview(cleanupOutcome.value);
 }
 
 interface IBaseRenderPlan {
-    /** The displayed original's size and resolution. */
     raw: Omit<IPageRaster, 'ppm'>;
-    /** The original as PNG, which a preserve-quality preview shows as each output. */
     rawPng?: Uint8Array;
-    /** Rasters of this page already painted, reused at their own resolution. */
     rendered: readonly IPageRaster[];
     renderDpi: number;
     sourceDpi: number;
     sourceDpiCandidate: number | undefined;
     documentCanvas: IScanCleanupDocumentCanvasPlan | null;
     lossless: boolean;
-    /** The page is two of the document's pages side by side. */
     facingPair: boolean;
     resolvedOutputMode: IScanCleanupPreviewRequest['outputModeRecommendation'];
-    /** A fallback detail renders a base it does not keep. */
     retainBase: boolean;
 }
 
-/**
- * Whether a preview shows the page through its own compact MRC layers: the
- * settings leave its source foreground intact and its geometry proves the
- * layers show it, the rule desktop's preview and conversion share.
- */
-function previewReusesSourceMrc(request: IScanCleanupPreviewRequest, source: IBrowserScanCleanupSource, pageSize: IPdfPageSize) {
+function previewReusesSourceMrc(request: IScanCleanupPreviewRequest, pageInput: IScanCleanupPreviewPageInput, pageSize: IPdfPageSize) {
     const pageOverride = getScanCleanupPageOverride(request.options.pageOverrides, request.pageNumber);
-    const raster = source.rasterFacts.rasterByPage.get(request.pageNumber);
     return (
         shouldExtractTrustedMrcForeground(request.options.outputMode, pageOverride.outputModeOverride) &&
         request.options.thickness === 0 &&
@@ -519,30 +589,65 @@ function previewReusesSourceMrc(request: IScanCleanupPreviewRequest, source: IBr
         pageOverride.rotationDegrees === 0 &&
         (pageOverride.manualZones?.picture.length ?? 0) === 0 &&
         (pageOverride.manualZones?.fill.length ?? 0) === 0 &&
-        raster?.hasBilevelLayer === true &&
-        resolveSourceMrcReuseRejection(pageSize, raster) === undefined
+        pageInput.sourceHasBilevelLayer &&
+        pageInput.extractPreviewMrc !== undefined &&
+        resolveSourceMrcReuseRejection(pageSize, pageInput.dominantRaster) === undefined
     );
 }
 
 async function renderBase(
     input: IRenderBrowserScanCleanupPreviewInput,
+    pageInput: IScanCleanupPreviewPageInput,
     pageSize: IPdfPageSize,
     plan: IBaseRenderPlan,
 ): Promise<IBrowserScanCleanupPreviewRendering> {
-    const {request, source, signal} = input;
-    const totalPages = source.pageSizes.length;
-    // The page's own layers are read while its rasters paint; a page the engine declines is reconstructed.
-    const sourceMrcPromise =
-        !plan.lossless && previewReusesSourceMrc(request, source, pageSize)
-            ? extractBrowserPreviewMrcLayers(source, pageSize, signal)
-            : Promise.resolve(null);
-    sourceMrcPromise.catch(() => undefined);
+    const {request, signal} = input;
+    const totalPages = pageInput.totalPages;
+    const workerOptions = pageInput.keepWarmOnCancel === undefined ? undefined : {keepWarmOnCancel: pageInput.keepWarmOnCancel};
+    const wantsMrc = !plan.lossless && previewReusesSourceMrc(request, pageInput, pageSize);
+    const eagerMrc = wantsMrc && pageInput.serializeRawEncode !== true;
+    const mrcAbort = eagerMrc ? new AbortController() : null;
+    const onAbortMrc = () => mrcAbort?.abort(signal.reason);
+    if (mrcAbort) {
+        if (signal.aborted) {
+            mrcAbort.abort(signal.reason);
+        } else {
+            signal.addEventListener('abort', onAbortMrc, {once: true});
+        }
+    }
+    const sourceMrcPromise = eagerMrc ? pageInput.extractPreviewMrc!(pageSize, mrcAbort!.signal) : null;
+    sourceMrcPromise?.catch(() => undefined);
+    let mrcSettled = !eagerMrc;
     const rasterAt = async (dpi: number, rendered: readonly IPageRaster[]) =>
         rendered.find((candidate) => candidate.dpi === dpi) ??
-        renderPageRaster(source, pageSize, dpi, SCAN_CLEANUP_RASTER_MAX_PIXELS, signal);
-    const raster = plan.lossless ? null : await rasterAt(plan.renderDpi, plan.rendered);
-    const analysisDpi = resolveScanCleanupAnalysisDpi(pageSize);
-    const canonical = await rasterAt(analysisDpi, raster === null ? plan.rendered : [raster, ...plan.rendered]);
+        pageInput.renderRaster(pageSize, dpi, SCAN_CLEANUP_PREVIEW_MAX_PIXELS, signal);
+    let raster: IPageRaster | null;
+    let analysisDpi: number;
+    let canonical: IPageRaster;
+    let sourceMrc: IBrowserSourceMrcLayers | null = null;
+    try {
+        raster = plan.lossless ? null : await rasterAt(plan.renderDpi, plan.rendered);
+        analysisDpi = resolveScanCleanupPreviewAnalysisDpi(pageSize, SCAN_CLEANUP_PREVIEW_MAX_PIXELS);
+        canonical = await rasterAt(analysisDpi, raster === null ? plan.rendered : [raster, ...plan.rendered]);
+        if (!plan.lossless) {
+            sourceMrc =
+                wantsMrc && pageInput.serializeRawEncode === true
+                    ? await pageInput.extractPreviewMrc!(pageSize, signal)
+                    : sourceMrcPromise
+                      ? await sourceMrcPromise.finally(() => {
+                            mrcSettled = true;
+                        })
+                      : null;
+        }
+    } finally {
+        if (mrcAbort) {
+            signal.removeEventListener('abort', onAbortMrc);
+            if (!mrcSettled) {
+                mrcAbort.abort(new DOMException('Scan cleanup preview canceled', 'AbortError'));
+                await sourceMrcPromise?.catch(() => undefined);
+            }
+        }
+    }
     const matchedCanvas = plan.documentCanvas ?? undefined;
     const effectiveOptions =
         matchedCanvas === undefined && request.options.matchPageSize
@@ -555,7 +660,8 @@ async function renderBase(
         pageNumber: request.pageNumber,
         dpi: plan.lossless ? analysisDpi : plan.renderDpi,
         sourceDpi: plan.sourceDpi,
-        ...sourceLayerFacts(source, request.pageNumber),
+        sourceHasBilevelLayer: pageInput.sourceHasBilevelLayer,
+        ...(pageInput.sourceBackgroundDpi === undefined ? {} : {sourceBackgroundDpi: pageInput.sourceBackgroundDpi}),
         facingPairGeometry: plan.facingPair,
         requestedRenderDpi: plan.renderDpi,
         ...(plan.resolvedOutputMode === undefined ? {} : {resolvedOutputMode: plan.resolvedOutputMode}),
@@ -580,6 +686,8 @@ async function renderBase(
             autoDewarp: request.options.autoDewarp ?? false,
             ...(request.options.autoDewarpDepth === undefined ? {} : {autoDewarpDepth: request.options.autoDewarpDepth}),
         },
+        rasterMaxPixels: SCAN_CLEANUP_PREVIEW_MAX_PIXELS,
+        rasterMaxDimensionPx: SCAN_CLEANUP_PREVIEW_MAX_DIMENSION_PX,
         page: facts,
     });
     const documentPrior =
@@ -600,7 +708,10 @@ async function renderBase(
             signal,
             estimatePixels: () => canonical.width * canonical.height,
             rasterize: () => Promise.resolve(copy(canonical.ppm)),
+            ...(pageInput.keepWarmOnCancel === undefined ? {} : {keepWarmOnCancel: pageInput.keepWarmOnCancel}),
         });
+        await pageInput.assertCurrent?.();
+        signal.throwIfAborted();
         if (plan.rawPng === undefined) {
             throw new Error('Scan cleanup preserve-quality preview has no original');
         }
@@ -614,7 +725,7 @@ async function renderBase(
                     bytes: plan.rawPng,
                 },
                 pageMetadata: decodeNativeScanCleanupPreviewPageMetadataJson(finished!.pageMetadataJson),
-                previewWarningEvents: [],
+                previewWarningEvents: pageInput.warningEvents,
                 matchedCanvas,
                 sourceDpi: plan.sourceDpi,
                 renderDpi: plan.renderDpi,
@@ -624,7 +735,8 @@ async function renderBase(
         };
     }
     const activeRaster = raster!;
-    const sourceMrc = await sourceMrcPromise;
+    await pageInput.assertCurrent?.();
+    signal.throwIfAborted();
     const engineRequest: IScanCleanupWasmRenderPreviewRequest = {
         input: plan.retainBase || plan.rendered.includes(activeRaster) ? copy(activeRaster.ppm) : activeRaster.ppm,
         page: {
@@ -650,8 +762,10 @@ async function renderBase(
     };
     // A preview runs alone: on a threaded engine it takes the spare cores.
     const rendered = unwrapBrowserScanCleanupOutcome(
-        await runBrowserScanCleanupWorkerRequest('render-preview', engineRequest, signal, undefined, 1),
+        await runBrowserScanCleanupWorkerRequest('render-preview', engineRequest, signal, undefined, 1, undefined, workerOptions),
     );
+    await pageInput.assertCurrent?.();
+    signal.throwIfAborted();
     const pageMetadata = decodeNativeScanCleanupPreviewPageMetadataJson(rendered.pageMetadataJson);
     const outputs: Extract<TScanCleanupPreviewWireResult, {pageMetadata: unknown}>['outputs'] = [];
     const nativeOutputs: TScanCleanupPreviewBaseOutputs = {};
@@ -664,7 +778,7 @@ async function renderBase(
         cleanedByHalf[nativeMetadata.half] = output.plane.data;
         outputs.push({
             imageData: output.plane.data,
-            metadata: projectScanCleanupPreviewOutputMetadata(nativeMetadata, []),
+            metadata: projectScanCleanupPreviewOutputMetadata(nativeMetadata, pageInput.warningEvents),
         });
     }
     const result = {
@@ -683,7 +797,7 @@ async function renderBase(
                   raw: plan.raw,
                   source: activeRaster,
                   sourceDpiCandidate: plan.sourceDpiCandidate,
-                  sourceRasterDetected: plan.sourceDpiCandidate !== undefined,
+                  sourceRasterDetected: pageInput.sourceRasterDetected,
                   outputMode: outputs[0]?.metadata.outputMode,
                   outputs: nativeOutputs,
                   metadataJsonByHalf,
@@ -697,6 +811,7 @@ async function renderBase(
 
 async function renderDetail(
     input: IRenderBrowserScanCleanupPreviewInput,
+    pageInput: IScanCleanupPreviewPageInput,
     pageSize: IPdfPageSize,
     documentCanvas: IScanCleanupDocumentCanvasPlan | null,
     sourceDpiCandidate: number | undefined,
@@ -705,6 +820,7 @@ async function renderDetail(
     const {signal} = input;
     const base = input.base!;
     const request = input.request as IScanCleanupPreviewRequest & {detail: NonNullable<IScanCleanupPreviewRequest['detail']>};
+    const workerOptions = pageInput.keepWarmOnCancel === undefined ? undefined : {keepWarmOnCancel: pageInput.keepWarmOnCancel};
     const pageOverride = getScanCleanupPageOverride(request.options.pageOverrides, request.pageNumber);
     const hasManualZones = (pageOverride.manualZones?.picture.length ?? 0) > 0 || (pageOverride.manualZones?.fill.length ?? 0) > 0;
     const emptyResult = {
@@ -719,14 +835,20 @@ async function renderDetail(
         return {result: emptyResult, base: null};
     }
     if (request.detail.outputMode === 'mixed' || hasManualZones) {
-        // Like desktop, a mixed page or one with manual zones refines by
-        // cleaning the whole page again at the detail resolution.
         const sourceDpi = sourceDpiCandidate ?? DEFAULT_SOURCE_DPI;
-        const fallback = resolveFallbackDetailDpi(request, base.raw, sourceDpi, base.sourceRasterDetected, documentCanvas, base.source.dpi);
+        const fallback = resolveFallbackDetailDpi(
+            request,
+            base.raw,
+            sourceDpi,
+            base.sourceRasterDetected,
+            documentCanvas,
+            base.source.dpi,
+            pageSize,
+        );
         if (fallback === null) {
             return {result: emptyResult, base: null};
         }
-        const rendered = await renderBase(input, pageSize, {
+        const rendered = await renderBase(input, pageInput, pageSize, {
             raw: base.raw,
             rendered: [base.source],
             renderDpi: fallback.renderDpi,
@@ -758,6 +880,8 @@ async function renderDetail(
         baseRenderDpi: base.source.dpi,
         sourceDpiCandidate,
         sourceRasterDetected: base.sourceRasterDetected,
+        rasterMaxPixels: SCAN_CLEANUP_PREVIEW_MAX_PIXELS,
+        pageSize: base.pageSize,
     });
     if (plan.kind === 'base-suffices') {
         return {result: emptyResult, base: null};
@@ -772,6 +896,8 @@ async function renderDetail(
         options: effectiveOptions,
         qualityPath: 'raster',
         experimental: {autoDewarp: false},
+        rasterMaxPixels: SCAN_CLEANUP_PREVIEW_MAX_PIXELS,
+        rasterMaxDimensionPx: SCAN_CLEANUP_PREVIEW_MAX_DIMENSION_PX,
         page: {
             pageNumber: request.pageNumber,
             dpi: plan.renderDpi,
@@ -782,7 +908,23 @@ async function renderDetail(
     });
     const outputs: Extract<TScanCleanupPreviewWireResult, {pageMetadata: unknown}>['outputs'] = [];
     for (const half of plan.halves) {
-        const tile = await renderPageRaster(input.source, base.pageSize, plan.renderDpi, plan.maxSourcePixels, signal, half.sourceCrop);
+        const tile = await pageInput.renderRaster(
+            base.pageSize,
+            plan.renderDpi,
+            Math.min(plan.maxSourcePixels, SCAN_CLEANUP_PREVIEW_MAX_PIXELS),
+            signal,
+            half.sourceCrop,
+        );
+        if (
+            tile.width > SCAN_CLEANUP_PREVIEW_MAX_DIMENSION_PX ||
+            tile.height > SCAN_CLEANUP_PREVIEW_MAX_DIMENSION_PX ||
+            tile.width * tile.height > SCAN_CLEANUP_PREVIEW_MAX_PIXELS
+        ) {
+            throw new BrowserScanCleanupEngineError(
+                'too-large',
+                `Scan cleanup detail raster ${String(tile.width)}x${String(tile.height)} exceeds the preview limit`,
+            );
+        }
         const baseMetadataJson = base.metadataJsonByHalf[half.half];
         const baseCleaned = base.cleanedByHalf[half.half];
         if (baseMetadataJson === undefined || baseCleaned === undefined) {
@@ -821,8 +963,12 @@ async function renderDetail(
                 signal,
                 undefined,
                 1,
+                undefined,
+                workerOptions,
             ),
         );
+        await pageInput.assertCurrent?.();
+        signal.throwIfAborted();
         const [output] = rendered.outputs;
         if (output === undefined || rendered.outputs.length !== 1) {
             throw new Error('Scan cleanup detail render produced no single output');
@@ -847,28 +993,16 @@ export interface IRunBrowserScanCleanupAnalysisInput {
     analysisPurpose?: WasmAnalyzePageRequestV2['analysisPurpose'];
     renderMode: RenderMode;
     documentCanvas?: DocumentCanvas;
-    /**
-     * The raster of the view a job names; null declines an alternate view.
-     * `signal` also ends when another job of the run fails.
-     */
     rasterize: (job: AnalysisJob, signal: AbortSignal) => Promise<TScanCleanupEncodedRaster | null>;
-    /** The pixels of the raster a job names, which bound the analyses in flight. */
     estimatePixels: (job: AnalysisJob) => number;
     onPageStarted?: (job: AnalysisJob) => void;
     onPageStage?: (job: AnalysisJob, progress: IScanCleanupWasmSubPageProgress) => void;
     onAnalyzed?: (job: AnalysisJob, result: IScanCleanupWasmAnalyzeResult) => Promise<void> | void;
     signal: AbortSignal;
     onEngineIdentity?: (sha256: string, role: TBrowserScanCleanupEngineRole) => void;
+    keepWarmOnCancel?: boolean | undefined;
 }
 
-/**
- * Runs one analyze manifest's document sequence as the engine plans it, as
- * the desktop CLI does between its pages: the engine names each page analysis
- * it needs, this host renders that view and hands the result back, until the
- * engine returns every page finished. A plan's analyses are independent, so
- * they run on the page lanes at once, each holding its own raster, and are
- * handed back in the plan's order.
- */
 export async function runBrowserScanCleanupAnalysis({
     pages,
     canvasScope,
@@ -882,7 +1016,9 @@ export async function runBrowserScanCleanupAnalysis({
     onAnalyzed,
     signal,
     onEngineIdentity,
+    keepWarmOnCancel,
 }: IRunBrowserScanCleanupAnalysisInput): Promise<IScanCleanupWasmPageResult[]> {
+    const workerOptions = keepWarmOnCancel === undefined ? undefined : {keepWarmOnCancel};
     const analyses: WasmPageAnalysisV3[] = [];
     const budget = resolveBrowserPageLanes();
     // The analyses a plan runs at once; its plan requests share their engines.
@@ -900,6 +1036,8 @@ export async function runBrowserScanCleanupAnalysis({
                 signal,
                 onEngineIdentity,
                 concurrency,
+                undefined,
+                workerOptions,
             ),
         );
         if (plan.kind === 'finished') {
@@ -974,6 +1112,7 @@ export async function runBrowserScanCleanupAnalysis({
                                 onPageStage?.(job, progress);
                             }
                         },
+                        workerOptions,
                     ),
                 );
                 if (notifyAnalyzed !== null && !jobSignal.aborted) {

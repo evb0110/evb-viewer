@@ -2035,6 +2035,169 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
         };
     }
 
+    function matchesPreviewBorrowSource(sourcePath: string, documentRevision: string): boolean {
+        const accepted = acceptedSource.value;
+        if (isPathPdfSource(accepted)) {
+            if (accepted.path !== sourcePath) {
+                return false;
+            }
+            if (accepted.revision && accepted.revision !== documentRevision) {
+                return false;
+            }
+        } else if (options.workingCopyPath?.value !== sourcePath) {
+            return false;
+        }
+        const sessionRevision = options.documentRevisionToken?.value;
+        if (sessionRevision && sessionRevision !== documentRevision) {
+            return false;
+        }
+        return true;
+    }
+
+    async function waitForPreviewBorrowDocument(signal: AbortSignal): Promise<void> {
+        if (disposed) {
+            throw createStalePdfDocumentError('PDF document session is disposed');
+        }
+        if (pdfDocument.value !== null && (loadState.value.status === 'loading' || loadState.value.status === 'ready')) {
+            return;
+        }
+        if (loadState.value.status === 'failed' || (loadState.value.status === 'idle' && currentJob === null)) {
+            throw createStalePdfDocumentError('PDF document is not loaded for preview borrow');
+        }
+        await new Promise<void>((resolve, reject) => {
+            if (signal.aborted) {
+                reject(signal.reason instanceof Error ? signal.reason : new DOMException('Preview page borrow aborted', 'AbortError'));
+                return;
+            }
+            let done = false;
+            let stopWatch: (() => void) | null = null;
+            let trackedJob: IPdfSourceJob | null = null;
+            const cleanupWait = () => {
+                done = true;
+                signal.removeEventListener('abort', onAbort);
+                stopWatch?.();
+                stopWatch = null;
+            };
+            const failStale = () => {
+                if (done) {
+                    return;
+                }
+                cleanupWait();
+                reject(createStalePdfDocumentError('PDF document load did not become ready for preview borrow'));
+            };
+            const succeed = () => {
+                if (done) {
+                    return;
+                }
+                cleanupWait();
+                resolve();
+            };
+            const observeJob = (job: IPdfSourceJob | null) => {
+                if (done || job === null || job === trackedJob) {
+                    return;
+                }
+                trackedJob = job;
+                void job.finished.then(() => {
+                    if (done) {
+                        return;
+                    }
+                    const state = loadState.value;
+                    if ((state.status === 'loading' || state.status === 'ready') && state.document !== null) {
+                        succeed();
+                        return;
+                    }
+                    const nextJob = currentJob;
+                    if (
+                        !disposed &&
+                        state.status !== 'failed' &&
+                        nextJob !== null &&
+                        nextJob !== job &&
+                        nextJob.source &&
+                        !nextJob.abort.signal.aborted
+                    ) {
+                        observeJob(nextJob);
+                        return;
+                    }
+                    failStale();
+                });
+            };
+            const onAbort = () => {
+                if (done) {
+                    return;
+                }
+                cleanupWait();
+                reject(signal.reason instanceof Error ? signal.reason : new DOMException('Preview page borrow aborted', 'AbortError'));
+            };
+            signal.addEventListener('abort', onAbort, {once: true});
+            stopWatch = watch(
+                loadState,
+                (state) => {
+                    if (done) {
+                        return;
+                    }
+                    if (disposed || state.status === 'failed' || (state.status === 'idle' && currentJob === null)) {
+                        failStale();
+                        return;
+                    }
+                    if ((state.status === 'loading' || state.status === 'ready') && state.document !== null) {
+                        succeed();
+                        return;
+                    }
+                    observeJob(currentJob);
+                },
+                {immediate: true},
+            );
+            if (!done) {
+                observeJob(currentJob);
+            }
+        });
+    }
+
+    async function borrowActivePageForPreview(
+        sourcePath: string,
+        documentRevision: string,
+        pageNumber: number,
+        signal: AbortSignal,
+    ): Promise<{
+        readonly pdfDocument: IPdfDocument;
+        readonly page: IPdfPage;
+        readonly isCurrent: () => boolean;
+        release(): void;
+    }> {
+        signal.throwIfAborted();
+        await waitForPreviewBorrowDocument(signal);
+        signal.throwIfAborted();
+        const document = pdfDocument.value;
+        const version = getRenderVersion();
+        if (disposed || document === null || !matchesPreviewBorrowSource(sourcePath, documentRevision)) {
+            throw createStalePdfDocumentError('PDF document session does not match requested preview revision');
+        }
+        const validatedPage = requirePageNumber(pageNumber, document.numPages);
+        const lease = await pageCache.leaseTransientBackgroundPage(validatedPage, signal);
+        if (
+            disposed ||
+            signal.aborted ||
+            version !== getRenderVersion() ||
+            pdfDocument.value !== document ||
+            !matchesPreviewBorrowSource(sourcePath, documentRevision)
+        ) {
+            lease.release();
+            throw createStalePdfDocumentError('Borrowed PDF page became stale before use');
+        }
+        return {
+            pdfDocument: document,
+            page: lease.page,
+            isCurrent: () =>
+                !disposed &&
+                version === getRenderVersion() &&
+                pdfDocument.value === document &&
+                matchesPreviewBorrowSource(sourcePath, documentRevision),
+            release: () => {
+                lease.release();
+            },
+        };
+    }
+
     return {
         ...sharedDocument,
         loadState,
@@ -2050,6 +2213,7 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
         invalidate,
         dispose,
         cleanup,
+        borrowActivePageForPreview,
         get activeLoadPlan() {
             return activePlan;
         },

@@ -8,7 +8,9 @@ import {
     type IWindowTabsInvokeMap,
     type TRendererReportedStartupPhase,
 } from '@contracts/windowTabsPlatformFeature';
+import {SYSTEM_PLATFORM_FEATURE, type ISystemInvokeMap} from '@contracts/systemPlatformFeature';
 import type {TFeatureMainBindings} from '@contracts/platformFeature';
+import {acquireRendererHeavyWork, releaseRendererHeavyWork} from '@electron/resources/rendererHeavyWork';
 import {te} from '@electron/te';
 import {acknowledgeWindowTabTransfer, requestWindowTabTransfer} from '@electron/windowTabTransfer';
 import {getAllRegisteredAppWindows} from '@electron/window/registry';
@@ -206,5 +208,14 @@ export function registerCoreIpcHandlers(ipcMain: Electron.IpcMain, options: ICor
             return true;
         },
     };
+    const systemRegistrar = createValidatedIpcMainRegistrar<ISystemInvokeMap>(ipcMain, {
+        allowedChannels: SYSTEM_PLATFORM_FEATURE.invokeChannelSet,
+        codecs: SYSTEM_PLATFORM_FEATURE.ipcCodecs,
+    });
+    const systemBindings: TFeatureMainBindings<typeof SYSTEM_PLATFORM_FEATURE, Electron.IpcMainInvokeEvent> = {
+        acquireRendererHeavyWork: ({sender, senderFrame}, request) => acquireRendererHeavyWork(sender, request, {senderFrame}),
+        releaseRendererHeavyWork: ({sender, senderFrame}, request) => releaseRendererHeavyWork(sender, request, {senderFrame}),
+    };
+    registerPlatformFeatureHandlers(systemRegistrar as never, SYSTEM_PLATFORM_FEATURE, systemBindings);
     registerPlatformFeatureHandlers(windowTabsRegistrar as never, WINDOW_TABS_PLATFORM_FEATURE, bindings);
 }

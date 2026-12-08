@@ -21,10 +21,14 @@ import type {TScanCleanupDetectionJobState} from '@contracts/scan-cleanup/electr
 import {createScanCleanupDetectionSignature} from '@contracts/scan-cleanup/createScanCleanupDetectionSignature';
 import {SCAN_CLEANUP_PLATFORM_FEATURE} from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
 import {SCAN_CLEANUP_STREAMING_BATCH_PAGES} from '@contracts/scan-cleanup/inputLimits';
-import {scanCleanupPreviewLifecycle} from '@electron/features/scan-cleanup/scanCleanupPreviewLifecycle';
+import {createScanCleanupDetectionService} from '@electron/features/scan-cleanup/scanCleanupDetectionDependencies';
 import {claimScanCleanupDetectionResultStore} from '@electron/features/scan-cleanup/detectionResultStoreRegistry';
 import {createArrayBackedPdfPageSizeStore} from '@evb/scan-cleanup/core/pdfPageSizes';
-import {createScanCleanupPreviewDependencies, DOCUMENT_PAGE_SIZES, lifecycleSender} from '@tests/unit/electron/scanCleanupPreviewHarness';
+import {
+    createScanCleanupDetectionTestDependencies,
+    DOCUMENT_PAGE_SIZES,
+    lifecycleSender,
+} from '@tests/unit/electron/scanCleanupDetectionTestHarness';
 import {writeScanCleanupDetectionMetadata} from '@tests/unit/electron/writeScanCleanupDetectionMetadata';
 
 // The close test needs a completed store above the streaming boundary. Three
@@ -109,6 +113,8 @@ vi.mock('@electron/resources/jobBroker', async (importOriginal) => {
             acquire: (request: TJobBrokerModule.IJobBrokerRequest) => broker().acquire(request),
             run: (...args: Parameters<TJobBrokerModule.JobBroker['run']>) => broker().run(...args),
             getSnapshot: () => broker().getSnapshot(),
+            registerMemoryReclaimer: (...args: Parameters<TJobBrokerModule.JobBroker['registerMemoryReclaimer']>) =>
+                broker().registerMemoryReclaimer(...args),
         },
     };
 });
@@ -264,7 +270,7 @@ describe('closing a source document during scan cleanup', () => {
 
     it('retires completed detection evidence on document close while preserving an active borrower', async () => {
         const {workingPath} = await createManagedWorkingCopy('completed-detection');
-        const deps = createScanCleanupPreviewDependencies(state.tempRoot);
+        const deps = createScanCleanupDetectionTestDependencies(state.tempRoot);
         const totalPages = SCAN_CLEANUP_STREAMING_BATCH_PAGES + 1;
         deps.getPageCount = vi.fn(async () => totalPages);
         deps.getPageSizeStore = vi.fn(async () => createArrayBackedPdfPageSizeStore(DOCUMENT_PAGE_SIZES, totalPages));
@@ -282,7 +288,7 @@ describe('closing a source document during scan cleanup', () => {
                 });
             }
         };
-        const service = scanCleanupPreviewLifecycle(deps);
+        const service = createScanCleanupDetectionService(deps);
         const webContents = lifecycleSender(OWNER_WEB_CONTENTS_ID);
         const completed = Promise.withResolvers<TScanCleanupDetectionJobState>();
         webContents.send.mockImplementation((channel: string, frame: TScanCleanupDetectionJobState) => {

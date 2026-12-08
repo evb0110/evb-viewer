@@ -4,7 +4,11 @@ import type {IpcMainInvokeEvent} from 'electron';
 import {SCAN_CLEANUP_PLATFORM_FEATURE, type IScanCleanupEventMap} from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
 import type {TFeatureMainBindings} from '@contracts/platformFeature';
 import {SCAN_CLEANUP_SETTINGS_FILE_NAME, type IScanCleanupSettingsChange} from '@contracts/scan-cleanup/scanCleanupSettings';
-import {defaultDependencies, scanCleanupPreviewLifecycle} from '@electron/features/scan-cleanup/scanCleanupPreviewLifecycle';
+import {
+    createScanCleanupDetectionService,
+    defaultScanCleanupDetectionDependencies,
+} from '@electron/features/scan-cleanup/scanCleanupDetectionDependencies';
+import {createScanCleanupPageInputsService} from '@electron/features/scan-cleanup/scanCleanupPageInputs';
 import {
     createScanCleanupService,
     recoverAndSweepAbandonedScanCleanupScratchDirs,
@@ -15,7 +19,11 @@ import {getAppTempDir} from '@electron/utils/appTempDir';
 import {createLogger} from '@electron/utils/createLogger';
 import {sendPlatformEvent} from '@electron/utils/sendPlatformEvent';
 
-const previewService = scanCleanupPreviewLifecycle(defaultDependencies);
+const detectionService = createScanCleanupDetectionService(defaultScanCleanupDetectionDependencies);
+const pageInputsService = createScanCleanupPageInputsService({
+    detection: detectionService,
+    nativeDependencies: defaultScanCleanupDetectionDependencies,
+});
 const service = createScanCleanupService();
 const settingsStore = createScanCleanupSettingsStore({
     filePath: join(app.getPath('userData'), SCAN_CLEANUP_SETTINGS_FILE_NAME),
@@ -46,7 +54,8 @@ let disposePromise: Promise<void> | null = null;
 export function disposeScanCleanupMainBindings(): Promise<void> {
     disposePromise ??= (async () => {
         try {
-            await previewService.dispose();
+            await pageInputsService.dispose();
+            await detectionService.dispose();
         } finally {
             await shutdownScanCleanupEngineClient();
         }
@@ -55,23 +64,19 @@ export function disposeScanCleanupMainBindings(): Promise<void> {
 }
 
 const featureBindings = {
-    preview: (context, request) => previewService.preview(context.sender, request),
-    resolvePlacementAnchorCalibration: (context, request) => previewService.resolvePlacementAnchorCalibration(context.sender, request),
-    cancelPreview: (context, request) => previewService.cancel(context.sender, request),
-    detectAll: (context, request) => previewService.detectAll(context.sender, request),
-    cancelDetection: (context, jobId, owner) => previewService.cancelDetection(context.sender, jobId, owner),
-    getDetectionJobState: (context, jobId, owner) => previewService.getDetectionJobState(context.sender, jobId, owner),
-    subscribeDetectionJob: (context, jobId, owner) => previewService.subscribeDetectionJob(context.sender, jobId, owner),
+    getPreviewPageFacts: (context, request) => pageInputsService.getPreviewPageFacts(context, request),
+    readPreviewSourcePlane: (context, request) => pageInputsService.readPreviewSourcePlane(context, request),
+    resolvePlacementAnchorCalibration: (context, request) => detectionService.resolvePlacementAnchorCalibration(context.sender, request),
+    detectAll: (context, request) => detectionService.detectAll(context.sender, request),
+    cancelDetection: (context, jobId, owner) => detectionService.cancelDetection(context.sender, jobId, owner),
+    getDetectionJobState: (context, jobId, owner) => detectionService.getDetectionJobState(context.sender, jobId, owner),
+    subscribeDetectionJob: (context, jobId, owner) => detectionService.subscribeDetectionJob(context.sender, jobId, owner),
     start: (context, request) => service.start(context.sender, request),
     cancel: (context, jobId, owner) => service.cancel(context.sender, jobId, owner),
     getJobState: (context, jobId, owner) => service.getState(context.sender, jobId, owner),
     subscribeJob: (context, jobId, owner) => service.subscribe(context.sender, jobId, owner),
     reconnectJob: (context, jobId, owner) => service.subscribe(context.sender, jobId, owner),
     pruneGeneratedOutputs: () => service.pruneGeneratedOutputs(),
-    // Settings are process-scoped, and feature registration already rejects
-    // untrusted senders before these bindings are reached. Keep one owner for
-    // the store instead of adding a renderer-id namespace with no isolation
-    // boundary behind it.
     getSettings: (_context, request) => settingsStore.get(request),
     updateSettings: (_context, request) => settingsStore.update(request),
     getPendingCompletedOutputs: async (context) => [...(await service.getPendingCompletedOutputs(context.sender))],

@@ -277,9 +277,9 @@ export const PLATFORM_FEATURE_TRANSPORTS = defineTransports({
     },
     scanCleanup: {
         getSupport: DIRECT,
-        preview: 'scan-cleanup:preview',
+        getPreviewPageFacts: long('scan-cleanup:preview:page-facts'),
+        readPreviewSourcePlane: long('scan-cleanup:preview:source-plane'),
         resolvePlacementAnchorCalibration: 'scan-cleanup:placement-anchor-calibration',
-        cancelPreview: 'scan-cleanup:preview:cancel',
         detectAll: 'scan-cleanup:detect-all',
         cancelDetection: 'scan-cleanup:detect-all:cancel',
         getDetectionJobState: 'scan-cleanup:detect-all:get-state',
@@ -294,7 +294,6 @@ export const PLATFORM_FEATURE_TRANSPORTS = defineTransports({
         acknowledgeCompletedOutputs: 'scan-cleanup:output:acknowledge',
         getSettings: 'scan-cleanup:settings:get',
         updateSettings: 'scan-cleanup:settings:update',
-        onPreviewRaw: {event: 'scan-cleanup:preview:raw'},
         onJobState: {event: 'scan-cleanup:job:state'},
         onDetectionJobState: {event: 'scan-cleanup:detect-all:state'},
         onSettingsChanged: {event: 'scan-cleanup:settings:changed'},
@@ -317,6 +316,9 @@ export const PLATFORM_FEATURE_TRANSPORTS = defineTransports({
     },
     system: {
         getMemoryInfo: DIRECT,
+        acquireRendererHeavyWork: long('system:rendererHeavyWork:acquire'),
+        releaseRendererHeavyWork: 'system:rendererHeavyWork:release',
+        onRendererHeavyWorkReclaim: {event: 'system:rendererHeavyWork:reclaim'},
     },
     updates: {
         getState: 'updates:getState',

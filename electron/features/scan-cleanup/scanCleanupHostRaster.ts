@@ -338,7 +338,7 @@ function recordComplexityCache(key: string, entry: IComplexityCacheEntry) {
     }
 }
 
-async function resolvePageComplexityFromI1(input: {
+export async function resolveScanCleanupPageComplexityFromI1(input: {
     sourcePdfPath: string;
     sourceWitness: IFileIdentity;
     pageNumber: number;
@@ -831,6 +831,149 @@ export async function resolveScanCleanupHostExpectedRasterBackend(
     }
 }
 
+export type TScanCleanupExactOp47P6Result =
+    | {
+          status: 'rendered';
+          width: number;
+          height: number;
+          byteLength: number;
+      }
+    | {
+          status: 'declined';
+          reason: string;
+      };
+
+/**
+ * Shared bounded Op 47 (`render-scan-cleanup-raster`) eligibility check,
+ * execution, and exact-P6 verification used by both final conversion and the
+ * thin native preview source-plane reader.
+ */
+export async function tryRenderScanCleanupExactOp47P6(input: {
+    sourcePdfPath: string;
+    pageNumber: number;
+    plan: IScanCleanupHostPageGeometryPlan;
+    composed: ReturnType<typeof composeScanCleanupHostRasterRoi>;
+    maxPixels: number;
+    maxDimensionPx: number;
+    annotations?: 'include' | 'exclude' | undefined;
+    paintPolicy?: Partial<IScanCleanupRasterPaintPolicy> | undefined;
+    outputPath: string;
+    timeoutMs?: number | undefined;
+    pageOpsWasmPath?: string | null | undefined;
+    runPageOps?: TRunDesktopPageOps | undefined;
+    brokerRun?: IJobBrokerRunContext | undefined;
+    onTerminationProof?: TTerminationProofSink | undefined;
+    signal?: AbortSignal | undefined;
+    log?: TScanCleanupLog | undefined;
+}): Promise<TScanCleanupExactOp47P6Result> {
+    input.signal?.throwIfAborted();
+    const paintPolicy: IScanCleanupRasterPaintPolicy = {
+        ...SCAN_CLEANUP_HOST_RASTER_PAINT_POLICY,
+        ...input.paintPolicy,
+        whiteRgb: [255, 255, 255],
+    };
+    const pageOpsWasmPath = input.pageOpsWasmPath === undefined ? resolveNativePageOpsPath() : input.pageOpsWasmPath;
+    if (pageOpsWasmPath === null || pageOpsWasmPath === undefined) {
+        return {status: 'declined', reason: 'page-ops-unavailable'};
+    }
+    if (input.plan.userUnit !== 1) {
+        return {status: 'declined', reason: 'non-unit-user-unit'};
+    }
+    if (input.annotations === 'include') {
+        return {status: 'declined', reason: 'annotations-enabled'};
+    }
+    if (!isDefaultOp47PaintPolicy(paintPolicy)) {
+        return {status: 'declined', reason: 'non-default-paint-policy'};
+    }
+    const expectedWidthPx = input.composed.expectedWidthPx;
+    const expectedHeightPx = input.composed.expectedHeightPx;
+    assertExpectedDimensionsWithinBounds(expectedWidthPx, expectedHeightPx, input.maxPixels, input.maxDimensionPx, 'planned raster');
+    const expectedPixels = expectedWidthPx * expectedHeightPx;
+    const scopedBrokerRun = chainJobBrokerRunContext(input.brokerRun, input.onTerminationProof);
+    if (!doesOp47FitBrokerLease(scopedBrokerRun, expectedPixels)) {
+        return {status: 'declined', reason: 'broker-lease-memory-bound'};
+    }
+
+    const runPageOps = input.runPageOps ?? runDesktopPageOpsWasm;
+    const timeoutMs = input.timeoutMs ?? SCAN_CLEANUP_HOST_RASTER_TIMEOUT_MS;
+    await mkdir(dirname(input.outputPath), {recursive: true});
+    let op47Unproven = false;
+    let op47KeepOutput = false;
+    let op47Proof: Promise<boolean> | undefined;
+    const trackOp47Proof: TTerminationProofSink = (proof) => {
+        op47Proof = proof;
+        input.onTerminationProof?.(proof);
+    };
+    const op47BrokerRun = chainJobBrokerRunContext(input.brokerRun, trackOp47Proof);
+    try {
+        const op47Payload = {
+            pageNumber: input.pageNumber,
+            dpi: input.plan.physicalDpi,
+            renderBox: input.plan.grid === 'cropbox' ? ('cropBox' as const) : ('mediaBox' as const),
+            includeAnnotations: false,
+            ...(input.composed.region === undefined ? {} : {slice: input.composed.region}),
+            maxPixels: Math.min(input.maxPixels, expectedPixels),
+        };
+        const op47Result = await runPageOps(
+            pageOpsWasmPath,
+            {kind: 'renderScanCleanupRaster', inputPath: input.sourcePdfPath, outputPath: input.outputPath, instructions: op47Payload},
+            {
+                timeoutMs,
+                maxResponseBytes: 64 * 1024,
+                commandLabel: `evb-pdf-page-ops(render-scan-cleanup-raster,page=${String(input.pageNumber)},dpi=${String(input.plan.physicalDpi)})`,
+                ...(input.signal === undefined ? {} : {signal: input.signal}),
+                ...(op47BrokerRun !== undefined ? {brokerRun: op47BrokerRun} : {onTerminationProof: trackOp47Proof}),
+            },
+        );
+        const report = parseOp47Report(op47Result.report);
+        if (report === null) {
+            return {status: 'declined', reason: 'invalid-op47-report'};
+        }
+        if (report.status === 'unsupported') {
+            return {status: 'declined', reason: report.reason ?? 'unsupported'};
+        }
+        if (report.compatibility !== 'exact') {
+            return {status: 'declined', reason: `compatibility-${report.compatibility}`};
+        }
+        if (report.width !== expectedWidthPx || report.height !== expectedHeightPx) {
+            return {status: 'declined', reason: 'dimension-mismatch'};
+        }
+        const fileStat = await stat(input.outputPath);
+        if (fileStat.size !== report.byteLength) {
+            return {status: 'declined', reason: 'byte-length-mismatch'};
+        }
+        const dims = await readPpmDimensions(input.outputPath);
+        if (dims.width !== expectedWidthPx || dims.height !== expectedHeightPx) {
+            return {status: 'declined', reason: 'ppm-header-mismatch'};
+        }
+        assertExpectedDimensionsWithinBounds(dims.width, dims.height, input.maxPixels, input.maxDimensionPx, 'rendered raster');
+        op47KeepOutput = true;
+        return {
+            status: 'rendered',
+            width: dims.width,
+            height: dims.height,
+            byteLength: fileStat.size,
+        };
+    } catch (error) {
+        const normalized = normalizeUnprovenTerminationError(error);
+        if (getUnprovenNativeTerminationDetail(normalized) !== undefined) {
+            op47Unproven = true;
+            void op47Proof?.then((proven) => (proven ? rm(input.outputPath, {force: true}).catch(() => undefined) : undefined));
+            throw normalized;
+        }
+        if (input.signal?.aborted || isAbortError(normalized)) {
+            throw normalized;
+        }
+        const reason = getErrorMessage(normalized);
+        input.log?.('debug', `Exact scan raster kernel declined page ${String(input.pageNumber)} (${reason})`);
+        return {status: 'declined', reason};
+    } finally {
+        if (!op47KeepOutput && !op47Unproven) {
+            await rm(input.outputPath, {force: true}).catch(() => undefined);
+        }
+    }
+}
+
 /**
  * Renders one Scan Cleanup page (or top-left device pixel ROI) into a verified
  * P6 PPM or streamed PNG using the browser-identical routing rule:
@@ -954,99 +1097,66 @@ export async function renderScanCleanupHostPage(
     assertExpectedDimensionsWithinBounds(expectedWidthPx, expectedHeightPx, bounds.maxPixels, bounds.maxDimensionPx, 'planned raster');
 
     const expectedPixels = expectedWidthPx * expectedHeightPx;
-    const op47FitsLease = doesOp47FitBrokerLease(scopedBrokerRun, expectedPixels);
-    const canTryOp47 =
-        pageOpsWasmPath !== null &&
-        pageOpsWasmPath !== undefined &&
-        plan.userUnit === 1 &&
-        request.annotations !== 'include' &&
-        isDefaultOp47PaintPolicy(paintPolicy) &&
-        op47FitsLease;
-
     await mkdir(dirname(request.outputPath), {recursive: true});
 
-    if (canTryOp47) {
-        const scratchBase = options?.scratchRoot ?? dirname(request.outputPath);
-        const op47TempPath = join(scratchBase, `.scan-cleanup-op47-${String(request.pageNumber)}-${randomUUID()}.ppm`);
-        let op47Unproven = false;
-        let op47Proof: Promise<boolean> | undefined;
-        const trackOp47Proof: TTerminationProofSink = (proof) => {
-            op47Proof = proof;
-            combinedProofSink?.(proof);
-        };
-        const op47BrokerRun = chainJobBrokerRunContext(options?.brokerRun, trackOp47Proof);
+    const scratchBase = options?.scratchRoot ?? dirname(request.outputPath);
+    const op47TempPath = join(scratchBase, `.scan-cleanup-op47-${String(request.pageNumber)}-${randomUUID()}.ppm`);
+    const op47Outcome = await tryRenderScanCleanupExactOp47P6({
+        sourcePdfPath: request.sourcePdfPath,
+        pageNumber: request.pageNumber,
+        plan,
+        composed,
+        maxPixels: bounds.maxPixels,
+        maxDimensionPx: bounds.maxDimensionPx,
+        annotations: request.annotations,
+        paintPolicy,
+        outputPath: op47TempPath,
+        timeoutMs,
+        pageOpsWasmPath,
+        runPageOps,
+        brokerRun: options?.brokerRun,
+        onTerminationProof: combinedProofSink,
+        signal: request.signal,
+        log: request.log,
+    });
+    if (op47Outcome.status === 'rendered') {
         try {
-            const op47Payload = {
-                pageNumber: request.pageNumber,
-                dpi: plan.physicalDpi,
-                renderBox: plan.grid === 'cropbox' ? ('cropBox' as const) : ('mediaBox' as const),
-                includeAnnotations: false,
-                ...(composed.region === undefined ? {} : {slice: composed.region}),
-                maxPixels: Math.min(bounds.maxPixels, expectedPixels),
+            const published = await publishVerifiedP6Output({
+                ppmPath: op47TempPath,
+                outputPath: request.outputPath,
+                format: request.format,
+                expectedWidthPx,
+                expectedHeightPx,
+                maxPixels: bounds.maxPixels,
+                maxDimensionPx: bounds.maxDimensionPx,
+                signal: request.signal,
+            });
+            return {
+                width: published.width,
+                height: published.height,
+                backend: 'exact-scan',
+                grid: plan.grid,
+                box: plan.box,
+                rotation: plan.rotation,
+                userUnit: plan.userUnit,
+                physicalDpi: plan.physicalDpi,
+                ...(composed.region === undefined ? {} : {roi: composed.region}),
             };
-            const op47Result = await runPageOps(
-                pageOpsWasmPath,
-                {kind: 'renderScanCleanupRaster', inputPath: request.sourcePdfPath, outputPath: op47TempPath, instructions: op47Payload},
-                {
-                    timeoutMs,
-                    maxResponseBytes: 64 * 1024,
-                    commandLabel: `evb-pdf-page-ops(render-scan-cleanup-raster,page=${String(request.pageNumber)},dpi=${String(plan.physicalDpi)})`,
-                    ...(request.signal === undefined ? {} : {signal: request.signal}),
-                    ...(op47BrokerRun !== undefined ? {brokerRun: op47BrokerRun} : {onTerminationProof: trackOp47Proof}),
-                },
-            );
-            const report = parseOp47Report(op47Result.report);
-            if (
-                report !== null &&
-                report.status === 'rendered' &&
-                report.compatibility === 'exact' &&
-                report.width === expectedWidthPx &&
-                report.height === expectedHeightPx
-            ) {
-                const fileStat = await stat(op47TempPath);
-                if (fileStat.size === report.byteLength) {
-                    const published = await publishVerifiedP6Output({
-                        ppmPath: op47TempPath,
-                        outputPath: request.outputPath,
-                        format: request.format,
-                        expectedWidthPx,
-                        expectedHeightPx,
-                        maxPixels: bounds.maxPixels,
-                        maxDimensionPx: bounds.maxDimensionPx,
-                        signal: request.signal,
-                    });
-                    return {
-                        width: published.width,
-                        height: published.height,
-                        backend: 'exact-scan',
-                        grid: plan.grid,
-                        box: plan.box,
-                        rotation: plan.rotation,
-                        userUnit: plan.userUnit,
-                        physicalDpi: plan.physicalDpi,
-                        ...(composed.region === undefined ? {} : {roi: composed.region}),
-                    };
-                }
-            }
         } catch (error) {
+            await rm(op47TempPath, {force: true}).catch(() => undefined);
             const normalized = normalizeUnprovenTerminationError(error);
-            if (getUnprovenNativeTerminationDetail(normalized) !== undefined) {
-                op47Unproven = true;
-                void op47Proof?.then((proven) => (proven ? rm(op47TempPath, {force: true}).catch(() => undefined) : undefined));
+            if (
+                options?.allowHostFallback === false ||
+                request.signal?.aborted ||
+                isAbortError(normalized) ||
+                getUnprovenNativeTerminationDetail(normalized) !== undefined
+            ) {
                 throw normalized;
             }
-            if (request.signal?.aborted || isAbortError(normalized)) {
-                await rm(op47TempPath, {force: true}).catch(() => undefined);
-                throw normalized;
-            }
-            request.log(
+            request.log?.(
                 'debug',
-                `Exact scan raster kernel declined page ${String(request.pageNumber)} (${getErrorMessage(normalized)}); routing to pdfRasterHost`,
+                `Exact scan raster publication failed for page ${String(request.pageNumber)} (${getErrorMessage(normalized)}); falling back to host raster`,
             );
-        } finally {
-            if (!op47Unproven) {
-                await rm(op47TempPath, {force: true}).catch(() => undefined);
-            }
         }
     }
 
@@ -1061,7 +1171,7 @@ export async function renderScanCleanupHostPage(
 
     const complexity =
         options?.complexity ??
-        (await resolvePageComplexityFromI1({
+        (await resolveScanCleanupPageComplexityFromI1({
             sourcePdfPath: request.sourcePdfPath,
             sourceWitness: pinnedWitness,
             pageNumber: request.pageNumber,

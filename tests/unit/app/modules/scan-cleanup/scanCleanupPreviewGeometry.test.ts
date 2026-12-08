@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import {describe, expect, it, vi} from 'vitest';
+import {describe, expect, it} from 'vitest';
 import {effectScope, nextTick, ref, shallowRef} from 'vue';
 import type {IScanCleanupPreviewMetadata, IScanCleanupPreviewResult} from '@contracts/scan-cleanup/electronApiScanCleanup';
 import {requirePageNumber} from '@contracts/pageNumbers';
@@ -22,7 +22,6 @@ import {
 } from '@app/modules/scan-cleanup/geometry/viewport';
 import {resolvePreviewMetadataPlacement, toPreviewStyleRect} from '@app/modules/scan-cleanup/geometry/placement';
 import {useScanCleanupViewportFrame} from '@app/modules/scan-cleanup/composables/useScanCleanupViewportFrame';
-import {createScanCleanupPreviewPrefetcher} from '@app/modules/scan-cleanup/composables/useScanCleanupPreviewSession';
 
 function metadata(overrides: Partial<IScanCleanupPreviewMetadata> = {}): IScanCleanupPreviewMetadata {
     return {
@@ -425,43 +424,6 @@ describe('scan cleanup preview geometry', () => {
         const sourceX = 317;
         const ratio = scanCleanupCutterRatio(sourceX, analysisWidth);
         expect(scanCleanupCutterXFromRatio(ratio, analysisWidth)).toBeCloseTo(sourceX, 8);
-    });
-
-    it('keeps a prefetch that finishes after navigation superseded it, and starts no more', async () => {
-        const prefetchResult = Promise.withResolvers<{pageNumber: number}>();
-        const preview = vi.fn((request: {pageNumber: number}) =>
-            request.pageNumber === 2 ? prefetchResult.promise : Promise.resolve({pageNumber: request.pageNumber}),
-        );
-        const store = vi.fn();
-        const prefetcher = createScanCleanupPreviewPrefetcher({
-            isCached: () => false,
-            preview,
-            store,
-        });
-        prefetcher.schedule([
-            {
-                key: 'page-2',
-                request: {pageNumber: 2},
-            },
-            {
-                key: 'page-3',
-                request: {pageNumber: 3},
-            },
-        ]);
-        expect(preview).toHaveBeenCalledTimes(1);
-
-        prefetcher.supersede();
-        prefetchResult.resolve({pageNumber: 2});
-        for (let turn = 0; turn < 8; turn += 1) {
-            await Promise.resolve();
-        }
-
-        // The page is already rendered and the cache key names its content, so
-        // keeping it costs nothing and re-rendering it costs a whole preview.
-        expect(store).toHaveBeenCalledTimes(1);
-        expect(store).toHaveBeenCalledWith('page-2', {pageNumber: 2});
-        // The rest of the superseded queue still never starts.
-        expect(preview).toHaveBeenCalledTimes(1);
     });
 
     it('maps the half-local detected content box through the source-to-output affine', () => {

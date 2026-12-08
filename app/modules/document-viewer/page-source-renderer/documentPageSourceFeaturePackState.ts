@@ -254,7 +254,9 @@ export async function openDocumentPageSource(
         );
     };
     try {
-        const preview = await createDjvuPagePreviewSourceFromPath(documentRef);
+        const preview = await createDjvuPagePreviewSourceFromPath(documentRef, {
+            signal: context.loadController.signal,
+        });
         if (!transition.isCurrent()) {
             preview.terminate();
             return false;

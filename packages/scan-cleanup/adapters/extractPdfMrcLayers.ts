@@ -497,6 +497,9 @@ export async function extractPdfMrcLayers(input: {
     runPageOps: TScanCleanupRunPageOps;
     log: TScanCleanupLog;
     signal?: AbortSignal;
+    maxPixels?: number;
+    maxDimensionPx?: number;
+    maxMemoryBytes?: number;
 }): Promise<IPdfMrcLayers | null> {
     const pageOpsBinary = input.pdfPageOpsBinary !== undefined ? (input.pdfPageOpsBinary ?? undefined) : resolveDefaultPdfPageOpsWasmPath();
     if (pageOpsBinary === undefined) {
@@ -527,6 +530,14 @@ export async function extractPdfMrcLayers(input: {
     const stageMaskTarget = join(stagingDir, maskName);
     const promotedDir = join(outputDirectory, `mrc-decoded-${String(input.pageNumber)}-${randomUUID()}`);
 
+    const tupleInstructions =
+        input.maxPixels === undefined && input.maxMemoryBytes === undefined
+            ? undefined
+            : {
+                  ...(input.maxPixels === undefined ? {} : {maxPixels: input.maxPixels}),
+                  ...(input.maxMemoryBytes === undefined ? {} : {maxMemoryBytes: input.maxMemoryBytes}),
+              };
+
     let promoted = false;
     let terminationUnproven = false;
     try {
@@ -541,6 +552,7 @@ export async function extractPdfMrcLayers(input: {
                 foregroundOutputPath: stageFgTarget,
                 selectionMaskOutputPath: stageMaskTarget,
                 backgroundFormat,
+                ...(tupleInstructions === undefined ? {} : {instructions: tupleInstructions}),
             },
             {
                 ...commandOptions,
@@ -576,6 +588,24 @@ export async function extractPdfMrcLayers(input: {
         const background = parseDecodedMrcLayerReceipt(parsed.background, 'background');
         const foreground = parseDecodedMrcLayerReceipt(parsed.foreground, 'foreground');
         const selectionMask = parseDecodedMrcLayerReceipt(parsed.selectionMask, 'selectionMask');
+        for (const [label, receipt] of [
+            ['background', background],
+            ['foreground', foreground],
+            ['selectionMask', selectionMask],
+        ] as const) {
+            if (
+                (input.maxDimensionPx !== undefined &&
+                    (receipt.widthPx > input.maxDimensionPx || receipt.heightPx > input.maxDimensionPx)) ||
+                (input.maxPixels !== undefined && receipt.widthPx * receipt.heightPx > input.maxPixels)
+            ) {
+                input.log(
+                    'debug',
+                    `I3 decoded MRC extraction declined page ${String(input.pageNumber)}: ` +
+                        `${label} ${String(receipt.widthPx)}x${String(receipt.heightPx)} exceeds preview limits`,
+                );
+                return null;
+            }
+        }
         if (
             background.sampleCompatibility !== undefined &&
             background.sampleCompatibility !== 'exact' &&

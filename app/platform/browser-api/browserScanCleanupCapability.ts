@@ -1,10 +1,4 @@
-import {isAbortError} from '@contracts/isAbortError';
-import type {
-    IScanCleanupCapability,
-    IScanCleanupPreviewRequest,
-    IScanCleanupRawPreviewEvent,
-    TScanCleanupPreviewWireResult,
-} from '@contracts/scan-cleanup/electronApiScanCleanup';
+import type {IScanCleanupCapability} from '@contracts/scan-cleanup/electronApiScanCleanup';
 import type {IScanCleanupSupport} from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
 import type {TRequestId} from '@contracts/shared';
 import {
@@ -29,6 +23,7 @@ import {awaitWithAbort} from '@app/utils/asyncHelpers';
 import {createBrowserScanCleanupDetectionOwner} from '@app/platform/browser-api/createBrowserScanCleanupDetectionOwner';
 import {browserScanCleanupRasterCache} from '@app/platform/browser-api/browserScanCleanupRasterCache';
 import {onBrowserWorkingCopyClose} from '@app/platform/browser-api/browserWorkingCopyClose';
+import {createScanCleanupRendererPreview} from '@app/platform/browser-api/createScanCleanupRendererPreview';
 import {
     adoptScanCleanupDocumentKey,
     loadScanCleanupDocumentEntry,
@@ -37,7 +32,6 @@ import {
     saveScanCleanupPreferences,
     saveScanCleanupPreferencesPatch,
 } from '@app/utils/browserScanCleanupPreferences';
-import type {IBrowserScanCleanupPreviewBase, IBrowserScanCleanupPreviewRendering} from '@app/platform/browser-api/browserScanCleanupJob';
 
 /**
  * What the browser can run: the operations whose methods are implemented
@@ -53,247 +47,63 @@ export function getBrowserScanCleanupSupport(): IScanCleanupSupport {
     };
 }
 
-type TPreviewResult = Extract<TScanCleanupPreviewWireResult, {pageMetadata: unknown}>;
-
-/** One piece of preview work this capability owns, and how to retire it. */
-interface IPreviewWork {
-    /** The `basePreviewId` a base this work renders is named by. */
-    id: string;
-    identity: string;
-    ownerId: string;
-    ref: string;
-    revision: string;
-    pageNumber: number;
-    controller: AbortController;
-    promise: Promise<IBrowserScanCleanupPreviewRendering>;
-}
-
-interface IRetainedBase {
-    id: string;
-    /** The planned base request a detail replays with its own viewport. */
-    request: IScanCleanupPreviewRequest;
-    ownerId: string;
-    ref: string;
-    revision: string;
-    pageNumber: number;
-    value: IBrowserScanCleanupPreviewBase;
-}
-
-const previewRawListeners = new Set<(event: IScanCleanupRawPreviewEvent) => void>();
 const settingsListeners = new Set<Parameters<IScanCleanupCapability['onSettingsChanged']>[0]>();
 
-// The capability is the one owner of preview work in this window: one base
-// render, one detail render over it, and the last base a detail can refine.
-let base: IPreviewWork | null = null;
-let detail: IPreviewWork | null = null;
-let retainedBase: IRetainedBase | null = null;
 // The source revision previews read, kept between pages until another
 // revision is previewed or the preview releases it.
 let previewSource: TBrowserScanCleanupSourceBorrow | null = null;
 
-// Preview requests and cancellations claim the preview slot in the order
-// they arrive, even when a request first reads its page plan from detection.
-// The chain covers only the claim, never the render.
-let previewAdmission: Promise<unknown> = Promise.resolve();
-function admitPreview<T>(claim: () => Promise<T> | T): Promise<T> {
-    const claimed = previewAdmission.then(claim);
-    previewAdmission = claimed.then(
-        () => undefined,
-        () => undefined,
-    );
-    return claimed;
-}
-
-function clearPreviewWork(predicate: (work: IPreviewWork | IRetainedBase) => boolean, clearRetained = true) {
-    const claimed = [base, detail].filter((work): work is IPreviewWork => work !== null && predicate(work));
-    if (base !== null && predicate(base)) {
-        base = null;
-    }
-    if (detail !== null && predicate(detail)) {
-        detail = null;
-    }
-    if (clearRetained && retainedBase !== null && predicate(retainedBase)) {
-        retainedBase = null;
-    }
-    return claimed;
-}
-
 const detection = createBrowserScanCleanupDetectionOwner();
 const conversion = createBrowserScanCleanupConversionOwner(detection);
+
+const rendererPreview = createScanCleanupRendererPreview({
+    prepareRequest: (request) => detection.resolvePreviewPagePlan(request),
+    async openPage(request, signal) {
+        const {resolveBrowserPreviewPageInput} = await import('@app/platform/browser-api/browserScanCleanupJob');
+        signal.throwIfAborted();
+        const {sourcePdfPath: ref, documentRevision: revision} = request;
+        if (previewSource?.key !== scanCleanupSourceKey(ref, revision) || previewSource.stale) {
+            previewSource?.release();
+            previewSource = borrowBrowserScanCleanupSource(ref, revision);
+        }
+        const borrow = borrowBrowserScanCleanupSource(ref, revision);
+        const detectionLease = detection.leasePreviewResultStore(request);
+        try {
+            const opened = await awaitWithAbort(borrow.opened, signal);
+            signal.throwIfAborted();
+            const pageInput = await resolveBrowserPreviewPageInput(request, opened, detectionLease?.store, signal);
+            signal.throwIfAborted();
+            return {
+                plannedRequest: request,
+                pageInput,
+                release() {
+                    detectionLease?.release();
+                    borrow.release();
+                },
+            };
+        } catch (error) {
+            detectionLease?.release();
+            borrow.release();
+            throw error;
+        }
+    },
+    onInvalidateRef(ref) {
+        browserScanCleanupRasterCache.invalidateByRef(ref);
+        if (previewSource?.ref === ref) {
+            previewSource.release();
+            previewSource = null;
+        }
+    },
+});
+
 // A closed document ends its detection and releases what its previews hold:
 // their work, the base a detail would refine, and its source snapshot.
 onBrowserWorkingCopyClose(async (ref) => {
     browserScanCleanupRasterCache.invalidateByRef(ref);
     detection.closeSource(ref);
     conversion.closeSource(ref);
-    const retiring = await admitPreview(() => {
-        if (previewSource?.ref === ref) {
-            previewSource.release();
-            previewSource = null;
-        }
-        return clearPreviewWork((work) => work.ref === ref);
-    });
-    await Promise.all(retiring.map(retire));
+    await rendererPreview.retireByRef(ref, true);
 });
-
-/** What makes two base previews the same picture; a detail adds only its viewport. */
-function baseIdentity(request: IScanCleanupPreviewRequest) {
-    const {requestId: _requestId, visible: _visible, detail: _detail, ...identity} = request;
-    return JSON.stringify(identity);
-}
-
-async function retire(work: IPreviewWork | null) {
-    if (work === null) {
-        return;
-    }
-    work.controller.abort(new DOMException('Scan cleanup preview was superseded.', 'AbortError'));
-    await work.promise.catch(() => undefined);
-}
-
-function startWork(
-    request: IScanCleanupPreviewRequest,
-    identity: string,
-    run: (signal: AbortSignal) => Promise<IBrowserScanCleanupPreviewRendering>,
-): IPreviewWork {
-    const controller = new AbortController();
-    return {
-        id: crypto.randomUUID(),
-        identity,
-        ownerId: request.ownerId,
-        ref: request.sourcePdfPath,
-        revision: request.documentRevision,
-        pageNumber: request.pageNumber,
-        controller,
-        promise: run(controller.signal),
-    };
-}
-
-async function renderPreview(request: IScanCleanupPreviewRequest, signal: AbortSignal, detailBase: IBrowserScanCleanupPreviewBase | null) {
-    const {renderBrowserScanCleanupWorkspacePreview} = await import('@app/platform/browser-api/browserScanCleanupJob');
-    signal.throwIfAborted();
-    const {sourcePdfPath: ref, documentRevision: revision} = request;
-    // The window keeps the revision open; each render borrows it as well.
-    if (previewSource?.key !== scanCleanupSourceKey(ref, revision) || previewSource.stale) {
-        previewSource?.release();
-        previewSource = borrowBrowserScanCleanupSource(ref, revision);
-    }
-    const borrow = borrowBrowserScanCleanupSource(ref, revision);
-    const detectionLease = detection.leasePreviewResultStore(request);
-    return awaitWithAbort(borrow.opened, signal)
-        .then((opened) => {
-            signal.throwIfAborted();
-            return renderBrowserScanCleanupWorkspacePreview({
-                request,
-                source: opened,
-                signal,
-                base: detailBase,
-                ...(detectionLease === null ? {} : {detectionResultStore: detectionLease.store}),
-                emitRaw: (event) => {
-                    if (signal.aborted) {
-                        return;
-                    }
-                    for (const listener of [...previewRawListeners]) {
-                        listener(event);
-                    }
-                },
-            });
-        })
-        .finally(() => {
-            detectionLease?.release();
-            borrow.release();
-        });
-}
-
-function settled(work: IPreviewWork, requestId: TRequestId): Promise<TScanCleanupPreviewWireResult> {
-    return work.promise.then(
-        (rendering) => ({
-            ...(rendering.result as TPreviewResult),
-            requestId,
-            ...(rendering.base === null ? {} : {basePreviewId: work.id}),
-        }),
-        (error: unknown) => {
-            if (work.controller.signal.aborted || isAbortError(error)) {
-                return {canceled: true as const};
-            }
-            throw error;
-        },
-    );
-}
-
-async function previewBase(request: IScanCleanupPreviewRequest, identity: string): Promise<TScanCleanupPreviewWireResult> {
-    if (base?.identity === identity && !base.controller.signal.aborted) {
-        // The same picture is already being rendered; both callers share it.
-        return settled(base, request.requestId);
-    }
-    // The newest request owns the slot from the moment it arrives, so a later
-    // request or a cancel retires it even while it waits for older work to end.
-    const previousBase = base;
-    const previousDetail = detail;
-    const work = startWork(request, identity, async (signal) => {
-        await Promise.all([retire(previousBase), retire(previousDetail)]);
-        signal.throwIfAborted();
-        return renderPreview(request, signal, null);
-    });
-    base = work;
-    detail = null;
-    void work.promise
-        .then(
-            (rendering) => {
-                if (base !== work || rendering.base === null) {
-                    return;
-                }
-                retainedBase = {
-                    id: work.id,
-                    request,
-                    ownerId: request.ownerId,
-                    ref: request.sourcePdfPath,
-                    revision: request.documentRevision,
-                    pageNumber: request.pageNumber,
-                    value: rendering.base,
-                };
-            },
-            () => undefined,
-        )
-        .finally(() => {
-            if (base === work) {
-                base = null;
-            }
-        });
-    return settled(work, request.requestId);
-}
-
-/** A detail refines the retained base it names, replaying that base's planned request. */
-function previewDetail(
-    request: IScanCleanupPreviewRequest,
-    viewport: NonNullable<IScanCleanupPreviewRequest['detail']>,
-): Promise<TScanCleanupPreviewWireResult> {
-    const retained = retainedBase;
-    if (
-        retained?.id !== viewport.basePreviewId ||
-        retained.ownerId !== request.ownerId ||
-        retained.ref !== request.sourcePdfPath ||
-        retained.revision !== request.documentRevision ||
-        retained.pageNumber !== request.pageNumber ||
-        (viewport.outputMode !== 'mixed' && retained.value.outputMode !== viewport.outputMode)
-    ) {
-        return Promise.resolve({canceled: true, staleBase: true});
-    }
-    const previousDetail = detail;
-    const work = startWork(request, retained.id, async (signal) => {
-        await retire(previousDetail);
-        signal.throwIfAborted();
-        return renderPreview({...retained.request, requestId: request.requestId, detail: viewport}, signal, retained.value);
-    });
-    detail = work;
-    void work.promise
-        .finally(() => {
-            if (detail === work) {
-                detail = null;
-            }
-        })
-        .catch(() => undefined);
-    return settled(work, request.requestId);
-}
 
 async function readSettings(request: IScanCleanupSettingsReadRequest = {}): Promise<IScanCleanupSettingsFile> {
     const file = createDefaultScanCleanupSettingsFile();
@@ -317,43 +127,9 @@ function announceSettings(settings: IScanCleanupGlobalPreferences, requestId: TR
 
 export const browserScanCleanupCapability: IScanCleanupCapability = {
     getSupport: getBrowserScanCleanupSupport,
-    preview(request) {
-        // The browser declines speculative neighbour previews: they would
-        // occupy the one engine the visible page needs. A visible base or a
-        // detail over it is the only work admitted.
-        if (request.visible !== true && request.detail === undefined) {
-            return Promise.resolve({canceled: true});
-        }
-        return admitPreview(async () => {
-            if (request.detail !== undefined) {
-                return {settled: previewDetail(request, request.detail)};
-            }
-            const planned = await detection.resolvePreviewPagePlan(request);
-            return {settled: previewBase(planned, baseIdentity(planned))};
-        }).then(({settled}) => settled);
-    },
+    preview: (request) => rendererPreview.preview(request),
     resolvePlacementAnchorCalibration: (request) => detection.resolvePlacementAnchorCalibration(request),
-    async cancelPreview(request) {
-        const retiring = await admitPreview(() =>
-            clearPreviewWork(
-                (work) =>
-                    work.ownerId === request.ownerId &&
-                    work.ref === request.sourcePdfPath &&
-                    (request.invalidateRawCache === true ||
-                        work.revision !== request.documentRevision ||
-                        !(request.retainPages ?? []).some((page) => page === work.pageNumber)),
-            ),
-        );
-        await Promise.all(retiring.map(retire));
-        if (request.invalidateRawCache === true) {
-            browserScanCleanupRasterCache.invalidateByRef(request.sourcePdfPath);
-        }
-        if (request.invalidateRawCache === true && base === null && detail === null) {
-            previewSource?.release();
-            previewSource = null;
-        }
-        return retiring.length > 0;
-    },
+    cancelPreview: (request) => rendererPreview.cancelPreview(request),
     detectAll: (request) => detection.detectAll(request),
     cancelDetection: (jobId, owner) => detection.cancelDetection(jobId, owner),
     getDetectionJobState: (jobId, owner) => detection.getDetectionJobState(jobId, owner),
@@ -361,8 +137,7 @@ export const browserScanCleanupCapability: IScanCleanupCapability = {
     start(request) {
         // Retire any in-flight preview for this document and terminate its draining
         // worker so a conversion never stalls behind a retiring preview slot.
-        void admitPreview(() => clearPreviewWork((work) => work.ref === request.sourcePdfPath, false)).then(async (retiring) => {
-            await Promise.all(retiring.map(retire));
+        void rendererPreview.retireByRef(request.sourcePdfPath, false).then(() => {
             resetDrainingBrowserScanCleanupWorkers();
         });
         return conversion.start(request);
@@ -403,12 +178,7 @@ export const browserScanCleanupCapability: IScanCleanupCapability = {
         }
         return readSettings(request.document);
     },
-    onPreviewRaw(listener) {
-        previewRawListeners.add(listener);
-        return () => {
-            previewRawListeners.delete(listener);
-        };
-    },
+    onPreviewRaw: (listener) => rendererPreview.onPreviewRaw(listener),
     onJobState: (listener) => conversion.onJobState(listener),
     onDetectionJobState: (listener) => detection.onDetectionJobState(listener),
     onSettingsChanged(listener) {

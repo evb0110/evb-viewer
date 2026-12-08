@@ -69,13 +69,29 @@ const scanCleanupOptions = {
     pageOverrides: {},
 };
 const schemaArgsExamples: Readonly<Record<string, unknown[]>> = {
-    'scan-cleanup:preview': [
+    'scan-cleanup:preview:page-facts': [
         {
             ...scanCleanupOwner,
             requestId: 'preview-request-1',
+            leaseId: 'heavy-lease-1',
+            leaseGeneration: 1,
             sourcePdfPath: '/tmp/source.pdf',
             pageNumber: 1,
             options: scanCleanupOptions,
+        },
+    ],
+    'scan-cleanup:preview:source-plane': [
+        {
+            ...scanCleanupOwner,
+            requestId: 'preview-request-1',
+            leaseId: 'heavy-lease-1',
+            leaseGeneration: 1,
+            inputGeneration: 1,
+            sourcePdfPath: '/tmp/source.pdf',
+            pageNumber: 1,
+            kind: 'exactRaster',
+            physicalDpi: 150,
+            renderBox: 'cropbox',
         },
     ],
     'scan-cleanup:placement-anchor-calibration': [
@@ -85,12 +101,6 @@ const schemaArgsExamples: Readonly<Record<string, unknown[]>> = {
             detectionResultStoreId: 'scan-cleanup-fixture-store',
             options: scanCleanupOptions,
             pageNumber: 1,
-        },
-    ],
-    'scan-cleanup:preview:cancel': [
-        {
-            ...scanCleanupOwner,
-            sourcePdfPath: '/tmp/source.pdf',
         },
     ],
     'scan-cleanup:detect-all': [
@@ -482,6 +492,8 @@ const schemaArgsExamples: Readonly<Record<string, unknown[]>> = {
     ],
     'settings:save': [{theme: 'dark'}],
     'shell:openExternal': ['https://example.test/'],
+    'system:rendererHeavyWork:acquire': [{cycleId: 'cycle-fixture-1', workload: 'scan-cleanup-preview'}],
+    'system:rendererHeavyWork:release': [{cycleId: 'cycle-fixture-1', leaseId: 'rhw-7-1', retainDjvuDecoder: false}],
     'updates:skipVersion': ['1.2.3'],
 };
 
@@ -542,7 +554,10 @@ export function getCapturedIpcHandler(handlers: ReadonlyMap<string, TCapturedIpc
 }
 
 export function createHarnessEvent(senderId = 7) {
-    return {sender: {id: senderId}} as IpcMainInvokeEvent;
+    return {
+        sender: {id: senderId},
+        senderFrame: {frameTreeNodeId: 1, processId: 100, routingId: senderId},
+    } as unknown as IpcMainInvokeEvent;
 }
 
 export async function assertValidatedRegistrarCases(options: {
