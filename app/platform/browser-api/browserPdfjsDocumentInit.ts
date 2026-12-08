@@ -10,6 +10,8 @@ type TPdfjsDocumentInit = Parameters<TPdfjsLib['getDocument']>[0];
 
 interface ICreateBrowserPdfjsDocumentInitOptions {
     onRangeReadFailure?: (error: Error) => void;
+    /** Notified with each delivered range chunk's byte length so callers can bound idle chunk retention. */
+    onRangeBytesLoaded?: (byteLength: number) => void;
     stopAtErrors?: boolean;
 }
 
@@ -205,6 +207,7 @@ async function createPdfjsDocumentInitFromBrowserDocument(
                     }
 
                     this.onDataRange(begin, piece, pieceEnd === end);
+                    options.onRangeBytesLoaded?.(piece.byteLength);
                     pieceBegin = pieceEnd;
                 }
             } catch (error) {

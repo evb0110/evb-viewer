@@ -227,6 +227,122 @@ describe('browserSearchCore', () => {
         expect(mocks.destroyDocument).toHaveBeenCalledTimes(1);
     });
 
+    it('cleans up each extracted page without calling document cleanup per page and recycles after 32 pages', async () => {
+        const actualExtract = await vi.importActual<typeof TExtractBrowserSearchPageTextModule>(
+            '@app/platform/browser-api/extractBrowserSearchPageText',
+        );
+        mocks.extractBrowserSearchPageData.mockImplementation(actualExtract.extractBrowserSearchPageData);
+
+        const {BACKGROUND_SEARCH_PDF_MAX_PAGES_PER_TASK, streamBrowserSearchDocumentPages} =
+            await import('@app/platform/browser-api/browserSearchCore');
+        expect(BACKGROUND_SEARCH_PDF_MAX_PAGES_PER_TASK).toBe(32);
+
+        const totalPages = BACKGROUND_SEARCH_PDF_MAX_PAGES_PER_TASK + 3;
+        const pageCleanups: ReturnType<typeof vi.fn>[] = [];
+        mocks.getPage.mockImplementation(async (pageNumber: number) => {
+            const pageCleanup = vi.fn();
+            pageCleanups.push(pageCleanup);
+            return {
+                view: [0, 0, 200, 200],
+                cleanup: pageCleanup,
+                getTextContent: async () => ({
+                    items: [
+                        {
+                            str: `page ${pageNumber}`,
+                            dir: 'ltr',
+                            transform: [10, 0, 0, 10, 10, 50],
+                            width: 40,
+                            height: 10,
+                            fontName: 'f1',
+                            hasEOL: false,
+                        },
+                    ],
+                    styles: {f1: {fontFamily: 'sans-serif', vertical: false}},
+                    lang: null,
+                }),
+            };
+        });
+        mocks.getDocument.mockImplementation(() => ({
+            destroy: mocks.destroyLoadingTask,
+            promise: Promise.resolve({
+                numPages: totalPages,
+                getPage: mocks.getPage,
+                cleanup: mocks.cleanupDocument,
+                loadingTask: {destroy: mocks.destroyDocument},
+            }),
+        }));
+
+        const extracted: Array<{pageNumber: number; text: string}> = [];
+        for await (const page of streamBrowserSearchDocumentPages('/tmp/multi-page.pdf')) {
+            extracted.push({
+                pageNumber: page.pageNumber,
+                text: page.text,
+            });
+            if (page.pageNumber <= BACKGROUND_SEARCH_PDF_MAX_PAGES_PER_TASK) {
+                expect(mocks.getDocument).toHaveBeenCalledTimes(1);
+                expect(mocks.destroyDocument).toHaveBeenCalledTimes(0);
+            } else {
+                expect(mocks.getDocument).toHaveBeenCalledTimes(2);
+                expect(mocks.destroyDocument).toHaveBeenCalledTimes(1);
+            }
+            expect(mocks.cleanupDocument).not.toHaveBeenCalled();
+            expect(pageCleanups[page.pageNumber - 1]).toHaveBeenCalledTimes(1);
+        }
+
+        expect(extracted).toHaveLength(totalPages);
+        expect(extracted[0]).toEqual({pageNumber: 1, text: 'page 1'});
+        expect(extracted[totalPages - 1]).toEqual({pageNumber: totalPages, text: `page ${totalPages}`});
+        expect(pageCleanups).toHaveLength(totalPages);
+        for (const pageCleanup of pageCleanups) {
+            expect(pageCleanup).toHaveBeenCalledTimes(1);
+        }
+        expect(mocks.cleanupDocument).not.toHaveBeenCalled();
+        expect(mocks.getDocument).toHaveBeenCalledTimes(2);
+        expect(mocks.destroyDocument).toHaveBeenCalledTimes(2);
+    });
+
+    it('runs document cleanup only once range-chunk bytes reach the retention ceiling and resets the counter', async () => {
+        const {BACKGROUND_SEARCH_PDF_RANGE_CLEANUP_BYTES, loadBrowserSearchDocument} =
+            await import('@app/platform/browser-api/browserSearchCore');
+        let onRangeBytesLoaded: ((byteLength: number) => void) | undefined;
+        mocks.createPdfjsDocumentInitFromBrowserDocument.mockImplementation(
+            async (_pdfjsLib: unknown, _stored: unknown, options?: {onRangeBytesLoaded?: (byteLength: number) => void}) => {
+                onRangeBytesLoaded = options?.onRangeBytesLoaded;
+                return {url: '/tmp/large-scan.pdf'};
+            },
+        );
+        mocks.getDocument.mockReturnValue({
+            destroy: mocks.destroyLoadingTask,
+            promise: Promise.resolve({
+                loadingTask: {destroy: mocks.destroyDocument},
+                getPage: mocks.getPage,
+                cleanup: mocks.cleanupDocument,
+                numPages: 6,
+            }),
+        });
+        mocks.extractBrowserSearchPageData.mockImplementation(async () => {
+            onRangeBytesLoaded?.(Math.ceil(BACKGROUND_SEARCH_PDF_RANGE_CLEANUP_BYTES / 2));
+            return {text: 'scan page'};
+        });
+
+        const doc = await loadBrowserSearchDocument('/tmp/large-scan.pdf');
+        try {
+            await doc.extractPage(1);
+            expect(mocks.cleanupDocument).toHaveBeenCalledTimes(0);
+
+            await doc.extractPage(2);
+            expect(mocks.cleanupDocument).toHaveBeenCalledTimes(1);
+
+            await doc.extractPage(3);
+            expect(mocks.cleanupDocument).toHaveBeenCalledTimes(1);
+
+            await doc.extractPage(4);
+            expect(mocks.cleanupDocument).toHaveBeenCalledTimes(2);
+        } finally {
+            await doc.destroy();
+        }
+    });
+
     it('S3: propagates post-open range read failures to pending getTextContent, streamTextContent, and getOperatorList extractions without hanging', async () => {
         const actualExtract = await vi.importActual<typeof TExtractBrowserSearchPageTextModule>(
             '@app/platform/browser-api/extractBrowserSearchPageText',
