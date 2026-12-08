@@ -137,11 +137,11 @@ const namesOf = (checkpoint: ICoreWorkspaceCheckpoint | null | undefined) =>
  */
 export async function claimBrowserWorkspaceCheckpoint(windowId: string, inheritedWindowId: string | null = null) {
     const collected = await collectOnce();
-    const unsaved = new Set(collected?.unsaved);
     const durable = await durableStore();
-    if (!durable) {
+    if (!collected || !durable) {
         return null;
     }
+    const unsaved = new Set(collected.unsaved);
     const checkpoints = [...(await readWorkspaceCheckpoints(durable.port))];
     const named = new Set(checkpoints.flatMap(([, checkpoint]) => namesOf(checkpoint)));
     const unnamed = [...unsaved].filter((id) => !named.has(id));
@@ -157,13 +157,13 @@ export async function claimBrowserWorkspaceCheckpoint(windowId: string, inherite
         );
     let restored: IWorkspaceCheckpoint | null = null;
     let removedDeadCheckpoint = false;
-    for (const candidate of collected ? candidates : []) {
+    for (const candidate of candidates) {
         const release = candidate.id === windowId ? () => undefined : await holdBrowserLock(browserWindowLockName(candidate.id));
         if (!release) {
             continue;
         }
         let live = false;
-        for (const id of candidate.names.filter((id) => collected?.held.includes(id))) {
+        for (const id of candidate.names.filter((id) => collected.held.includes(id))) {
             const lease = await holdBrowserLock(browserDocumentLockName(id));
             const manifest = lease && durable.port.read(`${DOCUMENTS_DIR}/${id}/${MANIFEST_NAME}`).then(decodeManifest);
             if (await manifest?.then(isDirty, (error) => !isAbsent(error))) {
@@ -274,7 +274,7 @@ function writeWindowCheckpoint(windowId: string): Promise<boolean> {
                 }
                 await writeWorkspaceCheckpoint(durable.port, windowId, {
                     tabs: Object.fromEntries([...directories].map((dir) => [dir, {directory: dir, view: null}])),
-                    layout: layout ?? start?.layout ?? null,
+                    layout: start?.layout ?? layout ?? null,
                 });
                 if (persistedWindowId === windowId) {
                     for (const dir of included) {

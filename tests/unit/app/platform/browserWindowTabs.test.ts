@@ -372,6 +372,93 @@ describe('browser recovery diagnostics', () => {
         });
     });
 
+    it('keeps the window checkpoint and its layout when startup collection fails', async () => {
+        vi.resetModules();
+        vi.doMock('@app/platform/browser/runBrowserLock', () => ({
+            heldBrowserLockNames: async () => {
+                throw new Error('Injected Web Locks query failure');
+            },
+            holdBrowserLock: async () => () => undefined,
+            runBrowserLock: async (_name: string, task: () => Promise<unknown>) => task(),
+        }));
+        const {store, api} = await recovery();
+        const ref = createBrowserDocumentRef('unsaved.pdf', 'unsaved-dir');
+        const layout = shownCheckpointLayout(ref, 1_700_000_000_000);
+        const doc = await createDocument(store, {id: 'unsaved-dir', ext: 'pdf', source: new Blob(['%PDF-1.7'])});
+        await doc.setDrafts(1, {
+            artifactId: 'unsaved-note',
+            documentInstanceId: 'instance-unsaved',
+            workingCopyRef: ref,
+            workingByteRevision: 'drt1:browser:unsaved-dir:1',
+            annotationMutationGeneration: 1,
+            payload: {entities: [{contents: 'Keep me'}]},
+        });
+        await doc.close();
+        await writeWorkspaceCheckpoint(store.port, 'own-window', {
+            tabs: {'unsaved-dir': {directory: 'unsaved-dir', view: null}},
+            layout,
+        });
+
+        const claimed = await api.claimBrowserWorkspaceCheckpoint('own-window');
+        expect(claimed).toBeNull();
+
+        const checkpoints = await readWorkspaceCheckpoints(store.port);
+        expect(checkpoints.get('own-window')).toEqual({
+            tabs: {'unsaved-dir': {directory: 'unsaved-dir', view: null}},
+            layout,
+        });
+
+        // Startup's automatic layout watcher saves a blank New Tab after a null claim; it must not overwrite the preserved layout.
+        const {decodeWorkspaceCheckpoint} = await import('@contracts/workspaceCheckpoint');
+        const blankCheckpoint = decodeWorkspaceCheckpoint({
+            version: 1,
+            capturedAt: 1_700_000_000_500,
+            activePaneId: 'pane-blank',
+            activeTabId: 'tab-blank',
+            layout: {type: 'leaf', paneId: 'pane-blank'},
+            panes: [{paneId: 'pane-blank', tabIds: ['tab-blank'], activeTabId: 'tab-blank'}],
+            tabs: [
+                {
+                    tabId: 'tab-blank',
+                    paneId: 'pane-blank',
+                    fileName: null,
+                    sourceRef: null,
+                    workingCopyRef: null,
+                    isDirty: false,
+                    isDjvu: false,
+                    currentPage: null,
+                    zoom: null,
+                    zoomMode: null,
+                },
+            ],
+        });
+        expect(blankCheckpoint).not.toBeNull();
+        await api.saveBrowserWorkspaceCheckpoint('own-window', blankCheckpoint!);
+
+        const checkpointsAfterSave = await readWorkspaceCheckpoints(store.port);
+        expect(checkpointsAfterSave.get('own-window')).toEqual({
+            tabs: {'unsaved-dir': {directory: 'unsaved-dir', view: null}},
+            layout,
+        });
+    });
+
+    it('replaces the window checkpoint after a successful startup collection of a clean document', async () => {
+        const {store, api} = await recovery();
+        const doc = await createDocument(store, {id: 'clean-dir', ext: 'pdf', source: new Blob(['%PDF-1.7']), imported: true});
+        await doc.close();
+        const ref = createBrowserDocumentRef('clean.pdf', 'clean-dir');
+        await writeWorkspaceCheckpoint(store.port, 'own-window', {
+            tabs: {'clean-dir': {directory: 'clean-dir', view: null}},
+            layout: shownCheckpointLayout(ref, 1_700_000_000_000),
+        });
+
+        const claimed = await api.claimBrowserWorkspaceCheckpoint('own-window');
+        expect(claimed).toBeNull();
+
+        const checkpoints = await readWorkspaceCheckpoints(store.port);
+        expect(checkpoints.has('own-window')).toBe(false);
+    });
+
     it('rejects stale drafts when the document advances to a newer revision while nameEdited awaits', async () => {
         const {repo, api} = await recovery();
         const ref = await repo.createStoredDocument('race.pdf', new TextEncoder().encode('%PDF-1.7 rev1'), {

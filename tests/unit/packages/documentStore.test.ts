@@ -1420,6 +1420,40 @@ describe('workspace checkpoints and collection', () => {
         const reopened = await open(docStore, firstAppend.id);
         expect(await currentText(reopened)).toBe('original-pdf+first-edit');
     });
+
+    it('preserves a signed-original sidecar written for a document opened mid-collection', async () => {
+        const basePort = createNodeStorePort(root);
+        const orphanSidecar = 'signed-originals/orphan-doc.json';
+        await basePort.writeAtomic(orphanSidecar, encode(JSON.stringify({sourceRef: 'browser://documents/orphan'})));
+
+        const concurrentDocId = 'concurrent-signed-doc';
+        const concurrentSidecar = `signed-originals/${concurrentDocId}.json`;
+        let injectedConcurrentDoc = false;
+        const racingPort: IStorePort = {
+            ...basePort,
+            list: async (dir) => {
+                const entries = await basePort.list(dir);
+                if (dir === 'documents' && !injectedConcurrentDoc) {
+                    injectedConcurrentDoc = true;
+                    const created = await create(store(basePort), {
+                        ext: 'pdf',
+                        id: concurrentDocId,
+                        source: new Blob(['signed-working-copy']),
+                    });
+                    await created.close();
+                    await basePort.writeAtomic(concurrentSidecar, encode(JSON.stringify({sourceRef: 'browser://documents/signed'})));
+                }
+                return entries;
+            },
+        };
+
+        await collectDocuments(store(racingPort), async () => () => {});
+
+        expect(injectedConcurrentDoc).toBe(true);
+        expect(await basePort.list('signed-originals')).toEqual([`${concurrentDocId}.json`]);
+        expect(await basePort.list('documents')).toContain(concurrentDocId);
+        expect(new TextDecoder().decode(await basePort.read(concurrentSidecar))).toContain('browser://documents/signed');
+    });
 });
 
 describe('node store port', () => {
