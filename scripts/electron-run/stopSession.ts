@@ -74,12 +74,26 @@ export function shouldRemoveSessionStopArtifacts(outcomes: readonly boolean[]) {
     return outcomes.every(Boolean);
 }
 
-async function stopSessionController(info: ISessionInfo, name: string, keepNuxt?: boolean) {
-    if (keepNuxt && info.nuxtPid && isProcessAlive(info.nuxtPid)) {
-        mkdirSync(sessionDir(name), {recursive: true});
-        writeFileSync(sessionKeepNuxtMarkerPath(name), String(Date.now()));
-    }
+async function stopSessionController(info: ISessionInfo, name: string, awaitSelfExitFirst = false) {
     if (!isProcessAlive(info.pid)) {
+        return true;
+    }
+    const shutdownTimeoutMs = info.recording ? 60_000 : SESSION_CONTROLLER_SHUTDOWN_TIMEOUT_MS;
+    if (awaitSelfExitFirst) {
+        if (await waitForProcessExit(info.pid, shutdownTimeoutMs)) {
+            return true;
+        }
+        if (isProcessAlive(info.pid)) {
+            console.warn(`[Session '${name}'] Controller self-exit after forced Electron crash timed out; using process-tree fallback`);
+            return killVerifiedSessionProcess({
+                pid: info.pid,
+                expectation: {
+                    kind: 'controller',
+                    sessionName: name,
+                },
+                graceMs: 1500,
+            });
+        }
         return true;
     }
     if (
@@ -114,7 +128,7 @@ async function stopSessionController(info: ISessionInfo, name: string, keepNuxt?
             return false;
         }
     }
-    if (await waitForProcessExit(info.pid, info.recording ? 60_000 : SESSION_CONTROLLER_SHUTDOWN_TIMEOUT_MS)) {
+    if (await waitForProcessExit(info.pid, shutdownTimeoutMs)) {
         return true;
     }
     if (isProcessAlive(info.pid)) {
@@ -265,10 +279,14 @@ export async function stopSingleSession(
             mkdirSync(sessionDir(name), {recursive: true});
             writeFileSync(sessionPreserveWorkspaceCheckpointMarkerPath(name), String(Date.now()));
         }
+        if (options.keepNuxt && info.nuxtPid && isProcessAlive(info.nuxtPid)) {
+            mkdirSync(sessionDir(name), {recursive: true});
+            writeFileSync(sessionKeepNuxtMarkerPath(name), String(Date.now()));
+        }
         const electronStoppedByCrash = options.crashElectronBeforeStop === true ? await stopSessionElectron(info, name, true) : null;
         const stageOutcomes = {
             'electron crash': electronStoppedByCrash ?? true,
-            controller: await stopSessionController(info, name, options.keepNuxt),
+            controller: await stopSessionController(info, name, electronStoppedByCrash === true),
             electron: electronStoppedByCrash === null ? await stopSessionElectron(info, name) : true,
             nuxt: await stopNuxtForSessionInfo(info, name, options.keepNuxt),
         };
