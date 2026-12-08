@@ -56,6 +56,10 @@ jobs:
           pnpm exec playwright install --with-deps firefox webkit
 
       - name: Browser store-port acceptance
+        env:
+          # browserStorePortAcceptance.test.ts serves its own esbuild bundle over
+          # node:http and does not need the Nuxt app server or staged browser WASM.
+          EVB_BROWSER_INTEGRATION_SKIP_APP_SERVER: '1'
         run: >-
           pnpm exec vitest run --project browser-integration
           tests/integration/browser/browserStorePortAcceptance.test.ts

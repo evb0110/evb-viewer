@@ -17,6 +17,7 @@ interface IChangedAreaSelection {
     changed_electron_tests: Record<string, string[]>;
     changed_browser_tests: string[];
     docsOnly: boolean;
+    fallback_reasons: {file: string | null; pattern: string; selected: string}[];
     lanes: string[];
     packaged_smoke: boolean;
     rust_crates: string[];
@@ -638,6 +639,22 @@ describe('changed-area classifier', () => {
         const nullDiff = classifyChangedFiles(null, {event: 'push'});
         expect(nullDiff.selected).toEqual(['publication_policy', ...ALL_GATED_JOBS]);
         expect(nullDiff.lanes).toEqual(ALL_LANES);
+    });
+
+    it('keeps dead-code config and non-CI workflows on baseline unit and lint checks', () => {
+        for (const file of [
+            '.fallowrc.json',
+            '.github/workflows/ci-nightly.yml',
+            '.github/workflows/dependency-audit.yml',
+            '.github/workflows/cache-cleanup.yml',
+            '.github/workflows/process-safety-platform.yml',
+        ]) {
+            const selection = classifyChangedFiles([file], {event: 'pull_request'});
+            expect(selection.selected, file).toEqual(['publication_policy', 'lint', 'typecheck', 'unit_app', 'unit', 'build_wasm']);
+            expect(selection.lanes, file).toEqual([]);
+            expect(selection.browser_specs, file).toEqual([]);
+            expect(selection.fallback_reasons, file).toEqual([]);
+        }
     });
 
     describe('workflow aggregate gate', () => {

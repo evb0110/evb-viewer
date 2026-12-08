@@ -505,6 +505,7 @@ async function startBrowserIntegrationHarness({abortSignal, launchChromiumServer
 
         await once(devServer, 'spawn');
         const deadline = Date.now() + 90_000;
+        let lastProbeStatus = '';
         while (true) {
             if (abortSignal?.aborted) {
                 throw new Error('Aborted while waiting for browser integration harness');
@@ -513,7 +514,8 @@ async function startBrowserIntegrationHarness({abortSignal, launchChromiumServer
                 throw new Error(`Nuxt exited before becoming ready:\n${serverOutput.slice(-8_000)}`);
             }
             if (Date.now() >= deadline) {
-                throw new Error(`Timed out waiting for Nuxt:\n${serverOutput.slice(-8_000)}`);
+                const probeNote = lastProbeStatus ? ` (last probe: ${lastProbeStatus})` : '';
+                throw new Error(`Timed out waiting for Nuxt${probeNote}:\n${serverOutput.slice(-8_000)}`);
             }
             try {
                 const requestSignal = abortSignal
@@ -526,10 +528,13 @@ async function startBrowserIntegrationHarness({abortSignal, launchChromiumServer
                     if (isNuxtAppReadyResponse(response, body)) {
                         break;
                     }
+                    lastProbeStatus = `HTTP ${String(response.status)} ${contentType || 'unknown'} without Nuxt root markup`;
                 } else {
+                    lastProbeStatus = `HTTP ${String(response.status)} ${contentType || 'unknown'}`;
                     await response.body?.cancel();
                 }
-            } catch {
+            } catch (probeError) {
+                lastProbeStatus = probeError instanceof Error ? probeError.message : String(probeError);
                 // The development server is still compiling or binding.
             }
             await new Promise((resolveWait) => {
