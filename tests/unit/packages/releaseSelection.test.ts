@@ -201,6 +201,19 @@ describe('release selection', () => {
         ).toBeNull();
     });
 
+    it('prioritizes an exact macOS architecture over a universal installer', () => {
+        const universal = createInstaller({id: 1, name: 'a-universal.dmg', extension: 'dmg', arch: 'universal'});
+        const arm64 = createInstaller({id: 2, name: 'z-arm64.dmg', extension: 'dmg', arch: 'arm64'});
+
+        expect(recommendInstaller([universal, arm64], {platform: 'macos', arch: 'arm64'})).toBe(arm64);
+    });
+
+    it('declines an unlabelled macOS installer for a client with unknown architecture', () => {
+        const unlabelled = createInstaller({id: 1, name: 'mac.dmg', extension: 'dmg', arch: 'unknown'});
+
+        expect(recommendInstaller([unlabelled], {platform: 'macos', arch: 'unknown'})).toBeNull();
+    });
+
     it('selects one preferred installer per effective architecture', () => {
         const preferred = selectPreferredInstallers([
             createInstaller({
