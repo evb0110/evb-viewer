@@ -19,6 +19,7 @@ rayon.workspace = true
 
 [features]
 ts = ["dep:ts-rs"]
+wasm-simd-oracle = []
 
 [dev-dependencies]
 serde_json = { workspace = true, features = ["float_roundtrip"] }

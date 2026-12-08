@@ -12,6 +12,12 @@ pub mod parallel;
 pub mod rgb;
 pub mod source_raster;
 pub mod threshold;
+#[cfg(all(
+    feature = "wasm-simd-oracle",
+    target_arch = "wasm32",
+    target_os = "unknown"
+))]
+mod wasm_simd_oracle;
 
 pub use binary::BinaryImage;
 pub use components::{Component, ComponentMap};
