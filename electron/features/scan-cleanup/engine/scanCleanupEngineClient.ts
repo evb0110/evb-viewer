@@ -1130,8 +1130,10 @@ async function dispatchCallOnGroup(
                             return;
                         }
                         let result: IScanCleanupEngineResult;
+                        let hasCommittedOutputs = false;
                         try {
                             result = await resolveWireEngineResult(wireResult, spillPaths.reportStagePath);
+                            hasCommittedOutputs = result.outputs.some((output) => output.planes.length > 0);
                             await commitStagedOutputs(result, callId, ownership, inputIdentities, signal);
                         } catch (commitError) {
                             await cleanupCallOwnedArtifacts(ownership);
@@ -1145,6 +1147,11 @@ async function dispatchCallOnGroup(
                             await cleanupIpcSpillPaths(spillPaths);
                         }
                         if (settled) {
+                            return;
+                        }
+                        if (!hasCommittedOutputs && signal.aborted) {
+                            settled = true;
+                            rejectResult(abortErrorFromSignal(signal));
                             return;
                         }
                         settled = true;
@@ -1182,6 +1189,7 @@ async function dispatchCallOnGroup(
 
                     try {
                         const result = await resolveWireEngineResult(wireResult, spillPaths.reportStagePath);
+                        const hasCommittedOutputs = result.outputs.some((output) => output.planes.length > 0);
                         const preCommitFaultError = await retireFaultedWarmGroup(true);
                         if (preCommitFaultError !== null) {
                             if (settled) {
@@ -1206,6 +1214,11 @@ async function dispatchCallOnGroup(
                             group.busy = false;
                         }
                         if (settled) {
+                            return;
+                        }
+                        if (!hasCommittedOutputs && signal.aborted) {
+                            settled = true;
+                            rejectResult(abortErrorFromSignal(signal));
                             return;
                         }
                         settled = true;

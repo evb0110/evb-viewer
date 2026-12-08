@@ -964,7 +964,9 @@ export function createDesktopWasmWorkerPool<TTask extends IDesktopWasmTask<TResu
                 }
                 try {
                     assertCurrent();
-                    task.resolve(await publish());
+                    const published = await publish();
+                    assertCurrent();
+                    task.resolve(published);
                 } catch (error) {
                     await exchange.discard();
                     task.reject(error);

@@ -1,4 +1,5 @@
 import {randomUUID} from 'node:crypto';
+import {EventEmitter} from 'node:events';
 import {mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -7,13 +8,21 @@ import {vi} from 'vitest';
 import type {TOcrJobResult} from '@electron/features/ocr/pipeline/types';
 import type {TDesktopOcrEngineRequest} from '@electron/features/ocr/main/ocrEngineHostProtocol';
 import type {IOcrRasterRecipeIdentity} from '@electron/features/ocr/pipeline/ocrPageCheckpoints';
+import {setPdfTextLaneFactoryForTests, type TPdfTextLaneFactory} from '@electron/features/search/pdfPageTexts';
+import {probePdfjsOcrPageBatchInWorker} from '@electron/features/search/pdfjsPageTexts';
+import {createPdfTextBatchWriter, type TPdfTextOcrProbeBatchRecord} from '@electron/features/search/pdfTextWorkerProtocol';
+import {setDesktopWasmOpenLaneForTests} from '@electron/native-tools/desktopWasmWorkerPool';
+import {shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
+import {runDesktopQpdfWasm, shutdownQpdfWasmWorkers} from '@electron/native-tools/qpdfWasmWorkerClient';
 import type {IOpenPdfRasterJobOptions, IPdfRasterJob} from '@electron/pdf/pdfRasterHost';
+import type {IDesktopEngineLane} from '@electron/utils/desktopEngineHostClient';
+import {getErrorMessage} from '@electron/utils/error';
+import {createWorkerTaskErrorFrame} from '@electron/utils/workerTask';
 import {encodePnm, readPnmSize} from '@ocr-core/ppmRaster';
 import {resolvePdfRasterDimensions} from '@pdf-core/popplerPageGeometry';
+import {createPageOpsQpdfTestLane} from '@tests/helpers/pageOpsQpdfTestLane';
 import {tesseractHocrLine} from '@tests/helpers/tesseractHocr';
-import {getErrorMessage} from '@electron/utils/error';
 import {requirePageNumber} from '@contracts/pageNumbers';
-import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
 
 export interface IOcrWorkerPipelineHarness {
     /** The pages this harness's engine recognized, in order. */
@@ -31,6 +40,134 @@ export interface IOcrWorkerPipelineHarness {
 // Page N is 600 + 10 N points wide, so its 72 DPI raster tells the engine which page it reads.
 const PAGE_WIDTH = (pageNumber: number) => 600 + 10 * pageNumber;
 const PAGE_HEIGHT = 800;
+
+let activePipelineHarnessCount = 0;
+let installedPipelineTestLanes = false;
+
+function createNodePdfTextOcrProbeLaneFactory(): TPdfTextLaneFactory {
+    return (start, options): IDesktopEngineLane => {
+        const emitter = new EventEmitter();
+        const exitDeferred = Promise.withResolvers<number>();
+        let exited = false;
+        const wd = (start.workerData ?? {}) as {
+            op?: string;
+            pdfPath?: string;
+            pdfjsAssetRoot?: string;
+            outputPath?: string;
+            maxResultBytes?: number;
+            firstPage?: number;
+            lastPage?: number;
+            maxOutputBytes?: number;
+        };
+        const lane: IDesktopEngineLane = Object.assign(emitter, {
+            id: 1,
+            family: 'search' as const,
+            kind: 'pdf-text' as const,
+            ready: Promise.resolve({}),
+            failure: undefined,
+            get exited() {
+                return exited;
+            },
+            exitProof: exitDeferred.promise,
+            postMessage() {},
+            cancel() {},
+            terminate() {
+                if (!exited) {
+                    exited = true;
+                    exitDeferred.resolve(0);
+                    emitter.emit('exit', 0);
+                }
+                return exitDeferred.promise;
+            },
+        });
+        queueMicrotask(() => {
+            void (async () => {
+                if (exited || options?.signal?.aborted) {
+                    return;
+                }
+                try {
+                    if (wd.op !== 'probe-ocr-batch' || typeof wd.outputPath !== 'string' || typeof wd.pdfjsAssetRoot !== 'string') {
+                        throw new Error(`Unsupported pdf-text harness op: ${String(wd.op)}`);
+                    }
+                    const data = await probePdfjsOcrPageBatchInWorker({
+                        pdfPath: wd.pdfPath!,
+                        pdfjsAssetRoot: wd.pdfjsAssetRoot,
+                        firstPage: wd.firstPage!,
+                        lastPage: wd.lastPage!,
+                        maxOutputBytes: wd.maxOutputBytes!,
+                        ...(options?.signal === undefined ? {} : {signal: options.signal}),
+                    });
+                    if (exited || options?.signal?.aborted) {
+                        return;
+                    }
+                    const writer = createPdfTextBatchWriter(wd.outputPath, wd.maxResultBytes ?? 128 * 1024 * 1024);
+                    try {
+                        for (const [pageNumber, result] of data.entries) {
+                            const record: TPdfTextOcrProbeBatchRecord = {
+                                kind: 'entry',
+                                pageNumber,
+                                result,
+                            };
+                            writer.writeRecord(record);
+                        }
+                        for (const message of data.warnings) {
+                            const record: TPdfTextOcrProbeBatchRecord = {
+                                kind: 'warning',
+                                message,
+                            };
+                            writer.writeRecord(record);
+                        }
+                        const witness = writer.closeAndWitness();
+                        emitter.emit('message', {
+                            type: 'result',
+                            ok: true,
+                            data: {
+                                resultPath: witness.resultPath,
+                                resultBytes: witness.resultBytes,
+                                resultIdentity: witness.resultIdentity,
+                                entryCount: data.entries.length,
+                                warningCount: data.warnings.length,
+                            },
+                        });
+                    } catch (writeError) {
+                        writer.abortAndCleanup();
+                        throw writeError;
+                    }
+                } catch (error) {
+                    if (exited) {
+                        return;
+                    }
+                    emitter.emit('message', {
+                        type: 'result',
+                        ok: false,
+                        error: getErrorMessage(error),
+                        errorFrame: createWorkerTaskErrorFrame(error, {source: 'search:pdf-text-worker'}),
+                    });
+                }
+            })();
+        });
+        return lane;
+    };
+}
+
+function ensureOcrWorkerPipelineTestLanes() {
+    if (installedPipelineTestLanes) {
+        return;
+    }
+    setDesktopWasmOpenLaneForTests(createPageOpsQpdfTestLane());
+    setPdfTextLaneFactoryForTests(createNodePdfTextOcrProbeLaneFactory());
+    installedPipelineTestLanes = true;
+}
+
+async function teardownOcrWorkerPipelineTestLanes() {
+    if (!installedPipelineTestLanes) {
+        return;
+    }
+    installedPipelineTestLanes = false;
+    await Promise.allSettled([shutdownPdfPageOpsWorkers(), shutdownQpdfWasmWorkers()]);
+    setDesktopWasmOpenLaneForTests(null);
+    setPdfTextLaneFactoryForTests(null);
+}
 
 function createInProcessRasterHostOpener(pageCount: number, fallbackRoot: string) {
     return async (options: IOpenPdfRasterJobOptions): Promise<IPdfRasterJob> => {
@@ -147,6 +284,9 @@ export async function createOcrWorkerPipelineHarness(
     } = {},
 ): Promise<IOcrWorkerPipelineHarness> {
     const root = options.tempRoot ?? (await mkdtemp(join(tmpdir(), 'evb-ocr-worker-pipeline-')));
+    ensureOcrWorkerPipelineTestLanes();
+    activePipelineHarnessCount += 1;
+    let harnessClosed = false;
     const sourcePdfPath = join(root, 'source.pdf');
     const document = await PDFDocument.create();
     const pages = Array.from({length: options.pageCount ?? 3}, (_, index) => index + 1);
@@ -192,6 +332,13 @@ export async function createOcrWorkerPipelineHarness(
                 active.controller.abort(new Error('OCR pipeline harness closed'));
                 await active.settled;
                 active = null;
+            }
+            if (!harnessClosed) {
+                harnessClosed = true;
+                activePipelineHarnessCount = Math.max(0, activePipelineHarnessCount - 1);
+                if (activePipelineHarnessCount === 0) {
+                    await teardownOcrWorkerPipelineTestLanes();
+                }
             }
         },
         root,
@@ -276,13 +423,20 @@ export async function createOcrWorkerPipelineHarness(
 
 /** Probe Wasm tool readiness for pipeline tests (zero Poppler requirement). */
 export async function hasOcrWorkerPipelineTools() {
-    return runDesktopQpdfWasm(
-        {command: 'inspect', inspect: {kind: 'version'}},
-        {
-            timeoutMs: 10_000,
-            commandLabel: 'qpdf(ocr-harness-probe)',
-        },
-    )
-        .then(() => true)
-        .catch(() => false);
+    ensureOcrWorkerPipelineTestLanes();
+    try {
+        return await runDesktopQpdfWasm(
+            {command: 'inspect', inspect: {kind: 'version'}},
+            {
+                timeoutMs: 10_000,
+                commandLabel: 'qpdf(ocr-harness-probe)',
+            },
+        )
+            .then(() => true)
+            .catch(() => false);
+    } finally {
+        if (activePipelineHarnessCount === 0) {
+            await teardownOcrWorkerPipelineTestLanes();
+        }
+    }
 }

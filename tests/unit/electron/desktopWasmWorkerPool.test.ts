@@ -15,6 +15,7 @@ import {
 import {
     DESKTOP_ENGINE_HOST_SERVICE_NAMES,
     DesktopEngineHostExitError,
+    isBoundedDesktopEnginePlainData,
     type IDesktopEngineLaneStartDescriptor,
 } from '@electron/utils/desktopEngineHostProtocol';
 import type * as TQpdfRunnerModule from '@node-runtime/qpdfWasmRunner';
@@ -31,7 +32,10 @@ interface IMockWorkerHostOptions extends IDesktopPageOpsHostOptions {
 
 interface IMockWorkerMessage {
     id: number;
+    kind?: TDesktopPageOpsRequest['kind'];
     request?: TDesktopPageOpsRequest;
+    requestJsonPath?: string;
+    requestJsonByteLength?: number;
     host: IMockWorkerHostOptions;
     /** qpdf requests carry their execute options instead of `host`. */
     options?: {stagedOutputPath?: string; stagedStdoutPath?: string; stagedStderrPath?: string};
@@ -122,17 +126,18 @@ function installFakeHostedLanes() {
                 sample?: IWasmLinearMemorySample,
                 retirementLimitBytes = 256 * 1024 * 1024,
             ) => {
-                const request = record.messages.find((message) => message.id === id)?.request;
-                const data = request === undefined ? {stdout, stderr: '', exitCode: 0} : JSON.parse(stdout);
+                const posted = record.messages.find((message) => message.id === id);
+                const pageOpsKind = posted?.request?.kind ?? posted?.kind;
+                const data = pageOpsKind === undefined ? {stdout, stderr: '', exitCode: 0} : JSON.parse(stdout);
                 emitter.emit('message', {
                     id,
                     ok: true,
-                    kind: request?.kind,
+                    kind: pageOpsKind,
                     ...(sample ?? {
-                        scope: request === undefined ? 'qpdf' : 'page-ops',
+                        scope: pageOpsKind === undefined ? 'qpdf' : 'page-ops',
                         generation: 1,
                         peakLinearBytes: retainedBytes,
-                        retainedLinearBytes: request === undefined ? 0 : retainedBytes,
+                        retainedLinearBytes: pageOpsKind === undefined ? 0 : retainedBytes,
                     }),
                     retirementLimitBytes,
                     data,
@@ -1355,5 +1360,79 @@ describe('Optimize append extents through the PageOps and qpdf clients', () => {
         );
         expect(Buffer.byteLength(result.stdout, 'utf8')).toBeLessThanOrEqual(maxStdoutBytes);
         expect(result.stdout).toBe('a'.repeat(maxStdoutBytes - 1));
+    });
+
+    it('spills large PageOps requests (>64 KiB / 10k rotations / 120k+ reorder) to private 0o600 scratch and cleans up on settlement (D4)', async () => {
+        const {runDesktopPageOpsWasm} = await import('@electron/native-tools/pdfPageOpsWorkerClient');
+        const wasmPath = '/fake/evb-pdf-page-ops.wasm';
+
+        // Small request stays inline with zero spill file.
+        const smallPending = runDesktopPageOpsWasm(wasmPath, {
+            kind: 'pageGeometry',
+            inputPath: '/tmp/small.pdf',
+            pageNumber: 1,
+        });
+        await vi.waitFor(() => expect(mocks.workers[0]?.messages).toHaveLength(1));
+        const smallMsg = mocks.workers[0]!.messages[0]!;
+        expect(smallMsg.request).toEqual({kind: 'pageGeometry', inputPath: '/tmp/small.pdf', pageNumber: 1});
+        expect(smallMsg.requestJsonPath).toBeUndefined();
+        expect(isBoundedDesktopEnginePlainData(smallMsg)).toBe(true);
+        mocks.workers[0]!.reply(smallMsg.id, JSON.stringify({pageNumber: 1}));
+        await expect(smallPending).resolves.toEqual({pageNumber: 1});
+
+        // 10,000 page rotations (~30k plain-data nodes) spills to private 0o600 JSON carrier.
+        const rotations = Array.from({length: 10_000}, (_, index) => ({pageIndex: index as never, angle: 90 as const}));
+        const rotatePending = runDesktopPageOpsWasm(wasmPath, {
+            kind: 'saveMutations',
+            inputPath: '/tmp/rotate.pdf',
+            outputPath: '/tmp/rotate.pdf',
+            mutations: {pageRotations: rotations},
+            modifiedAt: 'D:20261208000000Z',
+            mode: 'in-place',
+        });
+        await vi.waitFor(() => expect(mocks.workers[0]?.messages).toHaveLength(2));
+        const rotateMsg = mocks.workers[0]!.messages[1]!;
+        expect(rotateMsg.request).toBeUndefined();
+        expect(rotateMsg.kind).toBe('saveMutations');
+        expect(typeof rotateMsg.requestJsonPath).toBe('string');
+        expect(isBoundedDesktopEnginePlainData(rotateMsg)).toBe(true);
+        const rotateCarrierStat = await fsPromises.lstat(rotateMsg.requestJsonPath!);
+        expect(rotateCarrierStat.isFile()).toBe(true);
+        if (process.platform !== 'win32') {
+            expect(rotateCarrierStat.mode & 0o077).toBe(0);
+        }
+        const rotateCarrierJson = JSON.parse(await fsPromises.readFile(rotateMsg.requestJsonPath!, 'utf8')) as {
+            kind: string;
+            mutations: {pageRotations: Array<{pageIndex: number; angle: number}>};
+        };
+        expect(rotateCarrierJson.kind).toBe('saveMutations');
+        expect(rotateCarrierJson.mutations.pageRotations).toHaveLength(10_000);
+        mocks.workers[0]!.reply(rotateMsg.id, JSON.stringify({report: {}}));
+        await expect(rotatePending).resolves.toEqual({report: {}});
+        await expect(fsPromises.stat(rotateMsg.requestJsonPath!)).rejects.toMatchObject({code: 'ENOENT'});
+
+        // 120,001-element reorderPages array exceeds the 120,000 numeric-array cap and spills cleanly.
+        const hugeOrder = Array.from({length: 120_001}, (_, index) => index + 1);
+        const reorderPending = runDesktopPageOpsWasm(wasmPath, {
+            kind: 'reorderPages',
+            inputPath: '/tmp/reorder-in.pdf',
+            outputPath: '/tmp/reorder-out.pdf',
+            pages: hugeOrder,
+        });
+        await vi.waitFor(() => expect(mocks.workers[0]?.messages).toHaveLength(3));
+        const reorderMsg = mocks.workers[0]!.messages[2]!;
+        expect(reorderMsg.request).toBeUndefined();
+        expect(reorderMsg.kind).toBe('reorderPages');
+        expect(typeof reorderMsg.requestJsonPath).toBe('string');
+        expect(isBoundedDesktopEnginePlainData(reorderMsg)).toBe(true);
+        const reorderCarrierJson = JSON.parse(await fsPromises.readFile(reorderMsg.requestJsonPath!, 'utf8')) as {
+            kind: string;
+            pages: number[];
+        };
+        expect(reorderCarrierJson.kind).toBe('reorderPages');
+        expect(reorderCarrierJson.pages).toHaveLength(120_001);
+        mocks.workers[0]!.reply(reorderMsg.id, JSON.stringify({written: true}));
+        await expect(reorderPending).resolves.toEqual({written: true});
+        await expect(fsPromises.stat(reorderMsg.requestJsonPath!)).rejects.toMatchObject({code: 'ENOENT'});
     });
 });

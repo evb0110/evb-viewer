@@ -1,4 +1,4 @@
-import {closeSync, constants as fsConstants, fstatSync, openSync, readSync, unlinkSync, writeSync} from 'node:fs';
+import * as fs from 'node:fs';
 import {parentPort, workerData, type Transferable} from 'node:worker_threads';
 import {hasNativeErrorCode} from '@contracts/nativeErrors';
 import {PDF_NATIVE_TEXT_BOX_APPEARANCE_LIMITS} from '@contracts/nativePdfTextBoxAppearance';
@@ -20,10 +20,22 @@ import {getErrorMessage} from '@electron/utils/error';
 import {WasmJobCollector} from '@wasm-runtime/wasmJobTelemetry';
 
 const MAX_PASSWORD_CARRIER_BYTES = 64 * 1024;
+const MAX_REQUEST_JSON_BYTES = 64 * 1024 * 1024;
 const QPDF_INLINE_STREAM_THRESHOLD_BYTES = 64 * 1024;
 const QPDF_DEFAULT_MAX_STDOUT_BYTES = 16 * 1024 * 1024;
 const QPDF_DEFAULT_MAX_STDERR_BYTES = 1 * 1024 * 1024;
-const NOFOLLOW_FLAG = typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0;
+
+function readFsConstants(): typeof fs.constants {
+    const constants = (fs as {constants?: typeof fs.constants}).constants;
+    if (!constants) {
+        throw new Error('node:fs constants are unavailable');
+    }
+    return constants;
+}
+
+function getNoFollowFlag(constants: typeof fs.constants): number {
+    return typeof constants.O_NOFOLLOW === 'number' ? constants.O_NOFOLLOW : 0;
+}
 
 function encodeBoundedUtf8Stream(text: string, maxBytes: number): Buffer {
     const bytes = Buffer.from(text, 'utf8');
@@ -70,12 +82,22 @@ interface IPageOpsWorkerHostOptions extends IDesktopPageOpsHostOptions {
     textBoxAppearanceOutputPath?: string;
 }
 
+interface IPageOpsWorkerMessage {
+    id: number;
+    kind?: TDesktopPageOpsRequest['kind'];
+    request?: TDesktopPageOpsRequest;
+    requestJsonPath?: string;
+    requestJsonByteLength?: number;
+    host: IPageOpsWorkerHostOptions;
+}
+
 function writeExclusivePrivateFileSync(filePath: string, bytes: Uint8Array): void {
-    const fd = openSync(filePath, fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_RDWR | NOFOLLOW_FLAG, 0o600);
+    const fsConstants = readFsConstants();
+    const fd = fs.openSync(filePath, fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_RDWR | getNoFollowFlag(fsConstants), 0o600);
     try {
         let offset = 0;
         while (offset < bytes.byteLength) {
-            const written = writeSync(fd, bytes, offset, bytes.byteLength - offset);
+            const written = fs.writeSync(fd, bytes, offset, bytes.byteLength - offset);
             if (written <= 0) {
                 throw new PdfPageOpsNativeError('io', `Short write while staging worker output: ${filePath}`);
             }
@@ -83,25 +105,74 @@ function writeExclusivePrivateFileSync(filePath: string, bytes: Uint8Array): voi
         }
     } catch (error) {
         try {
-            unlinkSync(filePath);
+            fs.unlinkSync(filePath);
         } catch {
             // Best-effort cleanup of partially written staged file.
         }
         throw error;
     } finally {
         try {
-            closeSync(fd);
+            fs.closeSync(fd);
         } catch {
             // Best-effort close on unwind.
         }
     }
 }
 
-function readAndUnlinkPasswordCarrierSync(filePath: string, expectedLength?: number): Uint8Array {
+function readSpilledPageOpsRequestSync(
+    filePath: string,
+    expectedLength?: number,
+    expectedKind?: TDesktopPageOpsRequest['kind'],
+): TDesktopPageOpsRequest {
+    const fsConstants = readFsConstants();
     let fd: number | null = null;
     try {
-        fd = openSync(filePath, fsConstants.O_RDONLY | NOFOLLOW_FLAG);
-        const st = fstatSync(fd);
+        fd = fs.openSync(filePath, fsConstants.O_RDONLY | getNoFollowFlag(fsConstants));
+        const st = fs.fstatSync(fd);
+        if (!st.isFile()) {
+            throw new PdfPageOpsNativeError('invalid-request', 'PageOps request carrier is not a regular file');
+        }
+        if (st.size <= 0 || st.size > MAX_REQUEST_JSON_BYTES) {
+            throw new PdfPageOpsNativeError('too-large', 'PageOps request carrier size is out of bounds');
+        }
+        if (expectedLength !== undefined && st.size !== expectedLength) {
+            throw new PdfPageOpsNativeError('invalid-request', 'PageOps request carrier length does not match request metadata');
+        }
+        const bytes = Buffer.allocUnsafe(st.size);
+        let offset = 0;
+        while (offset < bytes.byteLength) {
+            const read = fs.readSync(fd, bytes, offset, bytes.byteLength - offset, offset);
+            if (read <= 0) {
+                throw new PdfPageOpsNativeError('io', 'Short read while reading PageOps request carrier');
+            }
+            offset += read;
+        }
+        const parsed: unknown = JSON.parse(bytes.toString('utf8'));
+        if (typeof parsed !== 'object' || parsed === null || typeof (parsed as {kind?: unknown}).kind !== 'string') {
+            throw new PdfPageOpsNativeError('invalid-request', 'PageOps request carrier contained an invalid request object');
+        }
+        const request = parsed as TDesktopPageOpsRequest;
+        if (expectedKind !== undefined && request.kind !== expectedKind) {
+            throw new PdfPageOpsNativeError('invalid-request', 'PageOps request carrier kind does not match request metadata');
+        }
+        return request;
+    } finally {
+        if (fd !== null) {
+            try {
+                fs.closeSync(fd);
+            } catch {
+                // Best-effort close.
+            }
+        }
+    }
+}
+
+function readAndUnlinkPasswordCarrierSync(filePath: string, expectedLength?: number): Uint8Array {
+    const fsConstants = readFsConstants();
+    let fd: number | null = null;
+    try {
+        fd = fs.openSync(filePath, fsConstants.O_RDONLY | getNoFollowFlag(fsConstants));
+        const st = fs.fstatSync(fd);
         if (!st.isFile()) {
             throw new PdfPageOpsNativeError('invalid-request', 'Password carrier is not a regular file');
         }
@@ -114,7 +185,7 @@ function readAndUnlinkPasswordCarrierSync(filePath: string, expectedLength?: num
         const bytes = new Uint8Array(st.size);
         let offset = 0;
         while (offset < bytes.byteLength) {
-            const read = readSync(fd, bytes, offset, bytes.byteLength - offset, offset);
+            const read = fs.readSync(fd, bytes, offset, bytes.byteLength - offset, offset);
             if (read <= 0) {
                 bytes.fill(0);
                 throw new PdfPageOpsNativeError('io', 'Short read while reading password carrier');
@@ -125,13 +196,13 @@ function readAndUnlinkPasswordCarrierSync(filePath: string, expectedLength?: num
     } finally {
         if (fd !== null) {
             try {
-                closeSync(fd);
+                fs.closeSync(fd);
             } catch {
                 // Best-effort close.
             }
         }
         try {
-            unlinkSync(filePath);
+            fs.unlinkSync(filePath);
         } catch {
             // Best-effort prompt unlink after consumption.
         }
@@ -235,12 +306,13 @@ if (startupData.kind === 'page-ops-raster-capability') {
 } else {
     const runner = createPdfPageOpsWasmRunner(startupData.wasmModule, {workerOwnsRetirement: true});
 
-    port.on('message', ({id, request, host}: {id: number; request: TDesktopPageOpsRequest; host: IPageOpsWorkerHostOptions}) => {
+    port.on('message', ({id, kind, request, requestJsonPath, requestJsonByteLength, host}: IPageOpsWorkerMessage) => {
         runner.beginRequestMemorySample();
         const telemetry = new WasmJobCollector();
         runner.attachRequestTelemetry?.(telemetry);
         telemetry.begin('executeMs');
-        let passwordBytes: Uint8Array | undefined = request.kind === 'decrypt' ? request.passwordBytes : undefined;
+        let resolvedKind = request?.kind ?? kind;
+        let passwordBytes: Uint8Array | undefined = request?.kind === 'decrypt' ? request.passwordBytes : undefined;
         const readMemory = () => {
             telemetry.end('executeMs');
             return {
@@ -249,21 +321,29 @@ if (startupData.kind === 'page-ops-raster-capability') {
             };
         };
         try {
-            let effectiveRequest = request;
-            if (request.kind === 'decrypt') {
+            let effectiveRequest: TDesktopPageOpsRequest;
+            if (typeof requestJsonPath === 'string' && requestJsonPath.length > 0) {
+                effectiveRequest = readSpilledPageOpsRequestSync(requestJsonPath, requestJsonByteLength, kind);
+                resolvedKind = effectiveRequest.kind;
+            } else if (request !== undefined) {
+                effectiveRequest = request;
+            } else {
+                throw new PdfPageOpsNativeError('invalid-request', 'Missing PageOps request payload');
+            }
+            if (effectiveRequest.kind === 'decrypt') {
                 if (typeof host.passwordFilePath === 'string' && host.passwordFilePath.length > 0) {
                     passwordBytes = readAndUnlinkPasswordCarrierSync(host.passwordFilePath, host.passwordByteLength);
-                    effectiveRequest = {...request, passwordBytes};
+                    effectiveRequest = {...effectiveRequest, passwordBytes};
                 } else if (host.passwordEmpty === true) {
                     passwordBytes = new Uint8Array(0);
-                    effectiveRequest = {...request, passwordBytes};
+                    effectiveRequest = {...effectiveRequest, passwordBytes};
                 }
             }
             const appendOutcome: IDesktopPageOpsAppendOutcome = {sealed: null};
             const rawData = executeDesktopPageOpsRequest(runner, effectiveRequest, {...host, deferAppendReplay: true}, appendOutcome);
             // The sealed tail is posted only after the request settled and closed every handle it opened.
             const appendExtent = appendOutcome.sealed === null ? {} : {appendExtent: appendOutcome.sealed};
-            if (request.kind === 'textBoxAppearance') {
+            if (effectiveRequest.kind === 'textBoxAppearance') {
                 const appearance = rawData as {pdfBytes: Uint8Array<ArrayBuffer>; metadata: unknown};
                 if (typeof host.textBoxAppearanceOutputPath === 'string' && host.textBoxAppearanceOutputPath.length > 0) {
                     if (
@@ -275,7 +355,7 @@ if (startupData.kind === 'page-ops-raster-capability') {
                     writeExclusivePrivateFileSync(host.textBoxAppearanceOutputPath, appearance.pdfBytes);
                     port.postMessage({
                         id,
-                        kind: request.kind,
+                        kind: effectiveRequest.kind,
                         ok: true,
                         data: {
                             pdfBytesPath: host.textBoxAppearanceOutputPath,
@@ -287,16 +367,19 @@ if (startupData.kind === 'page-ops-raster-capability') {
                     });
                 } else {
                     const transfer: Transferable[] = [appearance.pdfBytes.buffer];
-                    port.postMessage({id, kind: request.kind, ok: true, data: rawData, ...appendExtent, ...readMemory()}, transfer);
+                    port.postMessage(
+                        {id, kind: effectiveRequest.kind, ok: true, data: rawData, ...appendExtent, ...readMemory()},
+                        transfer,
+                    );
                 }
             } else {
-                port.postMessage({id, kind: request.kind, ok: true, data: rawData, ...appendExtent, ...readMemory()});
+                port.postMessage({id, kind: effectiveRequest.kind, ok: true, data: rawData, ...appendExtent, ...readMemory()});
             }
         } catch (error) {
             const memory = readMemory();
             port.postMessage({
                 id,
-                kind: request.kind,
+                kind: resolvedKind,
                 ok: false,
                 error: getErrorMessage(error),
                 ...memory,

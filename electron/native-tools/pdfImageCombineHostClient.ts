@@ -1,5 +1,5 @@
 import {randomUUID} from 'node:crypto';
-import {closeSync, constants as fsConstants, fstatSync, openSync, unlinkSync, writeSync} from 'node:fs';
+import * as fs from 'node:fs';
 import {join} from 'node:path';
 import * as v from 'valibot';
 import {NATIVE_ERROR_ENVELOPE_SCHEMA} from '@contracts/nativeErrors';
@@ -113,8 +113,17 @@ interface IStagedTempFile {
     identity: IWorkerFileIdentity;
 }
 
+function readFsConstants(): typeof fs.constants {
+    const constants = (fs as {constants?: typeof fs.constants}).constants;
+    if (!constants) {
+        throw new Error('node:fs constants are unavailable');
+    }
+    return constants;
+}
+
 function writePrivateManifestFile(lines: readonly string[]): IStagedTempFile {
     const filePath = join(getAppTempDir(), `.evb-combine-manifest-${process.pid}-${randomUUID()}.tsv`);
+    const fsConstants = readFsConstants();
     const noFollow = typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0;
     const flags = fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_RDWR | noFollow;
     const content = Buffer.from(`${lines.join('\n')}\n`, 'utf8');
@@ -122,12 +131,12 @@ function writePrivateManifestFile(lines: readonly string[]): IStagedTempFile {
     let created = false;
     let writtenOk = false;
     try {
-        fd = openSync(filePath, flags, 0o600);
+        fd = fs.openSync(filePath, flags, 0o600);
         created = true;
-        const st = fstatSync(fd, {bigint: true});
+        const st = fs.fstatSync(fd, {bigint: true});
         let offset = 0;
         while (offset < content.byteLength) {
-            const written = writeSync(fd, content, offset, content.byteLength - offset);
+            const written = fs.writeSync(fd, content, offset, content.byteLength - offset);
             if (written <= 0) {
                 throw new PdfImageCombineHostNativeError('io', 'Short write while staging compact combine manifest');
             }
@@ -146,14 +155,14 @@ function writePrivateManifestFile(lines: readonly string[]): IStagedTempFile {
     } finally {
         if (fd !== null) {
             try {
-                closeSync(fd);
+                fs.closeSync(fd);
             } catch {
                 // Ignore close failure on unwind.
             }
         }
         if (created && !writtenOk) {
             try {
-                unlinkSync(filePath);
+                fs.unlinkSync(filePath);
             } catch {
                 // Ignore unlink failure on unwind.
             }

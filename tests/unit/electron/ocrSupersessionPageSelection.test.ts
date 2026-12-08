@@ -1,11 +1,16 @@
 import type {TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
+import {EventEmitter} from 'node:events';
 import {mkdtemp, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {PDFDocument} from 'pdf-lib';
-import {afterEach, describe, expect, it, vi} from 'vitest';
+import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import type {TOcrTextSupersessionPolicy} from '@contracts/electronApiOcr';
 import type {IOcrPdfPageRequest} from '@electron/features/ocr/pipeline/types';
+import {createPdfTextBatchWriter, type TPdfTextOcrProbeBatchRecord} from '@electron/features/search/pdfTextWorkerProtocol';
+import type {IDesktopEngineLane} from '@electron/utils/desktopEngineHostClient';
+import {getErrorMessage} from '@electron/utils/error';
+import {createWorkerTaskErrorFrame} from '@electron/utils/workerTask';
 
 const probe = vi.hoisted(() => {
     const state = {
@@ -162,53 +167,128 @@ vi.mock('pdfjs-dist/legacy/build/pdf.mjs', async (importOriginal) => {
         getDocument: probe.getDocument,
     };
 });
-vi.mock('@electron/utils/workerTask', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('@electron/utils/workerTask')>();
-    return {
-        ...actual,
-        resolveUnpackedWorkerPath: () => '/fake/pdf-text-worker.js',
-        runResultWorkerTask: async (options: {
-            workerPath: string;
-            workerData: {
-                op?: string;
-                pdfPath: string;
-                pdfjsAssetRoot: string;
-                firstPage: number;
-                lastPage: number;
-                maxOutputBytes: number;
-            };
-            timeoutMs?: number;
-            signal?: AbortSignal;
-            decodeResult?: (data: unknown) => unknown;
-        }) => {
-            probe.state.workerTaskCalls.push({
-                workerPath: options.workerPath,
-                workerData: options.workerData,
-                timeoutMs: options.timeoutMs,
-            });
-            if (options.workerData.op !== 'probe-ocr-batch') {
-                throw new Error(`Unexpected worker op: ${String(options.workerData.op)}`);
-            }
-            // The bundled worker cannot locate PDF.js on its own; main must pass the snapshot root.
-            if (typeof options.workerData.pdfjsAssetRoot !== 'string' || options.workerData.pdfjsAssetRoot.length === 0) {
-                throw new Error('PDF text worker payload has no pdfjsAssetRoot');
-            }
-            const {probePdfjsOcrPageBatchInWorker} = await import('@electron/features/search/pdfjsPageTexts');
-            const data = await probePdfjsOcrPageBatchInWorker({
-                pdfPath: options.workerData.pdfPath,
-                pdfjsAssetRoot: options.workerData.pdfjsAssetRoot,
-                firstPage: options.workerData.firstPage,
-                lastPage: options.workerData.lastPage,
-                maxOutputBytes: options.workerData.maxOutputBytes,
-                ...(options.signal === undefined ? {} : {signal: options.signal}),
-            });
-            return options.decodeResult ? options.decodeResult(data) : data;
-        },
-    };
-});
-
+const {setPdfTextLaneFactoryForTests} = await import('@electron/features/search/pdfPageTexts');
+const {probePdfjsOcrPageBatchInWorker} = await import('@electron/features/search/pdfjsPageTexts');
 const {selectOcrPagesForSupersession} = await import('@electron/features/ocr/pipeline/selectOcrPagesForSupersession');
 const {validateCreateSearchablePdfPayload} = await import('@electron/features/ocr/contracts');
+
+function installNodePdfTextProbeLane() {
+    setPdfTextLaneFactoryForTests((start, options) => {
+        const emitter = new EventEmitter();
+        const exitDeferred = Promise.withResolvers<number>();
+        let exited = false;
+        const wd = (start.workerData ?? {}) as {
+            op?: string;
+            pdfPath?: string;
+            pdfjsAssetRoot?: string;
+            outputPath?: string;
+            maxResultBytes?: number;
+            firstPage?: number;
+            lastPage?: number;
+            maxOutputBytes?: number;
+        };
+        probe.state.workerTaskCalls.push({
+            kind: start.kind,
+            workerData: wd,
+            timeoutMs: options?.startupTimeoutMs,
+        });
+        const lane: IDesktopEngineLane = Object.assign(emitter, {
+            id: 1,
+            family: 'search' as const,
+            kind: 'pdf-text' as const,
+            ready: Promise.resolve({}),
+            failure: undefined,
+            get exited() {
+                return exited;
+            },
+            exitProof: exitDeferred.promise,
+            postMessage() {},
+            cancel() {},
+            terminate() {
+                if (!exited) {
+                    exited = true;
+                    exitDeferred.resolve(0);
+                    emitter.emit('exit', 0);
+                }
+                return exitDeferred.promise;
+            },
+        });
+        queueMicrotask(() => {
+            void (async () => {
+                if (exited || options?.signal?.aborted) {
+                    return;
+                }
+                try {
+                    if (wd.op !== 'probe-ocr-batch') {
+                        throw new Error(`Unexpected worker op: ${String(wd.op)}`);
+                    }
+                    // The bundled worker cannot locate PDF.js on its own; main must pass the snapshot root.
+                    if (typeof wd.pdfjsAssetRoot !== 'string' || wd.pdfjsAssetRoot.length === 0) {
+                        throw new Error('PDF text worker payload has no pdfjsAssetRoot');
+                    }
+                    if (typeof wd.outputPath !== 'string' || wd.outputPath.length === 0) {
+                        throw new Error('PDF text worker payload has no outputPath');
+                    }
+                    const data = await probePdfjsOcrPageBatchInWorker({
+                        pdfPath: wd.pdfPath!,
+                        pdfjsAssetRoot: wd.pdfjsAssetRoot,
+                        firstPage: wd.firstPage!,
+                        lastPage: wd.lastPage!,
+                        maxOutputBytes: wd.maxOutputBytes!,
+                        ...(options?.signal === undefined ? {} : {signal: options.signal}),
+                    });
+                    if (exited || options?.signal?.aborted) {
+                        return;
+                    }
+                    const writer = createPdfTextBatchWriter(wd.outputPath, wd.maxResultBytes ?? 128 * 1024 * 1024);
+                    try {
+                        for (const [pageNumber, result] of data.entries) {
+                            const record: TPdfTextOcrProbeBatchRecord = {
+                                kind: 'entry',
+                                pageNumber,
+                                result,
+                            };
+                            writer.writeRecord(record);
+                        }
+                        for (const message of data.warnings) {
+                            const record: TPdfTextOcrProbeBatchRecord = {
+                                kind: 'warning',
+                                message,
+                            };
+                            writer.writeRecord(record);
+                        }
+                        const witness = writer.closeAndWitness();
+                        emitter.emit('message', {
+                            type: 'result',
+                            ok: true,
+                            data: {
+                                resultPath: witness.resultPath,
+                                resultBytes: witness.resultBytes,
+                                resultIdentity: witness.resultIdentity,
+                                entryCount: data.entries.length,
+                                warningCount: data.warnings.length,
+                            },
+                        });
+                    } catch (writeError) {
+                        writer.abortAndCleanup();
+                        throw writeError;
+                    }
+                } catch (error) {
+                    if (exited) {
+                        return;
+                    }
+                    emitter.emit('message', {
+                        type: 'result',
+                        ok: false,
+                        error: getErrorMessage(error),
+                        errorFrame: createWorkerTaskErrorFrame(error, {source: 'search:pdf-text-worker'}),
+                    });
+                }
+            })();
+        });
+        return lane;
+    });
+}
 
 let tempDir: string | null = null;
 
@@ -249,7 +329,12 @@ function runSelection(
     });
 }
 
+beforeEach(() => {
+    installNodePdfTextProbeLane();
+});
+
 afterEach(async () => {
+    setPdfTextLaneFactoryForTests(null);
     probe.state.workerTaskCalls = [];
     probe.state.getDocumentCalls = [];
     probe.state.getPageCalls = [];

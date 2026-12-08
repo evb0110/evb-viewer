@@ -37,6 +37,7 @@ const QPDF_INLINE_STREAM_THRESHOLD_BYTES = 64 * 1024;
 const QPDF_DEFAULT_MAX_STDOUT_BYTES = 16 * 1024 * 1024;
 const QPDF_DEFAULT_MAX_STDERR_BYTES = 1 * 1024 * 1024;
 const MAX_PASSWORD_FILE_BYTES = 64 * 1024;
+const MAX_REQUEST_JSON_BYTES = 64 * 1024 * 1024;
 const NOFOLLOW_FLAG = typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0;
 
 function encodeBoundedUtf8Stream(text: string, maxBytes: number): Buffer {
@@ -112,9 +113,52 @@ function readAndUnlinkPasswordFile(passwordFilePath: string, expectedByteLength?
     }
 }
 
+function readSpilledRequestJson(
+    requestJsonPath: string,
+    expectedByteLength?: number,
+    expectedKind?: TDesktopPageOpsRequest['kind'],
+): TDesktopPageOpsRequest {
+    let fd: number | null = null;
+    try {
+        fd = openSync(requestJsonPath, fsConstants.O_RDONLY | NOFOLLOW_FLAG);
+        const st = fstatSync(fd);
+        if (!st.isFile() || st.size <= 0 || st.size > MAX_REQUEST_JSON_BYTES) {
+            throw new PdfPageOpsNativeError('too-large', 'Invalid spilled PageOps request file');
+        }
+        if (expectedByteLength !== undefined && st.size !== expectedByteLength) {
+            throw new PdfPageOpsNativeError('invalid-request', 'Spilled PageOps request length mismatch');
+        }
+        const buffer = Buffer.allocUnsafe(st.size);
+        let offset = 0;
+        while (offset < st.size) {
+            const bytesRead = readSync(fd, buffer, offset, st.size - offset, offset);
+            if (bytesRead <= 0) {
+                throw new PdfPageOpsNativeError('io', 'Unexpected EOF reading spilled PageOps request file');
+            }
+            offset += bytesRead;
+        }
+        const parsed = JSON.parse(buffer.toString('utf8')) as TDesktopPageOpsRequest;
+        if (expectedKind !== undefined && parsed.kind !== expectedKind) {
+            throw new PdfPageOpsNativeError('invalid-request', 'Spilled PageOps request kind mismatch');
+        }
+        return parsed;
+    } finally {
+        if (fd !== null) {
+            try {
+                closeSync(fd);
+            } catch {
+                // Ignore close failure.
+            }
+        }
+    }
+}
+
 interface IPageOpsWireMessage {
     id: number;
-    request: TDesktopPageOpsRequest;
+    kind?: TDesktopPageOpsRequest['kind'];
+    request?: TDesktopPageOpsRequest;
+    requestJsonPath?: string;
+    requestJsonByteLength?: number;
     host: IDesktopPageOpsHostOptions & {
         passwordFilePath?: string;
         passwordByteLength?: number;
@@ -322,9 +366,17 @@ export function createPageOpsQpdfTestLane(): TDesktopWasmOpenLane {
                             return;
                         }
 
-                        const {id, request: wireRequest, host: wireHost} = message as IPageOpsWireMessage;
+                        const {
+                            id,
+                            kind: wireKind,
+                            request: wireRequest,
+                            requestJsonPath,
+                            requestJsonByteLength,
+                            host: wireHost,
+                        } = message as IPageOpsWireMessage;
+                        let resolvedKind = wireRequest?.kind ?? wireKind;
                         if (!pageOpsRunner) {
-                            emitter.emit('message', {id, ok: false, kind: wireRequest.kind, error: 'PageOps test lane not initialized'});
+                            emitter.emit('message', {id, ok: false, kind: resolvedKind, error: 'PageOps test lane not initialized'});
                             return;
                         }
                         pageOpsRunner.beginRequestMemorySample();
@@ -340,14 +392,22 @@ export function createPageOpsQpdfTestLane(): TDesktopWasmOpenLane {
                             };
                         };
                         try {
-                            let effectiveRequest = wireRequest;
-                            if (wireRequest.kind === 'decrypt') {
+                            let effectiveRequest: TDesktopPageOpsRequest;
+                            if (typeof requestJsonPath === 'string' && requestJsonPath.length > 0) {
+                                effectiveRequest = readSpilledRequestJson(requestJsonPath, requestJsonByteLength, wireKind);
+                                resolvedKind = effectiveRequest.kind;
+                            } else if (wireRequest !== undefined) {
+                                effectiveRequest = wireRequest;
+                            } else {
+                                throw new PdfPageOpsNativeError('invalid-request', 'Missing PageOps request payload');
+                            }
+                            if (effectiveRequest.kind === 'decrypt') {
                                 if (typeof wireHost.passwordFilePath === 'string' && wireHost.passwordFilePath.length > 0) {
                                     passwordBytes = readAndUnlinkPasswordFile(wireHost.passwordFilePath, wireHost.passwordByteLength);
-                                    effectiveRequest = {...wireRequest, passwordBytes};
+                                    effectiveRequest = {...effectiveRequest, passwordBytes};
                                 } else if (wireHost.passwordEmpty === true) {
                                     passwordBytes = new Uint8Array(0);
-                                    effectiveRequest = {...wireRequest, passwordBytes};
+                                    effectiveRequest = {...effectiveRequest, passwordBytes};
                                 }
                             }
                             const appendOutcome: IDesktopPageOpsAppendOutcome = {sealed: null};
@@ -360,7 +420,7 @@ export function createPageOpsQpdfTestLane(): TDesktopWasmOpenLane {
                             const appendExtent = appendOutcome.sealed === null ? {} : {appendExtent: appendOutcome.sealed};
                             let data: unknown = rawData;
                             if (
-                                wireRequest.kind === 'textBoxAppearance' &&
+                                effectiveRequest.kind === 'textBoxAppearance' &&
                                 typeof wireHost.textBoxAppearanceOutputPath === 'string' &&
                                 wireHost.textBoxAppearanceOutputPath.length > 0
                             ) {
@@ -380,7 +440,7 @@ export function createPageOpsQpdfTestLane(): TDesktopWasmOpenLane {
                             }
                             emitter.emit('message', {
                                 id,
-                                kind: wireRequest.kind,
+                                kind: effectiveRequest.kind,
                                 ok: true,
                                 data,
                                 ...appendExtent,
@@ -390,7 +450,7 @@ export function createPageOpsQpdfTestLane(): TDesktopWasmOpenLane {
                             const memory = readMemory();
                             emitter.emit('message', {
                                 id,
-                                kind: wireRequest.kind,
+                                kind: resolvedKind,
                                 ok: false,
                                 error: getErrorMessage(error),
                                 ...memory,

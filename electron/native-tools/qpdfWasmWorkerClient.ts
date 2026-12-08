@@ -1,5 +1,5 @@
 import {randomUUID} from 'node:crypto';
-import {constants as fsConstants, renameSync} from 'node:fs';
+import * as fs from 'node:fs';
 import {open, unlink} from 'node:fs/promises';
 import {dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -33,7 +33,17 @@ import type {WasmJob} from '@wasm-runtime/wasmJobTelemetry';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_MAX_STDOUT_BYTES = 16 * 1024 * 1024;
 const DEFAULT_MAX_STDERR_BYTES = 1 * 1024 * 1024;
-const NOFOLLOW_FLAG = typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0;
+function readFsConstants(): typeof fs.constants {
+    const constants = (fs as {constants?: typeof fs.constants}).constants;
+    if (!constants) {
+        throw new Error('node:fs constants are unavailable');
+    }
+    return constants;
+}
+
+function getNoFollowFlag(constants: typeof fs.constants): number {
+    return typeof constants.O_NOFOLLOW === 'number' ? constants.O_NOFOLLOW : 0;
+}
 
 const QPDF_WASM_RESOURCES: Readonly<IJobResourceVector> = {
     cpuTokens: 1,
@@ -131,7 +141,8 @@ async function readBoundedStagedStream(
     ) {
         throw new PdfPageOpsNativeError('native-failure', `evb-qpdf.wasm returned an out-of-bounds staged ${streamLabel} receipt`);
     }
-    const handle = await open(expectedPath, fsConstants.O_RDONLY | NOFOLLOW_FLAG);
+    const fsConstants = readFsConstants();
+    const handle = await open(expectedPath, fsConstants.O_RDONLY | getNoFollowFlag(fsConstants));
     try {
         const st = await handle.stat();
         if (!st.isFile() || st.size !== reportedLength || st.size > maxBytes) {
@@ -185,7 +196,12 @@ function openQpdfExchange(lane: IDesktopWasmLane, task: IQpdfTask): IDesktopWasm
     const stagedStderrPath = join(streamDir, `.evb-qpdf-stderr-${token}.tmp`);
     const maxStdoutBytes = task.options.maxStdoutBytes ?? DEFAULT_MAX_STDOUT_BYTES;
     const maxStderrBytes = task.options.maxStderrBytes ?? DEFAULT_MAX_STDERR_BYTES;
+    let streamsCleaned = false;
     const cleanupStreams = async () => {
+        if (streamsCleaned) {
+            return;
+        }
+        streamsCleaned = true;
         await Promise.all([unlinkQuietly(stagedStdoutPath), unlinkQuietly(stagedStderrPath)]);
     };
     const cleanupAll = async () => {
@@ -239,9 +255,14 @@ function openQpdfExchange(lane: IDesktopWasmLane, task: IQpdfTask): IDesktopWasm
                                 'stderr',
                             );
                         }
+                        if (data.stdoutFilePath !== undefined || data.stderrFilePath !== undefined) {
+                            await cleanupStreams();
+                        } else {
+                            streamsCleaned = true;
+                        }
                         dispatch.assertCurrent();
                         if (outputPath !== null && stagedOutputPath) {
-                            renameSync(stagedOutputPath, outputPath);
+                            fs.renameSync(stagedOutputPath, outputPath);
                         }
                         const {
                             stdoutFilePath: _stdoutFilePath,
@@ -256,7 +277,9 @@ function openQpdfExchange(lane: IDesktopWasmLane, task: IQpdfTask): IDesktopWasm
                             stderr,
                         };
                     } finally {
-                        await cleanupStreams();
+                        if (!streamsCleaned) {
+                            await cleanupStreams();
+                        }
                     }
                 });
                 return;

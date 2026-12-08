@@ -1,7 +1,7 @@
 import {execFileSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
-import {chmodSync, closeSync, constants as fsConstants, lstatSync, mkdtempSync, openSync, statSync, unlinkSync, writeSync} from 'node:fs';
-import {lstat, open, rename, rm, truncate, unlink} from 'node:fs/promises';
+import * as fs from 'node:fs';
+import {lstat, open, rm, truncate, unlink} from 'node:fs/promises';
 import {userInfo} from 'node:os';
 import {join} from 'node:path';
 import {WORKER_BUNDLES_BY_ID} from '@electron-worker-bundles/electronWorkerBundles.js';
@@ -40,7 +40,7 @@ import {
 } from '@electron/native-tools/desktopWasmWorkerPool';
 import {createAbortError} from '@electron/utils/abort';
 import {getAppTempDir} from '@electron/utils/appTempDir';
-import {isDesktopEngineHostError} from '@electron/utils/desktopEngineHostProtocol';
+import {isBoundedDesktopEnginePlainData, isDesktopEngineHostError} from '@electron/utils/desktopEngineHostProtocol';
 import {getErrorMessage} from '@electron/utils/error';
 import {attachUnprovenTerminationMarker, getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
 import {createWorkerTaskErrorFrame, runResultWorkerTask, WorkerTaskError} from '@electron/utils/workerTask';
@@ -59,8 +59,21 @@ const PAGE_OPS_OP48_HARD_MAX_MEMORY_BYTES = 1024 * MIB;
 // Matches DEFAULT_NATIVE_COMMAND_TIMEOUT_MS in runNativeCommand.ts (15 minutes).
 const DEFAULT_PAGE_OPS_TIMEOUT_MS = 15 * 60 * 1_000;
 const MAX_PASSWORD_CARRIER_BYTES = 64 * 1024;
+const PAGE_OPS_INLINE_REQUEST_MAX_BYTES = 64 * 1024;
+const PAGE_OPS_MAX_REQUEST_JSON_BYTES = 64 * 1024 * 1024;
 const MANAGED_SCRATCH_MARKER_FILE = '.evb-managed-scratch.json';
-const NOFOLLOW_FLAG = typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0;
+
+function readFsConstants(): typeof fs.constants {
+    const constants = (fs as {constants?: typeof fs.constants}).constants;
+    if (!constants) {
+        throw new Error('node:fs constants are unavailable');
+    }
+    return constants;
+}
+
+function getNoFollowFlag(constants: typeof fs.constants): number {
+    return typeof constants.O_NOFOLLOW === 'number' ? constants.O_NOFOLLOW : 0;
+}
 
 export const PAGE_OPS_WASM_RESOURCES: Readonly<IJobResourceVector> = {
     cpuTokens: 1,
@@ -82,6 +95,8 @@ interface IAbortedWriteRollback {
     };
     privateTaskDir?: string;
     passwordFilePath?: string;
+    requestJsonPath?: string;
+    requestJsonByteLength?: number;
     textBoxAppearanceOutputPath?: string;
 }
 
@@ -108,7 +123,7 @@ function getWorkerSessionKeys(request: TDesktopPageOpsRequest): {
 
 function createPrivatePageOpsTaskDir(): string {
     const rootDir = getAppTempDir();
-    const taskDir = mkdtempSync(join(rootDir, 'pdf-page-ops-'));
+    const taskDir = fs.mkdtempSync(join(rootDir, 'pdf-page-ops-'));
     try {
         if (process.platform === 'win32') {
             const username = userInfo().username || process.env.USERNAME || '';
@@ -120,19 +135,24 @@ function createPrivatePageOpsTaskDir(): string {
                 stdio: 'ignore',
             });
         } else {
-            chmodSync(taskDir, 0o700);
-            const st = lstatSync(taskDir);
+            fs.chmodSync(taskDir, 0o700);
+            const st = fs.lstatSync(taskDir);
             if (!st.isDirectory() || st.isSymbolicLink() || (st.mode & 0o077) !== 0) {
                 throw new PdfPageOpsNativeError('io', 'Failed to enforce restrictive permissions on private PageOps scratch directory');
             }
         }
+        const fsConstants = readFsConstants();
         const markerPath = join(taskDir, MANAGED_SCRATCH_MARKER_FILE);
-        const markerFd = openSync(markerPath, fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_RDWR | NOFOLLOW_FLAG, 0o600);
+        const markerFd = fs.openSync(
+            markerPath,
+            fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_RDWR | getNoFollowFlag(fsConstants),
+            0o600,
+        );
         try {
             const marker = `${JSON.stringify({pid: process.pid, startTime: null, prefix: 'pdf-page-ops-'})}\n`;
-            writeSync(markerFd, marker, undefined, 'utf8');
+            fs.writeSync(markerFd, marker, undefined, 'utf8');
         } finally {
-            closeSync(markerFd);
+            fs.closeSync(markerFd);
         }
         return taskDir;
     } catch (error) {
@@ -149,22 +169,27 @@ function writePrivatePasswordCarrier(
         passwordSnapshot.fill(0);
         throw new PdfPageOpsNativeError('invalid-request', 'Decrypt password length exceeds safe carrier limits');
     }
+    const fsConstants = readFsConstants();
     const passwordFilePath = join(taskDir, `pw-${randomUUID()}.bin`);
     let fd: number | null = null;
     try {
-        fd = openSync(passwordFilePath, fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_RDWR | NOFOLLOW_FLAG, 0o600);
+        fd = fs.openSync(
+            passwordFilePath,
+            fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_RDWR | getNoFollowFlag(fsConstants),
+            0o600,
+        );
         let offset = 0;
         while (offset < passwordSnapshot.byteLength) {
-            const written = writeSync(fd, passwordSnapshot, offset, passwordSnapshot.byteLength - offset);
+            const written = fs.writeSync(fd, passwordSnapshot, offset, passwordSnapshot.byteLength - offset);
             if (written <= 0) {
                 throw new PdfPageOpsNativeError('io', 'Short write while preparing private decrypt password carrier');
             }
             offset += written;
         }
-        closeSync(fd);
+        fs.closeSync(fd);
         fd = null;
         if (process.platform !== 'win32') {
-            const st = lstatSync(passwordFilePath);
+            const st = fs.lstatSync(passwordFilePath);
             if (!st.isFile() || st.isSymbolicLink() || (st.mode & 0o077) !== 0) {
                 throw new PdfPageOpsNativeError('io', 'Failed to enforce 0o600 permissions on private decrypt password carrier');
             }
@@ -173,19 +198,84 @@ function writePrivatePasswordCarrier(
     } catch (error) {
         if (fd !== null) {
             try {
-                closeSync(fd);
+                fs.closeSync(fd);
             } catch {
                 // Best-effort close on unwind.
             }
         }
         try {
-            unlinkSync(passwordFilePath);
+            fs.unlinkSync(passwordFilePath);
         } catch {
             // Best-effort removal on failure.
         }
         throw error;
     } finally {
         passwordSnapshot.fill(0);
+    }
+}
+
+function maybeSerializeSpilledPageOpsRequest(request: TDesktopPageOpsRequest): Buffer | null {
+    if (request.kind === 'decrypt') {
+        return null;
+    }
+    const serialized = JSON.stringify(request);
+    const byteLength = Buffer.byteLength(serialized, 'utf8');
+    if (byteLength <= PAGE_OPS_INLINE_REQUEST_MAX_BYTES && isBoundedDesktopEnginePlainData(request)) {
+        return null;
+    }
+    if (byteLength > PAGE_OPS_MAX_REQUEST_JSON_BYTES) {
+        throw new PdfPageOpsNativeError(
+            'too-large',
+            `evb-pdf-page-ops request JSON (${byteLength} bytes) exceeds the ${PAGE_OPS_MAX_REQUEST_JSON_BYTES}-byte limit`,
+        );
+    }
+    return Buffer.from(serialized, 'utf8');
+}
+
+function writePrivateRequestJsonCarrier(
+    taskDir: string,
+    serializedBytes: Buffer,
+): {requestJsonPath: string; requestJsonByteLength: number} {
+    const fsConstants = readFsConstants();
+    const requestJsonPath = join(taskDir, `req-${randomUUID()}.json`);
+    let fd: number | null = null;
+    try {
+        fd = fs.openSync(
+            requestJsonPath,
+            fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_RDWR | getNoFollowFlag(fsConstants),
+            0o600,
+        );
+        let offset = 0;
+        while (offset < serializedBytes.byteLength) {
+            const written = fs.writeSync(fd, serializedBytes, offset, serializedBytes.byteLength - offset);
+            if (written <= 0) {
+                throw new PdfPageOpsNativeError('io', 'Short write while staging private PageOps request payload');
+            }
+            offset += written;
+        }
+        fs.closeSync(fd);
+        fd = null;
+        if (process.platform !== 'win32') {
+            const st = fs.lstatSync(requestJsonPath);
+            if (!st.isFile() || st.isSymbolicLink() || (st.mode & 0o077) !== 0) {
+                throw new PdfPageOpsNativeError('io', 'Failed to enforce 0o600 permissions on private PageOps request payload');
+            }
+        }
+        return {requestJsonPath, requestJsonByteLength: serializedBytes.byteLength};
+    } catch (error) {
+        if (fd !== null) {
+            try {
+                fs.closeSync(fd);
+            } catch {
+                // Best-effort close on unwind.
+            }
+        }
+        try {
+            fs.unlinkSync(requestJsonPath);
+        } catch {
+            // Best-effort removal on failure.
+        }
+        throw error;
     }
 }
 
@@ -212,7 +302,8 @@ async function readStagedTextBoxAppearanceResult(
     ) {
         throw new PdfPageOpsNativeError('native-failure', 'evb-pdf-page-ops worker returned an out-of-bounds textBoxAppearance receipt');
     }
-    const handle = await open(expectedPath, fsConstants.O_RDONLY | NOFOLLOW_FLAG);
+    const fsConstants = readFsConstants();
+    const handle = await open(expectedPath, fsConstants.O_RDONLY | getNoFollowFlag(fsConstants));
     try {
         const st = await handle.stat();
         if (!st.isFile() || st.size !== candidate.pdfBytesLength || st.size > PDF_NATIVE_TEXT_BOX_APPEARANCE_LIMITS.outputBytes) {
@@ -330,7 +421,7 @@ function prepareAbortedWriteRollback(request: TDesktopPageOpsRequest): IAbortedW
     }
     if (target.kind === 'in-place') {
         try {
-            const st = statSync(target.path);
+            const st = fs.statSync(target.path);
             if (st.isFile()) {
                 return {
                     inPlaceTarget: {
@@ -430,7 +521,7 @@ async function commitDeferredStagedOutput(rollback: IAbortedWriteRollback, asser
     for (let attempt = 0; attempt < 5; attempt += 1) {
         assertCurrent();
         try {
-            await rename(commit.stagedPath, commit.finalPath);
+            fs.renameSync(commit.stagedPath, commit.finalPath);
             return;
         } catch (error) {
             const code = (error as NodeJS.ErrnoException | undefined)?.code;
@@ -443,6 +534,15 @@ async function commitDeferredStagedOutput(rollback: IAbortedWriteRollback, asser
     }
 }
 
+function hasPrivateTaskScratch(rollback: IAbortedWriteRollback): boolean {
+    return (
+        rollback.passwordFilePath !== undefined ||
+        rollback.requestJsonPath !== undefined ||
+        rollback.textBoxAppearanceOutputPath !== undefined ||
+        rollback.privateTaskDir !== undefined
+    );
+}
+
 async function cleanupPrivateTaskScratch(rollback: IAbortedWriteRollback) {
     if (rollback.passwordFilePath) {
         const passwordPath = rollback.passwordFilePath;
@@ -451,6 +551,16 @@ async function cleanupPrivateTaskScratch(rollback: IAbortedWriteRollback) {
             await unlink(passwordPath);
         } catch {
             // Worker normally unlinks the carrier immediately after reading it.
+        }
+    }
+    if (rollback.requestJsonPath) {
+        const requestPath = rollback.requestJsonPath;
+        delete rollback.requestJsonPath;
+        delete rollback.requestJsonByteLength;
+        try {
+            await unlink(requestPath);
+        } catch {
+            // File may not have been created or already removed.
         }
     }
     if (rollback.textBoxAppearanceOutputPath) {
@@ -545,6 +655,38 @@ function openPageOpsExchange(lane: IDesktopWasmLane, task: IPageOpsTask): IDeskt
                 rollback.passwordFilePath = passwordFilePath;
                 wireHost = {...host, passwordFilePath, passwordByteLength};
             }
+            if (rollback.requestJsonPath !== undefined) {
+                lane.worker.postMessage(
+                    {
+                        id,
+                        kind: workerRequest.kind,
+                        requestJsonPath: rollback.requestJsonPath,
+                        requestJsonByteLength: rollback.requestJsonByteLength,
+                        host: wireHost,
+                    },
+                    {requestId: id},
+                );
+                return;
+            }
+            const spilledBytes = maybeSerializeSpilledPageOpsRequest(workerRequest);
+            if (spilledBytes !== null) {
+                const privateTaskDir = rollback.privateTaskDir ?? createPrivatePageOpsTaskDir();
+                rollback.privateTaskDir = privateTaskDir;
+                const {requestJsonPath, requestJsonByteLength} = writePrivateRequestJsonCarrier(privateTaskDir, spilledBytes);
+                rollback.requestJsonPath = requestJsonPath;
+                rollback.requestJsonByteLength = requestJsonByteLength;
+                lane.worker.postMessage(
+                    {
+                        id,
+                        kind: workerRequest.kind,
+                        requestJsonPath,
+                        requestJsonByteLength,
+                        host: wireHost,
+                    },
+                    {requestId: id},
+                );
+                return;
+            }
             lane.worker.postMessage({id, request: workerRequest, host: wireHost}, {requestId: id});
         },
         rollback: () => rollbackAbortedWrite(rollback),
@@ -586,6 +728,9 @@ function openPageOpsExchange(lane: IDesktopWasmLane, task: IPageOpsTask): IDeskt
                 const {appendExtent} = reply;
                 dispatch.commit(shouldRetire, async () => {
                     try {
+                        if (task.request.kind !== 'textBoxAppearance' && hasPrivateTaskScratch(rollback)) {
+                            await cleanupPrivateTaskScratch(rollback);
+                        }
                         await commitDeferredStagedOutput(rollback, dispatch.assertCurrent);
                         // A sealed tail is accepted only while the request is still current, and handed over before the reply resolves.
                         if (appendExtent !== undefined) {
@@ -604,7 +749,9 @@ function openPageOpsExchange(lane: IDesktopWasmLane, task: IPageOpsTask): IDeskt
                         }
                         return rawReplyData;
                     } finally {
-                        await cleanupPrivateTaskScratch(rollback);
+                        if (hasPrivateTaskScratch(rollback)) {
+                            await cleanupPrivateTaskScratch(rollback);
+                        }
                     }
                 });
             } else if (reply.appendReplayReady === true && host.appendExtents?.allowTail && !shouldRetire && !job.didTrap) {
@@ -617,7 +764,12 @@ function openPageOpsExchange(lane: IDesktopWasmLane, task: IPageOpsTask): IDeskt
                 }
             } else {
                 job.markFailure(job.didTrap ? 'trap' : 'native-error');
-                void dispatch.fail(decodeWorkerError(reply), shouldRetire, false).finally(() => cleanupPrivateTaskScratch(rollback));
+                void dispatch.fail(decodeWorkerError(reply), shouldRetire, false).then((terminated) => {
+                    if (terminated) {
+                        return cleanupPrivateTaskScratch(rollback);
+                    }
+                    return undefined;
+                });
             }
         },
     };
