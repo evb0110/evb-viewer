@@ -1,8 +1,6 @@
 use super::*;
 use crate::overlay_destinations::{carry_named_destinations, OverlayDestinations};
 #[cfg(test)]
-use evb_native_support::output::AtomicOutput;
-#[cfg(test)]
 use std::path::Path;
 
 pub(crate) const MAX_SOURCE_PAGE_BATCH_PAGES: usize = 64;
@@ -1238,9 +1236,14 @@ fn write_overlay_text_layer_copies(
             "Encrypted source PDFs are not supported by native page ops",
         )?;
         let omitted = overlay_text_layers(&mut target, &source, instructions)?;
-        let mut output = AtomicOutput::create(output_path)?;
-        target.save_to(output.file_mut()?)?;
-        output.publish_if_unchanged()?;
+        // Rewrite the outer staged file in place so `with_staged_incremental_output`
+        // keeps ownership of the same inode through publication.
+        let mut output = OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(output_path)?;
+        target.save_to(&mut output)?;
+        output.flush()?;
         return Ok((omitted, None, None));
     }
 
