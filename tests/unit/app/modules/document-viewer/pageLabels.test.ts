@@ -1,4 +1,5 @@
 import {describe, expect, it} from 'vitest';
+import fc from 'fast-check';
 import {
     applySparsePageLabelUpdates,
     buildPageLabelsFromRanges,
@@ -12,7 +13,12 @@ import {
     normalizePageLabelRanges,
 } from '@app/modules/document-viewer/pageLabels';
 import {ref} from 'vue';
-import {formatPageLabelForDisplay, getPageLabelStartNumberMax, replacePageLabelRange} from '@pdf-core/pdfPageLabels';
+import {
+    formatPageLabelForDisplay,
+    getPageLabelStartNumberMax,
+    replacePageLabelRange,
+    replacePageLabelRanges,
+} from '@pdf-core/pdfPageLabels';
 import type {IPdfPageLabelRange} from '@contracts/pdfPageLabels';
 import {createDocumentAgentPageLabels} from '@app/modules/workspace-shell/agent/createDocumentAgentPageLabels';
 
@@ -331,6 +337,74 @@ describe('document page labels', () => {
         expect(sparseModel.labelAt(123_456)).toBe('Cover');
         expect(sparseModel.labelAt(987_654)).toBe('Back');
         expect(sparseRanges.length).toBeLessThan(10);
+    });
+});
+
+describe('sparse page-label edits', () => {
+    it('applies explicit labels supplied out of page order', () => {
+        const ranges = applySparsePageLabelUpdates(
+            8,
+            [],
+            [
+                {page: 6, label: 'Late'},
+                {page: 2, label: 'Early'},
+            ],
+        );
+        expect(buildPageLabelsFromRanges(8, ranges)).toEqual(['1', 'Early', '3', '4', '5', 'Late', '7', '8']);
+    });
+
+    it('lets the later edit own the overlap between numbering spans', () => {
+        const ranges = replacePageLabelRanges(
+            8,
+            [],
+            [
+                {
+                    target: {startPage: 2, endPage: 7},
+                    replacement: {style: 'D', prefix: 'A', startNumber: 1},
+                },
+                {
+                    target: {startPage: 4, endPage: 5},
+                    replacement: {style: 'D', prefix: 'B', startNumber: 1},
+                },
+            ],
+        );
+        expect(buildPageLabelsFromRanges(8, ranges)).toEqual(['1', 'A1', 'A2', 'B1', 'B2', 'A5', 'A6', '8']);
+    });
+
+    it('removes an interior numbering break and resumes its numbering after the edit', () => {
+        const ranges = replacePageLabelRange(
+            8,
+            [{startPage: 4, style: 'D', prefix: 'Old', startNumber: 20}],
+            {startPage: 2, endPage: 6},
+            {style: 'D', prefix: 'A', startNumber: 1},
+        );
+        expect(buildPageLabelsFromRanges(8, ranges)).toEqual(['1', 'A1', 'A2', 'A3', 'A4', 'A5', 'Old23', 'Old24']);
+    });
+
+    it('matches dense last-write-wins labels for sparse edits', () => {
+        const cases = fc.integer({min: 1, max: 16}).chain((totalPages) =>
+            fc.tuple(
+                fc.constant(totalPages),
+                fc.array(
+                    fc.record({
+                        page: fc.integer({min: 1, max: totalPages}),
+                        label: fc.oneof(fc.string({maxLength: 12}), fc.integer({min: 1, max: totalPages}).map(String)),
+                    }),
+                    {maxLength: 24},
+                ),
+            ),
+        );
+        fc.assert(
+            fc.property(cases, ([totalPages, updates]) => {
+                const expected = Array.from({length: totalPages}, (_, index) => String(index + 1));
+                for (const {page, label} of updates) {
+                    expected[page - 1] = label;
+                }
+                const ranges = applySparsePageLabelUpdates(totalPages, [], updates);
+                expect(buildPageLabelsFromRanges(totalPages, ranges)).toEqual(expected);
+            }),
+            {seed: 48_321, numRuns: 100},
+        );
     });
 });
 
