@@ -935,7 +935,6 @@ impl<W: IoWrite> PdfWriter<W> {
 
         self.push_object(2, pages_body.as_bytes())?;
         if let Some((object_number, info_body)) = info_spec {
-            self.next_object = object_number + 1;
             self.push_object(object_number, info_body.as_bytes())?;
         }
 
@@ -951,7 +950,6 @@ impl<W: IoWrite> PdfWriter<W> {
             stream_end,
         )) = xref_stream_plan
         {
-            self.next_object = root_object + 1;
             self.push_object(root_object, catalog_body)?;
             debug_assert_eq!(self.bytes_written, xref_offset);
 
@@ -981,7 +979,6 @@ impl<W: IoWrite> PdfWriter<W> {
             self.write_all(stream_end.as_bytes())?;
         } else {
             if let Some((root_object, catalog_body)) = classic_catalog_spec {
-                self.next_object = root_object + 1;
                 self.push_object(root_object, catalog_body)?;
             }
             debug_assert_eq!(self.bytes_written, classic_xref_offset);
@@ -3490,6 +3487,937 @@ if (budgetExceededError) {
             let offset = line[0..10].parse::<usize>().unwrap();
             let expected_prefix = format!("{object_number} 0 obj");
             assert!(streamed_jpx_second[offset..].starts_with(expected_prefix.as_bytes()));
+        }
+    }
+
+    struct ParsedClassicObject<'a> {
+        dict: &'a str,
+        stream: Option<&'a [u8]>,
+        offset: usize,
+        end_offset: usize,
+    }
+
+    struct ParsedClassicPdf<'a> {
+        trailer: &'a str,
+        objects: Vec<Option<ParsedClassicObject<'a>>>,
+    }
+
+    impl<'a> ParsedClassicPdf<'a> {
+        fn parse(pdf: &'a [u8]) -> Self {
+            assert!(
+                find_bytes(pdf, b"/Type /XRef").is_none(),
+                "expected classic xref table, found xref stream"
+            );
+            let tail_marker = b"\nstartxref\n";
+            let startxref_pos = pdf
+                .windows(tail_marker.len())
+                .rposition(|window| window == tail_marker)
+                .expect("PDF must contain startxref");
+            let tail = std::str::from_utf8(&pdf[startxref_pos + 1..]).unwrap();
+            let mut tail_lines = tail.lines();
+            assert_eq!(tail_lines.next(), Some("startxref"));
+            let startxref = tail_lines
+                .next()
+                .expect("startxref offset")
+                .parse::<usize>()
+                .unwrap();
+            assert_eq!(tail_lines.next(), Some("%%EOF"));
+            assert_eq!(tail_lines.next(), None);
+
+            assert!(
+                pdf[startxref..].starts_with(b"xref\n"),
+                "startxref must point directly to classic xref table"
+            );
+            let xref_text = std::str::from_utf8(&pdf[startxref..=startxref_pos]).unwrap();
+            let trailer_rel = xref_text
+                .find("\ntrailer\n")
+                .expect("classic xref must be followed by trailer");
+            let xref_table = &xref_text[..=trailer_rel];
+            let trailer = &xref_text[trailer_rel + "\ntrailer\n".len()..];
+
+            let mut xref_lines = xref_table.lines();
+            assert_eq!(xref_lines.next(), Some("xref"));
+            let header_line = xref_lines.next().expect("xref subsection header");
+            let (first_obj, count) = header_line.split_once(' ').expect("xref header pair");
+            assert_eq!(first_obj, "0");
+            let count = count.parse::<usize>().unwrap();
+            assert!(
+                trailer.contains(&format!("/Size {count}")),
+                "trailer {trailer:?} must match xref entry count {count}"
+            );
+
+            let row0 = xref_lines.next().expect("free head row 0");
+            assert_eq!(row0, "0000000000 65535 f ");
+            let mut xref_offsets = vec![None; count];
+            for (object_number, slot) in xref_offsets.iter_mut().enumerate().skip(1) {
+                let row = xref_lines
+                    .next()
+                    .unwrap_or_else(|| panic!("missing xref row for object {object_number}"));
+                assert_eq!(
+                    row.len(),
+                    19,
+                    "classic xref row {object_number} must be 20 bytes incl. LF: {row:?}"
+                );
+                assert!(
+                    row.ends_with(" 00000 n "),
+                    "unexpected xref row {object_number}: {row:?}"
+                );
+                *slot = Some(row[0..10].parse::<usize>().unwrap());
+            }
+            assert_eq!(xref_lines.next(), None, "unexpected trailing xref rows");
+
+            // Skip the two-line PDF header (`%PDF-1.x\n%...\n`).
+            let first_nl = pdf.iter().position(|&b| b == b'\n').unwrap();
+            let second_nl = pdf[first_nl + 1..]
+                .iter()
+                .position(|&b| b == b'\n')
+                .unwrap()
+                + first_nl
+                + 1;
+            let mut pos = second_nl + 1;
+            let mut objects: Vec<Option<ParsedClassicObject<'a>>> =
+                (0..count).map(|_| None).collect();
+
+            while pos < startxref {
+                let obj_offset = pos;
+                let line_end = pdf[pos..]
+                    .iter()
+                    .position(|&b| b == b'\n')
+                    .expect("indirect object header line")
+                    + pos;
+                let header = std::str::from_utf8(&pdf[pos..line_end]).unwrap();
+                let obj_num_str = header
+                    .strip_suffix(" 0 obj")
+                    .unwrap_or_else(|| panic!("invalid indirect object header {header:?}"));
+                let object_number = obj_num_str.parse::<usize>().unwrap();
+                assert!(
+                    (1..count).contains(&object_number),
+                    "object {object_number} out of xref range 1..{count}"
+                );
+                assert!(
+                    objects[object_number].is_none(),
+                    "duplicate indirect object header for {object_number} 0 obj"
+                );
+                assert_eq!(
+                    xref_offsets[object_number],
+                    Some(obj_offset),
+                    "xref row for object {object_number} must match physical header offset"
+                );
+
+                let body_start = line_end + 1;
+                let next_stream = find_bytes(&pdf[body_start..startxref], b"\nstream\n");
+                let next_endobj = find_bytes(&pdf[body_start..startxref], b"\nendobj\n")
+                    .expect("indirect object must terminate with endobj");
+
+                let (dict_bytes, stream, end_offset) = match next_stream {
+                    Some(stream_rel) if stream_rel < next_endobj => {
+                        let dict_bytes = &pdf[body_start..body_start + stream_rel];
+                        let dict_str = std::str::from_utf8(dict_bytes).unwrap();
+                        let declared_len = parse_pdf_usize_field(dict_str, "/Length");
+                        let data_start = body_start + stream_rel + b"\nstream\n".len();
+                        let data_end = data_start + declared_len;
+                        let end_delim = b"\nendstream\nendobj\n";
+                        assert_eq!(
+                            pdf.get(data_end..data_end + end_delim.len()),
+                            Some(end_delim.as_slice()),
+                            "object {object_number} /Length {declared_len} must land exactly on endstream/endobj"
+                        );
+                        (
+                            dict_bytes,
+                            Some(&pdf[data_start..data_end]),
+                            data_end + end_delim.len(),
+                        )
+                    }
+                    _ => (
+                        &pdf[body_start..body_start + next_endobj],
+                        None,
+                        body_start + next_endobj + b"\nendobj\n".len(),
+                    ),
+                };
+
+                let dict = std::str::from_utf8(dict_bytes).unwrap();
+                objects[object_number] = Some(ParsedClassicObject {
+                    dict,
+                    stream,
+                    offset: obj_offset,
+                    end_offset,
+                });
+                pos = end_offset;
+            }
+
+            assert_eq!(pos, startxref, "object stream must end cleanly at xref");
+            for (object_number, slot) in objects.iter().enumerate().skip(1) {
+                assert!(
+                    slot.is_some(),
+                    "xref entry {object_number} has no corresponding indirect object"
+                );
+            }
+
+            Self { trailer, objects }
+        }
+
+        fn object(&self, object_number: usize) -> &ParsedClassicObject<'a> {
+            self.objects[object_number]
+                .as_ref()
+                .unwrap_or_else(|| panic!("missing parsed object {object_number}"))
+        }
+    }
+
+    fn parse_pdf_usize_field(dict: &str, key: &str) -> usize {
+        let needle = format!("{key} ");
+        let start = dict
+            .find(&needle)
+            .unwrap_or_else(|| panic!("missing key {key} in {dict:?}"))
+            + needle.len();
+        let digits: String = dict[start..]
+            .chars()
+            .take_while(|ch| ch.is_ascii_digit())
+            .collect();
+        digits
+            .parse::<usize>()
+            .unwrap_or_else(|_| panic!("invalid integer for {key} in {dict:?}"))
+    }
+
+    fn parse_pdf_ref(dict: &str, key: &str) -> usize {
+        let needle = format!("{key} ");
+        let start = dict
+            .find(&needle)
+            .unwrap_or_else(|| panic!("missing ref {key} in {dict:?}"))
+            + needle.len();
+        let rest = &dict[start..];
+        let digits: String = rest.chars().take_while(|ch| ch.is_ascii_digit()).collect();
+        assert!(
+            rest[digits.len()..].starts_with(" 0 R"),
+            "expected indirect reference after {key} in {dict:?}"
+        );
+        digits.parse::<usize>().unwrap()
+    }
+
+    fn decode_up_filtered_zlib(data: &[u8], row_bytes: usize, height: usize) -> Vec<u8> {
+        use flate2::read::ZlibDecoder;
+        use std::io::Read;
+
+        let mut filtered = Vec::new();
+        ZlibDecoder::new(data).read_to_end(&mut filtered).unwrap();
+        let stride = row_bytes + 1;
+        assert_eq!(filtered.len(), stride * height);
+        let mut prev = vec![0u8; row_bytes];
+        let mut out = Vec::with_capacity(row_bytes * height);
+        for row in filtered.chunks_exact(stride) {
+            assert_eq!(row[0], 2, "expected PNG Up filter byte");
+            let current: Vec<u8> = row[1..]
+                .iter()
+                .zip(&prev)
+                .map(|(&delta, &above)| delta.wrapping_add(above))
+                .collect();
+            out.extend_from_slice(&current);
+            prev = current;
+        }
+        out
+    }
+
+    #[test]
+    fn mixed_page_types_preserve_unique_object_identity_and_xref_lengths() {
+        let layered_bg = vec![0xff, 0xd8, 0x11, 0x22, 0xff, 0xd9];
+        let layered_mask = vec![0x9a, 0x46, 0xc9, 0x26];
+        let soft_bg = vec![0xff, 0xd8, 0x33, 0x44, 0xff, 0xd9];
+        let affine_bg = vec![0xff, 0xd8, 0x55, 0x66, 0xff, 0xd9];
+        let affine_fg = vec![0xff, 0xd8, 0x77, 0x88, 0xff, 0xd9];
+        let affine_mask = vec![0xab, 0xcd, 0xef];
+        let plain_img = vec![0xff, 0xd8, 0x99, 0xaa, 0xff, 0xd9];
+
+        let layered = LayeredPdfPage {
+            page_size: PdfPageSize {
+                width_points: 100.0,
+                height_points: 120.0,
+            },
+            background: LayeredPdfImage {
+                width: 2,
+                height: 2,
+                color_space: "DeviceGray",
+                payload: LayeredImagePayload::Jpeg {
+                    data: layered_bg.clone(),
+                },
+            },
+            foreground_mask: BilevelStream::from_pdf_jbig2(
+                8,
+                2,
+                layered_mask.clone(),
+                PdfBilevelDecode::Default,
+            )
+            .unwrap(),
+            foreground_color: Some([10, 20, 30]),
+        };
+        let soft = SoftLayeredPdfPage {
+            page_size: PdfPageSize {
+                width_points: 110.0,
+                height_points: 130.0,
+            },
+            background: LayeredPdfImage {
+                width: 2,
+                height: 2,
+                color_space: "DeviceGray",
+                payload: LayeredImagePayload::Jpeg {
+                    data: soft_bg.clone(),
+                },
+            },
+            foreground_alpha: SoftMaskStream::encode(2, 2, &[0, 64, 128, 255]).unwrap(),
+            foreground_color: Some([20, 40, 60]),
+        };
+        let affine = AffineMaskedLayeredPdfPage {
+            page_size: PdfPageSize {
+                width_points: 120.0,
+                height_points: 140.0,
+            },
+            background: LayeredPdfImage {
+                width: 2,
+                height: 2,
+                color_space: "DeviceGray",
+                payload: LayeredImagePayload::Jpeg {
+                    data: affine_bg.clone(),
+                },
+            },
+            foreground: LayeredPdfImage {
+                width: 8,
+                height: 2,
+                color_space: "DeviceRGB",
+                payload: LayeredImagePayload::Jpeg {
+                    data: affine_fg.clone(),
+                },
+            },
+            foreground_mask: BilevelStream::from_pdf_jbig2(
+                8,
+                2,
+                affine_mask.clone(),
+                PdfBilevelDecode::Default,
+            )
+            .unwrap(),
+            foreground_matrix: [100.0, 0.0, 0.0, 80.0, 10.0, 20.0],
+        };
+        let plain = ImagePage {
+            width: 2,
+            height: 2,
+            dpi_x: 72,
+            dpi_y: 72,
+            color_space: "DeviceGray",
+            icc_profile: None,
+            payload: ImagePayload::Jpeg {
+                data: plain_img.clone(),
+            },
+        };
+
+        let pdf = write_pdf_to_writer(Vec::new(), None, |writer| {
+            writer.add_layered_page(&layered)?;
+            writer.add_soft_layered_page(&soft)?;
+            writer.add_affine_masked_layered_page(&affine)?;
+            writer.add_page(&plain)
+        })
+        .unwrap();
+
+        assert!(pdf.starts_with(b"%PDF-1.4\n"));
+        let parsed = ParsedClassicPdf::parse(&pdf);
+        assert_eq!(parsed.objects.len(), 20);
+        assert_eq!(parse_pdf_ref(parsed.trailer, "/Root"), 1);
+        assert_eq!(parse_pdf_ref(parsed.object(1).dict, "/Pages"), 2);
+        assert_eq!(
+            parsed.object(2).dict,
+            "<< /Type /Pages /Kids [3 0 R 7 0 R 12 0 R 17 0 R] /Count 4 >>"
+        );
+
+        // Page 1: layered (3=Page, 4=Bg1, 5=FgMask1, 6=Contents)
+        let page1 = parsed.object(3);
+        assert_eq!(parse_pdf_ref(page1.dict, "/Bg1"), 4);
+        assert_eq!(parse_pdf_ref(page1.dict, "/FgMask1"), 5);
+        assert_eq!(parse_pdf_ref(page1.dict, "/Contents"), 6);
+        assert_eq!(parsed.object(4).stream, Some(layered_bg.as_slice()));
+        assert!(parsed.object(5).dict.contains("/ImageMask true"));
+        assert_eq!(parsed.object(5).stream, Some(layered_mask.as_slice()));
+        let c1 = std::str::from_utf8(parsed.object(6).stream.unwrap()).unwrap();
+        assert!(c1.contains("/Bg1 Do"));
+        assert!(c1.contains("/FgMask1 Do"));
+
+        // Page 2: soft-layered (7=Page, 8=Bg2, 9=FgSoft2, 10=SMask, 11=Contents)
+        let page2 = parsed.object(7);
+        assert_eq!(parse_pdf_ref(page2.dict, "/Bg2"), 8);
+        assert_eq!(parse_pdf_ref(page2.dict, "/FgSoft2"), 9);
+        assert_eq!(parse_pdf_ref(page2.dict, "/Contents"), 11);
+        assert_eq!(parsed.object(8).stream, Some(soft_bg.as_slice()));
+        assert_eq!(parse_pdf_ref(parsed.object(9).dict, "/SMask"), 10);
+        assert!(parsed
+            .object(10)
+            .dict
+            .contains("/ColorSpace /DeviceGray /BitsPerComponent 8"));
+        assert_eq!(
+            decode_up_filtered_zlib(parsed.object(10).stream.unwrap(), 2, 2),
+            vec![0, 64, 128, 255]
+        );
+        let c2 = std::str::from_utf8(parsed.object(11).stream.unwrap()).unwrap();
+        assert!(c2.contains("/Bg2 Do"));
+        assert!(c2.contains("/FgSoft2 Do"));
+
+        // Page 3: affine-masked (12=Page, 13=Bg3, 14=FgMrc3, 15=SMask, 16=Contents)
+        let page3 = parsed.object(12);
+        assert_eq!(parse_pdf_ref(page3.dict, "/Bg3"), 13);
+        assert_eq!(parse_pdf_ref(page3.dict, "/FgMrc3"), 14);
+        assert_eq!(parse_pdf_ref(page3.dict, "/Contents"), 16);
+        assert_eq!(parsed.object(13).stream, Some(affine_bg.as_slice()));
+        assert_eq!(parse_pdf_ref(parsed.object(14).dict, "/SMask"), 15);
+        assert_eq!(parsed.object(14).stream, Some(affine_fg.as_slice()));
+        assert!(parsed.object(15).dict.contains("/BitsPerComponent 1"));
+        assert_eq!(parsed.object(15).stream, Some(affine_mask.as_slice()));
+        let c3 = std::str::from_utf8(parsed.object(16).stream.unwrap()).unwrap();
+        assert!(c3.contains("/Bg3 Do"));
+        assert!(c3.contains("/FgMrc3 Do"));
+
+        // Page 4: plain image (17=Page, 18=Im4, 19=Contents)
+        let page4 = parsed.object(17);
+        assert_eq!(parse_pdf_ref(page4.dict, "/Im4"), 18);
+        assert_eq!(parse_pdf_ref(page4.dict, "/Contents"), 19);
+        assert_eq!(parsed.object(18).stream, Some(plain_img.as_slice()));
+        let c4 = std::str::from_utf8(parsed.object(19).stream.unwrap()).unwrap();
+        assert!(c4.contains("/Im4 Do"));
+    }
+
+    #[test]
+    fn sparse_filler_stream_respects_zero_gap_and_assigns_dedicated_object_number() {
+        #[derive(Default)]
+        struct RecordingSparseSink {
+            bytes: Vec<u8>,
+            zero_gaps: Vec<u64>,
+        }
+
+        impl IoWrite for RecordingSparseSink {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.bytes.extend_from_slice(buf);
+                Ok(buf.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        impl SparseZeroFillWrite for RecordingSparseSink {
+            fn write_zero_gap(&mut self, len: u64) -> std::io::Result<()> {
+                self.zero_gaps.push(len);
+                self.bytes
+                    .resize(self.bytes.len() + usize::try_from(len).unwrap(), 0);
+                Ok(())
+            }
+        }
+
+        let make_1x1_page = |marker: u8| ImagePage {
+            width: 1,
+            height: 1,
+            dpi_x: 72,
+            dpi_y: 72,
+            color_space: "DeviceGray",
+            icc_profile: None,
+            payload: ImagePayload::Jpeg {
+                data: vec![0xff, 0xd8, marker, 0xff, 0xd9],
+            },
+        };
+        let page1 = make_1x1_page(0xaa);
+        let page2 = make_1x1_page(0xbb);
+
+        let (no_filler_sink, no_filler_bytes) =
+            write_pdf_to_writer_counted(RecordingSparseSink::default(), None, |writer| {
+                writer.add_page(&page1)?;
+                writer.add_page(&page2)
+            })
+            .unwrap();
+        let (zero_gap_sink, zero_gap_bytes) =
+            write_pdf_to_writer_counted(RecordingSparseSink::default(), None, |writer| {
+                writer.add_page(&page1)?;
+                writer.add_sparse_filler_stream(0)?;
+                writer.add_page(&page2)
+            })
+            .unwrap();
+        assert_eq!(zero_gap_sink.bytes, no_filler_sink.bytes);
+        assert_eq!(zero_gap_bytes, no_filler_bytes);
+        assert_eq!(zero_gap_bytes, zero_gap_sink.bytes.len() as u64);
+        assert!(zero_gap_sink.zero_gaps.is_empty());
+
+        let (gap_sink, gap_bytes) =
+            write_pdf_to_writer_counted(RecordingSparseSink::default(), None, |writer| {
+                writer.add_page(&page1)?;
+                writer.add_sparse_filler_stream(9)?;
+                writer.add_page(&page2)
+            })
+            .unwrap();
+        assert_eq!(gap_sink.zero_gaps, vec![9]);
+        assert_eq!(gap_bytes, gap_sink.bytes.len() as u64);
+
+        let parsed = ParsedClassicPdf::parse(&gap_sink.bytes);
+        assert_eq!(parsed.objects.len(), 10);
+        assert_eq!(
+            parsed.object(2).dict,
+            "<< /Type /Pages /Kids [3 0 R 7 0 R] /Count 2 >>"
+        );
+        assert_eq!(parse_pdf_ref(parsed.object(3).dict, "/Contents"), 5);
+        assert!(std::str::from_utf8(parsed.object(5).stream.unwrap())
+            .unwrap()
+            .contains("/Im1 Do"));
+
+        let filler = parsed.object(6);
+        assert_eq!(filler.dict, "<< /Length 9 >>");
+        assert_eq!(filler.stream, Some([0u8; 9].as_slice()));
+        assert_eq!(filler.end_offset, parsed.object(7).offset);
+
+        assert_eq!(parse_pdf_ref(parsed.object(7).dict, "/Contents"), 9);
+        assert!(std::str::from_utf8(parsed.object(9).stream.unwrap())
+            .unwrap()
+            .contains("/Im2 Do"));
+    }
+
+    #[test]
+    fn soft_layered_foreground_selects_channels_and_encodes_up_predicted_samples() {
+        let alpha_samples = vec![0, 255, 64, 128, 255, 0];
+        let cases: [([u8; 3], &str, usize, Vec<u8>); 3] = [
+            ([12, 200, 200], "DeviceRGB", 3, [12u8, 200, 200].repeat(6)),
+            ([12, 12, 200], "DeviceRGB", 3, [12u8, 12, 200].repeat(6)),
+            ([72, 72, 72], "DeviceGray", 1, vec![72u8; 6]),
+        ];
+
+        for (color, expected_cs, expected_colors, expected_fg_samples) in cases {
+            let page = SoftLayeredPdfPage {
+                page_size: PdfPageSize {
+                    width_points: 20.0,
+                    height_points: 30.0,
+                },
+                background: LayeredPdfImage {
+                    width: 2,
+                    height: 3,
+                    color_space: "DeviceGray",
+                    payload: LayeredImagePayload::Jpeg {
+                        data: vec![0xff, 0xd8, 0xff, 0xd9],
+                    },
+                },
+                foreground_alpha: SoftMaskStream::encode(2, 3, &alpha_samples).unwrap(),
+                foreground_color: Some(color),
+            };
+            let pdf = write_pdf_to_writer(Vec::new(), None, |writer| {
+                writer.add_soft_layered_page(&page)
+            })
+            .unwrap();
+            let parsed = ParsedClassicPdf::parse(&pdf);
+
+            let fg_id = parse_pdf_ref(parsed.object(3).dict, "/FgSoft1");
+            let fg = parsed.object(fg_id);
+            let smask_id = parse_pdf_ref(fg.dict, "/SMask");
+            assert_ne!(fg_id, smask_id);
+            let smask = parsed.object(smask_id);
+
+            assert!(fg
+                .dict
+                .contains(&format!("/Width 2 /Height 3 /ColorSpace /{expected_cs}")));
+            assert!(fg.dict.contains(&format!(
+                "/DecodeParms << /Predictor 12 /Colors {expected_colors} /BitsPerComponent 8 /Columns 2 >>"
+            )));
+            assert_eq!(
+                decode_up_filtered_zlib(fg.stream.unwrap(), 2 * expected_colors, 3),
+                expected_fg_samples,
+                "foreground color {color:?}"
+            );
+
+            assert!(smask
+                .dict
+                .contains("/Width 2 /Height 3 /ColorSpace /DeviceGray /BitsPerComponent 8"));
+            assert!(smask.dict.contains(
+                "/DecodeParms << /Predictor 12 /Colors 1 /BitsPerComponent 8 /Columns 2 >>"
+            ));
+            assert!(!smask.dict.contains("/SMask"));
+            assert_eq!(
+                decode_up_filtered_zlib(smask.stream.unwrap(), 2, 3),
+                alpha_samples
+            );
+        }
+    }
+
+    #[test]
+    fn affine_masked_page_validates_mask_dimensions_jpx_header_and_jbig2_polarity() {
+        let make_affine_page = |bg_jpx: bool,
+                                fg_jpx: bool,
+                                foreground_mask: BilevelStream|
+         -> AffineMaskedLayeredPdfPage {
+            AffineMaskedLayeredPdfPage {
+                page_size: PdfPageSize {
+                    width_points: 144.0,
+                    height_points: 72.0,
+                },
+                background: LayeredPdfImage {
+                    width: 4,
+                    height: 2,
+                    color_space: "DeviceGray",
+                    payload: if bg_jpx {
+                        LayeredImagePayload::Jpx {
+                            data: vec![0x00, 0x01, 0x02, 0x03],
+                        }
+                    } else {
+                        LayeredImagePayload::Jpeg {
+                            data: vec![0xff, 0xd8, 0xff, 0xd9],
+                        }
+                    },
+                },
+                foreground: LayeredPdfImage {
+                    width: 8,
+                    height: 2,
+                    color_space: "DeviceRGB",
+                    payload: if fg_jpx {
+                        LayeredImagePayload::Jpx {
+                            data: vec![0x04, 0x05, 0x06, 0x07],
+                        }
+                    } else {
+                        LayeredImagePayload::Jpeg {
+                            data: vec![0xff, 0xd8, 0x01, 0xff, 0xd9],
+                        }
+                    },
+                },
+                foreground_mask,
+                foreground_matrix: [120.0, 0.0, 0.0, 60.0, 12.0, 6.0],
+            }
+        };
+
+        // Width-only (7x2) and height-only (8x1) mask mismatches reject before any output.
+        for (bad_w, bad_h) in [(7, 2), (8, 1)] {
+            let bad_mask = BilevelStream::from_pdf_jbig2(
+                bad_w,
+                bad_h,
+                vec![0x9a, 0x46, 0xc9],
+                PdfBilevelDecode::Default,
+            )
+            .unwrap();
+            let page = make_affine_page(false, false, bad_mask);
+            let mut sink = Vec::new();
+            let mut writer = PdfWriter::new_deferred(&mut sink, None).unwrap();
+            assert!(
+                writer.add_affine_masked_layered_page(&page).is_err(),
+                "expected {bad_w}x{bad_h} mask to be rejected for 8x2 foreground"
+            );
+            assert!(
+                sink.is_empty(),
+                "dimension mismatch must fail before emitting any PDF bytes"
+            );
+        }
+
+        // Single JPX layer in either position selects a PDF 1.5 header on a deferred writer.
+        for (bg_jpx, fg_jpx, expected_header) in [
+            (true, false, b"%PDF-1.5\n".as_slice()),
+            (false, true, b"%PDF-1.5\n".as_slice()),
+            (false, false, b"%PDF-1.4\n".as_slice()),
+        ] {
+            let page = make_affine_page(bg_jpx, fg_jpx, sample_mask());
+            let pdf = write_pdf_to_writer(Vec::new(), None, |writer| {
+                writer.add_affine_masked_layered_page(&page)
+            })
+            .unwrap();
+            assert!(
+                pdf.starts_with(expected_header),
+                "bg_jpx={bg_jpx}, fg_jpx={fg_jpx}"
+            );
+            assert!(
+                !String::from_utf8_lossy(&pdf).contains("/Version /1.5"),
+                "first page must select header version directly"
+            );
+        }
+
+        // Mask polarity and non-palindromic multi-byte JBIG2 stream bytes via /SMask xref.
+        let pbm_jbig2 = jbig2_codec::encode_pdf_generic_verified(Bilevel {
+            width: 8,
+            height: 2,
+            rows: &[0b1010_0000, 0b0100_1000],
+        })
+        .unwrap();
+        assert!(pbm_jbig2.len() > 1);
+        assert_ne!(
+            pbm_jbig2,
+            pbm_jbig2.iter().copied().rev().collect::<Vec<_>>()
+        );
+
+        let polarity_cases = [
+            (
+                "default copied JBIG2",
+                BilevelStream::from_pdf_jbig2(
+                    8,
+                    2,
+                    vec![0x9a, 0x46, 0xc9, 0x26],
+                    PdfBilevelDecode::Default,
+                )
+                .unwrap(),
+                false,
+                vec![0x9a, 0x46, 0xc9, 0x26],
+            ),
+            (
+                "inverted copied JBIG2",
+                BilevelStream::from_pdf_jbig2(
+                    8,
+                    2,
+                    vec![0xde, 0xad, 0xbe, 0xef],
+                    PdfBilevelDecode::Inverted,
+                )
+                .unwrap(),
+                true,
+                vec![0xde, 0xad, 0xbe, 0xef],
+            ),
+            (
+                "PBM-encoded JBIG2",
+                BilevelStream {
+                    width: 8,
+                    height: 2,
+                    payload: BilevelPayload::Jbig2(pbm_jbig2.clone()),
+                },
+                true,
+                pbm_jbig2,
+            ),
+        ];
+
+        for (label, mask, expect_decode_invert, expected_bytes) in polarity_cases {
+            let page = make_affine_page(false, false, mask);
+            let pdf = write_pdf_to_writer(Vec::new(), None, |writer| {
+                writer.add_affine_masked_layered_page(&page)
+            })
+            .unwrap();
+            let parsed = ParsedClassicPdf::parse(&pdf);
+            let fg_id = parse_pdf_ref(parsed.object(3).dict, "/FgMrc1");
+            let smask_id = parse_pdf_ref(parsed.object(fg_id).dict, "/SMask");
+            let smask = parsed.object(smask_id);
+
+            assert!(
+                smask
+                    .dict
+                    .contains("/ColorSpace /DeviceGray /BitsPerComponent 1"),
+                "{label}: {dict}",
+                dict = smask.dict
+            );
+            assert!(
+                smask.dict.contains("/Filter /JBIG2Decode"),
+                "{label}: {dict}",
+                dict = smask.dict
+            );
+            assert_eq!(
+                smask.dict.contains("/Decode [1 0]"),
+                expect_decode_invert,
+                "{label}: {dict}",
+                dict = smask.dict
+            );
+            assert_eq!(
+                smask.stream,
+                Some(expected_bytes.as_slice()),
+                "{label}: stream bytes mismatch"
+            );
+        }
+    }
+
+    #[test]
+    fn safe_offset_literal_ceiling_and_stamped_classic_trailer() {
+        const LITERAL_MAX_SAFE_PDF_OFFSET: u64 = 9_007_199_254_740_991;
+        let dict = b"<< /Length 4 >>";
+        let payload = b"abcd";
+        let stream_object_len = ("3 0 obj\n".len()
+            + dict.len()
+            + "\nstream\n".len()
+            + payload.len()
+            + "\nendstream\nendobj\n".len()) as u64;
+
+        let mut at_limit = PdfWriter::new(Vec::new(), None).unwrap();
+        let at_limit_start = LITERAL_MAX_SAFE_PDF_OFFSET - stream_object_len;
+        at_limit.bytes_written = at_limit_start;
+        at_limit.push_stream_object(3, dict, payload).unwrap();
+        assert_eq!(at_limit.bytes_written, LITERAL_MAX_SAFE_PDF_OFFSET);
+        assert_eq!(at_limit.offsets[3], Some(at_limit_start));
+
+        let mut over_limit = PdfWriter::new(Vec::new(), None).unwrap();
+        let bytes_before = over_limit.inner.len();
+        over_limit.bytes_written = at_limit_start + 1;
+        let error = over_limit.push_stream_object(3, dict, payload).unwrap_err();
+        let native = error.downcast_ref::<NativeError>().unwrap();
+        assert_eq!(native.code, NativeErrorCode::TooLarge);
+        assert_eq!(over_limit.inner.len(), bytes_before);
+        assert!(over_limit.offsets.get(3).and_then(|o| *o).is_none());
+
+        // Stamped 1-page PDF must stay on classic xref and resolve /Info to the stamp object.
+        let page = ImagePage {
+            width: 1,
+            height: 1,
+            dpi_x: 72,
+            dpi_y: 72,
+            color_space: "DeviceGray",
+            icc_profile: None,
+            payload: ImagePayload::Jpeg {
+                data: vec![0xff, 0xd8, 0xff, 0xd9],
+            },
+        };
+        let pdf = write_pdf_to_writer(Vec::new(), Some("0123456789abcdef"), |writer| {
+            writer.add_page(&page)
+        })
+        .unwrap();
+        let parsed = ParsedClassicPdf::parse(&pdf);
+        let info_id = parse_pdf_ref(parsed.trailer, "/Info");
+        assert_eq!(info_id, 6);
+        assert_eq!(
+            parsed.object(info_id).dict,
+            "<< /EVBScanCleanup (0123456789abcdef) >>"
+        );
+    }
+
+    #[test]
+    fn image_placement_limits_and_mirrored_rotations() {
+        let page = ImagePage {
+            width: 2,
+            height: 2,
+            dpi_x: 72,
+            dpi_y: 72,
+            color_space: "DeviceGray",
+            icc_profile: None,
+            payload: ImagePayload::Jpeg {
+                data: vec![0xff, 0xd8, 0xff, 0xd9],
+            },
+        };
+        let page_size = PdfPageSize {
+            width_points: 100.0,
+            height_points: 200.0,
+        };
+
+        // Single-fault page size rejections.
+        for bad_size in [
+            PdfPageSize {
+                width_points: f64::NAN,
+                height_points: 200.0,
+            },
+            PdfPageSize {
+                width_points: 100.0,
+                height_points: f64::INFINITY,
+            },
+            PdfPageSize {
+                width_points: 0.0,
+                height_points: 200.0,
+            },
+            PdfPageSize {
+                width_points: 100.0,
+                height_points: -1.0,
+            },
+        ] {
+            let mut sink = Vec::new();
+            let mut writer = PdfWriter::new_deferred(&mut sink, None).unwrap();
+            assert!(writer
+                .add_page_with_size_and_rotation(&page, &bad_size, None, 0)
+                .is_err());
+            assert!(sink.is_empty());
+        }
+
+        // Accepted zero-origin, exact-edge, and +0.0001-tolerated placements.
+        for valid in [
+            PdfImagePlacement {
+                x_points: 0.0,
+                y_points: 0.0,
+                width_points: 100.0,
+                height_points: 200.0,
+            },
+            PdfImagePlacement {
+                x_points: 0.0,
+                y_points: 0.0,
+                width_points: 100.0 + 0.0001,
+                height_points: 150.0,
+            },
+            PdfImagePlacement {
+                x_points: 0.0,
+                y_points: 0.0,
+                width_points: 80.0,
+                height_points: 200.0 + 0.0001,
+            },
+        ] {
+            let mut writer = PdfWriter::new_deferred(Vec::new(), None).unwrap();
+            writer
+                .add_page_with_size_and_rotation(&page, &page_size, Some(&valid), 0)
+                .unwrap_or_else(|err| panic!("expected {valid:?} to be accepted: {err}"));
+        }
+
+        // Single-fault placement rejections: +0.0002 overshoot per axis, negative origin,
+        // nonpositive dimension, and single nonfinite field.
+        for invalid in [
+            PdfImagePlacement {
+                x_points: 10.0,
+                y_points: 20.0,
+                width_points: 90.0002,
+                height_points: 150.0,
+            },
+            PdfImagePlacement {
+                x_points: 10.0,
+                y_points: 20.0,
+                width_points: 80.0,
+                height_points: 180.0002,
+            },
+            PdfImagePlacement {
+                x_points: -0.001,
+                y_points: 0.0,
+                width_points: 50.0,
+                height_points: 50.0,
+            },
+            PdfImagePlacement {
+                x_points: 0.0,
+                y_points: -0.001,
+                width_points: 50.0,
+                height_points: 50.0,
+            },
+            PdfImagePlacement {
+                x_points: 0.0,
+                y_points: 0.0,
+                width_points: 0.0,
+                height_points: 50.0,
+            },
+            PdfImagePlacement {
+                x_points: 0.0,
+                y_points: 0.0,
+                width_points: 50.0,
+                height_points: 0.0,
+            },
+            PdfImagePlacement {
+                x_points: f64::NAN,
+                y_points: 0.0,
+                width_points: 50.0,
+                height_points: 50.0,
+            },
+            PdfImagePlacement {
+                x_points: 0.0,
+                y_points: f64::INFINITY,
+                width_points: 50.0,
+                height_points: 50.0,
+            },
+        ] {
+            let mut sink = Vec::new();
+            let mut writer = PdfWriter::new_deferred(&mut sink, None).unwrap();
+            assert!(
+                writer
+                    .add_page_with_size_and_rotation(&page, &page_size, Some(&invalid), 0)
+                    .is_err(),
+                "expected {invalid:?} to be rejected"
+            );
+            assert!(sink.is_empty());
+        }
+
+        // Mirrored rotations 450, 540, 630 emit /Rotate 90, 180, 270 and mirrored matrix.
+        let rect = PdfImagePlacement {
+            x_points: 5.0,
+            y_points: 7.0,
+            width_points: 80.0,
+            height_points: 170.0,
+        };
+        for (transform, expected_rotate) in [(450, 90), (540, 180), (630, 270)] {
+            let pdf = write_pdf_to_writer(Vec::new(), None, |writer| {
+                writer.add_page_with_size_and_rotation(&page, &page_size, Some(&rect), transform)
+            })
+            .unwrap();
+            let text = String::from_utf8_lossy(&pdf);
+            assert!(
+                text.contains(&format!(
+                    "/MediaBox [0 0 100.0000 200.0000] /Rotate {expected_rotate}"
+                )),
+                "transform {transform}: missing expected MediaBox/Rotate"
+            );
+            assert!(
+                text.contains("q -80.0000 0 0 170.0000 85.0000 7.0000 cm /Im1 Do Q"),
+                "transform {transform}: missing expected mirrored matrix"
+            );
         }
     }
 }
