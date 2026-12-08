@@ -31,7 +31,8 @@ type TDatedReleaseAsset = IGithubReleaseAsset & {updated_at: TIsoTimestamp};
 const RELEASE_COHORT_COOKIE = 'evb_release_cohort';
 const RELEASE_COHORT_MAX_AGE_SECONDS = 90 * 24 * 60 * 60;
 const releaseCatalogLoader = createReleaseCatalogLoader<TPublishedGithubRelease[]>();
-const MIRROR_PROBE_TIMEOUT_MS = 2_000;
+const GITHUB_RELEASE_FETCH_TIMEOUT_MS = 3_200;
+const MIRROR_PROBE_TIMEOUT_MS = 1_200;
 // Mirror objects are immutable for as long as the tag stays in the retained
 // window, so a hit stays true; a miss is rechecked soon because a mirror copy
 // can land after promotion (the Windows ARM64 installer, or a repaired transfer).
@@ -222,12 +223,13 @@ export default defineEventHandler(async (event): Promise<ILatestReleaseResponse>
     const githubRepositoryApiUrl = `${githubApiBase}/repos/${encodeURIComponent(githubOwner)}/${encodeURIComponent(githubRepo)}`;
 
     async function fetchReleaseCatalog(signal: AbortSignal): Promise<TPublishedGithubRelease[]> {
+        // ofetch ignores `timeout` when `signal` is supplied, so compose the
+        // per-attempt deadline into `signal` directly via AbortSignal.any.
         const releases = await $fetch<IGithubRelease[]>(`${githubRepositoryApiUrl}/releases`, {
             headers,
             query: {per_page: 100},
             retry: 0,
-            signal,
-            timeout: 6_000,
+            signal: AbortSignal.any([signal, AbortSignal.timeout(GITHUB_RELEASE_FETCH_TIMEOUT_MS)]),
         });
         const exactReleases = await Promise.all(
             getMissingConfiguredReleaseTags(releases, configuredTags).map(async (tag) => {
@@ -235,8 +237,7 @@ export default defineEventHandler(async (event): Promise<ILatestReleaseResponse>
                     return await $fetch<IGithubRelease>(`${githubRepositoryApiUrl}/releases/tags/${encodeURIComponent(tag)}`, {
                         headers,
                         retry: 0,
-                        signal,
-                        timeout: 6_000,
+                        signal: AbortSignal.any([signal, AbortSignal.timeout(GITHUB_RELEASE_FETCH_TIMEOUT_MS)]),
                     });
                 } catch (error) {
                     if (getReleaseFetchStatusCode(error) === 404) {

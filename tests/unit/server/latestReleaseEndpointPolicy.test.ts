@@ -173,4 +173,56 @@ describe('latest release endpoint policy', () => {
             consoleWarn.mockRestore();
         }
     });
+
+    it('bounds GitHub fetch attempts and mirror probes via AbortSignal.any so a retry fits inside the server budget', async () => {
+        const timeoutSpy = vi.spyOn(AbortSignal, 'timeout');
+        const anySpy = vi.spyOn(AbortSignal, 'any');
+        const fetch = vi
+            .fn()
+            .mockRejectedValueOnce(Object.assign(new Error('GitHub request timed out'), {name: 'TimeoutError'}))
+            .mockResolvedValueOnce([release]);
+        const mirrorProbe = vi.fn(async () => ({ok: true}));
+        vi.stubGlobal('defineEventHandler', (handler: unknown) => handler);
+        vi.stubGlobal('useRuntimeConfig', () => ({
+            githubApiBase: 'https://api.github.com',
+            githubOwner: 'evb0110',
+            githubRepo: 'evb-viewer',
+            githubToken: '',
+            releaseMirrorBaseUrl: 'https://mirror.example.test/releases',
+            releaseStableTags: '',
+            releaseWithdrawnTags: '',
+            releaseCanaryTag: '',
+            releaseCanaryPercent: '0',
+        }));
+        vi.stubGlobal('setHeader', vi.fn());
+        vi.stubGlobal(
+            'getCookie',
+            vi.fn(() => undefined),
+        );
+        vi.stubGlobal('setCookie', vi.fn());
+        vi.stubGlobal('$fetch', fetch);
+        vi.stubGlobal('fetch', mirrorProbe);
+        vi.stubGlobal('createError', (details: {statusMessage: string}) => new Error(details.statusMessage));
+
+        try {
+            const endpointPath = resolve(process.cwd(), 'landing/server/api/releases/latest.get.ts');
+            const {default: handler} = await import(endpointPath);
+
+            const response = await handler(eventStub);
+
+            expect(response.release.tag).toBe('v2.0.0');
+            expect(fetch).toHaveBeenCalledTimes(2);
+            for (const call of fetch.mock.calls) {
+                expect(call[0]).toBe('https://api.github.com/repos/evb0110/evb-viewer/releases');
+                expect(call[1]).toEqual(expect.objectContaining({signal: expect.any(AbortSignal)}));
+                expect(call[1]).not.toHaveProperty('timeout');
+            }
+            expect(anySpy).toHaveBeenCalledTimes(2);
+            expect(timeoutSpy).toHaveBeenCalledWith(3_200);
+            expect(timeoutSpy).toHaveBeenCalledWith(1_200);
+        } finally {
+            anySpy.mockRestore();
+            timeoutSpy.mockRestore();
+        }
+    });
 });
