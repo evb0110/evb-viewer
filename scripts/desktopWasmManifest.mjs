@@ -112,7 +112,7 @@ export function assertPackagedDesktopWasm(asarPath, manifest, {extractFile, stat
         const entry = normalize(packagedPath(path));
         const stat = statFile(asarPath, entry);
         const unpacked = 'unpacked' in stat && stat.unpacked === true;
-        if (unpacked !== (role !== 'search')) {
+        if (!unpacked) {
             throw new Error(`Invalid packaged location for Desktop WASM role ${role}: ${entry}`);
         }
         assertDigest(extractFile(asarPath, entry), expected, `${asarPath}/${entry}`);

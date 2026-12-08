@@ -103,9 +103,10 @@ let mainBundleFixture: IElectronBundleMetafileFixture;
 const WORKER_BUNDLE_FILES = new Set(WORKER_BUNDLES.map((bundle) => bundle.fileName));
 const ELECTRON_FREE_WORKER_BUNDLE_FILES = new Set(
     WORKER_BUNDLES
-        // The OCR utility process and its engine threads, the DjVu engine worker and the Search worker run outside Electron main.
+        // The utility process hosts and engine threads run outside Electron main.
         .filter(
             (bundle) =>
+                bundle.id === 'desktop-engine-host' ||
                 bundle.id === 'pdf-search' ||
                 bundle.id === 'pdf-text' ||
                 bundle.id === 'pdf-image-combine-staged-host' ||
@@ -388,6 +389,11 @@ describe('Electron bundle static integrity', () => {
 
             // S-8: root package.json is replaced by build-time __EVB_APP_VERSION__ and valibot is deduplicated.
             expect([...initialInputs].some((inputPath) => inputPath === '/package.json')).toBe(false);
+            const allMainInputs = Object.keys(mainBundleFixture.metafile.inputs).map((inputPath) => `/${normalizeMetafilePath(inputPath)}`);
+            expect(
+                allMainInputs.some((inputPath) => inputPath.includes('/electron/utils/desktopEngineHost.ts')),
+                'main metafile closure must never include the desktop utility host entrypoint',
+            ).toBe(false);
             const valibotInputs = Object.keys(mainBundleFixture.metafile.inputs).filter((inputPath) =>
                 normalizeMetafilePath(inputPath).includes('/valibot/dist/index.'),
             );

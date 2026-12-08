@@ -1,5 +1,5 @@
 /**
- * @typedef {'pdf-search' | 'pdf-text' | 'pdf-page-ops' | 'djvu-engine' | 'ocr-engine-host' | 'ocr-engine' | 'scan-cleanup-engine' | 'scan-cleanup-engine-threads-controller' | 'scan-cleanup-engine-thread' | 'pdf-image-combine-staged-host' | 'pdf-image-combine-prepare'} TWorkerBundleId
+ * @typedef {'desktop-engine-host' | 'pdf-search' | 'pdf-text' | 'pdf-page-ops' | 'djvu-engine' | 'ocr-engine-host' | 'ocr-engine' | 'scan-cleanup-engine' | 'scan-cleanup-engine-threads-controller' | 'scan-cleanup-engine-thread' | 'pdf-image-combine-staged-host' | 'pdf-image-combine-prepare'} TWorkerBundleId
  */
 
 /**
@@ -14,6 +14,13 @@
 
 /** @type {readonly IWorkerBundleEntry[]} */
 export const WORKER_BUNDLES = [
+    {
+        id: 'desktop-engine-host',
+        entryPoint: 'electron/utils/desktopEngineHost.ts',
+        fileName: 'desktop-engine-host.js',
+        format: 'esm',
+        unpacked: true,
+    },
     {
         id: 'pdf-search',
         entryPoint: 'electron/features/search/pdfSearchWorker.ts',

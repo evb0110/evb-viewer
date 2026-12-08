@@ -240,6 +240,7 @@ export function collectUnpackedViolations(asarPath) {
     for (const wasmFile of [
         'evb-tesseract.mjs',
         'evb-tesseract.wasm',
+        'evb-pdf-search.wasm',
         'evb-pdf-page-ops.wasm',
         'evb-qpdf.mjs',
         'evb-qpdf.wasm',

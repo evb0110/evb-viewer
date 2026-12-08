@@ -101,6 +101,7 @@ describe('assert-packaged-app-contents', () => {
                 ),
             );
             await writeFile(join(unpackedDesktopWasmDir, 'evb-pdf-image-combine-host.wasm'), '');
+            await writeFile(join(unpackedWasmDir, 'evb-pdf-search.wasm'), '');
             await writeFile(join(unpackedWasmDir, 'evb-pdf-page-ops.wasm'), '');
             await writeFile(join(unpackedWasmDir, 'evb-qpdf.wasm'), '');
             await writeFile(join(unpackedWasmDir, 'evb-tesseract.mjs'), '');
@@ -111,6 +112,11 @@ describe('assert-packaged-app-contents', () => {
             expect(collectUnpackedViolations(asarPath)).toEqual(['missing unpacked file: nuxt-output/public/wasm/evb-qpdf.mjs']);
 
             await writeFile(join(unpackedWasmDir, 'evb-qpdf.mjs'), '');
+            await rm(join(unpackedWasmDir, 'evb-pdf-search.wasm'));
+
+            expect(collectUnpackedViolations(asarPath)).toEqual(['missing unpacked file: nuxt-output/public/wasm/evb-pdf-search.wasm']);
+
+            await writeFile(join(unpackedWasmDir, 'evb-pdf-search.wasm'), '');
             await rm(join(unpackedWasmDir, 'evb-scan-cleanup-threads.wasm'));
 
             expect(collectUnpackedViolations(asarPath)).toEqual([
