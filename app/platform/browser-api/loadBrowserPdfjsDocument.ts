@@ -9,6 +9,8 @@ export interface ILoadBrowserPdfjsDocumentOptions {
      * after open, e.g. on revision drift) before the loading task is destroyed.
      */
     onRangeReadFailure?: (error: Error) => void;
+    /** Notified with each delivered range chunk's byte length. */
+    onRangeBytesLoaded?: (byteLength: number) => void;
 }
 
 function getAbortError(signal: AbortSignal): Error {
@@ -65,6 +67,7 @@ export async function loadBrowserPdfjsDocument(stored: string | Blob, options?: 
                 void destroyTask?.().catch(() => {});
             }
         },
+        ...(options?.onRangeBytesLoaded === undefined ? {} : {onRangeBytesLoaded: options.onRangeBytesLoaded}),
         ...(options?.stopAtErrors === undefined ? {} : {stopAtErrors: options.stopAtErrors}),
     });
     if (signal?.aborted) {
