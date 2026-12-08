@@ -1,9 +1,13 @@
 import {describe, expect, it} from 'vitest';
 import {
+    buildOcrQualityCaseCatalog,
     editDistance,
     measureOcrQuality,
     normalizeFaithfulOcrText,
     normalizeCompatibilityOcrText,
+    OCR_QUALITY_SUBSETS,
+    parseOcrQualityCorpusArgs,
+    resolveOcrQualitySelection,
     retainsCriticalToken,
     tokenizeFaithfulOcrWords,
     tokenizeOcrWords,
@@ -93,5 +97,80 @@ describe('OCR quality metrics', () => {
         expect(retainsCriticalToken('Invoice INV\u20112048 total', 'inv-2048')).toBe(true);
         expect(retainsCriticalToken('Invoice INV-204B total', 'INV-2048')).toBe(false);
         expect(retainsCriticalToken('Archive box 190', '19')).toBe(false);
+    });
+});
+
+describe('OCR quality corpus CLI case selection', () => {
+    const sampleCatalog = buildOcrQualityCaseCatalog({
+        legacyCases: [
+            {id: 'faded-english-receipt', language: 'eng'},
+            {id: 'speckled-russian-notice', language: 'rus'},
+            {id: 'mixed-language-archive-label', language: 'eng+rus'},
+        ],
+        languageCodes: ['eng', 'fra', 'deu', 'rus', 'ara', 'heb', 'syr'],
+        mixedDocuments: [
+            {id: 'mixed-rtl-scripts', selectedLanguages: ['ara', 'heb', 'syr']},
+            {id: 'blank-control', selectedLanguages: [], control: 'blank'},
+            {id: 'image-only-control', selectedLanguages: [], control: 'image-only'},
+        ],
+    });
+
+    it('defaults to full mode when no selection flags are provided', () => {
+        expect(parseOcrQualityCorpusArgs([])).toEqual({
+            mode: 'full',
+            subset: null,
+            requestedCaseIds: [],
+            reportJsonPath: null,
+        });
+    });
+
+    it('parses --subset nightly and prunes required models to eng, rus, and heb only', () => {
+        const parsed = parseOcrQualityCorpusArgs(['--subset', 'nightly', '--report-json', '.devkit/tmp/report.json']);
+        expect(parsed).toEqual({
+            mode: 'selected',
+            subset: 'nightly',
+            requestedCaseIds: [...OCR_QUALITY_SUBSETS.nightly],
+            reportJsonPath: '.devkit/tmp/report.json',
+        });
+
+        const resolved = resolveOcrQualitySelection(parsed.requestedCaseIds, sampleCatalog);
+        expect(resolved.cases.map((entry) => entry.id)).toEqual([
+            'faded-english-receipt',
+            'mixed-language-archive-label',
+            'heb-p2-v2',
+            'blank-control',
+        ]);
+        expect(resolved.requiredModels).toEqual(['eng', 'rus', 'heb']);
+    });
+
+    it('parses --cases, --case, and inline = forms while deduplicating case IDs', () => {
+        const parsed = parseOcrQualityCorpusArgs([
+            '--cases=faded-english-receipt,heb-p2-v2',
+            '--case',
+            'blank-control',
+            '--case=heb-p2-v2',
+            '--report-json=/tmp/ocr.json',
+        ]);
+        expect(parsed).toEqual({
+            mode: 'selected',
+            subset: null,
+            requestedCaseIds: ['faded-english-receipt', 'heb-p2-v2', 'blank-control'],
+            reportJsonPath: '/tmp/ocr.json',
+        });
+
+        const resolved = resolveOcrQualitySelection(parsed.requestedCaseIds, sampleCatalog);
+        expect(resolved.requiredModels).toEqual(['eng', 'heb']);
+    });
+
+    it('fails closed on unknown case IDs, unknown subsets, unknown flags, and missing values', () => {
+        expect(() => resolveOcrQualitySelection(['heb-p2-v2', 'nonexistent-case'], sampleCatalog)).toThrow(
+            /Unknown OCR quality case ID\(s\): nonexistent-case/u,
+        );
+        expect(() => resolveOcrQualitySelection([], sampleCatalog)).toThrow(/At least one OCR quality case ID/u);
+        expect(() => parseOcrQualityCorpusArgs(['--subset', 'unknown'])).toThrow(/Unknown OCR quality subset "unknown"/u);
+        expect(() => parseOcrQualityCorpusArgs(['--bogus'])).toThrow(/Unknown OCR quality corpus argument: --bogus/u);
+        expect(() => parseOcrQualityCorpusArgs(['--cases', ''])).toThrow(/--cases requires a value/u);
+        expect(() => parseOcrQualityCorpusArgs(['--cases=, ,'])).toThrow(/--cases requires at least one case ID/u);
+        expect(() => parseOcrQualityCorpusArgs(['--report-json'])).toThrow(/--report-json requires a value/u);
     });
 });
