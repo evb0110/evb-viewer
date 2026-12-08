@@ -124,6 +124,11 @@ const OXLINT_INVARIANTS_PLUGIN = 'oxlint-plugin-invariants.mjs';
 
 const SCOPED_SCRIPT_UNIT_ONLY_PATTERNS = Object.freeze([
     OXLINT_INVARIANTS_PLUGIN,
+    '.fallowrc.json',
+    '.github/workflows/ci-nightly.yml',
+    '.github/workflows/dependency-audit.yml',
+    '.github/workflows/cache-cleanup.yml',
+    '.github/workflows/process-safety-platform.yml',
     'scripts/release/**',
     'scripts/ci/ci-health.mjs',
     'scripts/deployVercelPrivate.*',

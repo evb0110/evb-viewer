@@ -128,7 +128,7 @@ describe.skipIf(process.platform === 'win32')('packaged automation runner lifecy
         });
         const exited = new Promise<number | null>((resolveExit, reject) => {
             child.once('error', reject);
-            child.once('exit', resolveExit);
+            child.once('close', resolveExit);
         });
         return {
             child,

@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
 import {once} from 'node:events';
-import {mkdtemp, readFile, rm} from 'node:fs/promises';
+import {mkdtemp, readFile, rm, watch} from 'node:fs/promises';
 import {createServer, get} from 'node:http';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
@@ -36,9 +36,55 @@ interface ICdpPacket {
     };
 }
 
+async function tryReadDevToolsActivePort(portFile: string) {
+    try {
+        const [port, endpoint] = (await readFile(portFile, 'utf8')).trim().split('\n');
+        return port && endpoint ? ([port, endpoint] as const) : null;
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+            return null;
+        }
+        throw error;
+    }
+}
+
+/**
+ * Playwright connects over its debugging pipe before Chromium finishes writing
+ * DevToolsActivePort for --remote-debugging-port=0, so wait for the file event.
+ */
+async function readDevToolsActivePort(profile: string) {
+    const portFile = join(profile, 'DevToolsActivePort');
+    const initial = await tryReadDevToolsActivePort(portFile);
+    if (initial) {
+        return initial;
+    }
+    const controller = new AbortController();
+    const watcher = watch(profile, {signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)])});
+    try {
+        const afterWatch = await tryReadDevToolsActivePort(portFile);
+        if (afterWatch) {
+            return afterWatch;
+        }
+        for await (const _event of watcher) {
+            const ready = await tryReadDevToolsActivePort(portFile);
+            if (ready) {
+                return ready;
+            }
+        }
+        throw new Error(`Chromium profile watcher closed before DevToolsActivePort appeared at ${portFile}`);
+    } catch (error) {
+        if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) {
+            throw new Error(`Timed out waiting for Chromium DevToolsActivePort at ${portFile}`, {cause: error});
+        }
+        throw error;
+    } finally {
+        controller.abort();
+    }
+}
+
 /** Attach before navigation, including child workers and the MV3 service worker. */
 async function traceTargets(profile: string) {
-    const [port, endpoint] = (await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).trim().split('\n');
+    const [port, endpoint] = await readDevToolsActivePort(profile);
     const socket = new WebSocket(`ws://127.0.0.1:${port}${endpoint}`);
     await once(socket, 'open');
     const requests = new Map<string, {target: string; url: string; binaryBytes: number; wireBytes: number}>();
