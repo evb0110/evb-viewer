@@ -429,6 +429,34 @@ describe('scan cleanup document canvas', () => {
         expect(canvas!.heightPx).toBeLessThanOrEqual(40_000);
     });
 
+    it.each([
+        {widthPoints: 3_000, heightPoints: 72, widthPx: 40_000, heightPx: 960},
+        {widthPoints: 72, heightPoints: 3_000, widthPx: 960, heightPx: 40_000},
+    ])(
+        'preserves the grid scale when capping a $widthPoints × $heightPoints pt sheet',
+        ({widthPoints, heightPoints, widthPx, heightPx}) => {
+            expect(resolveScanCleanupDocumentCanvas([page({pageNumber: 1, widthPoints, heightPoints})], 1_200, options)).toEqual({
+                widthPoints,
+                heightPoints,
+                widthPx,
+                heightPx,
+            });
+        },
+    );
+
+    it.each([
+        {widthPoints: 72, heightPoints: 72, budget: 6, widthPx: 3, heightPx: 2},
+        {widthPoints: 0.1, heightPoints: 10, budget: 5, widthPx: 1, heightPx: 5},
+        {widthPoints: 10, heightPoints: 0.5, budget: 5, widthPx: 5, heightPx: 1},
+    ])(
+        'fits a $widthPoints × $heightPoints pt sheet to exactly $budget pixels',
+        ({widthPoints, heightPoints, budget, widthPx, heightPx}) => {
+            expect(
+                resolveScanCleanupDocumentCanvas([page({pageNumber: 1, widthPoints, heightPoints})], 72, options, undefined, budget),
+            ).toEqual({widthPoints, heightPoints, widthPx, heightPx});
+        },
+    );
+
     describe('spreads', () => {
         it('measures the half sheet a split spread actually produces', () => {
             // Two book pages on one sheet become two pages of half its width.

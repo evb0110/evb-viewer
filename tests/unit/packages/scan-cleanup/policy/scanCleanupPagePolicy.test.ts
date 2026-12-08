@@ -20,6 +20,7 @@ import {
     setScanCleanupPageOverride,
 } from '@contracts/scan-cleanup/scanCleanupPageOverrides';
 import {
+    collectScanCleanupSheetInkTops,
     estimateScanCleanupOutputPages,
     resolveScanCleanupPlacementAnchors,
     type IScanCleanupInkSheet,
@@ -378,6 +379,71 @@ describe('scan cleanup ink sheets', () => {
             pageOverrides,
         };
     }
+
+    const distinctTops = {full: 0.15, left: 0.11, right: 0.13};
+    const distinctBoxes = {full: box(0.15), left: box(0.11), right: box(0.13)};
+    const cutter = {xNormalized: 0.74, rotationDegrees: 0 as const};
+
+    it.each([
+        {
+            name: 'keeps only the left box with Keep Left and a manual cutter',
+            classification: 'two-page-spread',
+            override: {layoutOverride: 'keep-left', manualSplit: cutter},
+            expected: {left: 0.11},
+        },
+        {
+            name: 'keeps only the full box with Single over a spread and a manual cutter',
+            classification: 'two-page-spread',
+            override: {layoutOverride: 'single', manualSplit: cutter},
+            expected: {full: 0.15},
+        },
+        {
+            name: 'uses both halves with Spread over an uncut classification and no cutter',
+            classification: 'single-uncut-page',
+            override: {layoutOverride: 'spread'},
+            expected: {left: 0.11, right: 0.13},
+        },
+        {
+            name: 'uses both halves with Auto and a manual cutter over an uncut classification',
+            classification: 'single-uncut-page',
+            override: {manualSplit: cutter},
+            expected: {left: 0.11, right: 0.13},
+        },
+        {
+            name: 'ignores a saved full box after detecting a spread',
+            classification: 'two-page-spread',
+            override: {manualContentBoxes: {full: box(0.15)}},
+            expected: {left: 0.11, right: 0.13},
+        },
+    ] as const)('$name', ({classification, override, expected}) => {
+        const options = inkOptions({'1': createScanCleanupPageOverride(override)});
+        expect(collectScanCleanupSheetInkTops(options, sheet(1, classification, distinctTops), 792)).toEqual(expected);
+    });
+
+    it('keeps the left box when an offcut names no output and the cutter is at 0.74', () => {
+        const options = inkOptions({'1': createScanCleanupPageOverride({manualContentBoxes: distinctBoxes})});
+        const offcut = {
+            ...sheet(1, 'page-with-offcut', {}),
+            evidence: {outputs: {}, automaticSplit: cutter},
+        };
+        expect(collectScanCleanupSheetInkTops(options, offcut, 792)).toEqual({left: 0.11});
+    });
+
+    it('uses the reported offcut half ahead of the wider side of the cutter', () => {
+        const entry = sheet(1, 'page-with-offcut', {full: 0.15, right: 0.13});
+        const offcut = {
+            ...entry,
+            evidence: {outputs: entry.evidence?.outputs ?? {}, automaticSplit: cutter},
+        };
+        const options = inkOptions({'1': createScanCleanupPageOverride({manualContentBoxes: distinctBoxes})});
+        expect(collectScanCleanupSheetInkTops(options, offcut, 792)).toEqual({right: 0.13});
+    });
+
+    it('uses the available manual boxes for a retained offcut with no evidence', () => {
+        const options = inkOptions({'1': createScanCleanupPageOverride({manualContentBoxes: distinctBoxes})});
+        const offcut = {...sheet(1, 'page-with-offcut', {}), evidence: undefined};
+        expect(collectScanCleanupSheetInkTops(options, offcut, 792)).toEqual(distinctTops);
+    });
 
     // Running heads at 0.10 and a lower position at 0.15; the 4 mm tolerance is
     // 0.0143 of the 792-point sheet, so a top at 0.11 joins the running heads.
