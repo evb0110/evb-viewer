@@ -9,19 +9,21 @@ interface ICollectedCase {
     name: string;
 }
 
-// Median per-file case totals in seconds:
-// - annotations and drawing: CI runs 47623382103, 47653991751, 47660238971
+// Per-file case totals in seconds:
+// - annotations: CI run 48084635783
+// - drawing: CI runs 47623382103, 47653991751, 47660238971
 // - save and scan-cleanup: CI runs 47894863225, 47915188108, 47918332836
 // Static collection below checks actual selectors without an app build.
 // Runtime collection additionally expands parameterized tests.
 const fileSeconds: Readonly<Record<string, number>> = {
-    interopVpsAcceptance: 19.861,
-    ocrJourney: 182.662,
-    ocrSkewedColumnsDocx: 13.553,
-    project8RecoveryCloseAcceptance: 83.174,
-    squigglyMarkup: 8.659,
-    textSelectOverHighlight: 5.969,
-    unsavedWorkAnnotationRecovery: 157.846,
+    interopVpsAcceptance: 18.39,
+    ocrJourney: 208.25,
+    ocrSelectionGeometry: 8.28,
+    ocrSkewedColumnsDocx: 14.35,
+    project8RecoveryCloseAcceptance: 117.04,
+    squigglyMarkup: 11.57,
+    textSelectOverHighlight: 6.97,
+    unsavedWorkAnnotationRecovery: 93.75,
     annotationControls: 43.475,
     annotationLifecycle: 205.911,
     annotationTextInteraction: 34.245,
@@ -49,10 +51,16 @@ const fileSeconds: Readonly<Record<string, number>> = {
     scanCleanupTonalPreservation: 9.851,
     assistantDraftRevision: 4.564,
 };
-const lifecycleCaseSeconds: Readonly<Record<string, number>> = {
-    '#1686 saves a recovered note draft typed during rotation readback in the rotated page frame': 18.66,
-    'preserves imported annotation geometry when Save is pressed during rotation readback': 12.764,
-    'creates every shape, draw preset and markup with matching styles, undo, save and hard reopen': 68.212,
+const movedCaseSecondsByFile: Readonly<Record<string, Readonly<Record<string, number>>>> = {
+    ocrJourney: {
+        'preserves an accepted note through OCR cancel, crash recovery, resumed OCR and Save': 46.42,
+        'review-b6zk preserves a label accepted during background OCR': 57.52,
+    },
+    annotationLifecycle: {
+        '#1686 saves a recovered note draft typed during rotation readback in the rotated page frame': 18.66,
+        'preserves imported annotation geometry when Save is pressed during rotation readback': 12.764,
+        'creates every shape, draw preset and markup with matching styles, undo, save and hard reopen': 68.212,
+    },
 };
 
 const exec = promisify(execFile);
@@ -67,12 +75,13 @@ function twoWorkerSeconds(cases: ICollectedCase[]) {
     const casesByFile = Map.groupBy(cases, ({file}) => basename(file, '.e2e.test.ts'));
     const durations = [...casesByFile].map(([file, collected]) => {
         const duration = fileSeconds[file] ?? 0;
-        if (file !== 'annotationLifecycle') {
+        const movedCases = movedCaseSecondsByFile[file];
+        if (!movedCases) {
             return duration;
         }
-        const caseTimes = collected.map(({name}) => lifecycleCaseSeconds[name.split(' > ').at(-1)!]);
+        const caseTimes = collected.map(({name}) => movedCases[name.split(' > ').at(-1)!]);
         const movedSeconds = caseTimes.reduce<number>((sum, time) => sum + (time ?? 0), 0);
-        const measuredMovedTotal = Object.values(lifecycleCaseSeconds).reduce((sum, time) => sum + time, 0);
+        const measuredMovedTotal = Object.values(movedCases).reduce((sum, time) => sum + time, 0);
         return movedSeconds + (caseTimes.includes(undefined) ? duration - measuredMovedTotal : 0);
     });
     const workers: [number, number] = [0, 0];
@@ -85,7 +94,7 @@ function twoWorkerSeconds(cases: ICollectedCase[]) {
 
 describe('Electron E2E lane shards', () => {
     it.each([
-        {lane: 'e2e-annotations', maxGapSeconds: 26, maxShardSeconds: 183},
+        {lane: 'e2e-annotations', maxGapSeconds: 8, maxShardSeconds: 130},
         {lane: 'e2e-drawing', maxGapSeconds: 2, maxShardSeconds: 107},
         {lane: 'e2e-save', maxGapSeconds: 2, maxShardSeconds: 116},
         {lane: 'e2e-scan-cleanup', maxGapSeconds: 2, maxShardSeconds: 120},

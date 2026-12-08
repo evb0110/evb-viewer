@@ -30,6 +30,12 @@ inputs:
   runtime-data-cache:
     description: Cache the full runtime data archive for consumers that fetch it.
     default: 'true'
+  prepare-nuxt:
+    description: Run nuxi prepare when install scripts are skipped.
+    default: 'false'
+  stage-tessdata:
+    description: Stage OCR tessdata from the runtime archive cache when install scripts are skipped.
+    default: 'false'
   wasm:
     description: Restore or build the browser WASM files in public/wasm.
     default: 'false'
@@ -135,6 +141,16 @@ runs:
         if [ "$SKIP_INSTALL_SCRIPTS" = 'true' ] && [ "$ELECTRON_SKIP_BINARY_DOWNLOAD" != '1' ]; then
           node scripts/check-electron-install.mjs
         fi
+
+    - name: Prepare Nuxt types and workspace config
+      if: inputs.install-dependencies == 'true' && inputs.skip-install-scripts == 'true' && inputs.prepare-nuxt == 'true'
+      shell: bash
+      run: pnpm exec nuxi prepare
+
+    - name: Stage OCR language data
+      if: inputs.install-dependencies == 'true' && inputs.skip-install-scripts == 'true' && inputs.stage-tessdata == 'true'
+      shell: bash
+      run: pnpm run fetch:runtime-binaries --tessdata-only --if-published
 
     - name: Save the pnpm store on main
       if: inputs.install-dependencies == 'true' && github.ref == 'refs/heads/main' && steps.pnpm-store-cache.outputs.cache-hit != 'true'

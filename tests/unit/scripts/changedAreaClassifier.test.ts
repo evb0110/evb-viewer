@@ -1,11 +1,12 @@
-import {mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync} from 'node:fs';
+import {existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join, resolve} from 'node:path';
+import {dirname, join, posix, resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {removeTemporaryDirectorySync} from '@tests/helpers/removeTemporaryDirectory';
 import {spawnSync} from 'node:child_process';
 import {describe, expect, it} from 'vitest';
 import {getStaticYAMLValue, parseYAML} from 'yaml-eslint-parser';
+import {vitestProjects} from '../../../vitest.shared.config';
 
 const classifierPath = resolve(process.cwd(), 'scripts/ci/classify-changed-areas.mjs');
 const pushDiffBasePath = resolve(process.cwd(), 'scripts/ci/push-diff-base.sh');
@@ -77,8 +78,18 @@ interface IChangedAreaClassifierModule {
             verifiedTree?: boolean;
         },
     ) => IChangedAreaSelection;
+    expandBrowserIntegrationShardMatrix: (browserSpecs: readonly string[]) => number[];
     expandRustShardMatrix: (rustSelected: boolean, rustCrates?: readonly string[]) => IRustShard[];
     expandUnitAppShardMatrix: (unitAppSelected: boolean) => IUnitAppShard[];
+    matchesChangedAreaPattern: (filePath: string, pattern: string) => boolean;
+    runLocalPrelandPlan: (
+        plan: ILocalPrelandPlan,
+        options?: {
+            runCommand?: (command: string) => number;
+            stderr?: (chunk: string) => void;
+            stdout?: (chunk: string) => void;
+        },
+    ) => {completed: string[]; exitCode: number; failedCommand: string | null; ok: boolean};
     selectLocalPrelandChecks: (
         files: string[] | null,
         options?: {
@@ -162,9 +173,16 @@ function runPushDiffBase(root: string, before: string, head: string, extraEnv: R
     return result.stdout.trim();
 }
 
-const {ALL_GATED_JOBS, classifyChangedFiles, expandRustShardMatrix, expandUnitAppShardMatrix, selectLocalPrelandChecks} = (await import(
-    pathToFileURL(classifierPath).href
-)) as IChangedAreaClassifierModule;
+const {
+    ALL_GATED_JOBS,
+    classifyChangedFiles,
+    expandBrowserIntegrationShardMatrix,
+    expandRustShardMatrix,
+    expandUnitAppShardMatrix,
+    matchesChangedAreaPattern,
+    runLocalPrelandPlan,
+    selectLocalPrelandChecks,
+} = (await import(pathToFileURL(classifierPath).href)) as IChangedAreaClassifierModule;
 const {expandElectronE2ELaneMatrix, listRequiredElectronE2ELanes} = (await import(
     pathToFileURL(lanesModulePath).href
 )) as IElectronLanesModule;
@@ -182,6 +200,7 @@ const PRODUCT_JOBS = [
     'browser_integration',
     'electron_e2e',
 ];
+const DESKTOP_PRODUCT_JOBS = [...BASE_JOBS, 'strict_build', 'native_pdf_integration', 'windows_atomic_pdf_replacement', 'electron_e2e'];
 const ARTIFACT_JOBS = [...PRODUCT_JOBS.slice(0, -1), 'scan_cleanup_oracles', 'electron_e2e'];
 const NATIVE_RUNTIME_JOBS = ARTIFACT_JOBS.toSpliced(BASE_JOBS.length, 0, 'rust');
 const RUST_PR = {
@@ -235,9 +254,10 @@ describe('changed-area classifier', () => {
         expect(classifyChangedFiles([lintPlugin], options)).toMatchObject({selected: BASE_JOBS, lanes: [], browser_specs: []});
         expect(selectLocalPrelandChecks([lintPlugin]).unit_projects).toEqual(['unit-scripts', 'unit-policy']);
         expect(classifyChangedFiles([desktopManifest], options)).toMatchObject({
-            selected: [...BASE_JOBS, 'strict_build', 'native_pdf_integration', 'windows_atomic_pdf_replacement', 'electron_e2e'],
-            lanes: ALL_LANES,
+            selected: DESKTOP_PRODUCT_JOBS,
+            lanes: ['e2e-smoke'],
             browser_specs: [],
+            packaged_smoke: true,
         });
         expect(selectLocalPrelandChecks([desktopManifest]).unit_projects).toEqual(['unit-electron', 'unit-scripts', 'integration-wasm']);
         expect(classifyChangedFiles([lintPlugin, desktopManifest, 'unknown/new-file.txt'], options).selected).toEqual(ALL_JOBS);
@@ -414,7 +434,7 @@ describe('changed-area classifier', () => {
     it.each([
         {file: 'tests/integration/stagedWasmFixture.ts', jobs: ALL_JOBS},
         {file: 'tests/e2e/electron/nightly/large-pdf/largePdfAnnotationSaveShared.ts', jobs: ALL_JOBS},
-        {file: 'electron/utils/printHandoff.ts', jobs: PRODUCT_JOBS},
+        {file: 'electron/native-tools/qpdfWasmWorkerClient.ts', jobs: PRODUCT_JOBS},
         {file: 'scripts/build-macos-pdf-print-dialog.sh', jobs: ALL_JOBS},
         {file: 'scripts/native-build-id.mjs', jobs: ALL_JOBS},
         {file: '.tmp/wasm-build-ids.json', jobs: ALL_JOBS},
@@ -535,7 +555,12 @@ describe('changed-area classifier', () => {
     it('requests packaged smoke only for full PR gates with packaging changes or an unavailable diff', () => {
         const packaging = 'scripts/package-pdfjs.cjs';
         const pullRequest = {event: 'pull_request'};
-        expect(classifyChangedFiles(['electron/utils/printHandoff.ts'], pullRequest).packaged_smoke).toBe(false);
+        expect(classifyChangedFiles(['electron/utils/printHandoff.ts'], pullRequest)).toMatchObject({
+            selected: DESKTOP_PRODUCT_JOBS,
+            lanes: ALL_LANES,
+            browser_specs: [],
+            packaged_smoke: false,
+        });
         expect(classifyChangedFiles(['unknown-folder/new-file.txt', packaging], pullRequest).packaged_smoke).toBe(true);
         expect(classifyChangedFiles(null, pullRequest).packaged_smoke).toBe(true);
         expect(classifyChangedFiles([packaging], {...pullRequest, fastGateOnly: true}).packaged_smoke).toBe(false);
@@ -614,6 +639,82 @@ describe('changed-area classifier', () => {
         }
     });
 
+    it('keeps every electron module transitively imported by browser, app, or landing covered by browser_integration', () => {
+        const roots = runGit(process.cwd(), ['ls-files', 'app', 'landing', 'tests/integration/browser'])
+            .split('\n')
+            .filter((file) => /\.(?:[cm]?[jt]sx?|vue)$/u.test(file));
+        const importPattern = /(?:from|import|require)\s*\(?\s*['"]([^'"]+)['"]/gu;
+        const aliases: readonly (readonly [string, string])[] = [
+            ['@electron/', 'electron/'],
+            ['@tests/', 'tests/'],
+            ['@scripts/', 'scripts/'],
+            ['@contracts/', 'packages/contracts/'],
+            ['@pdf-core/', 'packages/pdf-core/'],
+            ['@djvu-core/', 'packages/djvu-core/'],
+            ['@ocr-core/', 'packages/ocr-core/'],
+            ['@node-runtime/', 'packages/node-runtime/'],
+            ['@wasm-runtime/', 'packages/wasm-runtime/'],
+            ['@i18n-core/', 'packages/i18n-core/'],
+            ['@i18n-app/', 'packages/i18n-app/'],
+            ['@scan-cleanup/', 'packages/scan-cleanup/'],
+            ['@document-store/', 'packages/document-store/'],
+            ['@release-selection/', 'packages/release-selection/'],
+            ['~/', 'app/'],
+            ['@/', 'app/'],
+        ];
+        const resolveLocal = (importer: string, specifier: string): string | null => {
+            let candidate: string | null = null;
+            for (const [prefix, target] of aliases) {
+                if (specifier.startsWith(prefix)) {
+                    candidate = target + specifier.slice(prefix.length);
+                    break;
+                }
+            }
+            if (!candidate && specifier.startsWith('.')) {
+                candidate = posix.normalize(posix.join(dirname(importer).split('\\').join('/'), specifier));
+            }
+            if (!candidate || candidate.startsWith('..')) {
+                return null;
+            }
+            for (const ext of ['', '.ts', '.mts', '.cts', '.js', '.mjs', '.cjs', '.vue', '/index.ts', '/index.js']) {
+                const full = candidate + ext;
+                if (existsSync(resolve(process.cwd(), full))) {
+                    return full;
+                }
+            }
+            return null;
+        };
+        const visited = new Set<string>(roots);
+        const queue = [...roots];
+        const reachedElectron = new Set<string>();
+        while (queue.length > 0) {
+            const current = queue.shift()!;
+            if (!/\.(?:[cm]?[jt]sx?|vue)$/u.test(current)) {
+                continue;
+            }
+            const source = readFileSync(resolve(process.cwd(), current), 'utf8');
+            for (const match of source.matchAll(importPattern)) {
+                const resolved = resolveLocal(current, match[1]!);
+                if (!resolved) {
+                    continue;
+                }
+                if (resolved.startsWith('electron/')) {
+                    reachedElectron.add(resolved);
+                }
+                if (!visited.has(resolved)) {
+                    visited.add(resolved);
+                    queue.push(resolved);
+                }
+            }
+        }
+        expect(reachedElectron.size).toBeGreaterThan(0);
+        for (const electronFile of reachedElectron) {
+            const selection = classifyChangedFiles([electronFile], {event: 'pull_request'});
+            expect(selection.selected, `${electronFile} is transitively imported by browser/app/landing`).toContain('browser_integration');
+            expect(selection.browser_specs, electronFile).toEqual(ALL_BROWSER_SPECS);
+        }
+    });
+
     it('requires every gated job and all lanes for unmatched files or null diffs', () => {
         for (const file of [
             '.github/workflows/ci.yml',
@@ -673,7 +774,7 @@ describe('changed-area classifier', () => {
                     'timeout-minutes'?: number;
                     env?: Record<string, unknown>;
                     outputs?: Record<string, string>;
-                    strategy?: {'fail-fast'?: boolean; matrix: {include?: string; shard?: number[]}};
+                    strategy?: {'fail-fast'?: boolean; matrix: {include?: string; shard?: number[] | string}};
                     steps: {name: string; run?: string; if?: string; env?: Record<string, unknown>; with?: Record<string, unknown>}[];
                 }
             >;
@@ -693,6 +794,7 @@ describe('changed-area classifier', () => {
                         verified_tree: JSON.stringify(selection.verifiedTree),
                         lanes: JSON.stringify(expandElectronE2ELaneMatrix(selection.lanes)),
                         browser_specs: JSON.stringify(selection.browser_specs),
+                        browser_shards: JSON.stringify(expandBrowserIntegrationShardMatrix(selection.browser_specs)),
                         rust_crates: JSON.stringify(selection.rust_crates),
                         rust_shards: JSON.stringify(expandRustShardMatrix(selection.selected.includes('rust'), selection.rust_crates)),
                         rust_catastrophe: JSON.stringify(selection.rust_catastrophe),
@@ -745,7 +847,7 @@ describe('changed-area classifier', () => {
                 writeFileSync(
                     join(root, 'scripts/test-electron-e2e-headless.sh'),
                     [
-                        'printf "%s|%s|%s\\n" "${EVB_E2E_MAX_WORKERS:-}" "${EVB_E2E_PER_WORKER_XVFB:-}" "$*" >> "$CALLS"',
+                        'printf "%s|%s|%s|%s\\n" "${EVB_E2E_MAX_WORKERS:-}" "${EVB_E2E_PER_WORKER_XVFB:-}" "${EVB_PROGRESS_LABEL:-}" "$*" >> "$CALLS"',
                         'last_arg="${@: -1}"',
                         'printf \'{"numPassedTests": 1}\' > "${last_arg#--outputFile.json=}"',
                         'if [ "${FAIL_BURN_IN:-0}" = 1 ]; then exit 1; fi',
@@ -767,7 +869,7 @@ describe('changed-area classifier', () => {
                 const result = runBurnIn(false);
                 expect(result.status, result.stderr).toBe(0);
                 const expectedFor = (attempt: number) =>
-                    `1|1|--no-build ${lane} ${files.join(' ')} --reporter verbose --reporter json --outputFile.json=${root}/electron-burn-in-${attempt}.json`;
+                    `1|1|burn-in ${attempt}|--no-build ${lane} ${files.join(' ')} --reporter verbose --reporter json --outputFile.json=${root}/electron-burn-in-${attempt}.json`;
                 expect(readFileSync(calls, 'utf8').trim().split('\n').sort()).toEqual([2, 3, 4, 5].map(expectedFor).sort());
                 unlinkSync(calls);
                 expect(runBurnIn(true).status).toBe(1);
@@ -896,12 +998,25 @@ describe('changed-area classifier', () => {
             expect(jobs.rust!.steps.some(({run}) => /scan-cleanup-(?:oracles|harness)/u.test(run ?? ''))).toBe(false);
         });
 
-        it('wires the browser selection to four shards and the landing burn-in to Landing', () => {
+        it('wires pruned browser shards, direct exec signal delivery, stroke-weight eval upload, and landing burn-in', () => {
             const browser = jobs.browser_integration!;
-            expect(browser.strategy?.matrix.shard).toEqual([1, 2, 3, 4]);
-            expect(browser.steps.find(({name}) => name === 'Browser integration tests')?.env).toMatchObject({
+            expect(jobs.changed_areas?.outputs?.browser_shards).toBe('${{ steps.classify.outputs.browser_shards }}');
+            expect(browser.strategy?.matrix.shard).toBe('${{ fromJSON(needs.changed_areas.outputs.browser_shards) }}');
+            const browserStep = browser.steps.find(({name}) => name === 'Browser integration tests')!;
+            expect(browserStep.env).toMatchObject({
                 EVB_BROWSER_INTEGRATION_SPECS: '${{ needs.changed_areas.outputs.browser_specs }}',
                 EVB_BROWSER_INTEGRATION_SHARD: '${{ matrix.shard }}',
+            });
+            expect(browserStep.run).toContain('exec node scripts/run-browser-integration.mjs');
+            const electronStep = jobs.electron_e2e!.steps.find(({name}) => name === 'Electron E2E ${{ matrix.lane }}')!;
+            expect(electronStep.run).toContain('exec bash scripts/test-electron-e2e-headless.sh');
+            const strokeUpload = jobs.scan_cleanup_oracles!.steps.find(({name}) => name === 'Upload stroke-weight eval report')!;
+            expect(strokeUpload.if).toBeUndefined();
+            expect(strokeUpload.with).toMatchObject({
+                name: 'stroke-weight-eval',
+                path: '${{ runner.temp }}/scan-cleanup-oracles/stroke-weight/report.json',
+                'retention-days': 30,
+                'if-no-files-found': 'ignore',
             });
             expect(jobs.changed_areas?.outputs?.burn_in_landing).toBe('${{ steps.classify.outputs.burn_in_landing }}');
             expect(jobs.landing?.steps.find(({name}) => name === 'Landing browser entry admission burn-in')).toMatchObject({
@@ -1004,6 +1119,9 @@ describe('changed-area classifier', () => {
             {key: 'browser_specs', value: undefined},
             {key: 'browser_specs', value: '[]'},
             {key: 'browser_specs', value: '["tests/integration/browser/missing.test.ts"]'},
+            {key: 'browser_shards', value: undefined},
+            {key: 'browser_shards', value: '[]'},
+            {key: 'browser_shards', value: '[1,2,3,4]'},
             {key: 'unit_app_shards', value: undefined},
             {key: 'unit_app_shards', value: '[]'},
             {key: 'unit_app_shards', value: '[{"shard":1,"projects":["unit-core","unit-app","unit-policy"]}]'},
@@ -1015,7 +1133,7 @@ describe('changed-area classifier', () => {
             },
         ])('rejects invalid workflow output $key=$value', ({key, value}) => {
             for (const fastGateOnly of [false, true]) {
-                if (fastGateOnly && (key === 'lanes' || key === 'browser_specs')) {
+                if (fastGateOnly && (key === 'lanes' || key === 'browser_specs' || key === 'browser_shards')) {
                     continue;
                 }
                 const needs = makeNeeds([OPTIMIZE_PREVIEW], 'pull_request', false, fastGateOnly);
@@ -1091,6 +1209,7 @@ describe('changed-area classifier', () => {
                 'verified_tree=false',
                 'lanes=[{"lane":"e2e-smoke","shard":0}]',
                 `browser_specs=${JSON.stringify(ALL_BROWSER_SPECS)}`,
+                'browser_shards=[1,2,3,4]',
                 `changed_electron_tests=${JSON.stringify({'e2e-smoke': [ELECTRON_TEST]})}`,
                 `changed_browser_tests=${JSON.stringify([BROWSER_TEST])}`,
                 'burn_in_landing=false',
@@ -1197,15 +1316,105 @@ describe('changed-area classifier', () => {
             'app/modules/workspace-shell/menu/registerTabsMenuBindings.ts',
             'app/components/settings/SettingsContent.vue',
             'app/platform/browser/nativeWasmTool.ts',
-            'electron/features/documents/main/pdfOptimization.ts',
-            'electron/features/djvu/main/djvuConversion.ts',
-        ])('keeps shared app, workspace, platform and main process changes broad for %s', (file) => {
+        ])('keeps shared app, workspace, and browser platform changes broad for %s', (file) => {
             expect(selectLocalPrelandChecks([file])).toMatchObject({
                 browser_specs: ALL_BROWSER_SPECS,
                 electron_lanes: ALL_LANES,
                 needs_desktop_build: true,
                 recommend_linux_host: true,
             });
+        });
+
+        it.each(['electron/features/documents/main/pdfOptimization.ts', 'electron/features/djvu/main/djvuConversion.ts'])(
+            'scopes desktop-only electron changes out of browser_integration for %s',
+            (file) => {
+                expect(selectLocalPrelandChecks([file])).toMatchObject({
+                    browser_specs: [],
+                    electron_lanes: ALL_LANES,
+                    needs_desktop_build: true,
+                    recommend_linux_host: true,
+                });
+            },
+        );
+
+        it('maps every tracked tests/unit test file to its owning Vitest project or command from vitest.shared.config.ts', () => {
+            const unitProjectConfigs = vitestProjects
+                .filter(
+                    (project) =>
+                        typeof project.test?.name === 'string' &&
+                        (project.test.name.startsWith('unit-') || project.test.name === 'electron-bundle-static-integrity'),
+                )
+                .map((project) => ({
+                    name: project.test!.name as string,
+                    include: (project.test!.include ?? []) as string[],
+                    exclude: ('exclude' in project.test! ? (project.test!.exclude ?? []) : []) as string[],
+                }));
+            const trackedUnitTests = runGit(process.cwd(), ['ls-files', 'tests/unit'])
+                .split('\n')
+                .filter((file) => file.endsWith('.test.ts'));
+            expect(trackedUnitTests.length).toBeGreaterThan(0);
+            for (const testFile of trackedUnitTests) {
+                const owners = unitProjectConfigs
+                    .filter(
+                        ({include, exclude}) =>
+                            include.some((pattern) => matchesChangedAreaPattern(testFile, pattern)) &&
+                            !exclude.some((pattern) => matchesChangedAreaPattern(testFile, pattern)),
+                    )
+                    .map(({name}) => name);
+                expect(owners.length, `${testFile} should match a Vitest project`).toBeGreaterThan(0);
+                const plan = selectLocalPrelandChecks([testFile]);
+                for (const owner of owners) {
+                    if (owner === 'electron-bundle-static-integrity') {
+                        expect(plan.commands, `${testFile} must run ${owner}`).toContain('pnpm run test:electron-bundle-static-integrity');
+                    } else {
+                        expect(plan.unit_projects, `${testFile} is owned by ${owner} in vitest.shared.config.ts`).toContain(owner);
+                    }
+                }
+            }
+        });
+
+        it('runs local preland commands sequentially and stops on the first failure', () => {
+            const executed: string[] = [];
+            const out: string[] = [];
+            const err: string[] = [];
+            const plan = selectLocalPrelandChecks(['oxlint-plugin-invariants.mjs']);
+            expect(plan.commands.length).toBeGreaterThanOrEqual(2);
+
+            const pass = runLocalPrelandPlan(plan, {
+                runCommand: (command) => {
+                    executed.push(command);
+                    return 0;
+                },
+                stdout: (chunk) => out.push(chunk),
+                stderr: (chunk) => err.push(chunk),
+            });
+            expect(pass).toEqual({ok: true, exitCode: 0, completed: plan.commands, failedCommand: null});
+            expect(executed).toEqual(plan.commands);
+            expect(err).toEqual([]);
+
+            executed.length = 0;
+            const fail = runLocalPrelandPlan(plan, {
+                runCommand: (command) => {
+                    executed.push(command);
+                    return executed.length === 1 ? 2 : 0;
+                },
+                stdout: (chunk) => out.push(chunk),
+                stderr: (chunk) => err.push(chunk),
+            });
+            expect(fail).toEqual({ok: false, exitCode: 2, completed: [], failedCommand: plan.commands[0]});
+            expect(executed).toEqual([plan.commands[0]]);
+            expect(err.join('')).toContain(plan.commands[0]!);
+
+            const empty = runLocalPrelandPlan(
+                {...plan, commands: []},
+                {
+                    runCommand: () => {
+                        throw new Error('should not run');
+                    },
+                    stdout: (chunk) => out.push(chunk),
+                },
+            );
+            expect(empty).toEqual({ok: true, exitCode: 0, completed: [], failedCommand: null});
         });
 
         it('runs all browser specs for the shared browser runner', () => {

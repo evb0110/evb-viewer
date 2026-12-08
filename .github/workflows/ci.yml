@@ -102,6 +102,7 @@ jobs:
       verified_tree: ${{ steps.classify.outputs.verified_tree }}
       lanes: ${{ steps.classify.outputs.lanes }}
       browser_specs: ${{ steps.classify.outputs.browser_specs }}
+      browser_shards: ${{ steps.classify.outputs.browser_shards }}
       changed_electron_tests: ${{ steps.classify.outputs.changed_electron_tests }}
       changed_browser_tests: ${{ steps.classify.outputs.changed_browser_tests }}
       burn_in_landing: ${{ steps.classify.outputs.burn_in_landing }}
@@ -211,6 +212,24 @@ jobs:
         uses: ./.github/actions/setup-ci-env
         with:
           node-version: ${{ env.NODE_VERSION }}
+          skip-install-scripts: 'true'
+          prepare-nuxt: 'true'
+          stage-tessdata: 'true'
+
+      - name: Cache Prettier
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .devkit/cache/prettier
+          key: prettier-cache-v1-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', '.prettierrc.json', '.prettierignore') }}
+          restore-keys: prettier-cache-v1-${{ runner.os }}-
+
+      - name: Cache Stylelint
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .devkit/cache/stylelint
+          key: stylelint-cache-v1-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'stylelint.config.mjs', 'app/assets/css/main.css') }}
 
       # Every step below reports on its own: a failing check must not hide the
       # ones after it, while a broken setup still skips them all.
@@ -271,6 +290,7 @@ jobs:
         uses: ./.github/actions/setup-ci-env
         with:
           node-version: ${{ env.NODE_VERSION }}
+          skip-install-scripts: 'true'
           runtime-data-cache: 'false'
 
       - name: Restore typecheck cache
@@ -304,6 +324,8 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           ubuntu-package-group: pdf
+          skip-install-scripts: 'true'
+          prepare-nuxt: 'true'
           runtime-data-cache: 'false'
 
       - name: Download browser WASM builds
@@ -353,6 +375,9 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           ubuntu-package-group: pdf-imagemagick
+          skip-install-scripts: 'true'
+          prepare-nuxt: 'true'
+          stage-tessdata: 'true'
 
       - name: Download browser WASM builds
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
@@ -473,34 +498,19 @@ jobs:
 
       # Pinned release binary, not a Docker image: the image pulled a base
       # layer from Docker Hub, whose auth endpoint outage failed unrelated PRs.
-      - name: Restore cargo-deny archive
+      - name: Setup cargo-deny
+        id: cargo_deny_setup
         if: ${{ matrix.workspace_checks }}
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/cargo-deny-0.20.2-x86_64-unknown-linux-musl.tar.gz
-          key: cargo-deny-0.20.2-x86_64-unknown-linux-musl
-
-      - name: Install cargo-deny
-        if: ${{ matrix.workspace_checks }}
-        env:
-          CARGO_DENY_ARCHIVE: ${{ runner.temp }}/cargo-deny-0.20.2-x86_64-unknown-linux-musl.tar.gz
-        run: |
-          set -euo pipefail
-          if [ ! -f "$CARGO_DENY_ARCHIVE" ]; then
-            curl --fail --silent --show-error --location --output "$CARGO_DENY_ARCHIVE" \
-              https://github.com/EmbarkStudios/cargo-deny/releases/download/0.20.2/cargo-deny-0.20.2-x86_64-unknown-linux-musl.tar.gz
-          fi
-          echo "9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f  $CARGO_DENY_ARCHIVE" | sha256sum --check --strict
-          mkdir -p "$RUNNER_TEMP/cargo-deny-bin"
-          tar -xzf "$CARGO_DENY_ARCHIVE" -C "$RUNNER_TEMP/cargo-deny-bin" --strip-components=1 --wildcards '*/cargo-deny'
+        uses: ./.github/actions/setup-cargo-deny
 
       # Advisory publication time is checked daily in dependency-audit.yml;
       # push/PR CI enforces bans, licenses, and sources only.
       - name: Rust dependency policy
         if: ${{ matrix.workspace_checks }}
         env:
+          CARGO_DENY_BIN: ${{ steps.cargo_deny_setup.outputs.bin }}
           CARGO_TERM_COLOR: always
-        run: '"$RUNNER_TEMP/cargo-deny-bin/cargo-deny" --log-level warn --manifest-path native/Cargo.toml --all-features check bans licenses sources'
+        run: '"$CARGO_DENY_BIN" --log-level warn --manifest-path native/Cargo.toml --all-features check bans licenses sources'
 
       - name: Restore cargo-nextest archive
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -595,6 +605,9 @@ jobs:
         uses: ./.github/actions/setup-ci-env
         with:
           node-version: ${{ env.NODE_VERSION }}
+          skip-install-scripts: 'true'
+          prepare-nuxt: 'true'
+          stage-tessdata: 'true'
 
       - name: Download browser WASM builds
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
@@ -768,7 +781,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: ${{ fromJSON(needs.changed_areas.outputs.browser_shards) }}
 
     steps:
       - name: Checkout
@@ -782,6 +795,9 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           ubuntu-package-group: chromium-djvu-print
           chromium: 'true'
+          skip-install-scripts: 'true'
+          prepare-nuxt: 'true'
+          stage-tessdata: 'true'
 
       - name: Download browser WASM builds
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
@@ -805,9 +821,10 @@ jobs:
           EVB_BROWSER_INTEGRATION_SHARD: ${{ matrix.shard }}
         # Vitest reports the other store-port engines as not selected. Their
         # acceptance cases run with their installed engines in CI Nightly.
-        run: >-
-          pnpm run test:integration:browser --maxWorkers=1
-          --testNamePattern '^(?!.*browser store port on the origin private file system.*(?:firefox|webkit)).*$'
+        run: |
+          node scripts/ensure-wasm-artifacts.mjs --browser-only
+          exec node scripts/run-browser-integration.mjs --maxWorkers=1 \
+            --testNamePattern '^(?!.*browser store port on the origin private file system.*(?:firefox|webkit)).*$'
 
       - name: Admission burn-in (one extra pass per shard)
         if: >-
@@ -820,7 +837,9 @@ jobs:
         run: |
           mapfile -d '' -t files < <(node -e 'for (const file of JSON.parse(process.env.CHANGED_TESTS_JSON)) process.stdout.write(file + "\0");')
           ((${#files[@]} > 0)) || exit 1
-          pnpm run test:integration:browser --maxWorkers=1 "${files[@]}" --testNamePattern '^(?!.*browser store port on the origin private file system.*(?:firefox|webkit)).*$'
+          node scripts/ensure-wasm-artifacts.mjs --browser-only
+          exec node scripts/run-browser-integration.mjs --maxWorkers=1 "${files[@]}" \
+            --testNamePattern '^(?!.*browser store port on the origin private file system.*(?:firefox|webkit)).*$'
 
   scan_cleanup_oracles:
     name: Scan Cleanup Export Oracles
@@ -854,6 +873,14 @@ jobs:
       - name: Preview, export, and word-loss gates
         run: scripts/ci/scan-cleanup-oracles.sh export "$RUNNER_TEMP/scan-cleanup-oracles"
 
+      - name: Upload stroke-weight eval report
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: stroke-weight-eval
+          path: ${{ runner.temp }}/scan-cleanup-oracles/stroke-weight/report.json
+          retention-days: 30
+          if-no-files-found: ignore
+
       - name: WASM-backed detection, large output, and diagnostics checks
         env:
           EVB_REQUIRE_SCAN_CLEANUP_WASM_TESTS: '1'
@@ -883,6 +910,9 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           ubuntu-package-group: chromium
           chromium: 'true'
+          skip-install-scripts: 'true'
+          prepare-nuxt: 'true'
+          runtime-data-cache: 'false'
 
       - name: Landing typecheck
         run: pnpm --dir landing run typecheck
@@ -964,9 +994,9 @@ jobs:
       - name: Electron E2E ${{ matrix.lane }}
         run: |
           if [ "$LANE_SHARD" = '0' ]; then
-            bash scripts/test-electron-e2e-headless.sh --no-build "$LANE" --reporter verbose
+            exec bash scripts/test-electron-e2e-headless.sh --no-build "$LANE" --reporter verbose
           else
-            bash scripts/test-electron-e2e-headless.sh --no-build "$LANE" --lane-shard "$LANE_SHARD" --reporter verbose
+            exec bash scripts/test-electron-e2e-headless.sh --no-build "$LANE" --lane-shard "$LANE_SHARD" --reporter verbose
           fi
 
       - name: Admission burn-in (4x extra passes for changed Electron tests)
@@ -996,25 +1026,21 @@ jobs:
             local attempts=("$@")
             for attempt in "${attempts[@]}"; do
               local report="$RUNNER_TEMP/electron-burn-in-$attempt.json"
-              local log="$RUNNER_TEMP/electron-burn-in-$attempt.log"
-              rm -f "$report" "$log"
+              rm -f "$report"
               (
                 set -euo pipefail
                 echo "Admission burn-in pass $attempt of 5"
-                EVB_E2E_MAX_WORKERS=1 EVB_E2E_PER_WORKER_XVFB=1 \
+                EVB_E2E_MAX_WORKERS=1 EVB_E2E_PER_WORKER_XVFB=1 EVB_PROGRESS_LABEL="burn-in $attempt" \
                   bash scripts/test-electron-e2e-headless.sh --no-build "$LANE" "${files[@]}" --reporter verbose --reporter json --outputFile.json="$report"
                 node -e 'if (!(JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).numPassedTests > 0)) throw new Error("No Electron burn-in tests ran");' "$report"
-              ) >"$log" 2>&1 &
+              ) &
               pids+=("$!")
             done
             local failed=0
             for index in "${!attempts[@]}"; do
-              local attempt="${attempts[$index]}"
-              local log="$RUNNER_TEMP/electron-burn-in-$attempt.log"
               if ! wait "${pids[$index]}"; then
                 failed=1
               fi
-              cat "$log"
             done
             return "$failed"
           }

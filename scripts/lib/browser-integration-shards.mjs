@@ -89,3 +89,19 @@ export function selectBrowserShardSpecs(specsJson, shardNumber) {
     }
     return target.files.filter((file) => requested.includes(file));
 }
+
+/** @param {readonly string[]} browserSpecs @returns {number[]} */
+export function expandBrowserIntegrationShardMatrix(browserSpecs) {
+    if (browserSpecs.length === 0) {
+        return [];
+    }
+    const specsJson = JSON.stringify(browserSpecs);
+    /** @type {number[]} */
+    const shards = [];
+    for (let shard = 1; shard <= shardCount; shard += 1) {
+        if (selectBrowserShardSpecs(specsJson, String(shard)).length > 0) {
+            shards.push(shard);
+        }
+    }
+    return shards;
+}
