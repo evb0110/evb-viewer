@@ -677,7 +677,7 @@ describe('changed-area classifier', () => {
             };
         }
 
-        it('wires drawing and annotation shards into the existing Electron gate', () => {
+        it('wires drawing, annotation, save, and scan-cleanup shards into the existing Electron gate', () => {
             const electron = jobs.electron_e2e!;
             expect(jobs.changed_areas?.outputs?.lanes).toBe('${{ steps.classify.outputs.lanes }}');
             expect(electron.strategy).toEqual({
@@ -691,18 +691,21 @@ describe('changed-area classifier', () => {
             expect(electron.steps.find(({name}) => name === 'Upload Electron E2E artifacts')?.with?.['artifact-name']).toContain(
                 "format('-shard-{0}', matrix.shard)",
             );
-            const laneMatrix = JSON.parse(makeNeeds(['app/app.vue']).changed_areas.outputs.lanes!);
+            const shardedLanes = ['e2e-annotations', 'e2e-drawing', 'e2e-save', 'e2e-scan-cleanup'];
+            const laneMatrix = JSON.parse(makeNeeds(['app/app.vue']).changed_areas.outputs.lanes!) as {lane: string; shard: number}[];
             expect(laneMatrix).toEqual(
-                ALL_LANES.flatMap((lane) =>
-                    (['e2e-annotations', 'e2e-drawing'].includes(lane) ? [1, 2] : [0]).map((shard) => ({lane, shard})),
-                ),
+                ALL_LANES.flatMap((lane) => (shardedLanes.includes(lane) ? [1, 2] : [0]).map((shard) => ({lane, shard}))),
             );
-            expect(laneMatrix).toHaveLength(9);
+            expect(laneMatrix).toHaveLength(11);
+            const artifactNames = laneMatrix.map(({lane, shard}) => `electron-${lane}${shard ? `-shard-${shard}` : ''}-1`);
+            expect(new Set(artifactNames).size).toBe(laneMatrix.length);
         });
 
         it.each([
             {lane: 'e2e-annotations', changed: ['ocrJourney', 'unsavedWorkAnnotationRecovery']},
             {lane: 'e2e-drawing', changed: ['annotationLifecycle', 'sharedPdfSplit']},
+            {lane: 'e2e-save', changed: ['compactPageLabelsStructuralOperations', 'savePipeline']},
+            {lane: 'e2e-scan-cleanup', changed: ['scanCleanupBornDigitalSpreads', 'scanCleanupInkPlacement']},
         ])('burns in every changed $lane file once per pass on shard 1', ({lane, changed}) => {
             const files = changed.map((test) => `tests/e2e/electron/${lane.slice('e2e-'.length)}/${test}.e2e.test.ts`);
             const selection = classifyChangedFiles(files, {event: 'pull_request'});
@@ -942,7 +945,11 @@ describe('changed-area classifier', () => {
             {key: 'lanes', value: '["e2e-save","e2e-save"]'},
             {key: 'lanes', value: '[{"lane":"e2e-drawing","shard":1}]'},
             {key: 'lanes', value: '[{"lane":"e2e-drawing","shard":1},{"lane":"e2e-drawing","shard":1}]'},
+            {key: 'lanes', value: '[{"lane":"e2e-save","shard":0}]'},
+            {key: 'lanes', value: '[{"lane":"e2e-save","shard":1}]'},
             {key: 'lanes', value: '[{"lane":"e2e-save","shard":2}]'},
+            {key: 'lanes', value: '[{"lane":"e2e-scan-cleanup","shard":1}]'},
+            {key: 'lanes', value: '[{"lane":"e2e-smoke","shard":2}]'},
             {key: 'browser_specs', value: undefined},
             {key: 'browser_specs', value: '[]'},
             {key: 'browser_specs', value: '["tests/integration/browser/missing.test.ts"]'},
