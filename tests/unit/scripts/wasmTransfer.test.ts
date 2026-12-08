@@ -11,6 +11,15 @@ import type {IExpectedTransfer} from '../../../scripts/wasm-transfer.mjs';
 import {assertTransferredWasm, RELEASE_SHARED_ARCHIVE, restoreWasmTransfer, TRANSFER_REPOSITORY} from '../../../scripts/wasm-transfer.mjs';
 
 const {assertStoreReleaseAsset} = await import(pathToFileURL(path.resolve('scripts/release/restore-store-inputs.mjs')).href);
+const {buildExpectedRestoreTransfer} = (await import(pathToFileURL(path.resolve('scripts/run-wasm-transfer.mjs')).href)) as {
+    buildExpectedRestoreTransfer: (options: {
+        kind: 'browser' | 'release';
+        commit: string;
+        tree: string;
+        tag: string | null;
+        env?: Record<string, string | undefined>;
+    }) => IExpectedTransfer;
+};
 const {BROWSER_WASM_PUBLIC_PATHS, REQUIRED_WEB_WASM_ASSETS, WASM_ARTIFACTS} = (await import(
     pathToFileURL(path.resolve('scripts/wasm-artifacts.mjs')).href
 )) as {
@@ -192,6 +201,94 @@ describe('WASM transfer verification', () => {
                 verify: (subject: string) => attest(subject),
             }),
         ).rejects.toThrow(/Invalid or duplicate transfer member/u);
+    });
+
+    it('restores a cross-run same-tree browser transfer and rejects tree or producer run mismatches', async () => {
+        const headCommit = 'd'.repeat(40);
+        const file = archive('cross-run-same-tree', manifest('browser', browserPaths));
+        const crossRunExpected = buildExpectedRestoreTransfer({
+            kind: 'browser',
+            commit: headCommit,
+            tree,
+            tag: null,
+            env: {
+                GITHUB_RUN_ID: '999',
+                GITHUB_RUN_ATTEMPT: '1',
+                EVB_WASM_PRODUCER_RUN_ID: '123',
+                EVB_WASM_PRODUCER_ATTEMPT: '2',
+                EVB_WASM_PRODUCER_COMMIT: commit,
+            },
+        });
+        expect(crossRunExpected).toEqual({
+            kind: 'browser',
+            commits: [headCommit, commit],
+            tree,
+            tag: null,
+            runId: '123',
+            attempt: '2',
+        });
+
+        const root = destination('cross-run-ok');
+        await restoreWasmTransfer({
+            archive: file,
+            destination: root,
+            expected: crossRunExpected,
+            desktop: true,
+            verify: (subject: string) => attest(subject),
+        });
+        expect(() => assertTransferredWasm(root)).not.toThrow();
+
+        await expect(
+            restoreWasmTransfer({
+                archive: file,
+                destination: destination('cross-run-bad-tree'),
+                expected: {...crossRunExpected, tree: 'e'.repeat(40)},
+                desktop: true,
+                verify: (subject: string) => attest(subject),
+            }),
+        ).rejects.toThrow(/expected checkout/u);
+
+        await expect(
+            restoreWasmTransfer({
+                archive: file,
+                destination: destination('cross-run-bad-run'),
+                expected: {...crossRunExpected, runId: '456'},
+                desktop: true,
+                verify: (subject: string) => attest(subject),
+            }),
+        ).rejects.toThrow(/producer run/u);
+
+        expect(
+            buildExpectedRestoreTransfer({
+                kind: 'browser',
+                commit: headCommit,
+                tree,
+                tag: null,
+                env: {
+                    GITHUB_RUN_ID: '999',
+                    GITHUB_RUN_ATTEMPT: '3',
+                    EVB_WASM_PRODUCER_RUN_ID: '123',
+                    EVB_WASM_PRODUCER_ATTEMPT: '',
+                },
+            }),
+        ).toEqual({
+            kind: 'browser',
+            commits: [headCommit],
+            tree,
+            tag: null,
+            runId: '123',
+            attempt: '',
+        });
+
+        expect(() =>
+            buildExpectedRestoreTransfer({
+                kind: 'browser',
+                commit: headCommit,
+                tree,
+                tag: null,
+                env: {EVB_WASM_PRODUCER_COMMIT: 'not-a-sha'},
+            }),
+        ).toThrow(/Invalid EVB_WASM_PRODUCER_COMMIT/u);
     });
 });
 

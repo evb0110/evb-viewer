@@ -111,6 +111,10 @@ jobs:
       rust_shards: ${{ steps.classify.outputs.rust_shards }}
       rust_catastrophe: ${{ steps.classify.outputs.rust_catastrophe }}
       unit_app_shards: ${{ steps.classify.outputs.unit_app_shards }}
+      reused_baseline_run_id: ${{ steps.classify.outputs.reused_baseline_run_id }}
+      reused_baseline_attempt: ${{ steps.classify.outputs.reused_baseline_attempt }}
+      reused_baseline_wasm_attempt: ${{ steps.classify.outputs.reused_baseline_wasm_attempt }}
+      reused_baseline_commit: ${{ steps.classify.outputs.reused_baseline_commit }}
 
     steps:
       - name: Checkout
@@ -130,15 +134,37 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           PR_FAST_GATE_ONLY: ${{ github.event_name == 'pull_request' && (github.event.pull_request.draft || !contains(github.event.pull_request.labels.*.name, 'land')) && 'true' || 'false' }}
+          PR_BASE_REF: ${{ github.base_ref }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_HEAD_REPO_ID: ${{ github.event.pull_request.head.repo.id }}
+          REPO_ID: ${{ github.event.repository.id }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
           PUSH_HEAD_SHA: ${{ github.sha }}
           GH_TOKEN: ${{ github.token }}
         run: |
+          reuse_args=()
           if [ "$EVENT_NAME" = "pull_request" ]; then
             base_sha="$PR_BASE_SHA"
             head_sha="$PR_HEAD_SHA"
+            if [ "$PR_FAST_GATE_ONLY" = "false" ]; then
+              reuse_json="$(node scripts/ci/exact-head-receipt.mjs --find-reusable-baseline \
+                --repo "$GITHUB_REPOSITORY" \
+                --workflow ci.yml \
+                --base-ref "$PR_BASE_REF" \
+                --pr-head-sha "$PR_HEAD_SHA" \
+                --node-version "$NODE_VERSION" \
+                --head-repo-id "$PR_HEAD_REPO_ID" \
+                --repo-id "$REPO_ID" 2>/dev/null || echo '{"reusable":false}')"
+              if [ "$(jq -r '.reusable // false' <<< "$reuse_json")" = "true" ]; then
+                reuse_args+=(
+                  "--reused-baseline-run-id=$(jq -r '.runId' <<< "$reuse_json")"
+                  "--reused-baseline-attempt=$(jq -r '.attempt' <<< "$reuse_json")"
+                  "--reused-baseline-wasm-attempt=$(jq -r '.wasmProducerAttempt' <<< "$reuse_json")"
+                  "--reused-baseline-commit=$(jq -r '.testedCommitSha' <<< "$reuse_json")"
+                )
+              fi
+            fi
           elif [ "$EVENT_NAME" = "push" ]; then
             base_sha="$(bash scripts/ci/push-diff-base.sh "$PUSH_BEFORE_SHA" "$PUSH_HEAD_SHA" ci.yml)"
             head_sha="$PUSH_HEAD_SHA"
@@ -146,7 +172,7 @@ jobs:
             base_sha='unavailable-push-base'
             head_sha="$PUSH_HEAD_SHA"
           fi
-          node scripts/ci/classify-changed-areas.mjs --event="$EVENT_NAME" --fast-gate-only="$PR_FAST_GATE_ONLY" --base="$base_sha" --head="$head_sha"
+          node scripts/ci/classify-changed-areas.mjs --event="$EVENT_NAME" --fast-gate-only="$PR_FAST_GATE_ONLY" --base="$base_sha" --head="$head_sha" "${reuse_args[@]}"
 
   build_wasm:
     name: Build Browser WASM
@@ -308,7 +334,7 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     needs: [changed_areas, build_wasm]
-    if: ${{ contains(fromJSON(needs.changed_areas.outputs.selected), 'unit_app') }}
+    if: ${{ !cancelled() && needs.changed_areas.result == 'success' && (needs.build_wasm.result == 'success' || (needs.build_wasm.result == 'skipped' && needs.changed_areas.outputs.reused_baseline_run_id != '')) && contains(fromJSON(needs.changed_areas.outputs.selected), 'unit_app') }}
     strategy:
       fail-fast: false
       matrix:
@@ -363,7 +389,7 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     needs: [changed_areas, build_wasm]
-    if: ${{ contains(fromJSON(needs.changed_areas.outputs.selected), 'unit') }}
+    if: ${{ !cancelled() && needs.changed_areas.result == 'success' && (needs.build_wasm.result == 'success' || (needs.build_wasm.result == 'skipped' && needs.changed_areas.outputs.reused_baseline_run_id != '')) && contains(fromJSON(needs.changed_areas.outputs.selected), 'unit') }}
 
     steps:
       - name: Checkout
@@ -591,7 +617,7 @@ jobs:
   # integration, and scan-cleanup oracles all download and unpack it.
   strict_build:
     name: Strict Build
-    if: ${{ contains(fromJSON(needs.changed_areas.outputs.selected), 'strict_build') }}
+    if: ${{ !cancelled() && needs.changed_areas.result == 'success' && (needs.build_wasm.result == 'success' || (needs.build_wasm.result == 'skipped' && needs.changed_areas.outputs.reused_baseline_run_id != '')) && contains(fromJSON(needs.changed_areas.outputs.selected), 'strict_build') }}
     needs: [changed_areas, build_wasm]
     runs-on: ubuntu-26.04
     timeout-minutes: 25
@@ -614,12 +640,16 @@ jobs:
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
           name: browser-wasm
+          run-id: ${{ needs.changed_areas.outputs.reused_baseline_run_id || github.run_id }}
+          github-token: ${{ github.token }}
 
       - name: Verify and restore browser WASM
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          EVB_WASM_PRODUCER_ATTEMPT: ${{ needs.build_wasm.outputs.attempt }}
+          EVB_WASM_PRODUCER_RUN_ID: ${{ needs.changed_areas.outputs.reused_baseline_run_id || github.run_id }}
+          EVB_WASM_PRODUCER_ATTEMPT: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt || needs.build_wasm.outputs.attempt }}
+          EVB_WASM_PRODUCER_COMMIT: ${{ needs.changed_areas.outputs.reused_baseline_commit || '' }}
         run: |
           node scripts/run-wasm-transfer.mjs restore browser browser-wasm.tar
           rm browser-wasm.tar
@@ -664,7 +694,7 @@ jobs:
 
   native_pdf_integration:
     name: Native PDF Save Integration
-    if: ${{ contains(fromJSON(needs.changed_areas.outputs.selected), 'native_pdf_integration') }}
+    if: ${{ !cancelled() && needs.changed_areas.result == 'success' && needs.strict_build.result == 'success' && contains(fromJSON(needs.changed_areas.outputs.selected), 'native_pdf_integration') }}
     needs: [changed_areas, strict_build]
     runs-on: ubuntu-26.04
     timeout-minutes: 20
@@ -708,7 +738,7 @@ jobs:
 
   windows_atomic_pdf_replacement:
     name: Windows Atomic PDF Replacement
-    if: ${{ contains(fromJSON(needs.changed_areas.outputs.selected), 'windows_atomic_pdf_replacement') }}
+    if: ${{ !cancelled() && needs.changed_areas.result == 'success' && (needs.build_wasm.result == 'success' || (needs.build_wasm.result == 'skipped' && needs.changed_areas.outputs.reused_baseline_run_id != '')) && contains(fromJSON(needs.changed_areas.outputs.selected), 'windows_atomic_pdf_replacement') }}
     needs: [changed_areas, build_wasm]
     runs-on: windows-latest
     timeout-minutes: 15
@@ -729,12 +759,16 @@ jobs:
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
           name: browser-wasm
+          run-id: ${{ needs.changed_areas.outputs.reused_baseline_run_id || github.run_id }}
+          github-token: ${{ github.token }}
 
       - name: Verify and restore browser WASM
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          EVB_WASM_PRODUCER_ATTEMPT: ${{ needs.build_wasm.outputs.attempt }}
+          EVB_WASM_PRODUCER_RUN_ID: ${{ needs.changed_areas.outputs.reused_baseline_run_id || github.run_id }}
+          EVB_WASM_PRODUCER_ATTEMPT: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt || needs.build_wasm.outputs.attempt }}
+          EVB_WASM_PRODUCER_COMMIT: ${{ needs.changed_areas.outputs.reused_baseline_commit || '' }}
         run: |
           node scripts/run-wasm-transfer.mjs restore browser browser-wasm.tar
           rm browser-wasm.tar
@@ -771,7 +805,7 @@ jobs:
 
   browser_integration:
     name: Browser Integration (${{ matrix.shard }}/4)
-    if: ${{ contains(fromJSON(needs.changed_areas.outputs.selected), 'browser_integration') }}
+    if: ${{ !cancelled() && needs.changed_areas.result == 'success' && (needs.build_wasm.result == 'success' || (needs.build_wasm.result == 'skipped' && needs.changed_areas.outputs.reused_baseline_run_id != '')) && contains(fromJSON(needs.changed_areas.outputs.selected), 'browser_integration') }}
     needs: [changed_areas, build_wasm]
     runs-on: ubuntu-26.04
     # Reuse build_wasm's artifact instead of waiting on unit or compiling WASM
@@ -804,12 +838,16 @@ jobs:
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
           name: browser-wasm
+          run-id: ${{ needs.changed_areas.outputs.reused_baseline_run_id || github.run_id }}
+          github-token: ${{ github.token }}
 
       - name: Verify and restore browser WASM
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          EVB_WASM_PRODUCER_ATTEMPT: ${{ needs.build_wasm.outputs.attempt }}
+          EVB_WASM_PRODUCER_RUN_ID: ${{ needs.changed_areas.outputs.reused_baseline_run_id || github.run_id }}
+          EVB_WASM_PRODUCER_ATTEMPT: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt || needs.build_wasm.outputs.attempt }}
+          EVB_WASM_PRODUCER_COMMIT: ${{ needs.changed_areas.outputs.reused_baseline_commit || '' }}
         run: |
           node scripts/run-wasm-transfer.mjs restore browser browser-wasm.tar
           rm browser-wasm.tar
@@ -844,7 +882,7 @@ jobs:
 
   scan_cleanup_oracles:
     name: Scan Cleanup Export Oracles
-    if: ${{ contains(fromJSON(needs.changed_areas.outputs.selected), 'scan_cleanup_oracles') }}
+    if: ${{ !cancelled() && needs.changed_areas.result == 'success' && needs.strict_build.result == 'success' && contains(fromJSON(needs.changed_areas.outputs.selected), 'scan_cleanup_oracles') }}
     needs: [changed_areas, strict_build]
     runs-on: ubuntu-26.04
     timeout-minutes: 15
@@ -934,7 +972,7 @@ jobs:
 
   electron_e2e:
     name: Electron E2E (${{ matrix.lane }}${{ matrix.shard && format(' {0}/2', matrix.shard) || '' }})
-    if: ${{ contains(fromJSON(needs.changed_areas.outputs.selected), 'electron_e2e') }}
+    if: ${{ !cancelled() && needs.changed_areas.result == 'success' && needs.strict_build.result == 'success' && contains(fromJSON(needs.changed_areas.outputs.selected), 'electron_e2e') }}
     needs:
       - changed_areas
       - strict_build
@@ -1091,8 +1129,84 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
 
+      - name: Re-verify reused baseline
+        if: ${{ needs.changed_areas.outputs.reused_baseline_run_id != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_BASE_REF: ${{ github.base_ref }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_HEAD_REPO_ID: ${{ github.event.pull_request.head.repo.id }}
+          REPO_ID: ${{ github.event.repository.id }}
+          REUSED_RUN_ID: ${{ needs.changed_areas.outputs.reused_baseline_run_id }}
+          REUSED_ATTEMPT: ${{ needs.changed_areas.outputs.reused_baseline_attempt }}
+          REUSED_WASM_ATTEMPT: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt }}
+          REUSED_COMMIT: ${{ needs.changed_areas.outputs.reused_baseline_commit }}
+        run: |
+          node scripts/ci/exact-head-receipt.mjs --verify-reused-baseline \
+            --repo "$GITHUB_REPOSITORY" \
+            --workflow ci.yml \
+            --base-ref "$PR_BASE_REF" \
+            --pr-head-sha "$PR_HEAD_SHA" \
+            --node-version "$NODE_VERSION" \
+            --run-id "$REUSED_RUN_ID" \
+            --run-attempt "$REUSED_ATTEMPT" \
+            --wasm-attempt "$REUSED_WASM_ATTEMPT" \
+            --tested-commit-sha "$REUSED_COMMIT" \
+            --head-repo-id "$PR_HEAD_REPO_ID" \
+            --repo-id "$REPO_ID"
+
       - name: Require every applicable gate
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
           EVENT_NAME: ${{ github.event_name }}
         run: node scripts/ci/classify-changed-areas.mjs --require-workflow-gates
+
+      - name: Write exact-head CI receipt
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GATE_MODE: ${{ github.event_name == 'pull_request' && (github.event.pull_request.draft || !contains(github.event.pull_request.labels.*.name, 'land')) && 'draft_gates' || 'gates_ok' }}
+          BASE_REF: ${{ github.event_name == 'pull_request' && github.base_ref || github.ref_name }}
+          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          PR_HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
+          SELECTED_JSON: ${{ needs.changed_areas.outputs.selected }}
+          LANES_JSON: ${{ needs.changed_areas.outputs.lanes }}
+          BROWSER_SPECS_JSON: ${{ needs.changed_areas.outputs.browser_specs }}
+          REUSED_BASELINE: ${{ needs.changed_areas.outputs.reused_baseline_run_id != '' && 'true' || 'false' }}
+          NEEDS_JSON: ${{ toJSON(needs) }}
+          WASM_RUN_ID: ${{ needs.changed_areas.outputs.reused_baseline_run_id || (needs.build_wasm.result == 'success' && github.run_id || '') }}
+          WASM_ATTEMPT: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt || (needs.build_wasm.result == 'success' && needs.build_wasm.outputs.attempt || '') }}
+        run: |
+          passed_json="$(node -e '
+            const needs = JSON.parse(process.env.NEEDS_JSON || "{}");
+            const passed = new Set(Object.entries(needs).filter(([k, v]) => k !== "changed_areas" && v?.result === "success").map(([k]) => k));
+            if (process.env.REUSED_BASELINE === "true") {
+              for (const job of ["lint", "typecheck", "unit_app", "unit", "build_wasm"]) passed.add(job);
+            }
+            console.log(JSON.stringify([...passed].sort()));
+          ')"
+          lanes_json="$(node -e 'console.log(JSON.stringify([...new Set(JSON.parse(process.env.LANES_JSON || "[]").map((e) => (typeof e === "string" ? e : e?.lane)).filter(Boolean))].sort()));')"
+          node scripts/ci/exact-head-receipt.mjs --write "$RUNNER_TEMP/ci-exact-head-receipt.json" \
+            --repo "$GITHUB_REPOSITORY" \
+            --workflow ci.yml \
+            --event "$EVENT_NAME" \
+            --base-ref "$BASE_REF" \
+            --base-sha "${BASE_SHA:-}" \
+            --pr-head-sha "${PR_HEAD_SHA:-}" \
+            --gate-mode "$GATE_MODE" \
+            --run-id "$GITHUB_RUN_ID" \
+            --run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --node-version "$NODE_VERSION" \
+            --selected-json "$SELECTED_JSON" \
+            --passed-json "$passed_json" \
+            --lanes-json "$lanes_json" \
+            --browser-specs-json "$BROWSER_SPECS_JSON" \
+            --wasm-run-id "$WASM_RUN_ID" \
+            --wasm-attempt "$WASM_ATTEMPT"
+
+      - name: Upload exact-head CI receipt
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: ci-exact-head-receipt-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ci-exact-head-receipt.json
+          retention-days: 7
+          if-no-files-found: error

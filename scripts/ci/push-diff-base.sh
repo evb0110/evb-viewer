@@ -83,12 +83,19 @@ if [ -z "$base_sha" ]; then
     exit 0
 fi
 
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+
 merged_tree_passed() {
-    local pr_head_sha matched_pr passing_runs run_event run_id expected_job matched_jobs
+    local pr_head_sha head_tree_sha fast_forward_tree matched_pr passing_runs run_event run_id run_attempt expected_job matched_jobs
     [ "$(git rev-parse --verify --quiet "${head_sha}^1" 2>/dev/null || true)" = "$before_sha" ] || return 1
     pr_head_sha="$(git rev-parse --verify --quiet "${head_sha}^2" 2>/dev/null)" || return 1
-    [ "$(git rev-parse "${head_sha}^{tree}" 2>/dev/null)" = "$(git rev-parse "${pr_head_sha}^{tree}" 2>/dev/null)" ] || return 1
-    git merge-base --is-ancestor "$before_sha" "$pr_head_sha" 2>/dev/null || return 1
+    head_tree_sha="$(git rev-parse "${head_sha}^{tree}" 2>/dev/null)" || return 1
+
+    fast_forward_tree=0
+    if [ "$head_tree_sha" = "$(git rev-parse "${pr_head_sha}^{tree}" 2>/dev/null || true)" ] \
+        && git merge-base --is-ancestor "$before_sha" "$pr_head_sha" 2>/dev/null; then
+        fast_forward_tree=1
+    fi
 
     matched_pr="$(HEAD_SHA="$head_sha" PR_HEAD_SHA="$pr_head_sha" gh api --method GET \
         "repos/${GITHUB_REPOSITORY}/commits/${head_sha}/pulls" \
@@ -106,20 +113,33 @@ merged_tree_passed() {
         "repos/${GITHUB_REPOSITORY}/actions/workflows/${workflow_file}/runs" \
         -f head_sha="$pr_head_sha" \
         -f per_page=20 \
-        --jq '.workflow_runs[] | select(.status == "completed" and .conclusion == "success" and (.event == "pull_request" or .event == "push")) | "\(.event) \(.id)"' 2>/dev/null)" || return 1
+        --jq '.workflow_runs[] | select(.status == "completed" and .conclusion == "success" and ((.event == "push") or (.event == "pull_request" and .head_repository.id != null and .head_repository.id == .repository.id))) | "\(.event) \(.id) \(.run_attempt // 1)"' 2>/dev/null)" || return 1
     expected_job="Changed Area Detection (base:${GITHUB_REF_NAME})"
-    while IFS=' ' read -r run_event run_id; do
+    while IFS=' ' read -r run_event run_id run_attempt; do
         [ -n "$run_event" ] || continue
-        if [ "$run_event" = "push" ]; then
+        if [ "$run_event" = "push" ] && [ "$fast_forward_tree" -eq 1 ]; then
             return 0
         fi
-        if [ "$run_event" = "pull_request" ] && [ -n "$run_id" ]; then
+        if [ "$run_event" = "pull_request" ] && [ -n "$run_id" ] && [ -n "$run_attempt" ]; then
             matched_jobs="$(EXPECTED_JOB="$expected_job" gh api --method GET \
-                "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/jobs" \
+                "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/attempts/${run_attempt}/jobs" \
                 -f per_page=100 \
                 --jq '[.jobs[] | select(.conclusion == "success" and (.name == env.EXPECTED_JOB or .name == "gates_ok")) | .name] | unique | length' 2>/dev/null)" || continue
             if [ "$matched_jobs" = 2 ]; then
-                return 0
+                if [ "$fast_forward_tree" -eq 1 ]; then
+                    return 0
+                fi
+                if node "${SCRIPT_DIR}/exact-head-receipt.mjs" --verify-main-merge \
+                    --repo "$GITHUB_REPOSITORY" \
+                    --workflow "$workflow_file" \
+                    --base-ref "$GITHUB_REF_NAME" \
+                    --pr-head-sha "$pr_head_sha" \
+                    --head-sha "$head_sha" \
+                    --head-tree-sha "$head_tree_sha" \
+                    --run-id "$run_id" \
+                    --run-attempt "$run_attempt" >/dev/null 2>&1; then
+                    return 0
+                fi
             fi
         fi
     done <<< "$passing_runs"
