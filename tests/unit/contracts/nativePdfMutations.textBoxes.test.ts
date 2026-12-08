@@ -65,6 +65,30 @@ describe('native PDF text-box mutation contracts', () => {
         ).toThrow('only one of textBoxes or freeTextEditors');
     });
 
+    it('preserves finite f32 endpoints in a text-box rectangle', () => {
+        const rect = [-3.4028234663852886e38, 20, 3.4028234663852886e38, 60];
+        expect(normalizePdfNativeMutationSet({textBoxes: [{...textBox, rect}]}, 'mutations').textBoxes?.[0]?.rect).toEqual(rect);
+    });
+
+    it.each([3.5e38, '100'])('rejects invalid text-box coordinate %j at rect[2]', (right) => {
+        expect(() => normalizePdfNativeMutationSet({textBoxes: [{...textBox, rect: [10, 20, right, 60]}]}, 'mutations')).toThrow(
+            'rect[2] must be a finite number',
+        );
+    });
+
+    it('rejects text-box rotation outside the four quarter turns', () => {
+        expect(() => normalizePdfNativeMutationSet({textBoxes: [{...textBox, rotation: 45}]}, 'mutations')).toThrow(
+            'rotation must be 0, 90, 180, or 270',
+        );
+    });
+
+    it('keeps an epoch-zero modification timestamp and rejects a negative fraction before truncation', () => {
+        expect(normalizePdfNativeMutationSet({textBoxes: [{...textBox, modifiedAt: 0}]}, 'mutations').textBoxes?.[0]?.modifiedAt).toBe(0);
+        expect(() => normalizePdfNativeMutationSet({textBoxes: [{...textBox, modifiedAt: -0.5}]}, 'mutations')).toThrow(
+            'modifiedAt must be a finite positive timestamp or null',
+        );
+    });
+
     it('keeps author and creation/modification metadata optional and typed', () => {
         const normalized = normalizePdfNativeMutationSet(
             {

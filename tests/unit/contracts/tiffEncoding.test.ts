@@ -163,65 +163,58 @@ describe('JFIF density helper', () => {
 });
 
 describe('PNG density', () => {
-    function chunkTypes(bytes: Uint8Array) {
+    const pixel = {width: 1, height: 1, channels: 3, data: Uint8Array.of(17, 33, 55)};
+
+    function readPngChunks(bytes: Uint8Array) {
         const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-        const types: string[] = [];
-        for (let offset = 8; offset < bytes.byteLength; offset += view.getUint32(offset) + 12) {
-            types.push(String.fromCharCode(...bytes.subarray(offset + 4, offset + 8)));
+        const chunks = [];
+        for (let offset = 8; offset < bytes.byteLength;) {
+            const end = offset + view.getUint32(offset) + 12;
+            chunks.push({
+                type: String.fromCharCode(...bytes.subarray(offset + 4, offset + 8)),
+                bytes: bytes.subarray(offset, end),
+            });
+            offset = end;
         }
-        return types;
+        return chunks;
     }
 
-    it.each([0, 2])('replaces %s existing density chunks with one before image data', (existingChunks) => {
-        const encoded = encodePng({
-            width: 1,
-            height: 1,
-            channels: 3,
-            data: Uint8Array.of(17, 33, 55),
-        });
-        // fast-png encodes no pHYs; insert a valid 96 DPI chunk after IHDR.
-        const density = Uint8Array.of(
-            0x00,
-            0x00,
-            0x00,
-            0x09,
-            0x70,
-            0x48,
-            0x59,
-            0x73,
-            0x00,
-            0x00,
-            0x0e,
-            0xc4,
-            0x00,
-            0x00,
-            0x0e,
-            0xc4,
-            0x01,
-            0x95,
-            0x2b,
-            0x0e,
-            0x1b,
-        );
-        const png = Uint8Array.from([
-            ...encoded.subarray(0, 33),
-            ...(existingChunks ? density : []),
-            ...encoded.subarray(33, -12),
-            ...(existingChunks === 2 ? density : []),
-            ...encoded.subarray(-12),
-        ]);
-        expect(chunkTypes(png).filter((type) => type === 'pHYs')).toHaveLength(existingChunks);
-        expect(decodePng(png).resolution?.x).toBe(existingChunks ? 3780 : undefined);
-        const bytes = addPngPhysicalResolution(png, 300);
-        const chunks = chunkTypes(bytes);
-        expect(chunks.filter((type) => type === 'pHYs')).toHaveLength(1);
-        expect(chunks.indexOf('pHYs')).toBeLessThan(chunks.indexOf('IDAT'));
-        const decoded = decodePng(bytes);
+    it('writes a valid 300 DPI chunk between IHDR and IDAT', () => {
+        const bytes = addPngPhysicalResolution(encodePng(pixel), 300);
+        const chunks = readPngChunks(bytes);
+        expect(chunks.map(({type}) => type)).toEqual(['IHDR', 'pHYs', 'IDAT', 'IEND']);
+
+        const density = chunks[1]!.bytes;
+        expect(new DataView(density.buffer, density.byteOffset, density.byteLength).getUint32(17)).toBe(0x78a53f76);
+        const decoded = decodePng(bytes, {checkCrc: true});
         expect(decoded.resolution).toEqual({
             x: 11811,
             y: 11811,
             unit: 1,
         });
         expect(Array.from(decoded.data)).toEqual([17, 33, 55]);
+    });
+
+    it('replaces both old density chunks and preserves all other chunks byte for byte', () => {
+        const encoded = encodePng({...pixel, text: {Title: 'One pixel', Author: 'Test'}});
+        const [ihdr, idat, title, author, iend] = readPngChunks(encoded);
+        // A 96 DPI pHYs chunk, duplicated on either side of IDAT.
+        const oldDensity = Buffer.from('000000097048597300000ec400000ec401952b0e1b', 'hex');
+        const png = Uint8Array.from([
+            ...encoded.subarray(0, 8),
+            ...ihdr!.bytes,
+            ...oldDensity,
+            ...title!.bytes,
+            ...idat!.bytes,
+            ...author!.bytes,
+            ...oldDensity,
+            ...iend!.bytes,
+        ]);
+
+        const bytes = addPngPhysicalResolution(png, 300);
+        const chunks = readPngChunks(bytes);
+        expect(chunks.map(({type}) => type)).toEqual(['IHDR', 'tEXt', 'pHYs', 'IDAT', 'tEXt', 'IEND']);
+        expect(chunks.filter(({type}) => type !== 'pHYs')).toEqual([ihdr, title, idat, author, iend]);
+        expect(decodePng(bytes, {checkCrc: true}).resolution).toEqual({x: 11811, y: 11811, unit: 1});
     });
 });

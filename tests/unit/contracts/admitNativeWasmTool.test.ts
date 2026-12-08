@@ -44,6 +44,19 @@ describe('admitNativeWasmTool', () => {
         expect(version).not.toHaveBeenCalled();
     });
 
+    it('rejects a tool whose allocation ABI probe traps', () => {
+        const exports = {
+            ...toolExports(),
+            [ALLOCATION_VERSION_EXPORT]: () => {
+                throw new WebAssembly.RuntimeError('unreachable');
+            },
+        };
+        expect(admitNativeWasmTool(exports, ABI)).toEqual({
+            ok: false,
+            reason: `WASM export ${ALLOCATION_VERSION_EXPORT} failed to report its ABI version: RuntimeError: unreachable`,
+        });
+    });
+
     it('requires the declared host ABI version', () => {
         const exports = {...toolExports(), evb_test_host_abi_version: () => 2};
         expect(admitNativeWasmTool(exports, {...ABI, abiVersion: {export: 'evb_test_host_abi_version', version: 3}})).toEqual({

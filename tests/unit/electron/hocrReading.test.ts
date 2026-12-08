@@ -3,6 +3,7 @@ import {join} from 'node:path';
 import {gunzipSync} from 'node:zlib';
 import {describe, expect, it} from 'vitest';
 import {hocrPagesToLines, hocrWordText, readHocrLines, readHocrPages, type IHocrPage} from '@ocr-core/hocrReading';
+import {buildOcrPageLayer, ocrPageLayerWords} from '@ocr-core/ocrPageLayer';
 
 const RLM = '\u200F';
 const LRM = '\u200E';
@@ -55,6 +56,33 @@ function readLines(hocr: string) {
 }
 
 describe('readHocrPages', () => {
+    it.each([
+        {label: 'keeps a word with repeated bbox whitespace', box: '10  0 40 20', attributes: '', text: 'word', expected: 'word'},
+        {
+            label: 'inherits RTL when the word direction is auto',
+            box: '10 0 40 20',
+            attributes: " dir='auto'",
+            text: 'שלום',
+            expected: 'שלום',
+        },
+        {
+            label: 'normalizes the micro sign with a padded Greek language tag',
+            box: '10 0 40 20',
+            attributes: " lang=' ell '",
+            text: 'µ',
+            expected: 'μ',
+        },
+    ])('$label in the structured page layer', ({box, attributes, text, expected}) => {
+        const hocr = hocrDocument(
+            page(`<p class='ocr_par' dir='rtl'>
+${line(1, 'bbox 0 0 80 20', [word(1, box, 95, text, attributes)])}
+</p>`),
+        );
+        const layer = buildOcrPageLayer(readHocrPages(hocr), {width: 1600, height: 400});
+
+        expect(ocrPageLayerWords(layer)).toEqual([{text: expected, bbox: [10, 0, 40, 20], direction: 'rtl', spaceAfter: false}]);
+    });
+
     it('reads the page, block, paragraph, line and word hierarchy Tesseract writes without character boxes', () => {
         const hocr = hocrDocument(
             page(`   <div class='ocr_carea' id='block_1_1' title="bbox 81 67 1109 234">
