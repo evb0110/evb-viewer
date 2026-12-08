@@ -213,6 +213,34 @@ describe('OCR page text classification and supersession', () => {
         ).toBe('native-text');
     });
 
+    const fortyNonWhitespaceCharacters = `${'A'.repeat(20)} \t ${'B'.repeat(20)}`;
+    const threeHundredCharacters = 'A'.repeat(300);
+
+    it.each([
+        ['at the bitonal coverage floor', 0.15, 0.15, '8', 'no-text'],
+        ['below the bitonal coverage floor', 0.15, 0.149, '8', 'native-text'],
+        ['at the bitonal text ceiling', 0.2, 0.2, fortyNonWhitespaceCharacters, 'no-text'],
+        ['above the bitonal text ceiling', 0.2, 0.2, `${fortyNonWhitespaceCharacters}B`, 'native-text'],
+        ['at the raster coverage floor', 0.45, 0, '8', 'no-text'],
+        ['below the raster coverage floor', 0.449, 0, '8', 'native-text'],
+        ['at the raster text ceiling', 0.6, 0, threeHundredCharacters, 'no-text'],
+        ['above the raster text ceiling', 0.6, 0, `${threeHundredCharacters}A`, 'native-text'],
+    ] as const)('classifies and selects painted pages %s', (_case, imageCoverage, bitonalImageCoverage, extractedText, expected) => {
+        const pageVisibility = visibility({paintedText: true, imageCoverage, bitonalImageCoverage});
+        const page = {pageNumber: 1, languages: ['eng']};
+        const paintedTextBoxes: [number, number, number, number][] = [[0.1, 0.05, 0.2, 0.1]];
+
+        expect(classifyOcrPageText({extractedText, visibility: pageVisibility, languages: page.languages})).toBe(expected);
+        const selection = selectOcrPagesByExistingText({
+            pages: [page],
+            supersessionPolicy: 'missing-only',
+            visibility: new Map([[1, pageVisibility]]),
+            texts: new Map([[1, extractedText]]),
+            textBoxes: new Map([[1, paintedTextBoxes]]),
+        });
+        expect(selection.pages).toEqual(expected === 'no-text' ? [{...page, paintedTextBoxes}] : []);
+    });
+
     it('requires usable painted geometry before scheduling a hybrid page, including legacy EVB layers', () => {
         const pages: Array<{
             pageNumber: number;
@@ -305,6 +333,26 @@ describe('OCR page text classification and supersession', () => {
         expect(latinGarbage).toBe('foreign-hidden-ocr');
         expect(shouldOcrClassifiedPage(garbage, 'missing-only')).toBe(true);
         expect(shouldOcrClassifiedPage(latinGarbage, 'missing-only')).toBe(true);
+    });
+
+    it.each([
+        ['8', 'eng', 'evb-current-generation'],
+        ['8 \u0301', 'eng', 'evb-current-generation'],
+        ['12 34', 'eng', 'evb-current-generation'],
+        ['Глава 1', 'rus', 'evb-current-generation'],
+        ['AB12', 'eng', 'foreign-hidden-ocr'],
+        ['12A', 'eng', 'foreign-hidden-ocr'],
+    ] as const)('classifies and selects an EVB layer containing %j', (extractedText, language, expected) => {
+        const page = {pageNumber: 1, languages: [language]};
+
+        expect(classifyOcrPageText({extractedText, visibility: evbLayer, languages: page.languages})).toBe(expected);
+        const selection = selectOcrPagesByExistingText({
+            pages: [page],
+            supersessionPolicy: 'missing-only',
+            visibility: new Map([[1, evbLayer]]),
+            texts: new Map([[1, extractedText]]),
+        });
+        expect(selection.pages).toEqual(expected === 'foreign-hidden-ocr' ? [page] : []);
     });
 
     it('keeps known non-Latin scripts and does not guess Latin for unknown models', () => {
