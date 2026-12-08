@@ -14,10 +14,12 @@ import {
 import {
     afterAll,
     afterEach,
+    beforeAll,
     describe,
     expect,
     it,
 } from 'vitest';
+import {installPageOpsQpdfTestLane} from '@tests/helpers/pageOpsQpdfTestLane';
 import {hasNativeErrorCode} from '@contracts/nativeErrors';
 import {
     QPDF_SUCCESS_EXIT_CODES,
@@ -46,6 +48,17 @@ import {getPdfPageCount} from '@electron/pdf/pdfPageCount';
 
 const TIMEOUT_MS = 120_000;
 const SINGLE_STREAM_OVER_2GIB_BYTES = 2_254_857_830; // ~2.1 GiB (> 2^31 - 1)
+let uninstallPageOpsQpdfLane: (() => void) | null = null;
+
+beforeAll(() => {
+    uninstallPageOpsQpdfLane = installPageOpsQpdfTestLane();
+});
+
+afterAll(async () => {
+    await Promise.all([shutdownPdfPageOpsWorkers(), shutdownQpdfWasmWorkers()]);
+    uninstallPageOpsQpdfLane?.();
+    uninstallPageOpsQpdfLane = null;
+});
 
 /**
  * Creates a sparse PDF containing a single stream larger than 2 GiB (> 2^31 - 1).

@@ -17,16 +17,31 @@ import {
     rgb,
 } from 'pdf-lib';
 import {
+    afterAll,
     afterEach,
+    beforeAll,
     describe,
     expect,
     it,
 } from 'vitest';
+import {installPageOpsQpdfTestLane} from '@tests/helpers/pageOpsQpdfTestLane';
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
 import {copyFileAtomic} from '@electron/file-access/documentFileWriteAtomic';
-import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
+import {runDesktopQpdfWasm, shutdownQpdfWasmWorkers} from '@electron/native-tools/qpdfWasmWorkerClient';
 import type {TQpdfCommand} from '@pdf-core/qpdfCommands';
-import {runDesktopPageOpsWasm} from '@electron/native-tools/pdfPageOpsWorkerClient';
+import {runDesktopPageOpsWasm, shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
+
+let uninstallPageOpsQpdfLane: (() => void) | null = null;
+
+beforeAll(() => {
+    uninstallPageOpsQpdfLane = installPageOpsQpdfTestLane();
+});
+
+afterAll(async () => {
+    await Promise.all([shutdownPdfPageOpsWorkers(), shutdownQpdfWasmWorkers()]);
+    uninstallPageOpsQpdfLane?.();
+    uninstallPageOpsQpdfLane = null;
+});
 import type {TDesktopPageOpsMutations, TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
 
 const NATIVE_INTEGRATION_TIMEOUT_MS = 120_000;

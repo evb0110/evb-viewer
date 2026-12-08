@@ -1,13 +1,25 @@
-import {describe, expect, it} from 'vitest';
+import {afterAll, beforeAll, describe, expect, it} from 'vitest';
 import {mkdtemp, readFile, rm, symlink, writeFile} from 'node:fs/promises';
 import {existsSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {PDFDocument, StandardFonts} from 'pdf-lib';
 import {runQpdfCommand} from '@electron/features/page-ops/main/qpdf';
-import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
+import {runDesktopQpdfWasm, shutdownQpdfWasmWorkers} from '@electron/native-tools/qpdfWasmWorkerClient';
+import {installPageOpsQpdfTestLane} from '../../helpers/pageOpsQpdfTestLane';
 
 describe.runIf(process.platform !== 'win32')('desktop qpdf WASM virtual path seam', () => {
+    let uninstallTestLane: (() => void) | null = null;
+
+    beforeAll(() => {
+        uninstallTestLane = installPageOpsQpdfTestLane();
+    });
+
+    afterAll(async () => {
+        await shutdownQpdfWasmWorkers();
+        uninstallTestLane?.();
+        uninstallTestLane = null;
+    });
     it.each(['lf-with-sibling', 'symlink'] as const)(
         'selects the exact source and writes through virtual host mounts without symlink aliases: %s',
         async (scenario) => {

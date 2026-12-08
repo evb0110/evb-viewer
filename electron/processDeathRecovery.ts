@@ -1,6 +1,7 @@
 import type {ILogger} from '@electron/utils/createLogger';
 import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
 import type {IMainFailureInput} from '@electron/features/diagnostics/public';
+import {DESKTOP_ENGINE_HOST_SERVICE_NAME_LIST} from '@electron/utils/desktopEngineHostProtocol';
 
 export const PROCESS_SAFE_MODE_ARGUMENT = '--evb-safe-mode';
 const GPU_CRASH_WINDOW_MS = 5 * 60 * 1_000;
@@ -29,24 +30,26 @@ interface IProcessDeathRecoveryOptions {
 /**
  * `serviceName` of every Electron utility process this app forks, read back
  * here to recognise the app's own teardown. The OCR engine process comes from
- * `createOcrEngineHost`. Every other child process the app starts is a Node
+ * `createOcrEngineHost`; the other engine families come from
+ * `desktopEngineHostClient`. Every other child process the app starts is a Node
  * `child_process`, which Chromium never reports through `child-process-gone`.
  */
 export const OCR_ENGINE_SERVICE_NAME = 'EVB OCR engine';
 
-const APP_TERMINATED_UTILITY_IDENTITIES: ReadonlySet<string> = new Set([OCR_ENGINE_SERVICE_NAME]);
+const APP_TERMINATED_UTILITY_IDENTITIES: ReadonlySet<string> = new Set([OCR_ENGINE_SERVICE_NAME, ...DESKTOP_ENGINE_HOST_SERVICE_NAME_LIST]);
 
 /**
  * Whether this death is an app-owned utility process that the app itself ended.
  *
- * The OCR engine process exits on its own when asked; main kills it only when
- * it has not exited within its grace time, or when it sent a message main
- * cannot read, and `createOcrEngineHost` reports both itself, with the pages
- * they failed. Its crashes, abnormal exits and out-of-memory ends are not
- * `killed` and stay reported here. The test is deliberately an allowlist rather
- * than "any killed non-GPU process": a Utility process the app did not fork, a
- * Zygote, a sandbox helper or a plugin host is only ever killed by something
- * outside the app, and that is worth reporting.
+ * App-owned engine utility processes exit on their own when asked; main kills
+ * one only when it has not exited within its grace time, or when it sent a
+ * message main cannot read, and its host client owns per-child intent and
+ * reports every unexpected exit (including an external kill of an idle warm
+ * host). Crashes, abnormal exits and out-of-memory ends are not `killed` and
+ * stay reported here. The test is deliberately an allowlist rather than "any
+ * killed non-GPU process": a Utility process the app did not fork, a Zygote, a
+ * sandbox helper or a plugin host is only ever killed by something outside the
+ * app, and that is worth reporting.
  *
  * `utilityProcess.fork` documents its `serviceName` option as surfacing in the
  * `name` field of this event, while Chromium fills `serviceName` with the mojo

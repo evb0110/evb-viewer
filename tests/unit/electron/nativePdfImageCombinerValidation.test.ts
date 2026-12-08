@@ -62,6 +62,9 @@ vi.mock('fs/promises', () => ({
     rm: mocks.rm,
     writeFile: mocks.writeFile,
 }));
+vi.mock('@electron/native-tools/pdfImageCombineHostClient', () => ({
+    runPdfImageCombineHostInWorker: mocks.runHostCombine,
+}));
 vi.mock('@node-runtime/pdfImageCombineHostWasmRunner', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@node-runtime/pdfImageCombineHostWasmRunner')>();
     return {

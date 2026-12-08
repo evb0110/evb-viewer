@@ -6,7 +6,10 @@ import {createCanvas, loadImage} from '@napi-rs/canvas';
 import {decode as decodePng} from 'fast-png';
 import {PDFDocument, PDFName, PDFNumber, PDFString, rgb} from 'pdf-lib';
 import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
-import {afterAll, afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import {afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi} from 'vitest';
+import {installPageOpsQpdfTestLane} from '@tests/helpers/pageOpsQpdfTestLane';
+import {installPdfImageCombineTestLane} from '@tests/helpers/pdfImageCombineTestLane';
+import {installPdfTextTestLane} from '@tests/helpers/pdfTextTestLane';
 import {encodeOcrStructuredPageLayer} from '@contracts/ocrStructuredPageLayer';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import {requireRequestId} from '@contracts/shared';
@@ -19,10 +22,31 @@ import {getBrowserOcrRasterSize} from '@app/platform/browser-api/browserOcrRaste
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
 import {extractTextWithPdfjs} from '@electron/features/search/pdfjsPageTexts';
 import {shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
+import {shutdownQpdfWasmWorkers} from '@electron/native-tools/qpdfWasmWorkerClient';
 import type {IOpenPdfRasterJobOptions, IPdfRasterJob} from '@electron/pdf/pdfRasterHost';
 import {getHostResourceProfileSnapshot, initializeHostResourceProfile} from '@electron/resources/hostResourceProfile';
 import {configureMainJobBroker} from '@electron/resources/jobBroker';
 import {cast} from '@tests/helpers/cast';
+
+let uninstallPageOpsQpdfLane: (() => void) | null = null;
+let uninstallPdfImageCombineLane: (() => void) | null = null;
+let uninstallPdfTextLane: (() => void) | null = null;
+
+beforeAll(() => {
+    uninstallPageOpsQpdfLane = installPageOpsQpdfTestLane();
+    uninstallPdfImageCombineLane = installPdfImageCombineTestLane();
+    uninstallPdfTextLane = installPdfTextTestLane();
+});
+
+afterAll(async () => {
+    await Promise.all([shutdownPdfPageOpsWorkers(), shutdownQpdfWasmWorkers()]);
+    uninstallPdfTextLane?.();
+    uninstallPdfTextLane = null;
+    uninstallPdfImageCombineLane?.();
+    uninstallPdfImageCombineLane = null;
+    uninstallPageOpsQpdfLane?.();
+    uninstallPageOpsQpdfLane = null;
+});
 
 const state = vi.hoisted(() => ({
     tempRoot: '',

@@ -1,37 +1,48 @@
+import {readWasmFileIdentity} from '@node-runtime/verifiedWasmLoader';
 import {randomUUID} from 'node:crypto';
-import {existsSync} from 'node:fs';
-import {rm} from 'node:fs/promises';
-import {createRequire} from 'node:module';
-import {dirname, join} from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {Worker} from 'node:worker_threads';
-import {WORKER_BUNDLES_BY_ID} from '@electron-worker-bundles/electronWorkerBundles.js';
+import {renameSync, rmSync, statSync} from 'node:fs';
+import {lstat, mkdtemp, open, rm, type FileHandle} from 'node:fs/promises';
+import {join} from 'node:path';
 import {isAbortError} from '@contracts/isAbortError';
 import {NATIVE_ERROR_CODES, type TNativeErrorCode} from '@contracts/nativeErrors';
-import {createPdfSearchWasmRunner, loadPdfSearchWasmModule, PdfSearchNativeError} from '@electron/features/search/pdfSearchWasmRunner';
-import {
-    createPdfSearchWorkerIndexCache,
-    executePdfSearchWorkerCommand,
-    type TPdfSearchWorkerCommand,
+import {PDF_SEARCH_WASM_MAX_INDEX_BYTES} from '@contracts/searchIndexWire';
+import {PdfSearchNativeError} from '@electron/features/search/pdfSearchNativeError';
+import {resolvePdfSearchWasmPath} from '@electron/features/search/pdfSearchWasmArtifact';
+import type {
+    IPdfSearchStagedIndexResult,
+    IPdfSearchStagedResponseResult,
+    IWorkerIndexFileStamp,
+    TPdfSearchWorkerCommand,
 } from '@electron/features/search/pdfSearchWorkerOps';
-import {resolveUnpackedWorkerPath} from '@electron/utils/workerTask';
+import {getAppTempDir} from '@electron/utils/appTempDir';
+import {openDesktopEngineLane, type IDesktopEngineLane, type IOpenDesktopEngineLaneOptions} from '@electron/utils/desktopEngineHostClient';
+import {isDesktopEngineHostError, type IDesktopEngineLaneStartDescriptor} from '@electron/utils/desktopEngineHostProtocol';
+import {getErrorMessage} from '@electron/utils/error';
+import {isSameFileIdentity, readFileIdentity, type IFileIdentity} from '@electron/utils/fileIdentity';
 import {WasmJob} from '@wasm-runtime/wasmJobTelemetry';
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
 const MAX_WARM_WORKERS = 2;
 const WORKER_IDLE_TTL_MS = 30_000;
 // Matches DEFAULT_NATIVE_COMMAND_TIMEOUT_MS in runNativeCommand.ts (15 minutes).
 const DEFAULT_SEARCH_WORKER_TIMEOUT_MS = 15 * 60 * 1_000;
 // Maximum delay supported by Node.js setTimeout (32-bit signed integer ms).
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
+const SEARCH_MAX_STAGED_RESPONSE_BYTES = 64 * 1024 * 1024;
+const RESPONSE_READ_CHUNK_BYTES = 1024 * 1024;
+
+export type TPdfSearchLaneFactory = (
+    start: IDesktopEngineLaneStartDescriptor,
+    options?: IOpenDesktopEngineLaneOptions,
+) => IDesktopEngineLane;
 
 export interface IRunPdfSearchWorkerOptions {
     /**
-     * Execution deadline in milliseconds once dispatched to a search worker thread
-     * (defaults to 15 minutes; `0` disables the deadline). Does not apply to the
-     * unbuilt Vitest inline fallback.
+     * Execution deadline in milliseconds once dispatched to a search lane
+     * (defaults to 15 minutes; `0` disables the deadline).
      */
     timeoutMs?: number;
+    /** Optional sink notified with the lane exit-proof promise if execution terminates the lane. */
+    onTerminationProof?: (proof: Promise<void>) => void;
 }
 
 interface IWorkerReply {
@@ -44,7 +55,7 @@ interface IWorkerReply {
 }
 
 interface IWarmSearchWorker {
-    worker: Worker;
+    lane: IDesktopEngineLane;
     busy: boolean;
     closed: boolean;
     slotReleased: boolean;
@@ -58,9 +69,9 @@ interface IWarmSearchWorker {
 
 interface IQueuedTask {
     command: TPdfSearchWorkerCommand;
-    workerPath: string;
     signal: AbortSignal | undefined;
     timeoutMs: number | undefined;
+    onTerminationProof: ((proof: Promise<void>) => void) | undefined;
     resolve: (value: unknown) => void;
     reject: (reason: unknown) => void;
     onAbort?: (() => void) | undefined;
@@ -89,34 +100,146 @@ function decodeWorkerError(reply: IWorkerReply) {
     return new Error(message);
 }
 
+function isValidFileIdentity(value: unknown): value is IFileIdentity {
+    if (typeof value !== 'object' || value === null) {
+        return false;
+    }
+    const candidate = value as Record<string, unknown>;
+    return (
+        typeof candidate.dev === 'string' &&
+        typeof candidate.ino === 'string' &&
+        typeof candidate.size === 'string' &&
+        typeof candidate.mtimeNs === 'string'
+    );
+}
+
+function isStagedIndexResult(value: unknown): value is IPdfSearchStagedIndexResult {
+    if (typeof value !== 'object' || value === null) {
+        return false;
+    }
+    const candidate = value as Record<string, unknown>;
+    return (
+        candidate.staged === true &&
+        typeof candidate.stagedIndexPath === 'string' &&
+        typeof candidate.stageBytes === 'number' &&
+        Number.isSafeInteger(candidate.stageBytes) &&
+        candidate.stageBytes >= 0 &&
+        isValidFileIdentity(candidate.stageIdentity) &&
+        'coverage' in candidate
+    );
+}
+
+function isStagedResponseResult(value: unknown): value is IPdfSearchStagedResponseResult {
+    if (typeof value !== 'object' || value === null) {
+        return false;
+    }
+    const candidate = value as Record<string, unknown>;
+    return (
+        candidate.stagedResponse === true &&
+        typeof candidate.responsePath === 'string' &&
+        typeof candidate.bytes === 'number' &&
+        Number.isSafeInteger(candidate.bytes) &&
+        candidate.bytes >= 0 &&
+        isValidFileIdentity(candidate.identity)
+    );
+}
+
+async function readAuthorizedStagedSearchResponse(
+    expectedPath: string,
+    maxBytes: number,
+    staged: IPdfSearchStagedResponseResult,
+): Promise<unknown> {
+    if (staged.responsePath !== expectedPath) {
+        throw new PdfSearchNativeError('invalid-request', 'Search worker returned an unauthorized response path');
+    }
+    if (staged.bytes > maxBytes) {
+        throw new PdfSearchNativeError('too-large', `Search staged response (${staged.bytes} bytes) exceeds the ${maxBytes}-byte limit`);
+    }
+    let handle: FileHandle | null = null;
+    try {
+        const entryStat = await lstat(expectedPath, {bigint: true});
+        if (entryStat.isSymbolicLink() || !entryStat.isFile()) {
+            throw new PdfSearchNativeError('io', 'Search staged response path is not a regular file');
+        }
+        handle = await open(expectedPath, 'r');
+        const fdStat = await handle.stat({bigint: true});
+        if (!fdStat.isFile()) {
+            throw new PdfSearchNativeError('io', 'Search staged response handle is not a regular file');
+        }
+        const actualIdentity: IFileIdentity = {
+            dev: fdStat.dev.toString(),
+            ino: fdStat.ino.toString(),
+            size: fdStat.size.toString(),
+            mtimeNs: fdStat.mtimeNs.toString(),
+        };
+        if (!isSameFileIdentity(actualIdentity, staged.identity) || fdStat.size !== BigInt(staged.bytes)) {
+            throw new PdfSearchNativeError('io', 'Search staged response witness mismatch');
+        }
+        const buffer = Buffer.allocUnsafe(staged.bytes);
+        let offset = 0;
+        while (offset < staged.bytes) {
+            const toRead = Math.min(RESPONSE_READ_CHUNK_BYTES, staged.bytes - offset);
+            const {bytesRead} = await handle.read(buffer, offset, toRead, offset);
+            if (bytesRead <= 0) {
+                throw new PdfSearchNativeError('io', 'Search staged response ended unexpectedly');
+            }
+            offset += bytesRead;
+        }
+        return JSON.parse(buffer.toString('utf8')) as unknown;
+    } finally {
+        await handle?.close().catch(() => undefined);
+        await rm(expectedPath, {force: true}).catch(() => undefined);
+    }
+}
+
+function readPublishedFileStampSync(indexPath: string): IWorkerIndexFileStamp | undefined {
+    try {
+        const info = statSync(indexPath);
+        if (!info.isFile()) {
+            return undefined;
+        }
+        return {
+            size: info.size,
+            mtimeMs: typeof info.mtimeMs === 'number' && Number.isFinite(info.mtimeMs) ? info.mtimeMs : 0,
+            ctimeMs: typeof info.ctimeMs === 'number' && Number.isFinite(info.ctimeMs) ? info.ctimeMs : 0,
+            ino: typeof info.ino === 'number' && Number.isFinite(info.ino) ? info.ino : 0,
+        };
+    } catch {
+        return undefined;
+    }
+}
+
+function defaultOpenSearchLane(start: IDesktopEngineLaneStartDescriptor, options?: IOpenDesktopEngineLaneOptions): IDesktopEngineLane {
+    return openDesktopEngineLane('search', start, options);
+}
+
+let customSearchLaneFactory: TPdfSearchLaneFactory | null = null;
+
 function createSearchWorkerPool() {
     const workers = new Set<IWarmSearchWorker>();
     const pendingTeardowns = new Set<Promise<void>>();
     const pendingStagedIndexPaths = new Set<string>();
+    const pathCommitSeq = new Map<string, number>();
+    let globalCommitSeq = 0;
     let startingWorkers = 0;
     const activeStartupCancels = new Set<(reason: unknown) => void>();
     const queue: IQueuedTask[] = [];
     let nextRequestId = 0;
-    let inlineRunnerPromise: Promise<ReturnType<typeof createPdfSearchWasmRunner>> | null = null;
-    const inlineIndexCache = createPdfSearchWorkerIndexCache();
     let exitHookRegistered = false;
+    let responseDirPromise: Promise<string> | null = null;
+    let responseDirPath: string | null = null;
 
     const cleanupPendingStagedPathsOnProcessExit = () => {
         if (pendingStagedIndexPaths.size === 0) {
             exitHookRegistered = false;
             return;
         }
-        try {
-            const {rmSync} = createRequire(import.meta.url)('node:fs') as typeof import('node:fs');
-            for (const stagedPath of pendingStagedIndexPaths) {
-                try {
-                    rmSync(stagedPath, {force: true});
-                } catch {
-                    // Best-effort synchronous cleanup during process exit.
-                }
+        for (const stagedPath of pendingStagedIndexPaths) {
+            try {
+                rmSync(stagedPath, {force: true});
+            } catch {
+                // Best-effort synchronous cleanup during process exit.
             }
-        } catch {
-            // Best-effort synchronous cleanup during process exit.
         }
         pendingStagedIndexPaths.clear();
         exitHookRegistered = false;
@@ -146,26 +269,51 @@ function createSearchWorkerPool() {
         return promise;
     }
 
+    function ensureResponseDir(): Promise<string> {
+        if (responseDirPromise === null) {
+            const pending = mkdtemp(join(getAppTempDir(), 'evb-search-reply-'))
+                .then((dir) => {
+                    responseDirPath = dir;
+                    return dir;
+                })
+                .catch((error: unknown) => {
+                    if (responseDirPromise === pending) {
+                        responseDirPromise = null;
+                    }
+                    throw error;
+                });
+            responseDirPromise = pending;
+        }
+        return responseDirPromise;
+    }
+
     // Defined outside dispatchToWorker so the cleanup continuation captures only
-    // the staging path string and never retains the dispatched command buffers.
-    function scheduleStagedIndexCleanup(exitConfirmed: Promise<void>, stagedPath: string): Promise<void> {
+    // path strings and never retains dispatched command references.
+    function scheduleStagedPathCleanup(exitConfirmed: Promise<void>, stagedPath: string, trackedStagedIndex: boolean): Promise<void> {
         return trackTeardown(
             exitConfirmed
                 .then(() => rm(stagedPath, {force: true}).catch(() => undefined))
                 .finally(() => {
-                    untrackPendingStagedPath(stagedPath);
+                    if (trackedStagedIndex) {
+                        untrackPendingStagedPath(stagedPath);
+                    }
                 }),
         );
     }
 
-    function resolveWorkerScriptPath() {
-        const fileName = WORKER_BUNDLES_BY_ID['pdf-search'].fileName;
-        const primary = resolveUnpackedWorkerPath(__dirname, fileName);
-        if (existsSync(primary) || __dirname.includes('app.asar')) {
-            return primary;
+    function bumpPathCommitSeq(indexPath?: string): {globalSeq: number; pathSeq: number} {
+        if (indexPath === undefined) {
+            globalCommitSeq += 1;
+            pathCommitSeq.clear();
+            return {globalSeq: globalCommitSeq, pathSeq: 0};
         }
-        const devBundle = join(process.cwd(), 'dist-electron', fileName);
-        return existsSync(devBundle) ? devBundle : primary;
+        const nextSeq = (pathCommitSeq.get(indexPath) ?? 0) + 1;
+        pathCommitSeq.set(indexPath, nextSeq);
+        return {globalSeq: globalCommitSeq, pathSeq: nextSeq};
+    }
+
+    function isCommitSeqCurrent(indexPath: string, snapshot: {globalSeq: number; pathSeq: number}) {
+        return snapshot.globalSeq === globalCommitSeq && snapshot.pathSeq === (pathCommitSeq.get(indexPath) ?? 0);
     }
 
     function clearIdleTimer(entry: IWarmSearchWorker) {
@@ -192,7 +340,7 @@ function createSearchWorkerPool() {
         entry.closed = true;
         entry.busy = true;
         clearIdleTimer(entry);
-        if (alreadyExited) {
+        if (alreadyExited || entry.lane.exited) {
             releaseWorkerSlotOnConfirmedExit(entry);
             return entry.exitConfirmed;
         }
@@ -200,10 +348,10 @@ function createSearchWorkerPool() {
             entry.terminationStarted = true;
             trackTeardown(entry.exitConfirmed);
             // Keep the entry in `workers` until exit is confirmed (either `terminate()`
-            // resolving with an exit code or the worker emitting `exit`). If `terminate()`
+            // resolving with an exit code or the lane emitting `exit`). If `terminate()`
             // rejects, keep the slot reserved until `exit` actually fires.
             void Promise.resolve()
-                .then(() => entry.worker.terminate())
+                .then(() => entry.lane.terminate())
                 .then(
                     () => {
                         releaseWorkerSlotOnConfirmedExit(entry);
@@ -231,6 +379,17 @@ function createSearchWorkerPool() {
         return command.op === 'index' || command.op === 'stat' || command.op === 'search' ? command.indexPath : undefined;
     }
 
+    function postControlMessage(entry: IWarmSearchWorker, message: Record<string, unknown>) {
+        if (entry.closed || entry.lane.exited) {
+            return;
+        }
+        try {
+            entry.lane.postMessage(message);
+        } catch {
+            // Ignore post failures on a closing lane.
+        }
+    }
+
     function sendEvictControlToWorkers(indexPath: string | undefined, exclude?: IWarmSearchWorker) {
         const message = indexPath === undefined ? {control: 'evict' as const} : {control: 'evict' as const, indexPath};
         for (const entry of workers) {
@@ -240,16 +399,12 @@ function createSearchWorkerPool() {
             if (indexPath === undefined || entry.lastIndexPath === indexPath) {
                 entry.lastIndexPath = null;
             }
-            try {
-                entry.worker.postMessage(message);
-            } catch {
-                // Ignore post failures on a closing worker.
-            }
+            postControlMessage(entry, message);
         }
     }
 
     function selectIdleWorker(indexPath: string | undefined) {
-        const idleWorkers = [...workers].filter((entry) => !entry.busy && !entry.closed);
+        const idleWorkers = [...workers].filter((entry) => !entry.busy && !entry.closed && !entry.lane.exited);
         if (idleWorkers.length === 0) {
             return undefined;
         }
@@ -282,7 +437,7 @@ function createSearchWorkerPool() {
                 dispatchToWorker(idle, next);
                 continue;
             }
-            // Reserve the slot synchronously before awaiting WASM compilation so a
+            // Reserve the slot synchronously before awaiting hosted lane readiness so a
             // burst of cold-start calls never exceeds MAX_WARM_WORKERS.
             startingWorkers += 1;
             startWorkerAndDispatch(next);
@@ -292,10 +447,11 @@ function createSearchWorkerPool() {
     function startWorkerAndDispatch(initialTask: IQueuedTask) {
         const {job} = initialTask;
         job.end('queueMs');
-        // Hold the pending task in a single clearable cell (not an async frame)
-        // so canceling during WASM load releases large command buffers immediately for GC.
+        // Hold the pending task in a single clearable cell so canceling during
+        // startup releases references immediately.
         let pendingTask: IQueuedTask | null = initialTask;
         let slotReleased = false;
+        let createdLane: IDesktopEngineLane | null = null;
 
         const releaseStartupSlot = () => {
             if (!slotReleased) {
@@ -316,6 +472,24 @@ function createSearchWorkerPool() {
             }
             pendingTask = null;
             cleanupStartupCancel(task);
+            if (createdLane !== null) {
+                const lane = createdLane;
+                createdLane = null;
+                const exitPromise = Promise.resolve()
+                    .then(() => lane.terminate())
+                    .then(
+                        () => undefined,
+                        () => undefined,
+                    );
+                trackTeardown(exitPromise);
+                task.onTerminationProof?.(exitPromise);
+                void exitPromise.finally(() => {
+                    releaseStartupSlot();
+                    pumpQueue();
+                });
+                task.reject(reason);
+                return;
+            }
             releaseStartupSlot();
             task.reject(reason);
             pumpQueue();
@@ -338,19 +512,12 @@ function createSearchWorkerPool() {
             pendingTask.signal.addEventListener('abort', onStartupAbort, {once: true});
         }
 
-        let loadPromise: Promise<WebAssembly.Module>;
+        const openLane = customSearchLaneFactory ?? defaultOpenSearchLane;
+        const wasmPath = resolvePdfSearchWasmPath();
         job.begin('compileReadyMs');
-        try {
-            loadPromise = loadPdfSearchWasmModule();
-        } catch (error) {
-            job.markFailure('startup-error');
-            cancelDuringStartup(error);
-            return;
-        }
-
-        void loadPromise.then(
-            (wasmModule) => {
-                job.end('compileReadyMs');
+        void readWasmFileIdentity(wasmPath)
+            .catch(() => null)
+            .then((expectedFileIdentity) => {
                 const task = pendingTask;
                 if (!task) {
                     return;
@@ -359,12 +526,40 @@ function createSearchWorkerPool() {
                     cancelDuringStartup(getAbortReason(task.signal));
                     return;
                 }
-                let createdEntry: IWarmSearchWorker | null = null;
-                try {
-                    const worker = new Worker(task.workerPath, {workerData: {wasmModule}});
+                const startDescriptor: IDesktopEngineLaneStartDescriptor = {
+                    kind: 'pdf-search',
+                    wasm: {
+                        role: 'search',
+                        filePath: wasmPath,
+                        ...(expectedFileIdentity !== null ? {expectedFileIdentity} : {}),
+                        cache: true,
+                    },
+                };
+                const lane = openLane(startDescriptor, {
+                    ...(task.signal === undefined ? {} : {signal: task.signal}),
+                    ...(task.timeoutMs !== undefined && task.timeoutMs > 0 ? {startupTimeoutMs: task.timeoutMs} : {}),
+                });
+                createdLane = lane;
+                return lane.ready.then(() => lane);
+            })
+            .then(
+                (lane) => {
+                    if (!lane) {
+                        return;
+                    }
+                    job.end('compileReadyMs');
+                    const task = pendingTask;
+                    if (!task) {
+                        void lane.terminate().catch(() => undefined);
+                        return;
+                    }
+                    if (task.signal?.aborted) {
+                        cancelDuringStartup(getAbortReason(task.signal));
+                        return;
+                    }
                     const exitDeferred = Promise.withResolvers<void>();
-                    createdEntry = {
-                        worker,
+                    const entry: IWarmSearchWorker = {
+                        lane,
                         busy: true,
                         closed: false,
                         slotReleased: false,
@@ -375,39 +570,29 @@ function createSearchWorkerPool() {
                         cancelActiveTask: null,
                         lastIndexPath: null,
                     };
-                    const entry = createdEntry;
-                    worker.on('error', () => {
+                    lane.on('error', () => {
                         if (!entry.busy && !entry.closed) {
                             void destroyWorker(entry);
                         }
                     });
-                    worker.once('exit', () => {
+                    lane.once('exit', () => {
                         if (!entry.busy || entry.closed) {
                             releaseWorkerSlotOnConfirmedExit(entry);
                         }
                     });
+                    createdLane = null;
                     pendingTask = null;
                     cleanupStartupCancel(task);
                     workers.add(entry);
                     releaseStartupSlot();
                     dispatchToWorker(entry, task);
-                } catch (error) {
+                },
+                (error: unknown) => {
+                    job.end('compileReadyMs');
                     job.markFailure('startup-error');
-                    pendingTask = null;
-                    cleanupStartupCancel(task);
-                    releaseStartupSlot();
-                    if (createdEntry) {
-                        void destroyWorker(createdEntry);
-                    }
-                    task.reject(error);
-                    pumpQueue();
-                }
-            },
-            (error: unknown) => {
-                job.markFailure('startup-error');
-                cancelDuringStartup(error);
-            },
-        );
+                    cancelDuringStartup(error);
+                },
+            );
     }
 
     function dispatchToWorker(entry: IWarmSearchWorker, task: IQueuedTask) {
@@ -420,24 +605,20 @@ function createSearchWorkerPool() {
         if (targetIndexPath !== undefined) {
             entry.lastIndexPath = targetIndexPath;
         }
+        const commitSeqSnapshot = task.command.op === 'index' ? bumpPathCommitSeq(task.command.indexPath) : null;
         if (task.command.op === 'index') {
             sendEvictControlToWorkers(task.command.indexPath, entry);
         }
         const requestId = ++nextRequestId;
         let settled = false;
         let timeoutHandle: NodeJS.Timeout | null = null;
-        const {signal, timeoutMs, resolve, reject} = task;
+        const {signal, timeoutMs, onTerminationProof, resolve, reject} = task;
         const stagedIndexPath = task.command.op === 'index' ? `${task.command.indexPath}.tmp-${process.pid}-${randomUUID()}` : null;
+        const pendingCacheToken = task.command.op === 'index' ? randomUUID() : null;
         if (stagedIndexPath !== null) {
             trackPendingStagedPath(stagedIndexPath);
         }
-        const dispatchPayload: TPdfSearchWorkerCommand | (Extract<TPdfSearchWorkerCommand, {op: 'index'}> & {stagedIndexPath: string}) =
-            task.command.op === 'index'
-                ? {
-                      ...task.command,
-                      stagedIndexPath: stagedIndexPath!,
-                  }
-                : task.command;
+        let responsePath: string | null = null;
 
         const cleanup = () => {
             if (timeoutHandle !== null) {
@@ -445,9 +626,9 @@ function createSearchWorkerPool() {
                 timeoutHandle = null;
             }
             entry.cancelActiveTask = null;
-            entry.worker.off('message', onMessage);
-            entry.worker.off('error', onError);
-            entry.worker.off('exit', onExit);
+            entry.lane.off('message', onMessage);
+            entry.lane.off('error', onError);
+            entry.lane.off('exit', onExit);
             signal?.removeEventListener('abort', onAbort);
         };
 
@@ -479,18 +660,31 @@ function createSearchWorkerPool() {
             cleanup();
             if (terminateWorker) {
                 // Reject the caller promptly at the deadline/abort/shutdown while
-                // keeping the pool slot reserved until worker exit is confirmed.
+                // keeping the pool slot reserved until lane exit is confirmed.
                 const exitConfirmed = destroyWorker(entry, alreadyExited);
                 job.releaseAfter(exitConfirmed);
+                onTerminationProof?.(exitConfirmed);
                 if (stagedIndexPath !== null) {
-                    void scheduleStagedIndexCleanup(exitConfirmed, stagedIndexPath);
+                    void scheduleStagedPathCleanup(exitConfirmed, stagedIndexPath, true);
+                }
+                if (responsePath !== null) {
+                    void scheduleStagedPathCleanup(exitConfirmed, responsePath, false);
                 }
                 reject(error);
                 return;
             }
             job.begin('releaseMs');
             if (stagedIndexPath !== null) {
-                untrackPendingStagedPath(stagedIndexPath);
+                const pathToClean = stagedIndexPath;
+                untrackPendingStagedPath(pathToClean);
+                void rm(pathToClean, {force: true}).catch(() => undefined);
+            }
+            if (responsePath !== null) {
+                const replyPathToClean = responsePath;
+                void rm(replyPathToClean, {force: true}).catch(() => undefined);
+            }
+            if (pendingCacheToken !== null) {
+                postControlMessage(entry, {control: 'discardPending', pendingCacheToken});
             }
             entry.busy = false;
             job.end('releaseMs');
@@ -499,17 +693,109 @@ function createSearchWorkerPool() {
             pumpQueue();
         };
 
-        const onMessage = (reply: IWorkerReply) => {
+        const commitStagedIndex = async (staged: IPdfSearchStagedIndexResult, indexPath: string) => {
+            if (staged.stagedIndexPath !== stagedIndexPath) {
+                throw new PdfSearchNativeError('invalid-request', 'Search worker returned an unauthorized staged index path');
+            }
+            if (staged.stageBytes > PDF_SEARCH_WASM_MAX_INDEX_BYTES) {
+                throw new PdfSearchNativeError(
+                    'too-large',
+                    `Search staged index (${staged.stageBytes} bytes) exceeds the ${PDF_SEARCH_WASM_MAX_INDEX_BYTES}-byte limit`,
+                );
+            }
+            if (signal?.aborted) {
+                throw getAbortReason(signal);
+            }
+            if (commitSeqSnapshot !== null && !isCommitSeqCurrent(indexPath, commitSeqSnapshot)) {
+                throw new PdfSearchNativeError('io', 'Search index commit superseded by eviction');
+            }
+            const actualIdentity = await readFileIdentity(stagedIndexPath);
+            if (
+                actualIdentity === null ||
+                !isSameFileIdentity(actualIdentity, staged.stageIdentity) ||
+                Number(actualIdentity.size) !== staged.stageBytes
+            ) {
+                throw new PdfSearchNativeError('io', 'Search staged index witness mismatch');
+            }
+            // Perform generation verification, destination rename, and cache handoff
+            // in one synchronous turn so no eviction or revision bump can interleave
+            // before publication overwrites `indexPath`.
+            if (settled) {
+                throw new PdfSearchNativeError('io', 'Search index commit aborted after settlement');
+            }
+            if (signal?.aborted) {
+                throw getAbortReason(signal);
+            }
+            if (commitSeqSnapshot !== null && !isCommitSeqCurrent(indexPath, commitSeqSnapshot)) {
+                throw new PdfSearchNativeError('io', 'Search index commit superseded by eviction');
+            }
+            try {
+                renameSync(stagedIndexPath, indexPath);
+            } catch (error) {
+                throw new PdfSearchNativeError(
+                    'io',
+                    `Search index could not be published: ${error instanceof Error ? error.message : String(error)}`,
+                );
+            }
+            const fileStamp = readPublishedFileStampSync(indexPath);
+            if (pendingCacheToken !== null) {
+                postControlMessage(entry, {
+                    control: 'commitPending',
+                    pendingCacheToken,
+                    indexPath,
+                    ...(fileStamp !== undefined ? {fileStamp} : {}),
+                });
+            }
+            return staged.coverage;
+        };
+
+        const onMessage = (rawReply: unknown) => {
+            const reply = rawReply as IWorkerReply | null | undefined;
             if (!reply || typeof reply !== 'object' || reply.id !== requestId) {
                 return;
             }
             job.merge(reply.telemetry);
-            if (reply.ok) {
-                finishSuccess(reply.data);
-            } else {
+            if (!reply.ok) {
                 job.markFailure(job.didTrap ? 'trap' : 'native-error');
                 finishError(decodeWorkerError(reply), false);
+                return;
             }
+            if (task.command.op === 'index') {
+                if (!isStagedIndexResult(reply.data)) {
+                    job.markFailure('native-error');
+                    finishError(
+                        new PdfSearchNativeError('invalid-request', 'Search worker did not return a valid staged index witness'),
+                        false,
+                    );
+                    return;
+                }
+                const targetPath = task.command.indexPath;
+                void commitStagedIndex(reply.data, targetPath).then(
+                    (coverage) => finishSuccess(coverage),
+                    (error: unknown) => {
+                        job.markFailure(isAbortError(error) ? 'canceled' : 'native-error');
+                        finishError(error, false);
+                    },
+                );
+                return;
+            }
+            if (isStagedResponseResult(reply.data)) {
+                if (responsePath === null) {
+                    job.markFailure('native-error');
+                    finishError(new PdfSearchNativeError('invalid-request', 'Search worker returned an unexpected staged response'), false);
+                    return;
+                }
+                const expectedReplyPath = responsePath;
+                void readAuthorizedStagedSearchResponse(expectedReplyPath, SEARCH_MAX_STAGED_RESPONSE_BYTES, reply.data).then(
+                    (decoded) => finishSuccess(decoded),
+                    (error: unknown) => {
+                        job.markFailure('native-error');
+                        finishError(error, false);
+                    },
+                );
+                return;
+            }
+            finishSuccess(reply.data);
         };
 
         const onError = (error: Error) => {
@@ -519,11 +805,21 @@ function createSearchWorkerPool() {
 
         const onExit = (code: number) => {
             job.markFailure('worker-exit');
-            finishError(new Error(`evb-pdf-search worker exited unexpectedly with code ${code}`), true, true);
+            const hostFailure = entry.lane.failure;
+            finishError(
+                hostFailure && isDesktopEngineHostError(hostFailure)
+                    ? hostFailure
+                    : new Error(
+                          `evb-pdf-search worker exited unexpectedly with code ${code}`,
+                          hostFailure ? {cause: hostFailure} : undefined,
+                      ),
+                true,
+                true,
+            );
         };
 
         const onAbort = () => {
-            // Terminating the busy worker interrupts synchronous WASM execution immediately.
+            // Terminating the busy lane interrupts synchronous WASM execution immediately.
             finishError(getAbortReason(signal!), true);
         };
 
@@ -531,9 +827,9 @@ function createSearchWorkerPool() {
             job.markFailure('canceled');
             finishError(reason, true);
         };
-        entry.worker.on('message', onMessage);
-        entry.worker.on('error', onError);
-        entry.worker.on('exit', onExit);
+        entry.lane.on('message', onMessage);
+        entry.lane.on('error', onError);
+        entry.lane.on('exit', onExit);
         if (signal) {
             if (signal.aborted) {
                 finishError(getAbortReason(signal), false);
@@ -550,61 +846,64 @@ function createSearchWorkerPool() {
             timeoutHandle.unref();
         }
 
-        const transferList: ArrayBuffer[] = [];
-        if (
-            commandHasBuffer(dispatchPayload) &&
-            dispatchPayload.pagesBuffer.buffer instanceof ArrayBuffer &&
-            dispatchPayload.pagesBuffer.byteOffset === 0 &&
-            dispatchPayload.pagesBuffer.byteLength === dispatchPayload.pagesBuffer.buffer.byteLength
-        ) {
-            transferList.push(dispatchPayload.pagesBuffer.buffer);
-        }
-        try {
-            entry.worker.postMessage(
-                {
-                    id: requestId,
-                    command: dispatchPayload,
+        const postCommand = (resolvedResponsePath: string | null) => {
+            if (settled) {
+                return;
+            }
+            if (entry.lane.failure !== undefined) {
+                onError(entry.lane.failure);
+                return;
+            }
+            if (entry.lane.exited) {
+                onExit(1);
+                return;
+            }
+            let dispatchPayload: TPdfSearchWorkerCommand;
+            if (task.command.op === 'index') {
+                dispatchPayload = {
+                    ...task.command,
+                    stagedIndexPath: stagedIndexPath!,
+                    stageOnly: true,
+                    pendingCacheToken: pendingCacheToken!,
+                };
+            } else if ((task.command.op === 'search' || task.command.op === 'searchPages') && resolvedResponsePath !== null) {
+                dispatchPayload = {
+                    ...task.command,
+                    responsePath: resolvedResponsePath,
+                    responseMaxBytes: SEARCH_MAX_STAGED_RESPONSE_BYTES,
+                };
+            } else {
+                dispatchPayload = task.command;
+            }
+            try {
+                entry.lane.postMessage(
+                    {
+                        id: requestId,
+                        command: dispatchPayload,
+                    },
+                    {requestId},
+                );
+            } catch (error) {
+                finishError(error, true);
+            }
+        };
+
+        if (task.command.op === 'search' || task.command.op === 'searchPages') {
+            void ensureResponseDir().then(
+                (dir) => {
+                    responsePath = join(dir, `search-reply-${requestId}-${randomUUID()}.json`);
+                    postCommand(responsePath);
                 },
-                transferList,
+                (error: unknown) => {
+                    finishError(
+                        new PdfSearchNativeError('io', `Failed to prepare search response directory: ${getErrorMessage(error)}`),
+                        false,
+                    );
+                },
             );
-        } catch (error) {
-            finishError(error, true);
+            return;
         }
-    }
-
-    function commandHasBuffer(command: TPdfSearchWorkerCommand): command is Extract<TPdfSearchWorkerCommand, {pagesBuffer: Uint8Array}> {
-        return command.op === 'index' || command.op === 'searchPages';
-    }
-
-    async function runInlineFallback(command: TPdfSearchWorkerCommand, signal: AbortSignal | undefined, job: WasmJob) {
-        signal?.throwIfAborted();
-        job.end('queueMs');
-        job.begin('compileReadyMs');
-        if (!inlineRunnerPromise) {
-            const pending = loadPdfSearchWasmModule()
-                .then((wasmModule) => createPdfSearchWasmRunner(wasmModule))
-                .catch((error: unknown) => {
-                    if (inlineRunnerPromise === pending) {
-                        inlineRunnerPromise = null;
-                    }
-                    throw error;
-                });
-            inlineRunnerPromise = pending;
-        }
-        const runner = await inlineRunnerPromise;
-        job.end('compileReadyMs');
-        signal?.throwIfAborted();
-        runner.beginRequest(job);
-        job.begin('executeMs');
-        let result: unknown;
-        try {
-            result = await executePdfSearchWorkerCommand(runner, command, {indexCache: inlineIndexCache, telemetry: job});
-        } finally {
-            job.end('executeMs');
-            runner.finishRequest();
-        }
-        signal?.throwIfAborted();
-        return result;
+        postCommand(null);
     }
 
     function run(command: TPdfSearchWorkerCommand, signal?: AbortSignal, options: IRunPdfSearchWorkerOptions = {}): Promise<unknown> {
@@ -628,21 +927,12 @@ function createSearchWorkerPool() {
         } catch (error) {
             return Promise.reject(error);
         }
-        const workerPath = resolveWorkerScriptPath();
-        // Unbuilt Vitest unit runs execute the exact same WASM module inline when
-        // dist-electron/pdf-search-worker.js has not been bundled yet.
-        if (!existsSync(workerPath)) {
-            if (__dirname.includes('app.asar')) {
-                return Promise.reject(new Error(`evb-pdf-search worker is missing: ${workerPath}`));
-            }
-            return runInlineFallback(command, signal, job);
-        }
         return new Promise<unknown>((resolve, reject) => {
             const task: IQueuedTask = {
                 command,
-                workerPath,
                 signal,
                 timeoutMs: validatedTimeoutMs,
+                onTerminationProof: options.onTerminationProof,
                 resolve,
                 reject,
                 job,
@@ -664,6 +954,7 @@ function createSearchWorkerPool() {
 
     function shutdown(): Promise<void> {
         const shutdownError = new Error('Search worker pool shut down');
+        bumpPathCommitSeq(undefined);
         for (const task of queue.splice(0)) {
             task.job.markFailure('canceled');
             if (task.onAbort) {
@@ -681,16 +972,20 @@ function createSearchWorkerPool() {
                 void destroyWorker(entry);
             }
         }
-        if (inlineRunnerPromise) {
-            void inlineRunnerPromise.then((runner) => runner.dispose()).catch(() => undefined);
-            inlineRunnerPromise = null;
-        }
-        inlineIndexCache.evict();
-        return Promise.allSettled([...pendingTeardowns]).then(() => undefined);
+        const dirToRemove = responseDirPath;
+        const pendingDir = responseDirPromise;
+        responseDirPath = null;
+        responseDirPromise = null;
+        return Promise.allSettled([...pendingTeardowns]).then(async () => {
+            const resolvedDir = dirToRemove ?? (pendingDir ? await pendingDir.catch(() => null) : null);
+            if (resolvedDir !== null) {
+                await rm(resolvedDir, {recursive: true, force: true}).catch(() => undefined);
+            }
+        });
     }
 
     function evictCache(indexPath?: string) {
-        inlineIndexCache.evict(indexPath);
+        bumpPathCommitSeq(indexPath);
         sendEvictControlToWorkers(indexPath);
     }
 
@@ -702,6 +997,11 @@ function createSearchWorkerPool() {
 }
 
 const searchWorkerPool = createSearchWorkerPool();
+
+/** Test-only seam to inject a hosted search lane factory without mocking Electron internals. */
+export function setPdfSearchLaneFactoryForTests(factory: TPdfSearchLaneFactory | null) {
+    customSearchLaneFactory = factory;
+}
 
 export function runPdfSearchWorkerCommand(
     command: TPdfSearchWorkerCommand,

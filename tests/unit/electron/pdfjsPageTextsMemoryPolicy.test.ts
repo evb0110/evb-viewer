@@ -7,6 +7,8 @@ const mockState = vi.hoisted(() => ({
     pageCleanupCalls: 0,
     destroyCalls: 0,
     onDocCleanup: null as (() => void) | null,
+    receivedMaxOutputBytes: [] as Array<number | undefined>,
+    pageTextByNumber: null as Map<number, string> | null,
 }));
 
 vi.mock('pdfjs-dist/legacy/build/pdf.mjs', () => ({
@@ -35,10 +37,14 @@ vi.mock('pdfjs-dist/legacy/build/pdf.mjs', () => ({
 vi.mock('pdfjs-dist/legacy/build/pdf.worker.mjs', () => ({}));
 
 vi.mock('@pdf-core/pdfjsPageText', () => ({
-    readPdfjsPageText: async (page: {pageNumber?: number}) => ({
-        status: 'available' as const,
-        text: `page ${page.pageNumber ?? 0}`,
-    }),
+    readPdfjsPageText: async (page: {pageNumber?: number}, options?: {maxOutputBytes?: number}) => {
+        mockState.receivedMaxOutputBytes.push(options?.maxOutputBytes);
+        const pageNumber = page.pageNumber ?? 0;
+        return {
+            status: 'available' as const,
+            text: mockState.pageTextByNumber?.get(pageNumber) ?? `page ${pageNumber}`,
+        };
+    },
 }));
 
 const {extractPdfjsPageTexts, extractTextWithPdfjs} = await import('@electron/features/search/pdfjsPageTexts');
@@ -66,6 +72,8 @@ beforeEach(() => {
     mockState.pageCleanupCalls = 0;
     mockState.destroyCalls = 0;
     mockState.onDocCleanup = null;
+    mockState.receivedMaxOutputBytes = [];
+    mockState.pageTextByNumber = null;
 });
 
 describe('extractPdfjsPageTexts memory-pressure cleanup and retirement policy (SFS-1)', () => {
@@ -261,18 +269,64 @@ describe('extractPdfjsPageTexts memory-pressure cleanup and retirement policy (S
         expect(mockState.docCleanupCalls).toBe(0);
     });
 
-    it('extractTextWithPdfjs consumes continuation batches after memory retirement to return all requested pages', async () => {
+    it('extractTextWithPdfjs consumes continuation batches after memory retirement including empty pageNumbers normalization', async () => {
         mockState.numPages = 4;
         const pages = await extractTextWithPdfjs(
             '/fake/extract-all-continuations.pdf',
             {},
             {
                 purpose: 'visible-search',
+                pageNumbers: [],
                 readMemoryStats: () => HIGH_EXTERNAL_STATS,
             },
         );
 
         expect(pages.map((page) => page.pageNumber)).toEqual([1, 2, 3, 4]);
         expect(mockState.destroyCalls).toBe(4);
+    });
+
+    it('emits terminal overBudget when maxTotalTextBytes is exceeded within a batch or across continuation batches', async () => {
+        mockState.numPages = 5;
+        // Each mock page emits `page N` (6 bytes). With maxTotalTextBytes = 15, pages 1..2 total 12 bytes
+        // and page 3 crosses 15 bytes -> terminal overBudget record on page 3.
+        const pages = await extractTextWithPdfjs(
+            '/fake/extract-total-budget.pdf',
+            {},
+            {
+                purpose: 'visible-search',
+                maxTotalTextBytes: 15,
+                readMemoryStats: () => HIGH_EXTERNAL_STATS,
+            },
+        );
+
+        expect(pages).toEqual([
+            {pageNumber: 1, text: 'page 1'},
+            {pageNumber: 2, text: 'page 2'},
+            {pageNumber: 3, text: '', overBudget: true},
+        ]);
+    });
+
+    it('applies maxTotalTextBytes to normalized page text without shrinking readPdfjsPageText maxOutputBytes below maxPageBytes', async () => {
+        mockState.numPages = 2;
+        mockState.pageTextByNumber = new Map([
+            [1, 'page one'],
+            [2, 'searchable'],
+        ]);
+        const pages = await extractTextWithPdfjs(
+            '/fake/extract-normalized-fit.pdf',
+            {},
+            {
+                purpose: 'visible-search',
+                maxPageBytes: 64,
+                maxTotalTextBytes: 18,
+                readMemoryStats: () => LOW_STATS,
+            },
+        );
+
+        expect(pages).toEqual([
+            {pageNumber: 1, text: 'page one'},
+            {pageNumber: 2, text: 'searchable'},
+        ]);
+        expect(mockState.receivedMaxOutputBytes).toEqual([64, 64]);
     });
 });

@@ -1,10 +1,18 @@
+import {EventEmitter} from 'node:events';
 import {mkdtemp, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
+import {Worker} from 'node:worker_threads';
 import {afterEach, describe, expect, it} from 'vitest';
-import {probePdfjsOcrPageBatches, streamPdfjsPageTexts} from '@electron/features/search/pdfPageTexts';
-import {extractPdfjsPageTexts, probePdfjsOcrPageBatchInWorker} from '@electron/features/search/pdfjsPageTexts';
+import {probePdfjsOcrPageBatches, setPdfTextLaneFactoryForTests, streamPdfjsPageTexts} from '@electron/features/search/pdfPageTexts';
+import {
+    extractPdfjsPageTexts,
+    probePdfjsOcrPageBatchInWorker,
+    type TExtractPdfjsPageTextPurpose,
+} from '@electron/features/search/pdfjsPageTexts';
+import {createPdfTextBatchWriter} from '@electron/features/search/pdfTextWorkerProtocol';
 import {getBundledPdfjsSnapshot} from '@electron/pdf/pdfjsAssets';
+import type {IDesktopEngineLane, IDesktopEngineLaneReadyInfo} from '@electron/utils/desktopEngineHostClient';
 
 function buildSyntheticPdf({
     pagesExtra = '',
@@ -42,6 +50,53 @@ function buildSyntheticPdf({
     return Buffer.from(pdf, 'latin1');
 }
 
+function createNodeWorkerLaneAdapter(workerPath: string, workerData: Record<string, unknown>): IDesktopEngineLane {
+    const emitter = new EventEmitter();
+    const readyDeferred = Promise.withResolvers<IDesktopEngineLaneReadyInfo>();
+    const exitDeferred = Promise.withResolvers<number>();
+    void readyDeferred.promise.catch(() => undefined);
+    let exited = false;
+    let failure: Error | undefined;
+    const worker = new Worker(workerPath, {workerData});
+    worker.once('online', () => readyDeferred.resolve({}));
+    worker.on('message', (payload: unknown) => emitter.emit('message', payload, {}));
+    worker.on('error', (error: Error) => {
+        failure ??= error;
+        readyDeferred.reject(error);
+        if (emitter.listenerCount('error') > 0) {
+            emitter.emit('error', error);
+        }
+    });
+    worker.once('exit', (code: number) => {
+        exited = true;
+        exitDeferred.resolve(code);
+        emitter.emit('exit', code);
+    });
+    const lane: IDesktopEngineLane = Object.assign(emitter, {
+        id: 1,
+        family: 'search' as const,
+        kind: 'pdf-text' as const,
+        ready: readyDeferred.promise,
+        get failure() {
+            return failure;
+        },
+        get exited() {
+            return exited;
+        },
+        exitProof: exitDeferred.promise,
+        postMessage(message: unknown) {
+            worker.postMessage(message);
+        },
+        cancel() {
+            // One-shot worker uses terminate on cancel/timeout.
+        },
+        terminate() {
+            return worker.terminate().then(() => exitDeferred.promise);
+        },
+    });
+    return lane;
+}
+
 let tempDir: string | null = null;
 
 async function ensureTempDir() {
@@ -50,6 +105,7 @@ async function ensureTempDir() {
 }
 
 afterEach(async () => {
+    setPdfTextLaneFactoryForTests(null);
     if (tempDir) {
         await rm(tempDir, {recursive: true, force: true});
         tempDir = null;
@@ -62,22 +118,43 @@ describe('pdf-text worker OCR probe (S3 + S5)', () => {
         const workerPath = join(dir, 'spin-timeout-worker.mjs');
         await writeFile(
             workerPath,
-            `import {parentPort, workerData} from 'node:worker_threads';
+            `import {lstatSync, writeFileSync} from 'node:fs';
+import {parentPort, workerData} from 'node:worker_threads';
 if (workerData.firstPage === 1) {
     for (;;) {
         // Hang batch 1 so parent deadline must terminate the worker.
     }
 }
+const payload = Buffer.from(JSON.stringify({
+    kind: 'entry',
+    pageNumber: workerData.firstPage,
+    result: {status: 'available', text: 'batch two ok'},
+}), 'utf8');
+const frame = Buffer.allocUnsafe(4 + payload.byteLength);
+frame.writeUInt32LE(payload.byteLength, 0);
+payload.copy(frame, 4);
+writeFileSync(workerData.outputPath, frame);
+const st = lstatSync(workerData.outputPath, {bigint: true});
 parentPort.postMessage({
     type: 'result',
     ok: true,
     data: {
-        entries: [[workerData.firstPage, {status: 'available', text: 'batch two ok'}]],
-        warnings: [],
+        resultPath: workerData.outputPath,
+        resultBytes: frame.byteLength,
+        resultIdentity: {
+            dev: st.dev.toString(),
+            ino: st.ino.toString(),
+            size: st.size.toString(),
+            mtimeNs: st.mtimeNs.toString(),
+        },
+        entryCount: 1,
+        warningCount: 0,
     },
 });
 `,
         );
+
+        setPdfTextLaneFactoryForTests((start) => createNodeWorkerLaneAdapter(workerPath, start.workerData ?? {}));
 
         const warnings: string[] = [];
         const results = await probePdfjsOcrPageBatches({
@@ -90,7 +167,6 @@ parentPort.postMessage({
             maxOutputBytes: 64 * 1024 * 1024,
             signal: new AbortController().signal,
             onWarning: (message) => warnings.push(message),
-            workerPath,
         });
 
         expect(results.get(1)).toMatchObject({status: 'unavailable', reason: 'extraction-failed'});
@@ -231,6 +307,93 @@ parentPort.postMessage({
                 text: 'הַקְדְשָה\nוְהַטְהֶרֶה',
             },
         ]);
+
+        // Inject a hosted pdf-text lane executing extractPdfjsPageTexts into the main-owned batch file.
+        setPdfTextLaneFactoryForTests((start, options) => {
+            const emitter = new EventEmitter();
+            const exitDeferred = Promise.withResolvers<number>();
+            let exited = false;
+            const wd = start.workerData as {
+                pdfPath: string;
+                pdfjsAssetRoot: string;
+                outputPath: string;
+                maxResultBytes: number;
+                firstPage?: number;
+                lastPage?: number;
+                pageNumbers?: number[];
+                purpose: TExtractPdfjsPageTextPurpose;
+                maxPageBytes?: number;
+                maxBatchBytes?: number;
+            };
+            const lane: IDesktopEngineLane = Object.assign(emitter, {
+                id: 1,
+                family: 'search' as const,
+                kind: 'pdf-text' as const,
+                ready: Promise.resolve({}),
+                failure: undefined,
+                get exited() {
+                    return exited;
+                },
+                exitProof: exitDeferred.promise,
+                postMessage() {},
+                cancel() {},
+                terminate() {
+                    if (!exited) {
+                        exited = true;
+                        exitDeferred.resolve(0);
+                        emitter.emit('exit', 0);
+                    }
+                    return exitDeferred.promise;
+                },
+            });
+            queueMicrotask(() => {
+                void (async () => {
+                    const writer = createPdfTextBatchWriter(wd.outputPath, wd.maxResultBytes);
+                    try {
+                        const result = await extractPdfjsPageTexts(
+                            wd.pdfPath,
+                            {
+                                ...(wd.firstPage === undefined ? {} : {firstPage: wd.firstPage}),
+                                ...(wd.lastPage === undefined ? {} : {lastPage: wd.lastPage}),
+                            },
+                            (page) => {
+                                writer.writeRecord(page);
+                                emitter.emit('message', {type: 'progress', pageNumber: page.pageNumber}, {});
+                            },
+                            options?.signal,
+                            {
+                                purpose: wd.purpose,
+                                ...(wd.pageNumbers === undefined ? {} : {pageNumbers: wd.pageNumbers}),
+                                ...(wd.maxPageBytes === undefined ? {} : {maxPageBytes: wd.maxPageBytes}),
+                                ...(wd.maxBatchBytes === undefined ? {} : {maxBatchBytes: wd.maxBatchBytes}),
+                                pdfjsAssetRoot: wd.pdfjsAssetRoot,
+                            },
+                        );
+                        const witness = writer.closeAndWitness();
+                        emitter.emit(
+                            'message',
+                            {
+                                type: 'result',
+                                ok: true,
+                                data: {
+                                    resultPath: witness.resultPath,
+                                    resultBytes: witness.resultBytes,
+                                    resultIdentity: witness.resultIdentity,
+                                    recordCount: witness.recordCount,
+                                    batchLimitReached: result.batchLimitReached,
+                                    ...(result.nextPage === undefined ? {} : {nextPage: result.nextPage}),
+                                },
+                            },
+                            {},
+                        );
+                    } catch (error) {
+                        writer.abortAndCleanup();
+                        emitter.emit('error', error instanceof Error ? error : new Error(String(error)));
+                    }
+                })();
+            });
+            return lane;
+        });
 
         // End-to-end streamPdfjsPageTexts automatically resumes across batches with zero overBudget markers,
         // including when maxBatchBytes (50) is smaller than a single valid page (60 bytes <= maxPageBytes).

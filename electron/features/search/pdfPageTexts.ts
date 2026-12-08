@@ -1,12 +1,10 @@
-import {existsSync} from 'node:fs';
-import {stat} from 'node:fs/promises';
-import {dirname, join} from 'path';
+import {mkdtemp, rm, stat} from 'node:fs/promises';
+import {join} from 'path';
 import {range} from 'es-toolkit/math';
 import {getPdfPageCount} from '@electron/pdf/pdfPageCount';
 import {getBundledPdfjsSnapshot} from '@electron/pdf/pdfjsAssets';
 import {createPdfPageSizeStore, type IPdfPageSize, type IPdfPageSizeStore} from '@electron/pdf/pdfPageSizes';
 import {normalizeExtractedPageText} from '@pdf-core/pdfSearchAlgorithms';
-import {fileURLToPath} from 'url';
 import {openPdfPageTextVisibilitySession, type TOcrPdfTextVisibilityAnalysis} from '@electron/pdf/inspectPdfPageTextVisibility';
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
 import {isStaleRevisionError} from '@contracts/documentMutationErrors';
@@ -14,10 +12,25 @@ import type {IPdfOcrPageTextVisibility} from '@contracts/pdfOcrTextVisibility';
 import {abortErrorFromSignal, isAbortError} from '@electron/utils/abort';
 import {getAppTempDir} from '@electron/utils/appTempDir';
 import {createLogger} from '@electron/utils/createLogger';
+import {openDesktopEngineLane, type IDesktopEngineLane, type IOpenDesktopEngineLaneOptions} from '@electron/utils/desktopEngineHostClient';
+import {
+    DesktopEngineHostProtocolError,
+    isDesktopEngineHostError,
+    type IDesktopEngineLaneStartDescriptor,
+} from '@electron/utils/desktopEngineHostProtocol';
 import {getErrorMessage} from '@electron/utils/error';
 import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
-import {resolveUnpackedWorkerPath, runResultWorkerTask} from '@electron/utils/workerTask';
+import {runResultWorkerTask} from '@electron/utils/workerTask';
 import {WORKER_BUNDLES_BY_ID} from '@electron-worker-bundles/electronWorkerBundles.js';
+import {
+    createAuthorizedPdfTextExtractReader,
+    PDF_TEXT_BATCH_FRAMING_OVERHEAD_BYTES,
+    PDF_TEXT_WORKER_EXTRACT_RESULT_SCHEMA,
+    PDF_TEXT_WORKER_OCR_PROBE_RESULT_SCHEMA,
+    PDF_TEXT_WORKER_PROGRESS_MESSAGE_SCHEMA,
+    readAuthorizedPdfTextOcrProbeBatch,
+    type IAuthorizedPdfTextExtractReader,
+} from '@electron/features/search/pdfTextWorkerProtocol';
 import {streamItems} from '@electron/features/search/streamItems';
 import {mainJobBroker} from '@electron/resources/jobBroker';
 import type {IPageText} from '@electron/features/search/pageText';
@@ -33,6 +46,8 @@ import {
 import type {IPdfPageRange, IPdfjsOcrProbeBatch, TExtractPdfjsPageTextPurpose} from '@electron/features/search/pdfjsPageTexts';
 import * as v from 'valibot';
 
+export type TPdfTextLaneFactory = (start: IDesktopEngineLaneStartDescriptor, options?: IOpenDesktopEngineLaneOptions) => IDesktopEngineLane;
+
 const PDF_TEXT_WORKER_FILENAME = WORKER_BUNDLES_BY_ID['pdf-text'].fileName;
 // Visibility scheduling stays on 256-page windows (4 windows = 1,024 pages per
 // inspection group and WASM load).
@@ -41,7 +56,6 @@ const VISIBILITY_PAGE_WINDOW_SIZE = 256;
 // a large scan takes most of a second and up to twice its size in memory, and
 // the report of 1,024 densely recognized pages stays within its byte limit.
 const VISIBILITY_WINDOWS_PER_LOAD = 4;
-const BOUNDED_TEST_IN_PROCESS_FALLBACK_MAX_PAGES = 32;
 const PDFJS_WORKER_RESOURCE_LIMITS = {
     maxOldGenerationSizeMb: 96,
     maxYoungGenerationSizeMb: 8,
@@ -57,45 +71,42 @@ const PDF_TEXT_WORKER_ESTIMATED_RESIDENT_BYTES = 256 * 1024 * 1024;
 const EVB_BYPASS_SENTINEL_ERROR = 'EVB_OCR_BYPASS_NOT_ADMITTED';
 const log = createLogger('search-page-text');
 
-const PDF_TEXT_WORKER_PAGE_MESSAGE_SCHEMA = v.object({
-    type: v.literal('page'),
-    page: v.object({
-        pageNumber: v.pipe(v.number(), v.safeInteger(), v.minValue(1)),
-        text: v.string(),
-        overBudget: v.optional(v.literal(true)),
-    }),
-});
+let customPdfTextLaneFactory: TPdfTextLaneFactory | null = null;
 
-const PDF_TEXT_WORKER_RESULT_SCHEMA = v.optional(
-    v.object({
-        batchLimitReached: v.boolean(),
-        nextPage: v.optional(v.pipe(v.number(), v.safeInteger(), v.minValue(1))),
-    }),
-);
+function defaultOpenPdfTextLane(start: IDesktopEngineLaneStartDescriptor, options?: IOpenDesktopEngineLaneOptions): IDesktopEngineLane {
+    return openDesktopEngineLane('search', start, options);
+}
 
-const PDF_TEXT_WORKER_OCR_PROBE_RESULT_SCHEMA = v.object({
-    entries: v.array(
-        v.tuple([
-            v.number(),
-            v.union([
-                v.object({
-                    status: v.literal('available'),
-                    text: v.string(),
-                }),
-                v.object({
-                    status: v.literal('unavailable'),
-                    reason: v.union([
-                        v.literal('extraction-failed'),
-                        v.literal('unsupported-actual-text'),
-                        v.literal('output-budget-exceeded'),
-                    ]),
-                    message: v.string(),
-                }),
-            ]),
-        ]),
-    ),
-    warnings: v.array(v.string()),
-});
+/** Test-only seam to inject a hosted `pdf-text` lane factory without mocking Electron internals. */
+export function setPdfTextLaneFactoryForTests(factory: TPdfTextLaneFactory | null) {
+    customPdfTextLaneFactory = factory;
+}
+
+function openPdfTextLane(start: IDesktopEngineLaneStartDescriptor, options?: IOpenDesktopEngineLaneOptions): IDesktopEngineLane {
+    return (customPdfTextLaneFactory ?? defaultOpenPdfTextLane)(start, options);
+}
+
+function cleanupBatchDirAfterLaneExit(batchDir: string, lane: IDesktopEngineLane | null) {
+    const removeDir = () => rm(batchDir, {recursive: true, force: true}).catch(() => undefined);
+    if (lane === null || lane.exited) {
+        return removeDir();
+    }
+    void lane.exitProof.then(removeDir, removeDir);
+    return Promise.resolve();
+}
+
+function hasDesktopEngineHostErrorCause(error: unknown): boolean {
+    let current: unknown = error;
+    for (let depth = 0; depth < 4 && current !== undefined && current !== null; depth += 1) {
+        if (isDesktopEngineHostError(current)) {
+            return true;
+        }
+        current = current instanceof Error ? current.cause : undefined;
+    }
+    return false;
+}
+
+type TStreamPdfPageTextsPriority = 'user' | 'background';
 
 type TStreamPdfPageTextsOptions = IPdfPageRange & {
     signal?: AbortSignal | undefined;
@@ -103,8 +114,12 @@ type TStreamPdfPageTextsOptions = IPdfPageRange & {
     visiblePageOnly?: boolean;
     /** Explicit projection purpose (`'catalog'` or `'visible-search'`). Defaults from `visiblePageOnly`. */
     purpose?: TExtractPdfjsPageTextPurpose | undefined;
+    /** Optional job-broker priority (`'user'` for search index builds; defaults to `'background'`). */
+    priority?: TStreamPdfPageTextsPriority | undefined;
     /** Optional single-page UTF-8 byte ceiling enforced inside the PDF.js worker before posting. */
     maxPageBytes?: number | undefined;
+    /** Optional aggregate UTF-8 byte ceiling across all extracted pages; crossing emits a witnessed `overBudget` record. */
+    maxTotalTextBytes?: number | undefined;
     /** Optional aggregate catalog text-length ceiling checked while streaming pages to stop extraction early. */
     maxTotalTextLength?: number | undefined;
 };
@@ -155,36 +170,6 @@ function cropStatusFromPageSize(page: IPdfPageSize): TPdfjsPageCropStatus {
     );
 }
 
-function resolvePdfTextWorkerPath() {
-    const baseDir = dirname(fileURLToPath(import.meta.url));
-    const primary = resolveUnpackedWorkerPath(baseDir, PDF_TEXT_WORKER_FILENAME);
-    if (existsSync(primary) || baseDir.includes('app.asar')) {
-        return primary;
-    }
-    const devBundle = join(process.cwd(), 'dist-electron', PDF_TEXT_WORKER_FILENAME);
-    return existsSync(devBundle) ? devBundle : primary;
-}
-
-function isMissingWorkerScriptError(error: unknown) {
-    if (typeof error === 'object' && error !== null && 'code' in error) {
-        const code = (error as {code?: unknown}).code;
-        if (code === 'ERR_MODULE_NOT_FOUND' || code === 'ENOENT') {
-            return true;
-        }
-    }
-    return /Cannot find module|ENOENT/u.test(getErrorMessage(error));
-}
-
-function isBoundedTestInProcessFallbackAllowed(totalRequestedPages: number | undefined) {
-    const isTestRuntime = process.env.VITEST === 'true' || process.env.NODE_ENV === 'test';
-    return (
-        isTestRuntime &&
-        totalRequestedPages !== undefined &&
-        totalRequestedPages >= 1 &&
-        totalRequestedPages <= BOUNDED_TEST_IN_PROCESS_FALLBACK_MAX_PAGES
-    );
-}
-
 function measurePageTextBytes(page: IPageText): number {
     let bytes = Buffer.byteLength(page.text, 'utf8');
     if (page.layout) {
@@ -201,66 +186,88 @@ function measurePageTextBytes(page: IPageText): number {
 
 interface IStreamPdfjsPageTextsOptions {
     purpose: TExtractPdfjsPageTextPurpose;
+    /** Optional job-broker priority (`'user'` for search index builds; defaults to `'background'`). */
+    priority?: TStreamPdfPageTextsPriority | undefined;
     pageNumbers?: readonly number[] | undefined;
     maxPageBytes?: number | undefined;
+    maxTotalTextBytes?: number | undefined;
     maxBatchBytes?: number | undefined;
-    /** Optional queue ceiling before pausing admission or starting a continuation worker. Defaults to 32 MiB. */
+    /** Optional queue ceiling before pausing admission or starting a continuation lane. Defaults to 32 MiB. */
     maxBufferedBytes?: number | undefined;
-    /** Optional source witness validator run before starting, while streaming pages, and after each worker batch. */
+    /** Optional source witness validator run before starting, while streaming pages, and after each lane. */
     assertSource?: (() => Promise<void>) | undefined;
+    /** Optional predicate checked before starting a continuation lane after a verified batch finishes. */
+    shouldContinueAfterBatch?: (() => boolean) | undefined;
 }
 
-function createValidatedPagePump(params: {
+function createAuthorizedPagePump(params: {
+    reader: IAuthorizedPdfTextExtractReader;
+    maxResultBytes: number;
     assertSource: (() => Promise<void>) | undefined;
-    waitForDrain: (nextItemBytes?: number) => Promise<void>;
+    waitForDrain: (nextItemBytes?: number, waitSignal?: AbortSignal) => Promise<void>;
     batchAbortController: AbortController;
     batchSignal: AbortSignal;
     onEmit: (page: IPageText) => void;
 }) {
-    const pendingPages: IPageText[] = [];
+    let targetBytes = 0;
+    let pumpedTargetBytes = 0;
     let pumpPromise: Promise<void> | null = null;
     let canceled = false;
-    let hasSourceError = false;
-    let sourceError: unknown = null;
+    let hasPumpError = false;
+    let pumpError: unknown = null;
+
+    const recordPumpError = (error: unknown) => {
+        if (!hasPumpError) {
+            hasPumpError = true;
+            pumpError = error;
+        }
+        if (!params.batchAbortController.signal.aborted) {
+            params.batchAbortController.abort(error);
+        }
+    };
 
     const runPump = async () => {
         try {
-            while (pendingPages.length > 0) {
+            while (targetBytes > pumpedTargetBytes) {
                 if (canceled || params.batchSignal.aborted) {
-                    pendingPages.length = 0;
                     return;
                 }
-                const batch = pendingPages.splice(0, pendingPages.length);
+                const nextTargetBytes = targetBytes;
                 if (params.assertSource) {
                     try {
                         await params.assertSource();
                     } catch (error) {
-                        if (!hasSourceError) {
-                            hasSourceError = true;
-                            sourceError = error;
-                        }
-                        pendingPages.length = 0;
-                        if (!params.batchAbortController.signal.aborted) {
-                            params.batchAbortController.abort(error);
+                        if (!canceled) {
+                            recordPumpError(error);
                         }
                         return;
                     }
                 }
                 if (canceled || params.batchSignal.aborted) {
-                    pendingPages.length = 0;
                     return;
                 }
-                for (const page of batch) {
+                let pages: IPageText[];
+                try {
+                    pages = await params.reader.readUpTo(nextTargetBytes);
+                } catch (error) {
+                    if (!canceled) {
+                        recordPumpError(error);
+                    }
+                    return;
+                }
+                pumpedTargetBytes = nextTargetBytes;
+                if (canceled || params.batchSignal.aborted) {
+                    return;
+                }
+                for (const page of pages) {
                     try {
-                        await params.waitForDrain(measurePageTextBytes(page));
+                        await params.waitForDrain(measurePageTextBytes(page), params.batchSignal);
                     } catch {
-                        // `waitForDrain` rejects only when the consumer/caller aborts;
-                        // let the worker settle with the authoritative abort or exit outcome.
-                        pendingPages.length = 0;
+                        // `waitForDrain` rejects when the consumer, caller, or batch lane aborts;
+                        // let the lane settle with the authoritative abort or exit outcome.
                         return;
                     }
                     if (canceled || params.batchSignal.aborted) {
-                        pendingPages.length = 0;
                         return;
                     }
                     params.onEmit(page);
@@ -268,38 +275,61 @@ function createValidatedPagePump(params: {
             }
         } finally {
             pumpPromise = null;
-            if (!canceled && !hasSourceError && !params.batchSignal.aborted && pendingPages.length > 0) {
+            if (!canceled && !hasPumpError && !params.batchSignal.aborted && targetBytes > pumpedTargetBytes) {
                 startPump();
             }
         }
     };
 
     const startPump = () => {
-        if (pumpPromise === null && !canceled && !hasSourceError && !params.batchSignal.aborted) {
+        if (pumpPromise === null && !canceled && !hasPumpError && !params.batchSignal.aborted) {
             pumpPromise = runPump();
         }
     };
 
     return {
-        enqueue(page: IPageText) {
-            if (canceled || hasSourceError || params.batchSignal.aborted) {
+        notifyBytesWritten(bytesWritten: number) {
+            if (canceled || hasPumpError || params.batchSignal.aborted) {
                 return;
             }
-            pendingPages.push(page);
+            if (!Number.isSafeInteger(bytesWritten) || bytesWritten < 0 || bytesWritten > params.maxResultBytes) {
+                recordPumpError(
+                    new DesktopEngineHostProtocolError(
+                        'search',
+                        `PDF text worker reported an out-of-bounds progress byte count (${bytesWritten} > ${params.maxResultBytes})`,
+                    ),
+                );
+                return;
+            }
+            if (bytesWritten < targetBytes) {
+                recordPumpError(
+                    new DesktopEngineHostProtocolError(
+                        'search',
+                        `PDF text worker reported a decreasing progress byte count (${bytesWritten} < ${targetBytes})`,
+                    ),
+                );
+                return;
+            }
+            if (bytesWritten === targetBytes) {
+                return;
+            }
+            targetBytes = bytesWritten;
             startPump();
+        },
+        getHighestReportedBytes() {
+            return targetBytes;
         },
         cancel() {
             canceled = true;
-            pendingPages.length = 0;
         },
         async drain() {
             while (pumpPromise !== null) {
                 await pumpPromise;
             }
         },
-        rethrowSourceErrorIfAny() {
-            if (hasSourceError) {
-                throw sourceError;
+        rethrowErrorIfAny() {
+            if (hasPumpError) {
+                throw pumpError;
             }
         },
     };
@@ -307,13 +337,14 @@ function createValidatedPagePump(params: {
 
 /**
  * Streams the requested pages through the shared `readPdfjsPageText` owner in
- * an isolated worker thread with bounded V8 heap limits (96 MiB old / 8 MiB
- * young). A single worker handles the entire requested range unless it hits
- * `maxBatchBytes` or memory-pressure retirement (`doc.cleanup()` failed to
- * reclaim enough headroom), in which case it returns `{batchLimitReached: true,
- * nextPage}` and a fresh worker resumes at `nextPage`. Pages stream out as they
- * arrive through a serialized source-witness-checked pump bounded by the queue
- * budget (32 MiB by default, with direct single-item handoff for individually
+ * a hosted `pdf-text` utility-process lane with bounded V8 heap limits (96 MiB
+ * old / 8 MiB young). A single lane handles the entire requested range unless
+ * it hits `maxBatchBytes` or memory-pressure retirement (`doc.cleanup()` failed
+ * to reclaim enough headroom), in which case it returns `{batchLimitReached:
+ * true, nextPage}` and a fresh lane resumes at `nextPage`. Pages stream live
+ * from the main-owned batch file as the worker reports `bytesWritten` progress
+ * through a serialized source-witness-checked pump bounded by the queue budget
+ * (32 MiB by default, with direct single-item handoff for individually
  * permitted larger pages). A worker OOM propagates as an extraction failure and
  * never turns into empty text.
  */
@@ -324,6 +355,7 @@ export function streamPdfjsPageTexts(
     options: IStreamPdfjsPageTextsOptions,
 ) {
     const visiblePageOnly = options.purpose === 'visible-search';
+    const brokerPriority: TStreamPdfPageTextsPriority = options.priority ?? 'background';
     const minAllowedPage = rangeInput.firstPage ?? 1;
     const maxAllowedPage = rangeInput.lastPage ?? Number.POSITIVE_INFINITY;
     const normalizedSparsePages =
@@ -344,7 +376,6 @@ export function streamPdfjsPageTexts(
               : undefined;
     const maxBufferedBytes = options.maxBufferedBytes ?? PDF_TEXT_STREAM_MAX_BUFFERED_BYTES;
     const workerMaxBatchBytes = Math.min(options.maxBatchBytes ?? maxBufferedBytes, maxBufferedBytes);
-    const batchLaunchReservationBytes = workerMaxBatchBytes;
     return streamItems<IPageText>(
         async (emit, workerSignal, waitForDrain) => {
             if (normalizedSparsePages !== undefined && normalizedSparsePages.length === 0) {
@@ -353,21 +384,20 @@ export function streamPdfjsPageTexts(
             if (totalRequestedPages === 0) {
                 return;
             }
-            const workerPath = resolvePdfTextWorkerPath();
             const pdfjsAssetRoot = getBundledPdfjsSnapshot().assetRoot;
-            const isPackaged = dirname(fileURLToPath(import.meta.url)).includes('app.asar');
-            let emittedAny = false;
             let lastPageNumber = 0;
             let currentFirstPage = minAllowedPage;
             let remainingPages = normalizedSparsePages;
+            let emittedTotalTextBytes = 0;
 
             while (true) {
-                await waitForDrain(batchLaunchReservationBytes);
+                await waitForDrain(workerMaxBatchBytes);
                 workerSignal.throwIfAborted();
 
                 let batchPageNumbers: number[] | undefined;
                 let batchFirstPage: number;
                 let batchLastPage: number | undefined;
+                let batchExpectedCount: number;
                 if (remainingPages !== undefined) {
                     if (remainingPages.length === 0) {
                         break;
@@ -375,242 +405,201 @@ export function streamPdfjsPageTexts(
                     batchPageNumbers = remainingPages;
                     batchFirstPage = remainingPages[0]!;
                     batchLastPage = remainingPages.at(-1)!;
+                    batchExpectedCount = remainingPages.length;
                 } else {
                     if (rangeInput.lastPage !== undefined && currentFirstPage > rangeInput.lastPage) {
                         break;
                     }
                     batchFirstPage = currentFirstPage;
                     batchLastPage = rangeInput.lastPage;
+                    batchExpectedCount =
+                        batchLastPage === undefined ? Number.POSITIVE_INFINITY : Math.max(0, batchLastPage - batchFirstPage + 1);
                 }
                 const batchAllowedPages = batchPageNumbers !== undefined ? new Set(batchPageNumbers) : null;
+                const remainingTotalTextBytes =
+                    options.maxTotalTextBytes === undefined ? undefined : Math.max(0, options.maxTotalTextBytes - emittedTotalTextBytes);
 
-                let batchEmitted = 0;
-                let sawOverBudget = false;
-                let batchResult: {batchLimitReached: boolean; nextPage?: number | undefined} | undefined;
-
-                try {
-                    batchResult = await mainJobBroker.run(
-                        {
-                            ownerId: 'pdf-text',
-                            kind: 'pdf-text',
-                            priority: 'background',
-                            resources: {
-                                cpuTokens: 1,
-                                estimatedResidentBytes: PDF_TEXT_WORKER_ESTIMATED_RESIDENT_BYTES,
-                                nativeProcesses: 0,
-                                ioWeight: 1,
-                            },
-                            signal: workerSignal,
+                const batchOutcome = await mainJobBroker.run(
+                    {
+                        ownerId: 'pdf-text',
+                        kind: 'pdf-text',
+                        priority: brokerPriority,
+                        resources: {
+                            cpuTokens: 1,
+                            estimatedResidentBytes: PDF_TEXT_WORKER_ESTIMATED_RESIDENT_BYTES,
+                            nativeProcesses: 0,
+                            ioWeight: 1,
                         },
-                        async () => {
-                            if (options.assertSource) {
-                                await options.assertSource();
+                        signal: workerSignal,
+                    },
+                    async () => {
+                        if (options.assertSource) {
+                            await options.assertSource();
+                        }
+                        const batchDir = await mkdtemp(join(getAppTempDir(), 'evb-pdf-text-batch-'));
+                        const outputPath = join(batchDir, 'extract.bin');
+                        const maxResultBytes =
+                            Math.max(workerMaxBatchBytes, options.maxPageBytes ?? 0) * 2 + PDF_TEXT_BATCH_FRAMING_OVERHEAD_BYTES;
+                        let lane: IDesktopEngineLane | null = null;
+                        const batchAbortController = new AbortController();
+                        const batchSignal = AbortSignal.any([workerSignal, batchAbortController.signal]);
+                        const reader = createAuthorizedPdfTextExtractReader(outputPath, maxResultBytes, {
+                            lastPageNumber,
+                            sliceFirstPage: batchFirstPage,
+                            sliceLastPage: batchLastPage ?? Number.POSITIVE_INFINITY,
+                            sliceAllowedPages: batchAllowedPages,
+                            sliceExpectedCount: batchExpectedCount,
+                            ...(options.maxPageBytes === undefined ? {} : {maxPageBytes: options.maxPageBytes}),
+                            ...(remainingTotalTextBytes === undefined ? {} : {maxTotalTextBytes: remainingTotalTextBytes}),
+                        });
+                        const pump = createAuthorizedPagePump({
+                            reader,
+                            maxResultBytes,
+                            assertSource: options.assertSource,
+                            waitForDrain,
+                            batchAbortController,
+                            batchSignal,
+                            onEmit: emit,
+                        });
+                        let progressLastPage = lastPageNumber;
+                        const abortPumpAndDrain = async (reason?: unknown) => {
+                            pump.cancel();
+                            if (!batchAbortController.signal.aborted) {
+                                batchAbortController.abort(reason);
                             }
-                            const batchAbortController = new AbortController();
-                            const batchSignal = AbortSignal.any([workerSignal, batchAbortController.signal]);
-                            const pump = createValidatedPagePump({
-                                assertSource: options.assertSource,
-                                waitForDrain,
-                                batchAbortController,
-                                batchSignal,
-                                onEmit: (page) => {
-                                    emittedAny = true;
-                                    emit(page);
-                                },
-                            });
-                            let batchLastPageSeen = lastPageNumber;
-                            let rawResult: unknown;
-                            try {
-                                rawResult = await runResultWorkerTask({
-                                    workerPath,
+                            await pump.drain();
+                        };
+                        try {
+                            lane = openPdfTextLane(
+                                {
+                                    kind: 'pdf-text',
+                                    resourceLimits: PDFJS_WORKER_RESOURCE_LIMITS,
                                     workerData: {
+                                        op: 'extract-pages',
                                         pdfPath,
                                         pdfjsAssetRoot,
+                                        outputPath,
+                                        maxResultBytes,
                                         firstPage: batchFirstPage,
                                         ...(batchLastPage === undefined ? {} : {lastPage: batchLastPage}),
                                         visiblePageOnly,
                                         purpose: options.purpose,
                                         ...(batchPageNumbers !== undefined ? {pageNumbers: batchPageNumbers} : {}),
                                         ...(options.maxPageBytes === undefined ? {} : {maxPageBytes: options.maxPageBytes}),
+                                        ...(remainingTotalTextBytes === undefined ? {} : {maxTotalTextBytes: remainingTotalTextBytes}),
                                         maxBatchBytes: workerMaxBatchBytes,
                                     },
-                                    resourceLimits: PDFJS_WORKER_RESOURCE_LIMITS,
+                                },
+                                {signal: batchSignal},
+                            );
+                            let rawResult: unknown;
+                            try {
+                                rawResult = await runResultWorkerTask({
+                                    workerPath: PDF_TEXT_WORKER_FILENAME,
+                                    endpoint: lane,
                                     invalidPayloadMessage: 'PDF text worker returned an invalid payload',
                                     createWorkerExitError: (code) => new Error(`PDF text worker exited with code ${code}`),
                                     onProgressMessage(message) {
-                                        const parsed = v.safeParse(PDF_TEXT_WORKER_PAGE_MESSAGE_SCHEMA, message);
+                                        const parsed = v.safeParse(PDF_TEXT_WORKER_PROGRESS_MESSAGE_SCHEMA, message);
                                         if (!parsed.success) {
                                             return false;
                                         }
-                                        const page = parsed.output.page;
+                                        const {pageNumber, bytesWritten} = parsed.output;
                                         const inBounds =
-                                            page.pageNumber > batchLastPageSeen &&
-                                            page.pageNumber >= batchFirstPage &&
-                                            (batchLastPage === undefined || page.pageNumber <= batchLastPage) &&
-                                            (batchAllowedPages === null || batchAllowedPages.has(page.pageNumber));
+                                            pageNumber > progressLastPage &&
+                                            pageNumber >= batchFirstPage &&
+                                            (batchLastPage === undefined || pageNumber <= batchLastPage) &&
+                                            (batchAllowedPages === null || batchAllowedPages.has(pageNumber));
                                         if (!inBounds) {
                                             return false;
                                         }
-                                        batchLastPageSeen = page.pageNumber;
-                                        batchEmitted += 1;
-                                        if (page.overBudget === true) {
-                                            sawOverBudget = true;
+                                        progressLastPage = pageNumber;
+                                        if (bytesWritten !== undefined) {
+                                            pump.notifyBytesWritten(bytesWritten);
                                         }
-                                        pump.enqueue({
-                                            pageNumber: page.pageNumber,
-                                            text: page.text,
-                                            ...(page.overBudget === true ? {overBudget: true as const} : {}),
-                                        });
                                         return true;
                                     },
                                     signal: batchSignal,
                                 });
                             } catch (workerError) {
-                                pump.cancel();
-                                if (!batchAbortController.signal.aborted) {
-                                    batchAbortController.abort(workerError);
-                                }
-                                await pump.drain();
-                                pump.rethrowSourceErrorIfAny();
+                                await abortPumpAndDrain(workerError);
+                                pump.rethrowErrorIfAny();
                                 throw workerError;
                             }
-                            const parsedResult = v.safeParse(PDF_TEXT_WORKER_RESULT_SCHEMA, rawResult);
+                            const parsedResult = v.safeParse(PDF_TEXT_WORKER_EXTRACT_RESULT_SCHEMA, rawResult, {abortEarly: true});
                             if (!parsedResult.success) {
-                                pump.cancel();
-                                await pump.drain();
-                                pump.rethrowSourceErrorIfAny();
-                                throw new Error('PDF text worker returned an invalid payload');
+                                const invalidPayloadError = new Error('PDF text worker returned an invalid payload');
+                                await abortPumpAndDrain(invalidPayloadError);
+                                pump.rethrowErrorIfAny();
+                                throw invalidPayloadError;
+                            }
+                            if (parsedResult.output.resultPath !== outputPath) {
+                                const pathError = new DesktopEngineHostProtocolError(
+                                    'search',
+                                    'PDF text worker returned an unauthorized result path',
+                                );
+                                await abortPumpAndDrain(pathError);
+                                pump.rethrowErrorIfAny();
+                                throw pathError;
+                            }
+                            if (
+                                !Number.isSafeInteger(parsedResult.output.resultBytes) ||
+                                parsedResult.output.resultBytes < 0 ||
+                                parsedResult.output.resultBytes > maxResultBytes
+                            ) {
+                                const boundsError = new DesktopEngineHostProtocolError(
+                                    'search',
+                                    `PDF text worker returned an out-of-bounds result length (${parsedResult.output.resultBytes} > ${maxResultBytes})`,
+                                );
+                                await abortPumpAndDrain(boundsError);
+                                pump.rethrowErrorIfAny();
+                                throw boundsError;
+                            }
+                            if (parsedResult.output.resultBytes < pump.getHighestReportedBytes()) {
+                                const watermarkError = new DesktopEngineHostProtocolError(
+                                    'search',
+                                    'PDF text worker returned a result length smaller than reported bytes written',
+                                );
+                                await abortPumpAndDrain(watermarkError);
+                                pump.rethrowErrorIfAny();
+                                throw watermarkError;
                             }
                             await pump.drain();
-                            pump.rethrowSourceErrorIfAny();
+                            pump.rethrowErrorIfAny();
                             workerSignal.throwIfAborted();
+                            const finishedBatch = await reader.finish(parsedResult.output);
                             if (options.assertSource) {
                                 await options.assertSource();
                             }
-                            lastPageNumber = batchLastPageSeen;
-                            return parsedResult.output;
-                        },
-                    );
-                } catch (error) {
-                    if (
-                        !emittedAny &&
-                        !workerSignal.aborted &&
-                        !isPackaged &&
-                        !existsSync(workerPath) &&
-                        isMissingWorkerScriptError(error) &&
-                        isBoundedTestInProcessFallbackAllowed(totalRequestedPages)
-                    ) {
-                        const {extractPdfjsPageTexts} = await import('@electron/features/search/pdfjsPageTexts');
-                        let fallbackFirstPage = batchFirstPage;
-                        let fallbackPages = remainingPages;
-                        while (true) {
-                            await waitForDrain(batchLaunchReservationBytes);
-                            workerSignal.throwIfAborted();
-                            const fallbackOutcome = await mainJobBroker.run(
-                                {
-                                    ownerId: 'pdf-text',
-                                    kind: 'pdf-text',
-                                    priority: 'background',
-                                    resources: {
-                                        cpuTokens: 1,
-                                        estimatedResidentBytes: PDF_TEXT_WORKER_ESTIMATED_RESIDENT_BYTES,
-                                        nativeProcesses: 0,
-                                        ioWeight: 1,
-                                    },
-                                    signal: workerSignal,
-                                },
-                                async () => {
-                                    if (options.assertSource) {
-                                        await options.assertSource();
-                                    }
-                                    const fallbackAbortController = new AbortController();
-                                    const fallbackSignal = AbortSignal.any([workerSignal, fallbackAbortController.signal]);
-                                    const pump = createValidatedPagePump({
-                                        assertSource: options.assertSource,
-                                        waitForDrain,
-                                        batchAbortController: fallbackAbortController,
-                                        batchSignal: fallbackSignal,
-                                        onEmit: (page) => {
-                                            emittedAny = true;
-                                            emit(page);
-                                        },
-                                    });
-                                    let fallbackEmitted = 0;
-                                    let fallbackOverBudget = false;
-                                    let extractResult;
-                                    try {
-                                        extractResult = await extractPdfjsPageTexts(
-                                            pdfPath,
-                                            {
-                                                firstPage: fallbackFirstPage,
-                                                ...(rangeInput.lastPage === undefined ? {} : {lastPage: rangeInput.lastPage}),
-                                            },
-                                            (page) => {
-                                                lastPageNumber = page.pageNumber;
-                                                fallbackEmitted += 1;
-                                                if (page.overBudget === true) {
-                                                    fallbackOverBudget = true;
-                                                }
-                                                pump.enqueue(page);
-                                            },
-                                            fallbackSignal,
-                                            {
-                                                visiblePageOnly,
-                                                purpose: options.purpose,
-                                                ...(fallbackPages !== undefined && fallbackPages.length > 0
-                                                    ? {pageNumbers: fallbackPages}
-                                                    : {}),
-                                                ...(options.maxPageBytes === undefined ? {} : {maxPageBytes: options.maxPageBytes}),
-                                                maxBatchBytes: workerMaxBatchBytes,
-                                                pdfjsAssetRoot,
-                                            },
-                                        );
-                                    } catch (fallbackError) {
-                                        pump.cancel();
-                                        if (!fallbackAbortController.signal.aborted) {
-                                            fallbackAbortController.abort(fallbackError);
-                                        }
-                                        await pump.drain();
-                                        pump.rethrowSourceErrorIfAny();
-                                        throw fallbackError;
-                                    }
-                                    await pump.drain();
-                                    pump.rethrowSourceErrorIfAny();
-                                    workerSignal.throwIfAborted();
-                                    if (options.assertSource) {
-                                        await options.assertSource();
-                                    }
-                                    return {
-                                        extractResult,
-                                        fallbackEmitted,
-                                        fallbackOverBudget,
-                                    };
-                                },
-                            );
-                            if (fallbackOutcome.fallbackOverBudget || !fallbackOutcome.extractResult.batchLimitReached) {
-                                break;
+                            for (const page of finishedBatch.remainingPages) {
+                                await waitForDrain(measurePageTextBytes(page));
+                                workerSignal.throwIfAborted();
+                                emit(page);
                             }
-                            const nextPage = fallbackOutcome.extractResult.nextPage;
-                            if (fallbackOutcome.fallbackEmitted === 0 || nextPage === undefined || nextPage <= lastPageNumber) {
-                                break;
-                            }
-                            fallbackFirstPage = nextPage;
-                            if (fallbackPages !== undefined) {
-                                fallbackPages = fallbackPages.filter((pageNumber) => pageNumber >= nextPage);
-                                if (fallbackPages.length === 0) {
-                                    break;
-                                }
-                            }
+                            lastPageNumber = finishedBatch.lastPageNumber;
+                            emittedTotalTextBytes += finishedBatch.totalTextBytes;
+                            return {
+                                result: parsedResult.output,
+                                sawOverBudget: finishedBatch.sawOverBudget,
+                                batchEmitted: finishedBatch.recordCount,
+                            };
+                        } finally {
+                            await abortPumpAndDrain();
+                            await reader.close();
+                            await cleanupBatchDirAfterLaneExit(batchDir, lane);
                         }
-                        return;
-                    }
-                    throw error;
-                }
+                    },
+                );
+
+                const {result: batchResult, sawOverBudget, batchEmitted} = batchOutcome;
 
                 if (sawOverBudget) {
                     break;
                 }
-                if (batchResult?.batchLimitReached === true) {
+                if (options.shouldContinueAfterBatch && !options.shouldContinueAfterBatch()) {
+                    break;
+                }
+                if (batchResult.batchLimitReached === true) {
                     const nextPage = batchResult.nextPage;
                     if (
                         batchEmitted === 0 ||
@@ -629,6 +618,11 @@ export function streamPdfjsPageTexts(
                             break;
                         }
                     }
+                    await waitForDrain(workerMaxBatchBytes);
+                    workerSignal.throwIfAborted();
+                    if (options.shouldContinueAfterBatch && !options.shouldContinueAfterBatch()) {
+                        break;
+                    }
                     continue;
                 }
                 break;
@@ -636,7 +630,7 @@ export function streamPdfjsPageTexts(
         },
         signal,
         {
-            maxBufferedBytes: options.maxBufferedBytes ?? PDF_TEXT_STREAM_MAX_BUFFERED_BYTES,
+            maxBufferedBytes,
             measureItemBytes: measurePageTextBytes,
         },
     );
@@ -752,7 +746,7 @@ export function streamPdfPageTexts(
     options: TStreamPdfPageTextsOptions = {},
     onProgress?: (pageNumber: number) => void,
 ): AsyncGenerator<IPageText> {
-    const {signal, visiblePageOnly = false, purpose, maxPageBytes, maxTotalTextLength, ...pageRange} = options;
+    const {signal, visiblePageOnly = false, purpose, priority, maxPageBytes, maxTotalTextBytes, maxTotalTextLength, ...pageRange} = options;
     const effectivePurpose: TExtractPdfjsPageTextPurpose = purpose ?? (visiblePageOnly ? 'visible-search' : 'catalog');
     const cancellation = new AbortController();
     const iterator = (async function* () {
@@ -782,6 +776,8 @@ export function streamPdfPageTexts(
                 maxPageBytes,
                 assertSource,
                 maxTotalTextLength,
+                priority,
+                maxTotalTextBytes,
             );
         } catch (error) {
             if (getUnprovenNativeTerminationDetail(error) !== undefined || !cancellation.signal.aborted || signal?.aborted) {
@@ -798,6 +794,20 @@ export function streamPdfPageTexts(
     return iterator;
 }
 
+function partitionVisibilityGroups(windows: readonly IPageTextWindow[]): Array<readonly IPageTextWindow[]> {
+    if (windows.length === 0) {
+        return [];
+    }
+    if (windows.length <= 2) {
+        return [windows];
+    }
+    const groups: Array<readonly IPageTextWindow[]> = [windows.slice(0, 1)];
+    for (let start = 1; start < windows.length; start += VISIBILITY_WINDOWS_PER_LOAD) {
+        groups.push(windows.slice(start, start + VISIBILITY_WINDOWS_PER_LOAD));
+    }
+    return groups;
+}
+
 async function* streamPdfPageTextWindows(
     pdfPath: string,
     windows: readonly IPageTextWindow[],
@@ -807,6 +817,8 @@ async function* streamPdfPageTextWindows(
     maxPageBytes?: number,
     pinnedAssertSource?: () => Promise<void>,
     maxTotalTextLength?: number,
+    priority: TStreamPdfPageTextsPriority = 'background',
+    maxTotalTextBytes?: number,
 ): AsyncGenerator<IPageText> {
     const visiblePageOnly = purpose === 'visible-search';
     signal?.throwIfAborted();
@@ -828,25 +840,63 @@ async function* streamPdfPageTextWindows(
         totalTextLength += measureCatalogPageTextLength(page);
         return totalTextLength > maxTotalTextLength;
     };
+    let totalTextBytes = 0;
+    const consumeTotalTextBytes = (page: IPageText): {page: IPageText; exceeded: boolean} => {
+        if (maxTotalTextBytes === undefined || page.overBudget === true) {
+            return {page, exceeded: page.overBudget === true};
+        }
+        const textBytes = Buffer.byteLength(page.text, 'utf8');
+        if (totalTextBytes + textBytes > maxTotalTextBytes) {
+            return {
+                page: {
+                    pageNumber: page.pageNumber,
+                    text: '',
+                    overBudget: true,
+                },
+                exceeded: true,
+            };
+        }
+        totalTextBytes += textBytes;
+        return {page, exceeded: false};
+    };
     const assertSource = pinnedAssertSource ?? (await createPdfSourceWitness(pdfPath));
+    const groups = partitionVisibilityGroups(windows);
+    const groupPagesByIndex = groups.map((groupWindows) =>
+        groupWindows.flatMap((window) => (window.pages ? [...window.pages] : range(window.firstPage, window.lastPage + 1))),
+    );
     let inspectionAvailable = true;
+    let prefetchedIndex: number | null = null;
+    let prefetchedInspection: Promise<TOcrPdfTextVisibilityAnalysis> | null = null;
     let pageSizeStore: IPdfPageSizeStore | null = null;
     let pageSizeStoreFailed = false;
+    const prefetchController = new AbortController();
+    const prefetchSignal = signal ? AbortSignal.any([signal, prefetchController.signal]) : prefetchController.signal;
     const pdfPageOpsBinary = resolvePageOpsBinary();
     const visibilitySession = openPdfPageTextVisibilitySession({
         pdfPath,
         pdfPageOpsBinary,
         withEvbOcrText: true,
-        reuseSession: windows.length > VISIBILITY_WINDOWS_PER_LOAD,
+        reuseSession: true,
     });
+    const startGroupInspection = (groupIndex: number): Promise<TOcrPdfTextVisibilityAnalysis> | null => {
+        if (!inspectionAvailable || groupIndex >= groups.length) {
+            return null;
+        }
+        const pages = groupPagesByIndex[groupIndex]!;
+        if (pages.length === 0) {
+            return null;
+        }
+        const promise = visibilitySession.inspectPages(pages, prefetchSignal);
+        // Prevent unhandled rejections if the stream stops early before awaiting the prefetched group.
+        void promise.catch(() => undefined);
+        return promise;
+    };
     try {
-        for (let groupStart = 0; groupStart < windows.length; groupStart += VISIBILITY_WINDOWS_PER_LOAD) {
+        for (let groupIndex = 0; groupIndex < groups.length; groupIndex += 1) {
             signal?.throwIfAborted();
             await assertSource();
-            const groupWindows = windows.slice(groupStart, groupStart + VISIBILITY_WINDOWS_PER_LOAD);
-            const groupPages = groupWindows.flatMap((window) =>
-                window.pages ? [...window.pages] : range(window.firstPage, window.lastPage + 1),
-            );
+            const groupWindows = groups[groupIndex]!;
+            const groupPages = groupPagesByIndex[groupIndex]!;
             if (groupPages.length === 0) {
                 continue;
             }
@@ -855,7 +905,13 @@ async function* streamPdfPageTextWindows(
                 visibility: new Map(),
             };
             if (inspectionAvailable) {
-                inspection = await visibilitySession.inspectPages(groupPages, signal);
+                const inspectionPromise =
+                    prefetchedIndex === groupIndex && prefetchedInspection !== null
+                        ? prefetchedInspection
+                        : visibilitySession.inspectPages(groupPages, signal);
+                prefetchedIndex = null;
+                prefetchedInspection = null;
+                inspection = await inspectionPromise;
                 if (inspection.status === 'degraded') {
                     log.warn('OCR visibility unavailable, reading pages through PDF.js', {message: inspection.message});
                     if (inspection.reason !== 'native-tool-failed') {
@@ -937,51 +993,88 @@ async function* streamPdfPageTextWindows(
                     !decoded.has(pageNumber) && (firstDecodedOverBudgetPage === null || pageNumber < firstDecodedOverBudgetPage),
             );
 
+            if (firstDecodedOverBudgetPage === null && inspectionAvailable && groupIndex + 1 < groups.length) {
+                prefetchedIndex = groupIndex + 1;
+                prefetchedInspection = startGroupInspection(groupIndex + 1);
+            }
+
             if (undecodedPages.length === 0) {
                 for (const page of decodedPages) {
                     signal?.throwIfAborted();
                     await assertSource();
-                    const crossedTotalBudget = exceedsTotalTextBudget(page);
-                    reportProgress(page.pageNumber);
-                    yield page;
-                    if (page.overBudget === true || crossedTotalBudget) {
+                    const checked = consumeTotalTextBytes(page);
+                    const crossedTotalBudget = exceedsTotalTextBudget(checked.page);
+                    reportProgress(checked.page.pageNumber);
+                    yield checked.page;
+                    if (checked.exceeded || crossedTotalBudget) {
                         return;
                     }
                 }
                 continue;
             }
 
+            let decodedIndex = 0;
+            const firstUndecodedPage = undecodedPages[0]!;
+            while (decodedIndex < decodedPages.length && decodedPages[decodedIndex]!.pageNumber < firstUndecodedPage) {
+                signal?.throwIfAborted();
+                await assertSource();
+                const checked = consumeTotalTextBytes(decodedPages[decodedIndex]!);
+                decodedIndex += 1;
+                const crossedTotalBudget = exceedsTotalTextBudget(checked.page);
+                reportProgress(checked.page.pageNumber);
+                yield checked.page;
+                if (checked.exceeded || crossedTotalBudget) {
+                    return;
+                }
+            }
+
             const useSparsePageNumbers =
                 groupWindows.some((window) => window.pages !== undefined) || decoded.size > 0 || firstDecodedOverBudgetPage !== null;
-            let decodedIndex = 0;
+            const remainingTotalTextBytes = maxTotalTextBytes === undefined ? undefined : Math.max(0, maxTotalTextBytes - totalTextBytes);
             let emittedFromPdfjs = 0;
             let stoppedOverBudget = false;
+            let deferredOverBudgetPage: IPageText | null = null;
             for await (const page of streamPdfjsPageTexts(
                 pdfPath,
                 {
-                    firstPage: undecodedPages[0]!,
+                    firstPage: firstUndecodedPage,
                     lastPage: undecodedPages.at(-1)!,
                 },
                 signal,
                 {
                     purpose,
+                    priority,
                     ...(useSparsePageNumbers ? {pageNumbers: undecodedPages} : {}),
                     ...(maxPageBytes === undefined ? {} : {maxPageBytes}),
+                    ...(remainingTotalTextBytes === undefined ? {} : {maxTotalTextBytes: remainingTotalTextBytes}),
                     assertSource,
+                    shouldContinueAfterBatch: () => deferredOverBudgetPage === null,
                 },
             )) {
+                if (deferredOverBudgetPage !== null) {
+                    // Drain the active lane so its batch witness is verified before emitting a
+                    // deferred budget stop triggered by an interleaved decoded or aggregate limit.
+                    continue;
+                }
                 while (decodedIndex < decodedPages.length && decodedPages[decodedIndex]!.pageNumber < page.pageNumber) {
                     signal?.throwIfAborted();
                     await assertSource();
-                    const decodedPage = decodedPages[decodedIndex]!;
+                    const checked = consumeTotalTextBytes(decodedPages[decodedIndex]!);
                     decodedIndex += 1;
-                    const crossedTotalBudget = exceedsTotalTextBudget(decodedPage);
-                    reportProgress(decodedPage.pageNumber);
-                    yield decodedPage;
-                    if (decodedPage.overBudget === true || crossedTotalBudget) {
+                    if (checked.exceeded && checked.page.overBudget === true) {
+                        deferredOverBudgetPage = checked.page;
+                        break;
+                    }
+                    const crossedTotalBudget = exceedsTotalTextBudget(checked.page);
+                    reportProgress(checked.page.pageNumber);
+                    yield checked.page;
+                    if (checked.exceeded || crossedTotalBudget) {
                         stoppedOverBudget = true;
                         break;
                     }
+                }
+                if (deferredOverBudgetPage !== null) {
+                    continue;
                 }
                 if (stoppedOverBudget) {
                     break;
@@ -989,13 +1082,25 @@ async function* streamPdfPageTextWindows(
                 signal?.throwIfAborted();
                 await assertSource();
                 emittedFromPdfjs += 1;
-                const crossedTotalBudget = exceedsTotalTextBudget(page);
-                reportProgress(page.pageNumber);
-                yield page;
-                if (page.overBudget === true || crossedTotalBudget) {
+                const checked = consumeTotalTextBytes(page);
+                if (checked.exceeded && page.overBudget !== true) {
+                    deferredOverBudgetPage = checked.page;
+                    continue;
+                }
+                const crossedTotalBudget = exceedsTotalTextBudget(checked.page);
+                reportProgress(checked.page.pageNumber);
+                yield checked.page;
+                if (checked.exceeded || crossedTotalBudget) {
                     stoppedOverBudget = true;
                     break;
                 }
+            }
+            if (deferredOverBudgetPage !== null) {
+                signal?.throwIfAborted();
+                await assertSource();
+                reportProgress(deferredOverBudgetPage.pageNumber);
+                yield deferredOverBudgetPage;
+                return;
             }
             if (stoppedOverBudget) {
                 return;
@@ -1003,12 +1108,12 @@ async function* streamPdfPageTextWindows(
             while (decodedIndex < decodedPages.length) {
                 signal?.throwIfAborted();
                 await assertSource();
-                const decodedPage = decodedPages[decodedIndex]!;
+                const checked = consumeTotalTextBytes(decodedPages[decodedIndex]!);
                 decodedIndex += 1;
-                const crossedTotalBudget = exceedsTotalTextBudget(decodedPage);
-                reportProgress(decodedPage.pageNumber);
-                yield decodedPage;
-                if (decodedPage.overBudget === true || crossedTotalBudget) {
+                const crossedTotalBudget = exceedsTotalTextBudget(checked.page);
+                reportProgress(checked.page.pageNumber);
+                yield checked.page;
+                if (checked.exceeded || crossedTotalBudget) {
                     return;
                 }
             }
@@ -1017,6 +1122,7 @@ async function* streamPdfPageTextWindows(
             }
         }
     } finally {
+        prefetchController.abort();
         await pageSizeStore?.close().catch(() => undefined);
         // Release any worker-cached visibility session asynchronously so a
         // completed or canceled search never stalls behind an unrelated
@@ -1060,17 +1166,23 @@ export async function readPdfPageTexts(
 }
 
 function isPropagatedOcrProbeError(error: unknown, signal: AbortSignal) {
-    return signal.aborted || isAbortError(error) || isStaleRevisionError(error) || getUnprovenNativeTerminationDetail(error) !== undefined;
+    return (
+        signal.aborted ||
+        isAbortError(error) ||
+        isStaleRevisionError(error) ||
+        getUnprovenNativeTerminationDetail(error) !== undefined ||
+        hasDesktopEngineHostErrorCause(error)
+    );
 }
 
 /**
  * Probes OCR-supersession text across caller-batched contiguous page windows
- * inside the `pdf-text` worker thread (`op: 'probe-ocr-batch'`), keeping PDF.js
- * CPU work off the Electron main event loop and enforcing parent-side
- * cancellation and per-batch deadlines by terminating the worker on cancel or
- * timeout. Fails closed per batch on probe/timeout errors without conflating
- * them with empty pages, and propagates abort, stale-revision, and
- * unproven-termination errors.
+ * inside the hosted `pdf-text` lane (`op: 'probe-ocr-batch'`) on the Search
+ * utility process, keeping PDF.js CPU work off the Electron main event loop
+ * and enforcing parent-side cancellation and per-batch deadlines by terminating
+ * the lane on cancel or timeout. Fails closed per batch on probe/timeout errors
+ * without conflating them with empty pages, and propagates abort, stale-revision,
+ * unproven-termination, and typed host-loss/protocol errors.
  */
 export async function probePdfjsOcrPageBatches(input: {
     pdfPath: string;
@@ -1079,40 +1191,58 @@ export async function probePdfjsOcrPageBatches(input: {
     maxOutputBytes: number;
     signal: AbortSignal;
     onWarning: (message: string) => void;
-    workerPath?: string | undefined;
 }): Promise<Map<number, TPdfjsPageTextResult>> {
     const probeResults = new Map<number, TPdfjsPageTextResult>();
     if (input.batches.length === 0) {
         return probeResults;
     }
 
-    const workerPath = input.workerPath ?? resolvePdfTextWorkerPath();
     const pdfjsAssetRoot = getBundledPdfjsSnapshot().assetRoot;
 
     for (const batch of input.batches) {
         if (input.signal.aborted) {
             throw abortErrorFromSignal(input.signal);
         }
+        const batchDir = await mkdtemp(join(getAppTempDir(), 'evb-pdf-text-probe-'));
+        const outputPath = join(batchDir, 'probe.bin');
+        const maxResultBytes = input.maxOutputBytes * 2 + PDF_TEXT_BATCH_FRAMING_OVERHEAD_BYTES;
+        let lane: IDesktopEngineLane | null = null;
         try {
-            const batchOutput = await runResultWorkerTask({
-                workerPath,
-                workerData: {
-                    op: 'probe-ocr-batch',
-                    pdfPath: input.pdfPath,
-                    pdfjsAssetRoot,
-                    firstPage: batch.firstPage,
-                    lastPage: batch.lastPage,
-                    maxOutputBytes: input.maxOutputBytes,
+            lane = openPdfTextLane(
+                {
+                    kind: 'pdf-text',
+                    workerData: {
+                        op: 'probe-ocr-batch',
+                        pdfPath: input.pdfPath,
+                        pdfjsAssetRoot,
+                        outputPath,
+                        maxResultBytes,
+                        firstPage: batch.firstPage,
+                        lastPage: batch.lastPage,
+                        maxOutputBytes: input.maxOutputBytes,
+                    },
                 },
+                {
+                    signal: input.signal,
+                    startupTimeoutMs: input.timeoutMs,
+                },
+            );
+            const batchMeta = await runResultWorkerTask({
+                workerPath: PDF_TEXT_WORKER_FILENAME,
+                endpoint: lane,
                 timeoutMs: input.timeoutMs,
                 signal: input.signal,
                 invalidPayloadMessage: 'PDF text worker returned an invalid OCR probe payload',
                 invalidResultMessage: 'PDF text worker returned an invalid OCR probe result',
                 createWorkerExitError: (code) => new Error(`PDF text worker exited with code ${code}`),
                 decodeResult(data) {
-                    const parsed = v.safeParse(PDF_TEXT_WORKER_OCR_PROBE_RESULT_SCHEMA, data);
+                    const parsed = v.safeParse(PDF_TEXT_WORKER_OCR_PROBE_RESULT_SCHEMA, data, {abortEarly: true});
                     return parsed.success ? parsed.output : null;
                 },
+            });
+            const batchOutput = await readAuthorizedPdfTextOcrProbeBatch(outputPath, maxResultBytes, batchMeta, {
+                firstPage: batch.firstPage,
+                lastPage: batch.lastPage,
             });
             for (const warning of batchOutput.warnings) {
                 input.onWarning(warning);
@@ -1129,6 +1259,8 @@ export async function probePdfjsOcrPageBatches(input: {
                 probeResults.set(pageNumber, {status: 'unavailable', reason: 'extraction-failed', message: reason});
             }
             input.onWarning(formatExistingTextProbeFailure(batch.firstPage, batch.lastPage, reason));
+        } finally {
+            await cleanupBatchDirAfterLaneExit(batchDir, lane);
         }
     }
 

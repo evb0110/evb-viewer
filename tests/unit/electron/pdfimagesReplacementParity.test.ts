@@ -7,7 +7,8 @@ import {join} from 'node:path';
 import {promisify} from 'node:util';
 import {decode as decodePng} from 'fast-png';
 import {PDFDocument, PDFName, PDFNumber, PDFRawStream} from 'pdf-lib';
-import {afterEach, describe, expect, it} from 'vitest';
+import {afterAll, afterEach, beforeAll, describe, expect, it} from 'vitest';
+import {installPageOpsQpdfTestLane} from '@tests/helpers/pageOpsQpdfTestLane';
 import {
     createPdfPageOpsWasmRunner,
     executeDesktopPageOpsRequest,
@@ -35,6 +36,16 @@ const execFileAsync = promisify(execFile);
 const ORACLE_PDFIMAGES = resolveExternalPdfOracle('pdfimages');
 const ORACLE_PDFTOPPM = resolveExternalPdfOracle('pdftoppm');
 const WASM_PATH = resolvePdfPageOpsWasmPath();
+let uninstallPageOpsQpdfLane: (() => void) | null = null;
+
+beforeAll(() => {
+    uninstallPageOpsQpdfLane = installPageOpsQpdfTestLane();
+});
+
+afterAll(() => {
+    uninstallPageOpsQpdfLane?.();
+    uninstallPageOpsQpdfLane = null;
+});
 
 function parseExternalPdfImagesListOutput(output: string) {
     const lines = output

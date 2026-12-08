@@ -4,14 +4,26 @@ import {copyFile, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir, totalmem} from 'node:os';
 import {join} from 'node:path';
 import {Worker} from 'node:worker_threads';
-import {expect, it} from 'vitest';
+import {afterAll, beforeAll, expect, it} from 'vitest';
 import {createMultiPagePdf} from '../pdfPageOpsWasmFixture';
 import {WORKER_BUNDLES_BY_ID} from '@electron-worker-bundles/electronWorkerBundles.js';
+import {setDesktopWasmOpenLaneForTests} from '@electron/native-tools/desktopWasmWorkerPool';
 import {probeDesktopPageOpsRasterCapabilities, runDesktopPageOpsWasm, shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import {verifyPdfPageOpsRasterCapabilities} from '@electron/pdf/sourceDpiDetection';
 import {readPdfPageOpsWasmIdentity} from '@node-runtime/pdfPageOpsWasmRunner';
+import {createBuiltWorkerPageOpsQpdfTestLane} from '../../helpers/pageOpsQpdfTestLane';
 
 const root = join(import.meta.dirname, '..', '..', '..');
+const builtWorkerPath = join(root, 'dist-electron', WORKER_BUNDLES_BY_ID['pdf-page-ops'].fileName);
+
+beforeAll(() => {
+    setDesktopWasmOpenLaneForTests(createBuiltWorkerPageOpsQpdfTestLane({workerPath: builtWorkerPath}));
+});
+
+afterAll(async () => {
+    await shutdownPdfPageOpsWorkers();
+    setDesktopWasmOpenLaneForTests(null);
+});
 const stagedPath = join(root, 'public/wasm/evb-pdf-page-ops.wasm');
 const fixturePath = join(root, 'tests/fixtures/wasm/page-ops-missing-decoded.wasm');
 const mib = 1024 * 1024;

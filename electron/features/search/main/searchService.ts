@@ -6,6 +6,7 @@ import {normalizePathForLookup} from '@electron/file-access/normalizePathForLook
 import {createMainJobRegistry, type TMainJobErrorKind} from '@electron/operation-lifecycle/createMainJobRegistry';
 import {buildSearchErrorEnvelope, SearchIpcError, toSearchIpcError} from '@electron/features/search/main/searchErrors';
 import {
+    cancelAllSearchIndexBuilds,
     cancelSearchIndexBuilds,
     ensureSearchIndex,
     getSearchIndexPath,
@@ -207,9 +208,10 @@ export function createSearchService() {
             );
         },
         cancelAll: (reason: string) => jobs.cancelWhere(() => true, reason),
-        shutdown: () => {
-            shutdownPdfSearchWorkers();
-            return jobs.dispose();
+        shutdown: async () => {
+            await jobs.dispose();
+            await cancelAllSearchIndexBuilds();
+            await shutdownPdfSearchWorkers();
         },
     };
 }

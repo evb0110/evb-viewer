@@ -40,9 +40,8 @@ import {copyFileAtomic} from '@electron/file-access/documentFileWriteAtomic';
 import {
     runPdfImageCombineHostConvertImageInWorker,
     runPdfImageCombineHostTiffInWorker,
-    tryResolvePdfImageCombineHostWasmPath,
-    type THostConvertImageFormat,
-} from '@node-runtime/pdfImageCombineHostWasmRunner';
+} from '@electron/native-tools/pdfImageCombineHostClient';
+import {tryResolvePdfImageCombineHostWasmPath, type THostConvertImageFormat} from '@node-runtime/pdfImageCombineHostWasmRunner';
 import {getErrorMessage} from '@electron/utils/error';
 import {isAbortError} from '@electron/utils/abort';
 import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';

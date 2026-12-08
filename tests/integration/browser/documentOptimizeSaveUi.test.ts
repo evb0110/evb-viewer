@@ -3,14 +3,26 @@ import {readFileSync, writeFileSync, rmSync, mkdtempSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
 import {PDFDocument, PDFName} from 'pdf-lib';
-import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
+import {runDesktopQpdfWasm, shutdownQpdfWasmWorkers} from '@electron/native-tools/qpdfWasmWorkerClient';
 import {type BrowserContext} from 'playwright';
-import {afterEach, beforeEach, describe, expect, it} from 'vitest';
+import {afterAll, afterEach, beforeAll, beforeEach, describe, expect, it} from 'vitest';
+import {installPageOpsQpdfTestLane} from '@tests/helpers/pageOpsQpdfTestLane';
 import {openPdfFromChooser, lifecycle, waitForOpenFileReady, addNote, noteTexts} from './documentLifecycleTestHelpers';
 
 describe('browser document lifecycle UI', () => {
     let temporaryDirectory: string;
     let persistentContext: BrowserContext | undefined;
+    let uninstallPageOpsQpdfLane: (() => void) | null = null;
+
+    beforeAll(() => {
+        uninstallPageOpsQpdfLane = installPageOpsQpdfTestLane();
+    });
+
+    afterAll(async () => {
+        await shutdownQpdfWasmWorkers();
+        uninstallPageOpsQpdfLane?.();
+        uninstallPageOpsQpdfLane = null;
+    });
 
     beforeEach(() => {
         temporaryDirectory = mkdtempSync(resolve(tmpdir(), 'evb-optimize-'));

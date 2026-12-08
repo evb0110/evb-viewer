@@ -7,7 +7,7 @@ export interface IStreamItemsOptions<T> {
     measureItemBytes?: ((item: T) => number) | undefined;
 }
 
-export type TStreamItemsWaitForDrain = (nextItemBytes?: number) => Promise<void>;
+export type TStreamItemsWaitForDrain = (nextItemBytes?: number, waitSignal?: AbortSignal) => Promise<void>;
 
 /**
  * Adapts a producer that emits items through a callback into an async iterable.
@@ -63,23 +63,34 @@ export async function* streamItems<T>(
             }
         }
     };
-    const waitForDrain: TStreamItemsWaitForDrain = async (nextItemBytes?: number) => {
+    const waitForDrain: TStreamItemsWaitForDrain = async (nextItemBytes?: number, waitSignal?: AbortSignal) => {
         if (controller.signal.aborted) {
             throw abortErrorFromSignal(controller.signal);
+        }
+        if (waitSignal?.aborted) {
+            throw abortErrorFromSignal(waitSignal);
         }
         if (canAdmit(nextItemBytes)) {
             return;
         }
         await new Promise<void>((resolve, reject) => {
-            const onAbort = () => {
+            const cleanup = () => {
+                controller.signal.removeEventListener('abort', onAbort);
+                waitSignal?.removeEventListener('abort', onWaitAbort);
                 drainWaiters.delete(waiter);
+            };
+            const onAbort = () => {
+                cleanup();
                 reject(abortErrorFromSignal(controller.signal));
+            };
+            const onWaitAbort = () => {
+                cleanup();
+                reject(abortErrorFromSignal(waitSignal!));
             };
             const waiter = {
                 nextItemBytes,
                 notify: () => {
-                    controller.signal.removeEventListener('abort', onAbort);
-                    drainWaiters.delete(waiter);
+                    cleanup();
                     resolve();
                 },
             };
@@ -87,7 +98,12 @@ export async function* streamItems<T>(
                 onAbort();
                 return;
             }
+            if (waitSignal?.aborted) {
+                onWaitAbort();
+                return;
+            }
             controller.signal.addEventListener('abort', onAbort, {once: true});
+            waitSignal?.addEventListener('abort', onWaitAbort, {once: true});
             drainWaiters.add(waiter);
         });
     };

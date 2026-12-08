@@ -1,11 +1,44 @@
 import type {INativeErrorEnvelope} from '@contracts/nativeErrors';
-import type {HostCombineRequest, HostPreparePageRequest, HostSinglePageSpec} from '@contracts/pdfImageCombineHostWire.generated';
+import type {
+    HostBuildPdfResponse,
+    HostCombineRequest,
+    HostConvertImageResponse,
+    HostPreparePageRequest,
+    HostSinglePageSpec,
+} from '@contracts/pdfImageCombineHostWire.generated';
 import type {TPdfImageCombineProgress} from '@contracts/pdfImageCombineProgress';
 
 export interface IWorkerFileIdentity {
     dev: bigint;
     ino: bigint;
     canon: string | null;
+}
+
+export interface ISerializedWorkerFileIdentity {
+    dev: string;
+    ino: string;
+    canon: string | null;
+}
+
+export interface IHostStagedOnlyMetrics {
+    wasmLinearMemoryHighWaterBytes: number;
+    wasmLinearMemoryEndBytes: number;
+    elapsedMs: number;
+    workerCount?: number | undefined;
+}
+
+export interface IHostStagedOnlyCombineReceipt {
+    stagedOutputPath: string;
+    stagedIdentity: ISerializedWorkerFileIdentity;
+    result: HostBuildPdfResponse;
+    metrics: IHostStagedOnlyMetrics;
+}
+
+export interface IHostStagedOnlyConvertReceipt {
+    stagedOutputPath: string;
+    stagedIdentity: ISerializedWorkerFileIdentity;
+    result: HostConvertImageResponse;
+    metrics: IHostStagedOnlyMetrics;
 }
 
 interface IImageCombineWorkerData {

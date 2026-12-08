@@ -74,6 +74,8 @@ export interface IExtractPdfjsPageTextsOptions {
     maxPageBytes?: number | undefined;
     /** Optional aggregate UTF-8 byte ceiling across all emitted pages in one request. */
     maxBatchBytes?: number | undefined;
+    /** Optional aggregate UTF-8 byte ceiling across the document; crossing emits a terminal `overBudget` record. */
+    maxTotalTextBytes?: number | undefined;
     /** Active PDF.js snapshot directory; only direct test imports omit it. */
     pdfjsAssetRoot?: string | undefined;
     /** Optional heap/external memory reader for deterministic memory-pressure policy tests. */
@@ -144,6 +146,8 @@ export async function extractPdfjsPageTexts(
             }
             // Always permit the first page of a batch up to `maxPageBytes` so a valid page
             // larger than `maxBatchBytes` still occupies its own batch instead of failing `overBudget`.
+            // Keep `maxTotalTextBytes` on normalized output below so hyphenation/whitespace
+            // normalization cannot prematurely truncate text that fits within the document budget.
             const cappedByBatch =
                 emittedCount > 0 &&
                 remainingBatchBytes !== undefined &&
@@ -180,7 +184,10 @@ export async function extractPdfjsPageTexts(
                 throw new Error(result.message);
             }
             const pageBytes = Buffer.byteLength(result.text, 'utf8');
-            if (options.maxPageBytes !== undefined && pageBytes > options.maxPageBytes) {
+            if (
+                (options.maxPageBytes !== undefined && pageBytes > options.maxPageBytes) ||
+                (options.maxTotalTextBytes !== undefined && batchBytes + pageBytes > options.maxTotalTextBytes)
+            ) {
                 onPage({
                     pageNumber,
                     text: '',
@@ -229,6 +236,7 @@ export async function extractTextWithPdfjs(pdfPath: string, range: IPdfPageRange
     const pages: IPageText[] = [];
     let currentRange: IPdfPageRange = {...range};
     let remainingPageNumbers = options.pageNumbers && options.pageNumbers.length > 0 ? [...options.pageNumbers] : undefined;
+    let remainingTotalTextBytes = options.maxTotalTextBytes;
     let lastEmittedPage = 0;
     while (true) {
         let batchEmitted = 0;
@@ -238,12 +246,16 @@ export async function extractTextWithPdfjs(pdfPath: string, range: IPdfPageRange
             (page) => {
                 lastEmittedPage = page.pageNumber;
                 batchEmitted += 1;
+                if (remainingTotalTextBytes !== undefined && page.overBudget !== true) {
+                    remainingTotalTextBytes = Math.max(0, remainingTotalTextBytes - Buffer.byteLength(page.text, 'utf8'));
+                }
                 pages.push(page);
             },
             undefined,
             {
                 ...options,
-                ...(remainingPageNumbers === undefined ? {} : {pageNumbers: remainingPageNumbers}),
+                pageNumbers: remainingPageNumbers,
+                ...(remainingTotalTextBytes === undefined ? {} : {maxTotalTextBytes: remainingTotalTextBytes}),
             },
         );
         if (!result.batchLimitReached || result.nextPage === undefined || batchEmitted === 0 || result.nextPage <= lastEmittedPage) {

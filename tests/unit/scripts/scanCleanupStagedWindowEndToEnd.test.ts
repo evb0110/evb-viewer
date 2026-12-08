@@ -2,7 +2,7 @@ import {copyFile, mkdir, mkdtemp, open, readdir, rename, readFile, rm, stat, wri
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
-import {afterAll, describe, expect, it} from 'vitest';
+import {afterAll, beforeAll, describe, expect, it} from 'vitest';
 import {PDFDocument} from 'pdf-lib';
 import {
     runScanCleanupDetection,
@@ -13,6 +13,7 @@ import {createArrayBackedPdfPageSizeStore, readPdfPageSizeChunks, type IPdfPageS
 import {createCliRenderers, resolveCliNativeToolPath, runCliNativeToolCommand, runCliPageOps} from '@scripts/scanCleanupCliAdapters';
 import {resolveScanCleanupSingleWasmPath, runScanCleanupEngineManifest} from '@electron/features/scan-cleanup/public/scanCleanupEngine';
 import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
+import {installScanCleanupTestLane} from '@tests/helpers/scanCleanupTestLane';
 
 const MIB = 1024 * 1024;
 const PAGE_COUNT = 8;
@@ -45,8 +46,15 @@ if (process.env.EVB_REQUIRE_SCAN_CLEANUP_WASM_TESTS === '1' && scanCleanupBinary
 
 const dirs: string[] = [];
 const resultStores: Array<{close: () => Promise<void>}> = [];
+let uninstallScanCleanupLane: (() => Promise<void>) | null = null;
+
+beforeAll(() => {
+    uninstallScanCleanupLane = installScanCleanupTestLane();
+});
 
 afterAll(async () => {
+    await uninstallScanCleanupLane?.();
+    uninstallScanCleanupLane = null;
     await Promise.all(resultStores.splice(0).map((store) => store.close()));
     await Promise.all(
         dirs.splice(0).map((dir) =>

@@ -216,34 +216,35 @@ vi.mock('@electron/pdf/pdfRasterHost', async (importOriginal) => {
     };
 });
 
+vi.mock('@electron/native-tools/pdfImageCombineHostClient', () => ({
+    runPdfImageCombineHostConvertImageInWorker: async (options: IHostWasmConvertImageWorkerOptions): Promise<IHostConvertImageResult> => {
+        state.convertCalls.push(options);
+        state.callOrder.push(`convertImage:${options.format}`);
+        if (state.convertImpl) {
+            return state.convertImpl(options);
+        }
+        const stubJpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0xff, 0xd9]);
+        await writeFile(options.outputPath, stubJpeg);
+        return {
+            outputPath: options.outputPath,
+            width: 24,
+            height: 16,
+            channels: 3,
+            bytesWritten: stubJpeg.byteLength,
+            logicalOutputBytes: stubJpeg.byteLength,
+            allocatedOutputDiskBytes: 4096,
+            wasmLinearMemoryHighWaterBytes: 65536,
+            wasmLinearMemoryEndBytes: 65536,
+            elapsedMs: 1,
+        };
+    },
+}));
+
 vi.mock('@node-runtime/pdfImageCombineHostWasmRunner', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@node-runtime/pdfImageCombineHostWasmRunner')>();
     return {
         ...actual,
         tryResolvePdfImageCombineHostWasmPath: () => state.hostWasmPath,
-        runPdfImageCombineHostConvertImageInWorker: async (
-            options: IHostWasmConvertImageWorkerOptions,
-        ): Promise<IHostConvertImageResult> => {
-            state.convertCalls.push(options);
-            state.callOrder.push(`convertImage:${options.format}`);
-            if (state.convertImpl) {
-                return state.convertImpl(options);
-            }
-            const stubJpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0xff, 0xd9]);
-            await writeFile(options.outputPath, stubJpeg);
-            return {
-                outputPath: options.outputPath,
-                width: 24,
-                height: 16,
-                channels: 3,
-                bytesWritten: stubJpeg.byteLength,
-                logicalOutputBytes: stubJpeg.byteLength,
-                allocatedOutputDiskBytes: 4096,
-                wasmLinearMemoryHighWaterBytes: 65536,
-                wasmLinearMemoryEndBytes: 65536,
-                elapsedMs: 1,
-            };
-        },
     };
 });
 

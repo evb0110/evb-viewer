@@ -5,8 +5,11 @@ import {link, mkdtemp, open, readFile, readdir, rm, stat, writeFile} from 'node:
 import {tmpdir} from 'node:os';
 import {basename, join} from 'node:path';
 import {PDFDocument} from 'pdf-lib';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import {afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi} from 'vitest';
 import {requirePageIndex} from '@contracts/pageNumbers';
+import {shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
+import {shutdownQpdfWasmWorkers} from '@electron/native-tools/qpdfWasmWorkerClient';
+import {installPageOpsQpdfTestLane} from '@tests/helpers/pageOpsQpdfTestLane';
 import type {TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
 import {
     BYTES_HEADER,
@@ -34,6 +37,18 @@ import {loadStagedWasmFixture} from '../stagedWasmFixture';
 
 vi.mock('node:child_process', {spy: true});
 vi.mock('node:fs', {spy: true});
+
+let uninstallPageOpsQpdfLane: (() => void) | null = null;
+
+beforeAll(() => {
+    uninstallPageOpsQpdfLane = installPageOpsQpdfTestLane();
+});
+
+afterAll(async () => {
+    await Promise.all([shutdownPdfPageOpsWorkers(), shutdownQpdfWasmWorkers()]);
+    uninstallPageOpsQpdfLane?.();
+    uninstallPageOpsQpdfLane = null;
+});
 
 describe('typed PageOps host requests', () => {
     let root: string;

@@ -34,6 +34,9 @@ const mocks = vi.hoisted(() => ({
 }));
 const runDjvuEngine = mocks.runDjvuEngine;
 vi.mock('@electron/features/djvu/main/djvuEnginePool', () => ({runDjvuEngine: mocks.runDjvuEngine}));
+vi.mock('@electron/native-tools/pdfImageCombineHostClient', () => ({
+    runPdfImageCombineHostInWorker: mocks.runPdfImageCombineHostInWorker,
+}));
 vi.mock('@node-runtime/pdfImageCombineHostWasmRunner', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@node-runtime/pdfImageCombineHostWasmRunner')>();
     return {

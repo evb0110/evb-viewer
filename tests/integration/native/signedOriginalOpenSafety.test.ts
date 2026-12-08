@@ -3,7 +3,8 @@ import {execFileSync} from 'node:child_process';
 import {mkdir, mkdtemp, readFile, rm, symlink, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {afterAll, afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import {afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi} from 'vitest';
+import {installPageOpsQpdfTestLane} from '@tests/helpers/pageOpsQpdfTestLane';
 import {computed, ref, shallowRef, type Ref} from 'vue';
 import type {TOpenPath} from '@electron/file-access/openPathCapabilities';
 import {requireDocumentRef, type TDocumentRef} from '@contracts/documentRef';
@@ -29,6 +30,17 @@ const TIMEOUT_MS = 120_000;
 
 let tempRoot = '';
 let testStoreRoot = '';
+let uninstallPageOpsQpdfLane: (() => void) | null = null;
+
+beforeAll(() => {
+    uninstallPageOpsQpdfLane = installPageOpsQpdfTestLane();
+});
+
+afterAll(async () => {
+    await Promise.all([shutdownPdfPageOpsWorkers(), shutdownQpdfWasmWorkers()]);
+    uninstallPageOpsQpdfLane?.();
+    uninstallPageOpsQpdfLane = null;
+});
 
 const platformMocks = vi.hoisted(() => ({
     documentFiles: {

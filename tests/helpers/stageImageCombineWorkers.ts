@@ -3,7 +3,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {build} from 'esbuild';
 import type {TestProject} from 'vitest/node';
-import {WORKER_BUNDLES_BY_ID} from '@electron-worker-bundles/electronWorkerBundles.js';
+import {WORKER_BUNDLES, WORKER_BUNDLES_BY_ID} from '@electron-worker-bundles/electronWorkerBundles.js';
 import {workerBundleBuildOptions} from '@scripts/lib/electron-worker-build.mjs';
 
 const imageCombineWorkerBundles = [
@@ -11,10 +11,20 @@ const imageCombineWorkerBundles = [
     WORKER_BUNDLES_BY_ID['pdf-image-combine-prepare'],
 ];
 
+const desktopEngineHarnessBundles = [
+    WORKER_BUNDLES_BY_ID['desktop-engine-host'],
+    WORKER_BUNDLES_BY_ID['pdf-page-ops'],
+    ...imageCombineWorkerBundles,
+];
+
 export async function copyBuiltImageCombineWorkers(root: string, destination: string) {
     await Promise.all(
-        imageCombineWorkerBundles.map(({fileName}) => copyFile(join(root, 'dist-electron', fileName), join(destination, fileName))),
+        desktopEngineHarnessBundles.map(({fileName}) => copyFile(join(root, 'dist-electron', fileName), join(destination, fileName))),
     );
+}
+
+export async function copyBuiltDesktopEngineWorkers(root: string, destination: string) {
+    await Promise.all(WORKER_BUNDLES.map(({fileName}) => copyFile(join(root, 'dist-electron', fileName), join(destination, fileName))));
 }
 
 declare module 'vitest' {
