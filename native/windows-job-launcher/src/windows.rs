@@ -603,6 +603,384 @@ pub fn run_start_time_host() -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use std::{
+        env,
+        io::{BufReader, Read},
+        process::{self, Child, Command, Stdio},
+        sync::{atomic::AtomicU64, mpsc},
+        thread,
+        time::{Duration, Instant},
+    };
+    use windows_sys::Win32::{
+        Foundation::{
+            ERROR_BROKEN_PIPE, ERROR_NO_DATA, ERROR_PIPE_LISTENING, ERROR_PIPE_NOT_CONNECTED,
+        },
+        Security::SECURITY_ATTRIBUTES,
+        Storage::FileSystem::PIPE_ACCESS_DUPLEX,
+    };
+
+    const TIMEOUT: Duration = Duration::from_secs(4);
+    const MEMORY_LIMIT: u64 = 24 * 1024 * 1024;
+    static PIPE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+    // The launcher opens a pipe client, so its windows-sys features omit Win32_System_Pipes.
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateNamedPipeW(
+            name: *const u16,
+            open_mode: u32,
+            pipe_mode: u32,
+            max_instances: u32,
+            out_buffer_size: u32,
+            in_buffer_size: u32,
+            default_timeout: u32,
+            attributes: *const SECURITY_ATTRIBUTES,
+        ) -> HANDLE;
+        fn ConnectNamedPipe(pipe: HANDLE, overlapped: *mut OVERLAPPED) -> i32;
+    }
+
+    fn poll_until<T>(
+        deadline: Instant,
+        description: &str,
+        mut probe: impl FnMut() -> Option<T>,
+    ) -> T {
+        loop {
+            if let Some(value) = probe() {
+                return value;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for {description}"
+            );
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    // Isolate the launcher's blocking Win32 waits so a regression cannot hang libtest.
+    struct Fixture(Child);
+
+    impl Fixture {
+        fn exit_code(&mut self, deadline: Instant) -> i32 {
+            assert_eq!(
+                unsafe { WaitForSingleObject(self.0.as_raw_handle(), remaining_ms(deadline)) },
+                WAIT_OBJECT_0,
+                "fixture did not exit"
+            );
+            self.0.try_wait().unwrap().unwrap().code().unwrap()
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            if self.0.try_wait().is_ok_and(|status| status.is_none()) {
+                let _ = self.0.kill();
+                unsafe { WaitForSingleObject(self.0.as_raw_handle(), 100) };
+            }
+        }
+    }
+
+    fn remaining_ms(deadline: Instant) -> u32 {
+        deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis() as u32
+    }
+
+    fn fixture_arguments(name: &str) -> [OsString; 5] {
+        [
+            env::current_exe().unwrap().into_os_string(),
+            "--ignored".into(),
+            "--exact".into(),
+            format!("windows::tests::{name}").into(),
+            "--nocapture".into(),
+        ]
+    }
+
+    fn fixture_command(name: &str) -> Command {
+        let [exe, args @ ..] = fixture_arguments(name);
+        let mut command = Command::new(exe);
+        command.args(args);
+        command
+    }
+
+    fn launch_job_fixture(target: &str) -> (Fixture, File, Instant) {
+        // A message-mode server gets one complete launcher write per read. PIPE_NOWAIT
+        // bounds server-side connect/read calls without affecting the overlapped client.
+        const MESSAGE_MODE_NONBLOCKING: u32 = 0x4 | 0x2 | 0x1;
+        let sequence = PIPE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let pipe_path = format!(r"\\.\pipe\evb-launcher-test-{}-{sequence}", process::id());
+        let name: Vec<_> = OsStr::new(&pipe_path).encode_wide().chain([0]).collect();
+        let server = handle(unsafe {
+            CreateNamedPipeW(
+                name.as_ptr(),
+                PIPE_ACCESS_DUPLEX,
+                MESSAGE_MODE_NONBLOCKING,
+                1,
+                2048,
+                2048,
+                0,
+                null(),
+            )
+        })
+        .unwrap();
+        if unsafe { ConnectNamedPipe(server.as_raw_handle(), null_mut()) } == 0 {
+            assert_eq!(unsafe { GetLastError() }, ERROR_PIPE_LISTENING);
+        }
+        let deadline = Instant::now() + TIMEOUT;
+        let fixture = Fixture(
+            fixture_command("job_supervisor_fixture")
+                .env("EVB_LAUNCHER_TEST_PIPE", pipe_path)
+                .env("EVB_LAUNCHER_TEST_TARGET", target)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+
+        (fixture, File::from(server), deadline)
+    }
+
+    fn control_message(pipe: &mut File, deadline: Instant) -> String {
+        let mut bytes = [0u8; 2048];
+        poll_until(deadline, "control pipe message", || {
+            let mut count = 0u32;
+            let ok = unsafe {
+                ReadFile(
+                    pipe.as_raw_handle(),
+                    bytes.as_mut_ptr(),
+                    bytes.len() as u32,
+                    &mut count,
+                    null_mut(),
+                )
+            };
+            if ok != 0 {
+                if count == 0 {
+                    panic!("control pipe closed before the next message");
+                }
+                return Some(String::from_utf8(bytes[..count as usize].to_vec()).unwrap());
+            }
+            match unsafe { GetLastError() } {
+                ERROR_NO_DATA | ERROR_PIPE_LISTENING => None,
+                ERROR_BROKEN_PIPE => panic!("control pipe closed before the next message"),
+                code => panic!(
+                    "control pipe read: {}",
+                    io::Error::from_raw_os_error(code as i32)
+                ),
+            }
+        })
+    }
+
+    fn message_value<'a>(message: &'a str, prefix: &str) -> &'a str {
+        message
+            .strip_prefix(prefix)
+            .and_then(|value| value.strip_suffix('\n'))
+            .unwrap_or_else(|| {
+                panic!("expected {prefix} message, received {message:?}");
+            })
+    }
+
+    fn control_pid(pipe: &mut File, deadline: Instant) -> u32 {
+        let pid = message_value(&control_message(pipe, deadline), "pid=")
+            .parse()
+            .unwrap();
+        assert_ne!(pid, 0);
+        pid
+    }
+
+    #[test]
+    #[ignore = "subprocess fixture"]
+    fn job_supervisor_fixture() {
+        let pipe = env::var_os("EVB_LAUNCHER_TEST_PIPE").unwrap();
+        let target = env::var("EVB_LAUNCHER_TEST_TARGET").unwrap();
+        let (arguments, limit) = match target.as_str() {
+            "0" | "42" => (fixture_arguments("job_exit_fixture").to_vec(), None),
+            "tree" | "eof" => (fixture_arguments("job_tree_fixture").to_vec(), None),
+            "memory" => (
+                fixture_arguments("job_memory_fixture").to_vec(),
+                Some(MEMORY_LIMIT),
+            ),
+            _ => panic!("unknown fixture target: {target}"),
+        };
+        let result = run_job_mode(&pipe, true, limit, &arguments);
+        if target == "eof" {
+            let error = result.unwrap_err();
+            assert!(
+                matches!(
+                    error.raw_os_error().map(|code| code as u32),
+                    Some(ERROR_BROKEN_PIPE | ERROR_NO_DATA | ERROR_PIPE_NOT_CONNECTED)
+                ),
+                "expected the final control write to fail after EOF: {error}"
+            );
+            process::exit(0);
+        }
+        process::exit(result.unwrap() as i32);
+    }
+
+    #[test]
+    #[ignore = "subprocess fixture"]
+    fn job_exit_fixture() {
+        let code: i32 = env::var("EVB_LAUNCHER_TEST_TARGET")
+            .unwrap()
+            .parse()
+            .unwrap();
+        process::exit(code);
+    }
+
+    #[test]
+    #[ignore = "subprocess fixture"]
+    fn job_tree_fixture() {
+        let mut descendant = Fixture(
+            fixture_command("job_leaf_fixture")
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        // The terminating test acquires both process handles before closing the pipe.
+        writeln!(io::stdout().lock(), "descendant={}", descendant.0.id()).unwrap();
+        descendant.exit_code(Instant::now() + TIMEOUT);
+        process::exit(77);
+    }
+
+    #[test]
+    #[ignore = "subprocess fixture"]
+    fn job_leaf_fixture() {
+        thread::sleep(TIMEOUT);
+        process::exit(77);
+    }
+
+    #[test]
+    #[ignore = "subprocess fixture"]
+    fn job_memory_fixture() {
+        let mut buffer = Vec::<u8>::new();
+        if buffer
+            .try_reserve_exact(MEMORY_LIMIT as usize + 1024 * 1024)
+            .is_ok()
+        {
+            buffer.resize(MEMORY_LIMIT as usize + 1024 * 1024, 1);
+        }
+        // Keep the process and any successful allocation alive for the job notification.
+        thread::sleep(TIMEOUT);
+        std::hint::black_box(buffer);
+        process::exit(77);
+    }
+
+    #[test]
+    #[ignore = "subprocess fixture"]
+    fn start_time_host_fixture() {
+        writeln!(io::stdout().lock(), "protocol-ready").unwrap();
+        run_start_time_host().unwrap();
+        process::exit(0);
+    }
+
+    #[test]
+    fn spawn_errors_preserve_protocol_codes_and_stay_on_one_bounded_line() {
+        for (os_code, protocol_code) in
+            [(2, "ENOENT"), (3, "ENOENT"), (5, "EACCES"), (193, "ESPAWN")]
+        {
+            let error = io::Error::from_raw_os_error(os_code);
+            assert_eq!(
+                format_windows_spawn_error(&error),
+                format!(
+                    "{protocol_code}: {}",
+                    error.to_string().replace(['\r', '\n'], " ")
+                )
+            );
+        }
+        let error = io::Error::other(format!("first\r\n{}", "x".repeat(400)));
+        let formatted = format_windows_spawn_error(&error);
+        assert!(formatted.starts_with("ESPAWN: first  xxx"));
+        assert_eq!(formatted.chars().count(), 384);
+    }
+
+    #[test]
+    fn job_preserves_zero_and_nonzero_root_exit_codes_and_reports_empty() {
+        for code in [0, 42] {
+            let (mut supervisor, mut pipe, deadline) = launch_job_fixture(&code.to_string());
+            control_pid(&mut pipe, deadline);
+            assert_eq!(control_message(&mut pipe, deadline), "empty\n");
+            // Keep the server open while the client exits with the root's status.
+            assert_eq!(supervisor.exit_code(deadline), code);
+        }
+    }
+
+    fn assert_control_ends_job_tree(target: &str) {
+        let (mut supervisor, mut pipe, deadline) = launch_job_fixture(target);
+        let pid = control_pid(&mut pipe, deadline);
+        let root = open_process_query(pid, PROCESS_SYNCHRONIZE).unwrap();
+        let stdout = supervisor.0.stdout.take().unwrap();
+        let (send, receive) = mpsc::channel();
+        let reader = thread::spawn(move || {
+            let pid = BufReader::new(stdout).lines().find_map(|line| {
+                line.unwrap()
+                    .split_once("descendant=")
+                    .map(|(_, pid)| pid.parse::<u32>().unwrap())
+            });
+            let _ = send.send(pid);
+        });
+        let descendant_pid = receive
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap()
+            .unwrap();
+        reader.join().unwrap();
+        let descendant = open_process_query(descendant_pid, PROCESS_SYNCHRONIZE).unwrap();
+        let identity = read_process_identity(descendant_pid).unwrap();
+        assert_eq!(identity.parent_pid, Some(pid));
+        assert_eq!(
+            identity.arguments,
+            fixture_arguments("job_leaf_fixture").map(|arg| arg.into_string().unwrap())
+        );
+        for process in [&root, &descendant] {
+            assert_eq!(
+                unsafe { WaitForSingleObject(process.as_raw_handle(), 0) },
+                WAIT_TIMEOUT
+            );
+        }
+
+        if target == "eof" {
+            drop(pipe);
+        } else {
+            pipe.write_all(b"q").unwrap();
+            assert_eq!(control_message(&mut pipe, deadline), "empty\n");
+            for process in [&root, &descendant] {
+                assert_eq!(
+                    unsafe { WaitForSingleObject(process.as_raw_handle(), 0) },
+                    WAIT_OBJECT_0
+                );
+            }
+        }
+        assert_eq!(supervisor.exit_code(deadline), i32::from(target != "eof"));
+        for process in [&root, &descendant] {
+            assert_eq!(
+                unsafe { WaitForSingleObject(process.as_raw_handle(), 0) },
+                WAIT_OBJECT_0
+            );
+            let mut exit_code = 0;
+            check(unsafe { GetExitCodeProcess(process.as_raw_handle(), &mut exit_code) }).unwrap();
+            assert_eq!(exit_code, 1, "fixture must be terminated by the job");
+        }
+    }
+
+    #[test]
+    fn control_byte_terminates_root_and_descendant_before_empty() {
+        assert_control_ends_job_tree("tree");
+    }
+
+    #[test]
+    fn control_eof_terminates_root_and_descendant() {
+        assert_control_ends_job_tree("eof");
+    }
+
+    #[test]
+    fn job_memory_limit_reports_bytes_before_empty_and_terminates_root() {
+        let (mut supervisor, mut pipe, deadline) = launch_job_fixture("memory");
+        control_pid(&mut pipe, deadline);
+        let message = control_message(&mut pipe, deadline);
+        let reported: u64 = message_value(&message, "memory_limit=").parse().unwrap();
+        assert!(reported >= MEMORY_LIMIT, "reported peak: {reported}");
+        assert_eq!(control_message(&mut pipe, deadline), "empty\n");
+        assert_eq!(supervisor.exit_code(deadline), 1);
+    }
+
     #[test]
     fn assignment_failure_refuses_execution_and_reaps_the_suspended_process() {
         let executable = std::env::current_exe().unwrap().into_os_string();
@@ -612,29 +990,91 @@ mod tests {
 
     #[test]
     fn reads_current_process_start_time_and_identity() {
-        let pid = std::process::id();
-        let start = super::read_start_time(pid, false);
-        assert!(matches!(start, crate::StartTimeResult::Found(_)));
-        let identity = super::read_process_identity(pid).expect("current process identity");
+        let pid = process::id();
+        let identity = read_process_identity(pid).expect("current process identity");
         assert!(!identity.executable_path.is_empty());
+        assert_eq!(
+            std::fs::canonicalize(&identity.executable_path).unwrap(),
+            std::fs::canonicalize(env::current_exe().unwrap()).unwrap()
+        );
+        assert!(identity
+            .parent_pid
+            .is_some_and(|parent| parent != 0 && parent != pid));
+        assert_eq!(identity.arguments, env::args().collect::<Vec<_>>());
         assert!(!identity.start_time.is_empty());
+        let start = StartTimeResult::Found(identity.start_time);
+        assert_eq!(read_start_time(pid, false), start);
+        assert_eq!(read_start_time(pid, true), start);
+    }
+
+    #[test]
+    fn reports_nonexistent_processes() {
+        for pid in [0, u32::MAX] {
+            assert_eq!(read_start_time(pid, false), StartTimeResult::Gone);
+            assert_eq!(read_start_time(pid, true), StartTimeResult::Gone);
+            assert!(read_process_identity(pid).is_none());
+        }
+    }
+
+    #[test]
+    fn start_time_host_answers_identity_running_missing_and_invalid_requests() {
+        let deadline = Instant::now() + TIMEOUT;
+        let mut host = Fixture(
+            fixture_command("start_time_host_fixture")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let pid = process::id();
+        let identity = read_process_identity(pid).unwrap();
+        let mut input = host.0.stdin.take().unwrap();
+        writeln!(input, "{pid}\nrunning {pid}\nidentity {pid}\n4294967295\nrunning 4294967295\nidentity 4294967295\ninvalid").unwrap();
+        drop(input);
+        let mut stdout = host.0.stdout.take().unwrap();
+        let reader = thread::spawn(move || {
+            let mut output = String::new();
+            stdout.read_to_string(&mut output).unwrap();
+            output
+        });
+        assert_eq!(host.exit_code(deadline), 0);
+        let output = reader.join().unwrap();
+        let mut lines = output
+            .lines()
+            .skip_while(|line| !line.ends_with("protocol-ready"));
+        assert!(
+            lines.next().is_some(),
+            "fixture did not start the protocol: {output:?}"
+        );
+        assert_eq!(
+            lines.collect::<Vec<_>>(),
+            [
+                identity.start_time.clone(),
+                identity.start_time.clone(),
+                format_process_identity_json(&identity),
+                String::new(),
+                "gone".into(),
+                String::new(),
+                String::new(),
+            ]
+        );
     }
 
     #[test]
     fn reports_exit_while_a_process_handle_is_still_open() {
-        use super::*;
-
         let job = handle(unsafe { CreateJobObjectW(null(), null()) }).unwrap();
         let executable = std::env::current_exe().unwrap().into_os_string();
         let (process, _thread) =
             launch_suspended(job.as_raw_handle(), &[executable], true).unwrap();
         let process_handle = process.as_raw_handle();
         let pid = unsafe { GetProcessId(process_handle) };
+        assert_eq!(query_active_processes(job.as_raw_handle()).unwrap(), 1);
         let live = read_start_time(pid, true);
         // 259 is STILL_ACTIVE when queried as an exit code, but also a valid exit code.
+        let deadline = Instant::now() + TIMEOUT;
         check(unsafe { TerminateProcess(process_handle, 259) }).unwrap();
         assert_eq!(
-            unsafe { WaitForSingleObject(process_handle, 5_000) },
+            unsafe { WaitForSingleObject(process_handle, remaining_ms(deadline)) },
             WAIT_OBJECT_0
         );
 
@@ -646,5 +1086,8 @@ mod tests {
             StartTimeResult::Found(creation_time)
         );
         assert_eq!(read_start_time(pid, true), StartTimeResult::Gone);
+        poll_until(deadline, "empty job", || {
+            (query_active_processes(job.as_raw_handle()).unwrap() == 0).then_some(())
+        });
     }
 }

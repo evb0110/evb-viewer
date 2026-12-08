@@ -4551,6 +4551,19 @@ mod tests {
         assert_eq!(buffer, bytes[96..]);
     }
 
+    #[test]
+    fn file_reads_use_the_requested_offset_after_other_reads_and_eof() {
+        let (_path, file) = temp_file("offsets", b"abcdef");
+        let mut bytes = [0; 2];
+        for (offset, expected) in [(0, b"ab"), (3, b"de"), (1, b"bc")] {
+            assert_eq!(read_file_at(&file, &mut bytes, offset).unwrap(), 2);
+            assert_eq!(&bytes, expected);
+        }
+        assert_eq!(read_file_at(&file, &mut bytes, 6).unwrap(), 0);
+        assert_eq!(read_file_at(&file, &mut bytes, 0).unwrap(), 2);
+        assert_eq!(&bytes, b"ab");
+    }
+
     fn stream_data(bytes: usize) -> ObjectStreamData {
         ObjectStreamData {
             content: vec![0; bytes],

@@ -1,11 +1,15 @@
 import {WasmJobCollector} from '@wasm-runtime/wasmJobTelemetry';
+import * as fs from 'node:fs';
 import {closeSync, ftruncateSync, linkSync, openSync, readFileSync, symlinkSync, writeFileSync, writeSync} from 'node:fs';
 import {mkdtemp, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {afterEach, describe, expect, it} from 'vitest';
+import {afterEach, describe, expect, it, vi} from 'vitest';
+import {RESPONSE_WRITTEN, WRITTEN_HEADER} from '@contracts/browserPageOpsWasm.generated';
 import {WASM_REQUEST_ALLOCATION_ABI_VERSION} from '@contracts/getCheckedWasmMemoryView';
 import {createPdfPageOpsWasmRunner, executeDesktopPageOpsRequest, type IHostIoContext} from '@node-runtime/pdfPageOpsWasmRunner';
+
+vi.mock('node:fs', {spy: true});
 
 /**
  * Minimal hand-assembled WebAssembly module that implements the EVB allocation
@@ -1006,6 +1010,96 @@ describe('pdfPageOpsWasmRunner command-local LRU read block cache & invalidation
             expect(readAllocation()).toEqual(new Uint8Array(frame.byteLength));
         } finally {
             runner.dispose();
+        }
+    });
+});
+
+describe('Windows page-ops publication', () => {
+    const probeModule = buildHostIoProbeWasmModule();
+
+    afterEach(() => {
+        vi.restoreAllMocks();
+        vi.unstubAllGlobals();
+    });
+
+    it('rejects a case-only output alias when the file identity is unavailable', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'page-ops-win-alias-'));
+        const inputPath = join(directory, 'Document.pdf');
+        const outputPath = join(directory, 'document.PDF');
+        vi.stubGlobal('process', {...process, platform: 'win32'});
+        vi.mocked(fs.statSync).mockImplementationOnce(() => {
+            throw Object.assign(new Error('unavailable file identity'), {code: 'ENOENT'});
+        });
+        vi.mocked(fs.realpathSync).mockReturnValueOnce(inputPath).mockReturnValueOnce(outputPath);
+        const runner = createPdfPageOpsWasmRunner(probeModule);
+        try {
+            expect(() => executeDesktopPageOpsRequest(runner, {kind: 'parseAnnotations', inputPath, outputPath, modifiedAt: ''})).toThrow(
+                'Output path must not overwrite the input PDF',
+            );
+        } finally {
+            runner.dispose();
+            await rm(directory, {recursive: true, force: true});
+        }
+    });
+
+    it.each([
+        {name: 'succeeds on the fifth rename', codes: ['EPERM', 'EACCES', 'EBUSY', 'EPERM'], failure: undefined, attempts: 5},
+        {name: 'stops after five sharing violations', codes: Array<string>(5).fill('EBUSY'), failure: 'EBUSY', attempts: 5},
+        {name: 'fails immediately on a non-retryable rename', codes: ['EXDEV'], failure: 'EXDEV', attempts: 1},
+    ])('$name', async ({codes, failure, attempts}) => {
+        const tempDir = await mkdtemp(join(tmpdir(), 'page-ops-win-publish-'));
+        const runner = createPdfPageOpsWasmRunner(probeModule);
+        try {
+            const inputPath = join(tempDir, 'input.pdf');
+            const outputPath = join(tempDir, 'output.json');
+            const stagedOutputPath = join(tempDir, 'stage.json');
+            writeFileSync(inputPath, 'source PDF bytes');
+            writeFileSync(outputPath, 'previous output');
+            const script: TProbeInstruction[] = [{op: 'sink_write', at: 0, bytes: new TextEncoder().encode('[]')}];
+            const runProbe = runner.runFileRequest.bind(runner);
+            vi.spyOn(runner, 'runFileRequest').mockImplementation((_request, io) => {
+                const result = decodeProbeOutput(script, runProbe(encodeProbeScript(script), io));
+                expect(result[0]?.status).toBe(0);
+                const receipt = new Uint8Array(WRITTEN_HEADER.bytes);
+                const view = new DataView(receipt.buffer);
+                view.setUint32(WRITTEN_HEADER.kind, RESPONSE_WRITTEN, true);
+                view.setFloat64(WRITTEN_HEADER.length, 2, true);
+                return receipt;
+            });
+
+            vi.stubGlobal('process', {...process, platform: 'win32'});
+            vi.spyOn(Atomics, 'wait').mockReturnValue('timed-out');
+            const rename = vi.mocked(fs.renameSync);
+            rename.mockClear();
+            for (const code of codes) {
+                rename.mockImplementationOnce(() => {
+                    throw Object.assign(new Error(code), {code});
+                });
+            }
+            const publish = () =>
+                executeDesktopPageOpsRequest(
+                    runner,
+                    {
+                        kind: 'parseAnnotations',
+                        inputPath,
+                        outputPath,
+                        modifiedAt: '',
+                    },
+                    {stagedOutputPath},
+                );
+            if (failure) {
+                expect(publish).toThrow(failure);
+                expect(readFileSync(outputPath, 'utf8')).toBe('previous output');
+            } else {
+                expect(publish()).toEqual({written: true});
+                expect(readFileSync(outputPath, 'utf8')).toBe('[]');
+            }
+            expect(rename).toHaveBeenCalledTimes(attempts);
+            expect(fs.existsSync(stagedOutputPath)).toBe(false);
+            expect(readFileSync(inputPath, 'utf8')).toBe('source PDF bytes');
+        } finally {
+            runner.dispose();
+            await rm(tempDir, {recursive: true, force: true});
         }
     });
 });

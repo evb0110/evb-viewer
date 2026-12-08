@@ -1035,6 +1035,19 @@ describe('workspace checkpoints and collection', () => {
 });
 
 describe('node store port', () => {
+    it('publishes on Windows without opening directories for flush', async () => {
+        const open = vi.spyOn(promises, 'open');
+        vi.stubGlobal('process', {...process, platform: 'win32'});
+        try {
+            await createNodeStorePort(root).writeAtomic('documents/a/manifest.json', encode('{}'));
+            expect(await readFile(path.join(root, 'documents', 'a', 'manifest.json'), 'utf8')).toBe('{}');
+            expect(open).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/manifest\.json\..+\.tmp$/u), 'wx');
+        } finally {
+            open.mockRestore();
+            vi.unstubAllGlobals();
+        }
+    });
+
     it('creates missing directories when Node names the first one differently, as Windows does', async () => {
         const mkdir = promises.mkdir.bind(promises);
         const spy = vi.spyOn(promises, 'mkdir').mockImplementation((async (dir: string, options?: {recursive?: boolean}) => {
