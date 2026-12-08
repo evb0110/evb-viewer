@@ -554,7 +554,10 @@ export function getCapturedIpcHandler(handlers: ReadonlyMap<string, TCapturedIpc
 }
 
 export function createHarnessEvent(senderId = 7) {
-    return {sender: {id: senderId}} as IpcMainInvokeEvent;
+    return {
+        sender: {id: senderId},
+        senderFrame: {frameTreeNodeId: 1, processId: 100, routingId: senderId},
+    } as unknown as IpcMainInvokeEvent;
 }
 
 export async function assertValidatedRegistrarCases(options: {

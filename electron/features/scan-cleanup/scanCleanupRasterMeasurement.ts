@@ -1,4 +1,5 @@
 import {AsyncLocalStorage} from 'node:async_hooks';
+import {getUnprovenNativeTerminationDetail} from '@contracts/nativeErrors';
 import type {IPdfPageSize, IPdfPageSizeCallerContext, IPdfPageSizeStore} from '@electron/pdf/pdfPageSizes';
 import {resolveScanCleanupRasterPageSizeStore} from '@electron/features/scan-cleanup/resolveScanCleanupRasterPageSizeStore';
 import {claimScanCleanupDetectionResultStore} from '@electron/features/scan-cleanup/detectionResultStoreRegistry';
@@ -117,6 +118,9 @@ export class ScanCleanupOwnerAbandonedProbeError extends Error {
 }
 
 export function wrapScanCleanupOwnerAbandonedError(error: unknown) {
+    if (getUnprovenNativeTerminationDetail(error) !== undefined) {
+        return error;
+    }
     return error instanceof ScanCleanupOwnerAbandonedProbeError ? error : new ScanCleanupOwnerAbandonedProbeError(error);
 }
 
@@ -240,8 +244,22 @@ function scopePageSizeStoreForCaller(
     callerSignal: AbortSignal,
     brokerRun: IJobBrokerRunContext | undefined,
 ): IPdfPageSizeStore {
-    const runScoped = <T>(work: () => Promise<T>): Promise<T> =>
-        runWithScanCleanupPageSizeCallerContext(
+    const runScoped = <T>(work: () => Promise<T>): Promise<T> => {
+        if (documentSignal.aborted) {
+            return Promise.reject(
+                documentSignal.reason instanceof Error
+                    ? documentSignal.reason
+                    : new DOMException('Scan cleanup document measurement was abandoned', 'AbortError'),
+            );
+        }
+        if (callerSignal.aborted) {
+            return Promise.reject(
+                callerSignal.reason instanceof Error
+                    ? callerSignal.reason
+                    : new DOMException('Scan cleanup document measurement was abandoned', 'AbortError'),
+            );
+        }
+        return runWithScanCleanupPageSizeCallerContext(
             {
                 documentSignal,
                 callerSignal,
@@ -249,6 +267,7 @@ function scopePageSizeStoreForCaller(
             },
             work,
         );
+    };
     const fork =
         store.fork === undefined ? undefined : () => scopePageSizeStoreForCaller(store.fork!(), documentSignal, callerSignal, brokerRun);
     return {

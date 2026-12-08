@@ -6,6 +6,7 @@ import {registerPlatformFeatureHandlers} from '@electron/platform-ipc/validatedI
 import {
     assertValidatedRegistrarCases,
     createFeatureRegistrarCases,
+    createHarnessEvent,
     createValidatedRegistrarHarness,
 } from '@tests/unit/electron/helpers/validatedIpcRegistrarHarness';
 
@@ -34,28 +35,49 @@ function createServiceDouble() {
 }
 
 describe('feature validated IPC decoders', () => {
-    it('exhaustively validates every generated feature registrar tuple', async () => {
+    it('exhaustively validates every generated feature registrar tuple and forwards exact event senderFrame to sender-context bindings', async () => {
         for (const registeredFeature of PLATFORM_FEATURE_REGISTRY) {
             const feature: TAnyDefinedPlatformFeature = registeredFeature;
+            const service = createServiceDouble();
             const handlers = createValidatedRegistrarHarness({
                 channels: feature.invokeChannels,
                 codecs: feature.ipcCodecs,
-                register: (registrar, service) => {
+                register: (registrar, bindings) => {
                     const registrarAdapter: Parameters<typeof registerPlatformFeatureHandlers>[0] = {
                         handle: (channel, handler) => {
                             Reflect.apply(registrar.handle, registrar, [channel, handler]);
                         },
                     };
-                    registerPlatformFeatureHandlers(registrarAdapter, feature, service);
+                    registerPlatformFeatureHandlers(registrarAdapter, feature, bindings);
                 },
-                service: createServiceDouble(),
+                service,
             });
+            const cases = createFeatureRegistrarCases(feature);
             await assertValidatedRegistrarCases({
-                cases: createFeatureRegistrarCases(feature),
+                cases,
                 channels: feature.invokeChannels,
                 handlers,
                 setTrusted: (trusted) => mocks.isTrustedIpcInvokeSender.mockReturnValue(trusted),
             });
+
+            // Verify every sender-context method receives the exact concrete event.senderFrame object.
+            mocks.isTrustedIpcInvokeSender.mockReturnValue(true);
+            for (const spec of Object.values(feature.methods)) {
+                if (spec.kind === 'sync' || 'local' in spec || spec.main.context !== 'sender') {
+                    continue;
+                }
+                const matchingCase = cases.find((testCase) => testCase.channel === spec.channel)!;
+                const handler = handlers.get(spec.channel)!;
+                const methodSpy = service[spec.main.method]!;
+                methodSpy.mockClear();
+                const event = createHarnessEvent(19);
+                await handler(event, ...matchingCase.validArgs);
+                expect(methodSpy).toHaveBeenCalledOnce();
+                const receivedContext = methodSpy.mock.calls[0]?.[0] as {sender: unknown; senderId: number; senderFrame?: unknown};
+                expect(receivedContext.sender).toBe(event.sender);
+                expect(receivedContext.senderId).toBe(19);
+                expect(receivedContext.senderFrame).toBe(event.senderFrame);
+            }
         }
     });
 

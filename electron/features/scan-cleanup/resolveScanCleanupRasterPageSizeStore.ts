@@ -25,17 +25,29 @@ export async function resolveScanCleanupRasterPageSizeStore(input: {
     if (!pdfPageOpsBinary) {
         throw new Error('evb-pdf-page-ops is unavailable to read page geometry');
     }
+    const tempDir = await document.dir;
+    if (effectiveSignal.aborted || isStale()) {
+        throw (
+            effectiveSignal.reason ??
+            document.lifetime.signal.reason ??
+            new DOMException('Scan cleanup page geometry was released', 'AbortError')
+        );
+    }
     const store = await dependencies.getPageSizeStore(document.sourcePdfPath, {
         pdfPageOpsBinary,
-        tempDir: await document.dir,
+        tempDir,
         signal: effectiveSignal,
         ...(input.brokerRun === undefined ? {} : {brokerRun: input.brokerRun}),
         ...(input.resolveCallerContext === undefined ? {} : {resolveCallerContext: input.resolveCallerContext}),
         log: logScanCleanupMessage,
     });
-    if (isStale()) {
+    if (effectiveSignal.aborted || isStale()) {
         await store.close();
-        throw document.lifetime.signal.reason ?? new DOMException('Scan cleanup page geometry was released', 'AbortError');
+        throw (
+            effectiveSignal.reason ??
+            document.lifetime.signal.reason ??
+            new DOMException('Scan cleanup page geometry was released', 'AbortError')
+        );
     }
     const observedStore = input.observePageSizeStore(document, store);
     document.pageSizeStores.add(observedStore);

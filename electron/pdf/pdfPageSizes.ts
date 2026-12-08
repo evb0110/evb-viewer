@@ -76,17 +76,61 @@ export function createPdfPageSizeStore(pdfPath: string, options: IReadPdfPageSiz
         ...coreOptions
     } = options;
     const baseRunPageOps = runPageOps ?? runDesktopPageOpsWasm;
-    const hasDynamicCallerContext = resolveCallerContext !== undefined;
-    return new PdfPageSizeStore(() => {
-        const dynamic = hasDynamicCallerContext ? resolveCallerContext() : undefined;
-        const effectiveBrokerRun = hasDynamicCallerContext ? dynamic?.brokerRun : initialBrokerRun;
-        const effectiveProof = hasDynamicCallerContext ? dynamic?.onTerminationProof : initialProof;
-        const effectiveSignal = hasDynamicCallerContext ? dynamic?.signal : initialSignal;
-        return readCorePdfPageSizeChunks(pdfPath, {
+    if (resolveCallerContext === undefined) {
+        return new PdfPageSizeStore(() =>
+            readCorePdfPageSizeChunks(pdfPath, {
+                ...coreOptions,
+                ...(initialSignal === undefined ? {} : {signal: initialSignal}),
+                log: options.log ?? (() => undefined),
+                runPageOps: bindPageOpsRunContext(baseRunPageOps, initialBrokerRun, initialProof),
+            }),
+        );
+    }
+    return new PdfPageSizeStore(async function* () {
+        const dynamic = resolveCallerContext();
+        const readerAbort = new AbortController();
+        const inner = readCorePdfPageSizeChunks(pdfPath, {
             ...coreOptions,
-            ...(effectiveSignal === undefined ? {} : {signal: effectiveSignal}),
+            signal: readerAbort.signal,
             log: options.log ?? (() => undefined),
-            runPageOps: bindPageOpsRunContext(baseRunPageOps, effectiveBrokerRun, effectiveProof),
+            runPageOps: bindPageOpsRunContext(baseRunPageOps, dynamic?.brokerRun, dynamic?.onTerminationProof),
         });
+        try {
+            for (;;) {
+                const callerSignal = resolveCallerContext()?.signal ?? initialSignal;
+                if (callerSignal?.aborted) {
+                    const reason = callerSignal.reason instanceof Error ? callerSignal.reason : new Error('Page-size read aborted');
+                    if (!readerAbort.signal.aborted) {
+                        readerAbort.abort(reason);
+                    }
+                    throw reason;
+                }
+                const onAbort = () => {
+                    if (!readerAbort.signal.aborted) {
+                        readerAbort.abort(callerSignal?.reason ?? new Error('Page-size read aborted'));
+                    }
+                };
+                callerSignal?.addEventListener('abort', onAbort, {once: true});
+                let step: IteratorResult<IPdfPageSizeChunk>;
+                try {
+                    step = await inner.next();
+                } finally {
+                    callerSignal?.removeEventListener('abort', onAbort);
+                }
+                if (callerSignal?.aborted) {
+                    const reason = callerSignal.reason instanceof Error ? callerSignal.reason : new Error('Page-size read aborted');
+                    if (!readerAbort.signal.aborted) {
+                        readerAbort.abort(reason);
+                    }
+                    throw reason;
+                }
+                if (step.done) {
+                    return;
+                }
+                yield step.value;
+            }
+        } finally {
+            await inner.return(undefined);
+        }
     });
 }

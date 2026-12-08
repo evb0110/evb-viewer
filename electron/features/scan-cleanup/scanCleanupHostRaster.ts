@@ -1144,7 +1144,19 @@ export async function renderScanCleanupHostPage(
             };
         } catch (error) {
             await rm(op47TempPath, {force: true}).catch(() => undefined);
-            throw error;
+            const normalized = normalizeUnprovenTerminationError(error);
+            if (
+                options?.allowHostFallback === false ||
+                request.signal?.aborted ||
+                isAbortError(normalized) ||
+                getUnprovenNativeTerminationDetail(normalized) !== undefined
+            ) {
+                throw normalized;
+            }
+            request.log?.(
+                'debug',
+                `Exact scan raster publication failed for page ${String(request.pageNumber)} (${getErrorMessage(normalized)}); falling back to host raster`,
+            );
         }
     }
 

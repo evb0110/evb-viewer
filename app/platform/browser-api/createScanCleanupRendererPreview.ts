@@ -50,7 +50,7 @@ export interface IScanCleanupRendererPreviewOptions {
 }
 
 export interface IScanCleanupRendererPreviewOwner extends IScanCleanupPreviewCapability {
-    retireByRef(ref: string, clearRetained?: boolean): Promise<void>;
+    retireByRef(ref: string, clearRetained?: boolean, invalidateCache?: boolean): Promise<void>;
     retireAll(): Promise<void>;
 }
 
@@ -143,10 +143,23 @@ export function createScanCleanupRendererPreview(options: IScanCleanupRendererPr
         }
     }
 
+    function trackRetirement(work: IPreviewWork): Promise<void> {
+        const entry = {
+            work,
+            settled: retire(work),
+        };
+        retiringEntries.add(entry);
+        void entry.settled.finally(() => {
+            retiringEntries.delete(entry);
+            notifyIdleIfQuiescent();
+        });
+        return entry.settled;
+    }
+
     function snapshotRetirements(previous: IPreviewWork | null): Promise<void>[] {
         const pending = [...retiringEntries].map((entry) => entry.settled);
         if (previous !== null) {
-            pending.push(retire(previous));
+            pending.push(trackRetirement(previous));
         }
         return pending;
     }
@@ -168,7 +181,7 @@ export function createScanCleanupRendererPreview(options: IScanCleanupRendererPr
     ): Promise<IBrowserScanCleanupPreviewRendering> {
         const {renderBrowserScanCleanupWorkspacePreview} = await import('@app/platform/browser-api/browserScanCleanupJob');
         signal.throwIfAborted();
-        return runHeavy(signal, async (hold) => {
+        const rendering = await runHeavy(signal, async (hold) => {
             signal.throwIfAborted();
             const opened = await options.openPage(request, signal, hold);
             try {
@@ -192,13 +205,15 @@ export function createScanCleanupRendererPreview(options: IScanCleanupRendererPr
                 await opened.release?.();
             }
         });
+        signal.throwIfAborted();
+        return rendering;
     }
 
     function settled(work: IPreviewWork, requestId: TRequestId): Promise<TScanCleanupPreviewWireResult> {
         return work.promise.then(
             (rendering) => {
-                if (rendering.result.canceled === true) {
-                    return rendering.result;
+                if (work.controller.signal.aborted || rendering.result.canceled === true) {
+                    return {canceled: true as const};
                 }
                 return {
                     ...(rendering.result as TPreviewResult),
@@ -255,7 +270,12 @@ export function createScanCleanupRendererPreview(options: IScanCleanupRendererPr
         void work.promise
             .then(
                 (rendering) => {
-                    if (activeWork !== work || rendering.base === null || rendering.result.canceled === true) {
+                    if (
+                        activeWork !== work ||
+                        work.controller.signal.aborted ||
+                        rendering.base === null ||
+                        rendering.result.canceled === true
+                    ) {
                         return;
                     }
                     retainedBase = {
@@ -351,16 +371,7 @@ export function createScanCleanupRendererPreview(options: IScanCleanupRendererPr
                 if (!match.controller.signal.aborted) {
                     match.controller.abort(new DOMException('Scan cleanup preview was canceled.', 'AbortError'));
                 }
-                const entry = {
-                    work: match,
-                    settled: retire(match),
-                };
-                retiringEntries.add(entry);
-                matchingRetirements.push(entry.settled);
-                void entry.settled.finally(() => {
-                    retiringEntries.delete(entry);
-                    notifyIdleIfQuiescent();
-                });
+                matchingRetirements.push(trackRetirement(match));
             }
             if (clearRetained && retainedBase !== null && predicate(retainedBase)) {
                 retainedBase = null;
@@ -414,9 +425,11 @@ export function createScanCleanupRendererPreview(options: IScanCleanupRendererPr
             };
         },
 
-        async retireByRef(ref: string, clearRetained = true) {
+        async retireByRef(ref: string, clearRetained = true, invalidateCache = clearRetained) {
             await clearMatching((entry) => entry.ref === ref, clearRetained);
-            options.onInvalidateRef?.(ref);
+            if (invalidateCache) {
+                options.onInvalidateRef?.(ref);
+            }
         },
 
         async retireAll() {

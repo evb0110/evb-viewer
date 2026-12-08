@@ -147,6 +147,7 @@ interface IWindowLeaseState {
     unsubscribeLifetime: (() => void) | null;
     navigationInProgress: boolean;
     active: IActiveClaim | null;
+    drivingClaim: {readonly cycleId: string; readonly settled: Promise<void>} | null;
     settlingRetained: Promise<void> | null;
     readonly pendingByCycleId: Map<string, IPendingClaim>;
     parked: IParkedClaim | null;
@@ -225,6 +226,7 @@ export class RendererHeavyWorkController {
     private readonly epochs = new WeakMap<IRendererHeavyWorkSender, number>();
     private readonly unregisterReclaimer: () => void;
     private generationCounter = 0;
+    private brokerOwnerCounter = 0;
     private disposed = false;
 
     public constructor(options: IRendererHeavyWorkControllerOptions = {}) {
@@ -279,16 +281,21 @@ export class RendererHeavyWorkController {
                 unsubscribeLifetime: null,
                 navigationInProgress: false,
                 active: null,
+                drivingClaim: null,
                 settlingRetained: null,
                 pendingByCycleId: new Map(),
                 parked: null,
             };
             this.windows.set(sender, state);
         } else if (frame !== null && state.lastFrame !== null && !isSameFrame(frame, state.lastFrame)) {
-            // Top-level main frame swapped without an intervening navigation event: fence the old document first.
+            // Top-level main frame swapped without an intervening navigation event: fence the old document first
+            // while keeping the window state registered for the replacement frame.
             state.navigationInProgress = false;
-            this.fenceWindow(state, 'main-frame-swapped', false);
+            this.fenceWindow(state, 'main-frame-swapped', false, false);
             state.lastFrame = frame;
+            if (this.windows.get(sender) !== state) {
+                this.windows.set(sender, state);
+            }
         } else if (state.lastFrame === null && frame !== null) {
             state.lastFrame = frame;
         }
@@ -374,6 +381,7 @@ export class RendererHeavyWorkController {
     private pruneWindowIfIdle(state: IWindowLeaseState) {
         if (
             state.active !== null ||
+            state.drivingClaim !== null ||
             state.pendingByCycleId.size > 0 ||
             state.parked !== null ||
             state.settlingRetained !== null ||
@@ -402,9 +410,22 @@ export class RendererHeavyWorkController {
         }
 
         if (state.active !== null) {
+            const wasFenced = state.active.navigationFenced;
             state.active.navigationFenced = true;
             if (!state.active.scopeAbortController.signal.aborted) {
                 state.active.scopeAbortController.abort(abortReason);
+            }
+            if (!wasFenced && !this.disposed && !state.sender.isDestroyed()) {
+                try {
+                    this.sendReclaimEvent(state.sender, {
+                        cycleId: state.active.cycleId,
+                        leaseId: state.active.leaseId,
+                        generation: state.active.generation,
+                        reason: 'navigation-fenced',
+                    });
+                } catch {
+                    // Best-effort fence notification; ignore torn-down transport.
+                }
             }
         }
         // Keep active and parked broker charges intact until navigation commits,
@@ -425,7 +446,7 @@ export class RendererHeavyWorkController {
         this.pruneWindowIfIdle(state);
     }
 
-    private fenceWindow(state: IWindowLeaseState, reason: string, removeWindow: boolean) {
+    private fenceWindow(state: IWindowLeaseState, reason: string, removeWindow: boolean, pruneIfIdle = true) {
         const nextEpoch = state.epoch + 1;
         state.epoch = nextEpoch;
         this.epochs.set(state.sender, nextEpoch);
@@ -460,7 +481,7 @@ export class RendererHeavyWorkController {
             if (this.windows.get(state.sender) === state) {
                 this.windows.delete(state.sender);
             }
-        } else {
+        } else if (pruneIfIdle) {
             this.pruneWindowIfIdle(state);
         }
     }
@@ -637,6 +658,9 @@ export class RendererHeavyWorkController {
         request: IAcquireRendererHeavyWorkRequest,
         options: IRendererHeavyWorkAcquireOptions = {},
     ): Promise<IAcquireRendererHeavyWorkResult> {
+        if (this.disposed) {
+            return Promise.reject(createAbortError('Renderer heavy work controller is disposed'));
+        }
         const signal = options.signal ?? getCurrentMainOperationCancellationSignal();
         if (signal?.aborted) {
             return Promise.reject(toAbortError(signal, 'Renderer heavy work acquisition was canceled'));
@@ -712,17 +736,20 @@ export class RendererHeavyWorkController {
         let stagedParked: IParkedClaim | null = null;
 
         try {
-            // Wait for any previous cycle (including any retained native termination proof)
-            // on this window to settle so a newly parked DjVu token is visible to resumeParked
-            // before queueing and can never be orphaned.
+            // Wait for any previous cycle (including any in-flight broker claim or retained
+            // native termination proof) on this window to settle so at most one active broker
+            // claim exists per window and any parked DjVu token is visible to resumeParked.
             while (
                 (state.active !== null && state.active.cycleId !== pending.cycleId) ||
+                (state.drivingClaim !== null && state.drivingClaim.cycleId !== pending.cycleId) ||
                 state.settlingRetained !== null
             ) {
                 const blocker =
                     state.active !== null && state.active.cycleId !== pending.cycleId
                         ? state.active.brokerRunSettledResolvers.promise
-                        : state.settlingRetained!;
+                        : state.drivingClaim !== null && state.drivingClaim.cycleId !== pending.cycleId
+                          ? state.drivingClaim.settled
+                          : state.settlingRetained!;
                 await waitForPromiseWithAbort(blocker, pending.brokerAbortController.signal);
                 if (state.epoch !== capturedEpoch || state.navigationInProgress || sender.isDestroyed()) {
                     throw createAbortError('Renderer heavy work fenced before broker admission');
@@ -736,6 +763,11 @@ export class RendererHeavyWorkController {
                 throw createAbortError('Renderer heavy work fenced before broker admission');
             }
 
+            state.drivingClaim = {
+                cycleId: pending.cycleId,
+                settled: brokerRunSettledResolvers.promise,
+            };
+
             if (
                 state.parked !== null &&
                 state.parked.epoch === capturedEpoch &&
@@ -747,9 +779,19 @@ export class RendererHeavyWorkController {
                 pending.resumedParkedOnStart = true;
             }
 
+            // Use a per-attempt broker owner ID while enforcing the single-active-claim-per-window
+            // invariant via `drivingClaim`/`active`/`settlingRetained` above, so a permanently retained
+            // unproven-termination memory charge still counts against broker capacity without
+            // wedging unrelated future work in this window behind `perOwnerLimit: 1`.
+            const attemptOwnerId = createStableJobBrokerOwnerId(
+                RENDERER_HEAVY_WORK_JOB_KIND,
+                sender.id,
+                `window:${String(++this.brokerOwnerCounter)}`,
+            );
+
             await this.broker.run(
                 {
-                    ownerId: state.ownerId,
+                    ownerId: attemptOwnerId,
                     kind: RENDERER_HEAVY_WORK_JOB_KIND,
                     priority: 'visible',
                     admissionClass: 'interactive',
@@ -909,6 +951,9 @@ export class RendererHeavyWorkController {
                 this.broker.recheck();
             }
         } finally {
+            if (state.drivingClaim?.cycleId === pending.cycleId) {
+                state.drivingClaim = null;
+            }
             if (activeRef !== null) {
                 const settledActive: IActiveClaim = activeRef;
                 settledActive.brokerRunSettled = true;

@@ -45,6 +45,7 @@ import {deserializeScanCleanupDocumentCanvasAccumulator} from '@evb/scan-cleanup
 import {composeScanCleanupHostRasterRoi, resolveScanCleanupHostPageGeometry} from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
 import {resolveSourceMrcLayerRejection} from '@evb/scan-cleanup/core/policy/scanCleanupRepresentationPolicy';
 import type {IPdfPageSize} from '@evb/scan-cleanup/core/types';
+import {normalizePdfPageRotation, normalizePdfUserUnit} from '@pdf-core/popplerPageGeometry';
 
 import {
     getDesktopScanCleanupPdfPageBorrow,
@@ -79,6 +80,62 @@ function createTooLargeError(width: number, height: number) {
         'too-large',
         `Scan cleanup page raster ${String(width)}x${String(height)} exceeds the preview limit`,
     );
+}
+
+async function probeBorrowedPdfPageSize(input: {
+    pdfBorrow: IScanCleanupPdfPageBorrow | null;
+    sourcePdfPath: string;
+    documentRevision: string;
+    pageNumber: number;
+    renderBox: 'cropbox' | 'mediabox';
+    signal: AbortSignal;
+    onStale: () => void;
+}): Promise<IPdfPageSize> {
+    if (input.pdfBorrow === null) {
+        throw createAbortError('Active PDF viewer borrow is unavailable for desktop scan-cleanup preview');
+    }
+    const borrowed = await input.pdfBorrow.borrowPage(input.sourcePdfPath, input.documentRevision, input.pageNumber, input.signal);
+    try {
+        input.signal.throwIfAborted();
+        if (!borrowed.isCurrent()) {
+            input.onStale();
+            throw createAbortError('Borrowed PDF viewer document became stale');
+        }
+        const rawView =
+            Array.isArray(borrowed.page.view) && borrowed.page.view.length === 4
+                ? borrowed.page.view
+                : borrowed.page.getViewport({scale: 1}).viewBox;
+        if (
+            !Array.isArray(rawView) ||
+            rawView.length !== 4 ||
+            !rawView.every((coord) => typeof coord === 'number' && Number.isFinite(coord))
+        ) {
+            throw new Error(`Borrowed PDF page ${String(input.pageNumber)} exposed invalid view geometry`);
+        }
+        const xPoints = Math.min(rawView[0]!, rawView[2]!);
+        const yPoints = Math.min(rawView[1]!, rawView[3]!);
+        const widthPoints = Math.abs(rawView[2]! - rawView[0]!);
+        const heightPoints = Math.abs(rawView[3]! - rawView[1]!);
+        if (widthPoints <= 0 || heightPoints <= 0) {
+            throw new Error(`Borrowed PDF page ${String(input.pageNumber)} exposed empty view geometry`);
+        }
+        const rawUserUnit =
+            typeof borrowed.page.userUnit === 'number' && Number.isFinite(borrowed.page.userUnit) && borrowed.page.userUnit > 0
+                ? borrowed.page.userUnit
+                : borrowed.page.getViewport({scale: 1}).userUnit;
+        return {
+            pageNumber: input.pageNumber,
+            xPoints,
+            yPoints,
+            widthPoints,
+            heightPoints,
+            rotation: normalizePdfPageRotation(borrowed.page.rotate),
+            userUnit: normalizePdfUserUnit(rawUserUnit),
+            renderBox: input.renderBox,
+        };
+    } finally {
+        borrowed.release();
+    }
 }
 
 interface IRangeInterval {
@@ -340,21 +397,33 @@ async function renderOffCropMediaViewPage(input: {
         disableStream: true,
         ...createPdfjsDocumentOptions(),
     });
+    let rejectAbort: ((error: Error) => void) | null = null;
+    const abortPromise = new Promise<never>((_resolve, reject) => {
+        rejectAbort = reject;
+    });
+    abortPromise.catch(() => undefined);
     const onAbort = () => {
+        const abortError =
+            input.signal.reason instanceof Error ? input.signal.reason : createAbortError('Derived media-view render was aborted');
         if (!renderAbort.signal.aborted) {
-            renderAbort.abort(input.signal.reason);
+            renderAbort.abort(abortError);
         }
         transport.abort?.();
+        rejectAbort?.(abortError);
         void loadingTask?.destroy().catch(() => undefined);
     };
-    input.signal.addEventListener('abort', onAbort, {once: true});
+    if (input.signal.aborted) {
+        onAbort();
+    } else {
+        input.signal.addEventListener('abort', onAbort, {once: true});
+    }
     try {
-        const pdfDocument = (await Promise.race([loadingTask.promise, failurePromise])) as IPdfDocument;
+        const pdfDocument = (await Promise.race([loadingTask.promise, failurePromise, abortPromise])) as IPdfDocument;
         if (failedError !== null) {
             throw failedError;
         }
         input.signal.throwIfAborted();
-        const page = await Promise.race([pdfDocument.getPage(input.pageSize.pageNumber), failurePromise]);
+        const page = await Promise.race([pdfDocument.getPage(input.pageSize.pageNumber), failurePromise, abortPromise]);
         if (failedError !== null) {
             throw failedError;
         }
@@ -371,6 +440,7 @@ async function renderOffCropMediaViewPage(input: {
                     assertCurrent: input.assertCurrent,
                 }),
                 failurePromise,
+                abortPromise,
             ]);
         } finally {
             page.cleanup();
@@ -465,6 +535,11 @@ export function createDesktopScanCleanupRendererPreview(
                 if (facts.reason === 'tools-unavailable') {
                     throw new BrowserScanCleanupEngineError('tools-unavailable', facts.detail ?? 'Scan cleanup tools are unavailable');
                 }
+                if (facts.reason === 'source-stale') {
+                    throw Object.assign(new Error(facts.detail ?? 'Scan cleanup preview source revision is stale'), {
+                        code: 'SOURCE_STALE',
+                    });
+                }
                 throw createAbortError(`Scan cleanup preview page facts unavailable: ${facts.reason}`);
             }
 
@@ -482,15 +557,19 @@ export function createDesktopScanCleanupRendererPreview(
                 ...(facts.sourcePageMetadata === undefined ? {} : {sourcePageMetadata: facts.sourcePageMetadata}),
             };
 
-            const pageSize: IPdfPageSize = facts.pageSize ?? {
-                pageNumber: request.pageNumber,
-                xPoints: 0,
-                yPoints: 0,
-                widthPoints: 612,
-                heightPoints: 792,
-                rotation: 0,
-                renderBox: facts.selectedBox,
-            };
+            const pageSize: IPdfPageSize =
+                facts.pageSize ??
+                (await probeBorrowedPdfPageSize({
+                    pdfBorrow: getPdfPageBorrow(request.ownerId),
+                    sourcePdfPath: request.sourcePdfPath,
+                    documentRevision: request.documentRevision,
+                    pageNumber: request.pageNumber,
+                    renderBox: facts.selectedBox,
+                    signal,
+                    onStale: () => {
+                        pageStale = true;
+                    },
+                }));
 
             const accumulator =
                 facts.canvasAccumulator === undefined ? null : deserializeScanCleanupDocumentCanvasAccumulator(facts.canvasAccumulator);

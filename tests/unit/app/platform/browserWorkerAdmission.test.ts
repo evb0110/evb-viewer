@@ -453,12 +453,6 @@ describe('weighted browser worker admission', () => {
     });
 });
 
-async function flushMicrotasks(ticks = 8) {
-    for (let index = 0; index < ticks; index += 1) {
-        await Promise.resolve();
-    }
-}
-
 function createControlledDesktopBridge() {
     let generation = 0;
     const reclaimListeners = new Set<(event: IRendererHeavyWorkReclaimEvent) => void>();
@@ -469,8 +463,18 @@ function createControlledDesktopBridge() {
         resolve: (result: IAcquireRendererHeavyWorkResult) => void;
         reject: (error: Error) => void;
     }> = [];
-    const releaseCalls: Array<{cycleId: string; leaseId?: string | undefined; retainDjvuDecoder: boolean}> = [];
+    const releaseCalls: Array<{cycleId: string; leaseId?: string | undefined; retainDjvuDecoder: boolean; workload?: string}> = [];
     const acquireCalls: Array<{cycleId: string; workload: string}> = [];
+    const releaseWaiters: Array<{targetCount: number; resolve: () => void}> = [];
+
+    const notifyReleaseWaiters = () => {
+        for (let index = releaseWaiters.length - 1; index >= 0; index -= 1) {
+            if (releaseCalls.length >= releaseWaiters[index]!.targetCount) {
+                releaseWaiters[index]!.resolve();
+                releaseWaiters.splice(index, 1);
+            }
+        }
+    };
 
     const bridge: IDesktopRendererHeavyWorkBridge = {
         acquireRendererHeavyWork: vi.fn((request, options) => {
@@ -502,6 +506,7 @@ function createControlledDesktopBridge() {
         }),
         releaseRendererHeavyWork: vi.fn(async (request) => {
             releaseCalls.push({...request});
+            notifyReleaseWaiters();
             return true;
         }),
         onRendererHeavyWorkReclaim: vi.fn((callback) => {
@@ -517,6 +522,15 @@ function createControlledDesktopBridge() {
         acquireCalls,
         releaseCalls,
         pendingGrants,
+        waitForReleaseCount(targetCount: number): Promise<void> {
+            if (releaseCalls.length >= targetCount) {
+                return Promise.resolve();
+            }
+            return new Promise<void>((resolve) => {
+                releaseWaiters.push({targetCount, resolve});
+            });
+        },
+        notifyReleaseWaiters,
         grantNext() {
             const next = pendingGrants.shift();
             if (!next) {
@@ -554,15 +568,19 @@ describe('desktop renderer heavy work lease integration', () => {
             });
 
             const started: string[] = [];
+            const firstStarted = Promise.withResolvers<void>();
+            const secondStarted = Promise.withResolvers<void>();
             const firstGate = Promise.withResolvers<string>();
             const secondGate = Promise.withResolvers<string>();
 
             const firstTask = admission.run({category: 'scan-cleanup'}, () => {
                 started.push('first');
+                firstStarted.resolve();
                 return firstGate.promise;
             });
             const secondTask = admission.run({category: 'page-ops'}, () => {
                 started.push('second');
+                secondStarted.resolve();
                 return secondGate.promise;
             });
 
@@ -571,7 +589,7 @@ describe('desktop renderer heavy work lease integration', () => {
             expect(started).toEqual([]);
 
             const grant = harness.grantNext();
-            await flushMicrotasks();
+            await firstStarted.promise;
 
             // Serialized to 1 active heavy lane: only `first` starts while `second` queues locally.
             expect(started).toEqual(['first']);
@@ -581,7 +599,7 @@ describe('desktop renderer heavy work lease integration', () => {
             // Finishing `first` retires only its scan-cleanup-preview workload tag and hands the same busy cycle directly to `second`.
             firstGate.resolve('first-done');
             await expect(firstTask).resolves.toBe('first-done');
-            await flushMicrotasks();
+            await Promise.all([secondStarted.promise, harness.waitForReleaseCount(1)]);
             expect(started).toEqual(['first', 'second']);
             expect(harness.acquireCalls).toHaveLength(1);
             expect(harness.releaseCalls).toEqual([
@@ -596,7 +614,7 @@ describe('desktop renderer heavy work lease integration', () => {
             // Finishing the last active hold tears down the desktop busy cycle.
             secondGate.resolve('second-done');
             await expect(secondTask).resolves.toBe('second-done');
-            await flushMicrotasks();
+            await harness.waitForReleaseCount(2);
             expect(harness.releaseCalls).toEqual([
                 {
                     cycleId: grant.cycleId,
@@ -631,7 +649,7 @@ describe('desktop renderer heavy work lease integration', () => {
 
             controller.abort();
             await expect(pending).rejects.toMatchObject({name: 'AbortError'});
-            await flushMicrotasks();
+            await harness.waitForReleaseCount(1);
             expect(harness.pendingGrants[0]!.signal?.aborted).toBe(true);
             expect(task).not.toHaveBeenCalled();
             // Renderer sends a best-effort cycleId cleanup release without leaseId in case
@@ -653,6 +671,7 @@ describe('desktop renderer heavy work lease integration', () => {
         let callIndex = 0;
         harness.bridge.releaseRendererHeavyWork = vi.fn(async (request) => {
             harness.releaseCalls.push({...request});
+            harness.notifyReleaseWaiters();
             callIndex += 1;
             if (callIndex === 1 && request.retainDjvuDecoder && request.leaseId) {
                 // Emit reclaim BEFORE the idle release IPC reply resolves.
@@ -684,7 +703,7 @@ describe('desktop renderer heavy work lease integration', () => {
             const releasePromise = hold.release();
             releaseGate.resolve(true);
             await releasePromise;
-            await flushMicrotasks();
+            await harness.waitForReleaseCount(2);
 
             expect(terminated).toHaveBeenCalledOnce();
             expect(harness.releaseCalls).toEqual([
@@ -702,6 +721,7 @@ describe('desktop renderer heavy work lease integration', () => {
         let abortReleaseResult = false;
         harness.bridge.releaseRendererHeavyWork = vi.fn(async (request) => {
             harness.releaseCalls.push({...request});
+            harness.notifyReleaseWaiters();
             return request.leaseId === undefined ? abortReleaseResult : true;
         });
         const client = new RendererHeavyWorkClient(() => harness.bridge);
@@ -729,7 +749,8 @@ describe('desktop renderer heavy work lease integration', () => {
             const c2Acquire = client.acquire('djvu-decode', {signal: c2Abort.signal});
             c2Abort.abort();
             await expect(c2Acquire).rejects.toMatchObject({name: 'AbortError'});
-            await flushMicrotasks();
+            await harness.waitForReleaseCount(2);
+            await vi.waitFor(() => expect(client.getSnapshot().pendingRelease).toBe(false));
             expect(client.getSnapshot().parkedLease).toEqual(firstGrant);
 
             // Abort c3 after main granted and parked c3 (main returns true) -> c3 tracks parked
@@ -740,15 +761,17 @@ describe('desktop renderer heavy work lease integration', () => {
             const c3CycleId = harness.acquireCalls.at(-1)!.cycleId;
             c3Abort.abort();
             await expect(c3Acquire).rejects.toMatchObject({name: 'AbortError'});
-            await flushMicrotasks();
-            expect(client.getSnapshot().parkedLease).toEqual({
-                cycleId: c3CycleId,
-                leaseId: null,
-                generation: null,
-            });
+            await harness.waitForReleaseCount(3);
+            await vi.waitFor(() =>
+                expect(client.getSnapshot().parkedLease).toEqual({
+                    cycleId: c3CycleId,
+                    leaseId: null,
+                    generation: null,
+                }),
+            );
 
             harness.emitReclaim({cycleId: c3CycleId, leaseId: 'lease-raced-3', generation: 3});
-            await flushMicrotasks();
+            await harness.waitForReleaseCount(4);
             expect(terminated).toHaveBeenCalledOnce();
             expect(harness.releaseCalls.at(-1)).toEqual({
                 cycleId: c3CycleId,

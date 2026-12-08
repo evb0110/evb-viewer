@@ -198,6 +198,7 @@ describe('scanCleanupPreviewIpcAdapterTest', () => {
             {
                 sender: event.sender,
                 senderId: event.sender.id,
+                senderFrame: event.senderFrame,
             },
             ...factsCase.validArgs,
         );
@@ -205,6 +206,7 @@ describe('scanCleanupPreviewIpcAdapterTest', () => {
             {
                 sender: event.sender,
                 senderId: event.sender.id,
+                senderFrame: event.senderFrame,
             },
             ...planeCase.validArgs,
         );
@@ -720,149 +722,162 @@ describe('scanCleanupPreviewIpcAdapterTest', () => {
         );
         const heavyController = new RendererHeavyWorkController({broker});
         const windowSender = lifecycleSender(11);
-        const grant = await heavyController.acquire(windowSender, {cycleId: 'cycle-mrc-512m', workload: 'scan-cleanup-preview'});
-        const realLease = heavyController.getActiveRunContext(windowSender, {leaseId: grant.leaseId, generation: grant.generation})!;
+        let grant: {cycleId: string; leaseId: string; generation: number} | null = null;
+        let detectionService: ReturnType<typeof createScanCleanupDetectionService> | null = null;
+        let pageInputs: ReturnType<typeof createScanCleanupPageInputsService> | null = null;
+        try {
+            grant = await heavyController.acquire(windowSender, {cycleId: 'cycle-mrc-512m', workload: 'scan-cleanup-preview'});
+            const realLease = heavyController.getActiveRunContext(windowSender, {leaseId: grant.leaseId, generation: grant.generation})!;
 
-        // Baseline proof: an unbounded extractMrcDecodedTuple requires 576 MiB (> 512 MiB window lease).
-        const unboundedBytes = resolvePageOpsWasmResources({
-            kind: 'extractMrcDecodedTuple',
-            inputPath: sourcePdfPath,
-            pageNumber: 1,
-            backgroundOutputPath: join(dir, 'bg.png'),
-            foregroundOutputPath: join(dir, 'fg.jp2'),
-            selectionMaskOutputPath: join(dir, 'mask.png'),
-        }).estimatedResidentBytes;
-        expect(unboundedBytes).toBeGreaterThan(RENDERER_HEAVY_WORK_RESOURCES.estimatedResidentBytes);
-
-        deps.getPageCount = vi.fn(async () => 1);
-        deps.getPageSizes = vi.fn(async () => [
-            {
+            // Baseline proof: an unbounded extractMrcDecodedTuple requires 576 MiB (> 512 MiB window lease).
+            const unboundedBytes = resolvePageOpsWasmResources({
+                kind: 'extractMrcDecodedTuple',
+                inputPath: sourcePdfPath,
                 pageNumber: 1,
-                xPoints: 0,
-                yPoints: 0,
-                widthPoints: 612,
-                heightPoints: 792,
-                mediaXPoints: 0,
-                mediaYPoints: 0,
-                mediaWidthPoints: 612,
-                mediaHeightPoints: 792,
-                cropXPoints: 0,
-                cropYPoints: 0,
-                cropWidthPoints: 612,
-                cropHeightPoints: 792,
-                allImagesPageAligned: true,
-                dominantImageWidthPoints: 612,
-                dominantImageHeightPoints: 792,
-                dominantImageWidthPx: 1275,
-                dominantImageHeightPx: 1650,
-                rotation: 0,
-            },
-        ]);
-        deps.detectRasterPages = vi.fn(async () => ({
-            detected: true,
-            documentDpi: 150,
-            getPageRaster: () => ({
-                dpi: 150,
-                width: 1275,
-                height: 1650,
-                hasBilevelLayer: true,
-                hasDominantBilevelLayer: true,
-                backgroundDpi: 75,
-            }),
-        }));
+                backgroundOutputPath: join(dir, 'bg.png'),
+                foregroundOutputPath: join(dir, 'fg.jp2'),
+                selectionMaskOutputPath: join(dir, 'mask.png'),
+            }).estimatedResidentBytes;
+            expect(unboundedBytes).toBeGreaterThan(RENDERER_HEAVY_WORK_RESOURCES.estimatedResidentBytes);
 
-        const observedTupleRequests: Array<{maxPixels?: number; maxMemoryBytes?: number; requiredBytes: number}> = [];
-        const runPageOps = vi.fn(async (_wasmPath, request) => {
-            if (request.kind !== 'extractMrcDecodedTuple') {
-                throw new Error(`Unexpected PageOps request: ${request.kind}`);
-            }
-            const requiredBytes = resolvePageOpsWasmResources(request).estimatedResidentBytes;
-            const heldLease = getActiveJobBrokerLease(realLease.brokerRun, broker)!;
-            if (heldLease.resources.estimatedResidentBytes < requiredBytes) {
-                throw new RangeError(
-                    `Enclosing JobBroker lease resident budget (${heldLease.resources.estimatedResidentBytes} bytes) is insufficient for ${request.kind} (requires ${requiredBytes} bytes)`,
-                );
-            }
-            observedTupleRequests.push({
-                maxPixels: request.instructions?.maxPixels,
-                maxMemoryBytes: request.instructions?.maxMemoryBytes,
-                requiredBytes,
-            });
-            const maskBytes = new Uint8Array([1, 2, 3, 4]);
-            const bgBytes = new Uint8Array([5, 6, 7, 8]);
-            const fgBytes = new Uint8Array([9, 10, 11, 12]);
-            await Promise.all([
-                writeFile(request.selectionMaskOutputPath, maskBytes),
-                writeFile(request.backgroundOutputPath, bgBytes),
-                writeFile(request.foregroundOutputPath, fgBytes),
-            ]);
-            return {
-                report: {
-                    status: 'extracted',
-                    selectionMaskDecode: 'default',
-                    background: {
-                        partialPath: request.backgroundOutputPath,
-                        byteLength: bgBytes.byteLength,
-                        dpi: 75,
-                        widthPx: 638,
-                        heightPx: 825,
-                        sampleCompatibility: 'exact',
-                    },
-                    foreground: {
-                        partialPath: request.foregroundOutputPath,
-                        byteLength: fgBytes.byteLength,
-                        dpi: 150,
-                        widthPx: 1275,
-                        heightPx: 1650,
-                    },
-                    selectionMask: {
-                        partialPath: request.selectionMaskOutputPath,
-                        byteLength: maskBytes.byteLength,
-                        dpi: 150,
-                        widthPx: 1275,
-                        heightPx: 1650,
-                    },
+            deps.getPageCount = vi.fn(async () => 1);
+            deps.getPageSizes = vi.fn(async () => [
+                {
+                    pageNumber: 1,
+                    xPoints: 0,
+                    yPoints: 0,
+                    widthPoints: 612,
+                    heightPoints: 792,
+                    mediaXPoints: 0,
+                    mediaYPoints: 0,
+                    mediaWidthPoints: 612,
+                    mediaHeightPoints: 792,
+                    cropXPoints: 0,
+                    cropYPoints: 0,
+                    cropWidthPoints: 612,
+                    cropHeightPoints: 792,
+                    allImagesPageAligned: true,
+                    dominantImageWidthPoints: 612,
+                    dominantImageHeightPoints: 792,
+                    dominantImageWidthPx: 1275,
+                    dominantImageHeightPx: 1650,
+                    rotation: 0,
                 },
-            };
-        }) as unknown as TRunDesktopPageOps;
+            ]);
+            deps.detectRasterPages = vi.fn(async () => ({
+                detected: true,
+                documentDpi: 150,
+                getPageRaster: () => ({
+                    dpi: 150,
+                    width: 1275,
+                    height: 1650,
+                    hasBilevelLayer: true,
+                    hasDominantBilevelLayer: true,
+                    backgroundDpi: 75,
+                }),
+            }));
 
-        const detectionService = createScanCleanupDetectionService(deps);
-        const pageInputs = createScanCleanupPageInputsService({
-            detection: detectionService,
-            nativeDependencies: {
-                ...deps,
-                extractMrcLayers: (
-                    pdfPath,
-                    pageNumber,
-                    selectionMaskOutputPath,
-                    backgroundOutputPath,
-                    signal,
-                    log,
-                    _brokerRun,
-                    _decrypt,
-                    limits,
-                ) =>
-                    extractPdfMrcLayers({
+            const observedTupleRequests: Array<{
+                maxPixels?: number;
+                maxMemoryBytes?: number;
+                requiredBytes: number;
+                brokerRun: IJobBrokerRunContext | undefined;
+            }> = [];
+            const runPageOps = vi.fn(async (_wasmPath, request, runOptions) => {
+                if (request.kind !== 'extractMrcDecodedTuple') {
+                    throw new Error(`Unexpected PageOps request: ${request.kind}`);
+                }
+                const requiredBytes = resolvePageOpsWasmResources(request).estimatedResidentBytes;
+                const heldLease = getActiveJobBrokerLease(runOptions?.brokerRun, broker);
+                if (!heldLease || heldLease.resources.estimatedResidentBytes < requiredBytes) {
+                    throw new RangeError(
+                        `Enclosing JobBroker lease resident budget (${heldLease?.resources.estimatedResidentBytes ?? 0} bytes) is insufficient for ${request.kind} (requires ${requiredBytes} bytes)`,
+                    );
+                }
+                observedTupleRequests.push({
+                    maxPixels: request.instructions?.maxPixels,
+                    maxMemoryBytes: request.instructions?.maxMemoryBytes,
+                    requiredBytes,
+                    brokerRun: runOptions?.brokerRun,
+                });
+                const maskBytes = new Uint8Array([1, 2, 3, 4]);
+                const bgBytes = new Uint8Array([5, 6, 7, 8]);
+                const fgBytes = new Uint8Array([9, 10, 11, 12]);
+                await Promise.all([
+                    writeFile(request.selectionMaskOutputPath, maskBytes),
+                    writeFile(request.backgroundOutputPath, bgBytes),
+                    writeFile(request.foregroundOutputPath, fgBytes),
+                ]);
+                return {
+                    report: {
+                        status: 'extracted',
+                        selectionMaskDecode: 'default',
+                        background: {
+                            partialPath: request.backgroundOutputPath,
+                            byteLength: bgBytes.byteLength,
+                            dpi: 75,
+                            widthPx: 638,
+                            heightPx: 825,
+                            sampleCompatibility: 'exact',
+                        },
+                        foreground: {
+                            partialPath: request.foregroundOutputPath,
+                            byteLength: fgBytes.byteLength,
+                            dpi: 150,
+                            widthPx: 1275,
+                            heightPx: 1650,
+                        },
+                        selectionMask: {
+                            partialPath: request.selectionMaskOutputPath,
+                            byteLength: maskBytes.byteLength,
+                            dpi: 150,
+                            widthPx: 1275,
+                            heightPx: 1650,
+                        },
+                    },
+                };
+            }) as unknown as TRunDesktopPageOps;
+
+            detectionService = createScanCleanupDetectionService(deps);
+            pageInputs = createScanCleanupPageInputsService({
+                detection: detectionService,
+                nativeDependencies: {
+                    ...deps,
+                    extractMrcLayers: (
                         pdfPath,
                         pageNumber,
                         selectionMaskOutputPath,
                         backgroundOutputPath,
-                        foregroundOutputPath: `${backgroundOutputPath}.foreground.jp2`,
-                        pdfPageOpsBinary: '/mock/evb-pdf-page-ops.wasm',
-                        runPageOps,
-                        log,
                         signal,
-                        ...(limits?.maxPixels === undefined ? {} : {maxPixels: limits.maxPixels}),
-                        ...(limits?.maxDimensionPx === undefined ? {} : {maxDimensionPx: limits.maxDimensionPx}),
-                        ...(limits?.maxMemoryBytes === undefined ? {} : {maxMemoryBytes: limits.maxMemoryBytes}),
-                    }),
-            },
-            getActiveLease: () => realLease,
-            assertRevisionCurrent: async () => undefined,
-            runWithReadBacking: async (path, work) => work(path, async () => undefined),
-        });
-        const context = {sender: windowSender, senderId: windowSender.id};
-        try {
+                        log,
+                        brokerRun,
+                        _decrypt,
+                        limits,
+                    ) =>
+                        extractPdfMrcLayers({
+                            pdfPath,
+                            pageNumber,
+                            selectionMaskOutputPath,
+                            backgroundOutputPath,
+                            foregroundOutputPath: `${backgroundOutputPath}.foreground.jp2`,
+                            pdfPageOpsBinary: '/mock/evb-pdf-page-ops.wasm',
+                            runPageOps: (wasmPath, req, opts) =>
+                                runPageOps(wasmPath, req, {
+                                    ...opts,
+                                    ...(brokerRun === undefined ? {} : {brokerRun}),
+                                }),
+                            log,
+                            signal,
+                            ...(limits?.maxPixels === undefined ? {} : {maxPixels: limits.maxPixels}),
+                            ...(limits?.maxDimensionPx === undefined ? {} : {maxDimensionPx: limits.maxDimensionPx}),
+                            ...(limits?.maxMemoryBytes === undefined ? {} : {maxMemoryBytes: limits.maxMemoryBytes}),
+                        }),
+                },
+                getActiveLease: () => realLease,
+                assertRevisionCurrent: async () => undefined,
+                runWithReadBacking: async (path, work) => work(path, async () => undefined),
+            });
+            const context = {sender: windowSender, senderId: windowSender.id};
             const facts = await pageInputs.getPreviewPageFacts(
                 context,
                 pageFactsRequest({
@@ -894,12 +909,15 @@ describe('scanCleanupPreviewIpcAdapterTest', () => {
                 maxPixels: SCAN_CLEANUP_PREVIEW_MAX_PIXELS,
                 maxMemoryBytes: SCAN_CLEANUP_PREVIEW_MAX_MRC_MEMORY_BYTES,
                 requiredBytes: expect.any(Number),
+                brokerRun: realLease.brokerRun,
             });
             expect(observedTupleRequests[0]!.requiredBytes).toBeLessThanOrEqual(RENDERER_HEAVY_WORK_RESOURCES.estimatedResidentBytes);
         } finally {
-            await pageInputs.dispose();
-            await detectionService.dispose();
-            await heavyController.release(windowSender, {cycleId: grant.cycleId, leaseId: grant.leaseId, retainDjvuDecoder: false});
+            await pageInputs?.dispose();
+            await detectionService?.dispose();
+            if (grant !== null) {
+                await heavyController.release(windowSender, {cycleId: grant.cycleId, leaseId: grant.leaseId, retainDjvuDecoder: false});
+            }
             heavyController.dispose();
         }
     });
@@ -983,7 +1001,11 @@ describe('scanCleanupPreviewIpcAdapterTest', () => {
             });
             expect(canceledOps).not.toBeNull();
             expect(canceledOps!.length).toBeGreaterThan(0);
-            const settledPromise = waitForMainOperationsSettled(canceledOps!, {timeoutMs: 2_000});
+            let closeSettledEarly = false;
+            const settledPromise = waitForMainOperationsSettled(canceledOps!, {timeoutMs: 2_000}).then((res) => {
+                closeSettledEarly = true;
+                return res;
+            });
 
             // Trigger revision retirement and immediately start a second preview's getPreviewPageFacts on a fresh lease.
             revisionListener?.({documentRef: sourcePdfPath, reason: 'replaced'});
@@ -1002,6 +1024,7 @@ describe('scanCleanupPreviewIpcAdapterTest', () => {
             await vi.waitFor(() => expect(events).toContain('op47:aborted'));
             await Promise.resolve();
             await Promise.resolve();
+            expect(closeSettledEarly).toBe(false);
             expect(nextFactsResolved).not.toHaveBeenCalled();
 
             releasePlane.resolve();
@@ -1148,91 +1171,134 @@ describe('scanCleanupPreviewIpcAdapterTest', () => {
 
         const currentLease = createActiveLease();
         const detectionService = createScanCleanupDetectionService(deps);
-        const pageInputs = createScanCleanupPageInputsService({
-            detection: detectionService,
-            nativeDependencies: deps,
-            getActiveLease: () => currentLease,
-            assertRevisionCurrent: async () => undefined,
-            runWithReadBacking: async (path, work) => work(path, async () => undefined),
-            tryRenderExactOp47P6: vi.fn(async () => ({status: 'declined' as const, reason: 'not-exact'})),
-            createDerivedView: vi.fn(async (): Promise<IPdfDerivedView> => ({
-                kind: 'remove-crop',
-                stageDir: dir,
-                path: derivedPath,
-                witness: derivedWitness,
-                sourceWitness: derivedWitness,
-                assertCurrent: vi.fn(async () => undefined),
-                trackConsumerTerminationProof: vi.fn(),
-                dispose: vi.fn(async () => ({removed: true, terminationProven: true})),
-            })),
-            mediaViewRangeLimits: {
-                maxRangeReadBytes: 32,
-                maxAggregateReadBytes: 40,
-                maxUniqueRangeBytes: 32,
-            },
-        });
+        const makeInputsWithLimits = (limits: {maxRangeReadBytes: number; maxAggregateReadBytes: number; maxUniqueRangeBytes: number}) =>
+            createScanCleanupPageInputsService({
+                detection: detectionService,
+                nativeDependencies: deps,
+                getActiveLease: () => currentLease,
+                assertRevisionCurrent: async () => undefined,
+                runWithReadBacking: async (path, work) => work(path, async () => undefined),
+                tryRenderExactOp47P6: vi.fn(async () => ({status: 'declined' as const, reason: 'not-exact'})),
+                createDerivedView: vi.fn(async (): Promise<IPdfDerivedView> => ({
+                    kind: 'remove-crop',
+                    stageDir: dir,
+                    path: derivedPath,
+                    witness: derivedWitness,
+                    sourceWitness: derivedWitness,
+                    assertCurrent: vi.fn(async () => undefined),
+                    trackConsumerTerminationProof: vi.fn(),
+                    dispose: vi.fn(async () => ({removed: true, terminationProven: true})),
+                })),
+                mediaViewRangeLimits: limits,
+            });
+
         const windowSender = lifecycleSender(14);
         const context = {sender: windowSender, senderId: windowSender.id};
+        // Case A: Unique limit only (aggregate cap 128 >> unique cap 32).
+        const uniqueInputs = makeInputsWithLimits({maxRangeReadBytes: 32, maxAggregateReadBytes: 128, maxUniqueRangeBytes: 32});
+        // Case B: Aggregate limit only (unique cap 128 >> aggregate cap 40, hit via overlapping reads).
+        const aggregateInputs = makeInputsWithLimits({maxRangeReadBytes: 32, maxAggregateReadBytes: 40, maxUniqueRangeBytes: 128});
         try {
-            const facts = await pageInputs.getPreviewPageFacts(context, pageFactsRequest({sourcePdfPath}));
-            expect(facts.status).toBe('ok');
-            if (facts.status !== 'ok') {
-                return;
-            }
-            const declined = await pageInputs.readPreviewSourcePlane(context, {
-                sourcePdfPath,
-                ownerId: detectionRequest.ownerId,
-                documentRevision: detectionRequest.documentRevision,
-                requestId: requireRequestId('plane-exact-cap'),
-                leaseId: currentLease.leaseId,
-                leaseGeneration: currentLease.generation,
-                inputGeneration: facts.inputGeneration,
-                pageNumber: requirePageNumber(1),
-                kind: 'exactRaster',
-                physicalDpi: 150,
-                renderBox: 'mediabox',
-            });
-            expect(declined.kind === 'exactRaster' && declined.status === 'declined' && declined.mediaView !== undefined).toBe(true);
-            if (declined.kind !== 'exactRaster' || declined.status !== 'declined' || !declined.mediaView) {
-                return;
-            }
-
-            // First 24-byte read succeeds within both aggregate (40) and unique (32) caps.
-            const firstRead = await pageInputs.readPreviewSourcePlane(context, {
-                sourcePdfPath,
-                ownerId: detectionRequest.ownerId,
-                documentRevision: detectionRequest.documentRevision,
-                requestId: requireRequestId('plane-range-1'),
-                leaseId: currentLease.leaseId,
-                leaseGeneration: currentLease.generation,
-                inputGeneration: facts.inputGeneration,
-                pageNumber: requirePageNumber(1),
-                kind: 'mediaViewRange',
-                viewId: declined.mediaView.viewId,
-                offset: 0,
-                length: 24,
-            });
-            expect(firstRead).toMatchObject({kind: 'mediaViewRange', status: 'ok'});
-
-            // Second 24-byte read exceeds both unique (48 > 32) and aggregate (48 > 40) caps.
-            await expect(
-                pageInputs.readPreviewSourcePlane(context, {
+            const openMediaView = async (svc: ReturnType<typeof createScanCleanupPageInputsService>, tag: string) => {
+                const facts = await svc.getPreviewPageFacts(
+                    context,
+                    pageFactsRequest({sourcePdfPath, requestId: requireRequestId(`f-${tag}`)}),
+                );
+                expect(facts.status).toBe('ok');
+                if (facts.status !== 'ok') {
+                    throw new Error('facts failed');
+                }
+                const declined = await svc.readPreviewSourcePlane(context, {
                     sourcePdfPath,
                     ownerId: detectionRequest.ownerId,
                     documentRevision: detectionRequest.documentRevision,
-                    requestId: requireRequestId('plane-range-2'),
+                    requestId: requireRequestId(`p-${tag}`),
                     leaseId: currentLease.leaseId,
                     leaseGeneration: currentLease.generation,
                     inputGeneration: facts.inputGeneration,
                     pageNumber: requirePageNumber(1),
+                    kind: 'exactRaster',
+                    physicalDpi: 150,
+                    renderBox: 'mediabox',
+                });
+                if (declined.kind !== 'exactRaster' || declined.status !== 'declined' || !declined.mediaView) {
+                    throw new Error('mediaView missing');
+                }
+                return {inputGeneration: facts.inputGeneration, viewId: declined.mediaView.viewId};
+            };
+
+            // Unique limit isolated: 24 + 24 disjoint bytes = 48 > 32 unique (within 128 aggregate).
+            const uniqueView = await openMediaView(uniqueInputs, 'unique');
+            await expect(
+                uniqueInputs.readPreviewSourcePlane(context, {
+                    sourcePdfPath,
+                    ownerId: detectionRequest.ownerId,
+                    documentRevision: detectionRequest.documentRevision,
+                    requestId: requireRequestId('u-1'),
+                    leaseId: currentLease.leaseId,
+                    leaseGeneration: currentLease.generation,
+                    inputGeneration: uniqueView.inputGeneration,
+                    pageNumber: requirePageNumber(1),
                     kind: 'mediaViewRange',
-                    viewId: declined.mediaView.viewId,
+                    viewId: uniqueView.viewId,
+                    offset: 0,
+                    length: 24,
+                }),
+            ).resolves.toMatchObject({kind: 'mediaViewRange', status: 'ok'});
+            await expect(
+                uniqueInputs.readPreviewSourcePlane(context, {
+                    sourcePdfPath,
+                    ownerId: detectionRequest.ownerId,
+                    documentRevision: detectionRequest.documentRevision,
+                    requestId: requireRequestId('u-2'),
+                    leaseId: currentLease.leaseId,
+                    leaseGeneration: currentLease.generation,
+                    inputGeneration: uniqueView.inputGeneration,
+                    pageNumber: requirePageNumber(1),
+                    kind: 'mediaViewRange',
+                    viewId: uniqueView.viewId,
                     offset: 24,
                     length: 24,
                 }),
             ).rejects.toMatchObject({code: 'RANGE_LIMIT_EXCEEDED'});
+
+            // Aggregate limit isolated: re-reading same 24-byte slice keeps unique at 24 (<= 128) while aggregate hits 48 (> 40).
+            const aggregateView = await openMediaView(aggregateInputs, 'aggregate');
+            await expect(
+                aggregateInputs.readPreviewSourcePlane(context, {
+                    sourcePdfPath,
+                    ownerId: detectionRequest.ownerId,
+                    documentRevision: detectionRequest.documentRevision,
+                    requestId: requireRequestId('a-1'),
+                    leaseId: currentLease.leaseId,
+                    leaseGeneration: currentLease.generation,
+                    inputGeneration: aggregateView.inputGeneration,
+                    pageNumber: requirePageNumber(1),
+                    kind: 'mediaViewRange',
+                    viewId: aggregateView.viewId,
+                    offset: 0,
+                    length: 24,
+                }),
+            ).resolves.toMatchObject({kind: 'mediaViewRange', status: 'ok'});
+            await expect(
+                aggregateInputs.readPreviewSourcePlane(context, {
+                    sourcePdfPath,
+                    ownerId: detectionRequest.ownerId,
+                    documentRevision: detectionRequest.documentRevision,
+                    requestId: requireRequestId('a-2'),
+                    leaseId: currentLease.leaseId,
+                    leaseGeneration: currentLease.generation,
+                    inputGeneration: aggregateView.inputGeneration,
+                    pageNumber: requirePageNumber(1),
+                    kind: 'mediaViewRange',
+                    viewId: aggregateView.viewId,
+                    offset: 0,
+                    length: 24,
+                }),
+            ).rejects.toMatchObject({code: 'RANGE_LIMIT_EXCEEDED'});
         } finally {
-            await pageInputs.dispose();
+            await uniqueInputs.dispose();
+            await aggregateInputs.dispose();
             await detectionService.dispose();
         }
     });
@@ -1533,6 +1599,81 @@ describe('scanCleanupPreviewIpcAdapterTest', () => {
             await detectionService.dispose();
             if (grant2 !== null) {
                 await heavyController.release(windowSender, {cycleId: grant2.cycleId, leaseId: grant2.leaseId, retainDjvuDecoder: false});
+            }
+            heavyController.dispose();
+        }
+    });
+
+    it('does not classify unproven native termination from a canceled preview-owned page-count probe as retryable for a live Detect All waiter', async () => {
+        const {dir, deps} = await createScanCleanupDetectionTestContext(dirs);
+        const sourcePdfPath = join(dir, 'shared-probe-unproven.pdf');
+        await writeFile(sourcePdfPath, '%PDF-1.7\n');
+
+        const broker = new JobBroker(
+            resolveMainJobBrokerCapacity({
+                logicalCpus: 2,
+                totalRamBytes: 4 * 1024 * 1024 * 1024,
+                safeMode: false,
+                detectedTier: 'low',
+                performanceMode: 'auto',
+                tier: 'low',
+            }),
+            {
+                maxInteractiveJobResources: MAIN_JOB_BROKER_MAX_INTERACTIVE_JOB_RESOURCES,
+                interactiveReserve: MAIN_JOB_BROKER_INTERACTIVE_RESERVE,
+            },
+        );
+        const heavyController = new RendererHeavyWorkController({broker});
+        const windowSender = lifecycleSender(17);
+        const probeStarted = Promise.withResolvers<void>();
+        const probeGate = Promise.withResolvers<number>();
+        let pageCountAttempts = 0;
+
+        deps.getPageCount = vi.fn(async () => {
+            pageCountAttempts += 1;
+            probeStarted.resolve();
+            return probeGate.promise;
+        });
+
+        let grant: {cycleId: string; leaseId: string; generation: number} | null = null;
+        const detectionService = createScanCleanupDetectionService(deps);
+        try {
+            grant = await heavyController.acquire(windowSender, {cycleId: 'cycle-shared-unproven', workload: 'scan-cleanup-preview'});
+            const previewLease = heavyController.getActiveRunContext(windowSender, {
+                leaseId: grant.leaseId,
+                generation: grant.generation,
+            })!;
+            const doc = await detectionService.rasterRetention.openDocument({sourcePdfPath, documentRevision: 'rev-1'}, 'claim-preview');
+            const docDetect = await detectionService.rasterRetention.openDocument(
+                {sourcePdfPath, documentRevision: 'rev-1'},
+                'claim-detect',
+            );
+            expect(docDetect).toBe(doc);
+
+            const previewAbort = new AbortController();
+            const detectAbort = new AbortController();
+            const previewCountPromise = detectionService.rasterRetention.pageCount(doc, previewAbort.signal, previewLease.brokerRun);
+            await probeStarted.promise;
+            const detectCountPromise = detectionService.rasterRetention.pageCount(doc, detectAbort.signal);
+
+            // Preview cancels, then the shared getPageCount probe fails with unproven native termination.
+            previewAbort.abort(new DOMException('Preview canceled', 'AbortError'));
+            await expect(previewCountPromise).rejects.toMatchObject({name: 'AbortError'});
+
+            const unprovenErr = markUnprovenNativeTermination(new Error('pdfinfo hung'), 'pdfinfo child refused SIGKILL');
+            probeGate.reject(unprovenErr);
+
+            // Live Detect All waiter MUST fail with the unproven-termination error instead of retrying!
+            await expect(detectCountPromise).rejects.toBe(unprovenErr);
+            expect(pageCountAttempts).toBe(1);
+
+            await detectionService.rasterRetention.release(doc, 'claim-preview');
+            await detectionService.rasterRetention.release(doc, 'claim-detect');
+        } finally {
+            probeGate.resolve(1);
+            await detectionService.dispose();
+            if (grant !== null) {
+                await heavyController.release(windowSender, {cycleId: grant.cycleId, leaseId: grant.leaseId, retainDjvuDecoder: false});
             }
             heavyController.dispose();
         }

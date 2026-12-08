@@ -67,6 +67,8 @@ interface IActiveCycle {
     readonly workloadHolds: Map<TRendererHeavyWorkload, number>;
     readonly announcedWorkloads: Set<TRendererHeavyWorkload>;
     readonly workloadSync: IWorkloadSyncState;
+    fenced: boolean;
+    readonly retired: PromiseWithResolvers<void>;
 }
 
 interface IReleasingCycle {
@@ -206,7 +208,7 @@ export class RendererHeavyWorkClient {
     }
 
     public hasActiveLease(): boolean {
-        return this.currentCycle !== null && this.pendingRelease === null && this.pendingParkAck === null;
+        return this.currentCycle !== null && !this.currentCycle.fenced && this.pendingRelease === null && this.pendingParkAck === null;
     }
 
     public getActiveLease(): IAcquireRendererHeavyWorkResult | null {
@@ -319,7 +321,14 @@ export class RendererHeavyWorkClient {
         // Detect All's yield hint checks for queued/active scan-cleanup-preview
         // work; report that classification when preview joins an existing cycle.
         if (workload === 'scan-cleanup-preview') {
-            void this.enqueueWorkloadSync(sync, () => bridge.acquireRendererHeavyWork({cycleId, workload}));
+            void this.enqueueWorkloadSync(sync, () =>
+                bridge.acquireRendererHeavyWork({cycleId, workload}).catch((error: unknown) => {
+                    if (isAbortError(error) && this.currentCycle?.cycleId === cycleId) {
+                        this.currentCycle.fenced = true;
+                    }
+                    throw error;
+                }),
+            );
         }
     }
 
@@ -369,7 +378,7 @@ export class RendererHeavyWorkClient {
         if (bridge === null) {
             return NOOP_HOLD;
         }
-        if (this.currentCycle === null || this.pendingRelease !== null || this.pendingParkAck !== null) {
+        if (this.currentCycle === null || this.currentCycle.fenced || this.pendingRelease !== null || this.pendingParkAck !== null) {
             return null;
         }
         this.activeHolds += 1;
@@ -408,6 +417,11 @@ export class RendererHeavyWorkClient {
                 continue;
             }
             if (this.currentCycle !== null) {
+                if (this.currentCycle.fenced) {
+                    // Never join a navigation-fenced cycle; wait for existing holds to retire it.
+                    await awaitWithSignal(this.currentCycle.retired.promise, signal, makeAbortError);
+                    continue;
+                }
                 this.activeHolds += 1;
                 this.incrementCount(this.currentCycle.workloadHolds, workload);
                 if (!this.currentCycle.announcedWorkloads.has(workload)) {
@@ -497,9 +511,12 @@ export class RendererHeavyWorkClient {
                         workloadHolds: new Map(),
                         announcedWorkloads: new Set(announcedWorkloads),
                         workloadSync,
+                        fenced: false,
+                        retired: Promise.withResolvers<void>(),
                     };
                     this.currentBridge = bridge;
                     void this.beginIdleRelease(orphanCycle, pending);
+                    orphanCycle.retired.resolve();
                     throw createAbortError(controller.signal);
                 }
                 this.finishPendingCleanup(pending);
@@ -514,6 +531,8 @@ export class RendererHeavyWorkClient {
                     workloadHolds: new Map(),
                     announcedWorkloads: new Set(announcedWorkloads),
                     workloadSync,
+                    fenced: false,
+                    retired: Promise.withResolvers<void>(),
                 };
                 return granted;
             })
@@ -527,19 +546,12 @@ export class RendererHeavyWorkClient {
                     this.finishPendingCleanup(pending);
                     throw error;
                 }
-                const shouldSendAbortRelease =
-                    controller.signal.aborted || isAbortError(error) || (error instanceof Error && error.name === 'IpcInvokeTimeoutError');
-                if (shouldSendAbortRelease) {
-                    // Preload's Promise.race discards an IPC reply if abort races main's grant.
-                    // Always send a best-effort cycleId release so main immediately drops any
-                    // granted lease for this cycle without needing leaseId.
-                    pending.abortCleanupStarted = true;
-                    this.currentBridge = bridge;
-                    void this.beginAbortCleanupRelease(bridge, cycleId, pending);
-                } else {
-                    this.flushBufferedParkedReclaim();
-                    this.finishPendingCleanup(pending);
-                }
+                // Always send a best-effort cycleId cleanup release when acquire rejects:
+                // contextBridge can strip custom timeout/abort error names and preload's
+                // Promise.race can discard a raced grant; main no-ops cleanly when ungranted.
+                pending.abortCleanupStarted = true;
+                this.currentBridge = bridge;
+                void this.beginAbortCleanupRelease(bridge, cycleId, pending);
                 throw error;
             });
         // Avoid unhandled rejections if every waiter aborts independently.
@@ -605,6 +617,7 @@ export class RendererHeavyWorkClient {
             // release immediately so main never leaks an unowned active lease.
             this.currentCycle = null;
             void this.beginIdleRelease(active);
+            active.retired.resolve();
             return;
         }
         if (remainingForWorkload === 0 && (active.workloadHolds.get(workload) ?? 0) === 0 && active.announcedWorkloads.delete(workload)) {
@@ -707,7 +720,9 @@ export class RendererHeavyWorkClient {
             return Promise.resolve();
         }
         this.currentCycle = null;
-        return this.beginIdleRelease(cycle);
+        const releasePromise = this.beginIdleRelease(cycle);
+        cycle.retired.resolve();
+        return releasePromise;
     }
 
     private evictRetainedDjvuDecoders() {
@@ -726,6 +741,17 @@ export class RendererHeavyWorkClient {
             // Preserve any previously parked cycle, and immediately apply any
             // reclaim buffered for it while the canceled acquire was in flight.
             this.flushBufferedParkedReclaim();
+            // If the last retained DjVu decoder closed while this failed/canceled
+            // acquire was in flight, release the preserved old parked cycle now.
+            if (
+                this.parkedCycle !== null &&
+                this.retainedDjvuDecoders.size === 0 &&
+                this.activeHolds === 0 &&
+                this.currentCycle === null &&
+                this.pendingAcquire === null
+            ) {
+                void this.releaseParkedCycle();
+            }
             return;
         }
         this.bufferedParkedReclaim = null;
@@ -939,6 +965,12 @@ export class RendererHeavyWorkClient {
     }
 
     private handleReclaimEvent(event: IRendererHeavyWorkReclaimEvent) {
+        if (event.reason === 'navigation-fenced') {
+            if (this.currentCycle !== null && this.currentCycle.cycleId === event.cycleId && this.currentCycle.leaseId === event.leaseId) {
+                this.currentCycle.fenced = true;
+            }
+            return;
+        }
         if (this.activeHolds > 0 || this.currentCycle !== null) {
             return;
         }
@@ -1047,8 +1079,10 @@ export class RendererHeavyWorkClient {
                 this.pendingAcquire.controller.abort(resetAbort);
             }
         }
+        const previousCycle = this.currentCycle;
         this.pendingAcquire = null;
         this.currentCycle = null;
+        previousCycle?.retired.resolve();
         this.currentBridge = null;
         this.pendingRelease = null;
         this.releasingCycle = null;

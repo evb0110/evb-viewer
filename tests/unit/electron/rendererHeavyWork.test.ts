@@ -515,11 +515,9 @@ describe('RendererHeavyWorkController', () => {
                 {cycleId: 'win-b-1', workload: 'djvu-decode'},
                 {senderFrame: windowB.mainFrame},
             );
-            const windowBResolved = vi.fn();
-            void grantBPromise.then(windowBResolved);
             await Promise.resolve();
-            expect(windowBResolved).not.toHaveBeenCalled();
             expect(broker.getSnapshot().queued).toBe(1);
+            expect(controller.getSnapshot().pendingClaims).toBe(1);
 
             // A lightweight interactive open can still run in the remaining interactive reserve slot!
             const quickOpen = await broker.acquire({
@@ -858,12 +856,19 @@ describe('RendererHeavyWorkController', () => {
         const broker = createLowHostBroker();
         const controller = new RendererHeavyWorkController({broker});
         const sender = createFakeSender(25);
-        const releaseSpy = vi.fn((request) => controller.release(sender, request, {senderFrame: sender.mainFrame}));
+        const releaseObserved = Promise.withResolvers<void>();
+        const releaseSpy = vi.fn((request) =>
+            controller.release(sender, request, {senderFrame: sender.mainFrame}).finally(() => {
+                releaseObserved.resolve();
+            }),
+        );
+        const grantReady = Promise.withResolvers<{cycleId: string; leaseId: string; generation: number}>();
         const rawGrant = Promise.withResolvers<{cycleId: string; leaseId: string; generation: number}>();
         const bridge: IDesktopRendererHeavyWorkBridge = {
-            acquireRendererHeavyWork: async (request) => {
-                const granted = await controller.acquire(sender, request, {senderFrame: sender.mainFrame});
-                rawGrant.resolve(granted);
+            acquireRendererHeavyWork: (request) => {
+                void controller.acquire(sender, request, {senderFrame: sender.mainFrame}).then((granted) => {
+                    grantReady.resolve(granted);
+                });
                 return rawGrant.promise;
             },
             releaseRendererHeavyWork: releaseSpy,
@@ -874,22 +879,24 @@ describe('RendererHeavyWorkController', () => {
             const abortController = new AbortController();
             const acquirePromise = client.acquire('scan-cleanup-preview', {signal: abortController.signal});
 
-            // Wait for the exact microtask after startPendingAcquire assigns currentCycle
-            // and before joinPendingAcquire's fulfillment callback takes a hold.
-            let abortedInWindow = false;
-            for (let tick = 0; tick < 10; tick += 1) {
-                const snap = client.getSnapshot();
-                if (snap.activeLease !== null && snap.activeHolds === 0) {
+            // Wait for main to grant, then release the IPC reply promise and abort on the
+            // exact microtask after startPendingAcquire assigns currentCycle and before
+            // joinPendingAcquire's fulfillment callback takes a hold.
+            const granted = await grantReady.promise;
+            const postAssignAbort = rawGrant.promise
+                .then(() => undefined)
+                .then(() => {
+                    const snap = client.getSnapshot();
+                    expect(snap.activeLease).not.toBeNull();
+                    expect(snap.activeHolds).toBe(0);
                     abortController.abort();
-                    abortedInWindow = true;
-                    break;
-                }
-                await Promise.resolve();
-            }
-            expect(abortedInWindow).toBe(true);
+                });
+            rawGrant.resolve(granted);
+            await postAssignAbort;
 
             await expect(acquirePromise).rejects.toMatchObject({name: 'AbortError'});
-            await flushMicrotasks(10);
+            await releaseObserved.promise;
+            await vi.waitFor(() => expect(client.getSnapshot().pendingRelease).toBe(false));
 
             expect(releaseSpy).toHaveBeenCalledTimes(1);
             expect(client.getSnapshot()).toMatchObject({activeHolds: 0, activeLease: null, pendingRelease: false});
@@ -1132,6 +1139,215 @@ describe('RendererHeavyWorkController', () => {
             expect(controller.hasActiveWork()).toBe(false);
         } finally {
             blocker.release();
+            client.reset();
+            controller.dispose();
+        }
+    });
+
+    it('keeps the replacement main frame registered in window state when the main frame swaps without a navigation event', async () => {
+        const broker = createLowHostBroker();
+        const controller = new RendererHeavyWorkController({broker});
+        const sender = createFakeSender(29);
+
+        try {
+            const frame1 = sender.mainFrame!;
+            const firstGrant = await controller.acquire(
+                sender,
+                {cycleId: 'cycle-frame-1', workload: 'scan-cleanup-preview'},
+                {senderFrame: frame1},
+            );
+            const firstRun = controller.getActiveRunContext(sender, {leaseId: firstGrant.leaseId, senderFrame: frame1});
+            expect(firstRun?.isCurrent()).toBe(true);
+
+            // Swap mainFrame without emitting a navigation event while frame1 holds the only active claim.
+            const frame2 = {frameTreeNodeId: 2, processId: 201, routingId: 29, url: 'evb-viewer://app/replacement'};
+            (sender as {mainFrame: typeof frame2}).mainFrame = frame2;
+
+            const secondGrant = await controller.acquire(
+                sender,
+                {cycleId: 'cycle-frame-2', workload: 'scan-cleanup-preview'},
+                {senderFrame: frame2},
+            );
+            expect(firstRun?.isCurrent()).toBe(false);
+
+            // Replacement frame's lease MUST remain registered so lookup succeeds and release returns true.
+            const secondRun = controller.getActiveRunContext(sender, {
+                leaseId: secondGrant.leaseId,
+                generation: secondGrant.generation,
+                senderFrame: frame2,
+            });
+            expect(secondRun).not.toBeNull();
+            expect(secondRun?.isCurrent()).toBe(true);
+            await expect(
+                controller.release(
+                    sender,
+                    {cycleId: secondGrant.cycleId, leaseId: secondGrant.leaseId, retainDjvuDecoder: false},
+                    {senderFrame: frame2},
+                ),
+            ).resolves.toBe(true);
+            expect(broker.getSnapshot().active).toBe(0);
+        } finally {
+            controller.dispose();
+        }
+    });
+
+    it('keeps unproven-termination memory charged without blocking unrelated future work in the same window via perOwnerLimit', async () => {
+        // Multi-slot broker with spare capacity so the only thing that could block unrelated
+        // future work in the same window is perOwnerLimit: 1 on a retained unproven lease.
+        const broker = new JobBroker(
+            {
+                cpuTokens: 2,
+                estimatedResidentBytes: 2 * GIB,
+                nativeProcesses: 2,
+                ioWeight: 2,
+            },
+            {
+                maxInteractiveJobResources: MAIN_JOB_BROKER_MAX_INTERACTIVE_JOB_RESOURCES,
+                interactiveReserve: MAIN_JOB_BROKER_INTERACTIVE_RESERVE,
+            },
+        );
+        const controller = new RendererHeavyWorkController({broker});
+        const sender = createFakeSender(30);
+
+        try {
+            const firstGrant = await controller.acquire(
+                sender,
+                {cycleId: 'cycle-unproven-preview', workload: 'scan-cleanup-preview'},
+                {senderFrame: sender.mainFrame},
+            );
+            const firstRun = controller.getActiveRunContext(sender, {
+                leaseId: firstGrant.leaseId,
+                generation: firstGrant.generation,
+                senderFrame: sender.mainFrame,
+            })!;
+            const unprovenProof = Promise.withResolvers<boolean>();
+            firstRun.brokerRun.onTerminationProof(unprovenProof.promise);
+
+            // Release the preview while its native probe cannot prove termination -> proof resolves false.
+            const releasePromise = controller.release(
+                sender,
+                {cycleId: firstGrant.cycleId, leaseId: firstGrant.leaseId, retainDjvuDecoder: false},
+                {senderFrame: sender.mainFrame},
+            );
+            unprovenProof.resolve(false);
+            await expect(releasePromise).resolves.toBe(true);
+
+            // Broker retains the leaked 512 MiB charge from the unproven probe.
+            expect(broker.getSnapshot()).toMatchObject({
+                active: 1,
+                used: {estimatedResidentBytes: RENDERER_HEAVY_WORK_RESOURCES.estimatedResidentBytes},
+            });
+
+            // Subsequent unrelated work in the SAME window (even after reload) must still admit
+            // whenever spare broker capacity exists, while preserving the leaked charge.
+            sender.emitNavigation(false, true);
+            sender.emitNavigationCommit();
+            const djvuGrant = await controller.acquire(
+                sender,
+                {cycleId: 'cycle-djvu-after-unproven', workload: 'djvu-decode'},
+                {senderFrame: sender.mainFrame},
+            );
+            expect(djvuGrant.leaseId).not.toBe(firstGrant.leaseId);
+            expect(broker.getSnapshot()).toMatchObject({
+                active: 2,
+                used: {estimatedResidentBytes: 2 * RENDERER_HEAVY_WORK_RESOURCES.estimatedResidentBytes},
+            });
+            await expect(
+                controller.release(
+                    sender,
+                    {cycleId: djvuGrant.cycleId, leaseId: djvuGrant.leaseId, retainDjvuDecoder: false},
+                    {senderFrame: sender.mainFrame},
+                ),
+            ).resolves.toBe(true);
+            expect(broker.getSnapshot()).toMatchObject({
+                active: 1,
+                used: {estimatedResidentBytes: RENDERER_HEAVY_WORK_RESOURCES.estimatedResidentBytes},
+            });
+        } finally {
+            controller.dispose();
+        }
+    });
+
+    it('prevents new acquires from joining a navigation-fenced cycle, releases old parked cycle when last DjVu closes during failed acquire, and rejects acquire after dispose', async () => {
+        const broker = createLowHostBroker();
+        const reclaimListeners = new Set<(event: IRendererHeavyWorkReclaimEvent) => void>();
+        const controller = new RendererHeavyWorkController({
+            broker,
+            sendReclaimEvent: (_sender, event) => {
+                for (const listener of [...reclaimListeners]) {
+                    listener(event);
+                }
+            },
+        });
+        const sender = createFakeSender(31);
+        let failNextAcquire = false;
+        const failGate = Promise.withResolvers<void>();
+        const releaseCalls: Array<{cycleId: string; leaseId?: string | undefined; retainDjvuDecoder: boolean}> = [];
+        const bridge: IDesktopRendererHeavyWorkBridge = {
+            acquireRendererHeavyWork: async (request, options) => {
+                if (failNextAcquire) {
+                    failNextAcquire = false;
+                    await failGate.promise;
+                    throw new Error('Transport timeout stripped across contextBridge');
+                }
+                return controller.acquire(sender, request, {senderFrame: sender.mainFrame, signal: options?.signal});
+            },
+            releaseRendererHeavyWork: (request) => {
+                releaseCalls.push({...request});
+                return controller.release(sender, request, {senderFrame: sender.mainFrame});
+            },
+            onRendererHeavyWorkReclaim: (callback) => {
+                reclaimListeners.add(callback);
+                return () => {
+                    reclaimListeners.delete(callback);
+                };
+            },
+        };
+        const client = new RendererHeavyWorkClient(() => bridge);
+
+        try {
+            // 1. Navigation-fenced active cycle cannot be joined by a new acquire; new acquire waits until
+            //    existing hold retires the fenced cycle, then gets a fresh cycle.
+            const firstHold = await client.acquire('djvu-decode');
+            sender.emitNavigation(false, true);
+            sender.emitNavigationFail(true);
+
+            const nextHoldPromise = client.acquire('scan-cleanup-preview');
+            await Promise.resolve();
+            expect(client.getSnapshot().activeHolds).toBe(1);
+            await firstHold.release();
+            const nextHold = await nextHoldPromise;
+            expect(nextHold.cycleId).not.toBe(firstHold.cycleId);
+            await nextHold.release();
+
+            // 2. Last retained DjVu decoder closes while a subsequent acquire fails without local abort ->
+            //    old parked cycle is released too instead of remaining stranded.
+            const unregister = client.registerRetainedDjvuDecoder({terminate: () => undefined});
+            const djvuHold = await client.acquire('djvu-decode');
+            await djvuHold.release();
+            expect(client.getSnapshot().parkedLease).not.toBeNull();
+            expect(broker.getSnapshot().parked.tokens).toBe(1);
+
+            failNextAcquire = true;
+            const failedAcquire = client.acquire('scan-cleanup-preview');
+            unregister();
+            failGate.resolve();
+            await expect(failedAcquire).rejects.toThrow('Transport timeout stripped across contextBridge');
+            await vi.waitFor(() => expect(broker.getSnapshot().parked.tokens).toBe(0));
+            expect(client.getSnapshot().parkedLease).toBeNull();
+
+            // 3. Disposing the controller rejects acquire() without creating window state.
+            controller.dispose();
+            await expect(
+                controller.acquire(sender, {cycleId: 'cycle-after-dispose', workload: 'djvu-decode'}, {senderFrame: sender.mainFrame}),
+            ).rejects.toMatchObject({name: 'AbortError'});
+            expect(controller.getSnapshot()).toEqual({
+                activeWindows: 0,
+                pendingClaims: 0,
+                parkedWindows: 0,
+                activeWorkloads: [],
+            });
+        } finally {
             client.reset();
             controller.dispose();
         }

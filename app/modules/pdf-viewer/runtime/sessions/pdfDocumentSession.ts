@@ -2069,13 +2069,62 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
                 reject(signal.reason instanceof Error ? signal.reason : new DOMException('Preview page borrow aborted', 'AbortError'));
                 return;
             }
+            let done = false;
             let stopWatch: (() => void) | null = null;
+            let trackedJob: IPdfSourceJob | null = null;
             const cleanupWait = () => {
+                done = true;
                 signal.removeEventListener('abort', onAbort);
                 stopWatch?.();
                 stopWatch = null;
             };
+            const failStale = () => {
+                if (done) {
+                    return;
+                }
+                cleanupWait();
+                reject(createStalePdfDocumentError('PDF document load did not become ready for preview borrow'));
+            };
+            const succeed = () => {
+                if (done) {
+                    return;
+                }
+                cleanupWait();
+                resolve();
+            };
+            const observeJob = (job: IPdfSourceJob | null) => {
+                if (done || job === null || job === trackedJob) {
+                    return;
+                }
+                trackedJob = job;
+                void job.finished.then(() => {
+                    if (done) {
+                        return;
+                    }
+                    const state = loadState.value;
+                    if ((state.status === 'loading' || state.status === 'ready') && state.document !== null) {
+                        succeed();
+                        return;
+                    }
+                    const nextJob = currentJob;
+                    if (
+                        !disposed &&
+                        state.status !== 'failed' &&
+                        nextJob !== null &&
+                        nextJob !== job &&
+                        nextJob.source &&
+                        !nextJob.abort.signal.aborted
+                    ) {
+                        observeJob(nextJob);
+                        return;
+                    }
+                    failStale();
+                });
+            };
             const onAbort = () => {
+                if (done) {
+                    return;
+                }
                 cleanupWait();
                 reject(signal.reason instanceof Error ? signal.reason : new DOMException('Preview page borrow aborted', 'AbortError'));
             };
@@ -2083,18 +2132,24 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
             stopWatch = watch(
                 loadState,
                 (state) => {
+                    if (done) {
+                        return;
+                    }
                     if (disposed || state.status === 'failed' || (state.status === 'idle' && currentJob === null)) {
-                        cleanupWait();
-                        reject(createStalePdfDocumentError('PDF document load did not become ready for preview borrow'));
+                        failStale();
                         return;
                     }
                     if ((state.status === 'loading' || state.status === 'ready') && state.document !== null) {
-                        cleanupWait();
-                        resolve();
+                        succeed();
+                        return;
                     }
+                    observeJob(currentJob);
                 },
                 {immediate: true},
             );
+            if (!done) {
+                observeJob(currentJob);
+            }
         });
     }
 

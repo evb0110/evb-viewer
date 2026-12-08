@@ -20,13 +20,6 @@ import type {IScanCleanupManifestPageFacts} from '@evb/scan-cleanup/core/policy/
 import type {INativeScanCleanupOptionsV3} from '@contracts/scan-cleanup/nativeProtocolV3';
 import type {IScanCleanupRasterRow} from '@evb/scan-cleanup/core/sourceRasterFacts';
 
-/*
- * Page geometry and raster resolution, decided from a page's geometry record
- * alone. Desktop reads that record from the page-size sidecar and the browser
- * from the same Rust reader over WebAssembly; both render, detect and preview
- * a page at the resolutions these functions choose. No I/O lives here.
- */
-
 export const DETECTION_DPI = 150;
 export const PREVIEW_DPI = DETECTION_DPI;
 
@@ -35,15 +28,6 @@ const BILEVEL_ENLARGEMENT_MIN_SCALE = 1.25;
 const BILEVEL_ENLARGEMENT_MAX_SCALE = 4;
 const BILEVEL_ENLARGEMENT_MAX_LEAF_PIXELS = 24_000_000;
 
-/**
- * The pixels the engine thresholds when it enlarges a low-DPI continuous-tone
- * B&W page before thresholding (native `admit_bilevel_enlargement`): towards
- * 600 dpi, at most four times its own grid. 0 when the page's options keep it
- * on its own grid: only the Otsu route, which Auto takes, outside OCR, matched
- * canvases and dewarp is enlarged. A spread's two leaves render together, each
- * within its own pixel budget, so the page is counted as two half-page leaves,
- * an upper bound for a single page too.
- */
 export function resolveScanCleanupBilevelEnlargementPixels(
     pagePixels: number,
     options: Pick<
@@ -89,11 +73,6 @@ export function resolveScanCleanupBilevelEnlargementPixels(
     return Math.min(Math.ceil(paddedPixels * scale * scale), 2 * Math.ceil(leafCap));
 }
 
-/**
- * The page view's presented physical size in PDF points (1/72 inch), applying
- * both display rotation and `/UserUnit`. Shared across analysis, preview,
- * conversion, matched canvases, and detail admission on desktop and browser.
- */
 export function resolveScanCleanupPhysicalPageSize(pageSize: Pick<IPdfPageSize, 'widthPoints' | 'heightPoints' | 'rotation' | 'userUnit'>) {
     const userUnit = normalizeScanCleanupUserUnit(pageSize.userUnit);
     const swapsAxes = Math.abs(Math.round(pageSize.rotation / 90)) % 2 === 1;
@@ -105,16 +84,6 @@ export function resolveScanCleanupPhysicalPageSize(pageSize: Pick<IPdfPageSize, 
     };
 }
 
-/**
- * The DPI of one page's canonical analysis plane. Detection classifies a page
- * on it, and preview and final cleanup route the same page on it, so it is a
- * function of the page's geometry record alone, which every stage reads from
- * the same page-size reader: 150 DPI, never finer than the page's full-page
- * scan (rendering a 72-ppi scan at 150 only interpolates pixels), and coarse
- * enough for the raster to fit the cap every producer and reader applies. A
- * page without a full-page image keeps 150: a smaller image on it says nothing
- * about the resolution the rest of the page needs.
- */
 export function resolveScanCleanupAnalysisDpi(pageSize: IPdfPageSize | undefined) {
     const sourceDpi = pageSize === undefined ? undefined : detectPageRasterFromPageSize(pageSize)?.dpi;
     let dpi =
@@ -146,16 +115,9 @@ export function resolveScanCleanupAnalysisDpi(pageSize: IPdfPageSize | undefined
         dpi -= 1;
     }
 }
-// Native mode selection, preview, and final rendering share this canonical
-// analysis grid. Preview bounds every decoded plane to the shared 4 MP preset.
 export const SCAN_CLEANUP_PREVIEW_MAX_PIXELS = PDF_RASTER_LIMIT_PRESETS.scanCleanupBasePreview.maxPixels;
 export const SCAN_CLEANUP_PREVIEW_MAX_DIMENSION_PX = PDF_RASTER_LIMIT_PRESETS.scanCleanupBasePreview.maxDimensionPx;
 
-/**
- * Walks an integer preview DPI down from the closed-form square-root/edge
- * bound until the actual rounded host-raster grid fits within `maxPixels` and
- * `maxDimensionPx`, including rotated or non-unit UserUnit pages.
- */
 export function clampScanCleanupPreviewDpi(
     pageSize: IPdfPageSize | undefined,
     requestedDpi: number,
@@ -177,47 +139,34 @@ export function clampScanCleanupPreviewDpi(
         return dpi;
     }
     const maxEdgePoints = Math.max(physical.widthPoints, physical.heightPoints);
-    dpi = Math.max(
-        1,
-        Math.min(dpi, Math.floor(72 * Math.sqrt(clampedMaxPixels / pageAreaPoints)), Math.floor((72 * clampedMaxDim) / maxEdgePoints)),
-    );
-    for (;;) {
-        const plan = resolveScanCleanupHostPageGeometry(pageSize, dpi);
-        if (
-            dpi === 1 ||
-            (plan.expectedWidthPx <= clampedMaxDim &&
-                plan.expectedHeightPx <= clampedMaxDim &&
-                plan.expectedWidthPx * plan.expectedHeightPx <= clampedMaxPixels)
-        ) {
-            return dpi;
-        }
+    const fits = (candidateDpi: number) => {
+        const plan = resolveScanCleanupHostPageGeometry(pageSize, candidateDpi);
+        const w = Math.max(plan.expectedWidthPx, Math.ceil((physical.widthPoints * candidateDpi) / 72));
+        const h = Math.max(plan.expectedHeightPx, Math.ceil((physical.heightPoints * candidateDpi) / 72));
+        return w <= clampedMaxDim && h <= clampedMaxDim && w * h <= clampedMaxPixels;
+    };
+    const exactBound = Math.min(72 * Math.sqrt(clampedMaxPixels / pageAreaPoints), (72 * clampedMaxDim) / maxEdgePoints);
+    dpi = Math.max(1, Math.min(dpi, Math.floor(exactBound)));
+    while (dpi > 1 && !fits(dpi)) {
         dpi -= 1;
     }
+    if (fits(dpi)) {
+        return dpi;
+    }
+    let subDpi = Math.min(1, requestedDpi, exactBound);
+    while (subDpi > Number.MIN_VALUE && !fits(subDpi)) {
+        subDpi *= 0.99;
+    }
+    return subDpi;
 }
 
-/**
- * Canonical analysis DPI for interactive preview: identical to
- * `resolveScanCleanupAnalysisDpi` except bounded by the 4 MP preview preset
- * so preview analysis never allocates beyond the renderer preview budget.
- */
 export function resolveScanCleanupPreviewAnalysisDpi(
     pageSize: IPdfPageSize | undefined,
     maxPixels: number = SCAN_CLEANUP_PREVIEW_MAX_PIXELS,
 ) {
-    const analysisDpi = resolveScanCleanupAnalysisDpi(pageSize);
-    return clampScanCleanupPreviewDpi(pageSize, analysisDpi, maxPixels);
+    return clampScanCleanupPreviewDpi(pageSize, resolveScanCleanupAnalysisDpi(pageSize), maxPixels);
 }
 
-/**
- * Binary cleanup needs the source's stroke samples even though the UI presents
- * the result on the smaller preview canvas. Thresholding the already reduced
- * 150-DPI raster loses subpixel stroke evidence and makes neighboring words
- * alternate between heavy and light. Native therefore cleans binary-capable
- * previews at up to 2x the display DPI; the renderer's ordinary placement
- * downsample is the same final step used when a 300-DPI conversion is viewed.
- * Tonal previews keep the inexpensive display grid because they do not
- * threshold those samples.
- */
 export function resolvePreviewProcessingDpi({
     displayDpi,
     outputMode,

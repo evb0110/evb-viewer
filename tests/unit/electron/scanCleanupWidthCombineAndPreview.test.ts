@@ -41,7 +41,7 @@ import {
     resolveScanCleanupRasterAdmissionPolicy,
     resolveScanCleanupRasterSlotResidentBytes,
 } from '@electron/features/scan-cleanup/scanCleanupRasterAdmission';
-import {RendererHeavyWorkController} from '@electron/resources/rendererHeavyWork';
+import {RENDERER_HEAVY_WORK_RESOURCES, RendererHeavyWorkController} from '@electron/resources/rendererHeavyWork';
 import {getUnprovenNativeTerminationDetail, markUnprovenNativeTermination} from '@contracts/nativeErrors';
 import {runBoundedRasterProducerConsumer} from '@evb/scan-cleanup/core/streamingRasterHandoff';
 import {
@@ -588,19 +588,15 @@ describe('O-10: preview PPM retention, sourceDpiCandidate reuse, and no-op qpdf 
             }
             const heavyWork = new RendererHeavyWorkController({
                 broker,
-                resources: {
-                    cpuTokens: 1,
-                    estimatedResidentBytes: slotBytes,
-                    nativeProcesses: 1,
-                    ioWeight: 1,
-                },
             });
             const previewWindow = lifecycleSender(2);
             const assertVisiblePreviewAdmitted = async (phaseLabel: string, cycleId: string) => {
                 const beforeSnapshot = broker.getSnapshot();
                 // Memory and I/O must fit within bulk capacity on every profile;
                 // hosts with >1 bulk CPU/process slot must also preserve bulk CPU/process headroom.
-                expect(beforeSnapshot.usedBulk.estimatedResidentBytes + slotBytes).toBeLessThanOrEqual(capacity.estimatedResidentBytes);
+                expect(
+                    beforeSnapshot.usedBulk.estimatedResidentBytes + RENDERER_HEAVY_WORK_RESOURCES.estimatedResidentBytes,
+                ).toBeLessThanOrEqual(capacity.estimatedResidentBytes);
                 expect(beforeSnapshot.usedBulk.ioWeight + 1).toBeLessThanOrEqual(capacity.ioWeight);
                 if (capacity.cpuTokens > 1 && capacity.nativeProcesses > 1) {
                     expect(beforeSnapshot.usedBulk.cpuTokens + 1).toBeLessThanOrEqual(capacity.cpuTokens);
@@ -685,12 +681,6 @@ describe('O-10: preview PPM retention, sourceDpiCandidate reuse, and no-op qpdf 
         });
         const heavyWork = new RendererHeavyWorkController({
             broker,
-            resources: {
-                cpuTokens: 1,
-                estimatedResidentBytes: slotBytes,
-                nativeProcesses: 1,
-                ioWeight: 1,
-            },
         });
         const previewWindow = lifecycleSender(2);
 

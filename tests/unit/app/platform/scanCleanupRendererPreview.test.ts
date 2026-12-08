@@ -182,6 +182,22 @@ describe('scan-cleanup 4 MP preview cap policy', () => {
             const geometry = resolveScanCleanupHostPageGeometry(posterPage, dpi);
             expect(geometry.expectedWidthPx * geometry.expectedHeightPx).toBeLessThanOrEqual(SCAN_CLEANUP_PREVIEW_MAX_PIXELS);
         }
+
+        // Giant banner where even 1 DPI exceeds the 4 MP / 4096 px preview cap must clamp below 1 DPI.
+        const bannerPage = {
+            pageNumber: 1,
+            xPoints: 0,
+            yPoints: 0,
+            widthPoints: 400_000,
+            heightPoints: 100_000,
+            rotation: 0,
+        };
+        const bannerDpi = clampScanCleanupPreviewDpi(bannerPage, 150);
+        expect(bannerDpi).toBeLessThan(1);
+        const bannerGeometry = resolveScanCleanupHostPageGeometry(bannerPage, bannerDpi);
+        expect(bannerGeometry.expectedWidthPx).toBeLessThanOrEqual(SCAN_CLEANUP_PREVIEW_MAX_DIMENSION_PX);
+        expect(bannerGeometry.expectedHeightPx).toBeLessThanOrEqual(SCAN_CLEANUP_PREVIEW_MAX_DIMENSION_PX);
+        expect(bannerGeometry.expectedWidthPx * bannerGeometry.expectedHeightPx).toBeLessThanOrEqual(SCAN_CLEANUP_PREVIEW_MAX_PIXELS);
     });
 
     it('bounds detail tile plans including apron pixels to the 4 MP preview preset', () => {
@@ -334,13 +350,30 @@ describe('createScanCleanupRendererPreview', () => {
             ),
         ).resolves.toEqual({canceled: true, staleBase: true});
 
-        // Two identical base requests share one render and return their own requestId.
-        const firstPromise = owner.preview(samplePreviewRequest({requestId: requireRequestId('req-a'), pageNumber: requirePageNumber(1)}));
-        await firstGate.promise;
-        const joinedPromise = owner.preview(samplePreviewRequest({requestId: requireRequestId('req-b'), pageNumber: requirePageNumber(1)}));
+        // Two identical base requests share one render and each resolves with its own requestId.
+        const sharedGate = Promise.withResolvers<void>();
+        const sharedStarted = Promise.withResolvers<void>();
+        renderSpy.mockImplementationOnce(async ({request}) => {
+            sharedStarted.resolve();
+            await sharedGate.promise;
+            return fakePreviewRendering(request.pageNumber);
+        });
+        const sharedA = owner.preview(samplePreviewRequest({requestId: requireRequestId('req-share-a'), pageNumber: requirePageNumber(1)}));
+        await sharedStarted.promise;
+        const sharedB = owner.preview(samplePreviewRequest({requestId: requireRequestId('req-share-b'), pageNumber: requirePageNumber(1)}));
+        expect(renderSpy).toHaveBeenCalledTimes(1);
+        sharedGate.resolve();
+        const [sharedResultA, sharedResultB] = await Promise.all([sharedA, sharedB]);
+        expect(sharedResultA).toMatchObject({requestId: 'req-share-a', pageNumber: 1});
+        expect(sharedResultB).toMatchObject({requestId: 'req-share-b', pageNumber: 1});
         expect(renderSpy).toHaveBeenCalledTimes(1);
 
         // Superseding with page 2 aborts page 1 and waits for page 1 retirement before starting page 2.
+        const firstPromise = owner.preview(samplePreviewRequest({requestId: requireRequestId('req-a'), pageNumber: requirePageNumber(1)}));
+        await firstGate.promise;
+        const joinedPromise = owner.preview(samplePreviewRequest({requestId: requireRequestId('req-b'), pageNumber: requirePageNumber(1)}));
+        expect(renderSpy).toHaveBeenCalledTimes(2);
+
         const secondPromise = owner.preview(samplePreviewRequest({requestId: requireRequestId('req-c'), pageNumber: requirePageNumber(2)}));
         await vi.waitFor(() => expect(events).toContain('abort:1'));
         expect(events).not.toContain('start:2');
@@ -687,8 +720,16 @@ describe('createDesktopScanCleanupRendererPreview fallback geometry and MediaBox
         expect(capturedBaseRaster).toEqual({width: 1273, height: 1650});
         expect(capturedDetailRaster).toEqual({width: 400, height: 300});
         const expectedDetail = composeScanCleanupHostRasterRoi(hostPlan, {x: 100, y: 200, width: 400, height: 300});
-        expect(observedRegions[0]).toMatchObject({width: 1273, height: 1650});
-        expect(observedRegions[1]).toMatchObject({width: expectedDetail.expectedWidthPx, height: expectedDetail.expectedHeightPx});
+        // Fractional CropBox origin at xPoints = 0.25 -> viewport originX = round(-0.25 * 150/72) = -1,
+        // slice.x = ceil(0.25 * 150/72) = 1 -> base x = 0, detail x = 100.
+        expect(hostPlan.slice?.x).toBe(1);
+        expect(observedRegions[0]).toEqual({x: 0, y: 0, width: 1273, height: 1650});
+        expect(observedRegions[1]).toEqual({
+            x: 100,
+            y: 200,
+            width: expectedDetail.expectedWidthPx,
+            height: expectedDetail.expectedHeightPx,
+        });
     });
 
     it('rejects promptly and releases the heavy-work lease when a derived MediaBox range read fails during getPage()', async () => {
@@ -811,7 +852,8 @@ describe('createDesktopScanCleanupRendererPreview fallback geometry and MediaBox
     it('delivers multi-chunk derived MediaBox ranges using the original request begin offset and final isLast flag', async () => {
         const mediaBytes = new Uint8Array(1024);
         for (let i = 0; i < mediaBytes.length; i += 1) {
-            mediaBytes[i] = i & 0xff;
+            const chunkIndex = i >> 8;
+            mediaBytes[i] = ((chunkIndex + 1) * 37 + (i & 0xff)) & 0xff;
         }
         const observedIpcOffsets: number[] = [];
         const observedDeliveries: Array<{begin: number; length: number; isLast: boolean | undefined; firstByte: number}> = [];
@@ -951,12 +993,224 @@ describe('createDesktopScanCleanupRendererPreview fallback geometry and MediaBox
         expect(result.canceled).not.toBe(true);
         expect(observedIpcOffsets).toEqual([0, 256, 512, 768]);
         expect(observedDeliveries).toEqual([
-            {begin: 256, length: 256, isLast: false, firstByte: 0},
-            {begin: 256, length: 256, isLast: false, firstByte: 0},
-            {begin: 256, length: 256, isLast: true, firstByte: 0},
+            {begin: 256, length: 256, isLast: false, firstByte: mediaBytes[256]!},
+            {begin: 256, length: 256, isLast: false, firstByte: mediaBytes[512]!},
+            {begin: 256, length: 256, isLast: true, firstByte: mediaBytes[768]!},
         ]);
         const delivered = await rangeDone.promise;
         expect(delivered).toEqual(mediaBytes.slice(256, 1024));
+    });
+
+    it('settles MediaBox cancellation promptly when PDF.js loadingTask.promise never rejects on destroy()', async () => {
+        const loadingTaskDestroy = vi.fn(async () => undefined);
+        const rangeStarted = Promise.withResolvers<void>();
+        let rangeSignalAborted = false;
+        let transportAbortSpy: ReturnType<typeof vi.spyOn> | null = null;
+        pdfjsMocks.getDocumentOverride = (params: unknown) => {
+            const {range} = params as {
+                range: {requestDataRange: (begin: number, end: number) => void; abort: () => void};
+            };
+            transportAbortSpy = vi.spyOn(range, 'abort');
+            // Mirror vendored PDF.js: loadingTask.promise stays unsettled even after destroy() is called.
+            return {
+                promise: new Promise((_resolve) => {
+                    range.requestDataRange(256, 512);
+                }),
+                destroy: loadingTaskDestroy,
+            };
+        };
+
+        vi.spyOn(browserScanCleanupJob, 'renderBrowserScanCleanupWorkspacePreview').mockImplementation(async ({pageInput, signal}) => {
+            await pageInput!.renderRaster(pageInput!.pageSize, 150, SCAN_CLEANUP_PREVIEW_MAX_PIXELS, signal);
+            return fakePreviewRendering(1);
+        });
+
+        let leaseReleased = false;
+        const platform = {
+            getSupport: () => FULL_SCAN_CLEANUP_SUPPORT,
+            getPreviewPageFacts: vi.fn(async () => ({
+                status: 'ok' as const,
+                inputGeneration: 1,
+                totalPages: 1,
+                pageSize: {
+                    pageNumber: 1,
+                    xPoints: 0,
+                    yPoints: 0,
+                    widthPoints: 612,
+                    heightPoints: 792,
+                    rotation: 0,
+                    renderBox: 'mediabox' as const,
+                },
+                previewDpi: 150,
+                pageSourceDpi: 150,
+                facingPair: false,
+                selectedBox: 'mediabox' as const,
+                rasterizedByMatching: false,
+                sourceRasterDetected: false,
+                warningEvents: [],
+            })),
+            readPreviewSourcePlane: vi.fn((req: {kind: string; offset?: number}, opts?: {signal?: AbortSignal}) => {
+                if (req.kind === 'exactRaster') {
+                    return Promise.resolve({
+                        kind: 'exactRaster' as const,
+                        status: 'declined' as const,
+                        reason: 'not-exact',
+                        mediaView: {viewId: 'mv-cancel', byteLength: 1024},
+                    });
+                }
+                if (req.kind === 'mediaViewRange' && req.offset === 0) {
+                    return Promise.resolve({
+                        kind: 'mediaViewRange' as const,
+                        status: 'ok' as const,
+                        bytes: new Uint8Array(256),
+                        offset: 0,
+                        totalByteLength: 1024,
+                    });
+                }
+                rangeStarted.resolve();
+                return new Promise((_resolve, reject) => {
+                    opts?.signal?.addEventListener(
+                        'abort',
+                        () => {
+                            rangeSignalAborted = true;
+                            reject(new DOMException('aborted', 'AbortError'));
+                        },
+                        {once: true},
+                    );
+                });
+            }),
+        } as unknown as IScanCleanupPlatformCapability;
+
+        const desktopPreview = createDesktopScanCleanupRendererPreview({
+            platform,
+            mediaViewRangeLimits: {maxRangeReadBytes: 256, maxAggregateReadBytes: 1024, maxUniqueRangeBytes: 1024},
+            runHeavy: async (_signal, work) => {
+                try {
+                    return await work({
+                        isDesktopLeased: true,
+                        cycleId: 'c-cancel',
+                        leaseId: 'l-cancel',
+                        generation: 1,
+                        release: () => Promise.resolve(),
+                    });
+                } finally {
+                    leaseReleased = true;
+                }
+            },
+        });
+
+        const previewPromise = desktopPreview.preview(samplePreviewRequest({requestId: requireRequestId('req-media-cancel')}));
+        await rangeStarted.promise;
+
+        // Switching pages / canceling must settle the preview wait cleanly instead of hanging.
+        await expect(
+            desktopPreview.cancelPreview({
+                ownerId: 'owner-1',
+                sourcePdfPath: '/docs/sample.pdf',
+                documentRevision: 'rev-1',
+            }),
+        ).resolves.toBe(true);
+        await expect(previewPromise).resolves.toEqual({canceled: true});
+        expect(rangeSignalAborted).toBe(true);
+        expect(leaseReleased).toBe(true);
+        expect(transportAbortSpy).toHaveBeenCalled();
+        expect(loadingTaskDestroy).toHaveBeenCalled();
+    });
+
+    it('probes actual 792x612 landscape page geometry from the borrowed PDF.js page when native facts omit pageSize, and throws recoverable error on un-aborted source-stale', async () => {
+        const observedPageSizes: Array<{widthPoints: number; heightPoints: number; rotation: number; userUnit?: number | undefined}> = [];
+        const observedRegions: Array<{width: number; height: number}> = [];
+        vi.spyOn(browserPdfRaster, 'renderBrowserPdfRaster').mockImplementation(async (_page, _viewport, _signal, options) => {
+            observedRegions.push({width: options.region!.width, height: options.region!.height});
+            return {image: new Uint8Array(16)};
+        });
+        vi.spyOn(browserScanCleanupJob, 'renderBrowserScanCleanupWorkspacePreview').mockImplementation(async ({pageInput, signal}) => {
+            observedPageSizes.push({
+                widthPoints: pageInput!.pageSize.widthPoints,
+                heightPoints: pageInput!.pageSize.heightPoints,
+                rotation: pageInput!.pageSize.rotation,
+                userUnit: pageInput!.pageSize.userUnit,
+            });
+            await pageInput!.renderRaster(pageInput!.pageSize, 150, SCAN_CLEANUP_PREVIEW_MAX_PIXELS, signal);
+            return fakePreviewRendering(1);
+        });
+
+        const fakeLandscapePage = {
+            view: [0, 0, 792, 612],
+            rotate: 0,
+            userUnit: 1,
+            getViewport: ({scale, rotation = 0}: {scale: number; rotation?: number}) => ({
+                viewBox: [0, 0, 792, 612],
+                width: 792 * scale,
+                height: 612 * scale,
+                rotation,
+                userUnit: 1,
+                convertToViewportPoint: (x: number, y: number) => [x * scale, (612 - y) * scale] as [number, number],
+            }),
+            cleanup: vi.fn(),
+        } as unknown as IPdfPage;
+        const fakeDoc = {
+            getOptionalContentConfig: async () => undefined,
+        } as unknown as IPdfDocument;
+        const borrowRelease = vi.fn();
+        let returnSourceStale = false;
+
+        const platform = {
+            getSupport: () => FULL_SCAN_CLEANUP_SUPPORT,
+            getPreviewPageFacts: vi.fn(async () =>
+                returnSourceStale
+                    ? {status: 'unavailable' as const, reason: 'source-stale' as const, detail: 'Document revision advanced'}
+                    : {
+                          status: 'ok' as const,
+                          inputGeneration: 1,
+                          totalPages: 1,
+                          previewDpi: 150,
+                          facingPair: false,
+                          selectedBox: 'cropbox' as const,
+                          rasterizedByMatching: false,
+                          sourceRasterDetected: false,
+                          warningEvents: [],
+                      },
+            ),
+            readPreviewSourcePlane: vi.fn(async () => ({
+                kind: 'exactRaster' as const,
+                status: 'declined' as const,
+                reason: 'page-geometry-unavailable',
+            })),
+        } as unknown as IScanCleanupPlatformCapability;
+
+        const desktopPreview = createDesktopScanCleanupRendererPreview({
+            platform,
+            getPdfPageBorrow: () => ({
+                borrowPage: async () => ({
+                    pdfDocument: fakeDoc,
+                    page: fakeLandscapePage,
+                    isCurrent: () => true,
+                    release: borrowRelease,
+                }),
+            }),
+            runHeavy: async (_signal, work) =>
+                work({
+                    isDesktopLeased: true,
+                    cycleId: 'c-landscape',
+                    leaseId: 'l-landscape',
+                    generation: 1,
+                    release: () => Promise.resolve(),
+                }),
+        });
+
+        const result = await desktopPreview.preview(samplePreviewRequest({requestId: requireRequestId('req-landscape')}));
+        expect(result.canceled).not.toBe(true);
+        expect(observedPageSizes).toEqual([{widthPoints: 792, heightPoints: 612, rotation: 0, userUnit: 1}]);
+        expect(observedRegions).toEqual([{width: 1650, height: 1275}]);
+        expect(borrowRelease).toHaveBeenCalledTimes(2);
+
+        // When main returns source-stale while request was NOT aborted, reject with a recoverable error instead of silent AbortError.
+        returnSourceStale = true;
+        await expect(desktopPreview.preview(samplePreviewRequest({requestId: requireRequestId('req-stale')}))).rejects.toMatchObject({
+            code: 'SOURCE_STALE',
+            message: 'Document revision advanced',
+        });
     });
 });
 

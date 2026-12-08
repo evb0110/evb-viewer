@@ -45,6 +45,7 @@ const rendererHeavyWorkReclaimEventSchema = v.strictObject({
     cycleId: rendererHeavyWorkIdSchema('cycleId'),
     leaseId: rendererHeavyWorkIdSchema('leaseId'),
     generation: rendererHeavyWorkGenerationSchema,
+    reason: v.optional(v.picklist(['memory-pressure', 'navigation-fenced'])),
 });
 
 export interface IAcquireRendererHeavyWorkRequest {
@@ -74,6 +75,7 @@ export interface IRendererHeavyWorkReclaimEvent {
     cycleId: string;
     leaseId: string;
     generation: number;
+    reason?: 'memory-pressure' | 'navigation-fenced' | undefined;
 }
 
 const memoryInfo = v.nullable(

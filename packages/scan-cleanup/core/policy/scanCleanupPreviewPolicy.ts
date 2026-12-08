@@ -474,34 +474,33 @@ export function planScanCleanupDetailPreview(input: {
         return {renderScale, fullSourceWidthPx, fullSourceHeightPx, halves};
     };
 
-    // Walk integer DPI down if the processing apron pushes any detail tile over the pixel/edge cap.
+    const halfExceedsDetailCap = ({sourceCrop, sampledRegion}: IScanCleanupDetailHalfPlan) =>
+        sourceCrop.width > SCAN_CLEANUP_PREVIEW_MAX_DIMENSION_PX ||
+        sourceCrop.height > SCAN_CLEANUP_PREVIEW_MAX_DIMENSION_PX ||
+        sourceCrop.width * sourceCrop.height > maxSourcePixels ||
+        sampledRegion.widthPx > SCAN_CLEANUP_PREVIEW_MAX_DIMENSION_PX ||
+        sampledRegion.heightPx > SCAN_CLEANUP_PREVIEW_MAX_DIMENSION_PX ||
+        sampledRegion.widthPx * sampledRegion.heightPx > maxSourcePixels;
+
+    // Walk integer DPI down if the source crop or sampled apron plane pushes any detail tile over the pixel/edge cap.
+    const minHigherDpi = Math.floor(input.baseRenderDpi) + 1;
     let built = buildHalvesAtDpi(renderDpi);
-    while (
-        built.halves.some(
-            ({sourceCrop}) =>
-                sourceCrop.width > SCAN_CLEANUP_PREVIEW_MAX_DIMENSION_PX ||
-                sourceCrop.height > SCAN_CLEANUP_PREVIEW_MAX_DIMENSION_PX ||
-                sourceCrop.width * sourceCrop.height > maxSourcePixels,
-        )
-    ) {
-        const worstRatio = built.halves.reduce((worst, {sourceCrop}) => {
-            const areaRatio = Math.sqrt((sourceCrop.width * sourceCrop.height) / Math.max(1, maxSourcePixels));
-            const edgeRatio = Math.max(sourceCrop.width, sourceCrop.height) / SCAN_CLEANUP_PREVIEW_MAX_DIMENSION_PX;
-            return Math.max(worst, areaRatio, edgeRatio);
+    while (built.halves.some(halfExceedsDetailCap)) {
+        const worstRatio = built.halves.reduce((worst, {sourceCrop, sampledRegion}) => {
+            const sourceAreaRatio = Math.sqrt((sourceCrop.width * sourceCrop.height) / Math.max(1, maxSourcePixels));
+            const sourceEdgeRatio = Math.max(sourceCrop.width, sourceCrop.height) / SCAN_CLEANUP_PREVIEW_MAX_DIMENSION_PX;
+            const sampledAreaRatio = Math.sqrt((sampledRegion.widthPx * sampledRegion.heightPx) / Math.max(1, maxSourcePixels));
+            const sampledEdgeRatio = Math.max(sampledRegion.widthPx, sampledRegion.heightPx) / SCAN_CLEANUP_PREVIEW_MAX_DIMENSION_PX;
+            return Math.max(worst, sourceAreaRatio, sourceEdgeRatio, sampledAreaRatio, sampledEdgeRatio);
         }, 1);
         const nextDpi = Math.min(renderDpi - 1, Math.floor(renderDpi / Math.max(1.01, worstRatio)));
-        if (nextDpi <= input.baseRenderDpi) {
-            // Even at baseRenderDpi + 1, check if the requested tile exceeds limits.
-            for (const {sourceCrop} of built.halves) {
-                if (
-                    sourceCrop.width > SCAN_CLEANUP_PREVIEW_MAX_DIMENSION_PX ||
-                    sourceCrop.height > SCAN_CLEANUP_PREVIEW_MAX_DIMENSION_PX ||
-                    sourceCrop.width * sourceCrop.height > maxSourcePixels
-                ) {
-                    return {kind: 'base-suffices'};
-                }
+        if (nextDpi < minHigherDpi) {
+            if (renderDpi > minHigherDpi) {
+                renderDpi = minHigherDpi;
+                built = buildHalvesAtDpi(renderDpi);
+                continue;
             }
-            break;
+            return {kind: 'base-suffices'};
         }
         renderDpi = nextDpi;
         built = buildHalvesAtDpi(renderDpi);

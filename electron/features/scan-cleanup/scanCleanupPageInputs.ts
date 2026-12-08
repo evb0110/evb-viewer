@@ -142,8 +142,15 @@ interface IActiveSenderPreviewInput {
     readonly controller: AbortController;
     readonly activeOps: Set<Promise<unknown>>;
     derivedView: IActiveDerivedMediaView | null;
+    derivedViewPromise: Promise<IActiveDerivedMediaView> | null;
     retired: boolean;
     retirePromise: Promise<void> | null;
+}
+
+interface IInFlightFactsCall {
+    readonly generation: number;
+    readonly controller: AbortController;
+    readonly settled: Promise<void>;
 }
 
 interface ISenderLifetimeRecord {
@@ -282,6 +289,8 @@ export function createScanCleanupPageInputsService(dependencies: IScanCleanupPag
     };
 
     const activeBySender = new Map<number, IActiveSenderPreviewInput>();
+    const inFlightFactsBySender = new Map<number, IInFlightFactsCall>();
+    const allInFlightFacts = new Set<IInFlightFactsCall>();
     const retiringBySender = new Map<number, Set<Promise<void>>>();
     const allRetiring = new Set<Promise<void>>();
     const senderLifetimes = new Map<number, ISenderLifetimeRecord>();
@@ -322,6 +331,9 @@ export function createScanCleanupPageInputsService(dependencies: IScanCleanupPag
             if (input.activeOps.size > 0) {
                 await Promise.allSettled([...input.activeOps]);
             }
+            if (input.derivedViewPromise !== null) {
+                await input.derivedViewPromise.catch(() => undefined);
+            }
             const derived = input.derivedView;
             input.derivedView = null;
             if (derived !== null) {
@@ -360,6 +372,10 @@ export function createScanCleanupPageInputsService(dependencies: IScanCleanupPag
     };
 
     const retireSender = (senderId: number, reason: string) => {
+        const inFlight = inFlightFactsBySender.get(senderId);
+        if (inFlight !== undefined && !inFlight.controller.signal.aborted) {
+            inFlight.controller.abort(new DOMException(`Scan cleanup preview facts retired: ${reason}`, 'AbortError'));
+        }
         const current = activeBySender.get(senderId);
         if (current !== undefined) {
             void retireInput(current, reason);
@@ -441,10 +457,37 @@ export function createScanCleanupPageInputsService(dependencies: IScanCleanupPag
             let factsTerminationProven = true;
             let factsFinalizerScheduled = false;
 
+            const inputGeneration = ++inputGenerationCounter;
+            const factsAdmissionController = new AbortController();
+            const factsAdmissionSettled = Promise.withResolvers<void>();
+            const inFlightRecord: IInFlightFactsCall = {
+                generation: inputGeneration,
+                controller: factsAdmissionController,
+                settled: factsAdmissionSettled.promise,
+            };
+            // Reserve facts admission synchronously per sender before any await so concurrent
+            // calls on the same sender supersede and serialize cleanly instead of racing.
+            const previousFacts = inFlightFactsBySender.get(context.senderId);
+            if (previousFacts !== undefined && !previousFacts.controller.signal.aborted) {
+                previousFacts.controller.abort(new DOMException('Scan cleanup preview facts superseded by newer request', 'AbortError'));
+            }
+            inFlightFactsBySender.set(context.senderId, inFlightRecord);
+            allInFlightFacts.add(inFlightRecord);
+
             try {
+                if (previousFacts !== undefined) {
+                    await previousFacts.settled.catch(() => undefined);
+                }
                 await joinSenderRetirements(context.senderId);
 
-                if (invokeSignal?.aborted || activeLease.signal.aborted || !activeLease.isCurrent()) {
+                if (
+                    disposed ||
+                    factsAdmissionController.signal.aborted ||
+                    inFlightFactsBySender.get(context.senderId) !== inFlightRecord ||
+                    invokeSignal?.aborted ||
+                    activeLease.signal.aborted ||
+                    !activeLease.isCurrent()
+                ) {
                     return {
                         status: 'unavailable',
                         reason: activeLease.isCurrent() ? 'canceled' : 'lease-expired',
@@ -460,7 +503,6 @@ export function createScanCleanupPageInputsService(dependencies: IScanCleanupPag
                     throw error;
                 }
 
-                const inputGeneration = ++inputGenerationCounter;
                 const inputController = new AbortController();
                 const opAbort = new AbortController();
                 const mainOp = registerMainOperation({
@@ -499,7 +541,13 @@ export function createScanCleanupPageInputsService(dependencies: IScanCleanupPag
                     });
                 };
 
-                const linked = linkAbortSignals([invokeSignal, activeLease.signal, inputController.signal, opAbort.signal]);
+                const linked = linkAbortSignals([
+                    invokeSignal,
+                    activeLease.signal,
+                    factsAdmissionController.signal,
+                    inputController.signal,
+                    opAbort.signal,
+                ]);
                 const signal = linked.signal;
                 const claimId = `scan-cleanup:${String(context.senderId)}:preview-facts:${String(inputGeneration)}`;
                 const normalizedOptions = {
@@ -567,17 +615,18 @@ export function createScanCleanupPageInputsService(dependencies: IScanCleanupPag
                                     },
                                     claimId,
                                 );
-                                const pageOpsBinary = nativeDeps.resolvePageOpsBinary();
-                                scratchDir = await mkdtemp(join(nativeDeps.getTempDir(), 'scan-cleanup-facts-'));
-                                const decryptScope = createPdfJobDecryptScope({
-                                    sourcePath: physicalPath,
-                                    scratchRoot: scratchDir,
-                                    ownerId: `scan-cleanup-preview-facts:${request.requestId}`,
-                                    brokerRun: activeLease.brokerRun,
-                                    ...(pageOpsBinary === null ? {} : {pageOpsBinaryPath: pageOpsBinary}),
-                                    log: logScanCleanupMessage,
-                                });
+                                let decryptScope: ReturnType<typeof createPdfJobDecryptScope> | undefined;
                                 try {
+                                    const pageOpsBinary = nativeDeps.resolvePageOpsBinary();
+                                    scratchDir = await mkdtemp(join(nativeDeps.getTempDir(), 'scan-cleanup-facts-'));
+                                    decryptScope = createPdfJobDecryptScope({
+                                        sourcePath: physicalPath,
+                                        scratchRoot: scratchDir,
+                                        ownerId: `scan-cleanup-preview-facts:${request.requestId}`,
+                                        brokerRun: activeLease.brokerRun,
+                                        ...(pageOpsBinary === null ? {} : {pageOpsBinaryPath: pageOpsBinary}),
+                                        log: logScanCleanupMessage,
+                                    });
                                     const warningEvents: TScanCleanupWarningEvent[] = [];
                                     const totalPages = await dependencies.detection.rasterRetention.pageCount(
                                         document,
@@ -761,6 +810,13 @@ export function createScanCleanupPageInputsService(dependencies: IScanCleanupPag
                                             detail: 'Source changed during facts read',
                                         };
                                     }
+                                    if (
+                                        disposed ||
+                                        factsAdmissionController.signal.aborted ||
+                                        inFlightFactsBySender.get(context.senderId) !== inFlightRecord
+                                    ) {
+                                        return {status: 'unavailable' as const, reason: 'canceled' as const};
+                                    }
                                     if (!activeLease.isCurrent()) {
                                         return {status: 'unavailable' as const, reason: 'lease-expired' as const};
                                     }
@@ -781,6 +837,7 @@ export function createScanCleanupPageInputsService(dependencies: IScanCleanupPag
                                         controller: inputController,
                                         activeOps: new Set(),
                                         derivedView: null,
+                                        derivedViewPromise: null,
                                         retired: false,
                                         retirePromise: null,
                                     };
@@ -828,7 +885,7 @@ export function createScanCleanupPageInputsService(dependencies: IScanCleanupPag
                                     };
                                 } finally {
                                     const releaseDocResources = async () => {
-                                        await decryptScope.dispose().catch(() => undefined);
+                                        await decryptScope?.dispose().catch(() => undefined);
                                         await dependencies.detection.rasterRetention.release(document, claimId).catch(() => undefined);
                                     };
                                     if (pendingProbes.size > 0) {
@@ -867,6 +924,11 @@ export function createScanCleanupPageInputsService(dependencies: IScanCleanupPag
                     }
                 }
             } finally {
+                if (inFlightFactsBySender.get(context.senderId) === inFlightRecord) {
+                    inFlightFactsBySender.delete(context.senderId);
+                }
+                allInFlightFacts.delete(inFlightRecord);
+                factsAdmissionSettled.resolve();
                 if (!factsFinalizerScheduled) {
                     factsSettled.resolve(factsTerminationProven);
                 }
@@ -1055,69 +1117,94 @@ export function createScanCleanupPageInputsService(dependencies: IScanCleanupPag
                                     }
 
                                     // Op 47 declined: if this preview renders off-crop MediaBox pixels,
-                                    // prepare a generation-bound `remove-crop` derived view for PDF.js.
+                                    // prepare a generation-bound `remove-crop` derived view for PDF.js,
+                                    // deduplicated within this input generation.
                                     if (plan.offCropMediaBox) {
-                                        if (activeInput.derivedView === null) {
-                                            const derivedView = await createDerivedView({
-                                                kind: 'remove-crop',
-                                                sourcePath: physicalPath,
-                                                sourceWitness: activeInput.sourceWitness,
-                                                assertRevisionCurrent: async () => {
-                                                    await assertRevisionCurrent(
-                                                        request.sourcePdfPath,
-                                                        request.documentRevision,
-                                                        context.senderId,
-                                                    );
-                                                    await assertOriginalUnchanged();
-                                                },
-                                                pages: [request.pageNumber],
-                                                signal,
-                                                brokerRun: activeLease.brokerRun,
-                                                scratchRoot: nativeDeps.getTempDir(),
-                                                pageOpsBinaryPath: nativeDeps.resolvePageOpsBinary(),
-                                            });
-                                            const postFence = await checkFence();
-                                            if (postFence !== 'ok') {
-                                                await derivedView.dispose().catch(() => undefined);
-                                                return {kind: 'exactRaster' as const, status: 'unavailable' as const, reason: postFence};
-                                            }
-                                            let rangeReader: IBoundedPdfRangeReader;
-                                            try {
-                                                rangeReader = await createBoundedPdfRangeReader({
-                                                    sourcePath: derivedView.path,
-                                                    expectedWitness: derivedView.witness,
-                                                    assertRevisionCurrent: () => derivedView.assertCurrent(),
-                                                    signal,
-                                                    limits: mediaViewRangeLimits,
+                                        let activeDerived = activeInput.derivedView;
+                                        if (activeDerived === null) {
+                                            if (activeInput.derivedViewPromise === null) {
+                                                const creationPromise = (async (): Promise<IActiveDerivedMediaView> => {
+                                                    const derivedView = await createDerivedView({
+                                                        kind: 'remove-crop',
+                                                        sourcePath: physicalPath,
+                                                        sourceWitness: activeInput.sourceWitness,
+                                                        assertRevisionCurrent: async () => {
+                                                            await assertRevisionCurrent(
+                                                                request.sourcePdfPath,
+                                                                request.documentRevision,
+                                                                context.senderId,
+                                                            );
+                                                            await assertOriginalUnchanged();
+                                                        },
+                                                        pages: [request.pageNumber],
+                                                        signal,
+                                                        brokerRun: activeLease.brokerRun,
+                                                        scratchRoot: nativeDeps.getTempDir(),
+                                                        pageOpsBinaryPath: nativeDeps.resolvePageOpsBinary(),
+                                                    });
+                                                    const postFence = await checkFence();
+                                                    if (postFence !== 'ok' || activeInput.retired || disposed) {
+                                                        await derivedView.dispose().catch(() => undefined);
+                                                        throw new DOMException(
+                                                            `Derived media view retired during creation (${postFence})`,
+                                                            'AbortError',
+                                                        );
+                                                    }
+                                                    let rangeReader: IBoundedPdfRangeReader;
+                                                    try {
+                                                        rangeReader = await createBoundedPdfRangeReader({
+                                                            sourcePath: derivedView.path,
+                                                            expectedWitness: derivedView.witness,
+                                                            assertRevisionCurrent: () => derivedView.assertCurrent(),
+                                                            signal,
+                                                            limits: mediaViewRangeLimits,
+                                                        });
+                                                    } catch (error) {
+                                                        await derivedView.dispose().catch(() => undefined);
+                                                        throw error;
+                                                    }
+                                                    const afterReaderFence = await checkFence();
+                                                    if (afterReaderFence !== 'ok' || activeInput.retired || disposed) {
+                                                        await rangeReader.close().catch(() => undefined);
+                                                        await derivedView.dispose().catch(() => undefined);
+                                                        throw new DOMException(
+                                                            `Derived media view retired after reader open (${afterReaderFence})`,
+                                                            'AbortError',
+                                                        );
+                                                    }
+                                                    const created: IActiveDerivedMediaView = {
+                                                        viewId: `mv-${String(activeInput.inputGeneration)}-${randomUUID()}`,
+                                                        view: derivedView,
+                                                        rangeReader,
+                                                        byteLength: rangeReader.size,
+                                                    };
+                                                    activeInput.derivedView = created;
+                                                    return created;
+                                                })();
+                                                activeInput.derivedViewPromise = creationPromise;
+                                                void creationPromise.catch(() => {
+                                                    if (activeInput.derivedViewPromise === creationPromise) {
+                                                        activeInput.derivedViewPromise = null;
+                                                    }
                                                 });
-                                            } catch (error) {
-                                                await derivedView.dispose().catch(() => undefined);
-                                                throw error;
                                             }
-                                            const afterReaderFence = await checkFence();
-                                            if (afterReaderFence !== 'ok') {
-                                                await rangeReader.close().catch(() => undefined);
-                                                await derivedView.dispose().catch(() => undefined);
+                                            activeDerived = await activeInput.derivedViewPromise;
+                                            const postWaitFence = await checkFence();
+                                            if (postWaitFence !== 'ok' || activeInput.derivedView !== activeDerived) {
                                                 return {
                                                     kind: 'exactRaster' as const,
                                                     status: 'unavailable' as const,
-                                                    reason: afterReaderFence,
+                                                    reason: postWaitFence === 'ok' ? 'canceled' : postWaitFence,
                                                 };
                                             }
-                                            activeInput.derivedView = {
-                                                viewId: `mv-${String(activeInput.inputGeneration)}-${randomUUID()}`,
-                                                view: derivedView,
-                                                rangeReader,
-                                                byteLength: rangeReader.size,
-                                            };
                                         }
                                         return {
                                             kind: 'exactRaster' as const,
                                             status: 'declined' as const,
                                             reason: op47.reason,
                                             mediaView: {
-                                                viewId: activeInput.derivedView.viewId,
-                                                byteLength: activeInput.derivedView.byteLength,
+                                                viewId: activeDerived.viewId,
+                                                byteLength: activeDerived.byteLength,
                                             },
                                         };
                                     }
@@ -1288,9 +1375,19 @@ export function createScanCleanupPageInputsService(dependencies: IScanCleanupPag
                 record.stop();
             }
             senderLifetimes.clear();
+            const inFlightFacts = [...allInFlightFacts];
+            for (const call of inFlightFacts) {
+                if (!call.controller.signal.aborted) {
+                    call.controller.abort(new DOMException('Scan cleanup preview service disposed', 'AbortError'));
+                }
+            }
             const activeInputs = [...activeBySender.values()];
             activeBySender.clear();
-            await Promise.allSettled([...activeInputs.map((input) => retireInput(input, 'service-disposed')), ...[...allRetiring]]);
+            await Promise.allSettled([
+                ...activeInputs.map((input) => retireInput(input, 'service-disposed')),
+                ...inFlightFacts.map((call) => call.settled),
+                ...[...allRetiring],
+            ]);
         },
     };
 }
