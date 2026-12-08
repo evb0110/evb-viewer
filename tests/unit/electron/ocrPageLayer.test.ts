@@ -1,7 +1,7 @@
 import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import * as v from 'valibot';
-import {describe, expect, it} from 'vitest';
+import {describe, expect, it, vi} from 'vitest';
 import {
     decodeOcrStructuredPageLayer,
     encodeOcrStructuredPageLayer,
@@ -12,7 +12,7 @@ import {
 import {readHocrPages} from '@ocr-core/hocrReading';
 import {buildOcrPageLayer, normalizeGreekMicroSign, ocrPageLayerText, ocrPageLayerWords} from '@ocr-core/ocrPageLayer';
 import {recognizeOcrPages, type IOcrRecognizedPage} from '@ocr-core/recognizeOcrPages';
-import {tesseractHocr} from '@tests/helpers/tesseractHocr';
+import {tesseractHocr, tesseractHocrLine} from '@tests/helpers/tesseractHocr';
 
 const FIXTURE = readFileSync(join(process.cwd(), 'native/protocol-fixtures/pdf-page-ops-ocr-structured-layer.json'), 'utf8');
 
@@ -348,6 +348,30 @@ describe('the structured page layer contract', () => {
             [2, 200],
         ]);
         expect(accepted.map((page) => ocrPageLayerText(page.layer))).toEqual([highDpiPrimaryText, highDpiPrimaryText]);
+    });
+
+    it('does not checkpoint a recognized layer when raster release cancels the job', async () => {
+        const controller = new AbortController();
+        const acceptPage = vi.fn(async () => {});
+        const hocr = new TextEncoder().encode(tesseractHocrLine(480, 140, ['ready']));
+
+        await expect(
+            recognizeOcrPages({
+                pages: [{pageNumber: 1, languages: ['eng']}],
+                extractionDpi: 300,
+                sourceDpiByPage: new Map(),
+                options: {},
+                lanes: 1,
+                signal: controller.signal,
+                renderPage: async () => ({image: 1, width: 480, height: 140}),
+                releaseRaster: () => controller.abort(),
+                runEngine: async () => ({passes: [{stderr: '', outputs: [hocr]}]}),
+                prepareEarlyPrintModels: async () => {},
+                readModel: async () => new Uint8Array(),
+                acceptPage,
+            }),
+        ).rejects.toMatchObject({name: 'AbortError'});
+        expect(acceptPage).not.toHaveBeenCalled();
     });
 
     it('waits for all early-print model preparations and gives a fatal storage-quota error precedence over an earlier non-fatal failure', async () => {

@@ -11,7 +11,7 @@ import {
     hasLongSSignature,
     planEarlyPrintWordEdits,
 } from '@ocr-core/earlyPrintReading';
-import {hocrPagesToLines, hocrWordText, readHocrLines, readHocrPages, type IHocrLine} from '@ocr-core/hocrReading';
+import {hocrPagesToLines, hocrWordText, readHocrLines, readHocrPages, type IHocrLine, type THocrBox} from '@ocr-core/hocrReading';
 import {ocrPageLayerText, ocrPageLayerWords} from '@ocr-core/ocrPageLayer';
 import {readTraineddataWordList} from '@ocr-core/readTraineddataWordList';
 import {recognizeOcrPages, type IOcrRecognizedPage} from '@ocr-core/recognizeOcrPages';
@@ -380,13 +380,18 @@ describe('early-print gating in recognizeOcrPages', () => {
     const encoder = new TextEncoder();
     const eightWordsTraineddata = new Uint8Array(readFileSync(join(FIXTURES, 'eight-latin-words.traineddata')));
 
-    function buildWordCharHocr(wordsList: readonly string[], withCharBoxes = true) {
+    function buildWordCharHocr(
+        wordsList: readonly string[],
+        withCharBoxes = true,
+        lineBox: THocrBox = [10, 10, 10 + wordsList.length * 50, 30],
+    ) {
+        const [, top, lineRight, bottom] = lineBox;
         const wordSpans = wordsList
             .map((word, wIdx) => {
                 const left = 10 + wIdx * 50;
                 const right = left + 40;
                 if (!withCharBoxes) {
-                    return `<span class='ocrx_word' id='word_1_${wIdx + 1}' title='bbox ${left} 10 ${right} 30; x_wconf 95'>${word}</span>`;
+                    return `<span class='ocrx_word' id='word_1_${wIdx + 1}' title='bbox ${left} ${top} ${right} ${bottom}; x_wconf 95'>${word}</span>`;
                 }
                 const chars = [...word];
                 const step = Math.max(1, Math.floor(40 / Math.max(1, chars.length)));
@@ -394,17 +399,84 @@ describe('early-print gating in recognizeOcrPages', () => {
                     .map((ch, cIdx) => {
                         const cLeft = left + cIdx * step;
                         const cRight = cIdx === chars.length - 1 ? right : cLeft + step;
-                        return `<span class='ocrx_cinfo' title='x_bboxes ${cLeft} 10 ${cRight} 30; x_conf 95'>${ch}</span>`;
+                        return `<span class='ocrx_cinfo' title='x_bboxes ${cLeft} ${top} ${cRight} ${bottom}; x_conf 95'>${ch}</span>`;
                     })
                     .join('');
-                return `<span class='ocrx_word' id='word_1_${wIdx + 1}' title='bbox ${left} 10 ${right} 30; x_wconf 95'>${charSpans}</span>`;
+                return `<span class='ocrx_word' id='word_1_${wIdx + 1}' title='bbox ${left} ${top} ${right} ${bottom}; x_wconf 95'>${charSpans}</span>`;
             })
             .join(' ');
-        const lineRight = 10 + wordsList.length * 50;
         return encoder.encode(
-            `<!DOCTYPE html><html><body><div class='ocr_page' title='bbox 0 0 ${lineRight + 20} 100'><span class='ocr_line' id='line_1_1' title="bbox 10 10 ${lineRight} 30; x_size 20">${wordSpans}</span></div></body></html>`,
+            `<!DOCTYPE html><html><body><div class='ocr_page' title='bbox 0 0 ${lineRight + 20} 100'><span class='ocr_line' id='line_1_1' title="bbox ${lineBox.join(' ')}; x_size 20">${wordSpans}</span></div></body></html>`,
         );
     }
+
+    it('requires more than half a line of overlap to confirm an aligned long s', () => {
+        const decoder = new TextDecoder();
+        const base = readHocrPages(decoder.decode(buildWordCharHocr(['fa'], false, [0, 0, 100, 20])));
+        const overHalf = readHocrLines(decoder.decode(buildWordCharHocr(['ſa'], true, [0, 9, 100, 29])));
+        const exactlyHalf = readHocrLines(decoder.decode(buildWordCharHocr(['ſa'], true, [0, 10, 100, 30])));
+
+        expect(confirmsEarlyPrintLongS(base, overHalf)).toBe(true);
+        expect(confirmsEarlyPrintLongS(base, exactlyHalf)).toBe(false);
+    });
+
+    it.each([
+        {label: 'one long s per six in-word fs', count: 6, confirmed: false},
+        {label: 'one long s per five in-word fs', count: 5, confirmed: true},
+    ])('tests the confirmation threshold at $label', ({count, confirmed}) => {
+        const decoder = new TextDecoder();
+        const baseWords = Array<string>(count).fill('fa');
+        const base = readHocrPages(decoder.decode(buildWordCharHocr(baseWords, false)));
+        const reread = readHocrLines(decoder.decode(buildWordCharHocr(['ſa', ...baseWords.slice(1)])));
+
+        expect(confirmsEarlyPrintLongS(base, reread)).toBe(confirmed);
+    });
+
+    it.each([
+        {label: 'a long s that aligns only if spaces are ignored', baseWords: ['fff', 'fa'], rereadWords: ['ſa', 'ffa']},
+        {label: 'a long s before punctuation', baseWords: ['af-', 'fa'], rereadWords: ['aſ-', 'fa']},
+        {label: 'a long s on a line too different to align', baseWords: ['fa'], rereadWords: ['zzzzzſ']},
+    ])('rejects $label', ({baseWords, rereadWords}) => {
+        const decoder = new TextDecoder();
+        const base = readHocrPages(decoder.decode(buildWordCharHocr(baseWords, false)));
+        const reread = readHocrLines(decoder.decode(buildWordCharHocr(rereadWords)));
+
+        expect(confirmsEarlyPrintLongS(base, reread)).toBe(false);
+    });
+
+    it('keeps the base layer without correction passes when only one sixth of in-word fs have a long-s vote', async () => {
+        // Eighteen words supply 36 in-word fs, enough to trigger the initial ita_old probe.
+        const baseWords = Array<string>(18).fill('fefto');
+        const base = buildWordCharHocr(baseWords, false);
+        const reread = buildWordCharHocr([...Array<string>(6).fill('ſefto'), ...baseWords.slice(6)]);
+        const passesRun: string[] = [];
+        const accepted: string[] = [];
+
+        const result = await recognizeOcrPages({
+            pages: [{pageNumber: 1, languages: ['eng']}],
+            extractionDpi: 300,
+            sourceDpiByPage: new Map(),
+            options: {},
+            lanes: 1,
+            signal: new AbortController().signal,
+            renderPage: async () => ({image: 1, width: 1000, height: 100}),
+            runEngine: async ({passes}) => ({
+                passes: passes.map(({languages: [language]}) => {
+                    passesRun.push(language!);
+                    return {stderr: '', outputs: [language === 'ita_old' ? reread : base]};
+                }),
+            }),
+            prepareEarlyPrintModels: async () => {},
+            readModel: async () => new Uint8Array(),
+            acceptPage: async ({layer}) => {
+                accepted.push(ocrPageLayerText(layer));
+            },
+        });
+
+        expect(result.acceptedPages).toEqual([1]);
+        expect(accepted).toEqual([baseWords.join(' ')]);
+        expect(passesRun).toEqual(['eng', 'ita_old']);
+    });
 
     it('gates in fra without lstm_choice_mode=2 (sharing standard initKey) when ita_old confirms aligned ſ', async () => {
         const baseWords = ['Pafchz', ...Array.from({length: 17}, () => 'fefto')];
