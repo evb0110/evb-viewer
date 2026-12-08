@@ -159,6 +159,7 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           install-dependencies: 'false'
           wasm: 'true'
+          scan-simd-oracle: 'true'
 
       - name: Seal browser WASM transfer
         id: pack

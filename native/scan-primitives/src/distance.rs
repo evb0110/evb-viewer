@@ -517,53 +517,174 @@ fn transform_1d(values: &[i64], scratch: &mut TransformScratch) {
     }
 }
 
+#[cfg(any(
+    test,
+    all(
+        feature = "wasm-simd-oracle",
+        target_arch = "wasm32",
+        target_os = "unknown",
+        target_feature = "simd128"
+    )
+))]
+fn reference_transform_1d(values: &[i64]) -> Vec<i64> {
+    let seeds: Vec<usize> = values
+        .iter()
+        .enumerate()
+        .filter_map(|(index, &value)| (value < INF).then_some(index))
+        .collect();
+    if seeds.is_empty() {
+        return vec![INF; values.len()];
+    }
+    let mut envelope = vec![0usize; seeds.len()];
+    let mut boundaries = vec![f64::NEG_INFINITY; seeds.len() + 1];
+    let mut top = 0usize;
+    envelope[0] = seeds[0];
+    boundaries[1] = f64::INFINITY;
+    for &seed in &seeds[1..] {
+        let mut intersection;
+        loop {
+            let previous = envelope[top];
+            intersection = ((values[seed] + square(seed)) - (values[previous] + square(previous)))
+                as f64
+                / (2.0 * (seed as f64 - previous as f64));
+            if intersection > boundaries[top] || top == 0 {
+                break;
+            }
+            top -= 1;
+        }
+        top += 1;
+        envelope[top] = seed;
+        boundaries[top] = intersection;
+        boundaries[top + 1] = f64::INFINITY;
+    }
+    let mut output = vec![0; values.len()];
+    let mut candidate = 0usize;
+    for (x, target) in output.iter_mut().enumerate() {
+        while boundaries[candidate + 1] < x as f64 {
+            candidate += 1;
+        }
+        let seed = envelope[candidate];
+        let d = x.abs_diff(seed) as i64;
+        *target = d * d + values[seed];
+    }
+    output
+}
+
+/// The previous implementation: a full-page `i64` vertical plane of
+/// squared column distances followed by the row envelope.
+#[cfg(any(
+    test,
+    all(
+        feature = "wasm-simd-oracle",
+        target_arch = "wasm32",
+        target_os = "unknown",
+        target_feature = "simd128"
+    )
+))]
+fn reference_squared_euclidean_distance(image: &BinaryImage) -> Vec<u32> {
+    let width = image.width();
+    let height = image.height();
+    let mut vertical = vec![INF; width * height];
+    for x in 0..width {
+        let mut last = None;
+        for y in 0..height {
+            if image.get(x, y) {
+                last = Some(y);
+                vertical[y * width + x] = 0;
+            } else if let Some(seed) = last {
+                let d = y - seed;
+                vertical[y * width + x] = square(d);
+            }
+        }
+        last = None;
+        for y in (0..height).rev() {
+            if image.get(x, y) {
+                last = Some(y);
+            } else if let Some(seed) = last {
+                let d = seed - y;
+                vertical[y * width + x] = vertical[y * width + x].min(square(d));
+            }
+        }
+    }
+    let mut output = vec![u32::MAX; width * height];
+    for y in 0..height {
+        let row = &vertical[y * width..(y + 1) * width];
+        let transformed = reference_transform_1d(row);
+        for (target, distance) in output[y * width..(y + 1) * width]
+            .iter_mut()
+            .zip(transformed)
+        {
+            *target = distance.min(u32::MAX as i64) as u32;
+        }
+    }
+    output
+}
+
+#[cfg(any(
+    test,
+    all(
+        feature = "wasm-simd-oracle",
+        target_arch = "wasm32",
+        target_os = "unknown",
+        target_feature = "simd128"
+    )
+))]
+pub(crate) fn verify_simd_oracle() -> Result<(), (usize, usize)> {
+    fn check_case(
+        case_id: usize,
+        image: &BinaryImage,
+        band_rows: usize,
+        expected: &[u32],
+    ) -> Result<(), (usize, usize)> {
+        let actual = banded_transform::<u16>(image, band_rows, false);
+        if actual.len() != expected.len() {
+            return Err((case_id, 0));
+        }
+        if let Some(index) = actual
+            .iter()
+            .zip(expected)
+            .position(|(actual_value, expected_value)| actual_value != expected_value)
+        {
+            return Err((case_id, index));
+        }
+        Ok(())
+    }
+
+    // Case 1: 8x3 image with a single black pixel at (0, 0) and one band of 3 rows.
+    // Width 8 forces the u16x8 SIMD loop; pixel index 8 at (0, 1) is the first
+    // affected pixel for a vertical-increment mutant, while unseeded columns stay
+    // saturated and the reverse pass folds against the forward pass.
+    let mut witness = BinaryImage::new(8, 3);
+    witness.set(0, 0, true);
+    let witness_expected = reference_squared_euclidean_distance(&witness);
+    check_case(1, &witness, 3, &witness_expected)?;
+
+    let mut case_id = 1usize;
+    let mut state = 0x4449_5354_5349_4d44_u64;
+    for (width, height) in [(7, 13), (8, 17), (15, 25), (31, 19), (32, 23), (65, 31)] {
+        let mut image = BinaryImage::new(width, height);
+        for y in 0..height {
+            for x in 0..width {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                if (state >> 58) == 0 {
+                    image.set(x, y, true);
+                }
+            }
+        }
+        let expected = reference_squared_euclidean_distance(&image);
+        for band_rows in [1, 4, 7, height] {
+            case_id += 1;
+            check_case(case_id, &image, band_rows, &expected)?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn reference_transform_1d(values: &[i64]) -> Vec<i64> {
-        let seeds: Vec<usize> = values
-            .iter()
-            .enumerate()
-            .filter_map(|(index, &value)| (value < INF).then_some(index))
-            .collect();
-        if seeds.is_empty() {
-            return vec![INF; values.len()];
-        }
-        let mut envelope = vec![0usize; seeds.len()];
-        let mut boundaries = vec![f64::NEG_INFINITY; seeds.len() + 1];
-        let mut top = 0usize;
-        envelope[0] = seeds[0];
-        boundaries[1] = f64::INFINITY;
-        for &seed in &seeds[1..] {
-            let mut intersection;
-            loop {
-                let previous = envelope[top];
-                intersection = ((values[seed] + square(seed))
-                    - (values[previous] + square(previous))) as f64
-                    / (2.0 * (seed as f64 - previous as f64));
-                if intersection > boundaries[top] || top == 0 {
-                    break;
-                }
-                top -= 1;
-            }
-            top += 1;
-            envelope[top] = seed;
-            boundaries[top] = intersection;
-            boundaries[top + 1] = f64::INFINITY;
-        }
-        let mut output = vec![0; values.len()];
-        let mut candidate = 0usize;
-        for (x, target) in output.iter_mut().enumerate() {
-            while boundaries[candidate + 1] < x as f64 {
-                candidate += 1;
-            }
-            let seed = envelope[candidate];
-            let d = x.abs_diff(seed) as i64;
-            *target = d * d + values[seed];
-        }
-        output
-    }
 
     #[test]
     fn reused_transform_scratch_is_bit_identical_to_allocating_reference() {
@@ -612,47 +733,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    /// The previous implementation: a full-page `i64` vertical plane of
-    /// squared column distances followed by the row envelope.
-    fn reference_squared_euclidean_distance(image: &BinaryImage) -> Vec<u32> {
-        let width = image.width();
-        let height = image.height();
-        let mut vertical = vec![INF; width * height];
-        for x in 0..width {
-            let mut last = None;
-            for y in 0..height {
-                if image.get(x, y) {
-                    last = Some(y);
-                    vertical[y * width + x] = 0;
-                } else if let Some(seed) = last {
-                    let d = y - seed;
-                    vertical[y * width + x] = square(d);
-                }
-            }
-            last = None;
-            for y in (0..height).rev() {
-                if image.get(x, y) {
-                    last = Some(y);
-                } else if let Some(seed) = last {
-                    let d = seed - y;
-                    vertical[y * width + x] = vertical[y * width + x].min(square(d));
-                }
-            }
-        }
-        let mut output = vec![u32::MAX; width * height];
-        for y in 0..height {
-            let row = &vertical[y * width..(y + 1) * width];
-            let transformed = reference_transform_1d(row);
-            for (target, distance) in output[y * width..(y + 1) * width]
-                .iter_mut()
-                .zip(transformed)
-            {
-                *target = distance.min(u32::MAX as i64) as u32;
-            }
-        }
-        output
     }
 
     fn random_binary(
@@ -809,27 +889,6 @@ mod tests {
 
     #[test]
     fn banded_u16_vertical_pass_matches_reference_across_simd_widths() {
-        let mut state = 0x4449_5354_5349_4d44_u64;
-        for (width, height) in [(7, 13), (8, 17), (15, 25), (31, 19), (32, 23), (65, 31)] {
-            let mut image = BinaryImage::new(width, height);
-            for y in 0..height {
-                for x in 0..width {
-                    state = state
-                        .wrapping_mul(6_364_136_223_846_793_005)
-                        .wrapping_add(1_442_695_040_888_963_407);
-                    if (state >> 58) == 0 {
-                        image.set(x, y, true);
-                    }
-                }
-            }
-            let expected = reference_squared_euclidean_distance(&image);
-            for band_rows in [1, 4, 7, height] {
-                assert_eq!(
-                    banded_transform::<u16>(&image, band_rows, false),
-                    expected,
-                    "u16 {width}x{height} band_rows={band_rows}"
-                );
-            }
-        }
+        assert_eq!(verify_simd_oracle(), Ok(()));
     }
 }

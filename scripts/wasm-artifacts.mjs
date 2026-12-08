@@ -1,5 +1,5 @@
 /** The browser target every browser WASM tool is built for. */
-const WASM_TARGET = 'wasm32-unknown-unknown';
+export const WASM_TARGET = 'wasm32-unknown-unknown';
 /** The target of WASM engines that run on threads over a shared memory (browser and desktop Rayon host B). */
 const WASM_THREADS_TARGET = 'wasm32-wasip1-threads';
 
@@ -158,7 +158,7 @@ export const REQUIRED_WEB_WASM_ASSETS = [
 // would reuse a crate compiled under one artifact's flags for another artifact
 // of the same target; every artifact of a target takes that target's flags.
 // getrandom, which only pdf-page-ops depends on, reads its backend from a cfg.
-const WASM_TARGET_RUSTFLAGS = ['--cfg', 'getrandom_backend="custom"', '-C', 'target-feature=+simd128'];
+export const WASM_TARGET_RUSTFLAGS = ['--cfg', 'getrandom_backend="custom"', '-C', 'target-feature=+simd128'];
 
 /** @type {Omit<IWasmArtifact, 'abi' | 'requiredExports'>[]} */
 const artifactBuilds = [

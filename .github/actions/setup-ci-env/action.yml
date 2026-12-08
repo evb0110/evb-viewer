@@ -33,6 +33,9 @@ inputs:
   wasm:
     description: Restore or build the browser WASM files in public/wasm.
     default: 'false'
+  scan-simd-oracle:
+    description: Restore or build the test-only scan-primitives wasm32+simd128 oracle sidecar.
+    default: 'false'
 
 runs:
   using: composite
@@ -228,7 +231,8 @@ runs:
           public/wasm
           resources/wasm
           .tmp/wasm-build-ids.json
-        key: wasm-v6-${{ runner.os }}-${{ steps.wasm-sources.outputs.build-ids }}-${{ hashFiles('scripts/build-wasm-tool.mjs', 'scripts/wasm-artifacts.mjs', 'scripts/lib/build-environment.mjs', 'scripts/lib/lower-wasm-bulk-memory.mjs', 'scripts/build-libjpeg-wasm32.sh', 'scripts/build-openjpeg-wasm32.sh') }}
+          ${{ inputs.scan-simd-oracle == 'true' && '.tmp/wasm-tests' || '' }}
+        key: wasm-v6-${{ runner.os }}-${{ steps.wasm-sources.outputs.build-ids }}-${{ hashFiles('scripts/build-wasm-tool.mjs', 'scripts/wasm-artifacts.mjs', 'scripts/lib/build-environment.mjs', 'scripts/lib/lower-wasm-bulk-memory.mjs', 'scripts/build-libjpeg-wasm32.sh', 'scripts/build-openjpeg-wasm32.sh') }}${{ inputs.scan-simd-oracle == 'true' && format('-simd-oracle-{0}', hashFiles('scripts/build-scan-primitives-simd-oracle.mjs')) || '' }}
         # ensure-wasm-artifacts.mjs checks each artifact's buildId and sha256
         # individually, so a prefix restore keeps unchanged binaries and
         # rebuilds only the modified crate(s).
@@ -265,6 +269,14 @@ runs:
           done
         fi
         node scripts/ensure-wasm-artifacts.mjs
+        if [ '${{ inputs.scan-simd-oracle }}' = 'true' ]; then
+          if ! node scripts/build-scan-primitives-simd-oracle.mjs --check; then
+            if [ '${{ steps.wasm-cache.outputs.cache-hit }}' = 'true' ]; then
+              rustup target add wasm32-unknown-unknown
+            fi
+            node scripts/build-scan-primitives-simd-oracle.mjs
+          fi
+        fi
         if [ '${{ steps.wasm-cache.outputs.cache-hit }}' != 'true' ]; then
           for profile in \
             wasm32-unknown-unknown/release \

@@ -56,7 +56,7 @@
     "test:electron-bundle-static-integrity": "pnpm run build:electron && pnpm run test:electron-bundle-static-integrity:no-build && node scripts/prune-build-artifacts.mjs && pnpm run check:build-artifacts:hygiene",
     "test:electron-bundle-static-integrity:no-build": "vitest run --project electron-bundle-static-integrity",
     "test:unit": "node scripts/ensure-wasm-artifacts.mjs && vitest run --project unit-core --project unit-app --project unit-electron --project unit-scripts --project unit-policy",
-    "test:integration:wasm": "node scripts/ensure-wasm-artifacts.mjs && vitest run --project integration-wasm",
+    "test:integration:wasm": "node scripts/ensure-wasm-artifacts.mjs && node scripts/build-scan-primitives-simd-oracle.mjs && vitest run --project integration-wasm",
     "test:integration:browser": "node scripts/ensure-wasm-artifacts.mjs --browser-only && node scripts/run-browser-integration.mjs",
     "lint:rust": "cargo fmt --manifest-path native/Cargo.toml --all --check && cargo clippy --manifest-path native/Cargo.toml --workspace --all-targets -- -D warnings",
     "test:rust": "cargo test --manifest-path native/Cargo.toml --workspace --locked",
