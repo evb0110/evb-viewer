@@ -21,7 +21,7 @@ export const DESKTOP_ENGINE_HOST_SERVICE_NAMES = Object.freeze({
 export type TDesktopEngineFamily = keyof typeof DESKTOP_ENGINE_HOST_SERVICE_NAMES;
 export type TDesktopEngineServiceName = (typeof DESKTOP_ENGINE_HOST_SERVICE_NAMES)[TDesktopEngineFamily];
 
-export const DESKTOP_ENGINE_FAMILIES: readonly TDesktopEngineFamily[] = Object.freeze(
+const DESKTOP_ENGINE_FAMILIES: readonly TDesktopEngineFamily[] = Object.freeze(
     Object.keys(DESKTOP_ENGINE_HOST_SERVICE_NAMES) as TDesktopEngineFamily[],
 );
 
@@ -38,7 +38,7 @@ export function isDesktopEngineFamily(value: unknown): value is TDesktopEngineFa
 /**
  * Closed mapping from each lane kind to its owning utility-process family.
  */
-export const DESKTOP_ENGINE_LANE_FAMILY = Object.freeze({
+const DESKTOP_ENGINE_LANE_FAMILY = Object.freeze({
     'scan-cleanup-serial': 'scan-cleanup',
     'scan-cleanup-threaded': 'scan-cleanup',
     djvu: 'djvu',
@@ -59,7 +59,7 @@ export function isDesktopEngineLaneKindForFamily(family: TDesktopEngineFamily, k
     return DESKTOP_ENGINE_LANE_FAMILY[kind] === family;
 }
 
-export const DESKTOP_ENGINE_MAX_ID = Number.MAX_SAFE_INTEGER;
+const DESKTOP_ENGINE_MAX_ID = Number.MAX_SAFE_INTEGER;
 const DESKTOP_ENGINE_MAX_PATH_LENGTH = 4_096;
 const DESKTOP_ENGINE_MAX_IDENTITY_LENGTH = 512;
 const DESKTOP_ENGINE_MAX_REASON_LENGTH = 4_096;

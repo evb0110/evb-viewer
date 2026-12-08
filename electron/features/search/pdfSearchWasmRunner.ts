@@ -18,7 +18,6 @@ import {
 import type {WasmJobCollector} from '@wasm-runtime/wasmJobTelemetry';
 
 export {PdfSearchNativeError} from '@electron/features/search/pdfSearchNativeError';
-export {resolvePdfSearchWasmPath} from '@electron/features/search/pdfSearchWasmArtifact';
 
 const MIB = 1024 * 1024;
 const FOUR_GIB = 4 * 1024 * MIB;

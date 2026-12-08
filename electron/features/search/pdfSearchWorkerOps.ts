@@ -21,10 +21,10 @@ const DEFAULT_DESKTOP_SEARCH_WORKER_INDEX_CACHE_IDLE_TTL_MS = 30_000;
 const MAX_PENDING_STAGED_CACHE_ENTRIES = 2;
 
 /** Maximum search JSON output returned inline over utility IPC before spilling to main's response file. */
-export const SEARCH_INLINE_RESPONSE_MAX_BYTES = 16 * 1024;
+const SEARCH_INLINE_RESPONSE_MAX_BYTES = 16 * 1024;
 
 /** Maximum search JSON output allowed in a spilled response file. */
-export const SEARCH_MAX_STAGED_RESPONSE_BYTES = 64 * 1024 * 1024;
+const SEARCH_MAX_STAGED_RESPONSE_BYTES = 64 * 1024 * 1024;
 
 export interface IWorkerIndexFileStamp {
     readonly size: number;

@@ -16,16 +16,26 @@ import {runDesktopQpdfWasm, shutdownQpdfWasmWorkers} from '@electron/native-tool
 import {createCliPdfjsRenderers} from '@scripts/scanCleanupCliAdapters';
 import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
 import {installPageOpsQpdfTestLane} from '@tests/helpers/pageOpsQpdfTestLane';
+import {installPdfImageCombineTestLane} from '@tests/helpers/pdfImageCombineTestLane';
+import {installPdfTextTestLane} from '@tests/helpers/pdfTextTestLane';
 
 const execFileAsync = promisify(execFile);
 let uninstallPageOpsQpdfLane: (() => void) | null = null;
+let uninstallPdfImageCombineLane: (() => void) | null = null;
+let uninstallPdfTextLane: (() => void) | null = null;
 
 beforeAll(() => {
     uninstallPageOpsQpdfLane = installPageOpsQpdfTestLane();
+    uninstallPdfImageCombineLane = installPdfImageCombineTestLane();
+    uninstallPdfTextLane = installPdfTextTestLane();
 });
 
 afterAll(async () => {
     await Promise.all([shutdownPdfPageOpsWorkers(), shutdownQpdfWasmWorkers()]);
+    uninstallPdfTextLane?.();
+    uninstallPdfTextLane = null;
+    uninstallPdfImageCombineLane?.();
+    uninstallPdfImageCombineLane = null;
     uninstallPageOpsQpdfLane?.();
     uninstallPageOpsQpdfLane = null;
 });
