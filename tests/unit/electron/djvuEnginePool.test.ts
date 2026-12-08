@@ -1,20 +1,35 @@
 import {createHash} from 'node:crypto';
 import {EventEmitter, once} from 'node:events';
-import {mkdtemp, rm} from 'node:fs/promises';
+import {mkdtemp, readFile, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {readDesktopWasmPins} from '../../../scripts/desktopWasmManifest.mjs';
 import esbuild from 'esbuild';
 import {afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi} from 'vitest';
 import type {IWasmLinearMemorySample} from '@contracts/wasmLinearMemory';
+import type {
+    IDesktopEngineLane,
+    IDesktopEngineLaneReadyInfo,
+    IDesktopEngineUtilityProcess,
+    IOpenDesktopEngineLaneOptions,
+} from '@electron/utils/desktopEngineHostClient';
+import {
+    isBoundedDesktopEnginePlainData,
+    type IDesktopEngineLaneStartDescriptor,
+    type TDesktopEngineHostRequest,
+} from '@electron/utils/desktopEngineHostProtocol';
 
-interface IFakeWorkerControl {
-    worker: FakeWorker;
+interface IFakeLaneControl {
+    lane: FakeDjvuLane;
+    start: IDesktopEngineLaneStartDescriptor;
     posted: unknown[];
+    canceled: unknown[];
     exited: boolean;
     terminateCalled: boolean;
     terminateDeferred: PromiseWithResolvers<number>;
-    startup: {engineDir: string; wasmModule?: WebAssembly.Module};
+    readyDeferred: PromiseWithResolvers<IDesktopEngineLaneReadyInfo>;
+    markReady: (details?: Record<string, unknown>) => void;
+    failReady: (error: Error) => void;
     emitExit: (code?: number) => void;
     emitError: (error: Error) => void;
     replyOk: (id: number, result: unknown, heapBytes?: number, memory?: IWasmLinearMemorySample) => void;
@@ -23,12 +38,12 @@ interface IFakeWorkerControl {
 const EMPTY_WASM = Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]);
 const EMPTY_WASM_SHA256 = createHash('sha256').update(EMPTY_WASM).digest('hex');
 
-const workerControls = vi.hoisted(() => ({
-    spawned: [] as IFakeWorkerControl[],
+const laneControls = vi.hoisted(() => ({
+    spawned: [] as IFakeLaneControl[],
+    autoReady: true,
     autoExitOnTerminate: true,
     readOverride: null as (() => Promise<Buffer>) | null,
-    cloneFailure: false,
-    attempts: [] as Array<{engineDir: string; wasmModule?: WebAssembly.Module}>,
+    nextLaneId: 1,
     hostProfile: {
         logicalCpus: 2,
         totalRamBytes: 4 * 1024 * 1024 * 1024,
@@ -39,52 +54,83 @@ const workerControls = vi.hoisted(() => ({
     },
 }));
 
-class FakeWorker extends EventEmitter {
-    public readonly control: IFakeWorkerControl;
+class FakeDjvuLane extends EventEmitter implements IDesktopEngineLane {
+    public readonly id = laneControls.nextLaneId++;
+    public readonly family = 'djvu' as const;
+    public readonly kind = 'djvu' as const;
+    public failure: Error | undefined;
+    public exited = false;
+    public readonly control: IFakeLaneControl;
+    private readonly exitDeferred = Promise.withResolvers<number>();
+    private readonly readyDeferred = Promise.withResolvers<IDesktopEngineLaneReadyInfo>();
 
-    public constructor(_path: string, options: {workerData: {engineDir: string; wasmModule?: WebAssembly.Module}}) {
+    public constructor(start: IDesktopEngineLaneStartDescriptor, options?: IOpenDesktopEngineLaneOptions) {
         super();
-        workerControls.attempts.push(options.workerData);
-        if (workerControls.cloneFailure && options.workerData.wasmModule) {
-            workerControls.cloneFailure = false;
-            throw new DOMException('clone', 'DataCloneError');
-        }
+        void this.readyDeferred.promise.catch(() => undefined);
         const terminateDeferred = Promise.withResolvers<number>();
-        // Prevent Node/Vitest unhandled rejection noise when tests reject before the abort grace escalates.
         void terminateDeferred.promise.catch(() => undefined);
-        const control: IFakeWorkerControl = {
-            worker: this,
-            startup: options.workerData,
+        const control: IFakeLaneControl = {
+            lane: this,
+            start,
             posted: [],
+            canceled: [],
             exited: false,
             terminateCalled: false,
             terminateDeferred,
+            readyDeferred: this.readyDeferred,
+            markReady: (details?: Record<string, unknown>) => {
+                this.readyDeferred.resolve(details ? {details} : {});
+            },
+            failReady: (error: Error) => {
+                this.failure ??= error;
+                this.readyDeferred.reject(error);
+            },
             emitExit: (code = 0) => {
-                if (control.exited) {
+                if (this.exited) {
                     return;
                 }
+                this.exited = true;
                 control.exited = true;
+                this.exitDeferred.resolve(code);
                 this.emit('exit', code);
             },
             emitError: (error: Error) => {
+                this.failure ??= error;
                 this.emit('error', error);
             },
             replyOk: (id: number, result: unknown, heapBytes = 1024, memory?: IWasmLinearMemorySample) => {
-                this.emit('message', {id, ok: true, heapBytes, result, memory});
+                this.emit('message', {id, ok: true, heapBytes, result, memory}, {requestId: id});
             },
         };
         this.control = control;
-        workerControls.spawned.push(control);
+        laneControls.spawned.push(control);
+        if (options?.signal?.aborted) {
+            this.readyDeferred.reject(options.signal.reason ?? new DOMException('Aborted', 'AbortError'));
+        } else if (laneControls.autoReady) {
+            this.readyDeferred.resolve({});
+        }
+    }
+
+    public get ready(): Promise<IDesktopEngineLaneReadyInfo> {
+        return this.readyDeferred.promise;
+    }
+
+    public get exitProof(): Promise<number> {
+        return this.exitDeferred.promise;
     }
 
     public postMessage(message: unknown) {
         this.control.posted.push(message);
     }
 
-    public terminate() {
+    public cancel(options?: {requestId?: number | undefined; reason?: string | undefined; message?: unknown}) {
+        this.control.canceled.push(options ?? {});
+    }
+
+    public terminate(): Promise<number> {
         this.control.terminateCalled = true;
         return this.control.terminateDeferred.promise.then((code) => {
-            if (workerControls.autoExitOnTerminate) {
+            if (laneControls.autoExitOnTerminate) {
                 this.control.emitExit(code);
             }
             return code;
@@ -97,33 +143,25 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     return {
         ...actual,
         readFile: (...args: Parameters<typeof actual.readFile>) =>
-            workerControls.readOverride && String(args[0]).endsWith('evb-djvulibre.wasm')
-                ? workerControls.readOverride()
+            laneControls.readOverride && String(args[0]).endsWith('evb-djvulibre.wasm')
+                ? laneControls.readOverride()
                 : actual.readFile(...args),
     };
 });
 
-vi.mock('node:worker_threads', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('node:worker_threads')>();
-    return {
-        ...actual,
-        Worker: FakeWorker,
-    };
-});
-
 vi.mock('@electron/resources/hostResourceProfile', () => ({
-    getHostResourceProfileSnapshot: () => ({...workerControls.hostProfile}),
+    getHostResourceProfileSnapshot: () => ({...laneControls.hostProfile}),
 }));
 
-describe('djvuEnginePool termination settlement and broker admission (P0-2 / G-0b)', () => {
+describe('djvuEnginePool hosted utility lanes, admission, and termination proof', () => {
     beforeEach(() => {
         vi.resetModules();
-        workerControls.spawned.length = 0;
-        workerControls.attempts.length = 0;
-        workerControls.readOverride = null;
-        workerControls.cloneFailure = false;
-        workerControls.autoExitOnTerminate = true;
-        workerControls.hostProfile = {
+        laneControls.spawned.length = 0;
+        laneControls.autoReady = true;
+        laneControls.autoExitOnTerminate = true;
+        laneControls.readOverride = null;
+        laneControls.nextLaneId = 1;
+        laneControls.hostProfile = {
             logicalCpus: 2,
             totalRamBytes: 4 * 1024 * 1024 * 1024,
             safeMode: false,
@@ -134,9 +172,10 @@ describe('djvuEnginePool termination settlement and broker admission (P0-2 / G-0
     });
 
     afterEach(async () => {
-        const {shutdownDjvuEnginePool} = await import('@electron/features/djvu/main/djvuEnginePool');
+        const {setDjvuEngineLaneFactoryForTests, shutdownDjvuEnginePool} = await import('@electron/features/djvu/main/djvuEnginePool');
         shutdownDjvuEnginePool();
-        for (const control of workerControls.spawned) {
+        setDjvuEngineLaneFactoryForTests(null);
+        for (const control of laneControls.spawned) {
             control.terminateDeferred.resolve(0);
             if (!control.exited) {
                 control.emitExit(0);
@@ -144,50 +183,172 @@ describe('djvuEnginePool termination settlement and broker admission (P0-2 / G-0
         }
         await Promise.resolve();
         await Promise.resolve();
-        workerControls.spawned.length = 0;
-        workerControls.readOverride = null;
+        laneControls.spawned.length = 0;
+        laneControls.readOverride = null;
         vi.restoreAllMocks();
         vi.unstubAllGlobals();
     });
 
-    it('shares cold startup, rechecks cancellation and falls back after a clone failure', async () => {
-        vi.stubGlobal('__EVB_DESKTOP_WASM_SHA256__', {djvu: EMPTY_WASM_SHA256});
+    it('awaits hosted startup within admission bounds, rechecks cancellation, and sends no WASM module over the wire', async () => {
         const jobBrokerModule = await import('@electron/resources/jobBroker');
         vi.spyOn(jobBrokerModule, 'getConfiguredMainJobBroker').mockReturnValue(null);
-        workerControls.hostProfile = {...workerControls.hostProfile, tier: 'medium', logicalCpus: 4, totalRamBytes: 16 * 1024 ** 3};
-        const read = Promise.withResolvers<Buffer>();
-        const readSpy = vi.fn(() => read.promise);
-        workerControls.readOverride = readSpy;
+        laneControls.hostProfile = {...laneControls.hostProfile, tier: 'medium', logicalCpus: 4, totalRamBytes: 16 * 1024 ** 3};
+        laneControls.autoReady = false;
         const compileSpy = vi.spyOn(WebAssembly, 'compile');
-        const {runDjvuEngine} = await import('@electron/features/djvu/main/djvuEnginePool');
+
+        const {runDjvuEngine, setDjvuEngineLaneFactoryForTests} = await import('@electron/features/djvu/main/djvuEnginePool');
+        setDjvuEngineLaneFactoryForTests((start, options) => new FakeDjvuLane(start, options));
+
         const a = runDjvuEngine({type: 'hasText', djvuPath: '/tmp/a.djvu'});
         const b = runDjvuEngine({type: 'hasText', djvuPath: '/tmp/b.djvu'});
         const controller = new AbortController();
         const canceled = runDjvuEngine({type: 'hasText', djvuPath: '/tmp/c.djvu'}, {signal: controller.signal});
-        await vi.waitFor(() => expect(readSpy).toHaveBeenCalledTimes(1));
+
+        await vi.waitFor(() => expect(laneControls.spawned).toHaveLength(2));
+        // Main never compiles WASM and never passes a WebAssembly.Module over the utility seam.
+        expect(compileSpy).not.toHaveBeenCalled();
+        for (const lane of laneControls.spawned) {
+            expect(isBoundedDesktopEnginePlainData(lane.start)).toBe(true);
+            expect(lane.start.kind).toBe('djvu');
+            expect(lane.start.wasm?.role).toBe('djvu');
+            expect(lane.start.wasm?.filePath).toMatch(/evb-djvulibre\.wasm$/u);
+            expect(lane.start.workerData).not.toHaveProperty('wasmModule');
+        }
+
+        // Third request queued behind the 2-lane cap cancels cleanly without spawning a lane.
         controller.abort();
         await expect(canceled).rejects.toMatchObject({name: 'AbortError'});
-        expect(workerControls.spawned).toHaveLength(0);
-        read.resolve(EMPTY_WASM);
-        await vi.waitFor(() => expect(workerControls.spawned).toHaveLength(2));
-        expect(compileSpy).toHaveBeenCalledTimes(1);
-        expect(workerControls.spawned[0]!.startup.wasmModule).toBeInstanceOf(WebAssembly.Module);
-        expect(workerControls.spawned[1]!.startup.wasmModule).toBe(workerControls.spawned[0]!.startup.wasmModule);
-        for (const worker of workerControls.spawned) {
-            worker.replyOk((worker.posted[0] as {id: number}).id, true);
+        expect(laneControls.spawned).toHaveLength(2);
+
+        for (const lane of laneControls.spawned) {
+            lane.markReady();
+        }
+        await vi.waitFor(() => expect(laneControls.spawned.every((lane) => lane.posted.length === 1)).toBe(true));
+        for (const lane of laneControls.spawned) {
+            lane.replyOk((lane.posted[0] as {id: number}).id, true);
         }
         await expect(Promise.all([a, b])).resolves.toEqual([true, true]);
-        for (const worker of workerControls.spawned) {
-            worker.emitExit();
+    });
+
+    it('delivers the same internally verified module to two lanes while main-to-host wire carries only path, witness, and controls', async () => {
+        vi.stubGlobal('__EVB_DESKTOP_WASM_SHA256__', {djvu: EMPTY_WASM_SHA256});
+        const jobBrokerModule = await import('@electron/resources/jobBroker');
+        vi.spyOn(jobBrokerModule, 'getConfiguredMainJobBroker').mockReturnValue(null);
+        laneControls.hostProfile = {...laneControls.hostProfile, tier: 'medium', logicalCpus: 4, totalRamBytes: 16 * 1024 ** 3};
+
+        const fakeModule = new WebAssembly.Module(EMPTY_WASM);
+        const compileSpy = vi.spyOn(WebAssembly, 'compile').mockResolvedValue(fakeModule);
+        laneControls.readOverride = () => Promise.resolve(EMPTY_WASM);
+
+        const constructedWorkers: Array<{
+            workerPath: string;
+            workerData: Record<string, unknown>;
+            posted: unknown[];
+            emitter: EventEmitter;
+        }> = [];
+        const wireRequests: TDesktopEngineHostRequest[] = [];
+
+        const {createDesktopEngineHostController} = await import('@electron/utils/desktopEngineHostClient');
+        const {loadVerifiedWasmModule} = await import('@node-runtime/verifiedWasmLoader');
+        const {runDjvuEngine, setDjvuEngineLaneFactoryForTests} = await import('@electron/features/djvu/main/djvuEnginePool');
+
+        // Simulated utility host executing the real verified loader cache and inner Worker construction.
+        class InProcessDjvuUtilityChild extends EventEmitter implements IDesktopEngineUtilityProcess {
+            public readonly pid = 42_001;
+            public killed = false;
+            private readonly laneWorkers = new Map<number, EventEmitter>();
+
+            public postMessage(request: unknown) {
+                const typed = request as TDesktopEngineHostRequest;
+                wireRequests.push(typed);
+                if (typed.type === 'start') {
+                    void loadVerifiedWasmModule({
+                        role: typed.start.wasm!.role,
+                        filePath: typed.start.wasm!.filePath,
+                        expectedSha256: typed.start.wasm!.expectedSha256,
+                        expectedFileIdentity: typed.start.wasm!.expectedFileIdentity,
+                        cache: typed.start.wasm!.cache ?? true,
+                    }).then(({module, sha256}) => {
+                        const workerEmitter = new EventEmitter();
+                        const workerRecord = {
+                            workerPath: 'djvu-engine-worker.js',
+                            workerData: {...(typed.start.workerData ?? {}), wasmModule: module},
+                            posted: [] as unknown[],
+                            emitter: workerEmitter,
+                        };
+                        constructedWorkers.push(workerRecord);
+                        this.laneWorkers.set(typed.lane, workerEmitter);
+                        workerEmitter.on('message', (payload: unknown) => {
+                            this.emit('message', {type: 'reply', lane: typed.lane, message: payload});
+                        });
+                        this.emit('message', {type: 'ready', lane: typed.lane, details: {sha256}});
+                    });
+                } else if (typed.type === 'run') {
+                    const workerRecord = constructedWorkers.find((w) => w.emitter === this.laneWorkers.get(typed.lane));
+                    workerRecord?.posted.push(typed.message);
+                } else if (typed.type === 'end') {
+                    this.laneWorkers.delete(typed.lane);
+                    this.emit('message', {type: 'exited', lane: typed.lane, code: 0});
+                } else if (typed.type === 'shutdown') {
+                    this.emit('exit', 0);
+                }
+            }
+
+            public kill() {
+                this.killed = true;
+                this.emit('exit', 15);
+                return true;
+            }
         }
-        workerControls.cloneFailure = true;
-        const fallback = runDjvuEngine({type: 'hasText', djvuPath: '/tmp/fallback.djvu'});
-        await vi.waitFor(() => expect(workerControls.spawned).toHaveLength(3));
-        expect(workerControls.attempts.at(-2)?.wasmModule).toBeInstanceOf(WebAssembly.Module);
-        expect(workerControls.attempts.at(-1)).toEqual({engineDir: workerControls.attempts.at(-2)?.engineDir});
-        const worker = workerControls.spawned[2]!;
-        worker.replyOk((worker.posted[0] as {id: number}).id, true);
-        await expect(fallback).resolves.toBe(true);
+
+        let child: InProcessDjvuUtilityChild | null = null;
+        const controller = createDesktopEngineHostController({
+            family: 'djvu',
+            hostPath: '/app/dist-electron/desktop-engine-host.js',
+            fork() {
+                child = new InProcessDjvuUtilityChild();
+                queueMicrotask(() => child?.emit('spawn'));
+                return child;
+            },
+        });
+        setDjvuEngineLaneFactoryForTests((start, options) => controller.openLane(start, options));
+
+        try {
+            const reqA = runDjvuEngine({type: 'hasText', djvuPath: '/tmp/doc-a.djvu'});
+            const reqB = runDjvuEngine({type: 'hasText', djvuPath: '/tmp/doc-b.djvu'});
+            await vi.waitFor(() =>
+                expect(constructedWorkers.every((w) => w.posted.length === 1) && constructedWorkers.length === 2).toBe(true),
+            );
+
+            // Every frame on the main-to-host wire is strictly bounded plain data (path + witness + controls only).
+            const startFrames = wireRequests.filter(
+                (req): req is Extract<TDesktopEngineHostRequest, {type: 'start'}> => req.type === 'start',
+            );
+            expect(startFrames).toHaveLength(2);
+            for (const frame of startFrames) {
+                expect(isBoundedDesktopEnginePlainData(frame)).toBe(true);
+                expect(frame.start.wasm).toMatchObject({
+                    role: 'djvu',
+                    filePath: expect.stringMatching(/evb-djvulibre\.wasm$/u),
+                    expectedFileIdentity: expect.any(String),
+                    cache: true,
+                });
+                expect(frame.start.workerData).not.toHaveProperty('wasmModule');
+            }
+
+            // Inside the utility host, the module compiled once and both threads received the exact same verified Module.
+            expect(compileSpy).toHaveBeenCalledTimes(1);
+            expect(constructedWorkers[0]!.workerData.wasmModule).toBe(fakeModule);
+            expect(constructedWorkers[1]!.workerData.wasmModule).toBe(constructedWorkers[0]!.workerData.wasmModule);
+
+            for (const w of constructedWorkers) {
+                const req = w.posted[0] as {id: number};
+                w.emitter.emit('message', {id: req.id, ok: true, heapBytes: 1024, result: true});
+            }
+            await expect(Promise.all([reqA, reqB])).resolves.toEqual([true, true]);
+        } finally {
+            await controller.shutdown();
+        }
     });
 
     it('scales DjVu engine pool size safely across host resource tiers while keeping low/2-core/8-GiB at 1', async () => {
@@ -204,11 +365,13 @@ describe('djvuEnginePool termination settlement and broker admission (P0-2 / G-0
     });
 
     it('retires a worker whose retained sample exceeds 256 MiB despite a small legacy heapBytes, awaits its exit event, and spawns a fresh worker next', async () => {
-        workerControls.autoExitOnTerminate = false;
+        laneControls.autoExitOnTerminate = false;
         const jobBrokerModule = await import('@electron/resources/jobBroker');
         vi.spyOn(jobBrokerModule, 'getConfiguredMainJobBroker').mockReturnValue(null);
 
-        const {runDjvuEngine} = await import('@electron/features/djvu/main/djvuEnginePool');
+        const {runDjvuEngine, setDjvuEngineLaneFactoryForTests} = await import('@electron/features/djvu/main/djvuEnginePool');
+        setDjvuEngineLaneFactoryForTests((start, options) => new FakeDjvuLane(start, options));
+
         const firstRequest = runDjvuEngine({
             type: 'renderPageToFile',
             djvuPath: '/tmp/huge.djvu',
@@ -216,9 +379,10 @@ describe('djvuEnginePool termination settlement and broker admission (P0-2 / G-0
             outputPath: '/tmp/huge.ppm',
             options: {format: 'ppm'},
         });
-        await vi.waitFor(() => expect(workerControls.spawned).toHaveLength(1));
-        const firstWorker = workerControls.spawned[0]!;
-        const firstPosted = firstWorker.posted[0] as {id: number};
+        await vi.waitFor(() => expect(laneControls.spawned).toHaveLength(1));
+        const firstLane = laneControls.spawned[0]!;
+        await vi.waitFor(() => expect(firstLane.posted).toHaveLength(1));
+        const firstPosted = firstLane.posted[0] as {id: number};
 
         let firstSettled = false;
         void firstRequest.then(
@@ -231,7 +395,7 @@ describe('djvuEnginePool termination settlement and broker admission (P0-2 / G-0
         );
 
         // Reply reports linear heap > 256 MiB (e.g., 478.4 MiB measured for 10,000x8,001).
-        firstWorker.replyOk(firstPosted.id, {width: 10_000, height: 8_001, present: true}, 1024, {
+        firstLane.replyOk(firstPosted.id, {width: 10_000, height: 8_001, present: true}, 1024, {
             scope: 'djvu',
             generation: 1,
             peakLinearBytes: 478 * 1024 * 1024,
@@ -239,48 +403,54 @@ describe('djvuEnginePool termination settlement and broker admission (P0-2 / G-0
         });
         await Promise.resolve();
         await Promise.resolve();
-        expect(firstWorker.terminateCalled).toBe(true);
+        expect(firstLane.terminateCalled).toBe(true);
         // Even if terminate() resolves before the exit event fires, the caller waits for exit.
-        firstWorker.terminateDeferred.resolve(0);
+        firstLane.terminateDeferred.resolve(0);
         await Promise.resolve();
         await Promise.resolve();
         expect(firstSettled).toBe(false);
 
-        firstWorker.emitExit(0);
+        firstLane.emitExit(0);
         await expect(firstRequest).resolves.toEqual({width: 10_000, height: 8_001, present: true});
 
-        // Next request must receive a newly spawned worker.
+        // Next request must receive a newly spawned lane.
         const secondRequest = runDjvuEngine({type: 'hasText', djvuPath: '/tmp/next.djvu'});
-        await vi.waitFor(() => expect(workerControls.spawned).toHaveLength(2));
-        const secondWorker = workerControls.spawned[1]!;
-        const secondPosted = secondWorker.posted[0] as {id: number};
-        secondWorker.replyOk(secondPosted.id, false, 300 * 1024 * 1024, {
+        await vi.waitFor(() => expect(laneControls.spawned).toHaveLength(2));
+        const secondLane = laneControls.spawned[1]!;
+        await vi.waitFor(() => expect(secondLane.posted).toHaveLength(1));
+        const secondPosted = secondLane.posted[0] as {id: number};
+        secondLane.replyOk(secondPosted.id, false, 300 * 1024 * 1024, {
             scope: 'djvu',
             generation: 1,
             peakLinearBytes: 300 * 1024 * 1024,
             retainedLinearBytes: 16 * 1024 * 1024,
         });
         await expect(secondRequest).resolves.toBe(false);
-        expect(secondWorker.terminateCalled).toBe(false);
+        expect(secondLane.terminateCalled).toBe(false);
     });
 });
 
 describe('djvuEnginePool real-worker high-water retirement failure (S2)', () => {
     let harnessDir = '';
     let workerBundlePath = '';
+    let compiledWasmModule: WebAssembly.Module;
 
     beforeAll(async () => {
         harnessDir = await mkdtemp(join(tmpdir(), 'djvu-pool-s2-real-worker-'));
         workerBundlePath = join(harnessDir, 'djvu-engine-worker.mjs');
-        await esbuild.build({
-            entryPoints: [resolve('electron/features/djvu/main/djvuEngineWorker.ts')],
-            bundle: true,
-            platform: 'node',
-            format: 'esm',
-            tsconfig: resolve('tsconfig.base.json'),
-            define: {__EVB_DESKTOP_WASM_SHA256__: JSON.stringify(readDesktopWasmPins(process.cwd()))},
-            outfile: workerBundlePath,
-        });
+        const [, wasmBytes] = await Promise.all([
+            esbuild.build({
+                entryPoints: [resolve('electron/features/djvu/main/djvuEngineWorker.ts')],
+                bundle: true,
+                platform: 'node',
+                format: 'esm',
+                tsconfig: resolve('tsconfig.base.json'),
+                define: {__EVB_DESKTOP_WASM_SHA256__: JSON.stringify(readDesktopWasmPins(process.cwd()))},
+                outfile: workerBundlePath,
+            }),
+            readFile(resolve('public/wasm/evb-djvulibre.wasm')),
+        ]);
+        compiledWasmModule = await WebAssembly.compile(wasmBytes);
     });
 
     afterAll(async () => {
@@ -290,8 +460,10 @@ describe('djvuEnginePool real-worker high-water retirement failure (S2)', () => 
     });
 
     it('reports retained DjVu memory from the real Desktop worker on success and failure', async () => {
-        const {Worker} = await vi.importActual<typeof import('node:worker_threads')>('node:worker_threads');
-        const worker = new Worker(workerBundlePath, {workerData: {engineDir: resolve('public/wasm')}});
+        const {Worker} = await import('node:worker_threads');
+        const worker = new Worker(workerBundlePath, {
+            workerData: {engineDir: resolve('public/wasm'), wasmModule: compiledWasmModule},
+        });
         try {
             const request = async (id: number, djvuPath: string) => {
                 const reply = once(worker, 'message');

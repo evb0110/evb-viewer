@@ -1,8 +1,12 @@
-import {once} from 'node:events';
+import {EventEmitter, once} from 'node:events';
+import {readFileSync} from 'node:fs';
 import {Worker} from 'node:worker_threads';
 import {WORKER_BUNDLES_BY_ID} from '@electron-worker-bundles/electronWorkerBundles.js';
+import {loadVerifiedWasmModule} from '@node-runtime/verifiedWasmLoader';
 import {WasmJobCollector, wasmJobTelemetryRing} from '@wasm-runtime/wasmJobTelemetry';
-import type {TPdfSearchWorkerCommand} from '@electron/features/search/pdfSearchWorkerOps';
+import type {IPdfSearchPagesSpoolRange, TPdfSearchWorkerDirectCommand} from '@electron/features/search/pdfSearchWorkerOps';
+import type {IDesktopEngineLane, IDesktopEngineLaneReadyInfo} from '@electron/utils/desktopEngineHostClient';
+import type {IDesktopEngineLaneStartDescriptor} from '@electron/utils/desktopEngineHostProtocol';
 import {
     mkdtemp,
     readFile,
@@ -25,6 +29,7 @@ import {
 } from 'node:path';
 import {
     afterAll,
+    beforeAll,
     describe,
     expect,
     it,
@@ -44,14 +49,16 @@ import {executePdfSearchWorkerCommand} from '@electron/features/search/pdfSearch
 import * as pdfSearchWorkerClient from '@electron/features/search/pdfSearchWorkerClient';
 import {
     runPdfSearchWorkerCommand,
+    setPdfSearchLaneFactoryForTests,
     shutdownPdfSearchWorkers,
 } from '@electron/features/search/pdfSearchWorkerClient';
 import {
     searchIndexedDocument,
+    searchPdfPages,
     type IProvisionalSearchMatches,
 } from '@electron/features/search/searchIndex';
 import {pdfSearchDocument} from '@electron/features/search/main/ipc';
-import {readPdfPageTexts, streamPdfPageTexts} from '@electron/features/search/pdfPageTexts';
+import {readPdfPageTexts, setPdfTextLaneFactoryForTests, streamPdfPageTexts} from '@electron/features/search/pdfPageTexts';
 import {readDocumentTextSnapshot} from '@electron/features/ocr/main/documentText';
 import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
 import * as nativeToolCommands from '@electron/native-tools/runNativeToolCommand';
@@ -89,8 +96,121 @@ function expectNativeCommandSlotsFree() {
     });
 }
 
-afterAll(() => {
-    shutdownPdfSearchWorkers();
+function createBundledWorkerLane(start: IDesktopEngineLaneStartDescriptor): IDesktopEngineLane {
+    const emitter = new EventEmitter();
+    const readyDeferred = Promise.withResolvers<IDesktopEngineLaneReadyInfo>();
+    const exitDeferred = Promise.withResolvers<number>();
+    void readyDeferred.promise.catch(() => undefined);
+    let exited = false;
+    let terminated = false;
+    let failure: Error | undefined;
+    let worker: Worker | null = null;
+    const pendingMessages: unknown[] = [];
+
+    const markExited = (code: number) => {
+        if (exited) {
+            return;
+        }
+        exited = true;
+        exitDeferred.resolve(code);
+        emitter.emit('exit', code);
+    };
+
+    const fail = (error: unknown) => {
+        const err = error instanceof Error ? error : new Error(String(error));
+        failure ??= err;
+        readyDeferred.reject(err);
+        if (emitter.listenerCount('error') > 0) {
+            emitter.emit('error', err);
+        }
+    };
+
+    const bundleId = start.kind === 'pdf-search' ? 'pdf-search' : 'pdf-text';
+    const workerPath = resolve('dist-electron', WORKER_BUNDLES_BY_ID[bundleId].fileName);
+
+    const startup = start.wasm
+        ? loadVerifiedWasmModule({
+              role: start.wasm.role,
+              filePath: start.wasm.filePath,
+              expectedSha256: start.wasm.expectedSha256,
+              expectedFileIdentity: start.wasm.expectedFileIdentity,
+              cache: start.wasm.cache ?? true,
+          }).then(({module}) => ({...(start.workerData ?? {}), wasmModule: module}))
+        : Promise.resolve(start.workerData ?? {});
+
+    void startup.then(
+        (workerData) => {
+            if (terminated || exited) {
+                markExited(0);
+                return;
+            }
+            worker = new Worker(workerPath, {
+                workerData,
+                ...(start.resourceLimits !== undefined ? {resourceLimits: start.resourceLimits} : {}),
+            });
+            worker.on('message', (payload: unknown) => emitter.emit('message', payload, {}));
+            worker.on('error', (error: Error) => fail(error));
+            worker.once('exit', (code: number) => markExited(code));
+            readyDeferred.resolve({});
+            for (const msg of pendingMessages.splice(0)) {
+                worker.postMessage(msg);
+            }
+        },
+        (error: unknown) => {
+            fail(error);
+            markExited(1);
+        },
+    );
+
+    return Object.assign(emitter, {
+        id: 1,
+        family: 'search' as const,
+        kind: start.kind,
+        ready: readyDeferred.promise,
+        get failure() {
+            return failure;
+        },
+        get exited() {
+            return exited;
+        },
+        exitProof: exitDeferred.promise,
+        postMessage(message: unknown) {
+            if (terminated || exited) {
+                return;
+            }
+            if (worker !== null) {
+                worker.postMessage(message);
+            } else {
+                pendingMessages.push(message);
+            }
+        },
+        cancel() {
+            // Terminated explicitly via terminate().
+        },
+        terminate() {
+            terminated = true;
+            pendingMessages.length = 0;
+            if (exited) {
+                return exitDeferred.promise;
+            }
+            if (worker !== null) {
+                return worker.terminate().then(() => exitDeferred.promise);
+            }
+            markExited(0);
+            return exitDeferred.promise;
+        },
+    });
+}
+
+beforeAll(() => {
+    setPdfSearchLaneFactoryForTests((start) => createBundledWorkerLane(start));
+    setPdfTextLaneFactoryForTests((start) => createBundledWorkerLane(start));
+});
+
+afterAll(async () => {
+    await shutdownPdfSearchWorkers();
+    setPdfSearchLaneFactoryForTests(null);
+    setPdfTextLaneFactoryForTests(null);
 });
 
 describe('evb-pdf-search.wasm unified desktop worker', () => {
@@ -101,7 +221,7 @@ describe('evb-pdf-search.wasm unified desktop worker', () => {
         const worker = new Worker(resolve('dist-electron', WORKER_BUNDLES_BY_ID['pdf-search'].fileName), {workerData: {wasmModule}});
         const documentRevision = 'rev-1';
         let id = 0;
-        async function run(command: TPdfSearchWorkerCommand) {
+        async function run(command: TPdfSearchWorkerDirectCommand) {
             const response = once(worker, 'message');
             worker.postMessage({id: ++id, command});
             const [reply] = await response;
@@ -199,17 +319,22 @@ describe('evb-pdf-search.wasm unified desktop worker', () => {
                 text: '\u{1D538} naïve café\nrésumé',
             },
         ];
-        const search = async (query: string) => await runPdfSearchWorkerCommand({
-            op: 'searchPages',
-            documentRevision: 'revision',
-            query,
-            limit: 500,
-            contextChars: 8,
-            matchCase: false,
-            wholeWord: false,
-            useRegex: false,
-            pagesBuffer: encodePdfSearchPagesPayload(pages),
-        }) as ISearchIndexResponse;
+        const search = async (query: string) =>
+            searchPdfPages(
+                {
+                    indexPath: '/unused/index',
+                    documentRevision: 'revision',
+                    async *readPages() {},
+                },
+                pages,
+                query,
+                {
+                    limit: 500,
+                    matchCase: false,
+                    wholeWord: false,
+                    useRegex: false,
+                },
+            );
 
         expect((await search(' needle')).results).toEqual([expect.objectContaining({
             pageNumber: 1,
@@ -228,9 +353,11 @@ describe('evb-pdf-search.wasm unified desktop worker', () => {
         expectNativeCommandSlotsFree();
     });
 
-    it('builds an EVBSIDX4 index in memory with no temp input files, supports full query modes, and detects stale revisions', async () => {
+    it('builds an EVBSIDX4 index via a private spool with no leaked files in the index directory, supports full query modes, and detects stale revisions', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'evb-pdf-search-wasm-'));
+        const spoolDir = await mkdtemp(join(tmpdir(), 'evb-pdf-search-spool-'));
         const indexPath = join(directory, 'doc.evb-search-index');
+        const spoolPath = join(spoolDir, 'pages.spool');
         try {
             const pagesBuffer = encodePdfSearchPagesPayload([
                 {
@@ -242,6 +369,7 @@ describe('evb-pdf-search.wasm unified desktop worker', () => {
                     text: 'Whole word: cat caterpillar cat',
                 },
             ]);
+            await writeFile(spoolPath, pagesBuffer);
             const coverage = await runPdfSearchWorkerCommand({
                 op: 'index',
                 indexPath,
@@ -249,7 +377,11 @@ describe('evb-pdf-search.wasm unified desktop worker', () => {
                 pageCount: 2,
                 maxPageTextBytes: SEARCH_INDEX_TEXT_BUDGET.maxPageTextBytes,
                 maxTotalTextBytes: SEARCH_INDEX_TEXT_BUDGET.maxTotalTextBytes,
-                pagesBuffer,
+                pagesSpool: {
+                    path: spoolPath,
+                    offset: 0,
+                    length: pagesBuffer.byteLength,
+                },
             }) as ISearchIndexCoverage;
 
             expect(coverage).toEqual({
@@ -331,39 +463,58 @@ describe('evb-pdf-search.wasm unified desktop worker', () => {
                 recursive: true,
                 force: true,
             });
+            await rm(spoolDir, {
+                recursive: true,
+                force: true,
+            });
         }
     });
 
     it('refuses a truncated binary page record and keeps the warm worker reusable', async () => {
-        const encoded = encodePdfSearchPagesPayload([{
-            pageNumber: 1,
-            text: 'a needle',
-        }]);
-        await expect(runPdfSearchWorkerCommand({
-            op: 'searchPages',
-            documentRevision: 'revision',
-            query: 'needle',
-            limit: 500,
-            contextChars: 8,
-            matchCase: false,
-            wholeWord: false,
-            useRegex: false,
-            pagesBuffer: encoded.subarray(0, Math.floor(encoded.byteLength / 2)),
-        })).rejects.toThrow(/Invalid search index input page/u);
+        const spoolDir = await mkdtemp(join(tmpdir(), 'evb-pdf-search-trunc-'));
+        const spoolPath = join(spoolDir, 'pages.spool');
+        try {
+            const encoded = encodePdfSearchPagesPayload([{
+                pageNumber: 1,
+                text: 'a needle',
+            }]);
+            await writeFile(spoolPath, encoded);
+            await expect(runPdfSearchWorkerCommand({
+                op: 'searchPages',
+                documentRevision: 'revision',
+                query: 'needle',
+                limit: 500,
+                contextChars: 8,
+                matchCase: false,
+                wholeWord: false,
+                useRegex: false,
+                pagesSpool: {
+                    path: spoolPath,
+                    offset: 0,
+                    length: Math.floor(encoded.byteLength / 2),
+                },
+            })).rejects.toThrow(/Invalid search index input page/u);
 
-        const recovered = await runPdfSearchWorkerCommand({
-            op: 'searchPages',
-            documentRevision: 'revision',
-            query: 'needle',
-            limit: 500,
-            contextChars: 8,
-            matchCase: false,
-            wholeWord: false,
-            useRegex: false,
-            pagesBuffer: encoded,
-        }) as ISearchIndexResponse;
-        expect(recovered.results).toHaveLength(1);
-        expectNativeCommandSlotsFree();
+            const recovered = await runPdfSearchWorkerCommand({
+                op: 'searchPages',
+                documentRevision: 'revision',
+                query: 'needle',
+                limit: 500,
+                contextChars: 8,
+                matchCase: false,
+                wholeWord: false,
+                useRegex: false,
+                pagesSpool: {
+                    path: spoolPath,
+                    offset: 0,
+                    length: encoded.byteLength,
+                },
+            }) as ISearchIndexResponse;
+            expect(recovered.results).toHaveLength(1);
+            expectNativeCommandSlotsFree();
+        } finally {
+            await rm(spoolDir, {recursive: true, force: true});
+        }
     });
 });
 
@@ -404,11 +555,8 @@ describe('native PDF search integration', () => {
             // Because batches are staged until validated, page 1 is never published.
             worker.mockImplementation(async (options) => {
                 options.onProgressMessage?.({
-                    type: 'page',
-                    page: {
-                        pageNumber: 1,
-                        text: 'incomplete staged batch',
-                    },
+                    type: 'progress',
+                    pageNumber: 1,
                 });
                 if (outcome === 'abort') {
                     controller.abort(reason);
@@ -538,7 +686,10 @@ describe('native PDF search integration', () => {
         const tempDir = await mkdtemp(join(tmpdir(), 'evb-provisional-inc-'));
         const indexPath = join(tempDir, 'provisional.evb-search-index');
         const scannedPageNumbersPerCall: number[][] = [];
-        const decodePageNumbers = (buf: Uint8Array) => {
+        const scannedSpoolRanges: Array<{offset: number; length: number}> = [];
+        const decodeSpoolRangePages = (spool: IPdfSearchPagesSpoolRange) => {
+            const file = readFileSync(spool.path);
+            const buf = new Uint8Array(file.buffer, file.byteOffset + spool.offset, spool.length);
             const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
             const pages: number[] = [];
             let offset = 0;
@@ -553,7 +704,8 @@ describe('native PDF search integration', () => {
         const originalRunPdfSearchWorkerCommand = pdfSearchWorkerClient.runPdfSearchWorkerCommand;
         const workerSpy = vi.spyOn(pdfSearchWorkerClient, 'runPdfSearchWorkerCommand').mockImplementation((command, signal, options) => {
             if (command.op === 'searchPages') {
-                scannedPageNumbersPerCall.push(decodePageNumbers(command.pagesBuffer));
+                scannedSpoolRanges.push({offset: command.pagesSpool.offset, length: command.pagesSpool.length});
+                scannedPageNumbersPerCall.push(decodeSpoolRangePages(command.pagesSpool));
             }
             return originalRunPdfSearchWorkerCommand(command, signal, options);
         });
@@ -626,8 +778,12 @@ describe('native PDF search integration', () => {
                 {page: 2, index: 1},
             ]);
 
-            // Every provisional searchPages call received strictly disjoint, incremental page chunks.
+            // Every provisional searchPages call received strictly disjoint, contiguous spool byte ranges.
             expect(scannedPageNumbersPerCall).toEqual([[1], [2], [3]]);
+            expect(scannedSpoolRanges).toHaveLength(3);
+            expect(scannedSpoolRanges[0]!.offset).toBe(0);
+            expect(scannedSpoolRanges[1]!.offset).toBe(scannedSpoolRanges[0]!.offset + scannedSpoolRanges[0]!.length);
+            expect(scannedSpoolRanges[2]!.offset).toBe(scannedSpoolRanges[1]!.offset + scannedSpoolRanges[1]!.length);
         } finally {
             workerSpy.mockRestore();
             await rm(tempDir, {recursive: true, force: true});
@@ -985,7 +1141,7 @@ describe('native PDF search integration', () => {
                                 !abortedMidBatch &&
                                 typeof payload === 'object' &&
                                 payload !== null &&
-                                (payload as {type?: unknown}).type === 'page'
+                                (payload as {type?: unknown}).type === 'progress'
                             ) {
                                 abortedMidBatch = true;
                                 workerExitedAtAbort = workerExited;

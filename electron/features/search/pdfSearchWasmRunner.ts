@@ -1,15 +1,13 @@
 import {loadVerifiedWasmModule} from '@node-runtime/verifiedWasmLoader';
-import {existsSync} from 'node:fs';
 import {totalmem} from 'node:os';
-import {dirname, join} from 'node:path';
-import {fileURLToPath} from 'node:url';
-import type {TNativeErrorCode} from '@contracts/nativeErrors';
 import type {IWasmLinearMemorySample} from '@contracts/wasmLinearMemory';
 import {
     PDF_SEARCH_WASM_EXPORT_PREFIX,
     PDF_SEARCH_WASM_MAX_OUTPUT_BYTES,
     PDF_SEARCH_WASM_MAX_REQUEST_BYTES,
 } from '@contracts/searchIndexWire';
+import {PdfSearchNativeError} from '@electron/features/search/pdfSearchNativeError';
+import {resolvePdfSearchWasmPath} from '@electron/features/search/pdfSearchWasmArtifact';
 import {
     callNativeWasmToolWithRecovery,
     exceedsNativeWasmHighWater,
@@ -19,7 +17,9 @@ import {
 } from '@wasm-runtime/nativeWasmTool';
 import type {WasmJobCollector} from '@wasm-runtime/wasmJobTelemetry';
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
+export {PdfSearchNativeError} from '@electron/features/search/pdfSearchNativeError';
+export {resolvePdfSearchWasmPath} from '@electron/features/search/pdfSearchWasmArtifact';
+
 const MIB = 1024 * 1024;
 const FOUR_GIB = 4 * 1024 * MIB;
 const PDF_SEARCH_WASM_TOOL = {
@@ -32,16 +32,6 @@ const PDF_SEARCH_WASM_TOOL = {
 
 export function defaultDesktopWasmHighWaterBytes() {
     return totalmem() > FOUR_GIB ? 256 * MIB : 128 * MIB;
-}
-
-export class PdfSearchNativeError extends Error {
-    readonly code: TNativeErrorCode;
-
-    constructor(code: TNativeErrorCode, message: string) {
-        super(message);
-        this.name = 'PdfSearchNativeError';
-        this.code = code;
-    }
 }
 
 /**
@@ -139,31 +129,6 @@ export function createPdfSearchWasmRunner(wasmModule: WebAssembly.Module, option
             };
         },
     };
-}
-
-export function resolvePdfSearchWasmPath(
-    options: {
-        currentDir?: string;
-        isPackaged?: boolean;
-        resourcesPath?: string;
-    } = {},
-) {
-    const currentDir = options.currentDir ?? __dirname;
-    const isPackaged = options.isPackaged ?? currentDir.includes('app.asar');
-    if (isPackaged) {
-        const resourcesPath = options.resourcesPath ?? process.resourcesPath;
-        const asarPath = join(resourcesPath, 'app.asar', 'nuxt-output', 'public', 'wasm', 'evb-pdf-search.wasm');
-        if (existsSync(asarPath)) {
-            return asarPath;
-        }
-        return join(currentDir, '..', 'nuxt-output', 'public', 'wasm', 'evb-pdf-search.wasm');
-    }
-    const candidates = [
-        join(currentDir, '..', 'public', 'wasm', 'evb-pdf-search.wasm'),
-        join(currentDir, '..', '..', '..', 'public', 'wasm', 'evb-pdf-search.wasm'),
-        join(process.cwd(), 'public', 'wasm', 'evb-pdf-search.wasm'),
-    ];
-    return candidates.find((candidate) => existsSync(candidate)) ?? candidates.at(-1)!;
 }
 
 export async function loadPdfSearchWasmModule(wasmPath?: string, expectedSha256?: string): Promise<WebAssembly.Module> {

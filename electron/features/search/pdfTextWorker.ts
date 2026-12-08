@@ -7,6 +7,11 @@ import {
     probePdfjsOcrPageBatchInWorker,
     type TExtractPdfjsPageTextPurpose,
 } from '@electron/features/search/pdfjsPageTexts';
+import {
+    createPdfTextBatchWriter,
+    PDF_TEXT_BATCH_FRAMING_OVERHEAD_BYTES,
+    type TPdfTextOcrProbeBatchRecord,
+} from '@electron/features/search/pdfTextWorkerProtocol';
 
 const DEFAULT_WORKER_MAX_PAGE_BYTES = 4 * 1024 * 1024;
 const DEFAULT_WORKER_MAX_BATCH_BYTES = 32 * 1024 * 1024;
@@ -55,6 +60,10 @@ async function run() {
     if (typeof pdfjsAssetRoot !== 'string' || pdfjsAssetRoot.length === 0) {
         throw new Error('PDF text worker payload has no pdfjsAssetRoot');
     }
+    const outputPath = workerData.outputPath;
+    if (typeof outputPath !== 'string' || outputPath.length === 0) {
+        throw new Error('PDF text worker payload has no outputPath');
+    }
     try {
         if (workerData.op === 'probe-ocr-batch') {
             const firstPage = positiveInteger(workerData.firstPage);
@@ -63,6 +72,7 @@ async function run() {
             if (firstPage === undefined || lastPage === undefined || lastPage < firstPage || maxOutputBytes === undefined) {
                 throw new Error('Invalid OCR text probe worker payload');
             }
+            const maxResultBytes = positiveInteger(workerData.maxResultBytes) ?? maxOutputBytes * 2 + PDF_TEXT_BATCH_FRAMING_OVERHEAD_BYTES;
             const data = await probePdfjsOcrPageBatchInWorker({
                 pdfPath: workerData.pdfPath,
                 pdfjsAssetRoot,
@@ -70,11 +80,39 @@ async function run() {
                 lastPage,
                 maxOutputBytes,
             });
-            port.postMessage({
-                type: 'result',
-                ok: true,
-                data,
-            });
+            const writer = createPdfTextBatchWriter(outputPath, maxResultBytes);
+            try {
+                for (const [pageNumber, result] of data.entries) {
+                    const record: TPdfTextOcrProbeBatchRecord = {
+                        kind: 'entry',
+                        pageNumber,
+                        result,
+                    };
+                    writer.writeRecord(record);
+                }
+                for (const message of data.warnings) {
+                    const record: TPdfTextOcrProbeBatchRecord = {
+                        kind: 'warning',
+                        message,
+                    };
+                    writer.writeRecord(record);
+                }
+                const witness = writer.closeAndWitness();
+                port.postMessage({
+                    type: 'result',
+                    ok: true,
+                    data: {
+                        resultPath: witness.resultPath,
+                        resultBytes: witness.resultBytes,
+                        resultIdentity: witness.resultIdentity,
+                        entryCount: data.entries.length,
+                        warningCount: data.warnings.length,
+                    },
+                });
+            } catch (writeError) {
+                writer.abortAndCleanup();
+                throw writeError;
+            }
             return;
         }
         const firstPage = optionalPage(workerData.firstPage);
@@ -84,39 +122,50 @@ async function run() {
         const purpose = resolveWorkerPurpose(workerData.purpose, visiblePageOnly);
         const maxPageBytes = positiveInteger(workerData.maxPageBytes) ?? DEFAULT_WORKER_MAX_PAGE_BYTES;
         const maxBatchBytes = positiveInteger(workerData.maxBatchBytes) ?? Math.max(DEFAULT_WORKER_MAX_BATCH_BYTES, maxPageBytes);
-        const extractResult = await extractPdfjsPageTexts(
-            workerData.pdfPath,
-            {
-                ...(firstPage === undefined ? {} : {firstPage}),
-                ...(lastPage === undefined ? {} : {lastPage}),
-            },
-            (page) =>
-                port.postMessage({
-                    type: 'page',
-                    page,
-                }),
-            undefined,
-            {
-                visiblePageOnly: purpose === 'visible-search',
-                purpose,
-                ...(pageNumbers === undefined ? {} : {pageNumbers}),
-                maxPageBytes,
-                maxBatchBytes,
-                pdfjsAssetRoot,
-            },
-        );
-        port.postMessage({
-            type: 'result',
-            ok: true,
-            ...(extractResult.batchLimitReached
-                ? {
-                      data: {
-                          batchLimitReached: true,
-                          ...(extractResult.nextPage === undefined ? {} : {nextPage: extractResult.nextPage}),
-                      },
-                  }
-                : {}),
-        });
+        const maxResultBytes =
+            positiveInteger(workerData.maxResultBytes) ?? Math.max(maxBatchBytes, maxPageBytes) * 2 + PDF_TEXT_BATCH_FRAMING_OVERHEAD_BYTES;
+        const writer = createPdfTextBatchWriter(outputPath, maxResultBytes);
+        try {
+            const extractResult = await extractPdfjsPageTexts(
+                workerData.pdfPath,
+                {
+                    ...(firstPage === undefined ? {} : {firstPage}),
+                    ...(lastPage === undefined ? {} : {lastPage}),
+                },
+                (page) => {
+                    writer.writeRecord(page);
+                    port.postMessage({
+                        type: 'progress',
+                        pageNumber: page.pageNumber,
+                    });
+                },
+                undefined,
+                {
+                    visiblePageOnly: purpose === 'visible-search',
+                    purpose,
+                    ...(pageNumbers === undefined ? {} : {pageNumbers}),
+                    maxPageBytes,
+                    maxBatchBytes,
+                    pdfjsAssetRoot,
+                },
+            );
+            const witness = writer.closeAndWitness();
+            port.postMessage({
+                type: 'result',
+                ok: true,
+                data: {
+                    resultPath: witness.resultPath,
+                    resultBytes: witness.resultBytes,
+                    resultIdentity: witness.resultIdentity,
+                    recordCount: witness.recordCount,
+                    batchLimitReached: extractResult.batchLimitReached,
+                    ...(extractResult.nextPage === undefined ? {} : {nextPage: extractResult.nextPage}),
+                },
+            });
+        } catch (extractError) {
+            writer.abortAndCleanup();
+            throw extractError;
+        }
     } catch (error) {
         port.postMessage({
             type: 'result',

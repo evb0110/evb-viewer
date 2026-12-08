@@ -1,32 +1,84 @@
 import {wasmJobTelemetryRing} from '@wasm-runtime/wasmJobTelemetry';
 import {EventEmitter} from 'node:events';
-import type * as TFsModule from 'node:fs';
-import {existsSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
+import {existsSync, lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import type {TPdfSearchWorkerCommand} from '@electron/features/search/pdfSearchWorkerOps';
+import {
+    runPdfSearchWorkerCommand,
+    setPdfSearchLaneFactoryForTests,
+    shutdownPdfSearchWorkers,
+} from '@electron/features/search/pdfSearchWorkerClient';
+import type {IDesktopEngineLane, IDesktopEngineLaneReadyInfo, IOpenDesktopEngineLaneOptions} from '@electron/utils/desktopEngineHostClient';
+import {isBoundedDesktopEnginePlainData, type IDesktopEngineLaneStartDescriptor} from '@electron/utils/desktopEngineHostProtocol';
 
-interface IMockWorkerMessage {
-    id: number;
-    command: TPdfSearchWorkerCommand;
-}
+type TPostedLaneMessage =
+    | {id: number; command: TPdfSearchWorkerCommand}
+    | {control: 'evict'; indexPath?: string}
+    | {control: 'commitPending'; pendingCacheToken: string; indexPath: string; fileStamp?: unknown}
+    | {control: 'discardPending'; pendingCacheToken?: string};
 
-class FakeSearchWorker extends EventEmitter {
-    readonly posted: IMockWorkerMessage[] = [];
+class FakeSearchLane extends EventEmitter implements IDesktopEngineLane {
+    static nextId = 1;
+    readonly id = FakeSearchLane.nextId++;
+    readonly family = 'search' as const;
+    readonly kind = 'pdf-search' as const;
+    readonly posted: TPostedLaneMessage[] = [];
     terminateCalls = 0;
     exited = false;
+    failure: Error | undefined;
+    private readonly readyDeferred = Promise.withResolvers<IDesktopEngineLaneReadyInfo>();
+    private readonly exitDeferred = Promise.withResolvers<number>();
 
     constructor(
-        private readonly onPost: (worker: FakeSearchWorker, message: IMockWorkerMessage) => void,
-        private readonly onTerminate: (worker: FakeSearchWorker) => Promise<number>,
+        readonly start: IDesktopEngineLaneStartDescriptor,
+        private readonly onPost: (lane: FakeSearchLane, message: TPostedLaneMessage) => void,
+        private readonly onTerminate: (lane: FakeSearchLane) => Promise<number>,
+        readyPromise?: Promise<IDesktopEngineLaneReadyInfo>,
     ) {
         super();
+        void this.readyDeferred.promise.catch(() => undefined);
+        if (readyPromise) {
+            readyPromise.then(
+                (info) => this.readyDeferred.resolve(info),
+                (error: unknown) => {
+                    const err = error instanceof Error ? error : new Error(String(error));
+                    this.failure ??= err;
+                    this.readyDeferred.reject(err);
+                },
+            );
+        } else {
+            this.readyDeferred.resolve({});
+        }
     }
 
-    postMessage(message: IMockWorkerMessage) {
-        this.posted.push(message);
-        this.onPost(this, message);
+    get ready(): Promise<IDesktopEngineLaneReadyInfo> {
+        return this.readyDeferred.promise;
+    }
+
+    get exitProof(): Promise<number> {
+        return this.exitDeferred.promise;
+    }
+
+    postMessage(message: unknown) {
+        expect(isBoundedDesktopEnginePlainData(message)).toBe(true);
+        const typed = message as TPostedLaneMessage;
+        this.posted.push(typed);
+        this.onPost(this, typed);
+    }
+
+    cancel() {
+        // Not used by search pool.
+    }
+
+    markExited(code = 0) {
+        if (this.exited) {
+            return;
+        }
+        this.exited = true;
+        this.exitDeferred.resolve(code);
+        this.emit('exit', code);
     }
 
     terminate(): Promise<number> {
@@ -35,48 +87,20 @@ class FakeSearchWorker extends EventEmitter {
     }
 }
 
-const mockState = vi.hoisted(() => ({
-    loadWasmImpl: null as (() => Promise<WebAssembly.Module>) | null,
-    onPost: null as ((worker: FakeSearchWorker, message: IMockWorkerMessage) => void) | null,
-    onTerminate: null as ((worker: FakeSearchWorker) => Promise<number>) | null,
-    workers: [] as FakeSearchWorker[],
-    liveWorkers: 0,
-    peakLiveWorkers: 0,
-}));
-
-vi.mock('node:fs', async (importOriginal) => {
-    const actual = await importOriginal<typeof TFsModule>();
-    return {
-        ...actual,
-        existsSync: (path: TFsModule.PathLike) => String(path).includes('pdf-search') || actual.existsSync(path),
-    };
-});
-
-vi.mock('node:worker_threads', () => ({
-    Worker: class MockWorker extends FakeSearchWorker {
-        constructor() {
-            super(
-                (worker, message) => {
-                    mockState.onPost?.(worker, message);
-                },
-                (worker) => mockState.onTerminate?.(worker) ?? Promise.resolve(0),
-            );
-            mockState.workers.push(this);
-            mockState.liveWorkers += 1;
-            mockState.peakLiveWorkers = Math.max(mockState.peakLiveWorkers, mockState.liveWorkers);
-        }
-    },
-}));
-
-vi.mock('@electron/features/search/pdfSearchWasmRunner', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('@electron/features/search/pdfSearchWasmRunner')>();
-    return {
-        ...actual,
-        loadPdfSearchWasmModule: () => (mockState.loadWasmImpl ? mockState.loadWasmImpl() : Promise.resolve({} as WebAssembly.Module)),
-    };
-});
-
-const {runPdfSearchWorkerCommand, shutdownPdfSearchWorkers} = await import('@electron/features/search/pdfSearchWorkerClient');
+const mockState = {
+    openReady: null as
+        | ((
+              callIndex: number,
+              start: IDesktopEngineLaneStartDescriptor,
+              options?: IOpenDesktopEngineLaneOptions,
+          ) => Promise<IDesktopEngineLaneReadyInfo>)
+        | null,
+    onPost: null as ((lane: FakeSearchLane, message: TPostedLaneMessage) => void) | null,
+    onTerminate: null as ((lane: FakeSearchLane) => Promise<number>) | null,
+    lanes: [] as FakeSearchLane[],
+    liveLanes: 0,
+    peakLiveLanes: 0,
+};
 
 function makeStatCommand(indexPath: string): TPdfSearchWorkerCommand {
     return {
@@ -86,56 +110,94 @@ function makeStatCommand(indexPath: string): TPdfSearchWorkerCommand {
     };
 }
 
-describe('pdfSearchWorkerClient pool limits and execution deadline', () => {
+describe('pdfSearchWorkerClient hosted lane pool, deadlines, and staged index publication', () => {
     beforeEach(() => {
-        mockState.workers = [];
-        mockState.liveWorkers = 0;
-        mockState.peakLiveWorkers = 0;
-        mockState.loadWasmImpl = () => Promise.resolve({} as WebAssembly.Module);
-        mockState.onPost = (worker, message) => {
+        FakeSearchLane.nextId = 1;
+        mockState.lanes = [];
+        mockState.liveLanes = 0;
+        mockState.peakLiveLanes = 0;
+        mockState.openReady = null;
+        mockState.onPost = (lane, message) => {
+            if ('control' in message) {
+                return;
+            }
             queueMicrotask(() => {
-                worker.emit('message', {
-                    id: message.id,
-                    ok: true,
-                    data: {
-                        echo: message.command.op === 'stat' ? message.command.indexPath : message.command.op,
+                lane.emit(
+                    'message',
+                    {
+                        id: message.id,
+                        ok: true,
+                        data: {
+                            echo: message.command.op === 'stat' ? message.command.indexPath : message.command.op,
+                        },
                     },
-                });
+                    {requestId: message.id},
+                );
             });
         };
-        mockState.onTerminate = (worker) => {
-            if (!worker.exited) {
-                worker.exited = true;
-                mockState.liveWorkers = Math.max(0, mockState.liveWorkers - 1);
+        mockState.onTerminate = (lane) => {
+            if (!lane.exited) {
+                mockState.liveLanes = Math.max(0, mockState.liveLanes - 1);
+                lane.markExited(0);
             }
             return Promise.resolve(0);
         };
+        setPdfSearchLaneFactoryForTests((start, options) => {
+            expect(start.kind).toBe('pdf-search');
+            expect(start.wasm?.role).toBe('search');
+            expect(isBoundedDesktopEnginePlainData(start)).toBe(true);
+            const callIndex = mockState.lanes.length;
+            const readyPromise = mockState.openReady?.(callIndex, start, options);
+            const lane = new FakeSearchLane(
+                start,
+                (activeLane, message) => mockState.onPost?.(activeLane, message),
+                (activeLane) => mockState.onTerminate?.(activeLane) ?? Promise.resolve(0),
+                readyPromise,
+            );
+            mockState.lanes.push(lane);
+            mockState.liveLanes += 1;
+            mockState.peakLiveLanes = Math.max(mockState.peakLiveLanes, mockState.liveLanes);
+            return lane;
+        });
     });
 
     afterEach(async () => {
         await shutdownPdfSearchWorkers();
+        setPdfSearchLaneFactoryForTests(null);
         vi.useRealTimers();
     });
 
     it('ignores stale terminal telemetry and exposes only current Search data', async () => {
         wasmJobTelemetryRing.clear();
-        mockState.onPost = (worker, {id}) => {
-            worker.emit('message', {
-                id: id - 1,
-                ok: false,
-                error: 'stale',
-                telemetry: {phases: {executeMs: 999}, trapped: true, trap: {functionIndex: 1, moduleOffset: 2}},
-            });
-            worker.emit('message', {
-                id,
-                ok: true,
-                data: {stale: true},
-                scope: 'search',
-                generation: 1,
-                peakLinearBytes: 65536,
-                retainedLinearBytes: 65536,
-                telemetry: {phases: {executeMs: 1.25}, trap: null, payload: 'private'},
-            });
+        mockState.onPost = (lane, message) => {
+            if ('control' in message) {
+                return;
+            }
+            const {id} = message;
+            lane.emit(
+                'message',
+                {
+                    id: id - 1,
+                    ok: false,
+                    error: 'stale',
+                    telemetry: {phases: {executeMs: 999}, trapped: true, trap: {functionIndex: 1, moduleOffset: 2}},
+                },
+                {requestId: id - 1},
+            );
+            lane.emit(
+                'message',
+                {
+                    id,
+                    ok: true,
+                    data: {stale: true},
+                    scope: 'search',
+                    generation: 1,
+                    peakLinearBytes: 65536,
+                    retainedLinearBytes: 65536,
+                    telemetry: {phases: {executeMs: 1.25}, trap: null, payload: 'private'},
+                },
+                {requestId: id},
+            );
         };
 
         await expect(runPdfSearchWorkerCommand(makeStatCommand('/tmp/pw02b-private.idx'))).resolves.toEqual({stale: true});
@@ -151,14 +213,14 @@ describe('pdfSearchWorkerClient pool limits and execution deadline', () => {
         expect(JSON.stringify(wasmJobTelemetryRing.snapshot())).not.toContain('private');
     });
 
-    it('records cancellation before admission without starting a worker or running phases', async () => {
+    it('records cancellation before admission without starting a lane or running phases', async () => {
         wasmJobTelemetryRing.clear();
         const controller = new AbortController();
         controller.abort();
         await expect(runPdfSearchWorkerCommand(makeStatCommand('/tmp/canceled.idx'), controller.signal)).rejects.toMatchObject({
             name: 'AbortError',
         });
-        expect(mockState.workers).toHaveLength(0);
+        expect(mockState.lanes).toHaveLength(0);
         expect(wasmJobTelemetryRing.snapshot()).toMatchObject([
             {
                 engine: 'search',
@@ -178,20 +240,20 @@ describe('pdfSearchWorkerClient pool limits and execution deadline', () => {
         ]);
     });
 
-    it('releases reserved startup slots when WASM compilation fails or a cold request aborts', async () => {
+    it('releases reserved startup slots when hosted lane startup fails or a cold request aborts', async () => {
         wasmJobTelemetryRing.clear();
-        const firstGate = Promise.withResolvers<WebAssembly.Module>();
-        const secondGate = Promise.withResolvers<WebAssembly.Module>();
-        let loadCalls = 0;
-        mockState.loadWasmImpl = () => {
-            loadCalls += 1;
-            if (loadCalls === 1) {
+        const firstGate = Promise.withResolvers<IDesktopEngineLaneReadyInfo>();
+        const secondGate = Promise.withResolvers<IDesktopEngineLaneReadyInfo>();
+        let openCalls = 0;
+        mockState.openReady = () => {
+            openCalls += 1;
+            if (openCalls === 1) {
                 return firstGate.promise;
             }
-            if (loadCalls === 2) {
+            if (openCalls === 2) {
                 return secondGate.promise;
             }
-            return Promise.resolve({} as WebAssembly.Module);
+            return Promise.resolve({});
         };
 
         const abortController = new AbortController();
@@ -200,8 +262,7 @@ describe('pdfSearchWorkerClient pool limits and execution deadline', () => {
         const third = runPdfSearchWorkerCommand(makeStatCommand('/tmp/queued-1.idx'));
         const fourth = runPdfSearchWorkerCommand(makeStatCommand('/tmp/queued-2.idx'));
 
-        await Promise.resolve();
-        expect(loadCalls).toBe(2);
+        await vi.waitFor(() => expect(openCalls).toBe(2));
 
         const abortError = new Error('aborted during startup');
         abortController.abort(abortError);
@@ -222,29 +283,91 @@ describe('pdfSearchWorkerClient pool limits and execution deadline', () => {
             }),
         );
         await expect(Promise.all([third, fourth])).resolves.toEqual([{echo: '/tmp/queued-1.idx'}, {echo: '/tmp/queued-2.idx'}]);
-        expect(mockState.workers.length).toBeLessThanOrEqual(2);
-        expect(mockState.peakLiveWorkers).toBeLessThanOrEqual(2);
+        expect(mockState.peakLiveLanes).toBeLessThanOrEqual(2);
     });
 
-    it('awaits pending worker exit and staged index cleanup during shutdownPdfSearchWorkers()', async () => {
+    it('commits staged index in main with cache handoff, and awaits lane exit before staged cleanup on shutdown', async () => {
         const tempDir = mkdtempSync(join(tmpdir(), 'evb-search-worker-shutdown-'));
         const terminateGate = Promise.withResolvers<number>();
         let createdStagedPath: string | null = null;
         try {
-            mockState.onPost = (_worker, message) => {
-                if (message.command.op === 'index') {
-                    const stagedCandidate = (message.command as {stagedIndexPath?: unknown}).stagedIndexPath;
-                    createdStagedPath = typeof stagedCandidate === 'string' ? stagedCandidate : null;
+            const spoolPath = join(tempDir, 'pages.spool');
+            writeFileSync(spoolPath, Buffer.from([1, 2, 3]));
+
+            // 1) Normal staged index publication: worker writes stage only; main validates witness, renames, and posts commitPending.
+            const publishedPath = join(tempDir, 'published.evb-search-index');
+            mockState.onPost = (lane, message) => {
+                if ('control' in message || message.command.op !== 'index') {
+                    return;
+                }
+                const stagedPath = message.command.stagedIndexPath!;
+                const pendingCacheToken = message.command.pendingCacheToken;
+                expect(message.command.stageOnly).toBe(true);
+                const payload = Buffer.from('EVBSIDX4-staged-bytes');
+                writeFileSync(stagedPath, payload);
+                const st = lstatSync(stagedPath, {bigint: true});
+                queueMicrotask(() => {
+                    lane.emit(
+                        'message',
+                        {
+                            id: message.id,
+                            ok: true,
+                            data: {
+                                staged: true,
+                                coverage: {
+                                    pageCount: 1,
+                                    pagesScanned: 1,
+                                    pagesWritten: 1,
+                                    truncated: false,
+                                    missingTextPageSample: [],
+                                },
+                                stagedIndexPath: stagedPath,
+                                stageBytes: payload.byteLength,
+                                stageIdentity: {
+                                    dev: st.dev.toString(),
+                                    ino: st.ino.toString(),
+                                    size: st.size.toString(),
+                                    mtimeNs: st.mtimeNs.toString(),
+                                },
+                                pendingCacheToken,
+                            },
+                        },
+                        {requestId: message.id},
+                    );
+                });
+            };
+
+            const coverage = await runPdfSearchWorkerCommand({
+                op: 'index',
+                indexPath: publishedPath,
+                documentRevision: 'rev-pub',
+                maxPageTextBytes: 1024,
+                maxTotalTextBytes: 4096,
+                pagesSpool: {path: spoolPath, offset: 0, length: 3},
+            });
+            expect(coverage).toMatchObject({pagesWritten: 1});
+            expect(readFileSync(publishedPath, 'utf8')).toBe('EVBSIDX4-staged-bytes');
+            expect(mockState.lanes[0]!.posted).toContainEqual(
+                expect.objectContaining({
+                    control: 'commitPending',
+                    indexPath: publishedPath,
+                }),
+            );
+
+            // 2) Shutdown while an index stage is active waits for exit proof before removing the stage file.
+            mockState.onPost = (_lane, message) => {
+                if (!('control' in message) && message.command.op === 'index') {
+                    createdStagedPath = message.command.stagedIndexPath ?? null;
                     if (createdStagedPath) {
                         writeFileSync(createdStagedPath, Buffer.from('shutdown-partial'));
                     }
                 }
             };
-            mockState.onTerminate = (worker) =>
+            mockState.onTerminate = (lane) =>
                 terminateGate.promise.then((code) => {
-                    if (!worker.exited) {
-                        worker.exited = true;
-                        mockState.liveWorkers = Math.max(0, mockState.liveWorkers - 1);
+                    if (!lane.exited) {
+                        mockState.liveLanes = Math.max(0, mockState.liveLanes - 1);
+                        lane.markExited(code);
                     }
                     return code;
                 });
@@ -256,7 +379,7 @@ describe('pdfSearchWorkerClient pool limits and execution deadline', () => {
                 documentRevision: 'rev-1',
                 maxPageTextBytes: 1024,
                 maxTotalTextBytes: 4096,
-                pagesBuffer: new Uint8Array([4, 5, 6]),
+                pagesSpool: {path: spoolPath, offset: 0, length: 3},
             });
 
             await vi.waitFor(() => {
