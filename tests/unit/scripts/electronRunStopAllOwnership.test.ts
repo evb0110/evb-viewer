@@ -3,12 +3,17 @@ import {chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync}
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {describe, expect, it, vi} from 'vitest';
+import type * as TElectronRunProcessIdentity from '@scripts/electron-run/electronRunProcessIdentity';
+import type * as TElectronRunProcessTree from '@scripts/electron-run/electronRunProcessTree';
 import type * as TElectronRunSessionArtifacts from '@scripts/electron-run/electronRunSessionArtifacts';
+import type * as TSendCommand from '@scripts/electron-run/sendCommand';
 import {cleanupOrphanedProjectNuxtRoots, probeNuxtListenersOnPort} from '@scripts/electron-run/electronRunNuxtServer';
 import {DEFAULT_NUXT_PORT, setNuxtPort} from '@scripts/electron-run/electronRunPortConfig';
 import {findFreePort, isProcessAlive, killProcessTree} from '@scripts/electron-run/electronRunProcessTree';
+import {sessionDir, sessionFilePath, sessionKeepNuxtMarkerPath} from '@scripts/electron-run/electronRunSessionPaths';
 import {projectRoot} from '@scripts/electron-run/projectRoot';
 import {runCli} from '@scripts/electron-run/runCli';
+import {stopSingleSession} from '@scripts/electron-run/stopSession';
 import type {ISessionInfo, ISessionStartingInfo} from '@scripts/electron-run/electronRunSessionTypes';
 
 const sessionArtifacts = vi.hoisted(() => ({
@@ -17,12 +22,55 @@ const sessionArtifacts = vi.hoisted(() => ({
     listAllSessionNames: vi.fn<() => string[]>(() => []),
 }));
 
+const stopSessionOverrides = vi.hoisted(() => ({
+    isProcessAlive: null as typeof TElectronRunProcessTree.isProcessAlive | null,
+    waitForProcessExit: null as typeof TElectronRunProcessTree.waitForProcessExit | null,
+    findSessionOwnedElectronPids: null as typeof TElectronRunProcessIdentity.findSessionOwnedElectronPids | null,
+    isVerifiedSessionProcess: null as typeof TElectronRunProcessIdentity.isVerifiedSessionProcess | null,
+    killVerifiedSessionProcess: null as typeof TElectronRunProcessIdentity.killVerifiedSessionProcess | null,
+    sendCommandToSession: null as typeof TSendCommand.sendCommandToSession | null,
+}));
+
 vi.mock('@scripts/electron-run/electronRunSessionArtifacts', async (importOriginal) => ({
     ...(await importOriginal<typeof TElectronRunSessionArtifacts>()),
     getSessionInfo: sessionArtifacts.getSessionInfo,
     getSessionStartingInfo: sessionArtifacts.getSessionStartingInfo,
     listAllSessionNames: sessionArtifacts.listAllSessionNames,
 }));
+
+vi.mock('@scripts/electron-run/electronRunProcessTree', async (importOriginal) => {
+    const original = await importOriginal<typeof TElectronRunProcessTree>();
+    return {
+        ...original,
+        isProcessAlive: (pid: number) => (stopSessionOverrides.isProcessAlive ?? original.isProcessAlive)(pid),
+        waitForProcessExit: (pid: number, timeoutMs: number) =>
+            (stopSessionOverrides.waitForProcessExit ?? original.waitForProcessExit)(pid, timeoutMs),
+    };
+});
+
+vi.mock('@scripts/electron-run/electronRunProcessIdentity', async (importOriginal) => {
+    const original = await importOriginal<typeof TElectronRunProcessIdentity>();
+    return {
+        ...original,
+        findSessionOwnedElectronPids: (expectation: Parameters<typeof original.findSessionOwnedElectronPids>[0]) =>
+            (stopSessionOverrides.findSessionOwnedElectronPids ?? original.findSessionOwnedElectronPids)(expectation),
+        isVerifiedSessionProcess: (
+            pid: Parameters<typeof original.isVerifiedSessionProcess>[0],
+            expectation: Parameters<typeof original.isVerifiedSessionProcess>[1],
+        ) => (stopSessionOverrides.isVerifiedSessionProcess ?? original.isVerifiedSessionProcess)(pid, expectation),
+        killVerifiedSessionProcess: (options: Parameters<typeof original.killVerifiedSessionProcess>[0]) =>
+            (stopSessionOverrides.killVerifiedSessionProcess ?? original.killVerifiedSessionProcess)(options),
+    };
+});
+
+vi.mock('@scripts/electron-run/sendCommand', async (importOriginal) => {
+    const original = await importOriginal<typeof TSendCommand>();
+    return {
+        ...original,
+        sendCommandToSession: (...args: Parameters<typeof original.sendCommandToSession>) =>
+            (stopSessionOverrides.sendCommandToSession ?? original.sendCommandToSession)(...args),
+    };
+});
 
 interface IListenerFixture {
     root: string;
@@ -476,6 +524,159 @@ describe('Electron stop-all Nuxt ownership', () => {
             expect(terminateRoot).not.toHaveBeenCalled();
         } finally {
             setNuxtPort(DEFAULT_NUXT_PORT);
+        }
+    });
+});
+
+function resetStopSessionOverrides() {
+    sessionArtifacts.getSessionInfo.mockReset();
+    sessionArtifacts.getSessionInfo.mockImplementation(() => null);
+    sessionArtifacts.getSessionStartingInfo.mockReset();
+    sessionArtifacts.getSessionStartingInfo.mockImplementation(() => null);
+    stopSessionOverrides.isProcessAlive = null;
+    stopSessionOverrides.waitForProcessExit = null;
+    stopSessionOverrides.findSessionOwnedElectronPids = null;
+    stopSessionOverrides.isVerifiedSessionProcess = null;
+    stopSessionOverrides.killVerifiedSessionProcess = null;
+    stopSessionOverrides.sendCommandToSession = null;
+}
+
+describe('stopSingleSession forced-crash controller exit', () => {
+    it('awaits controller self-exit after forced Electron crash without shutdown RPC or controller kill', async () => {
+        const sessionName = `a46-forced-crash-self-exit-${String(process.pid)}-${String(Date.now())}`;
+        const info: ISessionInfo = {
+            port: 45_101,
+            pid: 910_001,
+            cdpPort: 45_102,
+            electronPid: 910_002,
+            nuxtPid: 910_003,
+            nuxtPort: 45_103,
+        };
+        const alivePids = new Set([info.pid, info.electronPid ?? 0, info.nuxtPid ?? 0]);
+        let keepNuxtMarkerExistedBeforeCrash = false;
+
+        const killVerified = vi.fn<typeof TElectronRunProcessIdentity.killVerifiedSessionProcess>(async (options) => {
+            if (options.expectation.kind === 'electron') {
+                keepNuxtMarkerExistedBeforeCrash = existsSync(sessionKeepNuxtMarkerPath(sessionName));
+                alivePids.delete(options.pid);
+                return true;
+            }
+            return false;
+        });
+        const verifyIdentity = vi.fn<typeof TElectronRunProcessIdentity.isVerifiedSessionProcess>(() => false);
+        const sendCommand = vi.fn<typeof TSendCommand.sendCommandToSession>(async () => {
+            throw new Error('ECONNREFUSED');
+        });
+        const waitForExit = vi.fn<typeof TElectronRunProcessTree.waitForProcessExit>(async (pid) => {
+            alivePids.delete(pid);
+            return true;
+        });
+
+        sessionArtifacts.getSessionInfo.mockReturnValue(info);
+        stopSessionOverrides.isProcessAlive = (pid) => alivePids.has(pid);
+        stopSessionOverrides.findSessionOwnedElectronPids = () => [];
+        stopSessionOverrides.isVerifiedSessionProcess = verifyIdentity;
+        stopSessionOverrides.killVerifiedSessionProcess = killVerified;
+        stopSessionOverrides.sendCommandToSession = sendCommand;
+        stopSessionOverrides.waitForProcessExit = waitForExit;
+
+        try {
+            await expect(
+                stopSingleSession(sessionName, {
+                    crashElectronBeforeStop: true,
+                    keepNuxt: true,
+                }),
+            ).resolves.toBeUndefined();
+
+            expect(keepNuxtMarkerExistedBeforeCrash).toBe(true);
+            expect(sendCommand).not.toHaveBeenCalled();
+            expect(verifyIdentity).not.toHaveBeenCalled();
+            expect(waitForExit).toHaveBeenCalledWith(info.pid, 9_000);
+            expect(killVerified).toHaveBeenCalledTimes(1);
+            expect(killVerified).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    pid: info.electronPid,
+                    force: true,
+                    expectation: expect.objectContaining({
+                        kind: 'electron',
+                        sessionName,
+                    }),
+                }),
+            );
+            expect(existsSync(sessionFilePath(sessionName))).toBe(false);
+            expect(existsSync(sessionKeepNuxtMarkerPath(sessionName))).toBe(false);
+        } finally {
+            resetStopSessionOverrides();
+            rmSync(sessionDir(sessionName), {
+                recursive: true,
+                force: true,
+            });
+        }
+    });
+
+    it('falls back to ownership-verified controller kill and retains artifacts when self-exit times out', async () => {
+        const sessionName = `a46-forced-crash-timeout-${String(process.pid)}-${String(Date.now())}`;
+        const info: ISessionInfo = {
+            port: 45_201,
+            pid: 920_001,
+            cdpPort: 45_202,
+            electronPid: 920_002,
+            nuxtPid: null,
+            nuxtPort: 45_203,
+        };
+        const alivePids = new Set([info.pid, info.electronPid ?? 0]);
+
+        const killVerified = vi.fn<typeof TElectronRunProcessIdentity.killVerifiedSessionProcess>(async (options) => {
+            if (options.expectation.kind === 'electron') {
+                alivePids.delete(options.pid);
+                return true;
+            }
+            return false;
+        });
+        const sendCommand = vi.fn<typeof TSendCommand.sendCommandToSession>(async () => {
+            throw new Error('unexpected shutdown RPC');
+        });
+        const waitForExit = vi.fn<typeof TElectronRunProcessTree.waitForProcessExit>(async () => false);
+        const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+        sessionArtifacts.getSessionInfo.mockReturnValue(info);
+        stopSessionOverrides.isProcessAlive = (pid) => alivePids.has(pid);
+        stopSessionOverrides.findSessionOwnedElectronPids = () => [];
+        stopSessionOverrides.killVerifiedSessionProcess = killVerified;
+        stopSessionOverrides.sendCommandToSession = sendCommand;
+        stopSessionOverrides.waitForProcessExit = waitForExit;
+
+        try {
+            await expect(
+                stopSingleSession(sessionName, {
+                    crashElectronBeforeStop: true,
+                }),
+            ).rejects.toThrow(/stop was refused at controller/i);
+
+            expect(sendCommand).not.toHaveBeenCalled();
+            expect(waitForExit).toHaveBeenCalledWith(info.pid, 9_000);
+            expect(warnSpy).toHaveBeenCalledWith(
+                expect.stringContaining('Controller self-exit after forced Electron crash timed out; using process-tree fallback'),
+            );
+            expect(killVerified).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    pid: info.pid,
+                    graceMs: 1500,
+                    expectation: {
+                        kind: 'controller',
+                        sessionName,
+                    },
+                }),
+            );
+            expect(existsSync(sessionFilePath(sessionName))).toBe(true);
+            expect(JSON.parse(readFileSync(sessionFilePath(sessionName), 'utf8'))).toEqual(info);
+        } finally {
+            warnSpy.mockRestore();
+            resetStopSessionOverrides();
+            rmSync(sessionDir(sessionName), {
+                recursive: true,
+                force: true,
+            });
         }
     });
 });
