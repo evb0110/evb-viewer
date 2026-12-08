@@ -2,7 +2,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use jbig2_codec::{
     decode_pdf_generic, decode_pdf_generic_source, encode_pdf_generic, Bilevel, DecodeLimits,
-    Jbig2Error,
+    Jbig2Error, OwnedBilevel,
 };
 
 const PAGE_WIDTH_OFFSET: usize = 11;
@@ -257,6 +257,66 @@ fn source_decoder_accepts_an_intact_stream() {
     let decoded = decode_pdf_generic_source(&valid, DecodeLimits::default())
         .expect("intact source stream should decode");
     assert_eq!((decoded.width, decoded.height), (31, 33));
+}
+
+#[test]
+fn source_decoder_rejects_trailing_byte_after_mq_termination_marker() {
+    let mut trailing = valid_stream();
+    assert!(trailing.ends_with(&[0xff, 0xac]));
+    trailing.push(0x00);
+    let old_len = u32::from_be_bytes(
+        trailing[SECOND_SEGMENT_LENGTH_OFFSET..SECOND_SEGMENT_LENGTH_OFFSET + 4]
+            .try_into()
+            .unwrap(),
+    );
+    set_u32(&mut trailing, SECOND_SEGMENT_LENGTH_OFFSET, old_len + 1);
+    assert_eq!(
+        decode_pdf_generic_source(&trailing, DecodeLimits::default()),
+        Err(Jbig2Error::InvalidArithmeticData)
+    );
+}
+
+#[test]
+fn source_decoder_accepts_two_byte_marker_only_payload_with_tpgdon_off() {
+    let mut stream = Vec::with_capacity(30 + 11 + GENERIC_REGION_HEADER_LENGTH + 2);
+
+    // Segment 0: Page Information 1x1 (type 48, 19 bytes).
+    stream.extend_from_slice(&0u32.to_be_bytes());
+    stream.push(48);
+    stream.push(0);
+    stream.push(1);
+    stream.extend_from_slice(&19u32.to_be_bytes());
+    stream.extend_from_slice(&1u32.to_be_bytes());
+    stream.extend_from_slice(&1u32.to_be_bytes());
+    stream.extend_from_slice(&0u32.to_be_bytes());
+    stream.extend_from_slice(&0u32.to_be_bytes());
+    stream.push(1);
+    stream.extend_from_slice(&0u16.to_be_bytes());
+
+    // Segment 1: Immediate Generic Region 1x1, flags 0x00 (TPGDON off), nominal AT, payload ff ac.
+    let region_length = u32::try_from(GENERIC_REGION_HEADER_LENGTH + 2).unwrap();
+    stream.extend_from_slice(&1u32.to_be_bytes());
+    stream.push(38);
+    stream.push(0);
+    stream.push(1);
+    stream.extend_from_slice(&region_length.to_be_bytes());
+    stream.extend_from_slice(&1u32.to_be_bytes());
+    stream.extend_from_slice(&1u32.to_be_bytes());
+    stream.extend_from_slice(&0u32.to_be_bytes());
+    stream.extend_from_slice(&0u32.to_be_bytes());
+    stream.push(0);
+    stream.push(0x00);
+    stream.extend_from_slice(&[3, 0xff, 0xfd, 0xff, 2, 0xfe, 0xfe, 0xfe]);
+    stream.extend_from_slice(&[0xff, 0xac]);
+
+    assert_eq!(
+        decode_pdf_generic_source(&stream, DecodeLimits::default()).unwrap(),
+        OwnedBilevel {
+            width: 1,
+            height: 1,
+            rows: vec![0x80],
+        }
+    );
 }
 
 #[test]

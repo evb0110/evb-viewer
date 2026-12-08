@@ -1823,4 +1823,27 @@ mod tests {
             assert!(decode_ppm_gray(Cursor::new(&trailing), limits).is_err());
         }
     }
+
+    #[test]
+    fn adam7_one_by_one_expected_data_len_counts_only_nonempty_passes() {
+        let header = PngHeader {
+            width: 1,
+            height: 1,
+            color_type: PngColorType::Rgb8,
+            bit_depth: 8,
+            interlace_method: 1,
+            ihdr: [0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 1],
+        };
+        // Only pass 1 has samples (1 filter byte + 3 RGB bytes); empty passes emit no filter byte.
+        assert_eq!(header.expected_data_len().unwrap(), 4);
+    }
+
+    #[test]
+    fn max_png_compressed_length_uses_exact_shift_allowances() {
+        assert_eq!(max_png_compressed_length(2).unwrap(), 66);
+        assert_eq!(
+            max_png_compressed_length(1 << 14).unwrap(),
+            (1 << 14) + 4 + 1 + 64
+        );
+    }
 }
