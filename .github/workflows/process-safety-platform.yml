@@ -10,7 +10,6 @@ on:
         type: choice
         options:
           - cli
-          - project8-fixture
 
 permissions:
   contents: read
@@ -68,29 +67,3 @@ jobs:
           pnpm exec vitest run --project unit-scripts
           tests/unit/scripts/electronRunProcessIdentity.test.ts
           -t "Windows controller|Windows process ancestry"
-
-  project8-fixture:
-    name: Project 8 process proof (${{ matrix.os }})
-    if: ${{ inputs.acceptance == 'project8-fixture' }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        os:
-          - ubuntu-24.04
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Setup CI environment
-        uses: ./.github/actions/setup-ci-env
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-
-      - name: Run Project 8 process proof fixture
-        run: >-
-          pnpm exec vitest run --project unit-electron
-          tests/unit/electron/project8ProcessProofPlatform.test.ts

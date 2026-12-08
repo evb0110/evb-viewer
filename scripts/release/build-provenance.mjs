@@ -8,6 +8,14 @@ import {fileURLToPath} from 'node:url';
 /** @typedef {{byteLength: number, fileCount: number, files: IProvenanceFile[], sha256: string}} IProvenancePayload */
 /** @typedef {{schemaVersion?: number, commitSha?: string, version?: string, arch?: string, channel?: string, lockfileSha256?: string, appAsar?: {sha256?: string}, payload?: IProvenancePayload}} IProvenance */
 /** @typedef {{appAsarPath: string, arch: string, channel: string, outputPath: string}} IBuildProvenanceOptions */
+/** @typedef {{allowedInstalledOnly: string[], byteLength: number, fileCount: number, sha256: string}} IInstalledPayloadVerification */
+
+const ALLOWED_NSIS_INSTALLED_ONLY_FILES = new Set(['uninstall evb viewer.exe', 'uninstallericon.ico']);
+
+/** @param {string} relativePath */
+function isAllowedNsisInstalledOnlyFile(relativePath) {
+    return ALLOWED_NSIS_INSTALLED_ONLY_FILES.has(relativePath.toLowerCase());
+}
 
 /** @param {string} filePath */
 async function sha256(filePath) {
@@ -141,6 +149,81 @@ export async function assertMatchingBuildProvenance(directPath, storePath) {
     };
 }
 
+/**
+ * Verify that an installed Windows NSIS directory matches the unpacked build's
+ * SHA-256 file digests, allowing only top-level NSIS installer-owned files.
+ * @param {string} unpackedDir
+ * @param {string} installedDir
+ * @returns {Promise<IInstalledPayloadVerification>}
+ */
+export async function verifyInstalledPayload(unpackedDir, installedDir) {
+    const unpackedRoot = resolve(unpackedDir);
+    const installedRoot = resolve(installedDir);
+    const [unpackedFiles, installedFiles] = await Promise.all([collectPayloadFiles(unpackedRoot), collectPayloadFiles(installedRoot)]);
+
+    if (unpackedFiles.length === 0) {
+        throw new Error(`Unpacked build directory contains no payload files: ${unpackedRoot}`);
+    }
+
+    const unpackedByPath = new Map(unpackedFiles.map((file) => [file.path, file]));
+    const installedByPath = new Map(installedFiles.map((file) => [file.path, file]));
+
+    /** @type {string[]} */
+    const missing = [];
+    /** @type {string[]} */
+    const mismatched = [];
+    for (const unpackedFile of unpackedFiles) {
+        const installedFile = installedByPath.get(unpackedFile.path);
+        if (!installedFile) {
+            missing.push(unpackedFile.path);
+            continue;
+        }
+        if (installedFile.size !== unpackedFile.size || installedFile.sha256 !== unpackedFile.sha256) {
+            mismatched.push(
+                `${unpackedFile.path} (expected sha256=${unpackedFile.sha256} size=${unpackedFile.size}, ` +
+                    `got sha256=${installedFile.sha256} size=${installedFile.size})`,
+            );
+        }
+    }
+
+    /** @type {string[]} */
+    const allowedInstalledOnly = [];
+    /** @type {string[]} */
+    const unexpected = [];
+    for (const installedFile of installedFiles) {
+        if (unpackedByPath.has(installedFile.path)) {
+            continue;
+        }
+        if (isAllowedNsisInstalledOnlyFile(installedFile.path)) {
+            allowedInstalledOnly.push(installedFile.path);
+        } else {
+            unexpected.push(installedFile.path);
+        }
+    }
+
+    if (missing.length > 0 || mismatched.length > 0 || unexpected.length > 0) {
+        /** @type {string[]} */
+        const reasons = [];
+        if (missing.length > 0) {
+            reasons.push(`missing files (${missing.length}): ${missing.join(', ')}`);
+        }
+        if (mismatched.length > 0) {
+            reasons.push(`modified files (${mismatched.length}): ${mismatched.join(', ')}`);
+        }
+        if (unexpected.length > 0) {
+            reasons.push(`unexpected installed files (${unexpected.length}): ${unexpected.join(', ')}`);
+        }
+        throw new Error(`Installed payload verification failed: ${reasons.join('; ')}`);
+    }
+
+    return {
+        allowedInstalledOnly,
+        byteLength: unpackedFiles.reduce((total, file) => total + file.size, 0),
+        fileCount: unpackedFiles.length,
+        sha256: hashPayloadManifest(unpackedFiles),
+    };
+}
+
 /** @param {string[]} argv @returns {Promise<void>} */
 async function main(argv) {
     const [command, ...args] = argv;
@@ -164,8 +247,18 @@ async function main(argv) {
             return;
         }
     }
+    if (command === '--verify-installed-payload' && args.length === 2) {
+        const [unpackedDir, installedDir] = args;
+        if (unpackedDir !== undefined && installedDir !== undefined) {
+            const result = await verifyInstalledPayload(unpackedDir, installedDir);
+            process.stdout.write(
+                `Installed payload matches unpacked build (${result.fileCount} files, ${result.byteLength} bytes, sha256=${result.sha256}).\n`,
+            );
+            return;
+        }
+    }
     throw new Error(
-        'Usage: build-provenance.mjs create <channel> <arch> <app.asar> <output.json> | assert-match <direct.json> <store.json>',
+        'Usage: build-provenance.mjs create <channel> <arch> <app.asar> <output.json> | assert-match <direct.json> <store.json> | --verify-installed-payload <unpacked-dir> <installed-dir>',
     );
 }
 
