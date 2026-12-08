@@ -1,5 +1,7 @@
+import {closeSync, constants as fsConstants, fstatSync, openSync, readSync, unlinkSync, writeSync} from 'node:fs';
 import {parentPort, workerData, type Transferable} from 'node:worker_threads';
 import {hasNativeErrorCode} from '@contracts/nativeErrors';
+import {PDF_NATIVE_TEXT_BOX_APPEARANCE_LIMITS} from '@contracts/nativePdfTextBoxAppearance';
 import type {IWasmLinearMemorySample} from '@contracts/wasmLinearMemory';
 import {assertPdfPageOpsRasterCapabilities} from '@node-runtime/pdfPageOpsRasterCapabilities';
 import type {TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
@@ -7,6 +9,7 @@ import {AppendExtentUnsupportedError} from '@node-runtime/pdfAppendExtents';
 import {
     createPdfPageOpsWasmRunner,
     executeDesktopPageOpsRequest,
+    PdfPageOpsNativeError,
     type IDesktopPageOpsAppendOutcome,
     type IDesktopPageOpsHostOptions,
     type IPdfPageOpsWasmRunner,
@@ -15,6 +18,10 @@ import type {TQpdfCommand} from '@pdf-core/qpdfCommands';
 import {executeDesktopQpdfCommand, loadQpdfModuleFactory, type IExecuteDesktopQpdfOptions} from '@node-runtime/qpdfWasmRunner';
 import {getErrorMessage} from '@electron/utils/error';
 import {WasmJobCollector} from '@wasm-runtime/wasmJobTelemetry';
+
+const MAX_PASSWORD_CARRIER_BYTES = 64 * 1024;
+const QPDF_INLINE_STREAM_THRESHOLD_BYTES = 64 * 1024;
+const NOFOLLOW_FLAG = typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0;
 
 interface IPdfPageOpsWorkerData {
     kind?: 'page-ops';
@@ -38,6 +45,83 @@ interface IQpdfWorkerRequest {
     id: number;
     command: TQpdfCommand;
     options?: IExecuteDesktopQpdfOptions;
+    stagedStdoutPath?: string;
+    stagedStderrPath?: string;
+}
+
+interface IPageOpsWorkerHostOptions extends IDesktopPageOpsHostOptions {
+    passwordFilePath?: string;
+    passwordByteLength?: number;
+    passwordEmpty?: boolean;
+    textBoxAppearanceOutputPath?: string;
+}
+
+function writeExclusivePrivateFileSync(filePath: string, bytes: Uint8Array): void {
+    const fd = openSync(filePath, fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_RDWR | NOFOLLOW_FLAG, 0o600);
+    try {
+        let offset = 0;
+        while (offset < bytes.byteLength) {
+            const written = writeSync(fd, bytes, offset, bytes.byteLength - offset);
+            if (written <= 0) {
+                throw new PdfPageOpsNativeError('io', `Short write while staging worker output: ${filePath}`);
+            }
+            offset += written;
+        }
+    } catch (error) {
+        try {
+            unlinkSync(filePath);
+        } catch {
+            // Best-effort cleanup of partially written staged file.
+        }
+        throw error;
+    } finally {
+        try {
+            closeSync(fd);
+        } catch {
+            // Best-effort close on unwind.
+        }
+    }
+}
+
+function readAndUnlinkPasswordCarrierSync(filePath: string, expectedLength?: number): Uint8Array {
+    let fd: number | null = null;
+    try {
+        fd = openSync(filePath, fsConstants.O_RDONLY | NOFOLLOW_FLAG);
+        const st = fstatSync(fd);
+        if (!st.isFile()) {
+            throw new PdfPageOpsNativeError('invalid-request', 'Password carrier is not a regular file');
+        }
+        if (st.size <= 0 || st.size > MAX_PASSWORD_CARRIER_BYTES) {
+            throw new PdfPageOpsNativeError('invalid-request', 'Password carrier size is out of bounds');
+        }
+        if (expectedLength !== undefined && st.size !== expectedLength) {
+            throw new PdfPageOpsNativeError('invalid-request', 'Password carrier length does not match request metadata');
+        }
+        const bytes = new Uint8Array(st.size);
+        let offset = 0;
+        while (offset < bytes.byteLength) {
+            const read = readSync(fd, bytes, offset, bytes.byteLength - offset, offset);
+            if (read <= 0) {
+                bytes.fill(0);
+                throw new PdfPageOpsNativeError('io', 'Short read while reading password carrier');
+            }
+            offset += read;
+        }
+        return bytes;
+    } finally {
+        if (fd !== null) {
+            try {
+                closeSync(fd);
+            } catch {
+                // Best-effort close.
+            }
+        }
+        try {
+            unlinkSync(filePath);
+        } catch {
+            // Best-effort prompt unlink after consumption.
+        }
+    }
 }
 
 async function probeRasterCapabilities(wasmModule: WebAssembly.Module): Promise<boolean> {
@@ -64,7 +148,7 @@ if (startupData.kind === 'page-ops-raster-capability') {
     port.postMessage({type: 'result', ok: true, data: await probeRasterCapabilities(startupData.wasmModule)});
     port.close();
 } else if (startupData.kind === 'qpdf') {
-    port.on('message', async ({id, command, options}: IQpdfWorkerRequest) => {
+    port.on('message', async ({id, command, options, stagedStdoutPath, stagedStderrPath}: IQpdfWorkerRequest) => {
         // A factory import that fails before execution leaves no instance to sample.
         let memorySample: IWasmLinearMemorySample = {peakLinearBytes: 0, retainedLinearBytes: 0, generation: 0, scope: 'qpdf'};
         const telemetry = new WasmJobCollector();
@@ -72,7 +156,7 @@ if (startupData.kind === 'page-ops-raster-capability') {
         try {
             // The loader evicts a rejected import, so the next request retries it.
             const factory = await loadQpdfModuleFactory(startupData.mjsPath);
-            const data = await executeDesktopQpdfCommand(
+            const rawData = await executeDesktopQpdfCommand(
                 startupData.wasmModule,
                 factory,
                 command,
@@ -82,6 +166,33 @@ if (startupData.kind === 'page-ops-raster-capability') {
                 },
                 telemetry,
             );
+            let stdout = rawData.stdout;
+            let stdoutFilePath: string | undefined;
+            let stdoutByteLength: number | undefined;
+            if (stagedStdoutPath !== undefined && Buffer.byteLength(stdout, 'utf8') > QPDF_INLINE_STREAM_THRESHOLD_BYTES) {
+                const stdoutBytes = Buffer.from(stdout, 'utf8');
+                writeExclusivePrivateFileSync(stagedStdoutPath, stdoutBytes);
+                stdout = '';
+                stdoutFilePath = stagedStdoutPath;
+                stdoutByteLength = stdoutBytes.byteLength;
+            }
+            let stderr = rawData.stderr;
+            let stderrFilePath: string | undefined;
+            let stderrByteLength: number | undefined;
+            if (stagedStderrPath !== undefined && Buffer.byteLength(stderr, 'utf8') > QPDF_INLINE_STREAM_THRESHOLD_BYTES) {
+                const stderrBytes = Buffer.from(stderr, 'utf8');
+                writeExclusivePrivateFileSync(stagedStderrPath, stderrBytes);
+                stderr = '';
+                stderrFilePath = stagedStderrPath;
+                stderrByteLength = stderrBytes.byteLength;
+            }
+            const data = {
+                ...rawData,
+                stdout,
+                stderr,
+                ...(stdoutFilePath === undefined ? {} : {stdoutFilePath, stdoutByteLength}),
+                ...(stderrFilePath === undefined ? {} : {stderrFilePath, stderrByteLength}),
+            };
             telemetry.end('executeMs');
             port.postMessage({
                 id,
@@ -108,12 +219,12 @@ if (startupData.kind === 'page-ops-raster-capability') {
 } else {
     const runner = createPdfPageOpsWasmRunner(startupData.wasmModule, {workerOwnsRetirement: true});
 
-    port.on('message', ({id, request, host}: {id: number; request: TDesktopPageOpsRequest; host: IDesktopPageOpsHostOptions}) => {
+    port.on('message', ({id, request, host}: {id: number; request: TDesktopPageOpsRequest; host: IPageOpsWorkerHostOptions}) => {
         runner.beginRequestMemorySample();
         const telemetry = new WasmJobCollector();
         runner.attachRequestTelemetry?.(telemetry);
         telemetry.begin('executeMs');
-        const passwordBytes = request.kind === 'decrypt' ? request.passwordBytes : undefined;
+        let passwordBytes: Uint8Array | undefined = request.kind === 'decrypt' ? request.passwordBytes : undefined;
         const readMemory = () => {
             telemetry.end('executeMs');
             return {
@@ -122,14 +233,49 @@ if (startupData.kind === 'page-ops-raster-capability') {
             };
         };
         try {
+            let effectiveRequest = request;
+            if (request.kind === 'decrypt') {
+                if (typeof host.passwordFilePath === 'string' && host.passwordFilePath.length > 0) {
+                    passwordBytes = readAndUnlinkPasswordCarrierSync(host.passwordFilePath, host.passwordByteLength);
+                    effectiveRequest = {...request, passwordBytes};
+                } else if (host.passwordEmpty === true) {
+                    passwordBytes = new Uint8Array(0);
+                    effectiveRequest = {...request, passwordBytes};
+                }
+            }
             const appendOutcome: IDesktopPageOpsAppendOutcome = {sealed: null};
-            const data = executeDesktopPageOpsRequest(runner, request, {...host, deferAppendReplay: true}, appendOutcome);
-            // The appearance PDF is its own buffer; move it instead of cloning it.
-            const transfer: Transferable[] =
-                request.kind === 'textBoxAppearance' ? [(data as {pdfBytes: Uint8Array<ArrayBuffer>}).pdfBytes.buffer] : [];
+            const rawData = executeDesktopPageOpsRequest(runner, effectiveRequest, {...host, deferAppendReplay: true}, appendOutcome);
             // The sealed tail is posted only after the request settled and closed every handle it opened.
             const appendExtent = appendOutcome.sealed === null ? {} : {appendExtent: appendOutcome.sealed};
-            port.postMessage({id, kind: request.kind, ok: true, data, ...appendExtent, ...readMemory()}, transfer);
+            if (request.kind === 'textBoxAppearance') {
+                const appearance = rawData as {pdfBytes: Uint8Array<ArrayBuffer>; metadata: unknown};
+                if (typeof host.textBoxAppearanceOutputPath === 'string' && host.textBoxAppearanceOutputPath.length > 0) {
+                    if (
+                        appearance.pdfBytes.byteLength <= 0 ||
+                        appearance.pdfBytes.byteLength > PDF_NATIVE_TEXT_BOX_APPEARANCE_LIMITS.outputBytes
+                    ) {
+                        throw new RangeError('Native text appearance exceeds the output budget');
+                    }
+                    writeExclusivePrivateFileSync(host.textBoxAppearanceOutputPath, appearance.pdfBytes);
+                    port.postMessage({
+                        id,
+                        kind: request.kind,
+                        ok: true,
+                        data: {
+                            pdfBytesPath: host.textBoxAppearanceOutputPath,
+                            pdfBytesLength: appearance.pdfBytes.byteLength,
+                            metadata: appearance.metadata,
+                        },
+                        ...appendExtent,
+                        ...readMemory(),
+                    });
+                } else {
+                    const transfer: Transferable[] = [appearance.pdfBytes.buffer];
+                    port.postMessage({id, kind: request.kind, ok: true, data: rawData, ...appendExtent, ...readMemory()}, transfer);
+                }
+            } else {
+                port.postMessage({id, kind: request.kind, ok: true, data: rawData, ...appendExtent, ...readMemory()});
+            }
         } catch (error) {
             const memory = readMemory();
             port.postMessage({

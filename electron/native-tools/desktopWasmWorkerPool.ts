@@ -1,8 +1,3 @@
-import {existsSync} from 'node:fs';
-import {dirname, join} from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {Worker} from 'node:worker_threads';
-import {WORKER_BUNDLES_BY_ID} from '@electron-worker-bundles/electronWorkerBundles.js';
 import {isAbortError} from '@contracts/isAbortError';
 import {
     getActiveJobBrokerLease,
@@ -22,31 +17,72 @@ import {
     trackCommandExitProof,
 } from '@electron/native-tools/commandCancellationScope';
 import {createAbortError} from '@electron/utils/abort';
+import {openDesktopEngineLane, type IOpenDesktopEngineLaneOptions} from '@electron/utils/desktopEngineHostClient';
+import {DesktopEngineHostExitError, type IDesktopEngineLaneStartDescriptor} from '@electron/utils/desktopEngineHostProtocol';
 import {attachUnprovenTerminationMarker, markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
-import {resolveUnpackedWorkerPath} from '@electron/utils/workerTask';
 import {WasmJob} from '@wasm-runtime/wasmJobTelemetry';
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
 const MAX_LANES = 2;
 const LANE_IDLE_TTL_MS = 30_000;
 const DEFAULT_TIMEOUT_MS = 15 * 60 * 1_000;
+const MAX_DEAD_SESSIONS = 512;
 
 export const DESKTOP_WASM_WORKER_MEMORY_FLOOR_BYTES = 64 * 1024 * 1024;
 
-/** The built worker bundle both desktop WASM engines run in, and whether it exists on disk. */
-export function resolveDesktopWasmWorkerScript() {
-    const fileName = WORKER_BUNDLES_BY_ID['pdf-page-ops'].fileName;
-    const primary = resolveUnpackedWorkerPath(__dirname, fileName);
-    if (existsSync(primary)) {
-        return {path: primary, exists: true};
+export type TDesktopWasmEngineFamily = 'page-ops' | 'qpdf';
+
+/**
+ * Structural hosted lane contract satisfied by `IDesktopEngineLane` and by
+ * test-injected lane harnesses.
+ */
+export interface IDesktopWasmLaneHandle {
+    readonly ready: Promise<unknown>;
+    readonly failure?: Error | undefined;
+    readonly exited?: boolean | undefined;
+    readonly exitProof?: Promise<number> | undefined;
+    postMessage(message: unknown, options?: {requestId?: number | undefined}): void;
+    terminate(): Promise<unknown>;
+    on(event: 'message', listener: (message: unknown) => void): unknown;
+    on(event: 'error', listener: (error: Error) => void): unknown;
+    on(event: 'exit', listener: (code: number) => void): unknown;
+    once(event: 'message', listener: (message: unknown) => void): unknown;
+    once(event: 'error', listener: (error: Error) => void): unknown;
+    once(event: 'exit', listener: (code: number) => void): unknown;
+    off(event: 'message', listener: (message: unknown) => void): unknown;
+    off(event: 'error', listener: (error: Error) => void): unknown;
+    off(event: 'exit', listener: (code: number) => void): unknown;
+    removeAllListeners(event?: 'message' | 'online' | 'exit' | 'error'): unknown;
+    ref?(): unknown;
+    unref?(): unknown;
+}
+
+export type TDesktopWasmOpenLane = (
+    family: TDesktopWasmEngineFamily,
+    start: IDesktopEngineLaneStartDescriptor,
+    options?: IOpenDesktopEngineLaneOptions,
+) => IDesktopWasmLaneHandle;
+
+let testOpenLaneOverride: TDesktopWasmOpenLane | null = null;
+
+/**
+ * Test-only seam allowing Node unit and integration tests to inject a fake
+ * utility lane or a Node worker/runner harness without any production inline
+ * fallback.
+ */
+export function setDesktopWasmOpenLaneForTests(openLane: TDesktopWasmOpenLane | null): void {
+    testOpenLaneOverride = openLane;
+}
+
+/** Opens one hosted desktop utility lane for the PageOps or QPDF family. */
+export function openDesktopWasmLane(
+    family: TDesktopWasmEngineFamily,
+    start: IDesktopEngineLaneStartDescriptor,
+    options?: IOpenDesktopEngineLaneOptions,
+): IDesktopWasmLaneHandle {
+    if (testOpenLaneOverride !== null) {
+        return testOpenLaneOverride(family, start, options);
     }
-    if (!__dirname.includes('app.asar')) {
-        const devBundle = join(process.cwd(), 'dist-electron', fileName);
-        if (existsSync(devBundle)) {
-            return {path: devBundle, exists: true};
-        }
-    }
-    return {path: primary, exists: false};
+    return openDesktopEngineLane(family, start, options);
 }
 
 function resolveLaneBroker(context: IJobBrokerRunContext | undefined) {
@@ -56,7 +92,7 @@ function resolveLaneBroker(context: IJobBrokerRunContext | undefined) {
 
 let nextLaneId = 0;
 
-/** Owns one worker thread's retained allocation until its exit is proven. */
+/** Owns one hosted lane's retained allocation until its exit is proven. */
 class DesktopWasmLaneMemory {
     private readonly id = `desktop-wasm-${++nextLaneId}`;
     private parked: IJobBrokerParkedMemory | undefined;
@@ -93,10 +129,10 @@ class DesktopWasmLaneMemory {
     }
 }
 
-/** One warm worker thread. A closed lane is never dispatched again. */
+/** One warm hosted lane. A closed lane is never dispatched again. */
 export interface IDesktopWasmLane {
     readonly wasmPath: string;
-    readonly worker: Worker;
+    readonly worker: IDesktopWasmLaneHandle;
     readonly memory: DesktopWasmLaneMemory;
     /** Session keys whose guest state lives in this lane (PageOps only). */
     readonly sessions: Set<string>;
@@ -163,13 +199,15 @@ export interface IDesktopWasmDispatch<TResult> {
 export interface IDesktopWasmExchange<TResult> {
     post(requestId: number): void;
     onReply(reply: {id: number}, dispatch: IDesktopWasmDispatch<TResult>): void;
-    /** Undoes partial writes of a failed or canceled request, once its worker is proven gone. */
+    /** Undoes partial writes of a failed or canceled request, once its lane is proven gone. */
     rollback(): Promise<void>;
     /** Removes staged output of a reply that will not be published. */
     discard(): Promise<void>;
 }
 
 export interface IDesktopWasmEngine<TTask extends IDesktopWasmTask<TResult>, TResult> {
+    /** Utility-process family selected for every lane opened by this pool. */
+    readonly family: TDesktopWasmEngineFamily;
     /** Broker job kind and owner prefix. */
     readonly kind: 'pdf-page-ops' | 'qpdf';
     /** Default command label in timeout errors. */
@@ -190,8 +228,10 @@ export interface IDesktopWasmEngine<TTask extends IDesktopWasmTask<TResult>, TRe
     preferLane?(task: TTask, lanes: readonly IDesktopWasmLane[]): IDesktopWasmLane | undefined;
     /** A task whose guest state lives in its warm lane fails rather than move to a fresh one. */
     isLaneBound?(task: TTask): boolean;
-    loadModule(task: TTask): Promise<WebAssembly.Module>;
-    workerData(task: TTask, module: WebAssembly.Module): unknown;
+    /** Session key bound to an open lane (non-close requests); invalidated if its holder dies. */
+    sessionKey?(task: TTask): string | undefined;
+    /** Builds the wire-safe utility-host lane start descriptor (no WebAssembly.Module). */
+    startDescriptor(task: TTask): IDesktopEngineLaneStartDescriptor;
     open(lane: IDesktopWasmLane, task: TTask): IDesktopWasmExchange<TResult>;
     onShutdown?(): void;
 }
@@ -216,20 +256,25 @@ export function runWasmJob<T>(engine: 'page-ops' | 'qpdf', run: (job: WasmJob) =
 
 /**
  * The desktop WASM worker pool shared by PageOps and qpdf: admission under
- * the JobBroker, lane reuse and idle eviction, and the exit lease every
- * phase of a request settles through.
+ * the JobBroker, hosted utility-process lane reuse and idle eviction, dead
+ * session invalidation, and the exit lease every phase of a request settles
+ * through.
  *
  * - A request is canceled the same way in every phase (queued, admission,
  *   startup, run, commit); each phase reports a termination proof.
  * - A retired lane is closed at once and never reused. It holds its pool
  *   slot and its memory charge until its exit is proven. A lane whose exit
- *   proof is lost stays quarantined, slot charged, until its worker emits
+ *   proof is lost stays quarantined, slot charged, until its lane emits
  *   `exit`; the request fails with the unproven-termination marker and the
  *   broker keeps the lease charged.
+ * - A dead session holder invalidates its open session keys with a typed error
+ *   so subsequent session requests fail instead of moving transparently to a
+ *   new process.
  */
 export function createDesktopWasmWorkerPool<TTask extends IDesktopWasmTask<TResult>, TResult>(engine: IDesktopWasmEngine<TTask, TResult>) {
     const lanes = new Set<IDesktopWasmLane>();
     const retiring = new Set<IDesktopWasmLane>();
+    const deadSessions = new Map<string, Error>();
     const queue: TTask[] = [];
     const live = new Set<TTask>();
     const pendingCleanups = new Set<Promise<unknown>>();
@@ -260,6 +305,62 @@ export function createDesktopWasmWorkerPool<TTask extends IDesktopWasmTask<TResu
 
     function timeoutError(task: TTask) {
         return new Error(`${task.commandLabel ?? engine.label} timed out after ${task.effectiveTimeoutMs}ms`);
+    }
+
+    function createUnexpectedExitError(code: number): DesktopEngineHostExitError {
+        return new DesktopEngineHostExitError({
+            family: engine.family,
+            generation: 0,
+            pid: undefined,
+            exitCode: code,
+            lanes: 1,
+            diagnostic: `${engine.workerName} exited unexpectedly`,
+        });
+    }
+
+    function hasLiveSessionHolder(sessionKey: string, excluding?: IDesktopWasmLane): boolean {
+        for (const candidate of lanes) {
+            if (candidate !== excluding && !candidate.closed && !candidate.exited && candidate.sessions.has(sessionKey)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    function invalidateLaneSessions(lane: IDesktopWasmLane, cause: unknown) {
+        if (lane.sessions.size === 0) {
+            return;
+        }
+        const error = cause instanceof Error ? cause : new Error(String(cause));
+        for (const sessionKey of lane.sessions) {
+            if (hasLiveSessionHolder(sessionKey, lane)) {
+                continue;
+            }
+            deadSessions.delete(sessionKey);
+            if (deadSessions.size >= MAX_DEAD_SESSIONS) {
+                const oldest = deadSessions.keys().next().value;
+                if (oldest !== undefined) {
+                    deadSessions.delete(oldest);
+                }
+            }
+            deadSessions.set(sessionKey, error);
+        }
+    }
+
+    function getDeadSessionError(task: TTask): Error | undefined {
+        const key = engine.sessionKey?.(task);
+        if (key === undefined) {
+            return undefined;
+        }
+        const recorded = deadSessions.get(key);
+        if (recorded === undefined || hasLiveSessionHolder(key)) {
+            return undefined;
+        }
+        return recorded;
+    }
+
+    function clearDeadSession(sessionKey: string) {
+        deadSessions.delete(sessionKey);
     }
 
     /** The reason `task` must stop now, if any. */
@@ -318,8 +419,11 @@ export function createDesktopWasmWorkerPool<TTask extends IDesktopWasmTask<TResu
         }
     }
 
-    /** Closes `lane` for good and resolves whether its worker is proven gone. */
-    function retireLane(lane: IDesktopWasmLane): Promise<boolean> {
+    /** Closes `lane` for good and resolves whether its hosted lane is proven gone. */
+    function retireLane(lane: IDesktopWasmLane, invalidationCause?: unknown): Promise<boolean> {
+        if (invalidationCause !== undefined) {
+            invalidateLaneSessions(lane, invalidationCause);
+        }
         if (lane.closed) {
             return lane.exitProof ?? Promise.resolve(true);
         }
@@ -337,7 +441,7 @@ export function createDesktopWasmWorkerPool<TTask extends IDesktopWasmTask<TResu
                     freeSlot(lane);
                     return true;
                 },
-                // Quarantined: the slot and memory stay charged until the worker emits `exit`.
+                // Quarantined: the slot and memory stay charged until the lane emits `exit`.
                 () => false,
             ),
         );
@@ -362,13 +466,17 @@ export function createDesktopWasmWorkerPool<TTask extends IDesktopWasmTask<TResu
         );
     }
 
-    function chooseLane(task: TTask): IDesktopWasmLane | 'cold' | 'wait' | 'gone' {
+    function chooseLane(task: TTask): IDesktopWasmLane | 'cold' | 'wait' | 'gone' | {deadSession: Error} {
         const target = task.targetLane;
         if (target !== undefined) {
             if (target.closed || !lanes.has(target)) {
                 return 'gone';
             }
             return target.busy ? 'wait' : target;
+        }
+        const deadError = getDeadSessionError(task);
+        if (deadError !== undefined) {
+            return {deadSession: deadError};
         }
         const broker = resolveLaneBroker(task.brokerRun);
         const idle = [...lanes].filter((lane) => !lane.busy && !lane.closed);
@@ -410,6 +518,8 @@ export function createDesktopWasmWorkerPool<TTask extends IDesktopWasmTask<TResu
                 task.reject(reason);
             } else if (choice === 'gone') {
                 task.resolve(engine.targetGoneResult as TResult);
+            } else if (typeof choice === 'object' && 'deadSession' in choice) {
+                task.reject(choice.deadSession);
             } else {
                 launch(task, choice === 'cold' ? undefined : choice);
             }
@@ -520,14 +630,14 @@ export function createDesktopWasmWorkerPool<TTask extends IDesktopWasmTask<TResu
                         !warm.exited &&
                         warm.memory.attach(context, budget, warm.memory.bytes)
                     ) {
-                        retiringWarm = retireLane(warm);
+                        const overBudgetError = new Error('Warm WASM lane exceeds the enclosing resident budget');
+                        retiringWarm = retireLane(warm, engine.isLaneBound?.(task) ? overBudgetError : undefined);
                         publishProof(task, retiringWarm);
                         if (engine.isLaneBound?.(task)) {
                             return retiringWarm.then((terminated) => {
-                                const error = new Error('Warm WASM lane exceeds the enclosing resident budget');
                                 throw terminated
-                                    ? error
-                                    : markUnprovenNativeTermination(error, 'WASM worker termination could not be confirmed');
+                                    ? overBudgetError
+                                    : markUnprovenNativeTermination(overBudgetError, 'WASM worker termination could not be confirmed');
                             });
                         }
                     }
@@ -547,9 +657,19 @@ export function createDesktopWasmWorkerPool<TTask extends IDesktopWasmTask<TResu
                             resolve(engine.targetGoneResult as TResult);
                             return;
                         }
+                        if (engine.isLaneBound?.(task)) {
+                            reject(getDeadSessionError(task) ?? warm.worker.failure ?? createUnexpectedExitError(1));
+                            return;
+                        }
                         // The token was released on exit. Use this admission
                         // for a cold replacement within the same deadline.
                         takeSlot();
+                    }
+                    const deadError = getDeadSessionError(task);
+                    if (deadError !== undefined) {
+                        releaseSlot();
+                        reject(deadError);
+                        return;
                     }
                     void startLane(task, releaseSlot, retiringWarm);
                 });
@@ -587,7 +707,7 @@ export function createDesktopWasmWorkerPool<TTask extends IDesktopWasmTask<TResu
         if (lane.closed || lane.busy) {
             return;
         }
-        lane.worker.unref();
+        lane.worker.unref?.();
         lane.idleTimer = setTimeout(() => {
             if (!lane.busy) {
                 void retireLane(lane);
@@ -600,20 +720,29 @@ export function createDesktopWasmWorkerPool<TTask extends IDesktopWasmTask<TResu
         const {job} = task;
         job.end('queueMs');
         let done = false;
-        const stop = (error: unknown) => {
+        let openingLane: IDesktopWasmLane | undefined;
+        const stop = (error: unknown): Promise<boolean> => {
             done = true;
             task.phase = null;
             releaseSlot();
+            if (openingLane !== undefined) {
+                const lane = openingLane;
+                openingLane = undefined;
+                const exit = retireLane(lane, error);
+                publishProof(task, exit);
+                task.reject(error);
+                return exit;
+            }
+            const proof = retiringWarm ?? Promise.resolve(true);
+            task.onTerminationProof?.(proof);
             task.reject(error);
+            return proof;
         };
         const entered = enterPhase(task, (reason) => {
             if (done) {
                 return Promise.resolve(true);
             }
-            stop(reason);
-            const proof = retiringWarm ?? Promise.resolve(true);
-            task.onTerminationProof?.(proof);
-            return proof;
+            return stop(reason);
         });
         if (!entered) {
             return;
@@ -629,7 +758,38 @@ export function createDesktopWasmWorkerPool<TTask extends IDesktopWasmTask<TResu
                 return;
             }
             job.begin('compileReadyMs');
-            const module = await engine.loadModule(task);
+            const laneHandle = openDesktopWasmLane(engine.family, engine.startDescriptor(task));
+            // A lifetime error listener keeps late errors after a request detached from becoming uncaught.
+            laneHandle.on('error', () => undefined);
+            const lane: IDesktopWasmLane = {
+                wasmPath: task.wasmPath,
+                worker: laneHandle,
+                memory: new DesktopWasmLaneMemory(task.laneBroker),
+                sessions: new Set(),
+                busy: true,
+                closed: false,
+                exited: laneHandle.exited === true,
+                idleTimer: null,
+                exitProof: null,
+            };
+            openingLane = lane;
+            laneHandle.once('exit', (code: number) => {
+                lane.exited = true;
+                lane.memory.release();
+                freeSlot(lane);
+                if (!lane.closed) {
+                    const deathError = laneHandle.failure ?? createUnexpectedExitError(code);
+                    invalidateLaneSessions(lane, deathError);
+                    if (!lane.busy) {
+                        lane.closed = true;
+                        lane.sessions.clear();
+                        clearIdleTimer(lane);
+                        lanes.delete(lane);
+                        pump();
+                    }
+                }
+            });
+            await laneHandle.ready;
             job.end('compileReadyMs');
             const reason = done ? undefined : pendingReason(task);
             if (reason !== undefined) {
@@ -638,31 +798,7 @@ export function createDesktopWasmWorkerPool<TTask extends IDesktopWasmTask<TResu
             if (done) {
                 return;
             }
-            const worker = new Worker(resolveDesktopWasmWorkerScript().path, {workerData: engine.workerData(task, module)});
-            // A lifetime error listener keeps late errors after a request detached from becoming uncaught.
-            worker.on('error', () => undefined);
-            const lane: IDesktopWasmLane = {
-                wasmPath: task.wasmPath,
-                worker,
-                memory: new DesktopWasmLaneMemory(task.laneBroker),
-                sessions: new Set(),
-                busy: true,
-                closed: false,
-                exited: false,
-                idleTimer: null,
-                exitProof: null,
-            };
-            worker.once('exit', () => {
-                lane.exited = true;
-                lane.memory.release();
-                freeSlot(lane);
-                if (!lane.busy && !lane.closed) {
-                    lane.closed = true;
-                    clearIdleTimer(lane);
-                    lanes.delete(lane);
-                    pump();
-                }
-            });
+            openingLane = undefined;
             done = true;
             task.phase = null;
             task.lane = lane;
@@ -672,14 +808,14 @@ export function createDesktopWasmWorkerPool<TTask extends IDesktopWasmTask<TResu
         } catch (error) {
             if (!done) {
                 job.markFailure('startup-error');
-                stop(error);
+                void stop(error);
             }
         }
     }
 
     function dispatch(lane: IDesktopWasmLane, task: TTask) {
         lane.busy = true;
-        lane.worker.ref();
+        lane.worker.ref?.();
         clearIdleTimer(lane);
         const {job} = task;
         job.end('queueMs');
@@ -701,6 +837,9 @@ export function createDesktopWasmWorkerPool<TTask extends IDesktopWasmTask<TResu
             if (reason !== undefined) {
                 throw reason;
             }
+            if (lane.exited && !committing) {
+                throw lane.worker.failure ?? createUnexpectedExitError(1);
+            }
         };
 
         const fail = (error: unknown, terminate: boolean, rollback = true): Promise<boolean> => {
@@ -716,8 +855,8 @@ export function createDesktopWasmWorkerPool<TTask extends IDesktopWasmTask<TResu
                 void proof.then(() => task.reject(error));
                 return proof;
             }
-            // Wait for the worker to stop writing before rolling back its partial output and rejecting.
-            const exit = retireLane(lane);
+            // Wait for the lane to stop writing before rolling back its partial output and rejecting.
+            const exit = retireLane(lane, error);
             job.releaseAfter(exit);
             proof = trackCleanup(
                 exit.then(async (terminated) => {
@@ -728,7 +867,7 @@ export function createDesktopWasmWorkerPool<TTask extends IDesktopWasmTask<TResu
                 }),
             );
             publishProof(task, proof);
-            // Without proof of exit the worker may still hold the stage and its inputs: the marker keeps scratch quarantined.
+            // Without proof of exit the lane may still hold the stage and its inputs: the marker keeps scratch quarantined.
             void proof.then(
                 (terminated) =>
                     task.reject(
@@ -794,7 +933,8 @@ export function createDesktopWasmWorkerPool<TTask extends IDesktopWasmTask<TResu
             void trackCleanup(settle());
         };
 
-        const onMessage = (reply: {id: number} | null) => {
+        const onMessage = (rawReply: unknown) => {
+            const reply = rawReply as {id: number} | null;
             if (lane.closed || !reply || typeof reply !== 'object' || reply.id !== requestId) {
                 return;
             }
@@ -806,7 +946,7 @@ export function createDesktopWasmWorkerPool<TTask extends IDesktopWasmTask<TResu
         };
         const onExit = (code: number) => {
             job.markFailure('worker-exit');
-            void fail(new Error(`${engine.workerName} exited unexpectedly with code ${code}`), true);
+            void fail(lane.worker.failure ?? createUnexpectedExitError(code), true);
         };
         const post = () => {
             requestId = ++nextRequestId;
@@ -829,6 +969,14 @@ export function createDesktopWasmWorkerPool<TTask extends IDesktopWasmTask<TResu
         lane.worker.on('message', onMessage);
         lane.worker.on('error', onError);
         lane.worker.on('exit', onExit);
+        if (lane.worker.failure !== undefined) {
+            onError(lane.worker.failure);
+            return;
+        }
+        if (lane.exited || lane.worker.exited === true) {
+            onExit(1);
+            return;
+        }
         if (!enterPhase(task, (reason) => (committing ? (proof ?? Promise.resolve(true)) : fail(reason, true)))) {
             return;
         }
@@ -870,17 +1018,18 @@ export function createDesktopWasmWorkerPool<TTask extends IDesktopWasmTask<TResu
         };
     }
 
-    /**
-     * Runs `task` to settlement: queued for a pooled lane, or through
-     * admission into `inline` when the worker bundle is not built.
-     */
-    function run(task: TTask, inline?: () => Promise<TResult>): Promise<TResult> {
+    /** Runs `task` to settlement on a hosted utility-process lane. */
+    function run(task: TTask): Promise<TResult> {
         const early = pendingReason(task);
         if (early !== undefined) {
             if (task.timedOut) {
                 task.job.markFailure('timeout');
             }
             return Promise.reject(early);
+        }
+        const deadError = getDeadSessionError(task);
+        if (deadError !== undefined) {
+            return Promise.reject(deadError);
         }
         return new Promise<TResult>((resolve, reject) => {
             let deadlineTimer: NodeJS.Timeout | null = null;
@@ -923,10 +1072,6 @@ export function createDesktopWasmWorkerPool<TTask extends IDesktopWasmTask<TResu
                 deadlineTimer.unref();
             }
             task.signal?.addEventListener('abort', onAbort, {once: true});
-            if (inline !== undefined) {
-                admit(task, inline).then(task.resolve, task.reject);
-                return;
-            }
             queue.push(task);
             enterPhase(task, (reason) => {
                 const index = queue.indexOf(task);
@@ -954,6 +1099,7 @@ export function createDesktopWasmWorkerPool<TTask extends IDesktopWasmTask<TResu
             unregister();
         }
         reclaimers.clear();
+        deadSessions.clear();
         const shutdownError = new Error(engine.shutdownMessage);
         const cleanups: Array<Promise<unknown>> = [];
         // Drain queued waiters before canceling admitted work so nothing waiting can be promoted.
@@ -979,6 +1125,7 @@ export function createDesktopWasmWorkerPool<TTask extends IDesktopWasmTask<TResu
     return {
         lanes: lanes as ReadonlySet<IDesktopWasmLane>,
         resolveLaneBroker,
+        clearDeadSession,
         createTaskLease,
         run,
         shutdown,

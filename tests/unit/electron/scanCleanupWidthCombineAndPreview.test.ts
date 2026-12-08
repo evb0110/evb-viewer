@@ -8,9 +8,15 @@ const hostWasmMocks = vi.hoisted(() => ({
     runPdfImageCombineHostInWorker: vi.fn<typeof TViHostWasmRunner.runPdfImageCombineHostInWorker>(),
 }));
 
+vi.mock('@electron/native-tools/pdfImageCombineHostClient', async () => {
+    const actual = await vi.importActual<typeof TViHostWasmRunner>('@node-runtime/pdfImageCombineHostWasmRunner');
+    hostWasmMocks.runPdfImageCombineHostInWorker.mockImplementation((options) => actual.runPdfImageCombineHostInWorker(options));
+    return {
+        runPdfImageCombineHostInWorker: hostWasmMocks.runPdfImageCombineHostInWorker,
+    };
+});
 vi.mock('@node-runtime/pdfImageCombineHostWasmRunner', async (importOriginal) => {
     const actual = await importOriginal<typeof TViHostWasmRunner>();
-    hostWasmMocks.runPdfImageCombineHostInWorker.mockImplementation((options) => actual.runPdfImageCombineHostInWorker(options));
     return {
         ...actual,
         runPdfImageCombineHostInWorker: hostWasmMocks.runPdfImageCombineHostInWorker,

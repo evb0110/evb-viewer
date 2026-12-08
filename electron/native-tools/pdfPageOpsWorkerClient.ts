@@ -1,7 +1,10 @@
-import {statSync} from 'node:fs';
-import {lstat, rename, rm, truncate, unlink} from 'node:fs/promises';
-import {dirname} from 'node:path';
-import {fileURLToPath} from 'node:url';
+import {execFileSync} from 'node:child_process';
+import {randomUUID} from 'node:crypto';
+import {chmodSync, closeSync, constants as fsConstants, lstatSync, mkdtempSync, openSync, statSync, unlinkSync, writeSync} from 'node:fs';
+import {lstat, open, rename, rm, truncate, unlink} from 'node:fs/promises';
+import {userInfo} from 'node:os';
+import {join} from 'node:path';
+import {WORKER_BUNDLES_BY_ID} from '@electron-worker-bundles/electronWorkerBundles.js';
 import {
     getDesktopPageOpsSessionAffinity,
     type IDesktopPageOpsReplyMap,
@@ -9,29 +12,26 @@ import {
     type TDesktopPageOpsReply,
     type TDesktopPageOpsRequest,
 } from '@contracts/desktopPdfPageOps';
+import {PDF_NATIVE_TEXT_BOX_APPEARANCE_LIMITS} from '@contracts/nativePdfTextBoxAppearance';
 import {readWasmLinearMemorySample} from '@contracts/wasmLinearMemory';
 import {NATIVE_ERROR_CODES} from '@contracts/nativeErrors';
 import {
-    createPdfPageOpsWasmRunner,
     createTempSiblingPath,
-    executeDesktopPageOpsRequest,
     getCloneStagingDirPath,
     getDesktopPageOpsWriteTarget,
-    loadPdfPageOpsWasmModule,
     PdfPageOpsNativeError,
     type IDesktopPageOpsAppendExtents,
-    type IDesktopPageOpsAppendOutcome,
     type IDesktopPageOpsHostOptions,
-    type IPdfPageOpsWasmRunner,
 } from '@node-runtime/pdfPageOpsWasmRunner';
 import {readExtentWitness, sameExtentWitness, type IExtentSegment} from '@node-runtime/pdfAppendExtents';
+import {isWasmIntegrityError} from '@node-runtime/verifiedWasmLoader';
 import {registerCommandCancelHandler} from '@electron/native-tools/commandCancellationScope';
 import type {IJobResourceVector} from '@electron/resources/jobBroker';
 import {
     createDesktopWasmWorkerPool,
     DESKTOP_WASM_WORKER_MEMORY_FLOOR_BYTES,
     getDesktopWasmAbortReason,
-    resolveDesktopWasmWorkerScript,
+    openDesktopWasmLane,
     runWasmJob,
     type IDesktopWasmExchange,
     type IDesktopWasmLane,
@@ -39,11 +39,13 @@ import {
     type IDesktopWasmTask,
 } from '@electron/native-tools/desktopWasmWorkerPool';
 import {createAbortError} from '@electron/utils/abort';
+import {getAppTempDir} from '@electron/utils/appTempDir';
+import {isDesktopEngineHostError} from '@electron/utils/desktopEngineHostProtocol';
+import {getErrorMessage} from '@electron/utils/error';
 import {attachUnprovenTerminationMarker, getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
-import {runResultWorkerTask} from '@electron/utils/workerTask';
+import {createWorkerTaskErrorFrame, runResultWorkerTask, WorkerTaskError} from '@electron/utils/workerTask';
 import type {WasmJob} from '@wasm-runtime/wasmJobTelemetry';
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
 const MIB = 1024 * 1024;
 const PAGE_OPS_RASTER_BASE_RESIDENT_BYTES = 64 * MIB;
 // Measured 8,000 x 6,000 grayscale scan at 72 DPI: 324 MiB Wasm linear memory, 394 MiB RSS peak (~8.5 B/px).
@@ -56,6 +58,10 @@ const PAGE_OPS_OP48_DEFAULT_MAX_MEMORY_BYTES = 512 * MIB;
 const PAGE_OPS_OP48_HARD_MAX_MEMORY_BYTES = 1024 * MIB;
 // Matches DEFAULT_NATIVE_COMMAND_TIMEOUT_MS in runNativeCommand.ts (15 minutes).
 const DEFAULT_PAGE_OPS_TIMEOUT_MS = 15 * 60 * 1_000;
+const MAX_PASSWORD_CARRIER_BYTES = 64 * 1024;
+const MANAGED_SCRATCH_MARKER_FILE = '.evb-managed-scratch.json';
+const NOFOLLOW_FLAG = typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0;
+
 export const PAGE_OPS_WASM_RESOURCES: Readonly<IJobResourceVector> = {
     cpuTokens: 1,
     estimatedResidentBytes: 128 * MIB,
@@ -74,6 +80,16 @@ interface IAbortedWriteRollback {
         path: string;
         originalLen: number;
     };
+    privateTaskDir?: string;
+    passwordFilePath?: string;
+    textBoxAppearanceOutputPath?: string;
+}
+
+interface IPageOpsWorkerHostWireOptions extends IDesktopPageOpsHostOptions {
+    passwordFilePath?: string;
+    passwordByteLength?: number;
+    passwordEmpty?: boolean;
+    textBoxAppearanceOutputPath?: string;
 }
 
 type TWorkerReply = TDesktopPageOpsReply & {telemetry?: unknown; appendExtent?: unknown; appendReplayReady?: boolean};
@@ -88,6 +104,136 @@ function getWorkerSessionKeys(request: TDesktopPageOpsRequest): {
     }
     const key = `${affinity.namespace}:${String(affinity.sessionId)}`;
     return affinity.closes ? {sessionKey: undefined, closeSessionKey: key} : {sessionKey: key, closeSessionKey: undefined};
+}
+
+function createPrivatePageOpsTaskDir(): string {
+    const rootDir = getAppTempDir();
+    const taskDir = mkdtempSync(join(rootDir, 'pdf-page-ops-'));
+    try {
+        if (process.platform === 'win32') {
+            const username = userInfo().username || process.env.USERNAME || '';
+            if (username.trim().length === 0) {
+                throw new PdfPageOpsNativeError('io', 'Cannot enforce user-only ACL on private PageOps scratch directory');
+            }
+            execFileSync('icacls', [taskDir, '/inheritance:r', '/grant:r', `${username}:(OI)(CI)F`, '/Q'], {
+                windowsHide: true,
+                stdio: 'ignore',
+            });
+        } else {
+            chmodSync(taskDir, 0o700);
+            const st = lstatSync(taskDir);
+            if (!st.isDirectory() || st.isSymbolicLink() || (st.mode & 0o077) !== 0) {
+                throw new PdfPageOpsNativeError('io', 'Failed to enforce restrictive permissions on private PageOps scratch directory');
+            }
+        }
+        const markerPath = join(taskDir, MANAGED_SCRATCH_MARKER_FILE);
+        const markerFd = openSync(markerPath, fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_RDWR | NOFOLLOW_FLAG, 0o600);
+        try {
+            const marker = `${JSON.stringify({pid: process.pid, startTime: null, prefix: 'pdf-page-ops-'})}\n`;
+            writeSync(markerFd, marker, undefined, 'utf8');
+        } finally {
+            closeSync(markerFd);
+        }
+        return taskDir;
+    } catch (error) {
+        void rm(taskDir, {recursive: true, force: true}).catch(() => undefined);
+        throw error;
+    }
+}
+
+function writePrivatePasswordCarrier(
+    taskDir: string,
+    passwordSnapshot: Uint8Array,
+): {passwordFilePath: string; passwordByteLength: number} {
+    if (passwordSnapshot.byteLength <= 0 || passwordSnapshot.byteLength > MAX_PASSWORD_CARRIER_BYTES) {
+        passwordSnapshot.fill(0);
+        throw new PdfPageOpsNativeError('invalid-request', 'Decrypt password length exceeds safe carrier limits');
+    }
+    const passwordFilePath = join(taskDir, `pw-${randomUUID()}.bin`);
+    let fd: number | null = null;
+    try {
+        fd = openSync(passwordFilePath, fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_RDWR | NOFOLLOW_FLAG, 0o600);
+        let offset = 0;
+        while (offset < passwordSnapshot.byteLength) {
+            const written = writeSync(fd, passwordSnapshot, offset, passwordSnapshot.byteLength - offset);
+            if (written <= 0) {
+                throw new PdfPageOpsNativeError('io', 'Short write while preparing private decrypt password carrier');
+            }
+            offset += written;
+        }
+        closeSync(fd);
+        fd = null;
+        if (process.platform !== 'win32') {
+            const st = lstatSync(passwordFilePath);
+            if (!st.isFile() || st.isSymbolicLink() || (st.mode & 0o077) !== 0) {
+                throw new PdfPageOpsNativeError('io', 'Failed to enforce 0o600 permissions on private decrypt password carrier');
+            }
+        }
+        return {passwordFilePath, passwordByteLength: passwordSnapshot.byteLength};
+    } catch (error) {
+        if (fd !== null) {
+            try {
+                closeSync(fd);
+            } catch {
+                // Best-effort close on unwind.
+            }
+        }
+        try {
+            unlinkSync(passwordFilePath);
+        } catch {
+            // Best-effort removal on failure.
+        }
+        throw error;
+    } finally {
+        passwordSnapshot.fill(0);
+    }
+}
+
+async function readStagedTextBoxAppearanceResult(
+    rawData: unknown,
+    expectedPath: string,
+): Promise<IDesktopPageOpsReplyMap['textBoxAppearance']> {
+    if (typeof rawData !== 'object' || rawData === null) {
+        throw new PdfPageOpsNativeError('native-failure', 'evb-pdf-page-ops worker returned an invalid textBoxAppearance reply');
+    }
+    const candidate = rawData as {
+        pdfBytesPath?: unknown;
+        pdfBytesLength?: unknown;
+        metadata?: unknown;
+    };
+    if (
+        candidate.pdfBytesPath !== expectedPath ||
+        typeof candidate.pdfBytesLength !== 'number' ||
+        !Number.isSafeInteger(candidate.pdfBytesLength) ||
+        candidate.pdfBytesLength <= 0 ||
+        candidate.pdfBytesLength > PDF_NATIVE_TEXT_BOX_APPEARANCE_LIMITS.outputBytes ||
+        typeof candidate.metadata !== 'object' ||
+        candidate.metadata === null
+    ) {
+        throw new PdfPageOpsNativeError('native-failure', 'evb-pdf-page-ops worker returned an out-of-bounds textBoxAppearance receipt');
+    }
+    const handle = await open(expectedPath, fsConstants.O_RDONLY | NOFOLLOW_FLAG);
+    try {
+        const st = await handle.stat();
+        if (!st.isFile() || st.size !== candidate.pdfBytesLength || st.size > PDF_NATIVE_TEXT_BOX_APPEARANCE_LIMITS.outputBytes) {
+            throw new PdfPageOpsNativeError('io', 'Staged textBoxAppearance PDF size did not match worker receipt');
+        }
+        const pdfBytes = new Uint8Array(st.size);
+        let offset = 0;
+        while (offset < pdfBytes.byteLength) {
+            const {bytesRead} = await handle.read(pdfBytes, offset, pdfBytes.byteLength - offset, offset);
+            if (bytesRead <= 0) {
+                throw new PdfPageOpsNativeError('io', 'Short read while reading staged textBoxAppearance PDF');
+            }
+            offset += bytesRead;
+        }
+        return {
+            pdfBytes,
+            metadata: candidate.metadata as IDesktopPageOpsReplyMap['textBoxAppearance']['metadata'],
+        };
+    } finally {
+        await handle.close();
+    }
 }
 
 export interface IRunDesktopPageOpsWasmOptions extends IDesktopWasmRunOptions {
@@ -226,14 +372,16 @@ function toWorkerRequest(task: IPageOpsTask, rollback: IAbortedWriteRollback): T
 }
 
 function toHostOptions(
-    task: Pick<IPageOpsTask, 'maxResponseBytes' | 'appendExtents'>,
+    task: Pick<IPageOpsTask, 'maxResponseBytes' | 'appendExtents' | 'passwordEmpty'>,
     rollback: IAbortedWriteRollback,
-): IDesktopPageOpsHostOptions {
+): IPageOpsWorkerHostWireOptions {
     return {
         ...(rollback.stagedOutputPath === undefined ? {} : {stagedOutputPath: rollback.stagedOutputPath}),
         ...(rollback.stagedOutputPaths === undefined ? {} : {stagedOutputPaths: rollback.stagedOutputPaths}),
         ...(task.maxResponseBytes === undefined ? {} : {maxResponseBytes: task.maxResponseBytes}),
         ...(task.appendExtents === undefined ? {} : {appendExtents: toAppendExtentsHost(task.appendExtents)}),
+        ...(task.passwordEmpty ? {passwordEmpty: true} : {}),
+        ...(rollback.textBoxAppearanceOutputPath === undefined ? {} : {textBoxAppearanceOutputPath: rollback.textBoxAppearanceOutputPath}),
     };
 }
 
@@ -295,6 +443,36 @@ async function commitDeferredStagedOutput(rollback: IAbortedWriteRollback, asser
     }
 }
 
+async function cleanupPrivateTaskScratch(rollback: IAbortedWriteRollback) {
+    if (rollback.passwordFilePath) {
+        const passwordPath = rollback.passwordFilePath;
+        delete rollback.passwordFilePath;
+        try {
+            await unlink(passwordPath);
+        } catch {
+            // Worker normally unlinks the carrier immediately after reading it.
+        }
+    }
+    if (rollback.textBoxAppearanceOutputPath) {
+        const appearancePath = rollback.textBoxAppearanceOutputPath;
+        delete rollback.textBoxAppearanceOutputPath;
+        try {
+            await unlink(appearancePath);
+        } catch {
+            // File may not have been created or already removed.
+        }
+    }
+    if (rollback.privateTaskDir) {
+        const taskDir = rollback.privateTaskDir;
+        delete rollback.privateTaskDir;
+        try {
+            await rm(taskDir, {recursive: true, force: true});
+        } catch {
+            // Best-effort removal; stale managed scratch sweep handles crash leftovers.
+        }
+    }
+}
+
 async function cleanupStagedPartials(rollback: IAbortedWriteRollback) {
     if (rollback.stagedOutputPath) {
         try {
@@ -317,6 +495,7 @@ async function cleanupStagedPartials(rollback: IAbortedWriteRollback) {
             }
         }
     }
+    await cleanupPrivateTaskScratch(rollback);
 }
 
 async function rollbackAbortedWrite(rollback: IAbortedWriteRollback) {
@@ -331,10 +510,12 @@ async function rollbackAbortedWrite(rollback: IAbortedWriteRollback) {
 }
 
 interface IPageOpsTask extends IDesktopWasmTask<unknown> {
-    /** Structured snapshot of the caller's request, without its password bytes. */
+    /** Structured snapshot of the caller's request, without any raw password bytes. */
     request: TDesktopPageOpsRequest;
-    /** The caller's password bytes; the client copies them only when it posts the request. */
-    passwordBytes: Uint8Array | undefined;
+    /** Private client-owned copy of nonempty decrypt password bytes, zeroed immediately on write or settlement. */
+    passwordSnapshot: Uint8Array | undefined;
+    /** Distinguishes an explicit empty password (`new Uint8Array(0)`) from an absent password (`undefined`). */
+    passwordEmpty: boolean;
     sessionKey: string | undefined;
     closeSessionKey: string | undefined;
     maxResponseBytes: number | undefined;
@@ -346,21 +527,25 @@ function openPageOpsExchange(lane: IDesktopWasmLane, task: IPageOpsTask): IDeskt
         lane.sessions.add(task.sessionKey);
     }
     const rollback = prepareAbortedWriteRollback(task.request);
+    if (task.request.kind === 'textBoxAppearance') {
+        const privateTaskDir = createPrivatePageOpsTaskDir();
+        rollback.privateTaskDir = privateTaskDir;
+        rollback.textBoxAppearanceOutputPath = join(privateTaskDir, `appearance-${randomUUID()}.pdf`);
+    }
     let host = toHostOptions(task, rollback);
     return {
         post(id) {
-            // The worker gets its own copy of the password, transferred so no clone stays behind; it zeros it when done.
-            const passwordCopy = task.passwordBytes === undefined ? undefined : new Uint8Array(task.passwordBytes);
             const workerRequest = toWorkerRequest(task, rollback);
-            try {
-                lane.worker.postMessage(
-                    {id, request: passwordCopy === undefined ? workerRequest : {...workerRequest, passwordBytes: passwordCopy}, host},
-                    passwordCopy === undefined ? [] : [passwordCopy.buffer],
-                );
-            } catch (error) {
-                passwordCopy?.fill(0);
-                throw error;
+            let wireHost = host;
+            if (task.passwordSnapshot !== undefined) {
+                const privateTaskDir = rollback.privateTaskDir ?? createPrivatePageOpsTaskDir();
+                rollback.privateTaskDir = privateTaskDir;
+                const {passwordFilePath, passwordByteLength} = writePrivatePasswordCarrier(privateTaskDir, task.passwordSnapshot);
+                task.passwordSnapshot = undefined;
+                rollback.passwordFilePath = passwordFilePath;
+                wireHost = {...host, passwordFilePath, passwordByteLength};
             }
+            lane.worker.postMessage({id, request: workerRequest, host: wireHost}, {requestId: id});
         },
         rollback: () => rollbackAbortedWrite(rollback),
         discard: () => cleanupStagedPartials(rollback),
@@ -396,22 +581,31 @@ function openPageOpsExchange(lane: IDesktopWasmLane, task: IPageOpsTask): IDeskt
                 if (task.closeSessionKey !== undefined) {
                     lane.sessions.delete(task.closeSessionKey);
                 }
-                const data = withoutDeferredPartial(reply.data, rollback);
+                const expectedAppearancePath = rollback.textBoxAppearanceOutputPath;
+                const rawReplyData = withoutDeferredPartial(reply.data, rollback);
                 const {appendExtent} = reply;
                 dispatch.commit(shouldRetire, async () => {
-                    await commitDeferredStagedOutput(rollback, dispatch.assertCurrent);
-                    // A sealed tail is accepted only while the request is still current, and handed over before the reply resolves.
-                    if (appendExtent !== undefined) {
-                        dispatch.assertCurrent();
-                        if (task.appendExtents === undefined) {
-                            throw new PdfPageOpsNativeError(
-                                'io',
-                                'evb-pdf-page-ops returned an append extent this request did not ask for',
-                            );
+                    try {
+                        await commitDeferredStagedOutput(rollback, dispatch.assertCurrent);
+                        // A sealed tail is accepted only while the request is still current, and handed over before the reply resolves.
+                        if (appendExtent !== undefined) {
+                            dispatch.assertCurrent();
+                            if (task.appendExtents === undefined) {
+                                throw new PdfPageOpsNativeError(
+                                    'io',
+                                    'evb-pdf-page-ops returned an append extent this request did not ask for',
+                                );
+                            }
+                            task.appendExtents.onSealed(bindSealedAppendExtent(appendExtent, rollback.stagedOutputPath));
                         }
-                        task.appendExtents.onSealed(bindSealedAppendExtent(appendExtent, rollback.stagedOutputPath));
+                        if (task.request.kind === 'textBoxAppearance' && expectedAppearancePath !== undefined) {
+                            dispatch.assertCurrent();
+                            return await readStagedTextBoxAppearanceResult(rawReplyData, expectedAppearancePath);
+                        }
+                        return rawReplyData;
+                    } finally {
+                        await cleanupPrivateTaskScratch(rollback);
                     }
-                    return data;
                 });
             } else if (reply.appendReplayReady === true && host.appendExtents?.allowTail && !shouldRetire && !job.didTrap) {
                 try {
@@ -423,15 +617,14 @@ function openPageOpsExchange(lane: IDesktopWasmLane, task: IPageOpsTask): IDeskt
                 }
             } else {
                 job.markFailure(job.didTrap ? 'trap' : 'native-error');
-                void dispatch.fail(decodeWorkerError(reply), shouldRetire, false);
+                void dispatch.fail(decodeWorkerError(reply), shouldRetire, false).finally(() => cleanupPrivateTaskScratch(rollback));
             }
         },
     };
 }
 
-const inlineRunners = new Map<string, Promise<IPdfPageOpsWasmRunner>>();
-
 const pageOpsWorkerPool = createDesktopWasmWorkerPool<IPageOpsTask, unknown>({
+    family: 'page-ops',
     kind: 'pdf-page-ops',
     label: 'evb-pdf-page-ops',
     workerName: 'evb-pdf-page-ops worker',
@@ -453,59 +646,19 @@ const pageOpsWorkerPool = createDesktopWasmWorkerPool<IPageOpsTask, unknown>({
         return key === undefined ? undefined : lanes.find((lane) => lane.sessions.has(key));
     },
     isLaneBound: (task) => task.sessionKey !== undefined || task.closeSessionKey !== undefined,
-    loadModule: (task) => loadPdfPageOpsWasmModule(task.wasmPath),
-    workerData: (_task, wasmModule) => ({wasmModule}),
+    sessionKey: (task) => task.sessionKey,
+    startDescriptor: (task) => ({
+        kind: 'pdf-page-ops',
+        wasm: {
+            role: 'page-ops',
+            filePath: task.wasmPath,
+        },
+        workerData: {
+            kind: 'page-ops',
+        },
+    }),
     open: openPageOpsExchange,
-    onShutdown() {
-        for (const runnerPromise of inlineRunners.values()) {
-            void runnerPromise.then((runner) => runner.dispose()).catch(() => undefined);
-        }
-        inlineRunners.clear();
-    },
 });
-
-async function runInlineFallback(task: IPageOpsTask): Promise<unknown> {
-    const {job, signal, wasmPath} = task;
-    signal?.throwIfAborted();
-    job.end('queueMs');
-    job.begin('compileReadyMs');
-    let runnerPromise = inlineRunners.get(wasmPath);
-    if (!runnerPromise) {
-        runnerPromise = loadPdfPageOpsWasmModule(wasmPath)
-            .then((mod) => createPdfPageOpsWasmRunner(mod))
-            .catch((error: unknown) => {
-                if (inlineRunners.get(wasmPath) === runnerPromise) {
-                    inlineRunners.delete(wasmPath);
-                }
-                throw error;
-            });
-        inlineRunners.set(wasmPath, runnerPromise);
-    }
-    const runner = await runnerPromise;
-    job.end('compileReadyMs');
-    signal?.throwIfAborted();
-    const passwordCopy = task.passwordBytes === undefined ? undefined : new Uint8Array(task.passwordBytes);
-    runner.attachRequestTelemetry?.(job);
-    job.begin('executeMs');
-    try {
-        const appendOutcome: IDesktopPageOpsAppendOutcome = {sealed: null};
-        const result = executeDesktopPageOpsRequest(
-            runner,
-            task.request.kind === 'decrypt' && passwordCopy !== undefined ? {...task.request, passwordBytes: passwordCopy} : task.request,
-            toHostOptions(task, {}),
-            appendOutcome,
-        );
-        signal?.throwIfAborted();
-        if (appendOutcome.sealed !== null) {
-            task.appendExtents?.onSealed(appendOutcome.sealed);
-        }
-        return result;
-    } finally {
-        job.end('executeMs');
-        runner.attachRequestTelemetry?.(null);
-        passwordCopy?.fill(0);
-    }
-}
 
 function runPageOpsJob(
     wasmPath: string,
@@ -513,19 +666,25 @@ function runPageOpsJob(
     options: IRunDesktopPageOpsWasmOptions,
     job: WasmJob,
 ): Promise<unknown> {
-    // The password stays the caller's; only the posted request carries a copy of it.
-    const passwordBytes = request.kind === 'decrypt' ? request.passwordBytes : undefined;
+    // Copy nonempty password bytes into a task-owned snapshot so the caller's buffer stays untouched
+    // and main zeroes its snapshot as soon as it writes the private file carrier or settles.
+    const rawPasswordBytes = request.kind === 'decrypt' ? request.passwordBytes : undefined;
+    const passwordEmpty = rawPasswordBytes !== undefined && rawPasswordBytes.byteLength === 0;
+    const passwordSnapshot =
+        rawPasswordBytes !== undefined && rawPasswordBytes.byteLength > 0 ? new Uint8Array(rawPasswordBytes) : undefined;
     let requestSnapshot: TDesktopPageOpsRequest;
     try {
         requestSnapshot = structuredClone(
             request.kind === 'decrypt' ? {kind: request.kind, inputPath: request.inputPath, outputPath: request.outputPath} : request,
         );
     } catch (error) {
+        passwordSnapshot?.fill(0);
         return Promise.reject(error);
     }
     let appendExtents: IDesktopPageOpsAppendExtentsOption | undefined;
     if (options.appendExtents !== undefined) {
         if (request.kind !== 'replacePageImages' && request.kind !== 'recompressImages') {
+            passwordSnapshot?.fill(0);
             return Promise.reject(new PdfPageOpsNativeError('invalid-request', `${request.kind} cannot write append extents`));
         }
         appendExtents = {...structuredClone(toAppendExtentsHost(options.appendExtents)), onSealed: options.appendExtents.onSealed};
@@ -536,25 +695,21 @@ function runPageOpsJob(
         ...pageOpsWorkerPool.createTaskLease(wasmPath, options, job, startedAt),
         ...(targetLane === undefined ? {} : {targetLane}),
         request: requestSnapshot,
-        passwordBytes,
+        passwordSnapshot,
+        passwordEmpty,
         sessionKey,
         closeSessionKey,
         maxResponseBytes: options.maxResponseBytes,
         appendExtents,
     });
-    // Unbuilt Vitest unit runs execute the exact same WASM module inline when
-    // dist-electron/pdf-page-ops-worker.js has not been bundled yet.
-    const workerScript = resolveDesktopWasmWorkerScript();
-    if (!workerScript.exists) {
-        if (__dirname.includes('app.asar')) {
-            return Promise.reject(new Error(`evb-pdf-page-ops worker is missing: ${workerScript.path}`));
-        }
-        const task = createTask();
-        return pageOpsWorkerPool.run(task, () => runInlineFallback(task));
-    }
     if (closeSessionKey === undefined) {
-        return pageOpsWorkerPool.run(createTask());
+        const task = createTask();
+        return pageOpsWorkerPool.run(task).finally(() => {
+            task.passwordSnapshot?.fill(0);
+            task.passwordSnapshot = undefined;
+        });
     }
+    pageOpsWorkerPool.clearDeadSession(closeSessionKey);
     const broker = pageOpsWorkerPool.resolveLaneBroker(options.brokerRun);
     const holders = [...pageOpsWorkerPool.lanes].filter(
         (lane) => lane.memory.broker === broker && !lane.closed && lane.wasmPath === wasmPath && lane.sessions.has(closeSessionKey),
@@ -620,8 +775,8 @@ async function closeSessionHolders(
 }
 
 /**
- * Runs one typed Desktop PageOps request in a pooled worker and resolves its
- * decoded result after every check and the deferred commit.
+ * Runs one typed Desktop PageOps request on a pooled hosted utility lane and
+ * resolves its decoded result after every check and the deferred commit.
  */
 export function runDesktopPageOpsWasm<K extends TDesktopPageOpsKind>(
     wasmPath: string,
@@ -635,24 +790,40 @@ export function runDesktopPageOpsWasm<K extends TDesktopPageOpsKind>(
 
 /**
  * Runs the Scan Cleanup raster witnesses against the PageOps artifact at
- * `wasmPath` inside a one-shot PageOps worker. `identity` pins the bytes the
- * caller selected; a replaced file rejects instead of probing other bytes.
- * Resolves `false` when a witness fails and rejects on transport or I/O
- * failures, including a missing built worker.
+ * `wasmPath` inside a one-shot `'page-ops'` hosted utility lane. `identity`
+ * pins the bytes the caller selected; a replaced file rejects instead of
+ * probing other bytes. Resolves `false` when a witness fails and rejects on
+ * transport or I/O failures.
  */
 export async function probeDesktopPageOpsRasterCapabilities(wasmPath: string, identity: string): Promise<boolean> {
-    const {path: workerPath} = resolveDesktopWasmWorkerScript();
-    const wasmModule = await loadPdfPageOpsWasmModule(wasmPath, identity);
+    const workerPath = WORKER_BUNDLES_BY_ID['pdf-page-ops'].fileName;
     return runResultWorkerTask<boolean>({
         workerPath,
-        workerData: {
-            kind: 'page-ops-raster-capability',
-            wasmModule,
-        },
+        endpoint: () =>
+            openDesktopWasmLane('page-ops', {
+                kind: 'pdf-page-ops',
+                wasm: {
+                    role: 'page-ops',
+                    filePath: wasmPath,
+                    expectedFileIdentity: identity,
+                    cache: false,
+                },
+                workerData: {
+                    kind: 'page-ops-raster-capability',
+                },
+            }),
         timeoutMs: DEFAULT_PAGE_OPS_TIMEOUT_MS,
         invalidPayloadMessage: 'evb-pdf-page-ops worker returned an invalid raster capability payload',
         invalidResultMessage: 'evb-pdf-page-ops worker returned an invalid raster capability result',
-        createStartupError: (message) => new Error(`evb-pdf-page-ops worker failed to start: ${message}`),
+        createWorkerError: (error) => {
+            if (isWasmIntegrityError(error)) {
+                return error;
+            }
+            if (isDesktopEngineHostError(error)) {
+                return new WorkerTaskError(createWorkerTaskErrorFrame(error), {cause: error});
+            }
+            return new Error(`evb-pdf-page-ops worker failed to start: ${getErrorMessage(error)}`, {cause: error});
+        },
         createWorkerExitError: (code) => new Error(`evb-pdf-page-ops worker exited unexpectedly with code ${code}`),
         decodeResult: (data) => (typeof data === 'boolean' ? data : null),
     });

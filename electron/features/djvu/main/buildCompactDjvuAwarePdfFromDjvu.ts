@@ -54,12 +54,8 @@ import {
     isPdfCombineOutputTooLargeError,
     PDF_COMBINE_OUTPUT_POLICY,
 } from '@contracts/pdfCombineOutputPolicy';
-import {
-    PdfImageCombineHostNativeError,
-    runPdfImageCombineHostInWorker,
-    runPdfImageCombineHostProbeNetpbmInWorker,
-    tryResolvePdfImageCombineHostWasmPath,
-} from '@node-runtime/pdfImageCombineHostWasmRunner';
+import {runPdfImageCombineHostInWorker, runPdfImageCombineHostProbeNetpbmInWorker} from '@electron/native-tools/pdfImageCombineHostClient';
+import {PdfImageCombineHostNativeError, tryResolvePdfImageCombineHostWasmPath} from '@node-runtime/pdfImageCombineHostWasmRunner';
 import * as v from 'valibot';
 
 interface ICompactDjvuPdfExportOptions {

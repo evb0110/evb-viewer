@@ -58,6 +58,10 @@ vi.mock('@electron/features/djvu/main/djvuArtifactManifest', async (importOrigin
         },
     };
 });
+vi.mock('@electron/native-tools/pdfImageCombineHostClient', () => ({
+    runPdfImageCombineHostInWorker: mocks.runPdfImageCombineHostInWorker,
+    runPdfImageCombineHostProbeNetpbmInWorker: mocks.runPdfImageCombineHostProbeNetpbmInWorker,
+}));
 vi.mock('@node-runtime/pdfImageCombineHostWasmRunner', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@node-runtime/pdfImageCombineHostWasmRunner')>();
     return {
@@ -534,3 +538,222 @@ function pbm(width: number, height: number, isBlack: (x: number, y: number) => b
     }
     return Buffer.concat([Buffer.from(`P4\n${width} ${height}\n`, 'ascii'), pixels]);
 }
+
+describe('pdfImageCombineHostClient utility-host family isolation and staged publication', () => {
+    it('blocks publication on wrong identity or killed writer, discards stage only after exit proof, and keeps image-encode healthy', async () => {
+        const {EventEmitter} = await import('node:events');
+        const {DESKTOP_ENGINE_HOST_SERVICE_NAMES, DesktopEngineHostExitError} = await import('@electron/utils/desktopEngineHostProtocol');
+        const hostClient = await vi.importActual<typeof import('@electron/native-tools/pdfImageCombineHostClient')>(
+            '@electron/native-tools/pdfImageCombineHostClient',
+        );
+
+        interface IFakeLaneRecord {
+            family: 'pdf-combine' | 'image-encode';
+            kind: string;
+            emitter: InstanceType<typeof EventEmitter>;
+            posted: Array<Record<string, unknown>>;
+            firstPost: PromiseWithResolvers<Record<string, unknown>>;
+            firstTerminate: PromiseWithResolvers<void>;
+            exitDeferred: PromiseWithResolvers<number>;
+            failure?: Error;
+            terminateCalls: number;
+            resolveExit: (code: number) => void;
+        }
+
+        const lanes: IFakeLaneRecord[] = [];
+        let nextId = 1;
+        hostClient.setPdfImageCombineOpenLaneForTests((family, start) => {
+            const emitter = new EventEmitter();
+            const firstPost = Promise.withResolvers<Record<string, unknown>>();
+            const firstTerminate = Promise.withResolvers<void>();
+            const exitDeferred = Promise.withResolvers<number>();
+            let exited = false;
+            const record: IFakeLaneRecord = {
+                family,
+                kind: start.kind,
+                emitter,
+                posted: [],
+                firstPost,
+                firstTerminate,
+                exitDeferred,
+                terminateCalls: 0,
+                resolveExit: (code: number) => {
+                    if (!exited) {
+                        exited = true;
+                        exitDeferred.resolve(code);
+                        emitter.emit('exit', code);
+                    }
+                },
+            };
+            lanes.push(record);
+            const lane = {
+                id: nextId++,
+                family,
+                kind: start.kind,
+                ready: Promise.resolve({}),
+                get failure() {
+                    return record.failure;
+                },
+                get exited() {
+                    return exited;
+                },
+                exitProof: exitDeferred.promise,
+                postMessage(message: unknown) {
+                    const msg = message as Record<string, unknown>;
+                    record.posted.push(msg);
+                    firstPost.resolve(msg);
+                },
+                cancel() {},
+                terminate() {
+                    record.terminateCalls += 1;
+                    firstTerminate.resolve();
+                    return exitDeferred.promise;
+                },
+                on(event: string, listener: (...args: unknown[]) => void) {
+                    emitter.on(event, listener);
+                    return lane;
+                },
+                once(event: string, listener: (...args: unknown[]) => void) {
+                    emitter.once(event, listener);
+                    return lane;
+                },
+                off(event: string, listener: (...args: unknown[]) => void) {
+                    emitter.off(event, listener);
+                    return lane;
+                },
+                removeAllListeners(event?: string) {
+                    emitter.removeAllListeners(event);
+                    return lane;
+                },
+            };
+            return lane as unknown as ReturnType<
+                Parameters<typeof hostClient.setPdfImageCombineOpenLaneForTests>[0] & ((...args: never[]) => never)
+            >;
+        });
+
+        const workDir = await mkdtemp(join(tmpdir(), 'combine-host-client-'));
+        const fakeWasmPath = join(workDir, 'evb-pdf-image-combine-host.wasm');
+        const inputImagePath = join(workDir, 'page1.ppm');
+        const pdfOutputPath = join(workDir, 'out.pdf');
+        const pngOutputPath = join(workDir, 'out.png');
+        await writeFile(fakeWasmPath, Buffer.from([0x00, 0x61, 0x73, 0x6d]));
+        await writeFile(inputImagePath, 'P6\n1 1\n255\n\x00\x00\x00');
+        await writeFile(pdfOutputPath, 'existing pdf');
+
+        try {
+            // 1. Wrong staged file identity in child receipt must never publish and must wait for exit proof before discard.
+            const wrongIdProofs: Promise<boolean>[] = [];
+            const wrongIdJob = hostClient.runPdfImageCombineHostInWorker({
+                wasmPath: fakeWasmPath,
+                inputPaths: [inputImagePath],
+                outputPath: pdfOutputPath,
+                onTerminationProof: (proof) => wrongIdProofs.push(proof),
+            });
+            const lane0 = lanes[0]!;
+            const msg0 = await lane0.firstPost.promise;
+            expect(lane0.family).toBe('pdf-combine');
+            expect(lane0.kind).toBe('pdf-combine');
+            expect(DESKTOP_ENGINE_HOST_SERVICE_NAMES[lane0.family]).toBe('EVB PDF Combine engine');
+            const staged0 = msg0.stagedOutputPath as string;
+            const forgedBytes = Buffer.from('%PDF-1.7 forged');
+            await writeFile(staged0, forgedBytes);
+            lane0.emitter.emit('message', {
+                type: 'combine-staged',
+                receipt: {
+                    stagedOutputPath: staged0,
+                    stagedIdentity: {dev: '999999', ino: '999999999999', canon: staged0},
+                    result: {
+                        pageCount: 1,
+                        processedSpecs: 1,
+                        bytesWritten: forgedBytes.byteLength,
+                        peakOpenFds: 1,
+                        peakInFlightBytes: 1024,
+                        exclusiveAdmissions: 0,
+                    },
+                    metrics: {wasmLinearMemoryHighWaterBytes: 65536, wasmLinearMemoryEndBytes: 65536, elapsedMs: 1, workerCount: 1},
+                },
+            });
+            await lane0.firstTerminate.promise;
+            // Stage must stay on disk until exit proof settles.
+            expect(await readFile(staged0, 'utf8')).toBe('%PDF-1.7 forged');
+            expect(await readFile(pdfOutputPath, 'utf8')).toBe('existing pdf');
+            lane0.resolveExit(0);
+            await expect(wrongIdJob).rejects.toMatchObject({code: 'native-failure'});
+            await expect(wrongIdProofs[0]).resolves.toBe(true);
+            expect(await readFile(pdfOutputPath, 'utf8')).toBe('existing pdf');
+            await expect(stat(staged0)).rejects.toMatchObject({code: 'ENOENT'});
+
+            // 2. Killed combine writer cannot publish and discards stage only after exit proof settles.
+            const killedProofs: Promise<boolean>[] = [];
+            const killedJob = hostClient.runPdfImageCombineHostInWorker({
+                wasmPath: fakeWasmPath,
+                inputPaths: [inputImagePath],
+                outputPath: pdfOutputPath,
+                onTerminationProof: (proof) => killedProofs.push(proof),
+            });
+            const lane1 = lanes[1]!;
+            const msg1 = await lane1.firstPost.promise;
+            const staged1 = msg1.stagedOutputPath as string;
+            await writeFile(staged1, 'partial pdf bytes');
+            const hostExit = new DesktopEngineHostExitError({
+                family: 'pdf-combine',
+                generation: 1,
+                pid: undefined,
+                exitCode: 137,
+                lanes: 1,
+            });
+            lane1.failure = hostExit;
+            lane1.emitter.emit('error', hostExit);
+            await lane1.firstTerminate.promise;
+            expect(await readFile(staged1, 'utf8')).toBe('partial pdf bytes');
+            expect(await readFile(pdfOutputPath, 'utf8')).toBe('existing pdf');
+            lane1.resolveExit(137);
+            await expect(killedJob).rejects.toBe(hostExit);
+            await expect(killedProofs[0]).resolves.toBe(true);
+            expect(await readFile(pdfOutputPath, 'utf8')).toBe('existing pdf');
+            await expect(stat(staged1)).rejects.toMatchObject({code: 'ENOENT'});
+
+            // 3. Independent image-encode family stays healthy and publishes atomically.
+            const convertJob = hostClient.runPdfImageCombineHostConvertImageInWorker({
+                wasmPath: fakeWasmPath,
+                format: 'png',
+                inputPath: inputImagePath,
+                outputPath: pngOutputPath,
+            });
+            const lane2 = lanes[2]!;
+            const msg2 = await lane2.firstPost.promise;
+            expect(lane2.family).toBe('image-encode');
+            expect(lane2.kind).toBe('image-encode');
+            expect(DESKTOP_ENGINE_HOST_SERVICE_NAMES[lane2.family]).toBe('EVB Image Encode engine');
+            const staged2 = msg2.stagedOutputPath as string;
+            const identity2 = msg2.stagedIdentity as {dev: string; ino: string; canon: string | null};
+            const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+            await writeFile(staged2, pngBytes);
+            lane2.emitter.emit('message', {
+                type: 'convert-staged',
+                receipt: {
+                    stagedOutputPath: staged2,
+                    stagedIdentity: identity2,
+                    result: {width: 1, height: 1, channels: 3, bytesWritten: pngBytes.byteLength},
+                    metrics: {wasmLinearMemoryHighWaterBytes: 65536, wasmLinearMemoryEndBytes: 65536, elapsedMs: 1},
+                },
+            });
+            await lane2.firstTerminate.promise;
+            lane2.resolveExit(0);
+            const convertResult = await convertJob;
+            expect(convertResult).toMatchObject({
+                outputPath: pngOutputPath,
+                width: 1,
+                height: 1,
+                channels: 3,
+                bytesWritten: pngBytes.byteLength,
+                logicalOutputBytes: pngBytes.byteLength,
+            });
+            expect(await readFile(pngOutputPath)).toEqual(pngBytes);
+            await expect(stat(staged2)).rejects.toMatchObject({code: 'ENOENT'});
+        } finally {
+            hostClient.setPdfImageCombineOpenLaneForTests(null);
+            await rm(workDir, {recursive: true, force: true});
+        }
+    });
+});
