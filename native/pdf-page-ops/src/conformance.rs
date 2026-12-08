@@ -2186,4 +2186,182 @@ mod tests {
             .set("NeedsRendering", Object::Reference(cycle_a));
         assert_eq!(needs_rendering(&cycle_doc), None);
     }
+
+    #[test]
+    fn encrypted_conformance_fails_closed_for_compressed_objects_and_allows_direct_only() {
+        let encrypt_dict = concat!(
+            "<< /Filter /Standard /V 5 /R 6 /Length 256 /P -4 ",
+            "/O <",
+            "0000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000",
+            "> ",
+            "/U <",
+            "1111111111111111111111111111111111111111111111111111111111111111",
+            "11111111111111111111111111111111",
+            "> ",
+            "/OE <2222222222222222222222222222222222222222222222222222222222222222> ",
+            "/UE <3333333333333333333333333333333333333333333333333333333333333333> ",
+            "/Perms <44444444444444444444444444444444> ",
+            "/StmF /StdCF /StrF /StdCF ",
+            "/CF << /StdCF << /AuthEvent /DocOpen /CFM /AESV3 /Length 32 >> >> >>"
+        )
+        .as_bytes();
+
+        let build_encrypted_xref_pdf = |direct_objects: &[(u32, Vec<u8>)],
+                                        compressed_members: &[(u32, u32, u16)]|
+         -> Vec<u8> {
+            let mut pdf = b"%PDF-1.7\n%\xf0\xf1\xf2\xf3\n".to_vec();
+            let max_direct = direct_objects.iter().map(|(id, _)| *id).max().unwrap_or(0);
+            let max_compressed = compressed_members
+                .iter()
+                .map(|(id, _, _)| *id)
+                .max()
+                .unwrap_or(0);
+            let encrypt_id = max_direct.max(max_compressed) + 1;
+            let xref_id = encrypt_id + 1;
+            let size = xref_id + 1;
+
+            let mut offsets = vec![None; size as usize];
+            for (id, body) in direct_objects {
+                offsets[*id as usize] = Some(pdf.len() as u32);
+                pdf.extend_from_slice(format!("{id} 0 obj\n").as_bytes());
+                pdf.extend_from_slice(body);
+                pdf.extend_from_slice(b"\nendobj\n");
+            }
+            offsets[encrypt_id as usize] = Some(pdf.len() as u32);
+            pdf.extend_from_slice(format!("{encrypt_id} 0 obj\n").as_bytes());
+            pdf.extend_from_slice(encrypt_dict);
+            pdf.extend_from_slice(b"\nendobj\n");
+
+            let xref_pos = pdf.len() as u32;
+            offsets[xref_id as usize] = Some(xref_pos);
+
+            let mut xref_rows = Vec::new();
+            let push_row = |rows: &mut Vec<u8>, kind: u8, f2: u32, f3: u16| {
+                rows.push(kind);
+                rows.extend_from_slice(&f2.to_be_bytes());
+                rows.extend_from_slice(&f3.to_be_bytes());
+            };
+            push_row(&mut xref_rows, 0, 0, 65535);
+            for num in 1..size {
+                if let Some(&(_, container, slot)) =
+                    compressed_members.iter().find(|(id, _, _)| *id == num)
+                {
+                    push_row(&mut xref_rows, 2, container, slot);
+                } else if let Some(offset) = offsets[num as usize] {
+                    push_row(&mut xref_rows, 1, offset, 0);
+                } else {
+                    push_row(&mut xref_rows, 0, 0, 65535);
+                }
+            }
+
+            pdf.extend_from_slice(
+                    format!(
+                        "{xref_id} 0 obj\n<< /Type /XRef /Size {size} /W [1 4 2] /Root 1 0 R /Encrypt {encrypt_id} 0 R /ID [<00112233445566778899aabbccddeeff><00112233445566778899aabbccddeeff>] /Length {} >>\nstream\n",
+                        xref_rows.len()
+                    )
+                    .as_bytes(),
+                );
+            pdf.extend_from_slice(&xref_rows);
+            pdf.extend_from_slice(
+                format!("\nendstream\nendobj\nstartxref\n{xref_pos}\n%%EOF\n").as_bytes(),
+            );
+            pdf
+        };
+
+        let make_objstm = |filter: &str, payload: &[u8]| -> Vec<u8> {
+            let mut out = format!(
+                "<< /Type /ObjStm /N 2 /First 9 {filter} /Length {} >>\nstream\n",
+                payload.len()
+            )
+            .into_bytes();
+            out.extend_from_slice(payload);
+            out.extend_from_slice(b"\nendstream");
+            out
+        };
+
+        // 1. FlateDecode ciphertext whose bytes starting at offset 2 accidentally
+        //    decode via lopdf's raw-deflate fallback to >= /First (9) garbage bytes.
+        let mut raw_deflate_trigger = vec![0xde, 0xad, 0x01, 0x10, 0x00, 0xef, 0xff];
+        raw_deflate_trigger.extend_from_slice(&[0xaa; 16]);
+        let flate_objstm_pdf = build_encrypted_xref_pdf(
+            &[
+                (1, b"<< /Type /Catalog /Pages 3 0 R >>".to_vec()),
+                (2, make_objstm("/Filter /FlateDecode", &raw_deflate_trigger)),
+            ],
+            &[(3, 2, 0), (4, 2, 1)],
+        );
+
+        // 2. Unfiltered encrypted object stream (no /Filter at all, length >= /First).
+        let unfiltered_objstm_pdf = build_encrypted_xref_pdf(
+            &[
+                (1, b"<< /Type /Catalog /Pages 3 0 R >>".to_vec()),
+                (2, make_objstm("", &[0xbb; 32])),
+            ],
+            &[(3, 2, 0), (4, 2, 1)],
+        );
+
+        // 3. Direct catalog/pages/page, with only an unreachable orphan object in an
+        //    encrypted object stream (could conceal an orphan /Type /Sig dictionary).
+        let orphan_compressed_pdf = build_encrypted_xref_pdf(
+            &[
+                (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+                (2, b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>".to_vec()),
+                (
+                    3,
+                    b"<< /Type /Page /Parent 2 0 R /Resources << >> /MediaBox [0 0 200 200] >>"
+                        .to_vec(),
+                ),
+                (4, make_objstm("/Filter /FlateDecode", &raw_deflate_trigger)),
+            ],
+            &[(5, 4, 0)],
+        );
+
+        for (label, pdf) in [
+            ("flate-raw-deflate-fallback-objstm", flate_objstm_pdf),
+            ("unfiltered-objstm", unfiltered_objstm_pdf),
+            ("orphan-compressed-member", orphan_compressed_pdf),
+        ] {
+            for strict in [false, true] {
+                let err =
+                    pdf_conformance_facts_from_source(&pdf.as_slice(), pdf.len() as u64, strict)
+                        .expect_err(&format!(
+                            "{label} (strict={strict}) must fail closed with NeedsPassword"
+                        ));
+                let native = err.downcast_ref::<NativeError>().unwrap_or_else(|| {
+                    panic!("{label} (strict={strict}) expected NativeError: {err}")
+                });
+                assert_eq!(
+                    native.code,
+                    NativeErrorCode::NeedsPassword,
+                    "{label} (strict={strict}) returned wrong error code: {err}"
+                );
+            }
+        }
+
+        // 4. Encrypted PDF with only direct objects (no compressed objects) still
+        //    succeeds and reports isEncrypted: true.
+        let direct_only_pdf = build_encrypted_xref_pdf(
+            &[
+                (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+                (2, b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>".to_vec()),
+                (
+                    3,
+                    b"<< /Type /Page /Parent 2 0 R /Resources << >> /MediaBox [0 0 200 200] >>"
+                        .to_vec(),
+                ),
+            ],
+            &[],
+        );
+        let direct_facts = pdf_conformance_facts_from_source(
+            &direct_only_pdf.as_slice(),
+            direct_only_pdf.len() as u64,
+            false,
+        )
+        .expect("direct-only encrypted PDF should still inspect conformance facts");
+        assert!(direct_facts.is_encrypted);
+        assert!(!direct_facts.is_signed);
+        assert!(!direct_facts.is_tagged);
+        assert!(!direct_facts.has_acro_form);
+    }
 }
