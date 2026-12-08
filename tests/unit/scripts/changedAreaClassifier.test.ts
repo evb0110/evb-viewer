@@ -1,9 +1,9 @@
-import {existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync} from 'node:fs';
+import {chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {dirname, join, posix, resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {removeTemporaryDirectorySync} from '@tests/helpers/removeTemporaryDirectory';
-import {spawnSync} from 'node:child_process';
+import {execFileSync, spawnSync} from 'node:child_process';
 import {describe, expect, it} from 'vitest';
 import {getStaticYAMLValue, parseYAML} from 'yaml-eslint-parser';
 import {vitestProjects} from '../../../vitest.shared.config';
@@ -21,6 +21,7 @@ interface IChangedAreaSelection {
     fallback_reasons: {file: string | null; pattern: string; selected: string}[];
     lanes: string[];
     packaged_smoke: boolean;
+    reusedBaseline?: {runId: string; attempt: string; wasmAttempt: string; commit: string} | null;
     rust_crates: string[];
     rust_catastrophe: boolean;
     selected: string[];
@@ -75,6 +76,7 @@ interface IChangedAreaClassifierModule {
             hasBurnInChanges?: (file: string) => boolean;
             lanes?: IElectronLane[];
             readCargoWorkspace?: () => {name: string; manifest_path: string; dependencies: {path?: string | null}[]}[];
+            reusedBaseline?: {runId: string; attempt: string; wasmAttempt: string; commit: string} | null;
             verifiedTree?: boolean;
         },
     ) => IChangedAreaSelection;
@@ -1085,6 +1087,98 @@ describe('changed-area classifier', () => {
             },
         );
 
+        it('wires baseline reuse, cross-run WASM transfer, and exact-head receipt upload into ci.yml and requireWorkflowGates', () => {
+            expect(jobs.changed_areas?.outputs?.reused_baseline_run_id).toBe('${{ steps.classify.outputs.reused_baseline_run_id }}');
+            expect(jobs.changed_areas?.outputs?.reused_baseline_attempt).toBe('${{ steps.classify.outputs.reused_baseline_attempt }}');
+            expect(jobs.changed_areas?.outputs?.reused_baseline_wasm_attempt).toBe(
+                '${{ steps.classify.outputs.reused_baseline_wasm_attempt }}',
+            );
+            expect(jobs.changed_areas?.outputs?.reused_baseline_commit).toBe('${{ steps.classify.outputs.reused_baseline_commit }}');
+
+            for (const jobName of ['unit_app', 'unit', 'strict_build', 'windows_atomic_pdf_replacement', 'browser_integration'] as const) {
+                const condition = jobs[jobName]?.if ?? '';
+                expect(condition, jobName).toContain("needs.build_wasm.result == 'skipped'");
+                expect(condition, jobName).toContain("needs.changed_areas.outputs.reused_baseline_run_id != ''");
+            }
+            for (const jobName of ['native_pdf_integration', 'scan_cleanup_oracles', 'electron_e2e'] as const) {
+                const condition = jobs[jobName]?.if ?? '';
+                expect(condition, jobName).toContain('!cancelled()');
+                expect(condition, jobName).toContain("needs.changed_areas.result == 'success'");
+                expect(condition, jobName).toContain("needs.strict_build.result == 'success'");
+            }
+            for (const jobName of ['strict_build', 'windows_atomic_pdf_replacement', 'browser_integration'] as const) {
+                const downloadStep = jobs[jobName]!.steps.find(({name}) => name === 'Download browser WASM builds')!;
+                expect(downloadStep.with).toMatchObject({
+                    name: 'browser-wasm',
+                    'run-id': '${{ needs.changed_areas.outputs.reused_baseline_run_id || github.run_id }}',
+                    'github-token': '${{ github.token }}',
+                });
+                const restoreStep = jobs[jobName]!.steps.find(({name}) => name === 'Verify and restore browser WASM')!;
+                expect(restoreStep.env).toMatchObject({
+                    EVB_WASM_PRODUCER_RUN_ID: '${{ needs.changed_areas.outputs.reused_baseline_run_id || github.run_id }}',
+                    EVB_WASM_PRODUCER_ATTEMPT:
+                        '${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt || needs.build_wasm.outputs.attempt }}',
+                    EVB_WASM_PRODUCER_COMMIT: "${{ needs.changed_areas.outputs.reused_baseline_commit || '' }}",
+                });
+            }
+
+            const reverifyStep = gate.steps.find(({name}) => name === 'Re-verify reused baseline')!;
+            expect(reverifyStep.if).toBe("${{ needs.changed_areas.outputs.reused_baseline_run_id != '' }}");
+            expect(reverifyStep.run).toContain('--verify-reused-baseline');
+            expect(reverifyStep.run).toContain('--wasm-attempt "$REUSED_WASM_ATTEMPT"');
+            const writeReceiptStep = gate.steps.find(({name}) => name === 'Write exact-head CI receipt')!;
+            expect(writeReceiptStep.run).toContain('scripts/ci/exact-head-receipt.mjs --write');
+            expect(writeReceiptStep.run).toContain('--lanes-json "$lanes_json"');
+            expect(writeReceiptStep.run).toContain('--browser-specs-json "$BROWSER_SPECS_JSON"');
+            const uploadReceiptStep = gate.steps.find(({name}) => name === 'Upload exact-head CI receipt')!;
+            expect(uploadReceiptStep.with).toMatchObject({
+                name: 'ci-exact-head-receipt-attempt-${{ github.run_attempt }}',
+                'retention-days': 7,
+            });
+
+            const reusedBaseline = {runId: '55123', attempt: '2', wasmAttempt: '1', commit: 'a'.repeat(40)};
+            const selection = classifyChangedFiles([OPTIMIZE_PREVIEW], {...RUST_PR, event: 'pull_request', reusedBaseline});
+            expect(selection.selected).toEqual(['publication_policy', 'strict_build', 'browser_integration', 'electron_e2e']);
+            expect(expandUnitAppShardMatrix(selection.selected.includes('unit_app'))).toEqual([]);
+
+            const reusedNeeds: IWorkflowNeeds = {
+                ...Object.fromEntries(ALL_JOBS.map((job) => [job, {result: selection.selected.includes(job) ? 'success' : 'skipped'}])),
+                changed_areas: {
+                    result: 'success',
+                    outputs: {
+                        selected: JSON.stringify(selection.selected),
+                        docs_only: JSON.stringify(selection.docsOnly),
+                        verified_tree: JSON.stringify(selection.verifiedTree),
+                        lanes: JSON.stringify(expandElectronE2ELaneMatrix(selection.lanes)),
+                        browser_specs: JSON.stringify(selection.browser_specs),
+                        browser_shards: JSON.stringify(expandBrowserIntegrationShardMatrix(selection.browser_specs)),
+                        rust_crates: JSON.stringify(selection.rust_crates),
+                        rust_shards: JSON.stringify(expandRustShardMatrix(selection.selected.includes('rust'), selection.rust_crates)),
+                        rust_catastrophe: JSON.stringify(selection.rust_catastrophe),
+                        unit_app_shards: JSON.stringify(expandUnitAppShardMatrix(selection.selected.includes('unit_app'))),
+                        reused_baseline_run_id: reusedBaseline.runId,
+                        reused_baseline_attempt: reusedBaseline.attempt,
+                        reused_baseline_wasm_attempt: reusedBaseline.wasmAttempt,
+                        reused_baseline_commit: reusedBaseline.commit,
+                    },
+                },
+            };
+            expect(runGate(reusedNeeds, 'pull_request').status).toBe(0);
+
+            // Fail closed on push event, missing commit, wasmAttempt > attempt, or missing strict_build dependency.
+            expect(runGate(reusedNeeds, 'push').status).toBe(1);
+            const partialReuse = structuredClone(reusedNeeds);
+            partialReuse.changed_areas.outputs.reused_baseline_commit = '';
+            expect(runGate(partialReuse, 'pull_request').status).toBe(1);
+            const invalidWasmAttempt = structuredClone(reusedNeeds);
+            invalidWasmAttempt.changed_areas.outputs.reused_baseline_wasm_attempt = '3';
+            expect(runGate(invalidWasmAttempt, 'pull_request').status).toBe(1);
+            const missingStrictBuild = structuredClone(reusedNeeds);
+            missingStrictBuild.changed_areas.outputs.selected = JSON.stringify(['publication_policy', 'electron_e2e']);
+            missingStrictBuild.strict_build = {result: 'skipped'};
+            expect(runGate(missingStrictBuild, 'pull_request').status).toBe(1);
+        });
+
         it('rejects a skipped catastrophe job removed from the required selection', () => {
             const needs = makeNeeds(['native/Cargo.toml']);
             const selected = JSON.parse(needs.changed_areas.outputs.selected!) as string[];
@@ -1218,6 +1312,10 @@ describe('changed-area classifier', () => {
                 'rust_shards=[]',
                 'rust_catastrophe=true',
                 `unit_app_shards=${JSON.stringify(expandUnitAppShardMatrix(true))}`,
+                'reused_baseline_run_id=',
+                'reused_baseline_attempt=',
+                'reused_baseline_wasm_attempt=',
+                'reused_baseline_commit=',
             ]);
         } finally {
             removeTemporaryDirectorySync(root);
@@ -1304,6 +1402,242 @@ describe('changed-area classifier', () => {
                     expect(base).toBe('unavailable-push-base');
                     expect(runClassifierForRange(root, base, head ?? '', {event: 'push'}).files).toBeNull();
                 }
+            } finally {
+                removeTemporaryDirectorySync(root);
+            }
+        });
+
+        it('reuses a verified synthetic-merge main tree via exact-head-receipt.mjs and fails closed on mismatch or merge-rename coverage gaps', () => {
+            const root = createTempRepository();
+            const fakeBin = join(root, '.fake-bin');
+            const writeReceiptZip = (zipPath: string, content: string) => {
+                const stageDir = mkdtempSync(join(root, '.zip-stage-'));
+                try {
+                    const entryPath = join(stageDir, 'ci-exact-head-receipt.json');
+                    writeFileSync(entryPath, content, 'utf8');
+                    rmSync(zipPath, {force: true});
+                    execFileSync('zip', ['-q', '-j', zipPath, entryPath]);
+                } finally {
+                    removeTemporaryDirectorySync(stageDir);
+                }
+            };
+            try {
+                mkdirSync(fakeBin, {recursive: true});
+                mkdirSync(join(root, 'docs'), {recursive: true});
+                writeFileSync(join(root, 'docs/base.md'), '# Base\n', 'utf8');
+                const commonBase = commitAll(root, 'common base');
+
+                runGit(root, ['checkout', '-b', 'pr-branch']);
+                writeFileSync(join(root, 'docs/pr.md'), '# PR docs change\n', 'utf8');
+                const prHead = commitAll(root, 'pr docs commit');
+
+                runGit(root, ['checkout', '-']);
+                writeFileSync(join(root, 'docs/main.md'), '# Main moved forward\n', 'utf8');
+                const beforeSha = commitAll(root, 'main docs advance');
+
+                runGit(root, ['merge', '--no-ff', prHead, '-m', 'Merge docs PR']);
+                const headSha = runGit(root, ['rev-parse', 'HEAD']);
+                const headTreeSha = runGit(root, ['rev-parse', 'HEAD^{tree}']);
+                const prTreeSha = runGit(root, ['rev-parse', `${prHead}^{tree}`]);
+                expect(headTreeSha).not.toBe(prTreeSha);
+                expect(commonBase).not.toBe(beforeSha);
+
+                const zipPath = join(fakeBin, 'receipt.zip');
+                const ghStubPath = join(fakeBin, 'gh');
+                const writeGhStub = (currentBefore: string, currentHead: string, currentPrHead: string) => {
+                    writeFileSync(
+                        ghStubPath,
+                        `#!/usr/bin/env bash
+set -euo pipefail
+args="$*"
+if [[ "$args" == *"actions/workflows/ci.yml/runs"* && "$args" == *"event=push"* ]]; then
+  echo "${currentBefore}"
+  exit 0
+fi
+if [[ "$args" == *"commits/${currentHead}/pulls"* ]]; then
+  echo "1"
+  exit 0
+fi
+if [[ "$args" == *"actions/workflows/ci.yml/runs"* && "$args" == *"head_sha=${currentPrHead}"* ]]; then
+  echo "pull_request 77001 1"
+  exit 0
+fi
+if [[ "$args" == *"actions/runs/77001/attempts/1/jobs"* && "$args" == *"--jq"* ]]; then
+  echo "2"
+  exit 0
+fi
+if [[ "$args" == *"actions/runs/77001/attempts/1/jobs"* ]]; then
+  echo '{"jobs":[{"name":"Changed Area Detection (base:main)","conclusion":"success"},{"name":"gates_ok","conclusion":"success"}]}'
+  exit 0
+fi
+if [[ "$args" == *"actions/runs/77001/artifacts"* ]]; then
+  echo '{"artifacts":[{"id":9001,"name":"ci-exact-head-receipt-attempt-1","expired":false,"workflow_run":{"id":77001}}]}'
+  exit 0
+fi
+if [[ "$args" == *"actions/runs/77001"* ]]; then
+  echo '{"id":77001,"run_attempt":1,"status":"completed","conclusion":"success","event":"pull_request","head_sha":"${currentPrHead}","repository":{"id":55},"head_repository":{"id":55}}'
+  exit 0
+fi
+if [[ "$args" == *"actions/artifacts/9001/zip"* ]]; then
+  cat "${zipPath}"
+  exit 0
+fi
+exit 1
+`,
+                        'utf8',
+                    );
+                    chmodSync(ghStubPath, 0o755);
+                };
+                writeGhStub(beforeSha, headSha, prHead);
+
+                const receiptBase = {
+                    schemaVersion: 1,
+                    repository: 'evb0110/evb-viewer',
+                    workflow: 'ci.yml',
+                    event: 'pull_request',
+                    baseRef: 'main',
+                    baseSha: beforeSha,
+                    prHeadSha: prHead,
+                    testedCommitSha: 'f'.repeat(40),
+                    testedTreeSha: headTreeSha,
+                    runId: '77001',
+                    runAttempt: '1',
+                    gateMode: 'gates_ok',
+                    nodeVersion: '26.13.0',
+                    selectedJobs: ['publication_policy', 'lint'],
+                    passedJobs: ['publication_policy', 'lint'],
+                    lanes: [],
+                    browserSpecs: [],
+                    wasmProducerRunId: '',
+                    wasmProducerAttempt: '',
+                    createdAt: '2026-12-08T12:00:00.000Z',
+                };
+                const runWithStub = (currentBefore = beforeSha, currentHead = headSha) =>
+                    spawnSync('bash', [pushDiffBasePath, currentBefore, currentHead, 'ci.yml'], {
+                        cwd: root,
+                        encoding: 'utf8',
+                        env: {
+                            ...process.env,
+                            GITHUB_REPOSITORY: 'evb0110/evb-viewer',
+                            GITHUB_REF_NAME: 'main',
+                            PATH: `${fakeBin}:${process.env.PATH ?? ''}`,
+                        },
+                    });
+
+                writeReceiptZip(zipPath, JSON.stringify(receiptBase));
+                const okResult = runWithStub();
+                expect(okResult.status, okResult.stderr).toBe(0);
+                expect(okResult.stdout.trim()).toBe(headSha);
+
+                // Fails closed to beforeSha when receipt is draft_gates instead of gates_ok.
+                writeReceiptZip(zipPath, JSON.stringify({...receiptBase, gateMode: 'draft_gates'}));
+                const draftResult = runWithStub();
+                expect(draftResult.status, draftResult.stderr).toBe(0);
+                expect(draftResult.stdout.trim()).toBe(beforeSha);
+
+                // Fails closed to beforeSha when testedTreeSha differs from merged head tree.
+                writeReceiptZip(zipPath, JSON.stringify({...receiptBase, testedTreeSha: prTreeSha}));
+                const mismatchResult = runWithStub();
+                expect(mismatchResult.status, mismatchResult.stderr).toBe(0);
+                expect(mismatchResult.stdout.trim()).toBe(beforeSha);
+
+                // Scoped single-browser-spec synthetic merge reuses the applicable PR gate when receipt covers that spec.
+                mkdirSync(dirname(join(root, OPTIMIZE_BROWSER_SPEC)), {recursive: true});
+                writeFileSync(join(root, OPTIMIZE_BROWSER_SPEC), 'export const v = 1;\n', 'utf8');
+                commitAll(root, 'add scoped browser spec');
+
+                runGit(root, ['checkout', '-b', 'pr-scoped-browser']);
+                writeFileSync(join(root, OPTIMIZE_BROWSER_SPEC), 'export const v = 2;\n', 'utf8');
+                const scopedPrHead = commitAll(root, 'update scoped browser spec');
+
+                runGit(root, ['checkout', '-']);
+                writeFileSync(join(root, 'docs/concurrent.md'), '# Concurrent main edit\n', 'utf8');
+                const scopedBeforeSha = commitAll(root, 'concurrent main docs edit');
+
+                runGit(root, ['merge', '--no-ff', scopedPrHead, '-m', 'Merge scoped browser PR']);
+                const scopedHeadSha = runGit(root, ['rev-parse', 'HEAD']);
+                const scopedHeadTreeSha = runGit(root, ['rev-parse', 'HEAD^{tree}']);
+                writeGhStub(scopedBeforeSha, scopedHeadSha, scopedPrHead);
+                writeReceiptZip(
+                    zipPath,
+                    JSON.stringify({
+                        ...receiptBase,
+                        baseSha: scopedBeforeSha,
+                        prHeadSha: scopedPrHead,
+                        testedTreeSha: scopedHeadTreeSha,
+                        selectedJobs: ['publication_policy', 'lint', 'typecheck', 'unit_app', 'unit', 'build_wasm', 'browser_integration'],
+                        passedJobs: ['publication_policy', 'lint', 'typecheck', 'unit_app', 'unit', 'build_wasm', 'browser_integration'],
+                        lanes: [],
+                        browserSpecs: [OPTIMIZE_BROWSER_SPEC],
+                        wasmProducerRunId: '77001',
+                        wasmProducerAttempt: '1',
+                    }),
+                );
+                const scopedResult = runWithStub(scopedBeforeSha, scopedHeadSha);
+                expect(scopedResult.status, scopedResult.stderr).toBe(0);
+                expect(scopedResult.stdout.trim()).toBe(scopedHeadSha);
+
+                // Real Git 3-way merge-rename: main moves an electron-only file into app/ while PR edits the old path.
+                // Synthetic and merged trees match, but PR omitted browser_integration which push diff requires.
+                const electronFile = 'electron/features/documents/main/sample.ts';
+                const movedAppFile = 'app/sample.ts';
+                mkdirSync(dirname(join(root, electronFile)), {recursive: true});
+                writeFileSync(join(root, electronFile), 'export const value = 1;\nexport const extra = 2;\n', 'utf8');
+                commitAll(root, 'add desktop-only sample');
+
+                runGit(root, ['checkout', '-b', 'pr-rename-edit']);
+                writeFileSync(join(root, electronFile), 'export const value = 1;\nexport const extra = 3;\n', 'utf8');
+                const renamePrHead = commitAll(root, 'edit desktop-only sample');
+
+                runGit(root, ['checkout', '-']);
+                mkdirSync(dirname(join(root, movedAppFile)), {recursive: true});
+                runGit(root, ['mv', electronFile, movedAppFile]);
+                const renameBeforeSha = commitAll(root, 'move sample into app');
+
+                runGit(root, ['merge', '--no-ff', renamePrHead, '-m', 'Merge rename PR']);
+                const renameHeadSha = runGit(root, ['rev-parse', 'HEAD']);
+                const renameHeadTreeSha = runGit(root, ['rev-parse', 'HEAD^{tree}']);
+                writeGhStub(renameBeforeSha, renameHeadSha, renamePrHead);
+                writeReceiptZip(
+                    zipPath,
+                    JSON.stringify({
+                        ...receiptBase,
+                        baseSha: renameBeforeSha,
+                        prHeadSha: renamePrHead,
+                        testedTreeSha: renameHeadTreeSha,
+                        selectedJobs: [
+                            'publication_policy',
+                            'lint',
+                            'typecheck',
+                            'unit_app',
+                            'unit',
+                            'build_wasm',
+                            'strict_build',
+                            'native_pdf_integration',
+                            'windows_atomic_pdf_replacement',
+                            'electron_e2e',
+                        ],
+                        passedJobs: [
+                            'publication_policy',
+                            'lint',
+                            'typecheck',
+                            'unit_app',
+                            'unit',
+                            'build_wasm',
+                            'strict_build',
+                            'native_pdf_integration',
+                            'windows_atomic_pdf_replacement',
+                            'electron_e2e',
+                        ],
+                        lanes: ALL_LANES,
+                        browserSpecs: [],
+                        wasmProducerRunId: '77001',
+                        wasmProducerAttempt: '1',
+                    }),
+                );
+                const renameResult = runWithStub(renameBeforeSha, renameHeadSha);
+                expect(renameResult.status, renameResult.stderr).toBe(0);
+                expect(renameResult.stdout.trim()).toBe(renameBeforeSha);
             } finally {
                 removeTemporaryDirectorySync(root);
             }

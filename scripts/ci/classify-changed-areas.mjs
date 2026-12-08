@@ -63,6 +63,10 @@ const WASM_CONSUMERS = Object.freeze([
     'scan_cleanup_oracles',
 ]);
 
+export const REUSABLE_BASELINE_JOBS = Object.freeze(['lint', 'typecheck', 'unit_app', 'unit', 'build_wasm']);
+const REUSE_SHA_PATTERN = /^[a-f0-9]{40}$/u;
+const REUSE_POSITIVE_INT_PATTERN = /^[1-9][0-9]*$/u;
+
 const DOCS_PATTERNS = Object.freeze(['docs/**', '**/*.md']);
 
 const LANDING_PATTERNS = Object.freeze([
@@ -314,11 +318,12 @@ const PRESENTATION_LEAVES = new Map([
     ],
 ]);
 
+/** @typedef {{runId: string, attempt: string, wasmAttempt: string, commit: string}} IReusedBaseline */
 /** @typedef {{changed_electron_tests: Record<string, string[]>, changed_browser_tests: string[], burn_in_landing: boolean}} IChangedRealAppTests */
 /** @typedef {{rust_crates: string[], rust_catastrophe: boolean}} IRustTestSelection */
 /** @typedef {{file: string | null, pattern: string, selected: string}} IFallbackReason */
-/** @typedef {IChangedRealAppTests & IRustTestSelection & {browser_specs: string[], docsOnly: boolean, fallback_reasons: IFallbackReason[], lanes: string[], packaged_smoke: boolean, selected: string[], verifiedTree: boolean}} IChangedAreaSelection */
-/** @typedef {{event?: string, fastGateOnly?: boolean, fileExists?: (file: string) => boolean, hasBurnInChanges?: (file: string) => boolean, lanes?: Array<{directory: string, name: string}>, readCargoWorkspace?: () => ICargoWorkspacePackage[], verifiedTree?: boolean}} IClassifyOptions */
+/** @typedef {IChangedRealAppTests & IRustTestSelection & {browser_specs: string[], docsOnly: boolean, fallback_reasons: IFallbackReason[], lanes: string[], packaged_smoke: boolean, reusedBaseline: IReusedBaseline | null, selected: string[], verifiedTree: boolean}} IChangedAreaSelection */
+/** @typedef {{event?: string, fastGateOnly?: boolean, fileExists?: (file: string) => boolean, hasBurnInChanges?: (file: string) => boolean, lanes?: Array<{directory: string, name: string}>, readCargoWorkspace?: () => ICargoWorkspacePackage[], reusedBaseline?: IReusedBaseline | null, verifiedTree?: boolean}} IClassifyOptions */
 /** @typedef {{unit_projects: string[], browser_specs: string[], electron_lanes: string[], needs_wasm: boolean, needs_rust: boolean, needs_desktop_build: boolean, needs_native_integration: boolean, needs_scan_cleanup_oracles: boolean, required_host_gates: {host: string, gates: string[]}[], recommend_linux_host: boolean, fallback_reasons: IFallbackReason[], commands: string[]}} ILocalPrelandPlan */
 
 /** @param {string} filePath @returns {string} */
@@ -385,6 +390,30 @@ function finalizeSelectedJobs(jobs) {
         selected.add('build_wasm');
     }
     return CANONICAL_JOB_ORDER.filter((job) => selected.has(job));
+}
+
+/** @param {IReusedBaseline | null | undefined} value @returns {value is IReusedBaseline} */
+function isValidReusedBaseline(value) {
+    return Boolean(
+        value &&
+        REUSE_POSITIVE_INT_PATTERN.test(value.runId) &&
+        REUSE_POSITIVE_INT_PATTERN.test(value.attempt) &&
+        REUSE_POSITIVE_INT_PATTERN.test(value.wasmAttempt) &&
+        Number(value.wasmAttempt) <= Number(value.attempt) &&
+        REUSE_SHA_PATTERN.test(value.commit),
+    );
+}
+
+/** @param {IChangedAreaSelection} selection @param {IReusedBaseline | null} reusedBaseline @returns {IChangedAreaSelection} */
+function applyReusedBaseline(selection, reusedBaseline) {
+    if (!reusedBaseline) {
+        return selection;
+    }
+    return {
+        ...selection,
+        reusedBaseline,
+        selected: selection.selected.filter((job) => !REUSABLE_BASELINE_JOBS.includes(job)),
+    };
 }
 
 /** @param {unknown} values @param {readonly string[]} allowed */
@@ -554,13 +583,32 @@ function requireWorkflowGates(needs, event) {
     /** @type {Set<string>} */
     const jobs = new Set(selected);
     const publicationRequired = event === 'push' || event === 'pull_request';
-    const coreJobs = verifiedTree ? ['build_wasm'] : docsOnly ? ['lint'] : ['lint', 'typecheck', 'unit_app', 'unit'];
+    const reusedRunId = outputs.reused_baseline_run_id ?? '';
+    const reusedAttempt = outputs.reused_baseline_attempt ?? '';
+    const reusedWasmAttempt = outputs.reused_baseline_wasm_attempt ?? '';
+    const reusedCommit = outputs.reused_baseline_commit ?? '';
+    const hasAnyReuseOutput = Boolean(reusedRunId || reusedAttempt || reusedWasmAttempt || reusedCommit);
+    const hasValidReuse =
+        REUSE_POSITIVE_INT_PATTERN.test(reusedRunId) &&
+        REUSE_POSITIVE_INT_PATTERN.test(reusedAttempt) &&
+        REUSE_POSITIVE_INT_PATTERN.test(reusedWasmAttempt) &&
+        Number(reusedWasmAttempt) <= Number(reusedAttempt) &&
+        REUSE_SHA_PATTERN.test(reusedCommit);
+    if (hasAnyReuseOutput && (!hasValidReuse || event !== 'pull_request' || verifiedTree || docsOnly)) {
+        throw new Error('Incomplete changed-area job selection');
+    }
+    const reusedBaseline = hasValidReuse && event === 'pull_request' && !verifiedTree && !docsOnly;
+    const coreJobs = verifiedTree ? ['build_wasm'] : docsOnly ? ['lint'] : reusedBaseline ? [] : ['lint', 'typecheck', 'unit_app', 'unit'];
     const catastropheRequired = jobs.has('rust') && outputs.rust_catastrophe !== 'false';
+    const expectedClosureSize = reusedBaseline
+        ? finalizeSelectedJobs(new Set([...jobs, 'build_wasm'])).filter((job) => job !== 'build_wasm').length
+        : finalizeSelectedJobs(jobs).length;
     if (
         jobs.has('publication_policy') !== publicationRequired ||
         jobs.has('scan_cleanup_catastrophe') !== catastropheRequired ||
         coreJobs.some((job) => !jobs.has(job)) ||
-        finalizeSelectedJobs(jobs).length !== jobs.size ||
+        (reusedBaseline && REUSABLE_BASELINE_JOBS.some((job) => jobs.has(job))) ||
+        expectedClosureSize !== jobs.size ||
         (verifiedTree && (docsOnly || event !== 'push' || jobs.size !== (jobs.has('rust') ? 4 : 2))) ||
         (docsOnly && jobs.size !== 1 + Number(publicationRequired)) ||
         (event === 'workflow_dispatch' && jobs.size !== ALL_GATED_JOBS.length)
@@ -667,6 +715,7 @@ export function classifyChangedFiles(files, options = {}) {
             fallback_reasons: [],
             lanes: [],
             packaged_smoke: false,
+            reusedBaseline: null,
             selected: finalizeSelectedJobs(selected),
             verifiedTree: false,
         };
@@ -684,6 +733,7 @@ export function classifyChangedFiles(files, options = {}) {
             fallback_reasons: [],
             lanes: allLaneNames,
             packaged_smoke: false,
+            reusedBaseline: null,
             selected: [...ALL_GATED_JOBS],
             verifiedTree: false,
         };
@@ -707,10 +757,16 @@ export function classifyChangedFiles(files, options = {}) {
             fallback_reasons: [],
             lanes: [],
             packaged_smoke: false,
+            reusedBaseline: null,
             selected: finalizeSelectedJobs(selected),
             verifiedTree: true,
         };
     }
+
+    const activeReusedBaseline =
+        event === 'pull_request' && options.fastGateOnly !== true && !docsOnly && isValidReusedBaseline(options.reusedBaseline)
+            ? options.reusedBaseline
+            : null;
 
     const packagedSmoke =
         event === 'pull_request' &&
@@ -732,17 +788,21 @@ export function classifyChangedFiles(files, options = {}) {
         if (includePublicationPolicy) {
             selected.add('publication_policy');
         }
-        return {
-            ...changedTests,
-            ...fullRustTests,
-            browser_specs: listBrowserSpecs(),
-            docsOnly,
-            fallback_reasons: [...fallbackReasons, {file, pattern, selected: 'all_gated_jobs'}],
-            lanes: allLaneNames,
-            packaged_smoke: packagedSmoke,
-            selected: finalizeSelectedJobs(selected),
-            verifiedTree: false,
-        };
+        return applyReusedBaseline(
+            {
+                ...changedTests,
+                ...fullRustTests,
+                browser_specs: listBrowserSpecs(),
+                docsOnly,
+                fallback_reasons: [...fallbackReasons, {file, pattern, selected: 'all_gated_jobs'}],
+                lanes: allLaneNames,
+                packaged_smoke: packagedSmoke,
+                reusedBaseline: null,
+                selected: finalizeSelectedJobs(selected),
+                verifiedTree: false,
+            },
+            activeReusedBaseline,
+        );
     };
 
     if (!normalizedFiles) {
@@ -972,20 +1032,24 @@ export function classifyChangedFiles(files, options = {}) {
     if (selected.has('rust') && rustTests.rust_catastrophe) {
         selected.add('scan_cleanup_catastrophe');
     }
-    return {
-        ...changedTests,
-        ...rustTests,
-        browser_specs:
-            allBrowserSpecsRequired || (event !== 'pull_request' && selected.has('browser_integration'))
-                ? listBrowserSpecs()
-                : [...selectedBrowserSpecs].sort(),
-        docsOnly,
-        fallback_reasons: fallbackReasons,
-        lanes: [...selectedLanes].sort(),
-        packaged_smoke: packagedSmoke,
-        selected: finalizeSelectedJobs(selected),
-        verifiedTree: false,
-    };
+    return applyReusedBaseline(
+        {
+            ...changedTests,
+            ...rustTests,
+            browser_specs:
+                allBrowserSpecsRequired || (event !== 'pull_request' && selected.has('browser_integration'))
+                    ? listBrowserSpecs()
+                    : [...selectedBrowserSpecs].sort(),
+            docsOnly,
+            fallback_reasons: fallbackReasons,
+            lanes: [...selectedLanes].sort(),
+            packaged_smoke: packagedSmoke,
+            reusedBaseline: null,
+            selected: finalizeSelectedJobs(selected),
+            verifiedTree: false,
+        },
+        activeReusedBaseline,
+    );
 }
 
 /** @param {string[] | null} files @param {IClassifyOptions} [options] @returns {ILocalPrelandPlan} */
@@ -1527,13 +1591,23 @@ export function runChangedAreaClassifier({argv = process.argv.slice(2), outputFi
                   });
     }
 
+    const reusedRunId = readSingleArg(argv, 'reused-baseline-run-id') ?? '';
+    const reusedAttempt = readSingleArg(argv, 'reused-baseline-attempt') ?? '';
+    const reusedWasmAttempt = readSingleArg(argv, 'reused-baseline-wasm-attempt') ?? '';
+    const reusedCommit = readSingleArg(argv, 'reused-baseline-commit') ?? '';
+    const reusedBaselineCandidate =
+        reusedRunId && reusedAttempt && reusedWasmAttempt && reusedCommit
+            ? {runId: reusedRunId, attempt: reusedAttempt, wasmAttempt: reusedWasmAttempt, commit: reusedCommit}
+            : null;
+
     const selection = classifyChangedFiles(files, {
         event,
         fastGateOnly: (readSingleArg(argv, 'fast-gate-only') ?? readSingleArg(argv, 'draft')) === 'true',
         ...(base && head ? {hasBurnInChanges: (file) => testDiffHasBurnInChanges(file, base, head, includeWorktree)} : {}),
+        reusedBaseline: isValidReusedBaseline(reusedBaselineCandidate) ? reusedBaselineCandidate : null,
         verifiedTree: isVerifiedTree,
     });
-    const {docsOnly, ...selectionSummary} = selection;
+    const {docsOnly, reusedBaseline, ...selectionSummary} = selection;
     const outputLines = [
         `selected=${JSON.stringify(selection.selected)}`,
         `docs_only=${JSON.stringify(docsOnly)}`,
@@ -1549,6 +1623,10 @@ export function runChangedAreaClassifier({argv = process.argv.slice(2), outputFi
         `rust_shards=${JSON.stringify(expandRustShardMatrix(selection.selected.includes('rust'), selection.rust_crates))}`,
         `rust_catastrophe=${JSON.stringify(selection.rust_catastrophe)}`,
         `unit_app_shards=${JSON.stringify(expandUnitAppShardMatrix(selection.selected.includes('unit_app')))}`,
+        `reused_baseline_run_id=${reusedBaseline?.runId ?? ''}`,
+        `reused_baseline_attempt=${reusedBaseline?.attempt ?? ''}`,
+        `reused_baseline_wasm_attempt=${reusedBaseline?.wasmAttempt ?? ''}`,
+        `reused_baseline_commit=${reusedBaseline?.commit ?? ''}`,
     ];
 
     if (outputFile) {
@@ -1561,6 +1639,7 @@ export function runChangedAreaClassifier({argv = process.argv.slice(2), outputFi
                 files,
                 ...selectionSummary,
                 ...(docsOnly ? {docsOnly} : {}),
+                ...(reusedBaseline ? {reusedBaseline} : {}),
             },
             null,
             2,
