@@ -1015,6 +1015,105 @@ mod bounded_input_tests {
     }
 
     #[test]
+    fn typescript_save_packets_cross_native_admission() {
+        use crate::placed_images::sha256_hex;
+
+        // Replay the TypeScript policy output without requiring Node in Rust CI.
+        // The Vitest "mixed note and rotation sidecars" case pins these same wire digests.
+        let note_update =
+            |number| format!(r#"{{"objectNumber":{number},"generationNumber":0,"text":"Edited"}}"#);
+        let first_packet = format!(
+            r#"{{"updates":[{}],"pageRotations":[{{"pageIndex":0,"angle":90}}]}}"#,
+            (1..=256).map(note_update).collect::<Vec<_>>().join(","),
+        );
+        let next_packet = format!(
+            r#"{{"continuation":{{"family":"notes","chunkIndex":1,"chunkCount":2}},"updates":[{}]}}"#,
+            note_update(257),
+        );
+        assert_eq!(
+            sha256_hex(first_packet.as_bytes()),
+            "6bca566a6d0ffc8fc49d556d5dcb5c3af58a255c5194e35571886497c0edbf5b"
+        );
+        assert_eq!(
+            sha256_hex(next_packet.as_bytes()),
+            "220f1355bd265fa783e82b3f5111798dc92c7c4bec38cdc85b254cc08e23b6ef"
+        );
+        let first = read_native_mutations_bytes(first_packet.as_bytes()).unwrap();
+        assert!(first.continuation.is_none());
+        assert_eq!(first.updates.len(), 256);
+        assert_eq!(first.page_rotations.len(), 1);
+        assert_eq!(first.page_rotations[0].angle, 90);
+
+        let next = read_native_mutations_bytes(next_packet.as_bytes()).unwrap();
+        let continuation = next.continuation.unwrap();
+        assert!(continuation.family == NativeMutationContinuationFamily::Notes);
+        assert_eq!((continuation.chunk_index, continuation.chunk_count), (1, 2));
+        assert_eq!(next.updates.len(), 1);
+        assert_eq!(next.updates[0].object_number, 257);
+
+        let bad_family = next_packet.replacen(r#""family":"notes""#, r#""family":"""#, 1);
+        let error = read_native_mutations_bytes(bad_family.as_bytes())
+            .err()
+            .expect("an empty continuation family must fail native admission");
+        assert_eq!(
+            error.downcast_ref::<NativeError>().unwrap().code,
+            NativeErrorCode::InvalidRequest
+        );
+    }
+
+    #[test]
+    fn native_admission_accepts_merged_packets_beyond_identity_report_budgets() {
+        // A first-packet merge can exceed the expected identity report budget even
+        // though each family's payload fits. Admission accepts both requests.
+        for (shape_count, shape_id_len, note_id_len) in [(4_096, 10, 10), (2_047, 78, 78)] {
+            let note_id = format!("note{}", "x".repeat(note_id_len - 4));
+            let shapes = (0..shape_count)
+                .map(|index| {
+                    let id = format!("shape-{index}");
+                    let id = format!("{id}{}", "x".repeat(shape_id_len - id.len()));
+                    format!(
+                        r##"{{"type":"rectangle","pageIndex":0,"x":0.1,"y":0.2,"width":0.3,"height":0.2,"color":"#336699","opacity":0.5,"strokeWidth":3,"stableKey":"{id}"}}"##
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            let packet = format!(
+                r#"{{"freeTextNotes":[{{"pageIndex":0,"stableKey":"{note_id}","text":"Editor note","markerRect":{{"left":0.1,"top":0.2,"width":0.0016,"height":0.0016}},"open":true}}],"shapes":{{"totalPages":1,"rewriteShapeState":true,"shapes":[{shapes}],"deletedAnnotationIds":[],"deletedStableKeys":[]}}}}"#
+            );
+            let admitted = read_native_mutations_bytes(packet.as_bytes()).unwrap();
+            assert_eq!(admitted.free_text_notes.len(), 1);
+            assert_eq!(admitted.shapes.unwrap().shapes.len(), shape_count);
+        }
+    }
+
+    #[test]
+    fn native_admission_rejects_one_over_the_merged_weighted_item_budget() {
+        let packet = |last_point_count| {
+            let shapes = [20_000, 20_000, 20_000, 20_000, last_point_count]
+                .map(|count| {
+                    let point = r#"{"x":0.2,"y":0.2}"#;
+                    let points = format!("{point},").repeat(count - 1);
+                    format!(
+                        r##"{{"type":"polyline","pageIndex":0,"x":0.1,"y":0.2,"width":0.3,"height":0.2,"color":"#336699","opacity":0.5,"strokeWidth":3,"points":[{points}{point}]}}"##
+                    )
+                })
+                .join(",");
+            format!(
+                r#"{{"pageRotations":[{{"pageIndex":0,"angle":90}}],"shapes":{{"totalPages":1,"rewriteShapeState":true,"shapes":[{shapes}],"deletedAnnotationIds":[],"deletedStableKeys":[]}}}}"#
+            )
+        };
+        assert!(read_native_mutations_bytes(packet(19_994).as_bytes()).is_ok());
+        let error = read_native_mutations_bytes(packet(19_995).as_bytes())
+            .err()
+            .expect("a merged packet with 100,001 items must fail native admission");
+        let error = error.downcast_ref::<NativeError>().unwrap();
+        assert_eq!(error.code, NativeErrorCode::TooLarge);
+        assert!(error
+            .message
+            .contains("100000-item aggregate admission ceiling"));
+    }
+
+    #[test]
     fn native_mutation_decode_rejects_a_deep_bookmark_tree_without_stack_overflow() {
         let path = temp_path("deep-bookmark");
         let mut source =
