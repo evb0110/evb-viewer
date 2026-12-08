@@ -4,6 +4,11 @@
 // a clipboard, keyboard focus, xdotool window search or screen.
 import {spawn} from 'node:child_process';
 import type {Readable} from 'node:stream';
+import {installPageOpsQpdfTestLane} from '@tests/helpers/pageOpsQpdfTestLane';
+
+// Electron E2E specs run in Node Vitest and invoke QPDF/PageOps helpers directly
+// for fixture setup and verification while the Electron app runs in a child process.
+installPageOpsQpdfTestLane();
 
 const XVFB_START_TIMEOUT_MS = 15_000;
 const STDERR_TAIL_BYTES = 4_096;

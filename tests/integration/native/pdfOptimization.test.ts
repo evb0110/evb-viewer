@@ -15,8 +15,20 @@ import {shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorker
 import {runDesktopQpdfWasm, shutdownQpdfWasmWorkers} from '@electron/native-tools/qpdfWasmWorkerClient';
 import {createCliPdfjsRenderers} from '@scripts/scanCleanupCliAdapters';
 import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
+import {installPageOpsQpdfTestLane} from '@tests/helpers/pageOpsQpdfTestLane';
 
 const execFileAsync = promisify(execFile);
+let uninstallPageOpsQpdfLane: (() => void) | null = null;
+
+beforeAll(() => {
+    uninstallPageOpsQpdfLane = installPageOpsQpdfTestLane();
+});
+
+afterAll(async () => {
+    await Promise.all([shutdownPdfPageOpsWorkers(), shutdownQpdfWasmWorkers()]);
+    uninstallPageOpsQpdfLane?.();
+    uninstallPageOpsQpdfLane = null;
+});
 
 vi.mock('@electron/native-tools/qpdfWasmWorkerClient', {spy: true});
 

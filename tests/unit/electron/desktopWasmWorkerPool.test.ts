@@ -1264,4 +1264,96 @@ describe('Optimize append extents through the PageOps and qpdf clients', () => {
         ).rejects.toMatchObject({code: 'invalid-request'});
         expect(mocks.workers).toHaveLength(0);
     });
+
+    it('blocks publication on host loss during async commit and frees dead busy lane slots for queued waiters (D1)', async () => {
+        const {runDesktopPageOpsWasm} = await import('@electron/native-tools/pdfPageOpsWorkerClient');
+        const inputPath = join(root, 'd1-in.pdf');
+        const outputPath = join(root, 'd1-out.pdf');
+        await fsPromises.writeFile(inputPath, 'source pdf');
+        await fsPromises.writeFile(outputPath, 'original destination');
+
+        const task1 = runDesktopPageOpsWasm('/fake/evb-pdf-page-ops.wasm', {
+            kind: 'renderScanCleanupRaster',
+            inputPath,
+            outputPath,
+            instructions: {pageNumber: 1, maxPixels: 1_000_000, dpi: 72, renderBox: 'cropBox'},
+        });
+        await vi.waitFor(() => expect(mocks.workers[0]?.messages).toHaveLength(1));
+        const worker0 = mocks.workers[0]!;
+        const msg0 = worker0.messages[0]!;
+        const stagedPath = msg0.host.stagedOutputPath!;
+        await fsPromises.writeFile(stagedPath, 'staged pdf bytes');
+
+        // Fill the second pool slot and enqueue a third waiter to verify slot recovery.
+        const task2 = runDesktopPageOpsWasm('/fake/evb-pdf-page-ops.wasm', {
+            kind: 'pageGeometry',
+            inputPath,
+            pageNumber: 1,
+        });
+        await vi.waitFor(() => expect(mocks.workers[1]?.messages).toHaveLength(1));
+        const task3 = runDesktopPageOpsWasm('/fake/evb-pdf-page-ops.wasm', {
+            kind: 'pageGeometry',
+            inputPath,
+            pageNumber: 1,
+        });
+        await Promise.resolve();
+        expect(mocks.workers).toHaveLength(2);
+
+        const hostCrash = new DesktopEngineHostExitError({
+            family: 'page-ops',
+            generation: 1,
+            pid: 55_555,
+            exitCode: 137,
+            lanes: 1,
+        });
+        // Trigger utility-host death right as commit's lstat runs (before renameSync).
+        workerHooks.beforeLstat = () => {
+            workerHooks.beforeLstat = undefined;
+            worker0.failure = hostCrash;
+            worker0.emitter.emit('error', hostCrash);
+            worker0.emitter.emit('exit', 137);
+        };
+
+        worker0.reply(msg0.id, JSON.stringify({written: true}));
+        await expect(task1).rejects.toBe(hostCrash);
+        expect(await fsPromises.readFile(outputPath, 'utf8')).toBe('original destination');
+        await expect(fsPromises.stat(stagedPath)).rejects.toMatchObject({code: 'ENOENT'});
+
+        // Dead busy lane0 must have vacated its slot so queued task3 spawns a fresh lane immediately.
+        await vi.waitFor(() => expect(mocks.workers).toHaveLength(3));
+        const worker2 = mocks.workers[2]!;
+        await vi.waitFor(() => expect(worker2.messages).toHaveLength(1));
+        worker2.reply(worker2.messages[0]!.id, JSON.stringify({pageNumber: 1}));
+        await expect(task3).resolves.toEqual({pageNumber: 1});
+
+        const worker1 = mocks.workers[1]!;
+        worker1.reply(worker1.messages[0]!.id, JSON.stringify({pageNumber: 1}));
+        await expect(task2).resolves.toEqual({pageNumber: 1});
+    });
+
+    it('truncates permitted QPDF stdout capture on a valid UTF-8 boundary so staged stream reading never rejects (D7)', async () => {
+        const {executeDesktopQpdfCommand} = await vi.importActual<typeof TQpdfRunnerModule>('@node-runtime/qpdfWasmRunner');
+        const maxStdoutBytes = 131_072;
+        const prefix = Buffer.alloc(maxStdoutBytes - 1, 0x61); // 'a' * 131071
+        const multiByte = Buffer.from('\u2603', 'utf8'); // 3-byte UTF-8 sequence split at byte 131072
+        const rawBytes = Buffer.concat([prefix, multiByte]);
+        const fakeModule = {} as WebAssembly.Module;
+        const fakeFactory = async (opts: {stdout: (b: number | null) => void}) => ({
+            FS: {} as never,
+            callMain: () => {
+                for (const byte of rawBytes) {
+                    opts.stdout(byte);
+                }
+                return 0;
+            },
+        });
+        const result = await executeDesktopQpdfCommand(
+            fakeModule,
+            fakeFactory as never,
+            {command: 'inspect', inspect: {kind: 'version'}},
+            {maxStdoutBytes},
+        );
+        expect(Buffer.byteLength(result.stdout, 'utf8')).toBeLessThanOrEqual(maxStdoutBytes);
+        expect(result.stdout).toBe('a'.repeat(maxStdoutBytes - 1));
+    });
 });

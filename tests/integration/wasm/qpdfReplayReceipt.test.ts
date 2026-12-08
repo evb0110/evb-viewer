@@ -5,7 +5,8 @@ import {join} from 'node:path';
 import {promisify} from 'node:util';
 import type {BrowserWindow} from 'electron';
 import {build} from 'esbuild';
-import {afterAll, afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import {afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi} from 'vitest';
+import {installPageOpsQpdfTestLane} from '@tests/helpers/pageOpsQpdfTestLane';
 import {buildQpdfRewriteReplayReceipt, QPDF_REWRITE_REPLAY_PINS} from '@contracts/diagnostics/replayReceipt';
 import {runDesktopQpdfWasm, shutdownQpdfWasmWorkers} from '@electron/native-tools/qpdfWasmWorkerClient';
 import {writeHostBugReportBundle} from '@electron/writeHostBugReportBundle';
@@ -37,6 +38,17 @@ function receiptFixture() {
 describe('qpdf replay receipt', () => {
     let tempRoot: string;
     let scratchRoot: string;
+    let uninstallPageOpsQpdfLane: (() => void) | null = null;
+
+    beforeAll(() => {
+        uninstallPageOpsQpdfLane = installPageOpsQpdfTestLane();
+    });
+
+    afterAll(async () => {
+        await shutdownQpdfWasmWorkers();
+        uninstallPageOpsQpdfLane?.();
+        uninstallPageOpsQpdfLane = null;
+    });
 
     beforeEach(async () => {
         tempRoot = await mkdtemp(join(tmpdir(), 'evb-qpdf-receipt-'));

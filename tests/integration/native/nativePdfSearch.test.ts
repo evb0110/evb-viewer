@@ -60,7 +60,20 @@ import {
 import {pdfSearchDocument} from '@electron/features/search/main/ipc';
 import {readPdfPageTexts, setPdfTextLaneFactoryForTests, streamPdfPageTexts} from '@electron/features/search/pdfPageTexts';
 import {readDocumentTextSnapshot} from '@electron/features/ocr/main/documentText';
-import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
+import {runDesktopQpdfWasm, shutdownQpdfWasmWorkers} from '@electron/native-tools/qpdfWasmWorkerClient';
+import {installPageOpsQpdfTestLane} from '@tests/helpers/pageOpsQpdfTestLane';
+
+let uninstallPageOpsQpdfLane: (() => void) | null = null;
+
+beforeAll(() => {
+    uninstallPageOpsQpdfLane = installPageOpsQpdfTestLane();
+});
+
+afterAll(async () => {
+    await shutdownQpdfWasmWorkers();
+    uninstallPageOpsQpdfLane?.();
+    uninstallPageOpsQpdfLane = null;
+});
 import * as nativeToolCommands from '@electron/native-tools/runNativeToolCommand';
 import {
     createDocument,

@@ -417,12 +417,15 @@ export function createScanCleanupEngineHostAdapter(options: IScanCleanupEngineHo
             };
 
             const attachPersistentThreadListeners = (threadWorker: Worker, threadId: number) => {
-                const recordThreadFault = (reason: string) => {
+                const recordThreadFault = (reason: string, exitCode = 1) => {
                     faulted = true;
                     faultReason ??= reason;
                     notifyFaultCell();
                     if (readyEmitted && !ended && !exitedEmitted) {
                         callbacks.emitReply({type: 'faulted', reason: faultReason} satisfies TScanCleanupEngineHostReply);
+                        if (activeCallId === null) {
+                            void terminateAll(exitCode);
+                        }
                     }
                 };
 
@@ -443,10 +446,7 @@ export function createScanCleanupEngineHostAdapter(options: IScanCleanupEngineHo
 
                 threadWorker.on('exit', (code: number) => {
                     if (!ended) {
-                        recordThreadFault(`Scan-cleanup thread worker ${threadId} exited unexpectedly (${code})`);
-                        if (readyEmitted && activeCallId === null) {
-                            void terminateAll(code !== 0 ? code : 1);
-                        }
+                        recordThreadFault(`Scan-cleanup thread worker ${threadId} exited unexpectedly (${code})`, code !== 0 ? code : 1);
                     }
                 });
             };

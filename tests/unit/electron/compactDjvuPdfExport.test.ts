@@ -1,5 +1,5 @@
 import type {IDjvuPageStructure} from '@djvu-core/djvuLibreTypes';
-import {mkdir, mkdtemp, readFile, rm, stat, writeFile} from 'node:fs/promises';
+import {mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile} from 'node:fs/promises';
 import {dirname, join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
@@ -751,6 +751,67 @@ describe('pdfImageCombineHostClient utility-host family isolation and staged pub
             });
             expect(await readFile(pngOutputPath)).toEqual(pngBytes);
             await expect(stat(staged2)).rejects.toMatchObject({code: 'ENOENT'});
+
+            // 4. Host death after combine-staged reply and before clean exit proof must reject and discard stage (D5).
+            const lateCrashJob = hostClient.runPdfImageCombineHostInWorker({
+                wasmPath: fakeWasmPath,
+                inputPaths: [inputImagePath],
+                outputPath: pdfOutputPath,
+            });
+            const lane3 = lanes[3]!;
+            const msg3 = await lane3.firstPost.promise;
+            const staged3 = msg3.stagedOutputPath as string;
+            const identity3 = msg3.stagedIdentity as {dev: string; ino: string; canon: string | null};
+            const pdfBytes3 = Buffer.from('%PDF-1.7 late-crash');
+            await writeFile(staged3, pdfBytes3);
+            lane3.emitter.emit('message', {
+                type: 'combine-staged',
+                receipt: {
+                    stagedOutputPath: staged3,
+                    stagedIdentity: identity3,
+                    result: {
+                        pageCount: 1,
+                        processedSpecs: 1,
+                        bytesWritten: pdfBytes3.byteLength,
+                        peakOpenFds: 1,
+                        peakInFlightBytes: 1024,
+                        exclusiveAdmissions: 0,
+                    },
+                    metrics: {wasmLinearMemoryHighWaterBytes: 65536, wasmLinearMemoryEndBytes: 65536, elapsedMs: 1, workerCount: 1},
+                },
+            });
+            await lane3.firstTerminate.promise;
+            const lateHostExit = new DesktopEngineHostExitError({
+                family: 'pdf-combine',
+                generation: 2,
+                pid: undefined,
+                exitCode: 137,
+                lanes: 1,
+            });
+            lane3.failure = lateHostExit;
+            lane3.emitter.emit('error', lateHostExit);
+            lane3.resolveExit(137);
+            await expect(lateCrashJob).rejects.toBe(lateHostExit);
+            expect(await readFile(pdfOutputPath, 'utf8')).toBe('existing pdf');
+            await expect(stat(staged3)).rejects.toMatchObject({code: 'ENOENT'});
+
+            // 5. Synchronous lane fork failure must unlink reserved stage and staged compact manifest (D6).
+            const {getAppTempDir} = await import('@electron/utils/appTempDir');
+            const manifestsBefore = (await readdir(getAppTempDir())).filter((name) => name.startsWith('.evb-combine-manifest-'));
+            const workFilesBefore = await readdir(workDir);
+            hostClient.setPdfImageCombineOpenLaneForTests(() => {
+                throw new Error('simulated utilityProcess fork failure');
+            });
+            await expect(
+                hostClient.runPdfImageCombineHostInWorker({
+                    wasmPath: fakeWasmPath,
+                    compactManifestLines: [`image\t72\t72\t${inputImagePath}`],
+                    outputPath: pdfOutputPath,
+                }),
+            ).rejects.toThrow('simulated utilityProcess fork failure');
+            const manifestsAfter = (await readdir(getAppTempDir())).filter((name) => name.startsWith('.evb-combine-manifest-'));
+            expect(manifestsAfter).toEqual(manifestsBefore);
+            expect(await readdir(workDir)).toEqual(workFilesBefore);
         } finally {
             hostClient.setPdfImageCombineOpenLaneForTests(null);
             await rm(workDir, {recursive: true, force: true});

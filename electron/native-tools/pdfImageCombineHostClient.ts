@@ -1,5 +1,5 @@
 import {randomUUID} from 'node:crypto';
-import {closeSync, constants as fsConstants, fstatSync, openSync, writeSync} from 'node:fs';
+import {closeSync, constants as fsConstants, fstatSync, openSync, unlinkSync, writeSync} from 'node:fs';
 import {join} from 'node:path';
 import * as v from 'valibot';
 import {NATIVE_ERROR_ENVELOPE_SCHEMA} from '@contracts/nativeErrors';
@@ -119,8 +119,11 @@ function writePrivateManifestFile(lines: readonly string[]): IStagedTempFile {
     const flags = fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_RDWR | noFollow;
     const content = Buffer.from(`${lines.join('\n')}\n`, 'utf8');
     let fd: number | null = null;
+    let created = false;
+    let writtenOk = false;
     try {
         fd = openSync(filePath, flags, 0o600);
+        created = true;
         const st = fstatSync(fd, {bigint: true});
         let offset = 0;
         while (offset < content.byteLength) {
@@ -130,6 +133,7 @@ function writePrivateManifestFile(lines: readonly string[]): IStagedTempFile {
             }
             offset += written;
         }
+        writtenOk = true;
         return {
             filePath,
             identity: {dev: st.dev, ino: st.ino, canon: filePath},
@@ -145,6 +149,13 @@ function writePrivateManifestFile(lines: readonly string[]): IStagedTempFile {
                 closeSync(fd);
             } catch {
                 // Ignore close failure on unwind.
+            }
+        }
+        if (created && !writtenOk) {
+            try {
+                unlinkSync(filePath);
+            } catch {
+                // Ignore unlink failure on unwind.
             }
         }
     }
@@ -186,20 +197,7 @@ async function runHostedLane<T>(params: {
     stagedManifest?: IStagedTempFile | undefined;
     handleReply: (reply: unknown) => Promise<T> | T;
 }): Promise<T> {
-    const lane = openCombineOrEncodeLane(params.family, params.wasmPath, params.signal);
-    const terminationProof = lane.exitProof.then(
-        () => true,
-        () => true,
-    );
-    params.onTerminationProof?.(terminationProof);
-
     let published = false;
-    let abortRequested = false;
-    let outcomeSettled = false;
-    let terminatePromise: Promise<boolean> | null = null;
-    let unprovenTerminationError: unknown = null;
-    const runDeferred = Promise.withResolvers<IHostedLaneRunOutcome>();
-
     const cleanupUnpublishedFiles = () => {
         if (!published && params.preparedStage) {
             discardOwnedStagedOutput(params.preparedStage.stagedOutputPath, params.preparedStage.stagedIdentity);
@@ -209,10 +207,33 @@ async function runHostedLane<T>(params: {
         }
     };
 
+    let lane: IDesktopEngineLane;
+    try {
+        lane = openCombineOrEncodeLane(params.family, params.wasmPath, params.signal);
+    } catch (error) {
+        cleanupUnpublishedFiles();
+        throw error;
+    }
+
+    const terminationProof = lane.exitProof.then(
+        () => true,
+        () => true,
+    );
+    params.onTerminationProof?.(terminationProof);
+
+    let abortRequested = false;
+    let outcomeSettled = false;
+    let terminatePromise: Promise<boolean> | null = null;
+    let unprovenTerminationError: unknown = null;
+    let laneError: Error | undefined;
+    let laneExitCode: number | undefined;
+    const runDeferred = Promise.withResolvers<IHostedLaneRunOutcome>();
+
     const ensureLaneTerminated = (): Promise<boolean> => {
         terminatePromise ??= lane.terminate().then(
             async () => {
-                await lane.exitProof;
+                const exitCode = await lane.exitProof;
+                laneExitCode ??= exitCode;
                 return true;
             },
             (error) => {
@@ -285,10 +306,15 @@ async function runHostedLane<T>(params: {
     };
 
     const onError = (error: Error) => {
+        laneError ??= error;
         settleOutcome({error});
     };
 
     const onExit = (code: number) => {
+        laneExitCode ??= code;
+        if (lane.failure !== undefined) {
+            laneError ??= lane.failure;
+        }
         settleOutcome({
             error:
                 lane.failure ??
@@ -328,18 +354,34 @@ async function runHostedLane<T>(params: {
 
         const outcome = await runDeferred.promise;
         const exitProven = await ensureLaneTerminated();
+        const hostFailure =
+            lane.failure ??
+            laneError ??
+            (outcome.error === undefined && laneExitCode !== undefined && laneExitCode !== 0
+                ? new DesktopEngineHostExitError({
+                      family: params.family,
+                      generation: 1,
+                      pid: undefined,
+                      exitCode: laneExitCode,
+                      lanes: 1,
+                  })
+                : undefined);
 
         if (!exitProven) {
             void lane.exitProof.then(cleanupUnpublishedFiles, cleanupUnpublishedFiles);
             const detail = unprovenTerminationError instanceof Error ? unprovenTerminationError.message : String(unprovenTerminationError);
+            const failureSource = hostFailure ?? outcome.error;
             const baseError =
-                outcome.error !== undefined
-                    ? normalizeHostedError(outcome.error, params.cancelMessage, abortRequested || Boolean(params.signal?.aborted))
+                failureSource !== undefined
+                    ? normalizeHostedError(failureSource, params.cancelMessage, abortRequested || Boolean(params.signal?.aborted))
                     : new PdfImageCombineHostNativeError('native-failure', `Utility host termination could not be proven: ${detail}`);
             throw attachUnprovenTerminationMarker(baseError, detail);
         }
 
         if (abortRequested || params.signal?.aborted) {
+            if (hostFailure !== undefined && isDesktopEngineHostError(hostFailure)) {
+                throw hostFailure;
+            }
             if (outcome.error !== undefined && isDesktopEngineHostError(outcome.error)) {
                 throw outcome.error;
             }
@@ -348,6 +390,10 @@ async function runHostedLane<T>(params: {
 
         if (outcome.error !== undefined) {
             throw normalizeHostedError(outcome.error, params.cancelMessage, false);
+        }
+
+        if (hostFailure !== undefined) {
+            throw normalizeHostedError(hostFailure, params.cancelMessage, false);
         }
 
         const result = await params.handleReply(outcome.reply);

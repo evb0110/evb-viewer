@@ -5,7 +5,8 @@ import {copyFile, link, lstat, mkdir, mkdtemp, readFile, rename, rm, symlink, wr
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {PDFDocument, PDFName, PDFNumber, rgb} from 'pdf-lib';
-import {afterEach, describe, expect, it} from 'vitest';
+import {afterAll, afterEach, beforeAll, describe, expect, it} from 'vitest';
+import {installPageOpsQpdfTestLane} from '@tests/helpers/pageOpsQpdfTestLane';
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
 import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
 import {createPdfDerivedView, PdfDerivedViewError} from '@electron/pdf/pdfDerivedView';
@@ -43,8 +44,20 @@ function createTestBroker(memoryBytes = 1024 * MIB) {
     });
 }
 
+let uninstallPageOpsQpdfLane: (() => void) | null = null;
+
+beforeAll(() => {
+    uninstallPageOpsQpdfLane = installPageOpsQpdfTestLane();
+});
+
+afterAll(async () => {
+    await shutdownPdfPageOpsWorkers();
+    uninstallPageOpsQpdfLane?.();
+    uninstallPageOpsQpdfLane = null;
+});
+
 afterEach(async () => {
-    shutdownPdfPageOpsWorkers();
+    await shutdownPdfPageOpsWorkers();
     while (tempDirs.length > 0) {
         const dir = tempDirs.pop()!;
         await rm(dir, {recursive: true, force: true});

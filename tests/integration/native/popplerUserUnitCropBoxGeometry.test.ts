@@ -6,7 +6,8 @@ import {createCanvas, loadImage} from '@napi-rs/canvas';
 import {decode as decodePng} from 'fast-png';
 import {PDFDocument, PDFName, PDFNumber, PDFString, rgb} from 'pdf-lib';
 import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
-import {afterAll, afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import {afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi} from 'vitest';
+import {installPageOpsQpdfTestLane} from '@tests/helpers/pageOpsQpdfTestLane';
 import {encodeOcrStructuredPageLayer} from '@contracts/ocrStructuredPageLayer';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import {requireRequestId} from '@contracts/shared';
@@ -23,6 +24,18 @@ import type {IOpenPdfRasterJobOptions, IPdfRasterJob} from '@electron/pdf/pdfRas
 import {getHostResourceProfileSnapshot, initializeHostResourceProfile} from '@electron/resources/hostResourceProfile';
 import {configureMainJobBroker} from '@electron/resources/jobBroker';
 import {cast} from '@tests/helpers/cast';
+
+let uninstallPageOpsQpdfLane: (() => void) | null = null;
+
+beforeAll(() => {
+    uninstallPageOpsQpdfLane = installPageOpsQpdfTestLane();
+});
+
+afterAll(async () => {
+    await shutdownPdfPageOpsWorkers();
+    uninstallPageOpsQpdfLane?.();
+    uninstallPageOpsQpdfLane = null;
+});
 
 const state = vi.hoisted(() => ({
     tempRoot: '',

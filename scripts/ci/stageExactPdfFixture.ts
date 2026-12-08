@@ -1,6 +1,13 @@
 import {getErrorMessage} from '@contracts/getErrorMessage';
-import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
 import {fsyncFile} from '@electron/utils/fsyncPath';
+import {
+    executeDesktopQpdfCommand,
+    loadQpdfModuleFactory,
+    loadQpdfWasmModule,
+    resolveDesktopQpdfMjsPath,
+    resolveDesktopQpdfWasmPath,
+    type TQpdfEmscriptenFactory,
+} from '@node-runtime/qpdfWasmRunner';
 import {createHash, randomUUID} from 'node:crypto';
 import {constants as fsConstants, createReadStream, createWriteStream} from 'node:fs';
 import {copyFile, mkdir, rename, stat, unlink} from 'node:fs/promises';
@@ -329,18 +336,46 @@ async function hashFile(path: string, timeoutMs: number, signal?: AbortSignal) {
     });
 }
 
-async function runQpdf(command: {command: 'check' | 'page-count'; inputPath: string}, timeoutMs: number, signal?: AbortSignal) {
-    try {
-        throwIfAborted(signal);
-        return await runDesktopQpdfWasm(command, {
-            commandLabel: 'qpdf(stage-exact-fixture)',
-            maxStdoutBytes: 128 * 1024,
-            maxStderrBytes: 128 * 1024,
-            timeoutMs,
-            ...(signal === undefined ? {} : {signal}),
+let standaloneQpdfRuntimePromise: Promise<{wasmModule: WebAssembly.Module; factory: TQpdfEmscriptenFactory}> | null = null;
+
+function getStandaloneQpdfRuntime() {
+    if (standaloneQpdfRuntimePromise === null) {
+        const currentDir = dirname(fileURLToPath(import.meta.url));
+        const wasmPath = resolveDesktopQpdfWasmPath({currentDir, isPackaged: false});
+        if (wasmPath === null) {
+            return Promise.reject(new Error('evb-qpdf.wasm was not found'));
+        }
+        const pending = Promise.all([loadQpdfWasmModule(wasmPath), loadQpdfModuleFactory(resolveDesktopQpdfMjsPath(wasmPath))]).then(
+            ([wasmModule, factory]) => ({wasmModule, factory}),
+        );
+        standaloneQpdfRuntimePromise = pending;
+        void pending.catch(() => {
+            if (standaloneQpdfRuntimePromise === pending) {
+                standaloneQpdfRuntimePromise = null;
+            }
         });
+    }
+    return standaloneQpdfRuntimePromise;
+}
+
+async function runQpdf(command: {command: 'check' | 'page-count'; inputPath: string}, timeoutMs: number, signal?: AbortSignal) {
+    const operation = createStageAbortController(timeoutMs, signal);
+    try {
+        throwIfAborted(operation.signal);
+        const {wasmModule, factory} = await raceWithAbort(getStandaloneQpdfRuntime(), operation.signal);
+        throwIfAborted(operation.signal);
+        return await raceWithAbort(
+            executeDesktopQpdfCommand(wasmModule, factory, command, {
+                commandLabel: 'qpdf(stage-exact-fixture)',
+                maxStdoutBytes: 128 * 1024,
+                maxStderrBytes: 128 * 1024,
+            }),
+            operation.signal,
+        );
     } catch (error) {
         throw new Error(`qpdf failed for ${command.inputPath}`, {cause: error});
+    } finally {
+        operation.dispose();
     }
 }
 

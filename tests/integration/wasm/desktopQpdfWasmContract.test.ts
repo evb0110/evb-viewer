@@ -3,7 +3,8 @@ import {access, mkdtemp, readFile, readdir, rm, writeFile} from 'node:fs/promise
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {decodePDFRawStream, PDFArray, PDFDocument, PDFRawStream} from 'pdf-lib';
-import {afterAll, afterEach, describe, expect, it} from 'vitest';
+import {afterAll, afterEach, beforeAll, describe, expect, it} from 'vitest';
+import {installPageOpsQpdfTestLane} from '@tests/helpers/pageOpsQpdfTestLane';
 import {executeDesktopQpdfCommand, loadQpdfModuleFactory, loadQpdfWasmModule} from '@node-runtime/qpdfWasmRunner';
 import {extractQpdfWarnings, QPDF_SUCCESS_EXIT_CODES} from '@pdf-core/qpdfCommands';
 import {runQpdfCommand, verifyPdfStructureStrict} from '@electron/features/page-ops/main/qpdf';
@@ -37,6 +38,11 @@ async function readPages(filePath: string) {
 // Inputs: pinned qpdf WASM and glue, staged PageOps WASM and receipt, and a checked-in PDF.
 describe('desktop qpdf WASM contract', () => {
     let tempRoot = '';
+    let uninstallPageOpsQpdfLane: (() => void) | null = null;
+
+    beforeAll(() => {
+        uninstallPageOpsQpdfLane = installPageOpsQpdfTestLane();
+    });
 
     afterEach(async () => {
         if (tempRoot) {
@@ -50,6 +56,8 @@ describe('desktop qpdf WASM contract', () => {
 
     afterAll(async () => {
         await Promise.all([shutdownQpdfWasmWorkers(), shutdownPdfPageOpsWorkers()]);
+        uninstallPageOpsQpdfLane?.();
+        uninstallPageOpsQpdfLane = null;
     });
 
     it('records qpdf positional reads and writes around a successful rewrite', async () => {

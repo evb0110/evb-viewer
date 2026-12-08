@@ -21,6 +21,8 @@ import {assertOcrPdfSemanticOutput} from '@tests/e2e/electron/helpers/electronAp
 import {createScannedTextFixturePdf} from '@tests/e2e/electron/helpers/fixtures';
 import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
 import {readHybridScannedFolioWordCounts, writeHybridScannedFolioFixturePdf} from '@tests/helpers/ocrOutputFixtures';
+import {installPageOpsQpdfTestLane} from '@tests/helpers/pageOpsQpdfTestLane';
+import {installScanCleanupTestLane} from '@tests/helpers/scanCleanupTestLane';
 import {loadStagedWasmFixture, resolvePinnedWasmGlue} from '../stagedWasmFixture';
 
 const SCANNED_TEXT = 'Harbor lantern signal';
@@ -40,7 +42,12 @@ const recognize = createTesseractEngine({
     loadModel: readModel,
 });
 
+let uninstallPageOpsQpdfLane: (() => void) | null = null;
+let uninstallScanCleanupLane: (() => Promise<void>) | null = null;
+
 beforeAll(async () => {
+    uninstallPageOpsQpdfLane = installPageOpsQpdfTestLane();
+    uninstallScanCleanupLane = installScanCleanupTestLane();
     expect(GlobalFonts.registerFromPath('scripts/fixtures/ocr-language-fonts/NotoSans-Regular.ttf', 'EvbOcrJourneySans')).toBeTruthy();
     root = await mkdtemp(join(tmpdir(), 'evb-ocr-output-'));
     // Run the desktop PDF.js probe in-process so this contract needs no built Electron worker.
@@ -65,7 +72,11 @@ beforeAll(async () => {
 
 afterAll(async () => {
     vi.restoreAllMocks();
-    shutdownPdfPageOpsWorkers();
+    await shutdownPdfPageOpsWorkers();
+    await uninstallScanCleanupLane?.();
+    uninstallScanCleanupLane = null;
+    uninstallPageOpsQpdfLane?.();
+    uninstallPageOpsQpdfLane = null;
     await rm(root, {recursive: true, force: true});
     if (scanPath) {
         await rm(scanPath, {force: true});

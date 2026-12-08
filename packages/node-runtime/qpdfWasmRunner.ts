@@ -580,6 +580,32 @@ function mountHostOutput(
 const BYTE_CAPTURE_CHUNK_BYTES = 64 * 1024;
 const STDERR_CLASSIFY_LINE_MAX_BYTES = 4096;
 
+function trimIncompleteTrailingUtf8Sequence(bytes: Buffer): Buffer {
+    const length = bytes.byteLength;
+    if (length === 0) {
+        return bytes;
+    }
+    let leadIndex = length - 1;
+    const minIndex = Math.max(0, length - 4);
+    while (leadIndex > minIndex && (bytes[leadIndex]! & 0xc0) === 0x80) {
+        leadIndex -= 1;
+    }
+    const lead = bytes[leadIndex]!;
+    let expectedLength = 1;
+    if ((lead & 0x80) === 0) {
+        expectedLength = 1;
+    } else if ((lead & 0xe0) === 0xc0) {
+        expectedLength = 2;
+    } else if ((lead & 0xf0) === 0xe0) {
+        expectedLength = 3;
+    } else if ((lead & 0xf8) === 0xf0) {
+        expectedLength = 4;
+    } else {
+        return bytes;
+    }
+    return length - leadIndex < expectedLength ? bytes.subarray(0, leadIndex) : bytes;
+}
+
 class BoundedByteCapture {
     private readonly chunks: Buffer[] = [];
     private current: Buffer | null = null;
@@ -619,7 +645,8 @@ class BoundedByteCapture {
         const slices = this.chunks.map((chunk, index) =>
             index === this.chunks.length - 1 ? chunk.subarray(0, this.currentOffset) : chunk,
         );
-        return Buffer.concat(slices, this.bytes).toString('utf8');
+        const combined = Buffer.concat(slices, this.bytes);
+        return (this.truncated ? trimIncompleteTrailingUtf8Sequence(combined) : combined).toString('utf8');
     }
 }
 

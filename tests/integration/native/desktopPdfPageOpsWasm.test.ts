@@ -10,10 +10,12 @@ import {join} from 'node:path';
 import {
     afterAll,
     afterEach,
+    beforeAll,
     describe,
     expect,
     it,
 } from 'vitest';
+import {installPageOpsQpdfTestLane} from '@tests/helpers/pageOpsQpdfTestLane';
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
 import {analyzePdfConformancePath} from '@electron/features/documents/main/pdfConformancePathAnalysis';
 import {createPdfConformanceProfile, scanPdfMarkerEvidence} from '@pdf-core/pdfConformanceHelpers';
@@ -25,6 +27,11 @@ import {createMultiPagePdf, runQpdf, TIMEOUT_MS} from '../pdfPageOpsWasmFixture'
 
 describe('desktop evb-pdf-page-ops.wasm host-file streaming integration', () => {
     let tempRoot = '';
+    let uninstallPageOpsQpdfLane: (() => void) | null = null;
+
+    beforeAll(() => {
+        uninstallPageOpsQpdfLane = installPageOpsQpdfTestLane();
+    });
 
     afterEach(async () => {
         if (tempRoot) {
@@ -36,9 +43,10 @@ describe('desktop evb-pdf-page-ops.wasm host-file streaming integration', () => 
         }
     });
 
-    afterAll(() => {
-        shutdownPdfPageOpsWorkers();
-        shutdownQpdfWasmWorkers();
+    afterAll(async () => {
+        await Promise.all([shutdownPdfPageOpsWorkers(), shutdownQpdfWasmWorkers()]);
+        uninstallPageOpsQpdfLane?.();
+        uninstallPageOpsQpdfLane = null;
     });
 
     it('enforces read-only alias refusal, u32 bounds, crop parity, and immediate group cancellation', async () => {

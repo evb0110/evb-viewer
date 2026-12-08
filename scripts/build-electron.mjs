@@ -139,6 +139,7 @@ const require = __evbCreateRequire(import.meta.url);`,
         ...workerBundleBuildOptions(bundle, 'dist-electron'),
         external: ['electron'],
         ...initialBundleOptions,
+        ...(bundle.id === 'pdf-search' ? {metafileOutput: 'dist-electron/pdf-search-worker.meta.json'} : {}),
     })),
 ];
 

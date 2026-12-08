@@ -1,10 +1,15 @@
 import {EventEmitter} from 'node:events';
 import {existsSync} from 'node:fs';
+import {dirname, join} from 'node:path';
 import {link, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
 import {Worker} from 'node:worker_threads';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import {
+    getScanCleanupScratchOwnerPid,
+    SCAN_CLEANUP_IPC_PREFIX,
+    sweepStaleScanCleanupScratchDirs,
+} from '@evb/scan-cleanup/core/scratchCleanup';
 import {readPnmSize} from '@ocr-core/ppmRaster';
 import {decodeNativeScanCleanupOutputMetadataJson} from '@contracts/scan-cleanup/nativeArtifactCodecs';
 import {createOcrScanCleanupOptions, readOcrScanCleanupGeometry} from '@contracts/scan-cleanup/ocrPreprocessing';
@@ -1441,5 +1446,191 @@ describe('scan-cleanup Wasm engine Host A', () => {
         const corruptJb2ePath = join(dir, 'corrupt.jb2e');
         await writeFile(corruptJb2ePath, Buffer.from([0, 0, 0, 0, 99, 0, 1, 0, 0, 0, 19, 0, 0, 1, 0, 0, 0, 1, 0]));
         expect(await probeScanCleanupRasterPixelCount(corruptJb2ePath)).toBeNull();
+    });
+
+    it('uses per-call managed IPC spill dirs, cleans up on eventual exit proof, and rechecks abort on plan-analysis (B2, B3, B4)', async () => {
+        const dir = await makeTempDir();
+        const inputPath = join(dir, 'tiny.ppm');
+        await writeFile(inputPath, createSyntheticTextPpm(32, 32));
+        const identity = await getScanCleanupEngineIdentity();
+        expect(identity).not.toBeNull();
+        const expectedSha256 = identity!.modules.single;
+
+        // B2: managed IPC spill dir naming is recognized by scratchCleanup for dead-owner sweeps.
+        expect(getScanCleanupScratchOwnerPid(`${SCAN_CLEANUP_IPC_PREFIX}999999-abc123`)).toBe(999999);
+        const orphanRoot = await makeTempDir();
+        const orphanDir = join(orphanRoot, `${SCAN_CLEANUP_IPC_PREFIX}999999-orphan`);
+        await mkdir(orphanDir, {recursive: true});
+        await writeFile(join(orphanDir, 'report.json'), '{}');
+        const swept = await sweepStaleScanCleanupScratchDirs(orphanRoot, {
+            isProcessAlive: () => false,
+            maxAgeMs: 1,
+            now: () => Date.now() + 10_000,
+        });
+        expect(swept).toBe(1);
+        expect(existsSync(orphanDir)).toBe(false);
+
+        // B2 + B3: late cancellation during unproven termination cleans spill dir on eventual exitProof;
+        // abort during spilled plan-analysis report read rejects instead of accepting.
+        let capturedSpillDir = '';
+        let lateExitWorker: FakeEngineWorker | null = null;
+        const callDispatched = Promise.withResolvers<void>();
+        installAdapterTransport({
+            single: () => {
+                const fake = new FakeEngineWorker(
+                    (message: unknown) => {
+                        const msg = message as IScanCleanupEngineWorkerCallMessage & {reportStagePath?: string};
+                        if (msg.type === 'call' && typeof msg.reportStagePath === 'string') {
+                            capturedSpillDir = dirname(msg.reportStagePath);
+                            callDispatched.resolve();
+                        }
+                    },
+                    async () => {
+                        throw new Error('simulated unproven termination');
+                    },
+                );
+                lateExitWorker = fake;
+                queueMicrotask(() => {
+                    fake.emit('message', {
+                        type: 'ready',
+                        moduleSha256: expectedSha256,
+                        linearMemoryBytes: 64 * 1024,
+                    } satisfies TScanCleanupEngineWorkerReply);
+                });
+                return fake as unknown as Worker;
+            },
+        });
+
+        const broker = createTestBroker();
+        const abortB2 = new AbortController();
+        const b2Proofs: Array<Promise<boolean>> = [];
+        await expect(
+            broker.run(
+                {
+                    ownerId: 'test:b2-unproven-spill',
+                    kind: 'ocr-preprocess',
+                    priority: 'user',
+                    resources: {cpuTokens: 1, estimatedResidentBytes: 64 * MIB, nativeProcesses: 0, ioWeight: 1},
+                },
+                async (brokerRun) => {
+                    const wrappedBrokerRun = {
+                        ...brokerRun,
+                        onTerminationProof: (proof: Promise<boolean>) => {
+                            b2Proofs.push(proof);
+                            brokerRun.onTerminationProof(proof);
+                        },
+                    };
+                    const callPromise = runScanCleanupEngineCall(
+                        {
+                            operation: 'plan-analysis',
+                            planesMode: 'raw',
+                            requestJson: JSON.stringify({pad: 'x'.repeat(SCAN_CLEANUP_ENGINE_IPC_INLINE_JSON_MAX_CHARS + 16)}),
+                            attachments: [{role: 'input', path: inputPath}],
+                        },
+                        {brokerRun: wrappedBrokerRun, cpuTokens: 1, exclusivePage: false, signal: abortB2.signal},
+                    );
+                    await callDispatched.promise;
+                    expect(capturedSpillDir).toContain(`${SCAN_CLEANUP_IPC_PREFIX}${process.pid}-`);
+                    abortB2.abort(new DOMException('late cancel', 'AbortError'));
+                    await expect(callPromise).rejects.toSatisfy((err: unknown) => isAbortError(err));
+                    expect(existsSync(capturedSpillDir)).toBe(true);
+                    lateExitWorker!.emit('exit', 1);
+                    await Promise.all(b2Proofs);
+                    await vi.waitFor(() => expect(existsSync(capturedSpillDir)).toBe(false));
+                },
+            ),
+        ).resolves.toBeUndefined();
+
+        // B3: abort arriving after call-result on no-output plan-analysis rejects instead of returning.
+        const abortB3 = new AbortController();
+        installAdapterTransport({
+            single: () => {
+                const fake = new FakeEngineWorker((message: unknown, self) => {
+                    const msg = message as IScanCleanupEngineWorkerCallMessage & {reportStagePath?: string};
+                    if (msg.type === 'call' && typeof msg.reportStagePath === 'string') {
+                        const reportJson = JSON.stringify({pageMetadataJson: '{}', detailsJson: '{}', outputMetadataJsons: []});
+                        void writeFile(msg.reportStagePath, reportJson, 'utf8').then(() => {
+                            self.emit('message', {
+                                type: 'call-result',
+                                callId: msg.callId,
+                                ok: true,
+                                result: {
+                                    variant: 'single',
+                                    moduleSha256: expectedSha256,
+                                    pageMetadataJson: '',
+                                    detailsJson: '',
+                                    outputs: [],
+                                    linearMemoryBytes: 64 * 1024,
+                                    timings: {totalMs: 1, ioReadMs: 0, wasmRunMs: 1, ioWriteMs: 0},
+                                    reportFile: {path: msg.reportStagePath!, bytesWritten: Buffer.byteLength(reportJson, 'utf8')},
+                                },
+                            } satisfies TScanCleanupEngineWorkerReply);
+                            // Abort immediately after reply so the signal is aborted before no-output commit returns.
+                            abortB3.abort(new DOMException('aborted during report read', 'AbortError'));
+                        });
+                    }
+                });
+                queueMicrotask(() => {
+                    fake.emit('message', {
+                        type: 'ready',
+                        moduleSha256: expectedSha256,
+                        linearMemoryBytes: 64 * 1024,
+                    } satisfies TScanCleanupEngineWorkerReply);
+                });
+                return fake as unknown as Worker;
+            },
+        });
+        await broker.run(
+            {
+                ownerId: 'test:b3-plan-abort',
+                kind: 'ocr-preprocess',
+                priority: 'user',
+                resources: {cpuTokens: 1, estimatedResidentBytes: 64 * MIB, nativeProcesses: 0, ioWeight: 1},
+            },
+            async (brokerRun) =>
+                withScanCleanupEngineSession(brokerRun, async (sessionRun) => {
+                    await expect(
+                        runScanCleanupEngineCall(
+                            {
+                                operation: 'plan-analysis',
+                                planesMode: 'raw',
+                                requestJson: '{}',
+                                attachments: [{role: 'input', path: inputPath}],
+                            },
+                            {brokerRun: sessionRun, cpuTokens: 1, exclusivePage: false, signal: abortB3.signal},
+                        ),
+                    ).rejects.toSatisfy((err: unknown) => isAbortError(err));
+                }),
+        );
+
+        // B4: shutdownScanCleanupEngineClient() during spill preparation prevents opening any lane after shutdown.
+        let openedAfterShutdown = 0;
+        setScanCleanupEngineLaneOpenerForTests(() => {
+            openedAfterShutdown += 1;
+            throw new Error('lane must not open after shutdown');
+        });
+        const b4Signal = new AbortController().signal;
+        await broker.run(
+            {
+                ownerId: 'test:b4-shutdown-race',
+                kind: 'ocr-preprocess',
+                priority: 'user',
+                resources: {cpuTokens: 1, estimatedResidentBytes: 64 * MIB, nativeProcesses: 0, ioWeight: 1},
+            },
+            async (brokerRun) => {
+                const callPromise = runScanCleanupEngineCall(
+                    {
+                        operation: 'plan-analysis',
+                        planesMode: 'raw',
+                        requestJson: JSON.stringify({pad: 'z'.repeat(SCAN_CLEANUP_ENGINE_IPC_INLINE_JSON_MAX_CHARS + 16)}),
+                        attachments: [{role: 'input', path: inputPath}],
+                    },
+                    {brokerRun, cpuTokens: 1, exclusivePage: false, signal: b4Signal},
+                );
+                await shutdownScanCleanupEngineClient();
+                await expect(callPromise).rejects.toMatchObject({code: 'ENGINE_UNAVAILABLE'});
+            },
+        );
+        expect(openedAfterShutdown).toBe(0);
     });
 });

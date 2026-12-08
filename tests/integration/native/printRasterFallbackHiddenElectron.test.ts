@@ -11,9 +11,10 @@ import {parsePnmHeader} from '@ocr-core/ppmRaster';
 import {readJpegJfifDensity} from '@pdf-core/addJpegJfifDensity';
 import {resolvePdfPhysicalPageSize} from '@pdf-core/popplerPageGeometry';
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
-import {runDesktopPageOpsWasm} from '@electron/native-tools/pdfPageOpsWorkerClient';
+import {runDesktopPageOpsWasm, shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import {readPdfPageSizeChunks} from '@evb/scan-cleanup/core/pdfPageSizes';
 import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
+import {installPageOpsQpdfTestLane} from '@tests/helpers/pageOpsQpdfTestLane';
 import {
     buildElectronExecutablePath,
     prepareAutomationAppEntry,
@@ -394,11 +395,13 @@ async function readAllPageSizes(pdfPath: string, tempDir: string) {
 let workRoot = '';
 let outputsDir = '';
 let harnessResult: IHarnessOutput;
+let uninstallPageOpsQpdfLane: (() => void) | null = null;
 
 const NOLDEKE_SCAN_FIXTURE = join(REPO_ROOT, 'landing', 'recorder', 'documents', 'noldeke-1880-raw-scan.pdf');
 
 describe('W05-raster Cutover 5 (Desktop Print Raster Fallback) hidden-Electron parity and print-intent gate', () => {
     beforeAll(async () => {
+        uninstallPageOpsQpdfLane = installPageOpsQpdfTestLane();
         if (!existsSync(join(REPO_ROOT, 'dist-electron', 'pdf-raster', 'entry.js'))) {
             execFileSync(process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm', ['run', 'build:electron'], {
                 cwd: REPO_ROOT,
@@ -570,6 +573,9 @@ describe('W05-raster Cutover 5 (Desktop Print Raster Fallback) hidden-Electron p
     });
 
     afterAll(async () => {
+        await shutdownPdfPageOpsWorkers();
+        uninstallPageOpsQpdfLane?.();
+        uninstallPageOpsQpdfLane = null;
         if (workRoot) {
             await rm(workRoot, {recursive: true, force: true}).catch(() => undefined);
         }

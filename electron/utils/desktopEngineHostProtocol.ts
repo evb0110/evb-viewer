@@ -70,6 +70,8 @@ const DESKTOP_ENGINE_MAX_ERROR_STACK_LENGTH = 16 * 1024;
 const DESKTOP_ENGINE_MAX_STRING_LENGTH = 256 * 1024;
 const DESKTOP_ENGINE_MAX_NESTING_DEPTH = 32;
 const DESKTOP_ENGINE_MAX_PLAIN_DATA_NODES = 20_000;
+const DESKTOP_ENGINE_MAX_NUMERIC_ARRAY_LENGTH = 120_000;
+const DESKTOP_ENGINE_MAX_TOTAL_NUMERIC_ELEMENTS = 240_000;
 const DESKTOP_ENGINE_MAX_RESOURCE_LIMIT_MB = 65_536;
 
 const SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/u;
@@ -94,7 +96,21 @@ const DESKTOP_ENGINE_LANE_KINDS = Object.keys(DESKTOP_ENGINE_LANE_FAMILY) as [TD
  */
 export function isBoundedDesktopEnginePlainData(value: unknown): boolean {
     let remainingNodes = DESKTOP_ENGINE_MAX_PLAIN_DATA_NODES;
+    let remainingNumericElements = DESKTOP_ENGINE_MAX_TOTAL_NUMERIC_ELEMENTS;
     const ancestors = new Set<object>();
+
+    function isFlatFiniteNumberArray(items: readonly unknown[]): boolean {
+        if (items.length === 0 || items.length > DESKTOP_ENGINE_MAX_NUMERIC_ARRAY_LENGTH) {
+            return false;
+        }
+        for (let index = 0; index < items.length; index += 1) {
+            const entry = items[index];
+            if (typeof entry !== 'number' || !Number.isFinite(entry)) {
+                return false;
+            }
+        }
+        return true;
+    }
 
     function visit(node: unknown, depth: number): boolean {
         if (depth > DESKTOP_ENGINE_MAX_NESTING_DEPTH) {
@@ -130,6 +146,13 @@ export function isBoundedDesktopEnginePlainData(value: unknown): boolean {
             return false;
         }
         if (Array.isArray(node)) {
+            if (node.length > 0 && typeof node[0] === 'number' && isFlatFiniteNumberArray(node)) {
+                if (depth + 1 > DESKTOP_ENGINE_MAX_NESTING_DEPTH) {
+                    return false;
+                }
+                remainingNumericElements -= node.length;
+                return remainingNumericElements >= 0;
+            }
             ancestors.add(node);
             for (const item of node) {
                 if (!visit(item, depth + 1)) {

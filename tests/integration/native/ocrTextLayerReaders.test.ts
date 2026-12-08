@@ -6,7 +6,8 @@ import {performance} from 'node:perf_hooks';
 import {promisify} from 'node:util';
 import {PDFDict, PDFDocument, PDFName, PDFNumber, PDFRef} from 'pdf-lib';
 import {getDocument} from 'pdfjs-dist/legacy/build/pdf.mjs';
-import {afterAll, afterEach, describe, expect, it} from 'vitest';
+import {afterAll, afterEach, beforeAll, describe, expect, it} from 'vitest';
+import {installPageOpsQpdfTestLane} from '@tests/helpers/pageOpsQpdfTestLane';
 import {encodeOcrStructuredPageLayer, type IOcrStructuredPageLayer} from '@contracts/ocrStructuredPageLayer';
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
 import {createPdfjsNodeDocumentOptions, extractTextWithPdfjs} from '@electron/features/search/pdfjsPageTexts';
@@ -16,6 +17,17 @@ import {ocrPageLayerText} from '@ocr-core/ocrPageLayer';
 import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
 
 const execFileAsync = promisify(execFile);
+let uninstallPageOpsQpdfLane: (() => void) | null = null;
+
+beforeAll(() => {
+    uninstallPageOpsQpdfLane = installPageOpsQpdfTestLane();
+});
+
+afterAll(async () => {
+    await shutdownPdfPageOpsWorkers();
+    uninstallPageOpsQpdfLane?.();
+    uninstallPageOpsQpdfLane = null;
+});
 
 interface IWordSpec {
     text: string;

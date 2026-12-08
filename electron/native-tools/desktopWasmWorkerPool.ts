@@ -18,7 +18,11 @@ import {
 } from '@electron/native-tools/commandCancellationScope';
 import {createAbortError} from '@electron/utils/abort';
 import {openDesktopEngineLane, type IOpenDesktopEngineLaneOptions} from '@electron/utils/desktopEngineHostClient';
-import {DesktopEngineHostExitError, type IDesktopEngineLaneStartDescriptor} from '@electron/utils/desktopEngineHostProtocol';
+import {
+    DesktopEngineHostExitError,
+    isDesktopEngineHostError,
+    type IDesktopEngineLaneStartDescriptor,
+} from '@electron/utils/desktopEngineHostProtocol';
 import {attachUnprovenTerminationMarker, markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
 import {WasmJob} from '@wasm-runtime/wasmJobTelemetry';
 
@@ -137,8 +141,10 @@ export interface IDesktopWasmLane {
     /** Session keys whose guest state lives in this lane (PageOps only). */
     readonly sessions: Set<string>;
     busy: boolean;
+    detachedForCommit: boolean;
     closed: boolean;
     exited: boolean;
+    hostFailure: Error | undefined;
     idleTimer: NodeJS.Timeout | null;
     exitProof: Promise<boolean> | null;
 }
@@ -679,13 +685,27 @@ export function createDesktopWasmWorkerPool<TTask extends IDesktopWasmTask<TResu
         const releaseLane = () => {
             releaseSlot();
             const lane = task.lane;
-            if (lane !== undefined && !lane.closed && !lane.exited) {
-                lane.busy = false;
-                // Reclaim the lane that has been idle longest first.
-                lanes.delete(lane);
-                lanes.add(lane);
-                scheduleIdleEviction(lane);
-                broker?.recheck();
+            if (lane !== undefined) {
+                if (
+                    !lane.closed &&
+                    !lane.exited &&
+                    lane.worker.exited !== true &&
+                    lane.worker.failure === undefined &&
+                    lane.hostFailure === undefined
+                ) {
+                    lane.busy = false;
+                    lane.detachedForCommit = false;
+                    // Reclaim the lane that has been idle longest first.
+                    lanes.delete(lane);
+                    lanes.add(lane);
+                    scheduleIdleEviction(lane);
+                    broker?.recheck();
+                } else {
+                    lane.closed = true;
+                    lane.sessions.clear();
+                    clearIdleTimer(lane);
+                    lanes.delete(lane);
+                }
             }
         };
         void pending.then(
@@ -759,34 +779,46 @@ export function createDesktopWasmWorkerPool<TTask extends IDesktopWasmTask<TResu
             }
             job.begin('compileReadyMs');
             const laneHandle = openDesktopWasmLane(engine.family, engine.startDescriptor(task));
-            // A lifetime error listener keeps late errors after a request detached from becoming uncaught.
-            laneHandle.on('error', () => undefined);
             const lane: IDesktopWasmLane = {
                 wasmPath: task.wasmPath,
                 worker: laneHandle,
                 memory: new DesktopWasmLaneMemory(task.laneBroker),
                 sessions: new Set(),
                 busy: true,
+                detachedForCommit: false,
                 closed: false,
                 exited: laneHandle.exited === true,
+                hostFailure: laneHandle.failure,
                 idleTimer: null,
                 exitProof: null,
             };
+            // A lifetime error listener keeps late errors after a request detached from becoming uncaught
+            // and retains host failures during commit.
+            laneHandle.on('error', (error: Error) => {
+                if (lane.hostFailure === undefined && isDesktopEngineHostError(error)) {
+                    lane.hostFailure = error;
+                }
+            });
             openingLane = lane;
             laneHandle.once('exit', (code: number) => {
                 lane.exited = true;
                 lane.memory.release();
                 freeSlot(lane);
-                if (!lane.closed) {
-                    const deathError = laneHandle.failure ?? createUnexpectedExitError(code);
+                const wasClosed = lane.closed;
+                const deathError = laneHandle.failure ?? lane.hostFailure ?? createUnexpectedExitError(code);
+                if (!wasClosed) {
+                    lane.hostFailure ??= deathError;
                     invalidateLaneSessions(lane, deathError);
-                    if (!lane.busy) {
+                    if (!lane.busy || lane.detachedForCommit) {
                         lane.closed = true;
                         lane.sessions.clear();
                         clearIdleTimer(lane);
-                        lanes.delete(lane);
-                        pump();
+                        if (lanes.delete(lane)) {
+                            pump();
+                        }
                     }
+                } else if (laneHandle.failure !== undefined) {
+                    lane.hostFailure ??= laneHandle.failure;
                 }
             });
             await laneHandle.ready;
@@ -815,6 +847,7 @@ export function createDesktopWasmWorkerPool<TTask extends IDesktopWasmTask<TResu
 
     function dispatch(lane: IDesktopWasmLane, task: TTask) {
         lane.busy = true;
+        lane.detachedForCommit = false;
         lane.worker.ref?.();
         clearIdleTimer(lane);
         const {job} = task;
@@ -823,6 +856,7 @@ export function createDesktopWasmWorkerPool<TTask extends IDesktopWasmTask<TResu
         let requestId = 0;
         let settled = false;
         let committing = false;
+        let retiringForCommit = false;
         let proof: Promise<boolean> | null = null;
         let exchange: IDesktopWasmExchange<TResult>;
 
@@ -837,8 +871,14 @@ export function createDesktopWasmWorkerPool<TTask extends IDesktopWasmTask<TResu
             if (reason !== undefined) {
                 throw reason;
             }
-            if (lane.exited && !committing) {
-                throw lane.worker.failure ?? createUnexpectedExitError(1);
+            if (lane.worker.failure !== undefined) {
+                throw lane.worker.failure;
+            }
+            if (lane.hostFailure !== undefined) {
+                throw lane.hostFailure;
+            }
+            if (!retiringForCommit && (lane.exited || lane.worker.exited === true)) {
+                throw createUnexpectedExitError(1);
             }
         };
 
@@ -892,6 +932,8 @@ export function createDesktopWasmWorkerPool<TTask extends IDesktopWasmTask<TResu
             }
             settled = true;
             committing = true;
+            retiringForCommit = retire;
+            lane.detachedForCommit = true;
             detachWorker();
             const settle = async () => {
                 if (retire) {
@@ -921,6 +963,7 @@ export function createDesktopWasmWorkerPool<TTask extends IDesktopWasmTask<TResu
                     job.begin('releaseMs');
                 }
                 try {
+                    assertCurrent();
                     task.resolve(await publish());
                 } catch (error) {
                     await exchange.discard();

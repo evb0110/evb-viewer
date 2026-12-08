@@ -3,6 +3,8 @@ import {fileURLToPath} from 'node:url';
 import {Worker} from 'node:worker_threads';
 import {WORKER_BUNDLES_BY_ID, type TWorkerBundleId} from '@electron-worker-bundles/electronWorkerBundles.js';
 import {loadVerifiedWasmModule, type TDesktopWasmRole} from '@node-runtime/verifiedWasmLoader';
+import {scanCleanupEngineHostAdapter} from '@electron/features/scan-cleanup/engine/scanCleanupEngineHostAdapter';
+import {pdfImageCombineHostAdapter} from '@electron/native-tools/pdfImageCombineHostAdapter';
 import {
     DesktopEngineHostProtocolError,
     decodeDesktopEngineHostRequest,
@@ -57,8 +59,12 @@ const SINGLE_WORKER_LANE_SPECS: Readonly<Record<TDesktopEngineSingleWorkerLaneKi
     'pdf-qpdf': {bundleId: 'pdf-page-ops', wasmRole: 'qpdf'},
 };
 
-// Populated with regular explicit imports for Scan Cleanup (slice B) and PDF Combine / Image Encode (slice D).
-const GROUP_ADAPTERS: TDesktopEngineGroupAdapterMap = {};
+const GROUP_ADAPTERS: TDesktopEngineGroupAdapterMap = {
+    'scan-cleanup-serial': scanCleanupEngineHostAdapter,
+    'scan-cleanup-threaded': scanCleanupEngineHostAdapter,
+    'pdf-combine': pdfImageCombineHostAdapter,
+    'image-encode': pdfImageCombineHostAdapter,
+};
 
 function isSingleWorkerLaneKind(kind: string): kind is TDesktopEngineSingleWorkerLaneKind {
     return Object.hasOwn(SINGLE_WORKER_LANE_SPECS, kind);

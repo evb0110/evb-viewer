@@ -11,6 +11,7 @@ import {
     DesktopEngineHostDisplacedError,
     DesktopEngineHostExitError,
     DesktopEngineHostProtocolError,
+    isBoundedDesktopEnginePlainData,
     type TDesktopEngineHostEvent,
     type TDesktopEngineHostRequest,
 } from '@electron/utils/desktopEngineHostProtocol';
@@ -371,5 +372,23 @@ describe('desktopEngineHostClient', () => {
         expect(lane3Replies).toEqual([{fresh: true}]);
 
         await registry.shutdown();
+    });
+
+    it('accepts flat finite numeric arrays up to 120,000 elements while enforcing structural and total bounds (D4)', () => {
+        const reorder100k = Array.from({length: 100_000}, (_, index) => index + 1);
+        expect(isBoundedDesktopEnginePlainData({id: 1, request: {kind: 'reorderPages', pageOrder: reorder100k}})).toBe(true);
+
+        const overSingleArrayCap = Array.from({length: 120_001}, (_, index) => index);
+        expect(isBoundedDesktopEnginePlainData({pageOrder: overSingleArrayCap})).toBe(false);
+
+        const overTotalNumericCap = {
+            a: Array.from({length: 100_000}, (_, index) => index),
+            b: Array.from({length: 100_000}, (_, index) => index),
+            c: Array.from({length: 50_000}, (_, index) => index),
+        };
+        expect(isBoundedDesktopEnginePlainData(overTotalNumericCap)).toBe(false);
+
+        const overStructuralStringCap = Array.from({length: 20_001}, () => 'x');
+        expect(isBoundedDesktopEnginePlainData({items: overStructuralStringCap})).toBe(false);
     });
 });

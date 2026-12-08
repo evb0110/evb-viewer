@@ -6,7 +6,7 @@ import {existsSync} from 'node:fs';
 import {decode as decodePng, encode as encodePng} from 'fast-png';
 import {tmpdir} from 'os';
 import {join, sep} from 'path';
-import {afterEach, describe, expect, it, onTestFinished, vi} from 'vitest';
+import {afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi} from 'vitest';
 import type {WebContents} from 'electron';
 import type {IScanCleanupOptions, TScanCleanupOutputMode, TScanCleanupProgress} from '@contracts/scan-cleanup/electronApiScanCleanup';
 import {requirePageNumber} from '@contracts/pageNumbers';
@@ -61,6 +61,7 @@ import type {ScanCleanupContractError} from '@evb/scan-cleanup/core/errors';
 import type {TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
 import type {TQpdfCommand} from '@contracts/qpdfCommand';
 import {type TPageOpsTestDouble, pageOpsPort, writingPageOps, writingQpdf} from '@tests/helpers/scanCleanupTestPorts';
+import {installScanCleanupTestLane} from '@tests/helpers/scanCleanupTestLane';
 
 const dirs: string[] = [];
 const PNG = Uint8Array.from(
@@ -4384,6 +4385,17 @@ const PARITY_RENDER_CASES: Array<{
 describe.skipIf(missingParityTools.length > 0)(
     `browser and desktop scan-cleanup WASM${missingParityTools.length ? ` (skipped: missing ${missingParityTools.join(', ')})` : ''}`,
     () => {
+        let uninstallScanCleanupLane: (() => Promise<void>) | null = null;
+
+        beforeAll(() => {
+            uninstallScanCleanupLane = installScanCleanupTestLane();
+        });
+
+        afterAll(async () => {
+            await uninstallScanCleanupLane?.();
+            uninstallScanCleanupLane = null;
+        });
+
         for (const parityCase of PARITY_OCR_CASES) {
             it(`preprocesses ${parityCase.label} for OCR (${parityCase.mode}) to the desktop bytes and inverse transform`, async () => {
                 stubBrowserWasmGlobals();

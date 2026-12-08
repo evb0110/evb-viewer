@@ -4,6 +4,7 @@ import {lstat, mkdir, open, readFile, realpath, rename, rm, stat} from 'node:fs/
 import {basename, dirname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {isRecord} from '@contracts/runtimeGuards';
+import {createScanCleanupScratchDir, SCAN_CLEANUP_IPC_PREFIX} from '@evb/scan-cleanup/core/scratchCleanup';
 import {readRasterImageMetadataByRangeAsync} from '@pdf-core/rasterImageMetadata';
 import {WORKER_BUNDLES_BY_ID, type TWorkerBundleId} from '@electron-worker-bundles/electronWorkerBundles.js';
 import {runWithAdmittedExecutionTimeout} from '@electron/native-tools/pdfImageCombineBudget';
@@ -160,6 +161,7 @@ interface ICallDestinationOwnership {
 }
 
 interface ICallIpcSpillPaths {
+    spillDir: string;
     requestJsonPath: string | null;
     reportStagePath: string;
 }
@@ -470,32 +472,31 @@ async function snapshotCallDestinationOwnership(request: IScanCleanupEngineReque
 }
 
 async function prepareCallIpcSpillPaths(request: IScanCleanupEngineRequest, callId: number): Promise<ICallIpcSpillPaths> {
-    const spillDir = join(getAppTempDir(), 'scan-cleanup-ipc');
-    await mkdir(spillDir, {recursive: true, mode: 0o700});
+    const appTempDir = getAppTempDir();
+    await mkdir(appTempDir, {recursive: true});
+    const spillDir = await createScanCleanupScratchDir(appTempDir, `${SCAN_CLEANUP_IPC_PREFIX}${process.pid}-`);
     const nonce = `${process.pid}-${callId}-${randomBytes(6).toString('hex')}`;
     const reportStagePath = join(spillDir, `report-${nonce}.json`);
     let requestJsonPath: string | null = null;
     if (request.requestJson.length > SCAN_CLEANUP_ENGINE_IPC_INLINE_JSON_MAX_CHARS) {
         requestJsonPath = join(spillDir, `request-${nonce}.json`);
-        const handle = await open(requestJsonPath, 'wx', 0o600);
+        let handle: Awaited<ReturnType<typeof open>> | null = null;
         try {
+            handle = await open(requestJsonPath, 'wx', 0o600);
             await handle.writeFile(request.requestJson, 'utf8');
+            await handle.close();
+            handle = null;
         } catch (error) {
-            await handle.close().catch(() => undefined);
-            await rm(requestJsonPath, {force: true}).catch(() => undefined);
+            await handle?.close().catch(() => undefined);
+            await rm(spillDir, {recursive: true, force: true}).catch(() => undefined);
             throw error;
         }
-        await handle.close();
     }
-    return {requestJsonPath, reportStagePath};
+    return {spillDir, requestJsonPath, reportStagePath};
 }
 
 async function cleanupIpcSpillPaths(spillPaths: ICallIpcSpillPaths): Promise<void> {
-    const targets = [spillPaths.reportStagePath];
-    if (spillPaths.requestJsonPath !== null) {
-        targets.push(spillPaths.requestJsonPath);
-    }
-    await Promise.all(targets.map((filePath) => rm(filePath, {force: true}))).catch(() => undefined);
+    await rm(spillPaths.spillDir, {recursive: true, force: true}).catch(() => undefined);
 }
 
 async function resolveWireEngineResult(
@@ -570,6 +571,12 @@ function endManagedGroup(
     if (group.teardownResult !== null) {
         if (leaseState) {
             leaseState.groups.delete(group);
+            if (!group.exited && !group.lane.exited) {
+                leaseState.retiringGroups.add(group);
+                void group.exitProof.then(() => {
+                    leaseState.retiringGroups.delete(group);
+                });
+            }
         }
         return group.teardownResult;
     }
@@ -743,6 +750,9 @@ async function openManagedEngineGroup(
     if (signal.aborted) {
         throw abortErrorFromSignal(signal);
     }
+    if (generation !== shutdownGeneration) {
+        throw new ScanCleanupEngineError('ENGINE_UNAVAILABLE', 'Scan-cleanup engine client shut down during startup');
+    }
     const startDescriptor: IDesktopEngineLaneStartDescriptor =
         selection.variant === 'threads'
             ? {
@@ -795,24 +805,33 @@ async function openManagedEngineGroup(
     // cannot release its lease while any constituent thread is still alive.
     registerGroupExitProof(group, brokerRun);
 
+    const markGroupFaulted = (reason?: string) => {
+        group.faulted = true;
+        if (reason !== undefined && reason.length > 0) {
+            group.faultReason ??= reason;
+        }
+        leaseState.groups.delete(group);
+        if (!group.exited && !group.lane.exited) {
+            // Keep faulted groups tracked in retirement until all-workers exit proof settles.
+            leaseState.retiringGroups.add(group);
+            if (!group.busy) {
+                void endManagedGroup(group, leaseState);
+            }
+        }
+    };
+
     lane.on('message', (rawMessage: unknown) => {
         if (!isRecord(rawMessage) || rawMessage.type !== 'faulted') {
             return;
         }
-        group.faulted = true;
-        if (typeof rawMessage.reason === 'string' && rawMessage.reason.length > 0) {
-            group.faultReason ??= rawMessage.reason;
-        }
-        leaseState.groups.delete(group);
+        markGroupFaulted(typeof rawMessage.reason === 'string' ? rawMessage.reason : undefined);
     });
     lane.on('error', (error: Error) => {
         if (getUnprovenNativeTerminationDetail(error) !== undefined) {
             group.unprovenTermination = true;
         }
         if (!group.ending) {
-            group.faulted = true;
-            group.faultReason ??= getErrorMessage(error);
-            leaseState.groups.delete(group);
+            markGroupFaulted(getErrorMessage(error));
         }
     });
     lane.on('exit', () => {
@@ -913,11 +932,11 @@ async function commitStagedOutputs(
             });
         }
     }
-    if (stagedCommits.length === 0) {
-        return;
-    }
     if (signal.aborted) {
         throw abortErrorFromSignal(signal);
+    }
+    if (stagedCommits.length === 0) {
+        return;
     }
     // Re-validate every destination and staging partial for symlinks/input-aliases right before atomic commit.
     for (const commit of stagedCommits) {
@@ -994,6 +1013,13 @@ async function dispatchCallOnGroup(
             signal.removeEventListener('abort', onAbort);
         };
 
+        const scheduleDeferredArtifactCleanup = (exitProof: Promise<boolean>) => {
+            void exitProof.then(async () => {
+                await cleanupCallOwnedArtifacts(ownership);
+                await cleanupIpcSpillPaths(spillPaths);
+            });
+        };
+
         const terminateAndReject = (buildError: () => Error) => {
             if (settled || terminating) {
                 return;
@@ -1008,6 +1034,7 @@ async function dispatchCallOnGroup(
                     await cleanupIpcSpillPaths(spillPaths);
                 } else {
                     onUnprovenExitProof(exitProof);
+                    scheduleDeferredArtifactCleanup(exitProof);
                 }
                 if (settled) {
                     return;
@@ -1077,6 +1104,7 @@ async function dispatchCallOnGroup(
                         }
                         if (!proven) {
                             onUnprovenExitProof(exitProof);
+                            scheduleDeferredArtifactCleanup(exitProof);
                             settled = true;
                             rejectResult(
                                 markUnprovenNativeTermination(
@@ -1127,10 +1155,53 @@ async function dispatchCallOnGroup(
 
                 // Warm session worker group (<= 256 MiB): read report & commit staged partial -> final on main before returning group to pool.
                 void (async () => {
+                    const retireFaultedWarmGroup = async (deferArtifactCleanupOnUnproven: boolean): Promise<Error | null> => {
+                        if (!group.faulted && !group.ending) {
+                            return null;
+                        }
+                        const {terminationAttempt, exitProof} = endManagedGroup(group, leaseState);
+                        registerGroupExitProof(group, brokerRun);
+                        const proven = await terminationAttempt;
+                        if (proven) {
+                            return null;
+                        }
+                        onUnprovenExitProof(exitProof);
+                        if (deferArtifactCleanupOnUnproven) {
+                            scheduleDeferredArtifactCleanup(exitProof);
+                        } else {
+                            void exitProof.then(() => cleanupIpcSpillPaths(spillPaths));
+                        }
+                        return markUnprovenNativeTermination(
+                            new ScanCleanupEngineError(
+                                'ENGINE_FAILED',
+                                'Scan-cleanup engine faulted worker exit could not be confirmed before lease release',
+                            ),
+                            UNPROVEN_TERMINATION_DETAIL,
+                        );
+                    };
+
                     try {
                         const result = await resolveWireEngineResult(wireResult, spillPaths.reportStagePath);
+                        const preCommitFaultError = await retireFaultedWarmGroup(true);
+                        if (preCommitFaultError !== null) {
+                            if (settled) {
+                                return;
+                            }
+                            settled = true;
+                            rejectResult(preCommitFaultError);
+                            return;
+                        }
                         await commitStagedOutputs(result, callId, ownership, inputIdentities, signal);
                         await cleanupIpcSpillPaths(spillPaths);
+                        const postCommitFaultError = await retireFaultedWarmGroup(false);
+                        if (postCommitFaultError !== null) {
+                            if (settled) {
+                                return;
+                            }
+                            settled = true;
+                            rejectResult(postCommitFaultError);
+                            return;
+                        }
                         if (!group.ending && !group.faulted && !group.exited && !group.lane.exited) {
                             group.busy = false;
                         }
@@ -1140,6 +1211,22 @@ async function dispatchCallOnGroup(
                         settled = true;
                         resolveResult(result);
                     } catch (commitError: unknown) {
+                        const baseError = commitError instanceof Error ? commitError : new Error(getErrorMessage(commitError));
+                        if (group.faulted || group.ending) {
+                            const {terminationAttempt, exitProof} = endManagedGroup(group, leaseState);
+                            registerGroupExitProof(group, brokerRun);
+                            const proven = await terminationAttempt;
+                            if (!proven) {
+                                onUnprovenExitProof(exitProof);
+                                scheduleDeferredArtifactCleanup(exitProof);
+                                if (settled) {
+                                    return;
+                                }
+                                settled = true;
+                                rejectResult(markUnprovenNativeTermination(baseError, UNPROVEN_TERMINATION_DETAIL));
+                                return;
+                            }
+                        }
                         await cleanupCallOwnedArtifacts(ownership);
                         await cleanupIpcSpillPaths(spillPaths);
                         if (!group.ending && !group.faulted && !group.exited && !group.lane.exited) {
@@ -1149,7 +1236,7 @@ async function dispatchCallOnGroup(
                             return;
                         }
                         settled = true;
-                        rejectResult(commitError instanceof Error ? commitError : new Error(getErrorMessage(commitError)));
+                        rejectResult(baseError);
                     }
                 })();
             }
@@ -1403,6 +1490,14 @@ export async function runScanCleanupEngineCall(
             if (executionSignal.aborted) {
                 await cleanupIpcSpillPaths(spillPaths);
                 throw abortErrorFromSignal(executionSignal);
+            }
+            if (getActiveJobBrokerLease(options.brokerRun) !== activeLease) {
+                await cleanupIpcSpillPaths(spillPaths);
+                throw new ScanCleanupEngineError('ENGINE_INVALID_REQUEST', 'Scan-cleanup engine requires an active broker lease');
+            }
+            if (generation !== shutdownGeneration) {
+                await cleanupIpcSpillPaths(spillPaths);
+                throw new ScanCleanupEngineError('ENGINE_UNAVAILABLE', 'Scan-cleanup engine client shut down during startup');
             }
             let group =
                 leaseState.sessionDepth > 0

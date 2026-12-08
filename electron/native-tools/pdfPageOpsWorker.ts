@@ -21,7 +21,21 @@ import {WasmJobCollector} from '@wasm-runtime/wasmJobTelemetry';
 
 const MAX_PASSWORD_CARRIER_BYTES = 64 * 1024;
 const QPDF_INLINE_STREAM_THRESHOLD_BYTES = 64 * 1024;
+const QPDF_DEFAULT_MAX_STDOUT_BYTES = 16 * 1024 * 1024;
+const QPDF_DEFAULT_MAX_STDERR_BYTES = 1 * 1024 * 1024;
 const NOFOLLOW_FLAG = typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0;
+
+function encodeBoundedUtf8Stream(text: string, maxBytes: number): Buffer {
+    const bytes = Buffer.from(text, 'utf8');
+    if (bytes.byteLength <= maxBytes) {
+        return bytes;
+    }
+    let end = Math.max(0, maxBytes);
+    while (end > 0 && (bytes[end]! & 0xc0) === 0x80) {
+        end -= 1;
+    }
+    return bytes.subarray(0, end);
+}
 
 interface IPdfPageOpsWorkerData {
     kind?: 'page-ops';
@@ -166,11 +180,13 @@ if (startupData.kind === 'page-ops-raster-capability') {
                 },
                 telemetry,
             );
+            const maxStdoutBytes = options?.maxStdoutBytes ?? QPDF_DEFAULT_MAX_STDOUT_BYTES;
+            const maxStderrBytes = options?.maxStderrBytes ?? QPDF_DEFAULT_MAX_STDERR_BYTES;
             let stdout = rawData.stdout;
             let stdoutFilePath: string | undefined;
             let stdoutByteLength: number | undefined;
             if (stagedStdoutPath !== undefined && Buffer.byteLength(stdout, 'utf8') > QPDF_INLINE_STREAM_THRESHOLD_BYTES) {
-                const stdoutBytes = Buffer.from(stdout, 'utf8');
+                const stdoutBytes = encodeBoundedUtf8Stream(stdout, maxStdoutBytes);
                 writeExclusivePrivateFileSync(stagedStdoutPath, stdoutBytes);
                 stdout = '';
                 stdoutFilePath = stagedStdoutPath;
@@ -180,7 +196,7 @@ if (startupData.kind === 'page-ops-raster-capability') {
             let stderrFilePath: string | undefined;
             let stderrByteLength: number | undefined;
             if (stagedStderrPath !== undefined && Buffer.byteLength(stderr, 'utf8') > QPDF_INLINE_STREAM_THRESHOLD_BYTES) {
-                const stderrBytes = Buffer.from(stderr, 'utf8');
+                const stderrBytes = encodeBoundedUtf8Stream(stderr, maxStderrBytes);
                 writeExclusivePrivateFileSync(stagedStderrPath, stderrBytes);
                 stderr = '';
                 stderrFilePath = stagedStderrPath;

@@ -6,8 +6,7 @@ import {
     SCAN_CLEANUP_PUBLICATION_JOURNAL_SUFFIX,
 } from '@electron/features/scan-cleanup/worker/runScanCleanupSidecar';
 import {
-    SCAN_CLEANUP_PID_ROOT_PREFIX,
-    SCAN_CLEANUP_RUN_PREFIX,
+    getScanCleanupScratchOwnerPid,
     SCAN_CLEANUP_SCRATCH_PREFIX,
     sweepStaleScanCleanupScratchDirs,
     type IScanCleanupScratchSweepOptions,
@@ -589,18 +588,6 @@ function defaultIsProcessAlive(pid: number): boolean {
     }
 }
 
-function ownerPidOfScratchEntry(name: string): number | null {
-    if (name.startsWith(SCAN_CLEANUP_PID_ROOT_PREFIX)) {
-        const match = /-(\d+)$/u.exec(name);
-        return match ? Number.parseInt(match[1]!, 10) : null;
-    }
-    if (name.startsWith(SCAN_CLEANUP_RUN_PREFIX)) {
-        const match = /^scan-cleanup-run-(\d+)-/u.exec(name);
-        return match ? Number.parseInt(match[1]!, 10) : null;
-    }
-    return null;
-}
-
 /**
  * Production startup/abandoned-scratch recovery for scan-cleanup run scratch
  * directories:
@@ -657,7 +644,7 @@ async function recoverAndSweepAbandonedScanCleanupScratchDirsInternal(
         if (!entry.name.startsWith(SCAN_CLEANUP_SCRATCH_PREFIX) || entry.isSymbolicLink() || !entry.isDirectory()) {
             continue;
         }
-        const ownerPid = ownerPidOfScratchEntry(entry.name);
+        const ownerPid = getScanCleanupScratchOwnerPid(entry.name);
         if (ownerPid !== null && isProcessAlive(ownerPid)) {
             continue;
         }

@@ -5,7 +5,7 @@ import {mkdtemp, readdir, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {Worker} from 'node:worker_threads';
-import {afterEach, beforeEach, describe, expect, it} from 'vitest';
+import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {createOcrScanCleanupOptions} from '@contracts/scan-cleanup/ocrPreprocessing';
 import {WORKER_BUNDLES_BY_ID} from '@electron-worker-bundles/electronWorkerBundles.js';
 import {
@@ -26,6 +26,7 @@ import {
     setScanCleanupEngineLaneOpenerForTests,
     setScanCleanupEngineThreadsTestOptionsForTests,
     shutdownScanCleanupEngineClient,
+    withScanCleanupEngineSession,
 } from '@electron/features/scan-cleanup/engine/scanCleanupEngineClient';
 import {
     createScanCleanupEngineHostAdapter,
@@ -736,6 +737,154 @@ describe('scan-cleanup Wasm engine Rayon Host B (P2-12)', () => {
         expect(getUnprovenNativeTerminationDetail(firstError)).toBeUndefined();
         expect(existsSync(outputPath)).toBe(false);
         expect(existsSync(partialPath)).toBe(false);
+        expect(getScanCleanupEngineStatsForTests().liveWorkers).toBe(0);
+        expect(broker.getSnapshot().active).toBe(0);
+    });
+
+    it('keeps a warm threaded group in retirement and holds its slot when an auxiliary exits right after reply (B1)', async () => {
+        const dir = await makeTempDir();
+        const inputPath = join(dir, 'b1-input.ppm');
+        await writeFile(inputPath, createSyntheticTextPpm(64, 64, false));
+
+        const sharedMemory = new WebAssembly.Memory({initial: 2, maximum: 4, shared: true});
+        const faultPointer = 64;
+        const fakeThreads = new Map<number, FakeWorker>();
+        let fakeController: FakeWorker | null = null;
+        let controllerSpawnCount = 0;
+
+        installAdapterTransport({
+            workerFactories: {
+                controller: (_workerPath, workerData) => {
+                    controllerSpawnCount += 1;
+                    const fake = new FakeWorker(
+                        (message: unknown) => {
+                            const msg = message as {type?: string; callId?: number; reportStagePath?: string};
+                            if (msg.type === 'call' && msg.callId !== undefined && typeof msg.reportStagePath === 'string') {
+                                const reportJson = JSON.stringify({
+                                    pageMetadataJson: '{"ok":true}',
+                                    detailsJson: '{}',
+                                    outputMetadataJsons: [],
+                                });
+                                void writeFile(msg.reportStagePath, reportJson, 'utf8').then(() => {
+                                    fake.emit('message', {
+                                        type: 'call-result',
+                                        callId: msg.callId,
+                                        ok: true,
+                                        result: {
+                                            variant: 'threads',
+                                            moduleSha256: workerData.moduleSha256,
+                                            pageMetadataJson: '',
+                                            detailsJson: '',
+                                            outputs: [],
+                                            linearMemoryBytes: 64 * 1024,
+                                            timings: {totalMs: 1, ioReadMs: 0, wasmRunMs: 1, ioWriteMs: 0},
+                                            reportFile: {path: msg.reportStagePath!, bytesWritten: Buffer.byteLength(reportJson, 'utf8')},
+                                        },
+                                    });
+                                    // Immediately after reply, auxiliary thread #1 exits unexpectedly while thread #2 is still alive.
+                                    fakeThreads.get(1)!.emit('exit', 1);
+                                });
+                            }
+                        },
+                        async () => {
+                            fake.emit('exit', 1);
+                            return 1;
+                        },
+                    );
+                    fakeController = fake;
+                    queueMicrotask(() => {
+                        fake.emit('message', {
+                            type: 'spawn-threads',
+                            module: workerData.module,
+                            moduleSha256: workerData.moduleSha256,
+                            memory: sharedMemory,
+                            linearMemoryBytes: 64 * 1024,
+                            faultPointer,
+                            spawns: [
+                                {threadId: 1, startArg: 101},
+                                {threadId: 2, startArg: 102},
+                            ],
+                        } satisfies TScanCleanupEngineThreadsControllerReply);
+                    });
+                    return fake as unknown as Worker;
+                },
+                thread: (_workerPath, workerData) => {
+                    const fake = new FakeWorker(
+                        () => undefined,
+                        // Thread #2 delays exit until test explicitly proves all-workers exit.
+                        async () => 0,
+                    );
+                    fakeThreads.set(workerData.threadId, fake);
+                    queueMicrotask(() => {
+                        fake.emit('message', {
+                            type: 'started',
+                            threadId: workerData.threadId,
+                        } satisfies TScanCleanupEngineThreadWorkerReply);
+                    });
+                    return fake as unknown as Worker;
+                },
+            },
+        });
+
+        const broker = createTestBroker(2);
+        let firstSettled = false;
+        let secondStarted = false;
+        await broker.run(
+            {
+                ownerId: 'test:b1-post-reply-aux-fault',
+                kind: 'ocr-preprocess',
+                priority: 'user',
+                resources: {cpuTokens: 2, estimatedResidentBytes: 256 * MIB, nativeProcesses: 0, ioWeight: 1},
+            },
+            async (brokerRun) =>
+                withScanCleanupEngineSession(brokerRun, async (sessionRun) => {
+                    const firstCall = runScanCleanupEngineCall(
+                        {
+                            operation: 'plan-analysis',
+                            planesMode: 'raw',
+                            requestJson: '{}',
+                            attachments: [{role: 'input', path: inputPath}],
+                        },
+                        {brokerRun: sessionRun, cpuTokens: 2, exclusivePage: true, signal: new AbortController().signal},
+                    ).finally(() => {
+                        firstSettled = true;
+                    });
+
+                    // Wait for controller reply + auxiliary #1 exit to fire while thread #2 is still live.
+                    await vi.waitFor(() => expect(fakeThreads.get(2)?.terminateCalls).toBe(1));
+                    const secondAbort = new AbortController();
+                    const secondCall = runScanCleanupEngineCall(
+                        {
+                            operation: 'plan-analysis',
+                            planesMode: 'raw',
+                            requestJson: '{}',
+                            attachments: [{role: 'input', path: inputPath}],
+                        },
+                        {brokerRun: sessionRun, cpuTokens: 2, exclusivePage: true, signal: secondAbort.signal},
+                    ).then(
+                        () => {
+                            secondStarted = true;
+                        },
+                        () => undefined,
+                    );
+                    await new Promise((resolveTick) => setImmediate(resolveTick));
+                    await new Promise((resolveTick) => setImmediate(resolveTick));
+
+                    // First call must NOT release its slot or settle while thread #2 is still alive.
+                    expect(firstSettled).toBe(false);
+                    expect(secondStarted).toBe(false);
+                    expect(controllerSpawnCount).toBe(1);
+                    expect(fakeController).not.toBeNull();
+
+                    secondAbort.abort(new DOMException('cancel queued waiter', 'AbortError'));
+                    await secondCall;
+
+                    // Once thread #2 exits, all-workers exit proof settles and the first call completes cleanly.
+                    fakeThreads.get(2)!.emit('exit', 0);
+                    await expect(firstCall).resolves.toMatchObject({pageMetadataJson: '{"ok":true}'});
+                }),
+        );
+
         expect(getScanCleanupEngineStatsForTests().liveWorkers).toBe(0);
         expect(broker.getSnapshot().active).toBe(0);
     });

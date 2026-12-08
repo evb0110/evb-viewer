@@ -1,5 +1,6 @@
 import {EventEmitter} from 'node:events';
 import {closeSync, constants as fsConstants, fstatSync, openSync, readSync, unlinkSync, writeSync} from 'node:fs';
+import {Worker} from 'node:worker_threads';
 import {hasNativeErrorCode} from '@contracts/nativeErrors';
 import {PDF_NATIVE_TEXT_BOX_APPEARANCE_LIMITS} from '@contracts/nativePdfTextBoxAppearance';
 import type {TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
@@ -33,8 +34,22 @@ import type {TQpdfCommand} from '@pdf-core/qpdfCommands';
 import {WasmJobCollector} from '@wasm-runtime/wasmJobTelemetry';
 
 const QPDF_INLINE_STREAM_THRESHOLD_BYTES = 64 * 1024;
+const QPDF_DEFAULT_MAX_STDOUT_BYTES = 16 * 1024 * 1024;
+const QPDF_DEFAULT_MAX_STDERR_BYTES = 1 * 1024 * 1024;
 const MAX_PASSWORD_FILE_BYTES = 64 * 1024;
 const NOFOLLOW_FLAG = typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0;
+
+function encodeBoundedUtf8Stream(text: string, maxBytes: number): Buffer {
+    const bytes = Buffer.from(text, 'utf8');
+    if (bytes.byteLength <= maxBytes) {
+        return bytes;
+    }
+    let end = Math.max(0, maxBytes);
+    while (end > 0 && (bytes[end]! & 0xc0) === 0x80) {
+        end -= 1;
+    }
+    return bytes.subarray(0, end);
+}
 
 function writeExclusivePrivateFile(filePath: string, bytes: Uint8Array) {
     const fd = openSync(filePath, fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_RDWR | NOFOLLOW_FLAG, 0o600);
@@ -193,6 +208,9 @@ export function createPageOpsQpdfTestLane(): TDesktopWasmOpenLane {
             pageOpsRunner = createPdfPageOpsWasmRunner(compiled.module, {workerOwnsRetirement: true});
         })().catch((error) => {
             failure = error instanceof Error ? error : new Error(String(error));
+            if (!exited && emitter.listenerCount('error') > 0) {
+                emitter.emit('error', failure);
+            }
             finishExit(1);
             throw failure;
         });
@@ -243,6 +261,8 @@ export function createPageOpsQpdfTestLane(): TDesktopWasmOpenLane {
                                     },
                                     telemetry,
                                 );
+                                const maxStdoutBytes = options?.maxStdoutBytes ?? QPDF_DEFAULT_MAX_STDOUT_BYTES;
+                                const maxStderrBytes = options?.maxStderrBytes ?? QPDF_DEFAULT_MAX_STDERR_BYTES;
                                 let stdout = rawData.stdout;
                                 let stdoutFilePath: string | undefined;
                                 let stdoutByteLength: number | undefined;
@@ -250,7 +270,7 @@ export function createPageOpsQpdfTestLane(): TDesktopWasmOpenLane {
                                     stagedStdoutPath !== undefined &&
                                     Buffer.byteLength(stdout, 'utf8') > QPDF_INLINE_STREAM_THRESHOLD_BYTES
                                 ) {
-                                    const stdoutBytes = Buffer.from(stdout, 'utf8');
+                                    const stdoutBytes = encodeBoundedUtf8Stream(stdout, maxStdoutBytes);
                                     writeExclusivePrivateFile(stagedStdoutPath, stdoutBytes);
                                     stdout = '';
                                     stdoutFilePath = stagedStdoutPath;
@@ -263,7 +283,7 @@ export function createPageOpsQpdfTestLane(): TDesktopWasmOpenLane {
                                     stagedStderrPath !== undefined &&
                                     Buffer.byteLength(stderr, 'utf8') > QPDF_INLINE_STREAM_THRESHOLD_BYTES
                                 ) {
-                                    const stderrBytes = Buffer.from(stderr, 'utf8');
+                                    const stderrBytes = encodeBoundedUtf8Stream(stderr, maxStderrBytes);
                                     writeExclusivePrivateFile(stagedStderrPath, stderrBytes);
                                     stderr = '';
                                     stderrFilePath = stagedStderrPath;
@@ -404,6 +424,154 @@ export function createPageOpsQpdfTestLane(): TDesktopWasmOpenLane {
             removeAllListeners(event) {
                 emitter.removeAllListeners(event);
                 return handle;
+            },
+        };
+
+        return handle;
+    };
+}
+
+/**
+ * Node-only real-worker lane implementing `IDesktopWasmLaneHandle` over a built
+ * `pdf-page-ops-worker` bundle without spawning an Electron `utilityProcess`.
+ */
+export function createBuiltWorkerPageOpsQpdfTestLane(options: {
+    workerPath: string;
+    onMessage?: (message: unknown) => void;
+}): TDesktopWasmOpenLane {
+    return (_family: TDesktopWasmEngineFamily, start: IDesktopEngineLaneStartDescriptor): IDesktopWasmLaneHandle => {
+        const emitter = new EventEmitter();
+        const exitDeferred = Promise.withResolvers<number>();
+        let exited = false;
+        let terminated = false;
+        let failure: Error | undefined;
+        let worker: Worker | null = null;
+        const pendingMessages: unknown[] = [];
+
+        const finishExit = (code: number) => {
+            if (exited) {
+                return;
+            }
+            exited = true;
+            pendingMessages.length = 0;
+            exitDeferred.resolve(code);
+            emitter.emit('exit', code);
+        };
+
+        const ready = (async () => {
+            const wasm = start.wasm;
+            if (!wasm) {
+                throw new Error(`Missing WASM descriptor for worker lane kind "${start.kind}"`);
+            }
+            const compiled = await loadVerifiedWasmModule({
+                role: wasm.role,
+                filePath: wasm.filePath,
+                expectedSha256: wasm.expectedSha256,
+                expectedFileIdentity: wasm.expectedFileIdentity,
+                cache: wasm.cache ?? true,
+            });
+            if (terminated || exited) {
+                finishExit(0);
+                return;
+            }
+            const spawned = new Worker(options.workerPath, {
+                workerData: {
+                    ...(start.workerData ?? {}),
+                    wasmModule: compiled.module,
+                },
+                ...(start.resourceLimits !== undefined ? {resourceLimits: start.resourceLimits} : {}),
+            });
+            worker = spawned;
+            spawned.on('message', (message: unknown) => {
+                if (exited) {
+                    return;
+                }
+                options.onMessage?.(message);
+                emitter.emit('message', message);
+            });
+            spawned.on('error', (error: unknown) => {
+                const normalized = error instanceof Error ? error : new Error(String(error));
+                failure ??= normalized;
+                if (!exited && emitter.listenerCount('error') > 0) {
+                    emitter.emit('error', normalized);
+                }
+            });
+            spawned.on('exit', (code: number) => {
+                finishExit(code);
+            });
+            for (const queued of pendingMessages.splice(0)) {
+                if (!exited && !terminated) {
+                    spawned.postMessage(queued);
+                }
+            }
+        })().catch((error) => {
+            failure = error instanceof Error ? error : new Error(String(error));
+            if (!exited && emitter.listenerCount('error') > 0) {
+                emitter.emit('error', failure);
+            }
+            finishExit(1);
+            throw failure;
+        });
+
+        void ready.catch(() => {});
+
+        const handle: IDesktopWasmLaneHandle = {
+            ready,
+            get failure() {
+                return failure;
+            },
+            get exited() {
+                return exited;
+            },
+            exitProof: exitDeferred.promise,
+            postMessage(message: unknown) {
+                if (exited || terminated) {
+                    return;
+                }
+                if (worker === null) {
+                    pendingMessages.push(message);
+                    return;
+                }
+                worker.postMessage(message);
+            },
+            async terminate() {
+                terminated = true;
+                pendingMessages.length = 0;
+                if (exited) {
+                    return exitDeferred.promise;
+                }
+                if (worker !== null) {
+                    try {
+                        await worker.terminate();
+                    } catch {
+                        // Exit event settles the lane lifecycle.
+                    }
+                    return exitDeferred.promise;
+                }
+                finishExit(0);
+                return exitDeferred.promise;
+            },
+            on(event, listener) {
+                emitter.on(event, listener);
+                return handle;
+            },
+            once(event, listener) {
+                emitter.once(event, listener);
+                return handle;
+            },
+            off(event, listener) {
+                emitter.off(event, listener);
+                return handle;
+            },
+            removeAllListeners(event) {
+                emitter.removeAllListeners(event);
+                return handle;
+            },
+            ref() {
+                worker?.ref();
+            },
+            unref() {
+                worker?.unref();
             },
         };
 
