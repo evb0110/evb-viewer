@@ -76,13 +76,21 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
     const preserveInitialStateForFirstSource =
         documentView.restored || (controller.snapshot.value.phase === 'presented' && documentView.toolbarSnapshot.value.initialVisualReady);
     const {file, annotations, metadata, saveService, save, failure, driver, print} = document;
-    const {workingCopyPath, documentRevisionToken, originalPath, pdfData, pdfSrc} = file;
+    const {workingCopyPath, documentRevisionToken, documentRevisionInfo, originalPath, pdfData, pdfSrc} = file;
     // What this view shows of the document: its page, zoom, panels and selection.
     // A source being replaced reports no pages before its successor counts them.
     const view = useWorkspaceViewerShellState(initialViewState, openSurface, (count, previous) =>
         !driver.activeDocumentDriver.value ? 0 : count === 0 && (pdfSrc.value ?? file.djvuSourcePath.value) ? previous : count,
     );
     const {pdfViewerRef, documentViewerRef, currentPage, totalPages, pdfDocument} = view;
+    const scanCleanup = useDocumentWorkspaceScanCleanupSurface({
+        documentSession: document.controller,
+        documentView,
+        closeAllDropdowns: view.closeAllDropdowns,
+        isActive,
+    });
+    // The document holds its source hash, which outlives this view.
+    provide(scanCleanupSourceIdentityKey, document.scanCleanupSource.identity);
     // The sidebar this view renders and the tabs its format offers: the PDF
     // sidebar's format predicates or the page source's providers. The rendered
     // sidebar and the search commands read these same tabs.
@@ -110,10 +118,13 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
         ),
         preferredTab: view.sidebarTab,
     });
+    const isPdfDocument = computed(() => renderedSidebar.value === 'pdf' && !file.isDjvuMode.value);
     const search = useWorkspaceSearchSidebar({
         sidebarTabs,
+        isPdfDocument,
         workingCopyPath,
         documentRevisionToken,
+        documentRevisionInfo,
         showSidebar: view.showSidebar,
         sidebarTab: view.sidebarTab,
         dragMode: view.dragMode,
@@ -135,14 +146,6 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
         },
         {flush: 'post', immediate: true},
     );
-    const scanCleanup = useDocumentWorkspaceScanCleanupSurface({
-        documentSession: document.controller,
-        documentView,
-        closeAllDropdowns: view.closeAllDropdowns,
-        isActive,
-    });
-    // The document holds its source hash, which outlives this view.
-    provide(scanCleanupSourceIdentityKey, document.scanCleanupSource.identity);
     const pageContextMenu = usePageContextMenu();
     // The document's page operations as this view starts them: on its
     // selection and page context menu, extracting next to its tab.

@@ -1,6 +1,6 @@
 import type {Ref} from 'vue';
 import type {TDocumentRef} from '@contracts/documentRef';
-import type {TDocumentRevisionToken} from '@contracts/documentRevision';
+import type {IDocumentRevisionInfo, TDocumentRevisionToken} from '@contracts/documentRevision';
 import {usePdfSearch} from '@app/modules/pdf-viewer/public';
 import {usePageSearch, type IPageSearchSidebarTabs} from '@app/modules/workspace-shell/composables/usePageSearch';
 import {useSidebarResize} from '@app/modules/workspace-shell/composables/useSidebarResize';
@@ -8,8 +8,10 @@ import type {TPdfSidebarTab} from '@app/modules/workspace-shell/types/workspaceO
 
 interface IWorkspaceSearchSidebarOptions {
     sidebarTabs: IPageSearchSidebarTabs;
+    isPdfDocument: Readonly<Ref<boolean>>;
     workingCopyPath: Ref<TDocumentRef | null>;
     documentRevisionToken: Ref<TDocumentRevisionToken | null>;
+    documentRevisionInfo: Readonly<Ref<IDocumentRevisionInfo | null>>;
     showSidebar: Ref<boolean>;
     sidebarTab: Ref<TPdfSidebarTab>;
     dragMode: Ref<boolean>;
@@ -18,7 +20,8 @@ interface IWorkspaceSearchSidebarOptions {
 }
 
 export const useWorkspaceSearchSidebar = (options: IWorkspaceSearchSidebarOptions) => {
-    const {workingCopyPath, documentRevisionToken, showSidebar, sidebarTab, dragMode, totalPages} = options;
+    const {isPdfDocument, workingCopyPath, documentRevisionToken, documentRevisionInfo, showSidebar, sidebarTab, dragMode, totalPages} =
+        options;
 
     const {
         searchQuery,
@@ -55,11 +58,13 @@ export const useWorkspaceSearchSidebar = (options: IWorkspaceSearchSidebarOption
         handleGoToResult,
     } = usePageSearch({
         sidebarTabs: options.sidebarTabs,
+        isPdfDocument,
         showSidebar,
         sidebarTab,
         dragMode,
         workingCopyPath,
         documentRevisionToken,
+        documentRevisionInfo,
         totalPages,
         searchQuery,
         searchOptions,
