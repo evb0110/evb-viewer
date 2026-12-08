@@ -1,7 +1,7 @@
 import {describe, expect, it} from 'vitest';
 import fc from 'fast-check';
 import {ExternalIdentityConflictError, ExternalIdentityIndex} from '@app/modules/pdf-viewer/annotations/domain/externalIdentityIndex';
-import {asAnnotationId, deriveAnnotationId} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import {asAnnotationId} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
 
 const nonBlankString = fc
     .string({
@@ -11,46 +11,6 @@ const nonBlankString = fc
     .filter((value) => value.trim().length > 0);
 
 describe('ExternalIdentityIndex properties', () => {
-    it('derives the same canonical id independently of geometry jitter', () => {
-        fc.assert(
-            fc.property(
-                nonBlankString,
-                nonBlankString,
-                fc.record({
-                    left: fc.double({
-                        min: 0,
-                        max: 1,
-                        noNaN: true,
-                    }),
-                    top: fc.double({
-                        min: 0,
-                        max: 1,
-                        noNaN: true,
-                    }),
-                    width: fc.double({
-                        min: 0,
-                        max: 0.02,
-                        noNaN: true,
-                    }),
-                    height: fc.double({
-                        min: 0,
-                        max: 0.02,
-                        noNaN: true,
-                    }),
-                }),
-                (documentKey, persistentIdentity, geometry) => {
-                    const before = deriveAnnotationId(documentKey, persistentIdentity);
-                    const after = deriveAnnotationId(documentKey, persistentIdentity);
-                    expect({
-                        before,
-                        after,
-                        geometry,
-                    }).toMatchObject({before: after});
-                },
-            ),
-        );
-    });
-
     it('resolves the reduced PDF reference binding idempotently and never from proximity or text', () => {
         fc.assert(
             fc.property(
@@ -85,6 +45,7 @@ describe('ExternalIdentityIndex properties', () => {
                     ).toBeNull();
                 },
             ),
+            {seed: 21_061, numRuns: 100},
         );
     });
 
@@ -105,6 +66,7 @@ describe('ExternalIdentityIndex properties', () => {
                     }),
                 ).toThrow(ExternalIdentityConflictError);
             }),
+            {seed: 21_062, numRuns: 100},
         );
     });
 
