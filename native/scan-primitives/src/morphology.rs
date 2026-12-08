@@ -248,7 +248,7 @@ fn vertical_gray_band(
 
     for y in first_y..end_y {
         let low = y.saturating_sub(radius_y);
-        let high = (y + radius_y).min(height - 1);
+        let high = y.saturating_add(radius_y).min(height - 1);
         let low_block = low / block_len;
         let high_block = high / block_len;
         let high_block_start = high_block * block_len;
@@ -744,7 +744,10 @@ fn vertical_binary_words(horizontal: &BinaryImage, radius_y: usize, any: bool) -
 
                 for y in active_start..active_end {
                     let (low, high) = if any {
-                        (y.saturating_sub(radius_y), (y + radius_y).min(height - 1))
+                        (
+                            y.saturating_sub(radius_y),
+                            y.saturating_add(radius_y).min(height - 1),
+                        )
                     } else {
                         (y - radius_y, y + radius_y)
                     };
@@ -874,7 +877,7 @@ fn rectangular_binary_scalar(
                 },
             );
             let next_left = (x + 1).saturating_sub(radius_x);
-            let next_right = (x + 1 + radius_x).min(source.width() - 1);
+            let next_right = (x + 1).saturating_add(radius_x).min(source.width() - 1);
             while left < next_left {
                 if source.get(left, y) {
                     count -= 1;
@@ -905,7 +908,7 @@ fn rectangular_binary_scalar(
                 },
             );
             let next_top = (y + 1).saturating_sub(radius_y);
-            let next_bottom = (y + 1 + radius_y).min(source.height() - 1);
+            let next_bottom = (y + 1).saturating_add(radius_y).min(source.height() - 1);
             while top < next_top {
                 if horizontal.get(x, top) {
                     count -= 1;
@@ -1589,6 +1592,200 @@ mod tests {
             }
         }
         output
+    }
+
+    #[test]
+    fn aud6_binary_windows_cross_packed_word_boundaries() {
+        // Keep the longer rows shallow so full-word shifts and padding can be
+        // checked with a direct pixel-window oracle.
+        type RadiusCase = (usize, usize, &'static [(usize, usize)]);
+        let cases: &[RadiusCase] = &[
+            (1, 8, &[(0, 1), (1, 0)]),
+            (63, 8, &[(1, 2), (31, 0)]),
+            (64, 9, &[(2, 1), (31, 0)]),
+            (65, 8, &[(0, 3), (32, 0)]),
+            (129, 9, &[(1, 2), (33, 1), (47, 0)]),
+            (9, 44, &[(1, 20), (0, 44)]),
+        ];
+        for &(width, height, radii) in cases {
+            let mut image = BinaryImage::new(width, height);
+            for y in 0..height {
+                for x in 0..width {
+                    let black = if width < height {
+                        (1..width - 1).contains(&x) || (x + y) % 7 == 0
+                    } else if y % 4 == 0 {
+                        (x + y * 7) % 33 == 0
+                    } else {
+                        x != width / 4 + y % 3
+                    };
+                    image.set(x, y, black);
+                }
+            }
+            for &(radius_x, radius_y) in radii {
+                for any in [false, true] {
+                    let expected = reference_rectangular_binary(&image, radius_x, radius_y, any);
+                    let context =
+                        format!("{width}x{height}, radii=({radius_x},{radius_y}), dilation={any}");
+                    assert_eq!(
+                        rectangular_binary_words(&image, radius_x, radius_y, any),
+                        expected,
+                        "packed {context}"
+                    );
+                    assert_eq!(
+                        rectangular_binary(&image, radius_x, radius_y, any),
+                        expected,
+                        "dispatch {context}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn aud6_grayscale_windows_match_clipped_extrema_on_ramps_and_impulses() {
+        let mut image = GrayImage::with_stride(13, 11, 16, 254);
+        for y in 0..image.height() {
+            for x in 0..image.width() {
+                image.set(x, y, (20 + x * 9 + y * 6 + (x * y) % 19) as u8);
+            }
+        }
+        image.set(12, 0, 0);
+        image.set(3, 8, 240);
+        for (radius_x, radius_y) in [(0, 0), (1, 0), (0, 1), (2, 3), (4, 2), (12, 10)] {
+            for maximum in [false, true] {
+                let expected = reference_rectangular_gray(&image, radius_x, radius_y, maximum);
+                assert_eq!(
+                    rectangular_gray(&image, radius_x, radius_y, maximum),
+                    expected
+                );
+                assert_eq!(
+                    rectangular_gray_banded(&image, radius_x, radius_y, maximum, 4, false),
+                    expected
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn aud6_reconstruction_follows_a_winding_path_and_clamps_to_the_mask() {
+        let path = [
+            ".........",
+            ".s####...",
+            ".....#...",
+            ".##b##.d.",
+            ".#.....d.",
+            ".#####...",
+            ".....#...",
+            ".....#...",
+        ];
+        let mut binary_mask = BinaryImage::new(9, 8);
+        let mut binary_expected = BinaryImage::new(9, 8);
+        let mut gray_mask = GrayImage::new(9, 8, 0);
+        let mut gray_expected = GrayImage::new(9, 8, 0);
+        for (y, row) in path.iter().enumerate() {
+            for (x, point) in row.bytes().enumerate() {
+                binary_mask.set(x, y, point != b'.');
+                let (ceiling, level) = match point {
+                    b'.' => (0, 0),
+                    b'd' => (210, 0),
+                    b's' => (180, 180),
+                    b'b' => (90, 90),
+                    _ if y < 3 || (y == 3 && x > 3) => (210, 180),
+                    _ => (210, 90),
+                };
+                gray_mask.set(x, y, ceiling);
+                gray_expected.set(x, y, level);
+                binary_expected.set(x, y, level != 0);
+            }
+        }
+        let mut binary_marker = BinaryImage::new(9, 8);
+        let mut gray_marker = GrayImage::new(9, 8, 0);
+        for (x, y) in [(0, 0), (1, 1)] {
+            binary_marker.set(x, y, true);
+            gray_marker.set(x, y, 240);
+        }
+        assert_eq!(
+            reconstruct_binary(&binary_marker, &binary_mask),
+            binary_expected
+        );
+        assert_eq!(reconstruct_gray(&gray_marker, &gray_mask), gray_expected);
+
+        let complement = |mut image: GrayImage| {
+            for sample in image.data_mut() {
+                *sample = 255 - *sample;
+            }
+            image
+        };
+        assert_eq!(
+            reconstruct_gray_by_erosion(&complement(gray_marker), &complement(gray_mask)),
+            complement(gray_expected)
+        );
+    }
+
+    #[test]
+    fn aud6_hole_fill_uses_the_lowest_four_connected_spill_level() {
+        let mut image = GrayImage::new(9, 8, 180);
+        for (x, y) in [(0, 1), (1, 1), (2, 1), (2, 2), (2, 3), (1, 3)] {
+            image.set(x, y, 30);
+        }
+        image.set(3, 3, 100);
+        image.set(4, 3, 35);
+        image.set(4, 4, 50);
+        image.set(1, 4, 170);
+        image.set(0, 5, 10);
+        image.set(1, 6, 20);
+        let mut expected = image.clone();
+        expected.set(4, 3, 100);
+        expected.set(4, 4, 100);
+        expected.set(1, 6, 180);
+        assert_eq!(fill_gray_holes(&image), expected);
+    }
+
+    #[test]
+    fn aud6_binary_morphology_saturates_huge_radii_without_overflow() {
+        let mut dot = BinaryImage::new(8, 8);
+        dot.set(4, 4, true);
+        let mut solid = BinaryImage::new(8, 8);
+        for y in 0..8 {
+            for x in 0..8 {
+                solid.set(x, y, true);
+            }
+        }
+        let empty = BinaryImage::new(8, 8);
+
+        assert_eq!(dilate(&dot, usize::MAX, usize::MAX).count_black(), 64);
+        assert_eq!(erode(&solid, usize::MAX, usize::MAX), empty);
+        assert_eq!(
+            rectangular_binary_scalar(&dot, usize::MAX, usize::MAX, true),
+            solid
+        );
+        assert_eq!(
+            rectangular_binary_scalar(&solid, usize::MAX, usize::MAX, false),
+            empty
+        );
+
+        for (radius_x, radius_y, expected_black) in [
+            (usize::MAX, usize::MAX, 64),
+            (usize::MAX, 1, 24),
+            (1, usize::MAX, 24),
+        ] {
+            let scalar_dilated = rectangular_binary_scalar(&dot, radius_x, radius_y, true);
+            assert_eq!(scalar_dilated.count_black(), expected_black);
+            assert_eq!(
+                rectangular_binary_words(&dot, radius_x, radius_y, true),
+                scalar_dilated
+            );
+            assert_eq!(dilate(&dot, radius_x, radius_y), scalar_dilated);
+            assert_eq!(erode(&solid, radius_x, radius_y), empty);
+            assert_eq!(
+                rectangular_binary_scalar(&solid, radius_x, radius_y, false),
+                empty
+            );
+            assert_eq!(
+                rectangular_binary_words(&solid, radius_x, radius_y, false),
+                empty
+            );
+        }
     }
 
     #[test]

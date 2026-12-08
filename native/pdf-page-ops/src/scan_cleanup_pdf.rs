@@ -7489,30 +7489,9 @@ mod tests {
                 }
             })
             .collect();
-        let jbig2_stream = evb_image_codecs::pdf_image_samples::decode_jbig2_generic(
-            &{
-                let mut doc_jbig2 = Vec::new();
-                // Encode via jbig2_codec (indirectly verified by decode_jbig2_generic).
-                // Use Astra's verified 85-byte mask.jb2e checkerboard stream.
-                doc_jbig2.extend_from_slice(&[
-                    0x00, 0x00, 0x00, 0x00, 0x30, 0x00, 0x01, 0x00, 0x00, 0x00, 0x13, 0x00, 0x00,
-                    0x00, 0x10, 0x00, 0x00, 0x00, 0x18, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-                    0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x01, 0x26, 0x00, 0x01, 0x00, 0x00, 0x00,
-                    0x2e, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x18, 0x00, 0x00, 0x00, 0x00,
-                    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0xff, 0xfd, 0xff, 0x02, 0xfe, 0xfe,
-                    0xfe, 0xef, 0xd8, 0xd5, 0x05, 0x3d, 0x14, 0x51, 0x76, 0x45, 0x76, 0x02, 0xc3,
-                    0x7d, 0xf3, 0x2e, 0xff, 0xff, 0xff, 0xac,
-                ]);
-                doc_jbig2
-            },
-            16,
-            24,
-            384,
-        );
         // Raw 16x24 mask bytes for Flate/uncompressed and odd-width tests:
         let expected_default_packed: Vec<u8> = packed_jbig2.iter().map(|b| !b).collect();
         let expected_inverted_packed = packed_jbig2.clone();
-        let raw_mask_valid = jbig2_stream.is_ok();
 
         let build_mrc_pdf = |decode: [i64; 2], mask_data: Vec<u8>, mask_filter: Option<&str>| {
             let mut doc = Document::with_version("1.7");
@@ -7603,8 +7582,7 @@ mod tests {
             packed
         };
 
-        // Test default and inverted polarity on raw 1-bit mask (and verify JBIG2 path too if present).
-        let _ = raw_mask_valid;
+        // Test default and inverted polarity on raw 1-bit mask.
         for (decode, expected_packed, expected_src_pol) in [
             ([0, 1], &expected_default_packed, "default"),
             ([1, 0], &expected_inverted_packed, "inverted"),

@@ -1,5 +1,8 @@
 use fax::{encoder::Encoder as FaxEncoder, slice_bits, Color, VecWriter};
-use jbig2_codec::{decode_pdf_generic, encode_pdf_generic, DecodeLimits, OwnedBilevel};
+use jbig2_codec::{
+    decode_pdf_generic, decode_pdf_generic_source, encode_pdf_generic, Bilevel, DecodeLimits,
+    Jbig2Error, OwnedBilevel,
+};
 
 struct Fixture {
     name: &'static str,
@@ -74,6 +77,83 @@ fn real_scan_crops_are_smaller_than_ccitt_group_4() {
             g4.len()
         );
     }
+}
+
+#[test]
+fn decodes_odd_width_mmr_bitmap_with_black_pixels_across_byte_boundaries() {
+    let expected = OwnedBilevel {
+        width: 9,
+        height: 3,
+        rows: vec![0x41, 0x80, 0x20, 0x00, 0x04, 0x80],
+    };
+    let mmr = encode_g4(&expected);
+    let stream = wrap_mmr_pdf_generic(9, 3, &mmr);
+    assert_eq!(
+        decode_pdf_generic(&stream, DecodeLimits::default()).unwrap(),
+        expected
+    );
+    assert_eq!(
+        decode_pdf_generic_source(&stream, DecodeLimits::default()).unwrap(),
+        expected
+    );
+}
+
+#[test]
+fn decodes_mmr_implicit_white_rows_after_eofb_and_rejects_empty_payload() {
+    let single_row = OwnedBilevel {
+        width: 9,
+        height: 1,
+        rows: vec![0x40, 0x80],
+    };
+    let mmr_with_eofb = encode_g4(&single_row);
+    let stream = wrap_mmr_pdf_generic(9, 3, &mmr_with_eofb);
+    assert_eq!(
+        decode_pdf_generic(&stream, DecodeLimits::default()).unwrap(),
+        OwnedBilevel {
+            width: 9,
+            height: 3,
+            rows: vec![0x40, 0x80, 0x00, 0x00, 0x00, 0x00],
+        }
+    );
+
+    let empty_stream = wrap_mmr_pdf_generic(9, 3, &[]);
+    assert_eq!(
+        decode_pdf_generic(&empty_stream, DecodeLimits::default()),
+        Err(Jbig2Error::InvalidMmrData)
+    );
+}
+
+#[test]
+fn pins_template0_f0_lookahead_and_tpgdon_transitions() {
+    let rows = [
+        0x00, 0x00, 0xf0, // row 0: sets n_a1 = 0xf0 for row 1 lookahead
+        0x00, 0x00, 0x80, // row 1: triggers n_a1 & 0xf0 lookahead break
+        0x00, 0x00, 0x80, // row 2: enters typical prediction (duplicate of row 1)
+        0x00, 0x40, 0x00, // row 3: exits typical prediction
+    ];
+    let encoded = encode_pdf_generic(Bilevel {
+        width: 24,
+        height: 4,
+        rows: &rows,
+    })
+    .unwrap();
+
+    // Segment 0 is 11 + 19 = 30 bytes; segment 1 header is 11 bytes + 18-byte base + 8-byte AT.
+    const REGION_FLAGS_OFFSET: usize = 30 + 11 + 17;
+    const MQ_OFFSET: usize = 30 + 11 + 26;
+    assert_eq!(encoded[REGION_FLAGS_OFFSET], 0x08);
+    assert_eq!(
+        &encoded[MQ_OFFSET..],
+        &[0x9a, 0x46, 0xc9, 0x26, 0x8e, 0xbd, 0xff, 0xac]
+    );
+    assert_eq!(
+        decode_pdf_generic(&encoded, DecodeLimits::default()).unwrap(),
+        OwnedBilevel {
+            width: 24,
+            height: 4,
+            rows: rows.to_vec(),
+        }
+    );
 }
 
 #[test]
@@ -189,4 +269,37 @@ fn write_empty_segment(output: &mut Vec<u8>, number: u32, segment_type: u8, page
     output.push(0);
     output.push(page);
     output.extend_from_slice(&0u32.to_be_bytes());
+}
+
+fn wrap_mmr_pdf_generic(width: u32, height: u32, mmr: &[u8]) -> Vec<u8> {
+    let region_length = u32::try_from(18 + mmr.len()).unwrap();
+    let mut output = Vec::with_capacity(30 + 11 + region_length as usize);
+
+    // Segment 0: Page Information (type 48, 19 bytes).
+    output.extend_from_slice(&0u32.to_be_bytes());
+    output.push(48);
+    output.push(0);
+    output.push(1);
+    output.extend_from_slice(&19u32.to_be_bytes());
+    output.extend_from_slice(&width.to_be_bytes());
+    output.extend_from_slice(&height.to_be_bytes());
+    output.extend_from_slice(&0u32.to_be_bytes());
+    output.extend_from_slice(&0u32.to_be_bytes());
+    output.push(1);
+    output.extend_from_slice(&0u16.to_be_bytes());
+
+    // Segment 1: Immediate Generic Region (type 38, flags 0x01 = MMR, no AT bytes).
+    output.extend_from_slice(&1u32.to_be_bytes());
+    output.push(38);
+    output.push(0);
+    output.push(1);
+    output.extend_from_slice(&region_length.to_be_bytes());
+    output.extend_from_slice(&width.to_be_bytes());
+    output.extend_from_slice(&height.to_be_bytes());
+    output.extend_from_slice(&0u32.to_be_bytes());
+    output.extend_from_slice(&0u32.to_be_bytes());
+    output.push(0);
+    output.push(0x01);
+    output.extend_from_slice(mmr);
+    output
 }

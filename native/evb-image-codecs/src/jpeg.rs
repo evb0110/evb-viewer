@@ -46,8 +46,11 @@ pub fn estimate_jpeg_encode_working_set_bytes(width: u32, height: u32, channels:
     }
 }
 
-/// Largest ICC profile `assemble_icc_profile` keeps; larger profiles are
-/// rejected after their chunks are collected.
+/// Upper bound on an assembled JPEG ICC profile (at most 255 APP2 chunks,
+/// 65,519 payload bytes each = 16,707,345 < 16 MiB). Preflight sums raw
+/// chunks before sequence/count validation, so malformed streams can exceed
+/// it and will fail assembly without allocating the assembled copy.
+#[cfg(not(target_family = "wasm"))]
 const MAX_JPEG_ICC_PROFILE_BYTES: usize = 16 * 1024 * 1024;
 
 /// Frame facts and the total APP2 ICC chunk payload length, read without
@@ -643,9 +646,6 @@ fn assemble_icc_profile(mut chunks: Vec<(u8, u8, Vec<u8>)>) -> Result<Option<Vec
         .iter()
         .try_fold(0usize, |total, chunk| total.checked_add(chunk.2.len()))
         .ok_or("JPEG ICC profile is too large")?;
-    if total_len > MAX_JPEG_ICC_PROFILE_BYTES {
-        return Err("JPEG ICC profile exceeds the 16 MiB safety limit".into());
-    }
     let mut profile = Vec::with_capacity(total_len);
     for (_, _, chunk) in chunks {
         profile.extend_from_slice(&chunk);
@@ -723,7 +723,6 @@ fn read_marker_after_scan(bytes: &[u8], offset: &mut usize) -> Result<u8> {
         *offset += 1;
         match marker {
             0x00 | 0xD0..=0xD7 => continue,
-            0xFF => continue,
             _ => return Ok(marker),
         }
     }
@@ -845,6 +844,231 @@ mod tests {
         let error = parse_jpeg_metadata(&jpeg).unwrap_err();
 
         assert!(error.to_string().contains("unknown frame component"));
+    }
+
+    #[test]
+    fn parses_progressive_rgb_with_stuffed_bytes_restart_empty_com_and_jfif_thumbnail() {
+        let jpeg = progressive_rgb_jpeg();
+        let metadata = parse_jpeg_metadata(&jpeg).unwrap();
+        assert_eq!(metadata.width, 2);
+        assert_eq!(metadata.height, 1);
+        assert_eq!(metadata.components, 3);
+        assert_eq!(metadata.dpi, Some((300, 150)));
+        assert_eq!(metadata.icc_profile, None);
+    }
+
+    #[test]
+    fn rejects_malformed_soi_markers_and_sof_sos_tables() {
+        for short in [&[][..], &[0xFF][..]] {
+            let err = parse_jpeg_metadata(short).unwrap_err();
+            assert!(err.to_string().contains("Invalid JPEG payload"), "{err}");
+        }
+
+        let valid = jpeg_with_sof_precision(8);
+        let mut bad_soi_0 = valid.clone();
+        bad_soi_0[0] = 0x00;
+        assert!(parse_jpeg_metadata(&bad_soi_0)
+            .unwrap_err()
+            .to_string()
+            .contains("Invalid JPEG payload"));
+
+        let mut bad_soi_1 = valid.clone();
+        bad_soi_1[1] = 0x00;
+        assert!(parse_jpeg_metadata(&bad_soi_1)
+            .unwrap_err()
+            .to_string()
+            .contains("Invalid JPEG payload"));
+
+        // Invalid 0x00 marker after SOI must be rejected rather than parsed as a segment.
+        let mut bad_marker = valid.clone();
+        bad_marker.splice(2..2, [0xFF, 0x00, 0x00, 0x02]);
+        assert!(parse_jpeg_metadata(&bad_marker)
+            .unwrap_err()
+            .to_string()
+            .contains("Invalid JPEG marker"));
+
+        // APP2 declaring a length past EOF must return a segment-length error without panicking.
+        let mut oversized_app2 = vec![0xFF, 0xD8, 0xFF, 0xE2, 0x00, 0x40];
+        oversized_app2.extend_from_slice(b"ICC_PROFILE\0\x01\x01AB");
+        assert!(parse_jpeg_metadata(&oversized_app2)
+            .unwrap_err()
+            .to_string()
+            .contains("Invalid JPEG segment length"));
+
+        // SOF with one extra byte (length 12 instead of 11 for 1 component).
+        let mut extra_sof = valid.clone();
+        extra_sof[5] = 0x0C;
+        extra_sof.insert(15, 0x00);
+        assert!(parse_jpeg_metadata(&extra_sof)
+            .unwrap_err()
+            .to_string()
+            .contains("Invalid JPEG SOF component table"));
+
+        // Zero-component SOS of length 6.
+        let zero_comp_sos = vec![
+            0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x01, 0x00, 0x02, 0x01, 0x01, 0x11,
+            0x00, 0xFF, 0xDA, 0x00, 0x06, 0x00, 0x00, 0x3F, 0x00, 0x11, 0xFF, 0xD9,
+        ];
+        assert!(parse_jpeg_metadata(&zero_comp_sos)
+            .unwrap_err()
+            .to_string()
+            .contains("Invalid JPEG SOS component table"));
+
+        // One-component SOS of length 9 (one extra byte).
+        let mut extra_sos = valid;
+        let sos_pos = extra_sos
+            .windows(2)
+            .position(|window| window == [0xFF, 0xDA])
+            .unwrap();
+        extra_sos[sos_pos + 3] = 0x09;
+        extra_sos.insert(sos_pos + 10, 0x00);
+        assert!(parse_jpeg_metadata(&extra_sos)
+            .unwrap_err()
+            .to_string()
+            .contains("Invalid JPEG SOS component table"));
+    }
+
+    #[test]
+    fn assembles_out_of_order_and_large_multipart_icc_and_rejects_invalid_sequences() {
+        fn app2_icc(sequence: u8, total: u8, payload: &[u8]) -> Vec<u8> {
+            let segment_len = u16::try_from(16 + payload.len()).unwrap();
+            let mut seg = Vec::with_capacity(2 + usize::from(segment_len));
+            seg.extend_from_slice(&[0xFF, 0xE2]);
+            seg.extend_from_slice(&segment_len.to_be_bytes());
+            seg.extend_from_slice(b"ICC_PROFILE\0");
+            seg.push(sequence);
+            seg.push(total);
+            seg.extend_from_slice(payload);
+            seg
+        }
+
+        let with_segments = |segments: &[Vec<u8>]| {
+            let mut jpeg = jpeg_with_sof_precision(8);
+            let mut inserted = Vec::new();
+            for segment in segments {
+                inserted.extend_from_slice(segment);
+            }
+            jpeg.splice(2..2, inserted);
+            jpeg
+        };
+
+        // Out-of-order 2/2 then 1/2 assembles to "ABCD".
+        let reordered = with_segments(&[app2_icc(2, 2, b"CD"), app2_icc(1, 2, b"AB")]);
+        assert_eq!(
+            parse_jpeg_metadata(&reordered).unwrap().icc_profile,
+            Some(b"ABCD".to_vec())
+        );
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let preflight = preflight_jpeg_metadata(&reordered).unwrap();
+            assert_eq!(preflight.icc_chunk_bytes, 4);
+            assert_eq!(preflight.icc_profile_working_bytes(), 8);
+
+            // Exact 16 MiB boundary and one byte over.
+            assert_eq!(
+                JpegPreflight {
+                    width: 2,
+                    height: 1,
+                    components: 1,
+                    icc_chunk_bytes: 16_777_216,
+                }
+                .icc_profile_working_bytes(),
+                33_554_432
+            );
+            assert_eq!(
+                JpegPreflight {
+                    width: 2,
+                    height: 1,
+                    components: 1,
+                    icc_chunk_bytes: 16_777_217,
+                }
+                .icc_profile_working_bytes(),
+                16_777_217
+            );
+        }
+
+        // 17 maximum-length chunks (17 * 65,519 = 1,113,823 bytes > 1 MiB + 16).
+        let chunk_payload = vec![0x5Au8; 65_519];
+        let seventeen_chunks: Vec<Vec<u8>> = (1u8..=17)
+            .map(|seq| app2_icc(seq, 17, &chunk_payload))
+            .collect();
+        let large_icc = with_segments(&seventeen_chunks);
+        let parsed_large = parse_jpeg_metadata(&large_icc).unwrap();
+        let assembled = parsed_large.icc_profile.unwrap();
+        assert_eq!(assembled.len(), 17 * 65_519);
+        assert_eq!(assembled[0], 0x5A);
+        assert_eq!(assembled[assembled.len() - 1], 0x5A);
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let preflight = preflight_jpeg_metadata(&large_icc).unwrap();
+            assert_eq!(preflight.icc_chunk_bytes, 1_113_823);
+            assert_eq!(preflight.icc_profile_working_bytes(), 2_227_646);
+        }
+
+        // Incomplete profiles: 1/2 alone, and 1/2 + 2/3.
+        for incomplete in [
+            with_segments(&[app2_icc(1, 2, b"AB")]),
+            with_segments(&[app2_icc(1, 2, b"AB"), app2_icc(2, 3, b"CD")]),
+        ] {
+            let err = parse_jpeg_metadata(&incomplete).unwrap_err();
+            assert!(
+                err.to_string().contains("Incomplete JPEG ICC profile"),
+                "{err}"
+            );
+        }
+
+        // Duplicate sequence 1/2 + 1/2.
+        let duplicate = with_segments(&[app2_icc(1, 2, b"AB"), app2_icc(1, 2, b"CD")]);
+        let err = parse_jpeg_metadata(&duplicate).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("Invalid JPEG ICC profile sequence"),
+            "{err}"
+        );
+
+        // Ignored non-APP2 / short APP2 / out-of-range sequence-total pairs yield None.
+        let mut com_with_icc = vec![0xFF, 0xFE, 0x00, 0x12];
+        com_with_icc.extend_from_slice(b"ICC_PROFILE\0\x01\x01AB");
+        let mut short_app2 = vec![0xFF, 0xE2, 0x00, 0x0E];
+        short_app2.extend_from_slice(b"ICC_PROFILE\0");
+        for ignored in [
+            with_segments(&[com_with_icc]),
+            with_segments(&[short_app2]),
+            with_segments(&[app2_icc(0, 1, b"AB")]),
+            with_segments(&[app2_icc(2, 1, b"AB")]),
+        ] {
+            assert_eq!(parse_jpeg_metadata(&ignored).unwrap().icc_profile, None);
+        }
+    }
+
+    fn progressive_rgb_jpeg() -> Vec<u8> {
+        let mut jpeg = vec![0xFF, 0xD8];
+        // Empty COM segment (length 2).
+        jpeg.extend_from_slice(&[0xFF, 0xFE, 0x00, 0x02]);
+        // JFIF APP0 length 19: 300x150 DPI plus 1x1 RGB thumbnail (01 02 03).
+        jpeg.extend_from_slice(&[
+            0xFF, 0xE0, 0x00, 0x13, b'J', b'F', b'I', b'F', 0x00, 0x01, 0x01, 0x01, 0x01, 0x2C,
+            0x00, 0x96, 0x01, 0x01, 0x01, 0x02, 0x03,
+        ]);
+        // SOF2 2x1 8-bit 3-component frame with IDs 1, 2, 3 (length 17 = 8 + 3*3).
+        jpeg.extend_from_slice(&[
+            0xFF, 0xC2, 0x00, 0x11, 0x08, 0x00, 0x01, 0x00, 0x02, 0x03, 0x01, 0x11, 0x00, 0x02,
+            0x11, 0x01, 0x03, 0x11, 0x01,
+        ]);
+        // Scan 1 (component 1) with stuffed FF 00 and restart marker FF D0.
+        jpeg.extend_from_slice(&[
+            0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x11, 0xFF, 0x00, 0x22,
+            0xFF, 0xD0, 0x33,
+        ]);
+        // Scan 2 (component 2).
+        jpeg.extend_from_slice(&[
+            0xFF, 0xDA, 0x00, 0x08, 0x01, 0x02, 0x00, 0x00, 0x00, 0x00, 0x44,
+        ]);
+        // Scan 3 (component 3) and EOI.
+        jpeg.extend_from_slice(&[
+            0xFF, 0xDA, 0x00, 0x08, 0x01, 0x03, 0x00, 0x00, 0x00, 0x00, 0x55, 0xFF, 0xD9,
+        ]);
+        jpeg
     }
 
     fn jpeg_with_sof_precision(precision: u8) -> Vec<u8> {

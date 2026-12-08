@@ -592,4 +592,131 @@ mod tests {
 
         assert_eq!(error.code, NativeErrorCode::InvalidRequest);
     }
+
+    #[test]
+    fn json_depth_limit_accepts_184_and_rejects_185_nested_objects_arrays_and_enums() {
+        #[derive(Debug, Deserialize, PartialEq)]
+        enum Link {
+            End,
+            Next(Box<Link>),
+        }
+
+        let nested_objects = |depth: usize| {
+            format!(
+                "{}{{}}{}",
+                r#"{"a":"#.repeat(depth - 1),
+                "}".repeat(depth - 1)
+            )
+        };
+        let nested_arrays = |depth: usize| format!("{}{}", "[".repeat(depth), "]".repeat(depth));
+        let nested_links = |levels: usize| {
+            format!(
+                r#"{}"End"{}"#,
+                r#"{"Next":"#.repeat(levels - 1),
+                "}".repeat(levels - 1)
+            )
+        };
+
+        assert!(deserialize_json_slice::<serde_json::Value>(
+            nested_objects(184).as_bytes(),
+            "nested objects",
+        )
+        .is_ok());
+        assert_eq!(
+            deserialize_json_slice::<serde_json::Value>(
+                nested_objects(185).as_bytes(),
+                "nested objects",
+            )
+            .unwrap_err()
+            .code,
+            NativeErrorCode::TooLarge
+        );
+
+        assert!(deserialize_json_slice::<serde_json::Value>(
+            nested_arrays(184).as_bytes(),
+            "nested arrays",
+        )
+        .is_ok());
+        assert_eq!(
+            deserialize_json_slice::<serde_json::Value>(
+                nested_arrays(185).as_bytes(),
+                "nested arrays",
+            )
+            .unwrap_err()
+            .code,
+            NativeErrorCode::TooLarge
+        );
+
+        assert_eq!(
+            deserialize_json_slice::<Link>(br#"{"Next":"End"}"#, "shallow link").unwrap(),
+            Link::Next(Box::new(Link::End))
+        );
+        assert!(
+            deserialize_json_slice::<Link>(nested_links(184).as_bytes(), "nested links").is_ok()
+        );
+        assert_eq!(
+            deserialize_json_slice::<Link>(nested_links(185).as_bytes(), "nested links")
+                .unwrap_err()
+                .code,
+            NativeErrorCode::TooLarge
+        );
+    }
+
+    #[test]
+    fn bounded_json_accepts_exact_one_byte_limit_and_reader_rejects_growth_past_budget() {
+        let exact_path = temp_path("exact-one-byte");
+        fs::write(&exact_path, b"0").unwrap();
+        assert_eq!(
+            deserialize_json_file_bounded::<u8>(&exact_path, 1, "one-byte JSON").unwrap(),
+            0
+        );
+        fs::remove_file(&exact_path).unwrap();
+
+        let growth_path = temp_path("growth-two-bytes");
+        fs::write(&growth_path, b"0 ").unwrap();
+        let file = File::open(&growth_path).unwrap();
+        let mut reader = AdmissionReader {
+            inner: BufReader::new(file).take(2),
+            remaining: 1,
+            ceiling_hit: false,
+        };
+        let mut byte = [0u8; 1];
+        assert_eq!(reader.read(&mut byte).unwrap(), 1);
+        assert_eq!(&byte, b"0");
+        assert!(!reader.ceiling_hit);
+
+        let error = reader.read(&mut byte).unwrap_err();
+        assert!(reader.ceiling_hit);
+        assert!(error.to_string().contains(TOO_LARGE_IO_SENTINEL));
+        drop(reader);
+        fs::remove_file(&growth_path).unwrap();
+    }
+
+    #[test]
+    fn deserialization_error_latch_is_cleared_before_subsequent_parse() {
+        record_deserialization_error(NativeErrorCode::TooLarge);
+        let slice_error =
+            deserialize_json_slice::<serde_json::Value>(b"{", "malformed JSON").unwrap_err();
+        assert_eq!(slice_error.code, NativeErrorCode::InvalidRequest);
+
+        let path = temp_path("latch-reset");
+        fs::write(&path, b"{").unwrap();
+        record_deserialization_error(NativeErrorCode::TooLarge);
+        let file_error =
+            deserialize_json_file_bounded::<serde_json::Value>(&path, 16, "malformed JSON")
+                .unwrap_err();
+        assert_eq!(file_error.code, NativeErrorCode::InvalidRequest);
+        fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn object_form_unit_variant_parses_into_bookmark_destination_kind() {
+        let kind = deserialize_json_slice::<crate::pdf_catalog::BookmarkDestinationKind>(
+            br#"{"Fit":null}"#,
+            "destination kind",
+        )
+        .unwrap();
+
+        assert_eq!(kind, crate::pdf_catalog::BookmarkDestinationKind::Fit);
+    }
 }
