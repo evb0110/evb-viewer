@@ -1,13 +1,20 @@
 import {mkdtemp, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import fc from 'fast-check';
 import {createNodeStorePort} from '@document-store/nodeStorePort';
 import {createDocument} from '@document-store/documentDirectory';
 import type {IDocumentStore} from '@document-store/documentDirectory';
 import {readWorkspaceCheckpoints, removeWorkspaceCheckpoint, writeWorkspaceCheckpoint} from '@document-store/workspaceCheckpoint';
 import {createBrowserDocumentRef} from '@app/platform/browser/browserDocumentRefs';
+import {browserPublication} from '@app/platform/browser/browserPublication';
 import type {IWorkspaceCheckpointAnnotationRecovery} from '@contracts/workspaceCheckpoint';
 import {createFileSystemFileHandle} from '@tests/unit/app/platform/browserPlatformTestDoubles';
+import {
+    createBrowserRecoveryCluster,
+    seedClosedWindowDraft,
+    shownCheckpointLayout,
+} from '@tests/unit/app/platform/browserRecoveryInterleavingHarness';
 
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 
@@ -332,20 +339,6 @@ describe('browser recovery diagnostics', () => {
         }
     });
 
-    // A saved layout of one pane whose one tab shows `ref`.
-    function shownLayout(ref: string, capturedAt: number) {
-        const tab = {tabId: 'tab-1', paneId: 'pane-1', fileName: 'copy.pdf', sourceRef: ref, workingCopyRef: ref, isDirty: true};
-        return {
-            version: 1,
-            capturedAt,
-            activePaneId: 'pane-1',
-            activeTabId: 'tab-1',
-            layout: {type: 'leaf', paneId: 'pane-1'},
-            panes: [{paneId: 'pane-1', tabIds: ['tab-1'], activeTabId: 'tab-1'}],
-            tabs: [{...tab, isDjvu: false, currentPage: null, zoom: null, zoomMode: null}],
-        };
-    }
-
     async function closedWindowDraft(store: IDocumentStore, layout: unknown = null) {
         const ref = createBrowserDocumentRef('copy.pdf', 'copy-directory');
         const drafts: IWorkspaceCheckpointAnnotationRecovery = {
@@ -365,123 +358,6 @@ describe('browser recovery diagnostics', () => {
         });
         return ref;
     }
-
-    it("keeps a closed window's checkpoint while another window holds a directory it names", async () => {
-        const {store, api} = await recovery();
-        const ref = await closedWindowDraft(store);
-        const {browserDocumentLockName} = await import('@app/platform/browser/browserDocumentRepository');
-        const locks = await import('@app/platform/browser/runBrowserLock');
-        // A window starting alongside this one holds the copy's directory while this one collects.
-        const otherWindow = vi
-            .spyOn(locks, 'holdBrowserLock')
-            .mockImplementation(async (name) => (name === browserDocumentLockName('copy-directory') ? null : () => undefined));
-        expect(await api.claimBrowserWorkspaceCheckpoint('starting-window')).toBeNull();
-        expect([...(await readWorkspaceCheckpoints(store.port)).keys()]).toContain('closed-window');
-
-        // The other window lets go; the next window to start finds the directory free and the checkpoint that names it.
-        otherWindow.mockRestore();
-        vi.resetModules();
-        const later = await recovery();
-        const claimed = await later.api.claimBrowserWorkspaceCheckpoint('later-window');
-        expect(claimed?.tabs[0]?.annotationRecovery?.workingCopyRef).toBe(ref);
-    });
-
-    it("recovers a closed window's notes when its document lease outlives its window lock", async () => {
-        const {store, api} = await recovery();
-        const ref = await closedWindowDraft(store);
-        const {browserDocumentLockName} = await import('@app/platform/browser/browserDocumentRepository');
-        const locks = await import('@app/platform/browser/runBrowserLock');
-        // The closing window still holds the copy's directory while this one collects; it is gone once this one
-        // holds the closed window's lock.
-        let closing = true;
-        vi.spyOn(locks, 'holdBrowserLock').mockImplementation(async (name) => {
-            closing &&= name !== api.browserWindowLockName('closed-window');
-            return closing && name === browserDocumentLockName('copy-directory') ? null : () => undefined;
-        });
-        const claimed = await api.claimBrowserWorkspaceCheckpoint('starting-window');
-        expect(claimed?.tabs).toHaveLength(1);
-        expect(claimed?.tabs[0]).toMatchObject({
-            workingCopyRef: ref,
-            annotationRecovery: {workingCopyRef: ref, payload: {entities: [{contents: 'Copy note'}]}},
-        });
-    });
-
-    it("skips a closed window's shown tab while a live window still holds its document lease", async () => {
-        const {store, api} = await recovery();
-        const ref = createBrowserDocumentRef('copy.pdf', 'copy-directory');
-        await closedWindowDraft(store, shownLayout(ref, 1_000));
-        const {browserDocumentLockName} = await import('@app/platform/browser/browserDocumentRepository');
-        const locks = await import('@app/platform/browser/runBrowserLock');
-        // Another window opened the copy and keeps it open; the closed window's lock is free.
-        const hold = vi
-            .spyOn(locks, 'holdBrowserLock')
-            .mockImplementation(async (name) => (name === browserDocumentLockName('copy-directory') ? null : () => undefined));
-        expect(await api.claimBrowserWorkspaceCheckpoint('starting-window')).toBeNull();
-        // Not opened here: no wait for the lease, so no stall and no "Unsaved changes not found" tab.
-        expect(hold).not.toHaveBeenCalledWith(browserDocumentLockName('copy-directory'), expect.any(Number));
-        expect([...(await readWorkspaceCheckpoints(store.port)).keys()]).toContain('closed-window');
-    });
-
-    it('restores the free unsaved document of a reloaded window while another window holds its other document', async () => {
-        const {store, api} = await recovery();
-        const ref = await closedWindowDraft(store);
-        const heldRef = createBrowserDocumentRef('held.pdf', 'held-directory');
-        await (await createDocument(store, {id: 'held-directory', ext: 'pdf', source: new Blob(['%PDF-1.7'])})).close();
-        const copyLayout = shownLayout(ref, 1_000);
-        const heldTab = {...copyLayout.tabs[0]!, tabId: 'tab-2', fileName: 'held.pdf', sourceRef: heldRef, workingCopyRef: heldRef};
-        await writeWorkspaceCheckpoint(store.port, 'closed-window', {
-            tabs: {
-                'copy-directory': {directory: 'copy-directory', view: null},
-                'held-directory': {directory: 'held-directory', view: null},
-            },
-            layout: {
-                ...copyLayout,
-                panes: [{paneId: 'pane-1', tabIds: ['tab-1', 'tab-2'], activeTabId: 'tab-1'}],
-                tabs: [...copyLayout.tabs, {...heldTab, isDirty: false}],
-            },
-        });
-        const {browserDocumentLockName} = await import('@app/platform/browser/browserDocumentRepository');
-        const locks = await import('@app/platform/browser/runBrowserLock');
-        // Another window opened the second document and keeps it open while this window reloads.
-        vi.spyOn(locks, 'holdBrowserLock').mockImplementation(async (name) =>
-            name === browserDocumentLockName('held-directory') ? null : () => undefined,
-        );
-        const claimed = await api.claimBrowserWorkspaceCheckpoint('closed-window');
-        expect(claimed?.tabs.map((tab) => tab.workingCopyRef)).toEqual([ref, heldRef]);
-        expect(claimed?.tabs[0]).toMatchObject({
-            annotationRecovery: {workingCopyRef: ref, payload: {entities: [{contents: 'Copy note'}]}},
-        });
-    });
-
-    it('passes over a newer checkpoint whose held directory was discarded and claims the older unsaved one', async () => {
-        const {store, api} = await recovery();
-        const ref = await closedWindowDraft(store);
-        const goneRef = createBrowserDocumentRef('copy.pdf', 'gone-directory');
-        await (await createDocument(store, {id: 'gone-directory', ext: 'pdf', source: new Blob(['%PDF-1.7'])})).close();
-        await writeWorkspaceCheckpoint(store.port, 'newer-window', {
-            tabs: {'gone-directory': {directory: 'gone-directory', view: null}},
-            layout: shownLayout(goneRef, 2_000),
-        });
-        const {browserDocumentLockName} = await import('@app/platform/browser/browserDocumentRepository');
-        const locks = await import('@app/platform/browser/runBrowserLock');
-        // The newer window still holds its directory while this one collects, then discards it and closes.
-        let open = true;
-        vi.spyOn(locks, 'holdBrowserLock').mockImplementation(async (name) => {
-            if (open && name === api.browserWindowLockName('newer-window')) {
-                open = false;
-                await store.port.remove('documents/gone-directory');
-            }
-            return open && name === browserDocumentLockName('gone-directory') ? null : () => undefined;
-        });
-        const claimed = await api.claimBrowserWorkspaceCheckpoint('starting-window');
-        expect(claimed?.tabs).toHaveLength(1);
-        expect(claimed?.tabs[0]).toMatchObject({
-            workingCopyRef: ref,
-            annotationRecovery: {workingCopyRef: ref, payload: {entities: [{contents: 'Copy note'}]}},
-        });
-        expect(claimed?.tabs.some((tab) => tab.workingCopyLost)).toBe(false);
-        expect([...(await readWorkspaceCheckpoints(store.port)).keys()]).not.toContain('newer-window');
-    });
 
     it('reopens unsaved work no window shows under the reference its drafts were captured with', async () => {
         const {store, api} = await recovery();
@@ -1922,6 +1798,283 @@ describe('browser recovery diagnostics', () => {
             expect(originalCreateWritable).not.toHaveBeenCalled();
         } finally {
             vi.unstubAllGlobals();
+        }
+    });
+});
+
+describe('browser recovery claim interleavings', () => {
+    beforeEach(() => {
+        vi.resetModules();
+        vi.unstubAllGlobals();
+        vi.doMock('@app/platform/browser/browserFileHandleStore', () => ({
+            fileHandleStore: {
+                keys: async () => [],
+                get: async () => undefined,
+                put: async () => undefined,
+                delete: async () => undefined,
+            },
+        }));
+        vi.doMock('@app/platform/browser/browserRecentFilesStore', async (importOriginal) => ({
+            ...(await importOriginal<typeof import('@app/platform/browser/browserRecentFilesStore')>()),
+            tryReadRecentFilesFromStorage: () => [],
+        }));
+    });
+
+    afterEach(() => {
+        vi.restoreAllMocks();
+        vi.unstubAllGlobals();
+        vi.doUnmock('@app/platform/browser/browserFileHandleStore');
+        vi.doUnmock('@app/platform/browser/browserRecentFilesStore');
+        vi.resetModules();
+    });
+
+    it('preserves exactly-once claim, persisted checkpoint, and intact drafts across competing window interleavings', async () => {
+        const scenarioArb = fc.record({
+            windowCount: fc.constantFrom(2, 3),
+            externalHolder: fc.constantFrom<'none' | 'closing' | 'live'>('none', 'none', 'closing', 'live'),
+            hasShownLayout: fc.boolean(),
+        });
+        const regressionSamples = fc.sample(fc.tuple(fc.scheduler(), scenarioArb), {seed: 21_061, numRuns: 58});
+        const closingLeaseOutlivesWindowLockExample = regressionSamples[16]!;
+        const competingRestartsRaceExample = regressionSamples[57]!;
+        const liveHolderKeepsCheckpointExample: [
+            fc.Scheduler,
+            {windowCount: 2 | 3; externalHolder: 'none' | 'closing' | 'live'; hasShownLayout: boolean},
+        ] = [fc.sample(fc.scheduler(), {seed: 21_062, numRuns: 1})[0]!, {windowCount: 2, externalHolder: 'live', hasShownLayout: true}];
+
+        await fc.assert(
+            fc.asyncProperty(fc.scheduler(), scenarioArb, async (scheduler, scenario) => {
+                const cluster = createBrowserRecoveryCluster();
+                let releaseExternal: (() => void) | null = null;
+                try {
+                    const copyRef = createBrowserDocumentRef('copy.pdf', 'copy-directory');
+                    const layout = scenario.hasShownLayout ? shownCheckpointLayout(copyRef, 1_000) : null;
+                    const {ref} = await seedClosedWindowDraft(cluster.basePort, {layout});
+
+                    if (scenario.externalHolder !== 'none') {
+                        releaseExternal = await cluster.lockManager.acquireExternal('evb-document:copy-directory');
+                        expect(releaseExternal).not.toBeNull();
+                    }
+
+                    const windowCount = scenario.externalHolder === 'closing' ? 1 : scenario.windowCount;
+                    const windows = [];
+                    for (let i = 0; i < windowCount; i += 1) {
+                        windows.push(await cluster.spawnWindow(String(101 + i)));
+                    }
+
+                    let externalReleased = scenario.externalHolder === 'none';
+                    let windowLockRequestedAfterDocRelease = false;
+                    let closingReleaseScheduled = false;
+
+                    cluster.setScheduler(scheduler);
+                    cluster.lockManager.setHooks({
+                        onRequest: async (name) => {
+                            await scheduler.schedule(Promise.resolve(), `lock:request:${name}`);
+                            if (name === 'evb-window:closed-window' && externalReleased) {
+                                windowLockRequestedAfterDocRelease = true;
+                            }
+                        },
+                        onAfterDecision: async (name, granted) => {
+                            if (
+                                scenario.externalHolder === 'closing' &&
+                                !closingReleaseScheduled &&
+                                name === 'evb-document:copy-directory' &&
+                                !granted
+                            ) {
+                                closingReleaseScheduled = true;
+                                void scheduler.schedule(Promise.resolve(), 'closing:release-doc-lease').then(() => {
+                                    releaseExternal?.();
+                                    releaseExternal = null;
+                                    externalReleased = true;
+                                });
+                            }
+                            await scheduler.schedule(Promise.resolve(), `lock:decision:${name}:${granted}`);
+                        },
+                        onQuery: async () => {
+                            await scheduler.schedule(Promise.resolve(), 'lock:query');
+                        },
+                    });
+
+                    const claimPromises = windows.map((win) => win.claimWorkspaceCheckpoint());
+                    const results = await scheduler.waitFor(Promise.all(claimPromises));
+                    cluster.setScheduler(null);
+
+                    const claimers = results.filter((result) => result !== null);
+                    // Safety: at most one window may claim the closed window's checkpoint.
+                    expect(claimers.length).toBeLessThanOrEqual(1);
+
+                    if (scenario.externalHolder === 'live') {
+                        expect(claimers).toHaveLength(0);
+                    } else if (scenario.externalHolder === 'none' || windowLockRequestedAfterDocRelease) {
+                        // Liveness: when no live holder blocks the document, exactly one window must claim it.
+                        expect(claimers).toHaveLength(1);
+                    }
+
+                    if (claimers.length === 1) {
+                        const tab = claimers[0]!.tabs.find((entry) => entry.workingCopyRef === ref);
+                        expect(tab).toBeDefined();
+                        expect(tab?.workingCopyLost).not.toBe(true);
+                        expect(tab?.annotationRecovery).toMatchObject({
+                            workingCopyRef: ref,
+                            payload: {entities: [{contents: 'Copy note'}]},
+                        });
+                    } else {
+                        // Persistence: an unclaimed checkpoint must remain on the port for a later window.
+                        const remaining = await readWorkspaceCheckpoints(cluster.basePort);
+                        expect(remaining.has('closed-window')).toBe(true);
+                    }
+                } finally {
+                    releaseExternal?.();
+                    await cluster.dispose();
+                }
+            }),
+            {
+                seed: 21_061,
+                numRuns: 14,
+                examples: [
+                    // Regression #1977 (8a3381828a): closing window's document lease outlives its window lock.
+                    closingLeaseOutlivesWindowLockExample,
+                    // Regression #1977 (87e855b572): competing restarts contend on transient doc and window locks.
+                    competingRestartsRaceExample,
+                    // Regression #1639: live window holds the document lease while another window claims.
+                    liveHolderKeepsCheckpointExample,
+                ],
+            },
+        );
+    });
+
+    it('replays named multi-window recovery regressions under real exclusive lock semantics', async () => {
+        // 1. #1977: closing window's document lease outlives its window lock, released when candidate window lock is taken.
+        {
+            const cluster = createBrowserRecoveryCluster();
+            let releaseClosingDoc = await cluster.lockManager.acquireExternal('evb-document:copy-directory');
+            try {
+                const {ref} = await seedClosedWindowDraft(cluster.basePort);
+                const starter = await cluster.spawnWindow('201');
+                cluster.lockManager.setHooks({
+                    onRequest: (name) => {
+                        if (name === 'evb-window:closed-window' && releaseClosingDoc) {
+                            releaseClosingDoc();
+                            releaseClosingDoc = null;
+                        }
+                    },
+                });
+                const claimed = await starter.claimWorkspaceCheckpoint();
+                expect(claimed?.tabs).toHaveLength(1);
+                expect(claimed?.tabs[0]).toMatchObject({
+                    workingCopyRef: ref,
+                    annotationRecovery: {workingCopyRef: ref, payload: {entities: [{contents: 'Copy note'}]}},
+                });
+            } finally {
+                releaseClosingDoc?.();
+                await cluster.dispose();
+            }
+        }
+
+        // 2. #1639: live window holds document lease -> checkpoint stays persisted; later window claims once released.
+        {
+            const cluster = createBrowserRecoveryCluster();
+            let releaseLiveDoc = await cluster.lockManager.acquireExternal('evb-document:copy-directory');
+            try {
+                const copyRef = createBrowserDocumentRef('copy.pdf', 'copy-directory');
+                const {ref} = await seedClosedWindowDraft(cluster.basePort, {layout: shownCheckpointLayout(copyRef, 1_000)});
+                const first = await cluster.spawnWindow('202');
+                const docLeaseRequests: LockOptions[] = [];
+                cluster.lockManager.setHooks({
+                    onRequest: (name, options) => {
+                        if (name === 'evb-document:copy-directory') {
+                            docLeaseRequests.push({...options});
+                        }
+                    },
+                });
+                expect(await first.claimWorkspaceCheckpoint()).toBeNull();
+                cluster.lockManager.setHooks({});
+                // Startup recovery must probe the held document lease nonblockingly (no timeout/wait queue).
+                expect(docLeaseRequests.length).toBeGreaterThan(0);
+                expect(docLeaseRequests.every((options) => options.ifAvailable === true && options.signal === undefined)).toBe(true);
+                expect(cluster.lockManager.heldNames().has('evb-document:copy-directory')).toBe(true);
+                expect((await readWorkspaceCheckpoints(cluster.basePort)).has('closed-window')).toBe(true);
+
+                releaseLiveDoc?.();
+                releaseLiveDoc = null;
+                const later = await cluster.spawnWindow('203');
+                const claimed = await later.claimWorkspaceCheckpoint();
+                expect(claimed?.tabs[0]?.annotationRecovery?.workingCopyRef).toBe(ref);
+            } finally {
+                releaseLiveDoc?.();
+                await cluster.dispose();
+            }
+        }
+
+        // 3. Reloaded window restores its free unsaved document while another live window holds its sibling document.
+        {
+            const cluster = createBrowserRecoveryCluster();
+            const releaseHeldDoc = await cluster.lockManager.acquireExternal('evb-document:held-directory');
+            try {
+                const store: IDocumentStore = {port: cluster.basePort, publication: browserPublication};
+                const {ref} = await seedClosedWindowDraft(cluster.basePort);
+                const heldRef = createBrowserDocumentRef('held.pdf', 'held-directory');
+                await (await createDocument(store, {id: 'held-directory', ext: 'pdf', source: new Blob(['%PDF-1.7'])})).close();
+                const copyLayout = shownCheckpointLayout(ref, 1_000);
+                const heldTab = {...copyLayout.tabs[0]!, tabId: 'tab-2', fileName: 'held.pdf', sourceRef: heldRef, workingCopyRef: heldRef};
+                await writeWorkspaceCheckpoint(cluster.basePort, 'closed-window', {
+                    tabs: {
+                        'copy-directory': {directory: 'copy-directory', view: null},
+                        'held-directory': {directory: 'held-directory', view: null},
+                    },
+                    layout: {
+                        ...copyLayout,
+                        panes: [{paneId: 'pane-1', tabIds: ['tab-1', 'tab-2'], activeTabId: 'tab-1'}],
+                        tabs: [...copyLayout.tabs, {...heldTab, isDirty: false}],
+                    },
+                });
+                const reloaded = await cluster.spawnWindow('204', {directOnly: true});
+                const claimed = await reloaded.claimDirect('closed-window');
+                expect(claimed?.tabs.map((tab) => tab.workingCopyRef)).toEqual([ref, heldRef]);
+                expect(claimed?.tabs[0]).toMatchObject({
+                    annotationRecovery: {workingCopyRef: ref, payload: {entities: [{contents: 'Copy note'}]}},
+                });
+            } finally {
+                releaseHeldDoc?.();
+                await cluster.dispose();
+            }
+        }
+
+        // 4. Passes over a newer checkpoint whose held directory was discarded and claims the older unsaved one.
+        {
+            const cluster = createBrowserRecoveryCluster();
+            let releaseGoneDoc = await cluster.lockManager.acquireExternal('evb-document:gone-directory');
+            try {
+                const store: IDocumentStore = {port: cluster.basePort, publication: browserPublication};
+                const {ref} = await seedClosedWindowDraft(cluster.basePort);
+                const goneRef = createBrowserDocumentRef('copy.pdf', 'gone-directory');
+                await (await createDocument(store, {id: 'gone-directory', ext: 'pdf', source: new Blob(['%PDF-1.7'])})).close();
+                await writeWorkspaceCheckpoint(cluster.basePort, 'newer-window', {
+                    tabs: {'gone-directory': {directory: 'gone-directory', view: null}},
+                    layout: shownCheckpointLayout(goneRef, 2_000),
+                });
+                const starter = await cluster.spawnWindow('205');
+                cluster.lockManager.setHooks({
+                    onRequest: async (name) => {
+                        if (name === 'evb-window:newer-window' && releaseGoneDoc) {
+                            await cluster.basePort.remove('documents/gone-directory');
+                            releaseGoneDoc();
+                            releaseGoneDoc = null;
+                        }
+                    },
+                });
+                const claimed = await starter.claimWorkspaceCheckpoint();
+                expect(claimed?.tabs).toHaveLength(1);
+                expect(claimed?.tabs[0]).toMatchObject({
+                    workingCopyRef: ref,
+                    annotationRecovery: {workingCopyRef: ref, payload: {entities: [{contents: 'Copy note'}]}},
+                });
+                expect(claimed?.tabs.some((tab) => tab.workingCopyLost)).toBe(false);
+                expect((await readWorkspaceCheckpoints(cluster.basePort)).has('newer-window')).toBe(false);
+            } finally {
+                releaseGoneDoc?.();
+                await cluster.dispose();
+            }
         }
     });
 });
