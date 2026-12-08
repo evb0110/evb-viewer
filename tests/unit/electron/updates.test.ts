@@ -879,6 +879,18 @@ describe('updates robustness', () => {
         );
     });
 
+    it('budgets a 20 s client timeout for rollout metadata requests', async () => {
+        vi.resetModules();
+        const timeoutSpy = vi.spyOn(AbortSignal, 'timeout');
+        const metadata = await import('@electron/updates/fetchLatestReleaseMetadataVersion');
+        mocks.fetch.mockResolvedValue(createMetadataResponse('1.1.0'));
+
+        await expect(metadata.fetchLatestReleaseMetadataVersion('https://updates.example.test/latest', mocks.logger)).resolves.toBe(
+            '1.1.0',
+        );
+        expect(timeoutSpy).toHaveBeenCalledWith(20_000);
+    });
+
     it('keeps a download that lost its connection retryable', async () => {
         mocks.fetch.mockResolvedValue(createMetadataResponse('1.1.0'));
         mocks.autoUpdater.checkForUpdates.mockImplementation(async () => {

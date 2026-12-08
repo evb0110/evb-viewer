@@ -5,7 +5,8 @@ import {isAbortError} from '@electron/utils/abort';
 import type {ILogger} from '@electron/utils/createLogger';
 import {getErrorMessage} from '@electron/utils/error';
 
-const METADATA_REQUEST_TIMEOUT_MS = 10_000;
+// Covers Vercel cold start (~4 s) + server catalog/mirror budget (~8.2 s) + network RTT.
+const METADATA_REQUEST_TIMEOUT_MS = 20_000;
 const MAX_RELEASE_METADATA_BYTES = 16 * 1024;
 const RELEASE_COHORT_COOKIE_NAME = 'evb_release_cohort';
 const RELEASE_COHORT_COOKIE_MAX_AGE_SECONDS = 90 * 24 * 60 * 60;
