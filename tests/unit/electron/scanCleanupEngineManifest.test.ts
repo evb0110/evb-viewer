@@ -1,13 +1,17 @@
+import {EventEmitter} from 'node:events';
 import {existsSync} from 'node:fs';
 import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {afterEach, describe, expect, it} from 'vitest';
+import {afterEach, beforeEach, describe, expect, it} from 'vitest';
+import {WORKER_BUNDLES_BY_ID} from '@electron-worker-bundles/electronWorkerBundles.js';
 import {
     getScanCleanupEngineStatsForTests,
     resetScanCleanupEngineStatsForTests,
+    setScanCleanupEngineLaneOpenerForTests,
     shutdownScanCleanupEngineClient,
 } from '@electron/features/scan-cleanup/engine/scanCleanupEngineClient';
+import {createScanCleanupEngineHostAdapter} from '@electron/features/scan-cleanup/engine/scanCleanupEngineHostAdapter';
 import {
     clearScanCleanupEngineIdentityCacheForTests,
     resolveScanCleanupSingleWasmPath,
@@ -23,6 +27,19 @@ import {
 } from '@electron/features/scan-cleanup/engine/scanCleanupEnginePublication';
 import {replayScanCleanupPublicationJournal} from '@electron/features/scan-cleanup/worker/runScanCleanupSidecar';
 import {JobBroker} from '@electron/resources/jobBroker';
+import {
+    createDesktopEngineHostController,
+    type IDesktopEngineHostController,
+    type IDesktopEngineUtilityProcess,
+} from '@electron/utils/desktopEngineHostClient';
+import {
+    decodeDesktopEngineHostEvent,
+    decodeDesktopEngineHostRequest,
+    serializeDesktopEngineError,
+    type IDesktopEngineGroupAdapter,
+    type IDesktopEngineGroupLaneInstance,
+    type TDesktopEngineHostEvent,
+} from '@electron/utils/desktopEngineHostProtocol';
 import {buildScanCleanupStampBuildIds} from '@evb/scan-cleanup/core/buildManifest';
 import {
     openScanCleanupConversionCheckpoint,
@@ -38,6 +55,166 @@ import type {IScanCleanupExecutedEngineModule} from '@evb/scan-cleanup/core/type
 
 const GIB = 1024 * 1024 * 1024;
 const tempDirs: string[] = [];
+let activeHostController: IDesktopEngineHostController | null = null;
+
+class InProcessScanCleanupUtilityChild extends EventEmitter implements IDesktopEngineUtilityProcess {
+    readonly pid = 44_000;
+    private readonly lanes = new Map<number, {controller: IDesktopEngineGroupLaneInstance; exited: boolean}>();
+    private exited = false;
+
+    constructor(
+        private readonly adapter: IDesktopEngineGroupAdapter,
+        private readonly bundleDir: string,
+    ) {
+        super();
+    }
+
+    private emitEvent(event: TDesktopEngineHostEvent): void {
+        if (this.exited) {
+            return;
+        }
+        const decoded = decodeDesktopEngineHostEvent(event);
+        if (!decoded) {
+            throw new Error(`Invalid host event emitted by scan-cleanup adapter: ${JSON.stringify(event)}`);
+        }
+        this.emit('message', decoded);
+    }
+
+    postMessage(rawRequest: unknown): void {
+        if (this.exited) {
+            return;
+        }
+        const request = decodeDesktopEngineHostRequest(rawRequest);
+        if (!request) {
+            throw new Error('Invalid host request sent to scan-cleanup adapter');
+        }
+        switch (request.type) {
+            case 'start': {
+                const laneId = request.lane;
+                const entry = {
+                    controller: null as unknown as IDesktopEngineGroupLaneInstance,
+                    exited: false,
+                };
+                try {
+                    const instance = this.adapter.startLane({
+                        family: 'scan-cleanup',
+                        lane: laneId,
+                        start: request.start,
+                        hostDir: this.bundleDir,
+                        resolveWorkerPath: (bundleId) => join(this.bundleDir, WORKER_BUNDLES_BY_ID[bundleId].fileName),
+                        callbacks: {
+                            emitReady: (details) => {
+                                if (!entry.exited) {
+                                    this.emitEvent({type: 'ready', lane: laneId, ...(details !== undefined ? {details} : {})});
+                                }
+                            },
+                            emitReply: (message, opts) => {
+                                if (!entry.exited) {
+                                    this.emitEvent({
+                                        type: 'reply',
+                                        lane: laneId,
+                                        ...(opts?.requestId !== undefined ? {requestId: opts.requestId} : {}),
+                                        ...(opts?.progress !== undefined ? {progress: opts.progress} : {}),
+                                        message,
+                                    });
+                                }
+                            },
+                            emitError: (error, opts) => {
+                                if (!entry.exited) {
+                                    this.emitEvent({
+                                        type: 'error',
+                                        lane: laneId,
+                                        ...(opts?.requestId !== undefined ? {requestId: opts.requestId} : {}),
+                                        error: serializeDesktopEngineError(error),
+                                    });
+                                }
+                            },
+                            emitExited: (code) => {
+                                if (entry.exited) {
+                                    return;
+                                }
+                                entry.exited = true;
+                                this.lanes.delete(laneId);
+                                this.emitEvent({type: 'exited', lane: laneId, code});
+                            },
+                        },
+                    });
+                    if (instance instanceof Promise) {
+                        throw new Error('Scan-cleanup adapter startLane should return synchronously');
+                    }
+                    entry.controller = instance;
+                    this.lanes.set(laneId, entry);
+                } catch (error) {
+                    this.emitEvent({type: 'error', lane: laneId, error: serializeDesktopEngineError(error)});
+                    this.emitEvent({type: 'exited', lane: laneId, code: 1});
+                }
+                return;
+            }
+            case 'run': {
+                const entry = this.lanes.get(request.lane);
+                if (entry && !entry.exited) {
+                    entry.controller.run(request.message, request.requestId !== undefined ? {requestId: request.requestId} : undefined);
+                }
+                return;
+            }
+            case 'cancel': {
+                const entry = this.lanes.get(request.lane);
+                if (entry && !entry.exited) {
+                    entry.controller.cancel?.({
+                        ...(request.requestId !== undefined ? {requestId: request.requestId} : {}),
+                        ...(request.reason !== undefined ? {reason: request.reason} : {}),
+                        ...(request.message !== undefined ? {message: request.message} : {}),
+                    });
+                }
+                return;
+            }
+            case 'end': {
+                const entry = this.lanes.get(request.lane);
+                if (!entry) {
+                    this.emitEvent({type: 'exited', lane: request.lane, code: 1});
+                    return;
+                }
+                void entry.controller.terminate();
+                return;
+            }
+            case 'shutdown': {
+                const pending = Array.from(this.lanes.values(), (entry) => entry.controller.terminate());
+                void Promise.allSettled(pending).finally(() => this.finishExit(0));
+                return;
+            }
+        }
+    }
+
+    finishExit(code: number): void {
+        if (this.exited) {
+            return;
+        }
+        this.exited = true;
+        this.lanes.clear();
+        this.emit('exit', code);
+    }
+
+    kill(): boolean {
+        const pending = Array.from(this.lanes.values(), (entry) => entry.controller.terminate());
+        void Promise.allSettled(pending).finally(() => this.finishExit(15));
+        return true;
+    }
+}
+
+beforeEach(() => {
+    const bundleDir = join(process.cwd(), 'dist-electron');
+    const adapter = createScanCleanupEngineHostAdapter();
+    activeHostController = createDesktopEngineHostController({
+        family: 'scan-cleanup',
+        hostPath: join(bundleDir, WORKER_BUNDLES_BY_ID['desktop-engine-host'].fileName),
+        fork() {
+            const child = new InProcessScanCleanupUtilityChild(adapter, bundleDir);
+            queueMicrotask(() => child.emit('spawn'));
+            return child;
+        },
+    });
+    setScanCleanupEngineLaneOpenerForTests((start, options) => activeHostController!.openLane(start, options));
+});
 
 async function createTempDir(prefix: string): Promise<string> {
     const dir = await mkdtemp(join(tmpdir(), prefix));
@@ -83,6 +260,9 @@ afterEach(async () => {
     clearScanCleanupEngineIdentityCacheForTests();
     resetScanCleanupEngineStatsForTests();
     await shutdownScanCleanupEngineClient();
+    await activeHostController?.shutdown();
+    activeHostController = null;
+    setScanCleanupEngineLaneOpenerForTests(null);
     while (tempDirs.length > 0) {
         const dir = tempDirs.pop()!;
         await rm(dir, {recursive: true, force: true}).catch(() => undefined);

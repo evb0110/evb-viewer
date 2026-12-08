@@ -8,6 +8,7 @@ import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {readPnmSize} from '@ocr-core/ppmRaster';
 import {decodeNativeScanCleanupOutputMetadataJson} from '@contracts/scan-cleanup/nativeArtifactCodecs';
 import {createOcrScanCleanupOptions, readOcrScanCleanupGeometry} from '@contracts/scan-cleanup/ocrPreprocessing';
+import {WORKER_BUNDLES_BY_ID} from '@electron-worker-bundles/electronWorkerBundles.js';
 import {
     assertScanCleanupEngineLinearMemoryWithinBound,
     predictScanCleanupEngineLinearMemoryBytes,
@@ -18,10 +19,14 @@ import {
     probeScanCleanupRasterPixelCount,
     resetScanCleanupEngineStatsForTests,
     runScanCleanupEngineCall,
-    setScanCleanupEngineWorkerFactoryForTests,
+    setScanCleanupEngineLaneOpenerForTests,
     shutdownScanCleanupEngineClient,
     withScanCleanupEngineSession,
 } from '@electron/features/scan-cleanup/engine/scanCleanupEngineClient';
+import {
+    createScanCleanupEngineHostAdapter,
+    type IScanCleanupEngineHostAdapterWorkerFactories,
+} from '@electron/features/scan-cleanup/engine/scanCleanupEngineHostAdapter';
 import {
     clearScanCleanupEngineIdentityCacheForTests,
     getScanCleanupEngineIdentity,
@@ -30,6 +35,7 @@ import {
 import {
     createScanCleanupEnginePartialPath,
     isScanCleanupEngineError,
+    SCAN_CLEANUP_ENGINE_IPC_INLINE_JSON_MAX_CHARS,
     type IScanCleanupEngineProgress,
     type IScanCleanupEngineWorkerCallMessage,
     type IScanCleanupEngineWorkerData,
@@ -38,6 +44,21 @@ import {
 import {prepareOcrPageRasterFile} from '@electron/features/ocr/pipeline/tryPreprocessOcrImage';
 import {JobBroker} from '@electron/resources/jobBroker';
 import {isAbortError} from '@electron/utils/abort';
+import {
+    createDesktopEngineHostController,
+    type IDesktopEngineHostController,
+    type IDesktopEngineUtilityProcess,
+} from '@electron/utils/desktopEngineHostClient';
+import {
+    decodeDesktopEngineHostEvent,
+    decodeDesktopEngineHostRequest,
+    DesktopEngineHostDisplacedError,
+    DesktopEngineHostExitError,
+    serializeDesktopEngineError,
+    type IDesktopEngineGroupAdapter,
+    type IDesktopEngineGroupLaneInstance,
+    type TDesktopEngineHostEvent,
+} from '@electron/utils/desktopEngineHostProtocol';
 import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
 
 const MIB = 1024 * 1024;
@@ -72,6 +93,150 @@ class FakeEngineWorker extends EventEmitter {
     }
 }
 
+class InProcessScanCleanupUtilityChild extends EventEmitter implements IDesktopEngineUtilityProcess {
+    readonly pid = 41_000;
+    private readonly lanes = new Map<number, {controller: IDesktopEngineGroupLaneInstance; exited: boolean}>();
+    private exited = false;
+
+    constructor(
+        private readonly adapter: IDesktopEngineGroupAdapter,
+        private readonly bundleDir: string,
+    ) {
+        super();
+    }
+
+    private emitEvent(event: TDesktopEngineHostEvent): void {
+        if (this.exited) {
+            return;
+        }
+        const decoded = decodeDesktopEngineHostEvent(event);
+        if (!decoded) {
+            throw new Error(`Invalid host event emitted by scan-cleanup adapter: ${JSON.stringify(event)}`);
+        }
+        this.emit('message', decoded);
+    }
+
+    postMessage(rawRequest: unknown): void {
+        if (this.exited) {
+            return;
+        }
+        const request = decodeDesktopEngineHostRequest(rawRequest);
+        if (!request) {
+            throw new Error('Invalid host request sent to scan-cleanup adapter');
+        }
+        switch (request.type) {
+            case 'start': {
+                const laneId = request.lane;
+                const entry = {
+                    controller: null as unknown as IDesktopEngineGroupLaneInstance,
+                    exited: false,
+                };
+                try {
+                    const instance = this.adapter.startLane({
+                        family: 'scan-cleanup',
+                        lane: laneId,
+                        start: request.start,
+                        hostDir: this.bundleDir,
+                        resolveWorkerPath: (bundleId) => join(this.bundleDir, WORKER_BUNDLES_BY_ID[bundleId].fileName),
+                        callbacks: {
+                            emitReady: (details) => {
+                                if (!entry.exited) {
+                                    this.emitEvent({type: 'ready', lane: laneId, ...(details !== undefined ? {details} : {})});
+                                }
+                            },
+                            emitReply: (message, opts) => {
+                                if (!entry.exited) {
+                                    this.emitEvent({
+                                        type: 'reply',
+                                        lane: laneId,
+                                        ...(opts?.requestId !== undefined ? {requestId: opts.requestId} : {}),
+                                        ...(opts?.progress !== undefined ? {progress: opts.progress} : {}),
+                                        message,
+                                    });
+                                }
+                            },
+                            emitError: (error, opts) => {
+                                if (!entry.exited) {
+                                    this.emitEvent({
+                                        type: 'error',
+                                        lane: laneId,
+                                        ...(opts?.requestId !== undefined ? {requestId: opts.requestId} : {}),
+                                        error: serializeDesktopEngineError(error),
+                                    });
+                                }
+                            },
+                            emitExited: (code) => {
+                                if (entry.exited) {
+                                    return;
+                                }
+                                entry.exited = true;
+                                this.lanes.delete(laneId);
+                                this.emitEvent({type: 'exited', lane: laneId, code});
+                            },
+                        },
+                    });
+                    if (instance instanceof Promise) {
+                        throw new Error('Scan-cleanup adapter startLane should return synchronously');
+                    }
+                    entry.controller = instance;
+                    this.lanes.set(laneId, entry);
+                } catch (error) {
+                    this.emitEvent({type: 'error', lane: laneId, error: serializeDesktopEngineError(error)});
+                    this.emitEvent({type: 'exited', lane: laneId, code: 1});
+                }
+                return;
+            }
+            case 'run': {
+                const entry = this.lanes.get(request.lane);
+                if (entry && !entry.exited) {
+                    entry.controller.run(request.message, request.requestId !== undefined ? {requestId: request.requestId} : undefined);
+                }
+                return;
+            }
+            case 'cancel': {
+                const entry = this.lanes.get(request.lane);
+                if (entry && !entry.exited) {
+                    entry.controller.cancel?.({
+                        ...(request.requestId !== undefined ? {requestId: request.requestId} : {}),
+                        ...(request.reason !== undefined ? {reason: request.reason} : {}),
+                        ...(request.message !== undefined ? {message: request.message} : {}),
+                    });
+                }
+                return;
+            }
+            case 'end': {
+                const entry = this.lanes.get(request.lane);
+                if (!entry) {
+                    this.emitEvent({type: 'exited', lane: request.lane, code: 1});
+                    return;
+                }
+                void entry.controller.terminate();
+                return;
+            }
+            case 'shutdown': {
+                const pending = Array.from(this.lanes.values(), (entry) => entry.controller.terminate());
+                void Promise.allSettled(pending).finally(() => this.crash(0));
+                return;
+            }
+        }
+    }
+
+    crash(code: number): void {
+        if (this.exited) {
+            return;
+        }
+        this.exited = true;
+        this.lanes.clear();
+        this.emit('exit', code);
+    }
+
+    kill(): boolean {
+        const pending = Array.from(this.lanes.values(), (entry) => entry.controller.terminate());
+        void Promise.allSettled(pending).finally(() => this.crash(15));
+        return true;
+    }
+}
+
 function createSyntheticTextPpm(width: number, height: number): Buffer {
     const header = Buffer.from(`P6\n${width} ${height}\n255\n`, 'ascii');
     const pixels = Buffer.alloc(width * height * 3, 245);
@@ -103,6 +268,26 @@ function createTestBroker() {
 
 describe('scan-cleanup Wasm engine Host A', () => {
     const tempDirs: string[] = [];
+    const activeControllers: IDesktopEngineHostController[] = [];
+
+    function installAdapterTransport(workerFactories?: IScanCleanupEngineHostAdapterWorkerFactories) {
+        const adapter = createScanCleanupEngineHostAdapter(workerFactories ? {workerFactories} : {});
+        const bundleDir = join(process.cwd(), 'dist-electron');
+        const children: InProcessScanCleanupUtilityChild[] = [];
+        const controller = createDesktopEngineHostController({
+            family: 'scan-cleanup',
+            hostPath: join(bundleDir, WORKER_BUNDLES_BY_ID['desktop-engine-host'].fileName),
+            fork() {
+                const child = new InProcessScanCleanupUtilityChild(adapter, bundleDir);
+                children.push(child);
+                queueMicrotask(() => child.emit('spawn'));
+                return child;
+            },
+        });
+        activeControllers.push(controller);
+        setScanCleanupEngineLaneOpenerForTests((start, options) => controller.openLane(start, options));
+        return {controller, children};
+    }
 
     async function makeTempDir() {
         const dir = await mkdtemp(join(tmpdir(), 'evb-scan-cleanup-host-a-'));
@@ -111,17 +296,18 @@ describe('scan-cleanup Wasm engine Host A', () => {
     }
 
     beforeEach(() => {
-        setScanCleanupEngineWorkerFactoryForTests(null);
+        installAdapterTransport();
         setScanCleanupEngineWasmPathOverrideForTests(undefined);
         clearScanCleanupEngineIdentityCacheForTests();
         resetScanCleanupEngineStatsForTests();
     });
 
     afterEach(async () => {
-        setScanCleanupEngineWorkerFactoryForTests(null);
+        await shutdownScanCleanupEngineClient();
+        await Promise.all(activeControllers.splice(0).map((controller) => controller.shutdown()));
+        setScanCleanupEngineLaneOpenerForTests(null);
         setScanCleanupEngineWasmPathOverrideForTests(undefined);
         clearScanCleanupEngineIdentityCacheForTests();
-        await shutdownScanCleanupEngineClient();
         await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, {recursive: true, force: true})));
     });
 
@@ -129,16 +315,18 @@ describe('scan-cleanup Wasm engine Host A', () => {
         const dir = await makeTempDir();
         const inputPath = join(dir, 'tiny.ppm');
         await writeFile(inputPath, createSyntheticTextPpm(32, 32));
-        setScanCleanupEngineWorkerFactoryForTests((_workerPath, _workerData: IScanCleanupEngineWorkerData) => {
-            const fake = new FakeEngineWorker(() => undefined);
-            queueMicrotask(() => {
-                fake.emit('message', {
-                    type: 'ready',
-                    moduleSha256: 'f'.repeat(64),
-                    linearMemoryBytes: 0,
-                } satisfies TScanCleanupEngineWorkerReply);
-            });
-            return fake as unknown as Worker;
+        installAdapterTransport({
+            single: (_workerPath, _workerData: IScanCleanupEngineWorkerData) => {
+                const fake = new FakeEngineWorker(() => undefined);
+                queueMicrotask(() => {
+                    fake.emit('message', {
+                        type: 'ready',
+                        moduleSha256: 'f'.repeat(64),
+                        linearMemoryBytes: 0,
+                    } satisfies TScanCleanupEngineWorkerReply);
+                });
+                return fake as unknown as Worker;
+            },
         });
 
         const broker = createTestBroker();
@@ -180,6 +368,187 @@ describe('scan-cleanup Wasm engine Host A', () => {
         );
         expect(getScanCleanupEngineStatsForTests().liveWorkers).toBe(0);
         expect(broker.getSnapshot().active).toBe(0);
+
+        // Unexpected utility host exit during execution preserves DesktopEngineHostExitError as ScanCleanupEngineError.cause.
+        const hostExitTransport = installAdapterTransport({
+            single: (_workerPath, workerData: IScanCleanupEngineWorkerData) => {
+                const fake = new FakeEngineWorker(() => {
+                    hostExitTransport.children[0]!.crash(137);
+                });
+                queueMicrotask(() => {
+                    fake.emit('message', {
+                        type: 'ready',
+                        moduleSha256: workerData.moduleSha256,
+                        linearMemoryBytes: 4 * MIB,
+                    } satisfies TScanCleanupEngineWorkerReply);
+                });
+                return fake as unknown as Worker;
+            },
+        });
+        await broker.run(
+            {
+                ownerId: 'test:host-exit-cause',
+                kind: 'ocr-preprocess',
+                priority: 'user',
+                resources: {cpuTokens: 1, estimatedResidentBytes: 64 * MIB, nativeProcesses: 0, ioWeight: 1},
+            },
+            async (brokerRun) => {
+                let hostThrown: unknown;
+                try {
+                    await runScanCleanupEngineCall(
+                        {
+                            operation: 'render-page',
+                            planesMode: 'raw',
+                            requestJson: '{}',
+                            attachments: [{role: 'input', path: inputPath}],
+                            outputs: [{outputIndex: 0, role: 'composite', path: join(dir, 'host-exit.pnm'), encoding: 'pnm'}],
+                        },
+                        {
+                            brokerRun,
+                            cpuTokens: 1,
+                            exclusivePage: true,
+                            signal: new AbortController().signal,
+                        },
+                    );
+                } catch (error) {
+                    hostThrown = error;
+                }
+                expect(isScanCleanupEngineError(hostThrown) && hostThrown.code === 'ENGINE_FAILED').toBe(true);
+                expect((hostThrown as Error).cause).toBeInstanceOf(DesktopEngineHostExitError);
+            },
+        );
+        expect(getScanCleanupEngineStatsForTests().liveWorkers).toBe(0);
+        expect(broker.getSnapshot().active).toBe(0);
+
+        // Oversized requestJson (>128 KiB) and spilled reportFile round-trip cleanly across bounded host IPC.
+        const largeRequestJson = JSON.stringify({padding: 'x'.repeat(SCAN_CLEANUP_ENGINE_IPC_INLINE_JSON_MAX_CHARS + 512)});
+        const largeDetailsJson = JSON.stringify({report: 'y'.repeat(SCAN_CLEANUP_ENGINE_IPC_INLINE_JSON_MAX_CHARS + 512)});
+        let observedSpillRequestPath: string | undefined;
+        let observedSpillReportPath: string | undefined;
+        installAdapterTransport({
+            single: (_workerPath, workerData: IScanCleanupEngineWorkerData) => {
+                const fake = new FakeEngineWorker(async (rawMessage, self) => {
+                    const msg = rawMessage as IScanCleanupEngineWorkerCallMessage;
+                    observedSpillRequestPath = msg.requestJsonPath;
+                    observedSpillReportPath = msg.reportStagePath;
+                    expect(msg.request.requestJson).toBe('');
+                    expect(msg.requestJsonPath).toBeDefined();
+                    expect(await readFile(msg.requestJsonPath!, 'utf8')).toBe(largeRequestJson);
+                    const reportPayload = JSON.stringify({
+                        pageMetadataJson: '{"page":1}',
+                        detailsJson: largeDetailsJson,
+                        outputMetadataJsons: [],
+                    });
+                    await writeFile(msg.reportStagePath!, reportPayload, 'utf8');
+                    self.emit('message', {
+                        type: 'call-result',
+                        callId: msg.callId,
+                        ok: true,
+                        result: {
+                            variant: 'single',
+                            moduleSha256: workerData.moduleSha256,
+                            pageMetadataJson: '',
+                            detailsJson: '',
+                            outputs: [],
+                            reportFile: {
+                                path: msg.reportStagePath!,
+                                bytesWritten: Buffer.byteLength(reportPayload, 'utf8'),
+                            },
+                            linearMemoryBytes: 4 * MIB,
+                            timings: {totalMs: 1, ioReadMs: 0, wasmRunMs: 1, ioWriteMs: 0},
+                        },
+                    } satisfies TScanCleanupEngineWorkerReply);
+                });
+                queueMicrotask(() => {
+                    fake.emit('message', {
+                        type: 'ready',
+                        moduleSha256: workerData.moduleSha256,
+                        linearMemoryBytes: 4 * MIB,
+                    } satisfies TScanCleanupEngineWorkerReply);
+                });
+                return fake as unknown as Worker;
+            },
+        });
+        await broker.run(
+            {
+                ownerId: 'test:ipc-spill',
+                kind: 'ocr-preprocess',
+                priority: 'user',
+                resources: {cpuTokens: 1, estimatedResidentBytes: 64 * MIB, nativeProcesses: 0, ioWeight: 1},
+            },
+            async (brokerRun) => {
+                const spillResult = await runScanCleanupEngineCall(
+                    {
+                        operation: 'plan-analysis',
+                        requestJson: largeRequestJson,
+                    },
+                    {
+                        brokerRun,
+                        cpuTokens: 1,
+                        exclusivePage: false,
+                        signal: new AbortController().signal,
+                    },
+                );
+                expect(spillResult.pageMetadataJson).toBe('{"page":1}');
+                expect(spillResult.detailsJson).toBe(largeDetailsJson);
+                expect(existsSync(observedSpillRequestPath!)).toBe(false);
+                expect(existsSync(observedSpillReportPath!)).toBe(false);
+            },
+        );
+
+        // Displaced utility host error is preserved as ScanCleanupEngineError.cause.
+        const displacedError = new DesktopEngineHostDisplacedError('scan-cleanup', 1, 'sibling lane wedged');
+        setScanCleanupEngineLaneOpenerForTests(() => {
+            const fakeLane = new EventEmitter() as unknown as ReturnType<typeof createDesktopEngineHostController>['openLane'] extends (
+                ...args: never[]
+            ) => infer R
+                ? R
+                : never;
+            const exitDeferred = Promise.withResolvers<number>();
+            Object.assign(fakeLane, {
+                id: 1,
+                family: 'scan-cleanup',
+                kind: 'scan-cleanup-serial',
+                ready: Promise.reject(displacedError),
+                failure: displacedError,
+                exited: true,
+                exitProof: exitDeferred.promise,
+                postMessage: () => undefined,
+                cancel: () => undefined,
+                terminate: () => exitDeferred.promise,
+            });
+            exitDeferred.resolve(15);
+            return fakeLane;
+        });
+        await broker.run(
+            {
+                ownerId: 'test:host-displaced-cause',
+                kind: 'ocr-preprocess',
+                priority: 'user',
+                resources: {cpuTokens: 1, estimatedResidentBytes: 64 * MIB, nativeProcesses: 0, ioWeight: 1},
+            },
+            async (brokerRun) => {
+                let displacedThrown: unknown;
+                try {
+                    await runScanCleanupEngineCall(
+                        {
+                            operation: 'plan-analysis',
+                            requestJson: '{}',
+                        },
+                        {
+                            brokerRun,
+                            cpuTokens: 1,
+                            exclusivePage: false,
+                            signal: new AbortController().signal,
+                        },
+                    );
+                } catch (error) {
+                    displacedThrown = error;
+                }
+                expect(isScanCleanupEngineError(displacedThrown) && displacedThrown.code === 'ENGINE_UNAVAILABLE').toBe(true);
+                expect((displacedThrown as Error).cause).toBe(displacedError);
+            },
+        );
     });
 
     it('runs real direct-I/O Wasm OCR clean, polarity-only, and manual 2-degree skew, reusing warm workers within a lease session', async () => {
@@ -415,29 +784,31 @@ describe('scan-cleanup Wasm engine Host A', () => {
         let partialFilePath = '';
         const abortController = new AbortController();
 
-        setScanCleanupEngineWorkerFactoryForTests((_workerPath, workerData) => {
-            const fake = new FakeEngineWorker(
-                async (rawMessage) => {
-                    const msg = rawMessage as IScanCleanupEngineWorkerCallMessage;
-                    partialFilePath = createScanCleanupEnginePartialPath(msg.request.outputs![0]!.path, msg.callId);
-                    await writeFile(partialFilePath, 'partial-in-flight-bytes');
-                    // Trigger abort while the worker holds the partial file open.
-                    abortController.abort(new DOMException('cancel mid-write', 'AbortError'));
-                },
-                async () => {
-                    // Inject failed termination WITHOUT emitting 'exit'.
-                    throw new Error('injected terminate() failure');
-                },
-            );
-            activeFakeWorker = fake;
-            queueMicrotask(() => {
-                fake.emit('message', {
-                    type: 'ready',
-                    moduleSha256: workerData.moduleSha256,
-                    linearMemoryBytes: 4 * MIB,
-                } satisfies TScanCleanupEngineWorkerReply);
-            });
-            return fake as unknown as Worker;
+        installAdapterTransport({
+            single: (_workerPath, workerData) => {
+                const fake = new FakeEngineWorker(
+                    async (rawMessage) => {
+                        const msg = rawMessage as IScanCleanupEngineWorkerCallMessage;
+                        partialFilePath = createScanCleanupEnginePartialPath(msg.request.outputs![0]!.path, msg.callId);
+                        await writeFile(partialFilePath, 'partial-in-flight-bytes');
+                        // Trigger abort while the worker holds the partial file open.
+                        abortController.abort(new DOMException('cancel mid-write', 'AbortError'));
+                    },
+                    async () => {
+                        // Inject failed termination WITHOUT emitting 'exit'.
+                        throw new Error('injected terminate() failure');
+                    },
+                );
+                activeFakeWorker = fake;
+                queueMicrotask(() => {
+                    fake.emit('message', {
+                        type: 'ready',
+                        moduleSha256: workerData.moduleSha256,
+                        linearMemoryBytes: 4 * MIB,
+                    } satisfies TScanCleanupEngineWorkerReply);
+                });
+                return fake as unknown as Worker;
+            },
         });
 
         const broker = createTestBroker();
@@ -479,59 +850,61 @@ describe('scan-cleanup Wasm engine Host A', () => {
         // 1. Held exit event on standalone call: broker lease stays active until exit fires, then returns with 0 live workers.
         let heldWorker: FakeEngineWorker | null = null;
         let terminateStarted = false;
-        setScanCleanupEngineWorkerFactoryForTests((_workerPath, workerData) => {
-            const fake = new FakeEngineWorker(
-                async (rawMessage, self) => {
-                    const msg = rawMessage as IScanCleanupEngineWorkerCallMessage;
-                    const destPath = msg.request.outputs![0]!.path;
-                    const partialPath = createScanCleanupEnginePartialPath(destPath, msg.callId);
-                    await writeFile(partialPath, 'P5\n32 32\n255\n' + 'a'.repeat(32 * 32));
-                    self.emit('message', {
-                        type: 'call-result',
-                        callId: msg.callId,
-                        ok: true,
-                        result: {
-                            variant: 'single',
-                            moduleSha256: identity.modules.single,
-                            pageMetadataJson: '{}',
-                            detailsJson: '{}',
-                            outputs: [
-                                {
-                                    outputIndex: 0,
-                                    metadataJson: '{}',
-                                    planes: [
-                                        {
-                                            role: 'composite',
-                                            kind: 'gray8',
-                                            encoding: 'pnm',
-                                            width: 32,
-                                            height: 32,
-                                            path: destPath,
-                                            bytesWritten: 1040,
-                                        },
-                                    ],
-                                },
-                            ],
-                            linearMemoryBytes: 8 * MIB,
-                            timings: {totalMs: 1, ioReadMs: 0, wasmRunMs: 1, ioWriteMs: 0},
-                        },
+        installAdapterTransport({
+            single: (_workerPath, workerData) => {
+                const fake = new FakeEngineWorker(
+                    async (rawMessage, self) => {
+                        const msg = rawMessage as IScanCleanupEngineWorkerCallMessage;
+                        const destPath = msg.request.outputs![0]!.path;
+                        const partialPath = createScanCleanupEnginePartialPath(destPath, msg.callId);
+                        await writeFile(partialPath, 'P5\n32 32\n255\n' + 'a'.repeat(32 * 32));
+                        self.emit('message', {
+                            type: 'call-result',
+                            callId: msg.callId,
+                            ok: true,
+                            result: {
+                                variant: 'single',
+                                moduleSha256: identity.modules.single,
+                                pageMetadataJson: '{}',
+                                detailsJson: '{}',
+                                outputs: [
+                                    {
+                                        outputIndex: 0,
+                                        metadataJson: '{}',
+                                        planes: [
+                                            {
+                                                role: 'composite',
+                                                kind: 'gray8',
+                                                encoding: 'pnm',
+                                                width: 32,
+                                                height: 32,
+                                                path: destPath,
+                                                bytesWritten: 1040,
+                                            },
+                                        ],
+                                    },
+                                ],
+                                linearMemoryBytes: 8 * MIB,
+                                timings: {totalMs: 1, ioReadMs: 0, wasmRunMs: 1, ioWriteMs: 0},
+                            },
+                        } satisfies TScanCleanupEngineWorkerReply);
+                    },
+                    async () => {
+                        terminateStarted = true;
+                        // Hold 'exit' event to verify broker lease remains active until exit is observed.
+                        return 0;
+                    },
+                );
+                heldWorker = fake;
+                queueMicrotask(() => {
+                    fake.emit('message', {
+                        type: 'ready',
+                        moduleSha256: workerData.moduleSha256,
+                        linearMemoryBytes: 4 * MIB,
                     } satisfies TScanCleanupEngineWorkerReply);
-                },
-                async () => {
-                    terminateStarted = true;
-                    // Hold 'exit' event to verify broker lease remains active until exit is observed.
-                    return 0;
-                },
-            );
-            heldWorker = fake;
-            queueMicrotask(() => {
-                fake.emit('message', {
-                    type: 'ready',
-                    moduleSha256: workerData.moduleSha256,
-                    linearMemoryBytes: 4 * MIB,
-                } satisfies TScanCleanupEngineWorkerReply);
-            });
-            return fake as unknown as Worker;
+                });
+                return fake as unknown as Worker;
+            },
         });
 
         const broker = createTestBroker();
@@ -579,57 +952,59 @@ describe('scan-cleanup Wasm engine Host A', () => {
 
         // 2. Unproven exit on standalone call rejects with marked unproven termination and keeps broker lease active until late exit.
         let wedgedWorker: FakeEngineWorker | null = null;
-        setScanCleanupEngineWorkerFactoryForTests((_workerPath, workerData) => {
-            const fake = new FakeEngineWorker(
-                async (rawMessage, self) => {
-                    const msg = rawMessage as IScanCleanupEngineWorkerCallMessage;
-                    const destPath = msg.request.outputs![0]!.path;
-                    const partialPath = createScanCleanupEnginePartialPath(destPath, msg.callId);
-                    await writeFile(partialPath, 'P5\n32 32\n255\n' + 'b'.repeat(32 * 32));
-                    self.emit('message', {
-                        type: 'call-result',
-                        callId: msg.callId,
-                        ok: true,
-                        result: {
-                            variant: 'single',
-                            moduleSha256: identity.modules.single,
-                            pageMetadataJson: '{}',
-                            detailsJson: '{}',
-                            outputs: [
-                                {
-                                    outputIndex: 0,
-                                    metadataJson: '{}',
-                                    planes: [
-                                        {
-                                            role: 'composite',
-                                            kind: 'gray8',
-                                            encoding: 'pnm',
-                                            width: 32,
-                                            height: 32,
-                                            path: destPath,
-                                            bytesWritten: 1040,
-                                        },
-                                    ],
-                                },
-                            ],
-                            linearMemoryBytes: 8 * MIB,
-                            timings: {totalMs: 1, ioReadMs: 0, wasmRunMs: 1, ioWriteMs: 0},
-                        },
+        installAdapterTransport({
+            single: (_workerPath, workerData) => {
+                const fake = new FakeEngineWorker(
+                    async (rawMessage, self) => {
+                        const msg = rawMessage as IScanCleanupEngineWorkerCallMessage;
+                        const destPath = msg.request.outputs![0]!.path;
+                        const partialPath = createScanCleanupEnginePartialPath(destPath, msg.callId);
+                        await writeFile(partialPath, 'P5\n32 32\n255\n' + 'b'.repeat(32 * 32));
+                        self.emit('message', {
+                            type: 'call-result',
+                            callId: msg.callId,
+                            ok: true,
+                            result: {
+                                variant: 'single',
+                                moduleSha256: identity.modules.single,
+                                pageMetadataJson: '{}',
+                                detailsJson: '{}',
+                                outputs: [
+                                    {
+                                        outputIndex: 0,
+                                        metadataJson: '{}',
+                                        planes: [
+                                            {
+                                                role: 'composite',
+                                                kind: 'gray8',
+                                                encoding: 'pnm',
+                                                width: 32,
+                                                height: 32,
+                                                path: destPath,
+                                                bytesWritten: 1040,
+                                            },
+                                        ],
+                                    },
+                                ],
+                                linearMemoryBytes: 8 * MIB,
+                                timings: {totalMs: 1, ioReadMs: 0, wasmRunMs: 1, ioWriteMs: 0},
+                            },
+                        } satisfies TScanCleanupEngineWorkerReply);
+                    },
+                    async () => {
+                        throw new Error('injected terminate() failure on standalone teardown');
+                    },
+                );
+                wedgedWorker = fake;
+                queueMicrotask(() => {
+                    fake.emit('message', {
+                        type: 'ready',
+                        moduleSha256: workerData.moduleSha256,
+                        linearMemoryBytes: 4 * MIB,
                     } satisfies TScanCleanupEngineWorkerReply);
-                },
-                async () => {
-                    throw new Error('injected terminate() failure on standalone teardown');
-                },
-            );
-            wedgedWorker = fake;
-            queueMicrotask(() => {
-                fake.emit('message', {
-                    type: 'ready',
-                    moduleSha256: workerData.moduleSha256,
-                    linearMemoryBytes: 4 * MIB,
-                } satisfies TScanCleanupEngineWorkerReply);
-            });
-            return fake as unknown as Worker;
+                });
+                return fake as unknown as Worker;
+            },
         });
 
         let unprovenError: unknown;
@@ -724,27 +1099,29 @@ describe('scan-cleanup Wasm engine Host A', () => {
         await writeFile(preExistingDest, preExistingContent, 'utf8');
         let createdPartialPath = '';
 
-        setScanCleanupEngineWorkerFactoryForTests((_workerPath, workerData) => {
-            const fake = new FakeEngineWorker(async (rawMessage, self) => {
-                const msg = rawMessage as IScanCleanupEngineWorkerCallMessage;
-                createdPartialPath = createScanCleanupEnginePartialPath(msg.request.outputs![0]!.path, msg.callId);
-                await writeFile(createdPartialPath, 'partial-staged-data', 'utf8');
-                self.emit('message', {
-                    type: 'call-result',
-                    callId: msg.callId,
-                    ok: false,
-                    code: 'ENGINE_FAILED',
-                    error: 'simulated Wasm failure before commit',
-                } satisfies TScanCleanupEngineWorkerReply);
-            });
-            queueMicrotask(() => {
-                fake.emit('message', {
-                    type: 'ready',
-                    moduleSha256: workerData.moduleSha256,
-                    linearMemoryBytes: 4 * MIB,
-                } satisfies TScanCleanupEngineWorkerReply);
-            });
-            return fake as unknown as Worker;
+        installAdapterTransport({
+            single: (_workerPath, workerData) => {
+                const fake = new FakeEngineWorker(async (rawMessage, self) => {
+                    const msg = rawMessage as IScanCleanupEngineWorkerCallMessage;
+                    createdPartialPath = createScanCleanupEnginePartialPath(msg.request.outputs![0]!.path, msg.callId);
+                    await writeFile(createdPartialPath, 'partial-staged-data', 'utf8');
+                    self.emit('message', {
+                        type: 'call-result',
+                        callId: msg.callId,
+                        ok: false,
+                        code: 'ENGINE_FAILED',
+                        error: 'simulated Wasm failure before commit',
+                    } satisfies TScanCleanupEngineWorkerReply);
+                });
+                queueMicrotask(() => {
+                    fake.emit('message', {
+                        type: 'ready',
+                        moduleSha256: workerData.moduleSha256,
+                        linearMemoryBytes: 4 * MIB,
+                    } satisfies TScanCleanupEngineWorkerReply);
+                });
+                return fake as unknown as Worker;
+            },
         });
 
         await broker.run(

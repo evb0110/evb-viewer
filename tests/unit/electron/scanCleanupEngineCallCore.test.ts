@@ -17,9 +17,10 @@ import {
     createScanCleanupEngineCallServer,
     type IScanCleanupEngineCallServer,
 } from '@electron/features/scan-cleanup/engine/scanCleanupEngineCallCore';
-import type {
-    IScanCleanupEngineRequest,
-    TScanCleanupEngineWorkerReply,
+import {
+    SCAN_CLEANUP_ENGINE_IPC_INLINE_JSON_MAX_CHARS,
+    type IScanCleanupEngineRequest,
+    type TScanCleanupEngineWorkerReply,
 } from '@electron/features/scan-cleanup/engine/scanCleanupEngineProtocol';
 
 type TVariant = 'single' | 'threads';
@@ -37,7 +38,7 @@ interface IEngineDouble {
     liveAllocations: Map<number, number>;
     setFault: () => void;
     /** Answers with one composite gray8 plane holding the first attachment's bytes. */
-    echo: (frame: IDecodedFrame) => number;
+    echo: (frame: IDecodedFrame, detailsJson?: string) => number;
     fail: (status: number, envelope: string) => number;
 }
 
@@ -62,9 +63,9 @@ afterEach(async () => {
 // Frames are little-endian, as are all Desktop targets.
 const u32 = (...values: number[]) => Buffer.from(Uint32Array.from(values).buffer);
 
-function encodeResultFrame(data: Uint8Array): Uint8Array {
+function encodeResultFrame(data: Uint8Array, detailsJson = '{"details":true}'): Uint8Array {
     const page = Buffer.from('{"page":1}');
-    const details = Buffer.from('{"details":true}');
+    const details = Buffer.from(detailsJson);
     const metadata = Buffer.from('{"output":0}');
     // One output holding a composite gray8 raw plane: role 1, kind 1, encoding 0.
     return Buffer.concat([
@@ -79,8 +80,13 @@ function encodeResultFrame(data: Uint8Array): Uint8Array {
 }
 
 /** A linear-memory engine double that decodes the real request frame and answers with a real result frame. */
-function createEngineDouble(variant: TVariant, server: IScanCleanupEngineCallServer, behavior: TRunBehavior): IEngineDouble {
-    const memory = new WebAssembly.Memory({initial: 2, maximum: 2, shared: variant === 'threads'});
+function createEngineDouble(
+    variant: TVariant,
+    server: IScanCleanupEngineCallServer,
+    behavior: TRunBehavior,
+    memoryPages = 2,
+): IEngineDouble {
+    const memory = new WebAssembly.Memory({initial: memoryPages, maximum: memoryPages, shared: variant === 'threads'});
     const liveAllocations = new Map<number, number>();
     const frames: IDecodedFrame[] = [];
     let nextPointer = 1024;
@@ -94,8 +100,8 @@ function createEngineDouble(variant: TVariant, server: IScanCleanupEngineCallSer
         frames,
         liveAllocations,
         setFault: () => Atomics.store(new Int32Array(memory.buffer), FAULT_CELL >>> 2, 1),
-        echo: (frame) => {
-            outputLength = writeAt(OUTPUT_AT, encodeResultFrame(Uint8Array.from(frame.attachments[0]!.bytes)));
+        echo: (frame, detailsJson?: string) => {
+            outputLength = writeAt(OUTPUT_AT, encodeResultFrame(Uint8Array.from(frame.attachments[0]!.bytes), detailsJson));
             return 0;
         },
         fail: (status, envelope) => {
@@ -144,13 +150,13 @@ function createEngineDouble(variant: TVariant, server: IScanCleanupEngineCallSer
     return engine;
 }
 
-async function setup(variant: TVariant, behavior: TRunBehavior) {
+async function setup(variant: TVariant, behavior: TRunBehavior, memoryPages = 2) {
     const channel = new MessageChannel();
     ports.push(channel.port1, channel.port2);
     const replies: TScanCleanupEngineWorkerReply[] = [];
     channel.port2.on('message', (message: TScanCleanupEngineWorkerReply) => replies.push(message));
     const server = createScanCleanupEngineCallServer(channel.port1);
-    const engine = createEngineDouble(variant, server, behavior);
+    const engine = createEngineDouble(variant, server, behavior, memoryPages);
     server.attach({
         variant,
         exports: engine.exports,
@@ -170,8 +176,12 @@ async function setup(variant: TVariant, behavior: TRunBehavior) {
         attachments: [{role: 'input', path: inputPath}],
         outputs: [{outputIndex: 0, role: 'composite', path: outputPath, encoding: 'pnm'}],
     };
-    const call = async (callId: number, override: Partial<IScanCleanupEngineRequest> = {}) => {
-        channel.port2.postMessage({type: 'call', callId, request: {...request, ...override}});
+    const call = async (
+        callId: number,
+        override: Partial<IScanCleanupEngineRequest> = {},
+        extra: {requestJsonPath?: string; reportStagePath?: string} = {},
+    ) => {
+        channel.port2.postMessage({type: 'call', callId, request: {...request, ...override}, ...extra});
         await expect.poll(() => replies.some((reply) => reply.type === 'call-result' && reply.callId === callId)).toBe(true);
         return replies.find((reply) => reply.type === 'call-result' && reply.callId === callId)!;
     };
@@ -234,6 +244,40 @@ describe('scan-cleanup engine call core', () => {
             ]);
             expect(engine.liveAllocations.size).toBe(0);
             expect((await readdir(dir)).sort()).toEqual(['input.raw', 'out.pnm.partial-7']);
+
+            // Spilled requestJsonPath and oversized reportStagePath round-trip without crossing inline JSON limits.
+            if (variant === 'single') {
+                const largeDetails = JSON.stringify({bulk: 'z'.repeat(SCAN_CLEANUP_ENGINE_IPC_INLINE_JSON_MAX_CHARS + 64)});
+                const spillSetup = await setup('single', (frame, self) => self.echo(frame, largeDetails), 6);
+                const requestJsonPath = join(spillSetup.dir, 'spilled-request.json');
+                const reportStagePath = join(spillSetup.dir, 'spilled-report.json');
+                await writeFile(requestJsonPath, '{"from":"file"}', 'utf8');
+                const spillReply = await spillSetup.call(8, {requestJson: ''}, {requestJsonPath, reportStagePath});
+                expect(spillSetup.engine.frames[0]?.json).toBe('{"from":"file"}');
+                expect(spillReply).toMatchObject({
+                    type: 'call-result',
+                    callId: 8,
+                    ok: true,
+                    result: {
+                        pageMetadataJson: '',
+                        detailsJson: '',
+                        reportFile: {
+                            path: reportStagePath,
+                            bytesWritten: expect.any(Number),
+                        },
+                    },
+                });
+                const spilled = JSON.parse(await readFile(reportStagePath, 'utf8')) as {
+                    pageMetadataJson: string;
+                    detailsJson: string;
+                    outputMetadataJsons: string[];
+                };
+                expect(spilled).toEqual({
+                    pageMetadataJson: '{"page":1}',
+                    detailsJson: largeDetails,
+                    outputMetadataJsons: ['{"output":0}'],
+                });
+            }
         },
     );
 
