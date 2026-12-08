@@ -93,18 +93,33 @@ const keep = (doc: DocumentDirectory) => (live.push(doc), doc);
 const create = async (into: IDocumentStore, init: TDocumentInit) => keep(await createDocument(into, init));
 const open = async (from: IDocumentStore, id: string) => keep(await openDocument(from, id));
 
+const MUTATING_STORE_OPERATIONS = new Set(['writeAt', 'writeAtomic', 'truncate', 'flush', 'move', 'copyIn', 'copy', 'remove']);
+
 /**
  * A port that dies at the first operation `at` matches, as the process would: that operation fails (a write
  * after landing half its bytes), and so does every later one. `kill` releases the handles the dead
  * process held. With `fatal: false`, only the matching operation fails, so cleanup can still run.
  */
-function crashingPort(port: IStorePort, at: (operation: string, target: string) => boolean, fatal = true) {
+function crashingPort(port: IStorePort, at: (operation: string, target: string, mutatingCount: number) => boolean, fatal = true) {
     let crashed = false;
+    let mutatingCount = 0;
+    const shouldCrash = (operation: string, target: string) => {
+        if (crashed) {
+            return true;
+        }
+        if (MUTATING_STORE_OPERATIONS.has(operation)) {
+            mutatingCount += 1;
+        }
+        return at(operation, target, mutatingCount);
+    };
+    const fail = (operation: string, target: string): never => {
+        crashed = fatal;
+        throw new Error(`${fatal ? 'crashed' : 'fault'} at ${operation} ${target}`);
+    };
     const opened = new Set<IStoreFile>();
     const check = (operation: string, target: string) => {
-        if (crashed || at(operation, target)) {
-            crashed = fatal;
-            throw new Error(`${fatal ? 'crashed' : 'fault'} at ${operation} ${target}`);
+        if (shouldCrash(operation, target)) {
+            fail(operation, target);
         }
     };
     const wrap = (file: IStoreFile, target: string): IStoreFile => ({
@@ -112,10 +127,12 @@ function crashingPort(port: IStorePort, at: (operation: string, target: string) 
         readAt: async (offset, length) => (check('readAt', target), file.readAt(offset, length)),
         witness: async (length) => (check('witness', target), file.witness(length)),
         async writeAt(offset, bytes) {
-            if (!crashed && at('writeAt', target)) {
-                await file.writeAt(offset, bytes.subarray(0, bytes.byteLength >> 1));
+            if (shouldCrash('writeAt', target)) {
+                if (!crashed) {
+                    await file.writeAt(offset, bytes.subarray(0, bytes.byteLength >> 1));
+                }
+                fail('writeAt', target);
             }
-            check('writeAt', target);
             await file.writeAt(offset, bytes);
         },
         truncate: async (length) => (check('truncate', target), file.truncate(length)),
@@ -143,12 +160,145 @@ function crashingPort(port: IStorePort, at: (operation: string, target: string) 
     return {
         port: crashing,
         openHandles: () => opened.size,
+        mutatingOperations: () => mutatingCount,
+        hasCrashed: () => crashed,
         kill: () => Promise.all([...opened].map((file) => file.close().catch(() => undefined))),
     };
 }
 
+interface IMemoryStore {
+    port: IStorePort;
+    publication: IPublicationPort;
+    clone(): IMemoryStore;
+    writeDestination(destination: string, text: string): void;
+    readDestination(destination: string): string | null;
+}
+
+function createMemoryStore(
+    initialFiles = new Map<string, Uint8Array>(),
+    initialDestinations = new Map<string, Uint8Array>(),
+): IMemoryStore {
+    const files = new Map<string, Uint8Array>([...initialFiles].map(([key, value]) => [key, value.slice()]));
+    const destinations = new Map<string, Uint8Array>([...initialDestinations].map(([key, value]) => [key, value.slice()]));
+    const requireBytes = (map: Map<string, Uint8Array>, key: string) => {
+        const bytes = map.get(key);
+        if (!bytes) {
+            throw Object.assign(new Error(`ENOENT: ${key}`), {code: 'ENOENT'});
+        }
+        return bytes;
+    };
+    const openFileHandle = (target: string): IStoreFile => {
+        const readAt = async (offset: number, length: number) => {
+            const bytes = requireBytes(files, target);
+            const start = Math.max(0, Math.min(offset, bytes.byteLength));
+            const end = Math.max(start, Math.min(start + length, bytes.byteLength));
+            return bytes.subarray(start, end).slice();
+        };
+        return {
+            size: async () => requireBytes(files, target).byteLength,
+            readAt,
+            witness: (length) => contentWitness(length, readAt),
+            async writeAt(offset, bytes) {
+                const current = requireBytes(files, target);
+                const end = offset + bytes.byteLength;
+                const next = end > current.byteLength ? new Uint8Array(end) : current.slice();
+                if (end > current.byteLength) {
+                    next.set(current, 0);
+                }
+                next.set(bytes, offset);
+                files.set(target, next);
+            },
+            async truncate(length) {
+                const current = requireBytes(files, target);
+                const next = new Uint8Array(length);
+                next.set(current.subarray(0, Math.min(length, current.byteLength)), 0);
+                files.set(target, next);
+            },
+            flush: async () => undefined,
+            close: async () => undefined,
+        };
+    };
+    const port: IStorePort = {
+        async list(dir) {
+            const prefix = `${dir}/`;
+            const entries = new Set<string>();
+            for (const key of files.keys()) {
+                if (key.startsWith(prefix)) {
+                    const rest = key.slice(prefix.length);
+                    const slash = rest.indexOf('/');
+                    entries.add(slash === -1 ? rest : rest.slice(0, slash));
+                }
+            }
+            return [...entries];
+        },
+        read: async (target) => requireBytes(files, target).slice(),
+        writeAtomic: async (target, bytes) => {
+            files.set(target, bytes.slice());
+        },
+        open: async (target) => {
+            if (!files.has(target)) {
+                files.set(target, new Uint8Array(0));
+            }
+            return openFileHandle(target);
+        },
+        async copyIn(source, target, witness = false) {
+            const bytes =
+                typeof source === 'string' ? requireBytes(destinations, source).slice() : new Uint8Array(await source.arrayBuffer());
+            files.set(target, bytes);
+            return witness && typeof source !== 'string' ? witnessOf(bytes) : undefined;
+        },
+        copy: async (from, target) => {
+            files.set(target, requireBytes(files, from).slice());
+        },
+        move: async (from, target) => {
+            const bytes = destinations.get(from) ?? requireBytes(files, from);
+            files.set(target, bytes.slice());
+            destinations.delete(from);
+            files.delete(from);
+        },
+        remove: async (target) => {
+            files.delete(target);
+            const prefix = `${target}/`;
+            for (const key of [...files.keys()]) {
+                if (key.startsWith(prefix)) {
+                    files.delete(key);
+                }
+            }
+        },
+    };
+    const witness = async (destination: string) => {
+        const bytes = destinations.get(destination);
+        return bytes ? witnessOf(bytes) : null;
+    };
+    const publication: IPublicationPort = {
+        witness,
+        source: async (destination) => destination,
+        async publish(destination, source, expected, stage) {
+            if (expected !== null && (await witness(destination)) !== expected) {
+                return {status: 'conflict'};
+            }
+            const bytes = await source.file.readAt(0, source.length);
+            const published = await witnessOf(bytes);
+            await stage(published);
+            destinations.set(destination, bytes.slice());
+            return {status: 'published', witness: published};
+        },
+    };
+    return {
+        port,
+        publication,
+        clone: () => createMemoryStore(files, destinations),
+        writeDestination: (destination, text) => {
+            destinations.set(destination, encode(text));
+        },
+        readDestination: (destination) => {
+            const bytes = destinations.get(destination);
+            return bytes ? new TextDecoder().decode(bytes) : null;
+        },
+    };
+}
+
 const docDir = (doc: DocumentDirectory) => path.join(root, 'documents', doc.id);
-const fileSize = async (doc: DocumentDirectory, name: string) => (await stat(path.join(docDir(doc), name))).size;
 const currentText = async (doc: DocumentDirectory) => new TextDecoder().decode(await doc.read(0, doc.state().current?.length ?? 0));
 
 const emptyManifest = {version: 1, ext: 'pdf', next: 2, history: []} satisfies IManifest;
@@ -425,56 +575,342 @@ describe('recovery after a crash', () => {
         },
     );
 
-    it('cuts an append that crashed while writing', async () => {
-        const doc = await create(store(), {ext: 'pdf', source: new Blob(['base'])});
-        await crashDuring(
-            doc,
-            (operation, target) => operation === 'writeAt' && target.endsWith('r1.pdf'),
-            (crashed) => crashed.mutate(1, append('-appended')),
-        );
-        expect(await fileSize(doc, 'r1.pdf')).toBe(8);
+    interface IJourneyExpectation {
+        bytes: string;
+        drafts?: unknown;
+        dirty: boolean;
+        published?: boolean;
+        redoTarget?: {from: number; to: number; bytes: string};
+    }
 
-        const reopened = await open(store(), doc.id);
-        expect(reopened.state().current).toMatchObject({id: 1, length: 4});
-        expect(await fileSize(doc, 'r1.pdf')).toBe(4);
-    });
+    interface IJourneyStep {
+        run: (doc: DocumentDirectory) => Promise<unknown>;
+        /** Allowed public outcomes if a crash occurs during this step (including post-commit/post-publish recovery). */
+        allowedDuring: readonly IJourneyExpectation[];
+        /** The acknowledged outcome once this step resolves without error or acknowledgmentError. */
+        after: IJourneyExpectation;
+    }
 
-    it('deletes the file of a rewrite that crashed while writing', async () => {
-        const doc = await create(store(), {ext: 'pdf', source: new Blob(['base'])});
-        await crashDuring(
-            doc,
-            (operation, target) => operation === 'writeAt' && target.endsWith('r2.pdf'),
-            (crashed) =>
-                crashed.mutate(1, {
-                    kind: 'rewrite',
-                    source: (file) => file.writeAt(0, encode('rewritten')),
-                    drafts: 'clear',
-                }),
-        );
-        expect((await readdir(docDir(doc))).sort()).toEqual(['manifest.json', 'r1.pdf', 'r2.pdf']);
+    interface ICrashJourney {
+        name: string;
+        expectedOperations: number;
+        setup: () => Promise<{
+            base: IMemoryStore;
+            id: string;
+            initial: IJourneyExpectation;
+            publishedDestination: {path: string; text: string};
+            originalDestination?: {path: string; text: string};
+        }>;
+        steps: () => readonly IJourneyStep[];
+    }
 
-        const reopened = await open(store(), doc.id);
-        expect(await currentText(reopened)).toBe('base');
-        expect((await readdir(docDir(doc))).sort()).toEqual(['manifest.json', 'r1.pdf']);
-    });
+    async function assertRecoveredInvariants(
+        attempt: IMemoryStore,
+        id: string,
+        allowed: readonly IJourneyExpectation[],
+        publishedDestination: {path: string; text: string},
+        originalDestination?: {path: string; text: string},
+    ) {
+        const reopened = await openDocument({port: attempt.port, publication: attempt.publication}, id);
+        try {
+            const state = reopened.state();
+            expect(state.damaged).toBe(false);
+            const readableBytes =
+                state.current !== null
+                    ? new TextDecoder().decode(await reopened.read(0, state.current.length))
+                    : state.destination !== null
+                      ? attempt.readDestination(state.destination)
+                      : null;
+            const publishedLanded = attempt.readDestination(publishedDestination.path) === publishedDestination.text;
+            const matched = allowed.find(
+                (expected) =>
+                    readableBytes === expected.bytes &&
+                    state.dirty === expected.dirty &&
+                    Boolean(expected.published) === publishedLanded &&
+                    JSON.stringify(state.drafts) === JSON.stringify(expected.drafts),
+            );
+            expect(
+                matched !== undefined,
+                `recovered state {bytes=${JSON.stringify(readableBytes)}, dirty=${String(state.dirty)}, published=${String(publishedLanded)}, drafts=${JSON.stringify(state.drafts)}} not in ${JSON.stringify(allowed)}`,
+            ).toBe(true);
+            if (publishedLanded) {
+                expect(state.dirty).toBe(false);
+                expect(state.destination).toBe(publishedDestination.path);
+            }
 
-    it('deletes a file taken in as the first revision when the move crashes before its manifest replace', async () => {
-        const destination = path.join(workDir, 'paper.pdf');
-        await writeFile(destination, 'v1');
-        const doc = await create(store(), {ext: 'pdf', destination});
-        const output = path.join(workDir, 'tool-output.pdf');
-        await writeFile(output, 'v2 from a tool');
-        await crashDuring(
-            doc,
-            (operation, target) => operation === 'writeAtomic' && target.endsWith('manifest.json'),
-            (crashed) => crashed.mutate(null, {kind: 'move', file: output, drafts: 'clear'}),
-        );
-        expect((await readdir(docDir(doc))).sort()).toEqual(['manifest.json', 'r2.pdf']);
+            // Recovery leaves no orphaned revision or draft files in the persisted directory.
+            const entries = (await attempt.port.list(`documents/${id}`)).sort();
+            const referencedRevisions = new Set<string>();
+            if (state.current !== null) {
+                referencedRevisions.add(state.current.file);
+            }
+            for (const entry of state.history) {
+                if ('file' in entry) {
+                    referencedRevisions.add(entry.file);
+                }
+            }
+            const draftFiles = entries.filter((name) => name.startsWith('drafts-'));
+            expect(draftFiles).toHaveLength(state.drafts === undefined ? 0 : 1);
+            expect(entries).toEqual(['manifest.json', ...referencedRevisions, ...draftFiles].sort());
 
-        const reopened = await open(store(), doc.id);
-        expect(reopened.state()).toMatchObject({current: null, history: [], dirty: false});
-        expect(await readdir(docDir(doc))).toEqual(['manifest.json']);
-        expect(await readFile(destination, 'utf8')).toBe('v1');
+            // Recovery truncates any torn half-written tail bytes past the longest named revision in the current file.
+            if (state.current !== null) {
+                const maxNamedLength = Math.max(
+                    state.current.length,
+                    ...state.history
+                        .filter((entry): entry is typeof state.current => 'file' in entry && entry.file === state.current!.file)
+                        .map((entry) => entry.length),
+                );
+                const file = await attempt.port.open(`documents/${id}/${state.current.file}`);
+                try {
+                    expect(await file.size()).toBe(maxNamedLength);
+                } finally {
+                    await file.close();
+                }
+            }
+
+            if (originalDestination) {
+                expect(attempt.readDestination(originalDestination.path)).toBe(originalDestination.text);
+            }
+
+            if (matched?.redoTarget) {
+                await reopened.restore(matched.redoTarget.from, matched.redoTarget.to);
+                expect(await currentText(reopened)).toBe(matched.redoTarget.bytes);
+            }
+        } finally {
+            await reopened.close();
+        }
+    }
+
+    const crashJourneys: readonly ICrashJourney[] = [
+        {
+            name: 'append + Save',
+            expectedOperations: 11,
+            async setup() {
+                const base = createMemoryStore();
+                base.writeDestination('/doc/paper.pdf', 'v1');
+                const doc = await createDocument(
+                    {port: base.port, publication: base.publication},
+                    {ext: 'pdf', destination: '/doc/paper.pdf'},
+                );
+                await doc.setDrafts(null, {note: 'draft-1'});
+                const id = doc.id;
+                await doc.close();
+                return {
+                    base,
+                    id,
+                    initial: {bytes: 'v1', drafts: {note: 'draft-1'}, dirty: true},
+                    publishedDestination: {path: '/doc/paper.pdf', text: 'v1+edit+save'},
+                };
+            },
+            steps: () => {
+                const initial = {bytes: 'v1', drafts: {note: 'draft-1'}, dirty: true};
+                const afterAppend = {bytes: 'v1+edit', drafts: {note: 'draft-1'}, dirty: true};
+                const afterSaveCommit = {bytes: 'v1+edit+save', drafts: undefined, dirty: true};
+                const afterSavePublish = {bytes: 'v1+edit+save', drafts: undefined, dirty: false, published: true};
+                return [
+                    {
+                        run: (doc) => doc.mutate(null, append('+edit', 'keep')),
+                        allowedDuring: [initial, afterAppend],
+                        after: afterAppend,
+                    },
+                    {
+                        run: (doc) => doc.save({expected: 2, commit: append('+save', 'clear')}),
+                        allowedDuring: [afterAppend, afterSaveCommit, afterSavePublish],
+                        after: afterSavePublish,
+                    },
+                ];
+            },
+        },
+        {
+            name: 'rewrite + undo + Save',
+            expectedOperations: 15,
+            async setup() {
+                const base = createMemoryStore();
+                base.writeDestination('/doc/paper.pdf', 'v1');
+                const doc = await createDocument(
+                    {port: base.port, publication: base.publication},
+                    {ext: 'pdf', destination: '/doc/paper.pdf'},
+                );
+                const id = doc.id;
+                await doc.close();
+                return {
+                    base,
+                    id,
+                    initial: {bytes: 'v1', drafts: undefined, dirty: false},
+                    publishedDestination: {path: '/doc/paper.pdf', text: 'v2-rewritten'},
+                };
+            },
+            steps: () => {
+                const initial = {bytes: 'v1', drafts: undefined, dirty: false};
+                const rev2 = {bytes: 'v2-rewritten', drafts: undefined, dirty: true};
+                const rev2AfterUndo = {
+                    bytes: 'v2-rewritten',
+                    drafts: undefined,
+                    dirty: true,
+                    redoTarget: {from: 2, to: 4, bytes: 'v4-rewritten'},
+                };
+                const rev3 = {bytes: 'v3-rewritten', drafts: undefined, dirty: true};
+                const rev4 = {bytes: 'v4-rewritten', drafts: undefined, dirty: true};
+                const saved = {bytes: 'v2-rewritten', drafts: undefined, dirty: false, published: true};
+                return [
+                    {
+                        run: (doc) => doc.mutate(null, rewrite('v2-rewritten')),
+                        allowedDuring: [initial, rev2],
+                        after: rev2,
+                    },
+                    {
+                        run: (doc) => doc.retain([1, 2]),
+                        allowedDuring: [rev2],
+                        after: rev2,
+                    },
+                    {
+                        run: (doc) => doc.mutate(2, rewrite('v3-rewritten')),
+                        allowedDuring: [rev2, rev3],
+                        after: rev3,
+                    },
+                    {
+                        run: (doc) => doc.mutate(3, rewrite('v4-rewritten')),
+                        allowedDuring: [rev3, rev4],
+                        after: rev4,
+                    },
+                    {
+                        run: (doc) => doc.restore(4, 2),
+                        allowedDuring: [rev4, rev2AfterUndo],
+                        after: rev2AfterUndo,
+                    },
+                    {
+                        run: (doc) => doc.save({expected: 2}),
+                        allowedDuring: [rev2AfterUndo, saved],
+                        after: saved,
+                    },
+                ];
+            },
+        },
+        {
+            name: 'Save As to a new destination',
+            expectedOperations: 8,
+            async setup() {
+                const base = createMemoryStore();
+                base.writeDestination('/doc/original.pdf', 'v1');
+                const doc = await createDocument(
+                    {port: base.port, publication: base.publication},
+                    {ext: 'pdf', destination: '/doc/original.pdf'},
+                );
+                await doc.setDrafts(null, {note: 'unsaved'});
+                const id = doc.id;
+                await doc.close();
+                return {
+                    base,
+                    id,
+                    initial: {bytes: 'v1', drafts: {note: 'unsaved'}, dirty: true},
+                    publishedDestination: {path: '/doc/copy.pdf', text: 'v1+save-as'},
+                    originalDestination: {path: '/doc/original.pdf', text: 'v1'},
+                };
+            },
+            steps: () => {
+                const initial = {bytes: 'v1', drafts: {note: 'unsaved'}, dirty: true};
+                const committed = {bytes: 'v1+save-as', drafts: undefined, dirty: true};
+                const published = {bytes: 'v1+save-as', drafts: undefined, dirty: false, published: true};
+                return [
+                    {
+                        run: (doc) => doc.save({expected: null, commit: append('+save-as', 'clear'), saveAs: '/doc/copy.pdf'}),
+                        allowedDuring: [initial, committed, published],
+                        after: published,
+                    },
+                ];
+            },
+        },
+        {
+            name: 'move as first revision + Save',
+            expectedOperations: 6,
+            async setup() {
+                const base = createMemoryStore();
+                base.writeDestination('/doc/paper.pdf', 'v1');
+                base.writeDestination('/staged/tool-output.pdf', 'v2-moved');
+                const doc = await createDocument(
+                    {port: base.port, publication: base.publication},
+                    {ext: 'pdf', destination: '/doc/paper.pdf'},
+                );
+                const id = doc.id;
+                await doc.close();
+                return {
+                    base,
+                    id,
+                    initial: {bytes: 'v1', drafts: undefined, dirty: false},
+                    publishedDestination: {path: '/doc/paper.pdf', text: 'v2-moved'},
+                };
+            },
+            steps: () => {
+                const initial = {bytes: 'v1', drafts: undefined, dirty: false};
+                const afterMove = {bytes: 'v2-moved', drafts: undefined, dirty: true};
+                const published = {bytes: 'v2-moved', drafts: undefined, dirty: false, published: true};
+                return [
+                    {
+                        run: (doc) => doc.mutate(null, {kind: 'move', file: '/staged/tool-output.pdf', drafts: 'clear'}),
+                        allowedDuring: [initial, afterMove],
+                        after: afterMove,
+                    },
+                    {
+                        run: (doc) => doc.save({expected: 2}),
+                        allowedDuring: [afterMove, published],
+                        after: published,
+                    },
+                ];
+            },
+        },
+    ];
+
+    it.each(crashJourneys)('recovers public invariants at every mutating crash point for $name', async (journey) => {
+        const {base, id, publishedDestination, originalDestination} = await journey.setup();
+        const steps = journey.steps();
+
+        // Dry run once to count total mutating store operations N for this fixed journey.
+        const dryStore = base.clone();
+        const counter = crashingPort(dryStore.port, () => false);
+        const dryDoc = await openDocument({port: counter.port, publication: dryStore.publication}, id);
+        for (const step of steps) {
+            await step.run(dryDoc);
+        }
+        expect(dryStore.readDestination(publishedDestination.path)).toBe(publishedDestination.text);
+        expect(dryDoc.state().dirty).toBe(false);
+        expect(dryDoc.state().destination).toBe(publishedDestination.path);
+        await dryDoc.close();
+        const totalMutatingOps = counter.mutatingOperations();
+        expect(totalMutatingOps).toBe(journey.expectedOperations);
+
+        for (let targetOp = 1; targetOp <= totalMutatingOps; targetOp += 1) {
+            const attempt = base.clone();
+            const crash = crashingPort(
+                attempt.port,
+                (operation, _target, mutatingCount) => MUTATING_STORE_OPERATIONS.has(operation) && mutatingCount === targetOp,
+            );
+            const doc = await openDocument({port: crash.port, publication: attempt.publication}, id);
+            let allowedAtCrash: readonly IJourneyExpectation[] = [steps[0]!.after];
+            let stopped = false;
+            try {
+                for (const step of steps) {
+                    allowedAtCrash = step.allowedDuring;
+                    const result = await step.run(doc);
+                    if (
+                        crash.hasCrashed() ||
+                        (typeof result === 'object' &&
+                            result !== null &&
+                            'acknowledgmentError' in result &&
+                            result.acknowledgmentError !== undefined)
+                    ) {
+                        stopped = true;
+                        break;
+                    }
+                }
+            } catch {
+                stopped = true;
+            }
+            expect(stopped || crash.hasCrashed()).toBe(true);
+            await crash.kill();
+
+            await assertRecoveredInvariants(attempt, id, allowedAtCrash, publishedDestination, originalDestination);
+        }
     });
 
     it('continues from the manifest a failed replace left on disk, so the next append cannot overwrite committed bytes', async () => {
@@ -510,26 +946,11 @@ describe('recovery after a crash', () => {
         await expect(live.mutate(2, append('DDD'))).rejects.toThrow('open it again');
         await live.close();
 
-        expect(await currentText(await open(store(), doc.id))).toBe('baseAAA');
-    });
-
-    it('keeps the drafts a mutation keeps when it crashes right after its manifest replace', async () => {
-        const doc = await create(store(), {ext: 'pdf', source: new Blob(['base'])});
-        await doc.setDrafts(1, {note: 'first'});
-        let committed = false;
-        await crashDuring(
-            doc,
-            (operation, target) => committed || ((committed = operation === 'writeAtomic' && target.endsWith('manifest.json')), false),
-            async (crashed) => {
-                await crashed.mutate(1, append('+bytes', 'keep'));
-                await crashed.setDrafts(2, {note: 'lost'});
-            },
-        );
-
+        // The failed append('BBB') left 3 uncommitted bytes past 'baseAAA' on disk; reopening physically truncates r1.pdf.
+        expect((await stat(path.join(docDir(doc), 'r1.pdf'))).size).toBe(10);
         const reopened = await open(store(), doc.id);
-        expect(reopened.state()).toMatchObject({current: {id: 2}, drafts: {note: 'first'}, dirty: true});
-        expect(await currentText(reopened)).toBe('base+bytes');
-        expect((await readdir(docDir(doc))).filter((name) => name.startsWith('drafts-'))).toHaveLength(1);
+        expect(await currentText(reopened)).toBe('baseAAA');
+        expect((await stat(path.join(docDir(doc), 'r1.pdf'))).size).toBe(7);
     });
 
     it('commits the drafts a mutation replaces or clears with its bytes, and only those', async () => {
@@ -551,39 +972,6 @@ describe('recovery after a crash', () => {
         expect(reopened.state().drafts).toBeUndefined();
         expect((await readdir(docDir(doc))).sort()).toEqual(['manifest.json', 'r1.pdf']);
     });
-
-    it.each([
-        ['before', false, 'three', ['manifest.json', 'r1.pdf', 'r2.pdf', 'r3.pdf']],
-        ['right after', true, 'one', ['manifest.json', 'r1.pdf', 'r3.pdf']],
-    ])(
-        'leaves the old or the restored revision when an undo crashes %s its manifest replace',
-        async (_label, afterReplace, text, files) => {
-            const doc = await create(store(), {ext: 'pdf', source: new Blob(['one'])});
-            await doc.mutate(1, rewrite('two'));
-            await doc.retain([1]);
-            await doc.mutate(2, rewrite('three'));
-            let replaced = false;
-            await crashDuring(
-                doc,
-                (operation, target) => {
-                    const manifest = operation === 'writeAtomic' && target.endsWith('manifest.json');
-                    if (!afterReplace || replaced) {
-                        return manifest || replaced;
-                    }
-                    replaced = manifest;
-                    return false;
-                },
-                async (crashed) => {
-                    await crashed.restore(3, 1);
-                    await crashed.setDrafts(1, {note: 'lost'});
-                },
-            );
-
-            const reopened = await open(store(), doc.id);
-            expect(await currentText(reopened)).toBe(text);
-            expect((await readdir(docDir(doc))).sort()).toEqual(files);
-        },
-    );
 
     it.each([
         ['the new bytes', 'old new', true],
