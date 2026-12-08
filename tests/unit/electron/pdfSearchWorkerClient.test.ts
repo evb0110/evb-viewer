@@ -2,14 +2,18 @@ import {wasmJobTelemetryRing} from '@wasm-runtime/wasmJobTelemetry';
 import {EventEmitter} from 'node:events';
 import {existsSync, lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {basename, dirname, join} from 'node:path';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import type {TPdfSearchWorkerCommand} from '@electron/features/search/pdfSearchWorkerOps';
 import {
+    evictPdfSearchWorkerIndexCache,
     runPdfSearchWorkerCommand,
     setPdfSearchLaneFactoryForTests,
     shutdownPdfSearchWorkers,
 } from '@electron/features/search/pdfSearchWorkerClient';
+import {searchPdfPages} from '@electron/features/search/searchIndex';
+import {getAppTempDir} from '@electron/utils/appTempDir';
+import {sweepStaleManagedScratchTempDirs} from '@electron/utils/managedScratchTemp';
 import type {IDesktopEngineLane, IDesktopEngineLaneReadyInfo, IOpenDesktopEngineLaneOptions} from '@electron/utils/desktopEngineHostClient';
 import {isBoundedDesktopEnginePlainData, type IDesktopEngineLaneStartDescriptor} from '@electron/utils/desktopEngineHostProtocol';
 
@@ -406,5 +410,136 @@ describe('pdfSearchWorkerClient hosted lane pool, deadlines, and staged index pu
                 recursive: true,
             });
         }
+    });
+
+    it('rejects a stale staged index commit atomically when eviction races destination publication (S3)', async () => {
+        const tempDir = mkdtempSync(join(tmpdir(), 'evb-search-worker-s3-'));
+        try {
+            const spoolPath = join(tempDir, 'pages.spool');
+            writeFileSync(spoolPath, Buffer.from([1, 2, 3]));
+            const indexPath = join(tempDir, 'doc.evb-search-index');
+            writeFileSync(indexPath, 'newer-revision-index-bytes');
+
+            let stagedPathSeen: string | null = null;
+            mockState.onPost = (lane, message) => {
+                if ('control' in message || message.command.op !== 'index') {
+                    return;
+                }
+                const stagedPath = message.command.stagedIndexPath!;
+                stagedPathSeen = stagedPath;
+                const payload = Buffer.from('stale-revision-index-bytes');
+                writeFileSync(stagedPath, payload);
+                const st = lstatSync(stagedPath, {bigint: true});
+                lane.emit(
+                    'message',
+                    {
+                        id: message.id,
+                        ok: true,
+                        data: {
+                            staged: true,
+                            coverage: {
+                                pageCount: 1,
+                                pagesScanned: 1,
+                                pagesWritten: 1,
+                                truncated: false,
+                                missingTextPageSample: [],
+                            },
+                            stagedIndexPath: stagedPath,
+                            stageBytes: payload.byteLength,
+                            stageIdentity: {
+                                dev: st.dev.toString(),
+                                ino: st.ino.toString(),
+                                size: st.size.toString(),
+                                mtimeNs: st.mtimeNs.toString(),
+                            },
+                            pendingCacheToken: message.command.pendingCacheToken,
+                        },
+                    },
+                    {requestId: message.id},
+                );
+                // Evict immediately while commitStagedIndex awaits readFileIdentity, before synchronous renameSync.
+                evictPdfSearchWorkerIndexCache(indexPath);
+            };
+
+            await expect(
+                runPdfSearchWorkerCommand({
+                    op: 'index',
+                    indexPath,
+                    documentRevision: 'rev-stale',
+                    maxPageTextBytes: 1024,
+                    maxTotalTextBytes: 4096,
+                    pagesSpool: {path: spoolPath, offset: 0, length: 3},
+                }),
+            ).rejects.toThrow('Search index commit superseded by eviction');
+
+            expect(readFileSync(indexPath, 'utf8')).toBe('newer-revision-index-bytes');
+            await vi.waitFor(() => expect(existsSync(stagedPathSeen!)).toBe(false), {interval: 2});
+            expect(mockState.lanes[0]!.posted).toContainEqual(
+                expect.objectContaining({
+                    control: 'discardPending',
+                }),
+            );
+            expect(mockState.lanes[0]!.posted).not.toContainEqual(
+                expect.objectContaining({
+                    control: 'commitPending',
+                }),
+            );
+        } finally {
+            rmSync(tempDir, {force: true, recursive: true});
+        }
+    });
+
+    it('places search spools in managed scratch dirs swept on startup while retaining the reader-exit fence (S2)', async () => {
+        const terminateGate = Promise.withResolvers<number>();
+        let observedSpoolDir: string | null = null;
+        mockState.onPost = (_lane, message) => {
+            if (!('control' in message) && message.command.op === 'searchPages' && message.command.pagesSpool) {
+                observedSpoolDir = dirname(message.command.pagesSpool.path);
+            }
+        };
+        mockState.onTerminate = (lane) =>
+            terminateGate.promise.then((code) => {
+                if (!lane.exited) {
+                    mockState.liveLanes = Math.max(0, mockState.liveLanes - 1);
+                    lane.markExited(code);
+                }
+                return code;
+            });
+
+        const controller = new AbortController();
+        const searchPromise = searchPdfPages(
+            {
+                indexPath: join(getAppTempDir(), 'dummy.evb-search-index'),
+                documentRevision: 'rev-s2',
+                readPages: async function* () {},
+            },
+            [{pageNumber: 1, text: 'hello world'}],
+            'hello',
+            {matchCase: false, wholeWord: false, useRegex: false},
+            {signal: controller.signal},
+        );
+
+        await vi.waitFor(() => expect(observedSpoolDir).not.toBeNull(), {interval: 2});
+        const spoolDir = observedSpoolDir!;
+        expect(dirname(spoolDir)).toBe(getAppTempDir());
+        expect(basename(spoolDir).startsWith('pdf-page-ops-')).toBe(true);
+        const marker = JSON.parse(readFileSync(join(spoolDir, '.evb-managed-scratch.json'), 'utf8')) as {
+            pid: number;
+            prefix: string;
+        };
+        expect(marker).toMatchObject({pid: process.pid, prefix: 'pdf-page-ops-'});
+
+        // Abort keeps the spool dir alive until the worker lane exit proof settles.
+        controller.abort();
+        await expect(searchPromise).rejects.toMatchObject({name: 'AbortError'});
+        await Promise.resolve();
+        expect(existsSync(spoolDir)).toBe(true);
+
+        // Live-PID marker is not swept prematurely by startup sweep.
+        expect(await sweepStaleManagedScratchTempDirs(getAppTempDir(), 0)).toBe(0);
+        expect(existsSync(spoolDir)).toBe(true);
+
+        terminateGate.resolve(0);
+        await vi.waitFor(() => expect(existsSync(spoolDir)).toBe(false), {interval: 2});
     });
 });

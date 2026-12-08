@@ -58,6 +58,7 @@ const DJVU_ENGINE_LEAF_RESOURCES: Readonly<IJobResourceVector> = {
 };
 const MAX_CACHED_PAGE_SIZE_DOCS = 64;
 const MAX_CACHED_PAGE_SIZES_PER_DOC = 4_096;
+export const DJVU_ENGINE_MAX_PAGE_NUMBERS_PER_REQUEST = 4_096;
 const RESPONSE_READ_CHUNK_BYTES = 1024 * 1024;
 
 const STAGEABLE_RESPONSE_TYPES: ReadonlySet<TDjvuEngineWorkerRequest['type']> = new Set([
@@ -191,24 +192,59 @@ function isValidStagedResponse(value: unknown): value is IDjvuEngineStagedRespon
     );
 }
 
-async function readAuthorizedStagedJsonResponse(expectedPath: string, maxBytes: number, staged: unknown): Promise<unknown> {
-    if (!isValidStagedResponse(staged)) {
-        throw new Error('DjVu engine returned an invalid staged response descriptor');
-    }
-    if (staged.path !== expectedPath) {
-        throw new Error('DjVu engine returned an unauthorized staged response path');
-    }
-    if (staged.bytes > maxBytes) {
-        throw new RangeError(`DjVu staged response (${staged.bytes} bytes) exceeds the ${maxBytes}-byte limit`);
-    }
+async function readAuthorizedStagedJsonResponse(
+    expectedPath: string,
+    maxBytes: number,
+    staged: unknown,
+    cancelSignal?: AbortSignal,
+): Promise<unknown> {
     let handle: FileHandle | null = null;
+    let deferredCleanup = false;
     try {
-        const entryStat = await lstat(expectedPath, {bigint: true});
+        if (!isValidStagedResponse(staged)) {
+            throw new Error('DjVu engine returned an invalid staged response descriptor');
+        }
+        if (staged.path !== expectedPath) {
+            throw new Error('DjVu engine returned an unauthorized staged response path');
+        }
+        if (staged.bytes > maxBytes) {
+            throw new RangeError(`DjVu staged response (${staged.bytes} bytes) exceeds the ${maxBytes}-byte limit`);
+        }
+        if (cancelSignal?.aborted) {
+            throw abortErrorFromSignal(cancelSignal);
+        }
+        const entryStat = await raceWithAbortSignal(lstat(expectedPath, {bigint: true}), cancelSignal);
         if (entryStat.isSymbolicLink() || !entryStat.isFile()) {
             throw new Error('DjVu staged response path is not a regular file');
         }
-        handle = await open(expectedPath, 'r');
-        const fdStat = await handle.stat({bigint: true});
+        if (cancelSignal?.aborted) {
+            throw abortErrorFromSignal(cancelSignal);
+        }
+        const openPromise = open(expectedPath, 'r');
+        try {
+            handle = await raceWithAbortSignal(openPromise, cancelSignal);
+        } catch (error) {
+            deferredCleanup = true;
+            void openPromise
+                .then((opened) => opened.close().catch(() => undefined))
+                .catch(() => undefined)
+                .then(() => rm(expectedPath, {force: true}).catch(() => undefined));
+            throw error;
+        }
+        const fdStatPromise = handle.stat({bigint: true});
+        let fdStat;
+        try {
+            fdStat = await raceWithAbortSignal(fdStatPromise, cancelSignal);
+        } catch (error) {
+            const handleToClose = handle;
+            handle = null;
+            deferredCleanup = true;
+            void fdStatPromise
+                .catch(() => undefined)
+                .then(() => handleToClose.close().catch(() => undefined))
+                .then(() => rm(expectedPath, {force: true}).catch(() => undefined));
+            throw error;
+        }
         if (!fdStat.isFile()) {
             throw new Error('DjVu staged response handle is not a regular file');
         }
@@ -224,17 +260,44 @@ async function readAuthorizedStagedJsonResponse(expectedPath: string, maxBytes: 
         const buffer = Buffer.allocUnsafe(staged.bytes);
         let offset = 0;
         while (offset < staged.bytes) {
+            if (cancelSignal?.aborted) {
+                throw abortErrorFromSignal(cancelSignal);
+            }
             const toRead = Math.min(RESPONSE_READ_CHUNK_BYTES, staged.bytes - offset);
-            const {bytesRead} = await handle.read(buffer, offset, toRead, offset);
+            const readPromise = handle.read(buffer, offset, toRead, offset);
+            let bytesRead: number;
+            try {
+                ({bytesRead} = await raceWithAbortSignal(readPromise, cancelSignal));
+            } catch (error) {
+                const handleToClose = handle;
+                handle = null;
+                deferredCleanup = true;
+                void readPromise
+                    .catch(() => undefined)
+                    .then(() => handleToClose.close().catch(() => undefined))
+                    .then(() => rm(expectedPath, {force: true}).catch(() => undefined));
+                throw error;
+            }
             if (bytesRead <= 0) {
                 throw new Error('DjVu staged response ended unexpectedly');
             }
             offset += bytesRead;
         }
-        return JSON.parse(buffer.toString('utf8')) as unknown;
+        if (cancelSignal?.aborted) {
+            throw abortErrorFromSignal(cancelSignal);
+        }
+        const parsed = JSON.parse(buffer.toString('utf8')) as unknown;
+        if (cancelSignal?.aborted) {
+            throw abortErrorFromSignal(cancelSignal);
+        }
+        return parsed;
     } finally {
-        await handle?.close().catch(() => undefined);
-        await rm(expectedPath, {force: true}).catch(() => undefined);
+        if (handle !== null) {
+            await handle.close().catch(() => undefined);
+        }
+        if (!deferredCleanup) {
+            await rm(expectedPath, {force: true}).catch(() => undefined);
+        }
     }
 }
 
@@ -286,7 +349,9 @@ class DjvuEnginePool {
         if (this.responseDirPromise === null) {
             const pending = mkdtemp(join(getAppTempDir(), 'evb-djvu-reply-'))
                 .then((dir) => {
-                    this.responseDirPath = dir;
+                    if (this.responseDirPromise === pending && !this.closed) {
+                        this.responseDirPath = dir;
+                    }
                     return dir;
                 })
                 .catch((error: unknown) => {
@@ -677,21 +742,70 @@ class DjvuEnginePool {
             serializeLargeRender?: boolean;
         } = {},
     ): Promise<TDjvuEngineResultMap[TType]> {
+        const typedPayload = payload as TDjvuEngineRequestPayload;
+        if (
+            (typedPayload.type === 'getPageSizes' || typedPayload.type === 'getPageStructures') &&
+            typedPayload.pageNumbers !== undefined &&
+            typedPayload.pageNumbers.length > DJVU_ENGINE_MAX_PAGE_NUMBERS_PER_REQUEST
+        ) {
+            const {pageNumbers} = typedPayload;
+            const timeoutMs = options.timeoutMs ?? ENGINE_TASK_TIMEOUT_MS;
+            const started = performance.now();
+            const combined: unknown[] = [];
+            for (let offset = 0; offset < pageNumbers.length; offset += DJVU_ENGINE_MAX_PAGE_NUMBERS_PER_REQUEST) {
+                if (options.signal?.aborted) {
+                    throw abortErrorFromSignal(options.signal);
+                }
+                const remainingTimeoutMs = Math.max(0, timeoutMs - (performance.now() - started));
+                if (offset > 0 && remainingTimeoutMs === 0) {
+                    throw new Error('DjVuLibre engine timed out');
+                }
+                const slicePayload = {
+                    ...typedPayload,
+                    pageNumbers: pageNumbers.slice(offset, offset + DJVU_ENGINE_MAX_PAGE_NUMBERS_PER_REQUEST),
+                } as unknown as TDjvuEngineRequestPayloadMap[TType] & {type: TType};
+                const sliceResult = await this.requestSingle<TType>(slicePayload, {
+                    ...options,
+                    timeoutMs: remainingTimeoutMs,
+                });
+                combined.push(...(sliceResult as unknown[]));
+            }
+            return combined as TDjvuEngineResultMap[TType];
+        }
+        return this.requestSingle<TType>(payload, options);
+    }
+
+    private async requestSingle<TType extends TDjvuEngineWorkerRequest['type']>(
+        payload: TDjvuEngineRequestPayloadMap[TType] & {type: TType},
+        options: {
+            signal?: AbortSignal;
+            timeoutMs?: number;
+            onTerminationProof?: TTerminationProofSink;
+            serializeLargeRender?: boolean;
+        } = {},
+    ): Promise<TDjvuEngineResultMap[TType]> {
         const {signal, timeoutMs = ENGINE_TASK_TIMEOUT_MS, onTerminationProof, serializeLargeRender = false} = options;
+        if (signal?.aborted) {
+            throw abortErrorFromSignal(signal);
+        }
+        if (this.closed) {
+            throw new Error('The DjVu engine pool was shut down');
+        }
         const scratchProofSink = captureManagedScratchTerminationProofSink();
         const started = performance.now();
         const deadline = new AbortController();
         const acquisitionTimer = setTimeout(() => deadline.abort(new Error('DjVuLibre engine timed out')), timeoutMs);
         acquisitionTimer.unref();
         let entry: IDjvuPoolWorker;
+        let responseDir: string | undefined;
         try {
-            entry = await this.acquire(
-                payload.djvuPath,
-                signal ? AbortSignal.any([signal, deadline.signal]) : deadline.signal,
-                serializeLargeRender,
-                onTerminationProof,
-                scratchProofSink,
-            );
+            const combinedSignal = signal ? AbortSignal.any([signal, deadline.signal]) : deadline.signal;
+            // Create the staged response directory before reserving a lane so a
+            // directory setup failure (e.g. ENOSPC) never strands a busy lane.
+            if (STAGEABLE_RESPONSE_TYPES.has(payload.type)) {
+                responseDir = await raceWithAbortSignal(this.ensureResponseDir(), combinedSignal);
+            }
+            entry = await this.acquire(payload.djvuPath, combinedSignal, serializeLargeRender, onTerminationProof, scratchProofSink);
         } finally {
             clearTimeout(acquisitionTimer);
         }
@@ -707,28 +821,29 @@ class DjvuEnginePool {
         };
         const id = this.nextId++;
         const {lane} = entry;
-
-        let responsePath: string | undefined;
-        if (STAGEABLE_RESPONSE_TYPES.has(payload.type)) {
-            const responseDir = await this.ensureResponseDir();
-            responsePath = join(responseDir, `djvu-reply-${id}-${randomUUID()}.json`);
-        }
+        const responsePath = responseDir !== undefined ? join(responseDir, `djvu-reply-${id}-${randomUUID()}.json`) : undefined;
 
         return new Promise<TDjvuEngineResultMap[TType]>((resolvePromise, rejectPromise) => {
             let settled = false;
             let terminating = false;
+            let replyReceived = false;
+            let readingStagedResponse = false;
             let pendingAbortError: Error | null = null;
             let abortGraceTimer: NodeJS.Timeout | null = null;
-            const cleanup = () => {
-                clearTimeout(timer);
+            const stagedReadAbort = new AbortController();
+            const detachLaneListeners = () => {
                 if (abortGraceTimer !== null) {
                     clearTimeout(abortGraceTimer);
                     abortGraceTimer = null;
                 }
-                signal?.removeEventListener('abort', onAbort);
                 lane.off('message', onMessage);
                 lane.off('error', onError);
                 lane.off('exit', onExit);
+            };
+            const cleanup = () => {
+                clearTimeout(timer);
+                signal?.removeEventListener('abort', onAbort);
+                detachLaneListeners();
             };
             const finish = (error: Error | null, result?: TDjvuEngineResultMap[TType]) => {
                 if (settled) {
@@ -779,17 +894,27 @@ class DjvuEnginePool {
                 if (!reply || typeof reply !== 'object' || reply.id !== id) {
                     return;
                 }
+                replyReceived = true;
                 // The retained capacity decides the lane's retirement at parking.
                 entry.heapBytes = reply.memory?.retainedLinearBytes ?? reply.heapBytes;
-                cleanup();
+                // Detach lane listeners before parking or retiring the lane, while keeping
+                // the abort listener and deadline timer active through staged response read.
+                detachLaneListeners();
                 const settleReply = async (provenRetirement: boolean) => {
-                    if (pendingAbortError !== null) {
+                    if (settled) {
+                        if (responsePath !== undefined) {
+                            await rm(responsePath, {force: true}).catch(() => undefined);
+                        }
+                        return;
+                    }
+                    const cancelError = pendingAbortError ?? (signal?.aborted ? abortErrorFromSignal(signal) : null);
+                    if (cancelError !== null) {
                         if (responsePath !== undefined) {
                             await rm(responsePath, {force: true}).catch(() => undefined);
                         }
                         const abortErr = provenRetirement
-                            ? pendingAbortError
-                            : markUnprovenNativeTermination(pendingAbortError, 'DjVu engine worker termination could not be confirmed');
+                            ? cancelError
+                            : markUnprovenNativeTermination(cancelError, 'DjVu engine worker termination could not be confirmed');
                         finish(abortErr);
                         return;
                     }
@@ -812,16 +937,35 @@ class DjvuEnginePool {
                                 if (responsePath === undefined) {
                                     throw new Error('DjVu engine returned an unexpected staged response');
                                 }
+                                readingStagedResponse = true;
                                 resolvedResult = await readAuthorizedStagedJsonResponse(
                                     responsePath,
                                     DJVU_ENGINE_MAX_RESPONSE_BYTES,
                                     reply.stagedResult,
+                                    stagedReadAbort.signal,
                                 );
                             } else {
                                 resolvedResult = reply.result;
                             }
                         } catch (error) {
-                            finish(error instanceof Error ? error : new Error(getErrorMessage(error)));
+                            finish(
+                                pendingAbortError ??
+                                    (signal?.aborted
+                                        ? abortErrorFromSignal(signal)
+                                        : error instanceof Error
+                                          ? error
+                                          : new Error(getErrorMessage(error))),
+                            );
+                            return;
+                        } finally {
+                            readingStagedResponse = false;
+                        }
+                        if (settled) {
+                            return;
+                        }
+                        const postReadCancelError = pendingAbortError ?? (signal?.aborted ? abortErrorFromSignal(signal) : null);
+                        if (postReadCancelError !== null) {
+                            finish(postReadCancelError);
                             return;
                         }
                         this.recordResultPageSizes(payload as TDjvuEngineRequestPayload, resolvedResult);
@@ -887,10 +1031,21 @@ class DjvuEnginePool {
                 );
             };
             const onAbort = () => {
-                if (settled || terminating || pendingAbortError !== null) {
+                if (settled) {
                     return;
                 }
                 const abortError = signal ? abortErrorFromSignal(signal) : new DOMException('DjVu operation canceled', 'AbortError');
+                if (replyReceived) {
+                    pendingAbortError ??= abortError;
+                    if (readingStagedResponse) {
+                        stagedReadAbort.abort(abortError);
+                        finish(abortError);
+                    }
+                    return;
+                }
+                if (terminating || pendingAbortError !== null) {
+                    return;
+                }
                 pendingAbortError = abortError;
                 clearTimeout(timer);
                 try {
@@ -911,7 +1066,16 @@ class DjvuEnginePool {
                 abortGraceTimer.unref();
             };
             const timer = setTimeout(() => {
-                failAfterExit(new Error('DjVuLibre engine timed out'));
+                const timeoutError = new Error('DjVuLibre engine timed out');
+                if (replyReceived) {
+                    pendingAbortError ??= timeoutError;
+                    if (readingStagedResponse) {
+                        stagedReadAbort.abort(timeoutError);
+                        finish(timeoutError);
+                    }
+                    return;
+                }
+                failAfterExit(timeoutError);
             }, remainingMs);
             timer.unref();
 

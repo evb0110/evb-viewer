@@ -1,7 +1,7 @@
 import {readWasmFileIdentity} from '@node-runtime/verifiedWasmLoader';
 import {randomUUID} from 'node:crypto';
-import {lstat, mkdtemp, open, rename, rm, stat, type FileHandle} from 'node:fs/promises';
-import {createRequire} from 'node:module';
+import {renameSync, rmSync, statSync} from 'node:fs';
+import {lstat, mkdtemp, open, rm, type FileHandle} from 'node:fs/promises';
 import {join} from 'node:path';
 import {isAbortError} from '@contracts/isAbortError';
 import {NATIVE_ERROR_CODES, type TNativeErrorCode} from '@contracts/nativeErrors';
@@ -192,9 +192,9 @@ async function readAuthorizedStagedSearchResponse(
     }
 }
 
-async function readPublishedFileStamp(indexPath: string): Promise<IWorkerIndexFileStamp | undefined> {
+function readPublishedFileStampSync(indexPath: string): IWorkerIndexFileStamp | undefined {
     try {
-        const info = await stat(indexPath);
+        const info = statSync(indexPath);
         if (!info.isFile()) {
             return undefined;
         }
@@ -234,17 +234,12 @@ function createSearchWorkerPool() {
             exitHookRegistered = false;
             return;
         }
-        try {
-            const {rmSync} = createRequire(import.meta.url)('node:fs') as typeof import('node:fs');
-            for (const stagedPath of pendingStagedIndexPaths) {
-                try {
-                    rmSync(stagedPath, {force: true});
-                } catch {
-                    // Best-effort synchronous cleanup during process exit.
-                }
+        for (const stagedPath of pendingStagedIndexPaths) {
+            try {
+                rmSync(stagedPath, {force: true});
+            } catch {
+                // Best-effort synchronous cleanup during process exit.
             }
-        } catch {
-            // Best-effort synchronous cleanup during process exit.
         }
         pendingStagedIndexPaths.clear();
         exitHookRegistered = false;
@@ -722,6 +717,12 @@ function createSearchWorkerPool() {
             ) {
                 throw new PdfSearchNativeError('io', 'Search staged index witness mismatch');
             }
+            // Perform generation verification, destination rename, and cache handoff
+            // in one synchronous turn so no eviction or revision bump can interleave
+            // before publication overwrites `indexPath`.
+            if (settled) {
+                throw new PdfSearchNativeError('io', 'Search index commit aborted after settlement');
+            }
             if (signal?.aborted) {
                 throw getAbortReason(signal);
             }
@@ -729,25 +730,21 @@ function createSearchWorkerPool() {
                 throw new PdfSearchNativeError('io', 'Search index commit superseded by eviction');
             }
             try {
-                await rename(stagedIndexPath, indexPath);
+                renameSync(stagedIndexPath, indexPath);
             } catch (error) {
                 throw new PdfSearchNativeError(
                     'io',
                     `Search index could not be published: ${error instanceof Error ? error.message : String(error)}`,
                 );
             }
-            const fileStamp = await readPublishedFileStamp(indexPath);
+            const fileStamp = readPublishedFileStampSync(indexPath);
             if (pendingCacheToken !== null) {
-                if (commitSeqSnapshot !== null && isCommitSeqCurrent(indexPath, commitSeqSnapshot)) {
-                    postControlMessage(entry, {
-                        control: 'commitPending',
-                        pendingCacheToken,
-                        indexPath,
-                        ...(fileStamp !== undefined ? {fileStamp} : {}),
-                    });
-                } else {
-                    postControlMessage(entry, {control: 'discardPending', pendingCacheToken});
-                }
+                postControlMessage(entry, {
+                    control: 'commitPending',
+                    pendingCacheToken,
+                    indexPath,
+                    ...(fileStamp !== undefined ? {fileStamp} : {}),
+                });
             }
             return staged.coverage;
         };

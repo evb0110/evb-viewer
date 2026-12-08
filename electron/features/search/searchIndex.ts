@@ -1,4 +1,4 @@
-import {mkdir, mkdtemp, open, rm, type FileHandle} from 'node:fs/promises';
+import {mkdir, open, type FileHandle} from 'node:fs/promises';
 import {dirname, join} from 'node:path';
 import {
     type TSearchResultOffset,
@@ -23,8 +23,13 @@ import {evictPdfSearchWorkerIndexCache, runPdfSearchWorkerCommand} from '@electr
 import {getAppTempDir} from '@electron/utils/appTempDir';
 import {createLogger} from '@electron/utils/createLogger';
 import {getErrorMessage} from '@electron/utils/error';
+import {createManagedScratchTempDir, removeManagedScratchTempDir, type TManagedScratchPrefix} from '@electron/utils/managedScratchTemp';
 import {getWorkingCopyDerivedPath, isWorkingCopyDocumentPath} from '@electron/file-access/documentStore';
 import * as v from 'valibot';
+
+// Reuse a managed scratch prefix swept by `cleanupStaleAppTempNamespaces` so
+// crash/force-quit orphans are reclaimed automatically on a later startup.
+const SEARCH_SPOOL_SCRATCH_PREFIX: TManagedScratchPrefix = 'pdf-page-ops-';
 
 /**
  * A document whose text is indexed for search. The index file is a derived
@@ -104,6 +109,7 @@ interface IIndexBuild {
     releaseSpoolIfUnused: () => void;
     /** Main-owned append-only binary spool of framed page records shared across provisional search and final indexing. */
     input: {
+        spoolRoot: string | null;
         spoolDir: string | null;
         spoolPath: string | null;
         committedBytes: number;
@@ -178,8 +184,10 @@ async function runIndexBuild(
     let handle: FileHandle | null = null;
     let rawCoverage: unknown;
     try {
-        const spoolDir = await mkdtemp(join(getAppTempDir(), 'evb-search-spool-'));
+        const scratchRoot = getAppTempDir();
+        const spoolDir = await createManagedScratchTempDir(SEARCH_SPOOL_SCRATCH_PREFIX, scratchRoot);
         const spoolPath = join(spoolDir, 'pages.spool');
+        input.spoolRoot = scratchRoot;
         input.spoolDir = spoolDir;
         input.spoolPath = spoolPath;
         handle = await open(spoolPath, 'wx', 0o600);
@@ -254,6 +262,7 @@ function startIndexBuild(document: ISearchIndexedDocument, key: string) {
     const readerExitProofs = new Set<Promise<void>>();
     let spoolCleanupScheduled = false;
     const input: IIndexBuild['input'] = {
+        spoolRoot: null,
         spoolDir: null,
         spoolPath: null,
         committedBytes: 0,
@@ -279,14 +288,16 @@ function startIndexBuild(document: ISearchIndexedDocument, key: string) {
             return;
         }
         const dirToRemove = input.spoolDir;
-        if (dirToRemove === null) {
+        const rootToRemove = input.spoolRoot;
+        if (dirToRemove === null || rootToRemove === null) {
             return;
         }
         spoolCleanupScheduled = true;
+        input.spoolRoot = null;
         input.spoolDir = null;
         input.spoolPath = null;
         const pendingProofs = [...readerExitProofs];
-        const removeDir = () => rm(dirToRemove, {recursive: true, force: true}).catch(() => undefined);
+        const removeDir = () => removeManagedScratchTempDir(dirToRemove, SEARCH_SPOOL_SCRATCH_PREFIX, rootToRemove).catch(() => undefined);
         if (pendingProofs.length === 0) {
             void removeDir();
         } else {
@@ -591,7 +602,8 @@ export async function searchPdfPages(
     context: {signal?: AbortSignal} = {},
 ): Promise<ISearchIndexResponse> {
     const queryFields = searchQueryFields(query, options);
-    const spoolDir = await mkdtemp(join(getAppTempDir(), 'evb-search-spool-'));
+    const scratchRoot = getAppTempDir();
+    const spoolDir = await createManagedScratchTempDir(SEARCH_SPOOL_SCRATCH_PREFIX, scratchRoot);
     const spoolPath = join(spoolDir, 'pages.spool');
     const exitProofs: Promise<void>[] = [];
     let handle: FileHandle | null = null;
@@ -628,7 +640,7 @@ export async function searchPdfPages(
         if (handle !== null) {
             await handle.close().catch(() => undefined);
         }
-        const removeSpool = () => rm(spoolDir, {recursive: true, force: true}).catch(() => undefined);
+        const removeSpool = () => removeManagedScratchTempDir(spoolDir, SEARCH_SPOOL_SCRATCH_PREFIX, scratchRoot).catch(() => undefined);
         if (exitProofs.length === 0) {
             await removeSpool();
         } else {

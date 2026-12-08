@@ -1,5 +1,6 @@
 import {createHash} from 'node:crypto';
 import {EventEmitter, once} from 'node:events';
+import {existsSync, lstatSync, writeFileSync} from 'node:fs';
 import {mkdtemp, readFile, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
@@ -33,6 +34,7 @@ interface IFakeLaneControl {
     emitExit: (code?: number) => void;
     emitError: (error: Error) => void;
     replyOk: (id: number, result: unknown, heapBytes?: number, memory?: IWasmLinearMemorySample) => void;
+    replyStaged: (id: number, stagedPath: string, payload: unknown, heapBytes?: number) => void;
 }
 
 const EMPTY_WASM = Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]);
@@ -43,6 +45,8 @@ const laneControls = vi.hoisted(() => ({
     autoReady: true,
     autoExitOnTerminate: true,
     readOverride: null as (() => Promise<Buffer>) | null,
+    mkdtempOverride: null as ((prefix: string) => Promise<string>) | null,
+    lstatOverride: null as ((path: string, options?: unknown) => Promise<unknown>) | null,
     nextLaneId: 1,
     hostProfile: {
         logicalCpus: 2,
@@ -101,6 +105,30 @@ class FakeDjvuLane extends EventEmitter implements IDesktopEngineLane {
             replyOk: (id: number, result: unknown, heapBytes = 1024, memory?: IWasmLinearMemorySample) => {
                 this.emit('message', {id, ok: true, heapBytes, result, memory}, {requestId: id});
             },
+            replyStaged: (id: number, stagedPath: string, payload: unknown, heapBytes = 1024) => {
+                const bytes = Buffer.from(JSON.stringify(payload), 'utf8');
+                writeFileSync(stagedPath, bytes);
+                const st = lstatSync(stagedPath, {bigint: true});
+                this.emit(
+                    'message',
+                    {
+                        id,
+                        ok: true,
+                        heapBytes,
+                        stagedResult: {
+                            path: stagedPath,
+                            bytes: bytes.byteLength,
+                            identity: {
+                                dev: st.dev.toString(),
+                                ino: st.ino.toString(),
+                                size: st.size.toString(),
+                                mtimeNs: st.mtimeNs.toString(),
+                            },
+                        },
+                    },
+                    {requestId: id},
+                );
+            },
         };
         this.control = control;
         laneControls.spawned.push(control);
@@ -146,6 +174,14 @@ vi.mock('node:fs/promises', async (importOriginal) => {
             laneControls.readOverride && String(args[0]).endsWith('evb-djvulibre.wasm')
                 ? laneControls.readOverride()
                 : actual.readFile(...args),
+        mkdtemp: (...args: Parameters<typeof actual.mkdtemp>) =>
+            laneControls.mkdtempOverride && String(args[0]).includes('evb-djvu-reply-')
+                ? laneControls.mkdtempOverride(String(args[0]))
+                : actual.mkdtemp(...args),
+        lstat: (...args: Parameters<typeof actual.lstat>) =>
+            laneControls.lstatOverride && String(args[0]).includes('djvu-reply-')
+                ? laneControls.lstatOverride(String(args[0]), args[1])
+                : actual.lstat(...args),
     };
 });
 
@@ -160,6 +196,8 @@ describe('djvuEnginePool hosted utility lanes, admission, and termination proof'
         laneControls.autoReady = true;
         laneControls.autoExitOnTerminate = true;
         laneControls.readOverride = null;
+        laneControls.mkdtempOverride = null;
+        laneControls.lstatOverride = null;
         laneControls.nextLaneId = 1;
         laneControls.hostProfile = {
             logicalCpus: 2,
@@ -185,6 +223,8 @@ describe('djvuEnginePool hosted utility lanes, admission, and termination proof'
         await Promise.resolve();
         laneControls.spawned.length = 0;
         laneControls.readOverride = null;
+        laneControls.mkdtempOverride = null;
+        laneControls.lstatOverride = null;
         vi.restoreAllMocks();
         vi.unstubAllGlobals();
     });
@@ -427,6 +467,161 @@ describe('djvuEnginePool hosted utility lanes, admission, and termination proof'
         });
         await expect(secondRequest).resolves.toBe(false);
         expect(secondLane.terminateCalled).toBe(false);
+    });
+
+    it('does not strand a warm lane when staged response directory creation fails (S1)', async () => {
+        const jobBrokerModule = await import('@electron/resources/jobBroker');
+        vi.spyOn(jobBrokerModule, 'getConfiguredMainJobBroker').mockReturnValue(null);
+
+        const {runDjvuEngine, setDjvuEngineLaneFactoryForTests} = await import('@electron/features/djvu/main/djvuEnginePool');
+        setDjvuEngineLaneFactoryForTests((start, options) => new FakeDjvuLane(start, options));
+
+        // Warm a single idle lane (pool size = 1 on low tier).
+        const warmReq = runDjvuEngine({type: 'hasText', djvuPath: '/tmp/warm.djvu'});
+        await vi.waitFor(() => expect(laneControls.spawned[0]?.posted).toHaveLength(1), {interval: 2});
+        const warmLane = laneControls.spawned[0]!;
+        warmLane.replyOk((warmLane.posted[0] as {id: number}).id, true);
+        await expect(warmReq).resolves.toBe(true);
+
+        // Fail response-dir creation with ENOSPC before lane reservation.
+        laneControls.mkdtempOverride = () => Promise.reject(Object.assign(new Error('no space left on device'), {code: 'ENOSPC'}));
+        await expect(runDjvuEngine({type: 'getDocInfo', djvuPath: '/tmp/warm.djvu'})).rejects.toThrow('no space left on device');
+        expect(warmLane.posted).toHaveLength(1);
+
+        // The warm lane must remain idle and reusable on the next request without spawning a new lane.
+        laneControls.mkdtempOverride = null;
+        const nextReq = runDjvuEngine({type: 'getMetadata', djvuPath: '/tmp/warm.djvu'});
+        await vi.waitFor(() => expect(warmLane.posted).toHaveLength(2), {interval: 2});
+        expect(laneControls.spawned).toHaveLength(1);
+        warmLane.replyOk((warmLane.posted[1] as {id: number}).id, {title: 'ok'});
+        await expect(nextReq).resolves.toEqual({title: 'ok'});
+    });
+
+    it('batches large explicit pageNumbers arrays within the 20,000-node frame budget and preserves order and abort (S4)', async () => {
+        const jobBrokerModule = await import('@electron/resources/jobBroker');
+        vi.spyOn(jobBrokerModule, 'getConfiguredMainJobBroker').mockReturnValue(null);
+
+        const {DJVU_ENGINE_MAX_PAGE_NUMBERS_PER_REQUEST, runDjvuEngine, setDjvuEngineLaneFactoryForTests} =
+            await import('@electron/features/djvu/main/djvuEnginePool');
+        setDjvuEngineLaneFactoryForTests((start, options) => {
+            const lane = new FakeDjvuLane(start, options);
+            const origPost = lane.postMessage.bind(lane);
+            lane.postMessage = (message: unknown) => {
+                expect(isBoundedDesktopEnginePlainData(message)).toBe(true);
+                origPost(message);
+                const req = message as {id: number; type: string; pageNumbers?: number[]};
+                queueMicrotask(() => {
+                    if (req.type === 'getPageSizes') {
+                        lane.control.replyOk(
+                            req.id,
+                            (req.pageNumbers ?? []).map((p) => ({width: p, height: p * 2, dpi: 300})),
+                        );
+                    } else if (req.type === 'getPageStructures') {
+                        lane.control.replyOk(
+                            req.id,
+                            (req.pageNumbers ?? []).map((p) => ({pageNumber: p, chunks: []})),
+                        );
+                    }
+                });
+            };
+            return lane;
+        });
+
+        const twentyThousandPages = Array.from({length: 20_000}, (_, index) => index + 1);
+        const sizes = await runDjvuEngine({
+            type: 'getPageSizes',
+            djvuPath: '/tmp/huge-pages.djvu',
+            pageNumbers: twentyThousandPages,
+        });
+        expect(sizes).toHaveLength(20_000);
+        expect(sizes[0]).toEqual({width: 1, height: 2, dpi: 300});
+        expect(sizes[19_999]).toEqual({width: 20_000, height: 40_000, dpi: 300});
+
+        const lane = laneControls.spawned[0]!;
+        const expectedSlices = Math.ceil(20_000 / DJVU_ENGINE_MAX_PAGE_NUMBERS_PER_REQUEST);
+        expect(lane.posted).toHaveLength(expectedSlices);
+        for (const msg of lane.posted as Array<{pageNumbers: number[]}>) {
+            expect(msg.pageNumbers.length).toBeLessThanOrEqual(DJVU_ENGINE_MAX_PAGE_NUMBERS_PER_REQUEST);
+        }
+
+        // Abort between batches stops remaining slices for getPageStructures.
+        const controller = new AbortController();
+        const postedBeforeAbort = lane.posted.length;
+        const origPost = lane.lane.postMessage.bind(lane.lane);
+        lane.lane.postMessage = (message: unknown) => {
+            origPost(message);
+            controller.abort();
+        };
+        await expect(
+            runDjvuEngine(
+                {type: 'getPageStructures', djvuPath: '/tmp/huge-pages.djvu', pageNumbers: twentyThousandPages},
+                {signal: controller.signal},
+            ),
+        ).rejects.toMatchObject({name: 'AbortError'});
+        expect(lane.posted.length).toBe(postedBeforeAbort + 1);
+    });
+
+    it('keeps abort signal and deadline timer active during staged response read without killing the parked lane (S5)', async () => {
+        const jobBrokerModule = await import('@electron/resources/jobBroker');
+        vi.spyOn(jobBrokerModule, 'getConfiguredMainJobBroker').mockReturnValue(null);
+
+        const {runDjvuEngine, setDjvuEngineLaneFactoryForTests} = await import('@electron/features/djvu/main/djvuEnginePool');
+        let onPosted: ((lane: FakeDjvuLane, message: {id: number; responsePath: string}) => void) | null = null;
+        setDjvuEngineLaneFactoryForTests((start, options) => {
+            const fakeLane = new FakeDjvuLane(start, options);
+            const origPost = fakeLane.postMessage.bind(fakeLane);
+            fakeLane.postMessage = (message: unknown) => {
+                origPost(message);
+                onPosted?.(fakeLane, message as {id: number; responsePath: string});
+            };
+            return fakeLane;
+        });
+
+        const actualFs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+
+        // Case 1: Abort fires while staged response read is paused.
+        const abortGate = Promise.withResolvers<void>();
+        const abortReadStarted = Promise.withResolvers<void>();
+        laneControls.lstatOverride = async (path, options) => {
+            abortReadStarted.resolve();
+            await abortGate.promise;
+            return actualFs.lstat(path, options as Parameters<typeof actualFs.lstat>[1]);
+        };
+        let req1Path = '';
+        onPosted = (fakeLane, req) => {
+            req1Path = req.responsePath;
+            fakeLane.control.replyStaged(req.id, req.responsePath, {title: 'should-not-resolve'});
+        };
+
+        const controller = new AbortController();
+        const abortedReq = runDjvuEngine({type: 'getMetadata', djvuPath: '/tmp/staged-abort.djvu'}, {signal: controller.signal});
+        await abortReadStarted.promise;
+        controller.abort();
+        await expect(abortedReq).rejects.toMatchObject({name: 'AbortError'});
+        const lane = laneControls.spawned[0]!;
+        expect(lane.terminateCalled).toBe(false);
+        abortGate.resolve();
+        await vi.waitFor(() => expect(existsSync(req1Path)).toBe(false), {interval: 2});
+
+        // Case 2: Deadline timer expires while staged response read is paused.
+        const timeoutGate = Promise.withResolvers<void>();
+        const timeoutReadStarted = Promise.withResolvers<void>();
+        laneControls.lstatOverride = async (path, options) => {
+            timeoutReadStarted.resolve();
+            await timeoutGate.promise;
+            return actualFs.lstat(path, options as Parameters<typeof actualFs.lstat>[1]);
+        };
+        let req2Path = '';
+        onPosted = (fakeLane, req) => {
+            req2Path = req.responsePath;
+            fakeLane.control.replyStaged(req.id, req.responsePath, {title: 'should-timeout'});
+        };
+        const timedOutReq = runDjvuEngine({type: 'getMetadata', djvuPath: '/tmp/staged-timeout.djvu'}, {timeoutMs: 15});
+        await timeoutReadStarted.promise;
+        await expect(timedOutReq).rejects.toThrow('DjVuLibre engine timed out');
+        expect(lane.terminateCalled).toBe(false);
+        timeoutGate.resolve();
+        await vi.waitFor(() => expect(existsSync(req2Path)).toBe(false), {interval: 2});
     });
 });
 
