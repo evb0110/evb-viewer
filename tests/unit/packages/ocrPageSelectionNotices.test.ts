@@ -88,4 +88,70 @@ describe('OCR page selection notices', () => {
             'Scheduled page 4: existing-text probe was unavailable under replace-evb policy',
         ]);
     });
+
+    it('schedules available empty text after the visibility probe failed', () => {
+        const selection = selectOcrPagesByExistingText({
+            pages: pages([1]),
+            supersessionPolicy: 'missing-only',
+            visibility: new Map(),
+            texts: new Map([[1, '']]),
+        });
+
+        expect(selection).toEqual({pages: pages([1]), diagnostics: [], warnings: []});
+    });
+
+    it('keeps a known EVB layer under missing-only when extracted text is unavailable', () => {
+        const evbLayer = new Map([[1, visibility(1, {evbOcrLayer: true})]]);
+
+        const {selection} = selectWithoutProbe([1], 'missing-only', evbLayer);
+
+        expect(selection.pages).toEqual([]);
+        expect(selection.warnings).toEqual(['Skipped page 1: existing-text probe was unavailable under missing-only policy']);
+    });
+
+    it('reports the writer refusal under replace-all when extracted text is unavailable', () => {
+        const nativeVisibility = new Map([[1, visibility(1, {unsupported: 'text clipping cannot be preserved'})]]);
+
+        const {selection} = selectWithoutProbe([1], 'replace-all', nativeVisibility);
+
+        const message = 'Skipped page 1: its existing text cannot be replaced safely (text clipping cannot be preserved)';
+        expect(selection.pages).toEqual([]);
+        expect(selection.warnings).toEqual([message]);
+        expect(selection.diagnostics).toEqual([{pageNumber: 1, code: 'OCR_EXISTING_TEXT_SKIPPED', severity: 'warning', message}]);
+    });
+
+    it('schedules repair of an EVB layer in an unsupported script when English OCR runs', () => {
+        const selection = selectOcrPagesByExistingText({
+            pages: pages([1]),
+            supersessionPolicy: 'missing-only',
+            visibility: new Map([[1, visibility(1, {evbOcrLayer: true})]]),
+            texts: new Map([[1, '漢字文本 日語文字']]),
+        });
+
+        expect(selection.pages).toEqual(pages([1]));
+    });
+
+    it('keeps distinct warnings for neighbouring skips and preserves the hybrid deduplication reason', () => {
+        const selection = selectOcrPagesByExistingText({
+            pages: pages([1, 2]),
+            supersessionPolicy: 'missing-only',
+            visibility: new Map([[2, visibility(2, {paintedText: true})]]),
+            texts: new Map([[2, 'Folio']]),
+            textBoxes: new Map([[2, []]]),
+        });
+
+        const hybridWarning =
+            'Skipped page 2: visible painted text could not be deduplicated safely (painted-text geometry probe returned no word boxes)';
+        expect(selection.pages).toEqual([]);
+        expect(selection.warnings).toEqual([
+            'Skipped page 1: existing-text probe was unavailable under missing-only policy',
+            hybridWarning,
+        ]);
+        expect(selection.diagnostics).toContainEqual({
+            pageNumber: 2,
+            code: 'OCR_EXISTING_TEXT_SKIPPED',
+            severity: 'warning',
+            message: hybridWarning,
+        });
+    });
 });

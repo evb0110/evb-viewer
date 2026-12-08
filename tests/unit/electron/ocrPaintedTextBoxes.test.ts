@@ -1,8 +1,11 @@
 import {readFile} from 'node:fs/promises';
 import {resolve} from 'node:path';
+import {beginText, endText, PDFDocument, setFontAndSize, setTextMatrix, showText, StandardFonts} from 'pdf-lib';
 import {getDocument} from 'pdfjs-dist/legacy/build/pdf.mjs';
-import {describe, expect, it} from 'vitest';
-import type {IOcrStructuredPageLayer} from '@contracts/ocrStructuredPageLayer';
+import type {PDFDocumentProxy} from 'pdfjs-dist';
+import {afterAll, beforeAll, describe, expect, it} from 'vitest';
+import type {IOcrStructuredPageLayer, IOcrStructuredWord, TOcrAffine} from '@contracts/ocrStructuredPageLayer';
+import type {TPdfOcrNormalizedBox} from '@contracts/pdfOcrTextVisibility';
 import {createPdfjsNodeDocumentOptions} from '@electron/features/search/pdfjsPageTexts';
 import {
     extractPdfjsPageTextAndBoxes,
@@ -10,6 +13,7 @@ import {
     parsePdftotextBboxPages,
     probePdfjsPageTextAndBoxes,
 } from '@ocr-core/paintedTextBoxes';
+import {selectOcrPagesByExistingText} from '@ocr-core/selectOcrPagesByExistingText';
 
 function makeLayer(
     words: Array<{text: string; bbox: [number, number, number, number]}>,
@@ -78,6 +82,42 @@ describe('hybrid OCR painted text box filtering', () => {
         );
         const filtered = filterOcrLayerPaintedWords(layer, [[0.1, 0.1, 0.2, 0.15]]);
         expect(filtered.blocks.flatMap((b) => b.lines.flatMap((l) => l.words.map((w) => w.text)))).toEqual(['Body']);
+    });
+
+    it('deduplicates at 35% cumulative overlap across painted fragments', () => {
+        const layer = {...makeLayer([{text: 'Formula', bbox: [32, 16, 72, 96]}]), rasterWidthPx: 128, rasterHeightPx: 128};
+        const first: TPdfOcrNormalizedBox = [0, 0.125, 1, 0.234375];
+        const second: TPdfOcrNormalizedBox = [0, 0.5, 1, 0.609375];
+
+        // Each reference covers 14 of the word's 80 pixel rows and only 31.25% of its own area.
+        expect(filterOcrLayerPaintedWords(layer, [first])).toEqual(layer);
+        expect(filterOcrLayerPaintedWords(layer, [first, [0, 0.5, 1, 0.6015625]])).toEqual(layer);
+        expect(filterOcrLayerPaintedWords(layer, [first, second]).blocks).toEqual([]);
+        expect(filterOcrLayerPaintedWords(layer, [first, [0, 0.5, 1, 0.625]]).blocks).toEqual([]);
+    });
+
+    it('keeps words horizontally disjoint from painted text on the same row', () => {
+        const layer = makeLayer([{text: 'Body', bbox: [100, 200, 200, 300]}]);
+
+        expect(filterOcrLayerPaintedWords(layer, [[0.4, 0.1, 0.5, 0.15]])).toEqual(layer);
+    });
+
+    it('deduplicates at 50% overlap of the smaller box', () => {
+        const layer = makeLayer([{text: 'Caption', bbox: [250, 0, 1000, 2000]}]);
+
+        expect(filterOcrLayerPaintedWords(layer, [[0, 0, 0.499, 0.25]])).toEqual(layer);
+        expect(filterOcrLayerPaintedWords(layer, [[0, 0, 0.5, 0.25]]).blocks).toEqual([]);
+    });
+
+    it.each<[string, IOcrStructuredWord['bbox'], TOcrAffine, TPdfOcrNormalizedBox]>([
+        ['horizontal shear', [100, 800, 200, 1000], [1, 0, 0.5, 1, 0, 0], [0.5, 0.4, 0.7, 0.5]],
+        ['vertical shear', [400, 200, 600, 300], [1, 1, 0, 1, 0, 0], [0.4, 0.3, 0.6, 0.45]],
+        ['vertical translation', [100, 200, 200, 300], [1, 0, 0, 1, 0, 400], [0.1, 0.3, 0.2, 0.35]],
+    ])('deduplicates projected words after %s', (_transform, bbox, preprocessInverse, paintedBox) => {
+        const layer = makeLayer([{text: 'Folio', bbox}]);
+
+        expect(filterOcrLayerPaintedWords(layer, [paintedBox])).toEqual(layer);
+        expect(filterOcrLayerPaintedWords({...layer, preprocessInverse}, [paintedBox]).blocks).toEqual([]);
     });
 
     it('normalizes quarter-turned pdftotext -cropbox -bbox coordinates against displayed crop dimensions', () => {
@@ -172,6 +212,84 @@ describe('hybrid OCR painted text box filtering', () => {
             expect(filtered.blocks.flatMap((b) => b.lines.flatMap((l) => l.words.map((w) => w.text)))).toEqual(['BodyScan']);
         } finally {
             await loadingTask.destroy();
+        }
+    });
+});
+
+describe('hybrid OCR with degenerate PDF.js text boxes', () => {
+    let loadingTask: ReturnType<typeof getDocument> | undefined;
+    let pdf: PDFDocumentProxy;
+
+    beforeAll(async () => {
+        const document = await PDFDocument.create();
+        const font = await document.embedFont(StandardFonts.Helvetica);
+        // The first two matrices collapse one projected dimension. The last paints an upright folio.
+        for (const [a, b, c, d] of [
+            [0, 1, 0, 1],
+            [1, 0, 1, 0],
+            [1, 0, 0, 1],
+        ] as const) {
+            const page = document.addPage([500, 600]);
+            page.setCropBox(50, 80, 250, 420);
+            const fontKey = page.node.newFontDictionary(font.name, font.ref);
+            page.pushOperators(
+                beginText(),
+                setFontAndSize(fontKey, 25),
+                setTextMatrix(a, b, c, d, 120, 200),
+                showText(font.encodeText('Folio')),
+                endText(),
+            );
+        }
+        loadingTask = getDocument({data: await document.save(), ...createPdfjsNodeDocumentOptions()});
+        pdf = await loadingTask.promise;
+    });
+
+    afterAll(async () => {
+        await loadingTask?.destroy();
+    });
+
+    it.each([
+        ['zero width', 1, 0],
+        ['zero height', 2, 0],
+        ['positive area', 3, 1],
+    ] as const)('requires projected word boxes before scheduling a folio with %s', async (_shape, pageNumber, expectedBoxCount) => {
+        const {text, boxes} = await extractPdfjsPageTextAndBoxes(await pdf.getPage(pageNumber));
+        expect(text).toBe('Folio');
+        expect(boxes).toHaveLength(expectedBoxCount);
+
+        const page = {pageNumber, languages: ['eng']};
+        const selection = selectOcrPagesByExistingText({
+            pages: [page],
+            supersessionPolicy: 'missing-only',
+            visibility: new Map([
+                [
+                    pageNumber,
+                    {
+                        pageNumber,
+                        paintedText: true,
+                        imageCoverage: 0.64,
+                        evbOcrLayer: false,
+                        hiddenText: false,
+                        uncertain: null,
+                        unsupported: null,
+                        evbOcrLines: null,
+                        bitonalImageCoverage: 0,
+                        rotation: 0,
+                    },
+                ],
+            ]),
+            texts: new Map([[pageNumber, text]]),
+            textBoxes: new Map([[pageNumber, boxes]]),
+        });
+
+        if (expectedBoxCount === 0) {
+            const message = `Skipped page ${pageNumber}: visible painted text could not be deduplicated safely (painted-text geometry probe returned no word boxes)`;
+            expect(selection.pages).toEqual([]);
+            expect(selection.warnings).toEqual([message]);
+            expect(selection.diagnostics).toEqual([{pageNumber, code: 'OCR_EXISTING_TEXT_SKIPPED', severity: 'warning', message}]);
+        } else {
+            expect(selection.pages).toEqual([{...page, paintedTextBoxes: boxes}]);
+            expect(selection.diagnostics).toEqual([]);
         }
     });
 });
