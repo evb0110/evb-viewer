@@ -43,6 +43,7 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           electron: 'false'
+          skip-install-scripts: 'true'
           runtime-data-cache: 'false'
 
       - name: Full-graph dependency audit

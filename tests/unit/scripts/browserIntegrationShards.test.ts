@@ -1,6 +1,11 @@
 import {spawnSync} from 'node:child_process';
 import {resolve} from 'node:path';
-import {LANDING_BROWSER_ENTRY_TEST, listBrowserSpecs, selectBrowserShardSpecs} from '@scripts/lib/browser-integration-shards.mjs';
+import {
+    expandBrowserIntegrationShardMatrix,
+    LANDING_BROWSER_ENTRY_TEST,
+    listBrowserSpecs,
+    selectBrowserShardSpecs,
+} from '@scripts/lib/browser-integration-shards.mjs';
 import {isNuxtAppReadyResponse} from '@scripts/run-browser-integration.mjs';
 import {describe, expect, it} from 'vitest';
 
@@ -24,6 +29,9 @@ describe('browser integration shards', () => {
         const scoped = JSON.stringify(requested);
         expect(requested).toHaveLength(2);
         expect(shardNumbers.map((number) => selectBrowserShardSpecs(scoped, number))).toEqual([requested, [], [], []]);
+        expect(expandBrowserIntegrationShardMatrix([])).toEqual([]);
+        expect(expandBrowserIntegrationShardMatrix(requested)).toEqual([1]);
+        expect(expandBrowserIntegrationShardMatrix(specs)).toEqual([1, 2, 3, 4]);
 
         const result = spawnSync(process.execPath, [runner], {
             encoding: 'utf8',

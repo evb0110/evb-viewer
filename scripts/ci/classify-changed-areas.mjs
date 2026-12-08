@@ -1,16 +1,21 @@
 #!/usr/bin/env node
 
 import {appendFileSync, readFileSync, statSync} from 'node:fs';
-import {execFileSync} from 'node:child_process';
+import {execFileSync, spawnSync} from 'node:child_process';
 import path from 'node:path';
 import process from 'node:process';
 import {fileURLToPath} from 'node:url';
 import {isDeepStrictEqual} from 'node:util';
 import {expandElectronE2ELaneMatrix, listRequiredElectronE2ELanes} from '../electron-e2e-lanes.mjs';
-import {BROWSER_SPECS_PATTERN, LANDING_BROWSER_ENTRY_TEST, listBrowserSpecs} from '../lib/browser-integration-shards.mjs';
+import {
+    BROWSER_SPECS_PATTERN,
+    expandBrowserIntegrationShardMatrix,
+    LANDING_BROWSER_ENTRY_TEST,
+    listBrowserSpecs,
+} from '../lib/browser-integration-shards.mjs';
 import {expandUnitAppShardMatrix} from '../lib/unit-app-shards.mjs';
 
-export {expandUnitAppShardMatrix};
+export {expandBrowserIntegrationShardMatrix, expandUnitAppShardMatrix};
 
 const diffNameOnlyArguments = ['--no-renames', '--name-only', '--diff-filter=ACDMRT', '-z'];
 
@@ -37,6 +42,14 @@ const CANONICAL_JOB_ORDER = Object.freeze(['publication_policy', ...ALL_GATED_JO
 const APP_JOBS = Object.freeze(['build_wasm', 'strict_build', 'electron_e2e', 'browser_integration']);
 
 const PRODUCT_JOBS = Object.freeze([...APP_JOBS, 'native_pdf_integration', 'windows_atomic_pdf_replacement']);
+
+const DESKTOP_PRODUCT_JOBS = Object.freeze([
+    'build_wasm',
+    'strict_build',
+    'electron_e2e',
+    'native_pdf_integration',
+    'windows_atomic_pdf_replacement',
+]);
 
 const STRICT_BUILD_CONSUMERS = Object.freeze(['electron_e2e', 'native_pdf_integration', 'scan_cleanup_oracles']);
 
@@ -68,7 +81,6 @@ const APP_PATTERNS = Object.freeze(['app/**']);
 const CHROME_EXTENSION_PATTERNS = Object.freeze(['packages/chrome-extension/**']);
 
 const PRODUCT_PATTERNS = Object.freeze([
-    'electron/**',
     'packages/**',
     'server/**',
     'public/**',
@@ -82,6 +94,51 @@ const PRODUCT_PATTERNS = Object.freeze([
     'tests/setup*.ts',
     'scripts/evb-mcp-proxy.mjs',
     'scripts/evb-pi-mcp-extension.mjs',
+]);
+
+// Electron modules transitively imported by app/, landing/, or tests/integration/browser/.
+// Verified by changedAreaClassifier.test.ts against actual static and dynamic imports.
+const BROWSER_IMPORTED_ELECTRON_FILES = new Set([
+    'electron/features/page-ops/main/readNativePdfCatalog.ts',
+    'electron/features/page-ops/main/resolveNativePageOpsPath.ts',
+    'electron/features/page-ops/public/nativePageOpsPath.ts',
+    'electron/features/search/domPolyfill.ts',
+    'electron/features/search/pageText.ts',
+    'electron/features/search/pdfjsPageTexts.ts',
+    'electron/file-access/assertNoSymlinkPathSegments.ts',
+    'electron/file-access/originalPathSaveWitness.ts',
+    'electron/file-access/originalPathSnapshot.ts',
+    'electron/file-access/readFileChunk.ts',
+    'electron/file-access/workingCopyMutationCommitSignal.ts',
+    'electron/native-tools/commandCancellationScope.ts',
+    'electron/native-tools/desktopWasmWorkerPool.ts',
+    'electron/native-tools/pdfPageOpsWorkerClient.ts',
+    'electron/native-tools/qpdfWasmWorkerClient.ts',
+    'electron/native-tools/resolveNativeResourcesBase.ts',
+    'electron/native-tools/resolveNativeToolsBase.ts',
+    'electron/pdf/pdfPageCount.ts',
+    'electron/pdf/pdfjsSnapshot.ts',
+    'electron/platform-ipc/coreContract.ts',
+    'electron/resources/jobBroker.ts',
+    'electron/resources/systemMemoryInfo.ts',
+    'electron/runtimeConfig.ts',
+    'electron/utils/abort.ts',
+    'electron/utils/appTempDir.ts',
+    'electron/utils/atomicReplace.ts',
+    'electron/utils/boundedPathComponent.ts',
+    'electron/utils/captureMainFailure.ts',
+    'electron/utils/createLogger.ts',
+    'electron/utils/desktopEngineHostClient.ts',
+    'electron/utils/desktopEngineHostProtocol.ts',
+    'electron/utils/error.ts',
+    'electron/utils/fileIdentity.ts',
+    'electron/utils/fsyncPath.ts',
+    'electron/utils/isNoHardLinkError.ts',
+    'electron/utils/managedScratchTemp.ts',
+    'electron/utils/nativeTerminationProof.ts',
+    'electron/utils/platformArch.ts',
+    'electron/utils/processIdentity.ts',
+    'electron/utils/workerTask.ts',
 ]);
 
 const RUST_WORKSPACE_PATTERNS = Object.freeze(['**/Cargo.*', '**/rust-toolchain*', '**/nextest.toml', '**/.cargo/**']);
@@ -428,6 +485,7 @@ export function expandRustShardMatrix(rustSelected, rustCrates = []) {
  * @param {unknown} [rustCrates]
  * @param {unknown} [rustShards]
  * @param {unknown} [unitAppShards]
+ * @param {unknown} [browserShards]
  */
 function validateRequiredMatrices(
     jobs,
@@ -437,6 +495,7 @@ function validateRequiredMatrices(
     rustCrates = [],
     rustShards = undefined,
     unitAppShards = undefined,
+    browserShards = undefined,
 ) {
     const laneNames = Array.isArray(lanes) ? [...new Set(lanes.map((entry) => entry?.lane))] : [];
     if (
@@ -455,6 +514,11 @@ function validateRequiredMatrices(
         Boolean(browserSpecs.length) !== jobs.has('browser_integration')
     ) {
         throw new Error('Invalid browser_integration selection matrix');
+    }
+    if (browserShards !== undefined) {
+        if (!isDeepStrictEqual(browserShards, expandBrowserIntegrationShardMatrix(browserSpecs))) {
+            throw new Error('Invalid browser_integration shard matrix');
+        }
     }
     if (rustShards !== undefined) {
         if (
@@ -512,6 +576,7 @@ function requireWorkflowGates(needs, event) {
         JSON.parse(outputs.rust_crates ?? '[]'),
         JSON.parse(outputs.rust_shards ?? 'null'),
         JSON.parse(outputs.unit_app_shards ?? 'null'),
+        JSON.parse(outputs.browser_shards ?? 'null'),
     );
 
     const rejected = CANONICAL_JOB_ORDER.flatMap((job) => {
@@ -649,7 +714,10 @@ export function classifyChangedFiles(files, options = {}) {
 
     const packagedSmoke =
         event === 'pull_request' &&
-        (normalizedFiles?.some((file) => !isDocsPath(file) && matchesAny(file, BUILD_AND_PACKAGING_PATTERNS)) ?? true);
+        (normalizedFiles?.some(
+            (file) => !isDocsPath(file) && (file === DESKTOP_WASM_MANIFEST || matchesAny(file, BUILD_AND_PACKAGING_PATTERNS)),
+        ) ??
+            true);
 
     /** @type {IFallbackReason[]} */
     const fallbackReasons = [];
@@ -765,6 +833,21 @@ export function classifyChangedFiles(files, options = {}) {
             matched = true;
         }
 
+        if (matchesChangedAreaPattern(file, 'electron/**')) {
+            if (BROWSER_IMPORTED_ELECTRON_FILES.has(file)) {
+                addJobs(selected, PRODUCT_JOBS);
+                selectAllRealAppTests();
+                recordFallback(file, 'BROWSER_IMPORTED_ELECTRON_FILES', 'all_real_app_tests');
+            } else {
+                addJobs(selected, DESKTOP_PRODUCT_JOBS);
+                for (const lane of allLaneNames) {
+                    selectedLanes.add(lane);
+                }
+                recordFallback(file, 'DESKTOP_ELECTRON_PATTERNS', 'all_electron_lanes');
+            }
+            matched = true;
+        }
+
         if (matchesAny(file, [...PRODUCT_PATTERNS, ...BUILD_AND_PACKAGING_PATTERNS])) {
             addJobs(selected, PRODUCT_JOBS);
             selectAllRealAppTests();
@@ -777,11 +860,11 @@ export function classifyChangedFiles(files, options = {}) {
         }
 
         if (file === DESKTOP_WASM_MANIFEST) {
-            addJobs(selected, ['electron_e2e', 'native_pdf_integration', 'windows_atomic_pdf_replacement']);
-            for (const lane of allLaneNames) {
-                selectedLanes.add(lane);
+            if (!allLaneNames.includes('e2e-smoke')) {
+                return selectAll(file, 'desktop_wasm_manifest_missing_smoke_lane');
             }
-            recordFallback(file, 'DESKTOP_WASM_MANIFEST', 'all_electron_lanes');
+            addJobs(selected, ['electron_e2e', 'native_pdf_integration', 'windows_atomic_pdf_replacement']);
+            selectedLanes.add('e2e-smoke');
             matched = true;
         }
 
@@ -920,8 +1003,28 @@ export function selectLocalPrelandChecks(files, options = {}) {
 
     /** @type {Set<string>} */
     const unitProjects = new Set();
+    const ELECTRON_BUNDLE_STATIC_INTEGRITY_TEST = 'tests/unit/electron/bundleIntegrity.test.ts';
+    let needsElectronBundleStaticIntegrity = false;
     for (const file of normalizedFiles) {
-        if (matchesAny(file, ['packages/**', 'types/**', 'tests/unit/packages/**', 'tests/unit/core/**'])) {
+        if (file === ELECTRON_BUNDLE_STATIC_INTEGRITY_TEST) {
+            needsElectronBundleStaticIntegrity = true;
+            continue;
+        }
+        if (
+            matchesAny(file, [
+                'packages/**',
+                'server/**',
+                'types/**',
+                'tests/unit/contracts/**',
+                'tests/unit/helpers/**',
+                'tests/unit/i18n/**',
+                'tests/unit/packages/**',
+                'tests/unit/pdf/**',
+                'tests/unit/pdf-core/**',
+                'tests/unit/pdf-viewer/**',
+                'tests/unit/server/**',
+            ])
+        ) {
             unitProjects.add('unit-core');
         }
         if (matchesAny(file, ['app/**', 'landing/**', 'nuxt.config.ts', 'tests/unit/app/**', ...ELECTRON_E2E_HELPER_PATTERNS])) {
@@ -935,13 +1038,18 @@ export function selectLocalPrelandChecks(files, options = {}) {
                 'packages/node-runtime/**',
                 'packages/document-store/**',
                 DESKTOP_WASM_MANIFEST,
+                'tests/unit/e2e/**',
                 'tests/unit/electron/**',
                 ...ELECTRON_E2E_HELPER_PATTERNS,
             ])
         ) {
             unitProjects.add('unit-electron');
         }
-        if (matchesAny(file, ['scripts/**', '.github/**', 'vitest*.ts', 'tests/unit/scripts/**', OXLINT_INVARIANTS_PLUGIN])) {
+        if (
+            matchesAny(file, ['scripts/**', '.github/**', 'vitest*.ts', OXLINT_INVARIANTS_PLUGIN]) ||
+            (matchesChangedAreaPattern(file, 'tests/unit/scripts/**') &&
+                !matchesChangedAreaPattern(file, 'tests/unit/scripts/*Policy.test.ts'))
+        ) {
             unitProjects.add('unit-scripts');
         }
         if (
@@ -954,7 +1062,7 @@ export function selectLocalPrelandChecks(files, options = {}) {
                 'stylelint*',
                 '.dependency-cruiser.cjs',
                 'package.json',
-                'tests/unit/policy/**',
+                'tests/unit/scripts/*Policy.test.ts',
             ])
         ) {
             unitProjects.add('unit-policy');
@@ -1015,6 +1123,9 @@ export function selectLocalPrelandChecks(files, options = {}) {
                 ? `node scripts/ensure-wasm-artifacts.mjs && pnpm exec vitest run ${projectFlags}`
                 : `pnpm exec vitest run ${projectFlags}`,
         );
+    }
+    if (needsElectronBundleStaticIntegrity) {
+        commands.push('pnpm run test:electron-bundle-static-integrity');
     }
     if (needsRust) {
         commands.push('pnpm run lint:rust && pnpm run test:rust');
@@ -1308,6 +1419,54 @@ export function getChangedFiles({base, head, includeWorktree = false}) {
     }
 }
 
+/**
+ * Executes a planned local preland check sequence in order, stopping on the first failure.
+ * @param {ILocalPrelandPlan} plan
+ * @param {{runCommand?: (command: string) => number, stdout?: (chunk: string) => void, stderr?: (chunk: string) => void}} [options]
+ * @returns {{ok: boolean, exitCode: number, completed: string[], failedCommand: string | null}}
+ */
+export function runLocalPrelandPlan(plan, options = {}) {
+    const stdout = options.stdout ?? ((chunk) => process.stdout.write(chunk));
+    const stderr = options.stderr ?? ((chunk) => process.stderr.write(chunk));
+    const resolveShell = () => {
+        if (process.platform !== 'win32') {
+            return true;
+        }
+        const gitBash = 'C:\\Program Files\\Git\\bin\\bash.exe';
+        return statSync(gitBash, {throwIfNoEntry: false})?.isFile() ? gitBash : 'bash';
+    };
+    const runCommand =
+        options.runCommand ??
+        ((command) => {
+            const result = spawnSync(command, {
+                shell: resolveShell(),
+                stdio: 'inherit',
+            });
+            return result.status ?? 1;
+        });
+
+    /** @type {string[]} */
+    const completed = [];
+    if (plan.commands.length === 0) {
+        stdout('Local preland: no commands to run.\n');
+        return {ok: true, exitCode: 0, completed, failedCommand: null};
+    }
+
+    for (let index = 0; index < plan.commands.length; index += 1) {
+        const command = plan.commands[index] ?? '';
+        stdout(`[local-preland ${index + 1}/${plan.commands.length}] ${command}\n`);
+        const exitCode = runCommand(command);
+        if (exitCode !== 0) {
+            stderr(`[local-preland failed] (${exitCode}) ${command}\n`);
+            return {ok: false, exitCode, completed, failedCommand: command};
+        }
+        completed.push(command);
+    }
+
+    stdout(`Local preland: ${completed.length}/${plan.commands.length} command(s) passed.\n`);
+    return {ok: true, exitCode: 0, completed, failedCommand: null};
+}
+
 /** @param {{argv?: string[], outputFile?: string | undefined}} options @returns {IChangedAreaSelection | ILocalPrelandPlan} */
 export function runChangedAreaClassifier({argv = process.argv.slice(2), outputFile = process.env.GITHUB_OUTPUT} = {}) {
     const localPreland = argv.includes('--local-preland');
@@ -1339,6 +1498,12 @@ export function runChangedAreaClassifier({argv = process.argv.slice(2), outputFi
                 2,
             )}\n`,
         );
+        if (argv.includes('--run')) {
+            const result = runLocalPrelandPlan(plan);
+            if (!result.ok) {
+                process.exitCode = result.exitCode;
+            }
+        }
         return plan;
     }
     const isVerifiedTree =
@@ -1375,6 +1540,7 @@ export function runChangedAreaClassifier({argv = process.argv.slice(2), outputFi
         `verified_tree=${JSON.stringify(selection.verifiedTree)}`,
         `lanes=${JSON.stringify(expandElectronE2ELaneMatrix(selection.lanes))}`,
         `browser_specs=${JSON.stringify(selection.browser_specs)}`,
+        `browser_shards=${JSON.stringify(expandBrowserIntegrationShardMatrix(selection.browser_specs))}`,
         `changed_electron_tests=${JSON.stringify(selection.changed_electron_tests)}`,
         `changed_browser_tests=${JSON.stringify(selection.changed_browser_tests)}`,
         `burn_in_landing=${JSON.stringify(selection.burn_in_landing)}`,

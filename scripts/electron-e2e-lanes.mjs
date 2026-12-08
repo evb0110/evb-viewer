@@ -11,10 +11,10 @@ import {fileURLToPath, pathToFileURL} from 'node:url';
 const E2E_ROOT = 'tests/e2e/electron';
 const NOT_LANES = new Set(['helpers', 'nightly']);
 
-// Balanced two-shard partitions by median verbose case durations across three
-// warm CI runs: 47623382103, 47653991751 and 47660238971 for annotations and
-// drawing; 47894863225, 47915188108 and 47918332836 for save and scan-cleanup.
-// Unlisted files stay on shard 1.
+// Balanced two-shard partitions by measured verbose case durations across
+// warm CI runs: 48084635783 for annotations; 47623382103, 47653991751 and
+// 47660238971 for drawing; 47894863225, 47915188108 and 47918332836 for save
+// and scan-cleanup. Unlisted files stay on shard 1.
 const SHARD_TWO_FILES = new Map([
     ['e2e-annotations', ['unsavedWorkAnnotationRecovery', 'interopVpsAcceptance', 'ocrSkewedColumnsDocx']],
     ['e2e-drawing', ['sharedPdfSplit', 'drawShapeLifecycle']],
@@ -25,14 +25,33 @@ const SHARD_TWO_FILES = new Map([
     ['e2e-scan-cleanup', ['scanCleanupBornDigitalSpreads', 'scanCleanupToolbarContract']],
 ]);
 
-// annotationLifecycle alone took 206 s, longer than the rest of drawing
-// combined. These three cases move about 100 s without changing their IDs.
-const DRAWING_LIFECYCLE_SUITE = 'Electron E2E - Annotation Lifecycle';
-const DRAWING_LIFECYCLE_SHARD_TWO_CASES = [
-    '#1686 saves a recovered note draft typed during rotation readback in the rotated page frame',
-    'preserves imported annotation geometry when Save is pressed during rotation readback',
-    'creates every shape, draw preset and markup with matching styles, undo, save and hard reopen',
-];
+// Single heavy spec files can exceed the rest of their lane combined. Moving
+// named cases to shard 2 balances wall time without renaming any test IDs.
+const SHARD_TWO_CASE_SPLITS = new Map([
+    [
+        'e2e-annotations',
+        {
+            file: 'ocrJourney',
+            suite: 'Electron E2E - OCR journey',
+            cases: [
+                'preserves an accepted note through OCR cancel, crash recovery, resumed OCR and Save',
+                'review-b6zk preserves a label accepted during background OCR',
+            ],
+        },
+    ],
+    [
+        'e2e-drawing',
+        {
+            file: 'annotationLifecycle',
+            suite: 'Electron E2E - Annotation Lifecycle',
+            cases: [
+                '#1686 saves a recovered note draft typed during rotation readback in the rotated page frame',
+                'preserves imported annotation geometry when Save is pressed during rotation readback',
+                'creates every shape, draw preset and markup with matching styles, undo, save and hard reopen',
+            ],
+        },
+    ],
+]);
 
 /** @param {string[]} lanes */
 export function expandElectronE2ELaneMatrix(lanes) {
@@ -48,15 +67,16 @@ export function resolveElectronE2EShardArguments(lane, shard) {
     const directory = `${E2E_ROOT}/${lane.slice('e2e-'.length)}`;
     const shardTwoPaths = shardTwo.map((file) => `${directory}/${file}.e2e.test.ts`);
     const args = shard === '1' ? shardTwoPaths.flatMap((file) => ['--exclude', file]) : [...shardTwoPaths];
-    if (lane === 'e2e-drawing') {
+    const caseSplit = SHARD_TWO_CASE_SPLITS.get(lane);
+    if (caseSplit) {
         if (shard === '2') {
-            args.push(`${directory}/annotationLifecycle.e2e.test.ts`);
+            args.push(`${directory}/${caseSplit.file}.e2e.test.ts`);
         }
-        const suite = RegExp.escape(DRAWING_LIFECYCLE_SUITE);
-        const cases = DRAWING_LIFECYCLE_SHARD_TWO_CASES.map((name) => RegExp.escape(name)).join('|');
-        const lifecyclePrefix = `${suite} > `;
-        const movedCases = `${lifecyclePrefix}(?:${cases})$`;
-        const pattern = shard === '1' ? `^(?!${movedCases})` : `^(?:(?!${lifecyclePrefix})|${movedCases})`;
+        const suite = RegExp.escape(caseSplit.suite);
+        const cases = caseSplit.cases.map((name) => RegExp.escape(name)).join('|');
+        const suitePrefix = `${suite} > `;
+        const movedCases = `${suitePrefix}(?:${cases})$`;
+        const pattern = shard === '1' ? `^(?!${movedCases})` : `^(?:(?!${suitePrefix})|${movedCases})`;
         args.push('--testNamePattern', pattern);
     }
     return args;
