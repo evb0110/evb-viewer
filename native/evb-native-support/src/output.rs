@@ -1180,7 +1180,7 @@ mod tests {
     fn replaces_a_destination_another_reader_still_holds_open() {
         let destination = test_path("replacement-held-open");
         fs::write(&destination, b"old-output").unwrap();
-        let mut reader = File::open(&destination).unwrap();
+        let mut reader = open_delete_shared_reader(&destination);
 
         write_bytes_atomically(&destination, b"new-output").unwrap();
 
@@ -1192,6 +1192,20 @@ mod tests {
         assert_eq!(fs::read(&destination).unwrap(), b"new-output");
         assert_no_sibling_temporary(&destination);
         fs::remove_file(destination).unwrap();
+    }
+
+    fn open_delete_shared_reader(path: &Path) -> File {
+        let mut options = OpenOptions::new();
+        options.read(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_SHARE_READ: u32 = 1;
+            const FILE_SHARE_WRITE: u32 = 2;
+            const FILE_SHARE_DELETE: u32 = 4;
+            options.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE);
+        }
+        options.open(path).unwrap()
     }
 
     #[cfg(unix)]
@@ -1351,6 +1365,183 @@ mod tests {
             diff_changed.changed = (1_700_000_000, 500_001);
             assert!(!destination_snapshots_match(&reference, &diff_changed));
         }
+    }
+
+    struct TestDirectory(PathBuf);
+
+    impl TestDirectory {
+        fn new(label: &str) -> Self {
+            let path = test_path(label);
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TestDirectory {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn file_identity_matches_windows_volume_and_file_index_across_handles_and_links() {
+        use std::{
+            ffi::c_void,
+            os::windows::io::{AsRawHandle, RawHandle},
+            ptr::null_mut,
+        };
+
+        #[repr(C)]
+        struct IoStatusBlock {
+            status_or_pointer: usize,
+            information: usize,
+        }
+
+        #[link(name = "ntdll")]
+        extern "system" {
+            fn NtQueryInformationFile(
+                file: RawHandle,
+                status: *mut IoStatusBlock,
+                info: *mut c_void,
+                size: u32,
+                class: u32,
+            ) -> i32;
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetVolumeInformationByHandleW(
+                file: RawHandle,
+                name: *mut u16,
+                name_len: u32,
+                serial: *mut u32,
+                max_component_len: *mut u32,
+                flags: *mut u32,
+                fs_name: *mut u16,
+                fs_name_len: u32,
+            ) -> i32;
+        }
+
+        let dir = TestDirectory::new("windows-file-id");
+        let original = dir.0.join("original");
+        let alias = dir.0.join("alias");
+        let other = dir.0.join("other");
+        fs::write(&original, b"same bytes").unwrap();
+        fs::write(&other, b"same bytes").unwrap();
+        fs::hard_link(&original, &alias).unwrap();
+        let file = File::open(&original).unwrap();
+        let identity = file_identity(&file).unwrap().unwrap();
+        assert!(
+            file_identity(&File::open(&original).unwrap())
+                .unwrap()
+                .as_ref()
+                == Some(&identity)
+        );
+        assert!(file_identity(&File::open(alias).unwrap()).unwrap().as_ref() == Some(&identity));
+        let other = file_identity(&File::open(other).unwrap()).unwrap().unwrap();
+        assert_eq!(identity.volume, other.volume);
+        assert_ne!(identity.index, other.index);
+
+        // FileInternalInformation exposes the complete NTFS file index as one LARGE_INTEGER.
+        const FILE_INTERNAL_INFORMATION: u32 = 6;
+        let mut status = IoStatusBlock {
+            status_or_pointer: 0,
+            information: 0,
+        };
+        let mut index = 0u64;
+        let mut serial = 0;
+        assert_eq!(
+            unsafe {
+                NtQueryInformationFile(
+                    file.as_raw_handle(),
+                    &mut status,
+                    (&mut index as *mut u64).cast(),
+                    std::mem::size_of::<u64>() as u32,
+                    FILE_INTERNAL_INFORMATION,
+                )
+            },
+            0
+        );
+        assert_ne!(
+            unsafe {
+                GetVolumeInformationByHandleW(
+                    file.as_raw_handle(),
+                    null_mut(),
+                    0,
+                    &mut serial,
+                    null_mut(),
+                    null_mut(),
+                    null_mut(),
+                    0,
+                )
+            },
+            0,
+            "{}",
+            io::Error::last_os_error()
+        );
+        assert_eq!(identity.volume, u64::from(serial));
+        assert_eq!(identity.index, index);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn revision_witness_rejects_windows_edits_and_identical_replacements_with_pinned_mtime() {
+        use std::{fs::FileTimes, time::Duration};
+
+        let dir = TestDirectory::new("windows-witness");
+        let path = dir.0.join("admitted");
+        let replacement = dir.0.join("replacement");
+        let stamp = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let write_with_pinned_time = |path: &Path, bytes: &[u8]| {
+            fs::write(path, bytes).unwrap();
+            File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_times(FileTimes::new().set_modified(stamp))
+                .unwrap();
+            assert_eq!(fs::metadata(path).unwrap().modified().unwrap(), stamp);
+        };
+        for (label, edited_bytes) in [
+            ("content", Some(b"after!" as &[u8])),
+            ("length", Some(b"before longer" as &[u8])),
+            ("identity", None),
+        ] {
+            write_with_pinned_time(&path, b"before");
+            let witness = PathRevisionWitness::capture(&path).unwrap();
+            witness.assert_current().unwrap();
+            if let Some(bytes) = edited_bytes {
+                write_with_pinned_time(&path, bytes);
+            } else {
+                write_with_pinned_time(&replacement, b"before");
+                fs::rename(&replacement, &path).unwrap();
+            }
+            assert_eq!(
+                witness.assert_current().unwrap_err().to_string(),
+                "Revision witness path changed",
+                "{label}"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn unsupported_windows_seed_leaves_a_writable_owned_stage_for_streaming() {
+        let dir = TestDirectory::new("windows-seed-fallback");
+        let source = dir.0.join("source");
+        let destination = dir.0.join("destination");
+        fs::write(&source, b"input").unwrap();
+        let mut output = AtomicOutput::create(&destination).unwrap();
+        assert!(!output
+            .seed_from_path_after(&source, seed_file, || {}, || {})
+            .unwrap());
+        let stage = output.temporary_path().to_path_buf();
+        assert_eq!(fs::read(&stage).unwrap(), b"");
+        output.file_mut().unwrap().write_all(b"streamed").unwrap();
+        drop(output);
+        assert!(!stage.exists());
+        assert!(!destination.exists());
+        assert_eq!(fs::read(source).unwrap(), b"input");
     }
 
     #[test]
@@ -1563,14 +1754,17 @@ mod tests {
 
     #[test]
     fn publication_reports_disappeared_destination_and_cleans_temporary() {
-        let destination = test_path("disappeared-destination");
+        let dir = TestDirectory::new("disappeared-destination");
+        let destination = dir.0.join("destination");
+        let moved = dir.0.join("moved");
         fs::write(&destination, b"admitted-output").unwrap();
+        let mut reader = open_delete_shared_reader(&destination);
         let mut output = AtomicOutput::create(&destination).unwrap();
         output.file_mut().unwrap().write_all(b"app-output").unwrap();
 
         let error = output
             .publish_if_unchanged_after(|| {
-                fs::remove_file(&destination).unwrap();
+                fs::rename(&destination, &moved).unwrap();
             })
             .unwrap_err();
 
@@ -1578,6 +1772,9 @@ mod tests {
         assert!(error.to_string().contains("Destination disappeared"));
         assert!(!destination.exists());
         assert_no_sibling_temporary(&destination);
+        let mut held = Vec::new();
+        reader.read_to_end(&mut held).unwrap();
+        assert_eq!(held, b"admitted-output");
     }
 
     #[cfg(target_os = "macos")]
@@ -1647,8 +1844,10 @@ mod tests {
 
     #[test]
     fn publication_preserves_substituted_stage_when_destination_validation_fails() {
-        let destination = test_path("substituted-stage-dest-failed");
-        let replacement_source = test_path("substituted-stage-dest-failed-foreign");
+        let dir = TestDirectory::new("substituted-stage-dest-failed");
+        let destination = dir.0.join("destination");
+        let displaced = dir.0.join("displaced");
+        let replacement_source = dir.0.join("foreign");
         fs::write(&destination, b"existing-destination").unwrap();
 
         let mut output = AtomicOutput::create(&destination).unwrap();
@@ -1665,7 +1864,7 @@ mod tests {
 
         let error = output
             .publish_if_unchanged_after(|| {
-                fs::remove_file(&destination).unwrap();
+                fs::rename(&destination, &displaced).unwrap();
                 fs::rename(&replacement_source, &temporary_path).unwrap();
             })
             .unwrap_err();
@@ -1682,8 +1881,6 @@ mod tests {
                 & 0o777,
             0o640
         );
-        fs::remove_file(&temporary_path).unwrap();
-
         // Also verify dropping without calling `publish` preserves a substituted stage.
         fs::write(&destination, b"existing-destination").unwrap();
         let mut dropped_output = AtomicOutput::create(&destination).unwrap();
@@ -1700,14 +1897,13 @@ mod tests {
 
         assert_eq!(fs::read(&destination).unwrap(), b"existing-destination");
         assert_eq!(fs::read(&dropped_temp).unwrap(), b"dropped-foreign-12");
-        fs::remove_file(&dropped_temp).unwrap();
-        fs::remove_file(&destination).unwrap();
     }
 
     #[test]
     fn publication_rejects_substituted_same_size_stage_and_leaves_it_intact() {
-        let destination = test_path("substituted-stage-dest");
-        let replacement_source = test_path("substituted-stage-foreign");
+        let dir = TestDirectory::new("substituted-stage");
+        let destination = dir.0.join("destination");
+        let replacement_source = dir.0.join("foreign");
         fs::write(&destination, b"existing-destination").unwrap();
         #[cfg(unix)]
         fs::set_permissions(&destination, fs::Permissions::from_mode(0o600)).unwrap();
@@ -1728,7 +1924,10 @@ mod tests {
             fs::rename(&replacement_source, &temporary_path).unwrap();
         });
 
-        assert!(result.is_err());
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "Temporary output identity changed before publication"
+        );
         assert_eq!(fs::read(&destination).unwrap(), b"existing-destination");
         assert_eq!(fs::read(&temporary_path).unwrap(), b"foreign-entry-12");
         #[cfg(unix)]
@@ -1740,8 +1939,6 @@ mod tests {
                 & 0o777,
             0o640
         );
-        fs::remove_file(&temporary_path).unwrap();
-
         // Also verify swapping before `publish` leaves substitute permissions untouched
         // because destination permissions are applied through the open stage descriptor.
         let mut early_output = AtomicOutput::create(&destination).unwrap();
@@ -1756,7 +1953,10 @@ mod tests {
         fs::set_permissions(&replacement_source, fs::Permissions::from_mode(0o640)).unwrap();
         fs::rename(&replacement_source, &early_temp).unwrap();
 
-        assert!(early_output.publish_if_unchanged().is_err());
+        assert_eq!(
+            early_output.publish_if_unchanged().unwrap_err().to_string(),
+            "Temporary output identity changed before publication"
+        );
         assert_eq!(fs::read(&destination).unwrap(), b"existing-destination");
         assert_eq!(fs::read(&early_temp).unwrap(), b"early-foreign-12");
         #[cfg(unix)]
@@ -1768,8 +1968,6 @@ mod tests {
                 & 0o777,
             0o640
         );
-        fs::remove_file(&early_temp).unwrap();
-        fs::remove_file(&destination).unwrap();
     }
 
     fn test_path(label: &str) -> PathBuf {

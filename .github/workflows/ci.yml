@@ -723,10 +723,10 @@ jobs:
       - name: Build Windows Job Object launcher
         run: node scripts/build-native-tool.mjs windows-job-launcher
 
-      - name: Test Windows renderer exit with a retained process handle
+      - name: Test Windows job launcher and native support crates
         run: >-
           cargo test --manifest-path native/Cargo.toml --package evb-windows-job-launcher
-          --locked reports_exit_while_a_process_handle_is_still_open
+          --package evb-native-support --locked
 
       - name: Run document publication and save witness unit tests
         run: >-
@@ -734,7 +734,10 @@ jobs:
           tests/unit/electron/atomicReplace.test.ts
           tests/unit/electron/atomicReplaceRealFilesystem.test.ts
           tests/unit/electron/documentStore.test.ts
+          tests/unit/electron/pdfImageCombineWindowsPublication.test.ts
+          tests/unit/electron/pdfPageOpsWasmRunnerReadCache.test.ts
           tests/unit/electron/utils/nativeChildProcess.test.ts
+          tests/unit/packages/appTempNamespace.test.ts
           tests/unit/packages/documentStore.test.ts
 
       - name: Run real Windows filesystem acceptance
