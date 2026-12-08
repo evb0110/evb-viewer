@@ -10,6 +10,7 @@ import {
     BROWSER_PARKED_LANE_FLOOR_BYTES,
     browserHeavyWorkerAdmission,
     type IBrowserWeightedLaneLease,
+    type TBrowserHeavyWorkerCategory,
 } from '@app/platform/browser-api/browserWorkerAdmission';
 import {prepareScanCleanupEngine} from '@app/platform/browser-api/scanCleanupEngineVariant';
 import {scheduleIdleWork} from '@app/utils/scheduleIdleWork';
@@ -18,6 +19,17 @@ import {parsePrecompiledWasmModuleMessage} from '@contracts/precompiledWasmModul
 export const PANEL_PREWARM_WORKER_LIFETIME_MS = 4_500;
 const MODULE_TTL_MS = 10_000;
 const attempted = new Set<string>();
+
+function panelForegroundCategory(panel: TBrowserToolPanel): TBrowserHeavyWorkerCategory {
+    switch (panel) {
+        case 'ocr':
+            return 'ocr';
+        case 'optimize':
+            return 'pdf-image-combine';
+        case 'scan-cleanup':
+            return 'scan-cleanup';
+    }
+}
 
 async function panelWasmPath(panel: TBrowserToolPanel) {
     switch (panel) {
@@ -73,7 +85,12 @@ export function warmBrowserToolPanelEngines(panel: TBrowserToolPanel, signal: Ab
 
     async function start() {
         const path = resolveWasmUrl(await panelWasmPath(panel));
-        if (finished || attempted.has(path) || hasPrecompiledWasmModule(path)) {
+        if (
+            finished ||
+            attempted.has(path) ||
+            hasPrecompiledWasmModule(path) ||
+            browserHeavyWorkerAdmission.snapshot().activeByCategory[panelForegroundCategory(panel)] > 0
+        ) {
             finish();
             return;
         }

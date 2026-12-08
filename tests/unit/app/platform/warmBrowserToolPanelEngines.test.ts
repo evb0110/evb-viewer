@@ -77,6 +77,16 @@ describe('panel compile prewarm', () => {
         expect(instances).toHaveLength(0);
         releases.forEach((release) => release());
         expect(admission.snapshot().queuedBatch).toBe(0);
+
+        // Even when spare admission capacity remains (8-core desktop limit), skip starting a
+        // speculative compiler if foreground work for the same engine is already active.
+        vi.stubGlobal('navigator', {userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', hardwareConcurrency: 8, deviceMemory: 8});
+        const releaseActiveOcr = admission.tryAcquire('ocr', 'interactive')!;
+        expect(admission.snapshot().limit).toBeGreaterThan(2);
+        warm('ocr', signal);
+        await paintAndIdle();
+        expect(instances).toHaveLength(0);
+        releaseActiveOcr();
     });
 
     it.each([false, true])('selects one exact Scan Cleanup URL (isolated=%s) when duplicate opens race', async (isolated) => {
@@ -119,6 +129,8 @@ describe('panel compile prewarm', () => {
             } else {
                 admission.tryAcquire('search')!();
             }
+            expect(worker.terminate).toHaveBeenCalledTimes(1);
+            expect(admission.snapshot()).toMatchObject({active: 0, activeResidentBytes: 0, parkedResidentBytes: 0});
             worker.reply(worker.path, module);
             controller.abort();
             expect(worker.terminate).toHaveBeenCalledTimes(1);
