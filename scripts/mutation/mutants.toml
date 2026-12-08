@@ -1,0 +1,44 @@
+# On-demand cargo-mutants configuration for EVB Viewer (#2106, PR-G).
+#
+# Invoked via:
+#   node scripts/mutation/run.mjs --rust <package> --file <path>
+# which passes `--config scripts/mutation/mutants.toml`.
+#
+# Never place this file under `.cargo/` (G6): `**/.cargo/**` triggers the full
+# Rust CI matrix and invalidates the Windows launcher cache key.
+#
+# Runner-enforced hard caps (see scripts/mutation/run.mjs):
+#   - single package and single file/family scope
+#   - max_mutants <= 30 (default 30)
+#   - wall-clock timeout <= 900s / 15 min (default 900s)
+#   - advisory report only (no minimum score threshold)
+
+additional_cargo_args = ["--locked"]
+cap_lints = true
+gitignore = true
+
+# Per-mutant minimum timeout and multiplier (seconds).
+# `--timeout` and `--build-timeout` are CLI-only in cargo-mutants 27.1.0 and
+# are passed by scripts/mutation/run.mjs.
+minimum_test_timeout = 20
+timeout_multiplier = 3.0
+
+# Exclude test suites, benchmarks, and standalone fuzz crates.
+exclude_globs = [
+    "**/tests/**",
+    "**/benches/**",
+    "**/fuzz/**",
+]
+
+# Exclude non-behavioral formatting and test-only noise.
+exclude_re = [
+    'impl(?:<[^>]*>)?\s+(?:std::fmt::|core::fmt::)?Display\s+for',
+    'impl(?:<[^>]*>)?\s+(?:std::fmt::|core::fmt::)?Debug\s+for',
+    '\bfmt\s*\(\s*&self\s*,\s*[^)]*Formatter',
+    '\btests::',
+    '\btest_helpers::',
+    '\bformat_.*error\b',
+    '\bformat_err\b',
+    '\berror_message\b',
+    '\bdescribe_.*error\b',
+]
