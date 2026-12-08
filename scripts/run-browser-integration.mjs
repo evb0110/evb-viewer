@@ -345,9 +345,10 @@ export function isNuxtAppReadyResponse(response, body) {
  * @param {{
  *   abortSignal?: AbortSignal,
  *   launchChromiumServer: boolean,
+ *   onPhase?: (phase: string) => void,
  * }} options
  */
-async function startBrowserIntegrationHarness({abortSignal, launchChromiumServer}) {
+async function startBrowserIntegrationHarness({abortSignal, launchChromiumServer, onPhase}) {
     const {tsImport} = await import('tsx/esm/api');
     const [processTree, {buildNuxtDevServerEnv}, playwrightModule] = await Promise.all([
         tsImport('./electron-run/electronRunProcessTree.ts', import.meta.url),
@@ -439,6 +440,7 @@ async function startBrowserIntegrationHarness({abortSignal, launchChromiumServer
         }
         let wsEndpoint = null;
         if (playwrightModule) {
+            onPhase?.('launching shared Chromium server');
             // Bind Playwright's shared Chromium server before allocating the
             // Nuxt port so launchServer cannot claim the ephemeral port
             // findFreePort() just released while Nuxt is still booting.
@@ -469,6 +471,7 @@ async function startBrowserIntegrationHarness({abortSignal, launchChromiumServer
             }
         }
 
+        onPhase?.('starting Nuxt dev server');
         const port = await findFreePort();
         const origin = `http://127.0.0.1:${String(port)}`;
         // Give Nuxt its own POSIX process group so descendants remain targetable
@@ -526,6 +529,7 @@ async function startBrowserIntegrationHarness({abortSignal, launchChromiumServer
                 if (response.ok && contentType.includes('text/html')) {
                     const body = await response.text();
                     if (isNuxtAppReadyResponse(response, body)) {
+                        onPhase?.('Nuxt dev server ready');
                         break;
                     }
                     lastProbeStatus = `HTTP ${String(response.status)} ${contentType || 'unknown'} without Nuxt root markup`;
@@ -589,6 +593,14 @@ async function runSupervisedCli() {
     const processTree = await tsImport('./electron-run/electronRunProcessTree.ts', import.meta.url);
 
     const abortController = new AbortController();
+    let currentPhase = 'initializing';
+    let phaseStartedAt = Date.now();
+    /** @param {string} phase */
+    const setPhase = (phase) => {
+        currentPhase = phase;
+        phaseStartedAt = Date.now();
+        process.stdout.write(`[${new Date().toISOString()}] [phase] ${phase}\n`);
+    };
     /** @type {Promise<Awaited<ReturnType<typeof startBrowserIntegrationHarness>>> | null} */
     let harnessPromise = null;
     /** @type {Awaited<ReturnType<typeof startBrowserIntegrationHarness>> | null} */
@@ -625,13 +637,18 @@ async function runSupervisedCli() {
 
     /** @param {NodeJS.Signals | null} signal */
     const teardown = (signal) => {
-        if (signal && !receivedSignal) {
-            receivedSignal = signal;
-            abortController.abort();
+        if (signal) {
+            const elapsedSeconds = (Math.max(0, Date.now() - phaseStartedAt) / 1000).toFixed(1);
+            process.stdout.write(`[${new Date().toISOString()}] [signal ${signal}] active phase: ${currentPhase} (${elapsedSeconds}s)\n`);
+            if (!receivedSignal) {
+                receivedSignal = signal;
+                abortController.abort();
+            }
         }
         if (teardownPromise) {
             return teardownPromise;
         }
+        setPhase('teardown');
         teardownPromise = (async () => {
             // Keep signal handlers installed while teardown runs so a second
             // signal (or a signal arriving during ordinary teardown) cannot
@@ -666,6 +683,7 @@ async function runSupervisedCli() {
         harnessPromise = startBrowserIntegrationHarness({
             abortSignal: abortController.signal,
             launchChromiumServer: true,
+            onPhase: setPhase,
         });
         harness = await harnessPromise;
         if (receivedSignal) {
@@ -673,6 +691,7 @@ async function runSupervisedCli() {
             finalizePendingSignal();
             return;
         }
+        setPhase('running Vitest');
         vitestChild = spawn(
             process.execPath,
             [

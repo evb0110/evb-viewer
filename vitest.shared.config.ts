@@ -1,26 +1,232 @@
 import type {TestProjectConfiguration} from 'vitest/config';
-import type {Reporter, TestCase, TestModule} from 'vitest/node';
+import type {ReportedHookContext, Reporter, TestCase, TestModule, TestSuite} from 'vitest/node';
 import AutoImport from 'unplugin-auto-import/vite';
 import Vue from '@vitejs/plugin-vue';
 import {vitestResolveAlias} from './scripts/vitestResolveAlias.ts';
 import {listNightlyElectronE2ELanes, listRequiredElectronE2ELanes} from './scripts/electron-e2e-lanes.mjs';
 import {selectUnitAppShardFiles, UNIT_APP_TEST_PATTERN} from './scripts/lib/unit-app-shards.mjs';
 
-// The supervised browser CLI adds this reporter to verbose results for piped CI logs.
+export interface IProgressReporterOptions {
+    label?: string;
+    now?: () => number;
+    write?: (chunk: string) => void;
+    maxActiveEntries?: number;
+}
+
+const DEFAULT_MAX_ACTIVE_ENTRIES = 10;
+const PROGRESS_SIGNAL_NAMES: readonly NodeJS.Signals[] = ['SIGINT', 'SIGTERM'];
+
+function formatProgressPrefix(rawLabel: string | undefined): string {
+    const trimmed = rawLabel?.trim() ?? '';
+    if (!trimmed) {
+        return '';
+    }
+    return trimmed.startsWith('[') && trimmed.endsWith(']') ? `${trimmed} ` : `[${trimmed}] `;
+}
+
+interface IActiveHookEntry {
+    moduleId: string;
+    ownerKey: string;
+    hookName: string;
+    startedAt: number;
+}
+
+function getHookOwner(hook: ReportedHookContext): {moduleId: string; ownerKey: string} {
+    if (hook.entity.type === 'module') {
+        return {
+            moduleId: hook.entity.relativeModuleId,
+            ownerKey: hook.entity.relativeModuleId,
+        };
+    }
+    return {
+        moduleId: hook.entity.module.relativeModuleId,
+        ownerKey: `${hook.entity.module.relativeModuleId} > ${hook.entity.fullName}`,
+    };
+}
+
+function formatHookKey(hook: ReportedHookContext): string {
+    return `${getHookOwner(hook).ownerKey} [${hook.name}]`;
+}
+
+function hasTimeoutError(errors: readonly {message?: unknown}[] | undefined): boolean {
+    return Boolean(errors?.some((error) => typeof error?.message === 'string' && /timed out/iu.test(error.message)));
+}
+
+// The supervised browser CLI and headless Electron E2E runner add this reporter
+// to verbose results for piped CI logs and active-test timeout diagnostics.
 export default class BrowserIntegrationProgressReporter implements Reporter {
-    onTestModuleStart(testModule: TestModule) {
-        process.stdout.write(`[file started] ${testModule.relativeModuleId}\n`);
+    private readonly activeModules = new Map<string, number>();
+    private readonly activeHooks = new Map<string, IActiveHookEntry>();
+    private readonly activeTests = new Map<string, number>();
+    private readonly now: () => number;
+    private readonly write: (chunk: string) => void;
+    private readonly maxActiveEntries: number;
+    private readonly explicitLabel: string | undefined;
+    private signalListeners: Array<{signal: NodeJS.Signals; listener: () => void}> = [];
+
+    constructor(options: IProgressReporterOptions = {}) {
+        this.explicitLabel = options.label;
+        this.now = options.now ?? (() => Date.now());
+        this.write = options.write ?? ((chunk) => process.stdout.write(chunk));
+        this.maxActiveEntries = options.maxActiveEntries ?? DEFAULT_MAX_ACTIVE_ENTRIES;
     }
 
-    onTestCaseReady(test: TestCase) {
-        if (test.options.mode === 'run' || test.options.mode === 'only') {
-            process.stdout.write(`[test started] ${test.module.relativeModuleId} > ${test.fullName}\n`);
+    private get prefix(): string {
+        return formatProgressPrefix(this.explicitLabel ?? process.env.EVB_PROGRESS_LABEL);
+    }
+
+    private emit(line: string): void {
+        this.write(`${this.prefix}${line}\n`);
+    }
+
+    onInit(): void {
+        this.detachSignalListeners();
+        for (const signal of PROGRESS_SIGNAL_NAMES) {
+            const listener = () => {
+                this.reportActiveSnapshot(signal);
+            };
+            process.on(signal, listener);
+            this.signalListeners.push({signal, listener});
         }
     }
 
-    onTestModuleEnd(testModule: TestModule) {
+    onTestRunEnd(): void {
+        this.detachSignalListeners();
+        this.activeTests.clear();
+        this.activeHooks.clear();
+        this.activeModules.clear();
+    }
+
+    onProcessTimeout(): void {
+        this.reportActiveSnapshot('process timeout');
+    }
+
+    onTestModuleStart(testModule: TestModule): void {
+        this.activeModules.set(testModule.relativeModuleId, this.now());
+        this.emit(`[file started] ${testModule.relativeModuleId}`);
+    }
+
+    onHookStart(hook: ReportedHookContext): void {
+        const {moduleId, ownerKey} = getHookOwner(hook);
+        this.activeHooks.set(formatHookKey(hook), {
+            hookName: hook.name,
+            moduleId,
+            ownerKey,
+            startedAt: this.now(),
+        });
+    }
+
+    onHookEnd(hook: ReportedHookContext): void {
+        this.activeHooks.delete(formatHookKey(hook));
+    }
+
+    private clearHooksForTest(moduleId: string, testKey: string): void {
+        for (const [hookKey, entry] of this.activeHooks) {
+            if (entry.moduleId === moduleId && entry.ownerKey === testKey) {
+                this.activeHooks.delete(hookKey);
+            }
+        }
+    }
+
+    private clearHooksForSuite(moduleId: string, suiteKey: string): void {
+        for (const [hookKey, entry] of this.activeHooks) {
+            if (entry.moduleId === moduleId && entry.ownerKey === suiteKey) {
+                this.activeHooks.delete(hookKey);
+            }
+        }
+    }
+
+    private clearHooksForModule(moduleId: string): void {
+        for (const [hookKey, entry] of this.activeHooks) {
+            if (entry.moduleId === moduleId) {
+                this.activeHooks.delete(hookKey);
+            }
+        }
+    }
+
+    onTestCaseReady(test: TestCase): void {
+        if (test.options.mode === 'run' || test.options.mode === 'only') {
+            const key = `${test.module.relativeModuleId} > ${test.fullName}`;
+            this.activeTests.set(key, this.now());
+            this.emit(`[test started] ${key}`);
+        }
+    }
+
+    onTestCaseResult(test: TestCase): void {
+        const moduleId = test.module.relativeModuleId;
+        const key = `${moduleId} > ${test.fullName}`;
+        const startedAt = this.activeTests.get(key);
+        const result = test.result();
+        if (result.state === 'failed' && hasTimeoutError(result.errors)) {
+            this.reportActiveSnapshot('test/hook timeout');
+        }
+        this.activeTests.delete(key);
+        this.clearHooksForTest(moduleId, key);
+        if (startedAt !== undefined || test.options.mode === 'run' || test.options.mode === 'only') {
+            const diagnosticDuration = test.diagnostic()?.duration;
+            const durationMs =
+                typeof diagnosticDuration === 'number' && Number.isFinite(diagnosticDuration)
+                    ? diagnosticDuration
+                    : startedAt === undefined
+                      ? 0
+                      : Math.max(0, this.now() - startedAt);
+            this.emit(`[test finished] ${key} [${result.state}] (${(durationMs / 1000).toFixed(3)}s)`);
+        }
+    }
+
+    onTestSuiteResult(testSuite: TestSuite): void {
+        const moduleId = testSuite.module.relativeModuleId;
+        const suiteKey = `${moduleId} > ${testSuite.fullName}`;
+        if (hasTimeoutError(testSuite.errors())) {
+            this.reportActiveSnapshot('suite hook timeout');
+        }
+        this.clearHooksForSuite(moduleId, suiteKey);
+    }
+
+    onTestModuleEnd(testModule: TestModule): void {
+        if (hasTimeoutError(testModule.errors())) {
+            this.reportActiveSnapshot('module hook timeout');
+        }
+        this.activeModules.delete(testModule.relativeModuleId);
+        this.clearHooksForModule(testModule.relativeModuleId);
         const {duration} = testModule.diagnostic();
-        process.stdout.write(`[file finished] ${testModule.relativeModuleId} (${(duration / 1000).toFixed(3)}s)\n`);
+        this.emit(`[file finished] ${testModule.relativeModuleId} (${(duration / 1000).toFixed(3)}s)`);
+    }
+
+    formatActiveSnapshot(reason: string): string {
+        const currentTime = this.now();
+        const entries: string[] = [];
+        const appendCategory = (kind: string, map: Map<string, number>) => {
+            for (const [name, startedAt] of map) {
+                const elapsedSeconds = (Math.max(0, currentTime - startedAt) / 1000).toFixed(1);
+                entries.push(`${kind}: ${name} (${elapsedSeconds}s)`);
+            }
+        };
+        appendCategory('test', this.activeTests);
+        for (const [name, entry] of this.activeHooks) {
+            const elapsedSeconds = (Math.max(0, currentTime - entry.startedAt) / 1000).toFixed(1);
+            entries.push(`hook: ${name} (${elapsedSeconds}s)`);
+        }
+        appendCategory('file', this.activeModules);
+
+        if (entries.length === 0) {
+            return `${this.prefix}[timeout/signal active] (${reason}) none`;
+        }
+        const shown = entries.slice(0, this.maxActiveEntries);
+        const omittedCount = entries.length - shown.length;
+        const suffix = omittedCount > 0 ? `; ... (+${omittedCount} more)` : '';
+        return `${this.prefix}[timeout/signal active] (${reason}) ${shown.join('; ')}${suffix}`;
+    }
+
+    reportActiveSnapshot(reason: string): void {
+        this.write(`${this.formatActiveSnapshot(reason)}\n`);
+    }
+
+    private detachSignalListeners(): void {
+        for (const {signal, listener} of this.signalListeners) {
+            process.off(signal, listener);
+        }
+        this.signalListeners = [];
     }
 }
 

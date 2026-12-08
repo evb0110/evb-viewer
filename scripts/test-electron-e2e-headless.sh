@@ -1,6 +1,40 @@
 #!/bin/bash
 set -euo pipefail
 
+script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+repo_root="$(cd -- "$script_dir/.." && pwd)"
+progress_reporter="$repo_root/vitest.shared.config.ts"
+
+current_phase="initializing"
+phase_started_at=$SECONDS
+child_pid=""
+
+set_phase() {
+  current_phase="$1"
+  phase_started_at=$SECONDS
+  printf '[%s] [phase] %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$current_phase"
+}
+
+on_signal() {
+  local signal="$1"
+  local elapsed=$((SECONDS - phase_started_at))
+  printf '[%s] [signal %s] active phase: %s (%ss)\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$signal" "$current_phase" "$elapsed"
+  if [ -n "$child_pid" ]; then
+    set_phase "teardown"
+    # Signal the child's own process group (started under `set -m`) so Vitest
+    # and its workers receive cancellation directly and exit before returning.
+    kill -s "$signal" -- -"$child_pid" 2>/dev/null || kill -s "$signal" "$child_pid" 2>/dev/null || true
+    wait "$child_pid" 2>/dev/null || true
+  fi
+  if [ "$signal" = "SIGINT" ]; then
+    exit 130
+  fi
+  exit 143
+}
+
+trap 'on_signal SIGINT' INT
+trap 'on_signal SIGTERM' TERM
+
 platform="$(uname -s)"
 case "$platform" in
   Darwin) node_platform="darwin" ;;
@@ -23,7 +57,7 @@ if [ "${1:-}" = "--no-build" ]; then
     exit 1
   fi
   shift 2
-  test_command=(pnpm exec vitest run --project "$target_project")
+  test_command=(node "$repo_root/node_modules/vitest/vitest.mjs" run --project "$target_project")
   if [ "${1:-}" = "--lane-shard" ]; then
     shard_arguments="$(node scripts/electron-e2e-lanes.mjs --lane-shard "$target_project" "${2:-}")"
     shift 2
@@ -31,7 +65,31 @@ if [ "${1:-}" = "--no-build" ]; then
       test_command+=("$argument")
     done <<< "$shard_arguments"
   fi
+  has_reporter_flag=0
+  has_progress_reporter=0
+  for arg in "$@"; do
+    case "$arg" in
+      --reporter)
+        has_reporter_flag=1
+        ;;
+      --reporter=*)
+        has_reporter_flag=1
+        if [[ "$arg" == *vitest.shared.config.ts ]]; then
+          has_progress_reporter=1
+        fi
+        ;;
+      *vitest.shared.config.ts)
+        has_progress_reporter=1
+        ;;
+    esac
+  done
   test_command+=("$@")
+  if [ "$has_reporter_flag" -eq 0 ]; then
+    test_command+=(--reporter=default)
+  fi
+  if [ "$has_progress_reporter" -eq 0 ]; then
+    test_command+=(--reporter="$progress_reporter")
+  fi
 else
   echo "Usage: $0 --no-build <vitest-project> [--lane-shard <1|2>] [Vitest arguments...]" >&2
   exit 1
@@ -65,7 +123,9 @@ export EVB_AUTOMATION_NO_FOCUS="$no_focus"
 export EVB_AUTOMATION_HIDE_WINDOW="$hide_window"
 export EVB_AUTOMATION_USE_HIDDEN_APP_BUNDLE="$hidden_app_bundle"
 
+launch_command=("${test_command[@]}")
 if [ "$host_display_isolation" = "xvfb" ]; then
+  set_phase "xvfb setup"
   # xvfb-run sets DISPLAY only. A shell from a Wayland desktop also exports
   # WAYLAND_DISPLAY, and Chromium's Ozone layer then picks the desktop
   # compositor over the private X server.
@@ -83,13 +143,22 @@ if [ "$host_display_isolation" = "xvfb" ]; then
     # so parallel files or concurrent burn-in passes never share a display,
     # clipboard, focus or xdotool window search.
     export EVB_E2E_PER_WORKER_XVFB=1
-    exec "${test_command[@]}"
+  else
+    if ! command -v xvfb-run >/dev/null 2>&1; then
+      echo "xvfb-run is required for headless Linux Electron E2E. Run bash scripts/setup-linux-dev-host.sh." >&2
+      exit 1
+    fi
+    launch_command=(xvfb-run -a -s "-screen 0 $EVB_XVFB_SCREEN" "${test_command[@]}")
   fi
-  if ! command -v xvfb-run >/dev/null 2>&1; then
-    echo "xvfb-run is required for headless Linux Electron E2E. Run bash scripts/setup-linux-dev-host.sh." >&2
-    exit 1
-  fi
-  exec xvfb-run -a -s "-screen 0 $EVB_XVFB_SCREEN" "${test_command[@]}"
 fi
 
-exec "${test_command[@]}"
+set_phase "running Vitest ($target_project)"
+exit_code=0
+set -m
+"${launch_command[@]}" &
+child_pid=$!
+set +m
+wait "$child_pid" || exit_code=$?
+child_pid=""
+set_phase "teardown"
+exit "$exit_code"

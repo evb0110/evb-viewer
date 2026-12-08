@@ -249,70 +249,72 @@ async function assertPathAbsent(pathToCheck: string, description: string): Promi
     throw new Error(`Packaged smoke cleanup left ${description} at ${pathToCheck}`);
 }
 
-async function run() {
-    const executablePath = parseExecutablePath(process.argv.slice(2));
-    // The owner claims each empty root and keeps the profile, logs and launch copy inside it.
-    const workDirectory = await mkdtemp(path.join(tmpdir(), 'evb-packaged-core-smoke-'));
-    const fixtureDirectory = await mkdtemp(path.join(tmpdir(), 'evb-packaged-core-fixtures-'));
-    const isolatedPathDirectory = await mkdtemp(path.join(tmpdir(), 'evb-packaged-core-path-'));
-    const fixturePath = path.join(fixtureDirectory, 'packaged-core-smoke.pdf');
-    const ocrFixturePath = path.join(fixtureDirectory, 'packaged-core-ocr-smoke.pdf');
-    const exportedImagePath = path.join(fixtureDirectory, 'packaged-core-export.png');
-    const cjkFixturePath = path.join(fixtureDirectory, 'packaged-core-cjk-cmap.pdf');
-    const hybridOcrFixturePath = path.join(fixtureDirectory, 'packaged-core-hybrid-ocr.pdf');
-    const djvuFixturePath = path.join(fixtureDirectory, 'packaged-core-five-pages.djvu');
-    const cdpPort = await findFreePort();
-    await copyFile(PACKAGED_SMOKE_FIXTURE, fixturePath);
-    await copyFile(PACKAGED_OCR_SMOKE_FIXTURE, ocrFixturePath);
-    await copyFile(PACKAGED_DJVU_SMOKE_FIXTURE, djvuFixturePath);
-    await writeFile(cjkFixturePath, await buildNonEmbeddedCjkSearchFixtureBytes());
-    if (!GlobalFonts.registerFromPath(OCR_FIXTURE_FONT, 'EvbOcrJourneySans')) {
-        throw new Error(`Packaged smoke could not register the OCR fixture font ${OCR_FIXTURE_FONT}`);
-    }
-    await writeHybridScannedFolioFixturePdf(hybridOcrFixturePath);
+export interface IPackagedSmokePhaseSnapshot {
+    phase: string;
+    elapsedSeconds: string;
+}
 
-    // The owned launch is detached from this terminal, so an interrupt has to stop it here.
-    const starting = startOwnedPackagedProcess({
-        executablePath,
-        workDirectory,
-        args: ['--no-sandbox', '--disable-setuid-sandbox', `--remote-debugging-port=${cdpPort}`],
-        sessionName: 'packaged-core-pdf-smoke',
-        // Finder and desktop launchers start the app in /. Windows keeps the
-        // runner's empty task-owned directory, which holds no app files either.
-        ...(process.platform === 'win32' ? {} : {cwd: '/'}),
-        env: {
-            ...stripRetiredNativeToolEnv(process.env, {shadowDirRoot: isolatedPathDirectory}),
-            ELECTRON_FILE_LOG_LEVEL: 'debug',
-            EVB_E2E_SAVE_DIALOG_PATH: exportedImagePath,
-            EVB_ENABLE_RENDERER_FILE_OPEN_HELPER: '1',
-        },
-        stdio: ['ignore', 'pipe', 'pipe'],
-    });
+export class PackagedSmokePhaseTracker {
+    private currentPhase = 'initializing';
+    private phaseStartedAt: number;
+    private readonly now: () => number;
+    private readonly log: (line: string) => void;
+
+    constructor(options: {now?: () => number; log?: (line: string) => void} = {}) {
+        this.now = options.now ?? (() => Date.now());
+        this.log = options.log ?? ((line) => console.log(line));
+        this.phaseStartedAt = this.now();
+    }
+
+    setPhase(phase: string): void {
+        this.currentPhase = phase;
+        this.phaseStartedAt = this.now();
+        this.log(`[packaged-smoke] [phase] ${phase}`);
+    }
+
+    snapshot(): IPackagedSmokePhaseSnapshot {
+        const elapsedMs = Math.max(0, this.now() - this.phaseStartedAt);
+        return {
+            phase: this.currentPhase,
+            elapsedSeconds: (elapsedMs / 1000).toFixed(1),
+        };
+    }
+
+    formatSignalMessage(signal: NodeJS.Signals): string {
+        const {phase, elapsedSeconds} = this.snapshot();
+        return `[packaged-smoke] [signal ${signal}] active phase: ${phase} (${elapsedSeconds}s)`;
+    }
+
+    annotateError(error: unknown): Error {
+        const baseError = error instanceof Error ? error : new Error(String(error));
+        const {phase, elapsedSeconds} = this.snapshot();
+        const phaseNote = `[phase: ${phase}, elapsed: ${elapsedSeconds}s]`;
+        if (baseError.message.includes(phaseNote)) {
+            return baseError;
+        }
+        const annotated = new Error(`${baseError.message} ${phaseNote}`, {cause: baseError});
+        annotated.name = baseError.name;
+        if (baseError.stack) {
+            annotated.stack = baseError.stack.replace(baseError.message, annotated.message);
+        }
+        return annotated;
+    }
+}
+
+async function run() {
+    const phaseTracker = new PackagedSmokePhaseTracker();
+    let starting: Promise<IOwnedPackagedProcess> | null = null;
     const stopOnSignal = (signal: NodeJS.Signals) => {
-        void starting
-            .then((owned) => owned.stop())
-            .catch((error) => console.error(error))
-            .finally(() => process.exit(signal === 'SIGINT' ? 130 : 143));
+        console.error(phaseTracker.formatSignalMessage(signal));
+        const pendingStop = starting ? starting.then((active) => active.stop()) : Promise.resolve();
+        void pendingStop.catch((error) => console.error(error)).finally(() => process.exit(signal === 'SIGINT' ? 130 : 143));
     };
     process.on('SIGINT', stopOnSignal);
     process.on('SIGTERM', stopOnSignal);
-    // Node prints a deprecation on the main process's stderr, once per launch.
-    // Only a packaged app serves its renderer from app.asar, where a stat call
-    // raised DEP0180 on every start.
-    const mainProcessDeprecations: string[] = [];
-    const mainProcessStderrChunks: string[] = [];
-    let stderrPartialLine = '';
-    const collectDeprecations = (text: string) => {
-        mainProcessStderrChunks.push(text);
-        const lines = `${stderrPartialLine}${text}`.split(/\r?\n/u);
-        stderrPartialLine = lines.pop() ?? '';
-        for (const line of lines) {
-            if (line.includes('DeprecationWarning')) {
-                mainProcessDeprecations.push(`[packaged-main:stderr] ${line.trim()}`);
-            }
-        }
-    };
 
+    let workDirectory: string | null = null;
+    let fixtureDirectory: string | null = null;
+    let isolatedPathDirectory: string | null = null;
     let owned: IOwnedPackagedProcess | null = null;
     let browser: TConnectedBrowser | null = null;
     let page: Page | null = null;
@@ -321,7 +323,65 @@ async function run() {
     const recordCleanupError = (error: unknown): void => {
         cleanupErrors.push(error instanceof Error ? error : new Error(String(error)));
     };
+
     try {
+        phaseTracker.setPhase('prepare fixtures');
+        const executablePath = parseExecutablePath(process.argv.slice(2));
+        // The owner claims each empty root and keeps the profile, logs and launch copy inside it.
+        workDirectory = await mkdtemp(path.join(tmpdir(), 'evb-packaged-core-smoke-'));
+        fixtureDirectory = await mkdtemp(path.join(tmpdir(), 'evb-packaged-core-fixtures-'));
+        isolatedPathDirectory = await mkdtemp(path.join(tmpdir(), 'evb-packaged-core-path-'));
+        const fixturePath = path.join(fixtureDirectory, 'packaged-core-smoke.pdf');
+        const ocrFixturePath = path.join(fixtureDirectory, 'packaged-core-ocr-smoke.pdf');
+        const exportedImagePath = path.join(fixtureDirectory, 'packaged-core-export.png');
+        const cjkFixturePath = path.join(fixtureDirectory, 'packaged-core-cjk-cmap.pdf');
+        const hybridOcrFixturePath = path.join(fixtureDirectory, 'packaged-core-hybrid-ocr.pdf');
+        const djvuFixturePath = path.join(fixtureDirectory, 'packaged-core-five-pages.djvu');
+        const cdpPort = await findFreePort();
+        await copyFile(PACKAGED_SMOKE_FIXTURE, fixturePath);
+        await copyFile(PACKAGED_OCR_SMOKE_FIXTURE, ocrFixturePath);
+        await copyFile(PACKAGED_DJVU_SMOKE_FIXTURE, djvuFixturePath);
+        await writeFile(cjkFixturePath, await buildNonEmbeddedCjkSearchFixtureBytes());
+        if (!GlobalFonts.registerFromPath(OCR_FIXTURE_FONT, 'EvbOcrJourneySans')) {
+            throw new Error(`Packaged smoke could not register the OCR fixture font ${OCR_FIXTURE_FONT}`);
+        }
+        await writeHybridScannedFolioFixturePdf(hybridOcrFixturePath);
+
+        // The owned launch is detached from this terminal, so an interrupt has to stop it here.
+        phaseTracker.setPhase('launch packaged app');
+        starting = startOwnedPackagedProcess({
+            executablePath,
+            workDirectory,
+            args: ['--no-sandbox', '--disable-setuid-sandbox', `--remote-debugging-port=${cdpPort}`],
+            sessionName: 'packaged-core-pdf-smoke',
+            // Finder and desktop launchers start the app in /. Windows keeps the
+            // runner's empty task-owned directory, which holds no app files either.
+            ...(process.platform === 'win32' ? {} : {cwd: '/'}),
+            env: {
+                ...stripRetiredNativeToolEnv(process.env, {shadowDirRoot: isolatedPathDirectory}),
+                ELECTRON_FILE_LOG_LEVEL: 'debug',
+                EVB_E2E_SAVE_DIALOG_PATH: exportedImagePath,
+                EVB_ENABLE_RENDERER_FILE_OPEN_HELPER: '1',
+            },
+            stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        // Node prints a deprecation on the main process's stderr, once per launch.
+        // Only a packaged app serves its renderer from app.asar, where a stat call
+        // raised DEP0180 on every start.
+        const mainProcessDeprecations: string[] = [];
+        const mainProcessStderrChunks: string[] = [];
+        let stderrPartialLine = '';
+        const collectDeprecations = (text: string) => {
+            mainProcessStderrChunks.push(text);
+            const lines = `${stderrPartialLine}${text}`.split(/\r?\n/u);
+            stderrPartialLine = lines.pop() ?? '';
+            for (const line of lines) {
+                if (line.includes('DeprecationWarning')) {
+                    mainProcessDeprecations.push(`[packaged-main:stderr] ${line.trim()}`);
+                }
+            }
+        };
+
         owned = await starting;
         const {child} = owned;
         child.stdout?.pipe(process.stdout);
@@ -353,11 +413,13 @@ async function run() {
             console.error(renderedError);
         });
 
+        phaseTracker.setPhase('open core PDF and wait for interactive viewer');
         await installPageEvaluationShims(page);
         await openPdfInApp(page, fixturePath, STARTUP_TIMEOUT_MS);
         await waitForPdfLoaded(page, STARTUP_TIMEOUT_MS);
         await waitForViewerInteractive(page, STARTUP_TIMEOUT_MS);
 
+        phaseTracker.setPhase('create and save annotation');
         await openAnnotationsTab(page, OPERATION_TIMEOUT_MS);
         const annotationText = `Packaged smoke annotation ${Date.now()}`;
         await createCanonicalTextBoxWithPointer(page, annotationText, {
@@ -370,6 +432,7 @@ async function run() {
         await waitForSavedAnnotation(fixturePath, OPERATION_TIMEOUT_MS);
         const originalHashBeforeRotation = sha256(await readFile(fixturePath));
 
+        phaseTracker.setPhase('rotate pages and verify metadata');
         const workingCopyPath = await getActiveWorkspaceWorkingCopyPath(page);
         const rotateResult = await rotatePages(page, workingCopyPath, [1], 2, 90, PACKAGED_SMOKE_METADATA);
         if (!rotateResult.success) {
@@ -399,6 +462,7 @@ async function run() {
         await assertNoPageOperationResidue(workingCopyPath);
 
         // Exercise a full qpdf --check validation via the packaged evb-qpdf.wasm worker.
+        phaseTracker.setPhase('validate PDF with qpdf WASM');
         const qpdfValidation = await page.evaluate(
             async ({pdfPath}) => {
                 const api = (window as IE2EWindow).electronAPI;
@@ -413,6 +477,7 @@ async function run() {
             throw new Error(`Packaged smoke qpdf WASM validation failed: ${JSON.stringify(qpdfValidation)}`);
         }
 
+        phaseTracker.setPhase('search Latin text');
         const searchResult = await page.evaluate(
             async ({pdfPath}) => {
                 const api = (window as IE2EWindow).electronAPI;
@@ -432,6 +497,7 @@ async function run() {
 
         // Page 2 sets its text in a non-embedded CJK font: only the packed
         // UniGB-UCS2-H CMap inside the app.asar PDF.js snapshot decodes it.
+        phaseTracker.setPhase('open and search CJK CMap PDF');
         await openPdfInApp(page, cjkFixturePath, STARTUP_TIMEOUT_MS);
         await waitForPdfLoaded(page, STARTUP_TIMEOUT_MS);
         await waitForViewerInteractive(page, STARTUP_TIMEOUT_MS);
@@ -454,6 +520,7 @@ async function run() {
             throw new Error(`Packaged smoke CJK CMap search found no page-2 match: ${JSON.stringify(cjkSearchResult.results)}`);
         }
 
+        phaseTracker.setPhase('export PDF page to PNG');
         const exportResult = await page.evaluate(
             async ({pdfPath, pageNumber}) => {
                 const api = (window as IE2EWindow).electronAPI;
@@ -477,12 +544,14 @@ async function run() {
             throw new Error(`Packaged smoke image export did not produce a valid PNG at ${exportedPath}`);
         }
 
+        phaseTracker.setPhase('open DjVu fixture');
         await openDjvuInApp(page, djvuFixturePath, STARTUP_TIMEOUT_MS);
         const djvuToolbar = await getWorkspaceToolbarSnapshot(page);
         if (djvuToolbar?.totalPages !== 5) {
             throw new Error(`Packaged smoke DjVu viewing did not report 5 pages: ${JSON.stringify(djvuToolbar)}`);
         }
 
+        phaseTracker.setPhase('open and OCR scanned PDF');
         await openPdfInApp(page, ocrFixturePath, STARTUP_TIMEOUT_MS);
         await waitForPdfLoaded(page, STARTUP_TIMEOUT_MS);
         await waitForViewerInteractive(page, STARTUP_TIMEOUT_MS);
@@ -497,6 +566,7 @@ async function run() {
         // probes that existing text through the pdf-text worker, which reads
         // the app.asar PDF.js snapshot; any asset or probe failure surfaces as
         // a completion message and would duplicate or drop the painted text.
+        phaseTracker.setPhase('open and OCR hybrid PDF');
         await openPdfInApp(page, hybridOcrFixturePath, STARTUP_TIMEOUT_MS);
         await waitForPdfLoaded(page, STARTUP_TIMEOUT_MS);
         await waitForViewerInteractive(page, STARTUP_TIMEOUT_MS);
@@ -518,6 +588,7 @@ async function run() {
             );
         }
 
+        phaseTracker.setPhase('run scan-cleanup detection and preview');
         await clickVisibleToolbarButton(page, 'Scan cleanup');
         await page.waitForSelector('.scan-cleanup-surface', {
             timeout: OPERATION_TIMEOUT_MS,
@@ -534,6 +605,7 @@ async function run() {
 
         // Give errors queued by the final renderer operation a chance to reach
         // CDP before deciding that the packaged journey passed.
+        phaseTracker.setPhase('verify renderer and main logs');
         await delay(250);
         collectDeprecations('\n');
         assertNoPackagedRendererFailures([...rendererFailures, ...mainProcessDeprecations]);
@@ -554,13 +626,14 @@ async function run() {
             console.log(`  worker ${role}: ${operation ?? 'not exercised by this single-session smoke'}`);
         }
     } catch (error) {
-        primaryError = error instanceof Error ? error : new Error(String(error));
+        primaryError = phaseTracker.annotateError(error);
         try {
-            await capturePackagedCorePdfFailureArtifacts(browser, error);
+            await capturePackagedCorePdfFailureArtifacts(browser, primaryError);
         } catch (captureError) {
             recordCleanupError(captureError);
         }
     } finally {
+        phaseTracker.setPhase('teardown');
         await quitAppGracefully(page);
         let launchStopped = true;
         if (owned) {
@@ -577,10 +650,11 @@ async function run() {
             }
         }
         await browser?.disconnect().catch(() => {});
-        process.off('SIGINT', stopOnSignal);
-        process.off('SIGTERM', stopOnSignal);
+        const directories = [workDirectory, fixtureDirectory, isolatedPathDirectory].filter(
+            (directory): directory is string => directory !== null,
+        );
         if (launchStopped) {
-            for (const directory of [workDirectory, fixtureDirectory, isolatedPathDirectory]) {
+            for (const directory of directories) {
                 try {
                     await rm(directory, {
                         force: true,
@@ -593,11 +667,11 @@ async function run() {
                     console.warn(`Packaged smoke cleanup left temporary files at ${directory}:`, error);
                 }
             }
-        } else {
-            console.error(
-                `Packaged smoke launch did not stop; preserving ${workDirectory}, ${fixtureDirectory}, and ${isolatedPathDirectory}`,
-            );
+        } else if (directories.length > 0) {
+            console.error(`Packaged smoke launch did not stop; preserving ${directories.join(', ')}`);
         }
+        process.off('SIGINT', stopOnSignal);
+        process.off('SIGTERM', stopOnSignal);
     }
 
     const [firstCleanupError] = cleanupErrors;
