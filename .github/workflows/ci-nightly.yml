@@ -26,6 +26,7 @@ on:
   workflow_dispatch:
 
 permissions:
+  attestations: read
   actions: read
   contents: read
 
@@ -115,6 +116,17 @@ jobs:
       - name: Canonical scan-cleanup identity
         run: pnpm run test:scan-cleanup:canonical-identity
 
+      - name: Compare stroke-weight eval history
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          node scripts/ci/eval-history.mjs
+          --compare-github-artifacts
+          --artifact-name stroke-weight-eval
+          --reference scripts/diagnostics/stroke-weight-oracle/calibration/s5-line-stroke-budget-green.json
+          --summary-file "$GITHUB_STEP_SUMMARY"
+
   # The second architecture for the Rust workspace. The x64 run in ci.yml
   # catches a logic regression on the push that caused it; this
   # one exists for the architecture-specific failure, which no commit predicts.
@@ -134,16 +146,40 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
 
+      - name: Identify qpdf cache key
+        id: qpdf-cache-key
+        run: |
+          image_version=$(printf '%s' "${ImageVersion:-ubuntu-24.04-arm}" | tr -dc 'A-Za-z0-9._-')
+          printf 'image_version=%s\n' "${image_version:-ubuntu-24.04-arm}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache compiled qpdf binary
+        id: qpdf-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/evb-qpdf
+          key: qpdf-bin-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.qpdf-cache-key.outputs.image_version }}-6cba2f9f2cd887d905faeb99e0e51a307b217920d1bbf3e9cfbb2e8178a2deda-release-static
+
       - name: Install PDF test tools
         timeout-minutes: 15
         run: |
+          qpdf_cache="$HOME/.cache/evb-qpdf"
+          if [ -x "$qpdf_cache/qpdf" ] && [ -f "$qpdf_cache/qpdf.sha256" ] \
+            && (cd "$qpdf_cache" && sha256sum -c qpdf.sha256) \
+            && "$qpdf_cache/qpdf" --version >/dev/null; then
+            scripts/ci/apt-install.sh poppler-utils
+            echo "QPDF_PATH=$qpdf_cache/qpdf" >> "$GITHUB_ENV"
+            exit 0
+          fi
           scripts/ci/apt-install.sh poppler-utils libjpeg-dev zlib1g-dev
           curl -fsSL -o "$RUNNER_TEMP/qpdf.tar.gz" https://github.com/qpdf/qpdf/releases/download/v12.3.2/qpdf-12.3.2.tar.gz
           echo '6cba2f9f2cd887d905faeb99e0e51a307b217920d1bbf3e9cfbb2e8178a2deda  '"$RUNNER_TEMP/qpdf.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/qpdf.tar.gz" -C "$RUNNER_TEMP"
           cmake -S "$RUNNER_TEMP/qpdf-12.3.2" -B "$RUNNER_TEMP/qpdf-build" -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF
           cmake --build "$RUNNER_TEMP/qpdf-build" --target qpdf --parallel 2
-          echo "QPDF_PATH=$RUNNER_TEMP/qpdf-build/qpdf/qpdf" >> "$GITHUB_ENV"
+          mkdir -p "$qpdf_cache"
+          cp "$RUNNER_TEMP/qpdf-build/qpdf/qpdf" "$qpdf_cache/qpdf"
+          (cd "$qpdf_cache" && sha256sum qpdf > qpdf.sha256)
+          echo "QPDF_PATH=$qpdf_cache/qpdf" >> "$GITHUB_ENV"
 
       # Dependencies only: Cargo rebuilds workspace crates in a fresh
       # checkout anyway, and only main saves, so branches cannot add copies.
@@ -237,11 +273,51 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Try downloading attested browser-wasm from CI
+        id: ci_wasm
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          run_id="$(gh api "repos/${GH_REPO}/actions/workflows/ci.yml/runs?head_sha=${SHA}&status=completed&per_page=10" \
+            --jq '[.workflow_runs[] | select(.conclusion == "success")][0].id // empty' 2>/dev/null || true)"
+          if [ -n "$run_id" ]; then
+            has_artifact="$(gh api "repos/${GH_REPO}/actions/runs/${run_id}/artifacts?name=browser-wasm&per_page=5" \
+              --jq '[.artifacts[] | select(.expired == false and .name == "browser-wasm")][0].id // empty' 2>/dev/null || true)"
+            if [ -n "$has_artifact" ] && gh run download "$run_id" --repo "$GH_REPO" --name browser-wasm --dir "$RUNNER_TEMP/ci-wasm" 2>/dev/null \
+              && [ -f "$RUNNER_TEMP/ci-wasm/browser-wasm.tar" ]; then
+              printf 'downloaded=true\nrun_id=%s\n' "$run_id" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          rm -rf "$RUNNER_TEMP/ci-wasm"
+          printf 'downloaded=false\n' >> "$GITHUB_OUTPUT"
+
       - name: Setup CI environment
         uses: ./.github/actions/setup-ci-env
         with:
           node-version: ${{ env.NODE_VERSION }}
-          wasm: 'true'
+          wasm: ${{ steps.ci_wasm.outputs.downloaded != 'true' }}
+
+      - name: Verify and restore browser WASM from CI
+        if: steps.ci_wasm.outputs.downloaded == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRODUCER_RUN_ID: ${{ steps.ci_wasm.outputs.run_id }}
+        run: |
+          set -euo pipefail
+          if GITHUB_RUN_ID="$PRODUCER_RUN_ID" EVB_WASM_PRODUCER_ATTEMPT="" \
+            node scripts/run-wasm-transfer.mjs restore browser "$RUNNER_TEMP/ci-wasm/browser-wasm.tar"; then
+            rm -rf "$RUNNER_TEMP/ci-wasm"
+            echo "EVB_CONSUME_WASM_TRANSFER=1" >> "$GITHUB_ENV"
+          else
+            echo "::warning::Attested browser-wasm restore failed; falling back to local WASM build"
+            rm -rf "$RUNNER_TEMP/ci-wasm"
+            rustup target add wasm32-unknown-unknown wasm32-wasip1-threads
+            node scripts/ensure-wasm-artifacts.mjs
+          fi
 
       - name: Restore staged Electron native binaries
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -345,12 +421,52 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Try downloading attested browser-wasm from CI
+        id: ci_wasm
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          run_id="$(gh api "repos/${GH_REPO}/actions/workflows/ci.yml/runs?head_sha=${SHA}&status=completed&per_page=10" \
+            --jq '[.workflow_runs[] | select(.conclusion == "success")][0].id // empty' 2>/dev/null || true)"
+          if [ -n "$run_id" ]; then
+            has_artifact="$(gh api "repos/${GH_REPO}/actions/runs/${run_id}/artifacts?name=browser-wasm&per_page=5" \
+              --jq '[.artifacts[] | select(.expired == false and .name == "browser-wasm")][0].id // empty' 2>/dev/null || true)"
+            if [ -n "$has_artifact" ] && gh run download "$run_id" --repo "$GH_REPO" --name browser-wasm --dir "$RUNNER_TEMP/ci-wasm" 2>/dev/null \
+              && [ -f "$RUNNER_TEMP/ci-wasm/browser-wasm.tar" ]; then
+              printf 'downloaded=true\nrun_id=%s\n' "$run_id" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          rm -rf "$RUNNER_TEMP/ci-wasm"
+          printf 'downloaded=false\n' >> "$GITHUB_OUTPUT"
+
       - name: Setup CI environment
         uses: ./.github/actions/setup-ci-env
         with:
           node-version: ${{ env.NODE_VERSION }}
           electron: 'true'
-          wasm: 'true'
+          wasm: ${{ steps.ci_wasm.outputs.downloaded != 'true' }}
+
+      - name: Verify and restore browser WASM from CI
+        if: steps.ci_wasm.outputs.downloaded == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRODUCER_RUN_ID: ${{ steps.ci_wasm.outputs.run_id }}
+        run: |
+          set -euo pipefail
+          if GITHUB_RUN_ID="$PRODUCER_RUN_ID" EVB_WASM_PRODUCER_ATTEMPT="" \
+            node scripts/run-wasm-transfer.mjs restore browser "$RUNNER_TEMP/ci-wasm/browser-wasm.tar"; then
+            rm -rf "$RUNNER_TEMP/ci-wasm"
+            echo "EVB_CONSUME_WASM_TRANSFER=1" >> "$GITHUB_ENV"
+          else
+            echo "::warning::Attested browser-wasm restore failed; falling back to local WASM build"
+            rm -rf "$RUNNER_TEMP/ci-wasm"
+            rustup target add wasm32-unknown-unknown wasm32-wasip1-threads
+            node scripts/ensure-wasm-artifacts.mjs
+          fi
 
       - name: Electron E2E search match scroll
         run: pnpm run test:e2e e2e-search --reporter verbose
@@ -361,8 +477,8 @@ jobs:
         with:
           artifact-name: electron-search-match-scroll-${{ github.run_attempt }}
 
-  nightly_electron_e2e_large_pdf:
-    name: Electron E2E Large PDF
+  nightly_electron_e2e_macos_extended:
+    name: Electron E2E macOS (Large PDF and Visible Window)
     needs: electron_e2e_macos_build
     runs-on: macos-15
     timeout-minutes: 90
@@ -392,53 +508,53 @@ jobs:
         run: brew install poppler
 
       - name: Electron E2E large PDF
+        id: large_pdf
+        continue-on-error: true
         env:
           EVB_E2E_REQUIRE_LARGE_PDF_FIXTURE: '1'
-        run: bash scripts/test-electron-e2e-headless.sh --no-build e2e-large-pdf --reporter verbose
+        run: |
+          rc=0
+          bash scripts/test-electron-e2e-headless.sh --no-build e2e-large-pdf --reporter verbose || rc=$?
+          echo "exit_code=$rc" >> "$GITHUB_OUTPUT"
+          exit "$rc"
 
-      - name: Upload Electron E2E artifacts
+      - name: Upload Electron E2E large PDF artifacts
         if: ${{ always() }}
         uses: ./.github/actions/upload-electron-e2e-artifacts
         with:
           artifact-name: electron-large-pdf-${{ github.run_attempt }}
 
-  nightly_electron_e2e_visible_window:
-    name: Electron E2E Visible Window
-    needs: electron_e2e_macos_build
-    runs-on: macos-15
-    timeout-minutes: 30
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Setup CI environment
-        uses: ./.github/actions/setup-ci-env
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          electron: 'true'
-
-      - name: Download build
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
-        with:
-          name: electron-e2e-macos-build
-
-      - name: Unpack build
-        run: tar -xf electron-e2e-build.tar && rm electron-e2e-build.tar
-
-      - name: Install PDF test tools
-        run: brew install poppler
+      - name: Isolate Electron E2E session state
+        if: ${{ always() }}
+        run: rm -rf .devkit/sessions/e2e-* .devkit/test/electron-e2e-artifacts .devkit/scratch/dev-server-logs/e2e-*
 
       - name: Electron E2E visible-window lifecycle
-        run: pnpm exec vitest run --project e2e-visible-window --reporter verbose
+        id: visible_window
+        if: ${{ always() && !cancelled() }}
+        continue-on-error: true
+        run: |
+          rc=0
+          pnpm exec vitest run --project e2e-visible-window --reporter verbose || rc=$?
+          echo "exit_code=$rc" >> "$GITHUB_OUTPUT"
+          exit "$rc"
 
-      - name: Upload Electron E2E artifacts
+      - name: Upload Electron E2E visible-window artifacts
         if: ${{ always() }}
         uses: ./.github/actions/upload-electron-e2e-artifacts
         with:
           artifact-name: electron-visible-window-${{ github.run_attempt }}
+
+      - name: Enforce co-located Electron E2E exit statuses
+        if: ${{ always() && !cancelled() }}
+        env:
+          LARGE_PDF_EXIT: ${{ steps.large_pdf.outputs.exit_code }}
+          VISIBLE_WINDOW_EXIT: ${{ steps.visible_window.outputs.exit_code }}
+        run: |
+          echo "e2e-large-pdf exit code: ${LARGE_PDF_EXIT:-missing}"
+          echo "e2e-visible-window exit code: ${VISIBLE_WINDOW_EXIT:-missing}"
+          if [ "${LARGE_PDF_EXIT:-1}" != '0' ] || [ "${VISIBLE_WINDOW_EXIT:-1}" != '0' ]; then
+            exit 1
+          fi
 
   # Keep main's Windows ARM64 pnpm and runtime-binary caches warm so tag-triggered
   # release builds inherit them instead of cold-installing on every release.
@@ -476,7 +592,6 @@ jobs:
         group:
           - pdf
           - pdf-imagemagick
-          - pdf-poppler
           - pdf-ffmpeg-xdotool
           - chromium
           - chromium-poppler
@@ -516,8 +631,7 @@ jobs:
       - electron_e2e_macos_build
       - nightly_electron_e2e_macos
       - nightly_electron_e2e_search_match_scroll
-      - nightly_electron_e2e_large_pdf
-      - nightly_electron_e2e_visible_window
+      - nightly_electron_e2e_macos_extended
       - warm_windows_arm64_cache
       - warm_ubuntu_dependency_caches
     if: ${{ always() && github.event_name == 'schedule' }}
