@@ -1,8 +1,9 @@
-import {describe, expect, it} from 'vitest';
+import {describe, expect, it, vi} from 'vitest';
 import {readFileSync} from 'fs';
 import * as contractsSearch from '@contracts/search';
 import * as pdfSearchCore from '@pdf-core';
-import {foldSearchMarks, searchMarkFolds} from '@pdf-core/pdfSearchAlgorithms';
+import {foldSearchMarks, searchMarkFolds, SearchTextBudgetError} from '@pdf-core/pdfSearchAlgorithms';
+import {matchPdfSearchPageWindow} from '@pdf-core/matchPdfSearchPageWindow';
 
 const {
     buildPdfSearchExcerpt,
@@ -10,6 +11,9 @@ const {
     collapseRepeatedPdfSearchPageText,
     collectSearchMatchWords,
     findPdfSearchMatches,
+    iteratePdfSearchMatches,
+    SearchRegexLimitError,
+    validateSearchQuery,
 } = pdfSearchCore;
 
 describe('contracts search compatibility exports', () => {
@@ -221,8 +225,55 @@ describe('findPdfSearchMatches', () => {
             },
         ]);
     });
+
+    it('preserves source offsets in unchanged Hangul clusters and reordered leading marks', () => {
+        expect(findPdfSearchMatches('X각ᆨ', 'ᆨ')).toEqual([{startOffset: 2, endOffset: 3}]);
+        expect(findPdfSearchMatches('\u0315\u0300a', '\u0300')).toEqual([{startOffset: 0, endOffset: 2}]);
+    });
+
+    describe('cumulative 8 MiB normalization limit', () => {
+        // Four-byte variation selectors keep the group compact in code points.
+        // Folding ﬃ into ffi changes its UTF-16 length, so the offset mapper
+        // can detect the change without comparing the contents of a huge group.
+        const largeGroup = `\uFB03${'\u{E0100}'.repeat((8 * 1024 * 1024 - 4) / 4)}`;
+        const options = {useRegex: true, matchCase: true};
+
+        it('accepts exactly 8 MiB across two NFC groups', () => {
+            // The ASCII starter and folded ligature use four UTF-8 bytes.
+            const text = `a${largeGroup}`;
+
+            expect(findPdfSearchMatches(text, 'ffi', options)).toEqual([{startOffset: 1, endOffset: text.length}]);
+        });
+
+        it('rejects 8 MiB plus one byte across two NFC groups', () => {
+            // The two-byte starter pushes the total over the limit.
+            expect(() => findPdfSearchMatches(`é${largeGroup}`, 'ffi', options)).toThrow(SearchTextBudgetError);
+        });
+    });
+
     it('ignores zero-width regex matches without looping forever', () => {
         expect(findPdfSearchMatches('aaa', /(?=a)/gu)).toEqual([]);
+    });
+
+    it.each([
+        ['ab', /b|(?:)/gu],
+        ['\uFFFFb', /b|(?:)/gu],
+        ['😀', /\uDE00|(?:)/g],
+    ])('finds the next nonempty regex match in %j', (text, matcher) => {
+        expect(findPdfSearchMatches(text, matcher)).toEqual([{startOffset: 1, endOffset: 2}]);
+    });
+
+    it.each([0, 1])('stops before the first regex hit at a %i ms deadline', (regexBudgetMs) => {
+        const now = vi
+            .spyOn(Date, 'now')
+            .mockReturnValue(1_000 + regexBudgetMs)
+            .mockReturnValueOnce(1_000);
+        try {
+            const matches = iteratePdfSearchMatches('a', /a/u, {useRegex: true, regexBudgetMs});
+            expect(() => matches.next()).toThrow(SearchRegexLimitError);
+        } finally {
+            now.mockRestore();
+        }
     });
 
     it('honors case sensitivity and literal escaping', () => {
@@ -298,6 +349,46 @@ describe('findPdfSearchMatches', () => {
                 endOffset: 14,
             },
         ]);
+    });
+});
+
+describe('validateSearchQuery', () => {
+    it.each([
+        {mode: 'regex', useRegex: true, maxUnits: 512},
+        {mode: 'literal', useRegex: false, maxUnits: 2_048},
+    ])('enforces the $maxUnits UTF-16 unit limit for $mode queries', ({useRegex, maxUnits}) => {
+        const query = '😀'.repeat(maxUnits / 2);
+
+        expect(() => validateSearchQuery(query, {useRegex})).not.toThrow();
+        expect(() => validateSearchQuery(`${query}a`, {useRegex})).toThrow(/maximum length/);
+    });
+});
+
+describe('matchPdfSearchPageWindow', () => {
+    const text = 'a a a a a a a';
+
+    it('counts one lookahead match after a full window at a numeric offset', () => {
+        const window = matchPdfSearchPageWindow(text, 'a', {}, 3, 1);
+
+        expect(window.matches.map(({pageMatchIndex, startOffset, endOffset}) => [pageMatchIndex, startOffset, endOffset])).toEqual([
+            [1, 2, 3],
+            [2, 4, 5],
+            [3, 6, 7],
+        ]);
+        expect(window.truncated).toBe(true);
+        expect(window.matchCount).toBe(5);
+    });
+
+    it('returns the last three matches in page order after wrapping', () => {
+        const window = matchPdfSearchPageWindow(text, 'a', {}, 3, 'last');
+
+        expect(window.matches.map(({pageMatchIndex, startOffset, endOffset}) => [pageMatchIndex, startOffset, endOffset])).toEqual([
+            [4, 8, 9],
+            [5, 10, 11],
+            [6, 12, 13],
+        ]);
+        expect(window.truncated).toBe(false);
+        expect(window.matchCount).toBe(7);
     });
 });
 
@@ -413,6 +504,34 @@ describe('search conformance corpus', () => {
                 fixture.range.endOffset,
             ),
         ).toEqual(fixture.expectedWords);
+    });
+
+    it.each([
+        {offsets: 'explicit', endOffsets: [1, 2]},
+        {offsets: 'inferred', endOffsets: [undefined, undefined]},
+    ])('excludes the preceding glyph with $offsets end offsets', ({endOffsets}) => {
+        const leftGlyph = {text: 'a', x: 0, y: 0, width: 7, height: 10};
+        const rightGlyph = {text: 'b', x: 7, y: 0, width: 23, height: 10};
+        const page = {
+            text: 'ab',
+            pageWidth: 100,
+            pageHeight: 100,
+            words: [
+                {
+                    text: 'ab',
+                    x: 0,
+                    y: 0,
+                    width: 30,
+                    height: 10,
+                    chars: [
+                        {...leftGlyph, startOffset: 0, endOffset: endOffsets[0]},
+                        {...rightGlyph, startOffset: 1, endOffset: endOffsets[1]},
+                    ],
+                },
+            ],
+        };
+
+        expect(collectSearchMatchWords(page, 1, 2)).toEqual([rightGlyph]);
     });
 
     it('preserves normalized offsets, fallback cursors, and glyph cropping across out-of-order queries', async () => {

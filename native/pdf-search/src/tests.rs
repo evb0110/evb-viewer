@@ -3,6 +3,27 @@ use std::io::Cursor;
 
 const REVISION: &str = "test-revision";
 
+struct SpyReader {
+    inner: Cursor<Vec<u8>>,
+    bytes_read: usize,
+    read_calls: usize,
+}
+
+impl Read for SpyReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let count = self.inner.read(buf)?;
+        self.read_calls += 1;
+        self.bytes_read += count;
+        Ok(count)
+    }
+}
+
+impl Seek for SpyReader {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        self.inner.seek(pos)
+    }
+}
+
 fn push_page_record(buf: &mut Vec<u8>, page_number: u32, text: Option<&str>) {
     buf.extend_from_slice(&page_number.to_le_bytes());
     match text {
@@ -207,6 +228,160 @@ fn treats_a_header_claiming_an_impossible_record_table_as_stale() {
 }
 
 #[test]
+fn rejects_impossible_record_counts_before_reading_past_the_fixed_header() {
+    let valid = serialize_index(&build_index(1, &[(1, "x")]), REVISION).unwrap();
+    let mut no_text = valid.clone();
+    no_text.pop();
+    let mut no_scanned_pages = valid;
+    no_scanned_pages[12..16].copy_from_slice(&0u32.to_le_bytes());
+
+    for (reason, bytes) in [
+        ("table fits but its text does not", no_text),
+        ("one table entry but no scanned pages", no_scanned_pages),
+    ] {
+        let len = bytes.len();
+        let mut reader = SpyReader {
+            inner: Cursor::new(bytes),
+            bytes_read: 0,
+            read_calls: 0,
+        };
+        assert!(parse_index(&mut reader, len, REVISION).unwrap().is_none());
+        assert_eq!(reader.bytes_read, 32, "{reason}");
+    }
+}
+
+#[test]
+fn one_byte_cache_is_current_but_unknown_flags_are_stale() {
+    let mut bytes = serialize_index(&build_index(1, &[(1, "x")]), REVISION).unwrap();
+    let mut index = load_index_bytes(&bytes, REVISION)
+        .unwrap()
+        .expect("current cache");
+    assert_eq!(
+        index.coverage(),
+        Coverage {
+            page_count: 1,
+            pages_scanned: 1,
+            pages_written: 1,
+            truncated: false,
+            missing_text_page_sample: vec![],
+        }
+    );
+    assert_eq!(
+        offsets(&search_index(&mut index, &options("x")).unwrap()),
+        [(1, 0, 1)]
+    );
+
+    bytes[16..20].copy_from_slice(&2u32.to_le_bytes());
+    assert!(load_index_bytes(&bytes, REVISION).unwrap().is_none());
+}
+
+#[test]
+fn duplicate_or_out_of_range_cached_page_numbers_are_stale() {
+    let mut bytes = serialize_index(&build_index(2, &[(1, "x"), (2, "y")]), REVISION).unwrap();
+    assert!(load_index_bytes(&bytes, REVISION).unwrap().is_some());
+
+    let second_page_number = 32 + REVISION.len() + 8;
+    for page in [1u32, 3] {
+        bytes[second_page_number..second_page_number + 4].copy_from_slice(&page.to_le_bytes());
+        assert!(
+            load_index_bytes(&bytes, REVISION).unwrap().is_none(),
+            "page {page}"
+        );
+    }
+}
+
+#[test]
+fn truncated_cache_remains_current_and_preserves_coverage() {
+    let mut pages = encode_pages(&[(1, "x")]);
+    push_page_record(&mut pages, 2, None);
+    let index = read_binary_pages(&pages, Some(3), REVISION, TextBudget::default()).unwrap();
+    let bytes = serialize_index(&index, REVISION).unwrap();
+    let mut loaded = load_index_bytes(&bytes, REVISION)
+        .unwrap()
+        .expect("current truncated cache");
+
+    assert_eq!(
+        loaded.coverage(),
+        Coverage {
+            page_count: 3,
+            pages_scanned: 1,
+            pages_written: 1,
+            truncated: true,
+            missing_text_page_sample: vec![],
+        }
+    );
+    assert_eq!(
+        offsets(&search_index(&mut loaded, &options("x")).unwrap()),
+        [(1, 0, 1)]
+    );
+}
+
+#[cfg(all(
+    any(target_arch = "aarch64", target_arch = "x86_64"),
+    any(target_os = "linux", target_os = "macos")
+))]
+#[test]
+fn cache_admission_distinguishes_320_mib_from_one_byte_over() {
+    use std::ffi::{c_int, c_void};
+
+    unsafe extern "C" {
+        fn mmap(
+            addr: *mut c_void,
+            len: usize,
+            prot: c_int,
+            flags: c_int,
+            fd: c_int,
+            offset: i64,
+        ) -> *mut c_void;
+        fn munmap(addr: *mut c_void, len: usize) -> c_int;
+    }
+
+    const CEILING: usize = 320 * 1024 * 1024;
+    const PROT_READ: c_int = 1;
+    const MAP_PRIVATE: c_int = 2;
+    const MAP_ANONYMOUS: c_int = if cfg!(target_os = "macos") {
+        0x1000
+    } else {
+        0x20
+    };
+    // The entry point takes a contiguous slice. A read-only zero mapping gives
+    // it the test length without allocating or populating a 320 MiB buffer.
+    // SAFETY: A null address lets the OS choose the address; this anonymous
+    // mapping uses no file descriptor and reads as zero without being written.
+    let mapped = unsafe {
+        mmap(
+            std::ptr::null_mut(),
+            CEILING + 1,
+            PROT_READ,
+            MAP_PRIVATE | MAP_ANONYMOUS,
+            -1,
+            0,
+        )
+    };
+    assert!(
+        mapped as isize != -1 && !mapped.is_null(),
+        "mmap: {}",
+        io::Error::last_os_error()
+    );
+    let (at_limit, over_limit) = {
+        // SAFETY: The checked mapping supplies initialized, read-only zero
+        // bytes through the end of both slices and stays mapped for their use.
+        let bytes = unsafe { std::slice::from_raw_parts(mapped.cast::<u8>(), CEILING + 1) };
+        let classify = |bytes| {
+            load_index_bytes(bytes, REVISION)
+                .map(|index| index.is_none())
+                .map_err(|error| error.code)
+        };
+        (classify(&bytes[..CEILING]), classify(bytes))
+    };
+    // SAFETY: Both slices are out of scope, and this is the original mapping.
+    assert_eq!(unsafe { munmap(mapped, CEILING + 1) }, 0);
+
+    assert_eq!(at_limit, Ok(true), "exact-cap cache reaches stale handling");
+    assert_eq!(over_limit, Err(NativeErrorCode::TooLarge));
+}
+
+#[test]
 fn page_count_defaults_to_the_pages_received() {
     let index = read_binary_pages(
         &encode_pages(&[(1, "a"), (2, ""), (3, "")]),
@@ -361,6 +536,38 @@ fn whole_words_preserve_long_s_alternatives_and_adjacent_boundaries() {
         let response = search_index(&mut build_index(1, &[(1, text)]), &search_options)
             .expect("search whole words");
         assert_eq!(offsets(&response), expected, "query {query} on {text}");
+    }
+}
+
+#[test]
+fn case_sensitive_presentation_folds_preserve_the_source_glyph_and_utf16_range() {
+    for (glyph, query) in [
+        ("ſ", "s"),
+        ("ﬀ", "ff"),
+        ("ﬁ", "fi"),
+        ("ﬂ", "fl"),
+        ("ﬃ", "ffi"),
+        ("ﬄ", "ffl"),
+        ("ﬅ", "st"),
+        ("ﬆ", "st"),
+    ] {
+        let text = format!("😀 {glyph}");
+        let mut search_options = options(query);
+        search_options.match_case = true;
+        let response = search_index(&mut build_index(1, &[(1, &text)]), &search_options).unwrap();
+        assert_eq!(offsets(&response), [(1, 3, 4)], "glyph {glyph}");
+        assert_eq!(response.results[0].excerpt.matched_text, glyph);
+
+        let window = match_page_window(&text, query, true, false, false, 1, Some(0)).unwrap();
+        assert_eq!(window.match_count, 1, "glyph {glyph}");
+        let [hit] = window.matches.as_slice() else {
+            panic!("expected one match for {glyph}");
+        };
+        assert_eq!(
+            (hit.page_match_index, hit.start_offset, hit.end_offset),
+            (0, 3, 4),
+            "glyph {glyph}"
+        );
     }
 }
 
@@ -688,27 +895,6 @@ fn a_leading_space_query_crosses_long_blank_layout_runs() {
 
 #[test]
 fn sparse_page_filter_does_not_read_unselected_intermediate_pages() {
-    struct SpyReader {
-        inner: Cursor<Vec<u8>>,
-        bytes_read: usize,
-        read_calls: usize,
-    }
-
-    impl Read for SpyReader {
-        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            let count = self.inner.read(buf)?;
-            self.read_calls += 1;
-            self.bytes_read += count;
-            Ok(count)
-        }
-    }
-
-    impl Seek for SpyReader {
-        fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
-            self.inner.seek(pos)
-        }
-    }
-
     let skipped = format!("{}unselected", "y".repeat(16 * 1024));
     let raw = serialize_index(
         &build_index(
@@ -751,6 +937,164 @@ fn sparse_page_filter_does_not_read_unselected_intermediate_pages() {
         vec![(3, 6, 12)]
     );
     assert_eq!(index.data.read_calls, 2);
+}
+
+#[test]
+fn short_wasm_request_prefixes_are_invalid() {
+    for prefix in [b"E".as_slice(), b"EPSR"] {
+        let error = handle_wasm_request(prefix).expect_err("reject incomplete request prefix");
+        assert_eq!(error.code, NativeErrorCode::InvalidRequest);
+        assert!(error.message.contains("Truncated"));
+    }
+}
+
+#[test]
+fn wasm_match_page_admits_between_one_and_501_matches() {
+    let request = |max_matches| {
+        encode_request(
+            &serde_json::json!({"op": "matchPage", "query": "x", "maxMatches": max_matches}),
+            b"x",
+        )
+    };
+    let result: serde_json::Value =
+        serde_json::from_slice(&handle_wasm_request(&request(501)).unwrap()).unwrap();
+    assert_eq!(
+        result["matches"],
+        serde_json::json!([{"pageMatchIndex": 0, "startOffset": 0, "endOffset": 1}])
+    );
+
+    for invalid_max in [0, 502] {
+        let error =
+            handle_wasm_request(&request(invalid_max)).expect_err("maxMatches out of range");
+        assert_eq!(
+            error.code,
+            NativeErrorCode::TooLarge,
+            "maxMatches {invalid_max}"
+        );
+    }
+}
+
+#[test]
+fn wasm_search_admits_result_limit_and_context_independently() {
+    let cache = serialize_index(&build_index(1, &[(1, "x")]), REVISION).unwrap();
+    let request = |limit, context_chars| {
+        encode_request(
+            &serde_json::json!({
+                "op": "search", "documentRevision": REVISION, "query": "x",
+                "limit": limit, "contextChars": context_chars,
+            }),
+            &cache,
+        )
+    };
+    let result: serde_json::Value =
+        serde_json::from_slice(&handle_wasm_request(&request(500, 56)).unwrap()).unwrap();
+    assert_eq!(result["results"].as_array().unwrap().len(), 1);
+
+    for (limit, context_chars) in [(501, 24), (500, 57)] {
+        let error =
+            handle_wasm_request(&request(limit, context_chars)).expect_err("search bound exceeded");
+        assert_eq!(
+            error.code,
+            NativeErrorCode::TooLarge,
+            "limit {limit}, context {context_chars}"
+        );
+    }
+}
+
+#[test]
+fn wasm_page_and_indexed_search_enforce_a_2048_utf16_unit_query_limit() {
+    let cache = serialize_index(&build_index(1, &[(1, "x")]), REVISION).unwrap();
+    let query_at_limit = "😀".repeat(1_024);
+    let query_over_limit = format!("{query_at_limit}a");
+    for (mut header, payload, result_key) in [
+        (
+            serde_json::json!({"op": "matchPage", "maxMatches": 1}),
+            b"x".as_slice(),
+            "matches",
+        ),
+        (
+            serde_json::json!({"op": "search", "documentRevision": REVISION}),
+            cache.as_slice(),
+            "results",
+        ),
+    ] {
+        header["query"] = serde_json::json!(query_at_limit);
+        let result: serde_json::Value = serde_json::from_slice(
+            &handle_wasm_request(&encode_request(&header, payload)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(result[result_key], serde_json::json!([]));
+
+        header["query"] = serde_json::json!(query_over_limit);
+        let error = handle_wasm_request(&encode_request(&header, payload))
+            .expect_err("query over 2048 UTF-16 units");
+        assert_eq!(error.code, NativeErrorCode::TooLarge, "{}", header["op"]);
+    }
+}
+
+#[test]
+fn wasm_index_stat_and_search_enforce_an_8192_byte_revision_limit() {
+    let revision_at_limit = "é".repeat(4_096);
+    let revision_over_limit = format!("{revision_at_limit}a");
+    let pages = encode_pages(&[(1, "x")]);
+    let mut index_header =
+        serde_json::json!({"op": "index", "documentRevision": revision_at_limit});
+    let output = handle_wasm_request(&encode_request(&index_header, &pages)).unwrap();
+    let coverage_len = u32::from_le_bytes(output[..4].try_into().unwrap()) as usize;
+    let cache = &output[4 + coverage_len..];
+
+    for (mut header, result_key) in [
+        (
+            serde_json::json!({"op": "stat", "documentRevision": revision_at_limit}),
+            "pagesWritten",
+        ),
+        (
+            serde_json::json!({"op": "search", "documentRevision": revision_at_limit, "query": "x"}),
+            "results",
+        ),
+    ] {
+        let result: serde_json::Value =
+            serde_json::from_slice(&handle_wasm_request(&encode_request(&header, cache)).unwrap())
+                .unwrap();
+        assert!(result.get(result_key).is_some(), "{}", header["op"]);
+
+        for invalid_revision in ["", &revision_over_limit] {
+            header["documentRevision"] = serde_json::json!(invalid_revision);
+            let error = handle_wasm_request(&encode_request(&header, cache))
+                .expect_err("invalid revision length");
+            assert_eq!(
+                error.code,
+                NativeErrorCode::InvalidRequest,
+                "{}",
+                header["op"]
+            );
+        }
+    }
+    for invalid_revision in ["", &revision_over_limit] {
+        index_header["documentRevision"] = serde_json::json!(invalid_revision);
+        let error = handle_wasm_request(&encode_request(&index_header, &pages))
+            .expect_err("invalid revision length");
+        assert_eq!(error.code, NativeErrorCode::InvalidRequest);
+    }
+}
+
+#[test]
+fn wasm_search_filters_pages_and_rejects_page_zero() {
+    let cache = serialize_index(&build_index(2, &[(1, "x"), (2, "x")]), REVISION).unwrap();
+    let request = |page| {
+        encode_request(
+            &serde_json::json!({"op": "search", "documentRevision": REVISION, "query": "x", "pages": [page]}),
+            &cache,
+        )
+    };
+    let result: serde_json::Value =
+        serde_json::from_slice(&handle_wasm_request(&request(2)).unwrap()).unwrap();
+    let hits = result["results"].as_array().unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0]["pageNumber"], 2);
+
+    let error = handle_wasm_request(&request(0)).expect_err("pages must be 1-based");
+    assert_eq!(error.code, NativeErrorCode::InvalidRequest);
 }
 
 #[test]
