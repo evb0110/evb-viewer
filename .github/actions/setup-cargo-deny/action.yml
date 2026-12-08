@@ -1,0 +1,32 @@
+name: Setup cargo-deny
+description: Restore, verify, and unpack the pinned cargo-deny 0.20.2 release binary.
+
+outputs:
+  bin:
+    description: Absolute path to the installed cargo-deny binary.
+    value: ${{ steps.install.outputs.bin }}
+
+runs:
+  using: composite
+  steps:
+    - name: Restore cargo-deny archive
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/cargo-deny-0.20.2-x86_64-unknown-linux-musl.tar.gz
+        key: cargo-deny-0.20.2-x86_64-unknown-linux-musl
+
+    - name: Install cargo-deny
+      id: install
+      shell: bash
+      env:
+        CARGO_DENY_ARCHIVE: ${{ runner.temp }}/cargo-deny-0.20.2-x86_64-unknown-linux-musl.tar.gz
+      run: |
+        set -euo pipefail
+        if [ ! -f "$CARGO_DENY_ARCHIVE" ]; then
+          curl --fail --silent --show-error --location --output "$CARGO_DENY_ARCHIVE" \
+            https://github.com/EmbarkStudios/cargo-deny/releases/download/0.20.2/cargo-deny-0.20.2-x86_64-unknown-linux-musl.tar.gz
+        fi
+        echo "9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f  $CARGO_DENY_ARCHIVE" | sha256sum --check --strict
+        mkdir -p "$RUNNER_TEMP/cargo-deny-bin"
+        tar -xzf "$CARGO_DENY_ARCHIVE" -C "$RUNNER_TEMP/cargo-deny-bin" --strip-components=1 --wildcards '*/cargo-deny'
+        printf 'bin=%s\n' "$RUNNER_TEMP/cargo-deny-bin/cargo-deny" >> "$GITHUB_OUTPUT"

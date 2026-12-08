@@ -37,11 +37,13 @@ jobs:
           persist-credentials: false
           ref: main
 
-      - name: Setup release environment
+      - name: Setup CI environment
         id: setup
-        uses: ./.github/actions/setup-release-env
+        uses: ./.github/actions/setup-ci-env
         with:
           node-version: ${{ env.NODE_VERSION }}
+          electron: 'false'
+          runtime-data-cache: 'false'
 
       - name: Full-graph dependency audit
         id: full_audit
@@ -49,34 +51,18 @@ jobs:
         run: pnpm run check:production-dependency-audit
 
       # Pinned release binary, matching ci.yml's Rust dependency policy step.
-      - name: Restore cargo-deny archive
-        if: ${{ always() && !cancelled() && steps.setup.outcome == 'success' }}
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/cargo-deny-0.20.2-x86_64-unknown-linux-musl.tar.gz
-          key: cargo-deny-0.20.2-x86_64-unknown-linux-musl
-
-      - name: Install cargo-deny
+      - name: Setup cargo-deny
         id: cargo_deny_setup
         if: ${{ always() && !cancelled() && steps.setup.outcome == 'success' }}
-        env:
-          CARGO_DENY_ARCHIVE: ${{ runner.temp }}/cargo-deny-0.20.2-x86_64-unknown-linux-musl.tar.gz
-        run: |
-          set -euo pipefail
-          if [ ! -f "$CARGO_DENY_ARCHIVE" ]; then
-            curl --fail --silent --show-error --location --output "$CARGO_DENY_ARCHIVE" \
-              https://github.com/EmbarkStudios/cargo-deny/releases/download/0.20.2/cargo-deny-0.20.2-x86_64-unknown-linux-musl.tar.gz
-          fi
-          echo "9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f  $CARGO_DENY_ARCHIVE" | sha256sum --check --strict
-          mkdir -p "$RUNNER_TEMP/cargo-deny-bin"
-          tar -xzf "$CARGO_DENY_ARCHIVE" -C "$RUNNER_TEMP/cargo-deny-bin" --strip-components=1 --wildcards '*/cargo-deny'
+        uses: ./.github/actions/setup-cargo-deny
 
       - name: Rust advisory audit
         id: rust_audit
         if: ${{ always() && !cancelled() && steps.cargo_deny_setup.outcome == 'success' }}
         env:
+          CARGO_DENY_BIN: ${{ steps.cargo_deny_setup.outputs.bin }}
           CARGO_TERM_COLOR: always
-        run: '"$RUNNER_TEMP/cargo-deny-bin/cargo-deny" --log-level warn --manifest-path native/Cargo.toml --all-features check advisories'
+        run: '"$CARGO_DENY_BIN" --log-level warn --manifest-path native/Cargo.toml --all-features check advisories'
 
       - name: Report through the dependency-audit issue
         if: ${{ always() && !cancelled() && steps.setup.outcome == 'success' }}

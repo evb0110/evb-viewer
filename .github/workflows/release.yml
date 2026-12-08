@@ -566,26 +566,12 @@ jobs:
             exit 1
           fi
 
-      - name: Verify packaged Windows core PDF journey
-        if: runner.os == 'Windows'
-        shell: bash
-        # One proof per invariant: this covers the packaged (unpacked) app and
-        # stays blocking on both arches; the NSIS journey below covers the
-        # installed app on both architectures.
-        run: |
-          TMPDIR="$(cygpath -u "$GITHUB_WORKSPACE")/.devkit/tmp"
-          TMP="$(cygpath -w "$TMPDIR")"
-          export TMPDIR TMP
-          export TEMP="$TMP"
-          mkdir -p "$TMPDIR"
-          executable="$(find release -type f -path '*/win*-unpacked/EVB Viewer.exe' -print -quit)"
-          test -n "$executable"
-          pnpm run test:packaged-core-pdf-smoke -- --executable "$executable"
-
       - name: Verify installed Windows NSIS journey
         if: runner.os == 'Windows'
         id: nsis_journey
         shell: pwsh
+        # One core-PDF proof per Windows architecture on the installed NSIS app,
+        # paired with SHA-256 payload verification against the unpacked build.
         run: |
           $ErrorActionPreference = 'Stop'
           $taskTemp = Join-Path $env:GITHUB_WORKSPACE '.devkit\tmp'
@@ -596,13 +582,19 @@ jobs:
           $installer = Get-ChildItem release -File -Filter '*-setup.exe' | Select-Object -First 1
           if (-not $installer) { throw 'Windows NSIS installer was not produced.' }
 
+          $unpackedDir = if ($env:EVB_RELEASE_TARGET_ARCH -eq 'arm64') {
+            'release\win-arm64-unpacked'
+          } else {
+            'release\win-unpacked'
+          }
           $installDir = Join-Path $env:RUNNER_TEMP "evb-viewer-nsis-$env:EVB_RELEASE_TARGET_ARCH-${{ github.run_attempt }}"
           $appPath = Join-Path $installDir 'EVB Viewer.exe'
           # Extraction-finished markers only, so name files every supported
           # Electron ships. Electron 44 dropped libEGL.dll and libGLESv2.dll.
-          # The smoke below is what proves the installed runtime works.
+          # The payload digest check and smoke below prove the installed runtime.
           $runtimePaths = @(
             $appPath,
+            (Join-Path $installDir 'resources\app.asar'),
             (Join-Path $installDir 'd3dcompiler_47.dll'),
             (Join-Path $installDir 'ffmpeg.dll'),
             (Join-Path $installDir 'vk_swiftshader.dll'),
@@ -669,12 +661,14 @@ jobs:
           $app = Get-Item $appPath
 
           try {
+            node scripts/release/build-provenance.mjs --verify-installed-payload $unpackedDir $installDir
+            if ($LASTEXITCODE -ne 0) { throw "Installed NSIS payload verification failed with $LASTEXITCODE." }
             pnpm run test:packaged-core-pdf-smoke -- --executable $app.FullName
             if ($LASTEXITCODE -ne 0) { throw "Installed NSIS smoke failed with $LASTEXITCODE." }
           } finally {
-            $uninstaller = Get-ChildItem $installDir -File -Filter 'Uninstall*.exe' | Select-Object -First 1
-            if ($uninstaller) {
-              $uninstall = Start-Process -FilePath $uninstaller.FullName -ArgumentList '/S' -Wait -PassThru
+            $uninstallerPath = Join-Path $installDir 'Uninstall EVB Viewer.exe'
+            if (Test-Path $uninstallerPath -PathType Leaf) {
+              $uninstall = Start-Process -FilePath $uninstallerPath -ArgumentList '/S' -Wait -PassThru
               if ($uninstall.ExitCode -ne 0) { throw "NSIS uninstaller exited with $($uninstall.ExitCode)." }
             }
           }
