@@ -234,11 +234,17 @@ function compactImageBytes(kind: 'jpx' | 'jbig2', pageNumber: number) {
     return new TextEncoder().encode(`${kind}-page-${String(pageNumber)}-`.repeat(8));
 }
 
+interface ICompactSourceNavigation {
+    outlines?: Array<{title: string; page: number; children?: Array<{title: string; page: number}>}>;
+    namedDestinations?: Record<string, number>;
+}
+
 /**
  * A color-layered scan, as a compact source carries it: a JPX background under
- * a JBIG2 text mask, real text, a note, and a link from each annotated page.
+ * a JBIG2 text mask, real text with per-page sentinels, a note, a link from
+ * each annotated page, and optional nested outlines and named destinations.
  */
-async function createCompactSource(pageCount: number, links: Record<number, number>) {
+async function createCompactSource(pageCount: number, links: Record<number, number>, navigation?: ICompactSourceNavigation) {
     const document = await PDFDocument.create();
     const font = await document.embedFont(StandardFonts.Helvetica);
     const pages = Array.from({length: pageCount}, () => document.addPage([PAGE_POINTS, PAGE_POINTS]));
@@ -277,7 +283,7 @@ async function createCompactSource(pageCount: number, links: Record<number, numb
             drawObject(maskName),
             popGraphicsState(),
         );
-        page.drawText(`Source page ${String(pageNumber)}`, {x: 20, y: 100, size: 12, font});
+        page.drawText(`Source page ${String(pageNumber)} SENTINEL_P${String(pageNumber)}`, {x: 20, y: 100, size: 12, font});
     }
     for (const [from, to] of Object.entries(links)) {
         const page = pages[Number(from) - 1]!;
@@ -299,6 +305,55 @@ async function createCompactSource(pageCount: number, links: Record<number, numb
             }),
         );
         page.node.set(PDFName.of('Annots'), document.context.obj([link, note]));
+    }
+    if (navigation?.outlines && navigation.outlines.length > 0) {
+        const outlinesRef = document.context.nextRef();
+        let totalCount = 0;
+        const buildLevel = (
+            items: ReadonlyArray<{title: string; page: number; children?: ReadonlyArray<{title: string; page: number}>}>,
+            parentRef: PDFRef,
+        ): {first: PDFRef; last: PDFRef; count: number} => {
+            const refs = items.map(() => document.context.nextRef());
+            let levelCount = 0;
+            for (const [index, item] of items.entries()) {
+                const ref = refs[index]!;
+                const children = item.children && item.children.length > 0 ? buildLevel(item.children, ref) : null;
+                levelCount += 1 + (children?.count ?? 0);
+                document.context.assign(
+                    ref,
+                    document.context.obj({
+                        Title: PDFString.of(item.title),
+                        Parent: parentRef,
+                        Dest: [pages[item.page - 1]!.ref, PDFName.of('Fit')],
+                        ...(index > 0 ? {Prev: refs[index - 1]!} : {}),
+                        ...(index + 1 < refs.length ? {Next: refs[index + 1]!} : {}),
+                        ...(children ? {First: children.first, Last: children.last, Count: children.count} : {}),
+                    }),
+                );
+            }
+            return {first: refs[0]!, last: refs.at(-1)!, count: levelCount};
+        };
+        const root = buildLevel(navigation.outlines, outlinesRef);
+        totalCount = root.count;
+        document.context.assign(
+            outlinesRef,
+            document.context.obj({
+                Type: 'Outlines',
+                First: root.first,
+                Last: root.last,
+                Count: totalCount,
+            }),
+        );
+        document.catalog.set(PDFName.of('Outlines'), outlinesRef);
+    }
+    if (navigation?.namedDestinations && Object.keys(navigation.namedDestinations).length > 0) {
+        const namesArray: Array<PDFString | Array<PDFRef | PDFName>> = [];
+        for (const [name, pageNumber] of Object.entries(navigation.namedDestinations).sort(([a], [b]) => a.localeCompare(b))) {
+            namesArray.push(PDFString.of(name), [pages[pageNumber - 1]!.ref, PDFName.of('Fit')]);
+        }
+        const destsTree = document.context.register(document.context.obj({Names: namesArray}));
+        const namesDict = document.context.register(document.context.obj({Dests: destsTree}));
+        document.catalog.set(PDFName.of('Names'), namesDict);
     }
     return new Uint8Array(await document.save({useObjectStreams: false}));
 }
@@ -499,15 +554,196 @@ function decodedContents(stream: PDFStream) {
     return Buffer.from(stream instanceof PDFRawStream ? decodePDFRawStream(stream).decode() : stream.getContents()).toString('latin1');
 }
 
-/** What a reader sees on each output page, and where its links go. */
+function extractTextTokensFromStream(content: string) {
+    const chunks: string[] = [];
+    let index = 0;
+    let inTextObject = false;
+    let pendingStrings: string[] = [];
+    while (index < content.length) {
+        const ch = content[index]!;
+        if (ch === '%') {
+            const newline = content.indexOf('\n', index + 1);
+            index = newline === -1 ? content.length : newline + 1;
+            continue;
+        }
+        if (/\s/u.test(ch)) {
+            index += 1;
+            continue;
+        }
+        if (ch === '(') {
+            let depth = 1;
+            let text = '';
+            index += 1;
+            while (index < content.length && depth > 0) {
+                const c = content[index]!;
+                if (c === '\\' && index + 1 < content.length) {
+                    text += content[index + 1]!;
+                    index += 2;
+                    continue;
+                }
+                if (c === '(') {
+                    depth += 1;
+                } else if (c === ')') {
+                    depth -= 1;
+                    if (depth === 0) {
+                        index += 1;
+                        break;
+                    }
+                }
+                text += c;
+                index += 1;
+            }
+            if (inTextObject) {
+                pendingStrings.push(text);
+            }
+            continue;
+        }
+        if (ch === '<' && content[index + 1] !== '<') {
+            const close = content.indexOf('>', index + 1);
+            if (close !== -1) {
+                const hex = content.slice(index + 1, close).replace(/\s+/gu, '');
+                if (inTextObject && /^[0-9a-fA-F]+$/u.test(hex) && hex.length >= 2) {
+                    const evenHex = hex.length % 2 === 0 ? hex : `${hex}0`;
+                    pendingStrings.push(Buffer.from(evenHex, 'hex').toString('latin1'));
+                }
+                index = close + 1;
+                continue;
+            }
+        }
+        if (ch === '[' || ch === ']') {
+            index += 1;
+            continue;
+        }
+        if (ch === "'" || ch === '"') {
+            if (inTextObject && pendingStrings.length > 0) {
+                chunks.push(...pendingStrings);
+            }
+            pendingStrings = [];
+            index += 1;
+            continue;
+        }
+        let end = index + 1;
+        while (end < content.length && !/[\s()<>[\]/%'"]/u.test(content[end]!)) {
+            end += 1;
+        }
+        const token = content.slice(index, end);
+        if (token === 'BT') {
+            inTextObject = true;
+            pendingStrings = [];
+        } else if (token === 'ET') {
+            inTextObject = false;
+            pendingStrings = [];
+        } else if (inTextObject && (token === 'Tj' || token === 'TJ')) {
+            if (pendingStrings.length > 0) {
+                chunks.push(...pendingStrings);
+                pendingStrings = [];
+            }
+        } else if (!/^[+-]?\d+(?:\.\d+)?$/u.test(token)) {
+            pendingStrings = [];
+        }
+        index = end;
+    }
+    return chunks.join(' ');
+}
+
+function countSentinelWords(streams: readonly PDFStream[]) {
+    const counts: Record<string, number> = {};
+    for (const stream of streams) {
+        const text = extractTextTokensFromStream(decodedContents(stream));
+        for (const match of text.match(/SENTINEL_P\d+/gu) ?? []) {
+            counts[match] = (counts[match] ?? 0) + 1;
+        }
+    }
+    return counts;
+}
+
+interface IResolvedOutlineEntry {
+    title: string;
+    page: number | null;
+    children: IResolvedOutlineEntry[];
+}
+
+/** What a reader sees on each output page, and where its links, outlines, and named destinations go. */
 async function readOutput(pdf: Blob) {
     const document = await PDFDocument.load(new Uint8Array(await pdf.arrayBuffer()));
     const pages = document.getPages();
-    const pageNumberOf = (ref: unknown) => pages.findIndex((page) => page.ref === ref) + 1;
+    const pageNumberOf = (ref: unknown) => {
+        const index = pages.findIndex((page) => page.ref === ref);
+        return index >= 0 ? index + 1 : null;
+    };
+    const resolveDestPage = (rawDest: unknown): number | null => {
+        const resolved = rawDest instanceof PDFRef ? document.context.lookup(rawDest) : rawDest;
+        if (resolved instanceof PDFArray) {
+            if (resolved.size() < 2 || !(resolved.get(1) instanceof PDFName)) {
+                return null;
+            }
+            return pageNumberOf(resolved.get(0));
+        }
+        if (resolved instanceof PDFDict) {
+            return resolveDestPage(resolved.get(PDFName.of('D')));
+        }
+        return null;
+    };
+    const readOutlines = (firstRef: unknown): IResolvedOutlineEntry[] => {
+        const entries: IResolvedOutlineEntry[] = [];
+        let current = firstRef;
+        const visited = new Set<unknown>();
+        while (current !== undefined && !visited.has(current)) {
+            visited.add(current);
+            const item = current instanceof PDFRef ? document.context.lookup(current) : current;
+            if (!(item instanceof PDFDict)) {
+                break;
+            }
+            const titleObj = item.lookupMaybe(PDFName.of('Title'), PDFString, PDFHexString);
+            const title = titleObj ? titleObj.decodeText() : '';
+            const dest = item.get(PDFName.of('Dest'));
+            const action = item.lookupMaybe(PDFName.of('A'), PDFDict);
+            const page = dest !== undefined ? resolveDestPage(dest) : resolveDestPage(action?.get(PDFName.of('D')));
+            entries.push({
+                title,
+                page,
+                children: readOutlines(item.get(PDFName.of('First'))),
+            });
+            current = item.get(PDFName.of('Next'));
+        }
+        return entries;
+    };
+    const namedDestinations: Record<string, number | null> = {};
+    const readNameTree = (nodeRef: unknown) => {
+        const node = nodeRef instanceof PDFRef ? document.context.lookup(nodeRef) : nodeRef;
+        if (!(node instanceof PDFDict)) {
+            return;
+        }
+        const names = node.lookupMaybe(PDFName.of('Names'), PDFArray);
+        if (names) {
+            for (let index = 0; index + 1 < names.size(); index += 2) {
+                const keyObj = document.context.lookup(names.get(index));
+                if (keyObj instanceof PDFString || keyObj instanceof PDFHexString) {
+                    namedDestinations[keyObj.decodeText()] = resolveDestPage(names.get(index + 1));
+                }
+            }
+        }
+        const kids = node.lookupMaybe(PDFName.of('Kids'), PDFArray);
+        if (kids) {
+            for (let index = 0; index < kids.size(); index += 1) {
+                readNameTree(kids.get(index));
+            }
+        }
+    };
+    const catalogNames = document.catalog.lookupMaybe(PDFName.of('Names'), PDFDict);
+    readNameTree(catalogNames?.get(PDFName.of('Dests')));
+    const catalogDests = document.catalog.lookupMaybe(PDFName.of('Dests'), PDFDict);
+    for (const [key, value] of catalogDests?.entries() ?? []) {
+        namedDestinations[key.decodeText()] = resolveDestPage(value);
+    }
+    const outlinesRoot = document.catalog.lookupMaybe(PDFName.of('Outlines'), PDFDict);
+    const outlines = readOutlines(outlinesRoot?.get(PDFName.of('First')));
     const stampObject = document.context.lookup(document.context.trailerInfo.Info, PDFDict).get(PDFName.of('EVBScanCleanup'));
     const stamp = stampObject instanceof PDFString || stampObject instanceof PDFHexString ? stampObject.decodeText() : null;
     return {
         stamp: stamp === null ? null : decodeScanCleanupProvenanceStampHex(stamp),
+        outlines,
+        namedDestinations,
         pages: pages.map((page) => {
             const contents = page.node.Contents();
             const streams =
@@ -515,6 +751,7 @@ async function readOutput(pdf: Blob) {
                     ? [contents]
                     : (contents?.asArray() ?? []).map((entry) => document.context.lookup(entry, PDFStream) as PDFStream);
             const markers = streams.flatMap((stream) => decodedContents(stream).match(/\/[SD]\d+ BMC/gu) ?? []);
+            const sentinels = countSentinelWords(streams);
             const images = new Map<string, string>();
             const xObjects = page.node.Resources()?.lookupMaybe(PDFName.of('XObject'), PDFDict);
             for (const [, ref] of xObjects?.entries() ?? []) {
@@ -530,11 +767,12 @@ async function readOutput(pdf: Blob) {
                 const annotation = document.context.lookup(entry, PDFDict);
                 const subtype = annotation.lookup(PDFName.of('Subtype'), PDFName).decodeText();
                 const dest = annotation.lookupMaybe(PDFName.of('Dest'), PDFArray);
-                return dest === undefined ? subtype : `${subtype}->${String(pageNumberOf(dest.get(0) as PDFRef))}`;
+                return dest === undefined ? subtype : `${subtype}->${String(pageNumberOf(dest.get(0) as PDFRef) ?? 0)}`;
             });
             return {
                 singleContentStream: contents instanceof PDFStream,
                 markers: markers.map((marker) => marker.replace(' BMC', '')),
+                sentinels,
                 jpx: images.get('JPXDecode') ?? null,
                 jbig2: images.get('JBIG2Decode') ?? null,
                 annotations: annotations.sort(),
@@ -559,8 +797,22 @@ describe('browser Scan Cleanup Auto compact source-page retention', () => {
     });
 
     it('interleaves retained and drawn pages in output order with coalesced content, single annotations and remapped links', async () => {
-        // Retained 1 -> retained 4, drawn 2 -> retained 1, retained 4 -> drawn 3.
-        const source = await createCompactSource(4, {1: 4, 2: 1, 4: 3});
+        // Retained 1 -> retained 4, drawn 2 -> retained 1, retained 4 -> drawn 3,
+        // nested outline (Chapter 1 -> 1, Section 1.1 -> 3), and named destination (target-p2 -> 2).
+        const source = await createCompactSource(
+            4,
+            {1: 4, 2: 1, 4: 3},
+            {
+                outlines: [
+                    {
+                        title: 'Chapter 1',
+                        page: 1,
+                        children: [{title: 'Section 1.1', page: 3}],
+                    },
+                ],
+                namedDestinations: {'target-p2': 2},
+            },
+        );
         mocks.drawnPages.add(2).add(3);
 
         const result = await runConversion(source, 4);
@@ -575,23 +827,62 @@ describe('browser Scan Cleanup Auto compact source-page retention', () => {
                 {source: 'primary', firstPage: 2, lastPage: 2},
             ],
         ]);
-        expect(output.pages.map(({markers}) => markers)).toEqual([['/S1'], ['/D2'], ['/D3'], ['/S4']]);
-        // split-pages wraps a retained page in several streams; qpdf leaves it one, and its
-        // link-only overlay adds none. Drawn pages gain the source's text as an overlay stream.
-        expect(output.pages.map(({singleContentStream}) => singleContentStream)).toEqual([true, false, false, true]);
+        // Frozen semantic export record (ignores object numbers, serialization, and incidental metadata).
+        const expectedExportRecord = Object.freeze({
+            outputPages: 4,
+            outlines: [
+                {
+                    title: 'Chapter 1',
+                    page: 1,
+                    children: [{title: 'Section 1.1', page: 3, children: []}],
+                },
+            ],
+            namedDestinations: {'target-p2': 2},
+            pages: [
+                {
+                    markers: ['/S1'],
+                    singleContentStream: true,
+                    annotations: ['Link->4', 'Text'],
+                    sentinels: {SENTINEL_P1: 1},
+                },
+                {
+                    markers: ['/D2'],
+                    singleContentStream: false,
+                    annotations: ['Link->1', 'Text'],
+                    sentinels: {SENTINEL_P2: 1},
+                },
+                {
+                    markers: ['/D3'],
+                    singleContentStream: false,
+                    annotations: [],
+                    sentinels: {SENTINEL_P3: 1},
+                },
+                {
+                    markers: ['/S4'],
+                    singleContentStream: true,
+                    annotations: ['Link->3', 'Text'],
+                    sentinels: {SENTINEL_P4: 1},
+                },
+            ],
+        });
+        const actualExportRecord = {
+            outputPages: result.summary.outputPages,
+            outlines: output.outlines,
+            namedDestinations: output.namedDestinations,
+            pages: output.pages.map(({markers, singleContentStream, annotations, sentinels}) => ({
+                markers,
+                singleContentStream,
+                annotations,
+                sentinels,
+            })),
+        };
+        expect(actualExportRecord).toEqual(expectedExportRecord);
         // Retained pages keep their compact image objects byte for byte; drawn pages carry none.
         expect(output.pages.map(({jpx, jbig2}) => [jpx, jbig2])).toEqual([
             [latin1(compactImageBytes('jpx', 1)), latin1(compactImageBytes('jbig2', 1))],
             [null, null],
             [null, null],
             [latin1(compactImageBytes('jpx', 4)), latin1(compactImageBytes('jbig2', 4))],
-        ]);
-        // Each page's link and note appear once, and every link reaches its page in the final order.
-        expect(output.pages.map(({annotations}) => annotations)).toEqual([
-            ['Link->4', 'Text'],
-            ['Link->1', 'Text'],
-            [],
-            ['Link->3', 'Text'],
         ]);
         expect(output.stamp?.sourceSha256).toBe(Buffer.from(await crypto.subtle.digest('SHA-256', source.slice())).toString('hex'));
         expect(output.stamp?.buildIds.assemblerBackend).toBe('browser-wasm-pdf-page-ops');
@@ -600,7 +891,6 @@ describe('browser Scan Cleanup Auto compact source-page retention', () => {
             pdfImageCombine: COMBINE_SHA,
             pdfPageOps: PAGE_OPS_SHA,
         });
-        expect(result.summary.outputPages).toBe(4);
     });
 
     it('refuses an Auto run whose compact-source inventory is incomplete instead of drawing its pages', async () => {

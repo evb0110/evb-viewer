@@ -1,4 +1,5 @@
 import {describe, expect, it} from 'vitest';
+import fc from 'fast-check';
 import {
     buildPageMoveOrder,
     clampPageNumber,
@@ -30,7 +31,7 @@ import {
     type TPageSelection,
 } from '@pdf-core/pdfPageSelection';
 import {clampPageRange} from '@contracts/pageNumbers';
-import {invertPageIdentityDelta, type IPageIdentityDelta} from '@contracts/electronApiPageOps';
+import {invertPageIdentityDelta, type IPageIdentityDelta, type TPageIdentityRangeOperation} from '@contracts/electronApiPageOps';
 
 describe('page number contracts', () => {
     it.each([[-1], [Number.NaN]])('rejects invalid page index %s', (value) => {
@@ -339,7 +340,9 @@ describe('page number contracts', () => {
         expect(isPageSelected(rawComplement, 5)).toBe(true);
     });
 
-    it('remaps selections through inline and compact identity deltas matching a literal leaf oracle', () => {
+    it('matches a dense page-identity oracle across moves and inline/compact identity deltas', () => {
+        const MAX_PAGES = 16;
+
         function expandRanges(selection: TPageSelection) {
             return [...iteratePageSelectionRanges(selection)].flatMap((segment) => {
                 const pages: number[] = [];
@@ -350,154 +353,440 @@ describe('page number contracts', () => {
             });
         }
 
-        function oracleRemap(selectedLeaves: readonly number[], nextOrder: readonly (number | null)[]) {
-            const selected = new Set(selectedLeaves);
+        function assertMatchesOracle(selection: TPageSelection, identities: readonly number[], selectedIds: ReadonlySet<number>) {
             const expected: number[] = [];
-            nextOrder.forEach((origin, index) => {
-                if (origin !== null && selected.has(origin)) {
-                    expected.push(index + 1);
+            const expectedSet = new Set<number>();
+            for (let index = 0; index < identities.length; index += 1) {
+                if (selectedIds.has(identities[index]!)) {
+                    const page = index + 1;
+                    expected.push(page);
+                    expectedSet.add(page);
                 }
-            });
-            return expected;
-        }
-
-        function assertMatchesOracle(selection: TPageSelection, expected: readonly number[], nextPageCount: number) {
-            expect(selection.pageCount).toBe(nextPageCount);
-            expect(pageSelectionCount(selection)).toBe(expected.length);
-            expect([...iteratePageSelection(selection)]).toEqual(expected);
-            expect([...iteratePageSelectionBatches(selection, {batchSize: 2})].flat()).toEqual(expected);
-            expect(expandRanges(selection)).toEqual(expected);
-            for (let page = 1; page <= nextPageCount; page += 1) {
-                expect(isPageSelected(selection, page)).toBe(expected.includes(page));
+            }
+            if (selection.pageCount !== identities.length) {
+                expect(selection.pageCount).toBe(identities.length);
+            }
+            if (pageSelectionCount(selection) !== expected.length) {
+                expect(pageSelectionCount(selection)).toBe(expected.length);
+            }
+            const iterated = [...iteratePageSelection(selection)];
+            if (iterated.length !== expected.length || iterated.some((page, i) => page !== expected[i])) {
+                expect(iterated).toEqual(expected);
+            }
+            const batched = [...iteratePageSelectionBatches(selection, {batchSize: 3})].flat();
+            if (batched.length !== expected.length || batched.some((page, i) => page !== expected[i])) {
+                expect(batched).toEqual(expected);
+            }
+            const ranged = expandRanges(selection);
+            if (ranged.length !== expected.length || ranged.some((page, i) => page !== expected[i])) {
+                expect(ranged).toEqual(expected);
+            }
+            for (let page = 1; page <= identities.length; page += 1) {
+                const actual = isPageSelected(selection, page);
+                const want = expectedSet.has(page);
+                if (actual !== want) {
+                    expect(actual).toBe(want);
+                }
             }
             const endpoints = getPageSelectionEndpoints(selection);
-            expect(endpoints).toEqual(expected.length === 0 ? null : {first: expected[0]!, last: expected.at(-1)!});
-        }
-
-        const selection = createExplicitPageSelection(6, [2, 4, 6]);
-
-        // Delete {1, 4} -> survivors {2, 3, 5, 6} -> selected {1, 4} on 4 pages.
-        const deleteInline: IPageIdentityDelta = {
-            previousPageCount: 6,
-            pages: [{fromPageNumber: 2}, {fromPageNumber: 3}, {fromPageNumber: 5}, {fromPageNumber: 6}],
-        };
-        const deleteCompact: IPageIdentityDelta = {
-            previousPageCount: 6,
-            nextPageCount: 4,
-            ranges: [
-                {kind: 'delete', fromPageNumber: 1, count: 1},
-                {kind: 'retain', fromPageNumber: 2, toPageNumber: 1, count: 2},
-                {kind: 'delete', fromPageNumber: 4, count: 1},
-                {kind: 'retain', fromPageNumber: 5, toPageNumber: 3, count: 2},
-            ],
-        };
-        for (const delta of [deleteInline, deleteCompact]) {
-            const remapped = remapPageSelectionThroughIdentityDelta(selection, delta)!;
-            assertMatchesOracle(remapped, [1, 4], 4);
-            // Inverse restores surviving leaves only (deleted leaf 4 stays unselected).
-            const undone = remapPageSelectionThroughIdentityDelta(remapped, invertPageIdentityDelta(delta))!;
-            assertMatchesOracle(undone, [2, 6], 6);
-        }
-
-        // Insert two after old 2 -> [1, 2, null, null, 3, 4, 5, 6] -> {2, 6, 8} on 8 pages.
-        const insertInline: IPageIdentityDelta = {
-            previousPageCount: 6,
-            pages: [
-                {fromPageNumber: 1},
-                {fromPageNumber: 2},
-                {insertedId: 'ins-1'},
-                {insertedId: 'ins-2'},
-                {fromPageNumber: 3},
-                {fromPageNumber: 4},
-                {fromPageNumber: 5},
-                {fromPageNumber: 6},
-            ],
-        };
-        const insertCompact: IPageIdentityDelta = {
-            previousPageCount: 6,
-            nextPageCount: 8,
-            ranges: [
-                {kind: 'retain', fromPageNumber: 1, toPageNumber: 1, count: 2},
-                {kind: 'insert', toPageNumber: 3, count: 2, identitySeed: 'ins'},
-                {kind: 'retain', fromPageNumber: 3, toPageNumber: 5, count: 4},
-            ],
-        };
-        for (const delta of [insertInline, insertCompact]) {
-            const remapped = remapPageSelectionThroughIdentityDelta(selection, delta)!;
-            assertMatchesOracle(remapped, [2, 6, 8], 8);
-            const undone = remapPageSelectionThroughIdentityDelta(remapped, invertPageIdentityDelta(delta))!;
-            assertMatchesOracle(undone, [2, 4, 6], 6);
-        }
-
-        // Reorder [6, 1, 4, 2, 5, 3] -> {1, 3, 4}.
-        const reorderInline: IPageIdentityDelta = {
-            previousPageCount: 6,
-            pages: [
-                {fromPageNumber: 6},
-                {fromPageNumber: 1},
-                {fromPageNumber: 4},
-                {fromPageNumber: 2},
-                {fromPageNumber: 5},
-                {fromPageNumber: 3},
-            ],
-        };
-        const reorderCompact: IPageIdentityDelta = {
-            previousPageCount: 6,
-            nextPageCount: 6,
-            ranges: [
-                {kind: 'move', fromPageNumber: 6, toPageNumber: 1, count: 1},
-                {kind: 'move', fromPageNumber: 1, toPageNumber: 2, count: 1},
-                {kind: 'move', fromPageNumber: 4, toPageNumber: 3, count: 1},
-                {kind: 'move', fromPageNumber: 2, toPageNumber: 4, count: 1},
-                {kind: 'retain', fromPageNumber: 5, toPageNumber: 5, count: 1},
-                {kind: 'move', fromPageNumber: 3, toPageNumber: 6, count: 1},
-            ],
-        };
-        for (const delta of [reorderInline, reorderCompact]) {
-            const remapped = remapPageSelectionThroughIdentityDelta(selection, delta)!;
-            assertMatchesOracle(remapped, [1, 3, 4], 6);
-            const undone = remapPageSelectionThroughIdentityDelta(remapped, invertPageIdentityDelta(delta))!;
-            assertMatchesOracle(undone, [2, 4, 6], 6);
-        }
-
-        // Exercise every selection kind across delete, insert, same-count move, and disjoint range move.
-        const disjointMoveDelta: IPageIdentityDelta = {
-            previousPageCount: 6,
-            nextPageCount: 6,
-            ranges: [
-                {kind: 'move', fromPageNumber: 2, toPageNumber: 1, count: 1},
-                {kind: 'move', fromPageNumber: 5, toPageNumber: 2, count: 1},
-                {kind: 'move', fromPageNumber: 1, toPageNumber: 3, count: 1},
-                {kind: 'move', fromPageNumber: 3, toPageNumber: 4, count: 2},
-                {kind: 'retain', fromPageNumber: 6, toPageNumber: 6, count: 1},
-            ],
-        };
-        const cases: Array<{name: string; delta: IPageIdentityDelta; order: Array<number | null>}> = [
-            {name: 'delete', delta: deleteCompact, order: [2, 3, 5, 6]},
-            {name: 'insert', delta: insertCompact, order: [1, 2, null, null, 3, 4, 5, 6]},
-            {name: 'reorder', delta: reorderInline, order: [6, 1, 4, 2, 5, 3]},
-            {name: 'disjoint-move', delta: disjointMoveDelta, order: [2, 5, 1, 3, 4, 6]},
-        ];
-        const selections: TPageSelection[] = [
-            createEmptyPageSelection(6),
-            createAllPageSelection(6),
-            createRangePageSelection(6, 2, 5),
-            createPredicatePageSelection(6, 'even'),
-            createPredicatePageSelection(6, 'odd'),
-            createExceptionPageSelection(createRangePageSelection(6, 2, 5), [1, 6], [3, 4]),
-            createComplementPageSelection(6, [2, 5]),
-            createComplementOfPageSelection(createRangePageSelection(6, 3, 4)),
-            createMappedPageSelection(createRangePageSelection(6, 1, 3), createPageMoveRange(6, 1, 2, 6)),
-        ];
-
-        for (const baseSelection of selections) {
-            const initialLeaves = [...iteratePageSelection(baseSelection)];
-            for (const {delta, order} of cases) {
-                const remapped = remapPageSelectionThroughIdentityDelta(baseSelection, delta)!;
-                const expected = oracleRemap(initialLeaves, order);
-                assertMatchesOracle(remapped, expected, order.length);
+            const expectedEndpoints = expected.length === 0 ? null : {first: expected[0]!, last: expected.at(-1)!};
+            if (
+                (endpoints === null) !== (expectedEndpoints === null) ||
+                (endpoints !== null &&
+                    expectedEndpoints !== null &&
+                    (endpoints.first !== expectedEndpoints.first || endpoints.last !== expectedEndpoints.last))
+            ) {
+                expect(endpoints).toEqual(expectedEndpoints);
             }
         }
+
+        function buildCompactDelta(previousPageCount: number, nextOrder: readonly (number | null)[], seedTag: string): IPageIdentityDelta {
+            const ranges: TPageIdentityRangeOperation[] = [];
+            const survivingSources = new Set<number>();
+            for (const source of nextOrder) {
+                if (source !== null) {
+                    survivingSources.add(source);
+                }
+            }
+            // Emit delete runs for removed source pages.
+            let source = 1;
+            while (source <= previousPageCount) {
+                if (survivingSources.has(source)) {
+                    source += 1;
+                    continue;
+                }
+                const start = source;
+                while (source <= previousPageCount && !survivingSources.has(source)) {
+                    source += 1;
+                }
+                ranges.push({kind: 'delete', fromPageNumber: start, count: source - start});
+            }
+            // Emit retain/move/insert runs over nextOrder.
+            let destIndex = 0;
+            while (destIndex < nextOrder.length) {
+                const origin = nextOrder[destIndex]!;
+                if (origin === null) {
+                    const start = destIndex;
+                    while (destIndex < nextOrder.length && nextOrder[destIndex] === null) {
+                        destIndex += 1;
+                    }
+                    ranges.push({
+                        kind: 'insert',
+                        toPageNumber: start + 1,
+                        count: destIndex - start,
+                        identitySeed: `${seedTag}-${String(start)}`,
+                    });
+                    continue;
+                }
+                const kind = origin === destIndex + 1 ? 'retain' : 'move';
+                const startDest = destIndex;
+                let count = 1;
+                while (
+                    destIndex + count < nextOrder.length &&
+                    nextOrder[destIndex + count] === origin + count &&
+                    (nextOrder[destIndex + count] === destIndex + count + 1 ? 'retain' : 'move') === kind
+                ) {
+                    count += 1;
+                }
+                ranges.push({
+                    kind,
+                    fromPageNumber: origin,
+                    toPageNumber: startDest + 1,
+                    count,
+                });
+                destIndex += count;
+            }
+            return {
+                previousPageCount,
+                nextPageCount: nextOrder.length,
+                ranges,
+            };
+        }
+
+        function buildInlineDelta(previousPageCount: number, nextOrder: readonly (number | null)[], seedTag: string): IPageIdentityDelta {
+            return {
+                previousPageCount,
+                pages: nextOrder.map((origin, index) =>
+                    origin === null ? {insertedId: `${seedTag}-${String(index)}`} : {fromPageNumber: origin},
+                ),
+            };
+        }
+
+        function buildSelection(
+            pageCount: number,
+            kind: 'none' | 'all' | 'explicit' | 'range' | 'even' | 'odd' | 'complement-pages' | 'complement-range' | 'exceptions',
+            mask: number,
+            a: number,
+            b: number,
+            incMask: number,
+            excMask: number,
+        ): TPageSelection {
+            const pagesFromMask = (bits: number) => {
+                const pages: number[] = [];
+                for (let page = 1; page <= pageCount; page += 1) {
+                    if (((bits >>> (page - 1)) & 1) === 1) {
+                        pages.push(page);
+                    }
+                }
+                return pages;
+            };
+            const lo = Math.min((a % pageCount) + 1, (b % pageCount) + 1);
+            const hi = Math.max((a % pageCount) + 1, (b % pageCount) + 1);
+            switch (kind) {
+                case 'none':
+                    return createEmptyPageSelection(pageCount);
+                case 'all':
+                    return createAllPageSelection(pageCount);
+                case 'explicit':
+                    return createExplicitPageSelection(pageCount, pagesFromMask(mask));
+                case 'range':
+                    return createRangePageSelection(pageCount, lo, hi);
+                case 'even':
+                    return createPredicatePageSelection(pageCount, 'even');
+                case 'odd':
+                    return createPredicatePageSelection(pageCount, 'odd');
+                case 'complement-pages':
+                    return createComplementPageSelection(pageCount, pagesFromMask(mask));
+                case 'complement-range':
+                    return createComplementOfPageSelection(createRangePageSelection(pageCount, lo, hi));
+                case 'exceptions':
+                    return createExceptionPageSelection(
+                        createRangePageSelection(pageCount, lo, hi),
+                        pagesFromMask(incMask),
+                        pagesFromMask(excMask),
+                    );
+            }
+        }
+
+        const selectionKindArb = fc.constantFrom<
+            'none' | 'all' | 'explicit' | 'range' | 'even' | 'odd' | 'complement-pages' | 'complement-range' | 'exceptions'
+        >('none', 'all', 'explicit', 'range', 'even', 'odd', 'complement-pages', 'complement-range', 'exceptions');
+
+        const eventArb = fc.oneof(
+            fc.record({
+                kind: fc.constant('move-range' as const),
+                a: fc.integer({min: 0, max: 63}),
+                b: fc.integer({min: 0, max: 63}),
+                insertAt: fc.integer({min: 0, max: 64}),
+            }),
+            fc.record({
+                kind: fc.constant('move-ranges' as const),
+                mask: fc.integer({min: 1, max: 0xffff}),
+                insertAt: fc.integer({min: 0, max: 64}),
+            }),
+            fc.record({
+                kind: fc.constant('delete' as const),
+                mask: fc.integer({min: 1, max: 0xffff}),
+                compact: fc.boolean(),
+            }),
+            fc.record({
+                kind: fc.constant('insert' as const),
+                at: fc.integer({min: 0, max: 64}),
+                count: fc.integer({min: 1, max: 3}),
+                compact: fc.boolean(),
+            }),
+            fc.record({
+                kind: fc.constant('reorder' as const),
+                stride: fc.integer({min: 1, max: 15}),
+                offset: fc.integer({min: 0, max: 15}),
+                reverse: fc.boolean(),
+                compact: fc.boolean(),
+            }),
+            fc.record({
+                kind: fc.constant('touch' as const),
+                target: fc.integer({min: 0, max: 63}),
+                reason: fc.constantFrom<'rotate' | 'crop' | 'remove-crop'>('rotate', 'crop', 'remove-crop'),
+            }),
+        );
+
+        fc.assert(
+            fc.property(
+                fc.integer({min: 1, max: MAX_PAGES}),
+                selectionKindArb,
+                fc.integer({min: 0, max: 0xffff}),
+                fc.integer({min: 0, max: 63}),
+                fc.integer({min: 0, max: 63}),
+                fc.integer({min: 0, max: 0xffff}),
+                fc.integer({min: 0, max: 0xffff}),
+                fc.array(eventArb, {minLength: 1, maxLength: 6}),
+                (initialPageCount, selectionKind, mask, a, b, incMask, excMask, events) => {
+                    let identities = Array.from({length: initialPageCount}, (_, index) => index + 1);
+                    let nextInsertedId = initialPageCount + 1;
+                    let selection = buildSelection(initialPageCount, selectionKind, mask, a, b, incMask, excMask);
+                    const selectedIds = new Set<number>([...iteratePageSelection(selection)].map((page) => identities[page - 1]!));
+                    assertMatchesOracle(selection, identities, selectedIds);
+
+                    for (let step = 0; step < events.length; step += 1) {
+                        const event = events[step]!;
+                        const count = identities.length;
+
+                        if (event.kind === 'move-range') {
+                            if (count === 0) {
+                                continue;
+                            }
+                            const startPage = Math.min((event.a % count) + 1, (event.b % count) + 1);
+                            const endPage = Math.max((event.a % count) + 1, (event.b % count) + 1);
+                            const insertAt = event.insertAt % (count + 1);
+                            const move = createPageMoveRange(count, startPage, endPage, insertAt);
+                            const order = buildPageMoveOrder(move);
+                            const nextIdentities = order.map((oldPage) => identities[oldPage - 1]!);
+
+                            for (let oldPage = 1; oldPage <= count; oldPage += 1) {
+                                const newPage = mapPageNumberAfterPageMove(oldPage, move);
+                                const roundTrip = mapPageNumberBeforePageMove(newPage, move);
+                                if (roundTrip !== oldPage) {
+                                    expect(roundTrip).toBe(oldPage);
+                                }
+                                if (nextIdentities[newPage - 1] !== identities[oldPage - 1]) {
+                                    expect(nextIdentities[newPage - 1]).toBe(identities[oldPage - 1]);
+                                }
+                            }
+                            for (let newPage = 1; newPage <= count; newPage += 1) {
+                                const oldPage = mapPageNumberBeforePageMove(newPage, move);
+                                if (oldPage !== order[newPage - 1]) {
+                                    expect(oldPage).toBe(order[newPage - 1]);
+                                }
+                                const roundTrip = mapPageNumberAfterPageMove(oldPage!, move);
+                                if (roundTrip !== newPage) {
+                                    expect(roundTrip).toBe(newPage);
+                                }
+                            }
+
+                            const selectionBeforeMove = selection;
+                            selection = createMappedPageSelection(selection, move);
+                            // Also verify the committed-delta path on the same disjoint multi-range permutation.
+                            const moveDelta = buildCompactDelta(count, order, `move-${String(step)}`);
+                            const deltaRemapped = remapPageSelectionThroughIdentityDelta(selectionBeforeMove, moveDelta)!;
+                            assertMatchesOracle(deltaRemapped, nextIdentities, selectedIds);
+                            const deltaUndone = remapPageSelectionThroughIdentityDelta(deltaRemapped, invertPageIdentityDelta(moveDelta))!;
+                            assertMatchesOracle(deltaUndone, identities, selectedIds);
+                            identities = nextIdentities;
+                            assertMatchesOracle(selection, identities, selectedIds);
+                            continue;
+                        }
+
+                        if (event.kind === 'move-ranges') {
+                            if (count === 0) {
+                                continue;
+                            }
+                            const picked: number[] = [];
+                            for (let page = 1; page <= count; page += 1) {
+                                if (((event.mask >>> (page - 1)) & 1) === 1) {
+                                    picked.push(page);
+                                }
+                            }
+                            if (picked.length === 0) {
+                                picked.push((event.insertAt % count) + 1);
+                            }
+                            const ranges = picked.map((page) => ({startPage: page, endPage: page}));
+                            const insertAt = event.insertAt % (count + 1);
+                            const move = createPageMoveRanges(count, ranges, insertAt);
+
+                            const pickedSet = new Set(picked);
+                            const rest = Array.from({length: count}, (_, i) => i + 1).filter((p) => !pickedSet.has(p));
+                            const restBeforeInsert = rest.filter((p) => p <= insertAt).length;
+                            const order = [...rest.slice(0, restBeforeInsert), ...picked, ...rest.slice(restBeforeInsert)];
+                            const nextIdentities = order.map((oldPage) => identities[oldPage - 1]!);
+
+                            for (let oldPage = 1; oldPage <= count; oldPage += 1) {
+                                const newPage = mapPageNumberAfterPageMove(oldPage, move);
+                                const roundTrip = mapPageNumberBeforePageMove(newPage, move);
+                                if (roundTrip !== oldPage) {
+                                    expect(roundTrip).toBe(oldPage);
+                                }
+                                if (nextIdentities[newPage - 1] !== identities[oldPage - 1]) {
+                                    expect(nextIdentities[newPage - 1]).toBe(identities[oldPage - 1]);
+                                }
+                            }
+                            for (let newPage = 1; newPage <= count; newPage += 1) {
+                                const oldPage = mapPageNumberBeforePageMove(newPage, move);
+                                if (oldPage !== order[newPage - 1]) {
+                                    expect(oldPage).toBe(order[newPage - 1]);
+                                }
+                                const roundTrip = mapPageNumberAfterPageMove(oldPage!, move);
+                                if (roundTrip !== newPage) {
+                                    expect(roundTrip).toBe(newPage);
+                                }
+                            }
+
+                            const selectionBeforeMove = selection;
+                            selection = createMappedPageSelection(selection, move);
+                            // Also verify the committed-delta path on the same disjoint multi-range permutation.
+                            const moveDelta = buildCompactDelta(count, order, `move-${String(step)}`);
+                            const deltaRemapped = remapPageSelectionThroughIdentityDelta(selectionBeforeMove, moveDelta)!;
+                            assertMatchesOracle(deltaRemapped, nextIdentities, selectedIds);
+                            const deltaUndone = remapPageSelectionThroughIdentityDelta(deltaRemapped, invertPageIdentityDelta(moveDelta))!;
+                            assertMatchesOracle(deltaUndone, identities, selectedIds);
+                            identities = nextIdentities;
+                            assertMatchesOracle(selection, identities, selectedIds);
+                            continue;
+                        }
+
+                        if (event.kind === 'delete') {
+                            if (count === 0) {
+                                continue;
+                            }
+                            const nextOrder: number[] = [];
+                            for (let page = 1; page <= count; page += 1) {
+                                if (((event.mask >>> (page - 1)) & 1) === 0) {
+                                    nextOrder.push(page);
+                                }
+                            }
+                            const delta = event.compact
+                                ? buildCompactDelta(count, nextOrder, `del-${String(step)}`)
+                                : buildInlineDelta(count, nextOrder, `del-${String(step)}`);
+                            const remapped = remapPageSelectionThroughIdentityDelta(selection, delta)!;
+                            const nextIdentities = nextOrder.map((oldPage) => identities[oldPage - 1]!);
+                            assertMatchesOracle(remapped, nextIdentities, selectedIds);
+
+                            // Inverse restores surviving selected leaves only; deleted pages stay unselected.
+                            const survivingIds = new Set(nextIdentities);
+                            const survivingSelected = new Set([...selectedIds].filter((id) => survivingIds.has(id)));
+                            const undone = remapPageSelectionThroughIdentityDelta(remapped, invertPageIdentityDelta(delta))!;
+                            assertMatchesOracle(undone, identities, survivingSelected);
+
+                            selection = remapped;
+                            identities = nextIdentities;
+                            continue;
+                        }
+
+                        if (event.kind === 'insert') {
+                            const addCount = Math.min(event.count, MAX_PAGES - count);
+                            if (addCount <= 0) {
+                                continue;
+                            }
+                            const insertAt = event.at % (count + 1);
+                            const nextOrder: Array<number | null> = [];
+                            const nextIdentities: number[] = [];
+                            for (let page = 1; page <= insertAt; page += 1) {
+                                nextOrder.push(page);
+                                nextIdentities.push(identities[page - 1]!);
+                            }
+                            for (let k = 0; k < addCount; k += 1) {
+                                nextOrder.push(null);
+                                nextIdentities.push(nextInsertedId);
+                                nextInsertedId += 1;
+                            }
+                            for (let page = insertAt + 1; page <= count; page += 1) {
+                                nextOrder.push(page);
+                                nextIdentities.push(identities[page - 1]!);
+                            }
+                            const delta = event.compact
+                                ? buildCompactDelta(count, nextOrder, `ins-${String(step)}`)
+                                : buildInlineDelta(count, nextOrder, `ins-${String(step)}`);
+                            const remapped = remapPageSelectionThroughIdentityDelta(selection, delta)!;
+                            assertMatchesOracle(remapped, nextIdentities, selectedIds);
+
+                            const undone = remapPageSelectionThroughIdentityDelta(remapped, invertPageIdentityDelta(delta))!;
+                            assertMatchesOracle(undone, identities, selectedIds);
+
+                            selection = remapped;
+                            identities = nextIdentities;
+                            continue;
+                        }
+
+                        if (event.kind === 'reorder') {
+                            if (count <= 1) {
+                                continue;
+                            }
+                            const pages = Array.from({length: count}, (_, i) => i + 1);
+                            const shift = event.offset % count;
+                            const rotated = [...pages.slice(shift), ...pages.slice(0, shift)];
+                            const nextOrder = event.reverse ? rotated.reverse() : rotated;
+                            const delta = event.compact
+                                ? buildCompactDelta(count, nextOrder, `reo-${String(step)}`)
+                                : buildInlineDelta(count, nextOrder, `reo-${String(step)}`);
+                            const remapped = remapPageSelectionThroughIdentityDelta(selection, delta)!;
+                            const nextIdentities = nextOrder.map((oldPage) => identities[oldPage - 1]!);
+                            assertMatchesOracle(remapped, nextIdentities, selectedIds);
+
+                            const undone = remapPageSelectionThroughIdentityDelta(remapped, invertPageIdentityDelta(delta))!;
+                            assertMatchesOracle(undone, identities, selectedIds);
+
+                            selection = remapped;
+                            identities = nextIdentities;
+                            continue;
+                        }
+
+                        if (event.kind === 'touch' && count > 0) {
+                            const touchPage = (event.target % count) + 1;
+                            const delta: IPageIdentityDelta = {
+                                previousPageCount: count,
+                                nextPageCount: count,
+                                ranges: [
+                                    {kind: 'retain', fromPageNumber: 1, toPageNumber: 1, count},
+                                    {kind: 'touch', toPageNumber: touchPage, count: 1, reason: event.reason},
+                                ],
+                            };
+                            const remapped = remapPageSelectionThroughIdentityDelta(selection, delta)!;
+                            expect(remapped).toBe(selection);
+                            assertMatchesOracle(remapped, identities, selectedIds);
+                        }
+                    }
+                },
+            ),
+            {seed: 21_063, numRuns: 100},
+        );
     });
 
     it('preserves identity on touch-only deltas, rejects mismatched counts, and keeps million-page odd selections lazy', () => {
