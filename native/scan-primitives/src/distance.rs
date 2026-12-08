@@ -888,6 +888,37 @@ mod tests {
     }
 
     #[test]
+    fn edge_pixels_can_be_peaks_but_lose_to_a_higher_neighbor() {
+        assert_eq!(find_peaks(&[1], 1, 1), [(0, 0)]);
+        assert_eq!(find_peaks(&[1, 2], 2, 1), [(1, 0)]);
+        assert_eq!(find_peaks(&[1, 2], 1, 2), [(0, 1)]);
+        assert_eq!(find_peaks(&[0, 0, 0, 2, 0, 1], 3, 2), [(0, 1), (2, 1)]);
+    }
+
+    #[test]
+    fn a_higher_diagonal_suppresses_but_an_equal_diagonal_does_not_join() {
+        assert_eq!(find_peaks(&[1, 0, 0, 0, 2, 0, 0, 0, 0], 3, 3), [(1, 1)]);
+        assert_eq!(find_peaks(&[0, 1, 1, 0, 0, 0], 2, 3), [(1, 0), (0, 1)]);
+    }
+
+    #[test]
+    fn plateaus_can_extend_left_and_back_up_from_the_first_visited_pixel() {
+        assert_eq!(find_peaks(&[0, 1, 0, 1, 1, 0], 3, 2), [(0, 1)]);
+        assert_eq!(find_peaks(&[1, 0, 1, 1, 1, 1, 0, 0, 0], 3, 3), [(0, 0)]);
+    }
+
+    #[test]
+    fn a_seed_at_the_start_of_a_single_axis_gives_exact_squared_distances() {
+        for (width, height, far_edge) in [(3, 1, (2, 0)), (1, 3, (0, 2))] {
+            let mut image = BinaryImage::new(width, height);
+            image.set(0, 0, true);
+            let distances = squared_euclidean_distance(&image);
+            assert_eq!(distances, [0, 1, 4]);
+            assert_eq!(find_peaks(&distances, width, height), [far_edge]);
+        }
+    }
+
+    #[test]
     fn banded_u16_vertical_pass_matches_reference_across_simd_widths() {
         assert_eq!(verify_simd_oracle(), Ok(()));
     }
