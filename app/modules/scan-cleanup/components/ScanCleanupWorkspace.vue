@@ -234,6 +234,7 @@ import {
     resolveScanCleanupOutputPlacement,
     resolveScanCleanupPageLayout,
 } from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
+import type {IScanCleanupPdfPageBorrow} from '@app/utils/desktopScanCleanupPdfPageBorrow';
 import type {IDocumentPageSource} from '@app/modules/document-viewer/public';
 import type {IScanCleanupTabSessionState} from '@app/modules/workspace-shell/public';
 import ScanCleanupPreviewPane from '@app/modules/scan-cleanup/components/preview/PreviewShell.vue';
@@ -291,6 +292,7 @@ const {
     sourceSha256 = null,
     pageSource = null,
     pageSourcePending = false,
+    pdfPageBorrow = null,
     sessionState = null,
     toolbarActive = true,
     canTeleportToolbar = false,
@@ -304,6 +306,7 @@ const {
     sourceSha256?: string | null;
     pageSource?: IDocumentPageSource | null;
     pageSourcePending?: boolean;
+    pdfPageBorrow?: IScanCleanupPdfPageBorrow | null;
     sessionState?: IScanCleanupTabSessionState | null;
     toolbarActive?: boolean;
     canTeleportToolbar?: boolean;
@@ -340,6 +343,7 @@ const workspaceSession = useScanCleanupWorkspaceSession({
     totalPages: () => totalPages,
     initialPreviewPage: () => sessionState?.previewPage,
     initialPreviewViewMode: () => sessionState?.previewViewMode,
+    pdfPageBorrow: () => pdfPageBorrow,
     saveViewState: (state) => emit('update:session-state', state),
 });
 const {

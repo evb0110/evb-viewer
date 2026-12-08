@@ -1,10 +1,24 @@
 export type * from '@contracts/scan-cleanup/domain';
 export type * from '@contracts/scan-cleanup/geometry';
 export type * from '@contracts/scan-cleanup/ipc';
+export type * from '@contracts/scan-cleanup/previewPageInput';
 export type * from '@contracts/scan-cleanup/progress';
 export type * from '@contracts/scan-cleanup/nativeProtocolV3';
 export type * from '@contracts/scan-cleanup/outputMode';
-export type {IScanCleanupCapability} from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
+export type {
+    IScanCleanupCapability,
+    IScanCleanupPlatformCapability,
+    IScanCleanupPreviewCapability,
+} from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
+export {
+    SCAN_CLEANUP_PREVIEW_MAX_DIMENSION_PX,
+    SCAN_CLEANUP_PREVIEW_MAX_DPI,
+    SCAN_CLEANUP_PREVIEW_MAX_MRC_TOTAL_BYTES,
+    SCAN_CLEANUP_PREVIEW_MAX_PIXELS,
+    SCAN_CLEANUP_PREVIEW_MAX_PPM_BYTES,
+    SCAN_CLEANUP_PREVIEW_MAX_VIEW_ID_BYTES,
+    SCAN_CLEANUP_PREVIEW_PPM_HEADER_MAX_BYTES,
+} from '@contracts/scan-cleanup/previewPageInput';
 export {resolveScanCleanupEffectiveOutputMode} from '@contracts/scan-cleanup/outputMode';
 export {SCAN_CLEANUP_ERROR_ENVELOPE_SCHEMA, isScanCleanupErrorEnvelope, SCAN_CLEANUP_ERROR_CODES} from '@contracts/scan-cleanup/ipc';
 export {

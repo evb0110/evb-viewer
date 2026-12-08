@@ -28,9 +28,9 @@ import {
 import {SCAN_CLEANUP_STREAMING_BATCH_PAGES} from '@contracts/scan-cleanup/inputLimits';
 import {
     SCAN_CLEANUP_JOB_RETENTION_POLICY,
-    classifyScanCleanupPreviewError as classifyScanCleanupError,
+    classifyScanCleanupNativeError as classifyScanCleanupError,
     scanCleanupScratchShortfall,
-} from '@electron/features/scan-cleanup/scanCleanupPreviewPolicy';
+} from '@electron/features/scan-cleanup/scanCleanupNativeJobPolicy';
 import {SCAN_CLEANUP_PLATFORM_FEATURE} from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
 import {getErrorMessage} from '@electron/utils/error';
 import {createStableJobBrokerOwnerId} from '@electron/resources/jobBroker';
@@ -62,7 +62,7 @@ import {
     type IDetectionResult,
     type TDetectionError,
     type TDetectionSnapshot,
-} from '@electron/features/scan-cleanup/scanCleanupPreviewShared';
+} from '@electron/features/scan-cleanup/scanCleanupRasterRetentionContracts';
 import type {IScanCleanupDetectionResultStore} from '@evb/scan-cleanup/core/types';
 import {createLogger} from '@electron/utils/createLogger';
 import {registerMainOperation, type IRegisteredMainOperation} from '@electron/operation-lifecycle/mainOperationLifecycle';
@@ -156,10 +156,15 @@ function createScanCleanupDetectionLifecycle(): IScanCleanupDetectionLifecycle {
 }
 
 export interface IScanCleanupDetectionOwner extends IScanCleanupDetectionLifecycle {
-    resolvePreviewPagePlan(
+    resolvePreviewPagePlan<
+        TRequest extends Pick<
+            IScanCleanupPreviewRequest,
+            'sourcePdfPath' | 'ownerId' | 'documentRevision' | 'pageNumber' | 'options' | 'pagePlanEvidence' | 'sourcePageMetadata'
+        >,
+    >(
         sender: IScanCleanupDetectionSubscriber,
-        request: IScanCleanupPreviewRequest,
-    ): Promise<IScanCleanupPreviewRequest>;
+        request: TRequest,
+    ): Promise<TRequest>;
     detectAll: (
         sender: IScanCleanupDetectionSubscriber,
         request: IScanCleanupDetectionRequest,
@@ -450,7 +455,7 @@ export function scanCleanupDetectionOwner(
                                         return undefined;
                                     }
                                     try {
-                                        const store = await rawRasterRetention.pageSizeStore(activeDocument, sig ?? job.signal);
+                                        const store = await rawRasterRetention.pageSizeStore(activeDocument, sig ?? job.signal, brokerRun);
                                         return await store.getPage(pageNumber);
                                     } catch {
                                         return undefined;
@@ -514,8 +519,8 @@ export function scanCleanupDetectionOwner(
                                         activeDocument = opened;
                                         return opened;
                                     },
-                                    pageCount: rawRasterRetention.pageCount,
-                                    pageSizeStore: rawRasterRetention.pageSizeStore,
+                                    pageCount: (doc, sig) => rawRasterRetention.pageCount(doc, sig, brokerRun),
+                                    pageSizeStore: (doc, sig) => rawRasterRetention.pageSizeStore(doc, sig, brokerRun),
                                     rasterPages: (doc, sig) => rawRasterRetention.rasterPageSource(doc, sig, brokerRun, detectDecryptScope),
                                     retainedPaths: rawRasterRetention.retainedPaths,
                                     claimRaster: (document, pageNumber, dpi) =>

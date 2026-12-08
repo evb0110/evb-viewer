@@ -59,6 +59,8 @@ export interface IResolveScanCleanupManifestPageOptionsInput {
     experimental?: IScanCleanupExperimentalOptions;
     /** Optional host-admission cap that must also bound native page rasters. */
     rasterMaxPixels?: number;
+    /** Optional host-admission dimension cap that must also bound native page rasters. */
+    rasterMaxDimensionPx?: number;
     page: IScanCleanupManifestPageFacts;
 }
 
@@ -89,6 +91,7 @@ export function resolveScanCleanupManifestPageOptions({
     qualityPath,
     experimental,
     rasterMaxPixels,
+    rasterMaxDimensionPx,
     page,
 }: IResolveScanCleanupManifestPageOptionsInput): TManifestPageOptions {
     const pageOverride = getScanCleanupPageOverride(
@@ -150,10 +153,14 @@ export function resolveScanCleanupManifestPageOptions({
         resolvedOptions.outputMode === 'auto' ? undefined : resolvedOptions.outputMode,
         rasterMaxPixels,
     );
+    const maxDimensionPx =
+        rasterMaxDimensionPx === undefined
+            ? SCAN_CLEANUP_MAX_DIMENSION_PX
+            : Math.max(1, Math.min(SCAN_CLEANUP_MAX_DIMENSION_PX, Math.floor(rasterMaxDimensionPx)));
     return serializeNativeScanCleanupOptions({
         ...resolvedOptions,
         maxPixels: clampNativeLimit(resolvedOptions.maxPixels, maxPixels, 'maxPixels'),
-        maxDimensionPx: clampNativeLimit(resolvedOptions.maxDimensionPx, SCAN_CLEANUP_MAX_DIMENSION_PX, 'maxDimensionPx'),
+        maxDimensionPx: clampNativeLimit(resolvedOptions.maxDimensionPx, maxDimensionPx, 'maxDimensionPx'),
     });
 }
 

@@ -24,40 +24,41 @@ vi.mock('@node-runtime/pdfImageCombineHostWasmRunner', async (importOriginal) =>
 });
 import type {IHostResourceProfileSnapshot} from '@contracts/hostResourceProfile';
 import type {IScanCleanupOptions} from '@contracts/scan-cleanup/electronApiScanCleanup';
+import {requirePageNumber} from '@contracts/pageNumbers';
 import {requireRequestId} from '@contracts/shared';
 import {
     JobBroker,
     MAIN_JOB_BROKER_INTERACTIVE_RESERVE,
     MAIN_JOB_BROKER_MAX_INTERACTIVE_JOB_RESOURCES,
+    mainJobBroker,
     resolveMainJobBrokerCapacity,
     type IJobBrokerLease,
     type IJobBrokerRunContext,
 } from '@electron/resources/jobBroker';
+import {createScanCleanupDetectionService} from '@electron/features/scan-cleanup/scanCleanupDetectionDependencies';
 import {resolvePdfImageCombineThreads} from '@electron/native-tools/pdfImageCombineBudget';
 import {
-    createScanCleanupPreviewBrokerRequest,
-    resolveScanCleanupPreviewRasterAdmissionPolicy,
-    resolveScanCleanupPreviewRasterSlotResidentBytes,
-} from '@electron/features/scan-cleanup/scanCleanupPreviewPolicy';
+    resolveScanCleanupRasterAdmissionPolicy,
+    resolveScanCleanupRasterSlotResidentBytes,
+} from '@electron/features/scan-cleanup/scanCleanupRasterAdmission';
+import {RendererHeavyWorkController} from '@electron/resources/rendererHeavyWork';
 import {getUnprovenNativeTerminationDetail, markUnprovenNativeTermination} from '@contracts/nativeErrors';
 import {runBoundedRasterProducerConsumer} from '@evb/scan-cleanup/core/streamingRasterHandoff';
 import {
     runScanCleanupPipeline,
     runWithScanCleanupConversionPhaseBroker,
 } from '@electron/features/scan-cleanup/worker/runScanCleanupPipeline';
-import {scanCleanupPreviewLifecycle} from '@electron/features/scan-cleanup/scanCleanupPreviewLifecycle';
+import {createScanCleanupPageInputsService} from '@electron/features/scan-cleanup/scanCleanupPageInputs';
 import {createArrayBackedPdfPageSizeStore} from '@evb/scan-cleanup/core/pdfPageSizes';
 import {runScanCleanupConversion, type IRunScanCleanupPipelineDependencies} from '@evb/scan-cleanup/core/runScanCleanupConversion';
 import {pageOpsPort, type TPageOpsTestDouble, writingPageOps, writingQpdf} from '@tests/helpers/scanCleanupTestPorts';
 import {
-    createScanCleanupPreviewTestContext,
+    createScanCleanupDetectionTestContext,
+    detectionRequest,
+    lifecycleSender,
     PNG,
     ppmWithDimensions,
-    previewOf,
-    request as previewRequest,
-    sender,
-    SETTLED_SINGLE_LAYOUT_BY_PAGE,
-} from '@tests/unit/electron/scanCleanupPreviewHarness';
+} from '@tests/unit/electron/scanCleanupDetectionTestHarness';
 
 const GIB = 1024 ** 3;
 const MIB = 1024 ** 2;
@@ -577,15 +578,25 @@ describe('O-10: preview PPM retention, sourceDpiCandidate reuse, and no-op qpdf 
                 maxInteractiveJobResources: MAIN_JOB_BROKER_MAX_INTERACTIVE_JOB_RESOURCES,
                 interactiveReserve: MAIN_JOB_BROKER_INTERACTIVE_RESERVE,
             });
-            const policy = resolveScanCleanupPreviewRasterAdmissionPolicy(capacity, baseCleanupOptions, profile.logicalCpus, {
+            const policy = resolveScanCleanupRasterAdmissionPolicy(capacity, baseCleanupOptions, profile.logicalCpus, {
                 overlapSidecarProcess: true,
             });
-            const slotBytes = resolveScanCleanupPreviewRasterSlotResidentBytes(baseCleanupOptions, policy.rasterMaxPixels);
+            const slotBytes = resolveScanCleanupRasterSlotResidentBytes(baseCleanupOptions, policy.rasterMaxPixels);
             // Overlapping conversion leases must explicitly cover producers + sidecar.
             if (!policy.serializeStages) {
                 expect(policy.nativeProcesses).toBe(policy.rasterConcurrency + 1);
             }
-            const assertVisiblePreviewAdmitted = async (phaseLabel: string) => {
+            const heavyWork = new RendererHeavyWorkController({
+                broker,
+                resources: {
+                    cpuTokens: 1,
+                    estimatedResidentBytes: slotBytes,
+                    nativeProcesses: 1,
+                    ioWeight: 1,
+                },
+            });
+            const previewWindow = lifecycleSender(2);
+            const assertVisiblePreviewAdmitted = async (phaseLabel: string, cycleId: string) => {
                 const beforeSnapshot = broker.getSnapshot();
                 // Memory and I/O must fit within bulk capacity on every profile;
                 // hosts with >1 bulk CPU/process slot must also preserve bulk CPU/process headroom.
@@ -595,60 +606,71 @@ describe('O-10: preview PPM retention, sourceDpiCandidate reuse, and no-op qpdf 
                     expect(beforeSnapshot.usedBulk.cpuTokens + 1).toBeLessThanOrEqual(capacity.cpuTokens);
                     expect(beforeSnapshot.usedBulk.nativeProcesses + 1).toBeLessThanOrEqual(capacity.nativeProcesses);
                 }
-                let previewAdmitted = false;
                 const previewAbort = new AbortController();
-                const previewPromise = broker.run(
-                    createScanCleanupPreviewBrokerRequest({
-                        ownerId: 'scan-cleanup:2:preview',
-                        visibility: 'visible',
-                        estimatedResidentBytes: slotBytes,
-                        signal: previewAbort.signal,
-                    }),
-                    async () => {
-                        previewAdmitted = true;
-                        // Heavy visible previews burst CPU/process slots from the
-                        // interactive reserve without overcommitting bulk static memory.
-                        expect(broker.getSnapshot().usedBulk.estimatedResidentBytes).toBeLessThanOrEqual(capacity.estimatedResidentBytes);
+                const acquirePromise = heavyWork.acquire(
+                    previewWindow,
+                    {
+                        workload: 'scan-cleanup-preview',
+                        cycleId,
                     },
+                    {signal: previewAbort.signal},
                 );
                 // If the preview queued behind the phase lease, abort it immediately
                 // so the test reports the failing phase instead of hanging.
                 if (broker.getSnapshot().queued > 0) {
                     previewAbort.abort(new Error(`Visible preview queued during ${phaseLabel}`));
                 }
-                await previewPromise;
-                expect(previewAdmitted).toBe(true);
+                const granted = await acquirePromise;
+                expect(granted.leaseId).toBeTruthy();
+                expect(heavyWork.hasActiveWork('scan-cleanup-preview')).toBe(true);
+                expect(broker.getSnapshot().usedBulk.estimatedResidentBytes).toBeLessThanOrEqual(capacity.estimatedResidentBytes);
+                await heavyWork.release(previewWindow, {
+                    cycleId,
+                    leaseId: granted.leaseId,
+                    retainDjvuDecoder: false,
+                });
+                expect(heavyWork.hasActiveWork('scan-cleanup-preview')).toBe(false);
             };
-            await runWithScanCleanupConversionPhaseBroker(
-                {
-                    broker,
-                    ownerId: 'scan-cleanup:1:conversion',
-                    conversionResources: {
-                        cpuTokens: policy.cpuTokens ?? policy.rasterConcurrency,
-                        estimatedResidentBytes: policy.rasterConcurrency * slotBytes,
-                        nativeProcesses: policy.nativeProcesses ?? policy.rasterConcurrency,
-                        ioWeight: policy.ioWeight ?? 3,
+            try {
+                await runWithScanCleanupConversionPhaseBroker(
+                    {
+                        broker,
+                        ownerId: 'scan-cleanup:1:conversion',
+                        conversionResources: {
+                            cpuTokens: policy.cpuTokens ?? policy.rasterConcurrency,
+                            estimatedResidentBytes: policy.rasterConcurrency * slotBytes,
+                            nativeProcesses: policy.nativeProcesses ?? policy.rasterConcurrency,
+                            ioWeight: policy.ioWeight ?? 3,
+                        },
+                        logicalCpus: profile.logicalCpus,
+                        signal: new AbortController().signal,
                     },
-                    logicalCpus: profile.logicalCpus,
-                    signal: new AbortController().signal,
-                },
-                async (phaseBroker) => {
-                    await assertVisiblePreviewAdmitted(`conversion (${profile.logicalCpus}c/${profile.totalRamBytes / GIB}GiB)`);
-                    await phaseBroker.runWithCombineLease(10, new AbortController().signal, async () => {
-                        await assertVisiblePreviewAdmitted(`combine (${profile.logicalCpus}c/${profile.totalRamBytes / GIB}GiB)`);
-                    });
-                },
-            );
+                    async (phaseBroker) => {
+                        await assertVisiblePreviewAdmitted(
+                            `conversion (${profile.logicalCpus}c/${profile.totalRamBytes / GIB}GiB)`,
+                            'cycle-conversion',
+                        );
+                        await phaseBroker.runWithCombineLease(10, new AbortController().signal, async () => {
+                            await assertVisiblePreviewAdmitted(
+                                `combine (${profile.logicalCpus}c/${profile.totalRamBytes / GIB}GiB)`,
+                                'cycle-combine',
+                            );
+                        });
+                    },
+                );
+            } finally {
+                heavyWork.dispose();
+            }
         }
     });
 
-    it('keeps 2c/4GiB prefetch previews queued and gates visible previews on live OS memory headroom during conversion and combine', async () => {
+    it('gates 2c/4GiB renderer preview heavy-work leases on live OS memory headroom during conversion and combine and flips Detect All yield state', async () => {
         const twoCoreProfile = createHostProfile({logicalCpus: 2, totalRamBytes: 4 * GIB});
         const capacity = resolveMainJobBrokerCapacity(twoCoreProfile);
-        const policy = resolveScanCleanupPreviewRasterAdmissionPolicy(capacity, baseCleanupOptions, twoCoreProfile.logicalCpus, {
+        const policy = resolveScanCleanupRasterAdmissionPolicy(capacity, baseCleanupOptions, twoCoreProfile.logicalCpus, {
             overlapSidecarProcess: true,
         });
-        const slotBytes = resolveScanCleanupPreviewRasterSlotResidentBytes(baseCleanupOptions, policy.rasterMaxPixels);
+        const slotBytes = resolveScanCleanupRasterSlotResidentBytes(baseCleanupOptions, policy.rasterMaxPixels);
 
         let availableBytes = 2 * GIB;
         const broker = new JobBroker(capacity, {
@@ -661,105 +683,102 @@ describe('O-10: preview PPM retention, sourceDpiCandidate reuse, and no-op qpdf 
             }),
             memoryPressurePollIntervalMs: 0,
         });
-
-        await runWithScanCleanupConversionPhaseBroker(
-            {
-                broker,
-                ownerId: 'scan-cleanup:1:conversion',
-                conversionResources: {
-                    cpuTokens: policy.cpuTokens ?? policy.rasterConcurrency,
-                    estimatedResidentBytes: policy.rasterConcurrency * slotBytes,
-                    nativeProcesses: policy.nativeProcesses ?? policy.rasterConcurrency,
-                    ioWeight: policy.ioWeight ?? 3,
-                },
-                logicalCpus: twoCoreProfile.logicalCpus,
-                signal: new AbortController().signal,
+        const heavyWork = new RendererHeavyWorkController({
+            broker,
+            resources: {
+                cpuTokens: 1,
+                estimatedResidentBytes: slotBytes,
+                nativeProcesses: 1,
+                ioWeight: 1,
             },
-            async (phaseBroker) => {
-                // Background prefetch remains bulk and must queue behind 2c/4GiB conversion.
-                const prefetchAbort = new AbortController();
-                const prefetchPromise = broker.run(
-                    createScanCleanupPreviewBrokerRequest({
-                        ownerId: 'scan-cleanup:2:prefetch',
-                        visibility: 'prefetch',
-                        estimatedResidentBytes: slotBytes,
-                        signal: prefetchAbort.signal,
-                    }),
-                    async () => undefined,
-                );
-                expect(broker.getSnapshot().queued).toBe(1);
-                prefetchAbort.abort(new Error('expected prefetch to queue on 2c/4GiB'));
-                await expect(prefetchPromise).rejects.toThrow('expected prefetch to queue on 2c/4GiB');
+        });
+        const previewWindow = lifecycleSender(2);
 
-                // Tight live OS RAM (950 MiB available: fits when idle at 822 MiB headroom,
-                // but blocked under the 512 MiB active bulk live floor -> 438 MiB < 610 MiB)
-                // must gate visible previews during BOTH conversion and combine to prevent OOM.
-                availableBytes = 950 * MIB;
-                const oomConversionAbort = new AbortController();
-                const oomConversionPromise = broker.run(
-                    createScanCleanupPreviewBrokerRequest({
-                        ownerId: 'scan-cleanup:2:preview',
-                        visibility: 'visible',
-                        estimatedResidentBytes: slotBytes,
-                        signal: oomConversionAbort.signal,
-                    }),
-                    async () => undefined,
-                );
-                expect(broker.getSnapshot().queued).toBe(1);
-                oomConversionAbort.abort(new Error('expected visible preview to queue under low live RAM during conversion'));
-                await expect(oomConversionPromise).rejects.toThrow(
-                    'expected visible preview to queue under low live RAM during conversion',
-                );
-
-                // Healthy live RAM admits the visible preview immediately during conversion.
-                availableBytes = 2 * GIB;
-                let conversionPreviewAdmitted = false;
-                await broker.run(
-                    createScanCleanupPreviewBrokerRequest({
-                        ownerId: 'scan-cleanup:2:preview',
-                        visibility: 'visible',
-                        estimatedResidentBytes: slotBytes,
-                        signal: new AbortController().signal,
-                    }),
-                    async () => {
-                        conversionPreviewAdmitted = true;
+        try {
+            await runWithScanCleanupConversionPhaseBroker(
+                {
+                    broker,
+                    ownerId: 'scan-cleanup:1:conversion',
+                    conversionResources: {
+                        cpuTokens: policy.cpuTokens ?? policy.rasterConcurrency,
+                        estimatedResidentBytes: policy.rasterConcurrency * slotBytes,
+                        nativeProcesses: policy.nativeProcesses ?? policy.rasterConcurrency,
+                        ioWeight: policy.ioWeight ?? 3,
                     },
-                );
-                expect(conversionPreviewAdmitted).toBe(true);
-
-                await phaseBroker.runWithCombineLease(10, new AbortController().signal, async () => {
+                    logicalCpus: twoCoreProfile.logicalCpus,
+                    signal: new AbortController().signal,
+                },
+                async (phaseBroker) => {
+                    // Tight live OS RAM (950 MiB available: fits when idle,
+                    // but blocked under the 512 MiB active bulk live floor)
+                    // must gate visible preview leases during BOTH conversion and combine to prevent OOM.
                     availableBytes = 950 * MIB;
-                    const oomCombineAbort = new AbortController();
-                    const oomCombinePromise = broker.run(
-                        createScanCleanupPreviewBrokerRequest({
-                            ownerId: 'scan-cleanup:2:preview',
-                            visibility: 'visible',
-                            estimatedResidentBytes: slotBytes,
-                            signal: oomCombineAbort.signal,
-                        }),
-                        async () => undefined,
+                    const oomConversionAbort = new AbortController();
+                    const oomConversionPromise = heavyWork.acquire(
+                        previewWindow,
+                        {
+                            workload: 'scan-cleanup-preview',
+                            cycleId: 'oom-conversion',
+                        },
+                        {signal: oomConversionAbort.signal},
                     );
                     expect(broker.getSnapshot().queued).toBe(1);
-                    oomCombineAbort.abort(new Error('expected visible preview to queue under low live RAM during combine'));
-                    await expect(oomCombinePromise).rejects.toThrow('expected visible preview to queue under low live RAM during combine');
-
-                    availableBytes = 2 * GIB;
-                    let combinePreviewAdmitted = false;
-                    await broker.run(
-                        createScanCleanupPreviewBrokerRequest({
-                            ownerId: 'scan-cleanup:2:preview',
-                            visibility: 'visible',
-                            estimatedResidentBytes: slotBytes,
-                            signal: new AbortController().signal,
-                        }),
-                        async () => {
-                            combinePreviewAdmitted = true;
-                        },
+                    expect(heavyWork.hasActiveWork('scan-cleanup-preview')).toBe(true);
+                    oomConversionAbort.abort(new Error('expected visible preview to queue under low live RAM during conversion'));
+                    await expect(oomConversionPromise).rejects.toThrow(
+                        'expected visible preview to queue under low live RAM during conversion',
                     );
-                    expect(combinePreviewAdmitted).toBe(true);
-                });
-            },
-        );
+                    expect(heavyWork.hasActiveWork('scan-cleanup-preview')).toBe(false);
+
+                    // Healthy live RAM admits the visible preview immediately during conversion.
+                    availableBytes = 2 * GIB;
+                    const conversionGrant = await heavyWork.acquire(previewWindow, {
+                        workload: 'scan-cleanup-preview',
+                        cycleId: 'healthy-conversion',
+                    });
+                    expect(conversionGrant.leaseId).toBeTruthy();
+                    expect(heavyWork.hasActiveWork('scan-cleanup-preview')).toBe(true);
+                    await heavyWork.release(previewWindow, {
+                        cycleId: 'healthy-conversion',
+                        leaseId: conversionGrant.leaseId,
+                        retainDjvuDecoder: false,
+                    });
+                    expect(heavyWork.hasActiveWork('scan-cleanup-preview')).toBe(false);
+
+                    await phaseBroker.runWithCombineLease(10, new AbortController().signal, async () => {
+                        availableBytes = 950 * MIB;
+                        const oomCombineAbort = new AbortController();
+                        const oomCombinePromise = heavyWork.acquire(
+                            previewWindow,
+                            {
+                                workload: 'scan-cleanup-preview',
+                                cycleId: 'oom-combine',
+                            },
+                            {signal: oomCombineAbort.signal},
+                        );
+                        expect(broker.getSnapshot().queued).toBe(1);
+                        oomCombineAbort.abort(new Error('expected visible preview to queue under low live RAM during combine'));
+                        await expect(oomCombinePromise).rejects.toThrow(
+                            'expected visible preview to queue under low live RAM during combine',
+                        );
+
+                        availableBytes = 2 * GIB;
+                        const combineGrant = await heavyWork.acquire(previewWindow, {
+                            workload: 'scan-cleanup-preview',
+                            cycleId: 'healthy-combine',
+                        });
+                        expect(combineGrant.leaseId).toBeTruthy();
+                        await heavyWork.release(previewWindow, {
+                            cycleId: 'healthy-combine',
+                            leaseId: combineGrant.leaseId,
+                            retainDjvuDecoder: false,
+                        });
+                    });
+                },
+            );
+        } finally {
+            heavyWork.dispose();
+        }
     });
 
     it('serializes producer and sidecar consumer stages when serializeStages is enabled on 1-token leases', async () => {
@@ -930,9 +949,9 @@ describe('O-10: preview PPM retention, sourceDpiCandidate reuse, and no-op qpdf 
         expect(mrcHarness.combineCalls).toHaveLength(0);
     });
 
-    it('preserves the finer dominant bilevel mask DPI during preview without running a duplicate detectSourceDpi probe', async () => {
+    it('preserves the finer dominant bilevel mask DPI in preview page facts without running a duplicate detectSourceDpi probe', async () => {
         const dirs: string[] = [];
-        const {deps} = await createScanCleanupPreviewTestContext(dirs);
+        const {deps} = await createScanCleanupDetectionTestContext(dirs);
         tempDirs.push(...dirs);
         // Geometry reports a 150-DPI full-page background image, while the batched
         // structure probe discovers a 300-DPI dominant 1-bit soft mask.
@@ -966,34 +985,61 @@ describe('O-10: preview PPM retention, sourceDpiCandidate reuse, and no-op qpdf 
                     : undefined,
         }));
         deps.detectSourceDpi = vi.fn(async () => 300);
-        let observedSourceDpi: number | undefined;
-        const originalSidecar = deps.runSidecar;
-        deps.runSidecar = vi.fn(async (binary, manifestPath, signal, log, onProgress) => {
-            const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {
-                pages: Array<{options: {sourceDpi?: number}}>;
-            };
-            observedSourceDpi = manifest.pages[0]?.options.sourceDpi;
-            await originalSidecar(binary, manifestPath, signal, log, onProgress);
-        });
 
-        const service = scanCleanupPreviewLifecycle(deps);
+        const sourcePdfPath = join(dirs[0]!, 'source.pdf');
+        await writeFile(sourcePdfPath, '%PDF-1.7\n');
+        const detectionService = createScanCleanupDetectionService(deps);
+        const activeLease = {
+            cycleId: 'cycle-finer-dpi',
+            leaseId: 'lease-finer-dpi',
+            generation: 1,
+            brokerRun: {
+                onTerminationProof: () => undefined,
+                lease: {} as IJobBrokerLease,
+                broker: mainJobBroker,
+            } satisfies IJobBrokerRunContext,
+            signal: new AbortController().signal,
+            isCurrent: () => true,
+        };
+        const pageInputs = createScanCleanupPageInputsService({
+            detection: detectionService,
+            nativeDependencies: deps,
+            getActiveLease: () => activeLease,
+            assertRevisionCurrent: async () => undefined,
+            runWithReadBacking: async (path, work) => work(path, async () => undefined),
+        });
+        const windowSender = lifecycleSender(1);
         try {
-            await previewOf(service, sender(), {
-                ...previewRequest,
-                requestId: requireRequestId('masked-scan-finer-grid'),
-                options: {
-                    ...previewRequest.options,
-                    outputMode: 'bw',
-                    matchPageSize: false,
+            const facts = await pageInputs.getPreviewPageFacts(
+                {sender: windowSender, senderId: windowSender.id},
+                {
+                    sourcePdfPath,
+                    ownerId: detectionRequest.ownerId,
+                    documentRevision: detectionRequest.documentRevision,
+                    requestId: requireRequestId('masked-scan-finer-grid'),
+                    leaseId: activeLease.leaseId,
+                    leaseGeneration: activeLease.generation,
+                    pageNumber: requirePageNumber(1),
+                    options: {
+                        ...detectionRequest.options,
+                        outputMode: 'bw',
+                        matchPageSize: false,
+                    },
+                    layoutByPage: {'1': 'single-uncut-page'},
+                    layoutDetectionComplete: true,
                 },
-                layoutByPage: SETTLED_SINGLE_LAYOUT_BY_PAGE,
-                layoutDetectionComplete: true,
-            });
+            );
+            expect(facts.status).toBe('ok');
+            if (facts.status === 'ok') {
+                expect(facts.sourceDpiCandidate).toBe(300);
+                expect(facts.dominantRaster?.dpi).toBe(300);
+                expect(facts.dominantRaster?.hasBilevelLayer).toBe(true);
+            }
             expect(deps.detectRasterPages).toHaveBeenCalledOnce();
             expect(deps.detectSourceDpi).not.toHaveBeenCalled();
-            expect(observedSourceDpi).toBe(300);
         } finally {
-            await service.dispose();
+            await pageInputs.dispose();
+            await detectionService.dispose();
         }
     });
 });

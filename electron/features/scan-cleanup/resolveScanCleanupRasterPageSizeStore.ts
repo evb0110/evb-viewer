@@ -1,11 +1,15 @@
-import type {IPdfPageSizeStore} from '@electron/pdf/pdfPageSizes';
-import type {IRetainedDocument, IScanCleanupRasterDependencies} from '@electron/features/scan-cleanup/scanCleanupPreviewShared';
+import type {IPdfPageSizeCallerContext, IPdfPageSizeStore} from '@electron/pdf/pdfPageSizes';
+import type {IRetainedDocument, IScanCleanupRasterDependencies} from '@electron/features/scan-cleanup/scanCleanupRasterRetentionContracts';
 import {logScanCleanupMessage} from '@electron/features/scan-cleanup/scanCleanupRasterRetentionIo';
+import type {IJobBrokerRunContext} from '@electron/resources/jobBroker';
 
 export async function resolveScanCleanupRasterPageSizeStore(input: {
     dependencies: IScanCleanupRasterDependencies;
     document: IRetainedDocument;
     signal: AbortSignal;
+    probeSignal?: AbortSignal;
+    brokerRun?: IJobBrokerRunContext;
+    resolveCallerContext?: () => IPdfPageSizeCallerContext | undefined;
     disposed: () => boolean;
     generation: number;
     currentGeneration: () => number;
@@ -13,6 +17,8 @@ export async function resolveScanCleanupRasterPageSizeStore(input: {
 }): Promise<IPdfPageSizeStore> {
     const {dependencies, document, signal} = input;
     signal.throwIfAborted();
+    const effectiveSignal = input.probeSignal ?? document.lifetime.signal;
+    effectiveSignal.throwIfAborted();
     const isStale = () =>
         document.lifetime.signal.aborted || input.disposed() || input.currentGeneration() !== input.generation || document.removeWhenIdle;
     const pdfPageOpsBinary = dependencies.resolvePageOpsBinary();
@@ -22,7 +28,9 @@ export async function resolveScanCleanupRasterPageSizeStore(input: {
     const store = await dependencies.getPageSizeStore(document.sourcePdfPath, {
         pdfPageOpsBinary,
         tempDir: await document.dir,
-        signal: document.lifetime.signal,
+        signal: effectiveSignal,
+        ...(input.brokerRun === undefined ? {} : {brokerRun: input.brokerRun}),
+        ...(input.resolveCallerContext === undefined ? {} : {resolveCallerContext: input.resolveCallerContext}),
         log: logScanCleanupMessage,
     });
     if (isStale()) {

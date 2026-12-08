@@ -15,9 +15,9 @@ import type {INativeScanCleanupOptionsV3} from '@contracts/scan-cleanup/nativePr
 import {isScanCleanupCompactLayeredRaster, type IDetectedPageRaster} from '@evb/scan-cleanup/core/types';
 import {grantScanCleanupOutputAccess, materializeScanCleanupSourcePath} from '@electron/features/scan-cleanup/createScanCleanupService';
 import {
-    classifyScanCleanupPreviewError as classifyScanCleanupError,
+    classifyScanCleanupNativeError as classifyScanCleanupError,
     scanCleanupScratchShortfall,
-} from '@electron/features/scan-cleanup/scanCleanupPreviewPolicy';
+} from '@electron/features/scan-cleanup/scanCleanupNativeJobPolicy';
 import {commitDocumentMutation, openDocumentFromFile, setDocumentStoreRootForTests} from '@electron/file-access/documentStore';
 import {removeAllowedOpenPath, requireOpenPath} from '@electron/file-access/openPathCapabilities';
 import {

@@ -1,7 +1,7 @@
 import {describe, expect, it, vi} from 'vitest';
 import type {IpcRenderer} from 'electron';
 import {isReactive, reactive} from 'vue';
-import type {IScanCleanupOptions, IScanCleanupPreviewResult} from '@contracts/scan-cleanup/electronApiScanCleanup';
+import type {IScanCleanupOptions} from '@contracts/scan-cleanup/electronApiScanCleanup';
 import {requireDocumentRef} from '@contracts/documentRef';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import {requireJobId, requireRequestId} from '@contracts/shared';
@@ -75,92 +75,39 @@ const documentPrior = {
     agreementStrength: 0.87,
 };
 
-function previewResult(): IScanCleanupPreviewResult {
-    return {
-        pageNumber: requirePageNumber(2),
-        totalPages: 12,
-        rawImageData: new Uint8Array([1]),
-        rawWidthPx: 2400,
-        rawHeightPx: 1700,
-        pageMetadata: {
-            layoutClassification: 'two-page-spread',
-            layoutConfidence: 0.87,
-            cutterXPx: 1224,
-            rotationDegrees: 90,
-            canvasScope: 'document',
-            excluded: false,
-            blankOutputsSkipped: 0,
-            tier1Verdict: 'single-uncut-page',
-            reconciled: true,
-            clusterAgreement: 0.87,
-        },
-        outputs: [
-            {
-                imageData: new Uint8Array([2]),
-                metadata: {
-                    half: 'left',
-                    layoutClassification: 'two-page-spread',
-                    layoutConfidence: 0.87,
-                    sourceRegion: {
-                        xPx: 0,
-                        yPx: 0,
-                        widthPx: 1224,
-                        heightPx: 1700,
-                    },
-                    contentBox: null,
-                    cropRect: {
-                        xPx: 0,
-                        yPx: 0,
-                        widthPx: 1224,
-                        heightPx: 1700,
-                    },
-                    appliedMargins: {
-                        leftPx: 0,
-                        topPx: 0,
-                        rightPx: 0,
-                        bottomPx: 0,
-                    },
-                    outputWidthPx: 1224,
-                    outputHeightPx: 1700,
-                    canvasWidthPx: 1224,
-                    canvasHeightPx: 1700,
-                    canvasPolicy: 'strict-maximum',
-                    canvasOverflow: false,
-                    matchedCanvasTargetWidthPx: 1224,
-                    matchedCanvasTargetHeightPx: 1700,
-                    matchedCanvasTargetWidthPoints: null,
-                    matchedCanvasTargetHeightPoints: null,
-                    matchedCanvasContentWidthPx: null,
-                    matchedCanvasContentHeightPx: null,
-                    matchedCanvasOpticalContentLeftPx: null,
-                    matchedCanvasOpticalContentRightPx: null,
-                    placementOffsetXPx: 0,
-                    placementOffsetYPx: 0,
-                    forwardTransform: {
-                        matrix: [
-                            [1, 0, 0],
-                            [0, 1, 0],
-                            [0, 0, 1],
-                        ],
-                    },
-                    cutterXPx: 1224,
-                    inputWidthPx: 2400,
-                    inputHeightPx: 1700,
-                    rotationDegrees: 90,
-                    canvasScope: 'document',
-                    resamplePasses: 1,
-                    rasterScaleLimited: false,
-                    warnings: [],
-                },
-            },
-        ],
-    };
-}
-
 type TScanCleanupChannel = keyof IScanCleanupInvokeMap;
 
 const responses: {[TChannel in TScanCleanupChannel]: unknown} = {
-    [SCAN_CLEANUP_CHANNELS.preview]: previewResult(),
+    [SCAN_CLEANUP_CHANNELS.getPreviewPageFacts]: {
+        status: 'ok',
+        inputGeneration: 1,
+        totalPages: 2,
+        selectedBox: 'cropbox',
+        pageSize: {
+            pageNumber: 2,
+            xPoints: 0,
+            yPoints: 0,
+            widthPoints: 612,
+            heightPoints: 792,
+            rotation: 0,
+            renderBox: 'cropbox',
+        },
+        previewDpi: 150,
+        pageSourceDpi: 300,
+        facingPair: false,
+        sourceDpiCandidate: 300,
+        sourceRasterDetected: true,
+        rasterizedByMatching: false,
+        warningEvents: [],
+    },
+    [SCAN_CLEANUP_CHANNELS.readPreviewSourcePlane]: {
+        kind: 'exactRaster',
+        status: 'rendered',
+        ppm: new Uint8Array([80, 54, 10, 49, 32, 49, 10, 50, 53, 53, 10, 0, 0, 0]),
+        width: 1,
+        height: 1,
+        dpi: 150,
+    },
     [SCAN_CLEANUP_CHANNELS.resolvePlacementAnchorCalibration]: {
         summary: {
             schemaVersion: 1,
@@ -177,7 +124,6 @@ const responses: {[TChannel in TScanCleanupChannel]: unknown} = {
         },
         placementAnchors: {},
     },
-    [SCAN_CLEANUP_CHANNELS.cancelPreview]: true,
     [SCAN_CLEANUP_CHANNELS.detectAll]: {
         started: true,
         jobId: 'detect-1',
@@ -237,19 +183,26 @@ describe('scan-cleanup IPC structured-clone contract', () => {
         });
 
         const forwardedResponses = await Promise.all([
-            client.preview({
-                ...owner,
+            client.getPreviewPageFacts!({
+                ...reactiveOwner,
                 requestId: requireRequestId('clone-boundary-preview'),
+                leaseId: 'heavy-lease-1',
+                leaseGeneration: 1,
                 sourcePdfPath: '/documents/source.pdf',
                 pageNumber: requirePageNumber(2),
                 options: reactiveOptions,
-                documentPrior: reactiveDocumentPrior,
-                visible: true,
             }),
-            client.cancelPreview({
+            client.readPreviewSourcePlane!({
                 ...reactiveOwner,
+                requestId: requireRequestId('clone-boundary-preview'),
+                leaseId: 'heavy-lease-1',
+                leaseGeneration: 1,
+                inputGeneration: 1,
                 sourcePdfPath: '/documents/source.pdf',
-                invalidateRawCache: false,
+                pageNumber: requirePageNumber(2),
+                kind: 'exactRaster',
+                physicalDpi: 150,
+                renderBox: 'cropbox',
             }),
             client.resolvePlacementAnchorCalibration!({
                 ...reactiveOwner,
@@ -288,15 +241,17 @@ describe('scan-cleanup IPC structured-clone contract', () => {
             expect(() => structuredClone(encoded)).not.toThrow();
             expect(isReactive(encoded)).toBe(false);
         }
-        expect(encodedByChannel.get(SCAN_CLEANUP_CHANNELS.preview)?.[0]).toMatchObject({
-            documentPrior,
+        expect(encodedByChannel.get(SCAN_CLEANUP_CHANNELS.getPreviewPageFacts)?.[0]).toMatchObject({
             options: plainOptions,
-            visible: true,
+            pageNumber: 2,
+            leaseId: 'heavy-lease-1',
+            leaseGeneration: 1,
         });
         for (const response of forwardedResponses) {
             expect(() => structuredClone(response)).not.toThrow();
         }
-        expect(forwardedResponses[0]).toEqual(responses[SCAN_CLEANUP_CHANNELS.preview]);
+        expect(forwardedResponses[0]).toEqual(responses[SCAN_CLEANUP_CHANNELS.getPreviewPageFacts]);
+        expect(forwardedResponses[1]).toEqual(responses[SCAN_CLEANUP_CHANNELS.readPreviewSourcePlane]);
     });
 });
 

@@ -13,7 +13,7 @@ import type {
 } from '@contracts/electronApiDocuments';
 import type {IHostCapability} from '@contracts/hostPlatformFeature';
 import type {IOcrCapability} from '@contracts/ocrPlatformFeature';
-import type {IScanCleanupCapability} from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
+import type {IScanCleanupPlatformCapability} from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
 import type {IImageExportCapability} from '@contracts/imageExportPlatformFeature';
 import type {IPageOpsCapability} from '@contracts/pageOpsPlatformFeature';
 import type {ISearchCapability} from '@contracts/searchPlatformFeature';
@@ -26,7 +26,11 @@ export type {IImageExportCapability} from '@contracts/imageExportPlatformFeature
 export type {IAgentCapability} from '@contracts/agentPlatformFeature';
 export type {IDjvuCapability} from '@contracts/djvuPlatformFeature';
 export type {IOcrCapability} from '@contracts/ocrPlatformFeature';
-export type {IScanCleanupCapability} from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
+export type {
+    IScanCleanupCapability,
+    IScanCleanupPlatformCapability,
+    IScanCleanupPreviewCapability,
+} from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
 export type {IPageOpsCapability} from '@contracts/pageOpsPlatformFeature';
 export type * from '@contracts/platformApiDescriptor';
 export {getPlatformMethodDescriptor, PLATFORM_API_DESCRIPTOR} from '@contracts/platformApiDescriptor';
@@ -43,7 +47,7 @@ export interface IPlatformApi {
     pageOps: IPageOpsCapability;
     imageExport: IImageExportCapability;
     ocr: IOcrCapability;
-    scanCleanup?: IScanCleanupCapability;
+    scanCleanup?: IScanCleanupPlatformCapability;
     search: ISearchCapability;
     djvu: IDjvuCapability;
     settings: ISettingsCapability;

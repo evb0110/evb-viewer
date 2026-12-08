@@ -33,7 +33,7 @@ import {markUnprovenNativeTermination} from '@electron/utils/nativeTerminationPr
 import {runPdfImageCombineHostInWorker} from '@electron/native-tools/pdfImageCombineHostClient';
 import {getPdfImageCombineHostWasmIdentity} from '@node-runtime/pdfImageCombineHostWasmRunner';
 import {sha256ScanCleanupFile} from '@evb/scan-cleanup/core/sha256ScanCleanupFile';
-import {resolveScanCleanupPreviewRasterSlotResidentBytes} from '@electron/features/scan-cleanup/scanCleanupPreviewPolicy';
+import {resolveScanCleanupRasterSlotResidentBytes as resolveScanCleanupPreviewRasterSlotResidentBytes} from '@electron/features/scan-cleanup/scanCleanupRasterAdmission';
 import {
     createScanCleanupHostRenderers,
     resolveScanCleanupHostRasterProducerIdentity,

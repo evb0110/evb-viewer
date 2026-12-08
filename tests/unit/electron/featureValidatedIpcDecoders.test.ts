@@ -1,5 +1,7 @@
-import {describe, it, vi} from 'vitest';
+import {describe, expect, it, vi} from 'vitest';
 import {PLATFORM_FEATURE_REGISTRY} from '@contracts/platformApiDescriptor';
+import {SYSTEM_PLATFORM_FEATURE} from '@contracts/systemPlatformFeature';
+import type {TAnyDefinedPlatformFeature} from '@contracts/platformFeature';
 import {registerPlatformFeatureHandlers} from '@electron/platform-ipc/validatedIpcRegistrar';
 import {
     assertValidatedRegistrarCases,
@@ -34,7 +36,7 @@ function createServiceDouble() {
 describe('feature validated IPC decoders', () => {
     it('exhaustively validates every generated feature registrar tuple', async () => {
         for (const registeredFeature of PLATFORM_FEATURE_REGISTRY) {
-            const feature = registeredFeature;
+            const feature: TAnyDefinedPlatformFeature = registeredFeature;
             const handlers = createValidatedRegistrarHarness({
                 channels: feature.invokeChannels,
                 codecs: feature.ipcCodecs,
@@ -55,5 +57,18 @@ describe('feature validated IPC decoders', () => {
                 setTrusted: (trusted) => mocks.isTrustedIpcInvokeSender.mockReturnValue(trusted),
             });
         }
+    });
+
+    it('accepts optional leaseId on system:rendererHeavyWork:release while rejecting malformed ids', () => {
+        const decodeArgs = SYSTEM_PLATFORM_FEATURE.ipcCodecs['system:rendererHeavyWork:release'].decodeArgs;
+
+        expect(decodeArgs([{cycleId: 'cycle-abort-1', retainDjvuDecoder: false}])).toEqual([
+            {cycleId: 'cycle-abort-1', retainDjvuDecoder: false},
+        ]);
+        expect(decodeArgs([{cycleId: 'cycle-abort-1', leaseId: 'rhw-1-1', retainDjvuDecoder: true}])).toEqual([
+            {cycleId: 'cycle-abort-1', leaseId: 'rhw-1-1', retainDjvuDecoder: true},
+        ]);
+        expect(() => decodeArgs([{cycleId: 'cycle-abort-1', leaseId: '', retainDjvuDecoder: false}])).toThrow();
+        expect(() => decodeArgs([{cycleId: '', retainDjvuDecoder: false}])).toThrow();
     });
 });

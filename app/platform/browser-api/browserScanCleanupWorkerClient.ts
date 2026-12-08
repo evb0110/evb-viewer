@@ -188,6 +188,12 @@ export function resetDrainingBrowserScanCleanupWorkers() {
     owner?.resetDrainingWorkers();
 }
 
+/** Terminates idle and draining engine workers while preserving the compiled module cache. */
+export function retireIdleBrowserScanCleanupWorkers() {
+    owner?.resetDrainingWorkers();
+    owner?.resetIdleWorkers();
+}
+
 /**
  * Starts fetching and compiling `evb-raster-io.wasm` in the background so
  * preview PNG encoding can use it synchronously when ready without delaying
@@ -257,6 +263,11 @@ const ENGINELESS_REQUESTS: ReadonlySet<TBrowserScanCleanupWorkerRequestType> = n
  * that says nothing gets one thread. `onEngineIdentity` names the module that
  * answered and its role, so a caller stamps the engine it actually ran.
  */
+export interface IRunBrowserScanCleanupWorkerRequestOptions {
+    /** Disable warm drain on cancellation (used by desktop preview under its coarse window lease). */
+    keepWarmOnCancel?: boolean | undefined;
+}
+
 export function runBrowserScanCleanupWorkerRequest<K extends TBrowserScanCleanupWorkerRequestType>(
     type: K,
     payload: IBrowserScanCleanupWorkerRequestMap[K],
@@ -264,9 +275,10 @@ export function runBrowserScanCleanupWorkerRequest<K extends TBrowserScanCleanup
     onEngineIdentity?: (sha256: string, role: TBrowserScanCleanupEngineRole) => void,
     concurrency?: number,
     onProgress?: (progress: IScanCleanupWasmSubPageProgress) => void,
+    options?: IRunBrowserScanCleanupWorkerRequestOptions,
 ): Promise<IBrowserScanCleanupWorkerResultMap[K]> {
     return runWithScanCleanupEngineFailover(payload, (attempt) =>
-        runOnWorker(type, attempt, signal, onEngineIdentity, concurrency, onProgress),
+        runOnWorker(type, attempt, signal, onEngineIdentity, concurrency, onProgress, options),
     );
 }
 
@@ -277,6 +289,7 @@ function runOnWorker<K extends TBrowserScanCleanupWorkerRequestType>(
     onEngineIdentity: ((sha256: string, role: TBrowserScanCleanupEngineRole) => void) | undefined,
     concurrency: number | undefined,
     onProgress: ((progress: IScanCleanupWasmSubPageProgress) => void) | undefined,
+    options: IRunBrowserScanCleanupWorkerRequestOptions | undefined,
 ): Promise<IBrowserScanCleanupWorkerResultMap[K]> {
     if (signal.aborted) {
         return Promise.reject(abortError(signal));
@@ -339,7 +352,7 @@ function runOnWorker<K extends TBrowserScanCleanupWorkerRequestType>(
                     // Keep the warm preview/detection worker pool alive across superseding cancels;
                     // only heavy final page renders tear down the worker on cancel and immediately
                     // preempt any retiring preview worker on the same threaded key.
-                    keepWarmOnCancel: type !== 'render-page',
+                    keepWarmOnCancel: options?.keepWarmOnCancel ?? type !== 'render-page',
                     terminateDrainingSameKey: type === 'render-page',
                     terminateDrainingWhenFull: type === 'render-page' || type === 'assemble-raster',
                 },

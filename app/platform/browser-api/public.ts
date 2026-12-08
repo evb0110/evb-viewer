@@ -11,6 +11,13 @@ export {browserHostCapability} from '@app/platform/browser-api/browserHostCapabi
 export {browserOcrCapability} from '@app/platform/browser-api/browserOcrCapability';
 export {canUseBrowserOcr} from '@app/utils/browserOcrSupport';
 export {browserScanCleanupCapability} from '@app/platform/browser-api/browserScanCleanupCapability';
+export {
+    createDesktopScanCleanupRendererPreview,
+    registerDesktopScanCleanupPdfPageBorrow,
+    type IScanCleanupBorrowedPdfPage,
+    type IScanCleanupPdfPageBorrow,
+} from '@app/platform/browser-api/createDesktopScanCleanupPageInput';
+export type {IScanCleanupRendererPreviewOwner} from '@app/platform/browser-api/createScanCleanupRendererPreview';
 export {browserSettingsCapability} from '@app/platform/browser-api/browserSettingsCapability';
 export {createBrowserDocumentsCapability} from '@app/platform/browser-api/createBrowserDocumentsCapability';
 export {isBrowserFilePickerSetupDeniedError} from '@app/utils/browserOpenErrors';

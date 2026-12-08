@@ -42,6 +42,8 @@ export interface IStreamBrowserPdfRasterTilesOptions {
 export interface IBrowserPdfRasterOptions {
     annotationMode: number;
     intent?: 'display' | 'print';
+    /** Optional frozen optional-content configuration passed to every tile render. */
+    optionalContentConfigPromise?: TPdfPageRenderOptions['optionalContentConfigPromise'];
     maxPixels: number;
     maxDimensionPx: number;
     /** The rectangle of the full viewport raster to paint; all of it by default. */
@@ -275,6 +277,9 @@ export async function renderBrowserPdfRaster(
         await streamBrowserPdfRasterTiles(page, viewport, signal, {
             annotationMode: options.annotationMode,
             ...(options.intent === undefined ? {} : {intent: options.intent}),
+            ...(options.optionalContentConfigPromise === undefined
+                ? {}
+                : {optionalContentConfigPromise: options.optionalContentConfigPromise}),
             maxPixels: options.maxPixels,
             maxDimensionPx: options.maxDimensionPx,
             channels,

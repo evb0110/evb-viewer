@@ -4,7 +4,11 @@ import {
     type IBrowserPageOpsWorkerRequestMap,
     type IBrowserPageOpsWorkerResultMap,
 } from '@contracts/browserPageOpsWorker';
-import {SCAN_CLEANUP_MAX_BILEVEL_PIXELS} from '@contracts/scan-cleanup/inputLimits';
+import {
+    SCAN_CLEANUP_PREVIEW_MAX_DIMENSION_PX,
+    SCAN_CLEANUP_PREVIEW_MAX_MRC_MEMORY_BYTES,
+    SCAN_CLEANUP_PREVIEW_MAX_PIXELS,
+} from '@contracts/scan-cleanup/previewPageInput';
 import {
     buildPdfMrcLayerRequests,
     decodeInspectedScanCleanupDocument,
@@ -125,7 +129,8 @@ export async function extractBrowserPreviewMrcLayers(
                         pageNumber: pageSize.pageNumber,
                         layer,
                         backgroundFormat: 'png',
-                        maxPixels: SCAN_CLEANUP_MAX_BILEVEL_PIXELS,
+                        maxPixels: SCAN_CLEANUP_PREVIEW_MAX_PIXELS,
+                        maxMemoryBytes: SCAN_CLEANUP_PREVIEW_MAX_MRC_MEMORY_BYTES,
                     },
                 }),
                 {signal},
@@ -147,6 +152,15 @@ export async function extractBrowserPreviewMrcLayers(
     const background = layers.get('background')!;
     if (mask.report.status !== 'extracted' || foreground.report.status !== 'extracted' || background.report.status !== 'extracted') {
         return null;
+    }
+    for (const report of [mask.report, foreground.report, background.report]) {
+        if (
+            report.widthPx > SCAN_CLEANUP_PREVIEW_MAX_DIMENSION_PX ||
+            report.heightPx > SCAN_CLEANUP_PREVIEW_MAX_DIMENSION_PX ||
+            report.widthPx * report.heightPx > SCAN_CLEANUP_PREVIEW_MAX_PIXELS
+        ) {
+            return null;
+        }
     }
     const extracted: IBrowserSourceMrcLayers = {
         backgroundDpi: background.report.dpi,

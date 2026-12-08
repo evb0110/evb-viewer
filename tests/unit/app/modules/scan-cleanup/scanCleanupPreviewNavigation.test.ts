@@ -517,4 +517,49 @@ describe('scan cleanup preview navigation', () => {
         mounted.unmount();
         capability.value = null;
     });
+
+    it('never prefetches adjacent pages and joins previous cancellation before starting the next page', async () => {
+        const backend = previewBackend();
+        const cancelGate = Promise.withResolvers<boolean>();
+        let holdNextCancel = false;
+        const cancelCalls: IScanCleanupPreviewCancelRequest[] = [];
+        capability.value = {
+            ...backend.capability,
+            cancelPreview: vi.fn((request: IScanCleanupPreviewCancelRequest) => {
+                cancelCalls.push(request);
+                if (holdNextCancel) {
+                    holdNextCancel = false;
+                    return cancelGate.promise;
+                }
+                return backend.capability.cancelPreview(request);
+            }),
+        };
+        const previewPage = ref(100);
+        const mounted = mountPreviewSession(previewPage, reactive(new Map()));
+        await backend.advanceBy(PREVIEW_MS + 100);
+
+        // Only the visible page was requested: no speculative neighbour prefetch.
+        expect(backend.previewCalls.mock.calls.map(([req]) => req.pageNumber)).toEqual([100]);
+
+        // Navigating to page 101 cancels without retainPages and waits for
+        // cancellation retirement before issuing the next page's preview.
+        holdNextCancel = true;
+        previewPage.value = 101;
+        await nextTick();
+        vi.advanceTimersByTime(10);
+        for (let turn = 0; turn < 8; turn += 1) {
+            await Promise.resolve();
+        }
+        expect(cancelCalls.at(-1)?.retainPages).toBeUndefined();
+        expect(backend.previewCalls.mock.calls.map(([req]) => req.pageNumber)).toEqual([100]);
+
+        cancelGate.resolve(true);
+        for (let turn = 0; turn < 8; turn += 1) {
+            await Promise.resolve();
+        }
+        expect(backend.previewCalls.mock.calls.map(([req]) => req.pageNumber)).toEqual([100, 101]);
+
+        mounted.unmount();
+        capability.value = null;
+    });
 });

@@ -116,6 +116,7 @@ const FEATURE_RESULTS: Readonly<Record<string, unknown>> = {
     'settings.getRecoveryNotice': null,
     'settings.save': undefined,
     'shell.openExternal': undefined,
+    'system.releaseRendererHeavyWork': true,
     'djvu.startOpenForViewing': {
         jobId: 'djvu-open-fixture',
         requestId: 'djvu-request-fixture',
@@ -196,6 +197,13 @@ function createAsyncDefault(path: string) {
     }
     if (path.endsWith('.get')) {
         return vi.fn(async () => ({}));
+    }
+    if (path === 'system.acquireRendererHeavyWork') {
+        return vi.fn(async (request?: {cycleId?: string}) => ({
+            cycleId: request?.cycleId ?? 'cycle-fixture',
+            leaseId: 'rhw-fixture-1',
+            generation: 1,
+        }));
     }
     if (path.endsWith('.getMemoryInfo')) {
         return vi.fn(() => null);

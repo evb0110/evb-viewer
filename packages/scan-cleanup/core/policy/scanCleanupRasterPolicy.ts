@@ -13,6 +13,7 @@ import {
     type TScanCleanupQuarterRotation,
     type TScanCleanupRasterGrid,
 } from '@evb/scan-cleanup/core/types';
+import {PDF_RASTER_LIMIT_PRESETS} from '@contracts/pdfRasterJob';
 import {SCAN_CLEANUP_MAX_DIMENSION_PX} from '@contracts/scan-cleanup/inputLimits';
 import type {IScanCleanupAlternateViewInput} from '@evb/scan-cleanup/core/policy/assembleNativeScanCleanupManifest';
 import type {IScanCleanupManifestPageFacts} from '@evb/scan-cleanup/core/policy/scanCleanupManifestPagePolicy';
@@ -146,8 +147,66 @@ export function resolveScanCleanupAnalysisDpi(pageSize: IPdfPageSize | undefined
     }
 }
 // Native mode selection, preview, and final rendering share this canonical
-// analysis grid. The separate working raster remains free to follow source DPI.
-const BASE_PREVIEW_MAX_PIXELS = 4_000_000;
+// analysis grid. Preview bounds every decoded plane to the shared 4 MP preset.
+export const SCAN_CLEANUP_PREVIEW_MAX_PIXELS = PDF_RASTER_LIMIT_PRESETS.scanCleanupBasePreview.maxPixels;
+export const SCAN_CLEANUP_PREVIEW_MAX_DIMENSION_PX = PDF_RASTER_LIMIT_PRESETS.scanCleanupBasePreview.maxDimensionPx;
+
+/**
+ * Walks an integer preview DPI down from the closed-form square-root/edge
+ * bound until the actual rounded host-raster grid fits within `maxPixels` and
+ * `maxDimensionPx`, including rotated or non-unit UserUnit pages.
+ */
+export function clampScanCleanupPreviewDpi(
+    pageSize: IPdfPageSize | undefined,
+    requestedDpi: number,
+    maxPixels: number = SCAN_CLEANUP_PREVIEW_MAX_PIXELS,
+    maxDimensionPx: number = SCAN_CLEANUP_PREVIEW_MAX_DIMENSION_PX,
+) {
+    if (!Number.isFinite(requestedDpi) || requestedDpi <= 0) {
+        return 1;
+    }
+    const clampedMaxPixels = Math.max(1, Math.floor(maxPixels));
+    const clampedMaxDim = Math.max(1, Math.min(Math.floor(maxDimensionPx), SCAN_CLEANUP_MAX_DIMENSION_PX));
+    let dpi = Math.max(1, Math.floor(requestedDpi));
+    if (pageSize === undefined) {
+        return dpi;
+    }
+    const physical = resolveScanCleanupPhysicalPageSize(pageSize);
+    const pageAreaPoints = physical.widthPoints * physical.heightPoints;
+    if (!Number.isFinite(pageAreaPoints) || pageAreaPoints <= 0) {
+        return dpi;
+    }
+    const maxEdgePoints = Math.max(physical.widthPoints, physical.heightPoints);
+    dpi = Math.max(
+        1,
+        Math.min(dpi, Math.floor(72 * Math.sqrt(clampedMaxPixels / pageAreaPoints)), Math.floor((72 * clampedMaxDim) / maxEdgePoints)),
+    );
+    for (;;) {
+        const plan = resolveScanCleanupHostPageGeometry(pageSize, dpi);
+        if (
+            dpi === 1 ||
+            (plan.expectedWidthPx <= clampedMaxDim &&
+                plan.expectedHeightPx <= clampedMaxDim &&
+                plan.expectedWidthPx * plan.expectedHeightPx <= clampedMaxPixels)
+        ) {
+            return dpi;
+        }
+        dpi -= 1;
+    }
+}
+
+/**
+ * Canonical analysis DPI for interactive preview: identical to
+ * `resolveScanCleanupAnalysisDpi` except bounded by the 4 MP preview preset
+ * so preview analysis never allocates beyond the renderer preview budget.
+ */
+export function resolveScanCleanupPreviewAnalysisDpi(
+    pageSize: IPdfPageSize | undefined,
+    maxPixels: number = SCAN_CLEANUP_PREVIEW_MAX_PIXELS,
+) {
+    const analysisDpi = resolveScanCleanupAnalysisDpi(pageSize);
+    return clampScanCleanupPreviewDpi(pageSize, analysisDpi, maxPixels);
+}
 
 /**
  * Binary cleanup needs the source's stroke samples even though the UI presents
@@ -163,26 +222,30 @@ export function resolvePreviewProcessingDpi({
     displayDpi,
     outputMode,
     sourceDpi,
+    pageSize,
+    maxPixels = SCAN_CLEANUP_PREVIEW_MAX_PIXELS,
 }: {
     displayDpi: number;
     outputMode: 'bw' | 'color' | 'grayscale' | 'mixed' | undefined;
     sourceDpi: number;
+    pageSize?: IPdfPageSize | undefined;
+    maxPixels?: number | undefined;
 }) {
     const binaryCapable = outputMode === undefined || outputMode === 'bw' || outputMode === 'mixed';
     if (!binaryCapable) {
-        return displayDpi;
+        return pageSize === undefined ? displayDpi : clampScanCleanupPreviewDpi(pageSize, displayDpi, maxPixels);
     }
-    return Math.max(displayDpi, Math.floor(Math.min(sourceDpi, displayDpi * 2)));
+    const desiredDpi = Math.max(displayDpi, Math.floor(Math.min(sourceDpi, displayDpi * 2)));
+    return pageSize === undefined ? desiredDpi : clampScanCleanupPreviewDpi(pageSize, desiredDpi, maxPixels);
 }
 
-export function resolvePagePreviewDpi(pageSize: IPdfPageSize, requestedDpi: number) {
+export function resolvePagePreviewDpi(pageSize: IPdfPageSize, requestedDpi: number, maxPixels: number = SCAN_CLEANUP_PREVIEW_MAX_PIXELS) {
     const physical = resolveScanCleanupPhysicalPageSize(pageSize);
     const pageAreaPoints = physical.widthPoints * physical.heightPoints;
     if (!Number.isFinite(pageAreaPoints) || pageAreaPoints <= 0) {
         return requestedDpi;
     }
-    const pixelBoundDpi = 72 * Math.sqrt(BASE_PREVIEW_MAX_PIXELS / pageAreaPoints);
-    return Math.max(1, Math.floor(Math.min(requestedDpi, pixelBoundDpi)));
+    return clampScanCleanupPreviewDpi(pageSize, requestedDpi, maxPixels);
 }
 
 /** Resolve one page's bounded preview raster DPI without a page-sized plan. */

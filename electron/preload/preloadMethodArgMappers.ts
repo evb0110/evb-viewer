@@ -172,10 +172,17 @@ export const PRELOAD_METHOD_ARG_MAPPERS: Readonly<Record<string, TPreloadArgMapp
     'page-ops:get-page-geometry': fixedArityMapper(2),
     'page-ops:read-outline': fixedArityMapper(1),
 
+    // scanCleanup
+    'scan-cleanup:preview:page-facts': (request) => [request],
+    'scan-cleanup:preview:source-plane': (request) => [request],
+
     // search
     'pdf:search': (pdfPath, query, options) => [mapPdfSearchRequest(pdfPath, query, options)],
     'pdf:search:warmIndex': (pdfPath, options) => [mapWarmIndexSearchRequest(pdfPath, options)],
     'pdf:search:cancel': (requestId) => [normalizeOptionalSearchRequestId(requestId)],
+
+    // system
+    'system:rendererHeavyWork:acquire': (request) => [request],
 };
 
 /**

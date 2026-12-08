@@ -70,7 +70,7 @@ const sourcePageNumberSchema = v.pipe(v.number(), v.safeInteger(), v.minValue(1)
 const rotationSchema = v.picklist(SCAN_CLEANUP_PAGE_ROTATIONS);
 const outputModeSchema = v.picklist(SCAN_CLEANUP_OUTPUT_MODES);
 const layoutClassificationSchema = v.picklist(SCAN_CLEANUP_LAYOUT_CLASSIFICATIONS);
-const ownerTextSchema = (maxBytes: number, label: string) =>
+export const SCAN_CLEANUP_OWNER_TEXT_SCHEMA = (maxBytes: number, label: string) =>
     v.message(
         v.pipe(
             v.string(),
@@ -80,6 +80,7 @@ const ownerTextSchema = (maxBytes: number, label: string) =>
         ),
         `invalid scan-cleanup ${label}`,
     );
+const ownerTextSchema = SCAN_CLEANUP_OWNER_TEXT_SCHEMA;
 const normalizedNumberSchema = v.pipe(
     finite,
     v.check((value) => value >= -SCAN_CLEANUP_NORMALIZED_BOUNDS_EPSILON && value <= 1 + SCAN_CLEANUP_NORMALIZED_BOUNDS_EPSILON),
@@ -623,16 +624,20 @@ const startRequestShapeSchema = v.pipe(
 );
 export const SCAN_CLEANUP_START_REQUEST_SCHEMA = startRequestShapeSchema;
 
+export const SCAN_CLEANUP_PAGE_NUMBER_SCHEMA = pageNumberSchema;
+export const SCAN_CLEANUP_PAGE_PLAN_MAP_SCHEMA = pagePlanMapSchema;
+export const SCAN_CLEANUP_REQUEST_ID_SCHEMA = v.message(
+    v.pipe(
+        ownerTextSchema(SCAN_CLEANUP_INPUT_MAX_ID_BYTES, 'request id'),
+        v.check((value) => parseRequestId(value) !== null),
+        v.transform((value) => parseRequestId(value)!),
+    ),
+    'invalid scan-cleanup preview request id',
+);
+
 const previewRequestSchema = v.pipe(
     v.object({
-        requestId: v.message(
-            v.pipe(
-                ownerTextSchema(SCAN_CLEANUP_INPUT_MAX_ID_BYTES, 'request id'),
-                v.check((value) => parseRequestId(value) !== null),
-                v.transform((value) => parseRequestId(value)!),
-            ),
-            'invalid scan-cleanup preview request id',
-        ),
+        requestId: SCAN_CLEANUP_REQUEST_ID_SCHEMA,
         sourcePdfPath: ownerTextSchema(SCAN_CLEANUP_INPUT_MAX_PATH_BYTES, 'source PDF path'),
         ownerId: ownerTextSchema(SCAN_CLEANUP_INPUT_MAX_ID_BYTES, 'owner id'),
         documentRevision: ownerTextSchema(SCAN_CLEANUP_INPUT_MAX_ID_BYTES, 'document revision'),
@@ -720,10 +725,8 @@ const boundedJobIdSchema = v.message(
 const ownedJobArgsSchema = v.strictTuple([boundedJobIdSchema, ownerContextSchema]);
 export const SCAN_CLEANUP_OWNED_JOB_ARGS_SCHEMA = ownedJobArgsSchema;
 export const SCAN_CLEANUP_START_ARGS_SCHEMA = v.strictTuple([startRequestShapeSchema]);
-export const SCAN_CLEANUP_PREVIEW_ARGS_SCHEMA = v.strictTuple([previewRequestSchema]);
 export const SCAN_CLEANUP_DETECTION_ARGS_SCHEMA = v.strictTuple([detectionRequestSchema]);
 export const SCAN_CLEANUP_PLACEMENT_ANCHOR_CALIBRATION_ARGS_SCHEMA = v.strictTuple([placementAnchorCalibrationRequestSchema]);
-export const SCAN_CLEANUP_PREVIEW_CANCEL_ARGS_SCHEMA = v.strictTuple([previewCancelRequestSchema]);
 
 // Accumulate page, zone, and vertex budgets across the nested preference payload.
 export function decodeScanCleanupPageOverride(value: unknown, budget = createScanCleanupInputBudget()) {

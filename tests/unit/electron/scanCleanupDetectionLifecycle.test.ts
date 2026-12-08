@@ -1,16 +1,20 @@
 import {describe, it, expect, vi, afterEach} from 'vitest';
+import * as v from 'valibot';
 import type * as TInputLimits from '@contracts/scan-cleanup/inputLimits';
 import type {
     IScanCleanupDetectionResult,
     IScanCleanupDetectionRequest,
+    IScanCleanupPreviewRequest,
     TScanCleanupDetectionJobState,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
+import {SCAN_CLEANUP_PREVIEW_REQUEST_SCHEMA} from '@contracts/scan-cleanup/ipcRequestCodecs';
 import type {IScanCleanupDetectionResultStore} from '@evb/scan-cleanup/core/types';
 import {requirePageNumber} from '@contracts/pageNumbers';
+import {requireRequestId} from '@contracts/shared';
 import {createScanCleanupDetectionSignature} from '@contracts/scan-cleanup/createScanCleanupDetectionSignature';
-import {scanCleanupPreviewLifecycle} from '@electron/features/scan-cleanup/scanCleanupPreviewLifecycle';
+import {createScanCleanupDetectionService} from '@electron/features/scan-cleanup/scanCleanupDetectionDependencies';
 import {scanCleanupRasterRetention} from '@electron/features/scan-cleanup/scanCleanupRasterRetention';
-import type {IScanCleanupPreviewDependencies} from '@electron/features/scan-cleanup/scanCleanupPreviewShared';
+import type {IScanCleanupNativeDependencies} from '@electron/features/scan-cleanup/scanCleanupRasterRetentionContracts';
 import {scanCleanupDetectionOwner, type IScanCleanupDetectionOwner} from '@electron/features/scan-cleanup/scanCleanupDetectionLifecycle';
 import {
     registerScanCleanupDetectionResultStore,
@@ -21,23 +25,27 @@ import {link, readdir, readFile, rm, stat, truncate, writeFile} from 'fs/promise
 import {join, normalize, sep} from 'path';
 import {writeScanCleanupDetectionMetadata as writeDetectionMetadata} from '@tests/unit/electron/writeScanCleanupDetectionMetadata';
 import type {IPdfPageSizeStore} from '@electron/pdf/pdfPageSizes';
-import {resolveScanCleanupPreviewRasterAdmissionPolicy as resolveScanCleanupRasterAdmissionPolicy} from '@electron/features/scan-cleanup/scanCleanupPreviewPolicy';
+import {resolveScanCleanupRasterAdmissionPolicy} from '@electron/features/scan-cleanup/scanCleanupRasterAdmission';
 import {SCAN_CLEANUP_PLATFORM_FEATURE} from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
 import {
-    createScanCleanupPreviewTestContext,
+    createScanCleanupDetectionTestContext,
     DOCUMENT_PAGE_SIZES,
     lifecycleSender,
     PNG,
     pngWithDimensions,
-    previewOf,
-    request,
     detectionRequest,
     documentPrior,
     sender,
-} from '@tests/unit/electron/scanCleanupPreviewHarness';
+} from '@tests/unit/electron/scanCleanupDetectionTestHarness';
 import {createStableJobBrokerOwnerId, mainJobBroker} from '@electron/resources/jobBroker';
 import {atomicReplace} from '@electron/utils/atomicReplace';
 import {SCAN_CLEANUP_STREAMING_BATCH_PAGES} from '@contracts/scan-cleanup/inputLimits';
+
+const request: IScanCleanupPreviewRequest = {
+    ...detectionRequest,
+    requestId: requireRequestId('preview-request-1'),
+    pageNumber: requirePageNumber(1),
+};
 
 // Streaming starts above one batch, so the xlarge case needs batch + 1 pages.
 // The product batch is 1,024 pages, which made that case about 5,000 small
@@ -48,7 +56,7 @@ vi.mock('@contracts/scan-cleanup/inputLimits', async (importOriginal) => ({
     SCAN_CLEANUP_STREAMING_BATCH_PAGES: 320,
 }));
 
-function createDetectionScenarioOwner(deps: IScanCleanupPreviewDependencies): IScanCleanupDetectionOwner {
+function createDetectionScenarioOwner(deps: IScanCleanupNativeDependencies): IScanCleanupDetectionOwner {
     const retention = scanCleanupRasterRetention(deps);
     const owner = scanCleanupDetectionOwner(deps, retention);
     return {
@@ -68,7 +76,7 @@ async function retainedRasterCount(dir: string) {
 const dirs: string[] = [];
 
 async function previewDependencies() {
-    return createScanCleanupPreviewTestContext(dirs);
+    return createScanCleanupDetectionTestContext(dirs);
 }
 
 afterEach(async () => {
@@ -420,7 +428,7 @@ export async function scenarioReconcilesEveryDetectionClassificationAgainstTheWh
             });
         }
     });
-    const service = scanCleanupPreviewLifecycle(deps);
+    const service = createScanCleanupDetectionService(deps);
     const owner = sender();
     const started = await service.detectAll(owner, detectionRequest);
     await vi.waitFor(() => expect(service.getDetectionJobState(owner, started.jobId, detectionRequest)?.status).toBe('completed'));
@@ -454,7 +462,7 @@ export async function scenarioRasterizesDetectionPagesStraightToDiskInsteadOfBuf
             });
         }
     });
-    const service = scanCleanupPreviewLifecycle(deps);
+    const service = createScanCleanupDetectionService(deps);
     const owner = sender();
     const started = await service.detectAll(owner, detectionRequest);
 
@@ -529,7 +537,7 @@ export async function scenarioAnalyzesEveryPageOnTheCanonicalGridFinalRenderingU
         }
     });
 
-    const service = scanCleanupPreviewLifecycle(deps);
+    const service = createScanCleanupDetectionService(deps);
     const owner = sender();
     const started = await service.detectAll(owner, detectionRequest);
     await vi.waitFor(() => expect(service.getDetectionJobState(owner, started.jobId, detectionRequest)?.status).toBe('completed'));
@@ -576,39 +584,45 @@ export async function scenarioPreviewsAPageDetectionRasterizedWithoutARendererAn
             });
         }
     });
-    const service = scanCleanupPreviewLifecycle(deps);
+    const service = createScanCleanupDetectionService(deps);
     const owner = sender();
     const started = await service.detectAll(owner, detectionRequest);
     await vi.waitFor(() => expect(service.getDetectionJobState(owner, started.jobId, detectionRequest)?.status).toBe('completed'));
     expect(deps.renderPage).toHaveBeenCalledTimes(3);
     expect(deps.getPageCount).toHaveBeenCalledOnce();
+    expect(await retainedRasterCount(dir)).toBe(3);
 
-    const pageRequest = (pageNumber: number, documentRevision = request.documentRevision) => ({
-        ...request,
-        documentRevision,
-        pageNumber: requirePageNumber(pageNumber),
+    // A second detection on the same revision reuses retained rasters without
+    // re-rendering pages or recounting pages.
+    const repeat = await service.detectAll(owner, {
+        ...detectionRequest,
+        options: {
+            ...detectionRequest.options,
+            pageOverrides: {
+                '2': {
+                    rotationDegrees: 90,
+                    layoutOverride: 'auto',
+                    excluded: false,
+                    manualSplit: null,
+                },
+            },
+        },
     });
-    for (const pageNumber of [1, 2, 3]) {
-        await expect(previewOf(service, sender(), pageRequest(pageNumber))).resolves.toMatchObject({
-            pageNumber,
-            totalPages: 3,
-            rawWidthPx: 1,
-            rawHeightPx: 1,
-        });
-    }
-    // Detection and final Auto analysis share the 150-DPI evidence scale,
-    // so the retained detection rasters are also the visible previews.
+    await vi.waitFor(() => expect(service.getDetectionJobState(owner, repeat.jobId, detectionRequest)?.status).toBe('completed'));
     expect(deps.renderPage).toHaveBeenCalledTimes(3);
     expect(deps.getPageCount).toHaveBeenCalledOnce();
 
-    await previewOf(service, sender(), pageRequest(1, 'revision-2'));
-    expect(deps.renderPage).toHaveBeenCalledTimes(4);
+    // A new revision invalidates the previous retained rasters and recounts pages.
+    const nextRevisionRequest = {
+        ...detectionRequest,
+        documentRevision: 'revision-2',
+    };
+    const nextStarted = await service.detectAll(owner, nextRevisionRequest);
+    await vi.waitFor(() => expect(service.getDetectionJobState(owner, nextStarted.jobId, nextRevisionRequest)?.status).toBe('completed'));
+    expect(deps.renderPage).toHaveBeenCalledTimes(6);
     expect(deps.getPageCount).toHaveBeenCalledTimes(2);
 
-    service.cancel(sender(), {
-        ...request,
-        documentRevision: 'revision-2',
-    });
+    await service.dispose();
     await vi.waitFor(async () => expect(await retainedRasterCount(dir)).toBe(0));
 }
 
@@ -624,13 +638,11 @@ export async function scenarioStreamsABrokeredDetectAllLifecycleAndHandsItsRaste
         activeRasters += 1;
         peakRasters = Math.max(peakRasters, activeRasters);
         try {
-            if (args[2] > 1) {
-                detectionRastersEntered += 1;
-                if (detectionRastersEntered === 2) {
-                    rasterGate.resolve(undefined);
-                }
-                await rasterGate.promise;
+            detectionRastersEntered += 1;
+            if (detectionRastersEntered === 3) {
+                rasterGate.resolve(undefined);
             }
+            await rasterGate.promise;
             await originalRenderPage(...args);
         } finally {
             activeRasters -= 1;
@@ -696,8 +708,7 @@ export async function scenarioStreamsABrokeredDetectAllLifecycleAndHandsItsRaste
             await onProgress(nativeProgress);
         }
     });
-    const service = scanCleanupPreviewLifecycle(deps);
-    await previewOf(service, sender(), request);
+    const service = createScanCleanupDetectionService(deps);
     const started = await service.detectAll(sender(), {
         ...detectionRequest,
         options: {
@@ -774,23 +785,14 @@ export async function scenarioStreamsABrokeredDetectAllLifecycleAndHandsItsRaste
         expect.objectContaining({outputMode: 'bw'}),
         expect.any(Function),
     );
-    // The visible page-1 raster is reused by 150-DPI detection; only pages
-    // 2 and 3 need additional renders.
     expect(deps.renderPage).toHaveBeenCalledTimes(3);
-    expect(peakRasters).toBe(2);
-
-    await previewOf(service, sender(), {
-        ...request,
-        pageNumber: requirePageNumber(2),
-    });
-    await previewOf(service, sender(), request);
-    expect(deps.renderPage).toHaveBeenCalledTimes(3);
+    expect(peakRasters).toBe(3);
 }
 
 export async function scenarioRasterizesDetectionPagesAsWideAsThe11CoreHostAllowsAndLeasesThatWidth(): Promise<void> {
     const {deps} = await previewDependencies();
     const acquire = vi.fn((_ownerId, _signal, _policy, _options, work: () => Promise<unknown>) => work());
-    deps.runWithDetectionLease = acquire as NonNullable<IScanCleanupPreviewDependencies['runWithDetectionLease']>;
+    deps.runWithDetectionLease = acquire as NonNullable<IScanCleanupNativeDependencies['runWithDetectionLease']>;
     deps.getPageCount = vi.fn(async () => 8);
     const originalRenderPage = deps.renderPage;
     const rasterBatchReady = Promise.withResolvers<undefined>();
@@ -834,7 +836,7 @@ export async function scenarioRasterizesDetectionPagesAsWideAsThe11CoreHostAllow
 export async function scenarioIncludesTheClassifierSidecarInStreamingDetectionAdmission(): Promise<void> {
     const {deps} = await previewDependencies();
     const acquire = vi.fn((_ownerId, _signal, _policy, _options, work: () => Promise<unknown>) => work());
-    deps.runWithDetectionLease = acquire as NonNullable<IScanCleanupPreviewDependencies['runWithDetectionLease']>;
+    deps.runWithDetectionLease = acquire as NonNullable<IScanCleanupNativeDependencies['runWithDetectionLease']>;
     deps.runSidecar = vi.fn(async () => {
         throw new Error('stop after non-streaming admission');
     });
@@ -1593,9 +1595,7 @@ describe('scanCleanupDetectionLifecycleTest', () => {
             // A normalized split measured on a wider source view must never be
             // replayed against the original portrait CropBox raster.
             expect(resolved.pagePlanEvidence).toEqual(pagePlanEvidence);
-            const decoded = SCAN_CLEANUP_PLATFORM_FEATURE.ipcCodecs[SCAN_CLEANUP_PLATFORM_FEATURE.invokeChannels.preview].decodeArgs([
-                resolved,
-            ])[0];
+            const decoded = v.parse(SCAN_CLEANUP_PREVIEW_REQUEST_SCHEMA, resolved, {abortEarly: true});
             expect(decoded).toMatchObject({sourcePageMetadata});
         } finally {
             await releaseScanCleanupDetectionResultStoreOwner(request.ownerId);

@@ -19,6 +19,9 @@ import type {
     IScanCleanupDocumentCanvasPlan,
     IScanCleanupOptions,
     IScanCleanupPagePlanEvidence,
+    IScanCleanupSerializedCanvasAccumulator,
+    IScanCleanupSerializedCanvasSummaryBucket,
+    IScanCleanupSerializedPaperCohortTally,
     TScanCleanupLayoutByPage,
     TScanCleanupLayoutClassification,
     TScanCleanupWarningEvent,
@@ -33,7 +36,7 @@ import {requirePageNumber, type TPageNumber} from '@contracts/pageNumbers';
 import {detectPageRasterFromPageSize, type IScanCleanupPageRasterSource, type IPdfPageSize} from '@evb/scan-cleanup/core/types';
 import type {IPdfPageSizeStore} from '@evb/scan-cleanup/core/pdfPageSizes';
 import {resolveScanCleanupMatchedCanvasMaxPixels, SCAN_CLEANUP_MAX_DIMENSION_PX} from '@evb/scan-cleanup/core/policy/effectiveOptions';
-import {resolveScanCleanupPhysicalPageSize} from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
+import {resolveScanCleanupPhysicalPageSize, SCAN_CLEANUP_PREVIEW_MAX_PIXELS} from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
 import {scanCleanupDetectionReportsContentBoxes} from '@evb/scan-cleanup/core/policy/scanCleanupDetectionResultPolicy';
 
 /**
@@ -602,6 +605,118 @@ export function createScanCleanupDocumentCanvasAccumulator(): IScanCleanupDocume
     };
 }
 
+function serializePaperCohortTally(tally: IScanCleanupPaperCohortTally): IScanCleanupSerializedPaperCohortTally {
+    return {
+        total: tally.total,
+        tallestHeightPoints: tally.tallestHeightPoints,
+        cohorts: [...tally.cohorts.entries()].map(([key, cohort]) => [
+            key,
+            {
+                count: cohort.count,
+                rect: {
+                    widthPoints: cohort.rect.widthPoints,
+                    heightPoints: cohort.rect.heightPoints,
+                },
+            },
+        ]),
+    };
+}
+
+function deserializePaperCohortTally(serialized: IScanCleanupSerializedPaperCohortTally): IScanCleanupPaperCohortTally {
+    return {
+        total: serialized.total,
+        tallestHeightPoints: serialized.tallestHeightPoints,
+        cohorts: new Map(
+            serialized.cohorts.map(([key, cohort]) => [
+                key,
+                {
+                    count: cohort.count,
+                    rect: {
+                        widthPoints: cohort.rect.widthPoints,
+                        heightPoints: cohort.rect.heightPoints,
+                    },
+                },
+            ]),
+        ),
+    };
+}
+
+function serializeCanvasSummaryBucket(bucket: IScanCleanupCanvasSummaryBucket): IScanCleanupSerializedCanvasSummaryBucket {
+    return {
+        count: bucket.count,
+        hasContinuousTone: bucket.hasContinuousTone,
+        largestOutputRect: bucket.largestOutputRect === null ? null : {...bucket.largestOutputRect},
+        paperCohorts: serializePaperCohortTally(bucket.paperCohorts),
+        croppedPaperCohorts: serializePaperCohortTally(bucket.croppedPaperCohorts),
+        croppedCohorts: [...bucket.croppedCohorts.entries()].map(([key, cohort]) => [
+            key,
+            {
+                count: cohort.count,
+                widthPoints: cohort.widthPoints,
+                heightPoints: cohort.heightPoints,
+                widths: [...cohort.widths.entries()].map(([cell, bin]) => [cell, {count: bin.count, max: bin.max}]),
+                heights: [...cohort.heights.entries()].map(([cell, bin]) => [cell, {count: bin.count, max: bin.max}]),
+                widest: cohort.widest.map((output) => ({...output})),
+                tallest: cohort.tallest.map((output) => ({...output})),
+            },
+        ]),
+    };
+}
+
+function deserializeCanvasSummaryBucket(serialized: IScanCleanupSerializedCanvasSummaryBucket): IScanCleanupCanvasSummaryBucket {
+    return {
+        count: serialized.count,
+        hasContinuousTone: serialized.hasContinuousTone,
+        largestOutputRect: serialized.largestOutputRect === null ? null : {...serialized.largestOutputRect},
+        paperCohorts: deserializePaperCohortTally(serialized.paperCohorts),
+        croppedPaperCohorts: deserializePaperCohortTally(serialized.croppedPaperCohorts),
+        croppedCohorts: new Map(
+            serialized.croppedCohorts.map(([key, cohort]) => [
+                key,
+                {
+                    count: cohort.count,
+                    widthPoints: cohort.widthPoints,
+                    heightPoints: cohort.heightPoints,
+                    widths: new Map(cohort.widths.map(([cell, bin]) => [cell, {count: bin.count, max: bin.max}])),
+                    heights: new Map(cohort.heights.map(([cell, bin]) => [cell, {count: bin.count, max: bin.max}])),
+                    widest: cohort.widest.map((output) => ({...output})),
+                    tallest: cohort.tallest.map((output) => ({...output})),
+                },
+            ]),
+        ),
+    };
+}
+
+/** Converts a bounded canvas accumulator into plain structured-cloneable data for IPC. */
+export function serializeScanCleanupDocumentCanvasAccumulator(
+    accumulator: IScanCleanupDocumentCanvasAccumulator,
+): IScanCleanupSerializedCanvasAccumulator {
+    return {
+        producedPageCount: accumulator.producedPageCount,
+        unclassifiedAutomaticPageCount: accumulator.unclassifiedAutomaticPageCount,
+        forced: serializeCanvasSummaryBucket(accumulator.forced),
+        automaticSingle: serializeCanvasSummaryBucket(accumulator.automaticSingle),
+        automaticSpread: serializeCanvasSummaryBucket(accumulator.automaticSpread),
+        automaticUnclassified: serializeCanvasSummaryBucket(accumulator.automaticUnclassified),
+        firstObservedAutomaticShare: accumulator.firstObservedAutomaticShare,
+    };
+}
+
+/** Rehydrates a plain structured-cloneable canvas accumulator returned over IPC. */
+export function deserializeScanCleanupDocumentCanvasAccumulator(
+    serialized: IScanCleanupSerializedCanvasAccumulator,
+): IScanCleanupDocumentCanvasAccumulator {
+    return {
+        producedPageCount: serialized.producedPageCount,
+        unclassifiedAutomaticPageCount: serialized.unclassifiedAutomaticPageCount,
+        forced: deserializeCanvasSummaryBucket(serialized.forced),
+        automaticSingle: deserializeCanvasSummaryBucket(serialized.automaticSingle),
+        automaticSpread: deserializeCanvasSummaryBucket(serialized.automaticSpread),
+        automaticUnclassified: deserializeCanvasSummaryBucket(serialized.automaticUnclassified),
+        firstObservedAutomaticShare: serialized.firstObservedAutomaticShare,
+    };
+}
+
 function addScanCleanupCanvasSummaryPage(
     bucket: IScanCleanupCanvasSummaryBucket,
     pageSize: IPdfPageSize,
@@ -872,7 +987,11 @@ export function resolveScanCleanupPreviewCanvasPlan(input: {
     /** A detail tile replays the canvas its base was rendered on. */
     frozenCanvas?: IScanCleanupDocumentCanvasPlan | null | undefined;
 }): IScanCleanupPreviewCanvasPlan {
-    const {accumulator, options, layoutEvidenceComplete, rasterMaxPixels} = input;
+    const {accumulator, options, layoutEvidenceComplete} = input;
+    const rasterMaxPixels =
+        input.rasterMaxPixels === undefined
+            ? SCAN_CLEANUP_PREVIEW_MAX_PIXELS
+            : Math.max(1, Math.min(Math.floor(input.rasterMaxPixels), SCAN_CLEANUP_PREVIEW_MAX_PIXELS));
     const provisionalAt = (dpi: number) =>
         accumulator === null
             ? null
