@@ -4,6 +4,7 @@ import AutoImport from 'unplugin-auto-import/vite';
 import Vue from '@vitejs/plugin-vue';
 import {vitestResolveAlias} from './scripts/vitestResolveAlias.ts';
 import {listNightlyElectronE2ELanes, listRequiredElectronE2ELanes} from './scripts/electron-e2e-lanes.mjs';
+import {selectUnitAppShardFiles, UNIT_APP_TEST_PATTERN} from './scripts/lib/unit-app-shards.mjs';
 
 // The supervised browser CLI adds this reporter to verbose results for piped CI logs.
 export default class BrowserIntegrationProgressReporter implements Reporter {
@@ -46,6 +47,8 @@ const vitestProjectNames = {
 const electronBundleStaticIntegrityTestFiles = ['tests/unit/electron/bundleIntegrity.test.ts'];
 const browserIntegrationTestFiles = ['tests/integration/browser/**/*.test.ts'];
 const unitPolicyTestFiles = ['tests/unit/scripts/*Policy.test.ts'];
+const unitAppTestFiles =
+    process.env.EVB_UNIT_APP_SHARD !== undefined ? selectUnitAppShardFiles(process.env.EVB_UNIT_APP_SHARD) : [UNIT_APP_TEST_PATTERN];
 
 function createUnitAutoImportPlugin() {
     return AutoImport({
@@ -204,7 +207,7 @@ export const vitestProjects = [
         // Nuxt builds the app served to browsers. Vitest only loads the Node-side specs.
         setupFiles: unitTestSetupFiles,
     }),
-    createUnitTestProject(vitestProjectNames.unitApp, ['tests/unit/app/**/*.test.ts'], {
+    createUnitTestProject(vitestProjectNames.unitApp, unitAppTestFiles, {
         autoImport: true,
         vueComponents: true,
         setupFiles: appUnitTestSetupFiles,

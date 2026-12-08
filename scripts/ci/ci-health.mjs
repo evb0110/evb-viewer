@@ -1007,6 +1007,8 @@ const DRAFT_JOBS = new Set([
     'Lint',
     'Typecheck',
     'Unit App & Core',
+    'Unit App & Core (1/2)',
+    'Unit App & Core (2/2)',
     'Unit Electron & Scripts',
     'Unit Tests',
     'Typecheck And Unit Tests',

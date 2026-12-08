@@ -57,6 +57,11 @@ interface IRustShard {
     workspace_checks: boolean;
 }
 
+interface IUnitAppShard {
+    projects: string[];
+    shard: number;
+}
+
 interface IChangedAreaClassifierModule {
     ALL_GATED_JOBS: readonly string[];
     classifyChangedFiles: (
@@ -72,6 +77,7 @@ interface IChangedAreaClassifierModule {
         },
     ) => IChangedAreaSelection;
     expandRustShardMatrix: (rustSelected: boolean, rustCrates?: readonly string[]) => IRustShard[];
+    expandUnitAppShardMatrix: (unitAppSelected: boolean) => IUnitAppShard[];
     selectLocalPrelandChecks: (
         files: string[] | null,
         options?: {
@@ -155,7 +161,7 @@ function runPushDiffBase(root: string, before: string, head: string, extraEnv: R
     return result.stdout.trim();
 }
 
-const {ALL_GATED_JOBS, classifyChangedFiles, expandRustShardMatrix, selectLocalPrelandChecks} = (await import(
+const {ALL_GATED_JOBS, classifyChangedFiles, expandRustShardMatrix, expandUnitAppShardMatrix, selectLocalPrelandChecks} = (await import(
     pathToFileURL(classifierPath).href
 )) as IChangedAreaClassifierModule;
 const {expandElectronE2ELaneMatrix, listRequiredElectronE2ELanes} = (await import(
@@ -644,6 +650,7 @@ describe('changed-area classifier', () => {
             jobs: Record<
                 string,
                 {
+                    name?: string;
                     if?: string;
                     needs?: string | string[];
                     'timeout-minutes'?: number;
@@ -657,8 +664,8 @@ describe('changed-area classifier', () => {
         const gate = jobs.gates_ok!;
         const gateStep = gate.steps.find(({name}) => name === 'Require every applicable gate')!;
 
-        function makeNeeds(files: string[], event = 'pull_request', verifiedTree = false): IWorkflowNeeds {
-            const selection = classifyChangedFiles(files, {...RUST_PR, event, verifiedTree});
+        function makeNeeds(files: string[], event = 'pull_request', verifiedTree = false, fastGateOnly = false): IWorkflowNeeds {
+            const selection = classifyChangedFiles(files, {...RUST_PR, event, fastGateOnly, verifiedTree});
             return {
                 ...Object.fromEntries(ALL_JOBS.map((job) => [job, {result: selection.selected.includes(job) ? 'success' : 'skipped'}])),
                 changed_areas: {
@@ -672,6 +679,7 @@ describe('changed-area classifier', () => {
                         rust_crates: JSON.stringify(selection.rust_crates),
                         rust_shards: JSON.stringify(expandRustShardMatrix(selection.selected.includes('rust'), selection.rust_crates)),
                         rust_catastrophe: JSON.stringify(selection.rust_catastrophe),
+                        unit_app_shards: JSON.stringify(expandUnitAppShardMatrix(selection.selected.includes('unit_app'))),
                     },
                 },
             };
@@ -775,6 +783,26 @@ describe('changed-area classifier', () => {
             expect(jobs.browser_integration?.needs).toEqual(['changed_areas', 'build_wasm']);
         });
 
+        it('wires unit_app as a balanced 2-shard matrix preserving WASM transfer restore and core+policy grouping', () => {
+            const unitApp = jobs.unit_app!;
+            expect(unitApp.name).toBe('Unit App & Core (${{ matrix.shard }}/2)');
+            expect(jobs.changed_areas?.outputs?.unit_app_shards).toBe('${{ steps.classify.outputs.unit_app_shards }}');
+            expect(unitApp.strategy).toEqual({
+                'fail-fast': false,
+                matrix: {include: '${{ fromJSON(needs.changed_areas.outputs.unit_app_shards) }}'},
+            });
+            expect(unitApp.steps.find(({name}) => name === 'Verify and restore browser WASM')?.run).toContain(
+                'node scripts/run-wasm-transfer.mjs restore browser browser-wasm.tar',
+            );
+            const testStep = unitApp.steps.find(({name}) => name === 'Unit app, core, and policy tests')!;
+            expect(testStep.env).toEqual({
+                EVB_UNIT_APP_SHARD: '${{ matrix.shard }}',
+                UNIT_APP_PROJECTS: '${{ toJSON(matrix.projects) }}',
+            });
+            expect(testStep.run).toContain('project_args+=(--project "$project")');
+            expect(testStep.run).toContain('pnpm exec vitest run "${project_args[@]}"');
+        });
+
         it('shards Rust clippy and nextest compilation while preserving single-crate scoping', () => {
             const rustJob = jobs.rust!;
             expect(jobs.changed_areas?.outputs?.rust_shards).toBe('${{ steps.classify.outputs.rust_shards }}');
@@ -867,18 +895,22 @@ describe('changed-area classifier', () => {
         });
 
         it.each([
-            {event: 'pull_request', files: [OPTIMIZE_PREVIEW]},
-            {event: 'pull_request', files: ['README.md']},
-            {event: 'pull_request', files: ['native/pdf-search/src/lib.rs']},
-            {event: 'pull_request', files: ['native/scan-cleanup/src/lib.rs']},
-            {event: 'push', files: ['docs/testing.md']},
-            {event: 'push', files: [], verifiedTree: true},
-            {event: 'push', files: ['native/pdf-search/src/lib.rs'], verifiedTree: true},
-            {event: 'workflow_dispatch', files: []},
-        ])('allows selected successes and applicable skips for $event', ({event, files, verifiedTree}) => {
-            const result = runGate(makeNeeds(files, event, verifiedTree), event);
-            expect(result.status, result.stderr).toBe(0);
-        });
+            {event: 'pull_request', files: [OPTIMIZE_PREVIEW], fastGateOnly: false},
+            {event: 'pull_request', files: [OPTIMIZE_PREVIEW], fastGateOnly: true},
+            {event: 'pull_request', files: ['README.md'], fastGateOnly: false},
+            {event: 'pull_request', files: ['native/pdf-search/src/lib.rs'], fastGateOnly: false},
+            {event: 'pull_request', files: ['native/scan-cleanup/src/lib.rs'], fastGateOnly: false},
+            {event: 'push', files: ['docs/testing.md'], fastGateOnly: false},
+            {event: 'push', files: [], verifiedTree: true, fastGateOnly: false},
+            {event: 'push', files: ['native/pdf-search/src/lib.rs'], verifiedTree: true, fastGateOnly: false},
+            {event: 'workflow_dispatch', files: [], fastGateOnly: false},
+        ])(
+            'allows selected successes and applicable skips for $event (fastGateOnly=$fastGateOnly)',
+            ({event, files, verifiedTree, fastGateOnly}) => {
+                const result = runGate(makeNeeds(files, event, verifiedTree, fastGateOnly), event);
+                expect(result.status, result.stderr).toBe(0);
+            },
+        );
 
         it('requires the documentation-only decision before accepting a lint-only selection', () => {
             const needs = makeNeeds(['README.md']);
@@ -901,9 +933,11 @@ describe('changed-area classifier', () => {
         });
 
         it.each(['skipped', 'cancelled', 'failure', 'missing'])(
-            'rejects a selected Electron or catastrophe job with result %s',
+            'rejects a selected unit_app, Electron, or catastrophe job with result %s for both draft and full gates',
             (result) => {
                 for (const [job, needs] of [
+                    ['unit_app', makeNeeds(['app/app.vue'], 'pull_request', false, true)],
+                    ['unit_app', makeNeeds([OPTIMIZE_PREVIEW], 'pull_request', false, false)],
                     ['electron_e2e', makeNeeds([OPTIMIZE_PREVIEW])],
                     ['scan_cleanup_catastrophe', makeNeeds(['native/Cargo.toml'])],
                 ] as const) {
@@ -953,10 +987,30 @@ describe('changed-area classifier', () => {
             {key: 'browser_specs', value: undefined},
             {key: 'browser_specs', value: '[]'},
             {key: 'browser_specs', value: '["tests/integration/browser/missing.test.ts"]'},
+            {key: 'unit_app_shards', value: undefined},
+            {key: 'unit_app_shards', value: '[]'},
+            {key: 'unit_app_shards', value: '[{"shard":1,"projects":["unit-core","unit-app","unit-policy"]}]'},
+            {key: 'unit_app_shards', value: '[{"shard":2,"projects":["unit-app"]}]'},
+            {key: 'unit_app_shards', value: '[{"shard":1,"projects":["unit-app"]},{"shard":2,"projects":["unit-app"]}]'},
+            {
+                key: 'unit_app_shards',
+                value: '[{"shard":1,"projects":["unit-core","unit-app","unit-policy"]},{"shard":1,"projects":["unit-core","unit-app","unit-policy"]}]',
+            },
         ])('rejects invalid workflow output $key=$value', ({key, value}) => {
-            const needs = makeNeeds([OPTIMIZE_PREVIEW]);
-            needs.changed_areas.outputs[key] = value;
-            expect(runGate(needs).status).toBe(1);
+            for (const fastGateOnly of [false, true]) {
+                if (fastGateOnly && (key === 'lanes' || key === 'browser_specs')) {
+                    continue;
+                }
+                const needs = makeNeeds([OPTIMIZE_PREVIEW], 'pull_request', false, fastGateOnly);
+                needs.changed_areas.outputs[key] = value;
+                expect(runGate(needs).status).toBe(1);
+            }
+        });
+
+        it('rejects a non-empty unit_app_shards matrix when unit_app is unselected', () => {
+            const docsNeeds = makeNeeds(['README.md']);
+            docsNeeds.changed_areas.outputs.unit_app_shards = JSON.stringify(expandUnitAppShardMatrix(true));
+            expect(runGate(docsNeeds).stderr).toContain('Invalid unit_app selection matrix');
         });
 
         it('passes the presentation selection from GITHUB_OUTPUT to the aggregate', () => {
@@ -1027,6 +1081,7 @@ describe('changed-area classifier', () => {
                 'rust_crates=[]',
                 'rust_shards=[]',
                 'rust_catastrophe=true',
+                `unit_app_shards=${JSON.stringify(expandUnitAppShardMatrix(true))}`,
             ]);
         } finally {
             removeTemporaryDirectorySync(root);

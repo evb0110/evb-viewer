@@ -97,6 +97,7 @@ jobs:
       rust_crates: ${{ steps.classify.outputs.rust_crates }}
       rust_shards: ${{ steps.classify.outputs.rust_shards }}
       rust_catastrophe: ${{ steps.classify.outputs.rust_catastrophe }}
+      unit_app_shards: ${{ steps.classify.outputs.unit_app_shards }}
 
     steps:
       - name: Checkout
@@ -270,11 +271,15 @@ jobs:
         run: pnpm run typecheck
 
   unit_app:
-    name: Unit App & Core
+    name: Unit App & Core (${{ matrix.shard }}/2)
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     needs: [changed_areas, build_wasm]
     if: ${{ contains(fromJSON(needs.changed_areas.outputs.selected), 'unit_app') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.changed_areas.outputs.unit_app_shards) }}
 
     steps:
       - name: Checkout
@@ -305,7 +310,18 @@ jobs:
           echo "EVB_CONSUME_WASM_TRANSFER=1" >> "$GITHUB_ENV"
 
       - name: Unit app, core, and policy tests
-        run: pnpm exec vitest run --project unit-core --project unit-app --project unit-policy
+        shell: bash
+        env:
+          EVB_UNIT_APP_SHARD: ${{ matrix.shard }}
+          UNIT_APP_PROJECTS: ${{ toJSON(matrix.projects) }}
+        run: |
+          mapfile -t projects < <(jq -er '.[]' <<< "${UNIT_APP_PROJECTS:-[]}")
+          ((${#projects[@]} > 0)) || exit 1
+          project_args=()
+          for project in "${projects[@]}"; do
+            project_args+=(--project "$project")
+          done
+          pnpm exec vitest run "${project_args[@]}"
 
   unit:
     name: Unit Electron & Scripts
