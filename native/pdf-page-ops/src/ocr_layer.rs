@@ -5418,4 +5418,538 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
             "repeated failed Form decodes must exhaust the shared byte budget"
         );
     }
+
+    #[test]
+    fn ocr_cover_proof_keeps_optional_content_scope_local_to_marked_sequence() {
+        let build_pdf = |page_body: &[u8], form_body: Option<&[u8]>| -> Vec<u8> {
+            let mut doc = Document::with_version("1.5");
+            let font_id = doc.add_object(dictionary! {
+                "Type" => "Font",
+                "Subtype" => "Type1",
+                "BaseFont" => "Helvetica",
+            });
+            let ocg_id = doc.add_object(dictionary! {
+                "Type" => "OCG",
+                "Name" => Object::string_literal("Layer"),
+            });
+            let gs_id = doc.add_object(dictionary! {
+                "Type" => "ExtGState",
+                "ca" => 0.5,
+            });
+            let image_id = doc.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Image",
+                    "Width" => 100,
+                    "Height" => 100,
+                    "ColorSpace" => "DeviceGray",
+                    "BitsPerComponent" => 8,
+                },
+                vec![0u8; 100],
+            ));
+            let mut xobjects = dictionary! { "Im" => image_id };
+            if let Some(body) = form_body {
+                let form_id = doc.add_object(Stream::new(
+                    dictionary! {
+                        "Type" => "XObject",
+                        "Subtype" => "Form",
+                        "BBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+                        "Resources" => dictionary! {
+                            "XObject" => dictionary! { "Im" => image_id },
+                            "Properties" => dictionary! { "Layer" => ocg_id },
+                        },
+                    },
+                    body.to_vec(),
+                ));
+                xobjects.set("Fm", form_id);
+            }
+            let content_id = doc.add_object(Stream::new(Dictionary::new(), page_body.to_vec()));
+            let pages_id = doc.new_object_id();
+            let page_id = doc.add_object(dictionary! {
+                "Type" => "Page",
+                "Parent" => pages_id,
+                "MediaBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+                "Resources" => dictionary! {
+                    "Font" => dictionary! { "F1" => font_id },
+                    "XObject" => xobjects,
+                    "Properties" => dictionary! { "Layer" => ocg_id },
+                    "ExtGState" => dictionary! { "GS1" => gs_id },
+                },
+                "Contents" => content_id,
+            });
+            doc.set_object(
+                pages_id,
+                dictionary! { "Type" => "Pages", "Kids" => vec![page_id.into()], "Count" => 1 },
+            );
+            let catalog_id =
+                doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+            doc.trailer.set("Root", catalog_id);
+            let mut bytes = Vec::new();
+            doc.save_to(&mut bytes).unwrap();
+            bytes
+        };
+
+        let text = "BT /F1 12 Tf 10 10 Td (old) Tj ET";
+        let draw = "q 100 0 0 100 0 0 cm /Im Do Q";
+
+        // Page-level optional-content scope and ExtGState.
+        let page_cases: Vec<(&str, String, bool)> = vec![
+            (
+                "page closed OC before draw",
+                format!("{text} /OC /Layer BDC 1 w EMC {draw}"),
+                true,
+            ),
+            (
+                "page Span BDC around draw",
+                format!("{text} /Span << /Lang (en) >> BDC {draw} EMC"),
+                true,
+            ),
+            (
+                "page OC BDC around draw",
+                format!("{text} /OC /Layer BDC {draw} EMC"),
+                false,
+            ),
+            (
+                "page OC BDC with nested BMC/EMC before draw",
+                format!("{text} /OC /Layer BDC /Span BMC EMC {draw} EMC"),
+                false,
+            ),
+            (
+                "page ExtGState before draw",
+                format!("{text} /GS1 gs {draw}"),
+                false,
+            ),
+        ];
+        for (label, body, expect_cover) in page_cases {
+            let pdf = build_pdf(body.as_bytes(), None);
+            assert_eq!(
+                painted_and_hidden(&pdf),
+                (!expect_cover, expect_cover),
+                "{label}"
+            );
+            let ops = operators_after_strip(&pdf);
+            assert_eq!(
+                ops.iter().any(|op| op == "Tj"),
+                !expect_cover,
+                "{label}: Tj stripping mismatch"
+            );
+        }
+
+        // Form-level optional-content scope.
+        let page_draw_form = format!("{text} /Fm Do");
+        let form_cases: Vec<(&str, String, bool)> = vec![
+            (
+                "form closed OC before draw",
+                format!("/OC /Layer BDC 1 w EMC {draw}"),
+                true,
+            ),
+            (
+                "form Span BDC around draw",
+                format!("/Span << /Lang (en) >> BDC {draw} EMC"),
+                true,
+            ),
+            (
+                "form OC BDC around draw",
+                format!("/OC /Layer BDC {draw} EMC"),
+                false,
+            ),
+            (
+                "form OC BDC with nested BMC/EMC before draw",
+                format!("/OC /Layer BDC /Span BMC EMC {draw} EMC"),
+                false,
+            ),
+        ];
+        for (label, form_body, expect_cover) in form_cases {
+            let pdf = build_pdf(page_draw_form.as_bytes(), Some(form_body.as_bytes()));
+            assert_eq!(
+                painted_and_hidden(&pdf),
+                (!expect_cover, expect_cover),
+                "{label}"
+            );
+            let ops = operators_after_strip(&pdf);
+            assert_eq!(
+                ops.iter().any(|op| op == "Tj"),
+                !expect_cover,
+                "{label}: Tj stripping mismatch"
+            );
+        }
+    }
+
+    #[test]
+    fn ocr_cover_proof_accepts_filtered_form_within_depth_ceiling_and_refuses_over() {
+        let hex_encode = |bytes: &[u8]| -> Vec<u8> {
+            let mut out = String::with_capacity(bytes.len() * 2 + 1);
+            for byte in bytes {
+                use std::fmt::Write as _;
+                let _ = write!(&mut out, "{byte:02X}");
+            }
+            out.push('>');
+            out.into_bytes()
+        };
+
+        let build_chain_pdf = |depth: usize| -> Vec<u8> {
+            let mut doc = Document::with_version("1.5");
+            let font_id = doc.add_object(dictionary! {
+                "Type" => "Font",
+                "Subtype" => "Type1",
+                "BaseFont" => "Helvetica",
+            });
+            let image_id = doc.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Image",
+                    "Width" => 100,
+                    "Height" => 100,
+                    "ColorSpace" => "DeviceGray",
+                    "BitsPerComponent" => 8,
+                },
+                vec![0u8; 100],
+            ));
+            let mut child_id = doc.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Form",
+                    "BBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+                    "Matrix" => vec![1.into(), 0.into(), 0.into(), 1.into(), 0.into(), 0.into()],
+                    "Filter" => "ASCIIHexDecode",
+                    "Resources" => dictionary! { "XObject" => dictionary! { "Im" => image_id } },
+                },
+                hex_encode(b"q 100 0 0 100 0 0 cm /Im Do Q"),
+            ));
+            for level in (0..depth - 1).rev() {
+                let child_name = format!("F{}", level + 1);
+                let body = format!("/{child_name} Do").into_bytes();
+                child_id = doc.add_object(Stream::new(
+                    dictionary! {
+                        "Type" => "XObject",
+                        "Subtype" => "Form",
+                        "BBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+                        "Matrix" => vec![1.into(), 0.into(), 0.into(), 1.into(), 0.into(), 0.into()],
+                        "Resources" => dictionary! {
+                            "XObject" => dictionary! { child_name.as_str() => child_id },
+                        },
+                    },
+                    body,
+                ));
+            }
+            let content_id = doc.add_object(Stream::new(
+                Dictionary::new(),
+                b"BT /F1 12 Tf 10 10 Td (old) Tj ET /F0 Do".to_vec(),
+            ));
+            let pages_id = doc.new_object_id();
+            let page_id = doc.add_object(dictionary! {
+                "Type" => "Page",
+                "Parent" => pages_id,
+                "MediaBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+                "Resources" => dictionary! {
+                    "Font" => dictionary! { "F1" => font_id },
+                    "XObject" => dictionary! { "F0" => child_id },
+                },
+                "Contents" => content_id,
+            });
+            doc.set_object(
+                pages_id,
+                dictionary! { "Type" => "Pages", "Kids" => vec![page_id.into()], "Count" => 1 },
+            );
+            let catalog_id =
+                doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+            doc.trailer.set("Root", catalog_id);
+            let mut bytes = Vec::new();
+            doc.save_to(&mut bytes).unwrap();
+            bytes
+        };
+
+        let inspect = |pdf: &[u8]| -> OcrPageTextVisibility {
+            let report: OcrTextVisibilityReport = serde_json::from_slice(
+                &ocr_text_visibility_from_source(pdf, pdf.len() as u64, &[1], false).unwrap(),
+            )
+            .unwrap();
+            report.pages.into_iter().next().unwrap()
+        };
+
+        // 16 distinct Forms ending in /ASCIIHexDecode opaque image: cover holds, text stripped.
+        let pdf_16 = build_chain_pdf(16);
+        let vis_16 = inspect(&pdf_16);
+        assert!(!vis_16.painted_text && vis_16.hidden_text);
+        assert_eq!(vis_16.uncertain, None);
+        assert!(!operators_after_strip(&pdf_16).iter().any(|op| op == "Tj"));
+
+        // 17 distinct Forms: depth ceiling exceeded -> cover fails, text retained, inspection uncertain.
+        let pdf_17 = build_chain_pdf(17);
+        let vis_17 = inspect(&pdf_17);
+        assert!(vis_17.painted_text && !vis_17.hidden_text);
+        assert!(vis_17.uncertain.is_some());
+        assert!(operators_after_strip(&pdf_17).iter().any(|op| op == "Tj"));
+
+        // SMaskInData 0 vs 1 on direct opaque image.
+        let smask_zero = scanned_page_pdf(UNDER_SCAN, dictionary! { "SMaskInData" => 0 });
+        assert_eq!(painted_and_hidden(&smask_zero), (false, true));
+        assert!(!operators_after_strip(&smask_zero)
+            .iter()
+            .any(|op| op == "Tj"));
+        let smask_one = scanned_page_pdf(UNDER_SCAN, dictionary! { "SMaskInData" => 1 });
+        assert_eq!(painted_and_hidden(&smask_one), (true, false));
+        assert!(operators_after_strip(&smask_one)
+            .iter()
+            .any(|op| op == "Tj"));
+
+        // Form dictionary edge cases: /Filter null & [], /Resources null, /Group, /OC, and two Do ops.
+        let build_form_variant =
+            |extra_form_keys: Dictionary, null_resources: bool, form_body: &[u8]| -> Vec<u8> {
+                let mut doc = Document::with_version("1.5");
+                let font_id = doc.add_object(dictionary! {
+                    "Type" => "Font",
+                    "Subtype" => "Type1",
+                    "BaseFont" => "Helvetica",
+                });
+                let image_id = doc.add_object(Stream::new(
+                    dictionary! {
+                        "Type" => "XObject",
+                        "Subtype" => "Image",
+                        "Width" => 100,
+                        "Height" => 100,
+                        "ColorSpace" => "DeviceGray",
+                        "BitsPerComponent" => 8,
+                    },
+                    vec![0u8; 100],
+                ));
+                let mut form_dict = dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Form",
+                    "BBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+                };
+                if null_resources {
+                    form_dict.set("Resources", Object::Null);
+                } else {
+                    form_dict.set(
+                        "Resources",
+                        dictionary! { "XObject" => dictionary! { "Im" => image_id } },
+                    );
+                }
+                form_dict.extend(&extra_form_keys);
+                let form_id = doc.add_object(Stream::new(form_dict, form_body.to_vec()));
+                let content_id = doc.add_object(Stream::new(
+                    Dictionary::new(),
+                    b"BT /F1 12 Tf 10 10 Td (old) Tj ET /Fm Do".to_vec(),
+                ));
+                let pages_id = doc.new_object_id();
+                let page_id = doc.add_object(dictionary! {
+                    "Type" => "Page",
+                    "Parent" => pages_id,
+                    "MediaBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+                    "Resources" => dictionary! {
+                        "Font" => dictionary! { "F1" => font_id },
+                        "XObject" => dictionary! { "Fm" => form_id, "Im" => image_id },
+                    },
+                    "Contents" => content_id,
+                });
+                doc.set_object(
+                    pages_id,
+                    dictionary! { "Type" => "Pages", "Kids" => vec![page_id.into()], "Count" => 1 },
+                );
+                let catalog_id =
+                    doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+                doc.trailer.set("Root", catalog_id);
+                let mut bytes = Vec::new();
+                doc.save_to(&mut bytes).unwrap();
+                bytes
+            };
+
+        let draw = b"q 100 0 0 100 0 0 cm /Im Do Q";
+        for (label, extra, null_res, body, expect_cover) in [
+            (
+                "Filter null",
+                dictionary! { "Filter" => Object::Null },
+                false,
+                draw.as_slice(),
+                true,
+            ),
+            (
+                "Filter empty array",
+                dictionary! { "Filter" => Vec::<Object>::new() },
+                false,
+                draw.as_slice(),
+                true,
+            ),
+            (
+                "Resources null inherits page XObjects",
+                Dictionary::new(),
+                true,
+                draw.as_slice(),
+                true,
+            ),
+            (
+                "Form Group refuses cover",
+                dictionary! { "Group" => dictionary! { "S" => "Transparency" } },
+                false,
+                draw.as_slice(),
+                false,
+            ),
+            (
+                "Form OC refuses cover",
+                dictionary! { "OC" => dictionary! { "Type" => "OCG", "Name" => "L" } },
+                false,
+                draw.as_slice(),
+                false,
+            ),
+            (
+                "Form with two Do ops refuses cover",
+                Dictionary::new(),
+                false,
+                b"q 100 0 0 100 0 0 cm /Im Do Q q 100 0 0 100 0 0 cm /Im Do Q".as_slice(),
+                false,
+            ),
+        ] {
+            let pdf = build_form_variant(extra, null_res, body);
+            assert_eq!(
+                painted_and_hidden(&pdf),
+                (!expect_cover, expect_cover),
+                "{label}"
+            );
+            assert_eq!(
+                operators_after_strip(&pdf).iter().any(|op| op == "Tj"),
+                !expect_cover,
+                "{label}: Tj stripping mismatch"
+            );
+        }
+    }
+
+    #[test]
+    fn text_rendering_mode_refuses_fractional_and_out_of_range_tr() {
+        for (label, stream) in [
+            (
+                "fractional 3.5 Tr",
+                b"BT /F1 12 Tf 3.5 Tr 10 10 Td (old) Tj ET".as_slice(),
+            ),
+            (
+                "out-of-range 8 Tr",
+                b"BT /F1 12 Tf 8 Tr 10 10 Td (old) Tj ET".as_slice(),
+            ),
+        ] {
+            let pdf = scanned_page_pdf(stream, Dictionary::new());
+            let report: OcrTextVisibilityReport = serde_json::from_slice(
+                &ocr_text_visibility_from_source(pdf.as_slice(), pdf.len() as u64, &[1], false)
+                    .unwrap(),
+            )
+            .unwrap();
+            let page = &report.pages[0];
+            assert!(
+                page.painted_text,
+                "{label} must stay painted, never hidden mode 3"
+            );
+            assert!(
+                !page.hidden_text,
+                "{label} must not be read as hidden mode 3"
+            );
+            assert!(
+                page.unsupported
+                    .as_deref()
+                    .is_some_and(|reason| reason.contains("Tr")),
+                "{label} must report malformed Tr refusal, got {:?}",
+                page.unsupported
+            );
+
+            let (source, mut incremental) = incremental_from_bytes(&pdf).unwrap();
+            let page_id = PageTreeResolver::new(&incremental.previous_document)
+                .unwrap()
+                .page_id(&incremental.previous_document, 1)
+                .unwrap();
+            prepare_incremental_overlay_page(&mut incremental, page_id).unwrap();
+            let err = strip_previous_ocr_text(
+                &mut incremental,
+                Some(&source as StructuralSource),
+                page_id,
+            )
+            .err()
+            .expect("strip_previous_ocr_text must refuse malformed Tr");
+            assert_eq!(
+                err.downcast_ref::<NativeError>().map(|e| e.code),
+                Some(NativeErrorCode::InvalidRequest)
+            );
+        }
+
+        // Hidden quote show (`"`) strips the show operator while retaining Tw and Tc spacing.
+        let quote_pdf = scanned_page_pdf(b"BT /F1 12 Tf 3 Tr 1 2 (old) \" ET", Dictionary::new());
+        assert_eq!(painted_and_hidden(&quote_pdf), (false, true));
+        let ops = operators_after_strip(&quote_pdf);
+        assert!(!ops.iter().any(|op| op == "\""));
+        assert!(ops.iter().any(|op| op == "Tw"));
+        assert!(ops.iter().any(|op| op == "Tc"));
+    }
+
+    #[test]
+    fn visibility_evb_ocr_lines_are_opt_in_and_omitted_after_earlier_decode_failure() {
+        let valid_stream = b"% EVB_VIEWER_OCR_LAYER_BEGIN\nq BT 3 Tr /EVBOcr_f_0_0 12 Tf 1 0 0 1 10 10 Tm <004F004B> Tj ET Q\n% EVB_VIEWER_OCR_LAYER_END\n";
+        let unknown_cid_stream = b"% EVB_VIEWER_OCR_LAYER_BEGIN\nq BT 3 Tr /EVBOcr_astral 12 Tf 1 0 0 1 10 10 Tm [<00FF>] TJ ET Q\n% EVB_VIEWER_OCR_LAYER_END\n";
+
+        let build_evb_pdf = |streams: &[&[u8]]| -> Vec<u8> {
+            let mut doc = Document::load_mem(&blank_target_pdf(1)).unwrap();
+            let page_id = doc.get_pages()[&1];
+            let tesseract = add_tesseract_font(&mut doc);
+            let companion_to_unicode = doc.add_object(Stream::new(
+                Dictionary::new(),
+                b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /EVB def /CMapType 2 def 1 begincodespacerange <0000> <FFFF> endcodespacerange 1 beginbfchar <0001> <0041> endbfchar endcmap CMapName currentdict /CMap defineresource pop end end".to_vec(),
+            ));
+            let companion_font = doc.add_object(dictionary! {
+                "Type" => "Font",
+                "Subtype" => "Type0",
+                "BaseFont" => "Helvetica",
+                "Encoding" => "Identity-H",
+                "ToUnicode" => companion_to_unicode,
+            });
+            doc.get_dictionary_mut(page_id).unwrap().set(
+                "Resources",
+                dictionary! {
+                    "Font" => dictionary! {
+                        "EVBOcr_f_0_0" => tesseract,
+                        "EVBOcr_astral" => companion_font,
+                    },
+                },
+            );
+            let content_refs: Vec<Object> = streams
+                .iter()
+                .map(|bytes| {
+                    Object::Reference(
+                        doc.add_object(Stream::new(Dictionary::new(), bytes.to_vec())),
+                    )
+                })
+                .collect();
+            doc.get_dictionary_mut(page_id)
+                .unwrap()
+                .set("Contents", Object::Array(content_refs));
+            let mut bytes = Vec::new();
+            doc.save_to(&mut bytes).unwrap();
+            bytes
+        };
+
+        let inspect = |pdf: &[u8], with_lines: bool| -> OcrPageTextVisibility {
+            let report: OcrTextVisibilityReport = serde_json::from_slice(
+                &ocr_text_visibility_from_source(pdf, pdf.len() as u64, &[1], with_lines).unwrap(),
+            )
+            .unwrap();
+            report.pages.into_iter().next().unwrap()
+        };
+
+        let single_valid = build_evb_pdf(&[valid_stream]);
+        let with_lines = inspect(&single_valid, true);
+        assert!(with_lines.evb_ocr_layer);
+        let lines = with_lines.evb_ocr_lines.as_ref().unwrap();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].text, "OK");
+        assert_eq!(lines[0].left, 10.0);
+        assert_eq!(lines[0].baseline, 10.0);
+        assert_eq!(lines[0].size, 12.0);
+
+        // Caller flag false omits evbOcrLines while preserving evbOcrLayer.
+        let without_lines = inspect(&single_valid, false);
+        assert!(without_lines.evb_ocr_layer);
+        assert_eq!(without_lines.evb_ocr_lines, None);
+
+        // Earlier marked stream failing ToUnicode omits evbOcrLines for the entire page even when
+        // a later marked stream is valid.
+        let earlier_bad = build_evb_pdf(&[unknown_cid_stream, valid_stream]);
+        let failed_page = inspect(&earlier_bad, true);
+        assert!(failed_page.evb_ocr_layer);
+        assert_eq!(failed_page.evb_ocr_lines, None);
+    }
 }
