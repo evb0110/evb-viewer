@@ -28,8 +28,14 @@
 # (base:<branch>)` and `gates_ok` jobs in the same run. This excludes runs
 # against a different base branch and runs that only passed `draft_gates`.
 #
-# Usage: push-diff-base.sh <before-sha> <head-sha> [workflow-file]
+# Usage: push-diff-base.sh [--ancestor-only] <before-sha> <head-sha> [workflow-file]
 set -euo pipefail
+
+ancestor_only=0
+if [ "${1:-}" = "--ancestor-only" ]; then
+    ancestor_only=1
+    shift
+fi
 
 before_sha="$1"
 head_sha="$2"
@@ -120,7 +126,7 @@ merged_tree_passed() {
     return 1
 }
 
-if [ "$base_sha" = "$before_sha" ] && merged_tree_passed; then
+if [ "$ancestor_only" -eq 0 ] && [ "$base_sha" = "$before_sha" ] && merged_tree_passed; then
     base_sha="$head_sha"
 fi
 
