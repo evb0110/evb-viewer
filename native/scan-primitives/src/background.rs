@@ -415,6 +415,9 @@ where
     F: Fn(usize, usize) -> (f64, f64) + Sync,
 {
     let mut normalized = GrayImage::new(source.width(), source.height(), 255);
+    if source.width() == 0 || source.height() == 0 {
+        return normalized;
+    }
     normalized
         .data_mut()
         .par_chunks_mut(source.width())
@@ -441,6 +444,12 @@ where
     F: Fn(usize, usize) -> (f64, f64) + Sync,
 {
     let mut normalized = source.clone();
+    if source.width() == 0
+        || source.height() == 0
+        || matches!(model.color_policy, ReusableColorPolicy::Unchanged)
+    {
+        return normalized;
+    }
     normalized
         .data_mut()
         .par_chunks_mut(source.width() * 3)
@@ -448,35 +457,62 @@ where
         .for_each(|(y, output_row)| {
             for (x, target) in output_row.chunks_exact_mut(3).enumerate() {
                 let source_pixel = source.get(x, y);
-                let source_luminance = f64::from(luminance.get(x, y));
-                let target_luminance = match model.color_policy {
+                let pixel = match model.color_policy {
                     ReusableColorPolicy::Background => {
                         let (u, v) = normalized_coordinate(x, y);
-                        source_luminance * PAPER_WHITE_TARGET
-                            / reusable_background_at(&model.background, u, v)
+                        let factor =
+                            PAPER_WHITE_TARGET / reusable_background_at(&model.background, u, v);
+                        scale_rgb_pixel(source_pixel, factor)
                     }
-                    ReusableColorPolicy::Conservative { low, high } => {
-                        let stretched = (12.0 + (source_luminance - low) * 231.0 / (high - low))
-                            .clamp(0.0, 255.0);
-                        source_luminance * (1.0 - CONSERVATIVE_LEVELS_BLEND)
-                            + stretched * CONSERVATIVE_LEVELS_BLEND
-                    }
-                    ReusableColorPolicy::Unchanged => source_luminance,
-                }
-                .clamp(0.0, 255.0);
-                if source_luminance <= f64::EPSILON {
-                    target.copy_from_slice(&source_pixel);
-                    continue;
-                }
-                let factor = target_luminance / source_luminance;
-                for channel in 0..3 {
-                    target[channel] = (f64::from(source_pixel[channel]) * factor)
-                        .round()
-                        .clamp(0.0, 255.0) as u8;
-                }
+                    ReusableColorPolicy::Conservative { low, high } => conservative_rgb_pixel(
+                        source_pixel,
+                        f64::from(luminance.get(x, y)),
+                        low,
+                        high,
+                    ),
+                    ReusableColorPolicy::Unchanged => source_pixel,
+                };
+                target.copy_from_slice(&pixel);
             }
         });
     normalized
+}
+
+#[inline]
+fn scale_rgb_pixel(source_pixel: [u8; 3], factor: f64) -> [u8; 3] {
+    [
+        (f64::from(source_pixel[0]) * factor)
+            .round()
+            .clamp(0.0, 255.0) as u8,
+        (f64::from(source_pixel[1]) * factor)
+            .round()
+            .clamp(0.0, 255.0) as u8,
+        (f64::from(source_pixel[2]) * factor)
+            .round()
+            .clamp(0.0, 255.0) as u8,
+    ]
+}
+
+#[inline]
+fn conservative_rgb_pixel(
+    source_pixel: [u8; 3],
+    source_luminance: f64,
+    low: f64,
+    high: f64,
+) -> [u8; 3] {
+    if source_luminance <= f64::EPSILON {
+        return source_pixel;
+    }
+    let stretched = (12.0 + (source_luminance - low) * 231.0 / (high - low)).clamp(0.0, 255.0);
+    let target_luminance = (source_luminance * (1.0 - CONSERVATIVE_LEVELS_BLEND)
+        + stretched * CONSERVATIVE_LEVELS_BLEND)
+        .clamp(0.0, 255.0);
+    let maximum_channel = f64::from(*source_pixel.iter().max().unwrap_or(&0));
+    if maximum_channel <= f64::EPSILON {
+        return source_pixel;
+    }
+    let scale = (target_luminance / source_luminance).min(255.0 / maximum_channel);
+    scale_rgb_pixel(source_pixel, scale)
 }
 
 fn reusable_background_at(model: &BackgroundModel, u: f64, v: f64) -> f64 {
@@ -786,12 +822,10 @@ fn normalize_rgb_with_model(source: &RgbImage, model: &BackgroundModel) -> RgbIm
                             .sum::<f64>()
                             .clamp(32.0, 255.0);
                         let factor = PAPER_WHITE_TARGET / background;
-                        for channel in 0..3 {
-                            target[channel] = (f64::from(source_pixel[channel]) * factor)
-                                .round()
-                                .clamp(0.0, 255.0)
-                                as u8;
-                        }
+                        target.copy_from_slice(&scale_rgb_pixel(
+                            [source_pixel[0], source_pixel[1], source_pixel[2]],
+                            factor,
+                        ));
                     }
                 });
         }
@@ -814,12 +848,10 @@ fn normalize_rgb_with_model(source: &RgbImage, model: &BackgroundModel) -> RgbIm
                                 .max(floor)
                                 .clamp(32.0, 255.0);
                         let factor = PAPER_WHITE_TARGET / background;
-                        for channel in 0..3 {
-                            target[channel] = (f64::from(source_pixel[channel]) * factor)
-                                .round()
-                                .clamp(0.0, 255.0)
-                                as u8;
-                        }
+                        target.copy_from_slice(&scale_rgb_pixel(
+                            [source_pixel[0], source_pixel[1], source_pixel[2]],
+                            factor,
+                        ));
                     }
                 });
         }
@@ -1229,23 +1261,10 @@ fn conservative_luminance_levels(luminance: &GrayImage, source: &RgbImage) -> Rg
         .enumerate()
         .for_each(|(y, row)| {
             for (x, target) in row.chunks_exact_mut(3).enumerate() {
-                let source_luminance = f64::from(luminance.get(x, y));
-                if source_luminance <= f64::EPSILON {
-                    continue;
-                }
-                let stretched =
-                    (12.0 + (source_luminance - low) * 231.0 / (high - low)).clamp(0.0, 255.0);
-                let target_luminance = (source_luminance * (1.0 - CONSERVATIVE_LEVELS_BLEND)
-                    + stretched * CONSERVATIVE_LEVELS_BLEND)
-                    .clamp(0.0, 255.0);
-                let maximum_channel = f64::from(*target.iter().max().unwrap_or(&0));
-                if maximum_channel <= f64::EPSILON {
-                    continue;
-                }
-                let scale = (target_luminance / source_luminance).min(255.0 / maximum_channel);
-                for channel in target {
-                    *channel = (f64::from(*channel) * scale).round().clamp(0.0, 255.0) as u8;
-                }
+                let source_pixel = [target[0], target[1], target[2]];
+                let scaled =
+                    conservative_rgb_pixel(source_pixel, f64::from(luminance.get(x, y)), low, high);
+                target.copy_from_slice(&scaled);
             }
         });
     output
@@ -2271,6 +2290,449 @@ fn smoothing_coefficients(radius: usize, degree: usize) -> Vec<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn aud6_paper_calibration_respects_cluster_sample_count_and_extent() {
+        let mut split = GrayImage::new(12, 12, 90);
+        for y in 6..12 {
+            split.row_mut(y).fill(210);
+        }
+        let unchanged = split.clone();
+        calibrate_paper_field(&mut split, None, None, None);
+        assert_eq!(split, unchanged);
+
+        for stripe_width in [8, 9] {
+            let mut image = GrayImage::new(24, 16, 200);
+            for y in 0..16 {
+                for x in stripe_width..24 {
+                    image.set(x, y, (25 + (x * 7 + y * 13) % 100) as u8);
+                }
+            }
+            let before = image.clone();
+            calibrate_paper_field(&mut image, None, None, None);
+            if stripe_width == 8 {
+                // The cluster spans seven intervals, less than a third of 24.
+                assert_eq!(image, before);
+            } else {
+                assert_eq!(image.get(8, 15), 255);
+                assert_eq!(image.get(13, 0), 148);
+            }
+        }
+    }
+
+    #[test]
+    fn aud6_paper_calibration_neutralizes_stock_and_keeps_unrelated_ink_colors() {
+        let mut luminance = GrayImage::new(24, 16, 200);
+        let mut rgb = RgbImage::new(24, 16, [220, 200, 160]);
+        let mut protected = BinaryImage::new(12, 8);
+        protected.set(3, 2, true);
+        for y in 4..6 {
+            for x in 6..8 {
+                luminance.set(x, y, 180);
+                rgb.set(x, y, [30, 90, 160]);
+            }
+        }
+        for y in 9..12 {
+            for x in 4..12 {
+                luminance.set(x, y, 180);
+                rgb.set(x, y, [198, 180, 144]);
+            }
+        }
+        rgb.set(2, 2, [80, 80, 80]);
+
+        calibrate_paper_field(&mut luminance, Some(&mut rgb), None, Some(&protected));
+
+        assert_eq!(rgb.get(23, 15), [255, 255, 255]);
+        assert_eq!(rgb.get(4, 9), [230, 230, 230]);
+        assert_eq!(rgb.get(6, 4), [30, 90, 160]);
+        assert_eq!(rgb.get(2, 2), [93, 102, 128]);
+        assert_eq!(luminance.get(23, 15), 255);
+        assert_eq!(luminance.get(4, 9), 254);
+        assert_eq!(luminance.get(6, 4), 230);
+    }
+
+    #[test]
+    fn aud6_paper_plausibility_requires_minimum_luminance_coverage_and_agreement() {
+        for (background, sample, count, expected) in [
+            (146, 128, 18, true),
+            (146, 128, 17, false),
+            (147, 128, 18, false),
+            (128, 128, 18, true),
+            (128, 127, 18, false),
+            (127, 230, 18, false),
+        ] {
+            // Dark stock with a few light marks must not look like paper unless
+            // those marks meet the 18% coverage and 18-level agreement bounds.
+            let mut source = GrayImage::new(10, 10, 24);
+            source.data_mut()[..count].fill(sample);
+            let mut coefficients = vec![0.0; SURFACE_TERMS];
+            coefficients[0] = f64::from(background);
+            let models = [
+                BackgroundModel::Surface(coefficients),
+                BackgroundModel::Reconstruction {
+                    image: GrayImage::new(8, 8, background - 6),
+                    floor: f64::from(background),
+                },
+            ];
+            for model in models {
+                assert_eq!(
+                    paper_background_plausible(&source, &model),
+                    expected,
+                    "background={background}, sample={sample}, coverage={count}%"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn aud6_surface_validation_admits_boundaries_and_rejects_invalid_fits() {
+        let boundary = SurfaceDiagnostics {
+            accepted_samples: 80,
+            median_absolute_residual: 4.0,
+            p90_absolute_residual: 32.0,
+            minimum: 65.0,
+            maximum: 320.0,
+        };
+        assert!(validate_surface(boundary));
+        assert!(validate_surface(SurfaceDiagnostics {
+            minimum: 1.0,
+            maximum: 256.0,
+            ..boundary
+        }));
+        for invalid in [
+            SurfaceDiagnostics {
+                accepted_samples: 79,
+                ..boundary
+            },
+            SurfaceDiagnostics {
+                median_absolute_residual: f64::NAN,
+                ..boundary
+            },
+            SurfaceDiagnostics {
+                p90_absolute_residual: 32.01,
+                ..boundary
+            },
+            SurfaceDiagnostics {
+                p90_absolute_residual: f64::NEG_INFINITY,
+                ..boundary
+            },
+            SurfaceDiagnostics {
+                minimum: 0.99,
+                maximum: 255.0,
+                ..boundary
+            },
+            SurfaceDiagnostics {
+                minimum: 66.0,
+                maximum: 320.01,
+                ..boundary
+            },
+            SurfaceDiagnostics {
+                minimum: 64.99,
+                ..boundary
+            },
+        ] {
+            assert!(!validate_surface(invalid), "{invalid:?}");
+        }
+    }
+
+    #[test]
+    fn aud6_paper_model_flattens_curved_stock_around_a_masked_ink_line() {
+        let (width, height) = (18, 15);
+        let mut candidate = GrayImage::new(width, height, 0);
+        for y in 0..height {
+            for x in 0..width {
+                let stock = 168 + 3 * x + y.abs_diff(7).pow(2) / 4 + x * y / 24;
+                candidate.set(x, y, stock as u8);
+            }
+        }
+        let mut source = candidate.clone();
+        let mut mask = BinaryImage::new(width, height);
+        for x in 4..14 {
+            source.set(x, 7, 32);
+            mask.set(x, 7, true);
+        }
+        let preparation = IlluminationPreparation {
+            small: source.clone(),
+            candidate,
+            surface_basis: SurfaceBasis::new(width, height),
+        };
+        let model = paper_background_model(preparation, Some(&mask));
+        let normalized = normalize_with_model(&source, &model);
+        for y in 0..height {
+            for x in 0..width {
+                let sample = normalized.get(x, y);
+                if mask.get(x, y) {
+                    assert!((34..=50).contains(&sample), "ink at ({x}, {y}) is {sample}");
+                } else {
+                    assert!(sample >= 250, "paper at ({x}, {y}) is {sample}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn aud6_reusable_model_matches_full_page_at_offset_crop_coordinates() {
+        let mut coefficients = vec![0.0; SURFACE_TERMS];
+        coefficients[0] = 160.0;
+        coefficients[1] = 40.0;
+        coefficients[X_TERMS] = 20.0;
+        coefficients[X_TERMS + 1] = 16.0;
+        let mut field = GrayImage::new(8, 8, 0);
+        for y in 0..8 {
+            for x in 0..8 {
+                field.set(x, y, (84 + 10 * x + 6 * y + x * y) as u8);
+            }
+        }
+        let mut page_gray = GrayImage::new(9, 9, 51);
+        let mut page_rgb = RgbImage::new(9, 9, [100, 60, 13]);
+        let mut crop_gray = GrayImage::new(8, 8, 51);
+        let mut crop_rgb = RgbImage::new(8, 8, [100, 60, 13]);
+        // A bright, tinted mark can exceed the modeled paper luminance, and a
+        // zero-luminance pixel still scales by the background factor on full pages.
+        page_gray.set(8, 4, 229);
+        page_rgb.set(8, 4, [250, 230, 170]);
+        crop_gray.set(7, 3, 229);
+        crop_rgb.set(7, 3, [250, 230, 170]);
+        page_gray.set(2, 6, 0);
+        page_rgb.set(2, 6, [0, 0, 10]);
+        crop_gray.set(1, 5, 0);
+        crop_rgb.set(1, 5, [0, 0, 10]);
+        let page_coordinate = |x, y| ((x + 1) as f64 / 8.0, (y + 1) as f64 / 8.0);
+        for (background, midpoint_gray, midpoint_rgb) in [
+            (BackgroundModel::Surface(coefficients), 81, [159, 96, 21]),
+            (
+                BackgroundModel::Reconstruction {
+                    image: field,
+                    floor: 122.0,
+                },
+                85,
+                [167, 100, 22],
+            ),
+        ] {
+            let gray_page = normalize_with_model(&page_gray, &background);
+            let rgb_page = normalize_rgb_with_model(&page_rgb, &background);
+            let model = ReusableIlluminationModel {
+                background,
+                color_policy: ReusableColorPolicy::Background,
+            };
+            let gray = normalize_region_with_reusable_model(&crop_gray, &model, page_coordinate);
+            let rgb = normalize_rgb_region_with_reusable_model(
+                &crop_gray,
+                &crop_rgb,
+                &model,
+                page_coordinate,
+            );
+            assert_eq!(gray.get(3, 3), midpoint_gray);
+            assert_eq!(rgb.get(3, 3), midpoint_rgb);
+            for y in 0..8 {
+                for x in 0..8 {
+                    assert_eq!(
+                        gray.get(x, y),
+                        gray_page.get(x + 1, y + 1),
+                        "gray ({x}, {y})"
+                    );
+                    assert_eq!(rgb.get(x, y), rgb_page.get(x + 1, y + 1), "RGB ({x}, {y})");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn aud6_photo_preservation_blends_at_bilinear_alpha_and_keeps_endpoints() {
+        let gray = GrayImage::new(9, 9, 160);
+        let rgb = RgbImage::new(9, 9, [180, 160, 120]);
+        let mut alpha = GrayImage::new(8, 8, 0);
+        alpha.set(4, 3, 64);
+        alpha.set(3, 4, 128);
+        alpha.set(4, 4, 192);
+        alpha.set(7, 7, 255);
+        let (gray, rgb) =
+            normalize_illumination_pair_with_masks(&gray, &rgb, None, None, Some(&alpha));
+        // The center lies halfway between four alpha samples averaging 96.
+        assert_eq!(gray.get(4, 4), 219);
+        assert_eq!(rgb.get(4, 4), [227, 219, 204]);
+        assert_eq!(gray.get(0, 0), 255);
+        assert_eq!(rgb.get(0, 0), [255; 3]);
+        assert_eq!(gray.get(8, 8), 160);
+        assert_eq!(rgb.get(8, 8), [180, 160, 120]);
+    }
+
+    #[test]
+    fn aud6_conservative_levels_use_robust_endpoints_and_limit_shared_rgb_gain() {
+        let mut gray = GrayImage::with_stride(10, 10, 14, 255);
+        for y in 0..10 {
+            gray.row_mut(y).fill(if y < 5 { 60 } else { 160 });
+        }
+        gray.set(0, 0, 0);
+        gray.set(9, 9, 255);
+        gray.set(5, 2, 110);
+        let mut rgb = RgbImage::new(10, 10, [100, 70, 10]);
+        rgb.set(5, 2, [100, 80, 20]);
+        rgb.set(7, 8, [250, 100, 40]);
+        assert_eq!(robust_image_percentile(&gray, 0.02), 60.0);
+        assert_eq!(robust_image_percentile(&gray, 0.98), 160.0);
+        let normalized = conservative_luminance_levels(&gray, &rgb);
+        assert_eq!(normalized.get(0, 0), [100, 70, 10]);
+        assert_eq!(normalized.get(1, 0), [84, 59, 8]);
+        assert_eq!(normalized.get(5, 2), [103, 83, 21]);
+        assert_eq!(normalized.get(7, 8), [255, 102, 41]);
+        let conservative_model = ReusableIlluminationModel {
+            background: BackgroundModel::Surface(vec![0.0; SURFACE_TERMS]),
+            color_policy: ReusableColorPolicy::Conservative {
+                low: 60.0,
+                high: 160.0,
+            },
+        };
+        assert_eq!(
+            normalize_rgb_region_with_reusable_model(&gray, &rgb, &conservative_model, |_, _| (
+                0.0, 0.0
+            )),
+            normalized
+        );
+        let unchanged_model = ReusableIlluminationModel {
+            background: BackgroundModel::Surface(vec![0.0; SURFACE_TERMS]),
+            color_policy: ReusableColorPolicy::Unchanged,
+        };
+        assert_eq!(
+            normalize_rgb_region_with_reusable_model(&gray, &rgb, &unchanged_model, |_, _| (
+                0.0, 0.0
+            )),
+            rgb
+        );
+    }
+
+    #[test]
+    fn aud6_mask_refinement_removes_dark_outliers_and_undersampled_lines() {
+        for columns in [false, true] {
+            let (width, height) = if columns { (8, 12) } else { (12, 8) };
+            let index = |line, position| {
+                if columns {
+                    position * width + line
+                } else {
+                    line * width + position
+                }
+            };
+            let mut source = GrayImage::new(width, height, 200);
+            source.data_mut()[index(5, 7)] = 65;
+            let mut mask = vec![true; width * height];
+            for position in 2..12 {
+                mask[index(2, position)] = false;
+            }
+            let mut expected = mask.clone();
+            expected[index(2, 0)] = false;
+            expected[index(2, 1)] = false;
+            expected[index(5, 7)] = false;
+            refine_line_mask(&source, &mut mask, columns, 3);
+            assert_eq!(mask, expected, "columns={columns}");
+        }
+    }
+
+    #[test]
+    fn aud6_mask_erosion_excludes_frame_and_all_eight_neighbors_of_a_hole() {
+        let (width, height) = (9, 8);
+        let mut mask = vec![true; width * height];
+        mask[4 * width + 3] = false;
+        let eroded = erode_mask_3x3(&mask, width, height);
+        for (index, kept) in eroded.into_iter().enumerate() {
+            let (x, y) = (index % width, index / width);
+            let off_frame = (1..8).contains(&x) && (1..7).contains(&y);
+            let off_hole = !(2..=4).contains(&x) || !(3..=5).contains(&y);
+            assert_eq!(kept, off_frame && off_hole, "({x}, {y})");
+        }
+    }
+
+    #[test]
+    fn aud6_weighted_surface_equations_use_only_selected_samples_and_are_symmetric() {
+        let mut target = GrayImage::new(33, 33, 199);
+        let mut mask = vec![false; 33 * 33];
+        let mut weights = vec![1.0; mask.len()];
+        for (x, y, value, weight) in [(0, 0, 20, 5.0), (16, 16, 100, 0.5), (32, 32, 160, 2.5)] {
+            target.set(x, y, value);
+            mask[y * 33 + x] = true;
+            weights[y * 33 + x] = weight;
+        }
+        let system =
+            accumulate_surface_system(&target, &mask, &weights, &SurfaceBasis::new(33, 33));
+        let entry = |row, col| system[row * SURFACE_STRIDE + col];
+        // The corner, center and opposite corner have coordinates -1, 0, 1
+        // on both axes and effective weights 2, 1/2, 1 after edge weighting.
+        assert_eq!(entry(0, 0), 3.5);
+        assert_eq!(entry(0, 1), -1.0);
+        assert_eq!(entry(1, X_TERMS), 3.0);
+        assert_eq!(entry(0, 2), 2.5);
+        assert_eq!(entry(0, SURFACE_TERMS), 250.0);
+        assert_eq!(entry(1, SURFACE_TERMS), 120.0);
+        assert_eq!(entry(2, SURFACE_TERMS), 150.0);
+        for row in 0..SURFACE_TERMS {
+            for col in 0..row {
+                assert_eq!(entry(row, col), entry(col, row), "({row}, {col})");
+            }
+        }
+    }
+
+    #[test]
+    fn aud6_regularized_solver_recovers_a_known_coupled_solution() {
+        let mut system = vec![0.0; SURFACE_SYSTEM_LEN];
+        assert!(cholesky_solve_regularized(system.clone()).is_none());
+        for i in 0..SURFACE_TERMS {
+            system[i * SURFACE_STRIDE + i] = 4.0;
+        }
+        system[1] = 1.0;
+        system[SURFACE_STRIDE] = 1.0;
+        // The regularized diagonal is 4.0004, with A[0, 1] = A[1, 0] = 1.
+        system[SURFACE_TERMS] = 5.0008;
+        system[SURFACE_STRIDE + SURFACE_TERMS] = -10.0012;
+        system[SURFACE_SYSTEM_LEN - 1] = 4.0004;
+        let solution = cholesky_solve_regularized(system).expect("positive definite system");
+        let mut expected = vec![0.0; SURFACE_TERMS];
+        expected[0] = 2.0;
+        expected[1] = -3.0;
+        expected[SURFACE_TERMS - 1] = 1.0;
+        for (actual, expected) in solution.into_iter().zip(expected) {
+            assert!((actual - expected).abs() < 1e-10, "{actual} != {expected}");
+        }
+    }
+
+    #[test]
+    fn aud6_masked_residual_averages_absolute_errors_at_selected_pixels() {
+        let mut source = GrayImage::new(8, 8, 0);
+        source.set(2, 1, 100);
+        source.set(6, 4, 170);
+        let mut reconstruction = GrayImage::new(8, 8, 255);
+        reconstruction.set(2, 1, 90);
+        reconstruction.set(6, 4, 190);
+        let mut mask = vec![false; 64];
+        mask[10] = true;
+        mask[38] = true;
+        let basis = SurfaceBasis::new(8, 8);
+        let mut coefficients = vec![0.0; SURFACE_TERMS];
+        coefficients[0] = 140.0;
+        assert_eq!(
+            masked_model_residual(&source, &mask, &basis, Some(&coefficients), None),
+            35.0
+        );
+        assert_eq!(
+            masked_model_residual(&source, &mask, &basis, None, Some(&reconstruction)),
+            15.0
+        );
+    }
+
+    #[test]
+    fn aud6_percentile_interpolates_and_smoothing_reproduces_a_quadratic() {
+        let mut samples = [20.0, 7.0, 1.0, 11.0, 41.0, 3.0];
+        assert_eq!(percentile(&mut samples, 0.0), 1.0);
+        assert_eq!(percentile(&mut samples, 0.3), 5.0);
+        assert_eq!(percentile(&mut samples, 0.5), 9.0);
+        assert_eq!(percentile(&mut samples, 1.0), 41.0);
+
+        let coefficients = smoothing_coefficients(2, 2);
+        assert_eq!(coefficients.len(), 5);
+        let weight_sum: f64 = coefficients.iter().sum();
+        for (actual, numerator) in coefficients.into_iter().zip([-3.0, 12.0, 17.0, 12.0, -3.0]) {
+            assert!((actual / weight_sum - numerator / 35.0).abs() < 1e-12);
+        }
+    }
+
     #[test]
     fn normalization_flattens_a_gradient_without_erasing_ink() {
         let mut image = GrayImage::new(120, 80, 255);
