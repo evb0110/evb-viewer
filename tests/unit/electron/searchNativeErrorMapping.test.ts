@@ -69,6 +69,7 @@ const fake = vi.hoisted(() => ({
     workerActive: 0,
     workerStarted: null as (() => void) | null,
     workerFailure: null as ((callIndex: number) => Error | null) | null,
+    workerBatchLimit: null as ((callIndex: number) => number | null) | null,
     workerFailureWaitsForAbort: false,
     workerCalls: [] as Array<{
         firstPage?: number;
@@ -80,6 +81,7 @@ const fake = vi.hoisted(() => ({
             maxYoungGenerationSizeMb?: number | undefined;
         };
     }>,
+    onWorkerAfterPage: null as ((pageNumber: number, callIndex: number, signal?: AbortSignal) => Promise<void> | void) | null,
     onWorkerAfterPages: null as (() => Promise<void> | void) | null,
     pageTexts: new Map<number, string>(),
     evbOcrText: null as string | null,
@@ -367,7 +369,10 @@ vi.mock('@electron/utils/workerTask', async (importOriginal) => ({
                     : Array.from({length: lastPage - firstPage + 1}, (_, index) => firstPage + index);
             const writer = createPdfTextBatchWriter(wd.outputPath, wd.maxResultBytes);
             try {
-                for (const pageNumber of pages) {
+                const batchLimit = fake.workerBatchLimit?.(callIndex) ?? null;
+                const emittedPages = batchLimit !== null && batchLimit < pages.length ? pages.slice(0, batchLimit) : pages;
+                const nextPage = batchLimit !== null && batchLimit < pages.length ? pages[batchLimit] : undefined;
+                for (const pageNumber of emittedPages) {
                     fake.pdfjsPages.push(pageNumber);
                     writer.writeRecord({
                         pageNumber,
@@ -376,7 +381,9 @@ vi.mock('@electron/utils/workerTask', async (importOriginal) => ({
                     options.onProgressMessage?.({
                         type: 'progress',
                         pageNumber,
+                        bytesWritten: writer.getBytesWritten(),
                     });
+                    await fake.onWorkerAfterPage?.(pageNumber, callIndex, options.signal);
                     if (fake.pdfjsRelease) {
                         await Promise.race([
                             fake.pdfjsRelease,
@@ -400,7 +407,8 @@ vi.mock('@electron/utils/workerTask', async (importOriginal) => ({
                     resultBytes: witness.resultBytes,
                     resultIdentity: witness.resultIdentity,
                     recordCount: witness.recordCount,
-                    batchLimitReached: false,
+                    batchLimitReached: nextPage !== undefined,
+                    ...(nextPage === undefined ? {} : {nextPage}),
                 };
             } catch (error) {
                 writer.abortAndCleanup();
@@ -452,8 +460,10 @@ beforeEach(() => {
 afterEach(() => {
     fake.workerStarted = null;
     fake.workerFailure = null;
+    fake.workerBatchLimit = null;
     fake.workerFailureWaitsForAbort = false;
     fake.workerCalls = [];
+    fake.onWorkerAfterPage = null;
     fake.onWorkerAfterPages = null;
     fake.pageTexts = new Map();
     fake.evbOcrText = null;
@@ -572,6 +582,8 @@ describe('search index text budget', () => {
         for (let pageNumber = 1; pageNumber <= 40; pageNumber += 1) {
             fake.pageTexts.set(pageNumber, `page ${pageNumber}`);
         }
+        // Simulate memory-triggered continuation after 32 pages followed by OOM on the continuation lane.
+        fake.workerBatchLimit = (callIndex) => (callIndex % 2 === 0 ? 32 : null);
         fake.workerFailure = (callIndex) =>
             callIndex % 2 === 1
                 ? Object.assign(new Error('Worker terminated due to reaching memory limit: JS heap out of memory'), {
@@ -607,26 +619,35 @@ describe('search index text budget', () => {
         }
     });
 
-    it('stages each worker batch until source witness validation passes, refusing mixed revisions on mid-worker change', async () => {
+    it('validates the source witness while streaming pages and rejects mid-worker change with zero post-replacement pages', async () => {
         const dir = await mkdtemp(join(tmpdir(), 'evb-search-witness-'));
         const tempPdf = join(dir, 'mutable.pdf');
         await writeFile(tempPdf, '%PDF-1.4\n%%EOF\n');
         fake.pageTexts.set(1, 'rev-1 page 1');
         fake.pageTexts.set(2, 'rev-1 page 2');
-        fake.onWorkerAfterPages = async () => {
-            await writeFile(tempPdf, '%PDF-1.4\n%mutated-mid-worker\n%%EOF\n');
+        fake.onWorkerAfterPage = async (pageNumber) => {
+            if (pageNumber === 1) {
+                await writeFile(tempPdf, '%PDF-1.4\n%mutated-mid-worker\n%%EOF\n');
+                fake.pageTexts.set(2, 'rev-2 page 2');
+            }
         };
         try {
-            const received: number[] = [];
+            const received: Array<{pageNumber: number; text: string}> = [];
             await expect(
                 (async () => {
                     for await (const page of streamPdfPageTexts(tempPdf, {firstPage: 1, lastPage: 2})) {
-                        received.push(page.pageNumber);
+                        received.push({pageNumber: page.pageNumber, text: page.text});
                     }
                 })(),
             ).rejects.toThrow('PDF source changed during text extraction');
-            // Neither page of the mutated worker batch was published.
-            expect(received).toEqual([]);
+            // Any yielded pages form a valid ascending pre-replacement prefix; zero post-replacement pages are yielded.
+            for (let index = 0; index < received.length; index += 1) {
+                const entry = received[index]!;
+                expect(entry.pageNumber).toBe(index + 1);
+                expect(entry.pageNumber).toBeLessThanOrEqual(1);
+                expect(entry.text).toBe('rev-1 page 1');
+            }
+            expect(received.some((entry) => entry.pageNumber >= 2 || entry.text.includes('rev-2'))).toBe(false);
         } finally {
             await rm(dir, {recursive: true, force: true});
         }

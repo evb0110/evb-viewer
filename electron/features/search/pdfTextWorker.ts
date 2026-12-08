@@ -122,6 +122,12 @@ async function run() {
         const purpose = resolveWorkerPurpose(workerData.purpose, visiblePageOnly);
         const maxPageBytes = positiveInteger(workerData.maxPageBytes) ?? DEFAULT_WORKER_MAX_PAGE_BYTES;
         const maxBatchBytes = positiveInteger(workerData.maxBatchBytes) ?? Math.max(DEFAULT_WORKER_MAX_BATCH_BYTES, maxPageBytes);
+        const maxTotalTextBytes =
+            typeof workerData.maxTotalTextBytes === 'number' &&
+            Number.isInteger(workerData.maxTotalTextBytes) &&
+            workerData.maxTotalTextBytes >= 0
+                ? workerData.maxTotalTextBytes
+                : undefined;
         const maxResultBytes =
             positiveInteger(workerData.maxResultBytes) ?? Math.max(maxBatchBytes, maxPageBytes) * 2 + PDF_TEXT_BATCH_FRAMING_OVERHEAD_BYTES;
         const writer = createPdfTextBatchWriter(outputPath, maxResultBytes);
@@ -137,6 +143,7 @@ async function run() {
                     port.postMessage({
                         type: 'progress',
                         pageNumber: page.pageNumber,
+                        bytesWritten: writer.getBytesWritten(),
                     });
                 },
                 undefined,
@@ -146,6 +153,7 @@ async function run() {
                     ...(pageNumbers === undefined ? {} : {pageNumbers}),
                     maxPageBytes,
                     maxBatchBytes,
+                    ...(maxTotalTextBytes === undefined ? {} : {maxTotalTextBytes}),
                     pdfjsAssetRoot,
                 },
             );

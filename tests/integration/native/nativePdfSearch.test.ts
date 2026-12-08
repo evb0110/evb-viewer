@@ -1,5 +1,5 @@
 import {EventEmitter, once} from 'node:events';
-import {readFileSync} from 'node:fs';
+import {readFileSync, renameSync} from 'node:fs';
 import {Worker} from 'node:worker_threads';
 import {WORKER_BUNDLES_BY_ID} from '@electron-worker-bundles/electronWorkerBundles.js';
 import {loadVerifiedWasmModule} from '@node-runtime/verifiedWasmLoader';
@@ -11,7 +11,6 @@ import {
     mkdtemp,
     readFile,
     readdir,
-    rename,
     rm,
     writeFile,
 } from 'node:fs/promises';
@@ -1186,41 +1185,54 @@ describe('native PDF search integration', () => {
             expect(seenBeforeCancel).toEqual([]);
             expectNativeCommandSlotsFree();
 
-            // 4b. Multi-batch visibility window (40 pages): replacing the PDF during worker batch 2 yields 0 pages.
+            // 4b. Mid-stream source replacement on a 40-page PDF: replacing the file before page 10
+            // rejects with the witness error, any yielded pages form a valid ascending pre-replacement
+            // prefix, and zero pages from page 10 onward are yielded.
             const replaceablePdfPath = join(tempDir, 'forty-replaceable.pdf');
             await writeFile(replaceablePdfPath, await readFile(plainPdfPath));
             const replacementPdfPath = await createFortyPageMarkerPdf(tempDir, 'forty-replacement.pdf', 'REPLACEMENT_MARKER');
-            let batchIndex = 0;
-            let replacedDuringBatchTwo = false;
+            let replacedMidWorker = false;
             const replaceWorkerSpy = vi
                 .spyOn(workerTasks, 'runResultWorkerTask')
                 .mockImplementation(((options: Parameters<typeof workerTasks.runResultWorkerTask>[0]) => {
-                    const currentBatch = batchIndex;
-                    batchIndex += 1;
-                    const taskPromise = originalRunResultWorkerTask(options as never);
-                    if (currentBatch === 1) {
-                        return taskPromise.then(async (result) => {
-                            await rename(replacementPdfPath, replaceablePdfPath);
-                            replacedDuringBatchTwo = true;
-                            return result;
-                        });
-                    }
-                    return taskPromise;
+                    return originalRunResultWorkerTask({
+                        ...options,
+                        onProgressMessage(payload: unknown) {
+                            if (
+                                !replacedMidWorker &&
+                                typeof payload === 'object' &&
+                                payload !== null &&
+                                (payload as {type?: unknown; pageNumber?: unknown}).type === 'progress' &&
+                                (payload as {pageNumber?: unknown}).pageNumber === 10
+                            ) {
+                                renameSync(replacementPdfPath, replaceablePdfPath);
+                                replacedMidWorker = true;
+                            }
+                            return options.onProgressMessage?.(payload) ?? false;
+                        },
+                    } as never);
                 }) as typeof workerTasks.runResultWorkerTask);
-            const yieldedDuringReplace: number[] = [];
+            const yieldedDuringReplace: Array<{pageNumber: number; text: string}> = [];
             try {
                 await expect(
                     (async () => {
                         for await (const page of streamPdfPageTexts(replaceablePdfPath)) {
-                            yieldedDuringReplace.push(page.pageNumber);
+                            yieldedDuringReplace.push({pageNumber: page.pageNumber, text: page.text});
                         }
                     })(),
                 ).rejects.toThrow('PDF source changed during text extraction');
             } finally {
                 replaceWorkerSpy.mockRestore();
             }
-            expect(replacedDuringBatchTwo).toBe(true);
-            expect(yieldedDuringReplace).toEqual([]);
+            expect(replacedMidWorker).toBe(true);
+            for (let index = 0; index < yieldedDuringReplace.length; index += 1) {
+                const entry = yieldedDuringReplace[index]!;
+                expect(entry.pageNumber).toBe(index + 1);
+                expect(entry.pageNumber).toBeLessThan(10);
+                expect(entry.text).toContain(`PAGE_MARKER_${String(entry.pageNumber).padStart(2, '0')}`);
+                expect(entry.text).not.toContain('REPLACEMENT_MARKER');
+            }
+            expect(yieldedDuringReplace.some((entry) => entry.pageNumber >= 10 || entry.text.includes('REPLACEMENT_MARKER'))).toBe(false);
             expectNativeCommandSlotsFree();
         } finally {
             await rm(tempDir, {recursive: true, force: true});
