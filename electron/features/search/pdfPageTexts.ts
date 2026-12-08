@@ -1,4 +1,4 @@
-import {mkdtemp, open, rm, stat, type FileHandle} from 'node:fs/promises';
+import {mkdtemp, rm, stat} from 'node:fs/promises';
 import {join} from 'path';
 import {range} from 'es-toolkit/math';
 import {getPdfPageCount} from '@electron/pdf/pdfPageCount';
@@ -13,18 +13,23 @@ import {abortErrorFromSignal, isAbortError} from '@electron/utils/abort';
 import {getAppTempDir} from '@electron/utils/appTempDir';
 import {createLogger} from '@electron/utils/createLogger';
 import {openDesktopEngineLane, type IDesktopEngineLane, type IOpenDesktopEngineLaneOptions} from '@electron/utils/desktopEngineHostClient';
-import {isDesktopEngineHostError, type IDesktopEngineLaneStartDescriptor} from '@electron/utils/desktopEngineHostProtocol';
+import {
+    DesktopEngineHostProtocolError,
+    isDesktopEngineHostError,
+    type IDesktopEngineLaneStartDescriptor,
+} from '@electron/utils/desktopEngineHostProtocol';
 import {getErrorMessage} from '@electron/utils/error';
 import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
 import {runResultWorkerTask} from '@electron/utils/workerTask';
 import {WORKER_BUNDLES_BY_ID} from '@electron-worker-bundles/electronWorkerBundles.js';
 import {
+    createAuthorizedPdfTextExtractReader,
     PDF_TEXT_BATCH_FRAMING_OVERHEAD_BYTES,
     PDF_TEXT_WORKER_EXTRACT_RESULT_SCHEMA,
     PDF_TEXT_WORKER_OCR_PROBE_RESULT_SCHEMA,
     PDF_TEXT_WORKER_PROGRESS_MESSAGE_SCHEMA,
-    readAuthorizedPdfTextExtractBatch,
     readAuthorizedPdfTextOcrProbeBatch,
+    type IAuthorizedPdfTextExtractReader,
 } from '@electron/features/search/pdfTextWorkerProtocol';
 import {streamItems} from '@electron/features/search/streamItems';
 import {mainJobBroker} from '@electron/resources/jobBroker';
@@ -45,23 +50,24 @@ export type TPdfTextLaneFactory = (start: IDesktopEngineLaneStartDescriptor, opt
 
 const PDF_TEXT_WORKER_FILENAME = WORKER_BUNDLES_BY_ID['pdf-text'].fileName;
 // Visibility scheduling stays on 256-page windows (4 windows = 1,024 pages per
-// WASM load), independent of the 32-page PDF.js text-worker lifetime.
+// inspection group and WASM load).
 const VISIBILITY_PAGE_WINDOW_SIZE = 256;
 // One native visibility load inspects the pages of this many windows. Loading
 // a large scan takes most of a second and up to twice its size in memory, and
 // the report of 1,024 densely recognized pages stays within its byte limit.
 const VISIBILITY_WINDOWS_PER_LOAD = 4;
-const PDFJS_WORKER_MAX_PAGES = 32;
 const PDFJS_WORKER_RESOURCE_LIMITS = {
-    maxOldGenerationSizeMb: 48,
+    maxOldGenerationSizeMb: 96,
     maxYoungGenerationSizeMb: 8,
 } as const;
 const PDF_TEXT_STREAM_MAX_BUFFERED_BYTES = 32 * 1024 * 1024;
-const WINDOW_STAGE_MAX_MEMORY_BYTES = 16 * 1024 * 1024;
-// Measured worst-case incremental RSS in Electron main across book256, mixed512
-// (catalog + visible-search), and densepage100k is 159.69 MiB (mixed512 catalog);
-// 159.69 * 1.10 = 175.66 MiB -> 176 MiB.
-const PDF_TEXT_WORKER_ESTIMATED_RESIDENT_BYTES = 176 * 1024 * 1024;
+// Measured fresh-process incremental RSS with 96 MiB old-gen / 8 MiB young-gen
+// limits across a 198-page vector PDF (118.75 MiB visible-search, 122.08 MiB
+// catalog), a 1,000-page PDF (142.06 MiB visible-search, 126.80 MiB catalog),
+// and a dense-page PDF (99.66 MiB): worst case 142.06 * 1.10 = 156.27 MiB,
+// conservatively reserved at 256 MiB to cover 96 MiB heap + 64 MiB external
+// pressure ceiling plus V8/PDF.js overhead.
+const PDF_TEXT_WORKER_ESTIMATED_RESIDENT_BYTES = 256 * 1024 * 1024;
 const EVB_BYPASS_SENTINEL_ERROR = 'EVB_OCR_BYPASS_NOT_ADMITTED';
 const log = createLogger('search-page-text');
 
@@ -100,15 +106,21 @@ function hasDesktopEngineHostErrorCause(error: unknown): boolean {
     return false;
 }
 
+type TStreamPdfPageTextsPriority = 'user' | 'background';
+
 type TStreamPdfPageTextsOptions = IPdfPageRange & {
     signal?: AbortSignal | undefined;
     /** Leaves out text a page's CropBox hides, as the viewer does. */
     visiblePageOnly?: boolean;
     /** Explicit projection purpose (`'catalog'` or `'visible-search'`). Defaults from `visiblePageOnly`. */
     purpose?: TExtractPdfjsPageTextPurpose | undefined;
+    /** Optional job-broker priority (`'user'` for search index builds; defaults to `'background'`). */
+    priority?: TStreamPdfPageTextsPriority | undefined;
     /** Optional single-page UTF-8 byte ceiling enforced inside the PDF.js worker before posting. */
     maxPageBytes?: number | undefined;
-    /** Optional aggregate catalog text-length ceiling checked during window staging to stop remaining worker batches early. */
+    /** Optional aggregate UTF-8 byte ceiling across all extracted pages; crossing emits a witnessed `overBudget` record. */
+    maxTotalTextBytes?: number | undefined;
+    /** Optional aggregate catalog text-length ceiling checked while streaming pages to stop extraction early. */
     maxTotalTextLength?: number | undefined;
 };
 
@@ -174,24 +186,167 @@ function measurePageTextBytes(page: IPageText): number {
 
 interface IStreamPdfjsPageTextsOptions {
     purpose: TExtractPdfjsPageTextPurpose;
+    /** Optional job-broker priority (`'user'` for search index builds; defaults to `'background'`). */
+    priority?: TStreamPdfPageTextsPriority | undefined;
     pageNumbers?: readonly number[] | undefined;
     maxPageBytes?: number | undefined;
+    maxTotalTextBytes?: number | undefined;
     maxBatchBytes?: number | undefined;
-    /** Optional queue ceiling before starting another worker. Defaults to 32 MiB. */
+    /** Optional queue ceiling before pausing admission or starting a continuation lane. Defaults to 32 MiB. */
     maxBufferedBytes?: number | undefined;
-    /** Optional source witness validator run before and after each worker batch before publishing. */
+    /** Optional source witness validator run before starting, while streaming pages, and after each lane. */
     assertSource?: (() => Promise<void>) | undefined;
+    /** Optional predicate checked before starting a continuation lane after a verified batch finishes. */
+    shouldContinueAfterBatch?: (() => boolean) | undefined;
+}
+
+function createAuthorizedPagePump(params: {
+    reader: IAuthorizedPdfTextExtractReader;
+    maxResultBytes: number;
+    assertSource: (() => Promise<void>) | undefined;
+    waitForDrain: (nextItemBytes?: number, waitSignal?: AbortSignal) => Promise<void>;
+    batchAbortController: AbortController;
+    batchSignal: AbortSignal;
+    onEmit: (page: IPageText) => void;
+}) {
+    let targetBytes = 0;
+    let pumpedTargetBytes = 0;
+    let pumpPromise: Promise<void> | null = null;
+    let canceled = false;
+    let hasPumpError = false;
+    let pumpError: unknown = null;
+
+    const recordPumpError = (error: unknown) => {
+        if (!hasPumpError) {
+            hasPumpError = true;
+            pumpError = error;
+        }
+        if (!params.batchAbortController.signal.aborted) {
+            params.batchAbortController.abort(error);
+        }
+    };
+
+    const runPump = async () => {
+        try {
+            while (targetBytes > pumpedTargetBytes) {
+                if (canceled || params.batchSignal.aborted) {
+                    return;
+                }
+                const nextTargetBytes = targetBytes;
+                if (params.assertSource) {
+                    try {
+                        await params.assertSource();
+                    } catch (error) {
+                        if (!canceled) {
+                            recordPumpError(error);
+                        }
+                        return;
+                    }
+                }
+                if (canceled || params.batchSignal.aborted) {
+                    return;
+                }
+                let pages: IPageText[];
+                try {
+                    pages = await params.reader.readUpTo(nextTargetBytes);
+                } catch (error) {
+                    if (!canceled) {
+                        recordPumpError(error);
+                    }
+                    return;
+                }
+                pumpedTargetBytes = nextTargetBytes;
+                if (canceled || params.batchSignal.aborted) {
+                    return;
+                }
+                for (const page of pages) {
+                    try {
+                        await params.waitForDrain(measurePageTextBytes(page), params.batchSignal);
+                    } catch {
+                        // `waitForDrain` rejects when the consumer, caller, or batch lane aborts;
+                        // let the lane settle with the authoritative abort or exit outcome.
+                        return;
+                    }
+                    if (canceled || params.batchSignal.aborted) {
+                        return;
+                    }
+                    params.onEmit(page);
+                }
+            }
+        } finally {
+            pumpPromise = null;
+            if (!canceled && !hasPumpError && !params.batchSignal.aborted && targetBytes > pumpedTargetBytes) {
+                startPump();
+            }
+        }
+    };
+
+    const startPump = () => {
+        if (pumpPromise === null && !canceled && !hasPumpError && !params.batchSignal.aborted) {
+            pumpPromise = runPump();
+        }
+    };
+
+    return {
+        notifyBytesWritten(bytesWritten: number) {
+            if (canceled || hasPumpError || params.batchSignal.aborted) {
+                return;
+            }
+            if (!Number.isSafeInteger(bytesWritten) || bytesWritten < 0 || bytesWritten > params.maxResultBytes) {
+                recordPumpError(
+                    new DesktopEngineHostProtocolError(
+                        'search',
+                        `PDF text worker reported an out-of-bounds progress byte count (${bytesWritten} > ${params.maxResultBytes})`,
+                    ),
+                );
+                return;
+            }
+            if (bytesWritten < targetBytes) {
+                recordPumpError(
+                    new DesktopEngineHostProtocolError(
+                        'search',
+                        `PDF text worker reported a decreasing progress byte count (${bytesWritten} < ${targetBytes})`,
+                    ),
+                );
+                return;
+            }
+            if (bytesWritten === targetBytes) {
+                return;
+            }
+            targetBytes = bytesWritten;
+            startPump();
+        },
+        getHighestReportedBytes() {
+            return targetBytes;
+        },
+        cancel() {
+            canceled = true;
+        },
+        async drain() {
+            while (pumpPromise !== null) {
+                await pumpPromise;
+            }
+        },
+        rethrowErrorIfAny() {
+            if (hasPumpError) {
+                throw pumpError;
+            }
+        },
+    };
 }
 
 /**
  * Streams the requested pages through the shared `readPdfjsPageText` owner in
- * isolated worker threads, partitioning by at most 32 requested pages per
- * worker with bounded V8 heap limits (48 MiB old / 8 MiB young). A worker OOM
- * propagates as an extraction failure and never turns into empty text. When a
- * worker hits its batch transport cap after emitting at least one page, a fresh
- * worker resumes at `nextPage`. Both worker launch and staged-page admission
- * enforce the queue budget (32 MiB by default), with direct single-item
- * handoff if an individually permitted page exceeds the queue cap.
+ * a hosted `pdf-text` utility-process lane with bounded V8 heap limits (96 MiB
+ * old / 8 MiB young). A single lane handles the entire requested range unless
+ * it hits `maxBatchBytes` or memory-pressure retirement (`doc.cleanup()` failed
+ * to reclaim enough headroom), in which case it returns `{batchLimitReached:
+ * true, nextPage}` and a fresh lane resumes at `nextPage`. Pages stream live
+ * from the main-owned batch file as the worker reports `bytesWritten` progress
+ * through a serialized source-witness-checked pump bounded by the queue budget
+ * (32 MiB by default, with direct single-item handoff for individually
+ * permitted larger pages). A worker OOM propagates as an extraction failure and
+ * never turns into empty text.
  */
 export function streamPdfjsPageTexts(
     pdfPath: string,
@@ -200,6 +355,7 @@ export function streamPdfjsPageTexts(
     options: IStreamPdfjsPageTextsOptions,
 ) {
     const visiblePageOnly = options.purpose === 'visible-search';
+    const brokerPriority: TStreamPdfPageTextsPriority = options.priority ?? 'background';
     const minAllowedPage = rangeInput.firstPage ?? 1;
     const maxAllowedPage = rangeInput.lastPage ?? Number.POSITIVE_INFINITY;
     const normalizedSparsePages =
@@ -218,7 +374,8 @@ export function streamPdfjsPageTexts(
             : rangeInput.lastPage !== undefined
               ? Math.max(0, rangeInput.lastPage - minAllowedPage + 1)
               : undefined;
-    const workerMaxBatchBytes = options.maxBatchBytes ?? PDF_TEXT_STREAM_MAX_BUFFERED_BYTES;
+    const maxBufferedBytes = options.maxBufferedBytes ?? PDF_TEXT_STREAM_MAX_BUFFERED_BYTES;
+    const workerMaxBatchBytes = Math.min(options.maxBatchBytes ?? maxBufferedBytes, maxBufferedBytes);
     return streamItems<IPageText>(
         async (emit, workerSignal, waitForDrain) => {
             if (normalizedSparsePages !== undefined && normalizedSparsePages.length === 0) {
@@ -231,50 +388,42 @@ export function streamPdfjsPageTexts(
             let lastPageNumber = 0;
             let currentFirstPage = minAllowedPage;
             let remainingPages = normalizedSparsePages;
-            const admitStagedPages = async (stagedPages: Array<IPageText | undefined>) => {
-                for (let index = 0; index < stagedPages.length; index += 1) {
-                    const staged = stagedPages[index]!;
-                    stagedPages[index] = undefined;
-                    await waitForDrain(measurePageTextBytes(staged));
-                    workerSignal.throwIfAborted();
-                    emit(staged);
-                }
-            };
+            let emittedTotalTextBytes = 0;
 
             while (true) {
-                await waitForDrain();
+                await waitForDrain(workerMaxBatchBytes);
                 workerSignal.throwIfAborted();
 
-                let slicePageNumbers: number[] | undefined;
-                let sliceFirstPage: number;
-                let sliceLastPage: number;
-                let sliceExpectedCount: number;
+                let batchPageNumbers: number[] | undefined;
+                let batchFirstPage: number;
+                let batchLastPage: number | undefined;
+                let batchExpectedCount: number;
                 if (remainingPages !== undefined) {
                     if (remainingPages.length === 0) {
                         break;
                     }
-                    slicePageNumbers = remainingPages.slice(0, PDFJS_WORKER_MAX_PAGES);
-                    sliceFirstPage = slicePageNumbers[0]!;
-                    sliceLastPage = slicePageNumbers.at(-1)!;
-                    sliceExpectedCount = slicePageNumbers.length;
+                    batchPageNumbers = remainingPages;
+                    batchFirstPage = remainingPages[0]!;
+                    batchLastPage = remainingPages.at(-1)!;
+                    batchExpectedCount = remainingPages.length;
                 } else {
                     if (rangeInput.lastPage !== undefined && currentFirstPage > rangeInput.lastPage) {
                         break;
                     }
-                    sliceFirstPage = currentFirstPage;
-                    sliceLastPage =
-                        rangeInput.lastPage === undefined
-                            ? sliceFirstPage + PDFJS_WORKER_MAX_PAGES - 1
-                            : Math.min(rangeInput.lastPage, sliceFirstPage + PDFJS_WORKER_MAX_PAGES - 1);
-                    sliceExpectedCount = sliceLastPage - sliceFirstPage + 1;
+                    batchFirstPage = currentFirstPage;
+                    batchLastPage = rangeInput.lastPage;
+                    batchExpectedCount =
+                        batchLastPage === undefined ? Number.POSITIVE_INFINITY : Math.max(0, batchLastPage - batchFirstPage + 1);
                 }
-                const sliceAllowedPages = slicePageNumbers !== undefined ? new Set(slicePageNumbers) : null;
+                const batchAllowedPages = batchPageNumbers !== undefined ? new Set(batchPageNumbers) : null;
+                const remainingTotalTextBytes =
+                    options.maxTotalTextBytes === undefined ? undefined : Math.max(0, options.maxTotalTextBytes - emittedTotalTextBytes);
 
                 const batchOutcome = await mainJobBroker.run(
                     {
                         ownerId: 'pdf-text',
                         kind: 'pdf-text',
-                        priority: 'background',
+                        priority: brokerPriority,
                         resources: {
                             cpuTokens: 1,
                             estimatedResidentBytes: PDF_TEXT_WORKER_ESTIMATED_RESIDENT_BYTES,
@@ -292,7 +441,34 @@ export function streamPdfjsPageTexts(
                         const maxResultBytes =
                             Math.max(workerMaxBatchBytes, options.maxPageBytes ?? 0) * 2 + PDF_TEXT_BATCH_FRAMING_OVERHEAD_BYTES;
                         let lane: IDesktopEngineLane | null = null;
+                        const batchAbortController = new AbortController();
+                        const batchSignal = AbortSignal.any([workerSignal, batchAbortController.signal]);
+                        const reader = createAuthorizedPdfTextExtractReader(outputPath, maxResultBytes, {
+                            lastPageNumber,
+                            sliceFirstPage: batchFirstPage,
+                            sliceLastPage: batchLastPage ?? Number.POSITIVE_INFINITY,
+                            sliceAllowedPages: batchAllowedPages,
+                            sliceExpectedCount: batchExpectedCount,
+                            ...(options.maxPageBytes === undefined ? {} : {maxPageBytes: options.maxPageBytes}),
+                            ...(remainingTotalTextBytes === undefined ? {} : {maxTotalTextBytes: remainingTotalTextBytes}),
+                        });
+                        const pump = createAuthorizedPagePump({
+                            reader,
+                            maxResultBytes,
+                            assertSource: options.assertSource,
+                            waitForDrain,
+                            batchAbortController,
+                            batchSignal,
+                            onEmit: emit,
+                        });
                         let progressLastPage = lastPageNumber;
+                        const abortPumpAndDrain = async (reason?: unknown) => {
+                            pump.cancel();
+                            if (!batchAbortController.signal.aborted) {
+                                batchAbortController.abort(reason);
+                            }
+                            await pump.drain();
+                        };
                         try {
                             lane = openPdfTextLane(
                                 {
@@ -304,83 +480,134 @@ export function streamPdfjsPageTexts(
                                         pdfjsAssetRoot,
                                         outputPath,
                                         maxResultBytes,
-                                        firstPage: sliceFirstPage,
-                                        lastPage: sliceLastPage,
+                                        firstPage: batchFirstPage,
+                                        ...(batchLastPage === undefined ? {} : {lastPage: batchLastPage}),
                                         visiblePageOnly,
                                         purpose: options.purpose,
-                                        ...(slicePageNumbers !== undefined ? {pageNumbers: slicePageNumbers} : {}),
+                                        ...(batchPageNumbers !== undefined ? {pageNumbers: batchPageNumbers} : {}),
                                         ...(options.maxPageBytes === undefined ? {} : {maxPageBytes: options.maxPageBytes}),
+                                        ...(remainingTotalTextBytes === undefined ? {} : {maxTotalTextBytes: remainingTotalTextBytes}),
                                         maxBatchBytes: workerMaxBatchBytes,
                                     },
                                 },
-                                {signal: workerSignal},
+                                {signal: batchSignal},
                             );
-                            const rawResult = await runResultWorkerTask({
-                                workerPath: PDF_TEXT_WORKER_FILENAME,
-                                endpoint: lane,
-                                invalidPayloadMessage: 'PDF text worker returned an invalid payload',
-                                createWorkerExitError: (code) => new Error(`PDF text worker exited with code ${code}`),
-                                onProgressMessage(message) {
-                                    const parsed = v.safeParse(PDF_TEXT_WORKER_PROGRESS_MESSAGE_SCHEMA, message);
-                                    if (!parsed.success) {
-                                        return false;
-                                    }
-                                    const pageNumber = parsed.output.pageNumber;
-                                    const inBounds =
-                                        pageNumber > progressLastPage &&
-                                        pageNumber >= sliceFirstPage &&
-                                        pageNumber <= sliceLastPage &&
-                                        (sliceAllowedPages === null || sliceAllowedPages.has(pageNumber));
-                                    if (!inBounds) {
-                                        return false;
-                                    }
-                                    progressLastPage = pageNumber;
-                                    return true;
-                                },
-                                signal: workerSignal,
-                            });
+                            let rawResult: unknown;
+                            try {
+                                rawResult = await runResultWorkerTask({
+                                    workerPath: PDF_TEXT_WORKER_FILENAME,
+                                    endpoint: lane,
+                                    invalidPayloadMessage: 'PDF text worker returned an invalid payload',
+                                    createWorkerExitError: (code) => new Error(`PDF text worker exited with code ${code}`),
+                                    onProgressMessage(message) {
+                                        const parsed = v.safeParse(PDF_TEXT_WORKER_PROGRESS_MESSAGE_SCHEMA, message);
+                                        if (!parsed.success) {
+                                            return false;
+                                        }
+                                        const {pageNumber, bytesWritten} = parsed.output;
+                                        const inBounds =
+                                            pageNumber > progressLastPage &&
+                                            pageNumber >= batchFirstPage &&
+                                            (batchLastPage === undefined || pageNumber <= batchLastPage) &&
+                                            (batchAllowedPages === null || batchAllowedPages.has(pageNumber));
+                                        if (!inBounds) {
+                                            return false;
+                                        }
+                                        progressLastPage = pageNumber;
+                                        if (bytesWritten !== undefined) {
+                                            pump.notifyBytesWritten(bytesWritten);
+                                        }
+                                        return true;
+                                    },
+                                    signal: batchSignal,
+                                });
+                            } catch (workerError) {
+                                await abortPumpAndDrain(workerError);
+                                pump.rethrowErrorIfAny();
+                                throw workerError;
+                            }
                             const parsedResult = v.safeParse(PDF_TEXT_WORKER_EXTRACT_RESULT_SCHEMA, rawResult, {abortEarly: true});
                             if (!parsedResult.success) {
-                                throw new Error('PDF text worker returned an invalid payload');
+                                const invalidPayloadError = new Error('PDF text worker returned an invalid payload');
+                                await abortPumpAndDrain(invalidPayloadError);
+                                pump.rethrowErrorIfAny();
+                                throw invalidPayloadError;
                             }
-                            const decodedBatch = await readAuthorizedPdfTextExtractBatch(outputPath, maxResultBytes, parsedResult.output, {
-                                lastPageNumber,
-                                sliceFirstPage,
-                                sliceLastPage,
-                                sliceAllowedPages,
-                                sliceExpectedCount,
-                            });
+                            if (parsedResult.output.resultPath !== outputPath) {
+                                const pathError = new DesktopEngineHostProtocolError(
+                                    'search',
+                                    'PDF text worker returned an unauthorized result path',
+                                );
+                                await abortPumpAndDrain(pathError);
+                                pump.rethrowErrorIfAny();
+                                throw pathError;
+                            }
+                            if (
+                                !Number.isSafeInteger(parsedResult.output.resultBytes) ||
+                                parsedResult.output.resultBytes < 0 ||
+                                parsedResult.output.resultBytes > maxResultBytes
+                            ) {
+                                const boundsError = new DesktopEngineHostProtocolError(
+                                    'search',
+                                    `PDF text worker returned an out-of-bounds result length (${parsedResult.output.resultBytes} > ${maxResultBytes})`,
+                                );
+                                await abortPumpAndDrain(boundsError);
+                                pump.rethrowErrorIfAny();
+                                throw boundsError;
+                            }
+                            if (parsedResult.output.resultBytes < pump.getHighestReportedBytes()) {
+                                const watermarkError = new DesktopEngineHostProtocolError(
+                                    'search',
+                                    'PDF text worker returned a result length smaller than reported bytes written',
+                                );
+                                await abortPumpAndDrain(watermarkError);
+                                pump.rethrowErrorIfAny();
+                                throw watermarkError;
+                            }
+                            await pump.drain();
+                            pump.rethrowErrorIfAny();
+                            workerSignal.throwIfAborted();
+                            const finishedBatch = await reader.finish(parsedResult.output);
                             if (options.assertSource) {
                                 await options.assertSource();
                             }
-                            lastPageNumber = decodedBatch.lastPageNumber;
+                            for (const page of finishedBatch.remainingPages) {
+                                await waitForDrain(measurePageTextBytes(page));
+                                workerSignal.throwIfAborted();
+                                emit(page);
+                            }
+                            lastPageNumber = finishedBatch.lastPageNumber;
+                            emittedTotalTextBytes += finishedBatch.totalTextBytes;
                             return {
                                 result: parsedResult.output,
-                                stagedPages: decodedBatch.pages,
-                                sawOverBudget: decodedBatch.sawOverBudget,
-                                batchEmitted: decodedBatch.pages.length,
+                                sawOverBudget: finishedBatch.sawOverBudget,
+                                batchEmitted: finishedBatch.recordCount,
                             };
                         } finally {
+                            await abortPumpAndDrain();
+                            await reader.close();
                             await cleanupBatchDirAfterLaneExit(batchDir, lane);
                         }
                     },
                 );
 
-                const {result: batchResult, stagedPages: batchStagedPages, sawOverBudget, batchEmitted} = batchOutcome;
-                await admitStagedPages(batchStagedPages);
+                const {result: batchResult, sawOverBudget, batchEmitted} = batchOutcome;
 
                 if (sawOverBudget) {
                     break;
                 }
-                if (batchResult?.batchLimitReached === true) {
+                if (options.shouldContinueAfterBatch && !options.shouldContinueAfterBatch()) {
+                    break;
+                }
+                if (batchResult.batchLimitReached === true) {
                     const nextPage = batchResult.nextPage;
                     if (
                         batchEmitted === 0 ||
                         nextPage === undefined ||
                         nextPage <= lastPageNumber ||
-                        nextPage < sliceFirstPage ||
-                        nextPage > sliceLastPage ||
-                        (sliceAllowedPages !== null && !sliceAllowedPages.has(nextPage))
+                        nextPage < batchFirstPage ||
+                        (batchLastPage !== undefined && nextPage > batchLastPage) ||
+                        (batchAllowedPages !== null && !batchAllowedPages.has(nextPage))
                     ) {
                         throw new Error('PDF text worker returned an invalid continuation page');
                     }
@@ -391,27 +618,19 @@ export function streamPdfjsPageTexts(
                             break;
                         }
                     }
+                    await waitForDrain(workerMaxBatchBytes);
+                    workerSignal.throwIfAborted();
+                    if (options.shouldContinueAfterBatch && !options.shouldContinueAfterBatch()) {
+                        break;
+                    }
                     continue;
                 }
-                if (batchEmitted < sliceExpectedCount) {
-                    break;
-                }
-                if (remainingPages !== undefined) {
-                    remainingPages = remainingPages.slice(slicePageNumbers!.length);
-                    if (remainingPages.length === 0) {
-                        break;
-                    }
-                } else {
-                    if (rangeInput.lastPage !== undefined && sliceLastPage >= rangeInput.lastPage) {
-                        break;
-                    }
-                    currentFirstPage = sliceLastPage + 1;
-                }
+                break;
             }
         },
         signal,
         {
-            maxBufferedBytes: options.maxBufferedBytes ?? PDF_TEXT_STREAM_MAX_BUFFERED_BYTES,
+            maxBufferedBytes,
             measureItemBytes: measurePageTextBytes,
         },
     );
@@ -500,126 +719,6 @@ async function createPdfSourceWitness(pdfPath: string): Promise<() => Promise<vo
     };
 }
 
-async function writeFull(handle: FileHandle, buffer: Buffer) {
-    let offset = 0;
-    while (offset < buffer.byteLength) {
-        const {bytesWritten} = await handle.write(buffer, offset, buffer.byteLength - offset);
-        if (bytesWritten <= 0) {
-            throw new Error('Failed to write staged PDF page text record');
-        }
-        offset += bytesWritten;
-    }
-}
-
-async function readExact(handle: FileHandle, buffer: Buffer, position: number): Promise<number> {
-    let offset = 0;
-    while (offset < buffer.byteLength) {
-        const {bytesRead} = await handle.read(buffer, offset, buffer.byteLength - offset, position + offset);
-        if (bytesRead === 0) {
-            return offset;
-        }
-        offset += bytesRead;
-    }
-    return offset;
-}
-
-async function writeStagedPageRecord(handle: FileHandle, page: IPageText) {
-    const payload = Buffer.from(JSON.stringify(page), 'utf8');
-    const header = Buffer.allocUnsafe(4);
-    header.writeUInt32LE(payload.byteLength, 0);
-    await writeFull(handle, header);
-    await writeFull(handle, payload);
-}
-
-/**
- * Holds one visibility window's extracted pages until every worker batch for
- * that window passes source-witness validation, spilling to a scratch file
- * under `getAppTempDir()` if the window exceeds its in-memory staging cap.
- */
-function createWindowPageStager(maxMemoryBytes: number) {
-    const inMemoryPages: Array<IPageText | undefined> = [];
-    let inMemoryBytes = 0;
-    let spillDir: string | null = null;
-    let spillHandle: FileHandle | null = null;
-
-    async function ensureSpillHandle(): Promise<FileHandle> {
-        if (spillHandle !== null) {
-            return spillHandle;
-        }
-        spillDir = await mkdtemp(join(getAppTempDir(), 'evb-pdf-text-stage-'));
-        spillHandle = await open(join(spillDir, 'window.bin'), 'w+');
-        for (let index = 0; index < inMemoryPages.length; index += 1) {
-            const bufferedPage = inMemoryPages[index]!;
-            inMemoryPages[index] = undefined;
-            await writeStagedPageRecord(spillHandle, bufferedPage);
-        }
-        inMemoryPages.length = 0;
-        inMemoryBytes = 0;
-        return spillHandle;
-    }
-
-    return {
-        async push(page: IPageText) {
-            const pageBytes = measurePageTextBytes(page);
-            if (spillHandle !== null || inMemoryBytes + pageBytes > maxMemoryBytes) {
-                const handle = await ensureSpillHandle();
-                await writeStagedPageRecord(handle, page);
-                return;
-            }
-            inMemoryPages.push(page);
-            inMemoryBytes += pageBytes;
-        },
-        async *drain(signal?: AbortSignal): AsyncGenerator<IPageText> {
-            if (spillHandle === null) {
-                for (let index = 0; index < inMemoryPages.length; index += 1) {
-                    signal?.throwIfAborted();
-                    const page = inMemoryPages[index]!;
-                    inMemoryPages[index] = undefined;
-                    yield page;
-                }
-                inMemoryPages.length = 0;
-                inMemoryBytes = 0;
-                return;
-            }
-            let position = 0;
-            const header = Buffer.allocUnsafe(4);
-            while (true) {
-                signal?.throwIfAborted();
-                const headerBytes = await readExact(spillHandle, header, position);
-                if (headerBytes === 0) {
-                    break;
-                }
-                if (headerBytes < 4) {
-                    throw new Error('Truncated staged PDF page text record header');
-                }
-                position += 4;
-                const payloadLength = header.readUInt32LE(0);
-                const payload = Buffer.allocUnsafe(payloadLength);
-                const payloadBytes = await readExact(spillHandle, payload, position);
-                if (payloadBytes < payloadLength) {
-                    throw new Error('Truncated staged PDF page text record payload');
-                }
-                position += payloadLength;
-                yield JSON.parse(payload.toString('utf8')) as IPageText;
-            }
-        },
-        async dispose() {
-            inMemoryPages.length = 0;
-            inMemoryBytes = 0;
-            const handle = spillHandle;
-            spillHandle = null;
-            if (handle !== null) {
-                await handle.close().catch(() => undefined);
-            }
-            const dir = spillDir;
-            spillDir = null;
-            if (dir !== null) {
-                await rm(dir, {recursive: true, force: true}).catch(() => undefined);
-            }
-        },
-    };
-}
-
 function measureCatalogPageTextLength(page: IPageText) {
     if (!page.text.trim()) {
         return 0;
@@ -647,7 +746,7 @@ export function streamPdfPageTexts(
     options: TStreamPdfPageTextsOptions = {},
     onProgress?: (pageNumber: number) => void,
 ): AsyncGenerator<IPageText> {
-    const {signal, visiblePageOnly = false, purpose, maxPageBytes, maxTotalTextLength, ...pageRange} = options;
+    const {signal, visiblePageOnly = false, purpose, priority, maxPageBytes, maxTotalTextBytes, maxTotalTextLength, ...pageRange} = options;
     const effectivePurpose: TExtractPdfjsPageTextPurpose = purpose ?? (visiblePageOnly ? 'visible-search' : 'catalog');
     const cancellation = new AbortController();
     const iterator = (async function* () {
@@ -677,6 +776,8 @@ export function streamPdfPageTexts(
                 maxPageBytes,
                 assertSource,
                 maxTotalTextLength,
+                priority,
+                maxTotalTextBytes,
             );
         } catch (error) {
             if (getUnprovenNativeTerminationDetail(error) !== undefined || !cancellation.signal.aborted || signal?.aborted) {
@@ -693,6 +794,20 @@ export function streamPdfPageTexts(
     return iterator;
 }
 
+function partitionVisibilityGroups(windows: readonly IPageTextWindow[]): Array<readonly IPageTextWindow[]> {
+    if (windows.length === 0) {
+        return [];
+    }
+    if (windows.length <= 2) {
+        return [windows];
+    }
+    const groups: Array<readonly IPageTextWindow[]> = [windows.slice(0, 1)];
+    for (let start = 1; start < windows.length; start += VISIBILITY_WINDOWS_PER_LOAD) {
+        groups.push(windows.slice(start, start + VISIBILITY_WINDOWS_PER_LOAD));
+    }
+    return groups;
+}
+
 async function* streamPdfPageTextWindows(
     pdfPath: string,
     windows: readonly IPageTextWindow[],
@@ -702,6 +817,8 @@ async function* streamPdfPageTextWindows(
     maxPageBytes?: number,
     pinnedAssertSource?: () => Promise<void>,
     maxTotalTextLength?: number,
+    priority: TStreamPdfPageTextsPriority = 'background',
+    maxTotalTextBytes?: number,
 ): AsyncGenerator<IPageText> {
     const visiblePageOnly = purpose === 'visible-search';
     signal?.throwIfAborted();
@@ -715,54 +832,95 @@ async function* streamPdfPageTextWindows(
             onProgress?.(pageNumber);
         }
     };
-    let stagedTotalTextLength = 0;
+    let totalTextLength = 0;
     const exceedsTotalTextBudget = (page: IPageText) => {
         if (maxTotalTextLength === undefined) {
             return false;
         }
-        stagedTotalTextLength += measureCatalogPageTextLength(page);
-        return stagedTotalTextLength > maxTotalTextLength;
+        totalTextLength += measureCatalogPageTextLength(page);
+        return totalTextLength > maxTotalTextLength;
+    };
+    let totalTextBytes = 0;
+    const consumeTotalTextBytes = (page: IPageText): {page: IPageText; exceeded: boolean} => {
+        if (maxTotalTextBytes === undefined || page.overBudget === true) {
+            return {page, exceeded: page.overBudget === true};
+        }
+        const textBytes = Buffer.byteLength(page.text, 'utf8');
+        if (totalTextBytes + textBytes > maxTotalTextBytes) {
+            return {
+                page: {
+                    pageNumber: page.pageNumber,
+                    text: '',
+                    overBudget: true,
+                },
+                exceeded: true,
+            };
+        }
+        totalTextBytes += textBytes;
+        return {page, exceeded: false};
     };
     const assertSource = pinnedAssertSource ?? (await createPdfSourceWitness(pdfPath));
-    let inspection: TOcrPdfTextVisibilityAnalysis = {
-        status: 'available',
-        visibility: new Map(),
-    };
-    let inspectedWindows = 0;
+    const groups = partitionVisibilityGroups(windows);
+    const groupPagesByIndex = groups.map((groupWindows) =>
+        groupWindows.flatMap((window) => (window.pages ? [...window.pages] : range(window.firstPage, window.lastPage + 1))),
+    );
+    let inspectionAvailable = true;
+    let prefetchedIndex: number | null = null;
+    let prefetchedInspection: Promise<TOcrPdfTextVisibilityAnalysis> | null = null;
     let pageSizeStore: IPdfPageSizeStore | null = null;
     let pageSizeStoreFailed = false;
+    const prefetchController = new AbortController();
+    const prefetchSignal = signal ? AbortSignal.any([signal, prefetchController.signal]) : prefetchController.signal;
     const pdfPageOpsBinary = resolvePageOpsBinary();
     const visibilitySession = openPdfPageTextVisibilitySession({
         pdfPath,
         pdfPageOpsBinary,
         withEvbOcrText: true,
-        reuseSession: windows.length > VISIBILITY_WINDOWS_PER_LOAD,
+        reuseSession: true,
     });
+    const startGroupInspection = (groupIndex: number): Promise<TOcrPdfTextVisibilityAnalysis> | null => {
+        if (!inspectionAvailable || groupIndex >= groups.length) {
+            return null;
+        }
+        const pages = groupPagesByIndex[groupIndex]!;
+        if (pages.length === 0) {
+            return null;
+        }
+        const promise = visibilitySession.inspectPages(pages, prefetchSignal);
+        // Prevent unhandled rejections if the stream stops early before awaiting the prefetched group.
+        void promise.catch(() => undefined);
+        return promise;
+    };
     try {
-        for (const [index, window] of windows.entries()) {
+        for (let groupIndex = 0; groupIndex < groups.length; groupIndex += 1) {
             signal?.throwIfAborted();
             await assertSource();
-            // Starting a window reports its first page so progress advances while
-            // grouped visibility inspection runs ahead of text extraction.
-            reportProgress(window.firstPage);
-            if (index >= inspectedWindows) {
-                inspectedWindows = index + VISIBILITY_WINDOWS_PER_LOAD;
-                inspection = await visibilitySession.inspectPages(
-                    windows
-                        .slice(index, inspectedWindows)
-                        .flatMap((later) => (later.pages ? [...later.pages] : range(later.firstPage, later.lastPage + 1))),
-                    signal,
-                );
+            const groupWindows = groups[groupIndex]!;
+            const groupPages = groupPagesByIndex[groupIndex]!;
+            if (groupPages.length === 0) {
+                continue;
+            }
+            let inspection: TOcrPdfTextVisibilityAnalysis = {
+                status: 'available',
+                visibility: new Map(),
+            };
+            if (inspectionAvailable) {
+                const inspectionPromise =
+                    prefetchedIndex === groupIndex && prefetchedInspection !== null
+                        ? prefetchedInspection
+                        : visibilitySession.inspectPages(groupPages, signal);
+                prefetchedIndex = null;
+                prefetchedInspection = null;
+                inspection = await inspectionPromise;
                 if (inspection.status === 'degraded') {
                     log.warn('OCR visibility unavailable, reading pages through PDF.js', {message: inspection.message});
                     if (inspection.reason !== 'native-tool-failed') {
-                        inspectedWindows = windows.length;
+                        inspectionAvailable = false;
                         void visibilitySession.close().catch(() => undefined);
                     }
                 }
             }
-            const windowPages = window.pages ? [...window.pages] : range(window.firstPage, window.lastPage + 1);
-            const evbCandidatePages = windowPages.filter((pageNumber) => {
+            const evbCandidatePages = groupPages.filter((pageNumber) => {
                 const visibility = inspection.visibility.get(pageNumber);
                 return isPureEvbOcrVisibility(visibility) && visibility?.evbOcrLines != null;
             });
@@ -830,98 +988,141 @@ async function* streamPdfPageTextWindows(
             const decodedPages = [...decoded.values()]
                 .filter((page) => firstDecodedOverBudgetPage === null || page.pageNumber <= firstDecodedOverBudgetPage)
                 .sort((left, right) => left.pageNumber - right.pageNumber);
-            const undecodedPages = windowPages.filter(
+            const undecodedPages = groupPages.filter(
                 (pageNumber) =>
                     !decoded.has(pageNumber) && (firstDecodedOverBudgetPage === null || pageNumber < firstDecodedOverBudgetPage),
             );
 
+            if (firstDecodedOverBudgetPage === null && inspectionAvailable && groupIndex + 1 < groups.length) {
+                prefetchedIndex = groupIndex + 1;
+                prefetchedInspection = startGroupInspection(groupIndex + 1);
+            }
+
             if (undecodedPages.length === 0) {
-                await assertSource();
                 for (const page of decodedPages) {
                     signal?.throwIfAborted();
-                    reportProgress(page.pageNumber);
-                    const crossedTotalBudget = exceedsTotalTextBudget(page);
-                    yield page;
-                    if (page.overBudget === true || crossedTotalBudget) {
+                    await assertSource();
+                    const checked = consumeTotalTextBytes(page);
+                    const crossedTotalBudget = exceedsTotalTextBudget(checked.page);
+                    reportProgress(checked.page.pageNumber);
+                    yield checked.page;
+                    if (checked.exceeded || crossedTotalBudget) {
                         return;
                     }
                 }
                 continue;
             }
 
-            const stager = createWindowPageStager(WINDOW_STAGE_MAX_MEMORY_BYTES);
-            try {
-                const useSparsePageNumbers = window.pages !== undefined || decoded.size > 0 || firstDecodedOverBudgetPage !== null;
-                let decodedIndex = 0;
-                let emittedFromPdfjs = 0;
-                let stoppedOverBudget = false;
-                for await (const page of streamPdfjsPageTexts(
-                    pdfPath,
-                    {
-                        firstPage: undecodedPages[0]!,
-                        lastPage: undecodedPages.at(-1)!,
-                    },
-                    signal,
-                    {
-                        purpose,
-                        ...(useSparsePageNumbers ? {pageNumbers: undecodedPages} : {}),
-                        ...(maxPageBytes === undefined ? {} : {maxPageBytes}),
-                        assertSource,
-                    },
-                )) {
-                    while (decodedIndex < decodedPages.length && decodedPages[decodedIndex]!.pageNumber < page.pageNumber) {
-                        signal?.throwIfAborted();
-                        const decodedPage = decodedPages[decodedIndex]!;
-                        decodedIndex += 1;
-                        await stager.push(decodedPage);
-                        reportProgress(decodedPage.pageNumber);
-                        if (decodedPage.overBudget === true || exceedsTotalTextBudget(decodedPage)) {
-                            stoppedOverBudget = true;
-                            break;
-                        }
-                    }
-                    if (stoppedOverBudget) {
+            let decodedIndex = 0;
+            const firstUndecodedPage = undecodedPages[0]!;
+            while (decodedIndex < decodedPages.length && decodedPages[decodedIndex]!.pageNumber < firstUndecodedPage) {
+                signal?.throwIfAborted();
+                await assertSource();
+                const checked = consumeTotalTextBytes(decodedPages[decodedIndex]!);
+                decodedIndex += 1;
+                const crossedTotalBudget = exceedsTotalTextBudget(checked.page);
+                reportProgress(checked.page.pageNumber);
+                yield checked.page;
+                if (checked.exceeded || crossedTotalBudget) {
+                    return;
+                }
+            }
+
+            const useSparsePageNumbers =
+                groupWindows.some((window) => window.pages !== undefined) || decoded.size > 0 || firstDecodedOverBudgetPage !== null;
+            const remainingTotalTextBytes = maxTotalTextBytes === undefined ? undefined : Math.max(0, maxTotalTextBytes - totalTextBytes);
+            let emittedFromPdfjs = 0;
+            let stoppedOverBudget = false;
+            let deferredOverBudgetPage: IPageText | null = null;
+            for await (const page of streamPdfjsPageTexts(
+                pdfPath,
+                {
+                    firstPage: firstUndecodedPage,
+                    lastPage: undecodedPages.at(-1)!,
+                },
+                signal,
+                {
+                    purpose,
+                    priority,
+                    ...(useSparsePageNumbers ? {pageNumbers: undecodedPages} : {}),
+                    ...(maxPageBytes === undefined ? {} : {maxPageBytes}),
+                    ...(remainingTotalTextBytes === undefined ? {} : {maxTotalTextBytes: remainingTotalTextBytes}),
+                    assertSource,
+                    shouldContinueAfterBatch: () => deferredOverBudgetPage === null,
+                },
+            )) {
+                if (deferredOverBudgetPage !== null) {
+                    // Drain the active lane so its batch witness is verified before emitting a
+                    // deferred budget stop triggered by an interleaved decoded or aggregate limit.
+                    continue;
+                }
+                while (decodedIndex < decodedPages.length && decodedPages[decodedIndex]!.pageNumber < page.pageNumber) {
+                    signal?.throwIfAborted();
+                    await assertSource();
+                    const checked = consumeTotalTextBytes(decodedPages[decodedIndex]!);
+                    decodedIndex += 1;
+                    if (checked.exceeded && checked.page.overBudget === true) {
+                        deferredOverBudgetPage = checked.page;
                         break;
                     }
-                    signal?.throwIfAborted();
-                    await stager.push(page);
-                    reportProgress(page.pageNumber);
-                    emittedFromPdfjs += 1;
-                    if (page.overBudget === true || exceedsTotalTextBudget(page)) {
+                    const crossedTotalBudget = exceedsTotalTextBudget(checked.page);
+                    reportProgress(checked.page.pageNumber);
+                    yield checked.page;
+                    if (checked.exceeded || crossedTotalBudget) {
                         stoppedOverBudget = true;
                         break;
                     }
                 }
-                if (!stoppedOverBudget) {
-                    while (decodedIndex < decodedPages.length) {
-                        signal?.throwIfAborted();
-                        const decodedPage = decodedPages[decodedIndex]!;
-                        decodedIndex += 1;
-                        await stager.push(decodedPage);
-                        reportProgress(decodedPage.pageNumber);
-                        if (decodedPage.overBudget === true || exceedsTotalTextBudget(decodedPage)) {
-                            stoppedOverBudget = true;
-                            break;
-                        }
-                    }
+                if (deferredOverBudgetPage !== null) {
+                    continue;
+                }
+                if (stoppedOverBudget) {
+                    break;
                 }
                 signal?.throwIfAborted();
                 await assertSource();
-                for await (const stagedPage of stager.drain(signal)) {
-                    signal?.throwIfAborted();
-                    yield stagedPage;
-                    if (stagedPage.overBudget === true) {
-                        return;
-                    }
+                emittedFromPdfjs += 1;
+                const checked = consumeTotalTextBytes(page);
+                if (checked.exceeded && page.overBudget !== true) {
+                    deferredOverBudgetPage = checked.page;
+                    continue;
                 }
-                if (stoppedOverBudget || emittedFromPdfjs < undecodedPages.length) {
+                const crossedTotalBudget = exceedsTotalTextBudget(checked.page);
+                reportProgress(checked.page.pageNumber);
+                yield checked.page;
+                if (checked.exceeded || crossedTotalBudget) {
+                    stoppedOverBudget = true;
+                    break;
+                }
+            }
+            if (deferredOverBudgetPage !== null) {
+                signal?.throwIfAborted();
+                await assertSource();
+                reportProgress(deferredOverBudgetPage.pageNumber);
+                yield deferredOverBudgetPage;
+                return;
+            }
+            if (stoppedOverBudget) {
+                return;
+            }
+            while (decodedIndex < decodedPages.length) {
+                signal?.throwIfAborted();
+                await assertSource();
+                const checked = consumeTotalTextBytes(decodedPages[decodedIndex]!);
+                decodedIndex += 1;
+                const crossedTotalBudget = exceedsTotalTextBudget(checked.page);
+                reportProgress(checked.page.pageNumber);
+                yield checked.page;
+                if (checked.exceeded || crossedTotalBudget) {
                     return;
                 }
-            } finally {
-                await stager.dispose();
+            }
+            if (emittedFromPdfjs < undecodedPages.length) {
+                return;
             }
         }
     } finally {
+        prefetchController.abort();
         await pageSizeStore?.close().catch(() => undefined);
         // Release any worker-cached visibility session asynchronously so a
         // completed or canceled search never stalls behind an unrelated

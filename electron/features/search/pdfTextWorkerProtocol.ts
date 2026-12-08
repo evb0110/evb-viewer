@@ -23,6 +23,7 @@ const strictFileIdentitySchema = v.object({
 export const PDF_TEXT_WORKER_PROGRESS_MESSAGE_SCHEMA = v.object({
     type: v.literal('progress'),
     pageNumber: positiveSafeInt,
+    bytesWritten: v.optional(nonNegativeSafeInt),
 });
 
 export const PDF_TEXT_WORKER_EXTRACT_RESULT_SCHEMA = v.object({
@@ -127,6 +128,9 @@ export function createPdfTextBatchWriter(outputPath: string, maxBytes: number) {
             bytesWritten = writeBufferSyncAt(fd, lengthHeader, bytesWritten);
             bytesWritten = writeBufferSyncAt(fd, payload, bytesWritten);
             recordCount += 1;
+        },
+        getBytesWritten(): number {
+            return bytesWritten;
         },
         closeAndWitness(): IPdfTextBatchWitness {
             if (fd !== null) {
@@ -264,66 +268,338 @@ async function readAuthorizedBatchRecords(
     }
 }
 
+export interface IAuthorizedPdfTextExtractBounds {
+    readonly lastPageNumber: number;
+    readonly sliceFirstPage: number;
+    readonly sliceLastPage: number;
+    readonly sliceAllowedPages: ReadonlySet<number> | null;
+    readonly sliceExpectedCount: number;
+    readonly maxPageBytes?: number | undefined;
+    readonly maxTotalTextBytes?: number | undefined;
+}
+
+export interface IAuthorizedPdfTextExtractFinishResult {
+    readonly remainingPages: IPageText[];
+    readonly lastPageNumber: number;
+    readonly sawOverBudget: boolean;
+    readonly recordCount: number;
+    readonly totalTextBytes: number;
+}
+
+export interface IAuthorizedPdfTextExtractReader {
+    readUpTo(targetBytes: number): Promise<IPageText[]>;
+    finish(result: IPdfTextWorkerExtractResult): Promise<IAuthorizedPdfTextExtractFinishResult>;
+    close(): Promise<void>;
+}
+
+/**
+ * Incrementally reads validated length-prefixed page records from a main-owned
+ * batch file as the worker posts `bytesWritten` progress frames, then verifies
+ * the terminal file identity witness and drains any remaining records in
+ * `finish(result)`.
+ */
+export function createAuthorizedPdfTextExtractReader(
+    expectedPath: string,
+    maxResultBytes: number,
+    bounds: IAuthorizedPdfTextExtractBounds,
+): IAuthorizedPdfTextExtractReader {
+    let handle: FileHandle | null = null;
+    let openedIdentity: {readonly dev: string; readonly ino: string} | null = null;
+    let position = 0;
+    let highestTargetBytes = 0;
+    let seenRecords = 0;
+    let emittedTextBytes = 0;
+    let batchLastPage = bounds.lastPageNumber;
+    let sawOverBudget = false;
+    let deferredOverBudgetPage: IPageText | null = null;
+    let closed = false;
+    const header = Buffer.allocUnsafe(4);
+
+    const close = async () => {
+        closed = true;
+        const active = handle;
+        handle = null;
+        if (active !== null) {
+            await active.close().catch(() => undefined);
+        }
+    };
+
+    const ensureOpened = async (): Promise<FileHandle | null> => {
+        if (handle !== null) {
+            return handle;
+        }
+        let entryStat;
+        try {
+            entryStat = await lstat(expectedPath, {bigint: true});
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
+                return null;
+            }
+            throw error;
+        }
+        if (entryStat.isSymbolicLink() || !entryStat.isFile()) {
+            throw new DesktopEngineHostProtocolError('search', 'PDF text batch result path is not a regular file');
+        }
+        let opened: FileHandle;
+        try {
+            opened = await open(expectedPath, 'r');
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
+                return null;
+            }
+            throw error;
+        }
+        try {
+            const fdStat = await opened.stat({bigint: true});
+            if (!fdStat.isFile()) {
+                throw new DesktopEngineHostProtocolError('search', 'PDF text batch result handle is not a regular file');
+            }
+            if (fdStat.dev !== entryStat.dev || fdStat.ino !== entryStat.ino) {
+                throw new DesktopEngineHostProtocolError('search', 'PDF text batch result witness mismatch');
+            }
+            openedIdentity = {
+                dev: fdStat.dev.toString(),
+                ino: fdStat.ino.toString(),
+            };
+            handle = opened;
+            return opened;
+        } catch (error) {
+            await opened.close().catch(() => undefined);
+            throw error;
+        }
+    };
+
+    const decodePageRecord = (rawRecord: unknown): IPageText => {
+        const parsed = v.safeParse(PDF_TEXT_BATCH_PAGE_RECORD_SCHEMA, rawRecord, {abortEarly: true});
+        if (!parsed.success) {
+            throw new DesktopEngineHostProtocolError('search', 'PDF text batch contained an invalid page record');
+        }
+        const page = parsed.output;
+        if (sawOverBudget) {
+            throw new DesktopEngineHostProtocolError('search', 'PDF text batch contained records after overBudget marker');
+        }
+        const inBounds =
+            page.pageNumber > batchLastPage &&
+            page.pageNumber >= bounds.sliceFirstPage &&
+            page.pageNumber <= bounds.sliceLastPage &&
+            (bounds.sliceAllowedPages === null || bounds.sliceAllowedPages.has(page.pageNumber));
+        if (!inBounds) {
+            throw new DesktopEngineHostProtocolError('search', `PDF text batch page ${page.pageNumber} is out of bounds`);
+        }
+        if (page.overBudget !== true) {
+            const textBytes = Buffer.byteLength(page.text, 'utf8');
+            if (bounds.maxPageBytes !== undefined && textBytes > bounds.maxPageBytes) {
+                throw new DesktopEngineHostProtocolError(
+                    'search',
+                    `PDF text batch page ${page.pageNumber} exceeded authorized maxPageBytes (${textBytes} > ${bounds.maxPageBytes})`,
+                );
+            }
+            emittedTextBytes += textBytes;
+            if (bounds.maxTotalTextBytes !== undefined && emittedTextBytes > bounds.maxTotalTextBytes) {
+                throw new DesktopEngineHostProtocolError(
+                    'search',
+                    `PDF text batch exceeded authorized maxTotalTextBytes (${emittedTextBytes} > ${bounds.maxTotalTextBytes})`,
+                );
+            }
+        }
+        seenRecords += 1;
+        if (Number.isFinite(bounds.sliceExpectedCount) && seenRecords > bounds.sliceExpectedCount) {
+            throw new DesktopEngineHostProtocolError(
+                'search',
+                `PDF text batch record count (${seenRecords}) exceeds slice limit (${bounds.sliceExpectedCount})`,
+            );
+        }
+        batchLastPage = page.pageNumber;
+        if (page.overBudget === true) {
+            sawOverBudget = true;
+        }
+        return {
+            pageNumber: page.pageNumber,
+            text: page.text,
+            ...(page.overBudget === true ? {overBudget: true as const} : {}),
+        };
+    };
+
+    const readRecordsUpTo = async (activeHandle: FileHandle, limitBytes: number, allowIncomplete: boolean): Promise<IPageText[]> => {
+        const pages: IPageText[] = [];
+        while (position < limitBytes) {
+            if (position + 4 > limitBytes) {
+                if (allowIncomplete) {
+                    break;
+                }
+                throw new DesktopEngineHostProtocolError('search', 'Truncated PDF text batch record header');
+            }
+            const headerRead = await readExactRange(activeHandle, header, position);
+            if (headerRead < 4) {
+                if (allowIncomplete) {
+                    break;
+                }
+                throw new DesktopEngineHostProtocolError('search', 'Truncated PDF text batch record header');
+            }
+            const payloadLength = header.readUInt32LE(0);
+            if (payloadLength > limitBytes - (position + 4)) {
+                if (allowIncomplete) {
+                    if (position + 4 + payloadLength > maxResultBytes) {
+                        throw new DesktopEngineHostProtocolError('search', 'PDF text batch record length exceeds authorized byte bound');
+                    }
+                    break;
+                }
+                throw new DesktopEngineHostProtocolError('search', 'PDF text batch record length exceeds claimed file size');
+            }
+            const payload = Buffer.allocUnsafe(payloadLength);
+            const payloadRead = await readExactRange(activeHandle, payload, position + 4);
+            if (payloadRead < payloadLength) {
+                if (allowIncomplete) {
+                    break;
+                }
+                throw new DesktopEngineHostProtocolError('search', 'Truncated PDF text batch record payload');
+            }
+            position += 4 + payloadLength;
+            let parsedJson: unknown;
+            try {
+                parsedJson = JSON.parse(payload.toString('utf8')) as unknown;
+            } catch {
+                throw new DesktopEngineHostProtocolError('search', 'Malformed JSON in PDF text batch record');
+            }
+            pages.push(decodePageRecord(parsedJson));
+        }
+        return pages;
+    };
+
+    return {
+        async readUpTo(targetBytes: number): Promise<IPageText[]> {
+            if (closed) {
+                return [];
+            }
+            if (!Number.isSafeInteger(targetBytes) || targetBytes < 0 || targetBytes > maxResultBytes) {
+                throw new DesktopEngineHostProtocolError(
+                    'search',
+                    `PDF text worker reported an out-of-bounds progress byte count (${targetBytes} > ${maxResultBytes})`,
+                );
+            }
+            if (targetBytes < highestTargetBytes) {
+                throw new DesktopEngineHostProtocolError(
+                    'search',
+                    `PDF text worker reported a decreasing progress byte count (${targetBytes} < ${highestTargetBytes})`,
+                );
+            }
+            highestTargetBytes = targetBytes;
+            if (targetBytes <= position) {
+                return [];
+            }
+            const activeHandle = await ensureOpened();
+            if (activeHandle === null || closed) {
+                return [];
+            }
+            const records = await readRecordsUpTo(activeHandle, targetBytes, true);
+            // Hold terminal `overBudget` markers until `finish()` verifies the batch witness
+            // so a consumer budget stop can never commit an unwitnessed truncated index.
+            const livePages: IPageText[] = [];
+            for (const page of records) {
+                if (page.overBudget === true) {
+                    deferredOverBudgetPage = page;
+                } else {
+                    livePages.push(page);
+                }
+            }
+            return livePages;
+        },
+        async finish(result: IPdfTextWorkerExtractResult): Promise<IAuthorizedPdfTextExtractFinishResult> {
+            if (result.resultPath !== expectedPath) {
+                throw new DesktopEngineHostProtocolError('search', 'PDF text worker returned an unauthorized result path');
+            }
+            if (!Number.isSafeInteger(result.resultBytes) || result.resultBytes < 0 || result.resultBytes > maxResultBytes) {
+                throw new DesktopEngineHostProtocolError(
+                    'search',
+                    `PDF text worker returned an out-of-bounds result length (${result.resultBytes} > ${maxResultBytes})`,
+                );
+            }
+            const minRequiredBytes = Math.max(position, highestTargetBytes);
+            if (result.resultBytes < minRequiredBytes) {
+                throw new DesktopEngineHostProtocolError(
+                    'search',
+                    'PDF text worker returned a result length smaller than reported bytes written',
+                );
+            }
+            if (Number.isFinite(bounds.sliceExpectedCount) && result.recordCount > bounds.sliceExpectedCount) {
+                throw new DesktopEngineHostProtocolError(
+                    'search',
+                    `PDF text batch record count (${result.recordCount}) exceeds slice limit (${bounds.sliceExpectedCount})`,
+                );
+            }
+            try {
+                const entryStat = await lstat(expectedPath, {bigint: true});
+                if (entryStat.isSymbolicLink() || !entryStat.isFile()) {
+                    throw new DesktopEngineHostProtocolError('search', 'PDF text batch result path is not a regular file');
+                }
+                if (handle === null) {
+                    handle = await open(expectedPath, 'r');
+                }
+                const fdStat = await handle.stat({bigint: true});
+                if (!fdStat.isFile()) {
+                    throw new DesktopEngineHostProtocolError('search', 'PDF text batch result handle is not a regular file');
+                }
+                const actualDev = fdStat.dev.toString();
+                const actualIno = fdStat.ino.toString();
+                if (fdStat.dev !== entryStat.dev || fdStat.ino !== entryStat.ino) {
+                    throw new DesktopEngineHostProtocolError('search', 'PDF text batch result witness mismatch');
+                }
+                if (openedIdentity !== null && (actualDev !== openedIdentity.dev || actualIno !== openedIdentity.ino)) {
+                    throw new DesktopEngineHostProtocolError('search', 'PDF text batch result witness mismatch');
+                }
+                const actualIdentity: IFileIdentity = {
+                    dev: actualDev,
+                    ino: actualIno,
+                    size: fdStat.size.toString(),
+                    mtimeNs: fdStat.mtimeNs.toString(),
+                };
+                if (!isSameFileIdentity(actualIdentity, result.resultIdentity) || fdStat.size !== BigInt(result.resultBytes)) {
+                    throw new DesktopEngineHostProtocolError('search', 'PDF text batch result witness mismatch');
+                }
+                if (fdStat.size > BigInt(maxResultBytes)) {
+                    throw new DesktopEngineHostProtocolError('search', 'PDF text batch result exceeds authorized byte bound');
+                }
+                const trailingPages = await readRecordsUpTo(handle, result.resultBytes, false);
+                if (seenRecords !== result.recordCount) {
+                    throw new DesktopEngineHostProtocolError(
+                        'search',
+                        `PDF text batch record count mismatch (expected ${result.recordCount}, saw ${seenRecords})`,
+                    );
+                }
+                const remainingPages = deferredOverBudgetPage !== null ? [deferredOverBudgetPage, ...trailingPages] : trailingPages;
+                deferredOverBudgetPage = null;
+                return {
+                    remainingPages,
+                    lastPageNumber: batchLastPage,
+                    sawOverBudget,
+                    recordCount: seenRecords,
+                    totalTextBytes: emittedTextBytes,
+                };
+            } finally {
+                await close();
+            }
+        },
+        close,
+    };
+}
+
 export async function readAuthorizedPdfTextExtractBatch(
     expectedPath: string,
     maxResultBytes: number,
     result: IPdfTextWorkerExtractResult,
-    bounds: {
-        lastPageNumber: number;
-        sliceFirstPage: number;
-        sliceLastPage: number;
-        sliceAllowedPages: ReadonlySet<number> | null;
-        sliceExpectedCount: number;
-    },
+    bounds: IAuthorizedPdfTextExtractBounds,
 ): Promise<{pages: Array<IPageText | undefined>; lastPageNumber: number; sawOverBudget: boolean}> {
-    if (result.recordCount > bounds.sliceExpectedCount) {
-        throw new DesktopEngineHostProtocolError(
-            'search',
-            `PDF text batch record count (${result.recordCount}) exceeds slice limit (${bounds.sliceExpectedCount})`,
-        );
+    const reader = createAuthorizedPdfTextExtractReader(expectedPath, maxResultBytes, bounds);
+    try {
+        const finished = await reader.finish(result);
+        return {
+            pages: finished.remainingPages,
+            lastPageNumber: finished.lastPageNumber,
+            sawOverBudget: finished.sawOverBudget,
+        };
+    } finally {
+        await reader.close();
     }
-    const pages: Array<IPageText | undefined> = [];
-    let batchLastPage = bounds.lastPageNumber;
-    let sawOverBudget = false;
-
-    await readAuthorizedBatchRecords(
-        expectedPath,
-        maxResultBytes,
-        result.resultPath,
-        result.resultBytes,
-        result.resultIdentity,
-        result.recordCount,
-        (rawRecord) => {
-            const parsed = v.safeParse(PDF_TEXT_BATCH_PAGE_RECORD_SCHEMA, rawRecord, {abortEarly: true});
-            if (!parsed.success) {
-                throw new DesktopEngineHostProtocolError('search', 'PDF text batch contained an invalid page record');
-            }
-            const page = parsed.output;
-            const inBounds =
-                page.pageNumber > batchLastPage &&
-                page.pageNumber >= bounds.sliceFirstPage &&
-                page.pageNumber <= bounds.sliceLastPage &&
-                (bounds.sliceAllowedPages === null || bounds.sliceAllowedPages.has(page.pageNumber));
-            if (!inBounds) {
-                throw new DesktopEngineHostProtocolError('search', `PDF text batch page ${page.pageNumber} is out of bounds`);
-            }
-            batchLastPage = page.pageNumber;
-            if (page.overBudget === true) {
-                sawOverBudget = true;
-            }
-            pages.push({
-                pageNumber: page.pageNumber,
-                text: page.text,
-                ...(page.overBudget === true ? {overBudget: true as const} : {}),
-            });
-        },
-    );
-
-    return {
-        pages,
-        lastPageNumber: batchLastPage,
-        sawOverBudget,
-    };
 }
 
 export async function readAuthorizedPdfTextOcrProbeBatch(
