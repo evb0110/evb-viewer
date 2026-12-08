@@ -226,7 +226,8 @@ jobs:
             native/pdf-image-combine/fuzz/target
             native/pdf-page-ops/fuzz/target
             native/jbig2-codec/fuzz/target
-          key: native-fuzz-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.FUZZ_TOOLCHAIN }}-${{ hashFiles('native/Cargo.lock', 'native/pdf-image-combine/fuzz/Cargo.toml', 'native/pdf-image-combine/fuzz/Cargo.lock', 'native/pdf-page-ops/fuzz/Cargo.toml', 'native/pdf-page-ops/fuzz/Cargo.lock', 'native/jbig2-codec/fuzz/Cargo.toml', 'native/jbig2-codec/fuzz/Cargo.lock') }}
+            native/pdf-search/fuzz/target
+          key: native-fuzz-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.FUZZ_TOOLCHAIN }}-${{ hashFiles('native/Cargo.lock', 'native/pdf-image-combine/fuzz/Cargo.toml', 'native/pdf-image-combine/fuzz/Cargo.lock', 'native/pdf-page-ops/fuzz/Cargo.toml', 'native/pdf-page-ops/fuzz/Cargo.lock', 'native/jbig2-codec/fuzz/Cargo.toml', 'native/jbig2-codec/fuzz/Cargo.lock', 'native/pdf-search/fuzz/Cargo.toml', 'native/pdf-search/fuzz/Cargo.lock') }}
 
       - name: Install cargo-fuzz
         if: steps.cargo-fuzz-cache.outputs.cache-hit != 'true'
@@ -250,6 +251,47 @@ jobs:
             cargo "+$FUZZ_TOOLCHAIN" fuzz run "$target" --fuzz-dir native/jbig2-codec/fuzz -- -max_total_time=15
           done
 
+      - name: Fuzz search index
+        run: >-
+          cargo "+$FUZZ_TOOLCHAIN" fuzz run index_parse --fuzz-dir native/pdf-search/fuzz -- -max_total_time=15
+
+      - name: Summarize fuzz crash replay commands
+        if: failure()
+        run: |
+          summary="native/fuzz-crash-replay.txt"
+          {
+            echo "FUZZ_TOOLCHAIN=${FUZZ_TOOLCHAIN}"
+            echo "COMMIT=${GITHUB_SHA}"
+            echo "# Note: actions/upload-artifact strips the leading 'native/' prefix; extract into native/ before running the replay commands below."
+            echo ""
+            found=0
+            for artifact in native/*/fuzz/artifacts/*/*; do
+              [ -f "$artifact" ] || continue
+              found=1
+              fuzz_dir="${artifact%/artifacts/*}"
+              rest="${artifact#*/artifacts/}"
+              target="${rest%%/*}"
+              echo "Artifact: $artifact"
+              echo "Replay:   cargo +${FUZZ_TOOLCHAIN} fuzz run ${target} --fuzz-dir ${fuzz_dir} ${artifact}"
+              echo ""
+            done
+            if [ "$found" -eq 0 ]; then
+              echo "No crash artifacts found under native/*/fuzz/artifacts/."
+            fi
+          } > "$summary"
+          cat "$summary"
+
+      - name: Upload fuzz crash artifacts
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: native-fuzz-crashes-${{ github.run_attempt }}
+          retention-days: 14
+          if-no-files-found: ignore
+          path: |
+            native/*/fuzz/artifacts/**
+            native/fuzz-crash-replay.txt
+
       - name: Save fuzz target builds
         if: github.ref == 'refs/heads/main' && steps.fuzz-target-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -258,6 +300,7 @@ jobs:
             native/pdf-image-combine/fuzz/target
             native/pdf-page-ops/fuzz/target
             native/jbig2-codec/fuzz/target
+            native/pdf-search/fuzz/target
           key: ${{ steps.fuzz-target-cache.outputs.cache-primary-key }}
 
   electron_e2e_macos_build:
