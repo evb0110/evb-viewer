@@ -120,7 +120,7 @@ async function extractText(pdfPath: string) {
  * 4: searchable scan page 2 (eligible)
  * 5: typeset page with large photo (ineligible for page replacement, eligible for image recompression)
  */
-async function writeMixedScanPhotoPdf(inputPath: string) {
+async function createMixedScanPhotoPdf() {
     const scanDoc = await PDFDocument.load(await readFile(SCAN_FIXTURE));
     const photoDoc = await PDFDocument.load(await readFile(TYPESET_PHOTO_FIXTURE));
     const mixed = await PDFDocument.create();
@@ -141,8 +141,14 @@ async function writeMixedScanPhotoPdf(inputPath: string) {
     mixed.addPage(scan2!);
     const [photoPage] = await mixed.copyPages(photoDoc, [0]);
     mixed.addPage(photoPage!);
-    await writeFile(inputPath, await mixed.save());
+    return mixed.save();
 }
+
+let mixedScanPhotoPdf: Uint8Array;
+
+beforeAll(async () => {
+    mixedScanPhotoPdf = await createMixedScanPhotoPdf();
+});
 
 describe('desktop PDF optimization with source-only page preflight', () => {
     beforeAll(async () => {
@@ -210,7 +216,7 @@ describe('desktop PDF optimization with source-only page preflight', () => {
         const {optimizePdfToFile} = await import('@electron/features/documents/main/pdfOptimization');
         const inputPath = join(state.tempRoot, 'mixed-sparse.pdf');
         const outputPath = join(state.tempRoot, 'mixed-sparse-out.pdf');
-        await writeMixedScanPhotoPdf(inputPath);
+        await writeFile(inputPath, mixedScanPhotoPdf);
         const originalSize = (await stat(inputPath)).size;
 
         const events: IPdfOptimizeProgress[] = [];
@@ -272,7 +278,7 @@ describe('desktop PDF optimization through the append-extent pilot', () => {
     it.each([false, true])('publishes the same Optimize result as full scratch copies (linearize %s)', async (linearize) => {
         const {optimizePdfToFile} = await import('@electron/features/documents/main/pdfOptimization');
         const inputPath = join(state.tempRoot, `extents-${String(linearize)}.pdf`);
-        await writeMixedScanPhotoPdf(inputPath);
+        await writeFile(inputPath, mixedScanPhotoPdf);
         const input = await readFile(inputPath);
         const run = (appendExtents: 'off' | 'simulate-clone-miss') =>
             optimizePdfToFile(
@@ -318,7 +324,7 @@ describe('desktop PDF optimization through the append-extent pilot', () => {
             const {optimizePdfToFile} = await import('@electron/features/documents/main/pdfOptimization');
             const inputPath = join(state.tempRoot, `fence-${phase}.pdf`);
             const outputPath = join(state.tempRoot, `fence-${phase}-out.pdf`);
-            await writeMixedScanPhotoPdf(inputPath);
+            await writeFile(inputPath, mixedScanPhotoPdf);
             const seconds = 1_700_000_000;
             utimesSync(inputPath, seconds, seconds);
             const input = await readFile(inputPath);

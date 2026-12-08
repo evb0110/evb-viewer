@@ -1,7 +1,7 @@
 //! Bounded identity, affected-page and confirmed deletion effects after saves.
 use super::*;
-const MAX_ANNOTATION_IDENTITY_BINDINGS: usize = 4_096;
-const MAX_ANNOTATION_IDENTITY_REPORT_BYTES: usize = 256 * 1024;
+pub(crate) const MAX_ANNOTATION_IDENTITY_BINDINGS: usize = 4_096;
+pub(crate) const MAX_ANNOTATION_IDENTITY_REPORT_BYTES: usize = 256 * 1024;
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]

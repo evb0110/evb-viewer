@@ -4,6 +4,7 @@ import {copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSy
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
+import {SCAN_PRIMITIVES_SIMD_ORACLE_PATH} from './build-scan-primitives-simd-oracle.mjs';
 import {browserWasmCohorts} from './stage-browser-wasm.mjs';
 import {
     BROWSER_WASM_PUBLIC_PATHS,
@@ -37,6 +38,12 @@ const MANIFEST = 'transfer-manifest.json';
 const RECEIPT = '.tmp/wasm-build-ids.json';
 export const VERIFIED_WASM_RECEIPT = '.tmp/verified-wasm-transfer.json';
 const WASM_PATHS = [...BROWSER_WASM_PUBLIC_PATHS, RECEIPT];
+const BROWSER_ONLY_WASM_PATHS = [SCAN_PRIMITIVES_SIMD_ORACLE_PATH];
+
+/** @param {TTransferKind} kind */
+function transferWasmPaths(kind) {
+    return kind === 'browser' ? [...WASM_PATHS, ...BROWSER_ONLY_WASM_PATHS] : WASM_PATHS;
+}
 const DESKTOP_RENDERER = 'nuxt-output/public/';
 const RELEASE_ROOTS = ['dist-electron', 'nuxt-output/public'];
 const RELEASE_ENTRYPOINTS = [
@@ -138,7 +145,7 @@ function validProducer(producer, kind) {
 /** @param {string} root @param {ITransferManifest} manifest */
 function assertWasmFiles(root, manifest) {
     const files = new Map(manifest.files.map((entry) => [entry.path, entry]));
-    for (const relative of WASM_PATHS) {
+    for (const relative of transferWasmPaths(manifest.kind)) {
         if (!isDeepStrictEqual(files.get(relative), fileEntry(root, relative))) {
             throw new Error(`Missing or stale transferred WASM member: ${relative}`);
         }
@@ -223,7 +230,7 @@ function assertManifest(manifest, expected, ocr, activePdf) {
         throw new Error('Transfer manifest has no file list');
     }
     const required = new Set([
-        ...WASM_PATHS,
+        ...transferWasmPaths(kind),
         ...(ocr
             ? [
                   ...ocr.models.map((model) => model.path),
@@ -298,7 +305,7 @@ export async function packWasmTransfer(root, archive, kind, tag = null) {
     const ocr = kind === 'release' ? await bundledOcr() : null;
     const activePdf = ocr ? readJson(root, 'public/pdf/assets.json')[0] : null;
     const files = [
-        ...WASM_PATHS,
+        ...transferWasmPaths(kind),
         ...(ocr
             ? [...ocr.models.map((model) => model.path), ...RELEASE_ROOTS.flatMap((dir) => releaseOutputPaths(root, dir, activePdf))]
             : []),

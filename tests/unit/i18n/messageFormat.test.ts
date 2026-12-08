@@ -45,6 +45,10 @@ describe('message formatting', () => {
         expect(formatTranslationLeaf('none | {count} one | {count} few | {count} many', {count: 5}, 'ru')).toBe('5 many');
     });
 
+    it('uses the Arabic dual form in a four-form legacy message', () => {
+        expect(formatTranslationLeaf('zero | one | two/few | other', {count: 2}, 'ar')).toBe('two/few');
+    });
+
     it('falls back to other plural forms when count or locale-specific category is missing', () => {
         const leaf = plural({
             one: '{count} exact',
@@ -53,6 +57,12 @@ describe('message formatting', () => {
 
         expect(formatTranslationLeaf(leaf, undefined, 'en')).toBe('fallback');
         expect(formatTranslationLeaf(leaf, {count: 2}, 'ru')).toBe('fallback');
+    });
+
+    it('uses the Arabic other form when a structured plural has no count', () => {
+        const leaf = plural({zero: 'zero', other: 'fallback'});
+
+        expect(formatTranslationLeaf(leaf, undefined, 'ar')).toBe('fallback');
     });
 
     it('leaves missing interpolation placeholders intact', () => {

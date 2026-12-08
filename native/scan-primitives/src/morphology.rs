@@ -1116,49 +1116,189 @@ pub(crate) fn neighbors4(
     result.into_iter().take(count)
 }
 
+#[cfg(any(
+    test,
+    all(
+        feature = "wasm-simd-oracle",
+        target_arch = "wasm32",
+        target_os = "unknown",
+        target_feature = "simd128"
+    )
+))]
+fn next_random(state: &mut u64) -> u64 {
+    *state = state
+        .wrapping_mul(6_364_136_223_846_793_005)
+        .wrapping_add(1_442_695_040_888_963_407);
+    *state
+}
+
+#[cfg(any(
+    test,
+    all(
+        feature = "wasm-simd-oracle",
+        target_arch = "wasm32",
+        target_os = "unknown",
+        target_feature = "simd128"
+    )
+))]
+fn reference_rectangular_gray(
+    source: &GrayImage,
+    radius_x: usize,
+    radius_y: usize,
+    maximum: bool,
+) -> GrayImage {
+    let width = source.width();
+    let height = source.height();
+    let identity = if maximum { 0 } else { 255 };
+    let mut output = GrayImage::new(width, height, identity);
+    if width == 0 || height == 0 {
+        return output;
+    }
+    let mut horizontal = vec![identity; width * height];
+    for y in 0..height {
+        let row = source.row(y);
+        for x in 0..width {
+            let x_lo = x.saturating_sub(radius_x);
+            let x_hi = x.saturating_add(radius_x).min(width - 1);
+            let mut value = identity;
+            for &sample in &row[x_lo..=x_hi] {
+                value = if maximum {
+                    value.max(sample)
+                } else {
+                    value.min(sample)
+                };
+            }
+            horizontal[y * width + x] = value;
+        }
+    }
+    for y in 0..height {
+        let y_lo = y.saturating_sub(radius_y);
+        let y_hi = y.saturating_add(radius_y).min(height - 1);
+        for x in 0..width {
+            let mut value = identity;
+            for sample_y in y_lo..=y_hi {
+                let sample = horizontal[sample_y * width + x];
+                value = if maximum {
+                    value.max(sample)
+                } else {
+                    value.min(sample)
+                };
+            }
+            output.set(x, y, value);
+        }
+    }
+    output
+}
+
+#[cfg(any(
+    test,
+    all(
+        feature = "wasm-simd-oracle",
+        target_arch = "wasm32",
+        target_os = "unknown",
+        target_feature = "simd128"
+    )
+))]
+pub(crate) fn verify_simd_oracle() -> Result<(), (usize, usize)> {
+    fn check_gray(
+        case_id: usize,
+        actual: &GrayImage,
+        expected: &GrayImage,
+    ) -> Result<(), (usize, usize)> {
+        if actual.width() != expected.width()
+            || actual.height() != expected.height()
+            || actual.stride() != expected.stride()
+        {
+            return Err((case_id, 0));
+        }
+        let width = expected.width();
+        for y in 0..expected.height() {
+            let actual_row = actual.row(y);
+            let expected_row = expected.row(y);
+            if let Some(x) = actual_row
+                .iter()
+                .zip(expected_row)
+                .position(|(actual_value, expected_value)| actual_value != expected_value)
+            {
+                return Err((case_id, y * width + x));
+            }
+        }
+        Ok(())
+    }
+
+    let mut case_id = 0usize;
+
+    // Whole-row fixture with samples strictly in (0, 255) across width 17 so the
+    // 16-lane `row_extreme_wasm_simd` loop and scalar tail cannot mask an inverted
+    // identity accumulator with boundary 0/255 samples.
+    let mut interior = GrayImage::with_stride(17, 3, 18, 128);
+    for y in 0..3 {
+        for x in 0..17 {
+            interior.set(x, y, (32 + ((x * 11 + y * 29) % 192)) as u8);
+        }
+    }
+    case_id += 1;
+    check_gray(
+        case_id,
+        &erode_gray(&interior, 16, 0),
+        &reference_rectangular_gray(&interior, 16, 0, true),
+    )?;
+    case_id += 1;
+    check_gray(
+        case_id,
+        &dilate_gray(&interior, 16, 0),
+        &reference_rectangular_gray(&interior, 16, 0, false),
+    )?;
+
+    let mut state = 0x5349_4d44_4752_4159_u64;
+    for (width, height, stride_pad) in [
+        (15, 9, 0),
+        (16, 17, 3),
+        (17, 16, 1),
+        (31, 11, 0),
+        (63, 19, 2),
+        (64, 15, 0),
+        (65, 21, 5),
+        (129, 13, 0),
+    ] {
+        let mut image = GrayImage::with_stride(width, height, width + stride_pad, 200);
+        for y in 0..height {
+            for x in 0..width {
+                image.set(x, y, (next_random(&mut state) >> 56) as u8);
+            }
+        }
+        for (rx, ry) in [
+            (0, 0),
+            (0, 3),
+            (3, 0),
+            (1, 1),
+            (5, 4),
+            (16, 8),
+            (32, 12),
+            (width - 1, 2),
+            (2, height - 1),
+            (width + 5, height + 5),
+        ] {
+            case_id += 1;
+            check_gray(
+                case_id,
+                &erode_gray(&image, rx, ry),
+                &reference_rectangular_gray(&image, rx, ry, true),
+            )?;
+            case_id += 1;
+            check_gray(
+                case_id,
+                &dilate_gray(&image, rx, ry),
+                &reference_rectangular_gray(&image, rx, ry, false),
+            )?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn next_random(state: &mut u64) -> u64 {
-        *state = state
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1_442_695_040_888_963_407);
-        *state
-    }
-
-    fn reference_rectangular_gray(
-        source: &GrayImage,
-        radius_x: usize,
-        radius_y: usize,
-        maximum: bool,
-    ) -> GrayImage {
-        let mut output = GrayImage::new(
-            source.width(),
-            source.height(),
-            if maximum { 0 } else { 255 },
-        );
-        for y in 0..source.height() {
-            for x in 0..source.width() {
-                let mut value = if maximum { 0 } else { 255 };
-                for sample_y in
-                    y.saturating_sub(radius_y)..=y.saturating_add(radius_y).min(source.height() - 1)
-                {
-                    for sample_x in x.saturating_sub(radius_x)
-                        ..=x.saturating_add(radius_x).min(source.width() - 1)
-                    {
-                        value = if maximum {
-                            value.max(source.get(sample_x, sample_y))
-                        } else {
-                            value.min(source.get(sample_x, sample_y))
-                        };
-                    }
-                }
-                output.set(x, y, value);
-            }
-        }
-        output
-    }
 
     fn reference_reconstruct_binary(marker: &BinaryImage, mask: &BinaryImage) -> BinaryImage {
         let mut output = marker.and(mask);
@@ -1681,46 +1821,6 @@ mod tests {
 
     #[test]
     fn grayscale_morphology_matches_reference_across_simd_edge_widths_and_radii() {
-        let mut state = 0x5349_4d44_4752_4159_u64;
-        for (width, height, stride_pad) in [
-            (15, 9, 0),
-            (16, 17, 3),
-            (17, 16, 1),
-            (31, 11, 0),
-            (63, 19, 2),
-            (64, 15, 0),
-            (65, 21, 5),
-            (129, 13, 0),
-        ] {
-            let mut image = GrayImage::with_stride(width, height, width + stride_pad, 200);
-            for y in 0..height {
-                for x in 0..width {
-                    image.set(x, y, (next_random(&mut state) >> 56) as u8);
-                }
-            }
-            for (rx, ry) in [
-                (0, 0),
-                (0, 3),
-                (3, 0),
-                (1, 1),
-                (5, 4),
-                (16, 8),
-                (32, 12),
-                (width - 1, 2),
-                (2, height - 1),
-                (width + 5, height + 5),
-            ] {
-                assert_eq!(
-                    erode_gray(&image, rx, ry),
-                    reference_rectangular_gray(&image, rx, ry, true),
-                    "erode {width}x{height} pad={stride_pad} radius=({rx},{ry})"
-                );
-                assert_eq!(
-                    dilate_gray(&image, rx, ry),
-                    reference_rectangular_gray(&image, rx, ry, false),
-                    "dilate {width}x{height} pad={stride_pad} radius=({rx},{ry})"
-                );
-            }
-        }
+        assert_eq!(verify_simd_oracle(), Ok(()));
     }
 }

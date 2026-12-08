@@ -1109,6 +1109,396 @@ mod writer_boundary_tests {
     }
 
     #[test]
+    fn exact_ten_digit_startxref_stays_classic_and_one_over_promotes_to_stream() {
+        let (mut probe, _) = incremental_at(0);
+        let probe_revision = build_incremental_revision(&mut probe).unwrap();
+        let serialized_len = parse_number_after_last_marker(&probe_revision, b"startxref").unwrap();
+
+        let base_at_cap = MAX_CLASSIC_XREF_OFFSET - serialized_len;
+        let (mut at_cap, catalog_id) = incremental_at(base_at_cap);
+        let cap_revision = build_incremental_revision(&mut at_cap).unwrap();
+        assert_eq!(
+            parse_number_after_last_marker(&cap_revision, b"startxref"),
+            Some(MAX_CLASSIC_XREF_OFFSET)
+        );
+        let (cap_classic, cap_entries) = revision_xref_entries(&cap_revision, base_at_cap);
+        assert!(cap_classic, "startxref == 9_999_999_999 must stay classic");
+        assert_eq!(cap_entries.get(&catalog_id), Some(&base_at_cap));
+        assert!(
+            find_bytes(&cap_revision, b"/Version/1.5").is_none(),
+            "classic revision at the ten-digit cap must not rewrite catalog version"
+        );
+
+        let base_over_cap = base_at_cap + 1;
+        let (mut over_cap, over_catalog_id) = incremental_at(base_over_cap);
+        let over_revision = build_incremental_revision(&mut over_cap).unwrap();
+        let (over_classic, over_entries) = revision_xref_entries(&over_revision, base_over_cap);
+        assert!(
+            !over_classic,
+            "startxref == 10_000_000_000 must promote to xref stream"
+        );
+        assert_eq!(over_entries.get(&over_catalog_id), Some(&base_over_cap));
+        assert!(
+            find_bytes(&over_revision, b"/Version/1.5").is_some(),
+            "promoted PDF 1.4 revision must set catalog /Version /1.5"
+        );
+    }
+
+    #[test]
+    fn consecutive_object_runs_groups_adjacent_ids_and_splits_gaps() {
+        let entries = [
+            ((1, 0), 10),
+            ((2, 0), 20),
+            ((3, 0), 30),
+            ((5, 0), 50),
+            ((6, 0), 60),
+        ];
+        let runs = consecutive_object_runs(&entries);
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[0], &entries[0..3]);
+        assert_eq!(runs[1], &entries[3..5]);
+    }
+
+    #[test]
+    fn serialize_incremental_objects_prepends_newline_only_after_non_eol_byte() {
+        let make_revision = |last_byte: Option<u8>| {
+            let mut previous = Document::with_version("1.4");
+            let catalog_id = previous.new_object_id();
+            previous.set_object(catalog_id, dictionary! { "Type" => "Catalog" });
+            previous.trailer.set("Root", catalog_id);
+            previous.xref_start = 37;
+            let mut incremental = IncrementalDocument::from_document(previous, 100, last_byte);
+            incremental
+                .new_document
+                .set_object(catalog_id, dictionary! { "Type" => "Catalog", "EVB" => 1 });
+            build_incremental_revision(&mut incremental).unwrap()
+        };
+
+        assert!(make_revision(Some(b'F')).starts_with(b"\n1 0 obj"));
+        assert!(make_revision(Some(b'\r')).starts_with(b"1 0 obj"));
+        assert!(make_revision(Some(b'\n')).starts_with(b"1 0 obj"));
+    }
+
+    #[test]
+    fn build_incremental_revision_respects_preserve_trailer_id_flag() {
+        let build_with_flag = |preserve: bool| {
+            let mut previous = Document::with_version("1.4");
+            let catalog_id = previous.new_object_id();
+            previous.set_object(catalog_id, dictionary! { "Type" => "Catalog" });
+            previous.trailer.set("Root", catalog_id);
+            previous.trailer.set(
+                "ID",
+                vec![
+                    Object::String(vec![0xAA; 16], lopdf::StringFormat::Hexadecimal),
+                    Object::String(vec![0xBB; 16], lopdf::StringFormat::Hexadecimal),
+                ],
+            );
+            previous.xref_start = 37;
+            let mut incremental = IncrementalDocument::from_document(previous, 100, Some(b'\n'));
+            incremental.preserve_trailer_id = preserve;
+            incremental
+                .new_document
+                .set_object(catalog_id, dictionary! { "Type" => "Catalog", "EVB" => 1 });
+            build_incremental_revision(&mut incremental).unwrap()
+        };
+
+        let original_second = b"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
+        let preserved = build_with_flag(true);
+        let updated = build_with_flag(false);
+        assert!(find_bytes(&preserved, original_second).is_some());
+        assert!(find_bytes(&updated, original_second).is_none());
+    }
+
+    #[test]
+    fn native_mutations_apply_crop_removals_and_page_label_continuations() {
+        let mut doc = Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let page_ids: Vec<ObjectId> = (0..4)
+            .map(|_| {
+                doc.add_object(dictionary! {
+                    "Type" => "Page",
+                    "Parent" => pages_id,
+                    "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+                    "CropBox" => vec![10.into(), 10.into(), 500.into(), 700.into()],
+                })
+            })
+            .collect();
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => page_ids.iter().copied().map(Object::Reference).collect::<Vec<_>>(),
+                "Count" => 4,
+            }),
+        );
+        let catalog_id = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        });
+        doc.trailer.set("Root", catalog_id);
+        let mut base = Vec::new();
+        doc.save_to(&mut base).unwrap();
+
+        // Crop removal must restore /CropBox on page 0 back to MediaBox [0, 0, 612, 792].
+        let crop_removal = NativeMutationsFile {
+            page_crop_removals: vec![0],
+            ..NativeMutationsFile::default()
+        };
+        let after_crop =
+            append_native_mutations_to_bytes(&base, &crop_removal, "D:20261208000000Z").unwrap();
+        let loaded_crop = Document::load_mem(&after_crop.data).unwrap();
+        let p1_id = loaded_crop.get_pages()[&1];
+        let restored_crop =
+            crate::page_geometry::resolve_inherited_box(&loaded_crop, p1_id, b"CropBox").unwrap();
+        assert_eq!(
+            (
+                restored_crop.x1,
+                restored_crop.y1,
+                restored_crop.x2,
+                restored_crop.y2
+            ),
+            (0.0, 0.0, 612.0, 792.0)
+        );
+
+        // Page label chunk 0 sets range at page 0; continuation chunk 1 adds range at page 2.
+        let chunk0: NativeMutationsFile = serde_json::from_value(serde_json::json!({
+            "pageLabels": {
+                "totalPages": 4,
+                "ranges": [{ "startPage": 1, "style": "D", "prefix": "A", "startNumber": 1 }]
+            }
+        }))
+        .unwrap();
+        let after_chunk0 =
+            append_native_mutations_to_bytes(&base, &chunk0, "D:20261208000000Z").unwrap();
+
+        let chunk1_cont: NativeMutationsFile = serde_json::from_value(serde_json::json!({
+            "pageLabels": {
+                "totalPages": 4,
+                "ranges": [{ "startPage": 3, "style": "D", "prefix": "B", "startNumber": 1 }]
+            },
+            "continuation": { "family": "pageLabels", "chunkIndex": 1, "chunkCount": 2 }
+        }))
+        .unwrap();
+        let after_cont =
+            append_native_mutations_to_bytes(&after_chunk0.data, &chunk1_cont, "D:20261208000000Z")
+                .unwrap();
+        let cont_doc = Document::load_mem(&after_cont.data).unwrap();
+        let cont_nums = cont_doc
+            .catalog()
+            .unwrap()
+            .get(b"PageLabels")
+            .unwrap()
+            .as_dict()
+            .unwrap()
+            .get(b"Nums")
+            .unwrap()
+            .as_array()
+            .unwrap();
+        assert_eq!(
+            cont_nums.len(),
+            4,
+            "PageLabels continuation must preserve chunk 0 range alongside chunk 1"
+        );
+        assert_eq!(
+            cont_nums[1]
+                .as_dict()
+                .unwrap()
+                .get(b"P")
+                .unwrap()
+                .as_str()
+                .unwrap(),
+            b"\xFE\xFF\x00A",
+            "PageLabels continuation must keep chunk 0's prefix on page 0"
+        );
+
+        // Non-PageLabels continuation family must not merge prior page labels.
+        let chunk1_other: NativeMutationsFile = serde_json::from_value(serde_json::json!({
+            "pageLabels": {
+                "totalPages": 4,
+                "ranges": [{ "startPage": 3, "style": "D", "prefix": "B", "startNumber": 1 }]
+            },
+            "continuation": { "family": "shapes", "chunkIndex": 1, "chunkCount": 2 }
+        }))
+        .unwrap();
+        let after_other = append_native_mutations_to_bytes(
+            &after_chunk0.data,
+            &chunk1_other,
+            "D:20261208000000Z",
+        )
+        .unwrap();
+        let other_doc = Document::load_mem(&after_other.data).unwrap();
+        let other_nums = other_doc
+            .catalog()
+            .unwrap()
+            .get(b"PageLabels")
+            .unwrap()
+            .as_dict()
+            .unwrap()
+            .get(b"Nums")
+            .unwrap()
+            .as_array()
+            .unwrap();
+        assert!(
+            !other_nums[1].as_dict().unwrap().has(b"P"),
+            "non-PageLabels continuation must reset chunk 0 instead of preserving prefix A"
+        );
+    }
+
+    #[test]
+    fn staged_append_rejects_corrupt_xref_stream_header_and_preserves_source_and_destination() {
+        // Build a valid PDF whose terminal xref is a cross-reference stream.
+        let mut doc = Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+        });
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![page_id.into()],
+                "Count" => 1,
+            }),
+        );
+        let catalog_id = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        });
+        doc.trailer.set("Root", catalog_id);
+        let mut base = Vec::new();
+        doc.save_to(&mut base).unwrap();
+
+        // Append one promoted xref-stream base revision so subsequent saves write xref streams.
+        let mut init_inc = SourcePdf::open_append_base(base.as_slice(), base.len() as u64)
+            .and_then(|mut s| s.take_append_base())
+            .unwrap();
+        init_inc
+            .previous_document
+            .reference_table
+            .cross_reference_type = lopdf::xref::XrefType::CrossReferenceStream;
+        init_inc.opt_clone_object_to_new_document(page_id).unwrap();
+        init_inc
+            .new_document
+            .get_dictionary_mut(page_id)
+            .unwrap()
+            .set("Rotate", 90);
+        let first_rev = build_incremental_revision(&mut init_inc).unwrap();
+        let mut source_pdf = base;
+        source_pdf.extend_from_slice(&first_rev);
+
+        let mutations = NativeMutationsFile {
+            page_rotations: vec![PageRotationMutation {
+                page_index: 0,
+                angle: 90,
+            }],
+            ..NativeMutationsFile::default()
+        };
+
+        let mutate_header = |revision: &[u8], previous_len: u64, replace_gen: bool| -> Vec<u8> {
+            let mut out = revision.to_vec();
+            let startxref = parse_number_after_last_marker(&out, b"startxref").unwrap();
+            let rel = usize::try_from(startxref - previous_len).unwrap();
+            let header_end = rel + find_bytes(&out[rel..], b"obj").unwrap() + 3;
+            let header = std::str::from_utf8(&out[rel..header_end]).unwrap();
+            let replacement = if replace_gen {
+                header.replacen(" 0 obj", " 1 obj", 1)
+            } else {
+                header.replacen(" 0 obj", " 0 obx", 1)
+            };
+            assert_eq!(replacement.len(), header.len());
+            out[rel..header_end].copy_from_slice(replacement.as_bytes());
+            out
+        };
+
+        let previous_len = source_pdf.len() as u64;
+        // 1. Nonzero generation with valid `obj` token, keeping self-entry at gen 0 and offsets intact.
+        let captured_bad_gen = std::cell::RefCell::new(Vec::new());
+        let err_gen = append_native_mutations_to_source(
+            source_pdf.as_slice(),
+            previous_len,
+            &mutations,
+            "D:20261208000000Z",
+            |revision| {
+                let mutated = mutate_header(revision, previous_len, true);
+                *captured_bad_gen.borrow_mut() = mutated.clone();
+                Ok(mutated)
+            },
+        )
+        .err()
+        .expect("nonzero xref stream generation must be rejected");
+        assert!(
+            err_gen
+                .to_string()
+                .contains("xref stream object header is invalid"),
+            "unexpected error: {err_gen}"
+        );
+
+        // 2. Wrong `obj` token with generation 0, keeping self-entry at gen 0 and offsets intact.
+        let err_tok = append_native_mutations_to_source(
+            source_pdf.as_slice(),
+            previous_len,
+            &mutations,
+            "D:20261208000000Z",
+            |revision| Ok(mutate_header(revision, previous_len, false)),
+        )
+        .err()
+        .expect("wrong xref stream obj token must be rejected");
+        assert!(
+            err_tok
+                .to_string()
+                .contains("xref stream object header is invalid"),
+            "unexpected error: {err_tok}"
+        );
+
+        // 3. Staged publication path: assert byte-for-byte preservation of both source and destination.
+        let mut inc_check = SourcePdf::open_append_base(source_pdf.as_slice(), previous_len)
+            .and_then(|mut s| s.take_append_base())
+            .unwrap();
+        let prev_xref = inc_check.previous_xref_start();
+        apply_native_mutations(&mut inc_check, &mutations, "D:20261208000000Z").unwrap();
+        let expected_ids = collect_incremental_append_object_ids(&inc_check);
+
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let input_path = std::env::temp_dir().join(format!("evb-xref-hdr-input-{nonce}.pdf"));
+        let output_path = std::env::temp_dir().join(format!("evb-xref-hdr-output-{nonce}.pdf"));
+        let existing_dest = b"%PDF-1.4\npre-existing-destination-bytes\n%%EOF\n".to_vec();
+        fs::write(&input_path, &source_pdf).unwrap();
+        fs::write(&output_path, &existing_dest).unwrap();
+
+        let bad_revision = captured_bad_gen.into_inner();
+        let staged_err = with_staged_incremental_output(&input_path, &output_path, |staged| {
+            let mut f = OpenOptions::new().append(true).open(staged)?;
+            f.write_all(&bad_revision)?;
+            f.flush()?;
+            validate_incremental_append_output(staged, previous_len, prev_xref, &expected_ids)
+        })
+        .unwrap_err();
+        assert!(
+            staged_err
+                .to_string()
+                .contains("xref stream object header is invalid"),
+            "unexpected staged error: {staged_err}"
+        );
+        assert_eq!(fs::read(&input_path).unwrap(), source_pdf);
+        assert_eq!(fs::read(&output_path).unwrap(), existing_dest);
+        let prefix = format!(
+            ".{}.evb-tmp-",
+            output_path.file_name().unwrap().to_string_lossy()
+        );
+        assert!(!fs::read_dir(output_path.parent().unwrap())
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .any(|entry| entry.file_name().to_string_lossy().starts_with(&prefix)));
+        fs::remove_file(input_path).unwrap();
+        fs::remove_file(output_path).unwrap();
+    }
+
+    #[test]
     fn a_change_that_writes_no_object_leaves_the_pdf_bytes_unchanged() {
         let mut document = Document::with_version("1.7");
         let pages_id = document.new_object_id();
@@ -2110,6 +2500,140 @@ mod xref_stream_canary_tests {
         let appended = b"4294967295 0 obj\n<</Type/XRef/Size 4294967295/W[1 1 1]/Index[4294967295 2]/Length 6>>\nstream\n\x01\x00\x00\x01\x00\x00\nendstream\nendobj\nstartxref\n0\n%%EOF\n";
         let error = parse_incremental_xref_stream(appended, 0).unwrap_err();
         assert!(error.to_string().contains("object-number limit"));
+    }
+
+    #[test]
+    fn xref_stream_accepts_compact_and_spaced_type_and_rejects_missing_parts() {
+        let compact = b"5 0 obj\n<</Type/XRef/Size 6/W[1 2 1]/Index[5 1]/Length 4>>\nstream\n\x01\x00\x00\x00\nendstream\nendobj\nstartxref\n0\n%%EOF\n";
+        let spaced = b"5 0 obj\n<</Type /XRef/Size 6/W[1 2 1]/Index[5 1]/Length 4>>\nstream\n\x01\x00\x00\x00\nendstream\nendobj\nstartxref\n0\n%%EOF\n";
+        assert_eq!(
+            parse_incremental_xref_stream(compact, 0)
+                .unwrap()
+                .get(&(5, 0)),
+            Some(&0)
+        );
+        assert_eq!(
+            parse_incremental_xref_stream(spaced, 0)
+                .unwrap()
+                .get(&(5, 0)),
+            Some(&0)
+        );
+
+        let wrong_type = b"5 0 obj\n<</Type /Page/Size 6/W[1 2 1]/Index[5 1]/Length 4>>\nstream\n\x01\x00\x00\x00\nendstream\nendobj\nstartxref\n0\n%%EOF\n";
+        let missing_type_key = b"5 0 obj\n<</Kind /XRef/Size 6/W[1 2 1]/Index[5 1]/Length 4>>\nstream\n\x01\x00\x00\x00\nendstream\nendobj\nstartxref\n0\n%%EOF\n";
+        for bad in [&wrong_type[..], &missing_type_key[..]] {
+            let err = parse_incremental_xref_stream(bad, 0).unwrap_err();
+            assert!(err.to_string().contains("missing /Type /XRef"));
+        }
+    }
+
+    #[test]
+    fn xref_stream_handles_lf_crlf_no_eol_and_empty_body_without_panicking() {
+        // /Length 0 with one advertised row must return an ordinary error, never panic on a reversed slice.
+        let empty_body = b"5 0 obj\n<</Type/XRef/Size 6/W[1 2 1]/Index[5 1]/Length 0>>\nstream\nendstream\nendobj\nstartxref\n0\n%%EOF\n";
+        let err = parse_incremental_xref_stream(empty_body, 0).unwrap_err();
+        assert!(err.to_string().contains("ended early"));
+
+        // LF before endstream.
+        let lf = b"5 0 obj\n<</Type/XRef/Size 6/W[1 2 1]/Index[5 1]/Length 4>>\nstream\n\x01\x00\x00\x00\nendstream\nendobj\nstartxref\n0\n%%EOF\n";
+        assert_eq!(
+            parse_incremental_xref_stream(lf, 0).unwrap().get(&(5, 0)),
+            Some(&0)
+        );
+
+        // CRLF before endstream (and CRLF after stream) with /Length unchanged: CR excluded from payload.
+        let crlf_end = b"5 0 obj\n<</Type/XRef/Size 6/W[1 2 1]/Index[5 1]/Length 4>>\nstream\n\x01\x00\x00\x00\r\nendstream\nendobj\nstartxref\n0\n%%EOF\n";
+        assert_eq!(
+            parse_incremental_xref_stream(crlf_end, 0)
+                .unwrap()
+                .get(&(5, 0)),
+            Some(&0)
+        );
+
+        let crlf_both = b"5 0 obj\n<</Type/XRef/Size 6/W[1 2 1]/Index[5 1]/Length 4>>\nstream\r\n\x01\x00\x00\x00\r\nendstream\nendobj\nstartxref\n0\n%%EOF\n";
+        assert_eq!(
+            parse_incremental_xref_stream(crlf_both, 0)
+                .unwrap()
+                .get(&(5, 0)),
+            Some(&0)
+        );
+
+        // No EOL before endstream: payload bytes must stay intact.
+        let no_eol = b"5 0 obj\n<</Type/XRef/Size 6/W[1 2 1]/Index[5 1]/Length 4>>\nstream\n\x01\x00\x00\x00endstream\nendobj\nstartxref\n0\n%%EOF\n";
+        assert_eq!(
+            parse_incremental_xref_stream(no_eol, 0)
+                .unwrap()
+                .get(&(5, 0)),
+            Some(&0)
+        );
+    }
+
+    #[test]
+    fn xref_stream_rejects_invalid_w_widths_and_arity() {
+        let wide = b"5 0 obj\n<</Type/XRef/Size 6/W[1 9 1]/Index[5 1]/Length 11>>\nstream\n\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\nendstream\nendobj\nstartxref\n0\n%%EOF\n";
+        let short = b"5 0 obj\n<</Type/XRef/Size 6/W[1 2]/Index[5 1]/Length 3>>\nstream\n\x01\x00\x00\nendstream\nendobj\nstartxref\n0\n%%EOF\n";
+        for bad in [&wide[..], &short[..]] {
+            let err = parse_incremental_xref_stream(bad, 0).unwrap_err();
+            assert!(err.to_string().contains("unsupported /W widths"));
+        }
+    }
+
+    #[test]
+    fn validate_append_startxref_and_expected_object_boundaries() {
+        let previous_len = 100u64;
+        let previous_xref_start = 40u64;
+        // Self-indexing xref-only slice at offset == previous_len (100 = 0x0064).
+        let at_start = b"5 0 obj\n<</Type/XRef/Size 6/Prev 40/W[1 2 1]/Index[5 1]/Length 4>>\nstream\n\x01\x00\x64\x00\nendstream\nendobj\nstartxref\n100\n%%EOF\n";
+        validate_incremental_append_bytes(at_start, previous_len, previous_xref_start, &[])
+            .expect("startxref == previous_len must be accepted");
+
+        let before_start = b"5 0 obj\n<</Type/XRef/Size 6/Prev 40/W[1 2 1]/Index[5 1]/Length 4>>\nstream\n\x01\x00\x63\x00\nendstream\nendobj\nstartxref\n99\n%%EOF\n";
+        let err_before =
+            validate_incremental_append_bytes(before_start, previous_len, previous_xref_start, &[])
+                .unwrap_err();
+        assert!(err_before
+            .to_string()
+            .contains("outside the appended revision"));
+
+        // startxref == final_len (startxref points one past the last appended byte).
+        let template = b"5 0 obj\n<</Type/XRef/Size 6/Prev 40/W[1 2 1]/Index[5 1]/Length 4>>\nstream\n\x01\x00\x64\x00\nendstream\nendobj\nstartxref\n";
+        let suffix = b"\n%%EOF\n";
+        // Solve final_len = previous_len + template.len() + digits(final_len) + suffix.len().
+        let approx = previous_len + template.len() as u64 + 3 + suffix.len() as u64;
+        let final_len = previous_len
+            + template.len() as u64
+            + approx.to_string().len() as u64
+            + suffix.len() as u64;
+        let mut at_end = template.to_vec();
+        at_end.extend_from_slice(final_len.to_string().as_bytes());
+        at_end.extend_from_slice(suffix);
+        assert_eq!(previous_len + at_end.len() as u64, final_len);
+        let err_end =
+            validate_incremental_append_bytes(&at_end, previous_len, previous_xref_start, &[])
+                .unwrap_err();
+        assert!(err_end
+            .to_string()
+            .contains("outside the appended revision"));
+
+        // Expected object boundary: offset == previous_len accepted, previous_len - 1 rejected.
+        let obj_slice = b"3 0 obj\n<<>>\nendobj\n";
+        let mut entries_ok = HashMap::new();
+        entries_ok.insert((3, 0), previous_len);
+        validate_expected_incremental_objects(obj_slice, previous_len, &[(3, 0)], &entries_ok)
+            .expect("expected object at previous_len must be accepted");
+
+        let mut entries_before = HashMap::new();
+        entries_before.insert((3, 0), previous_len - 1);
+        let err_obj = validate_expected_incremental_objects(
+            obj_slice,
+            previous_len,
+            &[(3, 0)],
+            &entries_before,
+        )
+        .unwrap_err();
+        assert!(err_obj
+            .to_string()
+            .contains("points before the appended revision"));
     }
 }
 

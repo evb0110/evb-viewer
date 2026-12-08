@@ -60,6 +60,29 @@ describe('contentWitness short-read guard', () => {
     });
 });
 
+describe('contentWitness EOF boundaries', () => {
+    const bytes = new Uint8Array(READ);
+
+    it.each([
+        ['sync', 0],
+        ['sync', READ],
+        ['async', 0],
+        ['async', READ],
+    ])('stops the %s reader at EOF for %i bytes', async (method, size) => {
+        const read = vi.fn((offset: number, length: number) => {
+            if (length === 0) {
+                throw new Error('Zero-length read at EOF');
+            }
+            return bytes.subarray(offset, offset + length);
+        });
+
+        const witness =
+            method === 'sync' ? contentWitnessSync(size, read) : await contentWitness(size, async (offset, length) => read(offset, length));
+        expect(witness).toBe(reference(bytes.subarray(0, size)));
+        expect(read.mock.calls).toEqual(size === 0 ? [] : [[0, READ]]);
+    });
+});
+
 describe.each(['node', 'subtle', 'pure-js'] as const)('content-v2 on %s SHA-256', (backend) => {
     afterEach(() => {
         vi.restoreAllMocks();

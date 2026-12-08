@@ -640,6 +640,7 @@ pub(crate) fn validate_native_mutations(
         parsed.placed_image_geometry_updates.len(),
     ])?;
     validate_native_mutation_collection_budget(&parsed)?;
+    validate_native_mutation_identity_budget(&parsed)?;
     validate_native_mutation_text_budget(&parsed)?;
     Ok(parsed)
 }
@@ -714,6 +715,162 @@ fn validate_native_mutation_collection_budget(mutations: &NativeMutationsFile) -
                 "Native mutation sidecar exceeds the {MAX_COLLECTION_ITEMS}-item aggregate admission ceiling"
             ),
         ));
+    }
+    Ok(())
+}
+
+const MAX_CANONICAL_IDENTITY_BINDING_REF: &str = "4294967295 65535 R";
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WorstCaseIdentityBinding<'a> {
+    annotation_id: &'a str,
+    pdf_ref: &'static str,
+}
+
+struct JsonByteCounter(usize);
+
+impl Write for JsonByteCounter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 = self.0.saturating_add(buf.len());
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+struct IdentityReportBudget {
+    count: usize,
+    report_bytes: usize,
+}
+
+impl IdentityReportBudget {
+    fn new() -> Self {
+        Self {
+            count: 0,
+            // Reserve the surrounding JSON array delimiters `[]`.
+            report_bytes: 2,
+        }
+    }
+
+    fn consume(&mut self, candidate: Option<&str>) -> Result<()> {
+        let Some(annotation_id) = candidate.map(str::trim).filter(|value| !value.is_empty()) else {
+            return Ok(());
+        };
+        let next_count = self.count.saturating_add(1);
+        if next_count > MAX_ANNOTATION_IDENTITY_BINDINGS {
+            return Err(domain_error(
+                NativeErrorCode::TooLarge,
+                format!(
+                    "Native mutation sidecar exceeds the {MAX_ANNOTATION_IDENTITY_BINDINGS}-identity admission ceiling"
+                ),
+            ));
+        }
+        let mut entry_bytes = JsonByteCounter(0);
+        serde_json::to_writer(
+            &mut entry_bytes,
+            &WorstCaseIdentityBinding {
+                annotation_id,
+                pdf_ref: MAX_CANONICAL_IDENTITY_BINDING_REF,
+            },
+        )?;
+        let separator_bytes = usize::from(self.count > 0);
+        let next_report_bytes = self
+            .report_bytes
+            .saturating_add(separator_bytes)
+            .saturating_add(entry_bytes.0);
+        if next_report_bytes > MAX_ANNOTATION_IDENTITY_REPORT_BYTES {
+            return Err(domain_error(
+                NativeErrorCode::TooLarge,
+                format!(
+                    "Native mutation sidecar exceeds the {MAX_ANNOTATION_IDENTITY_REPORT_BYTES}-byte identity report admission ceiling"
+                ),
+            ));
+        }
+        self.count = next_count;
+        self.report_bytes = next_report_bytes;
+        Ok(())
+    }
+
+    fn consume_new_annotation(
+        &mut self,
+        primary_identity: Option<&str>,
+        fallback_identity: Option<&str>,
+        existing_annotation_id: Option<&str>,
+    ) -> Result<()> {
+        if existing_annotation_id
+            .and_then(parse_pdfjs_annotation_object_id)
+            .is_some()
+        {
+            return Ok(());
+        }
+        let candidate = primary_identity
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .or_else(|| {
+                fallback_identity
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+            });
+        self.consume(candidate)
+    }
+}
+
+fn is_new_native_text_note(stable_key: &str) -> bool {
+    let bytes = stable_key.trim().as_bytes();
+    !(bytes.len() >= 4 && bytes[..4].eq_ignore_ascii_case(b"ann:")
+        || bytes.len() >= 3 && bytes[..3].eq_ignore_ascii_case(b"nm:"))
+}
+
+fn validate_native_mutation_identity_budget(mutations: &NativeMutationsFile) -> Result<()> {
+    let mut budget = IdentityReportBudget::new();
+    if let Some(markup) = &mutations.markup {
+        for hint in &markup.hints {
+            if !matches!(hint.source.as_deref(), Some("editor" | "editor-live"))
+                || hint
+                    .annotation_id
+                    .as_deref()
+                    .and_then(parse_pdfjs_annotation_object_id)
+                    .is_some()
+            {
+                continue;
+            }
+            budget.consume(hint.app_annotation_id.as_deref())?;
+        }
+    }
+    for note in mutations
+        .notes
+        .iter()
+        .chain(mutations.free_text_notes.iter())
+    {
+        if is_new_native_text_note(&note.stable_key) {
+            budget.consume(Some(&note.stable_key))?;
+        }
+    }
+    for editor in &mutations.text_boxes {
+        budget.consume_new_annotation(
+            Some(&editor.stable_key),
+            None,
+            editor.annotation_id.as_deref(),
+        )?;
+    }
+    if let Some(shapes) = &mutations.shapes {
+        for shape in &shapes.shapes {
+            budget.consume_new_annotation(
+                shape.stable_key.as_deref(),
+                shape.annotation_id.as_deref(),
+                shape.annotation_id.as_deref(),
+            )?;
+        }
+    }
+    for image in &mutations.placed_images {
+        budget.consume_new_annotation(
+            image.stable_key.as_deref(),
+            image.annotation_id.as_deref(),
+            image.annotation_id.as_deref(),
+        )?;
     }
     Ok(())
 }
@@ -1012,6 +1169,172 @@ mod bounded_input_tests {
         fs::write(&path, source).unwrap();
         assert!(read_native_mutations(&path).is_ok());
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn typescript_save_packets_cross_native_admission() {
+        use crate::placed_images::sha256_hex;
+
+        // Replay the TypeScript policy output without requiring Node in Rust CI.
+        // The Vitest "mixed note and rotation sidecars" case pins these same wire digests.
+        let note_update =
+            |number| format!(r#"{{"objectNumber":{number},"generationNumber":0,"text":"Edited"}}"#);
+        let first_packet = format!(
+            r#"{{"updates":[{}],"pageRotations":[{{"pageIndex":0,"angle":90}}]}}"#,
+            (1..=256).map(note_update).collect::<Vec<_>>().join(","),
+        );
+        let next_packet = format!(
+            r#"{{"continuation":{{"family":"notes","chunkIndex":1,"chunkCount":2}},"updates":[{}]}}"#,
+            note_update(257),
+        );
+        assert_eq!(
+            sha256_hex(first_packet.as_bytes()),
+            "6bca566a6d0ffc8fc49d556d5dcb5c3af58a255c5194e35571886497c0edbf5b"
+        );
+        assert_eq!(
+            sha256_hex(next_packet.as_bytes()),
+            "220f1355bd265fa783e82b3f5111798dc92c7c4bec38cdc85b254cc08e23b6ef"
+        );
+        let first = read_native_mutations_bytes(first_packet.as_bytes()).unwrap();
+        assert!(first.continuation.is_none());
+        assert_eq!(first.updates.len(), 256);
+        assert_eq!(first.page_rotations.len(), 1);
+        assert_eq!(first.page_rotations[0].angle, 90);
+
+        let next = read_native_mutations_bytes(next_packet.as_bytes()).unwrap();
+        let continuation = next.continuation.unwrap();
+        assert!(continuation.family == NativeMutationContinuationFamily::Notes);
+        assert_eq!((continuation.chunk_index, continuation.chunk_count), (1, 2));
+        assert_eq!(next.updates.len(), 1);
+        assert_eq!(next.updates[0].object_number, 257);
+
+        let bad_family = next_packet.replacen(r#""family":"notes""#, r#""family":"""#, 1);
+        let error = read_native_mutations_bytes(bad_family.as_bytes())
+            .err()
+            .expect("an empty continuation family must fail native admission");
+        assert_eq!(
+            error.downcast_ref::<NativeError>().unwrap().code,
+            NativeErrorCode::InvalidRequest
+        );
+    }
+
+    #[test]
+    fn native_admission_enforces_merged_identity_report_budgets() {
+        let merged_packet = |shape_count: usize, shape_id_len: usize, note_id: &str| {
+            let shapes = (0..shape_count)
+                .map(|index| {
+                    let id = format!("shape-{index}");
+                    let id = format!("{id}{}", "x".repeat(shape_id_len - id.len()));
+                    format!(
+                        r##"{{"type":"rectangle","pageIndex":0,"x":0.1,"y":0.2,"width":0.3,"height":0.2,"color":"#336699","opacity":0.5,"strokeWidth":3,"stableKey":"{id}"}}"##
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            let note_id_json = serde_json::to_string(note_id).unwrap();
+            format!(
+                r#"{{"freeTextNotes":[{{"pageIndex":0,"stableKey":{note_id_json},"text":"Editor note","markerRect":{{"left":0.1,"top":0.2,"width":0.0016,"height":0.0016}},"open":true}}],"shapes":{{"totalPages":1,"rewriteShapeState":true,"shapes":[{shapes}],"deletedAnnotationIds":[],"deletedStableKeys":[]}}}}"#
+            )
+        };
+
+        // Exact-fit packets matching TypeScript's 4,096-identity and 262,144-byte budgets pass.
+        for (shape_count, shape_id_len, note_id_len) in [(4_095, 10, 10), (2_047, 78, 77)] {
+            let note_id = format!("note{}", "x".repeat(note_id_len - 4));
+            let packet = merged_packet(shape_count, shape_id_len, &note_id);
+            let admitted = read_native_mutations_bytes(packet.as_bytes()).unwrap();
+            assert_eq!(admitted.free_text_notes.len(), 1);
+            assert_eq!(admitted.shapes.unwrap().shapes.len(), shape_count);
+        }
+
+        // One-over packets (4,097 identities and 262,145 report bytes) fail with TooLarge.
+        for (shape_count, shape_id_len, note_id_len, expected_fragment) in [
+            (4_096, 10, 10, "4096-identity admission ceiling"),
+            (
+                2_047,
+                78,
+                78,
+                "262144-byte identity report admission ceiling",
+            ),
+        ] {
+            let note_id = format!("note{}", "x".repeat(note_id_len - 4));
+            let packet = merged_packet(shape_count, shape_id_len, &note_id);
+            let error = read_native_mutations_bytes(packet.as_bytes())
+                .err()
+                .expect("a merged packet exceeding the identity report budget must fail admission");
+            let error = error.downcast_ref::<NativeError>().unwrap();
+            assert_eq!(error.code, NativeErrorCode::TooLarge);
+            assert!(
+                error.message.contains(expected_fragment),
+                "unexpected identity budget error: {}",
+                error.message
+            );
+        }
+
+        // JSON-escaped characters count their escaped UTF-8 length in the worst-case report budget.
+        let exact_escaped_note = format!(r#"note{}"x"#, "x".repeat(70));
+        assert_eq!(exact_escaped_note.len(), 76);
+        assert!(read_native_mutations_bytes(
+            merged_packet(2_047, 78, &exact_escaped_note).as_bytes()
+        )
+        .is_ok());
+
+        let one_over_escaped_note = format!(r#"note{}"x"#, "x".repeat(71));
+        assert_eq!(one_over_escaped_note.len(), 77);
+        let escaped_error = read_native_mutations_bytes(
+            merged_packet(2_047, 78, &one_over_escaped_note).as_bytes(),
+        )
+        .err()
+        .expect("JSON escaping pushing the worst-case report to 262,145 bytes must fail admission");
+        assert_eq!(
+            escaped_error.downcast_ref::<NativeError>().unwrap().code,
+            NativeErrorCode::TooLarge
+        );
+    }
+
+    #[test]
+    fn native_admission_identity_budget_excludes_existing_annotations() {
+        let shapes = (0..4_096)
+            .map(|index| {
+                format!(
+                    r##"{{"type":"rectangle","pageIndex":0,"x":0.1,"y":0.2,"width":0.3,"height":0.2,"color":"#336699","opacity":0.5,"strokeWidth":3,"stableKey":"shape-{index}"}}"##
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        // 4,096 new shapes plus existing ann:/nm: notes, an existing PDF-ref text box, and a
+        // pdf-source markup hint still total exactly 4,096 expected identities.
+        let packet = format!(
+            r#"{{"freeTextNotes":[{{"pageIndex":0,"stableKey":"ann:0:12R0","text":"Existing","markerRect":{{"left":0.1,"top":0.2,"width":0.0016,"height":0.0016}},"open":true}},{{"pageIndex":0,"stableKey":"NM:existing","text":"Existing","markerRect":{{"left":0.1,"top":0.2,"width":0.0016,"height":0.0016}},"open":true}}],"textBoxes":[{{"pageIndex":0,"stableKey":"box-existing","annotationId":"42R0","text":"Existing","rect":[1,1,20,20],"rotation":0,"fontSize":12,"color":[0,0,0]}}],"markup":{{"hints":[{{"subtype":"Highlight","pageIndex":0,"markerRect":{{"left":0.1,"top":0.2,"width":0.3,"height":0.1}},"source":"pdf","appAnnotationId":"pdf-markup-1"}}]}},"shapes":{{"totalPages":1,"rewriteShapeState":true,"shapes":[{shapes}],"deletedAnnotationIds":[],"deletedStableKeys":[]}}}}"#
+        );
+        let admitted = read_native_mutations_bytes(packet.as_bytes()).unwrap();
+        assert_eq!(admitted.shapes.unwrap().shapes.len(), 4_096);
+    }
+
+    #[test]
+    fn native_admission_rejects_one_over_the_merged_weighted_item_budget() {
+        let packet = |last_point_count| {
+            let shapes = [20_000, 20_000, 20_000, 20_000, last_point_count]
+                .map(|count| {
+                    let point = r#"{"x":0.2,"y":0.2}"#;
+                    let points = format!("{point},").repeat(count - 1);
+                    format!(
+                        r##"{{"type":"polyline","pageIndex":0,"x":0.1,"y":0.2,"width":0.3,"height":0.2,"color":"#336699","opacity":0.5,"strokeWidth":3,"points":[{points}{point}]}}"##
+                    )
+                })
+                .join(",");
+            format!(
+                r#"{{"pageRotations":[{{"pageIndex":0,"angle":90}}],"shapes":{{"totalPages":1,"rewriteShapeState":true,"shapes":[{shapes}],"deletedAnnotationIds":[],"deletedStableKeys":[]}}}}"#
+            )
+        };
+        assert!(read_native_mutations_bytes(packet(19_994).as_bytes()).is_ok());
+        let error = read_native_mutations_bytes(packet(19_995).as_bytes())
+            .err()
+            .expect("a merged packet with 100,001 items must fail native admission");
+        let error = error.downcast_ref::<NativeError>().unwrap();
+        assert_eq!(error.code, NativeErrorCode::TooLarge);
+        assert!(error
+            .message
+            .contains("100000-item aggregate admission ceiling"));
     }
 
     #[test]

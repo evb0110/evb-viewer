@@ -487,6 +487,20 @@ impl<S: ByteSource> SourcePdf<S> {
             (true, OpenMode::AppendBase | OpenMode::AppendBaseRaw) => {
                 return Err(unlock_encrypted_error());
             }
+            (true, OpenMode::Conformance | OpenMode::StrictVerify)
+                if index
+                    .entries
+                    .values()
+                    .any(|entry| matches!(entry, XrefEntry::InStream { .. })) =>
+            {
+                // Compressed objects live inside encrypted object streams whose
+                // payloads cannot be decoded without decrypting first; fail
+                // closed instead of attempting to decompress ciphertext.
+                return Err(domain_error(
+                    NativeErrorCode::NeedsPassword,
+                    "The encrypted PDF requires a password to inspect compressed objects",
+                ));
+            }
             _ => {}
         }
         let mut document = Document::with_version(reader.version.clone());
@@ -496,12 +510,12 @@ impl<S: ByteSource> SourcePdf<S> {
         let mut loader = Loader::new(&reader, &index);
         let mut pending = Vec::new();
         collect_references(&document.trailer, &mut pending);
-        pending.extend(named.iter().copied().filter(|id| {
-            matches!(
-                index.entries.get(&id.0),
-                Some(XrefEntry::Offset { generation, .. }) if *generation == id.1
-            ) || matches!(index.entries.get(&id.0), Some(XrefEntry::InStream { .. }) if id.1 == 0)
-        }));
+        pending.extend(
+            named
+                .iter()
+                .copied()
+                .filter(|&id| index_has_object(&index, id)),
+        );
         let mut orphans = if matches!(mode, OpenMode::Conformance | OpenMode::StrictVerify) {
             index
                 .entries
@@ -627,34 +641,7 @@ impl<S: ByteSource> SourcePdf<S> {
             .map(|(offset, len)| (&self.bytes, *offset, *len))
     }
 
-    /// Copies the verified raw byte range of stream `id` into `output` in
-    /// bounded chunks without buffering the whole stream in memory.
-    pub(crate) fn copy_stream_range(&self, id: ObjectId, output: &mut impl Write) -> Result<u64> {
-        let (offset, len) = self.streams.get(&id).copied().ok_or_else(|| {
-            domain_error(
-                NativeErrorCode::InvalidRequest,
-                "Selected PDF stream is not backed by an immutable byte range",
-            )
-        })?;
-        let end = offset
-            .checked_add(len)
-            .filter(|&end| end <= self.len)
-            .ok_or_else(|| {
-                domain_error(
-                    NativeErrorCode::CorruptXref,
-                    "Selected PDF stream byte range exceeds the source length",
-                )
-            })?;
-        let _ = end;
-        self.bytes
-            .copy_range(offset, len, output)
-            .map_err(io_domain_error)?;
-        Ok(len)
-    }
-
-    /// Reads at most `max_bytes` from the start of stream `id` directly from
-    /// the backing source without buffering the full stream.
-    pub(crate) fn raw_stream_prefix(&self, id: ObjectId, max_bytes: usize) -> Result<Vec<u8>> {
+    fn verified_stream_range(&self, id: ObjectId) -> Result<(u64, u64)> {
         let (offset, len) = self.streams.get(&id).copied().ok_or_else(|| {
             domain_error(
                 NativeErrorCode::InvalidRequest,
@@ -670,6 +657,23 @@ impl<S: ByteSource> SourcePdf<S> {
                     "Selected PDF stream byte range exceeds the source length",
                 )
             })?;
+        Ok((offset, len))
+    }
+
+    /// Copies the verified raw byte range of stream `id` into `output` in
+    /// bounded chunks without buffering the whole stream in memory.
+    pub(crate) fn copy_stream_range(&self, id: ObjectId, output: &mut impl Write) -> Result<u64> {
+        let (offset, len) = self.verified_stream_range(id)?;
+        self.bytes
+            .copy_range(offset, len, output)
+            .map_err(io_domain_error)?;
+        Ok(len)
+    }
+
+    /// Reads at most `max_bytes` from the start of stream `id` directly from
+    /// the backing source without buffering the full stream.
+    pub(crate) fn raw_stream_prefix(&self, id: ObjectId, max_bytes: usize) -> Result<Vec<u8>> {
+        let (offset, len) = self.verified_stream_range(id)?;
         let take = usize::try_from(len.min(max_bytes as u64)).unwrap_or(max_bytes);
         let mut buf = vec![0u8; take];
         if take > 0 {
@@ -1291,6 +1295,14 @@ fn has_indexed_pages_entry(document: &Document, index: &XrefIndex) -> bool {
         })
 }
 
+fn propagate_native_error<T>(result: Result<T>) -> Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if error.downcast_ref::<NativeError>().is_some() => Err(error),
+        Err(_) => Ok(None),
+    }
+}
+
 fn classify_page_tree_error(has_indexed_pages: bool, error: Box<dyn Error>) -> Box<dyn Error> {
     if error.downcast_ref::<NativeError>().is_some() {
         return error;
@@ -1776,6 +1788,19 @@ impl<'r, 'a, S: ByteSource + ?Sized> TargetedLoader<'r, 'a, S> {
         Ok(())
     }
 
+    fn try_resolve_object(&mut self, value: Object) -> Result<Option<Object>> {
+        propagate_native_error(self.ensure_resolved_object(value))
+    }
+
+    fn try_resolve_ref_id(&mut self, value: &Object) -> Result<Option<ObjectId>> {
+        let Ok(id) = value.as_reference() else {
+            return Ok(None);
+        };
+        Ok(Some(
+            propagate_native_error(self.resolve_object_id(id))?.unwrap_or(id),
+        ))
+    }
+
     fn load_resources_for_scan_cleanup(
         &mut self,
         resources_obj: Object,
@@ -1786,12 +1811,7 @@ impl<'r, 'a, S: ByteSource + ?Sized> TargetedLoader<'r, 'a, S> {
         if depth > MAX_RESOURCE_FORM_DEPTH {
             return Ok(());
         }
-        let resolved = match self.ensure_resolved_object(resources_obj) {
-            Ok(object) => object,
-            Err(error) if error.downcast_ref::<NativeError>().is_some() => return Err(error),
-            Err(_) => return Ok(()),
-        };
-        let Object::Dictionary(resources) = resolved else {
+        let Some(Object::Dictionary(resources)) = self.try_resolve_object(resources_obj)? else {
             return Ok(());
         };
         if let Ok(props_obj) = resources.get(b"Properties").cloned() {
@@ -1802,94 +1822,56 @@ impl<'r, 'a, S: ByteSource + ?Sized> TargetedLoader<'r, 'a, S> {
             }
         }
         if let Ok(color_spaces_obj) = resources.get(b"ColorSpace").cloned() {
-            let resolved_cs = match self.ensure_resolved_object(color_spaces_obj) {
-                Ok(object) => Some(object),
-                Err(error) if error.downcast_ref::<NativeError>().is_some() => return Err(error),
-                Err(_) => None,
-            };
-            if let Some(Object::Dictionary(color_spaces)) = resolved_cs {
+            if let Some(Object::Dictionary(color_spaces)) =
+                self.try_resolve_object(color_spaces_obj)?
+            {
                 for (_, entry) in color_spaces {
                     let _ = self.load_value_shallow_refs(&entry);
                 }
             }
         }
         if let Ok(ext_g_state_obj) = resources.get(b"ExtGState").cloned() {
-            let resolved_states = match self.ensure_resolved_object(ext_g_state_obj) {
-                Ok(object) => Some(object),
-                Err(error) if error.downcast_ref::<NativeError>().is_some() => return Err(error),
-                Err(_) => None,
-            };
-            if let Some(Object::Dictionary(states)) = resolved_states {
+            if let Some(Object::Dictionary(states)) = self.try_resolve_object(ext_g_state_obj)? {
                 for (_, entry) in states {
-                    let resolved_state = match self.ensure_resolved_object(entry) {
-                        Ok(object) => Some(object),
-                        Err(error) if error.downcast_ref::<NativeError>().is_some() => {
-                            return Err(error);
-                        }
-                        Err(_) => None,
+                    let Some(Object::Dictionary(state_dict)) = self.try_resolve_object(entry)?
+                    else {
+                        continue;
                     };
-                    if let Some(Object::Dictionary(state_dict)) = resolved_state {
-                        self.load_dict_keys_shallow(
-                            &state_dict,
-                            &[b"CA", b"ca", b"BM", b"TR", b"TR2", b"OP", b"op", b"AIS"],
-                        )?;
-                        if let Ok(smask) = state_dict.get(b"SMask").cloned() {
-                            let resolved_smask = match self.ensure_resolved_object(smask) {
-                                Ok(object) => Some(object),
-                                Err(error) if error.downcast_ref::<NativeError>().is_some() => {
-                                    return Err(error);
-                                }
-                                Err(_) => None,
-                            };
-                            if let Some(Object::Dictionary(smask_dict)) = resolved_smask {
-                                self.load_dict_keys_shallow(&smask_dict, &[b"S"])?;
-                                if let Ok(g_obj) = smask_dict.get(b"G").cloned() {
-                                    let form_id = match g_obj.as_reference().ok() {
-                                        Some(id) => match self.resolve_object_id(id) {
-                                            Ok(resolved_id) => Some(resolved_id),
-                                            Err(error)
-                                                if error
-                                                    .downcast_ref::<NativeError>()
-                                                    .is_some() =>
-                                            {
-                                                return Err(error);
-                                            }
-                                            Err(_) => Some(id),
-                                        },
-                                        None => None,
+                    self.load_dict_keys_shallow(
+                        &state_dict,
+                        &[b"CA", b"ca", b"BM", b"TR", b"TR2", b"OP", b"op", b"AIS"],
+                    )?;
+                    if let Ok(smask) = state_dict.get(b"SMask").cloned() {
+                        if let Some(Object::Dictionary(smask_dict)) =
+                            self.try_resolve_object(smask)?
+                        {
+                            self.load_dict_keys_shallow(&smask_dict, &[b"S"])?;
+                            if let Ok(g_obj) = smask_dict.get(b"G").cloned() {
+                                let form_id = self.try_resolve_ref_id(&g_obj)?;
+                                if let Some(Object::Stream(stream)) =
+                                    self.try_resolve_object(g_obj)?
+                                {
+                                    if let Ok(oc) = stream.dict.get(b"OC").cloned() {
+                                        self.load_oc_entry(oc)?;
+                                    }
+                                    self.load_dict_keys_shallow(
+                                        &stream.dict,
+                                        &[b"Subtype", b"Matrix", b"BBox", b"Group"],
+                                    )?;
+                                    self.load_stream_filters_for_scan_cleanup(&stream.dict)?;
+                                    let should_recurse = match form_id {
+                                        Some(id) => visited_forms.insert(id),
+                                        None => true,
                                     };
-                                    let resolved_g = match self.ensure_resolved_object(g_obj) {
-                                        Ok(object) => Some(object),
-                                        Err(error)
-                                            if error.downcast_ref::<NativeError>().is_some() =>
+                                    if should_recurse {
+                                        if let Ok(child_res) =
+                                            stream.dict.get(b"Resources").cloned()
                                         {
-                                            return Err(error);
-                                        }
-                                        Err(_) => None,
-                                    };
-                                    if let Some(Object::Stream(stream)) = resolved_g {
-                                        if let Ok(oc) = stream.dict.get(b"OC").cloned() {
-                                            self.load_oc_entry(oc)?;
-                                        }
-                                        self.load_dict_keys_shallow(
-                                            &stream.dict,
-                                            &[b"Subtype", b"Matrix", b"BBox", b"Group"],
-                                        )?;
-                                        self.load_stream_filters_for_scan_cleanup(&stream.dict)?;
-                                        let should_recurse = match form_id {
-                                            Some(id) => visited_forms.insert(id),
-                                            None => true,
-                                        };
-                                        if should_recurse {
-                                            if let Ok(child_res) =
-                                                stream.dict.get(b"Resources").cloned()
-                                            {
-                                                self.load_resources_for_scan_cleanup(
-                                                    child_res,
-                                                    visited_forms,
-                                                    depth + 1,
-                                                )?;
-                                            }
+                                            self.load_resources_for_scan_cleanup(
+                                                child_res,
+                                                visited_forms,
+                                                depth + 1,
+                                            )?;
                                         }
                                     }
                                 }
@@ -1902,35 +1884,16 @@ impl<'r, 'a, S: ByteSource + ?Sized> TargetedLoader<'r, 'a, S> {
         if let Ok(xobjects_obj) = resources.get(b"XObject").cloned() {
             if let Ok(Object::Dictionary(xobjects)) = self.ensure_resolved_object(xobjects_obj) {
                 for (_, entry) in xobjects {
-                    let form_id = match entry.as_reference().ok() {
-                        Some(id) => match self.resolve_object_id(id) {
-                            Ok(resolved_id) => Some(resolved_id),
-                            Err(error) if error.downcast_ref::<NativeError>().is_some() => {
-                                return Err(error);
-                            }
-                            Err(_) => Some(id),
-                        },
-                        None => None,
-                    };
-                    let resolved_entry = match self.ensure_resolved_object(entry) {
-                        Ok(object) => object,
-                        Err(error) if error.downcast_ref::<NativeError>().is_some() => {
-                            return Err(error);
-                        }
-                        Err(_) => continue,
-                    };
-                    let Object::Stream(stream) = resolved_entry else {
+                    let form_id = self.try_resolve_ref_id(&entry)?;
+                    let Some(Object::Stream(stream)) = self.try_resolve_object(entry)? else {
                         continue;
                     };
                     if let Ok(oc) = stream.dict.get(b"OC").cloned() {
                         self.load_oc_entry(oc)?;
                     }
                     let subtype = match stream.dict.get(b"Subtype").cloned() {
-                        Ok(raw) => match self.ensure_resolved_object(raw) {
-                            Ok(Object::Name(name)) => Some(name),
-                            Err(error) if error.downcast_ref::<NativeError>().is_some() => {
-                                return Err(error);
-                            }
+                        Ok(raw) => match self.try_resolve_object(raw)? {
+                            Some(Object::Name(name)) => Some(name),
                             _ => None,
                         },
                         Err(_) => None,
@@ -2048,12 +2011,8 @@ impl<'r, 'a, S: ByteSource + ?Sized> TargetedLoader<'r, 'a, S> {
                     let Some(normal_obj) = ap.get(b"N").cloned().ok() else {
                         continue;
                     };
-                    let normal = match self.ensure_resolved_object(normal_obj) {
-                        Ok(object) => object,
-                        Err(error) if error.downcast_ref::<NativeError>().is_some() => {
-                            return Err(error);
-                        }
-                        Err(_) => continue,
+                    let Some(normal) = self.try_resolve_object(normal_obj)? else {
+                        continue;
                     };
                     let stream = match normal {
                         Object::Stream(stream) => Some(stream),
@@ -2194,23 +2153,18 @@ impl<'r, 'a, S: ByteSource + ?Sized> TargetedLoader<'r, 'a, S> {
                 if !seen.insert(current_id) || seen.len() >= CATALOG_WALK_NODE_LIMIT {
                     return Ok(());
                 }
-                let dict = match self.resolve_dict_at(current_id) {
-                    Ok(dict) => dict,
-                    Err(error) if error.downcast_ref::<NativeError>().is_some() => {
-                        return Err(error)
-                    }
-                    Err(_) => return Ok(()),
+                let Some(dict) = propagate_native_error(self.resolve_dict_at(current_id))? else {
+                    return Ok(());
                 };
                 let Ok(next_id) = dict.get(b"Next").and_then(Object::as_reference) else {
                     return Ok(());
                 };
                 current_id = next_id;
             }
-            parent_dict = match self.resolve_dict_at(current_id) {
-                Ok(dict) => dict,
-                Err(error) if error.downcast_ref::<NativeError>().is_some() => return Err(error),
-                Err(_) => return Ok(()),
+            let Some(dict) = propagate_native_error(self.resolve_dict_at(current_id))? else {
+                return Ok(());
             };
+            parent_dict = dict;
         }
         if let Ok(last_id) = parent_dict.get(b"Last").and_then(Object::as_reference) {
             self.ensure_object(last_id)?;

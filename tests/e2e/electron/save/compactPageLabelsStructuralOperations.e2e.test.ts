@@ -4,7 +4,7 @@ import {readFile, writeFile} from 'node:fs/promises';
 import {PDFDocument, PDFName, PDFString} from 'pdf-lib';
 import {afterEach, describe, expect, it} from 'vitest';
 import type {IPdfPageLabelRange} from '@contracts/pdfPageLabels';
-import type {IEvbTestApi} from '@app/types/evbTestApi';
+import type {IWorkspaceAutomationStateSnapshot} from '@app/types/workspaceExpose';
 import {createCompactPageLabelsFixturePdf, createMultiPageTextFixturePdf, readPdfPageSnapshots} from '@tests/e2e/electron/helpers/fixtures';
 import {startElectronE2ESession, type IElectronE2ESession} from '@tests/e2e/electron/helpers/startElectronE2ESession';
 import {readWorkspaceStateValues, getWorkspaceToolbarSnapshot, requireWorkspaceCommand} from '@tests/e2e/electron/helpers/workspaceExpose';
@@ -168,19 +168,6 @@ async function waitForSemanticLabels(session: IElectronE2ESession, expected: rea
         .toEqual(expected);
 }
 
-async function waitForPageOperation(session: IElectronE2ESession) {
-    const readProgress = async () => {
-        try {
-            return (await readWorkspaceStateValues<{isPageOperationInProgress?: boolean}>(session.page, ['isPageOperationInProgress']))
-                .isPageOperationInProgress;
-        } catch {
-            return undefined;
-        }
-    };
-    await expect.poll(readProgress, {timeout: 20_000}).toBe(true);
-    await new Promise((resolve) => setTimeout(resolve, 10_000));
-}
-
 async function waitForPageOperationComplete(session: IElectronE2ESession) {
     await expect
         .poll(
@@ -198,66 +185,57 @@ async function waitForPageOperationComplete(session: IElectronE2ESession) {
         .toBe(false);
 }
 
-/**
- * A page operation stops reporting itself in progress before the viewer has
- * adopted the rewritten document, which can follow up to a second later under
- * load. The operation has finished once none is in progress and the document
- * has the page count it produces.
- */
-async function waitForPageOperationResult(session: IElectronE2ESession, totalPages: number) {
+/** The previous revision also fences operations that preserve the page count and labels. */
+async function runPageOperation(
+    session: IElectronE2ESession,
+    operation: string,
+    expected: readonly string[],
+    dispatch: () => Promise<unknown>,
+) {
+    const {page} = session;
+    const readState = () =>
+        readWorkspaceStateValues<
+            Pick<
+                IWorkspaceAutomationStateSnapshot,
+                'documentIdentity' | 'isPageOperationInProgress' | 'pageLabels' | 'pageLabelRanges' | 'pageLabelsResolved' | 'totalPages'
+            >
+        >(page, ['documentIdentity', 'isPageOperationInProgress', 'pageLabels', 'pageLabelRanges', 'pageLabelsResolved', 'totalPages']);
+    const previousRevision = (await readState()).documentIdentity?.token;
+    expect(previousRevision, `${operation} needs an open working revision`).toBeTruthy();
+    expect(await dispatch(), `${operation} should be admitted`).not.toBe(false);
     await expect
         .poll(
             async () => {
-                try {
-                    const state = await readWorkspaceStateValues<{
-                        isPageOperationInProgress?: boolean;
-                        totalPages?: number;
-                    }>(session.page, ['isPageOperationInProgress', 'totalPages']);
-                    return state.isPageOperationInProgress === false && state.totalPages === totalPages;
-                } catch {
-                    return false;
+                const state = await readState();
+                const revision = state.documentIdentity?.token;
+                if (
+                    !revision ||
+                    revision === previousRevision ||
+                    state.isPageOperationInProgress !== false ||
+                    state.totalPages !== expected.length ||
+                    state.pageLabelsResolved !== true
+                ) {
+                    return null;
                 }
+                const adopted = await page.evaluate((token) => {
+                    const viewer = document.querySelector<HTMLElement>(
+                        '.editor-pane.is-active .workspace-host[data-workspace-active="true"] .document-viewer-chassis',
+                    );
+                    return viewer?.dataset.openSurfaceDocumentRevision === token && viewer.dataset.openSurfacePresentation === 'committed';
+                }, revision);
+                if (!adopted) {
+                    return null;
+                }
+                return state.pageLabels === null ? labelsFromRanges(expected.length, state.pageLabelRanges ?? []) : state.pageLabels;
             },
-            {timeout: 60_000},
+            {timeout: 60_000, message: `${operation} should present the new working revision and its labels`},
         )
-        .toBe(true);
+        .toEqual(expected);
+    await waitForPdfLoaded(page, 60_000);
+    await waitForViewerInteractive(page, 60_000);
 }
 
-async function runCommand<T>(session: IElectronE2ESession, name: string, args: unknown[]) {
-    if (['handleSave', 'handlePageDelete', 'handlePageReorder', 'handlePageMove'].includes(name)) {
-        const value = await requireWorkspaceCommand<T>(session.page, name, args);
-        if (name === 'handleSave') {
-            return value;
-        }
-        await waitForPageOperation(session);
-        await waitForPdfLoaded(session.page, 60_000);
-        await waitForViewerInteractive(session.page, 60_000);
-        return value;
-    }
-    const called = await session.page.evaluate(
-        (payload: {args: unknown[]; name: string}) => {
-            const api = (window as Window & {__evbTestApi?: IEvbTestApi}).__evbTestApi;
-            if (!api) {
-                return false;
-            }
-            void api.callActiveWorkspaceCommand(payload.name, payload.args).catch(() => undefined);
-            return true;
-        },
-        {
-            args,
-            name,
-        },
-    );
-    expect(called, `${name} should be exposed`).toBe(true);
-    if (name !== 'handleSave') {
-        await waitForPageOperation(session);
-        await waitForPdfLoaded(session.page, 60_000);
-        await waitForViewerInteractive(session.page, 60_000);
-    }
-    return null as T | null;
-}
-
-async function insertOnePageThroughWorkspace(session: IElectronE2ESession, sourcePath: string) {
+async function insertOnePageThroughWorkspace(session: IElectronE2ESession, sourcePath: string, expected: string[]) {
     const afterPage = 200;
     const {page} = session;
     await goToPageViaToolbar(page, afterPage);
@@ -274,25 +252,27 @@ async function insertOnePageThroughWorkspace(session: IElectronE2ESession, sourc
         };
     });
     expect(point.y, 'drop on the lower half to insert after the final page').toBeGreaterThan(point.middle);
-    const client = await page.createCDPSession();
-    try {
-        for (const type of ['dragEnter', 'dragOver', 'drop'] as const) {
-            await client.send('Input.dispatchDragEvent', {
-                type,
-                x: point.x,
-                y: point.y,
-                data: {
-                    items: [],
-                    files: [sourcePath],
-                    dragOperationsMask: 1,
-                },
-            });
+    // An unlabelled source page continues the destination Appendix alphabetic range.
+    expected.splice(afterPage, 0, 'Appendix-zz');
+    await runPageOperation(session, 'Insert page', expected, async () => {
+        const client = await page.createCDPSession();
+        try {
+            for (const type of ['dragEnter', 'dragOver', 'drop'] as const) {
+                await client.send('Input.dispatchDragEvent', {
+                    type,
+                    x: point.x,
+                    y: point.y,
+                    data: {
+                        items: [],
+                        files: [sourcePath],
+                        dragOperationsMask: 1,
+                    },
+                });
+            }
+        } finally {
+            await client.detach();
         }
-    } finally {
-        await client.detach();
-    }
-    await waitForPageOperationResult(session, afterPage + 1);
-    return afterPage;
+    });
 }
 
 describe('Electron E2E, compact page labels through structural operations', () => {
@@ -485,12 +465,14 @@ describe('Electron E2E, compact page labels through structural operations', () =
             await waitForViewerInteractive(session.page, 60_000);
             await waitForLabels(session, expected);
 
-            await runCommand(session, 'handlePageRotate', [[1], 90]);
-            await waitForPageOperationComplete(session);
+            const activeSession = session;
+            const runCommand = (name: string, args: unknown[]) =>
+                runPageOperation(activeSession, name, expected, () => requireWorkspaceCommand(activeSession.page, name, args));
 
-            await runCommand(session, 'handlePageDelete', [[20]]);
+            await runCommand('handlePageRotate', [[1], 90]);
+
             expected = expected.filter((_, index) => index !== 19);
-            await waitForSemanticLabels(session, expected);
+            await runCommand('handlePageDelete', [[20]]);
             const denseCheckpoint = await readWorkspaceStateValues<{
                 pageLabels?: string[] | Record<string, string> | null;
                 totalPages?: number;
@@ -501,9 +483,9 @@ describe('Electron E2E, compact page labels through structural operations', () =
             const reorder = Array.from({length: expected.length}, (_, index) => index + 1);
             [reorder[29], reorder[30]] = [reorder[30]!, reorder[29]!];
             expected = reorder.map((page) => expected[page - 1]!);
-            await runCommand(session, 'handlePageReorder', [reorder]);
+            await runCommand('handlePageReorder', [reorder]);
 
-            await runCommand(session, 'handleCropPages', [
+            await runCommand('handleCropPages', [
                 [40],
                 {
                     top: 5,
@@ -521,14 +503,11 @@ describe('Electron E2E, compact page labels through structural operations', () =
             };
             const moved = expected.splice(move.startPage - 1, 1)[0]!;
             expected.splice(move.insertAt - 1, 0, moved);
-            await runCommand(session, 'handlePageMove', [move]);
+            await runCommand('handlePageMove', [move]);
 
-            const insertionAfterPage = await insertOnePageThroughWorkspace(session, insertionSourcePath);
-            // An unlabelled source page continues the destination Appendix alphabetic range.
-            expected.splice(insertionAfterPage, 0, 'Appendix-zz');
-            await waitForSemanticLabels(session, expected);
+            await insertOnePageThroughWorkspace(session, insertionSourcePath, expected);
 
-            await runCommand(session, 'handleSave', []);
+            await requireWorkspaceCommand(session.page, 'handleSave');
 
             const savedSession = session;
             session = null;

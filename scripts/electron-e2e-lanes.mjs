@@ -11,11 +11,18 @@ import {fileURLToPath, pathToFileURL} from 'node:url';
 const E2E_ROOT = 'tests/e2e/electron';
 const NOT_LANES = new Set(['helpers', 'nightly']);
 
-// FL-12 pilot. Median sums of verbose case durations from CI runs
-// 47623382103, 47653991751 and 47660238971. Unlisted files stay on shard 1.
+// Balanced two-shard partitions by median verbose case durations across three
+// warm CI runs: 47623382103, 47653991751 and 47660238971 for annotations and
+// drawing; 47894863225, 47915188108 and 47918332836 for save and scan-cleanup.
+// Unlisted files stay on shard 1.
 const SHARD_TWO_FILES = new Map([
     ['e2e-annotations', ['unsavedWorkAnnotationRecovery', 'interopVpsAcceptance', 'ocrSkewedColumnsDocx']],
     ['e2e-drawing', ['sharedPdfSplit', 'drawShapeLifecycle']],
+    [
+        'e2e-save',
+        ['savePipeline', 'unsavedWorkDraftRecovery', 'optimizePdfDialog', 'rendererCrashRecovery', 'moveTabViewState', 'moveDirtyTabSave'],
+    ],
+    ['e2e-scan-cleanup', ['scanCleanupBornDigitalSpreads', 'scanCleanupToolbarContract']],
 ]);
 
 // annotationLifecycle alone took 206 s, longer than the rest of drawing

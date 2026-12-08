@@ -1,5 +1,5 @@
 import {describe, expect, it} from 'vitest';
-import {djvuSearchPageGeometry, djvuSearchWord} from '@djvu-core/djvuSearchGeometry';
+import {djvuSearchPageGeometry, djvuSearchWord, hasUsableDjvuRawBox} from '@djvu-core/djvuSearchGeometry';
 import {resolveDocumentPageSourceSearchHighlights} from '@app/modules/document-viewer/page-source-renderer/resolveDocumentPageSourceSearchHighlights';
 
 const MEASURED_MARKER_EDGES = [
@@ -149,7 +149,27 @@ describe('djvuSearchGeometry', () => {
         ).toBeNull();
     });
 
-    it('intersects partially out-of-bounds zones with raw image edges and skips empty, reversed, or nonfinite boxes', () => {
+    it.each([
+        ['nonfinite xmin', -Infinity, 10, 20, 30],
+        ['zero width', 10, 10, 10, 20],
+        ['zero height', 10, 10, 20, 10],
+        ['reversed horizontal span', 50, 10, 20, 30],
+        ['reversed vertical span', 10, 50, 30, 20],
+        ['xmax at the left edge', -10, 10, 0, 30],
+        ['ymax at the bottom edge', 10, -10, 30, 0],
+    ])('rejects a raw box with %s', (_description, xmin, ymin, xmax, ymax) => {
+        const zone = {text: 'WORD', xmin, ymin, xmax, ymax};
+        expect(djvuSearchWord(zone, {pageWidth: 300, pageHeight: 140})).toBeNull();
+        expect(hasUsableDjvuRawBox(zone)).toBe(false);
+    });
+
+    it('rejects a raw box entirely above the page after clipping its height to zero', () => {
+        const zone = {text: 'WORD', xmin: 10, ymin: 140, xmax: 30, ymax: 160};
+        expect(hasUsableDjvuRawBox(zone)).toBe(true);
+        expect(djvuSearchWord(zone, {pageWidth: 300, pageHeight: 140})).toBeNull();
+    });
+
+    it('intersects partly visible zones and skips nonfinite, invisible, or textless zones', () => {
         const geometry = {
             pageWidth: 300,
             pageHeight: 140,
@@ -173,30 +193,6 @@ describe('djvuSearchGeometry', () => {
             height: 20,
         });
 
-        expect(
-            djvuSearchWord(
-                {
-                    text: 'EMPTY_W',
-                    xmin: 10,
-                    ymin: 10,
-                    xmax: 10,
-                    ymax: 20,
-                },
-                geometry,
-            ),
-        ).toBeNull();
-        expect(
-            djvuSearchWord(
-                {
-                    text: 'REVERSED',
-                    xmin: 50,
-                    ymin: 10,
-                    xmax: 20,
-                    ymax: 30,
-                },
-                geometry,
-            ),
-        ).toBeNull();
         expect(
             djvuSearchWord(
                 {

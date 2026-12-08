@@ -1768,6 +1768,157 @@ fn add_scaled_f64_slice(dst: &mut [f64], src: &[f64], scale: f64) {
     }
 }
 
+#[cfg(any(
+    test,
+    all(
+        feature = "wasm-simd-oracle",
+        target_arch = "wasm32",
+        target_os = "unknown",
+        target_feature = "simd128"
+    )
+))]
+fn reference_normalize_surface_row(
+    source_row: &[u8],
+    x_basis: &[[f64; X_TERMS]],
+    row_coefficients: &[f64; X_TERMS],
+    white_target: f64,
+) -> Vec<u8> {
+    source_row
+        .iter()
+        .enumerate()
+        .map(|(x, &sample)| {
+            let b = &x_basis[x];
+            let mut sum = 0.0;
+            for term in 0..X_TERMS {
+                sum += row_coefficients[term] * b[term];
+            }
+            let background = sum.clamp(32.0, 255.0);
+            (f64::from(sample) * white_target / background)
+                .round()
+                .clamp(0.0, 255.0) as u8
+        })
+        .collect()
+}
+
+#[cfg(any(
+    test,
+    all(
+        feature = "wasm-simd-oracle",
+        target_arch = "wasm32",
+        target_os = "unknown",
+        target_feature = "simd128"
+    )
+))]
+pub(crate) fn verify_simd_oracle() -> Result<(), (usize, usize)> {
+    fn check_bytes(case_id: usize, actual: &[u8], expected: &[u8]) -> Result<(), (usize, usize)> {
+        if actual.len() != expected.len() {
+            return Err((case_id, 0));
+        }
+        if let Some(index) = actual
+            .iter()
+            .zip(expected)
+            .position(|(actual_value, expected_value)| actual_value != expected_value)
+        {
+            return Err((case_id, index));
+        }
+        Ok(())
+    }
+
+    let mut case_id = 0usize;
+
+    // Case 1: lane witness with constant background 64, white target 128, and
+    // samples [32, 64, 255] -> expected [64, 128, 255] (tests lane 0, lane 1, and odd tail).
+    {
+        case_id += 1;
+        let witness_basis = precompute_chebyshev::<X_TERMS>(3);
+        let witness_coeffs = [64.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let witness_source = [32u8, 64, 255];
+        let mut witness_output = [0u8; 3];
+        normalize_surface_row(
+            &mut witness_output,
+            &witness_source,
+            &witness_basis,
+            &witness_coeffs,
+            128.0,
+        );
+        let witness_reference = reference_normalize_surface_row(
+            &witness_source,
+            &witness_basis,
+            &witness_coeffs,
+            128.0,
+        );
+        check_bytes(case_id, &witness_reference, &[64, 128, 255])?;
+        check_bytes(case_id, &witness_output, &[64, 128, 255])?;
+    }
+
+    let surface_regimes: [([f64; X_TERMS], f64); 3] = [
+        // Interior background with rounding and output clipping across unequal samples.
+        (
+            [180.25, -42.5, 19.75, -11.125, 7.5, -4.25, 2.75, -1.5],
+            255.0,
+        ),
+        // Low background clamp (< 32.0).
+        ([12.0, -8.5, 4.25, -2.0, 1.5, -0.75, 0.5, -0.25], 240.0),
+        // High background clamp (> 255.0).
+        ([290.0, 35.5, -12.25, 6.0, -3.5, 2.25, -1.0, 0.5], 255.0),
+    ];
+
+    for width in [1usize, 2, 3, 7, 8, 9] {
+        let x_basis = precompute_chebyshev::<X_TERMS>(width);
+        let source_row: Vec<u8> = (0..width).map(|x| ((x * 53 + 19) % 256) as u8).collect();
+        let mut actual_row = vec![0u8; width];
+        for &(row_coefficients, white_target) in &surface_regimes {
+            case_id += 1;
+            actual_row.fill(0);
+            normalize_surface_row(
+                &mut actual_row,
+                &source_row,
+                &x_basis,
+                &row_coefficients,
+                white_target,
+            );
+            let expected_row = reference_normalize_surface_row(
+                &source_row,
+                &x_basis,
+                &row_coefficients,
+                white_target,
+            );
+            check_bytes(case_id, &actual_row, &expected_row)?;
+        }
+    }
+
+    for width in [1usize, 2, 3, 7, 8, 9] {
+        let initial_dst: Vec<f64> = (0..width)
+            .map(|k| ((k as f64) + 1.0) * 1.125 - 3.7)
+            .collect();
+        let src: Vec<f64> = (0..width)
+            .map(|k| ((k as f64) + 2.0) * 0.65 * if k % 2 == 0 { 1.0 } else { -1.0 })
+            .collect();
+        for scale in [1.3, -0.7] {
+            case_id += 1;
+            let mut actual = initial_dst.clone();
+            add_scaled_f64_slice(&mut actual, &src, scale);
+            let expected: Vec<f64> = initial_dst
+                .iter()
+                .zip(&src)
+                .map(|(&dst_value, &src_value)| dst_value + scale * src_value)
+                .collect();
+            if let Some(index) =
+                actual
+                    .iter()
+                    .zip(&expected)
+                    .position(|(actual_value, expected_value)| {
+                        actual_value.to_bits() != expected_value.to_bits()
+                    })
+            {
+                return Err((case_id, index));
+            }
+        }
+    }
+
+    Ok(())
+}
+
 fn evaluate_surface_at(
     coefficients: &[f64],
     surface_basis: &SurfaceBasis,
@@ -2580,5 +2731,10 @@ mod tests {
             }
             assert_eq!(smooth_for_binarization(&src, dpi), expected);
         }
+    }
+
+    #[test]
+    fn background_simd_kernels_match_exact_scalar_reference() {
+        assert_eq!(verify_simd_oracle(), Ok(()));
     }
 }

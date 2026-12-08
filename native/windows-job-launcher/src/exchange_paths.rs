@@ -138,6 +138,9 @@ fn c_path(path: &Path) -> io::Result<std::ffi::CString> {
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))
 }
 
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+use tests::exchange_syscalls as libc;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -192,14 +195,283 @@ mod tests {
         let staged = dir.join(".0123456789abcdef.tmp");
         fs::write(&staged, b"new").unwrap();
         fs::write(other.join("a.pdf"), b"old").unwrap();
-        assert!(run_exchange_paths(&staged, &dir.join("missing.pdf")).is_err());
-        assert!(run_exchange_paths(&staged, &other.join("a.pdf")).is_err());
-        assert!(run_exchange_paths(&staged, &dir).is_err());
-        assert!(run_exchange_paths(&staged, &staged).is_err());
+        for (destination, expected) in [
+            (dir.join("missing.pdf"), io::ErrorKind::NotFound),
+            (other.join("a.pdf"), io::ErrorKind::InvalidInput),
+            (dir.clone(), io::ErrorKind::InvalidInput),
+            (staged.clone(), io::ErrorKind::InvalidInput),
+        ] {
+            assert_eq!(
+                run_exchange_paths(&staged, &destination)
+                    .unwrap_err()
+                    .kind(),
+                expected
+            );
+        }
         assert_eq!(fs::read(&staged).unwrap(), b"new");
         assert!(!dir.join("missing.pdf").exists());
         assert_eq!(fs::read(other.join("a.pdf")).unwrap(), b"old");
         fs::remove_dir_all(dir).unwrap();
         fs::remove_dir_all(other).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_a_symlink_at_either_endpoint() {
+        use std::os::unix::fs::symlink;
+
+        let dir = folder("symlink");
+        let (file, target, link) = (dir.join("a.pdf"), dir.join("target"), dir.join("link"));
+        fs::write(&file, b"pdf").unwrap();
+        fs::write(&target, b"target").unwrap();
+        symlink(&target, &link).unwrap();
+
+        for (staged, destination) in [(&link, &file), (&file, &link)] {
+            assert_eq!(
+                run_exchange_paths(staged, destination).unwrap_err().kind(),
+                io::ErrorKind::InvalidInput
+            );
+            assert_eq!(fs::read_link(&link).unwrap(), target);
+            assert_eq!(fs::read(&target).unwrap(), b"target");
+            assert_eq!(fs::read(&file).unwrap(), b"pdf");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn exchanges_bare_sibling_names() {
+        let dir = folder("bare-siblings");
+        fs::write(dir.join("staged.tmp"), b"new").unwrap();
+        fs::write(dir.join("a.pdf"), b"old").unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--exact",
+                "exchange_paths::tests::exchange_fixture",
+                "--nocapture",
+            ])
+            .env("EVB_TEST_EXCHANGE_FIXTURE", "1")
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        let contents = (
+            fs::read(dir.join("staged.tmp")),
+            fs::read(dir.join("a.pdf")),
+        );
+        fs::remove_dir_all(dir).unwrap();
+
+        assert!(output.status.success(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stdout).ends_with("{\"status\":\"exchanged\"}\n"));
+        assert_eq!(contents.0.unwrap(), b"old");
+        assert_eq!(contents.1.unwrap(), b"new");
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    #[ignore = "subprocess entry point for exchanges_bare_sibling_names"]
+    fn exchange_fixture() {
+        if std::env::var_os("EVB_TEST_EXCHANGE_FIXTURE").is_some() {
+            run_exchange_paths(Path::new("staged.tmp"), Path::new("a.pdf")).unwrap();
+            std::process::exit(0);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn requires_both_valid_and_supported_rename_swap_bits() {
+        let swap = ::libc::VOL_CAP_INT_RENAME_SWAP;
+        let other = ::libc::VOL_CAP_INT_ATTRLIST;
+        for (valid, supported) in [(other, swap | other), (swap | other, other), (0, 0)] {
+            let (result, renames) = exchange_syscalls::probe((valid, supported), 0);
+            assert_eq!(result.unwrap(), Some("volume-has-no-rename-swap"));
+            assert_eq!(renames, 0);
+        }
+        let (result, renames) = exchange_syscalls::probe((swap | other, swap | other), 0);
+        assert_eq!(result.unwrap(), None);
+        assert_eq!(renames, 1);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn preserves_macos_volume_probe_and_rename_errors() {
+        let swap = ::libc::VOL_CAP_INT_RENAME_SWAP;
+        for errno in [
+            ::libc::ENOTSUP,
+            ::libc::EINVAL,
+            ::libc::EXDEV,
+            ::libc::EACCES,
+        ] {
+            let (result, renames) = exchange_syscalls::probe((swap, swap), errno);
+            assert_eq!(result.unwrap_err().raw_os_error(), Some(errno));
+            assert_eq!(renames, 1);
+        }
+        let dir = folder("missing-volume");
+        let missing = dir.join("missing");
+        let result = exchange(&dir.join("staged"), &missing);
+        fs::remove_dir_all(dir).unwrap();
+        assert_eq!(result.unwrap_err().raw_os_error(), Some(::libc::ENOENT));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn refuses_fat_and_exfat_without_attempting_rename() {
+        for magic in [0x4d44, 0x2011_bab0] {
+            let (result, renames) = exchange_syscalls::probe(magic, 0);
+            assert_eq!(result.unwrap(), Some("fat-volume"), "magic {magic:#x}");
+            assert_eq!(renames, 0);
+        }
+        let (result, renames) = exchange_syscalls::probe(0xef53, 0);
+        assert_eq!(result.unwrap(), None);
+        assert_eq!(renames, 1);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn reports_only_unsupported_linux_rename_errors_as_unsupported() {
+        for errno in [::libc::EINVAL, ::libc::ENOSYS, ::libc::EOPNOTSUPP] {
+            let (result, renames) = exchange_syscalls::probe(0xef53, errno);
+            assert_eq!(result.unwrap(), Some("filesystem-has-no-rename-exchange"));
+            assert_eq!(renames, 1);
+        }
+        for errno in [::libc::EACCES, ::libc::ENOENT, ::libc::EXDEV] {
+            let (result, renames) = exchange_syscalls::probe(0xef53, errno);
+            assert_eq!(result.unwrap_err().raw_os_error(), Some(errno));
+            assert_eq!(renames, 1);
+        }
+    }
+
+    // Substitute only the OS boundary in the unit-test binary. Threads without
+    // a probe still make the real syscalls, including the inode-swap tests.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub(super) mod exchange_syscalls {
+        pub(in crate::exchange_paths) use ::libc::*;
+        use std::cell::Cell;
+
+        #[cfg(target_os = "macos")]
+        type Volume = (u32, u32);
+        #[cfg(target_os = "linux")]
+        type Volume = u32;
+
+        struct Probe {
+            volume: Volume,
+            rename_errno: c_int,
+            renames: usize,
+        }
+
+        thread_local! {
+            static PROBE: Cell<Option<Probe>> = const { Cell::new(None) };
+        }
+
+        pub(super) fn probe(
+            volume: Volume,
+            rename_errno: c_int,
+        ) -> (std::io::Result<Option<&'static str>>, usize) {
+            PROBE.set(Some(Probe {
+                volume,
+                rename_errno,
+                renames: 0,
+            }));
+            let result =
+                super::exchange(super::Path::new("staged"), super::Path::new("destination"));
+            (result, PROBE.take().unwrap().renames)
+        }
+
+        fn volume() -> Option<Volume> {
+            let probe = PROBE.take();
+            let volume = probe.as_ref().map(|probe| probe.volume);
+            PROBE.set(probe);
+            volume
+        }
+
+        fn rename_errno() -> Option<c_int> {
+            let mut probe = PROBE.take();
+            let errno = probe.as_mut().map(|probe| {
+                probe.renames += 1;
+                probe.rename_errno
+            });
+            PROBE.set(probe);
+            errno
+        }
+
+        #[cfg(target_os = "macos")]
+        pub(in crate::exchange_paths) unsafe fn getattrlist(
+            path: *const c_char,
+            request: *mut c_void,
+            answer: *mut c_void,
+            size: usize,
+            options: u32,
+        ) -> c_int {
+            let Some((valid, supported)) = volume() else {
+                return unsafe { ::libc::getattrlist(path, request, answer, size, options) };
+            };
+
+            #[repr(C)]
+            struct Reply {
+                length: u32,
+                capabilities: vol_capabilities_attr_t,
+            }
+            assert_eq!(size, size_of::<Reply>());
+            let mut reply = Reply {
+                length: size as u32,
+                capabilities: vol_capabilities_attr_t {
+                    capabilities: [0; 4],
+                    valid: [0; 4],
+                },
+            };
+            reply.capabilities.valid[VOL_CAPABILITIES_INTERFACES] = valid;
+            reply.capabilities.capabilities[VOL_CAPABILITIES_INTERFACES] = supported;
+            unsafe { answer.cast::<Reply>().write(reply) };
+            0
+        }
+
+        #[cfg(target_os = "macos")]
+        pub(in crate::exchange_paths) unsafe fn renamex_np(
+            from: *const c_char,
+            to: *const c_char,
+            flags: c_uint,
+        ) -> c_int {
+            match rename_errno() {
+                None => unsafe { ::libc::renamex_np(from, to, flags) },
+                Some(0) => 0,
+                Some(errno) => {
+                    unsafe { *__error() = errno };
+                    -1
+                }
+            }
+        }
+
+        #[cfg(target_os = "linux")]
+        pub(in crate::exchange_paths) unsafe fn statfs(
+            path: *const c_char,
+            answer: *mut ::libc::statfs,
+        ) -> c_int {
+            if let Some(magic) = volume() {
+                // The caller zero-initialized the buffer. Only f_type is used.
+                unsafe { (*answer).f_type = magic as _ };
+                0
+            } else {
+                unsafe { ::libc::statfs(path, answer) }
+            }
+        }
+
+        #[cfg(target_os = "linux")]
+        pub(in crate::exchange_paths) unsafe fn syscall(
+            number: c_long,
+            from_fd: c_int,
+            from: *const c_char,
+            to_fd: c_int,
+            to: *const c_char,
+            flags: c_uint,
+        ) -> c_long {
+            match rename_errno() {
+                None => unsafe { ::libc::syscall(number, from_fd, from, to_fd, to, flags) },
+                Some(0) => 0,
+                Some(errno) => {
+                    unsafe { *__errno_location() = errno };
+                    -1
+                }
+            }
+        }
     }
 }

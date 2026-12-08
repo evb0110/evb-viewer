@@ -115,6 +115,8 @@ vi.mock('@electron/features/page-ops/public', async (importOriginal) => {
 
 const store = await import('@electron/file-access/documentStore');
 const {SavePublicationError} = await import('@document-store/documentDirectory');
+const {createNodeStorePort} = await import('@document-store/nodeStorePort');
+const {createDesktopPublication} = await import('@electron/file-access/documentPublication');
 const {explainWriteRefusal} = await import('@electron/file-access/explainWriteRefusal');
 const checkpoints = await import('@electron/workspaceCheckpointStore');
 const {findKeptOriginal} = await import('@electron/file-access/keptOriginalNotices');
@@ -459,6 +461,25 @@ describe('desktop document store', () => {
         if (state === 'foreign') {
             expect(await readFile(kept)).toEqual(Buffer.from(outside));
         }
+    });
+
+    it('keeps a file displaced by exchange when its recovery name already holds a different file', async () => {
+        const publication = createDesktopPublication((name) => join(tempRoot, name));
+        const pdf = await writeTemp('report.pdf', EDITED);
+        const baseline = await writeTemp('.report.pdf.evb-replaced', ORIGINAL);
+        const exchanged = await writeTemp('.0123456789abcdef.tmp', SAME_SIZE_OTHER);
+        const installed = (await publication.witness(pdf))!;
+
+        await expect(
+            publication.settle!({destination: pdf, witness: installed, temp: exchanged}, await publication.witness(baseline)),
+        ).resolves.toBe(installed);
+
+        const kept = join(tempRoot, 'report (original).pdf');
+        expect(await readFile(kept)).toEqual(Buffer.from(SAME_SIZE_OTHER));
+        expect(await readFile(pdf)).toEqual(Buffer.from(EDITED));
+        expect(existsSync(exchanged)).toBe(false);
+        expect(existsSync(baseline)).toBe(false);
+        expect(await findKeptOriginal(pdf)).toBe(kept);
     });
 
     it.each([true, false])(
@@ -983,6 +1004,47 @@ describe('#353 Save on a volume whose renames renumber files (FAT32 under Window
 
     const besidePdf = async (pdf: string) =>
         (await readdir(dirname(pdf))).filter((name) => name.startsWith('.') || name.includes('report')).sort();
+
+    it('refuses a renumbered Save when another writer appends during the content check', async () => {
+        const publication = createDesktopPublication((name) => join(tempRoot, name));
+        const pdf = await writeTemp('report.pdf', ORIGINAL);
+        await writeTemp('edited.pdf', EDITED);
+        const file = await createNodeStorePort(tempRoot).open('edited.pdf');
+        const expected = await publication.witness(pdf);
+        const outside = '% appended elsewhere\n';
+        const open = vi.mocked(fsPromises.open).getMockImplementation()!;
+        vi.mocked(fsPromises.open).mockImplementation(async (path, flags, mode) => {
+            const handle = await open(path, flags, mode);
+            if (path === pdf && flags === 'r') {
+                const read = handle.read.bind(handle);
+                handle.read = (async (...args: Parameters<typeof read>) => {
+                    const result = await read(...args);
+                    if (
+                        result.bytesRead === EDITED.byteLength &&
+                        result.buffer instanceof Uint8Array &&
+                        Buffer.from(result.buffer).equals(Buffer.from(EDITED))
+                    ) {
+                        await appendFile(pdf, outside);
+                    }
+                    return result;
+                }) as typeof handle.read;
+            }
+            return handle;
+        });
+
+        try {
+            const kept = join(tempRoot, 'report (original).pdf');
+            await expect(
+                publication.publish(pdf, {path: 'edited.pdf', file, length: EDITED.byteLength}, expected, async () => undefined),
+            ).resolves.toEqual({status: 'conflict', keptOriginal: kept});
+            expect(await readFile(pdf)).toEqual(Buffer.concat([EDITED, Buffer.from(outside)]));
+            expect(await readFile(kept)).toEqual(Buffer.from(ORIGINAL));
+            expect(await besidePdf(pdf)).toEqual(['report (original).pdf', 'report.pdf']);
+        } finally {
+            vi.mocked(fsPromises.open).mockImplementation(open);
+            await file.close();
+        }
+    });
 
     it("keeps a file of the same size and time that another program put in the PDF's place after the check", async () => {
         const {pdf, entry} = await openOnFat32();

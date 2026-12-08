@@ -82,7 +82,7 @@ describe('canReadEarlyPrintForSelection', () => {
 });
 
 /** A word as a pass read it: text, left and right edge, and confidence. */
-type TWordSpec = [text: string, left: number, right: number, confidence?: number];
+type TWordSpec = [text: string, left: number, right: number, confidence?: number, lang?: string];
 
 const LINE_HEIGHT = 40;
 
@@ -94,12 +94,12 @@ interface ILineOptions {
 }
 
 function hocrLine(top: number, words: readonly TWordSpec[], {direction = 'ltr', lang, slope = 0}: ILineOptions = {}): THocrTextLine {
-    const textWords = words.map(([text, left, right, confidence = 95]): IHocrTextWord => ({
+    const textWords = words.map(([text, left, right, confidence = 95, wordLang = lang]): IHocrTextWord => ({
         text,
         box: [left, top, right, top + LINE_HEIGHT],
         confidence,
         direction,
-        ...(lang === undefined ? {} : {lang}),
+        ...(wordLang === undefined ? {} : {lang: wordLang}),
     }));
     let left = Infinity;
     let right = -Infinity;
@@ -186,6 +186,152 @@ const rtl = {direction: 'rtl', lang: 'heb'} as const;
 const eng = {lang: 'eng'} as const;
 
 describe('fuseMultilingualHocrPages', () => {
+    // All passes see the same line and column, even when their word boxes do not overlap.
+    function passOnSameLine(language: TOcrLanguageCode, wordSpecs: readonly TWordSpec[], options?: ILineOptions) {
+        const line = {...hocrLine(100, wordSpecs, options), box: [0, 100, 170, 140] as const};
+        return hocrPass(language, hocrPage([hocrParagraph([line])]));
+    }
+
+    it('drops wrong-pass Hebrew even inside a winning English span', () => {
+        const fused = fuseMultilingualHocrPages([
+            passOnSameLine(
+                'eng',
+                [
+                    ['Latin', 0, 95],
+                    ['זבל', 20, 45],
+                ],
+                eng,
+            ),
+            passOnSameLine('heb', [['שלום', 105, 155]], rtl),
+        ]);
+
+        expect(lines(fused).map((line) => line.words.map(({text, direction}) => [text, direction]))).toEqual([
+            [
+                ['Latin', 'ltr'],
+                ['שלום', 'rtl'],
+            ],
+        ]);
+    });
+
+    it('uses the following English run for a leading number on a Hebrew Primary line', () => {
+        const fused = fuseMultilingualHocrPages([
+            passOnSameLine(
+                'heb',
+                [
+                    ['שלום', 120, 150],
+                    ['17', 15, 30],
+                ],
+                rtl,
+            ),
+            passOnSameLine(
+                'eng',
+                [
+                    ['77', 15, 30],
+                    ['Latin', 60, 105],
+                ],
+                eng,
+            ),
+        ]);
+
+        expect(lines(fused).map((line) => line.words.map(({text, direction, lang}) => [text, direction, lang]))).toEqual([
+            [
+                ['שלום', 'rtl', 'heb'],
+                ['77', 'ltr', 'eng'],
+                ['Latin', 'ltr', 'eng'],
+            ],
+        ]);
+    });
+
+    it('discards an English-only number without reordering the surrounding Hebrew words', () => {
+        const fused = fuseMultilingualHocrPages([
+            passOnSameLine(
+                'heb',
+                [
+                    ['שלום', 20, 55],
+                    ['עולם', 110, 150],
+                ],
+                rtl,
+            ),
+            passOnSameLine('eng', [['17', 75, 90]], eng),
+        ]);
+
+        expect(lineTexts(fused)).toEqual(['שלום עולם']);
+    });
+
+    it('keeps a dropped edge sliver out when it contains both a letter and a number', () => {
+        const fused = fuseMultilingualHocrPages([
+            passOnSameLine(
+                'eng',
+                [
+                    ['X', 0, 20, 40],
+                    ['17', 0, 20, 40],
+                ],
+                eng,
+            ),
+            passOnSameLine('heb', [['שלום', 14, 60]], rtl),
+        ]);
+
+        expect(lineTexts(fused)).toEqual(['שלום']);
+    });
+
+    it('chooses one reading across a span connected by overlapping word boxes', () => {
+        const fused = fuseMultilingualHocrPages([
+            passOnSameLine('heb', [['ה', 75, 90, 50]], rtl),
+            passOnSameLine('eng', [['AA', 0, 45]], eng),
+            passOnSameLine('ell', [['δ', 15, 90]], {lang: 'ell'}),
+        ]);
+
+        expect(lineTexts(fused)).toEqual(['AA']);
+    });
+
+    it('labels a preceding number from the shorter Greek word when two words start at the same edge', () => {
+        const greek = passOnSameLine(
+            'ell',
+            [
+                ['17', 5, 20],
+                ['λόγος', 35, 125],
+                ['θεός', 35, 75, 95, 'grc'],
+            ],
+            {lang: 'ell'},
+        );
+        const fused = fuseMultilingualHocrPages([{...greek, languages: ['ell', 'grc']}, passOnSameLine('eng', [['17', 5, 20]], eng)]);
+
+        expect(words(fused).map(({text, lang}) => [text, lang])).toEqual([
+            ['17', 'grc'],
+            ['λόγος', 'ell'],
+            ['θεός', 'grc'],
+        ]);
+    });
+
+    it('keeps a secondary number on a line where no pass supplied owned letters', () => {
+        const fused = fuseMultilingualHocrPages([
+            passOnSameLine('heb', [['Latin', 20, 50]], rtl),
+            passOnSameLine('eng', [['17', 65, 85]], eng),
+        ]);
+
+        expect(lineTexts(fused)).toEqual(['17']);
+    });
+
+    it('keeps a Hebrew number when the nearer English run has no reading of it', () => {
+        const fused = fuseMultilingualHocrPages([
+            passOnSameLine(
+                'heb',
+                [
+                    ['שלום', 10, 45],
+                    ['17', 85, 100],
+                ],
+                rtl,
+            ),
+            passOnSameLine('eng', [['Latin', 105, 150]], eng),
+        ]);
+
+        expect(words(fused).map(({text, lang}) => [text, lang])).toEqual([
+            ['Latin', 'eng'],
+            ['שלום', 'heb'],
+            ['17', 'heb'],
+        ]);
+    });
+
     it('reads a Hebrew word inline in an English Primary line from the Hebrew pass', () => {
         // The engine's own readings of "The word שלום means peace" (tests below render it).
         const fused = fuseMultilingualHocrPages([
@@ -1534,6 +1680,50 @@ describe('recognizeOcrPages multi-script streaming and fusion wiring', () => {
             `<!DOCTYPE html><html><body><div class='ocr_page' title='bbox 0 0 800 100'><div class='ocr_carea' title='bbox 10 20 780 60'><p class='ocr_par' dir='${dir}'${langAttr} title='bbox 10 20 780 60'><span class='ocr_line' id='line_1_1' title='bbox 10 20 780 60'>${spans}</span></p></div></div></body></html>`,
         );
     }
+
+    it.each([
+        {warm: 'ell', firstPageText: 'ἄλφα', nextOrder: ['ell', 'eng', 'ara']},
+        {warm: 'ara', firstPageText: 'سلام', nextOrder: ['ara', 'ell', 'eng']},
+    ])('starts with warm $warm and preserves all three scripts in the accepted layer', async ({warm, firstPageText, nextOrder}) => {
+        const readings = new Map([
+            ['eng', encodeHocrLine([{text: 'LAT', left: 20, right: 80}], {lang: 'eng'})],
+            ['ell', encodeHocrLine([{text: 'ἄλφα', left: 120, right: 190}], {lang: 'ell'})],
+            ['ara', encodeHocrLine([{text: 'سلام', left: 240, right: 310}], {dir: 'rtl', lang: 'ara'})],
+        ]);
+        const engineCalls: Array<[number, string]> = [];
+        const accepted: Array<[number, string]> = [];
+
+        const result = await recognizeOcrPages({
+            pages: [
+                {pageNumber: 1, languages: [warm]},
+                {pageNumber: 2, languages: ['eng', 'ell', 'ara']},
+            ],
+            extractionDpi: 300,
+            sourceDpiByPage: new Map(),
+            options: {},
+            lanes: 1,
+            signal: new AbortController().signal,
+            renderPage: async (pageNumber) => ({image: pageNumber, width: 800, height: 100}),
+            runEngine: async ({image, passes}) => ({
+                passes: passes.map(({languages: [language]}) => {
+                    engineCalls.push([image, language!]);
+                    return {stderr: '', outputs: [readings.get(language!)!]};
+                }),
+            }),
+            prepareEarlyPrintModels: async () => {},
+            readModel: async () => new Uint8Array(),
+            acceptPage: async ({pageNumber, layer}) => {
+                accepted.push([pageNumber, ocrPageLayerText(layer)]);
+            },
+        });
+
+        expect(result.acceptedPages).toEqual([1, 2]);
+        expect(accepted).toEqual([
+            [1, firstPageText],
+            [2, 'LAT ἄλφα سلام'],
+        ]);
+        expect(engineCalls).toEqual([[1, warm], ...nextOrder.map((language) => [2, language])]);
+    });
 
     it('streams multi-script pages in warm-engine ping-pong order after restorePage, calling acceptPage immediately once per page', async () => {
         const totalPages = 9; // 2 restored (2, 5), 7 un-restored (1, 3, 4, 6, 7, 8, 9)

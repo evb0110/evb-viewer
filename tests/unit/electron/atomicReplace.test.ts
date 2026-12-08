@@ -6,6 +6,7 @@ import {mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileS
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import {assertDestinationWritable} from '@electron/file-access/documentPublication';
 
 const mocks = vi.hoisted(() => ({
     close: vi.fn(),
@@ -138,6 +139,22 @@ describe('atomicReplace', () => {
                 force: true,
                 recursive: true,
             });
+        }
+    });
+
+    it('accepts a destination that disappears before the write-permission probe opens it', async () => {
+        const root = mkdtempSync(join(tmpdir(), 'evb-publication-writable-'));
+        const destination = join(root, 'report.pdf');
+        writeFileSync(destination, 'original');
+        mocks.open.mockImplementationOnce(async () => {
+            rmSync(destination);
+            throw Object.assign(new Error('destination disappeared'), {code: 'ENOENT'});
+        });
+
+        try {
+            await expect(assertDestinationWritable(destination)).resolves.toBeUndefined();
+        } finally {
+            rmSync(root, {force: true, recursive: true});
         }
     });
 

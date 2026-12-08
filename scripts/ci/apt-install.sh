@@ -5,8 +5,80 @@
 #
 # Usage:
 #   scripts/ci/apt-install.sh --configure-only
-#   scripts/ci/apt-install.sh [--cache-dir <dir>] [--playwright-chromium] <package>...
+#   scripts/ci/apt-install.sh --list-groups
+#   scripts/ci/apt-install.sh --print-group-manifest <group>
+#   scripts/ci/apt-install.sh [--cache-dir <dir>] [--package-group <group>] [--playwright-chromium] [<package>...]
 set -euo pipefail
+
+# Canonical Ubuntu 26.04 package groups shared by setup-ci-env and ci-nightly.
+# Format: "<group>:<space-separated apt-install.sh package or flag arguments>"
+UBUNTU_PACKAGE_GROUPS=(
+    'pdf:poppler-utils qpdf'
+    'pdf-imagemagick:poppler-utils qpdf imagemagick'
+    'pdf-poppler:poppler-utils'
+    'pdf-ffmpeg-xdotool:poppler-utils qpdf ffmpeg xdotool'
+    'chromium:--playwright-chromium'
+    'chromium-poppler:--playwright-chromium poppler-utils'
+    'chromium-djvu-print:--playwright-chromium djvulibre-bin poppler-utils qpdf'
+    'chromium-pdf-ffmpeg:--playwright-chromium poppler-utils qpdf ffmpeg'
+    'scan-cleanup-oracles:img2pdf poppler-utils python3-numpy python3-opencv python3-pil qpdf'
+)
+
+list_package_groups() {
+    local entry
+    for entry in "${UBUNTU_PACKAGE_GROUPS[@]}"; do
+        printf '%s\n' "${entry%%:*}"
+    done
+}
+
+resolve_package_group() {
+    local requested="$1" entry
+    group_args=()
+    for entry in "${UBUNTU_PACKAGE_GROUPS[@]}"; do
+        if [ "${entry%%:*}" = "$requested" ]; then
+            read -r -a group_args <<< "${entry#*:}"
+            return 0
+        fi
+    done
+    echo "Unknown Ubuntu package group: $requested" >&2
+    exit 2
+}
+
+expand_package_arguments() {
+    local arg package
+    local -a chromium_packages=()
+    local -a packages=()
+    for arg in "$@"; do
+        case "$arg" in
+            --playwright-chromium)
+                # Playwright 1.63.0 nativeDeps.ts, ubuntu26.04: tools + chromium.
+                # Keep in step with Playwright's pinned Ubuntu 26.04 dependency set.
+                chromium_packages=(
+                    xvfb fonts-noto-color-emoji fonts-unifont libfontconfig1 libfreetype6
+                    xfonts-cyrillic xfonts-scalable fonts-liberation fonts-ipafont-gothic
+                    fonts-wqy-zenhei fonts-tlwg-loma-otf fonts-freefont-ttf
+                    libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libatspi2.0-0t64
+                    libcairo2 libcups2t64 libdbus-1-3 libdrm2 libgbm1 libglib2.0-0t64
+                    libnspr4 libnss3 libpango-1.0-0 libx11-6 libxcb1 libxcomposite1
+                    libxdamage1 libxext6 libxfixes3 libxkbcommon0 libxrandr2
+                )
+                ;;
+            *)
+                packages+=("$arg")
+                ;;
+        esac
+    done
+    resolved_packages=(
+        ${packages[@]+"${packages[@]}"}
+        ${chromium_packages[@]+"${chromium_packages[@]}"}
+    )
+    for package in ${resolved_packages[@]+"${resolved_packages[@]}"}; do
+        if [[ -z "$package" || "$package" == -* ]]; then
+            echo "invalid package argument: $package" >&2
+            exit 2
+        fi
+    done
+}
 
 as_root() {
     if [ "$(id -u)" -eq 0 ]; then
@@ -42,7 +114,7 @@ configure_apt_mirrors() {
             ;;
     esac
 
-    codename=$(sed -n 's/^VERSION_CODENAME=//p' /etc/os-release)
+    codename=$(sed -n 's/^VERSION_CODENAME=//p' /etc/os-release 2>/dev/null || true)
     outcomes=$(mktemp -d)
 
     probe_mirror() {
@@ -116,13 +188,26 @@ if [ "$#" -eq 1 ] && [ "$1" = "--configure-only" ]; then
     exit 0
 fi
 
+if [ "$#" -eq 1 ] && [ "$1" = "--list-groups" ]; then
+    list_package_groups
+    exit 0
+fi
+
+if [ "$#" -eq 2 ] && [ "$1" = "--print-group-manifest" ]; then
+    resolve_package_group "$2"
+    expand_package_arguments ${group_args[@]+"${group_args[@]}"}
+    printf '%s\n' "${resolved_packages[@]}" | LC_ALL=C sort -u
+    exit 0
+fi
+
 usage() {
-    echo "usage: $0 [--configure-only | [--cache-dir <dir>] [--playwright-chromium] <package>...]" >&2
+    echo "usage: $0 [--configure-only | --list-groups | --print-group-manifest <group> | [--cache-dir <dir>] [--package-group <group>] [--playwright-chromium] [<package>...]]" >&2
     exit 2
 }
 
 cache_dir=
-chromium_packages=()
+package_group=
+raw_args=()
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --cache-dir)
@@ -132,33 +217,35 @@ while [ "$#" -gt 0 ]; do
             cache_dir=$2
             shift 2
             ;;
+        --package-group)
+            if [ "$#" -lt 2 ] || [[ -z "$2" || "$2" == -* ]] || [ -n "$package_group" ]; then
+                usage
+            fi
+            package_group=$2
+            shift 2
+            ;;
         --playwright-chromium)
-            # Playwright 1.63.0 nativeDeps.ts, ubuntu26.04: tools + chromium.
-            # Keep in step with Playwright's pinned Ubuntu 26.04 dependency set.
-            chromium_packages=(
-                xvfb fonts-noto-color-emoji fonts-unifont libfontconfig1 libfreetype6
-                xfonts-cyrillic xfonts-scalable fonts-liberation fonts-ipafont-gothic
-                fonts-wqy-zenhei fonts-tlwg-loma-otf fonts-freefont-ttf
-                libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libatspi2.0-0t64
-                libcairo2 libcups2t64 libdbus-1-3 libdrm2 libgbm1 libglib2.0-0t64
-                libnspr4 libnss3 libpango-1.0-0 libx11-6 libxcb1 libxcomposite1
-                libxdamage1 libxext6 libxfixes3 libxkbcommon0 libxrandr2
-            )
+            raw_args+=("$1")
             shift
             ;;
-        *) break ;;
+        *)
+            raw_args+=("$@")
+            break
+            ;;
     esac
 done
 
-set -- "$@" "${chromium_packages[@]}"
-[ "$#" -gt 0 ] || usage
+if [ -n "$package_group" ]; then
+    resolve_package_group "$package_group"
+    raw_args=(
+        ${group_args[@]+"${group_args[@]}"}
+        ${raw_args[@]+"${raw_args[@]}"}
+    )
+fi
 
-for package in "$@"; do
-    if [[ -z "$package" || "$package" == -* ]]; then
-        echo "invalid package argument: $package" >&2
-        exit 2
-    fi
-done
+expand_package_arguments ${raw_args[@]+"${raw_args[@]}"}
+set -- ${resolved_packages[@]+"${resolved_packages[@]}"}
+[ "$#" -gt 0 ] || usage
 
 ubuntu_source_parts=$(mktemp -d)
 archive_dir=
@@ -224,18 +311,32 @@ if [ -n "$(ls -A "$ubuntu_source_parts")" ]; then
     apt_opts+=(-o "Dir::Etc::sourceparts=$ubuntu_source_parts")
 fi
 
+clean_retry_archives() {
+    # Retain completed, apt-verified .deb archives across retries within this
+    # isolated invocation, while clearing interrupted partial transfers and any
+    # archive superseded by a refreshed apt-get update index.
+    local -a partial_files=("$archive_dir"/partial/*)
+    if [ "${#partial_files[@]}" -gt 0 ]; then
+        as_root rm -rf -- "${partial_files[@]}" || return
+    fi
+    local -a retained=("$archive_dir"/*.deb)
+    if [ "${#retained[@]}" -gt 0 ]; then
+        as_root env DEBIAN_FRONTEND=noninteractive timeout 60 apt-get "${apt_opts[@]}" autoclean >/dev/null || return
+    fi
+}
+
 install_packages() {
     local -a downloaded
+    clean_retry_archives || return
     if [ -z "$cache_dir" ]; then
         as_root env DEBIAN_FRONTEND=noninteractive timeout 300 apt-get "${apt_opts[@]}" install -y --no-install-recommends "$@"
         return
     fi
 
-    rm -f -- "$archive_dir"/*.deb &&
-        as_root env DEBIAN_FRONTEND=noninteractive timeout 300 apt-get "${apt_opts[@]}" \
-            install -y --download-only --no-install-recommends "$@" || return
+    as_root env DEBIAN_FRONTEND=noninteractive timeout 300 apt-get "${apt_opts[@]}" \
+        install -y --download-only --no-install-recommends "$@" || return
     downloaded=("$archive_dir"/*.deb)
-    rm -f -- "$cache_dir"/*.deb || return
+    rm -f -- "$cache_dir"/*.deb "$cache_dir/checksums.sha256" "$cache_dir/packages.txt" || return
     if [ "${#downloaded[@]}" -gt 0 ]; then
         cp -- "${downloaded[@]}" "$cache_dir/" || return
         (cd -- "$cache_dir" && export LC_ALL=C && sha256sum -- *.deb > checksums.sha256) || return
