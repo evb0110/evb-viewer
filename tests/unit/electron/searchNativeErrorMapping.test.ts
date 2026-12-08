@@ -1,6 +1,7 @@
 import type {TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
 import type {TQpdfCommand} from '@pdf-core/qpdfCommands';
 import type * as TJobBrokerModule from '@electron/resources/jobBroker';
+import {readFileSync} from 'node:fs';
 import {mkdtemp, rm, writeFile} from 'node:fs/promises';
 import {EventEmitter} from 'node:events';
 import {tmpdir} from 'node:os';
@@ -9,9 +10,22 @@ import {PDF_PAGE_SIZE_SIDECAR_FORMAT, PDF_PAGE_SIZE_SIDECAR_SCHEMA_VERSION} from
 import {toSearchIpcError} from '@electron/features/search/main/searchErrors';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import type * as TWorkerTaskModule from '@electron/utils/workerTask';
-import type {TPdfSearchWorkerCommand} from '@electron/features/search/pdfSearchWorkerOps';
+import type {IPdfSearchPagesSpoolRange, TPdfSearchWorkerCommand} from '@electron/features/search/pdfSearchWorkerOps';
+import {createPdfTextBatchWriter} from '@electron/features/search/pdfTextWorkerProtocol';
+import type {IDesktopEngineLane} from '@electron/utils/desktopEngineHostClient';
+import {
+    DesktopEngineHostDisplacedError,
+    DesktopEngineHostExitError,
+    DesktopEngineHostProtocolError,
+    type IDesktopEngineLaneStartDescriptor,
+} from '@electron/utils/desktopEngineHostProtocol';
 import {requireDocumentRevisionToken} from '@contracts/documentRevision';
 import {requireRequestId} from '@contracts/shared';
+
+function readSpoolRangeBytes(spool: IPdfSearchPagesSpoolRange): Uint8Array {
+    const file = readFileSync(spool.path);
+    return new Uint8Array(file.buffer, file.byteOffset + spool.offset, spool.length);
+}
 
 type TDecodedPageRecord =
     | {
@@ -62,8 +76,8 @@ const fake = vi.hoisted(() => ({
         pageNumbers?: number[];
         purpose?: string;
         resourceLimits?: {
-            maxOldGenerationSizeMb?: number;
-            maxYoungGenerationSizeMb?: number;
+            maxOldGenerationSizeMb?: number | undefined;
+            maxYoungGenerationSizeMb?: number | undefined;
         };
     }>,
     onWorkerAfterPages: null as (() => Promise<void> | void) | null,
@@ -93,6 +107,7 @@ const fake = vi.hoisted(() => ({
     searchResponse: null as Record<string, unknown> | null,
     indexRelease: null as Promise<unknown> | null,
     provisionalSearches: 0,
+    provisionalRanges: [] as Array<{offset: number; length: number}>,
 }));
 
 vi.mock('@electron/resources/jobBroker', async (importOriginal) => {
@@ -122,8 +137,9 @@ vi.mock('@electron/features/search/pdfSearchWorkerClient', () => ({
         }
         if (command.op === 'searchPages') {
             fake.provisionalSearches += 1;
+            fake.provisionalRanges.push({offset: command.pagesSpool.offset, length: command.pagesSpool.length});
             const query = command.query.toLowerCase();
-            const pages = decodeBinaryPageRecords(command.pagesBuffer);
+            const pages = decodeBinaryPageRecords(readSpoolRangeBytes(command.pagesSpool));
             const found = pages
                 .flatMap((page) => {
                     if ('overBudget' in page) {
@@ -194,8 +210,9 @@ vi.mock('@electron/features/search/pdfSearchWorkerClient', () => ({
             workers: fake.workerActive,
         };
         fake.indexCommand = command;
+        const indexedBytes = readSpoolRangeBytes(command.pagesSpool);
         await fake.indexRelease;
-        fake.indexPages = decodeBinaryPageRecords(command.pagesBuffer);
+        fake.indexPages = decodeBinaryPageRecords(indexedBytes);
         return (
             fake.indexCoverage ?? {
                 pageCount: 3,
@@ -298,30 +315,33 @@ vi.mock('@electron/features/page-ops/public/nativePageOpsPath', () => ({
     resolveNativePageOpsPath: () =>
         fake.pageOpsBinaryPath ?? (fake.evbOcrText === null && fake.evbOcrPages === null ? null : '/fake/evb-pdf-page-ops'),
 }));
+interface ITestPdfTextLane extends IDesktopEngineLane {
+    readonly startDescriptor: IDesktopEngineLaneStartDescriptor;
+}
+
 vi.mock('@electron/utils/workerTask', async (importOriginal) => ({
     ...(await importOriginal<typeof TWorkerTaskModule>()),
-    resolveUnpackedWorkerPath: () => '/fake/pdf-text-worker.js',
     async runResultWorkerTask(options: {
-        workerData: {
+        endpoint?: ITestPdfTextLane;
+        onProgressMessage?: (message: unknown) => boolean;
+        signal?: AbortSignal;
+    }) {
+        const start = options.endpoint?.startDescriptor;
+        const wd = (start?.workerData ?? {}) as {
             firstPage?: number;
             lastPage?: number;
             pageNumbers?: number[];
             purpose?: string;
+            outputPath: string;
+            maxResultBytes: number;
         };
-        resourceLimits?: {
-            maxOldGenerationSizeMb?: number;
-            maxYoungGenerationSizeMb?: number;
-        };
-        onProgressMessage: (message: unknown) => boolean;
-        signal?: AbortSignal;
-    }) {
         const callIndex = fake.workerCalls.length;
         fake.workerCalls.push({
-            ...(options.workerData.firstPage === undefined ? {} : {firstPage: options.workerData.firstPage}),
-            ...(options.workerData.lastPage === undefined ? {} : {lastPage: options.workerData.lastPage}),
-            ...(options.workerData.pageNumbers === undefined ? {} : {pageNumbers: [...options.workerData.pageNumbers]}),
-            ...(options.workerData.purpose === undefined ? {} : {purpose: options.workerData.purpose}),
-            ...(options.resourceLimits === undefined ? {} : {resourceLimits: options.resourceLimits}),
+            ...(wd.firstPage === undefined ? {} : {firstPage: wd.firstPage}),
+            ...(wd.lastPage === undefined ? {} : {lastPage: wd.lastPage}),
+            ...(wd.pageNumbers === undefined ? {} : {pageNumbers: [...wd.pageNumbers]}),
+            ...(wd.purpose === undefined ? {} : {purpose: wd.purpose}),
+            ...(start?.resourceLimits === undefined ? {} : {resourceLimits: start.resourceLimits}),
         });
         fake.workerActive++;
         fake.workerStarted?.();
@@ -339,50 +359,95 @@ vi.mock('@electron/utils/workerTask', async (importOriginal) => ({
                 }
                 throw failure;
             }
-            const firstPage = options.workerData.firstPage ?? 1;
-            const lastPage = options.workerData.lastPage ?? firstPage;
+            const firstPage = wd.firstPage ?? 1;
+            const lastPage = wd.lastPage ?? firstPage;
             const pages =
-                options.workerData.pageNumbers && options.workerData.pageNumbers.length > 0
-                    ? options.workerData.pageNumbers
+                wd.pageNumbers && wd.pageNumbers.length > 0
+                    ? wd.pageNumbers
                     : Array.from({length: lastPage - firstPage + 1}, (_, index) => firstPage + index);
-            for (const pageNumber of pages) {
-                fake.pdfjsPages.push(pageNumber);
-                options.onProgressMessage({
-                    type: 'page',
-                    page: {
+            const writer = createPdfTextBatchWriter(wd.outputPath, wd.maxResultBytes);
+            try {
+                for (const pageNumber of pages) {
+                    fake.pdfjsPages.push(pageNumber);
+                    writer.writeRecord({
                         pageNumber,
                         text: fake.pageTexts.get(pageNumber) ?? `pdfjs page ${pageNumber}`,
-                    },
-                });
-                if (fake.pdfjsRelease) {
-                    await Promise.race([
-                        fake.pdfjsRelease,
-                        new Promise<void>((resolve) => {
-                            if (options.signal?.aborted) {
-                                resolve();
-                            } else {
-                                options.signal?.addEventListener('abort', () => resolve(), {once: true});
-                            }
-                        }),
-                    ]);
+                    });
+                    options.onProgressMessage?.({
+                        type: 'progress',
+                        pageNumber,
+                    });
+                    if (fake.pdfjsRelease) {
+                        await Promise.race([
+                            fake.pdfjsRelease,
+                            new Promise<void>((resolve) => {
+                                if (options.signal?.aborted) {
+                                    resolve();
+                                } else {
+                                    options.signal?.addEventListener('abort', () => resolve(), {once: true});
+                                }
+                            }),
+                        ]);
+                    }
+                    if (options.signal?.aborted) {
+                        break;
+                    }
                 }
-                if (options.signal?.aborted) {
-                    break;
-                }
+                await fake.onWorkerAfterPages?.();
+                const witness = writer.closeAndWitness();
+                return {
+                    resultPath: witness.resultPath,
+                    resultBytes: witness.resultBytes,
+                    resultIdentity: witness.resultIdentity,
+                    recordCount: witness.recordCount,
+                    batchLimitReached: false,
+                };
+            } catch (error) {
+                writer.abortAndCleanup();
+                throw error;
             }
-            await fake.onWorkerAfterPages?.();
-            return undefined;
         } finally {
             await fake.workerStopped;
             fake.workerActive--;
+            await options.endpoint?.terminate();
         }
     },
 }));
 
-const {streamPdfPageTexts} = await import('@electron/features/search/pdfPageTexts');
+const {setPdfTextLaneFactoryForTests, streamPdfPageTexts} = await import('@electron/features/search/pdfPageTexts');
 const {buildSearchIndex} = await import('@electron/features/search/searchIndex');
 const {runWithMainOperationCancellationSignal} = await import('@electron/operation-lifecycle/mainOperationLifecycle');
 const {readDocumentTextSnapshot} = await import('@electron/features/ocr/main/documentText');
+
+beforeEach(() => {
+    setPdfTextLaneFactoryForTests((start) => {
+        const emitter = new EventEmitter();
+        const exitDeferred = Promise.withResolvers<number>();
+        let exited = false;
+        return Object.assign(emitter, {
+            id: 1,
+            family: 'search' as const,
+            kind: 'pdf-text' as const,
+            startDescriptor: start,
+            ready: Promise.resolve({}),
+            failure: undefined,
+            get exited() {
+                return exited;
+            },
+            exitProof: exitDeferred.promise,
+            postMessage() {},
+            cancel() {},
+            terminate() {
+                if (!exited) {
+                    exited = true;
+                    exitDeferred.resolve(0);
+                    emitter.emit('exit', 0);
+                }
+                return exitDeferred.promise;
+            },
+        }) as ITestPdfTextLane;
+    });
+});
 
 afterEach(() => {
     fake.workerStarted = null;
@@ -409,6 +474,8 @@ afterEach(() => {
     fake.searchResponse = null;
     fake.indexRelease = null;
     fake.provisionalSearches = 0;
+    fake.provisionalRanges = [];
+    setPdfTextLaneFactoryForTests(null);
 });
 
 describe('native search error mapping', () => {
@@ -425,6 +492,34 @@ describe('native search error mapping', () => {
             code: searchCode,
             retryable,
         });
+        if (nativeCode === 'native-failure') {
+            const exited = new DesktopEngineHostExitError({family: 'search', generation: 1, pid: 1234, exitCode: 137, lanes: 1});
+            const mappedExit = toSearchIpcError(exited);
+            expect(mappedExit.errorEnvelope).toMatchObject({
+                code: 'SEARCH_WORKER_ERROR',
+                retryable: true,
+                details: expect.objectContaining({details: 'DESKTOP_ENGINE_HOST_EXITED'}),
+            });
+            expect(mappedExit.cause).toBe(exited);
+
+            const displaced = new DesktopEngineHostDisplacedError('search', 1, 'sibling wedged');
+            const mappedDisplaced = toSearchIpcError(displaced);
+            expect(mappedDisplaced.errorEnvelope).toMatchObject({
+                code: 'SEARCH_WORKER_ERROR',
+                retryable: true,
+                details: expect.objectContaining({details: 'DESKTOP_ENGINE_HOST_DISPLACED'}),
+            });
+            expect(mappedDisplaced.cause).toBe(displaced);
+
+            const protocol = new DesktopEngineHostProtocolError('search', 'forged path');
+            const mappedProtocol = toSearchIpcError(protocol);
+            expect(mappedProtocol.errorEnvelope).toMatchObject({
+                code: 'SEARCH_WORKER_PROTOCOL',
+                retryable: false,
+                details: expect.objectContaining({details: 'DESKTOP_ENGINE_HOST_PROTOCOL'}),
+            });
+            expect(mappedProtocol.cause).toBe(protocol);
+        }
     });
 });
 
@@ -1010,6 +1105,14 @@ describe('provisional search matches', () => {
                 resultsStartIndex: 0,
                 truncated: false,
             });
+            // Provisional scans read strictly disjoint, contiguous committed spool byte ranges.
+            expect(fake.provisionalRanges.length).toBeGreaterThanOrEqual(2);
+            expect(fake.provisionalRanges[0]!.offset).toBe(0);
+            for (let i = 1; i < fake.provisionalRanges.length; i += 1) {
+                expect(fake.provisionalRanges[i]!.offset).toBe(
+                    fake.provisionalRanges[i - 1]!.offset + fake.provisionalRanges[i - 1]!.length,
+                );
+            }
         }));
 
     it('streams a leading-space literal query across a long blank layout run', () =>

@@ -1,9 +1,10 @@
+import {randomBytes} from 'node:crypto';
 import {existsSync} from 'node:fs';
-import {lstat, open, realpath, rename, rm, stat} from 'node:fs/promises';
+import {lstat, mkdir, open, readFile, realpath, rename, rm, stat} from 'node:fs/promises';
 import {basename, dirname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {Worker} from 'node:worker_threads';
-import {reportNativeWasmThreadFault} from '@contracts/nativeWasmThreadHost';
+import {isRecord} from '@contracts/runtimeGuards';
+import {createScanCleanupScratchDir, SCAN_CLEANUP_IPC_PREFIX} from '@evb/scan-cleanup/core/scratchCleanup';
 import {readRasterImageMetadataByRangeAsync} from '@pdf-core/rasterImageMetadata';
 import {WORKER_BUNDLES_BY_ID, type TWorkerBundleId} from '@electron-worker-bundles/electronWorkerBundles.js';
 import {runWithAdmittedExecutionTimeout} from '@electron/native-tools/pdfImageCombineBudget';
@@ -13,13 +14,16 @@ import {
     type IJobBrokerRunContext,
     type TTerminationProofSink,
 } from '@electron/resources/jobBroker';
-import {abortErrorFromSignal, raceWithAbortSignal} from '@electron/utils/abort';
+import {abortErrorFromSignal, isAbortError, raceWithAbortSignal} from '@electron/utils/abort';
+import {getAppTempDir} from '@electron/utils/appTempDir';
 import {createLogger} from '@electron/utils/createLogger';
+import {openDesktopEngineLane, type IDesktopEngineLane, type IOpenDesktopEngineLaneOptions} from '@electron/utils/desktopEngineHostClient';
+import {type IDesktopEngineLaneStartDescriptor} from '@electron/utils/desktopEngineHostProtocol';
 import {getErrorMessage} from '@electron/utils/error';
 import {getUnprovenNativeTerminationDetail, markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
 import {resolveUnpackedWorkerPath} from '@electron/utils/workerTask';
 import {
-    loadVerifiedWasmModule,
+    isWasmIntegrityError,
     readExpectedDesktopWasmSha256,
     readWasmFileIdentity,
     WasmIntegrityError,
@@ -37,19 +41,21 @@ import {
 } from '@electron/features/scan-cleanup/engine/scanCleanupEngineModule';
 import {
     createScanCleanupEnginePartialPath,
+    isScanCleanupEngineError,
+    SCAN_CLEANUP_ENGINE_IPC_INLINE_JSON_MAX_CHARS,
+    SCAN_CLEANUP_ENGINE_MAX_REPORT_BYTES,
     ScanCleanupEngineError,
+    type IScanCleanupEngineHostCallMessage,
     type IScanCleanupEngineProgress,
     type IScanCleanupEngineRequest,
     type IScanCleanupEngineResult,
-    type IScanCleanupEngineThreadsControllerWorkerData,
-    type IScanCleanupEngineThreadWorkerData,
-    type IScanCleanupEngineWorkerCallMessage,
-    type IScanCleanupEngineWorkerData,
+    type IScanCleanupEngineSpilledReportPayload,
+    type IScanCleanupEngineThreadedLaneWorkerData,
+    type IScanCleanupEngineWireResult,
     type TScanCleanupEngineAttachmentRole,
-    type TScanCleanupEngineThreadsControllerReply,
-    type TScanCleanupEngineThreadWorkerReply,
+    type TScanCleanupEngineErrorCode,
+    type TScanCleanupEngineHostReply,
     type TScanCleanupEngineVariant,
-    type TScanCleanupEngineWorkerReply,
 } from '@electron/features/scan-cleanup/engine/scanCleanupEngineProtocol';
 
 export {getScanCleanupEngineIdentity};
@@ -59,6 +65,15 @@ const moduleDir = dirname(fileURLToPath(import.meta.url));
 const LAYERED_FINAL_ROLES = new Set(['background', 'foreground-mask', 'foreground-alpha', 'picture-mask', 'tone-preservation-alpha']);
 const NON_RASTER_ATTACHMENT_ROLES = new Set<TScanCleanupEngineAttachmentRole>(['detail-base-metadata']);
 const PRIMARY_RASTER_ATTACHMENT_ROLES = new Set<TScanCleanupEngineAttachmentRole>(['input']);
+const SCAN_CLEANUP_ENGINE_ERROR_CODES = new Set<TScanCleanupEngineErrorCode>([
+    'ENGINE_UNAVAILABLE',
+    'ENGINE_MEMORY_BOUND',
+    'ENGINE_FAILED',
+    'ENGINE_TIMEOUT',
+    'ENGINE_INVALID_REQUEST',
+    'ENGINE_INVALID_RESULT',
+]);
+const UNPROVEN_TERMINATION_DETAIL = 'Scan-cleanup engine worker termination could not be confirmed';
 
 export interface IScanCleanupEngineCallOptions {
     brokerRun: IJobBrokerRunContext;
@@ -91,40 +106,22 @@ export function selectScanCleanupEngineVariant(options: {exclusivePage: boolean;
     };
 }
 
-interface IManagedWorker {
-    worker: Worker;
-    wasmPath: string;
-    moduleSha256: string;
-    ending: boolean;
-    exited: boolean;
-    exitProof: Promise<boolean>;
-    resolveExitProof: () => void;
-    terminationAttempt: Promise<boolean> | null;
-    registeredProofSinks: WeakSet<TTerminationProofSink>;
-}
-
-interface IManagedWorkerGroup {
+interface IManagedEngineGroup {
     variant: TScanCleanupEngineVariant;
     threads: number;
-    controller: IManagedWorker;
-    threadWorkers: IManagedWorker[];
+    lane: IDesktopEngineLane;
     wasmPath: string;
     wasmFileIdentity: string;
     moduleSha256: string;
-    memory: WebAssembly.Memory | null;
-    faultPointer: number;
     faultReason: string | null;
     faulted: boolean;
     busy: boolean;
     ending: boolean;
+    exited: boolean;
+    unprovenTermination: boolean;
+    exitProof: Promise<boolean>;
+    registeredProofSinks: WeakSet<TTerminationProofSink>;
     teardownResult: {terminationAttempt: Promise<boolean>; exitProof: Promise<boolean>} | null;
-}
-
-interface IVerifiedScanCleanupModule {
-    wasmPath: string;
-    fileIdentity: string;
-    module: WebAssembly.Module;
-    sha256: string;
 }
 
 interface ILeaseSlotWaiter {
@@ -137,8 +134,8 @@ interface ILeaseSlotWaiter {
 }
 
 interface ILeaseState {
-    groups: Set<IManagedWorkerGroup>;
-    retiringGroups: Set<IManagedWorkerGroup>;
+    groups: Set<IManagedEngineGroup>;
+    retiringGroups: Set<IManagedEngineGroup>;
     sessionDepth: number;
     activeSlots: number;
     slotWaiters: ILeaseSlotWaiter[];
@@ -163,9 +160,16 @@ interface ICallDestinationOwnership {
     partialPreExisted: boolean;
 }
 
-type TWorkerFactory = (workerPath: string, workerData: IScanCleanupEngineWorkerData) => Worker;
-type TThreadsControllerWorkerFactory = (workerPath: string, workerData: IScanCleanupEngineThreadsControllerWorkerData) => Worker;
-type TThreadWorkerFactory = (workerPath: string, workerData: IScanCleanupEngineThreadWorkerData) => Worker;
+interface ICallIpcSpillPaths {
+    spillDir: string;
+    requestJsonPath: string | null;
+    reportStagePath: string;
+}
+
+export type TScanCleanupEngineLaneOpener = (
+    start: IDesktopEngineLaneStartDescriptor,
+    options?: IOpenDesktopEngineLaneOptions,
+) => IDesktopEngineLane;
 
 export interface IScanCleanupEngineThreadsTestOptions {
     forceThreads?: number;
@@ -173,16 +177,41 @@ export interface IScanCleanupEngineThreadsTestOptions {
 }
 
 let nextCallId = 1;
-// Bumped synchronously at shutdown so a call whose shared module load settles late never spawns a group.
+// Bumped synchronously at shutdown so a call whose startup settles late never enters execution.
 let shutdownGeneration = 0;
 let totalWorkersSpawned = 0;
 let totalWorkersRecycled = 0;
-const allLiveWorkers = new Set<IManagedWorker>();
+const allLiveGroups = new Set<IManagedEngineGroup>();
 const leaseStates = new WeakMap<IJobBrokerLease, ILeaseState>();
-let workerFactoryOverride: TWorkerFactory | null = null;
-let threadsControllerWorkerFactoryOverride: TThreadsControllerWorkerFactory | null = null;
-let threadWorkerFactoryOverride: TThreadWorkerFactory | null = null;
+let laneOpenerOverride: TScanCleanupEngineLaneOpener | null = null;
 let threadsTestOptionsOverride: IScanCleanupEngineThreadsTestOptions | null = null;
+
+function openScanCleanupLane(start: IDesktopEngineLaneStartDescriptor, options?: IOpenDesktopEngineLaneOptions): IDesktopEngineLane {
+    if (laneOpenerOverride !== null) {
+        return laneOpenerOverride(start, options);
+    }
+    return openDesktopEngineLane('scan-cleanup', start, options);
+}
+
+function isScanCleanupEngineErrorCode(value: unknown): value is TScanCleanupEngineErrorCode {
+    return typeof value === 'string' && SCAN_CLEANUP_ENGINE_ERROR_CODES.has(value as TScanCleanupEngineErrorCode);
+}
+
+function toScanCleanupEngineError(error: unknown, fallbackCode: TScanCleanupEngineErrorCode): Error {
+    if (isAbortError(error) || isWasmIntegrityError(error) || isScanCleanupEngineError(error)) {
+        return error as Error;
+    }
+    const unprovenDetail = getUnprovenNativeTerminationDetail(error);
+    let code = fallbackCode;
+    if (error instanceof Error && error.name === 'ScanCleanupEngineError') {
+        const rawCode: unknown = Reflect.get(error, 'code');
+        if (isScanCleanupEngineErrorCode(rawCode)) {
+            code = rawCode;
+        }
+    }
+    const wrapped = new ScanCleanupEngineError(code, getErrorMessage(error), {cause: error});
+    return unprovenDetail !== undefined ? markUnprovenNativeTermination(wrapped, unprovenDetail) : wrapped;
+}
 
 function resolveScanCleanupWorkerBundlePath(bundleId: TWorkerBundleId): string | null {
     const fileName = WORKER_BUNDLES_BY_ID[bundleId].fileName;
@@ -442,147 +471,112 @@ async function snapshotCallDestinationOwnership(request: IScanCleanupEngineReque
     return entries;
 }
 
-function registerWorkerExitProof(entry: IManagedWorker, brokerRun: IJobBrokerRunContext): void {
-    if (entry.registeredProofSinks.has(brokerRun.onTerminationProof)) {
-        return;
-    }
-    entry.registeredProofSinks.add(brokerRun.onTerminationProof);
-    brokerRun.onTerminationProof(entry.exitProof);
-}
-
-function registerGroupExitProofs(group: IManagedWorkerGroup, brokerRun: IJobBrokerRunContext): void {
-    registerWorkerExitProof(group.controller, brokerRun);
-    for (const threadEntry of group.threadWorkers) {
-        registerWorkerExitProof(threadEntry, brokerRun);
-    }
-}
-
-function notifyGroupThreadFault(group: IManagedWorkerGroup): void {
-    if (group.memory === null || group.faultPointer === 0) {
-        return;
-    }
-    try {
-        reportNativeWasmThreadFault(group.memory, group.faultPointer);
-    } catch {
-        // Best-effort fault-cell notification when shared memory is unavailable.
-    }
-}
-
-function endManagedWorker(entry: IManagedWorker): {terminationAttempt: Promise<boolean>; exitProof: Promise<boolean>} {
-    if (entry.terminationAttempt !== null) {
-        return {
-            terminationAttempt: entry.terminationAttempt,
-            exitProof: entry.exitProof,
-        };
-    }
-    entry.ending = true;
-    if (entry.exited) {
-        entry.resolveExitProof();
-        allLiveWorkers.delete(entry);
-        entry.terminationAttempt = Promise.resolve(true);
-        return {
-            terminationAttempt: entry.terminationAttempt,
-            exitProof: entry.exitProof,
-        };
-    }
-
-    entry.terminationAttempt = new Promise<boolean>((resolveAttempt) => {
-        let done = false;
-        const settle = (proven: boolean) => {
-            if (done) {
-                return;
-            }
-            done = true;
-            entry.worker.off('exit', onExit);
-            if (proven) {
-                entry.exited = true;
-                entry.resolveExitProof();
-                allLiveWorkers.delete(entry);
-            }
-            resolveAttempt(proven);
-        };
-        const onExit = () => settle(true);
-        entry.worker.once('exit', onExit);
-        if (entry.exited) {
-            settle(true);
-            return;
+async function prepareCallIpcSpillPaths(request: IScanCleanupEngineRequest, callId: number): Promise<ICallIpcSpillPaths> {
+    const appTempDir = getAppTempDir();
+    await mkdir(appTempDir, {recursive: true});
+    const spillDir = await createScanCleanupScratchDir(appTempDir, `${SCAN_CLEANUP_IPC_PREFIX}${process.pid}-`);
+    const nonce = `${process.pid}-${callId}-${randomBytes(6).toString('hex')}`;
+    const reportStagePath = join(spillDir, `report-${nonce}.json`);
+    let requestJsonPath: string | null = null;
+    if (request.requestJson.length > SCAN_CLEANUP_ENGINE_IPC_INLINE_JSON_MAX_CHARS) {
+        requestJsonPath = join(spillDir, `request-${nonce}.json`);
+        let handle: Awaited<ReturnType<typeof open>> | null = null;
+        try {
+            handle = await open(requestJsonPath, 'wx', 0o600);
+            await handle.writeFile(request.requestJson, 'utf8');
+            await handle.close();
+            handle = null;
+        } catch (error) {
+            await handle?.close().catch(() => undefined);
+            await rm(spillDir, {recursive: true, force: true}).catch(() => undefined);
+            throw error;
         }
-        Promise.resolve()
-            .then(() => entry.worker.terminate())
-            .then(
-                () => {
-                    if (entry.exited) {
-                        settle(true);
-                        return;
-                    }
-                    // Wait for the exit event so the thread exit is observed, while settling immediately once it fires.
-                    void entry.exitProof.then(() => settle(true));
-                },
-                (error: unknown) => {
-                    logger.warn('Scan-cleanup engine worker termination failed', {
-                        error: getErrorMessage(error),
-                    });
-                    settle(entry.exited);
-                },
-            );
-    });
+    }
+    return {spillDir, requestJsonPath, reportStagePath};
+}
+
+async function cleanupIpcSpillPaths(spillPaths: ICallIpcSpillPaths): Promise<void> {
+    await rm(spillPaths.spillDir, {recursive: true, force: true}).catch(() => undefined);
+}
+
+async function resolveWireEngineResult(
+    wireResult: IScanCleanupEngineWireResult,
+    expectedReportStagePath: string,
+): Promise<IScanCleanupEngineResult> {
+    const {reportFile, ...baseResult} = wireResult;
+    if (reportFile === undefined) {
+        return baseResult;
+    }
+    if (
+        reportFile.path !== expectedReportStagePath ||
+        !Number.isSafeInteger(reportFile.bytesWritten) ||
+        reportFile.bytesWritten < 0 ||
+        reportFile.bytesWritten > SCAN_CLEANUP_ENGINE_MAX_REPORT_BYTES
+    ) {
+        throw new ScanCleanupEngineError('ENGINE_INVALID_RESULT', 'Scan-cleanup engine reported an invalid report stage file');
+    }
+    const reportStat = await lstat(expectedReportStagePath);
+    if (
+        reportStat.isSymbolicLink() ||
+        !reportStat.isFile() ||
+        reportStat.size !== reportFile.bytesWritten ||
+        reportStat.size > SCAN_CLEANUP_ENGINE_MAX_REPORT_BYTES
+    ) {
+        throw new ScanCleanupEngineError('ENGINE_INVALID_RESULT', 'Scan-cleanup engine report stage file failed integrity verification');
+    }
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(await readFile(expectedReportStagePath, 'utf8')) as unknown;
+    } catch (error) {
+        throw new ScanCleanupEngineError('ENGINE_INVALID_RESULT', `Unable to decode scan-cleanup report file: ${getErrorMessage(error)}`);
+    }
+    if (
+        !isRecord(parsed) ||
+        typeof parsed.pageMetadataJson !== 'string' ||
+        typeof parsed.detailsJson !== 'string' ||
+        !Array.isArray(parsed.outputMetadataJsons) ||
+        parsed.outputMetadataJsons.length !== baseResult.outputs.length ||
+        !parsed.outputMetadataJsons.every((entry): entry is string => typeof entry === 'string')
+    ) {
+        throw new ScanCleanupEngineError('ENGINE_INVALID_RESULT', 'Scan-cleanup engine report file has an invalid payload shape');
+    }
+    const payload = parsed as unknown as IScanCleanupEngineSpilledReportPayload;
     return {
-        terminationAttempt: entry.terminationAttempt,
-        exitProof: entry.exitProof,
+        ...baseResult,
+        pageMetadataJson: payload.pageMetadataJson,
+        detailsJson: payload.detailsJson,
+        outputs: baseResult.outputs.map((output, index) => ({
+            ...output,
+            metadataJson: payload.outputMetadataJsons[index]!,
+        })),
     };
 }
 
-function attachPersistentThreadFaultListeners(
-    threadWorker: Worker,
-    group: IManagedWorkerGroup,
-    threadId: number,
-    leaseState: ILeaseState,
-): void {
-    // Persistent fault watchers across the thread worker's lifetime (kept at module
-    // scope so closures never retain the startup `reply.memory` / `reply.module`).
-    threadWorker.on('message', (threadReply: TScanCleanupEngineThreadWorkerReply) => {
-        if (!threadReply || typeof threadReply !== 'object') {
-            return;
-        }
-        if (threadReply.type === 'fault') {
-            group.faulted = true;
-            group.faultReason ??= threadReply.message;
-            notifyGroupThreadFault(group);
-        }
-    });
-    threadWorker.on('error', (error: unknown) => {
-        if (!group.ending) {
-            group.faulted = true;
-            group.faultReason ??= getErrorMessage(error);
-            notifyGroupThreadFault(group);
-        }
-    });
-    threadWorker.on('exit', (code: number) => {
-        if (!group.ending) {
-            group.faulted = true;
-            group.faultReason ??= `Scan-cleanup thread worker ${threadId} exited unexpectedly (${code})`;
-            notifyGroupThreadFault(group);
-            if (!group.busy) {
-                void endManagedWorkerGroup(group, leaseState);
-            } else {
-                leaseState.groups.delete(group);
-            }
-        }
-    });
+function registerGroupExitProof(group: IManagedEngineGroup, brokerRun: IJobBrokerRunContext): void {
+    if (group.registeredProofSinks.has(brokerRun.onTerminationProof)) {
+        return;
+    }
+    group.registeredProofSinks.add(brokerRun.onTerminationProof);
+    brokerRun.onTerminationProof(group.exitProof);
 }
 
 /**
- * K1: terminates the controller AND all N thread workers (N + 1 handles owned
- * directly by main), awaiting ALL N + 1 exit events. Controller exit alone
- * proves nothing; failure on ANY worker leaves termination unproven.
+ * Terminates a remote Scan Cleanup lane and awaits proof that ALL constituent
+ * threads (1 for serial, N+1 for threaded) or the utility process have exited.
  */
-function endManagedWorkerGroup(
-    group: IManagedWorkerGroup,
+function endManagedGroup(
+    group: IManagedEngineGroup,
     leaseState?: ILeaseState,
 ): {terminationAttempt: Promise<boolean>; exitProof: Promise<boolean>} {
     if (group.teardownResult !== null) {
         if (leaseState) {
             leaseState.groups.delete(group);
+            if (!group.exited && !group.lane.exited) {
+                leaseState.retiringGroups.add(group);
+                void group.exitProof.then(() => {
+                    leaseState.retiringGroups.delete(group);
+                });
+            }
         }
         return group.teardownResult;
     }
@@ -590,24 +584,63 @@ function endManagedWorkerGroup(
     group.busy = true;
     leaseState?.groups.delete(group);
     leaseState?.retiringGroups.add(group);
-    const allEntries: IManagedWorker[] = [group.controller, ...group.threadWorkers];
-    const results = allEntries.map((entry) => endManagedWorker(entry));
-    const exitProof = Promise.all(results.map((result) => result.exitProof)).then(() => {
-        // Release main's reference to the shared WebAssembly.Memory once all N + 1
-        // workers have exited so V8 can reclaim the SharedArrayBuffer promptly.
-        group.memory = null;
-        return true;
+
+    if (group.exited || group.lane.exited) {
+        group.exited = true;
+        allLiveGroups.delete(group);
+        leaseState?.retiringGroups.delete(group);
+        const teardownResult = {
+            terminationAttempt: Promise.resolve(true),
+            exitProof: group.exitProof,
+        };
+        group.teardownResult = teardownResult;
+        return teardownResult;
+    }
+
+    const terminationAttempt = new Promise<boolean>((resolveAttempt) => {
+        let done = false;
+        const settle = (proven: boolean) => {
+            if (done) {
+                return;
+            }
+            done = true;
+            group.lane.off('error', onLaneError);
+            if (proven) {
+                group.exited = true;
+                allLiveGroups.delete(group);
+            }
+            resolveAttempt(proven);
+        };
+        const onLaneError = (error: Error) => {
+            if (getUnprovenNativeTerminationDetail(error) !== undefined) {
+                group.unprovenTermination = true;
+                settle(false);
+            }
+        };
+        group.lane.on('error', onLaneError);
+        if (
+            group.unprovenTermination ||
+            (group.lane.failure !== undefined && getUnprovenNativeTerminationDetail(group.lane.failure) !== undefined)
+        ) {
+            settle(false);
+            return;
+        }
+        void group.lane.terminate().then(
+            () => settle(true),
+            (error: unknown) => {
+                logger.warn('Scan-cleanup engine lane termination failed', {
+                    error: getErrorMessage(error),
+                });
+                settle(group.exited || group.lane.exited);
+            },
+        );
     });
-    const terminationAttempt = Promise.all(results.map((result) => result.terminationAttempt)).then((provenList) =>
-        provenList.every(Boolean),
-    );
-    const teardownResult = {terminationAttempt, exitProof};
+
+    const teardownResult = {terminationAttempt, exitProof: group.exitProof};
     group.teardownResult = teardownResult;
     if (leaseState) {
-        void terminationAttempt.then((proven) => {
-            if (proven) {
-                leaseState.retiringGroups.delete(group);
-            }
+        void group.exitProof.then(() => {
+            leaseState.retiringGroups.delete(group);
         });
     }
     return teardownResult;
@@ -700,440 +733,166 @@ function releaseLeaseSlot(leaseState: ILeaseState, lease: IJobBrokerLease, slotC
     }
 }
 
-function createWorkerInstance(workerPath: string, workerData: IScanCleanupEngineWorkerData): Worker {
-    if (workerFactoryOverride !== null) {
-        return workerFactoryOverride(workerPath, workerData);
-    }
-    return new Worker(workerPath, {workerData});
-}
-
-function createThreadsControllerWorkerInstance(workerPath: string, workerData: IScanCleanupEngineThreadsControllerWorkerData): Worker {
-    if (threadsControllerWorkerFactoryOverride !== null) {
-        return threadsControllerWorkerFactoryOverride(workerPath, workerData);
-    }
-    return new Worker(workerPath, {workerData});
-}
-
-function createThreadWorkerInstance(workerPath: string, workerData: IScanCleanupEngineThreadWorkerData): Worker {
-    if (threadWorkerFactoryOverride !== null) {
-        return threadWorkerFactoryOverride(workerPath, workerData);
-    }
-    return new Worker(workerPath, {workerData});
-}
-
-function createManagedWorkerEntry(worker: Worker, wasmPath: string, moduleSha256: string, brokerRun: IJobBrokerRunContext): IManagedWorker {
-    totalWorkersSpawned += 1;
-    const exitDeferred = Promise.withResolvers<boolean>();
-    const entry: IManagedWorker = {
-        worker,
-        wasmPath,
-        moduleSha256,
-        ending: false,
-        exited: false,
-        exitProof: exitDeferred.promise,
-        resolveExitProof: () => exitDeferred.resolve(true),
-        terminationAttempt: null,
-        registeredProofSinks: new WeakSet(),
-    };
-    allLiveWorkers.add(entry);
-
-    worker.on('error', (error: unknown) => {
-        logger.debug('Scan-cleanup engine worker emitted error', {
-            error: getErrorMessage(error),
-        });
-    });
-    worker.on('exit', () => {
-        entry.exited = true;
-        entry.resolveExitProof();
-        allLiveWorkers.delete(entry);
-    });
-    // Register the worker's real exit proof immediately on spawn (before dispatching
-    // work) so `broker.run` cannot release its lease while this worker is still alive.
-    registerWorkerExitProof(entry, brokerRun);
-    return entry;
-}
-
-async function spawnManagedSingleGroup(
+async function openManagedEngineGroup(
     leaseState: ILeaseState,
-    workerPath: string,
-    verified: IVerifiedScanCleanupModule,
-    signal: AbortSignal,
-    brokerRun: IJobBrokerRunContext,
-    onUnprovenExitProof: (proof: Promise<boolean>) => void,
-): Promise<IManagedWorkerGroup> {
-    if (signal.aborted) {
-        throw abortErrorFromSignal(signal);
-    }
-    const {wasmPath, sha256: expectedSha256} = verified;
-    const worker = createWorkerInstance(workerPath, {module: verified.module, moduleSha256: expectedSha256});
-    const controller = createManagedWorkerEntry(worker, wasmPath, expectedSha256, brokerRun);
-    const group: IManagedWorkerGroup = {
-        variant: 'single',
-        threads: 1,
-        controller,
-        threadWorkers: [],
-        wasmPath,
-        wasmFileIdentity: verified.fileIdentity,
-        moduleSha256: expectedSha256,
-        memory: null,
-        faultPointer: 0,
-        faultReason: null,
-        faulted: false,
-        busy: true,
-        ending: false,
-        teardownResult: null,
-    };
-    leaseState.groups.add(group);
-    worker.on('exit', () => {
-        if (!group.ending) {
-            group.faulted = true;
-            group.faultReason ??= 'Scan-cleanup worker exited unexpectedly';
-            if (!group.busy) {
-                void endManagedWorkerGroup(group, leaseState);
-            } else {
-                leaseState.groups.delete(group);
-            }
-        }
-    });
-
-    return new Promise<IManagedWorkerGroup>((resolveGroup, rejectGroup) => {
-        let settled = false;
-        const cleanup = () => {
-            worker.off('message', onMessage);
-            worker.off('error', onError);
-            worker.off('exit', onExit);
-            signal.removeEventListener('abort', onAbort);
-        };
-        const failAndTerminate = (baseError: Error) => {
-            if (settled) {
-                return;
-            }
-            settled = true;
-            cleanup();
-            const {terminationAttempt, exitProof} = endManagedWorkerGroup(group, leaseState);
-            registerGroupExitProofs(group, brokerRun);
-            void terminationAttempt.then((proven) => {
-                if (!proven) {
-                    onUnprovenExitProof(exitProof);
-                }
-                rejectGroup(
-                    proven
-                        ? baseError
-                        : markUnprovenNativeTermination(baseError, 'Scan-cleanup engine worker termination could not be confirmed'),
-                );
-            });
-        };
-        const onMessage = (reply: TScanCleanupEngineWorkerReply) => {
-            if (!reply || typeof reply !== 'object') {
-                return;
-            }
-            if (reply.type === 'ready') {
-                if (reply.moduleSha256 !== expectedSha256) {
-                    failAndTerminate(
-                        new ScanCleanupEngineError(
-                            'ENGINE_UNAVAILABLE',
-                            'Scan-cleanup WASM module digest mismatch between main and worker',
-                        ),
-                    );
-                    return;
-                }
-                if (settled) {
-                    return;
-                }
-                settled = true;
-                cleanup();
-                resolveGroup(group);
-                return;
-            }
-            if (reply.type === 'result' && reply.ok === false) {
-                failAndTerminate(new ScanCleanupEngineError('ENGINE_UNAVAILABLE', reply.error));
-            }
-        };
-        const onError = (error: Error) => {
-            failAndTerminate(new ScanCleanupEngineError('ENGINE_UNAVAILABLE', getErrorMessage(error), {cause: error}));
-        };
-        const onExit = (code: number) => {
-            failAndTerminate(
-                new ScanCleanupEngineError('ENGINE_UNAVAILABLE', `Scan-cleanup engine worker exited during startup (${code})`),
-            );
-        };
-        const onAbort = () => {
-            failAndTerminate(abortErrorFromSignal(signal));
-        };
-
-        worker.on('message', onMessage);
-        worker.on('error', onError);
-        worker.on('exit', onExit);
-        signal.addEventListener('abort', onAbort, {once: true});
-        if (signal.aborted) {
-            onAbort();
-        }
-    });
-}
-
-async function spawnManagedThreadsGroup(
-    leaseState: ILeaseState,
-    controllerWorkerPath: string,
-    threadWorkerPath: string,
-    verified: IVerifiedScanCleanupModule,
-    threads: number,
+    selection: {variant: TScanCleanupEngineVariant; threads: number},
+    wasmRole: 'scan-cleanup' | 'scan-cleanup-threads',
+    wasmPath: string,
+    wasmFileIdentity: string,
+    expectedSha256: string,
     maximumMemoryPages: number | undefined,
+    generation: number,
+    activeLease: IJobBrokerLease,
     signal: AbortSignal,
     brokerRun: IJobBrokerRunContext,
     onUnprovenExitProof: (proof: Promise<boolean>) => void,
-): Promise<IManagedWorkerGroup> {
+): Promise<IManagedEngineGroup> {
     if (signal.aborted) {
         throw abortErrorFromSignal(signal);
     }
-    const {wasmPath, sha256: expectedSha256} = verified;
-    const controllerWorker = createThreadsControllerWorkerInstance(controllerWorkerPath, {
-        module: verified.module,
-        moduleSha256: expectedSha256,
-        threads,
-        ...(maximumMemoryPages === undefined ? {} : {maximumMemoryPages}),
-    });
-    const controller = createManagedWorkerEntry(controllerWorker, wasmPath, expectedSha256, brokerRun);
-    const group: IManagedWorkerGroup = {
-        variant: 'threads',
-        threads,
-        controller,
-        threadWorkers: [],
+    if (generation !== shutdownGeneration) {
+        throw new ScanCleanupEngineError('ENGINE_UNAVAILABLE', 'Scan-cleanup engine client shut down during startup');
+    }
+    const startDescriptor: IDesktopEngineLaneStartDescriptor =
+        selection.variant === 'threads'
+            ? {
+                  kind: 'scan-cleanup-threaded',
+                  wasm: {
+                      role: wasmRole,
+                      filePath: wasmPath,
+                      expectedSha256,
+                      expectedFileIdentity: wasmFileIdentity,
+                      cache: true,
+                  },
+                  workerData: {
+                      threads: selection.threads,
+                      ...(maximumMemoryPages === undefined ? {} : {maximumMemoryPages}),
+                  } satisfies IScanCleanupEngineThreadedLaneWorkerData as unknown as Record<string, unknown>,
+              }
+            : {
+                  kind: 'scan-cleanup-serial',
+                  wasm: {
+                      role: wasmRole,
+                      filePath: wasmPath,
+                      expectedSha256,
+                      expectedFileIdentity: wasmFileIdentity,
+                      cache: true,
+                  },
+              };
+
+    const lane = openScanCleanupLane(startDescriptor, {signal});
+    const exitProof = lane.exitProof.then(() => true);
+    const group: IManagedEngineGroup = {
+        variant: selection.variant,
+        threads: selection.threads,
+        lane,
         wasmPath,
-        wasmFileIdentity: verified.fileIdentity,
+        wasmFileIdentity,
         moduleSha256: expectedSha256,
-        memory: null,
-        faultPointer: 0,
         faultReason: null,
         faulted: false,
         busy: true,
         ending: false,
+        exited: lane.exited,
+        unprovenTermination: false,
+        exitProof,
+        registeredProofSinks: new WeakSet(),
         teardownResult: null,
     };
+    allLiveGroups.add(group);
     leaseState.groups.add(group);
-    controllerWorker.on('exit', () => {
+    // Register the all-members exit proof immediately on lane admission so broker.run
+    // cannot release its lease while any constituent thread is still alive.
+    registerGroupExitProof(group, brokerRun);
+
+    const markGroupFaulted = (reason?: string) => {
+        group.faulted = true;
+        if (reason !== undefined && reason.length > 0) {
+            group.faultReason ??= reason;
+        }
+        leaseState.groups.delete(group);
+        if (!group.exited && !group.lane.exited) {
+            // Keep faulted groups tracked in retirement until all-workers exit proof settles.
+            leaseState.retiringGroups.add(group);
+            if (!group.busy) {
+                void endManagedGroup(group, leaseState);
+            }
+        }
+    };
+
+    lane.on('message', (rawMessage: unknown) => {
+        if (!isRecord(rawMessage) || rawMessage.type !== 'faulted') {
+            return;
+        }
+        markGroupFaulted(typeof rawMessage.reason === 'string' ? rawMessage.reason : undefined);
+    });
+    lane.on('error', (error: Error) => {
+        if (getUnprovenNativeTerminationDetail(error) !== undefined) {
+            group.unprovenTermination = true;
+        }
+        if (!group.ending) {
+            markGroupFaulted(getErrorMessage(error));
+        }
+    });
+    lane.on('exit', () => {
+        group.exited = true;
+        allLiveGroups.delete(group);
+        leaseState.groups.delete(group);
+        leaseState.retiringGroups.delete(group);
         if (!group.ending) {
             group.faulted = true;
-            group.faultReason ??= 'Scan-cleanup threaded controller worker exited unexpectedly';
-            notifyGroupThreadFault(group);
-            if (!group.busy) {
-                void endManagedWorkerGroup(group, leaseState);
-            } else {
-                leaseState.groups.delete(group);
-            }
+            group.faultReason ??= 'Scan-cleanup engine lane exited unexpectedly';
         }
     });
 
-    return new Promise<IManagedWorkerGroup>((resolveGroup, rejectGroup) => {
-        let settled = false;
-        let spawnsInitiated = false;
-        let startedCount = 0;
-        const threadStartupCleanups: Array<() => void> = [];
-
-        const cleanup = () => {
-            controllerWorker.off('message', onControllerMessage);
-            controllerWorker.off('error', onControllerError);
-            controllerWorker.off('exit', onControllerExit);
-            signal.removeEventListener('abort', onAbort);
-            for (const fn of threadStartupCleanups.splice(0)) {
-                fn();
-            }
-        };
-
-        const failAndTerminate = (baseError: Error) => {
-            if (settled) {
-                return;
-            }
-            settled = true;
-            cleanup();
-            notifyGroupThreadFault(group);
-            const {terminationAttempt, exitProof} = endManagedWorkerGroup(group, leaseState);
-            registerGroupExitProofs(group, brokerRun);
-            void terminationAttempt.then((proven) => {
-                if (!proven) {
-                    onUnprovenExitProof(exitProof);
-                }
-                rejectGroup(
-                    proven
-                        ? baseError
-                        : markUnprovenNativeTermination(baseError, 'Scan-cleanup engine worker termination could not be confirmed'),
-                );
-            });
-        };
-
-        const onControllerMessage = (reply: TScanCleanupEngineThreadsControllerReply) => {
-            if (settled || !reply || typeof reply !== 'object') {
-                return;
-            }
-            if (reply.type === 'ready') {
-                if (reply.moduleSha256 !== expectedSha256) {
-                    failAndTerminate(
-                        new ScanCleanupEngineError(
-                            'ENGINE_UNAVAILABLE',
-                            'Scan-cleanup threaded WASM module digest mismatch between main and controller',
-                        ),
-                    );
-                }
-                return;
-            }
-            if (reply.type === 'result' && reply.ok === false) {
-                failAndTerminate(new ScanCleanupEngineError('ENGINE_UNAVAILABLE', reply.error));
-                return;
-            }
-            if (reply.type !== 'spawn-threads' || spawnsInitiated) {
-                return;
-            }
-            spawnsInitiated = true;
-
-            if (reply.moduleSha256 !== expectedSha256) {
-                failAndTerminate(
-                    new ScanCleanupEngineError(
-                        'ENGINE_UNAVAILABLE',
-                        'Scan-cleanup threaded WASM module digest mismatch between main and controller',
-                    ),
-                );
-                return;
-            }
-            if (
-                !(reply.module instanceof WebAssembly.Module) ||
-                !(reply.memory instanceof WebAssembly.Memory) ||
-                !Array.isArray(reply.spawns) ||
-                reply.spawns.length !== threads
-            ) {
-                failAndTerminate(
-                    new ScanCleanupEngineError(
-                        'ENGINE_UNAVAILABLE',
-                        'Threaded scan-cleanup controller returned invalid thread spawn payload',
-                    ),
-                );
-                return;
-            }
-
-            group.memory = reply.memory;
-            group.faultPointer = reply.faultPointer;
-
-            for (const spawn of reply.spawns) {
-                if (settled) {
-                    return;
-                }
-                if (signal.aborted) {
-                    failAndTerminate(abortErrorFromSignal(signal));
-                    return;
-                }
-                let threadWorker: Worker;
-                try {
-                    threadWorker = createThreadWorkerInstance(threadWorkerPath, {
-                        module: reply.module,
-                        memory: reply.memory,
-                        threadId: spawn.threadId,
-                        startArg: spawn.startArg,
-                        faultPointer: reply.faultPointer,
-                    });
-                } catch (error) {
-                    failAndTerminate(
-                        new ScanCleanupEngineError(
-                            'ENGINE_UNAVAILABLE',
-                            `Failed to spawn scan-cleanup thread worker ${spawn.threadId}: ${getErrorMessage(error)}`,
-                            {cause: error},
-                        ),
-                    );
-                    return;
-                }
-
-                // Main owns every thread worker handle directly and registers its exit proof on spawn (K1).
-                const threadEntry = createManagedWorkerEntry(threadWorker, wasmPath, expectedSha256, brokerRun);
-                group.threadWorkers.push(threadEntry);
-                attachPersistentThreadFaultListeners(threadWorker, group, spawn.threadId, leaseState);
-
-                let threadStarted = false;
-                const onThreadStartupMessage = (threadReply: TScanCleanupEngineThreadWorkerReply) => {
-                    if (settled || threadStarted || !threadReply || typeof threadReply !== 'object') {
-                        return;
-                    }
-                    if (threadReply.type === 'started' && threadReply.threadId === spawn.threadId) {
-                        threadStarted = true;
-                        startedCount += 1;
-                        if (startedCount === threads) {
-                            settled = true;
-                            cleanup();
-                            resolveGroup(group);
-                        }
-                        return;
-                    }
-                    if (threadReply.type === 'failed') {
-                        failAndTerminate(
-                            new ScanCleanupEngineError(
-                                'ENGINE_UNAVAILABLE',
-                                `Scan-cleanup thread worker ${spawn.threadId} failed to start: ${threadReply.message}`,
-                            ),
-                        );
-                        return;
-                    }
-                    if (threadReply.type === 'result' && threadReply.ok === false) {
-                        failAndTerminate(new ScanCleanupEngineError('ENGINE_UNAVAILABLE', threadReply.error));
-                        return;
-                    }
-                    if (threadReply.type === 'fault') {
-                        failAndTerminate(
-                            new ScanCleanupEngineError(
-                                'ENGINE_UNAVAILABLE',
-                                `Scan-cleanup thread worker ${spawn.threadId} trapped during startup: ${threadReply.message}`,
-                            ),
-                        );
-                    }
-                };
-                const onThreadStartupError = (error: Error) => {
-                    if (!threadStarted) {
-                        failAndTerminate(
-                            new ScanCleanupEngineError(
-                                'ENGINE_UNAVAILABLE',
-                                `Scan-cleanup thread worker ${spawn.threadId} error during startup: ${getErrorMessage(error)}`,
-                                {cause: error},
-                            ),
-                        );
-                    }
-                };
-                const onThreadStartupExit = (code: number) => {
-                    if (!threadStarted) {
-                        failAndTerminate(
-                            new ScanCleanupEngineError(
-                                'ENGINE_UNAVAILABLE',
-                                `Scan-cleanup thread worker ${spawn.threadId} exited during startup (${code})`,
-                            ),
-                        );
-                    }
-                };
-
-                threadWorker.on('message', onThreadStartupMessage);
-                threadWorker.on('error', onThreadStartupError);
-                threadWorker.on('exit', onThreadStartupExit);
-                threadStartupCleanups.push(() => {
-                    threadWorker.off('message', onThreadStartupMessage);
-                    threadWorker.off('error', onThreadStartupError);
-                    threadWorker.off('exit', onThreadStartupExit);
-                });
-            }
-        };
-
-        const onControllerError = (error: Error) => {
-            failAndTerminate(new ScanCleanupEngineError('ENGINE_UNAVAILABLE', getErrorMessage(error), {cause: error}));
-        };
-        const onControllerExit = (code: number) => {
-            failAndTerminate(
-                new ScanCleanupEngineError('ENGINE_UNAVAILABLE', `Scan-cleanup threads controller exited during startup (${code})`),
-            );
-        };
-        const onAbort = () => {
-            failAndTerminate(abortErrorFromSignal(signal));
-        };
-
-        controllerWorker.on('message', onControllerMessage);
-        controllerWorker.on('error', onControllerError);
-        controllerWorker.on('exit', onControllerExit);
-        signal.addEventListener('abort', onAbort, {once: true});
-        if (signal.aborted) {
-            onAbort();
+    const failAndTerminate = async (baseError: Error): Promise<never> => {
+        const {terminationAttempt, exitProof: teardownExitProof} = endManagedGroup(group, leaseState);
+        registerGroupExitProof(group, brokerRun);
+        const proven = await terminationAttempt;
+        if (!proven) {
+            onUnprovenExitProof(teardownExitProof);
+            throw markUnprovenNativeTermination(baseError, UNPROVEN_TERMINATION_DETAIL);
         }
-    });
+        throw baseError;
+    };
+
+    let readyDetails: Record<string, unknown> | undefined;
+    try {
+        const readyInfo = await lane.ready;
+        readyDetails = readyInfo.details;
+    } catch (error) {
+        const mappedError =
+            generation !== shutdownGeneration && !isAbortError(error) && !isWasmIntegrityError(error)
+                ? new ScanCleanupEngineError('ENGINE_UNAVAILABLE', 'Scan-cleanup engine client shut down during startup', {cause: error})
+                : toScanCleanupEngineError(error, 'ENGINE_UNAVAILABLE');
+        return await failAndTerminate(mappedError);
+    }
+    const readySha256 = isRecord(readyDetails) && typeof readyDetails.moduleSha256 === 'string' ? readyDetails.moduleSha256 : null;
+    if (readySha256 !== expectedSha256) {
+        return await failAndTerminate(
+            new ScanCleanupEngineError(
+                'ENGINE_UNAVAILABLE',
+                selection.variant === 'threads'
+                    ? 'Scan-cleanup threaded WASM module digest mismatch between main and controller'
+                    : 'Scan-cleanup WASM module digest mismatch between main and worker',
+            ),
+        );
+    }
+    if (signal.aborted) {
+        return await failAndTerminate(abortErrorFromSignal(signal));
+    }
+    if (getActiveJobBrokerLease(brokerRun) !== activeLease) {
+        return await failAndTerminate(
+            new ScanCleanupEngineError('ENGINE_INVALID_REQUEST', 'Scan-cleanup engine requires an active broker lease'),
+        );
+    }
+    if (generation !== shutdownGeneration) {
+        return await failAndTerminate(
+            new ScanCleanupEngineError('ENGINE_UNAVAILABLE', 'Scan-cleanup engine client shut down during startup'),
+        );
+    }
+    totalWorkersSpawned += selection.variant === 'threads' ? 1 + selection.threads : 1;
+    return group;
 }
 
 async function cleanupCallOwnedArtifacts(ownership: readonly ICallDestinationOwnership[]): Promise<void> {
@@ -1173,11 +932,11 @@ async function commitStagedOutputs(
             });
         }
     }
-    if (stagedCommits.length === 0) {
-        return;
-    }
     if (signal.aborted) {
         throw abortErrorFromSignal(signal);
+    }
+    if (stagedCommits.length === 0) {
+        return;
     }
     // Re-validate every destination and staging partial for symlinks/input-aliases right before atomic commit.
     for (const commit of stagedCommits) {
@@ -1230,27 +989,35 @@ async function commitStagedOutputs(
 
 async function dispatchCallOnGroup(
     leaseState: ILeaseState,
-    group: IManagedWorkerGroup,
+    group: IManagedEngineGroup,
     callId: number,
     request: IScanCleanupEngineRequest,
     ownership: ICallDestinationOwnership[],
     inputIdentities: readonly IInputAttachmentIdentity[],
+    spillPaths: ICallIpcSpillPaths,
     signal: AbortSignal,
     brokerRun: IJobBrokerRunContext,
     onUnprovenExitProof: (proof: Promise<boolean>) => void,
     onProgress?: (progress: IScanCleanupEngineProgress) => void,
 ): Promise<IScanCleanupEngineResult> {
-    const {worker} = group.controller;
+    const {lane} = group;
 
     return new Promise<IScanCleanupEngineResult>((resolveResult, rejectResult) => {
         let settled = false;
         let terminating = false;
 
         const cleanup = () => {
-            worker.off('message', onMessage);
-            worker.off('error', onError);
-            worker.off('exit', onExit);
+            lane.off('message', onMessage);
+            lane.off('error', onError);
+            lane.off('exit', onExit);
             signal.removeEventListener('abort', onAbort);
+        };
+
+        const scheduleDeferredArtifactCleanup = (exitProof: Promise<boolean>) => {
+            void exitProof.then(async () => {
+                await cleanupCallOwnedArtifacts(ownership);
+                await cleanupIpcSpillPaths(spillPaths);
+            });
         };
 
         const terminateAndReject = (buildError: () => Error) => {
@@ -1259,31 +1026,30 @@ async function dispatchCallOnGroup(
             }
             terminating = true;
             cleanup();
-            const {terminationAttempt, exitProof} = endManagedWorkerGroup(group, leaseState);
-            registerGroupExitProofs(group, brokerRun);
+            const {terminationAttempt, exitProof} = endManagedGroup(group, leaseState);
+            registerGroupExitProof(group, brokerRun);
             void terminationAttempt.then(async (proven) => {
                 if (proven) {
                     await cleanupCallOwnedArtifacts(ownership);
+                    await cleanupIpcSpillPaths(spillPaths);
                 } else {
                     onUnprovenExitProof(exitProof);
+                    scheduleDeferredArtifactCleanup(exitProof);
                 }
                 if (settled) {
                     return;
                 }
                 settled = true;
                 const baseError = buildError();
-                rejectResult(
-                    proven
-                        ? baseError
-                        : markUnprovenNativeTermination(baseError, 'Scan-cleanup engine worker termination could not be confirmed'),
-                );
+                rejectResult(proven ? baseError : markUnprovenNativeTermination(baseError, UNPROVEN_TERMINATION_DETAIL));
             });
         };
 
-        const onMessage = (reply: TScanCleanupEngineWorkerReply) => {
-            if (settled || terminating || !reply || typeof reply !== 'object') {
+        const onMessage = (rawReply: unknown) => {
+            if (settled || terminating || !isRecord(rawReply)) {
                 return;
             }
+            const reply = rawReply as unknown as TScanCleanupEngineHostReply;
             if (reply.type === 'progress' && reply.callId === callId) {
                 try {
                     onProgress?.({
@@ -1306,7 +1072,7 @@ async function dispatchCallOnGroup(
                     const replyFaulted = reply.faulted === true;
                     terminateAndReject(() => {
                         const message =
-                            (replyFaulted || group.faulted) && group.faultReason !== null
+                            (replyFaulted || group.faulted) && group.faultReason !== null && !replyError.includes(group.faultReason)
                                 ? `${replyError}: ${group.faultReason}`
                                 : replyError;
                         return new ScanCleanupEngineError(replyCode, message, {
@@ -1316,28 +1082,29 @@ async function dispatchCallOnGroup(
                     return;
                 }
 
-                const result = reply.result;
+                const wireResult = reply.result;
                 if (signal.aborted) {
                     terminateAndReject(() => abortErrorFromSignal(signal));
                     return;
                 }
 
                 // D05: apply 256 MiB high-water recycling to linear memory (shared memory for Host B).
-                const exceedsHighWater = result.linearMemoryBytes > SCAN_CLEANUP_ENGINE_HIGH_WATER_LINEAR_MEMORY_BYTES;
+                const exceedsHighWater = wireResult.linearMemoryBytes > SCAN_CLEANUP_ENGINE_HIGH_WATER_LINEAR_MEMORY_BYTES;
                 const mustTerminateGroup = exceedsHighWater || leaseState.sessionDepth === 0 || group.faulted;
                 if (mustTerminateGroup) {
                     terminating = true;
                     if (exceedsHighWater) {
                         totalWorkersRecycled += 1;
                     }
-                    const {terminationAttempt, exitProof} = endManagedWorkerGroup(group, leaseState);
-                    registerGroupExitProofs(group, brokerRun);
+                    const {terminationAttempt, exitProof} = endManagedGroup(group, leaseState);
+                    registerGroupExitProof(group, brokerRun);
                     void terminationAttempt.then(async (proven) => {
                         if (settled) {
                             return;
                         }
                         if (!proven) {
                             onUnprovenExitProof(exitProof);
+                            scheduleDeferredArtifactCleanup(exitProof);
                             settled = true;
                             rejectResult(
                                 markUnprovenNativeTermination(
@@ -1347,13 +1114,14 @@ async function dispatchCallOnGroup(
                                             ? 'Scan-cleanup engine worker recycling termination could not be confirmed'
                                             : 'Scan-cleanup engine worker exit could not be confirmed before lease release',
                                     ),
-                                    'Scan-cleanup engine worker termination could not be confirmed',
+                                    UNPROVEN_TERMINATION_DETAIL,
                                 ),
                             );
                             return;
                         }
                         if (signal.aborted) {
                             await cleanupCallOwnedArtifacts(ownership);
+                            await cleanupIpcSpillPaths(spillPaths);
                             if (settled) {
                                 return;
                             }
@@ -1361,7 +1129,11 @@ async function dispatchCallOnGroup(
                             rejectResult(abortErrorFromSignal(signal));
                             return;
                         }
+                        let result: IScanCleanupEngineResult;
+                        let hasCommittedOutputs = false;
                         try {
+                            result = await resolveWireEngineResult(wireResult, spillPaths.reportStagePath);
+                            hasCommittedOutputs = result.outputs.some((output) => output.planes.length > 0);
                             await commitStagedOutputs(result, callId, ownership, inputIdentities, signal);
                         } catch (commitError) {
                             await cleanupCallOwnedArtifacts(ownership);
@@ -1371,8 +1143,15 @@ async function dispatchCallOnGroup(
                             settled = true;
                             rejectResult(commitError instanceof Error ? commitError : new Error(getErrorMessage(commitError)));
                             return;
+                        } finally {
+                            await cleanupIpcSpillPaths(spillPaths);
                         }
                         if (settled) {
+                            return;
+                        }
+                        if (!hasCommittedOutputs && signal.aborted) {
+                            settled = true;
+                            rejectResult(abortErrorFromSignal(signal));
                             return;
                         }
                         settled = true;
@@ -1381,51 +1160,112 @@ async function dispatchCallOnGroup(
                     return;
                 }
 
-                // Warm session worker group (<= 256 MiB): commit staged partial -> final on main thread before returning group to pool.
-                void commitStagedOutputs(result, callId, ownership, inputIdentities, signal).then(
-                    () => {
-                        if (
-                            !group.ending &&
-                            !group.faulted &&
-                            !group.controller.exited &&
-                            group.threadWorkers.every((threadEntry) => !threadEntry.exited)
-                        ) {
+                // Warm session worker group (<= 256 MiB): read report & commit staged partial -> final on main before returning group to pool.
+                void (async () => {
+                    const retireFaultedWarmGroup = async (deferArtifactCleanupOnUnproven: boolean): Promise<Error | null> => {
+                        if (!group.faulted && !group.ending) {
+                            return null;
+                        }
+                        const {terminationAttempt, exitProof} = endManagedGroup(group, leaseState);
+                        registerGroupExitProof(group, brokerRun);
+                        const proven = await terminationAttempt;
+                        if (proven) {
+                            return null;
+                        }
+                        onUnprovenExitProof(exitProof);
+                        if (deferArtifactCleanupOnUnproven) {
+                            scheduleDeferredArtifactCleanup(exitProof);
+                        } else {
+                            void exitProof.then(() => cleanupIpcSpillPaths(spillPaths));
+                        }
+                        return markUnprovenNativeTermination(
+                            new ScanCleanupEngineError(
+                                'ENGINE_FAILED',
+                                'Scan-cleanup engine faulted worker exit could not be confirmed before lease release',
+                            ),
+                            UNPROVEN_TERMINATION_DETAIL,
+                        );
+                    };
+
+                    try {
+                        const result = await resolveWireEngineResult(wireResult, spillPaths.reportStagePath);
+                        const hasCommittedOutputs = result.outputs.some((output) => output.planes.length > 0);
+                        const preCommitFaultError = await retireFaultedWarmGroup(true);
+                        if (preCommitFaultError !== null) {
+                            if (settled) {
+                                return;
+                            }
+                            settled = true;
+                            rejectResult(preCommitFaultError);
+                            return;
+                        }
+                        await commitStagedOutputs(result, callId, ownership, inputIdentities, signal);
+                        await cleanupIpcSpillPaths(spillPaths);
+                        const postCommitFaultError = await retireFaultedWarmGroup(false);
+                        if (postCommitFaultError !== null) {
+                            if (settled) {
+                                return;
+                            }
+                            settled = true;
+                            rejectResult(postCommitFaultError);
+                            return;
+                        }
+                        if (!group.ending && !group.faulted && !group.exited && !group.lane.exited) {
                             group.busy = false;
                         }
                         if (settled) {
+                            return;
+                        }
+                        if (!hasCommittedOutputs && signal.aborted) {
+                            settled = true;
+                            rejectResult(abortErrorFromSignal(signal));
                             return;
                         }
                         settled = true;
                         resolveResult(result);
-                    },
-                    async (commitError: unknown) => {
+                    } catch (commitError: unknown) {
+                        const baseError = commitError instanceof Error ? commitError : new Error(getErrorMessage(commitError));
+                        if (group.faulted || group.ending) {
+                            const {terminationAttempt, exitProof} = endManagedGroup(group, leaseState);
+                            registerGroupExitProof(group, brokerRun);
+                            const proven = await terminationAttempt;
+                            if (!proven) {
+                                onUnprovenExitProof(exitProof);
+                                scheduleDeferredArtifactCleanup(exitProof);
+                                if (settled) {
+                                    return;
+                                }
+                                settled = true;
+                                rejectResult(markUnprovenNativeTermination(baseError, UNPROVEN_TERMINATION_DETAIL));
+                                return;
+                            }
+                        }
                         await cleanupCallOwnedArtifacts(ownership);
-                        if (
-                            !group.ending &&
-                            !group.faulted &&
-                            !group.controller.exited &&
-                            group.threadWorkers.every((threadEntry) => !threadEntry.exited)
-                        ) {
+                        await cleanupIpcSpillPaths(spillPaths);
+                        if (!group.ending && !group.faulted && !group.exited && !group.lane.exited) {
                             group.busy = false;
                         }
                         if (settled) {
                             return;
                         }
                         settled = true;
-                        rejectResult(commitError instanceof Error ? commitError : new Error(getErrorMessage(commitError)));
-                    },
-                );
+                        rejectResult(baseError);
+                    }
+                })();
             }
         };
 
         const onError = (error: Error) => {
-            terminateAndReject(() => new ScanCleanupEngineError('ENGINE_FAILED', getErrorMessage(error), {cause: error}));
+            terminateAndReject(() => toScanCleanupEngineError(error, 'ENGINE_FAILED'));
         };
 
         const onExit = (code: number) => {
-            group.controller.exited = true;
-            terminateAndReject(
-                () => new ScanCleanupEngineError('ENGINE_FAILED', `Scan-cleanup engine worker exited unexpectedly (${code})`),
+            group.exited = true;
+            const hostFailure = lane.failure;
+            terminateAndReject(() =>
+                hostFailure !== undefined
+                    ? toScanCleanupEngineError(hostFailure, 'ENGINE_FAILED')
+                    : new ScanCleanupEngineError('ENGINE_FAILED', `Scan-cleanup engine worker exited unexpectedly (${code})`),
             );
         };
 
@@ -1433,24 +1273,37 @@ async function dispatchCallOnGroup(
             terminateAndReject(() => abortErrorFromSignal(signal));
         };
 
-        worker.on('message', onMessage);
-        worker.on('error', onError);
-        worker.on('exit', onExit);
+        lane.on('message', onMessage);
+        lane.on('error', onError);
+        lane.on('exit', onExit);
         signal.addEventListener('abort', onAbort, {once: true});
 
         if (signal.aborted) {
             onAbort();
             return;
         }
+        if (lane.failure !== undefined) {
+            onError(lane.failure);
+            return;
+        }
+        if (lane.exited) {
+            onExit(1);
+            return;
+        }
+
+        const wireRequest: IScanCleanupEngineRequest = spillPaths.requestJsonPath !== null ? {...request, requestJson: ''} : request;
+        const message: IScanCleanupEngineHostCallMessage = {
+            type: 'call',
+            callId,
+            request: wireRequest,
+            ...(spillPaths.requestJsonPath !== null ? {requestJsonPath: spillPaths.requestJsonPath} : {}),
+            reportStagePath: spillPaths.reportStagePath,
+        };
 
         try {
-            worker.postMessage({
-                type: 'call',
-                callId,
-                request,
-            } satisfies IScanCleanupEngineWorkerCallMessage);
+            lane.postMessage(message, {requestId: callId});
         } catch (error) {
-            terminateAndReject(() => new ScanCleanupEngineError('ENGINE_FAILED', getErrorMessage(error), {cause: error}));
+            terminateAndReject(() => toScanCleanupEngineError(error, 'ENGINE_FAILED'));
         }
     });
 }
@@ -1458,31 +1311,28 @@ async function dispatchCallOnGroup(
 async function terminateLeaseGroups(
     leaseState: ILeaseState,
     brokerRun: IJobBrokerRunContext,
-    groups: readonly IManagedWorkerGroup[],
+    groups: readonly IManagedEngineGroup[],
     failureMessage: string,
 ): Promise<void> {
     if (groups.length === 0) {
         return;
     }
     const terminations = groups.map((group) => {
-        const {terminationAttempt} = endManagedWorkerGroup(group, leaseState);
-        registerGroupExitProofs(group, brokerRun);
+        const {terminationAttempt} = endManagedGroup(group, leaseState);
+        registerGroupExitProof(group, brokerRun);
         return terminationAttempt;
     });
     const results = await Promise.all(terminations);
     if (results.some((proven) => !proven)) {
-        throw markUnprovenNativeTermination(
-            new ScanCleanupEngineError('ENGINE_FAILED', failureMessage),
-            'Scan-cleanup engine worker termination could not be confirmed',
-        );
+        throw markUnprovenNativeTermination(new ScanCleanupEngineError('ENGINE_FAILED', failureMessage), UNPROVEN_TERMINATION_DETAIL);
     }
 }
 
 /**
- * Runs a lease-bound scan-cleanup session that may reuse warm workers across
+ * Runs a lease-bound scan-cleanup session that may reuse warm lanes across
  * multiple `runScanCleanupEngineCall` invocations under `brokerRun`, then
- * deterministically terminates every worker (controller and threads), registers
- * every exit proof with `brokerRun.onTerminationProof`, and awaits every `exit`
+ * deterministically terminates every lane (controller and threads), registers
+ * every exit proof with `brokerRun.onTerminationProof`, and awaits all exits
  * before returning.
  */
 export async function withScanCleanupEngineSession<T>(
@@ -1533,7 +1383,7 @@ export async function withScanCleanupEngineSession<T>(
 }
 
 /**
- * Terminates and awaits exit of every idle worker group still attached to a
+ * Terminates and awaits exit of every idle engine lane still attached to a
  * broker lease. Call in a lease's `finally` block when deterministic exit
  * before lease release is required.
  */
@@ -1557,10 +1407,10 @@ export async function releaseScanCleanupEngineLeaseWorkers(brokerRun: IJobBroker
  * Selects Host B (`variant: 'threads'`, `min(cpuTokens, 4)` threads) when
  * `options.exclusivePage === true && options.cpuTokens >= 2`, otherwise Host A
  * (`variant: 'single'`). Runs under the caller's active broker lease
- * (`options.brokerRun`) and never acquires a lease of its own. Outside
- * `withScanCleanupEngineSession`, all spawned workers (1 for Host A, N + 1 for
- * Host B) are terminated and awaited before this call settles so no worker can
- * outlive its broker lease.
+ * (`options.brokerRun`) and never acquires a lease of its own. All WASM
+ * compilation, shared memory, and worker-thread ownership live inside the
+ * `EVB Scan Cleanup engine` utility process; outside `withScanCleanupEngineSession`,
+ * every lane is terminated and awaited before this call settles.
  */
 export async function runScanCleanupEngineCall(
     request: IScanCleanupEngineRequest,
@@ -1594,18 +1444,14 @@ export async function runScanCleanupEngineCall(
     const wasmSha256 = readExpectedDesktopWasmSha256(wasmRole, {
         stagedArtifactId: isPackagedElectronRuntime(moduleDir) ? undefined : wasmRole,
     });
-    let singleWorkerPath: string | null = null;
-    let threadsControllerWorkerPath: string | null = null;
-    let threadWorkerPath: string | null = null;
-
     if (selection.variant === 'threads') {
-        threadsControllerWorkerPath = resolveScanCleanupWorkerBundlePath('scan-cleanup-engine-threads-controller');
-        threadWorkerPath = resolveScanCleanupWorkerBundlePath('scan-cleanup-engine-thread');
+        const threadsControllerWorkerPath = resolveScanCleanupWorkerBundlePath('scan-cleanup-engine-threads-controller');
+        const threadWorkerPath = resolveScanCleanupWorkerBundlePath('scan-cleanup-engine-thread');
         if (threadsControllerWorkerPath === null || threadWorkerPath === null) {
             throw new ScanCleanupEngineError('ENGINE_UNAVAILABLE', 'Scan-cleanup threaded engine worker bundle is unavailable');
         }
     } else {
-        singleWorkerPath = resolveScanCleanupWorkerBundlePath('scan-cleanup-engine');
+        const singleWorkerPath = resolveScanCleanupWorkerBundlePath('scan-cleanup-engine');
         if (singleWorkerPath === null) {
             throw new ScanCleanupEngineError('ENGINE_UNAVAILABLE', 'Scan-cleanup engine worker bundle is unavailable');
         }
@@ -1653,6 +1499,19 @@ export async function runScanCleanupEngineCall(
             if (generation !== shutdownGeneration) {
                 throw new ScanCleanupEngineError('ENGINE_UNAVAILABLE', 'Scan-cleanup engine client shut down during startup');
             }
+            const spillPaths = await prepareCallIpcSpillPaths(request, callId);
+            if (executionSignal.aborted) {
+                await cleanupIpcSpillPaths(spillPaths);
+                throw abortErrorFromSignal(executionSignal);
+            }
+            if (getActiveJobBrokerLease(options.brokerRun) !== activeLease) {
+                await cleanupIpcSpillPaths(spillPaths);
+                throw new ScanCleanupEngineError('ENGINE_INVALID_REQUEST', 'Scan-cleanup engine requires an active broker lease');
+            }
+            if (generation !== shutdownGeneration) {
+                await cleanupIpcSpillPaths(spillPaths);
+                throw new ScanCleanupEngineError('ENGINE_UNAVAILABLE', 'Scan-cleanup engine client shut down during startup');
+            }
             let group =
                 leaseState.sessionDepth > 0
                     ? [...leaseState.groups].find(
@@ -1660,8 +1519,8 @@ export async function runScanCleanupEngineCall(
                               !candidate.busy &&
                               !candidate.ending &&
                               !candidate.faulted &&
-                              !candidate.controller.exited &&
-                              candidate.threadWorkers.every((threadEntry) => !threadEntry.exited) &&
+                              !candidate.exited &&
+                              !candidate.lane.exited &&
                               candidate.variant === selection.variant &&
                               candidate.threads === selection.threads &&
                               candidate.wasmPath === wasmPath &&
@@ -1671,55 +1530,27 @@ export async function runScanCleanupEngineCall(
                     : undefined;
             if (group) {
                 group.busy = true;
-                registerGroupExitProofs(group, options.brokerRun);
+                registerGroupExitProof(group, options.brokerRun);
             } else {
-                // Concurrent misses share one verified read, hash and compile per role, path, digest and witness.
-                // Each waiter races only its own signal; the shared load keeps running for the others.
-                const loaded = await raceWithAbortSignal(
-                    loadVerifiedWasmModule({
-                        role: wasmRole,
-                        filePath: wasmPath,
-                        expectedSha256: wasmSha256,
-                        expectedFileIdentity: wasmFileIdentity,
-                    }),
-                    executionSignal,
-                );
-                if (executionSignal.aborted) {
-                    throw abortErrorFromSignal(executionSignal);
+                try {
+                    group = await openManagedEngineGroup(
+                        leaseState,
+                        selection,
+                        wasmRole,
+                        wasmPath,
+                        wasmFileIdentity,
+                        wasmSha256,
+                        threadsTestOptionsOverride?.maximumMemoryPages,
+                        generation,
+                        activeLease,
+                        executionSignal,
+                        options.brokerRun,
+                        recordUnprovenExitProof,
+                    );
+                } catch (error) {
+                    await cleanupIpcSpillPaths(spillPaths);
+                    throw error;
                 }
-                if (getActiveJobBrokerLease(options.brokerRun) !== activeLease) {
-                    throw new ScanCleanupEngineError('ENGINE_INVALID_REQUEST', 'Scan-cleanup engine requires an active broker lease');
-                }
-                if (generation !== shutdownGeneration) {
-                    throw new ScanCleanupEngineError('ENGINE_UNAVAILABLE', 'Scan-cleanup engine client shut down during startup');
-                }
-                const verified: IVerifiedScanCleanupModule = {
-                    wasmPath,
-                    fileIdentity: wasmFileIdentity,
-                    module: loaded.module,
-                    sha256: loaded.sha256,
-                };
-                group =
-                    selection.variant === 'threads'
-                        ? await spawnManagedThreadsGroup(
-                              leaseState,
-                              threadsControllerWorkerPath!,
-                              threadWorkerPath!,
-                              verified,
-                              selection.threads,
-                              threadsTestOptionsOverride?.maximumMemoryPages,
-                              executionSignal,
-                              options.brokerRun,
-                              recordUnprovenExitProof,
-                          )
-                        : await spawnManagedSingleGroup(
-                              leaseState,
-                              singleWorkerPath!,
-                              verified,
-                              executionSignal,
-                              options.brokerRun,
-                              recordUnprovenExitProof,
-                          );
             }
             return dispatchCallOnGroup(
                 leaseState,
@@ -1728,6 +1559,7 @@ export async function runScanCleanupEngineCall(
                 request,
                 ownership,
                 inputIdentities,
+                spillPaths,
                 executionSignal,
                 options.brokerRun,
                 recordUnprovenExitProof,
@@ -1759,29 +1591,19 @@ export async function runScanCleanupEngineCall(
     }
 }
 
-/** Terminates all live engine workers (used on app quit / tests). */
+/** Terminates all live engine lanes (used on app quit / tests). */
 export async function shutdownScanCleanupEngineClient(): Promise<void> {
     shutdownGeneration += 1;
     const proofs: Array<Promise<boolean>> = [];
-    for (const entry of [...allLiveWorkers]) {
-        const {exitProof} = endManagedWorker(entry);
+    for (const group of [...allLiveGroups]) {
+        const {exitProof} = endManagedGroup(group);
         proofs.push(exitProof);
     }
     await Promise.all(proofs);
 }
 
-export function setScanCleanupEngineWorkerFactoryForTests(factory: TWorkerFactory | null): void {
-    workerFactoryOverride = factory;
-}
-
-export function setScanCleanupEngineThreadsWorkerFactoriesForTests(
-    factories: {
-        controller?: TThreadsControllerWorkerFactory | null;
-        thread?: TThreadWorkerFactory | null;
-    } | null,
-): void {
-    threadsControllerWorkerFactoryOverride = factories?.controller ?? null;
-    threadWorkerFactoryOverride = factories?.thread ?? null;
+export function setScanCleanupEngineLaneOpenerForTests(opener: TScanCleanupEngineLaneOpener | null): void {
+    laneOpenerOverride = opener;
 }
 
 export function setScanCleanupEngineThreadsTestOptionsForTests(options: IScanCleanupEngineThreadsTestOptions | null): void {
@@ -1790,7 +1612,7 @@ export function setScanCleanupEngineThreadsTestOptionsForTests(options: IScanCle
 
 export function getScanCleanupEngineStatsForTests() {
     return {
-        liveWorkers: allLiveWorkers.size,
+        liveWorkers: allLiveGroups.size,
         totalWorkersSpawned,
         totalWorkersRecycled,
     };

@@ -8,10 +8,16 @@ import type {
     IDjvuPageTextRaw,
     TDjvuRenderMode,
 } from '@djvu-core/djvuLibreTypes';
+import type {IFileIdentity} from '@electron/utils/fileIdentity';
 
-export interface IDjvuEngineWorkerData {
+/** Plain wire startup descriptor sent from main to the DjVu utility host. */
+export interface IDjvuEngineLaneWorkerData {
     engineDir: string;
-    wasmModule?: WebAssembly.Module;
+}
+
+/** Inner workerData supplied by the utility host to its DjVu worker thread. */
+export interface IDjvuEngineWorkerData extends IDjvuEngineLaneWorkerData {
+    wasmModule: WebAssembly.Module;
 }
 
 export type TDjvuNetpbmFormat = 'pbm' | 'pgm' | 'ppm';
@@ -39,6 +45,18 @@ export interface IDjvuEngineOutlineResult {
     pageComponents: Record<string, number>;
     pageCount: number;
 }
+
+export interface IDjvuEngineStagedResponse {
+    readonly path: string;
+    readonly bytes: number;
+    readonly identity: IFileIdentity;
+}
+
+/** Maximum JSON payload size spilled to a main-owned DjVu response stage file. */
+export const DJVU_ENGINE_MAX_RESPONSE_BYTES = 64 * 1024 * 1024;
+
+/** Maximum serialized UTF-8 JSON size sent inline over utility IPC before spilling to stage. */
+export const DJVU_ENGINE_INLINE_RESPONSE_MAX_BYTES = 16 * 1024;
 
 export type TDjvuEngineWorkerRequest =
     | {
@@ -95,6 +113,18 @@ export type TDjvuEngineWorkerRequest =
           options: IDjvuEngineRenderToFileOptions;
       };
 
+/** Wire request sent from main to a hosted DjVu lane, optionally naming a response stage path. */
+export type TDjvuEngineWireRequest =
+    | (TDjvuEngineWorkerRequest & {
+          responsePath?: string | undefined;
+          responseMaxBytes?: number | undefined;
+      })
+    | {
+          type: 'cancel';
+          requestId?: number | undefined;
+          reason?: string | undefined;
+      };
+
 export type TDjvuEngineWorkerReply =
     | {
           id: number;
@@ -102,7 +132,8 @@ export type TDjvuEngineWorkerReply =
           heapBytes: number;
           /** The engine's linear memory over this request, sampled before any disposal. */
           memory?: IWasmLinearMemorySample;
-          result: unknown;
+          result?: unknown;
+          stagedResult?: IDjvuEngineStagedResponse;
       }
     | {
           id: number;

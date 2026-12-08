@@ -73,6 +73,9 @@ vi.mock('@electron/features/image-export/main/export', async () => ({
     commitStagedFilePublications: mocks.commitStagedFilePublications,
     rollbackStagedFilePublications: mocks.rollbackStagedFilePublications,
 }));
+vi.mock('@electron/native-tools/pdfImageCombineHostClient', () => ({
+    runPdfImageCombineHostTiffInWorker: mocks.combineTiff,
+}));
 vi.mock('@node-runtime/pdfImageCombineHostWasmRunner', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@node-runtime/pdfImageCombineHostWasmRunner')>();
     return {

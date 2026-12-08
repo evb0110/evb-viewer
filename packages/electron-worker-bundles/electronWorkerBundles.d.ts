@@ -1,4 +1,5 @@
 export type TWorkerBundleId =
+    | 'desktop-engine-host'
     | 'pdf-search'
     | 'pdf-text'
     | 'pdf-page-ops'

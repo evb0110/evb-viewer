@@ -201,12 +201,12 @@ vi.mock('@electron/native-tools/qpdfWasmWorkerClient', async () => {
 vi.mock('@electron/image/tryCreatePdfWithNativeImageCombiner', () => ({
     isNativePdfImageCombineDisabled: () => mocks.nativeImageCombinePath === null,
 }));
-vi.mock('@node-runtime/pdfImageCombineHostWasmRunner', async (importOriginal) => {
-    const actualRunner = await importOriginal<typeof import('@node-runtime/pdfImageCombineHostWasmRunner')>();
+vi.mock('@electron/native-tools/pdfImageCombineHostClient', async () => {
+    const actualRunner = await vi.importActual<typeof import('@node-runtime/pdfImageCombineHostWasmRunner')>(
+        '@node-runtime/pdfImageCombineHostWasmRunner',
+    );
     const actual = await vi.importActual<typeof FsPromises>('fs/promises');
     return {
-        ...actualRunner,
-        tryResolvePdfImageCombineHostWasmPath: () => mocks.nativeImageCombinePath,
         runPdfImageCombineHostConvertImageInWorker: (options: {
             wasmPath: string;
             format: 'png' | 'jpeg' | 'tiff-single';
@@ -258,6 +258,13 @@ vi.mock('@node-runtime/pdfImageCombineHostWasmRunner', async (importOriginal) =>
                 wasmLinearMemoryBytes: 0,
             };
         },
+    };
+});
+vi.mock('@node-runtime/pdfImageCombineHostWasmRunner', async (importOriginal) => {
+    const actualRunner = await importOriginal<typeof import('@node-runtime/pdfImageCombineHostWasmRunner')>();
+    return {
+        ...actualRunner,
+        tryResolvePdfImageCombineHostWasmPath: () => mocks.nativeImageCombinePath,
     };
 });
 vi.mock('@electron/resources/jobBroker', async (importOriginal) => {
@@ -353,6 +360,8 @@ function readRollbackOutcome(failure: unknown) {
     return errors.find((error): error is Error => error instanceof Error && error.name === 'ImageExportRollbackError')?.message;
 }
 
+const {installPageOpsQpdfTestLane} = await import('../../helpers/pageOpsQpdfTestLane');
+installPageOpsQpdfTestLane();
 await Promise.allSettled([realQpdfWasm.runDesktopQpdfWasm({command: 'inspect', inspect: {kind: 'version'}})]);
 
 function computePdftoppmRasterSize(args: string[]): IRenderedRasterSize {

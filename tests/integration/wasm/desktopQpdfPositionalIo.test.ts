@@ -4,7 +4,9 @@ import {join} from 'node:path';
 import {build} from 'esbuild';
 import {PDFDocument} from 'pdf-lib';
 import {afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi} from 'vitest';
+import {setDesktopWasmOpenLaneForTests} from '@electron/native-tools/desktopWasmWorkerPool';
 import {runDesktopQpdfWasm, shutdownQpdfWasmWorkers} from '@electron/native-tools/qpdfWasmWorkerClient';
+import {createBuiltWorkerPageOpsQpdfTestLane} from '../../helpers/pageOpsQpdfTestLane';
 import {
     executeDesktopQpdfCommand,
     loadQpdfModuleFactory,
@@ -25,33 +27,12 @@ const host = vi.hoisted(() => ({
     write: vi.fn<TPositionedIo>(),
     sync: vi.fn<(fd: number) => void>(),
     close: vi.fn<(fd: number) => void>(),
-    workerPath: '',
     onWorkerReply: vi.fn<(reply: unknown) => void>(),
 }));
 
 vi.mock('node:fs', async (importOriginal) => {
     const fs = await importOriginal<typeof import('node:fs')>();
     return {...fs, readSync: host.read, writeSync: host.write, fsyncSync: host.sync, closeSync: host.close};
-});
-vi.mock('@electron/utils/workerTask', async (importOriginal) => {
-    const real = await importOriginal<typeof import('@electron/utils/workerTask')>();
-    return {
-        ...real,
-        resolveUnpackedWorkerPath: (dir: string, name: string) => host.workerPath || real.resolveUnpackedWorkerPath(dir, name),
-    };
-});
-vi.mock('node:worker_threads', async (importOriginal) => {
-    const real = await importOriginal<typeof import('node:worker_threads')>();
-    return {
-        ...real,
-        Worker: class extends real.Worker {
-            constructor(...args: ConstructorParameters<typeof real.Worker>) {
-                super(...args);
-                // Observe completion of the real worker before the client's reply handler can rename the stage.
-                this.prependOnceListener('message', (reply: unknown) => host.onWorkerReply(reply));
-            }
-        },
-    };
 });
 
 interface IGuestFs extends IQpdfEmscriptenFs {
@@ -293,13 +274,13 @@ describe('Desktop qpdf positional I/O with the pinned guest', () => {
 
     it('cancels after the real worker returns a sealed stage and before the client publishes it', async () => {
         const real = await fs;
-        host.workerPath = join(root, 'pdf-page-ops-worker.mjs');
+        const workerPath = join(root, 'pdf-page-ops-worker.mjs');
         await build({
             entryPoints: ['electron/native-tools/pdfPageOpsWorker.ts'],
             bundle: true,
             platform: 'node',
             format: 'esm',
-            outfile: host.workerPath,
+            outfile: workerPath,
             tsconfig: 'tsconfig.base.json',
         });
 
@@ -317,6 +298,12 @@ describe('Desktop qpdf positional I/O with the pinned guest', () => {
             });
             controller.abort(reason);
         });
+        setDesktopWasmOpenLaneForTests(
+            createBuiltWorkerPageOpsQpdfTestLane({
+                workerPath,
+                onMessage: (reply) => host.onWorkerReply(reply),
+            }),
+        );
         const onTerminationProof = vi.fn<(proof: Promise<boolean>) => void>();
         const command = {command: 'rewrite', inputPath, outputPath} as const;
         try {
@@ -333,7 +320,8 @@ describe('Desktop qpdf positional I/O with the pinned guest', () => {
             await expect(runDesktopQpdfWasm(command, {wasmPath: wasm.path})).resolves.toMatchObject({exitCode: 0});
             await expectPages(outputPath);
         } finally {
-            host.workerPath = '';
+            await shutdownQpdfWasmWorkers();
+            setDesktopWasmOpenLaneForTests(null);
         }
     });
 });

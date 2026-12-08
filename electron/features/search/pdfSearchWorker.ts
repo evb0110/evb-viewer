@@ -4,7 +4,8 @@ import {createPdfSearchWasmRunner} from '@electron/features/search/pdfSearchWasm
 import {
     createPdfSearchWorkerIndexCache,
     executePdfSearchWorkerCommand,
-    type TPdfSearchWorkerCommand,
+    type IWorkerIndexFileStamp,
+    type TPdfSearchWorkerDirectCommand,
 } from '@electron/features/search/pdfSearchWorkerOps';
 import {getErrorMessage} from '@electron/utils/error';
 import {WasmJobCollector} from '@wasm-runtime/wasmJobTelemetry';
@@ -19,12 +20,33 @@ type TWorkerMessage =
           indexPath?: string;
       }
     | {
+          control: 'commitPending';
+          pendingCacheToken: string;
+          indexPath: string;
+          fileStamp?: IWorkerIndexFileStamp;
+      }
+    | {
+          control: 'discardPending';
+          pendingCacheToken?: string;
+      }
+    | {
+          type: 'cancel';
+          requestId?: number;
+          reason?: string;
+      }
+    | {
           id: number;
-          command: TPdfSearchWorkerCommand;
+          command: TPdfSearchWorkerDirectCommand;
       };
 
 const port = parentPort;
-if (!port || !workerData || typeof workerData !== 'object' || !('wasmModule' in workerData)) {
+if (
+    !port ||
+    !workerData ||
+    typeof workerData !== 'object' ||
+    !('wasmModule' in workerData) ||
+    !((workerData as {wasmModule?: unknown}).wasmModule instanceof WebAssembly.Module)
+) {
     throw new Error('Invalid PDF search worker startup payload');
 }
 
@@ -32,10 +54,20 @@ const runner = createPdfSearchWasmRunner((workerData as IPdfSearchWorkerData).wa
 const indexCache = createPdfSearchWorkerIndexCache();
 
 port.on('message', async (message: TWorkerMessage) => {
+    if (!message || typeof message !== 'object') {
+        return;
+    }
     if ('control' in message) {
         if (message.control === 'evict') {
             indexCache.evict(message.indexPath);
+        } else if (message.control === 'commitPending') {
+            indexCache.commitPending(message.pendingCacheToken, message.indexPath, message.fileStamp);
+        } else if (message.control === 'discardPending') {
+            indexCache.discardPending(message.pendingCacheToken);
         }
+        return;
+    }
+    if ('type' in message) {
         return;
     }
     const {id, command} = message;

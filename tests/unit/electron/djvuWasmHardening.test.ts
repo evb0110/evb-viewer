@@ -293,17 +293,22 @@ describe('DjVuLibre WASM hardening (memory limits, text zones, legacy formats)',
 
     describe('Desktop worker end-to-end (djvuEngineWorker.ts)', () => {
         let workerPath = '';
+        let workerWasmModule: WebAssembly.Module;
 
         beforeAll(async () => {
             workerPath = join(tempDir, 'djvuEngineWorker.mjs');
-            await esbuild.build({
-                entryPoints: [resolve('electron/features/djvu/main/djvuEngineWorker.ts')],
-                bundle: true,
-                platform: 'node',
-                format: 'esm',
-                define: {__EVB_DESKTOP_WASM_SHA256__: JSON.stringify(readDesktopWasmPins(process.cwd()))},
-                outfile: workerPath,
-            });
+            const [, wasmBytes] = await Promise.all([
+                esbuild.build({
+                    entryPoints: [resolve('electron/features/djvu/main/djvuEngineWorker.ts')],
+                    bundle: true,
+                    platform: 'node',
+                    format: 'esm',
+                    define: {__EVB_DESKTOP_WASM_SHA256__: JSON.stringify(readDesktopWasmPins(process.cwd()))},
+                    outfile: workerPath,
+                }),
+                readFile(resolve('public/wasm/evb-djvulibre.wasm')),
+            ]);
+            workerWasmModule = await WebAssembly.compile(wasmBytes);
         }, DJVU_TEST_TIMEOUT_MS);
 
         type TDjvuWorkerRequestPayload = TDjvuEngineWorkerRequest extends infer T
@@ -316,7 +321,7 @@ describe('DjVuLibre WASM hardening (memory limits, text zones, legacy formats)',
             run: (send: <TRes = unknown>(req: TDjvuWorkerRequestPayload) => Promise<TRes>) => Promise<T>,
         ): Promise<T> {
             const worker = new Worker(workerPath, {
-                workerData: {engineDir: resolve('public/wasm')},
+                workerData: {engineDir: resolve('public/wasm'), wasmModule: workerWasmModule},
             });
             let nextId = 1;
             const pending = new Map<

@@ -361,7 +361,7 @@ async function ensureHarnessPrepared(): Promise<IPreparedHarness> {
     const runNativeToolCommandPath = join(REPO_ROOT, 'electron', 'native-tools', 'runNativeToolCommand.ts');
     const runNativeCommandPath = join(REPO_ROOT, 'electron', 'native-tools', 'runNativeCommand.ts');
     const pdfRasterHostPath = join(REPO_ROOT, 'electron', 'pdf', 'pdfRasterHost.ts');
-    const hostWasmRunnerPath = join(REPO_ROOT, 'packages', 'node-runtime', 'pdfImageCombineHostWasmRunner.ts');
+    const hostWasmClientPath = join(REPO_ROOT, 'electron', 'native-tools', 'pdfImageCombineHostClient.ts');
     const atomicReplacePath = join(REPO_ROOT, 'electron', 'utils', 'atomicReplace.ts');
 
     await copyBuiltImageCombineWorkers(REPO_ROOT, workRootDir);
@@ -451,16 +451,16 @@ async function ensureHarnessPrepared(): Promise<IPreparedHarness> {
                         loader: 'js',
                     }));
 
-                    build.onResolve({filter: /pdfImageCombineHostWasmRunner(\.ts)?$/}, (resolveArgs) => {
+                    build.onResolve({filter: /pdfImageCombineHostClient(\.ts)?$/}, (resolveArgs) => {
                         if (resolveArgs.namespace === 'observe-host-wasm') {
-                            return {path: hostWasmRunnerPath};
+                            return {path: hostWasmClientPath};
                         }
-                        return {path: hostWasmRunnerPath, namespace: 'observe-host-wasm'};
+                        return {path: hostWasmClientPath, namespace: 'observe-host-wasm'};
                     });
                     build.onLoad({filter: /.*/, namespace: 'observe-host-wasm'}, () => ({
                         contents: `
-                            import * as actual from ${JSON.stringify(hostWasmRunnerPath)};
-                            export * from ${JSON.stringify(hostWasmRunnerPath)};
+                            import * as actual from ${JSON.stringify(hostWasmClientPath)};
+                            export * from ${JSON.stringify(hostWasmClientPath)};
                             export async function runPdfImageCombineHostConvertImageInWorker(options) {
                                 const wrappedOptions = {
                                     ...options,

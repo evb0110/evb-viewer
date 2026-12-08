@@ -64,6 +64,9 @@ type TConnectedBrowser = Awaited<ReturnType<typeof puppeteer.connect>>;
  * and watching this smoke fail.
  */
 const PACKAGED_WORKER_ROLE_OPERATIONS = {
+    // Shared utility-process host foundation; feature slices (Scan Cleanup,
+    // DjVu, Search, PageOps, QPDF, PDF Combine, and Image Encode) wire onto it.
+    'desktop-engine-host': null,
     'pdf-search': 'native search finds the Latin fixture text',
     'pdf-text': 'search extracts page text, hybrid OCR probes existing text, and a non-embedded CJK page decodes through PDF.js CMaps',
     'pdf-page-ops': 'document open and metadata-preserving page rotation',

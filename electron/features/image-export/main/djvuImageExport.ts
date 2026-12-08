@@ -30,7 +30,8 @@ import {
     usingManagedScratchScope,
 } from '@electron/utils/managedScratchTemp';
 import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
-import {runPdfImageCombineHostTiffInWorker, tryResolvePdfImageCombineHostWasmPath} from '@node-runtime/pdfImageCombineHostWasmRunner';
+import {runPdfImageCombineHostTiffInWorker} from '@electron/native-tools/pdfImageCombineHostClient';
+import {tryResolvePdfImageCombineHostWasmPath} from '@node-runtime/pdfImageCombineHostWasmRunner';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 

@@ -599,6 +599,13 @@ const shutdownPhaseRunners = createShutdownPhaseRunners(logger, {
             },
         },
         {
+            label: 'desktop-engine-hosts',
+            run: async () => {
+                const {shutdownDesktopEngineHosts} = await import('@electron/utils/desktopEngineHostClient');
+                await shutdownDesktopEngineHosts();
+            },
+        },
+        {
             label: 'workspace-checkpoint',
             run: () => (context.preserveRecoveryState ? undefined : clearWorkspaceCheckpoint()),
         },

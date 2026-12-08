@@ -7,6 +7,11 @@ import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
 import {isAbortError} from '@electron/utils/abort';
 import {getErrorMessage} from '@electron/utils/error';
 import {createLogger} from '@electron/utils/createLogger';
+import {
+    isDesktopEngineHostDisplacedError,
+    isDesktopEngineHostError,
+    isDesktopEngineHostExitError,
+} from '@electron/utils/desktopEngineHostProtocol';
 import {getUnprovenNativeTerminationDetail, markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
 
 const workerTaskLog = createLogger('worker-task');
@@ -28,9 +33,29 @@ type TResultWorkerPayload =
 
 type TResultWorkerDecoder<T> = (data: unknown) => T | null;
 
+/**
+ * Structural worker endpoint accepted at the worker-task attach seam. Both a
+ * Node `Worker` and a hosted `IDesktopEngineLane` satisfy this contract.
+ */
+export interface IWorkerTaskEndpoint {
+    on(event: 'message', listener: (payload: unknown) => void): unknown;
+    on(event: 'error', listener: (error: unknown) => void): unknown;
+    once(event: 'message', listener: (payload: unknown) => void): unknown;
+    once(event: 'error', listener: (error: unknown) => void): unknown;
+    once(event: 'exit', listener: (code: number) => void): unknown;
+    removeAllListeners(event?: 'message' | 'online' | 'exit' | 'error'): unknown;
+    postMessage(message: unknown): void;
+    terminate(): Promise<unknown>;
+    readonly ready?: Promise<unknown> | undefined;
+    readonly failure?: Error | undefined;
+    readonly exited?: boolean | undefined;
+}
+
 interface IRunResultWorkerTaskBaseOptions {
     workerPath: string;
-    workerData: unknown;
+    workerData?: unknown;
+    /** Explicit structural endpoint (or factory) for hosted utility-process lanes. */
+    endpoint?: IWorkerTaskEndpoint | (() => IWorkerTaskEndpoint) | undefined;
     invalidPayloadMessage: string;
     createStartError?: ((message: string) => Error) | null;
     createStartupError?: (message: string) => Error;
@@ -67,8 +92,8 @@ interface IUnknownResultWorkerTaskOptions extends IRunResultWorkerTaskBaseOption
 
 type TRunResultWorkerTaskOptions<T = unknown> = IDecodedResultWorkerTaskOptions<T> | IUnknownResultWorkerTaskOptions;
 
-export interface IStreamingWorkerTaskHandle<T> {
-    worker: Worker;
+export interface IStreamingWorkerTaskHandle<T, TEndpoint extends IWorkerTaskEndpoint = IWorkerTaskEndpoint> {
+    worker: TEndpoint;
     promise: Promise<T>;
 }
 
@@ -79,8 +104,8 @@ export class WorkerTaskError extends Error {
     readonly source: string | undefined;
     readonly details: unknown;
 
-    constructor(frame: IWorkerTaskErrorFrame) {
-        super(frame.message);
+    constructor(frame: IWorkerTaskErrorFrame, options?: ErrorOptions) {
+        super(frame.message, options);
         this.name = frame.name ?? 'WorkerTaskError';
         this.code = frame.code;
         this.canceled = frame.canceled ?? false;
@@ -327,6 +352,51 @@ function toError(error: unknown) {
     return error instanceof Error ? error : new Error(String(error));
 }
 
+function preserveErrorCause<TError extends Error>(error: TError, cause: unknown): TError {
+    if (cause !== undefined && cause !== error && error.cause === undefined) {
+        Object.defineProperty(error, 'cause', {
+            value: cause,
+            configurable: true,
+            writable: true,
+            enumerable: false,
+        });
+    }
+    return error;
+}
+
+function isTypedHostTransportError(error: unknown): error is Error {
+    return isDesktopEngineHostExitError(error) || isDesktopEngineHostDisplacedError(error);
+}
+
+function toWorkerFailureError(error: unknown, createWorkerError?: (error: unknown) => Error): Error {
+    if (createWorkerError) {
+        const mapped = createWorkerError(error);
+        return isDesktopEngineHostError(error) ? preserveErrorCause(mapped, error) : mapped;
+    }
+    if (isTypedHostTransportError(error)) {
+        return new WorkerTaskError(createWorkerTaskErrorFrame(error), {cause: error});
+    }
+    return toError(error);
+}
+
+function toStartupFailureError(error: unknown, createStartupError: (message: string) => Error): Error {
+    const startupError = createStartupError(getErrorMessage(error));
+    if (isTypedHostTransportError(error)) {
+        if (startupError instanceof WorkerTaskError) {
+            return preserveErrorCause(startupError, error);
+        }
+        return new WorkerTaskError(
+            {
+                ...createWorkerTaskErrorFrame(error),
+                message: startupError.message,
+                name: startupError.name,
+            },
+            {cause: error},
+        );
+    }
+    return isDesktopEngineHostError(error) ? preserveErrorCause(startupError, error) : startupError;
+}
+
 function createWorkerTaskError(payload: Extract<TResultWorkerPayload, {ok: false}>) {
     return new WorkerTaskError(
         payload.errorFrame ?? {
@@ -384,7 +454,7 @@ interface ITerminateWorkerAfterTaskOptions {
     hasExited: () => boolean;
 }
 
-function attachLateWorkerErrorHandler(worker: Worker, workerPath: string) {
+function attachLateWorkerErrorHandler(worker: IWorkerTaskEndpoint, workerPath: string) {
     // `Worker` is an `EventEmitter`, so an 'error' event with no listener is
     // rethrown into the main process. A worker that is still unwinding can emit
     // one long after its task stopped listening, so this listener stays attached
@@ -398,13 +468,13 @@ function attachLateWorkerErrorHandler(worker: Worker, workerPath: string) {
     });
 }
 
-async function terminateWorkerAfterTask(worker: Worker, {workerPath, hasExited}: ITerminateWorkerAfterTaskOptions) {
+async function terminateWorkerAfterTask(worker: IWorkerTaskEndpoint, {workerPath, hasExited}: ITerminateWorkerAfterTaskOptions) {
     worker.removeAllListeners('message');
     worker.removeAllListeners('online');
     worker.removeAllListeners('exit');
     worker.removeAllListeners('error');
     attachLateWorkerErrorHandler(worker, workerPath);
-    if (hasExited()) {
+    if (hasExited() || worker.exited === true) {
         return;
     }
 
@@ -432,7 +502,7 @@ async function terminateWorkerAfterTask(worker: Worker, {workerPath, hasExited}:
     // the thread is still running. A synchronous throw proves exactly as little
     // as a rejected promise, so both land in the same waiting state.
     const requestTermination = (attempt: number) => {
-        let termination: Promise<number>;
+        let termination: Promise<unknown>;
         try {
             termination = Promise.resolve(worker.terminate());
         } catch (error) {
@@ -483,7 +553,7 @@ async function terminateWorkerAfterTask(worker: Worker, {workerPath, hasExited}:
     }
 }
 
-function postWorkerCancelMessage(worker: Worker, message: unknown) {
+function postWorkerCancelMessage(worker: IWorkerTaskEndpoint, message: unknown) {
     try {
         worker.postMessage(message);
     } catch {
@@ -492,7 +562,7 @@ function postWorkerCancelMessage(worker: Worker, message: unknown) {
 }
 
 interface IAttachWorkerHandlersOptions<T> {
-    worker: Worker;
+    worker: IWorkerTaskEndpoint;
     options: TRunResultWorkerTaskOptions<T>;
     resolve: (value: T) => void;
     reject: (reason: unknown) => void;
@@ -681,13 +751,61 @@ function attachWorkerHandlers<T>({worker, options, resolve, reject, startedAt}: 
     }
     restartInactivityTimeout();
 
-    worker.once('online', () => {
+    const markOnline = () => {
+        if (online) {
+            return;
+        }
         online = true;
         workerTaskLog.debug('Worker online', {
             ...workerLog,
             elapsedMs: Math.round(performance.now() - startedAt),
         });
-    });
+    };
+
+    const handleWorkerError = (error: unknown) => {
+        if (settled) {
+            return;
+        }
+        const summary = {
+            ...workerLog,
+            online,
+            elapsedMs: Math.round(performance.now() - startedAt),
+            error: getErrorMessage(error),
+        };
+        // A worker torn down by a cancellation already in flight is expected to
+        // die noisily; the cancellation is the outcome, so it is not an app error.
+        let receipt: FailureReceipt | undefined;
+        if (hasPendingCancelError) {
+            workerTaskLog.info('Worker emitted an error while cancelling', summary);
+        } else {
+            receipt = workerTaskLog.error(
+                'Worker emitted an error',
+                {
+                    code: 'MAIN_WORKER_TASK_FAILED',
+                    cause: error,
+                },
+                summary,
+            );
+        }
+        finalize(() => {
+            if (hasPendingCancelError) {
+                markUnprovenPendingCancellation();
+                reject(pendingCancelError);
+                return;
+            }
+            if (!online && createStartupError) {
+                reject(markWorkerTaskErrorReported(toStartupFailureError(error, createStartupError), receipt));
+                return;
+            }
+            reject(markWorkerTaskErrorReported(asCrashOutcome(toWorkerFailureError(error, options.createWorkerError)), receipt));
+        });
+    };
+
+    if (worker.ready !== undefined) {
+        void worker.ready.then(markOnline, handleWorkerError);
+    } else {
+        (worker as unknown as {once(event: 'online', listener: () => void): unknown}).once('online', markOnline);
+    }
 
     const handleMessage = (payload: unknown) => {
         if (!firstMessageObserved) {
@@ -819,47 +937,17 @@ function attachWorkerHandlers<T>({worker, options, resolve, reject, startedAt}: 
         worker.once('message', handleMessage);
     }
 
-    worker.once('error', (error) => {
-        const summary = {
-            ...workerLog,
-            online,
-            elapsedMs: Math.round(performance.now() - startedAt),
-            error: getErrorMessage(error),
-        };
-        // A worker torn down by a cancellation already in flight is expected to
-        // die noisily; the cancellation is the outcome, so it is not an app error.
-        let receipt: FailureReceipt | undefined;
-        if (hasPendingCancelError) {
-            workerTaskLog.info('Worker emitted an error while cancelling', summary);
-        } else {
-            receipt = workerTaskLog.error(
-                'Worker emitted an error',
-                {
-                    code: 'MAIN_WORKER_TASK_FAILED',
-                    cause: error,
-                },
-                summary,
-            );
-        }
-        finalize(() => {
-            if (hasPendingCancelError) {
-                markUnprovenPendingCancellation();
-                reject(pendingCancelError);
-                return;
-            }
-            if (!online && createStartupError) {
-                reject(markWorkerTaskErrorReported(createStartupError(getErrorMessage(error)), receipt));
-                return;
-            }
-            reject(markWorkerTaskErrorReported(asCrashOutcome(options.createWorkerError?.(error) ?? toError(error)), receipt));
-        });
-    });
+    worker.once('error', handleWorkerError);
 
-    worker.once('exit', (code) => {
+    const handleWorkerExit = (code: number) => {
         // Recorded before the settled check so a task that finalized on another
         // event knows the thread is already gone and has nothing left to await.
         workerExited = true;
         if (settled) {
+            return;
+        }
+        if (worker.failure !== undefined && isTypedHostTransportError(worker.failure)) {
+            handleWorkerError(worker.failure);
             return;
         }
         const summary = {
@@ -898,28 +986,52 @@ function attachWorkerHandlers<T>({worker, options, resolve, reject, startedAt}: 
             }
             reject(markWorkerTaskErrorReported(asCrashOutcome(createWorkerExitError(code)), receipt));
         });
-    });
+    };
+
+    worker.once('exit', handleWorkerExit);
+
+    if (worker.failure !== undefined) {
+        handleWorkerError(worker.failure);
+        return;
+    }
+
+    if (worker.exited === true) {
+        handleWorkerExit(1);
+        return;
+    }
 
     if (options.signal?.aborted) {
         handleAbort();
     }
 }
 
+function resolveWorkerEndpoint(options: IRunResultWorkerTaskBaseOptions): IWorkerTaskEndpoint {
+    if (options.endpoint !== undefined) {
+        return typeof options.endpoint === 'function' ? options.endpoint() : options.endpoint;
+    }
+    return new Worker(options.workerPath, createWorkerOptions(options.workerData, options.resourceLimits));
+}
+
 export function runResultWorkerTask<T>(options: IDecodedResultWorkerTaskOptions<T>): Promise<T>;
 export function runResultWorkerTask(options: IUnknownResultWorkerTaskOptions): Promise<unknown>;
 export async function runResultWorkerTask<T>(options: TRunResultWorkerTaskOptions<T>): Promise<T | unknown> {
-    const {workerPath, workerData, createStartError, createStartupError} = options;
+    const {createStartError, createStartupError} = options;
     if (options.signal?.aborted) {
+        if (options.endpoint !== undefined && typeof options.endpoint !== 'function') {
+            void options.endpoint.terminate();
+        }
         throw getAbortReason(options.signal);
     }
     return new Promise<T | unknown>((resolve, reject) => {
-        let worker: Worker;
+        let worker: IWorkerTaskEndpoint;
         const startedAt = performance.now();
         try {
-            worker = new Worker(workerPath, createWorkerOptions(workerData, options.resourceLimits));
+            worker = resolveWorkerEndpoint(options);
         } catch (error) {
             const buildStartError = createStartError === null ? undefined : (createStartError ?? createStartupError);
-            reject(buildStartError ? buildStartError(getErrorMessage(error)) : toError(error));
+            reject(
+                buildStartError ? toStartupFailureError(error, buildStartError) : toWorkerFailureError(error, options.createWorkerError),
+            );
             return;
         }
         attachWorkerHandlers<T | unknown>({
@@ -941,19 +1053,22 @@ export function startStreamingWorkerTask(
 export function startStreamingWorkerTask<T>(
     options: TRunResultWorkerTaskOptions<T> & {createStartupError: (message: string) => Error},
 ): IStreamingWorkerTaskHandle<T | unknown> {
-    const {workerPath, workerData, createStartupError} = options;
+    const {workerPath, createStartupError} = options;
     if (options.signal?.aborted) {
+        if (options.endpoint !== undefined && typeof options.endpoint !== 'function') {
+            void options.endpoint.terminate();
+        }
         throw getAbortReason(options.signal);
     }
-    if (!existsSync(workerPath)) {
+    if (options.endpoint === undefined && !existsSync(workerPath)) {
         throw createStartupError(`Worker unavailable at path: ${workerPath}`);
     }
-    let worker: Worker;
+    let worker: IWorkerTaskEndpoint;
     const startedAt = performance.now();
     try {
-        worker = new Worker(workerPath, createWorkerOptions(workerData, options.resourceLimits));
+        worker = resolveWorkerEndpoint(options);
     } catch (error) {
-        throw createStartupError(getErrorMessage(error));
+        throw toStartupFailureError(error, createStartupError);
     }
     const promise = new Promise<T | unknown>((resolve, reject) => {
         attachWorkerHandlers<T | unknown>({

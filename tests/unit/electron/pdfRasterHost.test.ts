@@ -3,7 +3,8 @@ import {existsSync} from 'node:fs';
 import {copyFile, mkdir, mkdtemp, readdir, rename, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join, win32} from 'node:path';
-import {afterEach, describe, expect, it, onTestFinished, vi} from 'vitest';
+import {afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi} from 'vitest';
+import {installPageOpsQpdfTestLane} from '@tests/helpers/pageOpsQpdfTestLane';
 import {shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import {createPdfDerivedView} from '@electron/pdf/pdfDerivedView';
 import {
@@ -24,6 +25,18 @@ import {JobBroker} from '@electron/resources/jobBroker';
 import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
 import {encodePnm} from '@ocr-core/ppmRaster';
 import {type TPdfRasterMainToRendererMessage, type TPdfRasterRendererToMainMessage} from '@contracts/pdfRasterJob';
+
+let uninstallPageOpsQpdfLane: (() => void) | null = null;
+
+beforeAll(() => {
+    uninstallPageOpsQpdfLane = installPageOpsQpdfTestLane();
+});
+
+afterAll(async () => {
+    await shutdownPdfPageOpsWorkers();
+    uninstallPageOpsQpdfLane?.();
+    uninstallPageOpsQpdfLane = null;
+});
 
 interface IMockDownloadBehavior {
     bytes: Uint8Array;

@@ -1,6 +1,6 @@
 import {execFileSync, spawnSync} from 'node:child_process';
 import {existsSync} from 'node:fs';
-import {copyFile, mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
+import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {GlobalFonts, createCanvas} from '@napi-rs/canvas';
 import esbuild from 'esbuild';
@@ -12,6 +12,7 @@ import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativ
 import {createPdfjsNodeDocumentOptions} from '@electron/features/search/pdfjsPageTexts';
 import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
 import {readDesktopWasmPins} from '@scripts/desktopWasmManifest.mjs';
+import {copyBuiltDesktopEngineWorkers} from '@tests/helpers/stageImageCombineWorkers';
 import {
     buildElectronExecutablePath,
     prepareAutomationAppEntry,
@@ -471,10 +472,7 @@ async function ensureOcrHarnessPrepared(): Promise<IPreparedOcrHarness> {
         destinationRoot: workRootDir,
         mainJs: bundledHarnessPath,
     });
-    const builtPdfTextWorker = join(REPO_ROOT, 'dist-electron', 'pdf-text-worker.js');
-    if (existsSync(builtPdfTextWorker)) {
-        await copyFile(builtPdfTextWorker, join(workRootDir, 'pdf-text-worker.js'));
-    }
+    await copyBuiltDesktopEngineWorkers(REPO_ROOT, workRootDir);
 
     let command: string;
     let baseArgs: string[];

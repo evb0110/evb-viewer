@@ -20,17 +20,32 @@ import {
     PDFString,
 } from 'pdf-lib';
 import {
+    afterAll,
     afterEach,
+    beforeAll,
     describe,
     expect,
     it,
 } from 'vitest';
+import {installPageOpsQpdfTestLane} from '@tests/helpers/pageOpsQpdfTestLane';
 import type {TPdfNativeMutationSetNativeToolPayload} from '@contracts/nativePdfMutations';
 import {requirePageIndex} from '@contracts/pageNumbers';
 import {formatPdfJsAnnotationRef} from '@contracts/pdfAnnotationRefs';
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
-import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
-import {runDesktopPageOpsWasm} from '@electron/native-tools/pdfPageOpsWorkerClient';
+import {runDesktopQpdfWasm, shutdownQpdfWasmWorkers} from '@electron/native-tools/qpdfWasmWorkerClient';
+import {runDesktopPageOpsWasm, shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
+
+let uninstallPageOpsQpdfLane: (() => void) | null = null;
+
+beforeAll(() => {
+    uninstallPageOpsQpdfLane = installPageOpsQpdfTestLane();
+});
+
+afterAll(async () => {
+    await Promise.all([shutdownPdfPageOpsWorkers(), shutdownQpdfWasmWorkers()]);
+    uninstallPageOpsQpdfLane?.();
+    uninstallPageOpsQpdfLane = null;
+});
 
 const NATIVE_LIFECYCLE_TIMEOUT_MS = 120_000;
 const ONE_PIXEL_JPEG = Buffer.from([

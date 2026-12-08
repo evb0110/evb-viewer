@@ -32,9 +32,9 @@ it('stats and extracts all Desktop WASM entries by their Windows ASAR names', ()
         Object.entries(rolePaths).map(([role, path]) => [role, createHash('sha256').update(path).digest('hex')]),
     );
     const archive = new Map(
-        Object.entries(rolePaths).map(([role, path]) => {
+        Object.entries(rolePaths).map(([_role, path]) => {
             const name = path.startsWith('public/') ? `nuxt-output/${path}` : path;
-            return [win32.normalize(name), {bytes: Buffer.from(path), unpacked: role !== 'search'}];
+            return [win32.normalize(name), {bytes: Buffer.from(path), unpacked: true}];
         }),
     );
     const lookup = (name: string) => {

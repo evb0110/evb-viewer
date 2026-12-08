@@ -4,6 +4,7 @@ import {getErrorMessage} from '@contracts/getErrorMessage';
 
 export const SCAN_CLEANUP_SCRATCH_PREFIX = 'scan-cleanup-';
 export const SCAN_CLEANUP_RUN_PREFIX = `${SCAN_CLEANUP_SCRATCH_PREFIX}run-`;
+export const SCAN_CLEANUP_IPC_PREFIX = `${SCAN_CLEANUP_SCRATCH_PREFIX}ipc-`;
 // Preview raster retention roots are the only scratch directories whose
 // trailing digits identify the owning process. Other scratch directories use
 // mkdtemp's random suffix and must never be mistaken for pid-owned roots.
@@ -56,17 +57,21 @@ function defaultIsProcessAlive(pid: number) {
 }
 
 // Session-lifetime cache roots (the preview raster retention) carry their
-// owning pid as a trailing "-<pid>"; main-owned run roots carry it immediately
-// after their prefix. A root whose owner is still running is live regardless of
-// its age: an app session older than the stale window must not have its scratch
-// deleted out from under it by another instance's sweep.
-function ownerPidOf(name: string) {
+// owning pid as a trailing "-<pid>"; main-owned run and IPC spill roots carry
+// it immediately after their prefix. A root whose owner is still running is
+// live regardless of its age: an app session older than the stale window must
+// not have its scratch deleted out from under it by another instance's sweep.
+export function getScanCleanupScratchOwnerPid(name: string) {
     if (name.startsWith(SCAN_CLEANUP_PID_ROOT_PREFIX)) {
         const match = /-(\d+)$/u.exec(name);
         return match ? Number.parseInt(match[1]!, 10) : null;
     }
     if (name.startsWith(SCAN_CLEANUP_RUN_PREFIX)) {
         const match = /^scan-cleanup-run-(\d+)-/u.exec(name);
+        return match ? Number.parseInt(match[1]!, 10) : null;
+    }
+    if (name.startsWith(SCAN_CLEANUP_IPC_PREFIX)) {
+        const match = /^scan-cleanup-ipc-(\d+)-/u.exec(name);
         return match ? Number.parseInt(match[1]!, 10) : null;
     }
     return null;
@@ -94,7 +99,7 @@ export async function sweepStaleScanCleanupScratchDirs(parentPath: string, optio
         if (!entry.name.startsWith(SCAN_CLEANUP_SCRATCH_PREFIX) || !entry.isDirectory()) {
             continue;
         }
-        const ownerPid = ownerPidOf(entry.name);
+        const ownerPid = getScanCleanupScratchOwnerPid(entry.name);
         if (ownerPid !== null && isProcessAlive(ownerPid)) {
             continue;
         }

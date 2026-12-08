@@ -28,6 +28,8 @@ import {
 import {
     createScanCleanupEnginePartialPath,
     SCAN_CLEANUP_ENGINE_ATTACHMENT_ROLE_CODES,
+    SCAN_CLEANUP_ENGINE_IPC_INLINE_JSON_MAX_CHARS,
+    SCAN_CLEANUP_ENGINE_MAX_REPORT_BYTES,
     SCAN_CLEANUP_ENGINE_OPERATION_CODES,
     SCAN_CLEANUP_ENGINE_PLANES_MODE_CODES,
     ScanCleanupEngineError,
@@ -35,6 +37,8 @@ import {
     type IScanCleanupEngineOutputResult,
     type IScanCleanupEngineRequest,
     type IScanCleanupEngineResult,
+    type IScanCleanupEngineSpilledReportPayload,
+    type IScanCleanupEngineWireResult,
     type IScanCleanupEngineWorkerCallMessage,
     type IScanCleanupEngineWrittenPlane,
     type TScanCleanupEngineWorkerReply,
@@ -77,8 +81,74 @@ function isCallMessage(value: unknown): value is IScanCleanupEngineWorkerCallMes
         Number.isSafeInteger(value.callId) &&
         isRecord(value.request) &&
         typeof value.request.operation === 'string' &&
-        typeof value.request.requestJson === 'string'
+        typeof value.request.requestJson === 'string' &&
+        (value.requestJsonPath === undefined || (typeof value.requestJsonPath === 'string' && value.requestJsonPath.length > 0)) &&
+        (value.reportStagePath === undefined || (typeof value.reportStagePath === 'string' && value.reportStagePath.length > 0))
     );
+}
+
+function readSpilledRequestJsonBytes(requestJsonPath: string): Buffer {
+    const fd = openSync(requestJsonPath, 'r');
+    try {
+        const st = fstatSync(fd, {bigint: true});
+        if (!st.isFile()) {
+            throw new ScanCleanupEngineError(
+                'ENGINE_INVALID_REQUEST',
+                `Scan-cleanup request JSON file is not a regular file: ${requestJsonPath}`,
+            );
+        }
+        const sizeNum = Number(st.size);
+        if (!Number.isSafeInteger(sizeNum) || sizeNum < 0 || sizeNum > SCAN_CLEANUP_WASM_MAX_REQUEST_JSON_BYTES) {
+            throw new ScanCleanupEngineError('ENGINE_INVALID_REQUEST', 'Scan-cleanup request JSON exceeds admission ceiling');
+        }
+        const bytes = Buffer.allocUnsafe(sizeNum);
+        let readPos = 0;
+        while (readPos < sizeNum) {
+            const bytesRead = readSync(fd, bytes, readPos, sizeNum - readPos, readPos);
+            if (bytesRead <= 0) {
+                throw new ScanCleanupEngineError('ENGINE_FAILED', `Short read while reading request JSON: ${requestJsonPath}`);
+            }
+            readPos += bytesRead;
+        }
+        return bytes;
+    } finally {
+        closeSync(fd);
+    }
+}
+
+function shouldSpillReportJson(pageMetadataJson: string, detailsJson: string, outputs: readonly IScanCleanupEngineOutputResult[]): boolean {
+    if (
+        pageMetadataJson.length > SCAN_CLEANUP_ENGINE_IPC_INLINE_JSON_MAX_CHARS ||
+        detailsJson.length > SCAN_CLEANUP_ENGINE_IPC_INLINE_JSON_MAX_CHARS
+    ) {
+        return true;
+    }
+    return outputs.some((output) => output.metadataJson.length > SCAN_CLEANUP_ENGINE_IPC_INLINE_JSON_MAX_CHARS);
+}
+
+function writeSpilledReportFile(
+    reportStagePath: string,
+    payload: IScanCleanupEngineSpilledReportPayload,
+    inputRecords: readonly IInputFileRecord[],
+): number {
+    assertOutputPathDoesNotAliasInputs(reportStagePath, inputRecords);
+    const reportBytes = Buffer.from(JSON.stringify(payload), 'utf8');
+    if (reportBytes.byteLength > SCAN_CLEANUP_ENGINE_MAX_REPORT_BYTES) {
+        throw new ScanCleanupEngineError('ENGINE_INVALID_RESULT', 'Scan-cleanup engine report exceeds maximum allowed size');
+    }
+    const fd = openSync(reportStagePath, 'wx', 0o600);
+    try {
+        return writeAllSync(fd, reportBytes);
+    } catch (error) {
+        try {
+            unlinkSync(reportStagePath);
+        } catch {
+            // Best-effort cleanup of failed report spill.
+        }
+        throw error;
+    } finally {
+        closeSync(fd);
+    }
 }
 
 function getErrorMessage(error: unknown): string {
@@ -419,7 +489,8 @@ function executeCall(
     callId: number,
     request: IScanCleanupEngineRequest,
     setActiveCallId: (id: number | null) => void,
-): IScanCleanupEngineResult {
+    ioPaths?: {requestJsonPath?: string | undefined; reportStagePath?: string | undefined},
+): IScanCleanupEngineWireResult {
     const {exports, isFaulted} = runtime;
     const engineLabel = runtime.variant === 'threads' ? 'Scan-cleanup threaded WASM engine' : 'Scan-cleanup WASM engine';
     const totalStart = performance.now();
@@ -438,7 +509,10 @@ function executeCall(
     }
 
     const destinationMap = indexDestinations(request.outputs);
-    const jsonBytes = Buffer.from(request.requestJson, 'utf8');
+    const jsonBytes =
+        ioPaths?.requestJsonPath !== undefined
+            ? readSpilledRequestJsonBytes(ioPaths.requestJsonPath)
+            : Buffer.from(request.requestJson, 'utf8');
     if (jsonBytes.byteLength > SCAN_CLEANUP_WASM_MAX_REQUEST_JSON_BYTES) {
         throw new ScanCleanupEngineError('ENGINE_INVALID_REQUEST', 'Scan-cleanup request JSON exceeds admission ceiling');
     }
@@ -597,14 +671,47 @@ function executeCall(
         }
         const parsed = parseResultFrameInPlace(new Uint8Array(outBuffer, outPtr, outLen));
         const writtenOutputs = writePlanesToDestinations(callId, parsed.outputs, destinationMap, inputRecords);
+        let pageMetadataJson = parsed.pageMetadataJson;
+        let detailsJson = parsed.detailsJson;
+        let outputsForWire = writtenOutputs;
+        let reportFile: IScanCleanupEngineWireResult['reportFile'];
+        if (ioPaths?.reportStagePath !== undefined && shouldSpillReportJson(pageMetadataJson, detailsJson, writtenOutputs)) {
+            try {
+                const bytesWritten = writeSpilledReportFile(
+                    ioPaths.reportStagePath,
+                    {
+                        pageMetadataJson,
+                        detailsJson,
+                        outputMetadataJsons: writtenOutputs.map((output) => output.metadataJson),
+                    },
+                    inputRecords,
+                );
+                pageMetadataJson = '';
+                detailsJson = '';
+                outputsForWire = writtenOutputs.map((output) => ({...output, metadataJson: ''}));
+                reportFile = {path: ioPaths.reportStagePath, bytesWritten};
+            } catch (error) {
+                for (const output of writtenOutputs) {
+                    for (const plane of output.planes) {
+                        try {
+                            unlinkSync(createScanCleanupEnginePartialPath(plane.path, callId));
+                        } catch {
+                            // Best-effort cleanup of staged partials when report spill fails.
+                        }
+                    }
+                }
+                throw error;
+            }
+        }
         ioWriteMs = performance.now() - ioWriteStart;
 
         return {
             variant: runtime.variant,
             moduleSha256: runtime.moduleSha256,
-            pageMetadataJson: parsed.pageMetadataJson,
-            detailsJson: parsed.detailsJson,
-            outputs: writtenOutputs,
+            pageMetadataJson,
+            detailsJson,
+            outputs: outputsForWire,
+            ...(reportFile !== undefined ? {reportFile} : {}),
             linearMemoryBytes,
             timings: {
                 totalMs: performance.now() - totalStart,
@@ -651,9 +758,18 @@ export function createScanCleanupEngineCallServer(port: MessagePort): IScanClean
             return;
         }
         try {
-            const result = executeCall(runtime, message.callId, message.request, (id) => {
-                activeCallId = id;
-            });
+            const result = executeCall(
+                runtime,
+                message.callId,
+                message.request,
+                (id) => {
+                    activeCallId = id;
+                },
+                {
+                    requestJsonPath: message.requestJsonPath,
+                    reportStagePath: message.reportStagePath,
+                },
+            );
             port.postMessage({
                 type: 'call-result',
                 callId: message.callId,

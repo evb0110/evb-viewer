@@ -33,6 +33,7 @@ const {analyzeDynamicCodeConstruction} = (await import(
 const DIST_DIR = join(REPO_ROOT, 'dist-electron');
 const MAIN_METAFILE = 'main.meta.json';
 const PRELOAD_METAFILE = 'preload.meta.json';
+const PDF_SEARCH_METAFILE = 'pdf-search-worker.meta.json';
 const SOURCE_ROOTS = [
     join(REPO_ROOT, 'electron'),
     join(REPO_ROOT, 'packages', 'contracts'),
@@ -74,7 +75,7 @@ const BUNDLE_CHECKS: IBundleCheck[] = [
         file: bundle.fileName,
     })),
 ];
-const BASE_BUILD_OUTPUT_FILES = [...BUNDLE_CHECKS.map((check) => check.file), MAIN_METAFILE, PRELOAD_METAFILE];
+const BASE_BUILD_OUTPUT_FILES = [...BUNDLE_CHECKS.map((check) => check.file), MAIN_METAFILE, PRELOAD_METAFILE, PDF_SEARCH_METAFILE];
 const MAIN_FORBIDDEN_EAGER_INPUT_SUBSTRINGS = [
     '/node_modules/@anthropic-ai/claude-agent-sdk/',
     '/node_modules/@sentry/core/',
@@ -94,6 +95,11 @@ const MAIN_FORBIDDEN_EAGER_INPUT_SUBSTRINGS = [
     '/packages/i18n-app/messages/pt.ts',
     '/packages/i18n-app/messages/ptBr.ts',
     '/packages/i18n-app/messages/ru.ts',
+];
+const MAIN_FORBIDDEN_CLOSURE_INPUT_SUBSTRINGS = [
+    '/electron/utils/desktopEngineHost.ts',
+    '/electron/features/scan-cleanup/engine/scanCleanupEngineHostAdapter.ts',
+    '/electron/native-tools/pdfImageCombineHostAdapter.ts',
     '/packages/wasm-runtime/nativeWasmTool.ts',
 ];
 
@@ -103,9 +109,10 @@ let mainBundleFixture: IElectronBundleMetafileFixture;
 const WORKER_BUNDLE_FILES = new Set(WORKER_BUNDLES.map((bundle) => bundle.fileName));
 const ELECTRON_FREE_WORKER_BUNDLE_FILES = new Set(
     WORKER_BUNDLES
-        // The OCR utility process and its engine threads, the DjVu engine worker and the Search worker run outside Electron main.
+        // The utility process hosts and engine threads run outside Electron main.
         .filter(
             (bundle) =>
+                bundle.id === 'desktop-engine-host' ||
                 bundle.id === 'pdf-search' ||
                 bundle.id === 'pdf-text' ||
                 bundle.id === 'pdf-image-combine-staged-host' ||
@@ -388,10 +395,26 @@ describe('Electron bundle static integrity', () => {
 
             // S-8: root package.json is replaced by build-time __EVB_APP_VERSION__ and valibot is deduplicated.
             expect([...initialInputs].some((inputPath) => inputPath === '/package.json')).toBe(false);
+            const allMainInputs = Object.keys(mainBundleFixture.metafile.inputs).map((inputPath) => `/${normalizeMetafilePath(inputPath)}`);
+            for (const forbiddenClosureInput of MAIN_FORBIDDEN_CLOSURE_INPUT_SUBSTRINGS) {
+                expect(
+                    allMainInputs.some((inputPath) => inputPath.includes(forbiddenClosureInput)),
+                    `main metafile closure must never include ${forbiddenClosureInput}`,
+                ).toBe(false);
+            }
             const valibotInputs = Object.keys(mainBundleFixture.metafile.inputs).filter((inputPath) =>
                 normalizeMetafilePath(inputPath).includes('/valibot/dist/index.'),
             );
             expect(valibotInputs.length).toBeLessThanOrEqual(1);
+        });
+
+        it('keeps nativeWasmTool.ts inside pdf-search-worker.js', async () => {
+            const searchMetafile = JSON.parse(await readFile(join(DIST_DIR, PDF_SEARCH_METAFILE), 'utf8')) as Metafile;
+            const searchInputs = Object.keys(searchMetafile.inputs).map((inputPath) => `/${normalizeMetafilePath(inputPath)}`);
+            expect(
+                searchInputs.some((inputPath) => inputPath.includes('/packages/wasm-runtime/nativeWasmTool.ts')),
+                'pdf-search-worker.js must bundle /packages/wasm-runtime/nativeWasmTool.ts',
+            ).toBe(true);
         });
     });
 });

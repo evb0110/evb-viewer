@@ -26,10 +26,10 @@ import {
 } from '@contracts/pdfCombineOutputPolicy';
 import type {TPdfImageCombineProgress} from '@contracts/pdfImageCombineProgress';
 import {runtimeConfig} from '@electron/runtimeConfig';
+import {runPdfImageCombineHostInWorker} from '@electron/native-tools/pdfImageCombineHostClient';
 import {
     DEFAULT_HOST_COMBINE_MAX_INPUT_BYTES,
     PdfImageCombineHostNativeError,
-    runPdfImageCombineHostInWorker,
     tryResolvePdfImageCombineHostWasmPath,
 } from '@node-runtime/pdfImageCombineHostWasmRunner';
 

@@ -35,10 +35,8 @@ import {includesAsciiToken} from '@electron/utils/includesAsciiToken';
 import {openMacOsPdfPrintDialog} from '@electron/utils/openMacOsPdfPrintDialog';
 import {getPrintRuntimePlatform} from '@electron/utils/getPrintRuntimePlatform';
 import {runtimeConfig} from '@electron/runtimeConfig';
-import {
-    runPdfImageCombineHostConvertImageInWorker,
-    tryResolvePdfImageCombineHostWasmPath,
-} from '@node-runtime/pdfImageCombineHostWasmRunner';
+import {runPdfImageCombineHostConvertImageInWorker} from '@electron/native-tools/pdfImageCombineHostClient';
+import {tryResolvePdfImageCombineHostWasmPath} from '@node-runtime/pdfImageCombineHostWasmRunner';
 import {waitForBoundedOperation} from '@node-runtime/waitForBoundedOperation';
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
 import {readPdfPageSizeChunks, type IPdfPageSize as IPdfSourcePageSize} from '@evb/scan-cleanup/core/pdfPageSizes';

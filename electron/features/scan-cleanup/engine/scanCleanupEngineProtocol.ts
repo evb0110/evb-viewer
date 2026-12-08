@@ -162,11 +162,81 @@ export function isScanCleanupEngineError(error: unknown): error is ScanCleanupEn
     return error instanceof ScanCleanupEngineError;
 }
 
+export const SCAN_CLEANUP_ENGINE_IPC_INLINE_JSON_MAX_CHARS = 128 * 1024;
+export const SCAN_CLEANUP_ENGINE_MAX_REPORT_BYTES = 160 * 1024 * 1024;
+
 export function createScanCleanupEnginePartialPath(destinationPath: string, callId: number): string {
     return `${destinationPath}.partial-${callId}`;
 }
 
-/** The client compiles each variant once through the verified loader; workers only instantiate. */
+// --- Host-IPC plain frames (main <-> utility process, no WebAssembly.Module/Memory/SAB) ---
+
+export interface IScanCleanupEngineThreadedLaneWorkerData {
+    threads: number;
+    maximumMemoryPages?: number;
+}
+
+export interface IScanCleanupEngineLaneReadyDetails {
+    variant: TScanCleanupEngineVariant;
+    moduleSha256: string;
+    linearMemoryBytes: number;
+    threads: number;
+}
+
+export interface IScanCleanupEngineReportFileRef {
+    path: string;
+    bytesWritten: number;
+}
+
+export interface IScanCleanupEngineSpilledReportPayload {
+    pageMetadataJson: string;
+    detailsJson: string;
+    outputMetadataJsons: string[];
+}
+
+export interface IScanCleanupEngineWireResult extends IScanCleanupEngineResult {
+    reportFile?: IScanCleanupEngineReportFileRef;
+}
+
+export interface IScanCleanupEngineHostCallMessage {
+    type: 'call';
+    callId: number;
+    request: IScanCleanupEngineRequest;
+    requestJsonPath?: string;
+    reportStagePath?: string;
+}
+
+export type TScanCleanupEngineHostReply =
+    | {
+          type: 'progress';
+          callId: number;
+          stage: SubPageStage;
+          completed: number;
+          total: number;
+      }
+    | {
+          type: 'call-result';
+          callId: number;
+          ok: true;
+          result: IScanCleanupEngineWireResult;
+      }
+    | {
+          type: 'call-result';
+          callId: number;
+          ok: false;
+          code: TScanCleanupEngineErrorCode;
+          error: string;
+          nativeErrorCode?: TNativeErrorCode;
+          faulted?: boolean;
+      }
+    | {
+          type: 'faulted';
+          reason: string;
+      };
+
+// --- Inner worker-thread frames (utility process <-> worker_threads only) ---
+
+/** The utility host compiles each variant once through the verified loader; workers only instantiate. */
 export interface IScanCleanupEngineWorkerData {
     module: WebAssembly.Module;
     moduleSha256: string;
@@ -192,11 +262,7 @@ export interface IScanCleanupEngineThreadWorkerData {
     faultPointer: number;
 }
 
-export interface IScanCleanupEngineWorkerCallMessage {
-    type: 'call';
-    callId: number;
-    request: IScanCleanupEngineRequest;
-}
+export type IScanCleanupEngineWorkerCallMessage = IScanCleanupEngineHostCallMessage;
 
 export type TScanCleanupEngineWorkerReply =
     | {
@@ -215,7 +281,7 @@ export type TScanCleanupEngineWorkerReply =
           type: 'call-result';
           callId: number;
           ok: true;
-          result: IScanCleanupEngineResult;
+          result: IScanCleanupEngineWireResult;
       }
     | {
           type: 'call-result';

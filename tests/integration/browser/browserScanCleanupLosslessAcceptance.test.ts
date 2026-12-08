@@ -8,7 +8,8 @@ import {PDFDict, PDFDocument, PDFHexString, PDFName, PDFString} from 'pdf-lib';
 import type {Browser} from 'playwright';
 import {afterAll, beforeAll, describe, expect, it} from 'vitest';
 import {decodeScanCleanupProvenanceStampHex} from '@evb/scan-cleanup/core/provenanceStamp';
-import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
+import {runDesktopQpdfWasm, shutdownQpdfWasmWorkers} from '@electron/native-tools/qpdfWasmWorkerClient';
+import {installPageOpsQpdfTestLane} from '@tests/helpers/pageOpsQpdfTestLane';
 import {SCAN_CLEANUP_LOAD_BUDGET, scanCleanupLosslessFixture} from '@tests/helpers/scanCleanupLosslessFixture';
 import type {IBrowserPageOpsWorkerResultMap} from '@contracts/browserPageOpsWorker';
 import {closeChromiumBrowser, connectOrLaunchChromium} from './browserIntegrationChromium';
@@ -24,8 +25,10 @@ let browser: Browser;
 let server: Server;
 let temporaryDirectory: string;
 let origin: string;
+let uninstallPageOpsQpdfLane: (() => void) | null = null;
 
 beforeAll(async () => {
+    uninstallPageOpsQpdfLane = installPageOpsQpdfTestLane();
     await mkdir('.devkit', {recursive: true});
     temporaryDirectory = await mkdtemp('.devkit/browser-scan-cleanup-lossless-');
     const files = new Map<string, {path: string; contentType: string}>();
@@ -84,6 +87,9 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+    await shutdownQpdfWasmWorkers();
+    uninstallPageOpsQpdfLane?.();
+    uninstallPageOpsQpdfLane = null;
     if (browser) {
         await closeChromiumBrowser(browser);
     }

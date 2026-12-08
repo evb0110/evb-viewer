@@ -1,5 +1,4 @@
-import {loadVerifiedWasmModule, isWasmIntegrityError} from '@node-runtime/verifiedWasmLoader';
-import {closeSync, fstatSync, openSync, readFileSync, readSync, realpathSync, statSync, writeSync} from 'node:fs';
+import {closeSync, fstatSync, lstatSync, openSync, readFileSync, readSync, realpathSync, statSync, writeSync} from 'node:fs';
 import {basename, dirname, isAbsolute, join, relative, resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {parentPort, workerData} from 'node:worker_threads';
@@ -15,16 +14,30 @@ import {
     wrapDjvuComponentWithIffMagic,
     type IDjvuSourceLayout,
 } from '@djvu-core/djvuSourceLayout';
-import type {
-    IDjvuEngineRenderToFileOptions,
-    IDjvuEngineWorkerData,
-    TDjvuEngineWorkerReply,
-    TDjvuEngineWorkerRequest,
+import {
+    DJVU_ENGINE_INLINE_RESPONSE_MAX_BYTES,
+    DJVU_ENGINE_MAX_RESPONSE_BYTES,
+    type IDjvuEngineRenderToFileOptions,
+    type IDjvuEngineStagedResponse,
+    type IDjvuEngineWorkerData,
+    type TDjvuEngineWireRequest,
+    type TDjvuEngineWorkerReply,
+    type TDjvuEngineWorkerRequest,
 } from '@electron/features/djvu/main/djvuEngineProtocol';
 
-const {engineDir, wasmModule} = workerData as IDjvuEngineWorkerData;
+const rawWorkerData = workerData as Partial<IDjvuEngineWorkerData> | null | undefined;
+if (
+    !rawWorkerData ||
+    typeof rawWorkerData.engineDir !== 'string' ||
+    rawWorkerData.engineDir.length === 0 ||
+    !(rawWorkerData.wasmModule instanceof WebAssembly.Module)
+) {
+    throw new Error('DjVu engine worker requires engineDir and a precompiled WebAssembly.Module');
+}
+const {engineDir, wasmModule} = rawWorkerData as IDjvuEngineWorkerData;
 const MAX_CACHED_DOCS = 2;
 const MAX_WRITE_CHUNK_BYTES = 4 * 1024 * 1024;
+const MAX_CANCELED_REQUEST_IDS = 128;
 const DIRM_TYPE_MASK = 0x3f;
 const DIRM_PAGE_FLAG = 1;
 const CHUNK_HEADER_BYTES = 8;
@@ -33,14 +46,11 @@ let cachedEnginePromise: Promise<{factory: TDjvuLibreModuleFactory; module: WebA
 
 function loadCachedDjvuEngine() {
     if (!cachedEnginePromise) {
-        const pending = Promise.all([
-            import(pathToFileURL(join(engineDir, 'evb-djvulibre.mjs')).href) as Promise<{default: TDjvuLibreModuleFactory}>,
-            wasmModule instanceof WebAssembly.Module
-                ? Promise.resolve(wasmModule)
-                : loadVerifiedWasmModule({role: 'djvu', filePath: join(engineDir, 'evb-djvulibre.wasm')}).then(({module}) => module),
-        ]).then(([imported, module]) => ({
+        const pending = (
+            import(pathToFileURL(join(engineDir, 'evb-djvulibre.mjs')).href) as Promise<{default: TDjvuLibreModuleFactory}>
+        ).then((imported) => ({
             factory: imported.default,
-            module,
+            module: wasmModule,
         }));
         pending.catch(() => {
             if (cachedEnginePromise === pending) {
@@ -543,26 +553,107 @@ async function handleRequest(request: TDjvuEngineWorkerRequest): Promise<unknown
     }
 }
 
-let queue: Promise<void> = Promise.resolve();
+function isWasmIntegrityErrorLike(error: unknown): boolean {
+    return error instanceof Error && Reflect.get(error, 'code') === 'wasm-integrity';
+}
 
-parentPort!.on('message', (request: TDjvuEngineWorkerRequest) => {
+function writeStagedJsonResponse(responsePath: string, payloadBytes: Uint8Array, maxBytes: number): IDjvuEngineStagedResponse {
+    if (payloadBytes.byteLength > maxBytes) {
+        throw new RangeError(`DjVu response (${payloadBytes.byteLength} bytes) exceeds the ${maxBytes}-byte limit`);
+    }
+    const fd = openSync(responsePath, 'w', 0o600);
+    try {
+        writeBytesSyncAt(fd, payloadBytes, 0);
+    } finally {
+        closeSync(fd);
+    }
+    const fileStat = lstatSync(responsePath, {bigint: true});
+    return {
+        path: responsePath,
+        bytes: payloadBytes.byteLength,
+        identity: {
+            dev: fileStat.dev.toString(),
+            ino: fileStat.ino.toString(),
+            size: fileStat.size.toString(),
+            mtimeNs: fileStat.mtimeNs.toString(),
+        },
+    };
+}
+
+function maybeStageResponse(
+    result: unknown,
+    responsePath: string | undefined,
+    responseMaxBytes: number | undefined,
+): {result?: unknown; stagedResult?: IDjvuEngineStagedResponse} {
+    if (responsePath === undefined) {
+        return {result};
+    }
+    const serialized = Buffer.from(JSON.stringify(result), 'utf8');
+    if (serialized.byteLength <= DJVU_ENGINE_INLINE_RESPONSE_MAX_BYTES) {
+        return {result};
+    }
+    const maxBytes =
+        typeof responseMaxBytes === 'number' && Number.isSafeInteger(responseMaxBytes) && responseMaxBytes > 0
+            ? Math.min(responseMaxBytes, DJVU_ENGINE_MAX_RESPONSE_BYTES)
+            : DJVU_ENGINE_MAX_RESPONSE_BYTES;
+    return {
+        stagedResult: writeStagedJsonResponse(
+            responsePath,
+            new Uint8Array(serialized.buffer, serialized.byteOffset, serialized.byteLength),
+            maxBytes,
+        ),
+    };
+}
+
+let queue: Promise<void> = Promise.resolve();
+const canceledRequestIds = new Set<number>();
+
+parentPort!.on('message', (request: TDjvuEngineWireRequest) => {
+    if (!request || typeof request !== 'object') {
+        return;
+    }
+    if (request.type === 'cancel') {
+        if (typeof request.requestId === 'number' && Number.isSafeInteger(request.requestId)) {
+            if (canceledRequestIds.size >= MAX_CANCELED_REQUEST_IDS) {
+                const oldest = canceledRequestIds.values().next().value;
+                if (oldest !== undefined) {
+                    canceledRequestIds.delete(oldest);
+                }
+            }
+            canceledRequestIds.add(request.requestId);
+        }
+        return;
+    }
     queue = queue.then(async () => {
+        if (canceledRequestIds.delete(request.id)) {
+            const memory = engine.readMemorySample();
+            parentPort!.postMessage({
+                id: request.id,
+                ok: false,
+                heapBytes: memory.retainedLinearBytes,
+                memory,
+                error: 'DjVu operation canceled',
+                errorName: 'AbortError',
+            } satisfies TDjvuEngineWorkerReply);
+            return;
+        }
         try {
             const result = await handleRequest(request);
             const memory = engine.readMemorySample();
+            const payload = maybeStageResponse(result, request.responsePath, request.responseMaxBytes);
             parentPort!.postMessage({
                 id: request.id,
                 ok: true,
                 heapBytes: memory.retainedLinearBytes,
                 memory,
-                result,
+                ...payload,
             } satisfies TDjvuEngineWorkerReply);
         } catch (error) {
             const memory = engine.readMemorySample();
             parentPort!.postMessage({
                 id: request.id,
                 ok: false,
-                ...(isWasmIntegrityError(error) ? {errorCode: error.code} : {}),
+                ...(isWasmIntegrityErrorLike(error) ? {errorCode: 'wasm-integrity' as const} : {}),
                 heapBytes: memory.retainedLinearBytes,
                 memory,
                 error: error instanceof Error ? error.message : String(error),

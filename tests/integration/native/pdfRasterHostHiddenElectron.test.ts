@@ -4,6 +4,7 @@ import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import esbuild from 'esbuild';
 import {readDesktopWasmPins} from '@scripts/desktopWasmManifest.mjs';
+import {copyBuiltDesktopEngineWorkers} from '@tests/helpers/stageImageCombineWorkers';
 import {PDFDocument, PDFName, PDFNumber, PDFString, StandardFonts, rgb} from 'pdf-lib';
 import {afterAll, beforeAll, describe, expect, it} from 'vitest';
 import {parsePnmHeader} from '@ocr-core/ppmRaster';
@@ -344,6 +345,7 @@ async function ensureHarnessPrepared() {
     ]);
 
     const bundledHarnessPath = join(workRoot, 'harness-main.mjs');
+    await copyBuiltDesktopEngineWorkers(REPO_ROOT, workRoot);
     await esbuild.build({
         entryPoints: [HARNESS_ENTRY],
         bundle: true,

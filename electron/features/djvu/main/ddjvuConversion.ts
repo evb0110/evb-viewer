@@ -30,11 +30,8 @@ import {getAppTempDir} from '@electron/utils/appTempDir';
 import {getErrorMessage} from '@electron/utils/error';
 import {captureManagedScratchTerminationProofSink, usingManagedScratchScope} from '@electron/utils/managedScratchTemp';
 import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
-import {
-    PdfImageCombineHostNativeError,
-    runPdfImageCombineHostInWorker,
-    tryResolvePdfImageCombineHostWasmPath,
-} from '@node-runtime/pdfImageCombineHostWasmRunner';
+import {runPdfImageCombineHostInWorker} from '@electron/native-tools/pdfImageCombineHostClient';
+import {PdfImageCombineHostNativeError, tryResolvePdfImageCombineHostWasmPath} from '@node-runtime/pdfImageCombineHostWasmRunner';
 
 interface IDjvuConversionOptions {
     subsample?: number;

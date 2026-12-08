@@ -10,6 +10,7 @@ import {
     recoverAndSweepAbandonedScanCleanupScratchDirs,
 } from '@electron/features/scan-cleanup/createScanCleanupService';
 import {createScanCleanupSettingsStore} from '@electron/features/scan-cleanup/createScanCleanupSettingsStore';
+import {shutdownScanCleanupEngineClient} from '@electron/features/scan-cleanup/engine/scanCleanupEngineClient';
 import {getAppTempDir} from '@electron/utils/appTempDir';
 import {createLogger} from '@electron/utils/createLogger';
 import {sendPlatformEvent} from '@electron/utils/sendPlatformEvent';
@@ -40,11 +41,17 @@ void Promise.resolve()
     .then(() => recoverAndSweepAbandonedScanCleanupScratchDirs(getAppTempDir(), {log: (level, message) => logger[level](message)}))
     .catch((error) => logger.warn('Could not sweep scan-cleanup scratch directories at startup', {error: String(error)}));
 
-let disposePreviewServicePromise: Promise<void> | null = null;
+let disposePromise: Promise<void> | null = null;
 
 export function disposeScanCleanupMainBindings(): Promise<void> {
-    disposePreviewServicePromise ??= previewService.dispose();
-    return disposePreviewServicePromise;
+    disposePromise ??= (async () => {
+        try {
+            await previewService.dispose();
+        } finally {
+            await shutdownScanCleanupEngineClient();
+        }
+    })();
+    return disposePromise;
 }
 
 const featureBindings = {
