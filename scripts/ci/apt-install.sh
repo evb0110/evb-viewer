@@ -7,7 +7,9 @@
 #   scripts/ci/apt-install.sh --configure-only
 #   scripts/ci/apt-install.sh --list-groups
 #   scripts/ci/apt-install.sh --print-group-manifest <group>
-#   scripts/ci/apt-install.sh [--cache-dir <dir>] [--package-group <group>] [--playwright-chromium] [<package>...]
+#   scripts/ci/apt-install.sh [--cache-dir <dir>] [--package-group <group>] [--verify-closure-manifest <file>] [--playwright-chromium] [<package>...]
+# Optional environment:
+#   EVB_APT_SNAPSHOT_URL=https://snapshot.ubuntu.com/ubuntu/<timestamp>
 set -euo pipefail
 
 # Canonical Ubuntu 26.04 package groups shared by setup-ci-env and ci-nightly.
@@ -88,11 +90,53 @@ as_root() {
     fi
 }
 
+apt_etc_dir="${EVB_APT_ETC_DIR:-/etc/apt}"
+snapshot_url=
+normalize_snapshot_url() {
+    snapshot_url=
+    if [ -n "${EVB_APT_SNAPSHOT_URL:-}" ]; then
+        if [[ ! "$EVB_APT_SNAPSHOT_URL" =~ ^https://[A-Za-z0-9._:/-]+$ ]]; then
+            echo "Invalid EVB_APT_SNAPSHOT_URL (expected https://...): $EVB_APT_SNAPSHOT_URL" >&2
+            exit 2
+        fi
+        snapshot_url="${EVB_APT_SNAPSHOT_URL%/}/"
+    fi
+}
+
+rewrite_ubuntu_sources() {
+    local source_pattern="$1" replacement_uri="$2" mirror_list="$3"
+    local orig_dir="$apt_etc_dir/evb-sources-orig" source backup escaped_mirror_list
+    escaped_mirror_list=$(printf '%s' "$mirror_list" | sed -E 's/[][(){}.^$*+?|\\#]/\\&/g')
+    local -a source_files=("$apt_etc_dir/sources.list" "$apt_etc_dir/sources.list.d/ubuntu.sources")
+    local had_nullglob=0
+    if shopt -q nullglob; then
+        had_nullglob=1
+    else
+        shopt -s nullglob
+    fi
+    source_files+=("$apt_etc_dir"/sources.list.d/ubuntu*.list)
+    if [ "$had_nullglob" -eq 0 ]; then
+        shopt -u nullglob
+    fi
+    as_root mkdir -p "$orig_dir"
+    for source in "${source_files[@]}"; do
+        if [ -f "$source" ]; then
+            backup="$orig_dir/$(basename "$source")"
+            if [ ! -f "$backup" ]; then
+                as_root cp -p "$source" "$backup"
+            fi
+            sed -E "s#(https?://${source_pattern}/?|mirror\+file:${escaped_mirror_list})#${replacement_uri}#g" "$backup" | as_root tee "$source" >/dev/null
+        fi
+    done
+}
+
 configure_apt_mirrors() {
-    local mirror_list=/etc/apt/apt-mirrors.txt
+    local mirror_list="$apt_etc_dir/apt-mirrors.txt"
     local probe_timeout_seconds=5
-    local source_pattern codename outcomes index mirror outcome elapsed priority source
+    local source_pattern codename outcomes index mirror outcome elapsed priority
     local -a candidates timed stalled ordered
+
+    normalize_snapshot_url
 
     case "$(dpkg --print-architecture)" in
         amd64)
@@ -113,6 +157,21 @@ configure_apt_mirrors() {
             )
             ;;
     esac
+
+    if [ -n "$snapshot_url" ]; then
+        echo "Using signed Ubuntu snapshot repository: ${snapshot_url}" >&2
+        as_root mkdir -p "$apt_etc_dir/apt.conf.d"
+        as_root tee "$apt_etc_dir/apt.conf.d/80evb-mirror-failover" >/dev/null <<'CONF'
+Acquire::Retries "0";
+Acquire::http::Timeout "15";
+Acquire::https::Timeout "15";
+Acquire::ForceIPv4 "true";
+Acquire::Check-Valid-Until "false";
+DPkg::Lock::Timeout "120";
+CONF
+        rewrite_ubuntu_sources "$source_pattern" "$snapshot_url" "$mirror_list"
+        return 0
+    fi
 
     codename=$(sed -n 's/^VERSION_CODENAME=//p' /etc/os-release 2>/dev/null || true)
     outcomes=$(mktemp -d)
@@ -168,7 +227,8 @@ configure_apt_mirrors() {
         printf '%s\tpriority:%s\n' "$mirror" "$priority"
     done | as_root tee "$mirror_list" >/dev/null
 
-    as_root tee /etc/apt/apt.conf.d/80evb-mirror-failover >/dev/null <<'CONF'
+    as_root mkdir -p "$apt_etc_dir/apt.conf.d"
+    as_root tee "$apt_etc_dir/apt.conf.d/80evb-mirror-failover" >/dev/null <<'CONF'
 Acquire::Retries "0";
 Acquire::http::Timeout "15";
 Acquire::https::Timeout "15";
@@ -176,11 +236,7 @@ Acquire::ForceIPv4 "true";
 DPkg::Lock::Timeout "120";
 CONF
 
-    for source in /etc/apt/sources.list /etc/apt/sources.list.d/ubuntu.sources; do
-        if [ -f "$source" ]; then
-            as_root sed -i -E "s#https?://${source_pattern}/?#mirror+file:$mirror_list#g" "$source"
-        fi
-    done
+    rewrite_ubuntu_sources "$source_pattern" "mirror+file:$mirror_list" "$mirror_list"
 }
 
 if [ "$#" -eq 1 ] && [ "$1" = "--configure-only" ]; then
@@ -201,12 +257,13 @@ if [ "$#" -eq 2 ] && [ "$1" = "--print-group-manifest" ]; then
 fi
 
 usage() {
-    echo "usage: $0 [--configure-only | --list-groups | --print-group-manifest <group> | [--cache-dir <dir>] [--package-group <group>] [--playwright-chromium] [<package>...]]" >&2
+    echo "usage: $0 [--configure-only | --list-groups | --print-group-manifest <group> | [--cache-dir <dir>] [--package-group <group>] [--verify-closure-manifest <file>] [--playwright-chromium] [<package>...]]" >&2
     exit 2
 }
 
 cache_dir=
 package_group=
+closure_manifest=
 raw_args=()
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -224,6 +281,13 @@ while [ "$#" -gt 0 ]; do
             package_group=$2
             shift 2
             ;;
+        --verify-closure-manifest)
+            if [ "$#" -lt 2 ] || [[ -z "$2" || "$2" == -* ]] || [ -n "$closure_manifest" ]; then
+                usage
+            fi
+            closure_manifest=$2
+            shift 2
+            ;;
         --playwright-chromium)
             raw_args+=("$1")
             shift
@@ -234,6 +298,14 @@ while [ "$#" -gt 0 ]; do
             ;;
     esac
 done
+
+if [ -n "$closure_manifest" ]; then
+    if [ ! -f "$closure_manifest" ]; then
+        echo "Closure manifest not found: $closure_manifest" >&2
+        exit 2
+    fi
+    closure_manifest="$(cd -- "$(dirname -- "$closure_manifest")" && pwd -P)/$(basename -- "$closure_manifest")"
+fi
 
 if [ -n "$package_group" ]; then
     resolve_package_group "$package_group"
@@ -263,14 +335,41 @@ verify_cached_archives() (
         sha256sum -c checksums.sha256 >/dev/null
 )
 
+verify_closure_manifest() (
+    local target_dir="$1" manifest_file="$2" filtered expected_files actual_files
+    cd -- "$target_dir" || exit 1
+    export LC_ALL=C
+    local -a filenames=(*.deb)
+    [ "${#filenames[@]}" -gt 0 ] || exit 1
+    filtered=$(grep -Ev '^[[:space:]]*(#|$)' "$manifest_file" || true)
+    [ -n "$filtered" ] || exit 1
+    while IFS= read -r line; do
+        if [[ ! "$line" =~ ^[0-9a-f]{64}[[:space:]][[:space:]][^/[:space:]]+\.deb$ ]]; then
+            echo "Malformed closure manifest entry: $line" >&2
+            exit 1
+        fi
+    done <<< "$filtered"
+    expected_files=$(printf '%s\n' "$filtered" | cut -c 67- | sort)
+    actual_files=$(printf '%s\n' "${filenames[@]}" | sort)
+    [ "$expected_files" = "$actual_files" ] || exit 1
+    printf '%s\n' "$filtered" | sha256sum -c - >/dev/null
+)
+
+normalize_snapshot_url
+
 if [ -n "$cache_dir" ]; then
     mkdir -p -- "$cache_dir"
     cache_dir=$(cd -- "$cache_dir" && pwd -P)
     manifest=$(printf '%s\n' "$@" | LC_ALL=C sort -u)
+    cached_snapshot_url=
+    if [ -f "$cache_dir/snapshot-url.txt" ]; then
+        cached_snapshot_url=$(cat "$cache_dir/snapshot-url.txt")
+    fi
     archives=("$cache_dir"/*.deb)
     if [ "${#archives[@]}" -gt 0 ] && [ -f "$cache_dir/packages.txt" ] \
-        && [ "$(cat "$cache_dir/packages.txt")" = "$manifest" ]; then
-        if verify_cached_archives; then
+        && [ "$(cat "$cache_dir/packages.txt")" = "$manifest" ] \
+        && [ "$cached_snapshot_url" = "$snapshot_url" ]; then
+        if verify_cached_archives && { [ -z "$closure_manifest" ] || verify_closure_manifest "$cache_dir" "$closure_manifest"; }; then
             # Explicit local archives let apt resolve and order dependencies even
             # with empty lists. Disable every mirror source for this transaction.
             offline_sources="$ubuntu_source_parts/empty.list"
@@ -282,11 +381,14 @@ if [ -n "$cache_dir" ]; then
             fi
             rm -f -- "$offline_sources"
             echo 'Cached apt install failed; refreshing package archives from Ubuntu mirrors' >&2
+        elif [ -n "$closure_manifest" ]; then
+            echo 'Cached apt archives failed pinned closure verification; failing closed' >&2
+            exit 1
         else
             echo 'Cached apt archives failed verification; refreshing from Ubuntu mirrors' >&2
         fi
     fi
-    rm -f -- "$cache_dir/packages.txt" "$cache_dir/checksums.sha256" "${archives[@]}"
+    rm -f -- "$cache_dir/packages.txt" "$cache_dir/checksums.sha256" "$cache_dir/snapshot-url.txt" "${archives[@]}"
 fi
 
 configure_apt_mirrors
@@ -300,7 +402,7 @@ apt_opts=(-o "Dir::Cache::archives=$archive_dir" -o "Dir::Cache::archives::parti
 # image also lists dl.google.com and packages.microsoft.com, whose indexes fail
 # `apt-get update` with "Hash Sum mismatch" while they are mid-publish, so
 # update and install from a source directory that holds the Ubuntu entries alone.
-for source in /etc/apt/sources.list.d/*; do
+for source in "$apt_etc_dir"/sources.list.d/*; do
     case "$(basename "$source")" in
         ubuntu.sources|ubuntu*.list)
             as_root cp "$source" "$ubuntu_source_parts"/
@@ -328,22 +430,37 @@ clean_retry_archives() {
 install_packages() {
     local -a downloaded
     clean_retry_archives || return
-    if [ -z "$cache_dir" ]; then
+    if [ -z "$cache_dir" ] && [ -z "$closure_manifest" ]; then
         as_root env DEBIAN_FRONTEND=noninteractive timeout 300 apt-get "${apt_opts[@]}" install -y --no-install-recommends "$@"
         return
     fi
 
     as_root env DEBIAN_FRONTEND=noninteractive timeout 300 apt-get "${apt_opts[@]}" \
         install -y --download-only --no-install-recommends "$@" || return
-    downloaded=("$archive_dir"/*.deb)
-    rm -f -- "$cache_dir"/*.deb "$cache_dir/checksums.sha256" "$cache_dir/packages.txt" || return
-    if [ "${#downloaded[@]}" -gt 0 ]; then
-        cp -- "${downloaded[@]}" "$cache_dir/" || return
-        (cd -- "$cache_dir" && export LC_ALL=C && sha256sum -- *.deb > checksums.sha256) || return
+    if [ -n "$closure_manifest" ]; then
+        if ! verify_closure_manifest "$archive_dir" "$closure_manifest"; then
+            echo 'Downloaded apt archives failed pinned closure verification; failing closed' >&2
+            exit 1
+        fi
+    fi
+    if [ -n "$cache_dir" ]; then
+        downloaded=("$archive_dir"/*.deb)
+        rm -f -- "$cache_dir"/*.deb "$cache_dir/checksums.sha256" "$cache_dir/packages.txt" "$cache_dir/snapshot-url.txt" || return
+        if [ "${#downloaded[@]}" -gt 0 ]; then
+            cp -- "${downloaded[@]}" "$cache_dir/" || return
+            (cd -- "$cache_dir" && export LC_ALL=C && sha256sum -- *.deb > checksums.sha256) || return
+        fi
     fi
     as_root env DEBIAN_FRONTEND=noninteractive timeout 300 apt-get "${apt_opts[@]}" \
         install -y --no-download --no-install-recommends "$@" || return
-    printf '%s\n' "$manifest" > "$cache_dir/packages.txt"
+    if [ -n "$cache_dir" ]; then
+        printf '%s\n' "$manifest" > "$cache_dir/packages.txt"
+        if [ -n "$snapshot_url" ]; then
+            printf '%s\n' "$snapshot_url" > "$cache_dir/snapshot-url.txt"
+        else
+            rm -f -- "$cache_dir/snapshot-url.txt"
+        fi
+    fi
 }
 
 for attempt in 1 2; do

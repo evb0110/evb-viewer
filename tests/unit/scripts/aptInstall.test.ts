@@ -1,4 +1,5 @@
 import {spawnSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
 import {chmodSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
@@ -33,9 +34,16 @@ function runAptInstall(args: string[], env: Record<string, string> = {}) {
 function createFakeAptHarness(root: string) {
     const binDir = join(root, 'bin');
     const stateDir = join(root, 'state');
+    const aptEtcDir = join(root, 'etc-apt');
     const logFile = join(stateDir, 'apt.log');
     mkdirSync(binDir, {recursive: true});
     mkdirSync(stateDir, {recursive: true});
+    mkdirSync(join(aptEtcDir, 'sources.list.d'), {recursive: true});
+    mkdirSync(join(aptEtcDir, 'apt.conf.d'), {recursive: true});
+    writeFileSync(
+        join(aptEtcDir, 'sources.list.d', 'ubuntu.sources'),
+        ['Types: deb', 'URIs: http://archive.ubuntu.com/ubuntu/', 'Suites: resolute', 'Components: main', ''].join('\n'),
+    );
 
     const writeShim = (name: string, body: string) => {
         const target = join(binDir, name);
@@ -52,10 +60,14 @@ function createFakeAptHarness(root: string) {
         [
             'case "${1:-}" in',
             '  tee)',
-            '    cat >/dev/null',
-            '    exit 0',
-            '    ;;',
-            '  sed|cp)',
+            '    printf "SUDO_TEE=%s\\n" "${2:-}" >> "$FAKE_APT_LOG"',
+            '    if [[ "${2:-}" == "$EVB_APT_ETC_DIR"/* ]]; then',
+            '      content=$(cat)',
+            '      printf "%s\\n" "$content" > "${2}"',
+            '      printf "%s\\n" "$content" >> "$FAKE_APT_LOG"',
+            '    else',
+            '      cat >> "$FAKE_APT_LOG"',
+            '    fi',
             '    exit 0',
             '    ;;',
             '  *)',
@@ -95,7 +107,11 @@ function createFakeAptHarness(root: string) {
             '  esac',
             '  index=$((index + 1))',
             'done',
-            'printf "%s\\n" "ACTION=${action} DOWNLOAD_ONLY=${download_only} NO_DOWNLOAD=${no_download} SOURCELIST=${sourcelist} SOURCEPARTS=${sourceparts} ARCHIVE=${archive_dir}" >> "$FAKE_APT_LOG"',
+            'source_uri=""',
+            'if [ -n "$sourceparts" ] && [ -f "$sourceparts/ubuntu.sources" ]; then',
+            '  source_uri=$(sed -n "s/^URIs: //p" "$sourceparts/ubuntu.sources" | head -n 1)',
+            'fi',
+            'printf "%s\\n" "ACTION=${action} DOWNLOAD_ONLY=${download_only} NO_DOWNLOAD=${no_download} SOURCELIST=${sourcelist} SOURCEPARTS=${sourceparts} SOURCE_URI=${source_uri} ARCHIVE=${archive_dir}" >> "$FAKE_APT_LOG"',
             'case "$action" in',
             '  update)',
             '    exit 0',
@@ -145,7 +161,9 @@ function createFakeAptHarness(root: string) {
     );
 
     return {
+        aptEtcDir,
         env: {
+            EVB_APT_ETC_DIR: aptEtcDir,
             FAKE_APT_LOG: logFile,
             FAKE_APT_STATE: stateDir,
             PATH: `${binDir}:${process.env.PATH ?? ''}`,
@@ -242,7 +260,14 @@ describe('Ubuntu APT package group manifest and cache stability', () => {
             >;
         };
         const warmerJob = nightlyWorkflow.jobs.warm_ubuntu_dependency_caches;
-        expect(warmerJob?.strategy?.matrix?.group).toEqual(groups);
+        const warmerGroups = warmerJob?.strategy?.matrix?.group ?? [];
+        // pdf-poppler is warmed by nightly_scan_cleanup_heavy on ubuntu-26.04, so
+        // the warmer matrix omits it to avoid provisioning a duplicate runner.
+        expect(warmerGroups).toEqual(groups.filter((group) => group !== 'pdf-poppler'));
+        const scanHeavySetupStep = nightlyWorkflow.jobs.nightly_scan_cleanup_heavy?.steps?.find(
+            ({uses}) => uses === './.github/actions/setup-ci-env',
+        );
+        expect(scanHeavySetupStep?.with?.['ubuntu-package-group']).toBe('pdf-poppler');
         const warmerSetupStep = warmerJob?.steps?.find(({uses}) => uses === './.github/actions/setup-ci-env');
         expect(warmerSetupStep?.with?.['ubuntu-package-group']).toBe('${{ matrix.group }}');
         expect(warmerSetupStep?.with?.['warm-ubuntu-package-cache']).toBe('true');
@@ -312,6 +337,133 @@ describe('Ubuntu APT package group manifest and cache stability', () => {
             expect(offlineFailRun.status, offlineFailRun.stderr).toBe(0);
             expect(offlineFailRun.stderr).toContain('Cached apt install failed; refreshing package archives from Ubuntu mirrors');
             expect(readFileSync(harness.logFile, 'utf8')).toContain('ACTION=update');
+        } finally {
+            removeTemporaryDirectorySync(root);
+        }
+    });
+
+    it('supports signed Ubuntu snapshot URLs and fail-closed pinned closure manifests', () => {
+        const root = mkdtempSync(join(tmpdir(), 'evb-apt-snapshot-test-'));
+        try {
+            const cacheDir = join(root, 'cache');
+            const manifestPath = join(root, 'scan-cleanup-oracles.sha256');
+            const harness = createFakeAptHarness(root);
+
+            const shaA = createHash('sha256').update('pkg-a-bytes').digest('hex');
+            const shaB = createHash('sha256').update('pkg-b-bytes').digest('hex');
+            writeFileSync(
+                manifestPath,
+                ['# Pinned scan-cleanup-oracles .deb closure', `${shaA}  a_1.0_amd64.deb`, `${shaB}  b_1.0_amd64.deb`, ''].join('\n'),
+            );
+
+            // 1. Rejects non-HTTPS or malformed snapshot URLs.
+            const invalidUrlRun = runAptInstall(['--configure-only'], {
+                ...harness.env,
+                EVB_APT_SNAPSHOT_URL: 'http://snapshot.ubuntu.com/ubuntu/20261201T000000Z',
+            });
+            expect(invalidUrlRun.status).toBe(2);
+            expect(invalidUrlRun.stderr).toContain('Invalid EVB_APT_SNAPSHOT_URL');
+
+            // 2. Valid HTTPS snapshot URL configures Check-Valid-Until=false and skips mirror probing.
+            const snapshotUrl = 'https://snapshot.ubuntu.com/ubuntu/20261201T000000Z';
+            const coldRun = runAptInstall(
+                ['--cache-dir', cacheDir, '--package-group', 'scan-cleanup-oracles', '--verify-closure-manifest', manifestPath],
+                {
+                    ...harness.env,
+                    EVB_APT_SNAPSHOT_URL: snapshotUrl,
+                },
+            );
+            expect(coldRun.status, coldRun.stderr).toBe(0);
+            expect(coldRun.stderr).toContain(`Using signed Ubuntu snapshot repository: ${snapshotUrl}/`);
+            const coldLog = readFileSync(harness.logFile, 'utf8');
+            expect(coldLog).toContain('Acquire::Check-Valid-Until "false";');
+            expect(coldLog).not.toContain('apt-mirrors.txt');
+            expect(coldLog).toContain(`SOURCE_URI=${snapshotUrl}/`);
+
+            // 3. Warm cache hit with matching snapshot URL stays offline and passes pinned closure verification.
+            writeFileSync(harness.logFile, '');
+            const warmRun = runAptInstall(
+                ['--cache-dir', cacheDir, '--package-group', 'scan-cleanup-oracles', '--verify-closure-manifest', manifestPath],
+                {
+                    ...harness.env,
+                    EVB_APT_SNAPSHOT_URL: snapshotUrl,
+                },
+            );
+            expect(warmRun.status, warmRun.stderr).toBe(0);
+            expect(readFileSync(harness.logFile, 'utf8')).not.toContain('ACTION=update');
+
+            // 3b. Switching snapshot URL invalidates the warm cache and regenerates APT's source URI from pristine backup.
+            const differentSnapshotUrl = 'https://snapshot.ubuntu.com/ubuntu/20261208T000000Z';
+            writeFileSync(harness.logFile, '');
+            const switchedSnapshotRun = runAptInstall(
+                ['--cache-dir', cacheDir, '--package-group', 'scan-cleanup-oracles', '--verify-closure-manifest', manifestPath],
+                {
+                    ...harness.env,
+                    EVB_APT_SNAPSHOT_URL: differentSnapshotUrl,
+                },
+            );
+            expect(switchedSnapshotRun.status, switchedSnapshotRun.stderr).toBe(0);
+            expect(switchedSnapshotRun.stderr).toContain(`Using signed Ubuntu snapshot repository: ${differentSnapshotUrl}/`);
+            const switchedLog = readFileSync(harness.logFile, 'utf8');
+            expect(switchedLog).toContain('ACTION=update');
+            expect(switchedLog).toContain(`SOURCE_URI=${differentSnapshotUrl}/`);
+
+            // 3c. Switching from snapshot back to live mirrors regenerates mirror+file URI from pristine backup.
+            writeFileSync(harness.logFile, '');
+            const backToMirrorsRun = runAptInstall(['--cache-dir', cacheDir, '--package-group', 'scan-cleanup-oracles'], harness.env);
+            expect(backToMirrorsRun.status, backToMirrorsRun.stderr).toBe(0);
+            const backToMirrorsLog = readFileSync(harness.logFile, 'utf8');
+            expect(backToMirrorsLog).toContain('ACTION=update');
+            expect(backToMirrorsLog).toContain(`SOURCE_URI=mirror+file:${harness.aptEtcDir}/apt-mirrors.txt`);
+
+            // 3d. A pre-existing mirror+file URI without backup and ubuntu*.list files both switch cleanly to snapshot mode.
+            removeTemporaryDirectorySync(join(harness.aptEtcDir, 'evb-sources-orig'));
+            writeFileSync(
+                join(harness.aptEtcDir, 'sources.list.d', 'ubuntu.list'),
+                'deb http://archive.ubuntu.com/ubuntu/ resolute main\n',
+            );
+            writeFileSync(harness.logFile, '');
+            const upgradeSnapshotRun = runAptInstall(
+                ['--cache-dir', cacheDir, '--package-group', 'scan-cleanup-oracles', '--verify-closure-manifest', manifestPath],
+                {
+                    ...harness.env,
+                    EVB_APT_SNAPSHOT_URL: differentSnapshotUrl,
+                },
+            );
+            expect(upgradeSnapshotRun.status, upgradeSnapshotRun.stderr).toBe(0);
+            expect(readFileSync(harness.logFile, 'utf8')).toContain(`SOURCE_URI=${differentSnapshotUrl}/`);
+            expect(readFileSync(join(harness.aptEtcDir, 'sources.list.d', 'ubuntu.list'), 'utf8')).toContain(
+                `deb ${differentSnapshotUrl}/ resolute main`,
+            );
+
+            // 4. Corrupting a cached .deb with --verify-closure-manifest fails closed without refreshing.
+            writeFileSync(join(cacheDir, 'a_1.0_amd64.deb'), 'tampered-bytes');
+            writeFileSync(harness.logFile, '');
+            const tamperWarmRun = runAptInstall(
+                ['--cache-dir', cacheDir, '--package-group', 'scan-cleanup-oracles', '--verify-closure-manifest', manifestPath],
+                {
+                    ...harness.env,
+                    EVB_APT_SNAPSHOT_URL: differentSnapshotUrl,
+                },
+            );
+            expect(tamperWarmRun.status).toBe(1);
+            expect(tamperWarmRun.stderr).toContain('Cached apt archives failed pinned closure verification; failing closed');
+            expect(readFileSync(harness.logFile, 'utf8')).not.toContain('ACTION=update');
+
+            // 5. Cold download mismatching the pinned closure manifest fails closed without populating cache.
+            const freshCacheDir = join(root, 'fresh-cache');
+            const badManifestPath = join(root, 'bad.sha256');
+            writeFileSync(badManifestPath, `${'0'.repeat(64)}  a_1.0_amd64.deb\n${shaB}  b_1.0_amd64.deb\n`);
+            const badColdRun = runAptInstall(
+                ['--cache-dir', freshCacheDir, '--package-group', 'scan-cleanup-oracles', '--verify-closure-manifest', badManifestPath],
+                {
+                    ...harness.env,
+                    EVB_APT_SNAPSHOT_URL: snapshotUrl,
+                },
+            );
+            expect(badColdRun.status).toBe(1);
+            expect(badColdRun.stderr).toContain('Downloaded apt archives failed pinned closure verification; failing closed');
+            expect(existsSync(join(freshCacheDir, 'packages.txt'))).toBe(false);
         } finally {
             removeTemporaryDirectorySync(root);
         }
