@@ -9,9 +9,11 @@ interface ICollectedCase {
     name: string;
 }
 
-// Median per-file case totals in seconds (CI runs 47623382103, 47653991751,
-// 47660238971). Static collection below checks actual selectors without an app
-// build. Runtime collection additionally expands parameterized tests.
+// Median per-file case totals in seconds:
+// - annotations and drawing: CI runs 47623382103, 47653991751, 47660238971
+// - save and scan-cleanup: CI runs 47894863225, 47915188108, 47918332836
+// Static collection below checks actual selectors without an app build.
+// Runtime collection additionally expands parameterized tests.
 const fileSeconds: Readonly<Record<string, number>> = {
     interopVpsAcceptance: 19.861,
     ocrJourney: 182.662,
@@ -25,6 +27,27 @@ const fileSeconds: Readonly<Record<string, number>> = {
     annotationTextInteraction: 34.245,
     drawShapeLifecycle: 30.758,
     sharedPdfSplit: 74.045,
+    compactPageLabelsStructuralOperations: 83.876,
+    savePipeline: 66.719,
+    unsavedWorkDraftRecovery: 49.192,
+    nativeSaveReopen: 47.121,
+    optimizePdfDialog: 40.102,
+    savedAnnotationPageOperation: 34.652,
+    unsavedWorkQuit: 32.751,
+    rendererCrashRecovery: 31.587,
+    heavyInkSave: 29.519,
+    moveTabViewState: 25.077,
+    moveDirtyTabSave: 15.153,
+    savePipelineBenchmark: 0,
+    scanCleanupBornDigitalSpreads: 119.411,
+    scanCleanupInkPlacement: 118.318,
+    scanCleanupToolbarContract: 76.474,
+    scanCleanupLowDpiLargePage: 18.15,
+    scanCleanupCatalogNavigation: 17.309,
+    scanCleanupFinalAnnotationGraph: 15.788,
+    scanCleanupTabRestore: 11.905,
+    scanCleanupTonalPreservation: 9.851,
+    assistantDraftRevision: 4.564,
 };
 const lifecycleCaseSeconds: Readonly<Record<string, number>> = {
     '#1686 saves a recovered note draft typed during rotation readback in the rotated page frame': 18.66,
@@ -52,16 +75,20 @@ function twoWorkerSeconds(cases: ICollectedCase[]) {
         const measuredMovedTotal = Object.values(lifecycleCaseSeconds).reduce((sum, time) => sum + time, 0);
         return movedSeconds + (caseTimes.includes(undefined) ? duration - measuredMovedTotal : 0);
     });
-    // In both measured partitions the longest file fits on one worker and
-    // everything else fits on the second. Include that other worker's total.
-    const longest = Math.max(...durations);
-    return Math.max(longest, durations.reduce((sum, duration) => sum + duration, 0) - longest);
+    const workers: [number, number] = [0, 0];
+    for (const duration of durations.toSorted((left, right) => right - left)) {
+        const nextWorker = workers[0] <= workers[1] ? 0 : 1;
+        workers[nextWorker] += duration;
+    }
+    return Math.max(workers[0], workers[1]);
 }
 
 describe('Electron E2E lane shards', () => {
     it.each([
         {lane: 'e2e-annotations', maxGapSeconds: 26, maxShardSeconds: 183},
         {lane: 'e2e-drawing', maxGapSeconds: 2, maxShardSeconds: 107},
+        {lane: 'e2e-save', maxGapSeconds: 2, maxShardSeconds: 116},
+        {lane: 'e2e-scan-cleanup', maxGapSeconds: 2, maxShardSeconds: 120},
     ])('partitions every collected $lane case and balances the measured files', async ({lane, maxGapSeconds, maxShardSeconds}) => {
         const [full, first, second] = await Promise.all([
             listCases(lane, []),
@@ -80,10 +107,26 @@ describe('Electron E2E lane shards', () => {
         expect(Math.max(firstSeconds, secondSeconds)).toBeLessThanOrEqual(maxShardSeconds);
     });
 
+    it('places the heaviest paired files on separate shards in save and scan-cleanup', async () => {
+        const fileSet = (cases: ICollectedCase[]) => new Set(cases.map(({file}) => basename(file, '.e2e.test.ts')));
+        const [scanFirst, scanSecond, saveFirst, saveSecond] = await Promise.all([
+            listCases('e2e-scan-cleanup', resolveElectronE2EShardArguments('e2e-scan-cleanup', '1')),
+            listCases('e2e-scan-cleanup', resolveElectronE2EShardArguments('e2e-scan-cleanup', '2')),
+            listCases('e2e-save', resolveElectronE2EShardArguments('e2e-save', '1')),
+            listCases('e2e-save', resolveElectronE2EShardArguments('e2e-save', '2')),
+        ]);
+        expect(fileSet(scanFirst).has('scanCleanupInkPlacement')).toBe(true);
+        expect(fileSet(scanSecond).has('scanCleanupBornDigitalSpreads')).toBe(true);
+        expect(fileSet(saveFirst).has('compactPageLabelsStructuralOperations')).toBe(true);
+        expect(fileSet(saveSecond).has('savePipeline')).toBe(true);
+    });
+
     it.each([
         ['e2e-annotations', ''],
         ['e2e-drawing', '3'],
-        ['e2e-save', '1'],
+        ['e2e-save', '0'],
+        ['e2e-scan-cleanup', '3'],
+        ['e2e-smoke', '1'],
     ])('rejects an unsupported shard %s:%s', (lane, shard) => {
         expect(() => resolveElectronE2EShardArguments(lane, shard)).toThrow('Invalid Electron E2E lane shard');
     });
