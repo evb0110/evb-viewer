@@ -29,6 +29,8 @@ export async function collectDocuments(store: IDocumentStore, hold: (id: string)
         checkpoints.flatMap((checkpoint) => (checkpoint ? Object.values(checkpoint.tabs).map((tab) => tab.directory) : [])),
     );
     const referencesKnown = checkpoints.every((checkpoint) => checkpoint !== null);
+    // Listed before the documents: a guard written after this belongs to a directory this pass may not have listed.
+    const signedOriginals = await port.list(SIGNED_ORIGINALS_DIR);
     const removed: string[] = [];
     const unsaved: string[] = [];
     const held: string[] = [];
@@ -73,7 +75,7 @@ export async function collectDocuments(store: IDocumentStore, hold: (id: string)
             release();
         }
     }
-    for (const name of await port.list(SIGNED_ORIGINALS_DIR)) {
+    for (const name of signedOriginals) {
         const match = SIGNED_ORIGINAL_FILE_PATTERN.exec(name);
         if (!match || !STORE_ID_PATTERN.test(match[1]!) || !surviving.has(match[1]!)) {
             await port.remove(`${SIGNED_ORIGINALS_DIR}/${name}`).catch(() => undefined);

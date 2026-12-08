@@ -191,4 +191,63 @@ describe('recentFilesPersistence', () => {
             },
         ]);
     });
+
+    it('keeps local storage intact when strict parsing rejects one invalid entry among valid entries', () => {
+        const storedEntries: unknown[] = [
+            ...Array.from({length: 12}, (_, index) => makeRecentFile(index + 1)),
+            {
+                originalPath: 'not-a-valid-ref',
+                backend: 'unknown-backend',
+                fileName: 'bad.pdf',
+                timestamp: 1,
+            },
+        ];
+        const rawStored = JSON.stringify(storedEntries);
+        const cookieFiles = Array.from({length: 10}, (_, index) => makeRecentFile(index + 1));
+        const cookiePayload = serializeRecentFilesCookieSnapshot(cookieFiles);
+        const browser = stubBrowserStorage({
+            cookie: `${RECENT_FILES_COOKIE_KEY}=${encodeURIComponent(cookiePayload)}`,
+            storage: {[BROWSER_RECENT_FILES_STORAGE_KEY]: rawStored},
+        });
+
+        const snapshot = readBrowserRecentFilesSnapshot();
+
+        expect(snapshot.hasSnapshot).toBe(true);
+        expect(snapshot.recentFiles).toHaveLength(10);
+        expect(browser.storage[BROWSER_RECENT_FILES_STORAGE_KEY]).toBe(rawStored);
+    });
+
+    it('does not write local storage when reading localStorage throws', () => {
+        const setItem = vi.fn();
+        vi.stubGlobal('document', {
+            cookie: `${RECENT_FILES_COOKIE_KEY}=${encodeURIComponent(compactPayload())}`,
+        });
+        vi.stubGlobal('location', {protocol: 'http:'});
+        vi.stubGlobal('window', {
+            localStorage: {
+                getItem: () => {
+                    throw new Error('SecurityError: storage denied');
+                },
+                setItem,
+            },
+        });
+
+        const snapshot = readBrowserRecentFilesSnapshot();
+
+        expect(snapshot.hasSnapshot).toBe(true);
+        expect(snapshot.recentFiles[0]?.originalPath).toBe('browser://documents/example');
+        expect(setItem).not.toHaveBeenCalled();
+    });
+
+    it('backfills local storage from cookie when stored JSON is unparseable', () => {
+        const browser = stubBrowserStorage({
+            cookie: `${RECENT_FILES_COOKIE_KEY}=${encodeURIComponent(compactPayload())}`,
+            storage: {[BROWSER_RECENT_FILES_STORAGE_KEY]: 'not json'},
+        });
+
+        const snapshot = readBrowserRecentFilesSnapshot();
+
+        expect(snapshot.hasSnapshot).toBe(true);
+        expect(JSON.parse(browser.storage[BROWSER_RECENT_FILES_STORAGE_KEY] ?? 'null')).toEqual(snapshot.recentFiles);
+    });
 });

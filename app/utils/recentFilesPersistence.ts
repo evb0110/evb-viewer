@@ -3,7 +3,7 @@ import {take} from 'es-toolkit/array';
 import {inferDocumentRefBackend, parseDocumentRef, type TDocumentBackend} from '@contracts/documentRef';
 import {parseEpochMs} from '@contracts/timestamps';
 import {isRecord} from '@contracts/runtimeGuards';
-import {safeGetLocalStorageItem, safeSetLocalStorageItem} from '@app/utils/localStorage';
+import {readLocalStorageItem, safeSetLocalStorageItem} from '@app/utils/localStorage';
 import {BROWSER_RECENT_FILES_STORAGE_KEY, readBrowserCookieValue, writeBrowserCookie} from '@app/utils/browserRuntimePersistence';
 import * as v from 'valibot';
 
@@ -364,21 +364,25 @@ export function readBrowserRecentFilesSnapshot(rawCookieOverride?: string | null
     // On the client, localStorage is canonical (carrying full metadata and the
     // newest mutations across tabs) while the cookie is a downstream SSR mirror.
     // Always prefer valid localStorage and repair/backfill the cookie mirror.
+    let backfillStorage = false;
     if (typeof window !== 'undefined') {
-        const rawStorageSnapshot = safeGetLocalStorageItem(BROWSER_RECENT_FILES_STORAGE_KEY);
-        if (rawStorageSnapshot !== null) {
-            const storageSnapshot = parseRecentFilesStorageSnapshot(rawStorageSnapshot);
+        const stored = readLocalStorageItem(BROWSER_RECENT_FILES_STORAGE_KEY);
+        if (stored.status === 'present') {
+            const storageSnapshot = parseRecentFilesStorageSnapshot(stored.value);
             if (storageSnapshot.hasSnapshot) {
                 writeRecentFilesCookieSnapshot(storageSnapshot.recentFiles, storageSnapshot.truncated);
                 return storageSnapshot;
             }
         }
+        // The list is what keeps Recent documents stored. A list the strict snapshot parser refuses but the
+        // store's own reader still reads is kept; the cookie replaces only an absent or empty one.
+        backfillStorage = stored.status === 'absent' || (stored.status === 'present' && parseRecentFilesPayload(stored.value).length === 0);
     }
 
     const rawCookie = rawCookieOverride !== undefined ? rawCookieOverride : readBrowserCookieValue(RECENT_FILES_COOKIE_KEY);
     const cookieSnapshot = parseLegacyRecentFilesCookieSnapshot(rawCookie);
     if (cookieSnapshot.hasSnapshot) {
-        if (typeof window !== 'undefined') {
+        if (backfillStorage) {
             safeSetLocalStorageItem(
                 BROWSER_RECENT_FILES_STORAGE_KEY,
                 cookieSnapshot.truncated

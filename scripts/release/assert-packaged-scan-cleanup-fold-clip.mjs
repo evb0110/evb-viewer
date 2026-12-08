@@ -5,6 +5,10 @@ import {join, resolve} from 'node:path';
 import {Worker} from 'node:worker_threads';
 import {getCliErrorMessage} from '../lib/cli-error.mjs';
 
+/** @typedef {import('../../electron/features/scan-cleanup/engine/scanCleanupEngineProtocol.ts').IScanCleanupEngineWorkerData} IWorkerData */
+/** @typedef {import('../../electron/features/scan-cleanup/engine/scanCleanupEngineProtocol.ts').IScanCleanupEngineRequest} IEngineRequest */
+/** @typedef {import('../../electron/features/scan-cleanup/engine/scanCleanupEngineProtocol.ts').IScanCleanupEngineWorkerCallMessage} IWorkerCall */
+
 // A packaged cleanup module that is merely stale reports the same protocol
 // version as a fresh one: the batch manifest stays v3 across schema-additive
 // changes and the crate version is not bumped per change. This smoke runs the
@@ -118,12 +122,12 @@ async function runWasmWorkerSmoke(workerPath, wasmPath, workDir, inputPath) {
     const expectedSha256 = createHash('sha256').update(wasmBytes).digest('hex');
     // The worker accepts only the host-verified compiled module and its digest
     // (IScanCleanupEngineWorkerData), exactly as the app's engine client posts it.
-    const worker = new Worker(resolvedWorkerPath, {
-        workerData: {
-            module: await WebAssembly.compile(wasmBytes),
-            moduleSha256: expectedSha256,
-        },
-    });
+    /** @type {IWorkerData} */
+    const workerData = {
+        module: await WebAssembly.compile(wasmBytes),
+        moduleSha256: expectedSha256,
+    };
+    const worker = new Worker(resolvedWorkerPath, {workerData});
     const requestJson = JSON.stringify({
         options: buildSpreadOptions(),
         sourcePageIndex: 0,
@@ -132,6 +136,7 @@ async function runWasmWorkerSmoke(workerPath, wasmPath, workDir, inputPath) {
         documentCanvas: buildDocumentCanvas(),
         outputs: [{}, {}],
     });
+    /** @type {IEngineRequest} */
     const request = {
         operation: 'render-page',
         planesMode: 'encoded',
@@ -175,11 +180,13 @@ async function runWasmWorkerSmoke(workerPath, wasmPath, workDir, inputPath) {
                         fail(new Error('Packaged scan-cleanup WASM digest mismatch between host and worker'));
                         return;
                     }
-                    worker.postMessage({
+                    /** @type {IWorkerCall} */
+                    const callMessage = {
                         type: 'call',
                         callId: 1,
                         request,
-                    });
+                    };
+                    worker.postMessage(callMessage);
                     return;
                 }
                 if (reply.type === 'result' && reply.ok === false) {
