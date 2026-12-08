@@ -1621,6 +1621,41 @@ mod tests {
     }
 
     #[test]
+    fn wolf_excludes_masked_pixels_from_the_minimum_percentile() {
+        let image = GrayImage::from_vec(6, 1, 6, vec![20, 20, 90, 110, 0, 250]).unwrap();
+        let mut excluded = BinaryImage::new(6, 1);
+        excluded.set(4, 0, true);
+        excluded.set(5, 0, true);
+        let method = LocalThreshold::Wolf {
+            k: 0.5,
+            deviation_floor: 2.0,
+            minimum_percentile: 0.65,
+            hard_ink: 0,
+            hard_paper: 255,
+        };
+
+        // The included samples select 90, leaving only the first pixel black.
+        let mask = threshold_local_biased_excluding(&image, &excluded, 1, method, -27);
+        assert_eq!(mask.words(), &[0b100000 << 26]);
+    }
+
+    #[test]
+    fn wolf_rounds_the_minimum_percentile_rank_over_sample_intervals() {
+        let image = GrayImage::from_vec(4, 1, 4, vec![60, 80, 100, 140]).unwrap();
+        let method = LocalThreshold::Wolf {
+            k: 0.5,
+            deviation_floor: 2.0,
+            minimum_percentile: 0.4,
+            hard_ink: 0,
+            hard_paper: 255,
+        };
+
+        // The rank rounds to 1 of the three intervals, selecting 80.
+        let mask = threshold_local_biased(&image, 1, method, 0);
+        assert_eq!(mask.words(), &[0b1010 << 28]);
+    }
+
+    #[test]
     fn fused_unmasked_multiscale_consensus_is_bit_exact_to_independent_scales() {
         let mut state = 0x3c4a_1e92_776d_4f08;
         let method = LocalThreshold::Wolf {

@@ -23,6 +23,20 @@ describe('scan-cleanup bilevel enlargement admission', () => {
         expect(resolveScanCleanupBilevelEnlargementPixels(pagePixels, {...bw200, outputMode: 'auto'})).toBeGreaterThan(0);
     });
 
+    it('charges explicit Otsu through the 480 DPI enlargement boundary', () => {
+        const otsu = {...bw200, binarization: 'otsu' as const};
+        expect(resolveScanCleanupBilevelEnlargementPixels(1_000_000, otsu)).toBe(9_000_000);
+        expect(resolveScanCleanupBilevelEnlargementPixels(1_000_000, {...otsu, dpi: 480})).toBe(1_562_500);
+        expect(resolveScanCleanupBilevelEnlargementPixels(1_000_000, {...otsu, dpi: 481})).toBe(0);
+    });
+
+    it('charges horizontal margins only when content cropping is enabled', () => {
+        const dimensions = {widthPx: 2_000, heightPx: 500};
+        const margins = {leftMm: 12.7, rightMm: 12.7, topMm: 0, bottomMm: 0};
+        expect(resolveScanCleanupBilevelEnlargementPixels(1_000_000, {...bw200, cropContent: true, margins}, dimensions)).toBe(10_800_000);
+        expect(resolveScanCleanupBilevelEnlargementPixels(1_000_000, {...bw200, cropContent: false, margins}, dimensions)).toBe(9_000_000);
+    });
+
     it('caps each leaf at its pixel budget and accounts for splits and margins', () => {
         // 02 Whish at 300 dpi: each half-page leaf would pass 24 MP at 600 dpi.
         expect(resolveScanCleanupBilevelEnlargementPixels(4_284 * 3_112, {...bw200, dpi: 300})).toBe(48_000_000);
