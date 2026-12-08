@@ -10,12 +10,23 @@ import {createCanvas, GlobalFonts} from '@napi-rs/canvas';
 import {build} from 'esbuild';
 import {PDFDocument} from 'pdf-lib';
 import {findExternalExecutableOnPath, isBundledPopplerResourcePath, resolveExternalPdfOracle} from './externalPdfOracle.mjs';
-import {measureOcrQuality, measureUnicodeMarks, retainsFaithfulCriticalToken, retainsCriticalToken} from './ocrQualityMetrics.mjs';
+import {readDesktopWasmManifest} from './desktopWasmManifest.mjs';
+import {
+    buildOcrQualityCaseCatalog,
+    measureOcrQuality,
+    measureUnicodeMarks,
+    parseOcrQualityCorpusArgs,
+    resolveOcrQualitySelection,
+    retainsCriticalToken,
+    retainsFaithfulCriticalToken,
+} from './ocrQualityMetrics.mjs';
 import {
     DEGRADATION_PROFILES,
     encodeOcrQualityPng,
     generateOcrLanguageQualityFixture,
+    generateSelectedOcrLanguageQualityPages,
     LANGUAGE_CODES,
+    MIXED_DOCUMENT_DEFINITIONS,
     PAGE_DPI,
     transformPageGeometry,
     realizeOcrQualityProfile,
@@ -25,6 +36,15 @@ const execFileAsync = promisify(execFile);
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const repositoryRoot = dirname(scriptDir);
 const corpus = JSON.parse(await readFile(join(scriptDir, 'fixtures', 'ocr-quality-corpus.json'), 'utf8'));
+const corpusCatalog = buildOcrQualityCaseCatalog({
+    legacyCases: corpus,
+    languageCodes: LANGUAGE_CODES,
+    mixedDocuments: MIXED_DOCUMENT_DEFINITIONS,
+});
+// Parse and validate CLI case selection before any model probing or fixture generation.
+const cliOptions = parseOcrQualityCorpusArgs(process.argv.slice(2));
+const selectedPlan = cliOptions.mode === 'selected' ? resolveOcrQualitySelection(cliOptions.requestedCaseIds, corpusCatalog) : null;
+const runStartedAt = process.hrtime.bigint();
 function resolveOptionalExternalBinary(name, envVar) {
     const override = process.env[envVar]?.trim();
     if (override) {
@@ -45,7 +65,13 @@ function resolveOptionalExternalBinary(name, envVar) {
 const engineDirectory = process.env.EVB_OCR_ENGINE_DIR ?? join(repositoryRoot, 'public', 'wasm');
 const scanCleanupWasmPath = join(repositoryRoot, 'public', 'wasm', 'evb-scan-cleanup.wasm');
 const scanCleanupWorkerPath = join(repositoryRoot, 'dist-electron', 'scan-cleanup-engine-worker.js');
-const pdftotext = resolveExternalPdfOracle('pdftotext');
+let pdftotextResolutionError = null;
+let pdftotext = null;
+try {
+    pdftotext = resolveExternalPdfOracle('pdftotext', {required: false});
+} catch (error) {
+    pdftotextResolutionError = error instanceof Error ? error.message : String(error);
+}
 const pdftoppm = resolveExternalPdfOracle('pdftoppm', {required: false}) ?? 'pdftoppm';
 const qpdf = resolveOptionalExternalBinary('qpdf', 'EVB_QPDF_PATH');
 const pdfPageOps = process.env.EVB_PDF_PAGE_OPS_PATH ?? join(repositoryRoot, 'public', 'wasm', 'evb-pdf-page-ops.wasm');
@@ -110,8 +136,12 @@ function renderCorpusImage(testCase, index) {
 
 async function loadProductionRunner() {
     const bundlePath = join(workDirectory, 'ocr-quality-production-runner.mjs');
+    const desktopWasmManifest = readDesktopWasmManifest(repositoryRoot, {allowMissing: true});
     await build({
         bundle: true,
+        define: {
+            __EVB_DESKTOP_WASM_SHA256__: JSON.stringify(desktopWasmManifest),
+        },
         stdin: {
             contents: `
                 export {runProductionOcrQualityCase} from './electron/features/ocr/pipeline/runProductionOcrQualityCase.ts';
@@ -124,6 +154,7 @@ async function loadProductionRunner() {
             resolveDir: repositoryRoot,
             sourcefile: 'ocr-quality-production-runner.ts',
         },
+        external: ['electron'],
         format: 'esm',
         outfile: bundlePath,
         platform: 'node',
@@ -194,17 +225,7 @@ async function writeSinglePageTextLayer(pdfPageOpsBinary, result, dpi, directory
 }
 
 async function loadPdfjsTextExtractor() {
-    const bundlePath = join(workDirectory, 'ocr-quality-pdfjs-extractor.mjs');
-    await build({
-        bundle: true,
-        entryPoints: [join(repositoryRoot, 'electron', 'features', 'search', 'pdfjsPageTexts.ts')],
-        format: 'esm',
-        outfile: bundlePath,
-        platform: 'node',
-        target: 'node22',
-        tsconfig: join(repositoryRoot, 'tsconfig.base.json'),
-    });
-    return import(`${pathToFileURL(bundlePath).href}?run=${Date.now()}`);
+    return tsImport('../electron/features/search/pdfjsPageTexts.ts', import.meta.url);
 }
 
 let pdfjsTextExtractor;
@@ -1130,43 +1151,70 @@ function describeProbeError(error) {
 async function probeNativeOcrExecutables() {
     const probes = [['pdftotext', pdftotext, ['-v']]];
     const missing = [];
+    const executables = {};
     for (const [name, binary, args] of probes) {
         try {
             const result = await execFileAsync(binary, args, {timeout: 10_000});
-            process.stdout.write(
-                `OCR executable identity: ${JSON.stringify({
-                    name,
-                    binary,
-                    version: `${result.stdout}\n${result.stderr}`.trim(),
-                    ...(existsSync(binary)
-                        ? {
-                              sha256: createHash('sha256')
-                                  .update(await readFile(binary))
-                                  .digest('hex'),
-                          }
-                        : {}),
-                })}\n`,
-            );
+            const info = {
+                name,
+                binary,
+                version: `${result.stdout}\n${result.stderr}`.trim(),
+                ...(existsSync(binary)
+                    ? {
+                          sha256: createHash('sha256')
+                              .update(await readFile(binary))
+                              .digest('hex'),
+                      }
+                    : {}),
+            };
+            executables[name] = info;
+            process.stdout.write(`OCR executable identity: ${JSON.stringify(info)}\n`);
         } catch (error) {
             missing.push(`${name} (${binary}): ${describeProbeError(error)}`);
         }
     }
-    return missing;
+    return {missing, executables};
 }
 
-async function probeOcrEngineAndModels() {
-    const requested = [...new Set([...LANGUAGE_CODES, ...corpus.flatMap((testCase) => testCase.language.split('+'))])];
+async function probeOcrEngineAndModels(requestedModels) {
     return [
         ...['evb-tesseract.mjs', 'evb-tesseract.wasm']
             .filter((name) => !existsSync(join(engineDirectory, name)))
             .map((name) => `OCR engine file ${name} is not available in ${engineDirectory}`),
-        ...requested
+        ...requestedModels
             .filter((language) => !existsSync(join(tessdataDirectory, `${language}.traineddata`)))
             .map((language) => `model ${language} is not available in ${tessdataDirectory}`),
     ];
 }
 
-function reportIncomplete(reasons) {
+async function hashFileWithSize(filePath) {
+    const bytes = await readFile(filePath);
+    return {
+        bytes: bytes.byteLength,
+        sha256: createHash('sha256').update(bytes).digest('hex'),
+    };
+}
+
+async function writeReportJsonIfRequested(report) {
+    if (!cliOptions.reportJsonPath) {
+        return;
+    }
+    const outputPath = resolve(cliOptions.reportJsonPath);
+    await mkdir(dirname(outputPath), {recursive: true});
+    await writeFile(outputPath, `${JSON.stringify(report, null, 2)}\n`, 'utf8');
+}
+
+async function reportIncomplete(reasons) {
+    const payload = {
+        schemaVersion: 1,
+        mode: cliOptions.mode,
+        subset: cliOptions.subset,
+        selectedCases: selectedPlan ? selectedPlan.cases.map((entry) => entry.id) : null,
+        status: 'incomplete',
+        totalDurationMs: Number(process.hrtime.bigint() - runStartedAt) / 1_000_000,
+        reasons,
+    };
+    await writeReportJsonIfRequested(payload);
     process.stdout.write(
         `OCR quality corpus incomplete: ${JSON.stringify({
             status: 'incomplete',
@@ -1176,20 +1224,365 @@ function reportIncomplete(reasons) {
     process.exitCode = 2;
 }
 
+function summarizeMetricPair(metrics) {
+    return {
+        faithfulCer: metrics.faithful.cer,
+        faithfulWer: metrics.faithful.wer,
+        compatibilityCer: metrics.compatibility.cer,
+        compatibilityWer: metrics.compatibility.wer,
+        cerDenominator: metrics.faithful.denominator.cer,
+        werDenominator: metrics.faithful.denominator.wer,
+    };
+}
+
+async function collectSelectedProvenance({
+    requiredModels,
+    pdfPageOpsBinary,
+    scanCleanupEngineIdentity,
+    executables,
+    selectedFonts,
+    usedLegacyFont,
+}) {
+    const models = {};
+    for (const code of requiredModels) {
+        const fileName = `${code}.traineddata`;
+        const {bytes, sha256} = await hashFileWithSize(join(tessdataDirectory, fileName));
+        models[code] = {file: fileName, bytes, sha256};
+    }
+    const [tesseractJs, tesseractWasm, pdfPageOpsHash, scanCleanupWasm, scanCleanupWorker] = await Promise.all([
+        hashFileWithSize(join(engineDirectory, 'evb-tesseract.mjs')),
+        hashFileWithSize(join(engineDirectory, 'evb-tesseract.wasm')),
+        hashFileWithSize(pdfPageOpsBinary),
+        hashFileWithSize(scanCleanupWasmPath),
+        hashFileWithSize(scanCleanupWorkerPath),
+    ]);
+    const fonts = Object.fromEntries(
+        Object.entries(selectedFonts).map(([fontId, font]) => [
+            fontId,
+            {
+                file: font.file,
+                sha256: font.sha256,
+            },
+        ]),
+    );
+    if (usedLegacyFont) {
+        const legacyFont = await hashFileWithSize(fontPath);
+        fonts.legacyCorpus = {
+            file: basename(fontPath),
+            sha256: legacyFont.sha256,
+        };
+    }
+    return {
+        tessdataDirectory,
+        models,
+        wasm: {
+            tesseractJsSha256: tesseractJs.sha256,
+            tesseractWasmSha256: tesseractWasm.sha256,
+            pdfPageOpsWasmPath: pdfPageOpsBinary,
+            pdfPageOpsWasmSha256: pdfPageOpsHash.sha256,
+            scanCleanupWasmSha256: scanCleanupWasm.sha256,
+            scanCleanupWorkerSha256: scanCleanupWorker.sha256,
+            scanCleanupEngineIdentity,
+        },
+        fonts,
+        poppler: executables.pdftotext ?? {name: 'pdftotext', binary: pdftotext, version: 'unknown'},
+    };
+}
+
+async function runSelectedOcrQualityCases({selection, productionRunner, pdfPageOpsBinary, scanCleanupEngineIdentity, executables}) {
+    const legacyIndexById = new Map(corpus.map((testCase, index) => [testCase.id, {testCase, index}]));
+    const fixturePageIds = selection.cases.filter((entry) => entry.kind !== 'legacy').map((entry) => entry.id);
+    const selectedFixture = await generateSelectedOcrLanguageQualityPages({
+        repositoryRoot,
+        pageIds: fixturePageIds,
+    });
+    const fixturePageById = new Map(selectedFixture.pages.map((entry) => [entry.page.id, entry]));
+    const usedLegacyFont = selection.cases.some((entry) => entry.kind === 'legacy');
+
+    const provenance = await collectSelectedProvenance({
+        requiredModels: selection.requiredModels,
+        pdfPageOpsBinary,
+        scanCleanupEngineIdentity,
+        executables,
+        selectedFonts: selectedFixture.fonts,
+        usedLegacyFont,
+    });
+
+    const caseReports = [];
+    const allFailures = [];
+    const preprocessingCoverage = new Set();
+    let hasLegacyCase = false;
+
+    for (const entry of selection.cases) {
+        const caseStartedAt = process.hrtime.bigint();
+        const caseDirectory = join(workDirectory, 'selected', entry.id);
+        await mkdir(caseDirectory, {recursive: true});
+
+        if (entry.kind === 'legacy') {
+            const legacy = legacyIndexById.get(entry.id);
+            if (!legacy) {
+                throw new Error(`Missing legacy OCR quality case: ${entry.id}`);
+            }
+            hasLegacyCase = true;
+            const {testCase, index} = legacy;
+            const imagePath = join(caseDirectory, `${testCase.id}.png`);
+            await writeFile(imagePath, await renderCorpusImage(testCase, index));
+            const result = await productionRunner.runProductionOcrQualityCase({
+                dpi: 300,
+                recognitionOptions: productionRunner.POOR_SCAN_OCR_RECOGNITION_OPTIONS,
+                inputPath: imagePath,
+                language: testCase.language,
+                outputDirectory: caseDirectory,
+                tessdataDirectory,
+                runEngine,
+            });
+            preprocessingCoverage.add(result.preprocessing);
+            const repairedPdfPath = await writeSinglePageTextLayer(pdfPageOpsBinary, result, 300, caseDirectory);
+            const {stdout: searchablePdfText} = await execFileAsync(pdftotext, [repairedPdfPath, '-'], {timeout: 30_000});
+            const pdfjsText = (await extractPdfjsPageText(repairedPdfPath))[0] ?? '';
+            const expected = testCase.lines.join('\n');
+            const rawMetrics = measureOcrQuality(expected, result.text);
+            const pdfjsMetrics = measureOcrQuality(expected, pdfjsText);
+            const popplerMetrics = measureOcrQuality(expected, searchablePdfText);
+            const missingFaithful = testCase.criticalTokens.filter(
+                (token) =>
+                    !retainsFaithfulCriticalToken(result.text, token) ||
+                    !retainsFaithfulCriticalToken(pdfjsText, token) ||
+                    !retainsFaithfulCriticalToken(searchablePdfText, token),
+            );
+            const missingCompatibility = testCase.criticalTokens.filter(
+                (token) =>
+                    !retainsCriticalToken(result.text, token) ||
+                    !retainsCriticalToken(pdfjsText, token) ||
+                    !retainsCriticalToken(searchablePdfText, token),
+            );
+            const caseFailures = [];
+            if (rawMetrics.faithful.cer > testCase.maxCer) {
+                caseFailures.push(`rawOcr faithful CER ${rawMetrics.faithful.cer.toFixed(4)} > ${testCase.maxCer}`);
+            }
+            if (rawMetrics.faithful.wer > testCase.maxWer) {
+                caseFailures.push(`rawOcr faithful WER ${rawMetrics.faithful.wer.toFixed(4)} > ${testCase.maxWer}`);
+            }
+            if (popplerMetrics.faithful.cer > testCase.maxCer) {
+                caseFailures.push(`popplerText faithful CER ${popplerMetrics.faithful.cer.toFixed(4)} > ${testCase.maxCer}`);
+            }
+            if (popplerMetrics.faithful.wer > testCase.maxWer) {
+                caseFailures.push(`popplerText faithful WER ${popplerMetrics.faithful.wer.toFixed(4)} > ${testCase.maxWer}`);
+            }
+            if (result.wordCount === 0) {
+                caseFailures.push('recognized wordCount is 0');
+            }
+            if (missingFaithful.length > 0) {
+                caseFailures.push(`missing critical tokens: ${missingFaithful.join(', ')}`);
+            }
+            const durationMs = Number(process.hrtime.bigint() - caseStartedAt) / 1_000_000;
+            const caseReport = {
+                id: testCase.id,
+                kind: 'legacy',
+                language: testCase.language,
+                dpi: 300,
+                preprocessing: result.preprocessing,
+                wordCount: result.wordCount,
+                durationMs,
+                metrics: {
+                    rawOcr: summarizeMetricPair(rawMetrics),
+                    pdfjsText: summarizeMetricPair(pdfjsMetrics),
+                    popplerText: summarizeMetricPair(popplerMetrics),
+                },
+                criticalTokens: {
+                    expected: testCase.criticalTokens,
+                    missingFaithful,
+                    missingCompatibility,
+                },
+                passed: caseFailures.length === 0,
+                failures: caseFailures,
+            };
+            caseReports.push(caseReport);
+            if (caseFailures.length > 0) {
+                allFailures.push({id: testCase.id, failures: caseFailures});
+            }
+            process.stdout.write(
+                `[subset] ${testCase.id}: raw CER=${rawMetrics.faithful.cer.toFixed(4)} WER=${rawMetrics.faithful.wer.toFixed(4)}, pdfjs CER=${pdfjsMetrics.faithful.cer.toFixed(4)} WER=${pdfjsMetrics.faithful.wer.toFixed(4)}, poppler CER=${popplerMetrics.faithful.cer.toFixed(4)} WER=${popplerMetrics.faithful.wer.toFixed(4)}, words=${result.wordCount}, durationMs=${durationMs.toFixed(1)}\n`,
+            );
+            continue;
+        }
+
+        const fixtureEntry = fixturePageById.get(entry.id);
+        if (!fixtureEntry) {
+            throw new Error(`Missing rendered OCR fixture page: ${entry.id}`);
+        }
+        const {page, pngRaster, imageSha256} = fixtureEntry;
+        const imagePath = join(caseDirectory, `${page.id}.png`);
+        await writeFile(imagePath, pngRaster);
+        const result = await productionRunner.runProductionOcrQualityCase({
+            dpi: PAGE_DPI,
+            recognitionOptions,
+            inputPath: imagePath,
+            language: entry.languageParam,
+            outputDirectory: caseDirectory,
+            tessdataDirectory,
+            runEngine,
+        });
+        const repairedPdfPath = await writeSinglePageTextLayer(pdfPageOpsBinary, result, PAGE_DPI, caseDirectory);
+        const {stdout: searchablePdfText} = await execFileAsync(pdftotext, [repairedPdfPath, '-'], {timeout: 30_000});
+        const pdfjsText = (await extractPdfjsPageText(repairedPdfPath))[0] ?? '';
+        const expected = page.text ?? '';
+        const rawMetrics = measureOcrQuality(expected, result.text);
+        const pdfjsMetrics = measureOcrQuality(expected, pdfjsText);
+        const popplerMetrics = measureOcrQuality(expected, searchablePdfText);
+        const criticalTokens = page.criticalTokens ?? [];
+        const missingFaithful = criticalTokens.filter(
+            (token) =>
+                !retainsFaithfulCriticalToken(result.text, token) ||
+                !retainsFaithfulCriticalToken(pdfjsText, token) ||
+                !retainsFaithfulCriticalToken(searchablePdfText, token),
+        );
+        const missingCompatibility = criticalTokens.filter(
+            (token) =>
+                !retainsCriticalToken(result.text, token) ||
+                !retainsCriticalToken(pdfjsText, token) ||
+                !retainsCriticalToken(searchablePdfText, token),
+        );
+        const caseFailures = [];
+        if (entry.kind === 'control') {
+            if (result.wordCount !== 0) {
+                caseFailures.push(`control page hallucinated ${result.wordCount} word(s)`);
+            }
+            if (result.text.trim() !== '') {
+                caseFailures.push(`control page emitted non-empty raw OCR text`);
+            }
+            if (pdfjsText.trim() !== '') {
+                caseFailures.push(`control page emitted non-empty PDF.js text`);
+            }
+            if (searchablePdfText.trim() !== '') {
+                caseFailures.push(`control page emitted non-empty Poppler text`);
+            }
+        } else {
+            if (result.wordCount === 0) {
+                caseFailures.push('recognized wordCount is 0');
+            }
+            if (pdfjsMetrics.faithful.cer > rawMetrics.faithful.cer) {
+                caseFailures.push(
+                    `pdfjsText faithful CER ${pdfjsMetrics.faithful.cer.toFixed(4)} exceeds rawOcr ${rawMetrics.faithful.cer.toFixed(4)}`,
+                );
+            }
+            if (pdfjsMetrics.faithful.wer > rawMetrics.faithful.wer) {
+                caseFailures.push(
+                    `pdfjsText faithful WER ${pdfjsMetrics.faithful.wer.toFixed(4)} exceeds rawOcr ${rawMetrics.faithful.wer.toFixed(4)}`,
+                );
+            }
+            if (missingFaithful.length > 0) {
+                caseFailures.push(`missing critical tokens: ${missingFaithful.join(', ')}`);
+            }
+            if (entry.kind === 'language') {
+                const ceilings = MLOCR_02_BASELINE_MAX_ERRORS[page.language];
+                if (ceilings) {
+                    const extractorMetrics = {
+                        rawOcr: rawMetrics,
+                        pdfjsText: pdfjsMetrics,
+                        popplerText: popplerMetrics,
+                    };
+                    for (const [extractor, [maxCer, maxWer]] of Object.entries(ceilings)) {
+                        const actual = extractorMetrics[extractor].faithful;
+                        if (actual.cer > maxCer) {
+                            caseFailures.push(`${extractor} faithful CER ${actual.cer.toFixed(4)} exceeds baseline ${maxCer}`);
+                        }
+                        if (actual.wer > maxWer) {
+                            caseFailures.push(`${extractor} faithful WER ${actual.wer.toFixed(4)} exceeds baseline ${maxWer}`);
+                        }
+                    }
+                }
+            }
+        }
+        const durationMs = Number(process.hrtime.bigint() - caseStartedAt) / 1_000_000;
+        const caseReport = {
+            id: page.id,
+            kind: entry.kind,
+            language: entry.languageParam,
+            dpi: PAGE_DPI,
+            imageSha256,
+            preprocessing: result.preprocessing,
+            wordCount: result.wordCount,
+            durationMs,
+            metrics: {
+                rawOcr: summarizeMetricPair(rawMetrics),
+                pdfjsText: summarizeMetricPair(pdfjsMetrics),
+                popplerText: summarizeMetricPair(popplerMetrics),
+            },
+            criticalTokens: {
+                expected: criticalTokens,
+                missingFaithful,
+                missingCompatibility,
+            },
+            passed: caseFailures.length === 0,
+            failures: caseFailures,
+        };
+        caseReports.push(caseReport);
+        if (caseFailures.length > 0) {
+            allFailures.push({id: page.id, failures: caseFailures});
+        }
+        process.stdout.write(
+            `[subset] ${page.id}: raw CER=${rawMetrics.faithful.cer.toFixed(4)} WER=${rawMetrics.faithful.wer.toFixed(4)}, pdfjs CER=${pdfjsMetrics.faithful.cer.toFixed(4)} WER=${pdfjsMetrics.faithful.wer.toFixed(4)}, poppler CER=${popplerMetrics.faithful.cer.toFixed(4)} WER=${popplerMetrics.faithful.wer.toFixed(4)}, words=${result.wordCount}, durationMs=${durationMs.toFixed(1)}\n`,
+        );
+    }
+
+    const preprocessingMissing = required && hasLegacyCase && !preprocessingCoverage.has('clean-applied');
+    const report = {
+        schemaVersion: 1,
+        mode: 'selected',
+        subset: cliOptions.subset,
+        selectedCases: selection.cases.map((entry) => entry.id),
+        status: preprocessingMissing ? 'incomplete' : allFailures.length === 0 ? 'passed' : 'failed',
+        totalDurationMs: Number(process.hrtime.bigint() - runStartedAt) / 1_000_000,
+        recognitionPreset,
+        preprocessingCoverage: [...preprocessingCoverage],
+        provenance,
+        cases: caseReports,
+        failures: allFailures,
+    };
+    await writeReportJsonIfRequested(report);
+    process.stdout.write(
+        `OCR quality subset summary: ${JSON.stringify({
+            subset: report.subset,
+            status: report.status,
+            caseCount: report.cases.length,
+            totalDurationMs: Number(report.totalDurationMs.toFixed(1)),
+            requiredModels: selection.requiredModels,
+            preprocessingCoverage: report.preprocessingCoverage,
+            reportJsonPath: cliOptions.reportJsonPath,
+        })}\n`,
+    );
+    if (preprocessingMissing) {
+        process.exitCode = 2;
+        return;
+    }
+    if (allFailures.length > 0) {
+        throw new Error(`OCR quality subset regression:\n${JSON.stringify(allFailures, null, 2)}`);
+    }
+}
+
 try {
-    const missingTools = await probeNativeOcrExecutables();
+    const requestedModels = selectedPlan
+        ? selectedPlan.requiredModels
+        : [...new Set([...LANGUAGE_CODES, ...corpus.flatMap((testCase) => testCase.language.split('+'))])];
+    const needsLegacyFont = !selectedPlan || selectedPlan.cases.some((entry) => entry.kind === 'legacy');
+    const {missing: missingTools, executables} = pdftotextResolutionError
+        ? {missing: [pdftotextResolutionError], executables: {}}
+        : !pdftotext
+          ? {missing: ['required external PDF oracle is unavailable: pdftotext'], executables: {}}
+          : await probeNativeOcrExecutables();
     if (missingTools.length > 0) {
-        reportIncomplete(missingTools);
+        await reportIncomplete(missingTools);
     } else {
-        const missingModels = await probeOcrEngineAndModels();
+        const missingModels = await probeOcrEngineAndModels(requestedModels);
         if (missingModels.length > 0) {
-            reportIncomplete(missingModels);
-        } else if (!GlobalFonts.registerFromPath(fontPath, 'EvbOcrCorpus')) {
-            reportIncomplete([`OCR corpus font could not be registered: ${fontPath}`]);
+            await reportIncomplete(missingModels);
+        } else if (needsLegacyFont && !GlobalFonts.registerFromPath(fontPath, 'EvbOcrCorpus')) {
+            await reportIncomplete([`OCR corpus font could not be registered: ${fontPath}`]);
         } else {
             const pdfPageOpsBinary = await resolveOptionalPdfPageOps();
             if (!pdfPageOpsBinary) {
-                reportIncomplete([`required OCR text-layer writer is unavailable: ${pdfPageOps}`]);
+                await reportIncomplete([`required OCR text-layer writer is unavailable: ${pdfPageOps}`]);
             } else {
                 const productionRunner = await loadProductionRunner();
                 const scanCleanupEngineIdentity = await productionRunner.getScanCleanupEngineIdentity();
@@ -1214,6 +1607,8 @@ try {
                 recognitionOptions = recognitionPresets[recognitionPreset];
                 process.stdout.write(
                     `OCR quality configuration: ${JSON.stringify({
+                        mode: cliOptions.mode,
+                        subset: cliOptions.subset,
                         recognitionPreset,
                         recognitionOptions,
                         tessdataDirectory,
@@ -1222,11 +1617,19 @@ try {
                     })}\n`,
                 );
                 if (!recognitionOptions) {
-                    reportIncomplete([
+                    await reportIncomplete([
                         `EVB_OCR_QUALITY_OPTIONS must be one of ${Object.keys(recognitionPresets).join(', ')}; got ${recognitionPreset}`,
                     ]);
                 } else if (missingWasmArtifacts.length > 0) {
-                    reportIncomplete(missingWasmArtifacts);
+                    await reportIncomplete(missingWasmArtifacts);
+                } else if (selectedPlan) {
+                    await runSelectedOcrQualityCases({
+                        selection: selectedPlan,
+                        productionRunner,
+                        pdfPageOpsBinary,
+                        scanCleanupEngineIdentity,
+                        executables,
+                    });
                 } else {
                     // Asserted after the other corpora so every report is printed.
                     const cleanLanguageReport = await runCleanLanguageBenchmark({
@@ -1320,7 +1723,7 @@ try {
                     }
                     assertCleanLanguageReport(cleanLanguageReport);
                     if (required && !preprocessingCoverage.has('clean-applied')) {
-                        reportIncomplete(['required OCR quality coverage did not exercise successful clean preprocessing']);
+                        await reportIncomplete(['required OCR quality coverage did not exercise successful clean preprocessing']);
                     } else {
                         process.stdout.write(
                             `Production coverage: runOcrFileBased profile/hOCR structured layer/native ocr-text-layer searchable PDF; preprocessing=${[...preprocessingCoverage].join(',')} (legacy image-only diagnostic; Poppler rasterization is covered by OCR pipeline integration tests)\n`,

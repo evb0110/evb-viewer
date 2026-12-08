@@ -127,6 +127,137 @@ jobs:
           --reference scripts/diagnostics/stroke-weight-oracle/calibration/s5-line-stroke-budget-green.json
           --summary-file "$GITHUB_STEP_SUMMARY"
 
+  # Report-only bounded OCR quality subset (#2106, #2109 <= 2 min incremental cap).
+  # Intentionally omitted from report.needs so advisory OCR metrics never open a
+  # ci-nightly-failure issue while baseline history is being collected.
+  nightly_ocr_quality_subset:
+    name: OCR Quality Subset (Report-Only)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Try downloading attested browser-wasm from CI
+        id: ci_wasm
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          run_id="$(gh api "repos/${GH_REPO}/actions/workflows/ci.yml/runs?head_sha=${SHA}&status=completed&per_page=10" \
+            --jq '[.workflow_runs[] | select(.conclusion == "success")][0].id // empty' 2>/dev/null || true)"
+          if [ -n "$run_id" ]; then
+            has_artifact="$(gh api "repos/${GH_REPO}/actions/runs/${run_id}/artifacts?name=browser-wasm&per_page=5" \
+              --jq '[.artifacts[] | select(.expired == false and .name == "browser-wasm")][0].id // empty' 2>/dev/null || true)"
+            if [ -n "$has_artifact" ] && gh run download "$run_id" --repo "$GH_REPO" --name browser-wasm --dir "$RUNNER_TEMP/ci-wasm" 2>/dev/null \
+              && [ -f "$RUNNER_TEMP/ci-wasm/browser-wasm.tar" ]; then
+              printf 'downloaded=true\nrun_id=%s\n' "$run_id" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          rm -rf "$RUNNER_TEMP/ci-wasm"
+          printf 'downloaded=false\n' >> "$GITHUB_OUTPUT"
+
+      - name: Setup CI environment
+        if: steps.ci_wasm.outputs.downloaded == 'true'
+        uses: ./.github/actions/setup-ci-env
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          skip-install-scripts: 'true'
+          stage-tessdata: 'true'
+          ubuntu-package-group: pdf-poppler
+          wasm: 'false'
+
+      - name: Verify and restore browser WASM from CI
+        id: restore_wasm
+        if: steps.ci_wasm.outputs.downloaded == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRODUCER_RUN_ID: ${{ steps.ci_wasm.outputs.run_id }}
+        run: |
+          set -euo pipefail
+          if GITHUB_RUN_ID="$PRODUCER_RUN_ID" EVB_WASM_PRODUCER_ATTEMPT="" \
+            node scripts/run-wasm-transfer.mjs restore browser "$RUNNER_TEMP/ci-wasm/browser-wasm.tar"; then
+            rm -rf "$RUNNER_TEMP/ci-wasm"
+            echo "EVB_CONSUME_WASM_TRANSFER=1" >> "$GITHUB_ENV"
+            echo "restored=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Attested browser-wasm restore failed; skipping report-only OCR subset to stay within the 2 min budget"
+            rm -rf "$RUNNER_TEMP/ci-wasm"
+            echo "restored=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Note skipped OCR subset when CI WASM artifact is unavailable
+        if: steps.ci_wasm.outputs.downloaded != 'true'
+        run: |
+          echo "::warning::No green CI browser-wasm artifact found for ${GITHUB_SHA}; skipping report-only OCR subset to stay within the 2 min budget"
+          printf '### Nightly OCR Quality Subset (Report-Only)\n\n- Status: **skipped** (no green CI `browser-wasm` artifact for `%s`)\n' "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Stage scan-cleanup worker bundle
+        if: steps.restore_wasm.outputs.restored == 'true'
+        run: |
+          node --input-type=module -e "
+            import {mkdir} from 'node:fs/promises';
+            import {build} from 'esbuild';
+            import {WORKER_BUNDLES_BY_ID} from './packages/electron-worker-bundles/electronWorkerBundles.js';
+            import {readDesktopWasmManifest} from './scripts/desktopWasmManifest.mjs';
+            import {workerBundleBuildOptions} from './scripts/lib/electron-worker-build.mjs';
+            await mkdir('dist-electron', {recursive: true});
+            const desktopWasmManifest = readDesktopWasmManifest(process.cwd(), {allowMissing: true});
+            await build({
+              ...workerBundleBuildOptions(WORKER_BUNDLES_BY_ID['scan-cleanup-engine'], 'dist-electron'),
+              define: {__EVB_DESKTOP_WASM_SHA256__: JSON.stringify(desktopWasmManifest)},
+            });
+          "
+
+      - name: Run nightly OCR quality subset (report-only)
+        if: steps.restore_wasm.outputs.restored == 'true'
+        timeout-minutes: 2
+        continue-on-error: true
+        env:
+          TSX_TSCONFIG_PATH: tsconfig.scripts.json
+        run: |
+          set -euo pipefail
+          report_path=".devkit/tmp/nightly-ocr-quality-report.json"
+          rc=0
+          node scripts/test-ocr-quality-corpus.mjs --subset nightly --report-json "$report_path" || rc=$?
+          if [ -f "$report_path" ]; then
+            node --input-type=module -e "
+              import {readFileSync, appendFileSync} from 'node:fs';
+              const report = JSON.parse(readFileSync(process.argv[1], 'utf8'));
+              const lines = [
+                '### Nightly OCR Quality Subset (Report-Only)',
+                '',
+                \`- Status: **\${report.status}** (total: \${Number(report.totalDurationMs ?? 0).toFixed(0)} ms)\`,
+                '',
+              ];
+              if (Array.isArray(report.cases)) {
+                lines.push('| Case | Lang | Preprocessing | Words | Raw CER | PDF.js CER | Poppler CER | Duration (ms) | Pass |');
+                lines.push('|---|---|---|---:|---:|---:|---:|---:|:---:|');
+                for (const c of report.cases) {
+                  lines.push(\`| \${c.id} | \${c.language} | \${c.preprocessing ?? 'n/a'} | \${c.wordCount} | \${c.metrics.rawOcr.faithfulCer.toFixed(4)} | \${c.metrics.pdfjsText.faithfulCer.toFixed(4)} | \${c.metrics.popplerText.faithfulCer.toFixed(4)} | \${c.durationMs.toFixed(0)} | \${c.passed ? 'yes' : 'no'} |\`);
+                }
+                lines.push('');
+              }
+              appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join('\n') + '\n');
+            " "$report_path"
+          fi
+          exit "$rc"
+
+      - name: Upload nightly OCR quality report
+        if: ${{ always() && steps.restore_wasm.outputs.restored == 'true' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: nightly-ocr-quality-subset
+          retention-days: 30
+          if-no-files-found: warn
+          path: .devkit/tmp/nightly-ocr-quality-report.json
+
   # The second architecture for the Rust workspace. The x64 run in ci.yml
   # catches a logic regression on the push that caused it; this
   # one exists for the architecture-specific failure, which no commit predicts.

@@ -1127,13 +1127,17 @@ function makeFontCoverage(buffer) {
     };
 }
 
-/** @param {string} fontDirectory @returns {Promise<{loaded: TLoadedFonts, fontHashes: TStringMap}>} */
-async function loadFonts(fontDirectory) {
+/** @param {string} fontDirectory @param {readonly string[]} [fontIds] @returns {Promise<{loaded: TLoadedFonts, fontHashes: TStringMap}>} */
+async function loadFonts(fontDirectory, fontIds = Object.keys(FONT_DEFINITIONS)) {
     /** @type {TLoadedFonts} */
     const loaded = {};
     /** @type {TStringMap} */
     const fontHashes = {};
-    for (const [fontId, definition] of Object.entries(FONT_DEFINITIONS)) {
+    for (const fontId of fontIds) {
+        const definition = FONT_DEFINITIONS[fontId];
+        if (!definition) {
+            throw new Error(`Unknown OCR fixture font ID: ${fontId}`);
+        }
         const path = join(fontDirectory, definition.file);
         const buffer = await readFile(path);
         const hash = sha256(buffer);
@@ -1251,8 +1255,8 @@ function renderTextBlock(context, page, blockDefinition, blockIndex) {
     };
 }
 
-/** @param {any} page @param {Record<string, ILoadedFont>} loadedFonts */
-function renderPage(page, loadedFonts) {
+/** @param {any} page @param {Record<string, ILoadedFont>} loadedFonts @param {'jpeg' | 'png'} [imageFormat] */
+function renderPage(page, loadedFonts, imageFormat = 'jpeg') {
     const canvas = createCanvas(PAGE_WIDTH_PX, PAGE_HEIGHT_PX);
     const context = canvas.getContext('2d');
     context.fillStyle = '#ffffff';
@@ -1304,8 +1308,8 @@ function renderPage(page, loadedFonts) {
     page.text = lines.map(/** @param {any} line */ (line) => line.text).join('\n');
     page.criticalTokens = criticalTokensForText(page.text);
     delete page.loadedFonts;
-    const raster = canvas.toBuffer('image/jpeg', 95);
-    page.imageFormat = 'jpeg';
+    const raster = imageFormat === 'png' ? encodeOcrQualityPng(canvas) : canvas.toBuffer('image/jpeg', 95);
+    page.imageFormat = imageFormat;
     page.imageSha256 = sha256(raster);
     return raster;
 }
@@ -1736,4 +1740,162 @@ export async function generateOcrLanguageQualityFixture({repositoryRoot, outputD
     };
 }
 
-export {DEGRADATION_PROFILES, LANGUAGE_CODES, PAGE_DPI};
+const LANGUAGE_PAGE_ID_PATTERN = /^([a-z]{3})-p([12])-v([12])$/u;
+
+/**
+ * Render only the requested language, mixed, or control pages as RGB PNGs,
+ * loading only the fonts those pages reference. Avoids rendering the full
+ * 36-language corpus when running a bounded subset.
+ *
+ * @param {{repositoryRoot: string, pageIds: readonly string[]}} options
+ */
+export async function generateSelectedOcrLanguageQualityPages({repositoryRoot, pageIds}) {
+    if (pageIds.length === 0) {
+        return {
+            pages: [],
+            fonts: {},
+        };
+    }
+    const registrySource = await readFile(join(repositoryRoot, 'packages', 'contracts', 'ocrLanguages.ts'), 'utf8');
+    const registryLanguages = [...registrySource.matchAll(/\bcode:\s*'([^']+)',\s*script:\s*'([^']+)'/gu)].map((match) => [
+        match[1],
+        match[2],
+    ]);
+    const registryCodes = registryLanguages.map(([code]) => code);
+    if (JSON.stringify(registryCodes) !== JSON.stringify(LANGUAGE_CODES)) {
+        throw new Error(`OCR fixture language list is out of sync with packages/contracts/ocrLanguages.ts: ${registryCodes.join(',')}`);
+    }
+    const scriptByLanguage = Object.fromEntries(registryLanguages);
+    const mixedById = new Map(MIXED_DOCUMENT_DEFINITIONS.map((doc) => [doc.id, doc]));
+    /** @type {Set<string>} */
+    const neededFontIds = new Set();
+    /** @type {Array<{kind: 'language', id: string, code: string, script: string, passageIndex: number, variantIndex: number, fontId: string} | {kind: 'mixed', doc: any}>} */
+    const specs = [];
+
+    for (const pageId of pageIds) {
+        const mixedDoc = mixedById.get(pageId);
+        if (mixedDoc) {
+            for (const block of mixedDoc.blocks) {
+                neededFontIds.add(block.fontId);
+            }
+            specs.push({kind: 'mixed', doc: mixedDoc});
+            continue;
+        }
+        const match = LANGUAGE_PAGE_ID_PATTERN.exec(pageId);
+        if (match) {
+            const [, code, passageStr, variantStr] = match;
+            const script = code === undefined ? undefined : scriptByLanguage[code];
+            const fontVariants = script === undefined ? undefined : FONT_VARIANTS_BY_SCRIPT[script];
+            if (code !== undefined && script !== undefined && fontVariants) {
+                const passageIndex = Number(passageStr) - 1;
+                const variantIndex = Number(variantStr) - 1;
+                const fontId = fontVariants[variantIndex];
+                if (fontId !== undefined) {
+                    neededFontIds.add(fontId);
+                    specs.push({kind: 'language', id: pageId, code, script, passageIndex, variantIndex, fontId});
+                    continue;
+                }
+            }
+        }
+        throw new Error(`Unknown OCR language quality page ID: ${pageId}`);
+    }
+
+    const fontDirectory = join(repositoryRoot, 'scripts', 'fixtures', FONT_DIRECTORY);
+    const {loaded, fontHashes} = await loadFonts(fontDirectory, [...neededFontIds]);
+    const pages = [];
+    let pageNumber = 0;
+
+    for (const spec of specs) {
+        pageNumber += 1;
+        if (spec.kind === 'language') {
+            const text = makePassage(spec.code, spec.passageIndex);
+            /** @type {any} */
+            const page = {
+                id: spec.id,
+                pageNumber,
+                kind: 'language',
+                language: spec.code,
+                script: spec.script,
+                passageId: `${spec.code}-passage-${spec.passageIndex + 1}`,
+                fontVariantId: `${spec.code}-font-${spec.variantIndex + 1}`,
+                fontId: spec.fontId,
+                text,
+                sourceDocumentId: `${spec.code}-${spec.code}-passage-${spec.passageIndex + 1}-${spec.fontId}`,
+                cohortId: `${spec.code}-${spec.code}-passage-${spec.passageIndex + 1}-${spec.fontId}`,
+                split: spec.passageIndex === 1 ? 'evaluation' : 'development',
+                evaluationEligible: spec.passageIndex === 1 && spec.variantIndex === 1,
+                readingOrderAmbiguous: false,
+            };
+            const font = loaded[page.fontId];
+            if (!font) {
+                throw new Error(`Missing loaded font ${page.fontId}`);
+            }
+            const missing = missingGlyphs(page.text, font.hasGlyph);
+            page.coverage = {
+                valid: missing.length === 0,
+                missingGlyphs: missing,
+                fontFamily: font.family,
+                fontSha256: fontHashes[page.fontId],
+            };
+            if (!page.coverage.valid) {
+                throw new Error(`Selected OCR page ${page.id} has missing glyphs: ${missing.join(', ')}`);
+            }
+            const pngRaster = renderPage(page, loaded, 'png');
+            pages.push({page, pngRaster, imageSha256: page.imageSha256});
+        } else {
+            const mixedDocument = spec.doc;
+            /** @type {any} */
+            const page = {
+                id: mixedDocument.id,
+                pageNumber,
+                kind: mixedDocument.control ? 'control' : 'mixed',
+                language: mixedDocument.selectedLanguages.join('+'),
+                selectedLanguages: mixedDocument.selectedLanguages,
+                script: 'mixed',
+                text: '',
+                sourceDocumentId: mixedDocument.id,
+                cohortId: mixedDocument.id,
+                split: mixedDocument.split,
+                evaluationEligible: mixedDocument.split === 'evaluation',
+                readingOrderAmbiguous: mixedDocument.readingOrderAmbiguous,
+                orderPolicy: mixedDocument.orderPolicy ?? 'explicit-template',
+                control: mixedDocument.control,
+                renderBlocks: mixedDocument.blocks,
+            };
+            const missing = [
+                ...new Set(
+                    mixedDocument.blocks.flatMap(
+                        /** @param {any} block */ (block) => missingGlyphs(block.text, loaded[block.fontId]?.hasGlyph ?? (() => false)),
+                    ),
+                ),
+            ];
+            page.coverage = {
+                valid: missing.length === 0,
+                missingGlyphs: missing,
+                fontFamily: 'mixed',
+                fontSha256: null,
+            };
+            if (!page.coverage.valid) {
+                throw new Error(`Selected OCR page ${page.id} has missing glyphs: ${missing.join(', ')}`);
+            }
+            const pngRaster = renderPage(page, loaded, 'png');
+            pages.push({page, pngRaster, imageSha256: page.imageSha256});
+        }
+    }
+
+    const fonts = Object.fromEntries(
+        Object.entries(loaded).map(([fontId, font]) => [
+            fontId,
+            {
+                file: font.file,
+                family: font.family,
+                path: font.path,
+                sha256: fontHashes[fontId],
+            },
+        ]),
+    );
+
+    return {pages, fonts};
+}
+
+export {DEGRADATION_PROFILES, LANGUAGE_CODES, MIXED_DOCUMENT_DEFINITIONS, PAGE_DPI};
