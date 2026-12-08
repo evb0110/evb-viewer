@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import {promises} from 'node:fs';
 import {
     chmod,
@@ -32,9 +33,15 @@ import {
     type TDocumentInit,
     type TDraftsAfter,
 } from '@document-store/documentDirectory';
+import {decodeManifest, type IManifest} from '@document-store/manifest';
 import {copyNewFile, copyNewWorkingFile, createNodeStorePort} from '@document-store/nodeStorePort';
 import type {IStoreFile, IStorePort} from '@document-store/storePort';
-import {readWorkspaceCheckpoints, removeWorkspaceCheckpoint, writeWorkspaceCheckpoint} from '@document-store/workspaceCheckpoint';
+import {
+    type IUnreadableEntry,
+    readWorkspaceCheckpoints,
+    removeWorkspaceCheckpoint,
+    writeWorkspaceCheckpoint,
+} from '@document-store/workspaceCheckpoint';
 
 const encode = (text: string) => new TextEncoder().encode(text);
 const append = (text: string, drafts: TDraftsAfter = 'clear') => ({kind: 'append' as const, bytes: encode(text), drafts});
@@ -143,6 +150,16 @@ function crashingPort(port: IStorePort, at: (operation: string, target: string) 
 const docDir = (doc: DocumentDirectory) => path.join(root, 'documents', doc.id);
 const fileSize = async (doc: DocumentDirectory, name: string) => (await stat(path.join(docDir(doc), name))).size;
 const currentText = async (doc: DocumentDirectory) => new TextDecoder().decode(await doc.read(0, doc.state().current?.length ?? 0));
+
+const emptyManifest = {version: 1, ext: 'pdf', next: 2, history: []} satisfies IManifest;
+
+async function persistManifest(id: string, manifest: unknown) {
+    const directory = path.join(root, 'documents', id);
+    await mkdir(directory, {recursive: true});
+    const manifestPath = path.join(directory, 'manifest.json');
+    await writeFile(manifestPath, JSON.stringify(manifest));
+    return manifestPath;
+}
 
 async function crashDuring(
     doc: DocumentDirectory,
@@ -761,6 +778,42 @@ describe('fork', () => {
     });
 });
 
+describe('document manifest schema', () => {
+    const current = {id: 2, file: 'r2.pdf', length: 1, witness: 'edited', textIdentity: 'ti1:edited-token'};
+    const original = {id: 1, witness: 'original'} as const;
+    const redo = {id: 3, file: 'r3.pdf', length: 1};
+    const publication = {destination: 'paper.pdf', witness: 'published', temp: 'paper.tmp', baseline: 'original'};
+    const manifest = {
+        ...emptyManifest,
+        next: 4,
+        current,
+        history: [original, redo],
+        drafts: 'drafts-note.json',
+        unsettled: [publication],
+    } satisfies IManifest;
+    const invalidPublication = {...publication, temp: 42};
+
+    it('accepts both history entry shapes and a complete interrupted publication', () => {
+        expect(decodeManifest(encode(JSON.stringify(manifest)))).toEqual(manifest);
+    });
+
+    it.each([
+        ['an unexpected current filename', {current: {...current, file: 'unexpected.pdf'}}],
+        ['version 2', {version: 2}],
+        ['an unexpected drafts filename', {drafts: 'unexpected.pdf'}],
+        ['a string-coercible drafts filename', {drafts: ['drafts-note.json']}],
+        ['an invalid unsettled entry', {unsettled: [invalidPublication]}],
+        ['a valid and an invalid unsettled entry', {unsettled: [publication, invalidPublication]}],
+        ['a bad history item', {history: [original, {...redo, length: -1}]}],
+        ['a non-string witness', {current: {...current, witness: 42}}],
+        ['a non-string identity', {current: {...current, textIdentity: 42}}],
+        ['a singleton current filename array', {current: {...current, file: ['r2.pdf']}}],
+        ['a string-coercible extension', {ext: ['pdf']}],
+    ])('rejects a manifest with %s', (_defect, fields) => {
+        expect(() => decodeManifest(encode(JSON.stringify({...manifest, ...fields})))).toThrow();
+    });
+});
+
 describe('workspace checkpoints and collection', () => {
     it('removes clean unreferenced directories and what an interrupted open left, and keeps all other unsaved work', async () => {
         const destination = path.join(workDir, 'paper.pdf');
@@ -814,6 +867,111 @@ describe('workspace checkpoints and collection', () => {
         const result = await collectDocuments(store(port), async () => null);
         expect(result).toMatchObject({removed: [], unsaved: [], held: [doc.id]});
         expect(await readdir(path.join(root, 'documents'))).toEqual([doc.id]);
+    });
+
+    it('keeps redo bytes after undoing to an open-only revision', async () => {
+        const docStore = store();
+        const doc = await create(docStore, {ext: 'pdf', source: new Blob(['opened']), openOnly: true});
+        expect(await doc.mutate(1, rewrite('user edit'))).toMatchObject({status: 'committed', revision: {id: 2}});
+        expect(await doc.restore(2, 1)).toMatchObject({status: 'committed', revision: {id: 1, openOnly: true}});
+        await doc.close();
+
+        expect(await collectDocuments(docStore, async () => () => {})).toEqual({
+            removed: [],
+            unsaved: [doc.id],
+            held: [],
+            unreadable: [],
+        });
+        expect(await readFile(path.join(docDir(doc), 'r2.pdf'), 'utf8')).toBe('user edit');
+    });
+
+    it.each([
+        ['drafts', {drafts: 'drafts-note.json'}],
+        ['an unresolved publication', {pendingPublish: {destination: 'paper.pdf', witness: 'published'}}],
+    ])('collects a destination-only document with %s as unsaved', async (_reason, fields) => {
+        const manifestPath = await persistManifest('destination-only', {
+            ...emptyManifest,
+            destination: 'paper.pdf',
+            baseline: 'original',
+            ...fields,
+        });
+        if ('drafts' in fields) {
+            await writeFile(path.join(path.dirname(manifestPath), fields.drafts), '{}');
+        }
+
+        expect(await collectDocuments(store(), async () => () => {})).toMatchObject({removed: [], unsaved: ['destination-only']});
+        expect(await readdir(path.join(root, 'documents'))).toEqual(['destination-only']);
+    });
+
+    it.each([
+        ['only the latest pending publication', {pendingPublish: {destination: 'paper.pdf', witness: 'published'}}],
+        ['only an earlier unsettled publication', {unsettled: [{destination: 'paper.pdf', witness: 'published', baseline: 'original'}]}],
+    ])('keeps clean current bytes when %s remains', async (_reason, fields) => {
+        const manifestPath = await persistManifest('clean-bytes', {
+            ...emptyManifest,
+            current: {id: 1, file: 'r1.pdf', length: 4, witness: 'base'},
+            destination: 'paper.pdf',
+            baseline: 'base',
+            ...fields,
+        });
+        const revisionPath = path.join(path.dirname(manifestPath), 'r1.pdf');
+        await writeFile(revisionPath, 'base');
+
+        expect(await collectDocuments(store(), async () => () => {})).toMatchObject({removed: [], unsaved: ['clean-bytes']});
+        expect(await readFile(revisionPath, 'utf8')).toBe('base');
+    });
+
+    it('reports a schema-invalid manifest and preserves its directory', async () => {
+        const manifest = {...emptyManifest, current: {id: 1, file: 'unexpected.pdf', length: 4}};
+        const manifestPath = await persistManifest('unknown-manifest', manifest);
+        const revisionPath = path.join(path.dirname(manifestPath), 'unexpected.pdf');
+        await writeFile(revisionPath, 'edit');
+
+        expect(await collectDocuments(store(), async () => () => {})).toEqual({
+            removed: [],
+            unsaved: [],
+            held: [],
+            unreadable: [{path: 'documents/unknown-manifest/manifest.json', directory: 'unknown-manifest', error: expect.any(Error)}],
+        });
+        expect(JSON.parse(await readFile(manifestPath, 'utf8'))).toEqual(manifest);
+        expect(await readFile(revisionPath, 'utf8')).toBe('edit');
+    });
+
+    it.each([
+        ['write', (port: IStorePort) => writeWorkspaceCheckpoint(port, 'bad window', {tabs: {}, layout: null})],
+        ['remove', (port: IStorePort) => removeWorkspaceCheckpoint(port, 'bad window')],
+    ])('rejects an invalid checkpoint window id before %s', (_operation, changeCheckpoint) => {
+        const writeAtomic = vi.fn<IStorePort['writeAtomic']>().mockResolvedValue(undefined);
+        const remove = vi.fn<IStorePort['remove']>().mockResolvedValue(undefined);
+        const port = {...createNodeStorePort(root), writeAtomic, remove};
+
+        expect(() => changeCheckpoint(port)).toThrow('Invalid window id');
+        expect(writeAtomic).not.toHaveBeenCalled();
+        expect(remove).not.toHaveBeenCalled();
+    });
+
+    it('ignores a valid checkpoint payload under an invalid filename', async () => {
+        const port = createNodeStorePort(root);
+        await port.writeAtomic('workspaces/bad name.json', encode(JSON.stringify({version: 1, tabs: {}, layout: null})));
+        const unreadable: IUnreadableEntry[] = [];
+
+        expect(await readWorkspaceCheckpoints(port, unreadable)).toEqual(new Map());
+        expect(unreadable).toEqual([]);
+    });
+
+    it('reports an unsupported checkpoint envelope and preserves a clean directory it might name', async () => {
+        const docStore = store();
+        const doc = await create(docStore, {ext: 'pdf', source: new Blob(['saved']), imported: true});
+        expect(doc.state().dirty).toBe(false);
+        await doc.close();
+        const checkpointPath = 'workspaces/window-1.json';
+        await docStore.port.writeAtomic(checkpointPath, encode(JSON.stringify({version: 2, tabs: {}, layout: null})));
+        const unreadable: IUnreadableEntry[] = [];
+
+        expect(await readWorkspaceCheckpoints(docStore.port, unreadable)).toEqual(new Map([['window-1', null]]));
+        expect(unreadable).toEqual([{path: checkpointPath, error: expect.any(Error)}]);
+        expect(await collectDocuments(docStore, async () => () => {})).toEqual({removed: [], unsaved: [], held: [], unreadable});
+        expect(await readFile(path.join(docDir(doc), 'r1.pdf'), 'utf8')).toBe('saved');
     });
 
     it('preserves an unnamed first byte edit (next: 3, no drafts, no publish) and older ambiguous dirty manifests when checkpoint naming fails', async () => {
@@ -1262,6 +1420,88 @@ describe('save publication facts under fault injection', () => {
         });
         expect(result.status === 'conflict' && result.acknowledgmentError).toBeInstanceOf(Error);
         expect(doc.snapshot().pendingPublish).toEqual({destination, witness: expectedWitness});
+    });
+});
+
+describe('interrupted publication recovery', () => {
+    it('preserves the full unsettled record through a failed destination read and settles it once access returns', async () => {
+        const id = 'unsettled';
+        const record = {
+            destination: path.join(workDir, 'previous.pdf'),
+            witness: 'published',
+            temp: path.join(workDir, '.previous.tmp'),
+            baseline: 'original',
+        };
+        const manifest = {...emptyManifest, unsettled: [record]};
+        const manifestPath = await persistManifest(id, manifest);
+        const witness = vi
+            .fn<IPublicationPort['witness']>()
+            .mockRejectedValueOnce(new Error('Transient destination I/O failure'))
+            .mockResolvedValueOnce(record.witness);
+        const docStore = store(createNodeStorePort(root), {...filePublication(), witness});
+
+        const first = await open(docStore, id);
+        await first.close();
+        expect(JSON.parse(await readFile(manifestPath, 'utf8'))).toEqual(manifest);
+        expect(first.state().dirty).toBe(true);
+        expect(witness.mock.calls).toEqual([[record.destination, false]]);
+
+        witness.mockClear();
+        const second = await open(docStore, id);
+        await second.close();
+        expect(witness.mock.calls).toEqual([[record.destination, false]]);
+        expect(JSON.parse(await readFile(manifestPath, 'utf8'))).toEqual(emptyManifest);
+        expect(second.state().dirty).toBe(false);
+    });
+
+    it.each([
+        {scenario: 'rotates destination-only identity when the baseline changes', published: 'new', materialized: false, rotates: true},
+        {scenario: 'keeps destination-only identity when the baseline matches', published: 'old', materialized: false, rotates: false},
+        {scenario: 'keeps destination identity for materialized bytes', published: 'new', materialized: true, rotates: false},
+    ])('$scenario after adopting an interrupted publication', async ({published, materialized, rotates}) => {
+        const id = 'adoption';
+        const destination = path.join(workDir, 'paper.pdf');
+        const shortWitness = (bytes: string) => `content-v2:${bytes.length}:${createHash('sha256').update(bytes).digest('hex')}`;
+        const oldToken = 'ti1:original-identity';
+        const publishedWitness = shortWitness(published);
+        const current = materialized
+            ? {id: 1, file: 'r1.pdf', length: published.length, witness: publishedWitness, textIdentity: 'ti1:revision-identity'}
+            : undefined;
+        const manifestPath = await persistManifest(id, {
+            ...emptyManifest,
+            current,
+            destination,
+            baseline: shortWitness('old'),
+            destinationTextIdentity: oldToken,
+            pendingPublish: {destination, witness: publishedWitness},
+        });
+        await writeFile(destination, published);
+        if (current) {
+            await writeFile(path.join(path.dirname(manifestPath), current.file), published);
+        }
+
+        const adopted = await open(store(), id);
+        const persisted = JSON.parse(await readFile(manifestPath, 'utf8')) as IManifest;
+        expect(persisted).toMatchObject({baseline: publishedWitness, destination});
+        expect(persisted.pendingPublish).toBeUndefined();
+        if (rotates) {
+            expect(persisted.destinationTextIdentity).toMatch(/^ti1:[A-Za-z0-9_-]{8,128}$/u);
+            expect(persisted.destinationTextIdentity).not.toBe(oldToken);
+        } else {
+            expect(persisted.destinationTextIdentity).toBe(oldToken);
+        }
+        const expected = {
+            current: current ?? null,
+            baseline: publishedWitness,
+            textIdentity: current?.textIdentity ?? persisted.destinationTextIdentity,
+            dirty: false,
+        };
+        expect(adopted.state()).toMatchObject(expected);
+        await adopted.close();
+
+        const reopened = await open(store(), id);
+        expect(reopened.state()).toMatchObject(expected);
+        expect(JSON.parse(await readFile(manifestPath, 'utf8'))).toEqual(persisted);
     });
 });
 
