@@ -16,6 +16,67 @@ function page(pageNumber: number, languages: string[] = ['eng']): IOcrSearchable
 }
 
 describe('OCR request validation', () => {
+    it('accepts 100,000 explicit pages and rejects the next page at admission', () => {
+        const languages = ['eng'];
+        const pages = Array.from({length: 100_000}, (_, index) => ({pageNumber: index + 1, languages}));
+        const selection = normalizeOcrPageSelection(pages);
+        expect(selection).toHaveLength(100_000);
+        expect(getLastOcrSelectionPage(selection)).toBe(100_000);
+
+        pages.push({pageNumber: 100_001, languages});
+        expect(() => normalizeOcrPageSelection(pages)).toThrow(
+            expect.objectContaining({code: 'OCR_INVALID_PAYLOAD', message: 'pages exceeds maximum size (100000)'}),
+        );
+    });
+
+    it('accepts 100,000 ranges and rejects one more even when all ranges select the same page', () => {
+        const ranges = Array.from({length: 100_000}, () => ({firstPage: 1, lastPage: 1}));
+        const request = {kind: 'ranges', ranges, languages: ['eng']};
+        expect(normalizeOcrPageSelection(request)).toEqual({
+            kind: 'ranges',
+            ranges: [{firstPage: 1, lastPage: 1}],
+            languages: ['eng'],
+        });
+
+        ranges.push({firstPage: 1, lastPage: 1});
+        expect(() => normalizeOcrPageSelection(request)).toThrow(
+            expect.objectContaining({code: 'OCR_INVALID_PAYLOAD', message: 'pages.ranges exceeds maximum size (100000)'}),
+        );
+    });
+
+    it('honors the declared selection kind when other selection fields are present', () => {
+        expect(() => normalizeOcrPageSelection({kind: 'all', pageCount: 0, languages: ['eng'], pages: [page(1)]})).toThrow(
+            'pages.pageCount must be a positive safe integer',
+        );
+        expect(() => normalizeOcrPageSelection({kind: 'unknown', ranges: [{firstPage: 1, lastPage: 1}], languages: ['eng']})).toThrow(
+            'pages.kind must be all, range, ranges, or pages',
+        );
+    });
+
+    it('rejects an inverted interval and admits a singleton', () => {
+        const request = {kind: 'range', firstPage: 4, lastPage: 4, languages: ['eng']};
+        expect(normalizeOcrPageSelection(request)).toEqual(request);
+        expect(() => normalizeOcrPageSelection({...request, lastPage: 3})).toThrow(
+            'pages.lastPage must be greater than or equal to firstPage',
+        );
+    });
+
+    it('checks the document bound after merging adjacent intervals into one range', () => {
+        const selection = normalizeOcrPageSelection({
+            kind: 'ranges',
+            ranges: [
+                {firstPage: 1, lastPage: 3},
+                {firstPage: 4, lastPage: 5},
+            ],
+            languages: ['eng'],
+        });
+        expect(selection).toEqual({kind: 'ranges', ranges: [{firstPage: 1, lastPage: 5}], languages: ['eng']});
+        expect(() => assertOcrPageSelectionWithinDocument(selection, 4)).toThrow(
+            'pages: page 5 is outside the document, which has 4 pages',
+        );
+        expect(() => assertOcrPageSelectionWithinDocument(selection, 5)).not.toThrow();
+    });
+
     it('ends a normalized selection on its highest page, so the document bound checks that page', () => {
         const selection = normalizeOcrPageSelection({
             kind: 'ranges',
