@@ -6,6 +6,7 @@ import {createLogger} from '@electron/utils/createLogger';
 import {getErrorMessage} from '@electron/utils/error';
 
 const log = createLogger('workspace-checkpoint-store');
+const UNSHOWN_MANIFEST_READ_CONCURRENCY = 4;
 
 interface IFindUnshownUnsavedDirectoriesOptions {
     port: IStorePort;
@@ -42,23 +43,35 @@ export async function findUnshownUnsavedDirectories({
     }
 
     let needsSettlement = false;
-    const unsaved: string[] = [];
-    await Promise.all(
-        candidates.map(async (id) => {
+    const isUnsaved = new Array<boolean>(candidates.length).fill(false);
+    const workerCount = Math.max(1, Math.min(candidates.length, UNSHOWN_MANIFEST_READ_CONCURRENCY));
+    let nextIndex = 0;
+
+    async function runWorker() {
+        for (;;) {
+            const index = nextIndex;
+            if (index >= candidates.length) {
+                return;
+            }
+            nextIndex += 1;
+            const id = candidates[index]!;
             try {
                 const manifest = decodeManifest(await port.read(`${DOCUMENTS_DIR}/${id}/${MANIFEST_NAME}`));
                 if (manifest.pendingPublish !== undefined || manifest.unsettled !== undefined) {
                     needsSettlement = true;
                 } else if (isDirty(manifest) && !(referencesKnown && isOpenOnlyManifest(manifest))) {
-                    unsaved.push(id);
+                    isUnsaved[index] = true;
                 }
             } catch (error) {
                 if (!(isErrnoException(error) && error.code === 'ENOENT')) {
-                    unsaved.push(id);
+                    isUnsaved[index] = true;
                 }
             }
-        }),
-    );
+        }
+    }
+
+    await Promise.all(Array.from({length: workerCount}, () => runWorker()));
+    const unsaved = candidates.filter((_, index) => isUnsaved[index]);
 
     if (needsSettlement) {
         return (await settleViaCollection()).filter((directory) => !shownDirectories.has(directory));

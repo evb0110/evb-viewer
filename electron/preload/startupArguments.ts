@@ -1,5 +1,10 @@
 import {HOST_RESOURCE_PROFILE_ARGUMENT_PREFIX, decodeHostResourceProfileSnapshot} from '@contracts/hostResourceProfile';
-import {UI_SCALE_PREFERENCE_ARGUMENT_PREFIX, decodeUiScalePreference} from '@contracts/settings';
+import {
+    STARTUP_THEME_ARGUMENT_PREFIX,
+    UI_SCALE_PREFERENCE_ARGUMENT_PREFIX,
+    decodeStartupTheme,
+    decodeUiScalePreference,
+} from '@contracts/settings';
 import {
     DIAGNOSTICS_POLICY_ARGUMENT_PREFIX,
     createDiagnosticsStartupPolicy,
@@ -41,6 +46,10 @@ export function readHostResourceProfileArgument(argv: readonly string[] = proces
 
 export function readUiScalePreferenceArgument(argv: readonly string[] = process.argv) {
     return decodeUiScalePreference(readStartupArgumentJson(UI_SCALE_PREFERENCE_ARGUMENT_PREFIX, argv));
+}
+
+export function readStartupThemeArgument(argv: readonly string[] = process.argv) {
+    return decodeStartupTheme(readStartupArgumentJson(STARTUP_THEME_ARGUMENT_PREFIX, argv));
 }
 
 /** Fails closed: anything but exactly one `{mode}` argument yields the frozen `unknown` policy. */

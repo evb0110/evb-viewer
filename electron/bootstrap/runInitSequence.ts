@@ -14,6 +14,13 @@ import {runtimeConfig} from '@electron/runtimeConfig';
 import {setNativeWindowCloseCancelHandler} from '@electron/window';
 import {resetWindowStartupPhase} from '@electron/window/rendererReady';
 import {onWindowClosed} from '@electron/window/onWindowClosed';
+import {
+    getStartupBackgroundAbortSignal,
+    getStartupWorkProfile,
+    reserveStartupClaimForegroundSlot,
+    type IStartupWorkProfile,
+    waitForStartupBackgroundSlot,
+} from '@electron/bootstrap/startupWorkProfile';
 
 interface IShutdownCoordinator {
     isGracefulQuitInProgress(): boolean;
@@ -26,7 +33,7 @@ interface IExternalOpenManager {
     queueOpenRequestFromArgs(args: string[], workingDirectory: string): void;
     requestMainWindowForExternalOpen(): void;
     scheduleFlushPendingFiles(): void;
-    claimPendingOpenPaths(): Promise<string[]>;
+    claimPendingOpenPaths(options?: {shouldCommit?: () => boolean}): Promise<string[]>;
     acknowledgeClaimedOpenPaths(failedPaths: string[]): void;
     markAppReady(): void;
     markBootstrapReady(): void;
@@ -111,12 +118,26 @@ export interface IRunInitSequenceOptions {
     sweepStaleScanCleanupScratchDirs?: () => Promise<unknown>;
     sweepStaleOcrTempArtifacts?: () => Promise<unknown>;
     pruneStaleDjvuArtifactJobs?: () => Promise<unknown>;
+    refreshRecentFilesMetadata?: () => Promise<unknown>;
+    getMaintenanceWorkProfile?: () => Pick<IStartupWorkProfile, 'maintenanceStartDelayMs' | 'maintenanceStepPauseMs'>;
+}
+
+const senderDocumentGenerations = new WeakMap<WebContents, number>();
+
+function getSenderDocumentGeneration(sender: WebContents): number {
+    return senderDocumentGenerations.get(sender) ?? 0;
+}
+
+function bumpSenderDocumentGeneration(sender: WebContents): number {
+    const next = getSenderDocumentGeneration(sender) + 1;
+    senderDocumentGenerations.set(sender, next);
+    return next;
 }
 
 export function createStartupExternalOpenClaimTracker(
     options: Pick<IRunInitSequenceOptions, 'externalOpenManager' | 'logger'>,
 ): IStartupExternalOpenClaimTracker {
-    const claimsBySender = new Map<WebContents, Set<string>>();
+    const claimsBySender = new Map<WebContents, {paths: Set<string>; releaseForegroundSlot: () => void}>();
 
     function clearClaim(sender: WebContents) {
         const claim = claimsBySender.get(sender);
@@ -125,7 +146,8 @@ export function createStartupExternalOpenClaimTracker(
         }
 
         claimsBySender.delete(sender);
-        return claim;
+        claim.releaseForegroundSlot();
+        return claim.paths;
     }
 
     function requeue(sender: WebContents, reason: string) {
@@ -144,11 +166,17 @@ export function createStartupExternalOpenClaimTracker(
 
         // User interaction may outlive any deadline. Ownership ends on
         // acknowledgement or the renderer lifecycle's existing requeue paths.
-        claimsBySender.set(sender, new Set(paths));
+        claimsBySender.set(sender, {
+            paths: new Set(paths),
+            releaseForegroundSlot: reserveStartupClaimForegroundSlot({
+                senderId: sender.id,
+                paths,
+            }),
+        });
     }
 
     function acknowledge(sender: WebContents, failedPaths: string[]) {
-        const claim = claimsBySender.get(sender);
+        const claim = claimsBySender.get(sender)?.paths;
         if (!claim) {
             return false;
         }
@@ -349,9 +377,14 @@ function bootIpc(
             if (!window || window.id !== getMainWindow()?.id) {
                 return [];
             }
+            const claimGeneration = getSenderDocumentGeneration(sender);
+            const isClaimDocumentCurrent = () =>
+                !sender.isDestroyed() &&
+                getSenderDocumentGeneration(sender) === claimGeneration &&
+                getWindowFromWebContents(sender)?.id === getMainWindow()?.id;
 
-            const paths = await externalOpenManager.claimPendingOpenPaths();
-            if (paths.length === 0) {
+            const paths = await externalOpenManager.claimPendingOpenPaths({shouldCommit: isClaimDocumentCurrent});
+            if (paths.length === 0 || !isClaimDocumentCurrent()) {
                 return [];
             }
             const validPaths: string[] = [];
@@ -401,7 +434,16 @@ function createPostRendererReadyMaintenanceRunner(options: IRunInitSequenceOptio
         sweepStaleScanCleanupScratchDirs,
         sweepStaleOcrTempArtifacts,
         pruneStaleDjvuArtifactJobs,
+        refreshRecentFilesMetadata,
+        shutdownCoordinator,
     } = options;
+
+    const isShutdownActive = () =>
+        Boolean(
+            shutdownCoordinator?.isGracefulQuitInProgress() ||
+            shutdownCoordinator?.isFatalShutdownInProgress() ||
+            shutdownCoordinator?.isQuittingAfterCleanup(),
+        );
 
     const steps: IStartupMaintenanceStepDefinition[] = [
         ...(reapOrphanedManagedNativeProcesses
@@ -461,6 +503,14 @@ function createPostRendererReadyMaintenanceRunner(options: IRunInitSequenceOptio
                   },
               ]
             : []),
+        ...(refreshRecentFilesMetadata
+            ? [
+                  {
+                      label: 'recent files metadata',
+                      run: refreshRecentFilesMetadata,
+                  },
+              ]
+            : []),
         {
             label: 'working-copy directories',
             run: async () => {
@@ -481,8 +531,26 @@ function createPostRendererReadyMaintenanceRunner(options: IRunInitSequenceOptio
         options.logStartupPhase('Post-renderer startup maintenance scheduled');
         setImmediate(() => {
             void (async () => {
+                const profile = options.getMaintenanceWorkProfile?.() ?? getStartupWorkProfile();
+                const shutdownSignal = getStartupBackgroundAbortSignal();
+                const canStart = await waitForStartupBackgroundSlot(profile.maintenanceStartDelayMs, {
+                    shouldStop: isShutdownActive,
+                    signal: shutdownSignal,
+                });
+                if (!canStart) {
+                    return;
+                }
                 options.logStartupPhase('Post-renderer startup maintenance started');
-                for (const step of steps) {
+                for (let index = 0; index < steps.length; index += 1) {
+                    const step = steps[index]!;
+                    const pauseMs = index === 0 ? 0 : profile.maintenanceStepPauseMs;
+                    const canRunStep = await waitForStartupBackgroundSlot(pauseMs, {
+                        shouldStop: isShutdownActive,
+                        signal: shutdownSignal,
+                    });
+                    if (!canRunStep) {
+                        return;
+                    }
                     try {
                         await step.run();
                         options.logStartupPhase(`Post-renderer startup maintenance step completed: ${step.label}`);
@@ -525,6 +593,7 @@ function bootWindowLifecycle(options: IRunInitSequenceOptions, startupExternalOp
         const windowWebContents = window.webContents;
 
         const markNotReady = (reason: string) => {
+            bumpSenderDocumentGeneration(windowWebContents);
             resetWindowStartupPhase(windowId);
             markWindowTabTransferNotReady(windowId);
             startupExternalOpenClaims.requeue(windowWebContents, reason);

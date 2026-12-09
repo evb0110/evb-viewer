@@ -7,6 +7,12 @@ import {dirname, join} from 'path';
 import {fileURLToPath} from 'url';
 import {createExternalOpenManager, createMacOpenFileRouter} from '@electron/bootstrap/externalOpen';
 import {runInitSequence} from '@electron/bootstrap/runInitSequence';
+import {
+    abortStartupBackgroundWork,
+    getStartupBackgroundAbortSignal,
+    getStartupWorkProfile,
+    waitForStartupBackgroundSlot,
+} from '@electron/bootstrap/startupWorkProfile';
 import {resolveExternalOpenDispatchWindow, shouldResetRendererReadyOnNavigation} from '@electron/bootstrap/rendererReady';
 import {createShutdownCoordinator} from '@electron/bootstrap/shutdown';
 import {createShutdownPhaseRunners} from '@electron/bootstrap/createShutdownPhaseRunners';
@@ -27,7 +33,7 @@ import {clearAllWorkingCopies, collectStaleDocuments, settleOpenDocuments} from 
 import {allowOpenPaths} from '@electron/file-access/openPathCapabilities';
 import {attachHostEnvironmentToWindow, installHostEnvironmentDisplayWatcher} from '@electron/hostEnvironment';
 import {sendToWindow, setupMenu, updateRecentFilesMenu} from '@electron/menu';
-import {initRecentFilesCache} from '@electron/recentFiles';
+import {initRecentFilesCache, refreshRecentFilesMetadata} from '@electron/recentFiles';
 import {
     captureMainFailure,
     consumeStartupCrashMarker,
@@ -565,6 +571,12 @@ const shutdownPhaseRunners = createShutdownPhaseRunners(logger, {
             run: () => (updatesModulePromise ? updatesModulePromise.then((updates) => updates.shutdownUpdates()) : undefined),
         },
         {
+            label: 'startup-background-work',
+            run: () => {
+                abortStartupBackgroundWork();
+            },
+        },
+        {
             label: 'document-store-operations',
             run: () => settleOpenDocuments(),
         },
@@ -630,7 +642,7 @@ function prepareShutdown() {
         clearTimeout(defaultViewerPromptTimer);
         defaultViewerPromptTimer = null;
     }
-    externalOpenManager.clearTimers();
+    externalOpenManager.dispose();
 }
 
 shutdownCoordinator = createShutdownCoordinator({
@@ -848,14 +860,27 @@ void runInitSequence({
         }
         if (!documentsRuntimePrewarmScheduled && !isShutdownActive()) {
             documentsRuntimePrewarmScheduled = true;
+            const {prewarmDocumentsRuntimeDelayMs} = getStartupWorkProfile();
             setImmediate(() => {
                 if (isShutdownActive()) {
                     return;
                 }
-                runDetached(() => prewarmDocumentsRuntime(markSubsystemLoaded), {
-                    label: 'prewarm documents runtime',
-                    logger,
-                });
+                runDetached(
+                    async () => {
+                        const ready = await waitForStartupBackgroundSlot(prewarmDocumentsRuntimeDelayMs, {
+                            shouldStop: isShutdownActive,
+                            signal: getStartupBackgroundAbortSignal(),
+                        });
+                        if (!ready || isShutdownActive()) {
+                            return;
+                        }
+                        await prewarmDocumentsRuntime(markSubsystemLoaded);
+                    },
+                    {
+                        label: 'prewarm documents runtime',
+                        logger,
+                    },
+                );
             });
         }
         runDetached(
@@ -914,6 +939,13 @@ void runInitSequence({
     pruneStaleDjvuArtifactJobs: async () => {
         const {pruneStaleDjvuArtifactJobs} = await import('@electron/features/djvu/public');
         return pruneStaleDjvuArtifactJobs();
+    },
+    refreshRecentFilesMetadata: async () => {
+        const updated = await refreshRecentFilesMetadata();
+        if (updated) {
+            updateRecentFilesMenu();
+        }
+        return updated;
     },
 })
     .then(() => {

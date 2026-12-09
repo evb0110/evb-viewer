@@ -4,7 +4,7 @@ import {resolve, sep} from 'node:path';
 import {pathToFileURL} from 'node:url';
 
 const mocks = vi.hoisted(() => ({
-    readdirSync: vi.fn(),
+    readdir: vi.fn(),
     fetch: vi.fn(),
     handle: vi.fn(),
     isPackaged: false,
@@ -16,30 +16,38 @@ const mocks = vi.hoisted(() => ({
     },
 }));
 
-vi.mock('node:fs', () => ({readdirSync: mocks.readdirSync}));
+vi.mock('node:fs/promises', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('node:fs/promises')>();
+    return {
+        ...actual,
+        readdir: mocks.readdir,
+    };
+});
 
 // Serves directory listings for the given files and their parent directories,
 // the only view of the renderer tree the protocol handler reads.
+function listStaticDirectory(files: string[], directory: string) {
+    const entries = new Map<string, boolean>();
+    for (const fixture of files) {
+        const file = resolve(fixture);
+        if (!file.startsWith(`${directory}${sep}`)) {
+            continue;
+        }
+        const [name, ...rest] = file.slice(directory.length + 1).split(sep);
+        entries.set(name!, rest.length > 0);
+    }
+    if (entries.size === 0) {
+        throw Object.assign(new Error(`ENOENT: ${directory}`), {code: 'ENOENT'});
+    }
+    return [...entries].map(([name, isDirectory]) => ({
+        name,
+        isFile: () => !isDirectory,
+        isDirectory: () => isDirectory,
+    }));
+}
+
 function useStaticFiles(files: string[]) {
-    mocks.readdirSync.mockImplementation((directory: string) => {
-        const entries = new Map<string, boolean>();
-        for (const fixture of files) {
-            const file = resolve(fixture);
-            if (!file.startsWith(`${directory}${sep}`)) {
-                continue;
-            }
-            const [name, ...rest] = file.slice(directory.length + 1).split(sep);
-            entries.set(name!, rest.length > 0);
-        }
-        if (entries.size === 0) {
-            throw Object.assign(new Error(`ENOENT: ${directory}`), {code: 'ENOENT'});
-        }
-        return [...entries].map(([name, isDirectory]) => ({
-            name,
-            isFile: () => !isDirectory,
-            isDirectory: () => isDirectory,
-        }));
-    });
+    mocks.readdir.mockImplementation(async (directory: string) => listStaticDirectory(files, directory));
 }
 vi.mock('electron', () => ({
     app: {
@@ -167,7 +175,62 @@ describe('app protocol', () => {
         await expect(handler(new Request('evb-viewer://app/assets/..%2f..%2fsecret.txt'))).resolves.toMatchObject({status: 404});
         await expect(handler(new Request('evb-viewer://evil/assets/app.js'))).resolves.toMatchObject({status: 404});
 
-        expect(mocks.readdirSync).not.toHaveBeenCalled();
+        expect(mocks.readdir).not.toHaveBeenCalled();
         expect(mocks.fetch).not.toHaveBeenCalled();
+    });
+
+    it('deduplicates concurrent in-flight directory reads on a cold packaged directory cache', async () => {
+        mocks.isPackaged = true;
+        const files = [
+            resolve('/app/dist/assets/chunk-1.js'),
+            resolve('/app/dist/assets/chunk-2.js'),
+            resolve('/app/dist/assets/chunk-3.js'),
+            resolve('/app/dist/assets/chunk-4.js'),
+        ];
+        const gate = Promise.withResolvers<void>();
+        const readStarted = Promise.withResolvers<void>();
+        mocks.readdir.mockImplementation(async (directory: string) => {
+            readStarted.resolve();
+            await gate.promise;
+            return listStaticDirectory(files, directory);
+        });
+
+        const {setupAppProtocolHandler} = await import('@electron/protocol');
+        setupAppProtocolHandler();
+        const handler = mocks.handle.mock.calls[0]?.[1] as (request: Request) => Promise<Response>;
+
+        const responsesPromise = Promise.all([
+            handler(new Request('evb-viewer://app/assets/chunk-1.js')),
+            handler(new Request('evb-viewer://app/assets/chunk-2.js')),
+            handler(new Request('evb-viewer://app/assets/chunk-3.js')),
+            handler(new Request('evb-viewer://app/assets/chunk-4.js')),
+            handler(new Request('evb-viewer://app/assets/chunk-1.js')),
+        ]);
+        await readStarted.promise;
+        expect(mocks.readdir).toHaveBeenCalledTimes(1);
+
+        gate.resolve();
+        const responses = await responsesPromise;
+        expect(responses.map((response) => response.status)).toEqual([200, 200, 200, 200, 200]);
+        expect(mocks.readdir).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not permanently cache transient EBUSY directory read failures in packaged mode', async () => {
+        mocks.isPackaged = true;
+        const files = [resolve('/app/dist/assets/transient.js')];
+        mocks.readdir
+            .mockRejectedValueOnce(Object.assign(new Error('EBUSY'), {code: 'EBUSY'}))
+            .mockImplementationOnce(async (directory: string) => listStaticDirectory(files, directory));
+
+        const {setupAppProtocolHandler} = await import('@electron/protocol');
+        setupAppProtocolHandler();
+        const handler = mocks.handle.mock.calls[0]?.[1] as (request: Request) => Promise<Response>;
+
+        const first = await handler(new Request('evb-viewer://app/assets/transient.js'));
+        expect(first.status).toBe(404);
+
+        const second = await handler(new Request('evb-viewer://app/assets/transient.js'));
+        expect(second.status).toBe(200);
+        expect(mocks.readdir).toHaveBeenCalledTimes(2);
     });
 });

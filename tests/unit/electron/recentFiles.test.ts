@@ -562,4 +562,167 @@ describe('recentFiles persistence', () => {
             Object.defineProperty(process, 'platform', {configurable: true, value: originalPlatform});
         }
     });
+
+    it('renders persisted recent files on cold startup without blocking behind per-entry stat fan-out', async () => {
+        const fileA = writeFixture('cold-a.pdf', 'alpha-bytes');
+        const fileB = writeFixture('cold-b.pdf', 'beta-bytes');
+        const storagePath = join(userDataDir, 'recentFiles.json');
+        writeFileSync(
+            storagePath,
+            JSON.stringify({
+                version: 1,
+                files: [
+                    {originalPath: fileA, fileName: 'cold-a.pdf', timestamp: 20, fileSize: 1},
+                    {originalPath: fileB, fileName: 'cold-b.pdf', timestamp: 10, fileSize: 1},
+                ],
+            }),
+        );
+
+        // Simulate a slow HDD / offline share where stat would block indefinitely if called eagerly.
+        mocks.stat.mockImplementation(() => new Promise(() => undefined));
+
+        const recentFiles = await loadRecentFilesModule();
+        await recentFiles.initRecentFilesCache();
+        expect(recentFiles.getRecentFilesSync()).toEqual([fileA, fileB]);
+        expect((await recentFiles.getRecentFiles()).map((file) => file.originalPath)).toEqual([fileA, fileB]);
+        expect(mocks.stat).not.toHaveBeenCalled();
+    });
+
+    it('refreshes stale metadata asynchronously through the serialized owner without resurrecting removed entries', async () => {
+        const fileA = writeFixture('meta-a.pdf', 'updated-alpha-bytes');
+        const fileB = writeFixture('meta-b.pdf', 'updated-beta-bytes');
+        const storagePath = join(userDataDir, 'recentFiles.json');
+        writeFileSync(
+            storagePath,
+            JSON.stringify({
+                version: 1,
+                files: [
+                    {originalPath: fileA, fileName: 'meta-a.pdf', timestamp: 20, fileSize: 1},
+                    {originalPath: fileB, fileName: 'meta-b.pdf', timestamp: 10, fileSize: 1},
+                ],
+            }),
+        );
+
+        const recentFiles = await loadRecentFilesModule();
+        await recentFiles.initRecentFilesCache();
+
+        const statStarted = Promise.withResolvers<void>();
+        const releaseStat = Promise.withResolvers<void>();
+        const defaultStat = mocks.stat.getMockImplementation()!;
+        mocks.stat.mockImplementation(async (targetPath: unknown, ...rest: unknown[]) => {
+            if (targetPath === fileA) {
+                statStarted.resolve();
+                await releaseStat.promise;
+            }
+            return defaultStat(targetPath, ...rest);
+        });
+
+        const refreshing = recentFiles.refreshRecentFilesMetadata();
+        await statStarted.promise;
+
+        // Removing fileA while background metadata refresh is in flight must never be overwritten.
+        await recentFiles.removeRecentFile(fileA);
+        releaseStat.resolve();
+        await expect(refreshing).resolves.toBe(true);
+
+        const current = await recentFiles.getRecentFiles();
+        expect(current.map((file) => file.originalPath)).toEqual([fileB]);
+        expect(current[0]?.fileSize).toBe(Buffer.byteLength('updated-beta-bytes'));
+        expect(typeof current[0]?.modifiedAt).toBe('number');
+        const persisted = JSON.parse(readFileSync(storagePath, 'utf-8')) as {files: Array<{originalPath: string; fileSize: number}>};
+        expect(persisted.files.map((file) => file.originalPath)).toEqual([fileB]);
+        expect(persisted.files[0]?.fileSize).toBe(Buffer.byteLength('updated-beta-bytes'));
+    });
+
+    it('stops submitting additional background stat calls after a stat timeout so offline shares stay within concurrency limits', async () => {
+        const paths = Array.from({length: 12}, (_, index) => writeFixture(`offline-${index}.pdf`, `bytes-${index}`));
+        const storagePath = join(userDataDir, 'recentFiles.json');
+        writeFileSync(
+            storagePath,
+            JSON.stringify({
+                version: 1,
+                files: paths.map((filePath, index) => ({
+                    originalPath: filePath,
+                    fileName: `offline-${index}.pdf`,
+                    timestamp: 100 - index,
+                    fileSize: 1,
+                })),
+            }),
+        );
+
+        const firstStatStarted = Promise.withResolvers<void>();
+        // Hang every stat call indefinitely so the first concurrency wave hits RECENT_FILE_STAT_TIMEOUT_MS.
+        mocks.stat.mockImplementation(() => {
+            firstStatStarted.resolve();
+            return new Promise(() => undefined);
+        });
+
+        const recentFiles = await loadRecentFilesModule();
+        await recentFiles.initRecentFilesCache();
+        vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout']});
+        try {
+            const refreshing = recentFiles.refreshRecentFilesMetadata();
+            await firstStatStarted.promise;
+            await vi.advanceTimersByTimeAsync(1_600);
+            await expect(refreshing).resolves.toBe(false);
+            expect(mocks.stat.mock.calls.length).toBeLessThanOrEqual(6);
+            expect(recentFiles.getRecentFilesSync()).toEqual(paths);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('skips stale background metadata patches when an entry is updated by addRecentFile while another entry is still being inspected', async () => {
+        const fileA = writeFixture('race-a.pdf', 'initial-a');
+        const fileB = writeFixture('race-b.pdf', 'initial-b');
+        const storagePath = join(userDataDir, 'recentFiles.json');
+        writeFileSync(
+            storagePath,
+            JSON.stringify({
+                version: 1,
+                files: [
+                    {originalPath: fileA, fileName: 'race-a.pdf', timestamp: 20, fileSize: 1},
+                    {originalPath: fileB, fileName: 'race-b.pdf', timestamp: 10, fileSize: 1},
+                ],
+            }),
+        );
+
+        const realStat = mocks.stat.getMockImplementation()!;
+        const statAFinished = Promise.withResolvers<void>();
+        const statBStarted = Promise.withResolvers<void>();
+        const releaseStatB = Promise.withResolvers<void>();
+        let sawInitialStatA = false;
+        mocks.stat.mockImplementation(async (path: unknown) => {
+            if (path === fileA && !sawInitialStatA) {
+                sawInitialStatA = true;
+                const info = await realStat(path);
+                statAFinished.resolve();
+                return info;
+            }
+            if (path === fileB) {
+                statBStarted.resolve();
+                await releaseStatB.promise;
+            }
+            return realStat(path);
+        });
+
+        const recentFiles = await loadRecentFilesModule();
+        await recentFiles.initRecentFilesCache();
+        const refreshing = recentFiles.refreshRecentFilesMetadata();
+        await Promise.all([statAFinished.promise, statBStarted.promise]);
+
+        // Update fileA on disk and re-add it while fileB's stat is still paused.
+        const newerContents = 'newer-file-a-contents-from-concurrent-open';
+        writeFileSync(fileA, newerContents);
+        await recentFiles.addRecentFile(fileA);
+
+        releaseStatB.resolve();
+        await expect(refreshing).resolves.toBe(true);
+
+        const current = await recentFiles.getRecentFiles();
+        const entryA = current.find((entry) => entry.originalPath === fileA);
+        const entryB = current.find((entry) => entry.originalPath === fileB);
+        expect(entryA?.fileSize).toBe(Buffer.byteLength(newerContents));
+        expect(entryB?.fileSize).toBe(Buffer.byteLength('initial-b'));
+    });
 });

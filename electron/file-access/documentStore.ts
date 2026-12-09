@@ -1,18 +1,18 @@
 import {randomUUID} from 'node:crypto';
 import {createReadStream, createWriteStream, lstatSync, statSync, type BigIntStats} from 'node:fs';
-import {mkdir, open, rm, stat, truncate} from 'node:fs/promises';
+import {mkdir, open, readdir, rm, stat, truncate} from 'node:fs/promises';
 import {basename, dirname, extname, join} from 'node:path';
 import {pipeline} from 'node:stream/promises';
-import {collectDocuments} from '@document-store/collectDocuments';
+import {readDirectoryManifest, SIGNED_ORIGINAL_FILE_PATTERN, SIGNED_ORIGINALS_DIR} from '@document-store/collectDocuments';
 import {
     createDocument,
-    decodeManifest,
     DocumentDirectory,
     DOCUMENTS_DIR,
     forkDocument,
     type IDocumentStore,
     type IPublicationPort,
     type IRevision,
+    isDirty,
     MANIFEST_NAME,
     openDocument,
     STORE_ID_PATTERN,
@@ -20,8 +20,24 @@ import {
     type TSaveResult,
     type TStaleRevision,
 } from '@document-store/documentDirectory';
+import {isOpenOnlyManifest} from '@document-store/manifest';
 import {copyNewFile, copyNewWorkingFile, createNodeStorePort} from '@document-store/nodeStorePort';
 import {createRevisionTokenCodec, OpenDocument} from '@document-store/openDocument';
+import {
+    checkpointWindowId,
+    type IUnreadableEntry,
+    type IWorkspaceCheckpoint as IStoredCheckpoint,
+    readWorkspaceCheckpoints,
+    WORKSPACES_DIR,
+} from '@document-store/workspaceCheckpoint';
+import {
+    abortStartupBackgroundWork,
+    getStartupWorkProfile,
+    hasActiveForegroundDocumentOpen,
+    waitForForegroundDocumentOpenIdle,
+    waitForUnrefDelay,
+    withForegroundDocumentOpen,
+} from '@electron/bootstrap/startupWorkProfile';
 import {createMissingRevisionError, createStaleRevisionError} from '@contracts/documentMutationErrors';
 import {requireDocumentRef, type TDocumentRef} from '@contracts/documentRef';
 import {
@@ -122,9 +138,42 @@ interface INormalizedStorePaths {
     pinnedRevisionsDir: ICachedStoreDirectory | null;
 }
 
+interface IStaleDocumentCandidate {
+    readonly id: string;
+    readonly hasManifest: boolean;
+}
+
+interface IStartupDiscoveryResult {
+    readonly unsaved: readonly string[];
+    readonly openOnlyUnsaved: ReadonlySet<string>;
+    readonly unreadable: readonly IUnreadableEntry[];
+    readonly stale: readonly IStaleDocumentCandidate[];
+    readonly staleSignedOriginals: readonly string[];
+    readonly staleWorkspaceEntries: readonly string[];
+    readonly stalePinnedEntries: readonly string[];
+    readonly referenced: ReadonlySet<string>;
+    readonly referencesKnown: boolean;
+}
+
+interface IStartupCollectionResult {
+    readonly removed: string[];
+    readonly unsaved: string[];
+    readonly held: string[];
+    readonly unreadable: IUnreadableEntry[];
+}
+
 let storeRoot: string | null = null;
 let store: IDocumentStore | null = null;
-let collection: ReturnType<typeof collectDocuments> | null = null;
+let startupDiscovery: Promise<IStartupDiscoveryResult> | null = null;
+let startupDiscoverySettled = false;
+let startupReclamation: Promise<IStartupCollectionResult> | null = null;
+let reclamationAbortController: AbortController | null = null;
+/** Directories currently held by background reclamation while `port.remove` runs. */
+const reclamationHolds = new Map<string, Promise<void>>();
+/** Directories currently being opened by `reopenStoredDocument`. */
+const openingDirectories = new Set<string>();
+/** Directories created, opened, or forked in this session; never reclaimed by startup GC. */
+const sessionTouchedDirectories = new Set<string>();
 let normalizedStorePaths: INormalizedStorePaths | null = null;
 /** Names a document's directory in its window's workspace checkpoint; the checkpoint store provides it. */
 let nameDirectory: (entry: IOpenDocument) => Promise<void> = () => Promise.resolve();
@@ -217,12 +266,24 @@ function getNormalizedPinnedRevisionsDir() {
 
 /** Closes every document and points the store at another root, such as a test's temporary directory. */
 export async function setDocumentStoreRootForTests(root: string | null) {
+    reclamationAbortController?.abort();
+    reclamationAbortController = null;
+    if (startupReclamation) {
+        await startupReclamation.catch(() => undefined);
+    } else if (reclamationHolds.size > 0) {
+        await Promise.allSettled([...reclamationHolds.values()]);
+    }
     await Promise.all([...openDocuments.values()].map((entry) => entry.doc.close()));
     openDocuments.clear();
     await Promise.all([...pinnedRevisions.values()].map(endPin));
     storeRoot = root;
     store = null;
-    collection = null;
+    startupDiscovery = null;
+    startupDiscoverySettled = false;
+    startupReclamation = null;
+    reclamationHolds.clear();
+    openingDirectories.clear();
+    sessionTouchedDirectories.clear();
     normalizedStorePaths = null;
 }
 
@@ -358,6 +419,7 @@ function register(doc: DocumentDirectory, {originalPath, ...options}: IOpenDocum
         },
     };
     entryBox.current = entry;
+    sessionTouchedDirectories.add(doc.id);
     openDocuments.set(entry.ref, entry);
     return entry;
 }
@@ -375,42 +437,45 @@ const sameIdentity = (left: BigIntStats, right: BigIntStats) =>
  * Opens the file at `destination` as a new document without copying it: its witness becomes the baseline and its
  * identity the admission reads require. `prepare` may give the document its first bytes before anyone reads it.
  */
-export async function openDocumentFromFile(
+export function openDocumentFromFile(
     destination: string,
     options: {
         ownerWebContentsId?: number;
         originalPath?: string;
     },
 ) {
-    await collected();
-    let before: BigIntStats;
-    try {
-        before = await stat(destination, {bigint: true});
-    } catch (error) {
-        if (isErrnoException(error) && error.code === 'ENOENT') {
-            throw new DocumentOpenRefusalError('not-found', `File not found: ${destination}`, {
-                cause: error,
-                fileName: basename(destination),
-            });
+    return withForegroundDocumentOpen(async () => {
+        await ensureStartupSettled();
+        let before: BigIntStats;
+        try {
+            before = await stat(destination, {bigint: true});
+        } catch (error) {
+            if (isErrnoException(error) && error.code === 'ENOENT') {
+                throw new DocumentOpenRefusalError('not-found', `File not found: ${destination}`, {
+                    cause: error,
+                    fileName: basename(destination),
+                });
+            }
+            throw error;
         }
-        throw error;
-    }
-    const doc = await createDocument(getDocumentStore(), {destination, ext: extensionOf(destination)});
-    const after = await stat(destination, {bigint: true}).catch(() => null);
-    if (!after || !sameIdentity(before, after)) {
-        await removeDirectory(doc);
-        throw new DocumentOpenRefusalError('source-changed', 'The original document changed while it was being opened');
-    }
-    return register(doc, {
-        originalPath: options.originalPath ?? destination,
-        admission: after,
-        role: 'current',
-        ...(options.ownerWebContentsId === undefined ? {} : {ownerWebContentsId: options.ownerWebContentsId}),
+        const doc = await createDocument(getDocumentStore(), {destination, ext: extensionOf(destination)});
+        sessionTouchedDirectories.add(doc.id);
+        const after = await stat(destination, {bigint: true}).catch(() => null);
+        if (!after || !sameIdentity(before, after)) {
+            await removeDirectory(doc);
+            throw new DocumentOpenRefusalError('source-changed', 'The original document changed while it was being opened');
+        }
+        return register(doc, {
+            originalPath: options.originalPath ?? destination,
+            admission: after,
+            role: 'current',
+            ...(options.ownerWebContentsId === undefined ? {} : {ownerWebContentsId: options.ownerWebContentsId}),
+        });
     });
 }
 
 /** A new document holding a copy of `source`, a file or bytes, with no destination: Save asks where. */
-export async function createDocumentFromSource(
+export function createDocumentFromSource(
     source: string | Uint8Array,
     options: {
         ext: string;
@@ -418,18 +483,19 @@ export async function createDocumentFromSource(
         ownerWebContentsId?: number;
     },
 ) {
-    await collected();
-    return register(
-        await createDocument(getDocumentStore(), {
+    return withForegroundDocumentOpen(async () => {
+        await ensureStartupSettled();
+        const doc = await createDocument(getDocumentStore(), {
             ext: options.ext,
             source: typeof source === 'string' ? source : new Blob([new Uint8Array(source)]),
-        }),
-        {
+        });
+        sessionTouchedDirectories.add(doc.id);
+        return register(doc, {
             role: 'current',
             ...(options.originalPath === undefined ? {} : {originalPath: options.originalPath}),
             ...(options.ownerWebContentsId === undefined ? {} : {ownerWebContentsId: options.ownerWebContentsId}),
-        },
-    );
+        });
+    });
 }
 
 /** An independent copy of an open document, such as a view moved to another window (T4). */
@@ -443,26 +509,47 @@ export async function forkOpenDocument(entry: IOpenDocument, ownerWebContentsId?
 }
 
 /** Reopens a document directory a checkpoint names, after a crash or a restart, through the store's recovery steps. */
-export async function reopenStoredDocument(id: string, options: {ownerWebContentsId?: number; originalPath?: string}) {
-    await collected();
-    const existing = findByDirectory(id);
-    if (existing) {
-        if (options.ownerWebContentsId !== undefined) {
-            existing.ownerWebContentsId = options.ownerWebContentsId;
+export function reopenStoredDocument(id: string, options: {ownerWebContentsId?: number; originalPath?: string}) {
+    return withForegroundDocumentOpen(async () => {
+        await ensureStartupSettled();
+        const existing = findByDirectory(id);
+        if (existing) {
+            if (options.ownerWebContentsId !== undefined) {
+                existing.ownerWebContentsId = options.ownerWebContentsId;
+            }
+            return existing;
         }
-        return existing;
-    }
-    const doc = await openDocument(getDocumentStore(), id);
-    const {destination} = doc.state();
-    const originalPath = destination ?? options.originalPath;
-    // A clean document without bytes of its own reads its destination again from here on.
-    const admission =
-        destination !== null && !doc.state().current ? await stat(destination, {bigint: true}).catch(() => undefined) : undefined;
-    return register(doc, {
-        role: 'current',
-        ...(originalPath === undefined ? {} : {originalPath}),
-        ...(options.ownerWebContentsId === undefined ? {} : {ownerWebContentsId: options.ownerWebContentsId}),
-        ...(admission === undefined ? {} : {admission}),
+        // If background reclamation currently holds this exact directory, wait for its
+        // removal to finish rather than racing with deletion.
+        const activeHold = reclamationHolds.get(id);
+        if (activeHold) {
+            await activeHold;
+        }
+        sessionTouchedDirectories.add(id);
+        openingDirectories.add(id);
+        try {
+            const existingAfterHold = findByDirectory(id);
+            if (existingAfterHold) {
+                if (options.ownerWebContentsId !== undefined) {
+                    existingAfterHold.ownerWebContentsId = options.ownerWebContentsId;
+                }
+                return existingAfterHold;
+            }
+            const doc = await openDocument(getDocumentStore(), id);
+            const {destination} = doc.state();
+            const originalPath = destination ?? options.originalPath;
+            // A clean document without bytes of its own reads its destination again from here on.
+            const admission =
+                destination !== null && !doc.state().current ? await stat(destination, {bigint: true}).catch(() => undefined) : undefined;
+            return register(doc, {
+                role: 'current',
+                ...(originalPath === undefined ? {} : {originalPath}),
+                ...(options.ownerWebContentsId === undefined ? {} : {ownerWebContentsId: options.ownerWebContentsId}),
+                ...(admission === undefined ? {} : {admission}),
+            });
+        } finally {
+            openingDirectories.delete(id);
+        }
     });
 }
 
@@ -1316,88 +1403,385 @@ export async function clearAllWorkingCopies(options: {skipPaths?: ReadonlySet<st
 
 /**
  * At quit: lets every queued store operation finish, so no commit is cut short, then closes each document's file.
+ * Any pending background stale-directory reclamation is stopped cleanly so shutdown never leaves dangling removals.
  * Directories and checkpoints stay; the quit's later steps or the next start decide what to keep.
  */
 export async function settleOpenDocuments() {
-    await Promise.allSettled([...openDocuments.values()].map((entry) => entry.doc.close()));
+    abortStartupBackgroundWork();
+    reclamationAbortController?.abort();
+    reclamationAbortController = null;
+    await Promise.allSettled([
+        ...[...openDocuments.values()].map((entry) => entry.doc.close()),
+        ...(startupReclamation ? [startupReclamation] : []),
+    ]);
+}
+
+interface IPrefetchedStartupWorkspaces {
+    readonly workspaceEntries: readonly string[];
+    readonly checkpoints: ReadonlyMap<string, IStoredCheckpoint | null>;
 }
 
 /**
- * The startup collection, run once before the store opens anything, so no document changes owner while it runs:
- * settles saves a crash interrupted, then removes the directories nothing needs (see `collectDocuments`). Unsaved
- * work is never removed: the unsaved directories no window holds are the next workspace claim's to offer.
+ * Phase A of startup collection, run once before the store admits any open:
+ * reads workspaces and document manifests in a single pass, settles interrupted
+ * saves in-place (re-reading only manifests touched by settlement), and classifies
+ * unsaved vs proven-safe stale directories without performing blocking `rm` calls.
  */
-function collected() {
-    collection ??= (async () => {
-        // No pin outlives its run, so every copy there is one a crash or a reader that would not stop left.
-        await rm(pinnedRevisionsDirectory(), {recursive: true, force: true}).catch((error: unknown) =>
-            log.warn('Kept pinned revisions an earlier run left', {errorMessage: getErrorMessage(error)}),
-        );
-        if (normalizedStorePaths) {
-            normalizedStorePaths.pinnedRevisionsDir = null;
-        }
+function ensureStartupSettled(prefetchedWorkspaces?: IPrefetchedStartupWorkspaces): Promise<IStartupDiscoveryResult> {
+    if (startupDiscovery) {
+        return startupDiscovery;
+    }
+    const rawDiscovery = (async (): Promise<IStartupDiscoveryResult> => {
         const docStore = getDocumentStore();
-        for (const id of await docStore.port.list(DOCUMENTS_DIR)) {
+        const {port} = docStore;
+
+        // Snapshot leftover pinned revisions before admitting opens so background
+        // reclamation removes only pre-existing leftovers and never races a new pin.
+        const pinsDir = pinnedRevisionsDirectory();
+        const stalePinnedEntries = await readdir(pinsDir).catch((error: unknown) => {
+            if (!(isErrnoException(error) && error.code === 'ENOENT')) {
+                log.warn('Kept pinned revisions an earlier run left', {errorMessage: getErrorMessage(error)});
+            }
+            return [] as string[];
+        });
+
+        // List workspaces once: separate crashed temp files from valid checkpoints.
+        // A failure listing workspaces or signed-originals must NEVER skip
+        // interrupted-save settlement; instead disable reclamation when
+        // checkpoint references cannot be established.
+        const unreadable: IUnreadableEntry[] = [];
+        let workspaceEntries: readonly string[] = [];
+        let workspaceListReadable = true;
+        let checkpoints: Array<IStoredCheckpoint | null> = [];
+        if (prefetchedWorkspaces) {
+            workspaceEntries = prefetchedWorkspaces.workspaceEntries;
+            checkpoints = [...prefetchedWorkspaces.checkpoints.values()];
+        } else {
+            try {
+                workspaceEntries = await port.list(WORKSPACES_DIR);
+            } catch (error) {
+                workspaceListReadable = false;
+                unreadable.push({path: WORKSPACES_DIR, error});
+            }
+            checkpoints = workspaceListReadable ? [...(await readWorkspaceCheckpoints(port, unreadable, workspaceEntries)).values()] : [];
+        }
+        const staleWorkspaceEntries = workspaceListReadable ? workspaceEntries.filter((name) => checkpointWindowId(name) === null) : [];
+        const referenced = new Set(
+            checkpoints.flatMap((checkpoint) => (checkpoint ? Object.values(checkpoint.tabs).map((tab) => tab.directory) : [])),
+        );
+        const referencesKnown = workspaceListReadable && checkpoints.every((checkpoint) => checkpoint !== null);
+
+        // Listed before the documents: a guard written after this belongs to a directory this pass may not have listed.
+        let signedOriginals: string[] = [];
+        let signedOriginalsReadable = true;
+        try {
+            signedOriginals = await port.list(SIGNED_ORIGINALS_DIR);
+        } catch (error) {
+            signedOriginalsReadable = false;
+            unreadable.push({path: SIGNED_ORIGINALS_DIR, error});
+        }
+
+        // Single pass over documents/: read each manifest once, settle interrupted saves
+        // ahead of dependent opens, and refresh only the manifests settlement touched.
+        const documentEntries = await port.list(DOCUMENTS_DIR);
+        const unsaved: string[] = [];
+        const openOnlyUnsaved = new Set<string>();
+        const stale: IStaleDocumentCandidate[] = [];
+        const surviving = new Set<string>();
+
+        for (const id of documentEntries) {
             if (!STORE_ID_PATTERN.test(id)) {
                 continue;
             }
-            // A manifest that cannot be read is the collection's to report.
-            const manifest = await docStore.port
-                .read(`${DOCUMENTS_DIR}/${id}/${MANIFEST_NAME}`)
-                .then(decodeManifest)
-                .catch(() => null);
-            if (!manifest?.pendingPublish && !manifest?.unsettled) {
+            let manifest = await readDirectoryManifest(port, id, unreadable);
+            if (manifest && (manifest.pendingPublish !== undefined || manifest.unsettled !== undefined)) {
+                const kept = (error: unknown) =>
+                    log.warn('Kept an interrupted document save for later', {
+                        directory: DOCUMENTS_DIR,
+                        documentId: id,
+                        errorMessage: getErrorMessage(error),
+                    });
+                // Opening keeps a save it cannot settle recorded without failing; the reason is told here.
+                const {publication} = docStore;
+                const settling: IPublicationPort = {
+                    ...publication,
+                    settle: async (record, baseline, expected) => {
+                        try {
+                            return await publication.settle!(record, baseline, expected);
+                        } catch (error) {
+                            kept(error);
+                            throw error;
+                        }
+                    },
+                };
+                await openDocument({...docStore, publication: settling}, id)
+                    .then((doc) => doc.close())
+                    .catch(kept);
+                manifest = await readDirectoryManifest(port, id, unreadable);
+            }
+            if (manifest === null) {
+                surviving.add(id);
                 continue;
             }
-            const kept = (error: unknown) =>
-                log.warn('Kept an interrupted document save for later', {
-                    directory: DOCUMENTS_DIR,
-                    documentId: id,
-                    errorMessage: getErrorMessage(error),
-                });
-            // Opening keeps a save it cannot settle recorded without failing; the reason is told here. Desktop
-            // publication always settles.
-            const {publication} = docStore;
-            const settling: IPublicationPort = {
-                ...publication,
-                settle: async (record, baseline, expected) => {
-                    try {
-                        return await publication.settle!(record, baseline, expected);
-                    } catch (error) {
-                        kept(error);
-                        throw error;
-                    }
-                },
-            };
-            await openDocument({...docStore, publication: settling}, id)
-                .then((doc) => doc.close())
-                .catch(kept);
+            const unnamed = referencesKnown && !referenced.has(id);
+            if (manifest && isDirty(manifest) && !(unnamed && isOpenOnlyManifest(manifest))) {
+                unsaved.push(id);
+                if (isOpenOnlyManifest(manifest)) {
+                    openOnlyUnsaved.add(id);
+                }
+                surviving.add(id);
+            } else if (!manifest || unnamed) {
+                if (referencesKnown) {
+                    stale.push({id, hasManifest: manifest !== undefined});
+                } else {
+                    surviving.add(id);
+                }
+            } else {
+                surviving.add(id);
+            }
         }
-        // Nothing is open yet, so every directory is the collection's to decide.
-        const result = await collectDocuments(docStore, () => Promise.resolve(() => undefined));
-        for (const {path, error} of result.unreadable) {
+
+        const staleSignedOriginals =
+            signedOriginalsReadable && referencesKnown
+                ? signedOriginals.filter((name) => {
+                      const match = SIGNED_ORIGINAL_FILE_PATTERN.exec(name);
+                      return !match || !STORE_ID_PATTERN.test(match[1]!) || !surviving.has(match[1]!);
+                  })
+                : [];
+
+        for (const {path, error} of unreadable) {
             log.warn('Kept recovery data that cannot be read', {path, errorMessage: getErrorMessage(error)});
         }
-        return result;
-    })().catch((error: unknown) => {
-        log.warn('Document collection stopped', {errorMessage: getErrorMessage(error)});
-        return {removed: [], unsaved: [], held: [], unreadable: []};
-    });
-    return collection;
-}
 
-/** Runs the startup collection, if no open has yet, and returns how many directories it removed. */
-export async function collectStaleDocuments() {
-    return (await collected()).removed.length;
+        return {
+            unsaved,
+            openOnlyUnsaved,
+            unreadable,
+            stale,
+            staleSignedOriginals,
+            staleWorkspaceEntries,
+            stalePinnedEntries,
+            referenced,
+            referencesKnown,
+        };
+    })();
+    const discoveryPromise = rawDiscovery
+        .then((result) => {
+            startupDiscoverySettled = true;
+            return result;
+        })
+        .catch((error: unknown): IStartupDiscoveryResult => {
+            log.warn('Document collection stopped', {errorMessage: getErrorMessage(error)});
+            // Do not permanently cache a transient discovery failure (e.g. EIO listing documents/):
+            // allow the next claim/open to retry once the store directory is readable again.
+            if (startupDiscovery === discoveryPromise) {
+                startupDiscovery = null;
+                startupDiscoverySettled = false;
+            }
+            return {
+                unsaved: [],
+                openOnlyUnsaved: new Set<string>(),
+                unreadable: [],
+                stale: [],
+                staleSignedOriginals: [],
+                staleWorkspaceEntries: [],
+                stalePinnedEntries: [],
+                referenced: new Set<string>(),
+                referencesKnown: false,
+            };
+        });
+    startupDiscovery = discoveryPromise;
+    return discoveryPromise;
 }
 
 /**
- * The unsaved directories the startup collection kept that no window holds now, and those whose manifest it could
- * not read, for the recovery offer.
+ * Phase B of startup collection: reclaims proven-safe stale directories, leftover
+ * pinned revisions, crashed workspace temp files, and orphaned signed-original
+ * sidecars off the foreground open critical path. Each stale directory removal
+ * runs behind a per-directory ownership hold and final reference check and yields
+ * to active foreground document opens.
  */
-export async function unheldUnsavedDocuments() {
-    const {unsaved, unreadable} = await collected();
-    return [...unsaved, ...unreadable.flatMap((entry) => entry.directory ?? [])].filter((id) => findByDirectory(id) === null);
+function reclaimStaleDocuments(): Promise<IStartupCollectionResult> {
+    if (startupReclamation) {
+        return startupReclamation;
+    }
+    const hadAlreadySettledDiscovery = startupDiscoverySettled;
+    const controller = new AbortController();
+    reclamationAbortController = controller;
+    const {signal} = controller;
+
+    startupReclamation = (async (): Promise<IStartupCollectionResult> => {
+        const plan = await ensureStartupSettled();
+        const docStore = getDocumentStore();
+        const {port} = docStore;
+        const profile = getStartupWorkProfile();
+        const removed: string[] = [];
+        const held: string[] = [];
+
+        if (signal.aborted) {
+            return {removed, unsaved: [...plan.unsaved], held, unreadable: [...plan.unreadable]};
+        }
+
+        if (plan.stalePinnedEntries.length > 0) {
+            const pinsDir = pinnedRevisionsDirectory();
+            const livePinFileNames = new Set([...pinnedRevisions.values()].map((pin) => basename(pin.ref)));
+            for (const entryName of plan.stalePinnedEntries) {
+                if (signal.aborted) {
+                    break;
+                }
+                await waitForForegroundDocumentOpenIdle(signal);
+                if (signal.aborted) {
+                    break;
+                }
+                if (livePinFileNames.has(entryName)) {
+                    continue;
+                }
+                await rm(join(pinsDir, entryName), {recursive: true, force: true}).catch((error: unknown) =>
+                    log.warn('Kept pinned revisions an earlier run left', {errorMessage: getErrorMessage(error)}),
+                );
+            }
+        }
+
+        for (const name of plan.staleWorkspaceEntries) {
+            if (signal.aborted) {
+                break;
+            }
+            await waitForForegroundDocumentOpenIdle(signal);
+            if (signal.aborted) {
+                break;
+            }
+            await port.remove(`${WORKSPACES_DIR}/${name}`).catch(() => undefined);
+        }
+
+        let referencesKnown = plan.referencesKnown;
+        const referenced = new Set(plan.referenced);
+        const refreshCheckpointReferences = async () => {
+            const refreshedCheckpoints = [...(await readWorkspaceCheckpoints(port, [])).values()];
+            if (refreshedCheckpoints.some((checkpoint) => checkpoint === null)) {
+                referencesKnown = false;
+                return;
+            }
+            for (const checkpoint of refreshedCheckpoints) {
+                if (!checkpoint) {
+                    continue;
+                }
+                for (const tab of Object.values(checkpoint.tabs)) {
+                    referenced.add(tab.directory);
+                }
+            }
+        };
+
+        if (plan.stale.length > 0 && (hadAlreadySettledDiscovery || sessionTouchedDirectories.size > 0)) {
+            await refreshCheckpointReferences().catch(() => {
+                referencesKnown = false;
+            });
+            if (signal.aborted) {
+                return {removed, unsaved: [...plan.unsaved], held, unreadable: [...plan.unreadable]};
+            }
+        }
+
+        let batchRemoved = 0;
+        for (const candidate of plan.stale) {
+            if (signal.aborted) {
+                break;
+            }
+            if (hasActiveForegroundDocumentOpen()) {
+                await waitForForegroundDocumentOpenIdle(signal);
+                if (signal.aborted) {
+                    break;
+                }
+                await refreshCheckpointReferences().catch(() => {
+                    referencesKnown = false;
+                });
+                if (signal.aborted) {
+                    break;
+                }
+            }
+
+            const {id, hasManifest} = candidate;
+            if (findByDirectory(id) !== null || openingDirectories.has(id) || sessionTouchedDirectories.has(id)) {
+                held.push(id);
+                continue;
+            }
+            if (hasManifest && (!referencesKnown || referenced.has(id))) {
+                held.push(id);
+                continue;
+            }
+
+            let releaseHold!: () => void;
+            const holdPromise = new Promise<void>((resolve) => {
+                releaseHold = resolve;
+            });
+            reclamationHolds.set(id, holdPromise);
+            try {
+                await port.remove(`${DOCUMENTS_DIR}/${id}`);
+                removed.push(id);
+                batchRemoved += 1;
+            } finally {
+                reclamationHolds.delete(id);
+                releaseHold();
+            }
+
+            if (!signal.aborted && profile.maintenanceStepPauseMs > 0 && batchRemoved >= profile.staleDirectoryReclaimBatchSize) {
+                batchRemoved = 0;
+                await waitForUnrefDelay(profile.maintenanceStepPauseMs, signal);
+            }
+        }
+
+        for (const name of plan.staleSignedOriginals) {
+            if (signal.aborted) {
+                break;
+            }
+            await waitForForegroundDocumentOpenIdle(signal);
+            if (signal.aborted) {
+                break;
+            }
+            const match = SIGNED_ORIGINAL_FILE_PATTERN.exec(name);
+            const docId = match?.[1];
+            if (docId && (findByDirectory(docId) !== null || openingDirectories.has(docId) || sessionTouchedDirectories.has(docId))) {
+                continue;
+            }
+            await port.remove(`${SIGNED_ORIGINALS_DIR}/${name}`).catch(() => undefined);
+        }
+
+        return {
+            removed,
+            unsaved: [...plan.unsaved],
+            held,
+            unreadable: [...plan.unreadable],
+        };
+    })().catch((error: unknown): IStartupCollectionResult => {
+        log.warn('Document collection stopped', {errorMessage: getErrorMessage(error)});
+        return {removed: [], unsaved: [], held: [], unreadable: []};
+    });
+
+    return startupReclamation;
+}
+
+/** Runs startup discovery (if not yet run) and reclaims proven-safe stale directories, returning how many were removed. */
+export async function collectStaleDocuments() {
+    return (await reclaimStaleDocuments()).removed.length;
+}
+
+/** True once this process has created, opened, reopened, or forked a document in the store. */
+export function hasSessionTouchedDocuments(): boolean {
+    return sessionTouchedDirectories.size > 0;
+}
+
+/**
+ * The unsaved directories startup discovery kept that no window holds now, and those whose manifest it could
+ * not read, for the recovery offer. Does not block behind stale-directory deletion.
+ */
+export async function unheldUnsavedDocuments(
+    prefetchedWorkspaces?: IPrefetchedStartupWorkspaces,
+    options: {excludeOpenOnlyWhenReferencesKnown?: boolean} = {},
+) {
+    const {unsaved, openOnlyUnsaved, unreadable, referencesKnown} = await ensureStartupSettled(prefetchedWorkspaces);
+    const excludeOpenOnly = options.excludeOpenOnlyWhenReferencesKnown === true && referencesKnown;
+    return [
+        ...(excludeOpenOnly ? unsaved.filter((id) => !openOnlyUnsaved.has(id)) : unsaved),
+        ...unreadable.flatMap((entry) => entry.directory ?? []),
+    ].filter((id) => findByDirectory(id) === null);
 }
 
 /** The document `ref` names, with the file it was opened from or saved to. */

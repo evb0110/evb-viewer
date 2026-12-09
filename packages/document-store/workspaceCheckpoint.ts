@@ -61,9 +61,10 @@ export interface IUnreadableEntry {
 }
 
 /** Every window's checkpoint by window id; `null` marks one that cannot be read, which `unreadable` receives. */
-export async function readWorkspaceCheckpoints(port: IStorePort, unreadable: IUnreadableEntry[] = []) {
+export async function readWorkspaceCheckpoints(port: IStorePort, unreadable: IUnreadableEntry[] = [], entries?: readonly string[]) {
     const checkpoints = new Map<string, IWorkspaceCheckpoint | null>();
-    for (const name of await port.list(WORKSPACES_DIR)) {
+    const names = entries ?? (await port.list(WORKSPACES_DIR));
+    for (const name of names) {
         const windowId = checkpointWindowId(name);
         if (windowId === null) {
             continue;
