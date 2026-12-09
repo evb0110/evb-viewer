@@ -538,6 +538,7 @@ async function streamCopyRegularFileNoFollowToTarget(
         expectedSizeBytes: number;
         expectedSha256: string;
     },
+    openFn: typeof open = open,
 ): Promise<'ok' | 'mismatch'> {
     if (!isSafeSegment(fileName) || !isWithinRealRoot(rootRealPath, parentRealDir)) {
         return 'mismatch';
@@ -546,17 +547,24 @@ async function streamCopyRegularFileNoFollowToTarget(
     let linkStats;
     try {
         linkStats = await lstat(sourcePath);
-    } catch {
-        return 'mismatch';
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
+            return 'mismatch';
+        }
+        throw error;
     }
     if (linkStats.isSymbolicLink() || !linkStats.isFile()) {
         return 'mismatch';
     }
     let srcHandle;
     try {
-        srcHandle = await open(sourcePath, fsConstants.O_RDONLY | NOFOLLOW_FLAG);
-    } catch {
-        return 'mismatch';
+        srcHandle = await openFn(sourcePath, fsConstants.O_RDONLY | NOFOLLOW_FLAG);
+    } catch (error) {
+        const code = (error as NodeJS.ErrnoException | null)?.code;
+        if (code === 'ENOENT' || code === 'ELOOP') {
+            return 'mismatch';
+        }
+        throw error;
     }
     const tempPath = `${targetPath}.${randomUUID()}${CHECKPOINT_TEMP_SUFFIX}`;
     let dstHandle: Awaited<ReturnType<typeof open>> | null = null;
@@ -2712,6 +2720,7 @@ export async function openScanCleanupConversionCheckpoint(input: {
                                         expectedSizeBytes: artifact.sizeBytes,
                                         expectedSha256: artifact.sha256,
                                     },
+                                    openFn,
                                 );
                                 if (copied !== 'ok') {
                                     throw new Error(`Checkpoint artifact failed integrity verification: ${artifact.fileName}`);
@@ -2924,10 +2933,14 @@ export async function openScanCleanupConversionCheckpoint(input: {
                                     expectedSizeBytes: record.pdfSizeBytes,
                                     expectedSha256: record.pdfSha256,
                                 },
+                                openFn,
                             );
-                        } catch {
+                        } catch (error) {
                             await rm(targetBatchPdfPath, {force: true}).catch(() => undefined);
-                            return null;
+                            throw new Error(
+                                `Scan cleanup checkpoint batch PDF is unreadable for batch ${batchKey}: ${record.pdfFileName}`,
+                                {cause: error},
+                            );
                         }
                         if (streamed !== 'ok') {
                             await rm(targetBatchPdfPath, {force: true}).catch(() => undefined);

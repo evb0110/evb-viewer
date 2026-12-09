@@ -228,30 +228,56 @@ export async function recoverWindowsAtomicReplace(
         throw new Error(`Windows atomic replace recovery could not inspect backup "${journal.backupPath}"`);
     }
     if (destinationState === 'regular-file') {
-        if (backupState === 'regular-file') {
-            await assertPathMatchesSaveWitnessSnapshot(journal.backupPath, journal.destinationSnapshot, {contentOnly: true});
-        }
-        // The destination holds the recorded new file (renamed into place; when
-        // <= 192 KiB the 3x64 KiB sample covers 100% of bytes so FAT32 inode
-        // renumbering is safely accepted when mtime/size/content match) or the
-        // old one (never displaced, or linked back from the verified backup
-        // before backup unlink), even when cleanup removed the backup first.
-        const linkedFromBackup = backupState === 'regular-file' && (await isSameFile(destinationPath, journal.backupPath));
         const sourceFullySampled = BigInt(journal.sourceSnapshot.size) <= 3n * 64n * 1024n;
-        if (!linkedFromBackup) {
-            await assertPathMatchesSaveWitnessSnapshot(destinationPath, journal.sourceSnapshot, {
-                allowBackupMetadataChange: true,
-                ...(sourceFullySampled ? {ignoreIdentity: true} : {}),
-            })
-                .catch(() =>
-                    assertPathMatchesSaveWitnessSnapshot(destinationPath, journal.destinationSnapshot, {allowBackupMetadataChange: true}),
-                )
-                .catch(() => {
-                    throw new Error(`Windows atomic replace recovery refused to overwrite destination "${destinationPath}"`);
-                });
-        }
+        const validateDestinationAndBackup = async (requireBackup: boolean) => {
+            if (requireBackup) {
+                const [currentDstState, currentBackupState] = await Promise.all([
+                    inspectPathState(destinationPath),
+                    inspectPathState(journal.backupPath),
+                ]);
+                if (currentDstState !== 'regular-file') {
+                    throw new Error(`Windows atomic replace recovery destination changed before backup cleanup "${destinationPath}"`);
+                }
+                if (currentBackupState === 'missing') {
+                    return false;
+                }
+                if (currentBackupState !== 'regular-file') {
+                    throw new Error(`Windows atomic replace recovery could not inspect backup "${journal.backupPath}"`);
+                }
+                await assertPathMatchesSaveWitnessSnapshot(journal.backupPath, journal.destinationSnapshot, {contentOnly: true});
+            }
+            // The destination holds the recorded new file (renamed into place; when
+            // <= 192 KiB the 3x64 KiB sample covers 100% of bytes so FAT32 inode
+            // renumbering is safely accepted when mtime/size/content match) or the
+            // old one (never displaced, or linked back from the verified backup
+            // before backup unlink), even when cleanup removed the backup first.
+            const linkedFromBackup = requireBackup && (await isSameFile(destinationPath, journal.backupPath));
+            if (!linkedFromBackup) {
+                await assertPathMatchesSaveWitnessSnapshot(destinationPath, journal.sourceSnapshot, {
+                    allowBackupMetadataChange: true,
+                    ...(sourceFullySampled ? {ignoreIdentity: true} : {}),
+                })
+                    .catch(() =>
+                        assertPathMatchesSaveWitnessSnapshot(destinationPath, journal.destinationSnapshot, {
+                            allowBackupMetadataChange: true,
+                        }),
+                    )
+                    .catch(() => {
+                        throw new Error(`Windows atomic replace recovery refused to overwrite destination "${destinationPath}"`);
+                    });
+            }
+            return true;
+        };
+        await validateDestinationAndBackup(backupState === 'regular-file');
         if (backupState === 'regular-file') {
-            await retryOnWindowsTransientLock(() => unlink(journal.backupPath), retryOptions);
+            let attempt = 0;
+            await retryOnWindowsTransientLock(async () => {
+                if (attempt > 0 && !(await validateDestinationAndBackup(true))) {
+                    return;
+                }
+                attempt += 1;
+                await unlink(journal.backupPath);
+            }, retryOptions);
         }
         await retryOnWindowsTransientLock(() => unlink(atomicReplaceJournalPath(destinationPath)), retryOptions);
         return true;
