@@ -412,7 +412,7 @@ const IMPORT_CONTRACTS = new Map([
     [
         'evb-scan-cleanup-threads.wasm',
         [
-            {module: 'env', name: 'memory', kind: 'memory', signature: {min: 32, max: 65536, shared: true}},
+            {module: 'env', name: 'memory', kind: 'memory', signature: {min: 48, max: 65536, shared: true}},
             ...functions('env', [['evb_progress', 'i32 i32 i32', '']]),
             ...functions('wasi_snapshot_preview1', [
                 ['clock_time_get', 'i32 i64 i32', 'i32'],
