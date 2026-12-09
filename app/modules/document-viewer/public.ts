@@ -14,7 +14,6 @@ export {
     buildPageLabelSegments,
     buildPageLabelsFromRanges,
     buildWholeDocumentPageLabelRanges,
-    countPageLabelDifferences,
     createPageLabelModel,
     derivePageLabelRangesFromLabels,
     findPageByPageLabelInput,
@@ -72,7 +71,6 @@ export {
     whenDocumentOpeningPlaced,
 } from '@app/modules/document-viewer/runtime/documentOpenSurfaceSession';
 export {createAnchorPageWindow} from '@app/modules/document-viewer/virtualization/pageVirtualization';
-export {createDjvuPageSource} from '@app/modules/document-viewer/source/createDjvuPageSource';
 export {createDocumentOpenGenerationErrorLatch} from '@app/modules/document-viewer/runtime/createDocumentOpenGenerationErrorLatch';
 export {createDocumentOpeningPageFrame} from '@app/modules/document-viewer/runtime/documentOpeningPageFrame';
 export {createDocumentPageSourceSearchBackend} from '@app/modules/document-viewer/search/createDocumentPageSourceSearchBackend';
@@ -158,13 +156,7 @@ export {type IDocumentThumbnailListEmits} from '@app/modules/document-viewer/thu
 /** The page-source renderer stays its own async chunk; only the chassis mounts it. */
 export const loadDocumentPageSourceRenderer = () =>
     import('@app/modules/document-viewer/page-source-renderer/DocumentPageSourceFeaturePack.vue');
-export {
-    resolveInactiveViewerResidencyState,
-    resolvePostReclaimResidencyState,
-    shouldReclaimViewerResidencyState,
-    type TMemoryPressureLevel,
-    type TViewerResidencyState,
-} from '@app/utils/viewerResidencyPolicy';
+export {type TMemoryPressureLevel} from '@app/utils/viewerResidencyPolicy';
 export {resolveWorkspaceMemoryBudget} from '@app/modules/document-viewer/runtime/workspaceMemoryBudget';
 export {
     RGBA_BYTES_PER_PIXEL,
@@ -222,12 +214,9 @@ export {
     resolveFitAvailableHeight,
     resolveFitAvailableWidth,
     resolveFitHeightRowScale,
-    resolveFitScaleForRow,
     resolvePdfFitHeightTrackOverflowSummary,
-    resolveRowBaseDimensions,
     resolveWholePageRowFit,
     type IPdfFitHeightTrackOverflowSummary,
-    type IRowBaseDimensions,
 } from '@app/modules/document-viewer/layout/resolveFitLayout';
 export {getPageRowBoundsForViewMode} from '@app/modules/document-viewer/layout/getPageRowBoundsForViewMode';
 export {resolveCurrentSpreadBaseWidth} from '@app/modules/document-viewer/layout/resolveCurrentSpreadBaseWidth';
