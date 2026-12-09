@@ -18,6 +18,7 @@ export async function assertPathMatchesSaveWitnessSnapshot(
     options: {
         allowBackupMetadataChange?: boolean;
         contentOnly?: boolean;
+        ignoreIdentity?: boolean;
     } = {},
 ) {
     const expectedSnapshot = deserializeSnapshot(expected);

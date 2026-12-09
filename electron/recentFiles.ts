@@ -12,7 +12,7 @@ import {createEpochMs, isEpochMs, parseEpochMs, type TEpochMs} from '@contracts/
 import {isErrnoException} from '@contracts/runtimeGuards';
 import {createLogger} from '@electron/utils/createLogger';
 import {getErrorMessage} from '@electron/utils/error';
-import {atomicReplace, makeSiblingTempPath} from '@electron/utils/atomicReplace';
+import {atomicReplace, makeSiblingTempPath, recoverWindowsAtomicReplace} from '@electron/utils/atomicReplace';
 import {runtimeConfig} from '@electron/runtimeConfig';
 import {quarantineCorruptFile} from '@electron/utils/quarantineCorruptFile';
 import * as v from 'valibot';
@@ -285,18 +285,42 @@ async function loadRecentFilesData(): Promise<TRecentFilesData> {
         content = await readFile(storagePath, 'utf-8');
     } catch (err) {
         if (isErrnoException(err) && err.code === 'ENOENT') {
-            const bootstrapData = await loadBootstrapRecentFilesData();
-            return bootstrapData ?? emptyRecentFilesData();
+            if (process.platform !== 'win32') {
+                const bootstrapData = await loadBootstrapRecentFilesData();
+                return bootstrapData ?? emptyRecentFilesData();
+            }
+            try {
+                if (!(await recoverWindowsAtomicReplace(storagePath))) {
+                    const bootstrapData = await loadBootstrapRecentFilesData();
+                    return bootstrapData ?? emptyRecentFilesData();
+                }
+                content = await readFile(storagePath, 'utf-8');
+            } catch (recoveryErr) {
+                if (isErrnoException(recoveryErr) && recoveryErr.code === 'ENOENT') {
+                    const bootstrapData = await loadBootstrapRecentFilesData();
+                    return bootstrapData ?? emptyRecentFilesData();
+                }
+                const receipt = logger.error(
+                    'Failed to read recent files',
+                    {
+                        code: 'MAIN_RECENT_FILES_LOAD_FAILED',
+                        cause: recoveryErr,
+                    },
+                    {error: getErrorMessage(recoveryErr)},
+                );
+                throw attachFailureReceipt(recoveryErr, receipt);
+            }
+        } else {
+            const receipt = logger.error(
+                'Failed to read recent files',
+                {
+                    code: 'MAIN_RECENT_FILES_LOAD_FAILED',
+                    cause: err,
+                },
+                {error: getErrorMessage(err)},
+            );
+            throw attachFailureReceipt(err, receipt);
         }
-        const receipt = logger.error(
-            'Failed to read recent files',
-            {
-                code: 'MAIN_RECENT_FILES_LOAD_FAILED',
-                cause: err,
-            },
-            {error: getErrorMessage(err)},
-        );
-        throw attachFailureReceipt(err, receipt);
     }
 
     let normalizedData: TRecentFilesData;

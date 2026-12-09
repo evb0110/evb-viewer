@@ -78,6 +78,58 @@ describe('atomicReplace real filesystem policy', () => {
         expect(await readFile(destination, 'utf8')).toBe('someone else');
     });
 
+    it('verifies backup witness before restoring a missing destination and handles replay after partial link or install cleanup', async () => {
+        root = await mkdtemp(join(tmpdir(), 'evb-atomic-replace-replay-'));
+        const destination = join(root, 'state.json');
+        const source = join(root, '.next.tmp');
+        const backup = `${destination}.bak-0123456789abcdef`;
+        const journal = `${destination}.evb-atomic-replace.json`;
+        await writeFile(destination, 'original-state');
+        await writeFile(source, 'updated-state');
+        const [destinationWitness, sourceWitness] = await Promise.all([
+            capturePathSaveWitness(destination),
+            capturePathSaveWitness(source),
+        ]);
+        const writeJournal = () =>
+            writeFile(
+                journal,
+                JSON.stringify({
+                    version: 1,
+                    sourcePath: source,
+                    destinationPath: destination,
+                    backupPath: backup,
+                    destinationSnapshot: destinationWitness!.getSnapshotForJournal(),
+                    sourceSnapshot: sourceWitness!.getSnapshotForJournal(),
+                }),
+            );
+
+        // 1. Missing destination with tampered backup: witness must fail BEFORE moving backup into destination.
+        await rm(destination);
+        await writeFile(backup, 'tampered-backup-bytes');
+        await writeJournal();
+        await expect(recoverWindowsAtomicReplace(destination)).rejects.toThrow();
+        await expect(stat(destination)).rejects.toMatchObject({code: 'ENOENT'});
+        expect(await readFile(backup, 'utf8')).toBe('tampered-backup-bytes');
+        expect(await readFile(journal, 'utf8')).toContain(backup);
+
+        // 2. Replay after link + failed backup unlink (nlink=2, destination and backup are the same original file).
+        await rm(backup);
+        await writeFile(backup, 'original-state');
+        await link(backup, destination);
+        await writeJournal();
+        await expect(recoverWindowsAtomicReplace(destination)).resolves.toBe(true);
+        expect(await readFile(destination, 'utf8')).toBe('original-state');
+        expect((await readdir(root)).sort()).toEqual(['.next.tmp', 'state.json']);
+
+        // 3. Replay after install + failed backup unlink (destination has new file, backup still has old file).
+        await writeFile(backup, 'original-state');
+        await rename(source, destination);
+        await writeJournal();
+        await expect(recoverWindowsAtomicReplace(destination)).resolves.toBe(true);
+        expect(await readFile(destination, 'utf8')).toBe('updated-state');
+        expect(await readdir(root)).toEqual(['state.json']);
+    });
+
     it.skipIf(process.platform === 'win32')('publishes a read-only copy-on-write Save As staging file', async () => {
         root = await mkdtemp(join(tmpdir(), 'evb-atomic-replace-readonly-'));
         const sourcePath = join(root, 'source.pdf');
@@ -316,6 +368,48 @@ describe('desktop document publication', () => {
         expect((await readdir(root)).sort()).toEqual(['.report.pdf.evb-replaced', 'revision.pdf']);
         await expect(publication.settle!({destination, witness, temp}, expected)).resolves.toBe(expected);
         await expect(readFile(destination, 'utf8')).resolves.toBe('original');
+        expect((await readdir(root)).sort()).toEqual(['report.pdf', 'revision.pdf']);
+    });
+
+    it('keeps a foreign recreation intact when settleDisplacedOriginal races with a recreated destination', async () => {
+        const expected = await publication.witness(destination);
+        const displaced = join(root, '.report.pdf.evb-replaced');
+        await rename(destination, displaced);
+        const fsPromises = await import('fs/promises');
+        vi.mocked(fsPromises.link).mockImplementationOnce(async (_src, dst) => {
+            // Another process recreates `destination` right after `statOrNull(destination)` saw it missing.
+            await writeFile(String(dst), 'foreign-recreation');
+            throw Object.assign(new Error('file exists'), {code: 'EEXIST'});
+        });
+
+        await publication.settle!({destination, witness: undefined, temp: undefined}, expected);
+
+        expect(await readFile(destination, 'utf8')).toBe('foreign-recreation');
+        expect(await readFile(join(root, 'report (original).pdf'), 'utf8')).toBe('original');
+    });
+
+    it('retries transient Windows lock errors while settling a displaced original', async () => {
+        const sleeps: number[] = [];
+        const winPub = createDesktopPublication((path) => join(root, path), {
+            windowsRetry: {
+                platform: 'win32',
+                sleep: async (ms) => {
+                    sleeps.push(ms);
+                },
+            },
+        });
+        const expected = await winPub.witness(destination);
+        const displaced = join(root, '.report.pdf.evb-replaced');
+        await rename(destination, displaced);
+        const fsPromises = await import('fs/promises');
+        vi.mocked(fsPromises.link)
+            .mockRejectedValueOnce(Object.assign(new Error('transient lock'), {code: 'EBUSY'}))
+            .mockRejectedValueOnce(Object.assign(new Error('transient lock'), {code: 'EACCES'}));
+
+        await expect(winPub.settle!({destination, witness: undefined, temp: undefined}, expected)).resolves.toBe(expected);
+
+        expect(sleeps).toEqual([10, 25]);
+        expect(await readFile(destination, 'utf8')).toBe('original');
         expect((await readdir(root)).sort()).toEqual(['report.pdf', 'revision.pdf']);
     });
 });

@@ -1,4 +1,4 @@
-import {mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync} from 'node:fs';
+import {mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
@@ -134,5 +134,111 @@ describe('updateHealthMarker', () => {
         });
         await expect(healthy).resolves.toBe(true);
         await expect(marker.recordPendingUpdateStartup('2.0.0')).resolves.toBeNull();
+    });
+
+    it('settles a pending Windows atomicReplace journal on ENOENT instead of silently dropping the update marker', async () => {
+        const originalPlatform = process.platform;
+        Object.defineProperty(process, 'platform', {configurable: true, value: 'win32'});
+        try {
+            const markerPath = join(mocks.userDataPath, 'update-health.json');
+            const stagedPath = join(mocks.userDataPath, '.staged.tmp');
+            const backupPath = `${markerPath}.bak-0123456789abcdef`;
+            const journalPath = `${markerPath}.evb-atomic-replace.json`;
+            writeFileSync(
+                markerPath,
+                JSON.stringify({
+                    version: 1,
+                    pendingVersion: '2.0.0',
+                    installRequestedAt: Date.now(),
+                    startupAttempts: 2,
+                }),
+            );
+            writeFileSync(
+                stagedPath,
+                JSON.stringify({
+                    version: 1,
+                    pendingVersion: '2.0.0',
+                    installRequestedAt: Date.now(),
+                    startupAttempts: 3,
+                }),
+            );
+            const {capturePathSaveWitness} = await import('@electron/file-access/originalPathSaveWitness');
+            const destinationSnapshot = (await capturePathSaveWitness(markerPath))!.getSnapshotForJournal();
+            const sourceSnapshot = (await capturePathSaveWitness(stagedPath))!.getSnapshotForJournal();
+            writeFileSync(
+                journalPath,
+                JSON.stringify({
+                    version: 1,
+                    sourcePath: stagedPath,
+                    destinationPath: markerPath,
+                    backupPath,
+                    destinationSnapshot,
+                    sourceSnapshot,
+                }),
+            );
+            renameSync(markerPath, backupPath);
+
+            const marker = await import('@electron/updateHealthMarker');
+            await expect(marker.recordPendingUpdateStartup('1.0.0')).resolves.toMatchObject({
+                pendingVersion: '2.0.0',
+                startupAttempts: 3,
+                installationApplied: false,
+            });
+            expect(readdirSync(mocks.userDataPath)).not.toContain('update-health.json.evb-atomic-replace.json');
+        } finally {
+            Object.defineProperty(process, 'platform', {configurable: true, value: originalPlatform});
+        }
+    });
+
+    it('settles a leftover Windows journal before deleting a healthy marker so it cannot resurrect', async () => {
+        const originalPlatform = process.platform;
+        Object.defineProperty(process, 'platform', {configurable: true, value: 'win32'});
+        try {
+            const markerPath = join(mocks.userDataPath, 'update-health.json');
+            const stagedPath = join(mocks.userDataPath, '.staged.tmp');
+            const backupPath = `${markerPath}.bak-0123456789abcdef`;
+            const journalPath = `${markerPath}.evb-atomic-replace.json`;
+            writeFileSync(
+                markerPath,
+                JSON.stringify({
+                    version: 1,
+                    pendingVersion: '2.0.0',
+                    installRequestedAt: Date.now(),
+                    startupAttempts: 1,
+                }),
+            );
+            writeFileSync(
+                stagedPath,
+                JSON.stringify({
+                    version: 1,
+                    pendingVersion: '2.0.0',
+                    installRequestedAt: Date.now(),
+                    startupAttempts: 2,
+                }),
+            );
+            const {capturePathSaveWitness} = await import('@electron/file-access/originalPathSaveWitness');
+            const destinationSnapshot = (await capturePathSaveWitness(markerPath))!.getSnapshotForJournal();
+            const sourceSnapshot = (await capturePathSaveWitness(stagedPath))!.getSnapshotForJournal();
+            renameSync(markerPath, backupPath);
+            renameSync(stagedPath, markerPath);
+            writeFileSync(
+                journalPath,
+                JSON.stringify({
+                    version: 1,
+                    sourcePath: stagedPath,
+                    destinationPath: markerPath,
+                    backupPath,
+                    destinationSnapshot,
+                    sourceSnapshot,
+                }),
+            );
+
+            const marker = await import('@electron/updateHealthMarker');
+            await expect(marker.markPendingUpdateHealthy('2.0.0')).resolves.toBe(true);
+            await expect(marker.recordPendingUpdateStartup('1.0.0')).resolves.toBeNull();
+            expect(readdirSync(mocks.userDataPath)).not.toContain('update-health.json.evb-atomic-replace.json');
+        } finally {
+            Object.defineProperty(process, 'platform', {configurable: true, value: originalPlatform});
+        }
     });
 });

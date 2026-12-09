@@ -14,7 +14,7 @@ import type {ISettingsData} from '@contracts/shared';
 import {isErrnoException, isRecord} from '@contracts/runtimeGuards';
 import {createLogger} from '@electron/utils/createLogger';
 import {getErrorMessage} from '@electron/utils/error';
-import {atomicReplace, makeSiblingTempPath} from '@electron/utils/atomicReplace';
+import {atomicReplace, makeSiblingTempPath, recoverWindowsAtomicReplace} from '@electron/utils/atomicReplace';
 import {quarantineCorruptFile} from '@electron/utils/quarantineCorruptFile';
 import {sendPlatformEvent} from '@electron/utils/sendPlatformEvent';
 import {getAllRegisteredAppWindows} from '@electron/window/registry';
@@ -165,21 +165,44 @@ async function readSettingsFromStorage(storagePath: string): Promise<ISettingsDa
         content = await readFile(storagePath, 'utf-8');
     } catch (err) {
         if (isErrnoException(err) && err.code === 'ENOENT') {
-            return getDefaultSettings();
+            if (process.platform !== 'win32') {
+                return getDefaultSettings();
+            }
+            try {
+                if (!(await recoverWindowsAtomicReplace(storagePath))) {
+                    return getDefaultSettings();
+                }
+                content = await readFile(storagePath, 'utf-8');
+            } catch (recoveryErr) {
+                if (isErrnoException(recoveryErr) && recoveryErr.code === 'ENOENT') {
+                    return getDefaultSettings();
+                }
+                logger.error(
+                    'Failed to read settings',
+                    {
+                        code: 'MAIN_SETTINGS_OPERATION_FAILED',
+                        cause: recoveryErr,
+                    },
+                    {error: getErrorMessage(recoveryErr)},
+                );
+                settingsRecoveryNotice ??= {reason: 'unreadable'};
+                return null;
+            }
+        } else {
+            logger.error(
+                'Failed to read settings',
+                {
+                    code: 'MAIN_SETTINGS_OPERATION_FAILED',
+                    cause: err,
+                },
+                {error: getErrorMessage(err)},
+            );
+            // An EIO or a permission blip can be transient, and quarantining renames
+            // the file away: one bad boot would become permanently lost settings.
+            // Boot on defaults, leave the file alone, and let the next launch retry.
+            settingsRecoveryNotice ??= {reason: 'unreadable'};
+            return null;
         }
-        logger.error(
-            'Failed to read settings',
-            {
-                code: 'MAIN_SETTINGS_OPERATION_FAILED',
-                cause: err,
-            },
-            {error: getErrorMessage(err)},
-        );
-        // An EIO or a permission blip can be transient, and quarantining renames
-        // the file away: one bad boot would become permanently lost settings.
-        // Boot on defaults, leave the file alone, and let the next launch retry.
-        settingsRecoveryNotice ??= {reason: 'unreadable'};
-        return null;
     }
 
     try {

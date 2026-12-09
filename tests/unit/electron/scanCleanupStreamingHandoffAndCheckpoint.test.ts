@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {chmod, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, symlink, utimes, writeFile} from 'node:fs/promises';
+import {chmod, mkdir, mkdtemp, open, readFile, readdir, rename, rm, stat, symlink, utimes, writeFile} from 'node:fs/promises';
 import {existsSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
@@ -2349,5 +2349,167 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
         const restoredBatch = await handle.restoreCompletedBatch(0, batchSigV1, [1], join(restoreScratch, 'batch-0.pdf'));
         expect(restoredBatch?.summary.warnings).toEqual(['v1-warning']);
         await handle.complete();
+    });
+
+    it('preserves unreadable checkpoints on non-ENOENT read errors instead of deleting or overwriting committed records', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'evb-scan-checkpoint-unreadable-'));
+        roots.push(root);
+        const checkpointDir = join(root, 'checkpoints');
+        const scratchP1 = join(root, 'scratch-p1');
+        const scratchP2 = join(root, 'scratch-p2');
+        const restoreScratch = join(root, 'restore');
+        await Promise.all([
+            mkdir(checkpointDir, {recursive: true}),
+            mkdir(scratchP1, {recursive: true}),
+            mkdir(scratchP2, {recursive: true}),
+            mkdir(restoreScratch, {recursive: true}),
+        ]);
+        const sourcePdfPath = join(root, 'source.pdf');
+        await writeFile(sourcePdfPath, '%PDF-1.7-unreadable-checkpoint');
+        const sourceSha256 = createHash('sha256').update('%PDF-1.7-unreadable-checkpoint').digest('hex');
+        const witnessA = computeScanCleanupCheckpointWitness({
+            sourceSha256,
+            request: {sourcePdfPath, outputPdfPath: join(root, 'out-a.pdf'), options: baseOptions},
+            resolvedOptions: baseOptions,
+            pageScope: [1, 2],
+            documentPageCount: 2,
+            documentCanvas: null,
+            losslessRun: false,
+        });
+        const witnessB = computeScanCleanupCheckpointWitness({
+            sourceSha256,
+            request: {sourcePdfPath, outputPdfPath: join(root, 'out-b.pdf'), options: {...baseOptions, thickness: 1}},
+            resolvedOptions: {...baseOptions, thickness: 1},
+            pageScope: [1, 2],
+            documentPageCount: 2,
+            documentCanvas: null,
+            losslessRun: false,
+        });
+        const planSignature = computeScanCleanupRenderPlanSignature({
+            documentCanvas: null,
+            rasterFormat: 'ppm',
+            pages: [],
+        });
+
+        const writePageSet = async (dir: string, pageNumber: number, payloadText: string) => {
+            const pMeta = join(dir, `clean-${pageNumber}-page.json`);
+            const oMeta = join(dir, `clean-${pageNumber}-0.json`);
+            const oPng = join(dir, `clean-${pageNumber}-0.png`);
+            await writeFile(pMeta, JSON.stringify(pageMetadata()));
+            await writeFile(oMeta, JSON.stringify(outputMetadata()));
+            await writeFile(oPng, payloadText);
+            return [
+                {scratchPath: pMeta, fileName: `clean-${pageNumber}-page.json`},
+                {scratchPath: oMeta, fileName: `clean-${pageNumber}-0.json`},
+                {scratchPath: oPng, fileName: `clean-${pageNumber}-0.png`},
+            ];
+        };
+
+        // Commit page 1 into witnessA.
+        let failManifestOpenCode: string | null = null;
+        const manifestOpenHook: typeof open = async (targetPath, flags, mode) => {
+            if (failManifestOpenCode !== null && String(targetPath).endsWith('checkpoint.json')) {
+                throw Object.assign(new Error(`Simulated ${failManifestOpenCode}`), {code: failManifestOpenCode});
+            }
+            return open(targetPath, flags, mode);
+        };
+
+        const handleA = await openScanCleanupConversionCheckpoint({
+            checkpointDir,
+            sourcePdfPath,
+            witness: witnessA,
+            documentPageCount: 2,
+            mode: 'streaming',
+            log: () => undefined,
+            fileSystem: {open: manifestOpenHook},
+        });
+        await handleA.commitCompletedPages(
+            [{pageNumber: 1, artifacts: await writePageSet(scratchP1, 1, 'page-1-committed')}],
+            planSignature,
+        );
+
+        // 1. Manifest merge refuses to overwrite committed page 1 when checkpoint.json open fails with EBUSY.
+        failManifestOpenCode = 'EBUSY';
+        await expect(
+            handleA.commitCompletedPages([{pageNumber: 2, artifacts: await writePageSet(scratchP2, 2, 'page-2-blocked')}], planSignature),
+        ).rejects.toThrow('Scan cleanup checkpoint manifest is unreadable');
+        failManifestOpenCode = null;
+
+        // Verify page 1 is still intact in witnessA's manifest and restorable.
+        const restoredAfterBlockedMerge = await handleA.restoreCompletedPages(restoreScratch, [1, 2], planSignature);
+        expect([...restoredAfterBlockedMerge]).toEqual([1]);
+        await handleA.close();
+
+        // 1b. Transient read locks on page JSON or page raster propagate out of restoreCompletedPages without deleting committed artifacts.
+        let failArtifactSuffix: string | null = 'clean-1-page.json';
+        const artifactOpenHook: typeof open = async (targetPath, flags, mode) => {
+            if (failArtifactSuffix !== null && String(targetPath).includes(failArtifactSuffix)) {
+                throw Object.assign(new Error('Simulated artifact lock'), {code: 'EBUSY'});
+            }
+            return open(targetPath, flags, mode);
+        };
+        const handleLockedRestore = await openScanCleanupConversionCheckpoint({
+            checkpointDir,
+            sourcePdfPath,
+            witness: witnessA,
+            documentPageCount: 2,
+            mode: 'streaming',
+            log: () => undefined,
+            fileSystem: {open: artifactOpenHook},
+        });
+        await expect(handleLockedRestore.restoreCompletedPages(restoreScratch, [1, 2], planSignature)).rejects.toThrow(
+            'Scan cleanup checkpoint artifact is unreadable for page 1',
+        );
+        failArtifactSuffix = '.png';
+        await expect(handleLockedRestore.restoreCompletedPages(restoreScratch, [1, 2], planSignature)).rejects.toThrow(
+            'Scan cleanup checkpoint artifact is unreadable for page 1',
+        );
+        failArtifactSuffix = null;
+        const restoredAfterLockClears = await handleLockedRestore.restoreCompletedPages(restoreScratch, [1, 2], planSignature);
+        expect([...restoredAfterLockClears]).toEqual([1]);
+        await handleLockedRestore.close();
+
+        // 2. Opening another witness while witnessA's manifest open fails with EACCES must NOT delete witnessA.
+        failManifestOpenCode = 'EACCES';
+        const handleB = await openScanCleanupConversionCheckpoint({
+            checkpointDir,
+            sourcePdfPath,
+            witness: witnessB,
+            documentPageCount: 2,
+            mode: 'streaming',
+            log: () => undefined,
+            fileSystem: {open: manifestOpenHook},
+        });
+        expect(existsSync(join(handleA.entryDir, 'checkpoint.json'))).toBe(true);
+        await handleB.complete();
+
+        // 3. Opening witnessA itself while its own manifest open fails with EIO must throw instead of overwriting it.
+        failManifestOpenCode = 'EIO';
+        await expect(
+            openScanCleanupConversionCheckpoint({
+                checkpointDir,
+                sourcePdfPath,
+                witness: witnessA,
+                documentPageCount: 2,
+                mode: 'streaming',
+                log: () => undefined,
+                fileSystem: {open: manifestOpenHook},
+            }),
+        ).rejects.toThrow('Scan cleanup checkpoint manifest is unreadable');
+        expect(existsSync(join(handleA.entryDir, 'checkpoint.json'))).toBe(true);
+
+        // Once the transient lock clears, witnessA resumes cleanly with page 1 intact.
+        failManifestOpenCode = null;
+        const resumedA = await openScanCleanupConversionCheckpoint({
+            checkpointDir,
+            sourcePdfPath,
+            witness: witnessA,
+            documentPageCount: 2,
+            mode: 'streaming',
+            log: () => undefined,
+        });
+        expect(resumedA.resumed).toBe(true);
+        expect([...(await resumedA.listRestorableCompletedPages([1, 2], planSignature))]).toEqual([1]);
+        await resumedA.complete();
     });
 });

@@ -2,7 +2,8 @@ import {app} from 'electron';
 import {readFile, rm, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import * as v from 'valibot';
-import {atomicReplace, makeSiblingTempPath} from '@electron/utils/atomicReplace';
+import {isErrnoException} from '@contracts/runtimeGuards';
+import {atomicReplace, makeSiblingTempPath, recoverWindowsAtomicReplace} from '@electron/utils/atomicReplace';
 import {normalizeVersion} from '@electron/updates/versionCompare';
 
 const updateHealthMarkerSchema = v.object({
@@ -32,8 +33,25 @@ function getMarkerPath() {
 }
 
 async function readMarker() {
+    const markerPath = getMarkerPath();
+    let content: string;
     try {
-        const content = await readFile(getMarkerPath(), 'utf-8');
+        content = await readFile(markerPath, 'utf-8');
+    } catch (err) {
+        if (process.platform === 'win32' && isErrnoException(err) && err.code === 'ENOENT') {
+            try {
+                if (!(await recoverWindowsAtomicReplace(markerPath))) {
+                    return null;
+                }
+                content = await readFile(markerPath, 'utf-8');
+            } catch {
+                return null;
+            }
+        } else {
+            return null;
+        }
+    }
+    try {
         const parsed = v.safeParse(updateHealthMarkerSchema, JSON.parse(content) as unknown, {abortEarly: true});
         return parsed.success ? parsed.output : null;
     } catch {
@@ -81,13 +99,21 @@ export async function recordPendingUpdateStartup(currentVersion: string) {
     });
 }
 
+async function removeMarker() {
+    const markerPath = getMarkerPath();
+    if (process.platform === 'win32') {
+        await recoverWindowsAtomicReplace(markerPath);
+    }
+    await rm(markerPath, {force: true});
+}
+
 export async function markPendingUpdateHealthy(currentVersion: string) {
     return runMarkerMutation(async () => {
         const marker = await readMarker();
         if (!marker || normalizeVersion(marker.pendingVersion) !== normalizeVersion(currentVersion)) {
             return false;
         }
-        await rm(getMarkerPath(), {force: true});
+        await removeMarker();
         return true;
     });
 }
@@ -103,7 +129,7 @@ export async function getSuppressedUpdateVersion(currentVersion: string) {
             return null;
         }
         if (Date.now() - marker.installRequestedAt >= UPDATE_SUPPRESSION_TTL_MS) {
-            await rm(getMarkerPath(), {force: true});
+            await removeMarker();
             return null;
         }
         return marker.pendingVersion;

@@ -3031,4 +3031,41 @@ describe('copyNewFile exclusive staging', () => {
             await chmod(alias, 0o600).catch(() => undefined);
         }
     });
+
+    it('writeAtomic retries transient Windows rename locks and preserves the primary error if temp cleanup fails', async () => {
+        const storeDir = path.join(dir, 'win-store');
+        const sleeps: number[] = [];
+        const port = createNodeStorePort(storeDir, {
+            windowsRetry: {
+                platform: 'win32',
+                sleep: async (ms) => {
+                    sleeps.push(ms);
+                },
+            },
+        });
+        const realRename = promises.rename.bind(promises);
+        const renameSpy = vi
+            .spyOn(promises, 'rename')
+            .mockRejectedValueOnce(Object.assign(new Error('transient EBUSY'), {code: 'EBUSY'}))
+            .mockRejectedValueOnce(Object.assign(new Error('transient EACCES'), {code: 'EACCES'}))
+            .mockImplementationOnce(realRename);
+
+        try {
+            await port.writeAtomic('docs/d1/manifest.json', encode('{"ok":true}'));
+            expect(sleeps).toEqual([10, 25]);
+            expect(await readFile(path.join(storeDir, 'docs', 'd1', 'manifest.json'), 'utf8')).toBe('{"ok":true}');
+
+            // Exhaust retries and also fail temp cleanup: the primary rename error must be preserved.
+            sleeps.length = 0;
+            const primaryError = Object.assign(new Error('rename blocked'), {code: 'EPERM'});
+            renameSpy.mockRejectedValue(primaryError);
+            const rmSpy = vi.spyOn(promises, 'rm').mockRejectedValueOnce(Object.assign(new Error('cleanup failed'), {code: 'EBUSY'}));
+
+            await expect(port.writeAtomic('docs/d1/manifest.json', encode('{"ok":false}'))).rejects.toBe(primaryError);
+            expect(sleeps).toEqual([10, 25, 50, 100, 200]);
+            expect(rmSpy).toHaveBeenCalledTimes(1);
+        } finally {
+            vi.restoreAllMocks();
+        }
+    });
 });
