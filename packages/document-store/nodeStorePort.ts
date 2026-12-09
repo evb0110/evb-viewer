@@ -10,6 +10,42 @@ const hasCode = (error: unknown, code: string) => error instanceof Error && 'cod
 const isMissing = (error: unknown) => hasCode(error, 'ENOENT');
 const isOwnerReadWrite = (mode: number) => (mode & 0o600) === 0o600;
 const apfsDeviceCache = new Map<number, boolean>();
+const WINDOWS_TRANSIENT_LOCK_CODES = new Set<string | number>(['EBUSY', 'EPERM', 'EACCES']);
+const WINDOWS_TRANSIENT_LOCK_RETRY_DELAYS_MS = [10, 25, 50, 100, 200] as const;
+
+export interface INodeStoreWindowsRetryOptions {
+    platform?: NodeJS.Platform;
+    delaysMs?: readonly number[];
+    sleep?: (ms: number) => Promise<void>;
+}
+
+function isWindowsTransientLockError(error: unknown) {
+    return error instanceof Error && 'code' in error && WINDOWS_TRANSIENT_LOCK_CODES.has((error as NodeJS.ErrnoException).code ?? '');
+}
+
+async function retryWindowsRename(operation: () => Promise<void>, options: INodeStoreWindowsRetryOptions = {}) {
+    const platform = options.platform ?? process.platform;
+    if (platform !== 'win32') {
+        await operation();
+        return;
+    }
+    const delays = options.delaysMs ?? WINDOWS_TRANSIENT_LOCK_RETRY_DELAYS_MS;
+    const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+    let attempt = 0;
+    for (;;) {
+        try {
+            await operation();
+            return;
+        } catch (error) {
+            if (!isWindowsTransientLockError(error) || attempt >= delays.length) {
+                throw error;
+            }
+            const delayMs = delays[attempt]!;
+            attempt += 1;
+            await sleep(delayMs);
+        }
+    }
+}
 
 function isApfsVolume(dev: number, directoryPath: string): Promise<boolean> {
     const cached = apfsDeviceCache.get(dev);
@@ -193,7 +229,7 @@ function nodeRevisionFile(target: string, reader: fs.FileHandle): IStoreFile {
 }
 
 /** The storage port over a directory of the local file system. */
-export function createNodeStorePort(root: string): IStorePort {
+export function createNodeStorePort(root: string, options: {windowsRetry?: INodeStoreWindowsRetryOptions} = {}): IStorePort {
     const resolve = (relative: string) => {
         const segments = relative.split('/');
         if (segments.some((segment) => segment === '' || segment === '.' || segment === '..')) {
@@ -249,9 +285,9 @@ export function createNodeStorePort(root: string): IStorePort {
                 } finally {
                     await handle.close();
                 }
-                await fs.rename(temp, target);
+                await retryWindowsRename(() => fs.rename(temp, target), options.windowsRetry);
             } catch (error) {
-                await fs.rm(temp, {force: true});
+                await fs.rm(temp, {force: true}).catch(() => undefined);
                 throw error;
             }
             await syncDirectory(path.dirname(target));

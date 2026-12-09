@@ -1,6 +1,6 @@
 import type * as TViMockOriginalModule from '@electron/features/diagnostics/public';
 
-import {mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync} from 'node:fs';
+import {mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {afterEach, describe, expect, it, vi} from 'vitest';
@@ -158,5 +158,48 @@ describe('settings corruption quarantine', () => {
             authorName: 'Concurrent Author',
             theme: 'dark',
         });
+    });
+
+    it('settles a pending Windows atomicReplace journal on ENOENT instead of silently falling back to defaults', async () => {
+        const originalPlatform = process.platform;
+        Object.defineProperty(process, 'platform', {configurable: true, value: 'win32'});
+        mocks.userDataPath = mkdtempSync(join(tmpdir(), 'evb-settings-win-journal-'));
+        try {
+            const settingsPath = join(mocks.userDataPath, 'settings.json');
+            const stagedPath = join(mocks.userDataPath, '.staged.tmp');
+            const backupPath = `${settingsPath}.bak-0123456789abcdef`;
+            const journalPath = `${settingsPath}.evb-atomic-replace.json`;
+            writeFileSync(settingsPath, JSON.stringify({version: 2, theme: 'dark', authorName: 'Recovered User'}));
+            writeFileSync(stagedPath, JSON.stringify({version: 2, theme: 'light', authorName: 'New User'}));
+            const {capturePathSaveWitness} = await import('@electron/file-access/originalPathSaveWitness');
+            const destinationSnapshot = (await capturePathSaveWitness(settingsPath))!.getSnapshotForJournal();
+            const sourceSnapshot = (await capturePathSaveWitness(stagedPath))!.getSnapshotForJournal();
+            writeFileSync(
+                journalPath,
+                JSON.stringify({
+                    version: 1,
+                    sourcePath: stagedPath,
+                    destinationPath: settingsPath,
+                    backupPath,
+                    destinationSnapshot,
+                    sourceSnapshot,
+                }),
+            );
+            // Simulate a crash after displacing settings.json to backupPath and before promoting stagedPath.
+            renameSync(settingsPath, backupPath);
+
+            const {loadSettings} = await import('@electron/settings');
+            await expect(loadSettings()).resolves.toMatchObject({
+                theme: 'dark',
+                authorName: 'Recovered User',
+            });
+            expect(JSON.parse(readFileSync(settingsPath, 'utf-8'))).toMatchObject({
+                theme: 'dark',
+                authorName: 'Recovered User',
+            });
+            expect(readdirSync(mocks.userDataPath)).not.toContain('settings.json.evb-atomic-replace.json');
+        } finally {
+            Object.defineProperty(process, 'platform', {configurable: true, value: originalPlatform});
+        }
     });
 });

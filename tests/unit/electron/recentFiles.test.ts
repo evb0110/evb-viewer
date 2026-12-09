@@ -1,4 +1,15 @@
-import {mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync} from 'node:fs';
+import {
+    mkdirSync,
+    mkdtempSync,
+    readFileSync,
+    readdirSync,
+    renameSync,
+    rmSync,
+    statSync,
+    unlinkSync,
+    utimesSync,
+    writeFileSync,
+} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
@@ -501,5 +512,54 @@ describe('recentFiles persistence', () => {
         }
         expect(recentFiles.getRecentFilesSync()).toEqual(paths);
         expect(mocks.stat).toHaveBeenCalledWith('/Volumes/Offline Drive');
+    });
+
+    it('settles a pending Windows atomicReplace journal on ENOENT instead of returning an empty recent list', async () => {
+        const originalPlatform = process.platform;
+        Object.defineProperty(process, 'platform', {configurable: true, value: 'win32'});
+        try {
+            const pdfPath = writeFixture('recovered.pdf', 'pdf bytes');
+            const storagePath = join(userDataDir, 'recentFiles.json');
+            const stagedPath = join(userDataDir, '.staged.tmp');
+            const backupPath = `${storagePath}.bak-0123456789abcdef`;
+            const journalPath = `${storagePath}.evb-atomic-replace.json`;
+            writeFileSync(
+                storagePath,
+                JSON.stringify({
+                    version: 1,
+                    files: [
+                        {
+                            originalPath: pdfPath,
+                            fileName: 'recovered.pdf',
+                            timestamp: 123,
+                            fileSize: 9,
+                        },
+                    ],
+                }),
+            );
+            writeFileSync(stagedPath, JSON.stringify({version: 1, files: []}));
+            const {capturePathSaveWitness} = await import('@electron/file-access/originalPathSaveWitness');
+            const destinationSnapshot = (await capturePathSaveWitness(storagePath))!.getSnapshotForJournal();
+            const sourceSnapshot = (await capturePathSaveWitness(stagedPath))!.getSnapshotForJournal();
+            writeFileSync(
+                journalPath,
+                JSON.stringify({
+                    version: 1,
+                    sourcePath: stagedPath,
+                    destinationPath: storagePath,
+                    backupPath,
+                    destinationSnapshot,
+                    sourceSnapshot,
+                }),
+            );
+            renameSync(storagePath, backupPath);
+
+            const recentFiles = await loadRecentFilesModule();
+            const files = await recentFiles.getRecentFiles();
+            expect(files.map((file) => file.originalPath)).toEqual([pdfPath]);
+            expect(readdirSync(userDataDir)).not.toContain('recentFiles.json.evb-atomic-replace.json');
+        } finally {
+            Object.defineProperty(process, 'platform', {configurable: true, value: originalPlatform});
+        }
     });
 });

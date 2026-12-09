@@ -10,6 +10,7 @@ import {assertDestinationWritable} from '@electron/file-access/documentPublicati
 
 const mocks = vi.hoisted(() => ({
     close: vi.fn(),
+    link: vi.fn(),
     markMutationCommitStarted: vi.fn(),
     open: vi.fn(),
     readFile: vi.fn(),
@@ -28,6 +29,7 @@ vi.mock('node:crypto', async (importOriginal) => ({
 
 vi.mock('fs/promises', async (importOriginal) => ({
     ...(await importOriginal<typeof TFsPromisesOriginalModule>()),
+    link: (...args: unknown[]) => mocks.link(...args),
     open: (...args: unknown[]) => mocks.open(...args),
     readFile: (...args: unknown[]) => mocks.readFile(...args),
     rename: (...args: unknown[]) => mocks.rename(...args),
@@ -60,6 +62,7 @@ describe('atomicReplace', () => {
         vi.resetModules();
         vi.clearAllMocks();
         mocks.close.mockResolvedValue(undefined);
+        mocks.link.mockResolvedValue(undefined);
         mocks.open.mockResolvedValue({
             close: mocks.close,
             sync: mocks.sync,
@@ -199,6 +202,331 @@ describe('atomicReplace', () => {
             }
         },
     );
+
+    it.each(['EBUSY', 'EPERM', 'EACCES'] as const)(
+        'retries transient Windows %s lock on same-name rename using bounded backoff and succeeds before fallback',
+        async (code) => {
+            const sleeps: number[] = [];
+            mocks.rename
+                .mockRejectedValueOnce(Object.assign(new Error(`transient ${code} #1`), {code}))
+                .mockRejectedValueOnce(Object.assign(new Error(`transient ${code} #2`), {code}))
+                .mockResolvedValueOnce(undefined);
+
+            const {atomicReplace} = await import('@electron/utils/atomicReplace');
+            await atomicReplace('C:\\out\\tmp.pdf', 'C:\\out\\extract.pdf', {
+                durable: false,
+                windowsRetry: {
+                    platform: 'win32',
+                    sleep: async (ms) => {
+                        sleeps.push(ms);
+                    },
+                },
+            });
+
+            expect(mocks.rename).toHaveBeenCalledTimes(3);
+            expect(sleeps).toEqual([10, 25]);
+        },
+    );
+
+    it('exhausts Windows retry budget [10, 25, 50, 100, 200] ms and fails cleanly when destination is missing', async () => {
+        const sleeps: number[] = [];
+        const busy = Object.assign(new Error('sharing violation'), {code: 'EBUSY'});
+        mocks.rename.mockRejectedValue(busy);
+        mocks.stat.mockImplementation(async (target: unknown) => {
+            if (target === 'C:\\out\\extract.pdf') {
+                throw Object.assign(new Error('missing'), {code: 'ENOENT'});
+            }
+            return {isFile: () => true};
+        });
+
+        const {atomicReplace} = await import('@electron/utils/atomicReplace');
+        await expect(
+            atomicReplace('C:\\out\\tmp.pdf', 'C:\\out\\extract.pdf', {
+                durable: false,
+                windowsRetry: {
+                    platform: 'win32',
+                    sleep: async (ms) => {
+                        sleeps.push(ms);
+                    },
+                },
+            }),
+        ).rejects.toBe(busy);
+
+        expect(mocks.rename).toHaveBeenCalledTimes(6);
+        expect(sleeps).toEqual([10, 25, 50, 100, 200]);
+    });
+
+    it.each([
+        {platform: 'win32' as const, code: 'EXDEV'},
+        {platform: 'win32' as const, code: 'ENOTEMPTY'},
+        {platform: 'darwin' as const, code: 'EBUSY'},
+        {platform: 'linux' as const, code: 'EACCES'},
+    ])('does not retry $code on $platform', async ({platform, code}) => {
+        const sleeps: number[] = [];
+        const err = Object.assign(new Error(`fail ${code}`), {code});
+        mocks.rename.mockRejectedValueOnce(err);
+        mocks.stat.mockImplementation(async (target: unknown) => {
+            if (target === '/out/extract.pdf') {
+                throw Object.assign(new Error('missing'), {code: 'ENOENT'});
+            }
+            return {isFile: () => true};
+        });
+
+        const {atomicReplace} = await import('@electron/utils/atomicReplace');
+        await expect(
+            atomicReplace('/out/tmp.pdf', '/out/extract.pdf', {
+                durable: false,
+                windowsRetry: {
+                    platform,
+                    sleep: async (ms) => {
+                        sleeps.push(ms);
+                    },
+                },
+            }),
+        ).rejects.toBe(err);
+
+        expect(mocks.rename).toHaveBeenCalledTimes(1);
+        expect(sleeps).toEqual([]);
+    });
+
+    it.each(['EPERM', 'EBUSY'] as const)(
+        'preserves the recovery journal when backup stat returns %s after failed promotion',
+        async (statErrorCode) => {
+            const root = mkdtempSync(join(tmpdir(), 'evb-atomic-journal-preserve-'));
+            try {
+                const destination = join(root, 'settings.json');
+                const staged = join(root, '.staged.tmp');
+                const journal = `${destination}.evb-atomic-replace.json`;
+                writeFileSync(destination, '{"theme":"dark"}\n');
+                writeFileSync(staged, '{"theme":"light"}\n');
+                const actualFs = await vi.importActual<typeof TFsPromisesOriginalModule>('fs/promises');
+
+                mocks.open.mockImplementation(actualFs.open);
+                mocks.readFile.mockImplementation(actualFs.readFile);
+                mocks.unlink.mockImplementation(actualFs.unlink);
+
+                const promotionFailure = Object.assign(new Error('promotion blocked'), {code: 'EACCES'});
+                let observedBackupPath = '';
+                mocks.rename.mockImplementation(async (from: unknown, to: unknown) => {
+                    const src = String(from);
+                    const dst = String(to);
+                    if (src === staged && dst === destination) {
+                        throw Object.assign(new Error('same-name replace refused'), {code: 'ENOTEMPTY'});
+                    }
+                    if (src === destination && dst.startsWith(`${destination}.bak-`)) {
+                        observedBackupPath = dst;
+                        return actualFs.rename(src, dst);
+                    }
+                    return actualFs.rename(src, dst);
+                });
+                mocks.link.mockImplementation(async (from: unknown, to: unknown) => {
+                    if (String(from) === staged && String(to) === destination) {
+                        throw promotionFailure;
+                    }
+                    return actualFs.link(String(from), String(to));
+                });
+                mocks.stat.mockImplementation(async (target: unknown) => {
+                    if (observedBackupPath && String(target) === observedBackupPath) {
+                        throw Object.assign(new Error(`stat failed ${statErrorCode}`), {code: statErrorCode});
+                    }
+                    return actualFs.stat(String(target));
+                });
+
+                const {atomicReplace} = await import('@electron/utils/atomicReplace');
+                await expect(
+                    atomicReplace(staged, destination, {
+                        durable: false,
+                        windowsRetry: {
+                            platform: 'win32',
+                            sleep: async () => undefined,
+                        },
+                    }),
+                ).rejects.toBe(promotionFailure);
+
+                // Journal and displaced backup must both remain intact for subsequent recovery.
+                expect((JSON.parse(readFileSync(journal, 'utf8')) as {backupPath?: string}).backupPath).toBe(observedBackupPath);
+                expect(readFileSync(observedBackupPath, 'utf8')).toBe('{"theme":"dark"}\n');
+            } finally {
+                rmSync(root, {force: true, recursive: true});
+            }
+        },
+    );
+
+    it('shares one pre-displacement retry budget across staged open and Windows renames', async () => {
+        const sleepDelays: number[] = [];
+        let openCalls = 0;
+        let renameCalls = 0;
+        mocks.open.mockImplementation(async (target: unknown) => {
+            if (String(target) === '/out/.staged.tmp') {
+                openCalls += 1;
+                if (openCalls <= 2) {
+                    throw Object.assign(new Error('av scanning staged file'), {code: 'EBUSY'});
+                }
+            }
+            return {close: mocks.close, sync: mocks.sync};
+        });
+        mocks.rename.mockImplementation(async () => {
+            renameCalls += 1;
+            if (renameCalls <= 2) {
+                throw Object.assign(new Error('destination locked'), {code: 'EPERM'});
+            }
+            return undefined;
+        });
+
+        const {atomicReplace} = await import('@electron/utils/atomicReplace');
+        await atomicReplace('/out/.staged.tmp', '/out/doc.pdf', {
+            durable: true,
+            windowsRetry: {
+                platform: 'win32',
+                delaysMs: [10, 25, 50, 100, 200],
+                sleep: async (ms) => {
+                    sleepDelays.push(ms);
+                },
+            },
+        });
+
+        expect(openCalls).toBe(3);
+        expect(renameCalls).toBe(3);
+        expect(sleepDelays).toEqual([10, 25, 50, 100]);
+    });
+
+    it('accepts a FAT32-renumbered installed destination during Windows journal replay', async () => {
+        const root = mkdtempSync(join(tmpdir(), 'evb-atomic-fat32-replay-'));
+        try {
+            const actualFs = await vi.importActual<typeof TFsPromisesOriginalModule>('fs/promises');
+            mocks.link.mockImplementation(actualFs.link);
+            mocks.open.mockImplementation(actualFs.open);
+            mocks.readFile.mockImplementation(actualFs.readFile);
+            mocks.rename.mockImplementation(actualFs.rename);
+            mocks.stat.mockImplementation(actualFs.stat);
+            mocks.unlink.mockImplementation(actualFs.unlink);
+
+            const destination = join(root, 'doc.pdf');
+            const staged = join(root, '.staged.tmp');
+            const backup = `${destination}.bak-0123456789abcdef`;
+            const journal = `${destination}.evb-atomic-replace.json`;
+            writeFileSync(destination, 'old-bytes');
+            writeFileSync(staged, 'new-bytes');
+
+            const {capturePathSaveWitness} = await import('@electron/file-access/originalPathSaveWitness');
+            const destinationSnapshot = (await capturePathSaveWitness(destination))!.getSnapshotForJournal();
+            const sourceSnapshot = (await capturePathSaveWitness(staged))!.getSnapshotForJournal();
+            const renumberedSourceSnapshot = {
+                ...sourceSnapshot,
+                inode: (BigInt(sourceSnapshot.inode) + 999n).toString(),
+            };
+            await actualFs.rename(destination, backup);
+            await actualFs.rename(staged, destination);
+            writeFileSync(
+                journal,
+                JSON.stringify({
+                    version: 1,
+                    sourcePath: staged,
+                    destinationPath: destination,
+                    backupPath: backup,
+                    destinationSnapshot,
+                    sourceSnapshot: renumberedSourceSnapshot,
+                }),
+            );
+
+            const {recoverWindowsAtomicReplace} = await import('@electron/utils/atomicReplace');
+            await expect(recoverWindowsAtomicReplace(destination, {windowsRetry: {platform: 'win32'}})).resolves.toBe(true);
+            expect(readFileSync(destination, 'utf8')).toBe('new-bytes');
+            expect(() => readFileSync(journal, 'utf8')).toThrow();
+            expect(() => readFileSync(backup, 'utf8')).toThrow();
+        } finally {
+            rmSync(root, {force: true, recursive: true});
+        }
+    });
+
+    it('refuses to delete backup during replay when a foreign recreation shares size and sampled edges', async () => {
+        const root = mkdtempSync(join(tmpdir(), 'evb-atomic-foreign-edge-'));
+        try {
+            const actualFs = await vi.importActual<typeof TFsPromisesOriginalModule>('fs/promises');
+            mocks.link.mockImplementation(actualFs.link);
+            mocks.open.mockImplementation(actualFs.open);
+            mocks.readFile.mockImplementation(actualFs.readFile);
+            mocks.rename.mockImplementation(actualFs.rename);
+            mocks.stat.mockImplementation(actualFs.stat);
+            mocks.unlink.mockImplementation(actualFs.unlink);
+
+            const destination = join(root, 'doc.pdf');
+            const staged = join(root, '.staged.tmp');
+            const backup = `${destination}.bak-0123456789abcdef`;
+            const journal = `${destination}.evb-atomic-replace.json`;
+            const original = Buffer.alloc(1024 * 1024, 0x41);
+            const foreign = Buffer.from(original);
+            foreign[128 * 1024] = 0x5a;
+            writeFileSync(destination, original);
+            writeFileSync(staged, Buffer.alloc(1024 * 1024, 0x42));
+
+            const {capturePathSaveWitness} = await import('@electron/file-access/originalPathSaveWitness');
+            const destinationSnapshot = (await capturePathSaveWitness(destination))!.getSnapshotForJournal();
+            const sourceSnapshot = (await capturePathSaveWitness(staged))!.getSnapshotForJournal();
+            await actualFs.rename(destination, backup);
+            writeFileSync(destination, foreign);
+            writeFileSync(
+                journal,
+                JSON.stringify({
+                    version: 1,
+                    sourcePath: staged,
+                    destinationPath: destination,
+                    backupPath: backup,
+                    destinationSnapshot,
+                    sourceSnapshot,
+                }),
+            );
+
+            const {recoverWindowsAtomicReplace} = await import('@electron/utils/atomicReplace');
+            await expect(recoverWindowsAtomicReplace(destination, {windowsRetry: {platform: 'win32'}})).rejects.toThrow(
+                'refused to overwrite destination',
+            );
+            expect((JSON.parse(readFileSync(journal, 'utf8')) as {backupPath?: string}).backupPath).toBe(backup);
+            expect(readFileSync(backup)[128 * 1024]).toBe(0x41);
+        } finally {
+            rmSync(root, {force: true, recursive: true});
+        }
+    });
+
+    it('succeeds when fallback link commits new bytes and staging unlink hits EBUSY', async () => {
+        const root = mkdtempSync(join(tmpdir(), 'evb-atomic-unlink-ebusy-'));
+        try {
+            const actualFs = await vi.importActual<typeof TFsPromisesOriginalModule>('fs/promises');
+            const destination = join(root, 'doc.pdf');
+            const staged = join(root, '.staged.tmp');
+            writeFileSync(destination, 'old-bytes');
+            writeFileSync(staged, 'new-bytes');
+
+            mocks.link.mockImplementation(actualFs.link);
+            mocks.open.mockImplementation(actualFs.open);
+            mocks.readFile.mockImplementation(actualFs.readFile);
+            mocks.stat.mockImplementation(actualFs.stat);
+            mocks.rename.mockImplementation(async (from: unknown, to: unknown) => {
+                if (String(from) === staged && String(to) === destination) {
+                    throw Object.assign(new Error('same-name replace refused'), {code: 'ENOTEMPTY'});
+                }
+                return actualFs.rename(String(from), String(to));
+            });
+            mocks.unlink.mockImplementation(async (target: unknown) => {
+                if (String(target) === staged) {
+                    throw Object.assign(new Error('staged file still scanned'), {code: 'EBUSY'});
+                }
+                return actualFs.unlink(String(target));
+            });
+
+            const {atomicReplace} = await import('@electron/utils/atomicReplace');
+            await expect(
+                atomicReplace(staged, destination, {
+                    durable: false,
+                    windowsRetry: {platform: 'win32', sleep: async () => undefined},
+                }),
+            ).resolves.toBeUndefined();
+            expect(readFileSync(destination, 'utf8')).toBe('new-bytes');
+        } finally {
+            rmSync(root, {force: true, recursive: true});
+        }
+    });
+
     // T3: the no-hard-link fallback must preserve occupied directory entries.
     it.each(['file', 'symlink', 'missing'] as const)('keeps a no-link destination safe: %s', async (kind) => {
         const root = mkdtempSync(join(tmpdir(), 'evb-move-no-link-'));
@@ -294,9 +622,16 @@ describe('atomicReplace', () => {
                     throw new Error('Stop after recovery');
                 },
             }).catch(() => undefined);
-            expect(readFileSync(destination, 'utf8')).toBe(
-                cut === 'install' ? 'accepted-saved-work' : cut === 'displace' && edited ? 'external' : 'original',
-            );
+            if (cut === 'displace' && edited) {
+                // Witness mismatch on backup is caught BEFORE restoring into the missing destination.
+                expect(() => readFileSync(destination, 'utf8')).toThrow();
+                expect(readFileSync(backup, 'utf8')).toBe('external');
+                expect(
+                    (JSON.parse(readFileSync(`${destination}.evb-atomic-replace.json`, 'utf8')) as {backupPath?: string}).backupPath,
+                ).toBe(backup);
+            } else {
+                expect(readFileSync(destination, 'utf8')).toBe(cut === 'install' ? 'accepted-saved-work' : 'original');
+            }
             if (cut === 'install' && edited) {
                 expect(readFileSync(backup, 'utf8')).toBe('external');
             }

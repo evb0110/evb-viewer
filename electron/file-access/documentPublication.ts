@@ -1,6 +1,6 @@
 import {execFile} from 'node:child_process';
 import {constants, statSync, type BigIntStats} from 'node:fs';
-import {open, rename, rm, truncate, type FileHandle} from 'node:fs/promises';
+import {open, rm, truncate, type FileHandle} from 'node:fs/promises';
 import {basename, dirname, join} from 'node:path';
 import {promisify} from 'node:util';
 import {contentWitness, sameWitness} from '@document-store/contentWitness';
@@ -10,10 +10,13 @@ import {isErrnoException} from '@contracts/runtimeGuards';
 import {resolveNativeProcessSupervisorPath} from '@electron/native-tools/resolveNativeToolsBase';
 import {
     atomicReplace,
+    createWindowsRetryBudget,
     fsyncParentDirectory,
     makeSiblingTempPath,
     moveFileToMissingPath,
     recoverWindowsAtomicReplace,
+    retryOnWindowsTransientLock,
+    type IWindowsRetryOptions,
 } from '@electron/utils/atomicReplace';
 import {keepOriginalBeside} from '@electron/utils/boundedPathComponent';
 import {isSameFile} from '@electron/utils/fileIdentity';
@@ -136,21 +139,46 @@ async function isVersionBefore(displaced: string, stats: BigIntStats, baseline: 
  * very file the save's check read, `checked`), and otherwise kept beside the PDF under a visible "(original)" name with
  * a notice, since another program wrote one of the two. Returns that name.
  */
-async function settleDisplacedOriginal(destination: string, baseline: string | null, installed = true, checked?: ICheckedDestination) {
+async function settleDisplacedOriginal(
+    destination: string,
+    baseline: string | null,
+    installed = true,
+    checked?: ICheckedDestination,
+    windowsRetry?: IWindowsRetryOptions,
+) {
     const displaced = displacedPath(destination);
     const found = statOrNull(displaced);
     if (!found) {
         return undefined;
     }
     if (!statOrNull(destination)) {
-        await rename(displaced, destination);
+        try {
+            await moveFileToMissingPath(displaced, destination, {windowsRetry});
+            await fsyncParentDirectory(destination);
+            return undefined;
+        } catch (error) {
+            if (!isErrnoException(error) || error.code !== 'EEXIST') {
+                throw error;
+            }
+            if (await isSameFile(destination, displaced)) {
+                await retryOnWindowsTransientLock(() => rm(displaced, {force: true}), windowsRetry);
+                await fsyncParentDirectory(destination);
+                return undefined;
+            }
+            // A foreign file appeared at `destination` while restoring the displaced original;
+            // never overwrite it — keep the displaced original beside it instead.
+            return keepOriginalBeside(displaced, destination, (keptPath) => rememberKeptOriginal(destination, keptPath));
+        }
+    }
+    if (await isSameFile(destination, displaced)) {
+        await retryOnWindowsTransientLock(() => rm(displaced, {force: true}), windowsRetry);
         await fsyncParentDirectory(destination);
         return undefined;
     }
     if (installed && (await isVersionBefore(displaced, found, baseline, checked))) {
         // Where a delete is not immediate (FAT, exFAT under Windows), an open handle would keep the name until closed.
         await checked?.release?.();
-        await rm(displaced, {force: true});
+        await retryOnWindowsTransientLock(() => rm(displaced, {force: true}), windowsRetry);
         return undefined;
     }
     return keepOriginalBeside(displaced, destination, (keptPath) => rememberKeptOriginal(destination, keptPath));
@@ -179,22 +207,24 @@ function settleInterruptedPublish(
     {destination, witness: published, temp}: IPendingPublish,
     baseline: string | null,
     expected?: ISettleExpectedContent,
+    windowsRetry?: IWindowsRetryOptions,
 ) {
+    const platform = windowsRetry?.platform ?? process.platform;
     return withOriginalPathMutationLock(destination, async () => {
-        if (process.platform === 'win32') {
-            await recoverWindowsAtomicReplace(destination);
+        if (platform === 'win32') {
+            await recoverWindowsAtomicReplace(destination, {windowsRetry});
         }
         if (temp !== undefined && dirname(temp) === dirname(destination) && SIBLING_TEMP_NAME.test(basename(temp))) {
             if (holdsOnlyStagedCopy(temp, published)) {
-                await rm(temp, {force: true});
+                await retryOnWindowsTransientLock(() => rm(temp, {force: true}), windowsRetry);
             } else {
-                await moveFileToMissingPath(temp, displacedPath(destination)).catch(async (error: unknown) => {
+                await moveFileToMissingPath(temp, displacedPath(destination), {windowsRetry}).catch(async (error: unknown) => {
                     if (!isErrnoException(error) || error.code !== 'EEXIST') {
                         throw error;
                     }
                     // A move a crash cut short after its link left the displaced version at both names.
                     if (await isSameFile(displacedPath(destination), temp)) {
-                        await rm(temp, {force: true});
+                        await retryOnWindowsTransientLock(() => rm(temp, {force: true}), windowsRetry);
                     } else {
                         await keepOriginalBeside(temp, destination, (keptPath) => rememberKeptOriginal(destination, keptPath));
                     }
@@ -209,7 +239,7 @@ function settleInterruptedPublish(
                   )
                 : null;
         const installed = sameWitness(after, published) || renumberedContent !== null;
-        await settleDisplacedOriginal(destination, baseline, installed);
+        await settleDisplacedOriginal(destination, baseline, installed, undefined, windowsRetry);
         const finalWitness = await fileWitness(destination);
         return renumberedContent !== null && finalWitness === after ? `${after} ${renumberedContent}` : finalWitness;
     });
@@ -251,14 +281,14 @@ class DestinationChanged extends Error {}
  * Refuses publishing over an existing regular destination that this process cannot open for writing, without creating,
  * truncating, chmodding or retaining a handle. Absent paths stay admissible (for Save As, or Save's baseline check).
  */
-export async function assertDestinationWritable(destination: string) {
+export async function assertDestinationWritable(destination: string, options: {windowsRetry?: IWindowsRetryOptions | undefined} = {}) {
     assertNoSymlinkPathSegments(destination);
     if (!statOrNull(destination)?.isFile()) {
         return;
     }
     let handle: FileHandle;
     try {
-        handle = await open(destination, constants.O_WRONLY);
+        handle = await retryOnWindowsTransientLock(() => open(destination, constants.O_WRONLY), options.windowsRetry);
     } catch (error) {
         if (isMissing(error)) {
             return;
@@ -286,21 +316,29 @@ async function copyRevision(source: IPublishSource, absolutePath: string, target
  * longer has the staged witness after the replace was changed by another program: the save is refused with the
  * displaced original kept.
  */
-export function createDesktopPublication(absolute: (storePath: string) => string): IPublicationPort {
+export function createDesktopPublication(
+    absolute: (storePath: string) => string,
+    options: {windowsRetry?: IWindowsRetryOptions | undefined} = {},
+): IPublicationPort {
+    const windowsRetry = options.windowsRetry;
     return {
         witness: fileWitness,
-        settle: settleInterruptedPublish,
+        settle: (pending, baseline, expected) => settleInterruptedPublish(pending, baseline, expected, windowsRetry),
         source: async (destination) => destination,
         publish: (destination, source, expected, stage, reserve) =>
             withOriginalPathMutationLock(destination, async () => {
-                await settleDisplacedOriginal(destination, expected);
+                await settleDisplacedOriginal(destination, expected, true, undefined, windowsRetry);
                 assertNoSymlinkPathSegments(destination);
                 const existing = statOrNull(destination);
                 if (expected !== null && (!existing || !sameWitness(metadataFact(existing), expected))) {
                     return {status: 'conflict'};
                 }
+                const preDisplacementRetry: IWindowsRetryOptions = {
+                    ...windowsRetry,
+                    budget: createWindowsRetryBudget(windowsRetry),
+                };
                 if (existing?.isFile()) {
-                    await assertDestinationWritable(destination);
+                    await assertDestinationWritable(destination, {windowsRetry: preDisplacementRetry});
                 }
                 const temp = makeSiblingTempPath(destination);
                 // Named in the pending publish before it exists, so recovery after a crash removes it.
@@ -322,11 +360,14 @@ export function createDesktopPublication(absolute: (storePath: string) => string
                             destination,
                             expected === null
                                 ? {
-                                      assertDestinationCurrent: () => assertDestinationWritable(destination),
+                                      assertDestinationCurrent: () =>
+                                          assertDestinationWritable(destination, {windowsRetry: preDisplacementRetry}),
+                                      windowsRetry: preDisplacementRetry,
                                   }
                                 : {
                                       destinationBackupPath: displacedPath(destination),
                                       exchange: exchangeIntoPlace,
+                                      windowsRetry: preDisplacementRetry,
                                       assertDestinationCurrent: async () => {
                                           // Opened before the check reads the metadata, so the bytes of the file it accepts stay
                                           // readable after a rename that renumbers it. A handle on any other file, or none, proves
@@ -342,7 +383,7 @@ export function createDesktopPublication(absolute: (storePath: string) => string
                                           if (!opened || metadataFact(opened) !== fact) {
                                               await release();
                                           }
-                                          await assertDestinationWritable(destination);
+                                          await assertDestinationWritable(destination, {windowsRetry: preDisplacementRetry});
                                           const accepted = held;
                                           checked = {fact, content: accepted && ((size) => handleContent(accepted, size)), release};
                                       },
@@ -368,15 +409,19 @@ export function createDesktopPublication(absolute: (storePath: string) => string
                                     async ([found, published]) => found === published && (await fileWitness(destination)) === after,
                                     () => false,
                                 ))));
-                    const keptOriginal = await settleDisplacedOriginal(destination, expected, installed, checked);
+                    const keptOriginal = await settleDisplacedOriginal(destination, expected, installed, checked, windowsRetry);
                     const kept = keptOriginal === undefined ? {} : {keptOriginal};
                     // The new baseline is the PDF's own metadata, which a renumbering rename changed from the staged copy's.
                     return installed ? {status: 'published', witness: after, ...kept} : {status: 'conflict', ...kept};
                 } finally {
                     await release();
                     // A displaced version left at the staging name stays for `settleInterruptedPublish`.
-                    if (holdsOnlyStagedCopy(temp, staged)) {
-                        await rm(temp, {force: true});
+                    try {
+                        if (holdsOnlyStagedCopy(temp, staged)) {
+                            await retryOnWindowsTransientLock(() => rm(temp, {force: true}), windowsRetry).catch(() => undefined);
+                        }
+                    } catch {
+                        // Never mask a primary publish error when inspecting or removing the staging file fails.
                     }
                 }
             }),
