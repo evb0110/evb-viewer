@@ -15,7 +15,9 @@ import {requirePaneId} from '@contracts/editorPanes';
 import {requireIsoTimestamp} from '@contracts/timestamps';
 import {requireTabId} from '@contracts/windowTabs';
 import {
+    allocateAssistantTurnGeneration,
     clearAssistantMcpSessionScope,
+    issueAssistantMcpToken,
     setActiveAssistantMcpSessionScope,
     setAssistantTurnSuccessorListener,
 } from '@electron/features/agent/assistantMcpSessionScope';
@@ -634,6 +636,129 @@ describe('processMcpRequest', () => {
         } else {
             expect(result[1].result.isError).toBe(true);
         }
+    });
+
+    it('projects each concurrent embedded MCP token to only its own bound tab even after the user switches tabs', async () => {
+        const tabA = workspaceSnapshot.tabs[0]!;
+        const tabB = {
+            ...tabA,
+            tabId: requireTabId('tab-2'),
+            fileName: 'Aramaic.pdf',
+            originalPath: requireDocumentRef('/tmp/Aramaic.pdf'),
+        };
+        const twoTabSnapshot: IAgentWorkspaceSnapshot = {
+            ...workspaceSnapshot,
+            // User switched focus to tab-2 while tab-1's assistant turn is running.
+            activeTabId: tabB.tabId,
+            summary: {
+                ...workspaceSnapshot.summary,
+                activeDocument: {
+                    tabId: tabB.tabId,
+                    paneId: tabB.paneId,
+                    fileName: tabB.fileName,
+                    originalPath: tabB.originalPath,
+                    kind: tabB.kind,
+                },
+                documentCount: 2,
+            },
+            panes: [
+                {
+                    paneId: requirePaneId('pane-1'),
+                    activeTabId: tabB.tabId,
+                    tabIds: [tabA.tabId, tabB.tabId],
+                },
+            ],
+            tabs: [tabA, tabB],
+        };
+        const bindingA = {
+            sessionKey: 'codex:document:/tmp/Grammar.pdf',
+            scopeKey: 'document:/tmp/Grammar.pdf',
+            provider: 'codex' as const,
+            turnGeneration: allocateAssistantTurnGeneration(),
+            windowId: 42,
+            tabId: tabA.tabId,
+            documentRef: tabA.originalPath,
+            documentIdentity: null,
+        };
+        const bindingB = {
+            sessionKey: 'codex:document:/tmp/Aramaic.pdf',
+            scopeKey: 'document:/tmp/Aramaic.pdf',
+            provider: 'codex' as const,
+            turnGeneration: allocateAssistantTurnGeneration(),
+            windowId: 42,
+            tabId: tabB.tabId,
+            documentRef: tabB.originalPath,
+            documentIdentity: null,
+        };
+        const tokenA = issueAssistantMcpToken(bindingA.sessionKey);
+        const tokenB = issueAssistantMcpToken(bindingB.sessionKey);
+        setActiveAssistantMcpSessionScope(bindingA);
+        setActiveAssistantMcpSessionScope(bindingB);
+        vi.mocked(getWindowByIdFromRegistry).mockReturnValue({id: 42} as never);
+        vi.mocked(requestAgentWorkspaceSnapshot).mockResolvedValue(twoTabSnapshot);
+        vi.mocked(requestAgentCommand).mockResolvedValue({
+            activeTabId: tabB.tabId,
+            targetTabId: tabA.tabId,
+            ranges: [],
+        });
+
+        const {descriptor} = await startEmbeddedMcpServer();
+        const post = async (token: string, body: unknown) => {
+            const response = await fetch(descriptor.url, {
+                method: 'POST',
+                headers: {
+                    Authorization: `Bearer ${token}`,
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify(body),
+            });
+            return response.json();
+        };
+
+        // Tab A's token sees ONLY tab-1 in snapshot and resources/list, never tab-2.
+        const snapshotA = await post(tokenA, {
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'tools/call',
+            params: {name: 'evb_workspace_snapshot', arguments: {}},
+        });
+        expect(snapshotA.result.structuredContent.activeTabId).toBe('tab-1');
+        expect(snapshotA.result.structuredContent.tabs.map((t: {tabId: string}) => t.tabId)).toEqual(['tab-1']);
+
+        const resourcesA = await post(tokenA, {jsonrpc: '2.0', id: 2, method: 'resources/list'});
+        expect(JSON.stringify(resourcesA.result.resources)).toContain('tab-1');
+        expect(JSON.stringify(resourcesA.result.resources)).not.toContain('tab-2');
+
+        // Reading tab-1's page-labels succeeds and normalizes activeTabId to tab-1.
+        const labelsA = await post(tokenA, {
+            jsonrpc: '2.0',
+            id: 3,
+            method: 'tools/call',
+            params: {name: 'evb_read_resource', arguments: {uri: 'evb://document/tab-1/page-labels'}},
+        });
+        expect(labelsA.result.isError).not.toBe(true);
+        expect(labelsA.result.structuredContent.contents[0].text).not.toContain('tab-2');
+
+        // Explicitly addressing tab-2 from tab-1's token fails at MCP ingress without dispatching a command.
+        vi.mocked(requestAgentCommand).mockClear();
+        const foreignRead = await post(tokenA, {
+            jsonrpc: '2.0',
+            id: 4,
+            method: 'tools/call',
+            params: {name: 'evb_read_resource', arguments: {uri: 'evb://document/tab-2/page-labels'}},
+        });
+        expect(foreignRead.result.isError).toBe(true);
+        expect(requestAgentCommand).not.toHaveBeenCalled();
+
+        // Concurrently, Tab B's token sees ONLY tab-2.
+        const snapshotB = await post(tokenB, {
+            jsonrpc: '2.0',
+            id: 5,
+            method: 'tools/call',
+            params: {name: 'evb_workspace_snapshot', arguments: {}},
+        });
+        expect(snapshotB.result.structuredContent.activeTabId).toBe('tab-2');
+        expect(snapshotB.result.structuredContent.tabs.map((t: {tabId: string}) => t.tabId)).toEqual(['tab-2']);
     });
 
     it('builds authenticated external MCP setup snippets through the stdio proxy transport', async () => {

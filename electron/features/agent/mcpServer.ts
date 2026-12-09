@@ -1,7 +1,7 @@
 import {BrowserWindow, app} from 'electron';
-import {createServer, type Server} from 'http';
+import {createServer, type IncomingMessage, type Server} from 'http';
 import type {AddressInfo} from 'net';
-import {randomBytes} from 'node:crypto';
+import {randomBytes, timingSafeEqual} from 'node:crypto';
 import {join} from 'node:path';
 import {createAbortError} from '@contracts/isAbortError';
 import type {IAgentTabSnapshot} from '@contracts/agent';
@@ -15,12 +15,17 @@ import {getRegisteredMainWindow, getWindowByIdFromRegistry} from '@electron/wind
 import {requestAgentCommand, requestAgentWorkspaceSnapshot} from '@electron/features/agent/workspaceBridge';
 import {
     adoptAssistantTurnSuccessor,
+    assertAssistantMcpCommandMatchesBinding,
     assertAssistantMcpSnapshotMatchesScope,
     assertAssistantMcpTabMatchesBinding,
     clearAssistantMcpSessionScope,
     createAssistantCommandExecutionScope,
     getActiveAssistantMcpSessionScope,
+    getAssistantMcpSessionScope,
+    normalizeAssistantMcpCommandResult,
+    projectAssistantMcpWorkspaceSnapshot,
     resolveAssistantMcpSessionScope,
+    resolveSessionKeyByMcpToken,
 } from '@electron/features/agent/assistantMcpSessionScope';
 import {inspectAgentDocumentText, readAgentDocumentPages, searchAgentDocument} from '@electron/features/agent/documentText';
 import {createLogger} from '@electron/utils/createLogger';
@@ -267,10 +272,26 @@ function createStartupCanceledError(serverKind: string) {
     return createAbortError(`${serverKind} MCP server startup was canceled by shutdown.`);
 }
 
+function parseBearerToken(request: IncomingMessage) {
+    const header = request.headers.authorization;
+    if (typeof header !== 'string' || !header.startsWith('Bearer ')) {
+        return null;
+    }
+    const token = header.slice('Bearer '.length);
+    return token.length > 0 ? token : null;
+}
+
+function tokensEqual(actual: string, expected: string) {
+    const actualBytes = Buffer.from(actual, 'utf8');
+    const expectedBytes = Buffer.from(expected, 'utf8');
+    return actualBytes.length === expectedBytes.length && timingSafeEqual(actualBytes, expectedBytes);
+}
+
 function createTrackedHttpServer(
     options: IProcessMcpRequestOptions,
     bearerToken: string,
     requestOptions: {
+        authenticateRequest?: (request: IncomingMessage) => {authorized: boolean; context?: unknown};
         getBinding?: () => IAssistantSessionScopeBinding | null;
         createOptions?: (binding: IAssistantSessionScopeBinding | null) => IProcessMcpRequestOptions;
     } = {},
@@ -280,6 +301,7 @@ function createTrackedHttpServer(
         createHttpHandler(options, {
             bearerToken,
             activeRequestControllers,
+            ...(requestOptions.authenticateRequest ? {authenticateRequest: requestOptions.authenticateRequest} : {}),
             ...(requestOptions.getBinding ? {getRequestContext: requestOptions.getBinding} : {}),
             ...(requestOptions.createOptions
                 ? {
@@ -367,20 +389,21 @@ function createDefaultMcpRequestOptions(
             getWorkspaceSnapshot: async (windowId) => {
                 const {binding, window} = resolveInternalAssistantWindow(windowId, requestBinding);
                 const snapshot = await requestAgentWorkspaceSnapshot(window, undefined, createAssistantCommandExecutionScope(binding));
-                assertAssistantMcpSnapshotMatchesScope(snapshot, binding);
-                return snapshot;
+                return projectAssistantMcpWorkspaceSnapshot(snapshot, binding);
             },
             runCommand: async (command, windowId, signal) => {
                 const {binding, window} = resolveInternalAssistantWindow(windowId, requestBinding);
+                assertAssistantMcpCommandMatchesBinding(command, binding);
                 const scope = createAssistantCommandExecutionScope(binding);
                 const snapshot = await requestAgentWorkspaceSnapshot(window, undefined, scope, signal);
                 assertAssistantMcpSnapshotMatchesScope(snapshot, binding);
-                return requestAgentCommand(window, command, undefined, scope, signal, (successor) => {
+                const result = await requestAgentCommand(window, command, undefined, scope, signal, (successor) => {
                     if (adoptAssistantTurnSuccessor(binding, successor) && requestBinding) {
                         requestBinding.commandTarget = {...successor.commandTarget};
                         requestBinding.documentIdentity = successor.documentIdentity && {...successor.documentIdentity};
                     }
                 });
+                return normalizeAssistantMcpCommandResult(result, binding);
             },
             inspectDocumentText: async (input, windowId, signal) => {
                 const {binding, window} = resolveInternalAssistantWindow(windowId, requestBinding);
@@ -625,7 +648,26 @@ export function startEmbeddedMcpServer(): Promise<IEmbeddedMcpServerHandle> {
             identity.title = `${identity.title} Assistant`;
             const options = createDefaultMcpRequestOptions(identity, 'internal');
             const server = createTrackedHttpServer(options, token, {
-                getBinding: getActiveAssistantMcpSessionScope,
+                authenticateRequest: (request) => {
+                    const presented = parseBearerToken(request);
+                    if (!presented) {
+                        return {authorized: false};
+                    }
+                    const sessionKey = resolveSessionKeyByMcpToken(presented);
+                    if (sessionKey !== null) {
+                        return {
+                            authorized: true,
+                            context: getAssistantMcpSessionScope(sessionKey),
+                        };
+                    }
+                    if (tokensEqual(presented, token)) {
+                        return {
+                            authorized: true,
+                            context: getActiveAssistantMcpSessionScope(),
+                        };
+                    }
+                    return {authorized: false};
+                },
                 createOptions: (binding) => createDefaultMcpRequestOptions(identity, 'internal', binding),
             });
             // Track the binding server immediately so a shutdown racing the bind can always close it.

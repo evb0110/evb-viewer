@@ -1,6 +1,5 @@
 import type {Ref} from 'vue';
 import type {IAgentAssistantChatScope} from '@contracts/agent';
-import type {ITab} from '@app/types/tabs';
 import {parseTabId} from '@contracts/windowTabs';
 import {resolveDocumentRefBackend} from '@app/utils/documentRef';
 import type {
@@ -10,17 +9,14 @@ import type {
 
 interface IUseAssistantChatScopeOptions {
     activeTabId: Readonly<Ref<string | null>>;
-    tabs: Readonly<Ref<readonly ITab[]>>;
     activeDocumentSession: Readonly<Ref<IWorkspaceDocumentController | null>>;
     activeTabDocument: Readonly<Ref<ReturnType<typeof describeTabDocument> | null>>;
     isTabEmpty: (tabId: string) => boolean;
-    isScopedCommandRunning: (tabId: string) => boolean;
 }
 
-/** The document the assistant panel works on, and whether its turn is running a command there. */
+/** The active tab's document scope for the assistant panel. */
 export const useAssistantChatScope = (options: IUseAssistantChatScopeOptions) => {
     const hasActiveDocument = computed(() => (options.activeTabId.value ? !options.isTabEmpty(options.activeTabId.value) : false));
-    const hasAnyDocument = computed(() => options.tabs.value.some((tab) => !options.isTabEmpty(tab.id)));
     const activeDocumentName = computed(() => (hasActiveDocument.value ? (options.activeTabDocument.value?.fileName ?? null) : null));
     const chatScopePending = computed(() => {
         const phase = options.activeDocumentSession.value?.snapshot.value.phase;
@@ -54,16 +50,10 @@ export const useAssistantChatScope = (options: IUseAssistantChatScopeOptions) =>
             commandTarget: session.createCommandTarget(tabId),
         };
     });
-    const commandRunning = computed(() => {
-        const tabId = chatScope.value?.tabId;
-        return tabId != null && options.isScopedCommandRunning(tabId);
-    });
     return {
         hasActiveDocument,
-        hasAnyDocument,
         activeDocumentName,
         chatScopePending,
         chatScope,
-        commandRunning,
     };
 };

@@ -90,8 +90,15 @@ export class CodexInstanceRuntime {
                 url: string;
                 token: string;
             }>;
+            initialUserTools?: ICodexUserToolConfig | null;
         },
-    ) {}
+    ) {
+        this.userTools = options.initialUserTools ?? null;
+    }
+
+    getCachedUserTools(): ICodexUserToolConfig | null {
+        return this.userTools;
+    }
 
     private spawn(
         context: IAssistantLaunchContext,

@@ -42,6 +42,19 @@ export async function resetAgentAssistantChat(
     return runtime.resetAgentAssistantChat(...args);
 }
 
+export async function disposeAgentAssistantTabIfLoaded(
+    ...args: Parameters<TAgentAssistantRuntimeModule['disposeAgentAssistantTab']>
+): Promise<Awaited<ReturnType<TAgentAssistantRuntimeModule['disposeAgentAssistantTab']>>> {
+    if (runtimeModule) {
+        return runtimeModule.disposeAgentAssistantTab(...args);
+    }
+    if (!runtimeModulePromise) {
+        return {ok: true};
+    }
+    const runtime = await runtimeModulePromise;
+    return runtime.disposeAgentAssistantTab(...args);
+}
+
 export async function shutdownAgentAssistantIfLoaded() {
     if (runtimeModule) {
         // Calling the runtime before the first await synchronously invalidates

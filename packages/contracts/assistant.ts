@@ -11,6 +11,7 @@ import {
     AGENT_ASSISTANT_TURN_PHASE_SCHEMA,
     AGENT_ISO_TIMESTAMP_SCHEMA,
 } from '@contracts/agent';
+import {parseTabId, type TTabId} from '@contracts/windowTabs';
 
 /**
  * The in-app assistant runs one of several configured provider instances.
@@ -36,6 +37,7 @@ const instanceIdSchema = v.pipe(v.string(), v.regex(ASSISTANT_INSTANCE_ID_PATTER
 const driverSchema = v.picklist(ASSISTANT_DRIVERS);
 const speedModeSchema = v.picklist(ASSISTANT_SPEED_MODES);
 const nonBlankString = v.pipe(v.string(), v.trim(), v.nonEmpty());
+const assistantTabIdSchema = v.custom<TTabId>((value) => parseTabId(value) !== null, 'invalid assistant tab id');
 const accentColorSchema = v.pipe(v.string(), v.trim(), v.regex(ASSISTANT_ACCENT_COLOR_PATTERN, 'invalid accent color'));
 
 const customModelSchema = v.object({
@@ -179,6 +181,14 @@ const chatRequestSchema = v.object({
     instanceId: instanceIdSchema,
 });
 
+const disposeTabRequestSchema = v.object({
+    tabId: assistantTabIdSchema,
+});
+
+const disposeTabResultSchema = v.object({
+    ok: v.boolean(),
+});
+
 const operationResultSchema = v.object({
     ok: v.boolean(),
     state: stateSchema,
@@ -204,21 +214,25 @@ const eventSchema = v.variant('type', [
     }),
     v.object({
         type: v.literal('chat'),
+        tabId: v.optional(v.nullable(assistantTabIdSchema)),
         chat: chatSchema,
     }),
     v.object({
         type: v.literal('item'),
+        tabId: v.optional(v.nullable(assistantTabIdSchema)),
         sessionKey: nonBlankString,
         item: itemSchema,
     }),
     v.object({
         type: v.literal('item-delta'),
+        tabId: v.optional(v.nullable(assistantTabIdSchema)),
         sessionKey: nonBlankString,
         itemId: nonBlankString,
         delta: v.string(),
     }),
     v.object({
         type: v.literal('turn'),
+        tabId: v.optional(v.nullable(assistantTabIdSchema)),
         sessionKey: nonBlankString,
         turn: v.nullable(turnSchema),
     }),
@@ -229,6 +243,8 @@ export const ASSISTANT_STATE_SCHEMA = v.message(stateSchema, 'invalid assistant 
 export const ASSISTANT_STATE_REQUEST_SCHEMA = stateRequestSchema;
 export const ASSISTANT_SEND_REQUEST_SCHEMA = sendRequestSchema;
 export const ASSISTANT_CHAT_REQUEST_SCHEMA = chatRequestSchema;
+export const ASSISTANT_DISPOSE_TAB_REQUEST_SCHEMA = disposeTabRequestSchema;
+export const ASSISTANT_DISPOSE_TAB_RESULT_SCHEMA = disposeTabResultSchema;
 export const ASSISTANT_OPERATION_RESULT_SCHEMA = v.message(operationResultSchema, 'invalid assistant result');
 export const ASSISTANT_INSTANCES_RESULT_SCHEMA = v.message(instancesResultSchema, 'invalid assistant instances result');
 export const ASSISTANT_EVENT_SCHEMA = v.message(eventSchema, 'invalid assistant event');
@@ -247,6 +263,8 @@ export type IAssistantState = v.InferOutput<typeof stateSchema>;
 export type IAssistantStateRequest = v.InferOutput<typeof stateRequestSchema>;
 export type IAssistantSendRequest = v.InferOutput<typeof sendRequestSchema>;
 export type IAssistantChatRequest = v.InferOutput<typeof chatRequestSchema>;
+export type IAssistantDisposeTabRequest = v.InferOutput<typeof disposeTabRequestSchema>;
+export type IAssistantDisposeTabResult = v.InferOutput<typeof disposeTabResultSchema>;
 export type IAssistantOperationResult = v.InferOutput<typeof operationResultSchema>;
 export type IAssistantInstancesResult = v.InferOutput<typeof instancesResultSchema>;
 export type IAssistantEvent = v.InferOutput<typeof eventSchema>;

@@ -413,6 +413,7 @@ const schemaArgsExamples: Readonly<Record<string, unknown[]>> = {
             },
         },
     ],
+    'agent:disposeAssistantTab': [{tabId: 'tab-1'}],
     'agent:saveAssistantInstances': [[]],
     'agent:sendAssistantMessage': [
         {

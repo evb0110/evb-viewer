@@ -49,7 +49,10 @@ vi.mock('child_process', async (importOriginal) => ({
 }));
 vi.mock('@anthropic-ai/claude-agent-sdk', () => ({query: boundary.query}));
 vi.mock('@electron/settings', () => ({loadSettings: async () => ({assistantPanelEnabled: false})}));
-vi.mock('@electron/window/registry', () => ({getAllRegisteredAppWindows: () => []}));
+vi.mock('@electron/window/registry', () => ({
+    getAllRegisteredAppWindows: () => [],
+    getWindowByIdFromRegistry: () => null,
+}));
 vi.mock('@electron/utils/createLogger', () => ({
     createLogger: () => ({
         info: vi.fn(),

@@ -44,6 +44,7 @@
                 :tab-context-availability="host.tabContextAvailability"
                 :start-presentation-by-tab-id="startPresentationByTabId"
                 :start-busy-tab-ids="startBusyTabIds"
+                :assistant-busy-tab-ids="assistantBusyTabIds"
                 :tab-lifecycle-by-id="tabLifecycleById"
                 :document-sessions-by-tab-id="documentSessionsByTabId"
                 :zen-mode="zenMode"
@@ -94,6 +95,7 @@ defineOptions({name: 'EditorPanesHost'});
 
 const {
     activePaneId,
+    assistantBusyTabIds,
     documentSessionsByTabId,
     isShellActive = true,
     isTabTransitionBusy,
@@ -117,6 +119,7 @@ const {
     tabContextAvailabilityByPane: Record<string, ITabContextAvailability>;
     startPresentationByTabId: Record<string, IStartPresentation>;
     startBusyTabIds?: ReadonlySet<string> | undefined;
+    assistantBusyTabIds?: ReadonlySet<string> | undefined;
     tabLifecycleById: Record<string, ITabLifecycleState>;
     documentSessionsByTabId: Record<string, IWorkspaceDocumentController>;
     zenMode: boolean;

@@ -10,6 +10,8 @@ import {
 } from '@contracts/agent';
 import {
     ASSISTANT_CHAT_REQUEST_SCHEMA,
+    ASSISTANT_DISPOSE_TAB_REQUEST_SCHEMA,
+    ASSISTANT_DISPOSE_TAB_RESULT_SCHEMA,
     ASSISTANT_EVENT_SCHEMA,
     ASSISTANT_INSTANCES_RESULT_SCHEMA,
     ASSISTANT_INSTANCES_SCHEMA,
@@ -54,6 +56,7 @@ const optionalAssistantStateArgs = v.pipe(
     v.transform(([request]) => (request == null ? [] : [request])),
 );
 const assistantChatArgs = v.strictTuple([ASSISTANT_CHAT_REQUEST_SCHEMA]);
+const assistantDisposeTabArgs = v.strictTuple([ASSISTANT_DISPOSE_TAB_REQUEST_SCHEMA]);
 const assistantMessageArgs = v.strictTuple([ASSISTANT_SEND_REQUEST_SCHEMA]);
 const assistantInstancesArgs = v.strictTuple([ASSISTANT_INSTANCES_SCHEMA]);
 // Response envelopes reach the bridge as plain objects so a malformed one can still reject its pending request by id.
@@ -98,6 +101,11 @@ export const AGENT_PLATFORM_FEATURE = definePlatformFeature({
             name: 'resetAssistantChat',
             args: assistantChatArgs,
             result: ASSISTANT_STATE_SCHEMA,
+        }),
+        disposeAssistantTab: defineAgentMethod({
+            name: 'disposeAssistantTab',
+            args: assistantDisposeTabArgs,
+            result: ASSISTANT_DISPOSE_TAB_RESULT_SCHEMA,
         }),
         getAssistantInstances: defineAgentMethod({
             name: 'getAssistantInstances',

@@ -60,4 +60,58 @@ describe('useAssistantPanel', () => {
             app.unmount();
         }
     });
+
+    it('tracks open state independently per tab and cleans up closed tabs', () => {
+        const isEnabled = ref(true);
+        const hasActiveDocument = ref(true);
+        const activeTabId = ref<string | null>('tab-a');
+        let consumer!: ReturnType<typeof useAssistantPanel>;
+
+        const Consumer = defineComponent({
+            setup() {
+                consumer = useAssistantPanel();
+                return () => null;
+            },
+        });
+        const Root = defineComponent({
+            setup() {
+                provideAssistantPanel({
+                    isEnabled,
+                    hasActiveDocument,
+                    activeTabId,
+                });
+                return () => h(Consumer);
+            },
+        });
+
+        const host = document.createElement('div');
+        const app = createApp(Root);
+        app.mount(host);
+        try {
+            consumer.open();
+            expect(consumer.isOpen.value).toBe(true);
+
+            activeTabId.value = 'tab-b';
+            expect(consumer.isOpen.value).toBe(false);
+
+            activeTabId.value = 'tab-a';
+            expect(consumer.isOpen.value).toBe(true);
+
+            activeTabId.value = 'tab-b';
+            consumer.open();
+            expect(consumer.isOpen.value).toBe(true);
+
+            consumer.closeTab('tab-a');
+            expect(consumer.isOpen.value).toBe(true);
+
+            activeTabId.value = 'tab-a';
+            expect(consumer.isOpen.value).toBe(false);
+
+            activeTabId.value = 'tab-b';
+            consumer.closeAll();
+            expect(consumer.isOpen.value).toBe(false);
+        } finally {
+            app.unmount();
+        }
+    });
 });

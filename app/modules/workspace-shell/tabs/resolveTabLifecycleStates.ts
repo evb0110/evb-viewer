@@ -13,6 +13,8 @@ export function resolveTabLifecycleStates(options: {
     openingTabIds?: ReadonlySet<string>;
     /** Tabs whose Start runs a combine stay mounted until it ends; unmounting would cancel it. */
     startBusyTabIds?: ReadonlySet<string>;
+    /** Tabs with an active assistant turn stay mounted so background document tools work without switching focus. */
+    assistantBusyTabIds?: ReadonlySet<string>;
     documentTabIds: ReadonlySet<string>;
     panes: IEditorPaneState[];
     /** Tabs staged behind their pane's shown tab are laid out and painting, as shown tabs are. */
@@ -49,7 +51,8 @@ export function resolveTabLifecycleStates(options: {
         const isSaveProtected = options.dirtyTabIds.has(tab.id);
         const isOpenProtected = options.openingTabIds?.has(tab.id) === true;
         const isStartProtected = options.startBusyTabIds?.has(tab.id) === true;
-        const isProtected = isSaveProtected || isOpenProtected || isStartProtected;
+        const isAssistantProtected = options.assistantBusyTabIds?.has(tab.id) === true;
+        const isProtected = isSaveProtected || isOpenProtected || isStartProtected || isAssistantProtected;
         const isWarm = !isHot && ((tabId !== null && warmTabIds.has(tabId)) || isProtected);
         const temperature: TTabTemperature = isHot ? 'hot' : isWarm ? 'warm' : 'cold';
 

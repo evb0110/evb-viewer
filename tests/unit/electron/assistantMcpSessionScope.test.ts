@@ -3,9 +3,15 @@ import type {IAgentTabSnapshot, IAgentWorkspaceSnapshot, TAgentWorkspaceCommandT
 import {requireDocumentRef} from '@contracts/documentRef';
 import type {IDocumentRevisionInfo} from '@contracts/documentRevision';
 import {
+    allocateAssistantTurnGeneration,
     assertAssistantMcpSnapshotMatchesScope,
     clearAssistantMcpSessionScope,
+    getAssistantMcpSessionScope,
+    issueAssistantMcpToken,
+    projectAssistantMcpWorkspaceSnapshot,
     resolveAssistantMcpSessionScope,
+    resolveSessionKeyByMcpToken,
+    revokeAssistantMcpToken,
     setActiveAssistantMcpSessionScope,
 } from '@electron/features/agent/assistantMcpSessionScope';
 import type {IAssistantSessionScopeBinding} from '@electron/features/agent/assistantMcpSessionScope';
@@ -177,5 +183,70 @@ describe('assistantMcpSessionScope', () => {
 
         clearAssistantMcpSessionScope(binding.sessionKey);
         expect(() => resolveAssistantMcpSessionScope()).toThrow('No active assistant turn');
+    });
+
+    it('projects a multi-tab window snapshot down to only the bound tab even when another tab is active', () => {
+        const tabA = createTab({tabId: requireTabId('tab-a'), fileName: 'a.pdf'});
+        const tabB = createTab({
+            tabId: requireTabId('tab-b'),
+            fileName: 'b.pdf',
+            originalPath: requireDocumentRef('/tmp/b.pdf'),
+        });
+        const fullSnapshot: IAgentWorkspaceSnapshot = {
+            ...createSnapshot(tabB),
+            activeTabId: tabB.tabId,
+            panes: [
+                {
+                    paneId: requirePaneId('pane-a'),
+                    tabIds: [tabA.tabId, tabB.tabId],
+                    activeTabId: tabB.tabId,
+                },
+            ],
+            tabs: [tabA, tabB],
+        };
+
+        const projected = projectAssistantMcpWorkspaceSnapshot(fullSnapshot, binding);
+        expect(projected.activeTabId).toBe('tab-a');
+        expect(projected.summary.activeDocument?.tabId).toBe('tab-a');
+        expect(projected.summary.documentCount).toBe(1);
+        expect(projected.tabs.map((tab) => tab.tabId)).toEqual(['tab-a']);
+        expect(projected.panes).toEqual([
+            {
+                paneId: requirePaneId('pane-a'),
+                activeTabId: requireTabId('tab-a'),
+                tabIds: [requireTabId('tab-a')],
+            },
+        ]);
+        expect(projected.recentFiles).toEqual([]);
+    });
+
+    it('isolates concurrent active turn bindings behind per-session bearer tokens', () => {
+        const bindingA: IAssistantSessionScopeBinding = {
+            ...binding,
+            sessionKey: 'codex:document:/tmp/a.pdf',
+            turnGeneration: allocateAssistantTurnGeneration(),
+        };
+        const bindingB: IAssistantSessionScopeBinding = {
+            ...binding,
+            sessionKey: 'codex:document:/tmp/b.pdf',
+            scopeKey: 'document:/tmp/b.pdf',
+            tabId: requireTabId('tab-b'),
+            turnGeneration: allocateAssistantTurnGeneration(),
+        };
+        expect(bindingB.turnGeneration).toBeGreaterThan(bindingA.turnGeneration);
+
+        const tokenA = issueAssistantMcpToken(bindingA.sessionKey);
+        const tokenB = issueAssistantMcpToken(bindingB.sessionKey);
+        setActiveAssistantMcpSessionScope(bindingA);
+        setActiveAssistantMcpSessionScope(bindingB);
+
+        expect(resolveSessionKeyByMcpToken(tokenA)).toBe(bindingA.sessionKey);
+        expect(resolveSessionKeyByMcpToken(tokenB)).toBe(bindingB.sessionKey);
+        expect(getAssistantMcpSessionScope(bindingA.sessionKey)?.tabId).toBe('tab-a');
+        expect(getAssistantMcpSessionScope(bindingB.sessionKey)?.tabId).toBe('tab-b');
+
+        revokeAssistantMcpToken(tokenA);
+        expect(resolveSessionKeyByMcpToken(tokenA)).toBeNull();
+        expect(resolveSessionKeyByMcpToken(tokenB)).toBe(bindingB.sessionKey);
     });
 });

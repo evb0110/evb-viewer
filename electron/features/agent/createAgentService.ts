@@ -2,6 +2,7 @@ import {BrowserWindow, type IpcMainInvokeEvent} from 'electron';
 import {AGENT_PLATFORM_FEATURE, type IAgentEventMap} from '@contracts/agentPlatformFeature';
 import type {TFeatureMainBindings} from '@contracts/platformFeature';
 import {
+    disposeAgentAssistantTabIfLoaded,
     getAgentAssistantState,
     interruptAgentAssistant,
     resetAgentAssistantChat,
@@ -43,11 +44,16 @@ export function createAgentService() {
                 publishMcpStatus(result.status);
                 return result;
             }),
-        getAssistantState: (_context, request) => getAgentAssistantState(request),
+        getAssistantState: (context, request) =>
+            getAgentAssistantState(request, {windowId: BrowserWindow.fromWebContents(context.sender)?.id ?? null}),
         sendAssistantMessage: (context, request) =>
             sendAgentAssistantMessage(request, {windowId: BrowserWindow.fromWebContents(context.sender)?.id ?? null}),
-        interruptAssistant: (_context, request) => interruptAgentAssistant(request),
-        resetAssistantChat: (_context, request) => resetAgentAssistantChat(request),
+        interruptAssistant: (context, request) =>
+            interruptAgentAssistant(request, {windowId: BrowserWindow.fromWebContents(context.sender)?.id ?? null}),
+        resetAssistantChat: (context, request) =>
+            resetAgentAssistantChat(request, {windowId: BrowserWindow.fromWebContents(context.sender)?.id ?? null}),
+        disposeAssistantTab: (context, request) =>
+            disposeAgentAssistantTabIfLoaded(request, {windowId: BrowserWindow.fromWebContents(context.sender)?.id ?? null}),
         getAssistantInstances: async () => ({
             ok: true,
             instances: await getAssistantInstanceConfigs(),

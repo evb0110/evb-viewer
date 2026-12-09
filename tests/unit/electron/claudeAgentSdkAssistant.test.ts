@@ -3,6 +3,7 @@ import {mkdtemp, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import type {IAssistantEvent} from '@contracts/assistant';
+import {requireDocumentInstanceId} from '@contracts/documentInstanceId';
 import {requireTabId} from '@contracts/windowTabs';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {
@@ -729,7 +730,10 @@ describe('claudeAgentSdkAssistant', () => {
                     }
                 },
             }));
-            vi.doMock('@electron/window/registry', () => ({getAllRegisteredAppWindows: () => [{}]}));
+            vi.doMock('@electron/window/registry', () => ({
+                getAllRegisteredAppWindows: () => [{}],
+                getWindowByIdFromRegistry: () => ({id: 1, once: () => undefined}),
+            }));
             vi.doMock('@electron/utils/sendPlatformEvent', () => ({
                 sendPlatformEvent: (_window: unknown, _channel: unknown, event: IAssistantEvent) => events.push(structuredClone(event)),
             }));
@@ -842,6 +846,10 @@ describe('claudeAgentSdkAssistant', () => {
             env: Record<string, string>;
             account?: unknown;
             turnQuery?: FakeClaudeQuery;
+            recoverSession?: (key: string) => Promise<unknown>;
+            onRecordSnapshot?: (key: string, session: {scope: {key: string}}) => void;
+            onSupportedModels?: () => Promise<Array<{value: string; displayName: string; resolvedModel: string}>>;
+            isWindowOpen?: (windowId: number) => boolean;
         },
         run: (context: {service: typeof import('@electron/features/agent/assistantService'); events: IAssistantEvent[]}) => Promise<void>,
     ) {
@@ -890,23 +898,34 @@ describe('claudeAgentSdkAssistant', () => {
                 recoverSessions() {
                     return Promise.resolve([]);
                 }
-                recoverSession() {
-                    return Promise.resolve(null);
+                recoverSession(key: string) {
+                    return options.recoverSession ? options.recoverSession(key) : Promise.resolve(null);
                 }
-                recordSessionSnapshot() {
-                    /* Persistence is outside this test. */
+                recordSessionSnapshot(key: string, session: {scope: {key: string}}) {
+                    options.onRecordSnapshot?.(key, session);
+                }
+                archiveSession() {
+                    /* Archive is outside this test. */
                 }
                 flush() {
                     return Promise.resolve();
                 }
             },
         }));
-        vi.doMock('@electron/window/registry', () => ({getAllRegisteredAppWindows: () => [{}]}));
+        vi.doMock('@electron/window/registry', () => ({
+            getAllRegisteredAppWindows: () => [{}],
+            getWindowByIdFromRegistry: (windowId: number) =>
+                options.isWindowOpen && !options.isWindowOpen(windowId) ? null : {id: windowId, once: () => undefined},
+        }));
         vi.doMock('@electron/utils/sendPlatformEvent', () => ({
             sendPlatformEvent: (_win: unknown, _channel: unknown, event: IAssistantEvent) => events.push(structuredClone(event)),
         }));
         const metadata = new FakeClaudeQuery();
-        metadata.supportedModels.mockResolvedValue([{value: 'opus', displayName: 'Opus', resolvedModel: 'claude-opus-5-5'}]);
+        if (options.onSupportedModels) {
+            metadata.supportedModels.mockImplementation(options.onSupportedModels);
+        } else {
+            metadata.supportedModels.mockResolvedValue([{value: 'opus', displayName: 'Opus', resolvedModel: 'claude-opus-5-5'}]);
+        }
         if (options.account !== undefined) {
             metadata.accountInfo.mockResolvedValue(options.account);
         }
@@ -1080,6 +1099,262 @@ describe('claudeAgentSdkAssistant', () => {
                     expect(instance?.message).toBeUndefined();
                     expect(instance?.authLabel).toBeUndefined();
                 }
+            },
+        );
+    });
+
+    it('runs two tabs concurrently without otherDocumentBusy, isolates duplicate same-file tabs, and disposes only the closed tab', async () => {
+        await withMockedClaudeService(
+            {
+                id: 'claude',
+                displayName: 'Claude',
+                binaryPath: '/fixture/claude',
+                env: {},
+                account: {tokenSource: 'ANTHROPIC_AUTH_TOKEN', apiProvider: 'firstParty'},
+            },
+            async ({service}) => {
+                const queryA = new FakeClaudeQuery();
+                const queryB = new FakeClaudeQuery();
+                sdkMocks.query.mockReturnValueOnce(queryA).mockReturnValueOnce(queryB);
+
+                const selection = {instanceId: 'claude', model: 'opus', effort: 'low', speedMode: 'standard' as const};
+                const scopeA = {
+                    kind: 'document' as const,
+                    key: 'document:electron:/tmp/a.pdf',
+                    title: 'a.pdf',
+                    tabId: requireTabId('tab-a'),
+                    documentInstanceId: requireDocumentInstanceId('inst-a'),
+                };
+                const scopeB = {
+                    kind: 'document' as const,
+                    key: 'document:electron:/tmp/b.pdf',
+                    title: 'b.pdf',
+                    tabId: requireTabId('tab-b'),
+                    documentInstanceId: requireDocumentInstanceId('inst-b'),
+                };
+                const scopeSameFileTabC = {
+                    kind: 'document' as const,
+                    key: 'document:electron:/tmp/a.pdf',
+                    title: 'a.pdf',
+                    tabId: requireTabId('tab-c'),
+                    documentInstanceId: requireDocumentInstanceId('inst-c'),
+                };
+
+                const sentA = await service.sendAgentAssistantMessage({text: 'Bookmark A', scope: scopeA, selection}, {windowId: 1});
+                expect(sentA.ok).toBe(true);
+
+                // Tab B starts concurrently while Tab A's turn is still running (no otherDocumentBusy).
+                const sentB = await service.sendAgentAssistantMessage({text: 'Bookmark B', scope: scopeB, selection}, {windowId: 1});
+                expect(sentB.ok).toBe(true);
+                expect(sentB.state.chat?.sessionKey).not.toBe(sentA.state.chat?.sessionKey);
+
+                // Tab C opened the same file as Tab A: gets a distinct empty session key and never shares Tab A's items.
+                const stateCBeforeSend = await service.getAgentAssistantState({scope: scopeSameFileTabC, selection}, {windowId: 1});
+                expect(stateCBeforeSend.chat?.items).toEqual([]);
+                expect(stateCBeforeSend.chat?.sessionKey).not.toBe(sentA.state.chat?.sessionKey);
+
+                // Disposing Tab A retires only Tab A; Tab B remains active.
+                await service.disposeAgentAssistantTab({tabId: requireTabId('tab-a')}, {windowId: 1});
+                expect(queryA.close).toHaveBeenCalled();
+                expect(queryB.close).not.toHaveBeenCalled();
+                const stateB = await service.getAgentAssistantState({scope: scopeB, selection}, {windowId: 1});
+                expect(stateB.chat?.turn?.phase).not.toBe('cancelled');
+            },
+        );
+    });
+
+    it('serializes concurrent first sends for duplicate same-file tabs so only one claims the persisted session key', async () => {
+        let releaseRecovery: (() => void) | null = null;
+        let recoverCalls = 0;
+        await withMockedClaudeService(
+            {
+                id: 'claude',
+                displayName: 'Claude',
+                binaryPath: '/fixture/claude',
+                env: {},
+                account: {tokenSource: 'ANTHROPIC_AUTH_TOKEN', apiProvider: 'firstParty'},
+                recoverSession: async () => {
+                    recoverCalls += 1;
+                    if (recoverCalls === 1) {
+                        await new Promise<void>((resolve) => {
+                            releaseRecovery = resolve;
+                        });
+                    }
+                    return null;
+                },
+            },
+            async ({service}) => {
+                const queryA = new FakeClaudeQuery();
+                const queryB = new FakeClaudeQuery();
+                sdkMocks.query.mockReturnValueOnce(queryA).mockReturnValueOnce(queryB);
+                const selection = {instanceId: 'claude', model: 'opus', effort: 'low', speedMode: 'standard' as const};
+                const scopeA = {
+                    kind: 'document' as const,
+                    key: 'document:electron:/tmp/dup.pdf',
+                    title: 'dup.pdf',
+                    tabId: requireTabId('tab-dup-a'),
+                    documentInstanceId: requireDocumentInstanceId('inst-dup-a'),
+                };
+                const scopeB = {
+                    kind: 'document' as const,
+                    key: 'document:electron:/tmp/dup.pdf',
+                    title: 'dup.pdf',
+                    tabId: requireTabId('tab-dup-b'),
+                    documentInstanceId: requireDocumentInstanceId('inst-dup-b'),
+                };
+
+                const sendAPromise = service.sendAgentAssistantMessage({text: 'Hello A', scope: scopeA, selection}, {windowId: 1});
+                const sendBPromise = service.sendAgentAssistantMessage({text: 'Hello B', scope: scopeB, selection}, {windowId: 1});
+                await vi.waitFor(() => expect(releaseRecovery).not.toBeNull());
+                releaseRecovery?.();
+                const [sentA, sentB] = await Promise.all([sendAPromise, sendBPromise]);
+                expect(sentA.ok).toBe(true);
+                expect(sentB.ok).toBe(true);
+                expect(sentA.state.chat?.sessionKey).toBe('claude:document:electron:/tmp/dup.pdf');
+                expect(sentB.state.chat?.sessionKey).toBe('claude:document:electron:/tmp/dup.pdf#tab:1:tab-dup-b');
+            },
+        );
+    });
+
+    it('migrates the persisted session key and scope together on Save As and aborts sends if the window closes during probing', async () => {
+        const recorded: Array<{key: string; scopeKey: string}> = [];
+        let windowOpen = true;
+        let releaseModels: (() => void) | null = null;
+        await withMockedClaudeService(
+            {
+                id: 'claude',
+                displayName: 'Claude',
+                binaryPath: '/fixture/claude',
+                env: {},
+                account: {tokenSource: 'ANTHROPIC_AUTH_TOKEN', apiProvider: 'firstParty'},
+                onRecordSnapshot: (key, session) => {
+                    recorded.push({key, scopeKey: session.scope.key});
+                },
+                onSupportedModels: async () => {
+                    if (releaseModels === null) {
+                        await new Promise<void>((resolve) => {
+                            releaseModels = resolve;
+                        });
+                    }
+                    return [{value: 'opus', displayName: 'Opus', resolvedModel: 'claude-opus-5-5'}];
+                },
+                isWindowOpen: (windowId) => windowId !== 2 || windowOpen,
+            },
+            async ({service}) => {
+                const selection = {instanceId: 'claude', model: 'opus', effort: 'low', speedMode: 'standard' as const};
+                // Trigger send on window 2 while model probe is pending, then close window 2 before probe resolves.
+                const scopeClosed = {
+                    kind: 'document' as const,
+                    key: 'document:electron:/tmp/closed-win.pdf',
+                    title: 'closed-win.pdf',
+                    tabId: requireTabId('tab-win-2'),
+                    documentInstanceId: requireDocumentInstanceId('inst-win-2'),
+                };
+                const pendingSend = service.sendAgentAssistantMessage({text: 'Hi', scope: scopeClosed, selection}, {windowId: 2});
+                await vi.waitFor(() => expect(releaseModels).not.toBeNull());
+                windowOpen = false;
+                releaseModels?.();
+                const closedResult = await pendingSend;
+                expect(closedResult.ok).toBe(false);
+                // Only the single metadata probe ran; no turn query was started for the closed window.
+                expect(sdkMocks.query).toHaveBeenCalledTimes(1);
+
+                // Now send on window 1, finish turn, Save As to a new path with the same documentInstanceId, and verify journal key matches scope.key.
+                const querySaveAs = new FakeClaudeQuery();
+                sdkMocks.query.mockReturnValueOnce(querySaveAs);
+                const docInst = requireDocumentInstanceId('inst-save-as');
+                const oldScope = {
+                    kind: 'document' as const,
+                    key: 'document:electron:/tmp/old.pdf',
+                    title: 'old.pdf',
+                    tabId: requireTabId('tab-save-as'),
+                    documentInstanceId: docInst,
+                };
+                const sent = await service.sendAgentAssistantMessage({text: 'Initial', scope: oldScope, selection}, {windowId: 1});
+                expect(sent.ok).toBe(true);
+                querySaveAs.push({
+                    type: 'result',
+                    subtype: 'success',
+                    is_error: false,
+                    errors: [],
+                    usage: {
+                        input_tokens: 1,
+                        output_tokens: 1,
+                        cache_read_input_tokens: 0,
+                        cache_creation_input_tokens: 0,
+                    },
+                });
+                await vi.waitFor(async () => {
+                    const st = await service.getAgentAssistantState({scope: oldScope, selection}, {windowId: 1});
+                    expect(st.chat?.turn?.phase).toBe('done');
+                });
+
+                const newScope = {
+                    kind: 'document' as const,
+                    key: 'document:electron:/tmp/new.pdf',
+                    title: 'new.pdf',
+                    tabId: requireTabId('tab-save-as'),
+                    documentInstanceId: docInst,
+                };
+                const afterSaveAs = await service.getAgentAssistantState({scope: newScope, selection}, {windowId: 1});
+                expect(afterSaveAs.chat?.sessionKey).toBe('claude:document:electron:/tmp/new.pdf');
+                expect(afterSaveAs.chat?.scope.key).toBe('document:electron:/tmp/new.pdf');
+                expect(recorded.at(-1)).toEqual({
+                    key: 'claude:document:electron:/tmp/new.pdf',
+                    scopeKey: 'document:electron:/tmp/new.pdf',
+                });
+
+                // Save As mid-turn defers migration until turn settlement and persists under the newest path.
+                const queryMidTurnSaveAs = new FakeClaudeQuery();
+                sdkMocks.query.mockReturnValueOnce(queryMidTurnSaveAs);
+                const sentMid = await service.sendAgentAssistantMessage({text: 'Mid-turn', scope: newScope, selection}, {windowId: 1});
+                expect(sentMid.ok).toBe(true);
+                const renamedMidScope = {
+                    kind: 'document' as const,
+                    key: 'document:electron:/tmp/new-v2.pdf',
+                    title: 'new-v2.pdf',
+                    tabId: requireTabId('tab-save-as'),
+                    documentInstanceId: docInst,
+                };
+                await service.getAgentAssistantState({scope: renamedMidScope, selection}, {windowId: 1});
+                queryMidTurnSaveAs.push({
+                    type: 'result',
+                    subtype: 'success',
+                    is_error: false,
+                    errors: [],
+                    usage: {
+                        input_tokens: 1,
+                        output_tokens: 1,
+                        cache_read_input_tokens: 0,
+                        cache_creation_input_tokens: 0,
+                    },
+                });
+                await vi.waitFor(() => {
+                    expect(recorded.at(-1)).toEqual({
+                        key: 'claude:document:electron:/tmp/new-v2.pdf',
+                        scopeKey: 'document:electron:/tmp/new-v2.pdf',
+                    });
+                });
+
+                // Resetting a chat after a mid-turn Save As must not let deferred settlement migration re-insert the cleared transcript.
+                const queryResetMidTurn = new FakeClaudeQuery();
+                sdkMocks.query.mockReturnValueOnce(queryResetMidTurn);
+                const sentReset = await service.sendAgentAssistantMessage(
+                    {text: 'Before reset', scope: renamedMidScope, selection},
+                    {windowId: 1},
+                );
+                expect(sentReset.ok).toBe(true);
+                const renamedBeforeResetScope = {
+                    kind: 'document' as const,
+                    key: 'document:electron:/tmp/new-v3.pdf',
+                    title: 'new-v3.pdf',
+                    tabId: requireTabId('tab-save-as'),
+                    documentInstanceId: docInst,
+                };
+                await service.getAgentAssistantState({scope: renamedBeforeResetScope, selection}, {windowId: 1});
+                await service.resetAgentAssistantChat({scope: renamedBeforeResetScope, instanceId: 'claude'}, {windowId: 1});
+                const afterReset = await service.getAgentAssistantState({scope: renamedBeforeResetScope, selection}, {windowId: 1});
+                expect(afterReset.chat?.items ?? []).toEqual([]);
             },
         );
     });

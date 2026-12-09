@@ -233,6 +233,7 @@ async function mountAgentWorkspaceSnapshotHarness(
     return {
         agent,
         app,
+        panes,
         activePaneId,
         activeTabId,
         commandResponses,
@@ -848,6 +849,172 @@ describe('agent page-edit revision successors', () => {
         } finally {
             harness.app.unmount();
             vi.unstubAllGlobals();
+        }
+    });
+
+    it('runs scoped background document actions without activating the inactive tab and refuses hidden visual actions without stealing focus', async () => {
+        const backgroundWorkspace = createWorkspace(
+            {hasPdf: true, currentPage: 1, totalPages: 4},
+            {
+                runAgentAction: vi.fn(async (id: string) => ({ok: true, action: id})),
+            },
+        );
+        const h = await mountAgentWorkspaceSnapshotHarness({linkedWorkspace: backgroundWorkspace});
+        const tabId = requireTabId('tab-2');
+        const target = h.session.createCommandTarget(tabId);
+        const scope = {
+            windowId: 1,
+            tabId,
+            commandTarget: target,
+            documentRef: target.documentRef,
+            documentIdentity: h.session.snapshot.value.identity.revisionInfo,
+            documentInstanceId: target.documentInstanceId ?? null,
+        };
+        try {
+            // Background document mutation on inactive mounted tab-2 succeeds without stealing focus from tab-1.
+            const writeResult = await h.submitCommand({
+                requestId: requireRequestId('scoped-bg-write'),
+                command: {
+                    name: 'run_action',
+                    arguments: {
+                        id: 'bookmarks.set_tree',
+                        tabId,
+                        input: {bookmarks: []},
+                    },
+                },
+                scope,
+            });
+            expect(writeResult.ok, writeResult.error).toBe(true);
+            expect(h.activeTabId.value).toBe('tab-1');
+            expect(backgroundWorkspace.runAgentAction).toHaveBeenCalledWith('bookmarks.set_tree', {bookmarks: []}, {}, expect.anything());
+
+            // In split view where tab-2 is visible in pane-2, visual capture and scoped activate_tab succeed without stealing focus from tab-1,
+            // while dialog-hosted exports require tab-2 to be the active tab (WorkspaceSaveDialogHost gates dialogs on visible && isActive).
+            const splitCaptureResult = await h.submitCommand({
+                requestId: requireRequestId('scoped-split-capture'),
+                command: {
+                    name: 'run_action',
+                    arguments: {
+                        id: 'document.capture_page_image',
+                        tabId,
+                        input: {page: 1},
+                    },
+                },
+                scope,
+            });
+            expect(splitCaptureResult.ok, splitCaptureResult.error).toBe(true);
+            expect(h.activeTabId.value).toBe('tab-1');
+
+            const splitActivateResult = await h.submitCommand({
+                requestId: requireRequestId('scoped-split-activate'),
+                command: {
+                    name: 'activate_tab',
+                    arguments: {tabId},
+                },
+                scope,
+            });
+            expect(splitActivateResult.ok, splitActivateResult.error).toBe(true);
+            expect(h.activeTabId.value).toBe('tab-1');
+
+            const splitPrintCurrentResult = await h.submitCommand({
+                requestId: requireRequestId('scoped-split-print-current'),
+                command: {
+                    name: 'run_action',
+                    arguments: {
+                        id: 'file.print_current_page',
+                        tabId,
+                        input: {},
+                    },
+                },
+                scope,
+            });
+            expect(splitPrintCurrentResult.ok, splitPrintCurrentResult.error).toBe(true);
+            expect(h.activeTabId.value).toBe('tab-1');
+
+            for (const exportAction of ['export.images', 'export.multi_page_tiff'] as const) {
+                const splitExportResult = await h.submitCommand({
+                    requestId: requireRequestId(`scoped-split-${exportAction}`),
+                    command: {
+                        name: 'run_action',
+                        arguments: {
+                            id: exportAction,
+                            tabId,
+                            input: {},
+                        },
+                    },
+                    scope,
+                });
+                expect(splitExportResult.ok).toBe(false);
+                expect(splitExportResult.error).toContain('to be the active tab');
+                expect(h.activeTabId.value).toBe('tab-1');
+            }
+
+            // Hide tab-2 behind tab-1 in the same pane: visual action, native picker insert, activate_tab, and navigation refuse without stealing focus.
+            h.panes.value = [
+                {
+                    paneId: requirePaneId('pane-1'),
+                    tabIds: [requireTabId('tab-1'), requireTabId('tab-2')],
+                    activeTabId: requireTabId('tab-1'),
+                },
+            ];
+            const hiddenInsertResult = await h.submitCommand({
+                requestId: requireRequestId('scoped-hidden-insert-pages'),
+                command: {
+                    name: 'run_action',
+                    arguments: {
+                        id: 'page_ops.insert_pages',
+                        tabId,
+                        input: {},
+                    },
+                },
+                scope,
+            });
+            expect(hiddenInsertResult.ok).toBe(false);
+            expect(hiddenInsertResult.error).toContain('requires tab tab-2 to be visible');
+            expect(h.activeTabId.value).toBe('tab-1');
+            const hiddenActivateResult = await h.submitCommand({
+                requestId: requireRequestId('scoped-hidden-activate'),
+                command: {
+                    name: 'activate_tab',
+                    arguments: {tabId},
+                },
+                scope,
+            });
+            expect(hiddenActivateResult.ok).toBe(false);
+            expect(hiddenActivateResult.error).toContain('requires it to be visible');
+            expect(h.activeTabId.value).toBe('tab-1');
+            const captureResult = await h.submitCommand({
+                requestId: requireRequestId('scoped-hidden-capture'),
+                command: {
+                    name: 'run_action',
+                    arguments: {
+                        id: 'document.capture_page_image',
+                        tabId,
+                        input: {page: 1},
+                    },
+                },
+                scope,
+            });
+            expect(captureResult.ok).toBe(false);
+            expect(captureResult.error).toContain('requires tab tab-2 to be visible');
+            expect(h.activeTabId.value).toBe('tab-1');
+
+            const navResult = await h.submitCommand({
+                requestId: requireRequestId('scoped-hidden-nav'),
+                command: {
+                    name: 'go_to_page',
+                    arguments: {
+                        tabId,
+                        page: 2,
+                    },
+                },
+                scope,
+            });
+            expect(navResult.ok).toBe(false);
+            expect(navResult.error).toContain('requires tab tab-2 to be visible');
+            expect(h.activeTabId.value).toBe('tab-1');
+        } finally {
+            h.app.unmount();
         }
     });
 });

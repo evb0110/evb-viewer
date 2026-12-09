@@ -194,7 +194,15 @@ describe('catalog recovery on an explicit send', () => {
         vi.resetModules();
         vi.doMock('electron', () => ({default: {app: {getPath: () => root}}, app: {getPath: () => root, getVersion: () => 'test'}}));
         vi.doMock('@electron/settings', () => ({loadSettings: async () => ({assistantPanelEnabled: true})}));
-        vi.doMock('@electron/window/registry', () => ({getAllRegisteredAppWindows: () => []}));
+        vi.doMock('@electron/window/registry', () => ({
+            getAllRegisteredAppWindows: () => [],
+            getWindowByIdFromRegistry: (id: number) => ({
+                id,
+                once: () => undefined,
+                isDestroyed: () => false,
+                webContents: {isDestroyed: () => false, send: () => undefined},
+            }),
+        }));
         vi.doMock('@electron/features/agent/assistantInstances', () => ({
             assistantInstanceLabel: () => 'Codex',
             getAssistantInstanceConfigs: async () => [config],

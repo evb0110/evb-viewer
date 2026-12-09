@@ -564,7 +564,7 @@ describe('assistant renderer on instance contract', () => {
         );
     });
 
-    it('keeps typed text when the first selection arrives and clears it on later provider/document switches', async () => {
+    it('keeps typed text across initial discovery and model changes, preserves per-tab drafts, and clears draft when the same tab opens another document', async () => {
         const first = Promise.withResolvers<IAssistantState>();
         api.getAssistantState.mockReturnValueOnce(first.promise);
         current.instances.push(
@@ -575,16 +575,30 @@ describe('assistant renderer on instance contract', () => {
                 models: [{id: 'gpt-b', label: 'GPT B'}],
             }),
         );
-        const props = reactive({chatScope: scope});
+        const props = reactive<{activeTabId?: string; chatScope: IAgentAssistantChatScope}>({
+            activeTabId: 'tab-a',
+            chatScope: {...scope, tabId: requireTabId('tab-a')},
+        });
         const host = mount(AgentAssistantPanel, props);
         await draft(host, 'Typed before discovery finished');
         first.resolve(current);
         await settle();
         expect(host.querySelector('textarea')?.value).toBe('Typed before discovery finished');
         await pickModel(host, 'GPT B', 'B');
+        expect(host.querySelector('textarea')?.value).toBe('Typed before discovery finished');
+        // Switching to a second tab keeps each tab's draft completely independent.
+        props.activeTabId = 'tab-b';
+        props.chatScope = {...scope, key: 'b', title: 'b.pdf', tabId: requireTabId('tab-b')};
+        await settle();
         expect(host.querySelector('textarea')?.value).toBe('');
-        await draft(host, 'Draft for the first document');
-        props.chatScope = {...scope, key: 'b'};
+        await draft(host, 'Draft for tab B');
+        // Switching back to tab A restores tab A's draft intact.
+        props.activeTabId = 'tab-a';
+        props.chatScope = {...scope, tabId: requireTabId('tab-a')};
+        await settle();
+        expect(host.querySelector('textarea')?.value).toBe('Typed before discovery finished');
+        // Replacing the document in the SAME tab clears that tab's old draft.
+        props.chatScope = {...scope, key: 'c', title: 'c.pdf', tabId: requireTabId('tab-a')};
         await settle();
         expect(host.querySelector('textarea')?.value).toBe('');
     });
@@ -606,6 +620,75 @@ describe('assistant renderer on instance contract', () => {
         props.isChatScopePending = false;
         await settle();
         expect(host.querySelector('textarea')?.value).toBe('Keep this draft');
+    });
+
+    it('never leaks the previous tab scope or header into another pending tab and preserves background stream updates', async () => {
+        api.getAssistantState.mockImplementation(async (request?: {scope?: IAgentAssistantChatScope | null}) => {
+            const reqScope = request?.scope ?? null;
+            return createAssistantState({
+                chat: reqScope
+                    ? {
+                          sessionKey: `codex:${reqScope.key}`,
+                          scope: reqScope,
+                          instanceId: 'codex',
+                          model: 'gpt-5',
+                          items: [],
+                          turn: null,
+                      }
+                    : null,
+            });
+        });
+        const props = reactive<{
+            activeTabId: string;
+            activeDocumentName: string;
+            chatScope: IAgentAssistantChatScope | null;
+            isChatScopePending: boolean;
+        }>({
+            activeTabId: 'tab-a',
+            activeDocumentName: 'a.pdf',
+            chatScope: {...scope, key: 'a', title: 'a.pdf', tabId: requireTabId('tab-a')},
+            isChatScopePending: false,
+        });
+        const host = mount(AgentAssistantPanel, props);
+        await settle();
+
+        // Switch to tab-b while tab-b is still opening: header and scope must not show tab-a.
+        props.activeTabId = 'tab-b';
+        props.activeDocumentName = 'b.pdf';
+        props.chatScope = null;
+        props.isChatScopePending = true;
+        await settle();
+        expect(host.querySelector('.agent-assistant-title')?.textContent).toBe('b.pdf');
+        expect(host.textContent).not.toContain('a.pdf');
+
+        // Tab-b finishes opening, while tab-a streams an assistant answer in the background.
+        props.chatScope = {...scope, key: 'b', title: 'b.pdf', tabId: requireTabId('tab-b')};
+        props.isChatScopePending = false;
+        await settle();
+        listener({
+            type: 'item',
+            tabId: requireTabId('tab-a'),
+            sessionKey: 'codex:a',
+            item: item('bg-answer', 'assistant', 'Finished bookmarking A'),
+        });
+        await settle();
+        expect(host.textContent).not.toContain('Finished bookmarking A');
+
+        // Switching back to tab-a displays the background streamed answer immediately.
+        api.getAssistantState.mockResolvedValueOnce(
+            createAssistantState({
+                chat: {
+                    ...chat([item('bg-answer', 'assistant', 'Finished bookmarking A')]),
+                    sessionKey: 'codex:a',
+                    scope: {...scope, key: 'a', title: 'a.pdf', tabId: requireTabId('tab-a')},
+                },
+            }),
+        );
+        props.activeTabId = 'tab-a';
+        props.activeDocumentName = 'a.pdf';
+        props.chatScope = {...scope, key: 'a', title: 'a.pdf', tabId: requireTabId('tab-a')};
+        await settle();
+        expect(host.textContent).toContain('Finished bookmarking A');
     });
 
     it('drops stale snapshots after switching scope', async () => {
