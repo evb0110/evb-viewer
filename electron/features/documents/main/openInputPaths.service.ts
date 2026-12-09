@@ -1,4 +1,5 @@
 import {getAppTempDir} from '@electron/utils/appTempDir';
+import {withForegroundDocumentOpen} from '@electron/bootstrap/startupWorkProfile';
 import {usingManagedScratchScope} from '@electron/utils/managedScratchTemp';
 import {existsSync} from 'fs';
 import {stat} from 'fs/promises';
@@ -105,7 +106,20 @@ function createPdfNativeWriteResources(inputBytes: number): IJobResourceVector {
     };
 }
 
-export async function openInputPaths(
+export function openInputPaths(
+    paths: string[],
+    options: IOpenInputPathsOptions = {},
+    owner?: TOpenPathOwner,
+): Promise<TOpenFileResult | null> {
+    const rawPaths = paths.filter((path) => typeof path === 'string' && path.length > 0);
+    const ownerWebContentsId = getOwnerWebContentsId(owner);
+    return withForegroundDocumentOpen(() => openInputPathsTracked(paths, options, owner), {
+        ...(ownerWebContentsId === undefined ? {} : {senderId: ownerWebContentsId}),
+        paths: rawPaths,
+    });
+}
+
+async function openInputPathsTracked(
     paths: string[],
     options: IOpenInputPathsOptions = {},
     owner?: TOpenPathOwner,

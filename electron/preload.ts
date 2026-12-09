@@ -13,6 +13,7 @@ import {
     readDiagnosticsPolicyArgument,
     readHostEnvironmentArgument,
     readHostResourceProfileArgument,
+    readStartupThemeArgument,
     readUiScalePreferenceArgument,
 } from '@electron/preload/startupArguments';
 import {CORE_IPC_CHANNELS} from '@electron/platform-ipc/coreContract';
@@ -107,4 +108,5 @@ if (isRendererAutomationFileOpenHelperEnabled()) {
 installStartupOverlayLifecycle({
     tracePreload,
     forwardPreloadLogToMain,
+    startupTheme: readStartupThemeArgument(),
 });

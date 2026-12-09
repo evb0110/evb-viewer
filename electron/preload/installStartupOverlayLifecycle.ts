@@ -1,9 +1,28 @@
 import type {TForwardPreloadLogToMain, TTracePreload} from '@electron/preload/preloadLog';
 
+export type TStartupOverlayTheme = 'light' | 'dark' | null;
+
 interface IStartupOverlayLifecycleDeps {
     tracePreload: TTracePreload;
     forwardPreloadLogToMain: TForwardPreloadLogToMain;
+    startupTheme?: TStartupOverlayTheme;
 }
+
+const STARTUP_OVERLAY_PALETTES = {
+    light: {
+        background: '#ffffff',
+        color: '#475569',
+        spinnerTrack: 'rgba(0, 0, 0, 0.12)',
+        spinnerHead: 'rgba(0, 0, 0, 0.5)',
+    },
+    // Matches STARTUP_WINDOW_BACKGROUNDS.dark (Nuxt UI zinc-900) so dark-mode startups never flash white.
+    dark: {
+        background: '#18181b',
+        color: '#d4d4d8',
+        spinnerTrack: 'rgba(255, 255, 255, 0.16)',
+        spinnerHead: 'rgba(255, 255, 255, 0.65)',
+    },
+} as const;
 
 const STARTUP_OVERLAY_ID = 'evb-startup-overlay';
 const STARTUP_OVERLAY_STYLE_ID = 'evb-startup-overlay-style';
@@ -19,10 +38,31 @@ const STARTUP_OVERLAY_TEXT_LINE_HEIGHT_PX = 13;
 const STARTUP_OVERLAY_Z_INDEX = 2_147_483_647;
 const STARTUP_OVERLAY_INNER_WIDTH_PX = 128;
 
-function ensureStartupOverlayStyles(head: HTMLHeadElement) {
+function ensureStartupOverlayStyles(head: HTMLHeadElement, startupTheme: TStartupOverlayTheme = null) {
     if (document.getElementById(STARTUP_OVERLAY_STYLE_ID)) {
         return;
     }
+
+    const initialPalette = startupTheme === 'dark' ? STARTUP_OVERLAY_PALETTES.dark : STARTUP_OVERLAY_PALETTES.light;
+    const darkPalette = STARTUP_OVERLAY_PALETTES.dark;
+    const mediaDarkOverride =
+        startupTheme === null
+            ? `
+@media (prefers-color-scheme: dark) {
+    #${STARTUP_OVERLAY_ID} {
+        background: ${darkPalette.background};
+        color: ${darkPalette.color};
+    }
+    #${STARTUP_OVERLAY_ID} .evb-startup-overlay__spinner {
+        background: conic-gradient(
+            from 0deg,
+            ${darkPalette.spinnerTrack} 0deg,
+            ${darkPalette.spinnerTrack} 260deg,
+            ${darkPalette.spinnerHead} 360deg
+        );
+    }
+}`
+            : '';
 
     const style = document.createElement('style');
     style.id = STARTUP_OVERLAY_STYLE_ID;
@@ -34,8 +74,8 @@ function ensureStartupOverlayStyles(head: HTMLHeadElement) {
     display: flex;
     align-items: center;
     justify-content: center;
-    background: #ffffff;
-    color: #475569;
+    background: ${initialPalette.background};
+    color: ${initialPalette.color};
     font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     line-height: 1;
 }
@@ -55,9 +95,9 @@ function ensureStartupOverlayStyles(head: HTMLHeadElement) {
     border-radius: 999px;
     background: conic-gradient(
         from 0deg,
-        rgba(0, 0, 0, 0.12) 0deg,
-        rgba(0, 0, 0, 0.12) 260deg,
-        rgba(0, 0, 0, 0.5) 360deg
+        ${initialPalette.spinnerTrack} 0deg,
+        ${initialPalette.spinnerTrack} 260deg,
+        ${initialPalette.spinnerHead} 360deg
     );
     -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 0);
     mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 0);
@@ -76,7 +116,7 @@ function ensureStartupOverlayStyles(head: HTMLHeadElement) {
 @keyframes evb-startup-overlay-spin {
     from { transform: translateZ(0) rotate(0deg); }
     to { transform: translateZ(0) rotate(360deg); }
-}
+}${mediaDarkOverride}
 `;
     head.appendChild(style);
 }
@@ -92,7 +132,7 @@ function mountStartupOverlay(deps: IStartupOverlayLifecycleDeps) {
         return;
     }
 
-    ensureStartupOverlayStyles(head);
+    ensureStartupOverlayStyles(head, deps.startupTheme ?? null);
     const overlay = document.createElement('div');
     overlay.id = STARTUP_OVERLAY_ID;
     overlay.innerHTML = `

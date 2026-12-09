@@ -17,9 +17,28 @@ import {getAllRegisteredAppWindows, getRegisteredMainWindow, registerAppWindow} 
 import {getWindowStartupPhase, publishWindowStartupPhase} from '@electron/window/rendererReady';
 import {createTestEventSender} from '@tests/helpers/electronEventEmitterHarness';
 
-const mocks = vi.hoisted(() => ({existsSync: vi.fn((_path: string) => true)}));
+const mocks = vi.hoisted(() => ({
+    exists: vi.fn((_path: string) => true),
+    accessImpl: null as null | ((path: string) => Promise<void>),
+}));
 
-vi.mock('fs', () => ({existsSync: (path: string) => mocks.existsSync(path)}));
+vi.mock('fs/promises', () => ({
+    access: async (path: string) => {
+        if (mocks.accessImpl) {
+            return mocks.accessImpl(path);
+        }
+        if (mocks.exists(path)) {
+            return undefined;
+        }
+        throw Object.assign(new Error(`ENOENT: ${path}`), {code: 'ENOENT'});
+    },
+}));
+
+async function flushAsync() {
+    for (let index = 0; index < 20; index += 1) {
+        await Promise.resolve();
+    }
+}
 
 function createLogger() {
     return {
@@ -32,8 +51,9 @@ function createLogger() {
 
 afterEach(() => {
     vi.useRealTimers();
-    mocks.existsSync.mockReset();
-    mocks.existsSync.mockReturnValue(true);
+    mocks.exists.mockReset();
+    mocks.exists.mockReturnValue(true);
+    mocks.accessImpl = null;
 });
 
 describe('createMacOpenFileRouter', () => {
@@ -45,7 +65,7 @@ describe('createMacOpenFileRouter', () => {
             requestMainWindowForExternalOpen: vi.fn(),
         };
 
-        mocks.existsSync.mockImplementation((path) => path === '/Users/test/Documents/sample.PDF');
+        mocks.exists.mockImplementation((path) => path === '/Users/test/Documents/sample.PDF');
         router.handleOpenFile('/Users/test/Documents/sample.PDF');
         router.attachExternalOpenManager(externalOpenManager);
 
@@ -66,7 +86,7 @@ describe('createMacOpenFileRouter', () => {
             requestMainWindowForExternalOpen: vi.fn(),
         };
         const exactPath = resolve('/Users/test/Documents/report.pdf ');
-        mocks.existsSync.mockImplementation((path) => path === exactPath || path === exactPath.trim());
+        mocks.exists.mockImplementation((path) => path === exactPath || path === exactPath.trim());
 
         router.attachExternalOpenManager(externalOpenManager);
         router.handleOpenFile(exactPath);
@@ -198,6 +218,7 @@ describe('external open delivery across windows', () => {
 
             main.close();
             await new Promise<void>((resolve) => setImmediate(resolve));
+            await flushAsync();
 
             expect(replacement.webContents.send).toHaveBeenCalledExactlyOnceWith('menu:openExternalPaths', [path]);
             expect(main.webContents.send).not.toHaveBeenCalled();
@@ -244,24 +265,26 @@ describe('createExternalOpenManager', () => {
         };
     }
 
-    it('keeps an existing trailing-whitespace filename through dispatch', () => {
+    it('keeps an existing trailing-whitespace filename through dispatch', async () => {
         const harness = createManagerHarness();
         const exactPath = resolve('/docs/report.pdf ');
-        mocks.existsSync.mockImplementation((path) => path === exactPath || path === exactPath.trim());
+        mocks.exists.mockImplementation((path) => path === exactPath || path === exactPath.trim());
 
         harness.manager.markBootstrapReady();
         harness.manager.queueOpenRequest([exactPath]);
+        await flushAsync();
 
         expect(harness.dispatchOpenPaths).toHaveBeenCalledWith([exactPath]);
     });
 
-    it('rejects a missing exact path instead of opening its trimmed sibling', () => {
+    it('rejects a missing exact path instead of opening its trimmed sibling', async () => {
         const harness = createManagerHarness();
         const sibling = resolve('/docs/missing-exact.pdf');
-        mocks.existsSync.mockImplementation((path) => path === sibling);
+        mocks.exists.mockImplementation((path) => path === sibling);
 
         harness.manager.markBootstrapReady();
         harness.manager.queueOpenRequestFromArgs([`${sibling} `], process.cwd());
+        await flushAsync();
 
         expect(harness.dispatchOpenPaths).not.toHaveBeenCalled();
         expect(harness.logger.warn).toHaveBeenCalledWith('Ignoring missing external open path', {
@@ -270,35 +293,38 @@ describe('createExternalOpenManager', () => {
         });
     });
 
-    it('does not join separate argv tokens into another existing filename', () => {
+    it('does not join separate argv tokens into another existing filename', async () => {
         const harness = createManagerHarness();
         const sibling = resolve('/docs/report final.pdf');
-        mocks.existsSync.mockImplementation((path) => path === sibling);
+        mocks.exists.mockImplementation((path) => path === sibling);
 
         harness.manager.markBootstrapReady();
         harness.manager.queueOpenRequestFromArgs(['report', 'final.pdf'], resolve('/docs'));
+        await flushAsync();
 
         expect(harness.dispatchOpenPaths).not.toHaveBeenCalled();
     });
 
-    it('decodes an explicit file URI exactly once at argv admission', () => {
+    it('decodes an explicit file URI exactly once at argv admission', async () => {
         const harness = createManagerHarness();
         const exactPath = resolve('/docs/Отчёт%20 空.pdf ');
-        mocks.existsSync.mockImplementation((path) => path === exactPath);
+        mocks.exists.mockImplementation((path) => path === exactPath);
 
         harness.manager.markBootstrapReady();
         harness.manager.queueOpenRequestFromArgs([pathToFileURL(exactPath).href], process.cwd());
+        await flushAsync();
 
         expect(harness.dispatchOpenPaths).toHaveBeenCalledWith([exactPath]);
     });
 
-    it('does not decode a plain percent-containing native path', () => {
+    it('does not decode a plain percent-containing native path', async () => {
         const harness = createManagerHarness();
         const exactPath = resolve('/docs/report%20name.pdf');
-        mocks.existsSync.mockImplementation((path) => path === exactPath);
+        mocks.exists.mockImplementation((path) => path === exactPath);
 
         harness.manager.markBootstrapReady();
         harness.manager.queueOpenRequestFromArgs([exactPath], process.cwd());
+        await flushAsync();
 
         expect(harness.dispatchOpenPaths).toHaveBeenCalledWith([exactPath]);
     });
@@ -322,6 +348,7 @@ describe('createExternalOpenManager', () => {
         harness.setRendererReady(true);
         harness.manager.scheduleFlushPendingFiles();
         await vi.advanceTimersByTimeAsync(800);
+        await flushAsync();
 
         expect(harness.dispatchOpenPaths).toHaveBeenCalledExactlyOnceWith([exactPath]);
     });
@@ -339,6 +366,7 @@ describe('createExternalOpenManager', () => {
         harness.setRendererReady(true);
         harness.manager.scheduleFlushPendingFiles();
         await vi.advanceTimersByTimeAsync(800);
+        await flushAsync();
 
         expect(harness.dispatchOpenPaths).toHaveBeenCalledTimes(1);
         expect(harness.dispatchOpenPaths).toHaveBeenCalledWith(['/docs/startup.pdf']);
@@ -347,7 +375,7 @@ describe('createExternalOpenManager', () => {
 
     it('does not claim unsupported or missing startup paths for capability grants', async () => {
         const harness = createManagerHarness({isRendererReady: false});
-        mocks.existsSync.mockImplementation((path: string) => path === '/docs/startup.pdf');
+        mocks.exists.mockImplementation((path: string) => path === '/docs/startup.pdf');
 
         harness.manager.markBootstrapReady();
         harness.manager.queueOpenRequest(['/docs/startup.pdf', '/docs/readme.txt', '/docs/missing.pdf']);
@@ -412,6 +440,7 @@ describe('createExternalOpenManager', () => {
         // Renderer signals shell-interactive -> flushes queued between-claim arrivals once
         secondHarness.setRendererReady(true);
         secondHarness.manager.scheduleFlushPendingFiles();
+        await flushAsync();
         expect(secondDelivered).toEqual([betweenA, betweenB]);
 
         // Staggered post-renderer-ready multi-select arrivals
@@ -421,9 +450,172 @@ describe('createExternalOpenManager', () => {
         await vi.advanceTimersByTimeAsync(50);
         secondHarness.manager.queueOpenRequestFromArgs([afterB], process.cwd());
         await vi.advanceTimersByTimeAsync(800);
+        await flushAsync();
 
         expect(secondDelivered).toEqual([betweenA, betweenB, afterA, afterB]);
         expect(new Set(secondDelivered).size).toBe(secondDelivered.length);
+    });
+
+    it('preserves FIFO order and one-time delivery when async access checks complete out of order or overlap arrivals', async () => {
+        vi.useFakeTimers();
+        const firstPath = resolve('/docs/01-first.pdf');
+        const secondPath = resolve('/docs/02-second.pdf');
+        const thirdPath = resolve('/docs/03-third.pdf');
+        const firstGate = Promise.withResolvers<void>();
+        const firstStarted = Promise.withResolvers<void>();
+
+        mocks.accessImpl = async (path: string) => {
+            if (path === firstPath) {
+                firstStarted.resolve();
+                await firstGate.promise;
+            }
+        };
+
+        const delivered: string[][] = [];
+        const harness = createManagerHarness({
+            isRendererReady: true,
+            dispatchOpenPaths: (paths) => {
+                delivered.push(paths);
+                return true;
+            },
+        });
+        harness.manager.markBootstrapReady();
+        harness.manager.queueOpenRequest([firstPath, secondPath]);
+        await firstStarted.promise;
+
+        // Third path arrives while firstPath's async access check is still pending.
+        harness.manager.queueOpenRequest([thirdPath]);
+        expect(delivered).toEqual([]);
+
+        firstGate.resolve();
+        await flushAsync();
+        expect(delivered).toEqual([[firstPath, secondPath]]);
+
+        await vi.advanceTimersByTimeAsync(800);
+        await flushAsync();
+        expect(delivered).toEqual([[firstPath, secondPath], [thirdPath]]);
+    });
+
+    it('keeps queued paths when renderer readiness drops during async access validation', async () => {
+        vi.useFakeTimers();
+        const targetPath = resolve('/docs/mid-navigation.pdf');
+        const checkGate = Promise.withResolvers<void>();
+        const checkStarted = Promise.withResolvers<void>();
+        mocks.accessImpl = async () => {
+            checkStarted.resolve();
+            await checkGate.promise;
+        };
+
+        const harness = createManagerHarness({isRendererReady: true});
+        harness.manager.markBootstrapReady();
+        harness.manager.queueOpenRequest([targetPath]);
+        await checkStarted.promise;
+
+        // Window navigates away while access() is still pending.
+        harness.setRendererReady(false);
+        checkGate.resolve();
+        await flushAsync();
+        expect(harness.dispatchOpenPaths).not.toHaveBeenCalled();
+
+        // Once the window is ready again, the queued path is delivered once.
+        mocks.accessImpl = null;
+        harness.setRendererReady(true);
+        harness.manager.scheduleFlushPendingFiles();
+        await vi.advanceTimersByTimeAsync(150);
+        await flushAsync();
+        expect(harness.dispatchOpenPaths).toHaveBeenCalledExactlyOnceWith([targetPath]);
+    });
+
+    it('leaves startup paths queued when shouldCommit turns false during async access validation', async () => {
+        const targetPath = resolve('/docs/reload-during-claim.pdf');
+        const checkGate = Promise.withResolvers<void>();
+        const checkStarted = Promise.withResolvers<void>();
+        mocks.accessImpl = async () => {
+            checkStarted.resolve();
+            await checkGate.promise;
+        };
+
+        const harness = createManagerHarness();
+        harness.manager.queueOpenRequest([targetPath]);
+
+        let currentDocument = true;
+        const staleClaim = harness.manager.claimPendingOpenPaths({shouldCommit: () => currentDocument});
+        await checkStarted.promise;
+
+        // Simulate renderer navigation/reload while access() is still awaiting.
+        currentDocument = false;
+        checkGate.resolve();
+        await expect(staleClaim).resolves.toEqual([]);
+
+        // Replacement renderer claims the intact startup path.
+        mocks.accessImpl = null;
+        await expect(harness.manager.claimPendingOpenPaths({shouldCommit: () => true})).resolves.toEqual([targetPath]);
+    });
+
+    it('bounds slow startup path access checks so local paths deliver promptly and stalled paths retry boundedly', async () => {
+        vi.useFakeTimers();
+        const stalledPath = resolve('/net/offline-share/stalled.pdf');
+        const localPath = resolve('/docs/local-fast.pdf');
+        let stalledAvailable = false;
+
+        mocks.accessImpl = async (path: string) => {
+            if (path === stalledPath && !stalledAvailable) {
+                await new Promise<void>(() => undefined);
+            }
+        };
+
+        const delivered: string[][] = [];
+        const harness = createManagerHarness({
+            isRendererReady: false,
+            dispatchOpenPaths: (paths) => {
+                delivered.push(paths);
+                return true;
+            },
+        });
+        harness.manager.markBootstrapReady();
+        harness.manager.queueOpenRequest([stalledPath, localPath]);
+
+        const claimPromise = harness.manager.claimPendingOpenPaths();
+        await vi.advanceTimersByTimeAsync(1_500);
+        await expect(claimPromise).resolves.toEqual([localPath]);
+
+        // Stalled path remains queued and retries once renderer is interactive.
+        harness.setRendererReady(true);
+        stalledAvailable = true;
+        harness.manager.scheduleFlushPendingFiles();
+        await vi.advanceTimersByTimeAsync(200);
+        await flushAsync();
+        expect(delivered).toEqual([[stalledPath]]);
+
+        // A batch with multiple waves of stalled paths still completes within a single shared 1,500ms budget.
+        const multiWaveStalled = Array.from({length: 20}, (_, index) => resolve(`/net/offline-share/wave-${index}.pdf`));
+        mocks.accessImpl = async () => {
+            await new Promise<void>(() => undefined);
+        };
+        const waveHarness = createManagerHarness({isRendererReady: false});
+        waveHarness.manager.markBootstrapReady();
+        waveHarness.manager.queueOpenRequest(multiWaveStalled);
+        const waveClaim = waveHarness.manager.claimPendingOpenPaths();
+        await vi.advanceTimersByTimeAsync(1_500);
+        await expect(waveClaim).resolves.toEqual([]);
+
+        // A permanently stalled path stops retrying after the bounded retry budget.
+        const foreverStalledPath = resolve('/net/offline-share/forever.pdf');
+        let checkCount = 0;
+        mocks.accessImpl = async (path: string) => {
+            if (path === foreverStalledPath) {
+                checkCount += 1;
+                await new Promise<void>(() => undefined);
+            }
+        };
+        harness.manager.queueOpenRequest([foreverStalledPath]);
+        await vi.advanceTimersByTimeAsync(10_000);
+        await flushAsync();
+        expect(checkCount).toBe(3);
+        const countAfterBudget = checkCount;
+        await vi.advanceTimersByTimeAsync(10_000);
+        await flushAsync();
+        expect(checkCount).toBe(countAfterBudget);
     });
 
     describe('second-instance hand-off', () => {
@@ -495,33 +687,35 @@ describe('createExternalOpenManager', () => {
             }
         }
 
-        it('opens the trailing-space file a second launch named when the event argv has lost the space', () => {
+        it('opens the trailing-space file a second launch named when the event argv has lost the space', async () => {
             const harness = createManagerHarness();
             const primary = createSingleInstanceApp(true);
             const second = createSingleInstanceApp(false);
             const secondCwd = resolve('/work/folder-c');
             const exactPath = resolve(secondCwd, 'report.pdf ');
-            mocks.existsSync.mockImplementation((path) => path === exactPath);
+            mocks.exists.mockImplementation((path) => path === exactPath);
 
             bootLaunch(appArgv(), resolve('/work/folder-a'), launchOptions(primary.app, harness.manager));
             bootRefusedLaunch(appArgv('report.pdf '), secondCwd, launchOptions(second.app, harness.manager));
             harness.manager.markBootstrapReady();
             // The event's argv arrives without the trailing space; the exact launch travels in the lock request.
             primary.emitSecondInstance(appArgv('report.pdf'), secondCwd, second.lockRequests[0]);
+            await flushAsync();
 
             expect(harness.dispatchOpenPaths).toHaveBeenCalledWith([exactPath]);
         });
 
-        it.each([undefined])('opens a legacy sender event when the additional payload is absent: %j', (payload) => {
+        it.each([undefined])('opens a legacy sender event when the additional payload is absent: %j', async (payload) => {
             const harness = createManagerHarness();
             const primary = createSingleInstanceApp(true);
             const secondCwd = resolve('/work/folder-b');
             const expectedPath = resolve(secondCwd, 'report.pdf');
-            mocks.existsSync.mockImplementation((path) => path === expectedPath);
+            mocks.exists.mockImplementation((path) => path === expectedPath);
             bootLaunch(appArgv(), resolve('/work/folder-a'), launchOptions(primary.app, harness.manager));
             harness.manager.markBootstrapReady();
 
             primary.emitSecondInstance(appArgv('report.pdf'), secondCwd, payload);
+            await flushAsync();
 
             expect(harness.dispatchOpenPaths).toHaveBeenCalledWith([expectedPath]);
         });
@@ -532,13 +726,14 @@ describe('createExternalOpenManager', () => {
                 argv: [4],
                 workingDirectory: '/work/folder-b',
             },
-        ])('rejects a malformed payload without falling back to event argv: %j', (payload) => {
+        ])('rejects a malformed payload without falling back to event argv: %j', async (payload) => {
             const harness = createManagerHarness();
             const primary = createSingleInstanceApp(true);
             bootLaunch(appArgv(), resolve('/work/folder-a'), launchOptions(primary.app, harness.manager));
             harness.manager.markBootstrapReady();
 
             primary.emitSecondInstance(appArgv('report.pdf'), resolve('/work/folder-b'), payload);
+            await flushAsync();
 
             expect(harness.dispatchOpenPaths).not.toHaveBeenCalled();
         });

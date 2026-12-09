@@ -30,7 +30,7 @@ import {getHostResourceProfileSnapshot} from '@electron/resources/hostResourcePr
 import {deferCleanCheckpointDocumentsForOomRecovery} from '@electron/workspaceCheckpointStore';
 import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
 import {resolveHostTimeoutScale} from '@contracts/hostResourceProfile';
-import {UI_SCALE_PREFERENCE_ARGUMENT_PREFIX} from '@contracts/settings';
+import {STARTUP_THEME_ARGUMENT_PREFIX, UI_SCALE_PREFERENCE_ARGUMENT_PREFIX} from '@contracts/settings';
 import type {TUiScalePreference} from '@contracts/shared';
 import type {TRendererStartupFailure} from '@contracts/windowTabsPlatformFeature';
 
@@ -708,6 +708,7 @@ export async function createAppWindow(options: ICreateAppWindowOptions = {}) {
     const startupSettings = hasCachedSettings ? await loadSettings() : null;
     const startupTheme = startupSettings?.theme ?? 'system';
     const useDarkBackground = startupTheme === 'system' ? nativeTheme.shouldUseDarkColors : startupTheme === 'dark';
+    const encodedStartupTheme = Buffer.from(JSON.stringify(useDarkBackground ? 'dark' : 'light'), 'utf8').toString('base64url');
     const window = new BrowserWindow({
         ...startupOptions.bounds,
         title: config.window.title,
@@ -721,7 +722,7 @@ export async function createAppWindow(options: ICreateAppWindowOptions = {}) {
             contextIsolation: true,
             sandbox: true,
             preload: preloadPath,
-            additionalArguments: startupOptions.additionalArguments,
+            additionalArguments: [...startupOptions.additionalArguments, `${STARTUP_THEME_ARGUMENT_PREFIX}${encodedStartupTheme}`],
             ...(keepAutomationRendererActive ? {backgroundThrottling: false} : {}),
         },
     });

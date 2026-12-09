@@ -135,8 +135,15 @@ function isUiScalePreference(value: string): value is ISettingsData['uiScale'] {
 /** Carries the stored UI scale to a window's preload, so the first layout can use it. */
 export const UI_SCALE_PREFERENCE_ARGUMENT_PREFIX = '--evb-ui-scale-preference=';
 
+/** Carries the resolved startup window theme (`'light' | 'dark'`) to preload so the startup overlay matches the window surface. */
+export const STARTUP_THEME_ARGUMENT_PREFIX = '--evb-startup-theme=';
+
 export function decodeUiScalePreference(value: unknown): ISettingsData['uiScale'] | null {
     return isString(value) && isUiScalePreference(value) ? value : null;
+}
+
+export function decodeStartupTheme(value: unknown): ISettingsData['theme'] | null {
+    return value === 'light' || value === 'dark' ? value : null;
 }
 
 function isTabMemoryPolicy(value: string): value is ISettingsData['tabMemoryPolicy'] {

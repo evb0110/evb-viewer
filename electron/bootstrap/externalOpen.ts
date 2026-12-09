@@ -1,6 +1,6 @@
 import {isSupportedOpenPath} from '@electron/utils/documentFileTypes';
 import type {ILogger} from '@electron/utils/createLogger';
-import {existsSync} from 'fs';
+import {access} from 'fs/promises';
 import {isAbsolute, resolve} from 'path';
 import {fileURLToPath} from 'url';
 import {uniq} from 'es-toolkit/array';
@@ -15,6 +15,9 @@ const EXTERNAL_OPEN_RETRY_DISPATCH_MS = 1_000;
 const EXTERNAL_OPEN_MAX_DISPATCH_FAILURES = Math.ceil(EXTERNAL_OPEN_MAX_BATCH_WAIT_MS / EXTERNAL_OPEN_RETRY_DISPATCH_MS);
 const EXTERNAL_OPEN_STARTUP_EMPTY_CLAIM_GRACE_MS = 300;
 const EXTERNAL_OPEN_PENDING_MAX_PATHS = 256;
+const EXTERNAL_OPEN_EXISTENCE_CHECK_CONCURRENCY = 8;
+const EXTERNAL_OPEN_ACCESS_TIMEOUT_MS = 1_500;
+const EXTERNAL_OPEN_MAX_TIMEOUT_RETRIES = 3;
 
 interface IExternalOpenManagerSink {
     queueOpenRequest(paths: string[]): void;
@@ -43,12 +46,53 @@ type TExternalOpenBatchPhase =
           deadline: number;
       };
 
-function doesExternalOpenPathExist(filePath: string) {
-    try {
-        return existsSync(filePath);
-    } catch {
-        return false;
+type TExternalOpenPathCheckResult = 'exists' | 'missing' | 'timed-out';
+
+function checkExternalOpenPathExists(filePath: string, deadlineMs: number): Promise<TExternalOpenPathCheckResult> {
+    const remainingMs = deadlineMs - Date.now();
+    if (remainingMs <= 0) {
+        return Promise.resolve('timed-out');
     }
+    return new Promise<TExternalOpenPathCheckResult>((resolveResult) => {
+        let settled = false;
+        const finish = (result: TExternalOpenPathCheckResult) => {
+            if (settled) {
+                return;
+            }
+            settled = true;
+            clearTimeout(timer);
+            resolveResult(result);
+        };
+        const timer = setTimeout(() => {
+            finish('timed-out');
+        }, remainingMs);
+        timer.unref();
+        access(filePath).then(
+            () => finish('exists'),
+            () => finish('missing'),
+        );
+    });
+}
+
+async function checkPathsExistInOrder(paths: readonly string[]): Promise<TExternalOpenPathCheckResult[]> {
+    const results = new Array<TExternalOpenPathCheckResult>(paths.length).fill('missing');
+    const deadlineMs = Date.now() + EXTERNAL_OPEN_ACCESS_TIMEOUT_MS;
+    const limit = Math.max(1, Math.min(paths.length, EXTERNAL_OPEN_EXISTENCE_CHECK_CONCURRENCY));
+    let nextIndex = 0;
+
+    async function runWorker() {
+        for (;;) {
+            const index = nextIndex;
+            if (index >= paths.length) {
+                return;
+            }
+            nextIndex += 1;
+            results[index] = await checkExternalOpenPathExists(paths[index]!, deadlineMs);
+        }
+    }
+
+    await Promise.all(Array.from({length: limit}, () => runWorker()));
+    return results;
 }
 
 /**
@@ -109,6 +153,7 @@ export function createMacOpenFileRouter(options: {logger: ILogger}) {
 export function createExternalOpenManager(options: ICreateExternalOpenManagerOptions) {
     const pendingExternalOpenPaths: string[] = [];
     const pendingExternalOpenPathSet = new Set<string>();
+    const timedOutCheckAttempts = new Map<string, number>();
     let flushPendingFilesTimer: ReturnType<typeof setTimeout> | null = null;
     let retryPendingFilesTimer: ReturnType<typeof setTimeout> | null = null;
     let batchPhase: TExternalOpenBatchPhase = {type: 'idle'};
@@ -120,6 +165,16 @@ export function createExternalOpenManager(options: ICreateExternalOpenManagerOpt
     let startupEmptyClaimGraceTimer: ReturnType<typeof setTimeout> | null = null;
     let startupEmptyClaimGraceResolve: (() => void) | null = null;
     let startupEmptyClaimGracePromise: Promise<void> | null = null;
+    let externalOpenDrainQueue: Promise<unknown> = Promise.resolve();
+
+    function enqueueDrain<T>(operation: () => Promise<T>): Promise<T> {
+        const task = externalOpenDrainQueue.then(operation, operation);
+        externalOpenDrainQueue = task.then(
+            () => undefined,
+            () => undefined,
+        );
+        return task;
+    }
 
     function collectSupportedPathsFromArgs(args: string[]) {
         return args.flatMap((arg) => {
@@ -141,12 +196,14 @@ export function createExternalOpenManager(options: ICreateExternalOpenManagerOpt
         return uniq(paths.filter((path) => path.length > 0).map(normalizeExternalOpenPath));
     }
 
-    function validateClaimedOpenPaths(paths: string[], source: string) {
+    async function validateClaimedOpenPaths(paths: string[], source: string) {
         const normalizedPaths = normalizeOpenRequestPaths(paths);
         if (normalizedPaths.length === 0) {
             return {
                 normalizedPaths,
-                validPaths: [],
+                settledPaths: [] as string[],
+                validPaths: [] as string[],
+                timedOutPaths: [] as string[],
             };
         }
 
@@ -158,17 +215,40 @@ export function createExternalOpenManager(options: ICreateExternalOpenManagerOpt
             });
             return {
                 normalizedPaths,
-                validPaths: [],
+                settledPaths: normalizedPaths,
+                validPaths: [] as string[],
+                timedOutPaths: [] as string[],
             };
         }
 
+        const supportedFlags = normalizedPaths.map((normalizedPath) => isSupportedOpenPath(normalizedPath));
+        const supportedPaths = normalizedPaths.filter((_, index) => supportedFlags[index]);
+        const existenceResults = supportedPaths.length > 0 ? await checkPathsExistInOrder(supportedPaths) : [];
+
+        const settledPaths: string[] = [];
         const validPaths: string[] = [];
-        for (const normalizedPath of normalizedPaths) {
-            if (!isSupportedOpenPath(normalizedPath)) {
+        const timedOutPaths: string[] = [];
+        let supportedCursor = 0;
+        for (let index = 0; index < normalizedPaths.length; index += 1) {
+            const normalizedPath = normalizedPaths[index]!;
+            if (!supportedFlags[index]) {
                 options.logger.warn('Ignoring unsupported external open path', {source, normalizedPath});
+                settledPaths.push(normalizedPath);
                 continue;
             }
-            if (!doesExternalOpenPathExist(normalizedPath)) {
+            const status = existenceResults[supportedCursor] ?? 'missing';
+            supportedCursor += 1;
+            if (status === 'timed-out') {
+                options.logger.warn('Timed out checking external open path availability; deferring retry', {
+                    source,
+                    normalizedPath,
+                    timeoutMs: EXTERNAL_OPEN_ACCESS_TIMEOUT_MS,
+                });
+                timedOutPaths.push(normalizedPath);
+                continue;
+            }
+            settledPaths.push(normalizedPath);
+            if (status === 'missing') {
                 options.logger.warn('Ignoring missing external open path', {source, normalizedPath});
                 continue;
             }
@@ -176,7 +256,9 @@ export function createExternalOpenManager(options: ICreateExternalOpenManagerOpt
         }
         return {
             normalizedPaths,
+            settledPaths,
             validPaths,
+            timedOutPaths,
         };
     }
 
@@ -200,6 +282,7 @@ export function createExternalOpenManager(options: ICreateExternalOpenManagerOpt
                 break;
             }
             pendingExternalOpenPathSet.delete(droppedPath);
+            timedOutCheckAttempts.delete(droppedPath);
             droppedCount += 1;
         }
 
@@ -253,7 +336,30 @@ export function createExternalOpenManager(options: ICreateExternalOpenManagerOpt
                 pendingExternalOpenPaths.splice(existingIndex, 1);
             }
             pendingExternalOpenPathSet.delete(path);
+            timedOutCheckAttempts.delete(path);
         }
+    }
+
+    function recordTimedOutPaths(paths: readonly string[]) {
+        const exhaustedPaths: string[] = [];
+        const retryablePaths: string[] = [];
+        for (const path of paths) {
+            const attempts = (timedOutCheckAttempts.get(path) ?? 0) + 1;
+            if (attempts >= EXTERNAL_OPEN_MAX_TIMEOUT_RETRIES) {
+                exhaustedPaths.push(path);
+            } else {
+                timedOutCheckAttempts.set(path, attempts);
+                retryablePaths.push(path);
+            }
+        }
+        if (exhaustedPaths.length > 0) {
+            removePendingPaths(exhaustedPaths);
+            options.logger.warn('Dropping external open paths after repeated availability check timeouts', {
+                pathCount: exhaustedPaths.length,
+                maxAttempts: EXTERNAL_OPEN_MAX_TIMEOUT_RETRIES,
+            });
+        }
+        return retryablePaths;
     }
 
     function finishStartupEmptyClaimGrace() {
@@ -300,26 +406,71 @@ export function createExternalOpenManager(options: ICreateExternalOpenManagerOpt
         return startupEmptyClaimGracePromise;
     }
 
-    async function claimPendingOpenPaths() {
+    async function claimPendingOpenPaths(claimOptions?: {shouldCommit?: () => boolean}) {
         await waitForStartupExternalOpenGraceIfEmpty();
-        const validation = validateClaimedOpenPaths(getPendingPathsSnapshot(), 'startup claim');
-        const paths = validation.validPaths;
-        removePendingPaths(validation.normalizedPaths);
-        if (paths.length === 0) {
-            clearRetryPendingFilesTimer();
+        if (claimOptions?.shouldCommit && !claimOptions.shouldCommit()) {
             return [];
         }
+        return enqueueDrain(async () => {
+            if (claimOptions?.shouldCommit && !claimOptions.shouldCommit()) {
+                return [];
+            }
+            const snapshot = getPendingPathsSnapshot();
+            if (snapshot.length === 0) {
+                clearRetryPendingFilesTimer();
+                return [];
+            }
+            const validation = await validateClaimedOpenPaths(snapshot, 'startup claim');
+            if (claimOptions?.shouldCommit && !claimOptions.shouldCommit()) {
+                return [];
+            }
+            const paths = validation.validPaths;
+            removePendingPaths(validation.settledPaths);
+            if (paths.length === 0) {
+                if (validation.timedOutPaths.length === 0) {
+                    clearRetryPendingFilesTimer();
+                } else {
+                    recordTimedOutPaths(validation.timedOutPaths);
+                }
+                return [];
+            }
 
-        hasHandledInitialExternalOpenDispatch = true;
-        if (pendingExternalOpenPaths.length === 0) {
-            clearTimers();
-        }
-        options.logStartupPhase(`Claimed external file open batch (${paths.length} path(s))`);
-        return paths;
+            hasHandledInitialExternalOpenDispatch = true;
+            if (validation.timedOutPaths.length > 0) {
+                recordTimedOutPaths(validation.timedOutPaths);
+            }
+            if (pendingExternalOpenPaths.length === 0) {
+                clearTimers();
+            }
+            options.logStartupPhase(`Claimed external file open batch (${paths.length} path(s))`);
+            return paths;
+        });
     }
 
     function acknowledgeClaimedOpenPaths(failedPaths: string[]) {
-        const normalizedFailedPaths = validateClaimedOpenPaths(failedPaths, 'startup acknowledgement').validPaths;
+        const normalizedPaths = normalizeOpenRequestPaths(failedPaths);
+        if (normalizedPaths.length === 0) {
+            return;
+        }
+        if (normalizedPaths.length > EXTERNAL_OPEN_PENDING_MAX_PATHS) {
+            options.logger.warn('Ignoring external open batch over the path limit', {
+                source: 'startup acknowledgement',
+                pathCount: normalizedPaths.length,
+                maxPaths: EXTERNAL_OPEN_PENDING_MAX_PATHS,
+            });
+            return;
+        }
+        const normalizedFailedPaths: string[] = [];
+        for (const normalizedPath of normalizedPaths) {
+            if (!isSupportedOpenPath(normalizedPath)) {
+                options.logger.warn('Ignoring unsupported external open path', {
+                    source: 'startup acknowledgement',
+                    normalizedPath,
+                });
+                continue;
+            }
+            normalizedFailedPaths.push(normalizedPath);
+        }
         if (normalizedFailedPaths.length === 0) {
             return;
         }
@@ -416,36 +567,73 @@ export function createExternalOpenManager(options: ICreateExternalOpenManagerOpt
         }
 
         clearRetryPendingFilesTimer();
-        const validation = validateClaimedOpenPaths(getPendingPathsSnapshot(), 'dispatch');
-        const paths = validation.validPaths;
-        if (paths.length === 0) {
-            dispatchFailureCount = 0;
-            removePendingPaths(validation.normalizedPaths);
-            return;
-        }
-
-        options.logger.info('Flushing batched external open paths', {pathCount: paths.length});
-        const dispatched = options.dispatchOpenPaths(paths);
-        if (!dispatched) {
-            dispatchFailureCount += 1;
-            if (dispatchFailureCount >= EXTERNAL_OPEN_MAX_DISPATCH_FAILURES) {
-                removePendingPaths(validation.normalizedPaths);
-                options.logger.warn('Dropping queued external open paths after repeated dispatch failures', {
-                    dispatchFailureCount,
-                    pathCount: validation.normalizedPaths.length,
-                });
-                dispatchFailureCount = 0;
+        void enqueueDrain(async () => {
+            if (pendingExternalOpenPaths.length === 0) {
+                clearRetryPendingFilesTimer();
+                return;
+            }
+            if (!options.isMainWindowRendererReady()) {
                 return;
             }
 
-            options.logger.warn('External open dispatch could not reach the renderer; keeping paths queued for retry');
-            scheduleRetryPendingFiles();
-            return;
-        }
+            const validation = await validateClaimedOpenPaths(getPendingPathsSnapshot(), 'dispatch');
+            if (!options.isMainWindowRendererReady()) {
+                return;
+            }
+            const paths = validation.validPaths;
+            if (paths.length === 0) {
+                dispatchFailureCount = 0;
+                removePendingPaths(validation.settledPaths);
+                if (validation.timedOutPaths.length > 0) {
+                    const retryablePaths = recordTimedOutPaths(validation.timedOutPaths);
+                    if (retryablePaths.length > 0 && pendingExternalOpenPaths.length > 0) {
+                        scheduleRetryPendingFiles();
+                    }
+                }
+                return;
+            }
 
-        dispatchFailureCount = 0;
-        removePendingPaths(validation.normalizedPaths);
-        options.logStartupPhase(`Dispatched external file open batch (${paths.length} path(s))`);
+            options.logger.info('Flushing batched external open paths', {pathCount: paths.length});
+            const dispatched = options.dispatchOpenPaths(paths);
+            if (!dispatched) {
+                dispatchFailureCount += 1;
+                if (dispatchFailureCount >= EXTERNAL_OPEN_MAX_DISPATCH_FAILURES) {
+                    removePendingPaths(validation.settledPaths);
+                    options.logger.warn('Dropping queued external open paths after repeated dispatch failures', {
+                        dispatchFailureCount,
+                        pathCount: validation.settledPaths.length,
+                    });
+                    dispatchFailureCount = 0;
+                    if (validation.timedOutPaths.length > 0) {
+                        const retryablePaths = recordTimedOutPaths(validation.timedOutPaths);
+                        if (retryablePaths.length > 0 && pendingExternalOpenPaths.length > 0) {
+                            scheduleRetryPendingFiles();
+                        }
+                    }
+                    return;
+                }
+
+                options.logger.warn('External open dispatch could not reach the renderer; keeping paths queued for retry');
+                scheduleRetryPendingFiles();
+                return;
+            }
+
+            dispatchFailureCount = 0;
+            removePendingPaths(validation.settledPaths);
+            options.logStartupPhase(`Dispatched external file open batch (${paths.length} path(s))`);
+
+            if (validation.timedOutPaths.length > 0) {
+                const retryablePaths = recordTimedOutPaths(validation.timedOutPaths);
+                if (retryablePaths.length > 0 && pendingExternalOpenPaths.length > 0) {
+                    scheduleRetryPendingFiles();
+                    return;
+                }
+            }
+
+            if (pendingExternalOpenPaths.length > 0 && options.isMainWindowRendererReady() && !flushPendingFilesTimer) {
+                scheduleFlushPendingFiles(pendingExternalOpenPaths.length);
+            }
+        });
     }
 
     function armBatchTimer(windowMs: number) {

@@ -1,5 +1,6 @@
 import type {IDocumentStore} from './documentDirectory';
-import {decodeManifest, DOCUMENTS_DIR, isDirty, isOpenOnlyManifest, MANIFEST_NAME, STORE_ID_PATTERN} from './manifest';
+import {decodeManifest, DOCUMENTS_DIR, type IManifest, isDirty, isOpenOnlyManifest, MANIFEST_NAME, STORE_ID_PATTERN} from './manifest';
+import type {IStorePort} from './storePort';
 import {checkpointWindowId, type IUnreadableEntry, readWorkspaceCheckpoints, WORKSPACES_DIR} from './workspaceCheckpoint';
 
 /**
@@ -12,19 +13,44 @@ import {checkpointWindowId, type IUnreadableEntry, readWorkspaceCheckpoints, WOR
  * host to report: an unreadable manifest keeps its directory, and an unreadable checkpoint keeps every directory it
  * might name. Temporary files of checkpoint writes that crashed are removed.
  */
-const SIGNED_ORIGINALS_DIR = 'signed-originals';
-const SIGNED_ORIGINAL_FILE_PATTERN = /^([a-zA-Z0-9_-]+)\.json$/u;
+export const SIGNED_ORIGINALS_DIR = 'signed-originals';
+export const SIGNED_ORIGINAL_FILE_PATTERN = /^([a-zA-Z0-9_-]+)\.json$/u;
+
+/**
+ * Reads a document directory's manifest without listing the directory on the happy path.
+ * Returns `undefined` when `manifest.json` does not exist (aborted creation), or `null`
+ * after recording an unreadable entry when it exists or cannot be confirmed absent.
+ */
+export async function readDirectoryManifest(
+    port: IStorePort,
+    id: string,
+    unreadable: IUnreadableEntry[],
+): Promise<IManifest | undefined | null> {
+    const dir = `${DOCUMENTS_DIR}/${id}`;
+    const path = `${dir}/${MANIFEST_NAME}`;
+    try {
+        return decodeManifest(await port.read(path));
+    } catch (error: unknown) {
+        const listed = await port.list(dir).catch(() => null);
+        if (listed !== null && !listed.includes(MANIFEST_NAME)) {
+            return undefined;
+        }
+        unreadable.push({path, directory: id, error});
+        return null;
+    }
+}
 
 export async function collectDocuments(store: IDocumentStore, hold: (id: string) => Promise<(() => void) | null>) {
     const {port} = store;
-    for (const name of await port.list(WORKSPACES_DIR)) {
+    const workspaceEntries = await port.list(WORKSPACES_DIR);
+    for (const name of workspaceEntries) {
         // A temporary file another window still has open refuses removal; it is that window's to finish.
         if (checkpointWindowId(name) === null) {
             await port.remove(`${WORKSPACES_DIR}/${name}`).catch(() => undefined);
         }
     }
     const unreadable: IUnreadableEntry[] = [];
-    const checkpoints = [...(await readWorkspaceCheckpoints(port, unreadable)).values()];
+    const checkpoints = [...(await readWorkspaceCheckpoints(port, unreadable, workspaceEntries)).values()];
     const referenced = new Set(
         checkpoints.flatMap((checkpoint) => (checkpoint ? Object.values(checkpoint.tabs).map((tab) => tab.directory) : [])),
     );
@@ -47,16 +73,7 @@ export async function collectDocuments(store: IDocumentStore, hold: (id: string)
         }
         try {
             const dir = `${DOCUMENTS_DIR}/${id}`;
-            const path = `${dir}/${MANIFEST_NAME}`;
-            const manifest = (await port.list(dir)).includes(MANIFEST_NAME)
-                ? await port
-                      .read(path)
-                      .then(decodeManifest)
-                      .catch((error: unknown) => {
-                          unreadable.push({path, directory: id, error});
-                          return null;
-                      })
-                : undefined;
+            const manifest = await readDirectoryManifest(port, id, unreadable);
             if (manifest === null) {
                 surviving.add(id);
                 continue;

@@ -2646,3 +2646,278 @@ describe('read-only source Save As and read-only destination Save refusal (T3)',
         },
     );
 });
+
+describe('#2154 startup document-store single-pass settlement and off-critical-path reclamation', () => {
+    it('reads populated store manifests once, settles interrupted saves ahead of open, and keeps stale-directory rm off the open critical path', async () => {
+        const stalePdf1 = await writeTemp('stale-1.pdf', ORIGINAL);
+        const stalePdf2 = await writeTemp('stale-2.pdf', ORIGINAL);
+        const interruptedPdf = await writeTemp('interrupted.pdf', ORIGINAL);
+        const freshPdf = await writeTemp('fresh-open.pdf', ORIGINAL);
+
+        const stale1 = await store.openDocumentFromFile(stalePdf1, {ownerWebContentsId: 7});
+        const stale2 = await store.openDocumentFromFile(stalePdf2, {ownerWebContentsId: 7});
+        const interrupted = await store.openDocumentFromFile(interruptedPdf, {ownerWebContentsId: 7});
+        const stagedCopy = await crashDuringPublish(interrupted, await writeTemp('interrupted-edited.pdf', EDITED));
+        // Simulate a crashed save that moved the PDF aside before installing the staged copy.
+        await rename(interruptedPdf, displaced(interruptedPdf));
+        const stale1Id = stale1.doc.id;
+        const stale2Id = stale2.doc.id;
+        const interruptedId = interrupted.doc.id;
+        await restart();
+
+        const docStore = store.getDocumentStore();
+        const realPort = docStore.port;
+        const manifestReadCounts = new Map<string, number>();
+        const listCounts = new Map<string, number>();
+        const removedTargets: string[] = [];
+        docStore.port = {
+            ...realPort,
+            list: async (dir) => {
+                listCounts.set(dir, (listCounts.get(dir) ?? 0) + 1);
+                return realPort.list(dir);
+            },
+            read: async (path) => {
+                if (path.endsWith('/manifest.json')) {
+                    manifestReadCounts.set(path, (manifestReadCounts.get(path) ?? 0) + 1);
+                }
+                return realPort.read(path);
+            },
+            remove: async (target) => {
+                removedTargets.push(target);
+                return realPort.remove(target);
+            },
+        };
+
+        // Foreground open must settle the interrupted save, read each untouched manifest only once,
+        // list documents/ and workspaces/ only once, and NOT block on deleting stale directories.
+        const freshEntry = await store.openDocumentFromFile(freshPdf, {ownerWebContentsId: 9});
+        expect(await readFile(interruptedPdf)).toEqual(Buffer.from(ORIGINAL));
+        expect(existsSync(displaced(interruptedPdf))).toBe(false);
+        expect(existsSync(stagedCopy)).toBe(false);
+        expect(listCounts.get('documents')).toBe(1);
+        expect(listCounts.get('workspaces')).toBe(1);
+        expect(manifestReadCounts.get(`documents/${stale1Id}/manifest.json`)).toBe(1);
+        expect(manifestReadCounts.get(`documents/${stale2Id}/manifest.json`)).toBe(1);
+        expect(removedTargets.filter((target) => target === `documents/${stale1Id}` || target === `documents/${stale2Id}`)).toEqual([]);
+        expect(existsSync(dirname(stale1.ref))).toBe(true);
+        expect(existsSync(dirname(stale2.ref))).toBe(true);
+
+        // Background reclamation reuses the single-pass discovery (zero extra manifest reads)
+        // and removes only the proven-safe stale directories, preserving the newly opened document.
+        const removedCount = await store.collectStaleDocuments();
+        expect(removedCount).toBe(2);
+        expect(manifestReadCounts.get(`documents/${stale1Id}/manifest.json`)).toBe(1);
+        expect(manifestReadCounts.get(`documents/${stale2Id}/manifest.json`)).toBe(1);
+        expect(existsSync(dirname(stale1.ref))).toBe(false);
+        expect(existsSync(dirname(stale2.ref))).toBe(false);
+        expect(existsSync(dirname(interrupted.ref))).toBe(true);
+        expect(existsSync(dirname(freshEntry.ref))).toBe(true);
+
+        const reopenedInterrupted = await store.reopenStoredDocument(interruptedId, {ownerWebContentsId: 9});
+        expect(reopenedInterrupted.doc.state().dirty).toBe(true);
+        expect(await readAll(reopenedInterrupted)).toEqual(EDITED);
+    });
+
+    it('admits unrelated foreground opens while stale-directory rm is paused and honors per-directory holds', async () => {
+        const stalePdfA = await writeTemp('slow-rm-a.pdf', ORIGINAL);
+        const stalePdfB = await writeTemp('slow-rm-b.pdf', ORIGINAL);
+        const foregroundPdf = await writeTemp('foreground-fast.pdf', ORIGINAL);
+
+        const staleA = await store.openDocumentFromFile(stalePdfA, {ownerWebContentsId: 7});
+        const staleB = await store.openDocumentFromFile(stalePdfB, {ownerWebContentsId: 7});
+        const staleById = new Map([
+            [staleA.doc.id, staleA],
+            [staleB.doc.id, staleB],
+        ]);
+        await restart();
+
+        const docStore = store.getDocumentStore();
+        const realPort = docStore.port;
+        const firstRmStarted = gate();
+        const releaseFirstRm = gate();
+        const startedRemovals: string[] = [];
+        let pausedId: string | null = null;
+        docStore.port = {
+            ...realPort,
+            remove: async (target) => {
+                startedRemovals.push(target);
+                if (pausedId === null && target.startsWith('documents/')) {
+                    const candidateId = target.slice('documents/'.length);
+                    if (staleById.has(candidateId)) {
+                        pausedId = candidateId;
+                        firstRmStarted.resolve();
+                        await releaseFirstRm.promise;
+                    }
+                }
+                return realPort.remove(target);
+            },
+        };
+
+        try {
+            const collecting = store.collectStaleDocuments();
+            await firstRmStarted.promise;
+            expect(pausedId).not.toBeNull();
+            const remainingId = [...staleById.keys()].find((id) => id !== pausedId)!;
+            const pausedEntry = staleById.get(pausedId!)!;
+            const remainingEntry = staleById.get(remainingId)!;
+
+            // While pausedId is mid-rm, an unrelated foreground open completes immediately without waiting,
+            // and reopening remainingId claims it before reclamation reaches it so reclamation preserves it!
+            const foregroundEntry = await store.openDocumentFromFile(foregroundPdf, {ownerWebContentsId: 9});
+            expect(existsSync(dirname(foregroundEntry.ref))).toBe(true);
+
+            const reopenedRemaining = await store.reopenStoredDocument(remainingId, {ownerWebContentsId: 9});
+            expect(reopenedRemaining.doc.id).toBe(remainingId);
+
+            // Attempting to reopen pausedId waits on pausedId's per-directory hold rather than racing rm.
+            let pausedReopened = false;
+            const reopenPaused = store.reopenStoredDocument(pausedId!, {ownerWebContentsId: 9}).then(
+                () => {
+                    pausedReopened = true;
+                },
+                () => undefined,
+            );
+            await new Promise((resolve) => setImmediate(resolve));
+            expect(pausedReopened).toBe(false);
+
+            releaseFirstRm.resolve();
+            expect(await collecting).toBe(1);
+            await reopenPaused;
+            expect(pausedReopened).toBe(false);
+            expect(existsSync(dirname(pausedEntry.ref))).toBe(false);
+            expect(existsSync(dirname(remainingEntry.ref))).toBe(true);
+            expect(startedRemovals).not.toContain(`documents/${remainingId}`);
+        } finally {
+            releaseFirstRm.resolve();
+        }
+    });
+
+    it('still settles interrupted saves when listing workspaces fails with EBUSY and keeps unverified directories intact', async () => {
+        const interruptedPdf = await writeTemp('ebusy-interrupted.pdf', ORIGINAL);
+        const stalePdf = await writeTemp('ebusy-stale.pdf', ORIGINAL);
+        const freshPdf = await writeTemp('ebusy-fresh.pdf', ORIGINAL);
+
+        const interrupted = await store.openDocumentFromFile(interruptedPdf, {ownerWebContentsId: 7});
+        const stagedCopy = await crashDuringPublish(interrupted, await writeTemp('ebusy-interrupted-edited.pdf', EDITED));
+        await rename(interruptedPdf, displaced(interruptedPdf));
+
+        const stale = await store.openDocumentFromFile(stalePdf, {ownerWebContentsId: 7});
+        await restart();
+
+        const docStore = store.getDocumentStore();
+        const realPort = docStore.port;
+        docStore.port = {
+            ...realPort,
+            list: async (dir) => {
+                if (dir === 'workspaces') {
+                    throw Object.assign(new Error('EBUSY'), {code: 'EBUSY'});
+                }
+                return realPort.list(dir);
+            },
+        };
+
+        await store.openDocumentFromFile(freshPdf, {ownerWebContentsId: 9});
+        // Interrupted save MUST have been settled despite workspaces EBUSY.
+        expect(await readFile(interruptedPdf)).toEqual(Buffer.from(ORIGINAL));
+        expect(existsSync(displaced(interruptedPdf))).toBe(false);
+        expect(existsSync(stagedCopy)).toBe(false);
+        // Reclamation MUST NOT delete stale directories when checkpoint references were unreadable.
+        expect(await store.collectStaleDocuments()).toBe(0);
+        expect(existsSync(dirname(stale.ref))).toBe(true);
+    });
+
+    it('reuses single-pass startup discovery across claimWorkspaceCheckpoint, openDocumentFromFile, and collectStaleDocuments', async () => {
+        const stalePdf = await writeTemp('startup-claim-stale.pdf', ORIGINAL);
+        const interruptedPdf = await writeTemp('startup-claim-interrupted.pdf', ORIGINAL);
+        const freshPdf = await writeTemp('startup-claim-fresh.pdf', ORIGINAL);
+
+        const stale = await store.openDocumentFromFile(stalePdf, {ownerWebContentsId: 7});
+        const staleId = stale.doc.id;
+
+        const interrupted = await store.openDocumentFromFile(interruptedPdf, {ownerWebContentsId: 7});
+        const interruptedId = interrupted.doc.id;
+        const stagedCopy = await crashDuringPublish(interrupted, await writeTemp('startup-claim-interrupted-edited.pdf', EDITED));
+        await rename(interruptedPdf, displaced(interruptedPdf));
+
+        const unshownDirty = await store.createDocumentFromSource(new TextEncoder().encode('UNSHOWN'), {
+            ext: 'pdf',
+            ownerWebContentsId: 7,
+        });
+        const unshownDirtyId = unshownDirty.doc.id;
+        await unshownDirty.doc.setDrafts(1, {note: 'recover once'});
+
+        await restart();
+
+        const docStore = store.getDocumentStore();
+        const realPort = docStore.port;
+        const listCounts = new Map<string, number>();
+        const manifestReadCounts = new Map<string, number>();
+        docStore.port = {
+            ...realPort,
+            list: async (dir) => {
+                listCounts.set(dir, (listCounts.get(dir) ?? 0) + 1);
+                return realPort.list(dir);
+            },
+            read: async (path) => {
+                if (path.endsWith('/manifest.json')) {
+                    manifestReadCounts.set(path, (manifestReadCounts.get(path) ?? 0) + 1);
+                }
+                return realPort.read(path);
+            },
+        };
+
+        // Normal startup sequence: claimWorkspaceCheckpoint first, then foreground open, then background stale GC.
+        const claimed = await checkpoints.claimWorkspaceCheckpoint(9);
+        expect(claimed?.tabs.map((tab) => tab.workingCopyRef)).toEqual(expect.arrayContaining([interrupted.ref, unshownDirty.ref]));
+        expect(await readFile(interruptedPdf)).toEqual(Buffer.from(ORIGINAL));
+        expect(existsSync(stagedCopy)).toBe(false);
+
+        const freshEntry = await store.openDocumentFromFile(freshPdf, {ownerWebContentsId: 9});
+        expect(existsSync(dirname(freshEntry.ref))).toBe(true);
+
+        // Workspaces and documents directories were each listed once during startup discovery,
+        // and the untouched stale manifest was read only once across claim + open + GC.
+        expect(listCounts.get('workspaces')).toBe(1);
+        expect(listCounts.get('documents')).toBe(1);
+        expect(manifestReadCounts.get(`documents/${staleId}/manifest.json`)).toBe(1);
+        expect(existsSync(dirname(stale.ref))).toBe(true);
+
+        const removedCount = await store.collectStaleDocuments();
+        expect(removedCount).toBe(1);
+        expect(manifestReadCounts.get(`documents/${staleId}/manifest.json`)).toBe(1);
+        expect(existsSync(dirname(stale.ref))).toBe(false);
+        expect(existsSync(dirname(interrupted.ref))).toBe(true);
+        expect(existsSync(dirname(unshownDirty.ref))).toBe(true);
+        expect(interruptedId).not.toBe(unshownDirtyId);
+    });
+
+    it('retries startup discovery on a later claim after a transient documents/ listing error', async () => {
+        const unshownDirty = await store.createDocumentFromSource(new TextEncoder().encode('TRANSIENT-EIO'), {
+            ext: 'pdf',
+            ownerWebContentsId: 7,
+        });
+        await unshownDirty.doc.setDrafts(1, {note: 'must survive transient EIO'});
+        await restart();
+
+        const docStore = store.getDocumentStore();
+        const realPort = docStore.port;
+        let failFirstDocumentsList = true;
+        docStore.port = {
+            ...realPort,
+            list: async (dir) => {
+                if (dir === 'documents' && failFirstDocumentsList) {
+                    failFirstDocumentsList = false;
+                    throw Object.assign(new Error('EIO: transient documents list failure'), {code: 'EIO'});
+                }
+                return realPort.list(dir);
+            },
+        };
+
+        // First claim sees transient EIO and degrades safely without permanently caching an empty result.
+        expect(await checkpoints.claimWorkspaceCheckpoint(9)).toBeNull();
+
+        // Subsequent claim retries discovery and recovers the dirty orphan once documents/ is readable again.
+        const recovered = await checkpoints.claimWorkspaceCheckpoint(9);
+        expect(recovered?.tabs).toMatchObject([{workingCopyRef: unshownDirty.ref, isDirty: true}]);
+    });
+});

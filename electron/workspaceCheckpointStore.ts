@@ -5,6 +5,7 @@ import {decodeManifest, type DocumentDirectory, DOCUMENTS_DIR, isDirty, MANIFEST
 import {
     readWorkspaceCheckpoints,
     removeWorkspaceCheckpoint,
+    WORKSPACES_DIR,
     writeWorkspaceCheckpoint,
     type IUnreadableEntry,
     type IWorkspaceCheckpoint as IStoredCheckpoint,
@@ -27,6 +28,7 @@ import {isErrnoException, isRecord} from '@contracts/runtimeGuards';
 import {
     getDocumentStore,
     getWorkingCopyBackingEntry,
+    hasSessionTouchedDocuments,
     type IOpenDocument,
     openDocuments,
     reopenStoredDocument,
@@ -72,13 +74,18 @@ let queue: Promise<unknown> = Promise.resolve();
 
 const port = () => getDocumentStore().port;
 
-async function readRawCheckpoints(reportUnreadable = false) {
+async function readRawCheckpointsSnapshot(reportUnreadable = false) {
     const unreadable: IUnreadableEntry[] = [];
-    const checkpoints = await readWorkspaceCheckpoints(port(), unreadable);
+    const workspaceEntries = await port().list(WORKSPACES_DIR);
+    const checkpoints = await readWorkspaceCheckpoints(port(), unreadable, workspaceEntries);
     if (reportUnreadable) {
         unreadable.forEach(({path, error}) => log.warn('Kept recovery data that cannot be read', {path, error: getErrorMessage(error)}));
     }
-    return checkpoints;
+    return {workspaceEntries, checkpoints};
+}
+
+async function readRawCheckpoints(reportUnreadable = false) {
+    return (await readRawCheckpointsSnapshot(reportUnreadable)).checkpoints;
 }
 
 function serialize<T>(operation: () => Promise<T>) {
@@ -328,7 +335,7 @@ function hasClaimableCheckpoint(checkpoints: ReadonlyMap<string, IStoredCheckpoi
     return [...checkpoints].some(([id, stored]) => id !== excludeId && decodeStored(stored) !== null && isClaimable(id, claimantId));
 }
 
-async function unshownUnsavedDirectories(checkpoints: ReadonlyMap<string, IStoredCheckpoint | null>) {
+async function unshownUnsavedDirectories(checkpoints: ReadonlyMap<string, IStoredCheckpoint | null>, workspaceEntries?: readonly string[]) {
     const shownDirectories = new Set(
         [...checkpoints.values()].flatMap((stored) =>
             (decodeStored(stored)?.tabs ?? []).flatMap((tab) =>
@@ -336,6 +343,10 @@ async function unshownUnsavedDirectories(checkpoints: ReadonlyMap<string, IStore
             ),
         ),
     );
+    if (!hasSessionTouchedDocuments()) {
+        const prefetchedWorkspaces = workspaceEntries ? {workspaceEntries, checkpoints} : undefined;
+        return (await unheldUnsavedDocuments(prefetchedWorkspaces)).filter((directory) => !shownDirectories.has(directory));
+    }
     return findUnshownUnsavedDirectories({
         port: port(),
         shownDirectories,
@@ -377,8 +388,10 @@ export function hasRecoverableWorkspaceCheckpoints(senderId: number, owner?: Web
         if (!claimantId || !isActiveOwner(claimantId, claimant)) {
             return false;
         }
-        const checkpoints = await readRawCheckpoints();
-        return hasClaimableCheckpoint(checkpoints, claimantId) || (await unshownUnsavedDirectories(checkpoints)).length > 0;
+        const {workspaceEntries, checkpoints} = await readRawCheckpointsSnapshot();
+        return (
+            hasClaimableCheckpoint(checkpoints, claimantId) || (await unshownUnsavedDirectories(checkpoints, workspaceEntries)).length > 0
+        );
     });
 }
 
@@ -438,7 +451,7 @@ export function claimWorkspaceCheckpoint(senderId: number, owner?: WebContents, 
             if (canSelfClaim) {
                 claimant.phase = 'restoring';
             }
-            const checkpoints = await readRawCheckpoints(true);
+            const {workspaceEntries, checkpoints} = await readRawCheckpointsSnapshot(true);
             priorClaimant = checkpoints.get(claimantId) ?? null;
             for (const [ownerId, stored] of checkpoints) {
                 const checkpoint = decodeStored(stored);
@@ -451,7 +464,7 @@ export function claimWorkspaceCheckpoint(senderId: number, owner?: WebContents, 
                     newest = {ownerId, stored, checkpoint};
                 }
             }
-            const unshown = await unshownUnsavedDirectories(checkpoints);
+            const unshown = await unshownUnsavedDirectories(checkpoints, workspaceEntries);
             if ((!newest && unshown.length === 0) || !isActiveOwner(claimantId, claimant)) {
                 return null;
             }

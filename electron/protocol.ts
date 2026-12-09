@@ -1,7 +1,8 @@
 import {app, net, protocol} from 'electron';
-import {readdirSync} from 'node:fs';
-import {basename, dirname, extname, join, normalize, relative} from 'node:path';
+import {readdir} from 'node:fs/promises';
+import {basename, dirname, extname, isAbsolute, join, normalize, relative} from 'node:path';
 import {pathToFileURL} from 'node:url';
+import {isErrnoException} from '@contracts/runtimeGuards';
 import {config} from '@electron/config';
 import {resolveProductionContentSecurityPolicy} from '@electron/security/csp';
 
@@ -23,12 +24,20 @@ const MIME_TYPES = new Map([
 ]);
 
 type TStaticEntryKind = 'file' | 'directory';
+type TDirectoryReadResult = {status: 'ok'; entries: ReadonlyMap<string, TStaticEntryKind>} | {status: 'missing'} | {status: 'error'};
+type TStaticEntryKindResult = {status: 'ok'; kind: TStaticEntryKind | null} | {status: 'error'};
+interface IStaticPathResolutionResult {
+    resolvedPath: string | null;
+    cacheable: boolean;
+}
 
 let isSchemeRegistered = false;
 let isHandlerRegistered = false;
 const packagedPathResolutionCache = new Map<string, string | null>();
+const inFlightPathResolutions = new Map<string, Promise<string | null>>();
 const PACKAGED_PATH_RESOLUTION_CACHE_MAX_ENTRIES = 4_096;
 const packagedDirectoryEntryCache = new Map<string, ReadonlyMap<string, TStaticEntryKind> | null>();
+const inFlightDirectoryReads = new Map<string, Promise<TDirectoryReadResult>>();
 const PACKAGED_DIRECTORY_ENTRY_CACHE_MAX_ENTRIES = 256;
 
 export function registerAppProtocolScheme() {
@@ -59,7 +68,7 @@ function isPackagedDirectoryCacheEnabled() {
     return !config.isDev && app.isPackaged;
 }
 
-function resolveStaticFilePath(url: URL) {
+async function resolveStaticFilePath(url: URL): Promise<string | null> {
     const cacheKey = `${url.hostname}\0${url.pathname}`;
     if (packagedPathResolutionCache.has(cacheKey)) {
         const cachedPath = packagedPathResolutionCache.get(cacheKey) ?? null;
@@ -68,92 +77,135 @@ function resolveStaticFilePath(url: URL) {
         return cachedPath;
     }
 
-    const resolvedPath = resolveUncachedStaticFilePath(url);
-    const oldestKey = packagedPathResolutionCache.keys().next().value;
-    if (oldestKey !== undefined && packagedPathResolutionCache.size >= PACKAGED_PATH_RESOLUTION_CACHE_MAX_ENTRIES) {
-        packagedPathResolutionCache.delete(oldestKey);
+    const existing = inFlightPathResolutions.get(cacheKey);
+    if (existing) {
+        return existing;
     }
-    packagedPathResolutionCache.set(cacheKey, resolvedPath);
-    return resolvedPath;
+
+    const resolution = resolveUncachedStaticFilePath(url)
+        .then(({resolvedPath, cacheable}) => {
+            if (cacheable) {
+                const oldestKey = packagedPathResolutionCache.keys().next().value;
+                if (oldestKey !== undefined && packagedPathResolutionCache.size >= PACKAGED_PATH_RESOLUTION_CACHE_MAX_ENTRIES) {
+                    packagedPathResolutionCache.delete(oldestKey);
+                }
+                packagedPathResolutionCache.set(cacheKey, resolvedPath);
+            }
+            return resolvedPath;
+        })
+        .finally(() => {
+            inFlightPathResolutions.delete(cacheKey);
+        });
+    inFlightPathResolutions.set(cacheKey, resolution);
+    return resolution;
 }
 
-function readUncachedDirectoryEntryKinds(directoryPath: string): ReadonlyMap<string, TStaticEntryKind> | null {
+async function readUncachedDirectoryEntryKinds(directoryPath: string): Promise<TDirectoryReadResult> {
     try {
         const entries = new Map<string, TStaticEntryKind>();
-        for (const candidate of readdirSync(directoryPath, {withFileTypes: true})) {
+        for (const candidate of await readdir(directoryPath, {withFileTypes: true})) {
             if (candidate.isFile()) {
                 entries.set(candidate.name, 'file');
             } else if (candidate.isDirectory()) {
                 entries.set(candidate.name, 'directory');
             }
         }
-        return entries;
-    } catch {
-        return null;
+        return {status: 'ok', entries};
+    } catch (error) {
+        if (isErrnoException(error) && (error.code === 'ENOENT' || error.code === 'ENOTDIR')) {
+            return {status: 'missing'};
+        }
+        return {status: 'error'};
     }
 }
 
-function readPackagedDirectoryEntryKinds(directoryPath: string) {
+function readPackagedDirectoryEntryKinds(directoryPath: string): Promise<TDirectoryReadResult> {
     if (packagedDirectoryEntryCache.has(directoryPath)) {
         const cachedEntries = packagedDirectoryEntryCache.get(directoryPath) ?? null;
         packagedDirectoryEntryCache.delete(directoryPath);
         packagedDirectoryEntryCache.set(directoryPath, cachedEntries);
-        return cachedEntries;
+        return Promise.resolve(cachedEntries === null ? {status: 'missing'} : {status: 'ok', entries: cachedEntries});
     }
 
-    const entries = readUncachedDirectoryEntryKinds(directoryPath);
-    const oldestKey = packagedDirectoryEntryCache.keys().next().value;
-    if (oldestKey !== undefined && packagedDirectoryEntryCache.size >= PACKAGED_DIRECTORY_ENTRY_CACHE_MAX_ENTRIES) {
-        packagedDirectoryEntryCache.delete(oldestKey);
+    const existing = inFlightDirectoryReads.get(directoryPath);
+    if (existing) {
+        return existing;
     }
-    packagedDirectoryEntryCache.set(directoryPath, entries);
-    return entries;
+
+    const readPromise = readUncachedDirectoryEntryKinds(directoryPath)
+        .then((result) => {
+            if (result.status !== 'error') {
+                const oldestKey = packagedDirectoryEntryCache.keys().next().value;
+                if (oldestKey !== undefined && packagedDirectoryEntryCache.size >= PACKAGED_DIRECTORY_ENTRY_CACHE_MAX_ENTRIES) {
+                    packagedDirectoryEntryCache.delete(oldestKey);
+                }
+                packagedDirectoryEntryCache.set(directoryPath, result.status === 'ok' ? result.entries : null);
+            }
+            return result;
+        })
+        .finally(() => {
+            inFlightDirectoryReads.delete(directoryPath);
+        });
+    inFlightDirectoryReads.set(directoryPath, readPromise);
+    return readPromise;
 }
 
 // Electron answers a stat inside app.asar by constructing an fs.Stats, which
 // Node deprecates (DEP0180), so the packaged app printed that warning on its
 // first request. A directory listing reports the entry kind without one.
-function readStaticEntryKind(entryPath: string): TStaticEntryKind | null {
+async function readStaticEntryKind(entryPath: string): Promise<TStaticEntryKindResult> {
     const name = basename(entryPath);
     const directoryPath = dirname(entryPath);
     if (isPackagedDirectoryCacheEnabled()) {
-        return readPackagedDirectoryEntryKinds(directoryPath)?.get(name) ?? null;
+        const result = await readPackagedDirectoryEntryKinds(directoryPath);
+        if (result.status === 'error') {
+            return {status: 'error'};
+        }
+        return {status: 'ok', kind: result.status === 'ok' ? (result.entries.get(name) ?? null) : null};
     }
 
     try {
-        const entry = readdirSync(directoryPath, {withFileTypes: true}).find((candidate) => candidate.name === name);
-        return entry?.isFile() ? 'file' : entry?.isDirectory() ? 'directory' : null;
-    } catch {
-        return null;
+        const entry = (await readdir(directoryPath, {withFileTypes: true})).find((candidate) => candidate.name === name);
+        return {status: 'ok', kind: entry?.isFile() ? 'file' : entry?.isDirectory() ? 'directory' : null};
+    } catch (error) {
+        if (isErrnoException(error) && (error.code === 'ENOENT' || error.code === 'ENOTDIR')) {
+            return {status: 'ok', kind: null};
+        }
+        return {status: 'error'};
     }
 }
 
-function resolveUncachedStaticFilePath(url: URL) {
+async function resolveUncachedStaticFilePath(url: URL): Promise<IStaticPathResolutionResult> {
     if (url.hostname !== APP_PROTOCOL_HOST) {
-        return null;
+        return {resolvedPath: null, cacheable: true};
     }
 
     let decodedPathname: string;
     try {
         decodedPathname = decodeURIComponent(url.pathname);
     } catch {
-        return null;
+        return {resolvedPath: null, cacheable: true};
     }
     const normalizedPath = normalize(decodedPathname.replace(/^\/+/u, ''));
     const candidatePath = join(config.renderer.staticRoot, normalizedPath);
     const relativePath = relative(config.renderer.staticRoot, candidatePath);
-    if (relativePath.startsWith('..') || relativePath === '..') {
-        return null;
+    if (relativePath.startsWith('..') || relativePath === '..' || isAbsolute(relativePath)) {
+        return {resolvedPath: null, cacheable: true};
     }
 
-    const candidateKind = readStaticEntryKind(candidatePath);
-    if (candidateKind === 'file') {
-        return candidatePath;
-    }
-    if (candidateKind === 'directory') {
+    let sawReadError = false;
+    const candidateResult = await readStaticEntryKind(candidatePath);
+    if (candidateResult.status === 'error') {
+        sawReadError = true;
+    } else if (candidateResult.kind === 'file') {
+        return {resolvedPath: candidatePath, cacheable: true};
+    } else if (candidateResult.kind === 'directory') {
         const indexPath = join(candidatePath, 'index.html');
-        if (readStaticEntryKind(indexPath) === 'file') {
-            return indexPath;
+        const indexResult = await readStaticEntryKind(indexPath);
+        if (indexResult.status === 'error') {
+            sawReadError = true;
+        } else if (indexResult.kind === 'file') {
+            return {resolvedPath: indexPath, cacheable: true};
         }
     }
 
@@ -162,12 +214,15 @@ function resolveUncachedStaticFilePath(url: URL) {
             config.renderer.staticRoot,
             normalizedPath === 'electron' || normalizedPath.startsWith('electron/') ? 'electron/index.html' : 'index.html',
         );
-        if (readStaticEntryKind(fallbackPath) === 'file') {
-            return fallbackPath;
+        const fallbackResult = await readStaticEntryKind(fallbackPath);
+        if (fallbackResult.status === 'error') {
+            sawReadError = true;
+        } else if (fallbackResult.kind === 'file') {
+            return {resolvedPath: fallbackPath, cacheable: true};
         }
     }
 
-    return null;
+    return {resolvedPath: null, cacheable: !sawReadError};
 }
 
 export function setupAppProtocolHandler() {
@@ -181,7 +236,7 @@ export function setupAppProtocolHandler() {
     isHandlerRegistered = true;
     protocol.handle(APP_PROTOCOL_SCHEME, async (request) => {
         const url = new URL(request.url);
-        const filePath = resolveStaticFilePath(url);
+        const filePath = await resolveStaticFilePath(url);
         if (!filePath) {
             return createResponse('Not found', {
                 status: 404,

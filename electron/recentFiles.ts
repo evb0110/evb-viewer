@@ -15,6 +15,11 @@ import {getErrorMessage} from '@electron/utils/error';
 import {atomicReplace, makeSiblingTempPath, recoverWindowsAtomicReplace} from '@electron/utils/atomicReplace';
 import {runtimeConfig} from '@electron/runtimeConfig';
 import {quarantineCorruptFile} from '@electron/utils/quarantineCorruptFile';
+import {
+    getStartupBackgroundAbortSignal,
+    getStartupWorkProfile,
+    waitForForegroundDocumentOpenIdle,
+} from '@electron/bootstrap/startupWorkProfile';
 import * as v from 'valibot';
 
 /** Duration (ms) the recent-files in-memory cache is considered fresh. */
@@ -30,6 +35,7 @@ const BOOTSTRAP_RECENT_FILES_DIR_NAMES = ['EVB Viewer Dev', 'EVB Viewer', 'EVB-V
 let recentFilesCache: IRecentFile[] = [];
 let cacheTimestamp = 0;
 let recentFilesRefreshPromise: Promise<IRecentFile[]> | null = null;
+let recentFilesMetadataRefreshPromise: Promise<boolean> | null = null;
 let recentFilesOperationQueue: Promise<unknown> = Promise.resolve();
 
 interface IFilteredRecentFiles<TFile extends IRecentFile> {
@@ -44,6 +50,7 @@ interface IPathInspectionResult {
     code?: 'ENOENT' | 'ENOTDIR';
     size?: number;
     modifiedAt?: TEpochMs;
+    timedOut?: boolean;
 }
 
 class RecentFileStatTimeoutError extends Error {
@@ -173,25 +180,76 @@ async function inspectPath(filePath: string): Promise<IPathInspectionResult> {
                       ? `Recent file path temporarily unavailable; preserving entry (${filePath})`
                       : `Recent file path unreadable; preserving entry (${filePath}): ${getErrorMessage(error)}`,
             );
-            return {status: unavailable ? 'unavailable' : 'unreadable'};
+            return {status: unavailable ? 'unavailable' : 'unreadable', ...(timedOut ? {timedOut: true} : {})};
         }
     }
 
     return {status: 'missing'};
 }
 
-async function filterExistingFiles<TFile extends IRecentFile>(files: TFile[]): Promise<IFilteredRecentFiles<TFile>> {
+async function mapWithBoundedConcurrency<TItem, TResult>(
+    items: readonly TItem[],
+    concurrency: number,
+    worker: (item: TItem) => Promise<TResult>,
+): Promise<TResult[]> {
+    const limit = Math.max(1, Math.min(items.length, Math.floor(concurrency)));
+    const results = new Array<TResult>(items.length);
+    let nextIndex = 0;
+
+    async function runWorker() {
+        for (;;) {
+            const currentIndex = nextIndex;
+            if (currentIndex >= items.length) {
+                return;
+            }
+            nextIndex += 1;
+            results[currentIndex] = await worker(items[currentIndex]!);
+        }
+    }
+
+    await Promise.all(Array.from({length: limit}, () => runWorker()));
+    return results;
+}
+
+async function filterExistingFiles<TFile extends IRecentFile>(
+    files: TFile[],
+    options: {yieldToForegroundOpens?: boolean; stopOnTimeout?: boolean; signal?: AbortSignal} = {},
+): Promise<IFilteredRecentFiles<TFile>> {
     let removedMissingCount = 0;
     let unreadableCount = 0;
     const checks: TFile[] = [];
     const nativeFiles = files.filter((file) => isNativeLegacyDocumentRef(file.originalPath));
     removedMissingCount += files.length - nativeFiles.length;
-    const inspections = await Promise.all(
-        uniqBy(nativeFiles, (item) => item.originalPath).map(async (file) => ({
+    const uniqueFiles = uniqBy(nativeFiles, (item) => item.originalPath);
+    const {recentFilesStatConcurrency} = getStartupWorkProfile();
+    let stopSubmitting = false;
+    const inspections = await mapWithBoundedConcurrency(uniqueFiles, recentFilesStatConcurrency, async (file) => {
+        if (stopSubmitting || options.signal?.aborted) {
+            return {
+                file,
+                inspection: {status: 'unavailable' as const},
+            };
+        }
+        if (options.yieldToForegroundOpens) {
+            await waitForForegroundDocumentOpenIdle(options.signal);
+            if (stopSubmitting || options.signal?.aborted) {
+                return {
+                    file,
+                    inspection: {status: 'unavailable' as const},
+                };
+            }
+        }
+        const inspection = await inspectPath(file.originalPath);
+        if (options.stopOnTimeout && inspection.timedOut) {
+            // Stop pulling further paths so slow/offline shares cannot exceed
+            // the bounded FS concurrency cap with timed-out raw stat calls.
+            stopSubmitting = true;
+        }
+        return {
             file,
-            inspection: await inspectPath(file.originalPath),
-        })),
-    );
+            inspection,
+        };
+    });
 
     for (const {file, inspection} of inspections) {
         if (inspection.status === 'missing') {
@@ -428,20 +486,17 @@ function refreshRecentFilesCache(): Promise<IRecentFile[]> {
         return recentFilesRefreshPromise;
     }
 
+    // Load persisted entries without eager per-entry `stat` fan-out so cold startup
+    // menu building and initial Start-screen display never stall behind HDD or
+    // offline-volume stat latency. Metadata refresh runs asynchronously via
+    // `refreshRecentFilesMetadata()`.
     const refreshPromise = enqueueRecentFilesOperation(async () => {
         const data = await loadRecentFilesData();
-        const filtered = await filterExistingFiles(data.files);
-        if (!isEqual(data.files, filtered.files)) {
-            data.files = filtered.files;
-            await saveRecentFilesData(data);
-        }
-        recentFilesCache = cloneRecentFiles(filtered.files);
+        recentFilesCache = cloneRecentFiles(data.files);
         cacheTimestamp = Date.now();
         if (STARTUP_TRACE_ENABLED) {
-            logger.info('[startup] recentFiles:get disk refresh', {
-                fileCount: filtered.files.length,
-                removedMissingCount: filtered.removedMissingCount,
-                unreadableCount: filtered.unreadableCount,
+            logger.info('[startup] recentFiles:get disk load', {
+                fileCount: data.files.length,
             });
         }
         return cloneRecentFiles(recentFilesCache);
@@ -451,6 +506,97 @@ function refreshRecentFilesCache(): Promise<IRecentFile[]> {
         .finally(() => {
             if (recentFilesRefreshPromise === refreshPromise) {
                 recentFilesRefreshPromise = null;
+            }
+        })
+        .catch(() => {});
+    return refreshPromise;
+}
+
+/**
+ * Asynchronously refreshes missing or stale `fileSize` / `modifiedAt` metadata
+ * for persisted Recent Files entries with bounded concurrency, yielding to
+ * active foreground document opens and committing only changed entries through
+ * the serialized persistence queue.
+ */
+export function refreshRecentFilesMetadata(): Promise<boolean> {
+    if (recentFilesMetadataRefreshPromise) {
+        return recentFilesMetadataRefreshPromise;
+    }
+
+    const refreshPromise = (async () => {
+        const snapshot = await readRecentFilesData();
+        if (snapshot.files.length === 0) {
+            return false;
+        }
+
+        const signal = getStartupBackgroundAbortSignal();
+        const filtered = await filterExistingFiles(snapshot.files, {
+            yieldToForegroundOpens: true,
+            stopOnTimeout: true,
+            signal,
+        });
+        if (signal.aborted) {
+            return false;
+        }
+        const updatesByPath = new Map<TDocumentRef, {fileSize: number; modifiedAt?: TEpochMs}>();
+        const baselineByPath = new Map(snapshot.files.map((file) => [file.originalPath, file]));
+        for (const refreshed of filtered.files) {
+            const baseline = baselineByPath.get(refreshed.originalPath);
+            if (!baseline) {
+                continue;
+            }
+            if (baseline.fileSize !== refreshed.fileSize || baseline.modifiedAt !== refreshed.modifiedAt) {
+                updatesByPath.set(refreshed.originalPath, {
+                    fileSize: refreshed.fileSize,
+                    ...(refreshed.modifiedAt === undefined ? {} : {modifiedAt: refreshed.modifiedAt}),
+                });
+            }
+        }
+
+        if (updatesByPath.size === 0) {
+            return false;
+        }
+
+        const updated = await mutateRecentFiles((data) => {
+            let changed = false;
+            const nextFiles = data.files.map((file) => {
+                const patch = updatesByPath.get(file.originalPath);
+                if (!patch) {
+                    return file;
+                }
+                const nextEntry = {
+                    ...file,
+                    fileSize: patch.fileSize,
+                    ...(patch.modifiedAt === undefined ? {} : {modifiedAt: patch.modifiedAt}),
+                };
+                if (!isEqual(file, nextEntry)) {
+                    changed = true;
+                    return nextEntry;
+                }
+                return file;
+            });
+            if (changed) {
+                data.files = nextFiles;
+            }
+            return changed;
+        });
+
+        if (STARTUP_TRACE_ENABLED) {
+            logger.info('[startup] recentFiles metadata refresh', {
+                fileCount: filtered.files.length,
+                updatedCount: updatesByPath.size,
+                removedMissingCount: filtered.removedMissingCount,
+                unreadableCount: filtered.unreadableCount,
+            });
+        }
+        return updated;
+    })();
+
+    recentFilesMetadataRefreshPromise = refreshPromise;
+    void refreshPromise
+        .finally(() => {
+            if (recentFilesMetadataRefreshPromise === refreshPromise) {
+                recentFilesMetadataRefreshPromise = null;
             }
         })
         .catch(() => {});
