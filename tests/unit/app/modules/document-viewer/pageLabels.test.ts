@@ -33,6 +33,28 @@ describe('document page labels', () => {
 
     it('falls back to numeric width when labels do not match page count', () => {
         expect(getMaxPageIndicatorLength(120, ['i', 'ii'])).toBe(3);
+        expect(getMaxPageIndicatorLength(120, createPageLabelModel(10, [{startPage: 1, style: 'R', prefix: '', startNumber: 1}]))).toBe(3);
+    });
+
+    it('finds the widest Roman numeral inside a range segment instead of only checking endpoints', () => {
+        const romanFrontMatter = createPageLabelModel(380, [
+            {startPage: 1, style: 'R', prefix: '', startNumber: 1},
+            {startPage: 11, style: 'D', prefix: '', startNumber: 1},
+        ]);
+        // Page 8 is "VIII (8)" (8 chars), page 10 is "X (10)" (6 chars), page 380 is "370 (380)" (9 chars).
+        expect(getMaxPageIndicatorLength(380, romanFrontMatter)).toBe('370 (380)'.length);
+
+        const romanOnly = createPageLabelModel(10, [{startPage: 1, style: 'R', prefix: '', startNumber: 1}]);
+        // Endpoints are "I (1)" (5), "II (2)" (6), "X (10)" (6); interior page 8 is "VIII (8)" (8).
+        expect(getMaxPageIndicatorLength(10, romanOnly)).toBe('VIII (8)'.length);
+
+        const longRoman = createPageLabelModel(20, [{startPage: 1, style: 'R', prefix: '', startNumber: 1}]);
+        // Interior page 18 is "XVIII (18)" (10 chars), longer than endpoints "I (1)" and "XX (20)".
+        expect(getMaxPageIndicatorLength(20, longRoman)).toBe('XVIII (18)'.length);
+
+        const numericPrefixMatchingEnd = createPageLabelModel(120, [{startPage: 1, style: null, prefix: '120', startNumber: 1}]);
+        // Page 120 omits "(120)" because label === "120", while page 119 renders "120 (119)" (9 chars).
+        expect(getMaxPageIndicatorLength(120, numericPrefixMatchingEnd)).toBe('120 (119)'.length);
     });
 
     it('prefers numeric page labels over physical page numbers when labels exist', () => {

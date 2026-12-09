@@ -20,7 +20,7 @@
                 :disabled="disabled || commandPage <= 1"
                 grouped
                 variant="segmented"
-                @click="goToPrevious"
+                @click="stepPage(-1)"
             />
         </div>
 
@@ -30,10 +30,11 @@
                 ref="pageDisplayRef"
                 class="page-controls-display"
                 :class="{'is-loading': !hasPages}"
+                :style="pageDisplay.style"
                 :disabled="disabled || totalPages === 0"
                 :aria-busy="!hasPages ? 'true' : undefined"
-                :aria-label="pageDisplayLabel"
-                :title="pageDisplayLabel"
+                :aria-label="pageDisplay.label"
+                :title="pageDisplay.label"
                 @click="startEditing"
             >
                 <span
@@ -43,14 +44,14 @@
                 />
                 <template v-else>
                     <span class="page-controls-current">
-                        <span class="page-controls-current-primary">{{ pageIndicatorParts.primary }}</span>
+                        <span class="page-controls-current-primary">{{ pageDisplay.parts.primary }}</span>
                         <span
-                            v-if="pageIndicatorParts.secondary"
+                            v-if="pageDisplay.parts.secondary"
                             class="page-controls-current-secondary"
-                            >{{ pageIndicatorParts.secondary }}</span
+                            >{{ pageDisplay.parts.secondary }}</span
                         >
                     </span>
-                    <span class="page-controls-compact">{{ displayPage }}</span>
+                    <span class="page-controls-compact">{{ commandPage }}</span>
                     <span class="page-controls-slash">/</span>
                     <span class="page-controls-total">{{ totalPages }}</span>
                 </template>
@@ -58,14 +59,17 @@
             <div
                 v-else
                 class="page-controls-display is-editing"
+                :style="pageDisplay.style"
+                @mousedown.self.prevent="pageInputRef?.focus()"
             >
                 <span class="page-controls-current">
                     <input
                         ref="pageInputRef"
                         v-model="pageInputValue"
                         class="page-controls-inline-input"
-                        :inputmode="effectivePageLabels ? 'text' : 'numeric'"
-                        :aria-label="pageDisplayLabel"
+                        size="1"
+                        :inputmode="pageDisplay.effectivePageLabels ? 'text' : 'numeric'"
+                        :aria-label="pageDisplay.label"
                         @keydown.enter.prevent="closeByKeyboard(commitPageInput)"
                         @keydown.escape.prevent="closeByKeyboard(cancelEditing)"
                         @blur="commitPageInput"
@@ -91,7 +95,7 @@
                 :disabled="disabled || (totalPages > 0 && commandPage >= totalPages)"
                 grouped
                 variant="segmented"
-                @click="goToNext"
+                @click="stepPage(1)"
             />
         </div>
         <div class="page-controls-item page-controls-item--edge">
@@ -113,7 +117,7 @@ import type {TPdfViewMode} from '@contracts/shared';
 import ToolbarButton from '@app/components/ToolbarButton.vue';
 import {findPageByPageLabelInput, type TDocumentPageLabelLookup} from '@app/modules/document-viewer/public';
 import {
-    getPdfPageDropdownIndicatorParts,
+    getPdfPageDropdownDisplayState,
     getPdfPageDropdownInputLabel,
     resolvePdfPageDropdownDisplayPage,
     stepPdfPageDropdownCommand,
@@ -163,55 +167,26 @@ const commandPage = computed(() =>
         totalPages,
     }),
 );
-const displayPage = computed(() => commandPage.value);
-
-const effectivePageLabels = computed<TDocumentPageLabelLookup>(() => {
-    if (!pageLabels) {
-        return null;
-    }
-    if (Array.isArray(pageLabels)) {
-        return pageLabels.length === totalPages ? pageLabels : null;
-    }
-    return 'totalPages' in pageLabels && pageLabels.totalPages === totalPages ? pageLabels : null;
-});
-
-function getInputLabelForPage(page: number) {
-    return getPdfPageDropdownInputLabel(page, effectivePageLabels.value);
-}
-
-function getCurrentInputLabel() {
-    return getInputLabelForPage(displayPage.value);
-}
-
-watch(
-    () => displayPage.value,
-    () => {
-        pageInputValue.value = getCurrentInputLabel();
-    },
+const pageDisplay = computed(() =>
+    getPdfPageDropdownDisplayState({
+        page: commandPage.value,
+        pageLabels,
+        totalPages,
+    }),
 );
 
-const pageIndicatorParts = computed(() => {
-    return getPdfPageDropdownIndicatorParts({
-        page: displayPage.value,
-        pageLabels: effectivePageLabels.value,
-        totalPages,
-    });
-});
+function syncInputValue() {
+    pageInputValue.value = getPdfPageDropdownInputLabel(commandPage.value, pageDisplay.value.effectivePageLabels);
+}
 
-const pageDisplayLabel = computed(() => {
-    if (!hasPages.value) {
-        return undefined;
-    }
-    const {primary, secondary} = pageIndicatorParts.value;
-    return `${secondary ? `${primary} ${secondary}` : primary} / ${totalPages}`;
-});
+watch(commandPage, syncInputValue);
 
 function startEditing() {
     if (disabled || totalPages === 0) {
         return;
     }
     isEditing.value = true;
-    pageInputValue.value = getCurrentInputLabel();
+    syncInputValue();
     void nextTick(() => {
         pageInputRef.value?.focus();
         pageInputRef.value?.select();
@@ -220,7 +195,7 @@ function startEditing() {
 
 function cancelEditing() {
     isEditing.value = false;
-    pageInputValue.value = getCurrentInputLabel();
+    syncInputValue();
 }
 
 // A keyboard close hands focus back to the page button the field replaced.
@@ -234,22 +209,12 @@ function goToFirst() {
     isEditing.value = false;
 }
 
-function goToPrevious() {
-    if (commandPage.value > 1) {
-        const newPage = stepPdfPageDropdownCommand(commandPage.value, viewMode, totalPages, -1);
-        if (newPage === commandPage.value) {
-            return;
-        }
-        emit('goToPage', newPage);
+function stepPage(direction: -1 | 1) {
+    if (direction < 0 ? commandPage.value <= 1 : totalPages > 0 && commandPage.value >= totalPages) {
+        return;
     }
-}
-
-function goToNext() {
-    if (totalPages <= 0 || commandPage.value < totalPages) {
-        const newPage = stepPdfPageDropdownCommand(commandPage.value, viewMode, totalPages, 1);
-        if (newPage === commandPage.value) {
-            return;
-        }
+    const newPage = stepPdfPageDropdownCommand(commandPage.value, viewMode, totalPages, direction);
+    if (newPage !== commandPage.value) {
         emit('goToPage', newPage);
     }
 }
@@ -263,7 +228,7 @@ function commitPageInput() {
     if (!isEditing.value) {
         return;
     }
-    const page = findPageByPageLabelInput(pageInputValue.value, totalPages, effectivePageLabels.value);
+    const page = findPageByPageLabelInput(pageInputValue.value, totalPages, pageDisplay.value.effectivePageLabels);
     if (page !== null) {
         emit('goToPage', page);
     }
@@ -286,14 +251,16 @@ onClickOutside(
 .page-controls-display {
     display: grid;
     grid-template-columns:
-        minmax(0, 1fr)
-        1.5ch
-        minmax(4ch, max-content);
+        minmax(calc(var(--page-current-width-ch, 3ch) + 0.5ch), max-content)
+        2ch
+        minmax(var(--page-total-width-ch, 3ch), max-content);
+    justify-content: center;
     align-items: center;
     padding: 0 var(--app-space-3xl);
-    inline-size: var(--pdf-toolbar-page-field-width);
-    min-width: 0;
+    min-inline-size: var(--pdf-toolbar-page-field-width);
+    inline-size: max-content;
     height: var(--toolbar-control-height, var(--app-toolbar-control-size));
+    font-size: var(--app-text-size-body);
     font-family: var(--app-font-mono);
     background: transparent;
     border: 1px solid transparent;
@@ -358,9 +325,6 @@ onClickOutside(
 
 .page-controls-current-primary {
     color: var(--ui-text);
-    min-width: 0;
-
-    @include app.truncate-single-line;
 }
 
 .page-controls-current-secondary {
@@ -375,6 +339,7 @@ onClickOutside(
 
 .page-controls-compact {
     display: none;
+    text-align: center;
 }
 
 .page-controls-total {
@@ -387,11 +352,11 @@ onClickOutside(
     background: transparent;
     border: none;
     outline: none;
-    flex: 1 1 auto;
+    flex: 1 1 0;
     text-align: right;
     padding: 0;
     min-width: 0;
-    width: auto;
+    width: 0;
 }
 
 @container (max-width: 520px) {
@@ -411,13 +376,15 @@ onClickOutside(
     }
 
     .page-controls-display {
-        grid-template-columns: minmax(0, 1fr);
+        grid-template-columns: minmax(calc(var(--page-total-width-ch, 3ch) + 0.5ch), 1fr);
     }
 
     .page-controls-compact {
         display: block;
+    }
 
-        @include app.truncate-single-line;
+    .page-controls-inline-input {
+        text-align: center;
     }
 }
 </style>
