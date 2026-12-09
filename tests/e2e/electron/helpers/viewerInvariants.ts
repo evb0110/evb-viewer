@@ -89,7 +89,7 @@ function describeUnmetRequirements(report: IViewerInvariantReport, options: IAss
     for (const id of options.requireRan ?? []) {
         const skip = report.skipped.find((entry) => entry.id === id);
         if (skip) {
-            unmet.push(`${id} did not run: ${skip.reason}`);
+            unmet.push(`${id} did not run (${skip.kind}): ${skip.reason}`);
         }
     }
 
@@ -125,7 +125,7 @@ function describeUnmetRequirements(report: IViewerInvariantReport, options: IAss
  * page plumbing so the decision itself can be exercised against a report built
  * in a browser fixture.
  */
-function evaluateViewerInvariantCheckpoint(
+export function evaluateViewerInvariantCheckpoint(
     report: IViewerInvariantReport,
     options: IAssertViewerInvariantsOptions,
 ): IViewerInvariantCheckpointResult {
@@ -144,6 +144,8 @@ function evaluateViewerInvariantCheckpoint(
     const unmet = describeUnmetRequirements(report, options);
 
     if (unexpected.length > 0 || outstanding.length > 0 || unmet.length > 0) {
+        const unavailable = report.skipped.filter((skip) => skip.kind === 'unavailable');
+        const notApplicable = report.skipped.filter((skip) => skip.kind === 'not-applicable');
         throw new Error(
             [
                 `Viewer invariants failed at checkpoint "${options.checkpoint}":`,
@@ -156,7 +158,9 @@ function evaluateViewerInvariantCheckpoint(
                               ' bin, or this checkpoint no longer reaches it.',
                       ]
                     : []),
-                `  not applicable here: ${report.skipped.map((skip) => skip.id).join(', ') || 'none'}`,
+                `  passed: ${report.passed.join(', ') || 'none'}`,
+                `  unavailable: ${unavailable.map((skip) => skip.id).join(', ') || 'none'}`,
+                `  not applicable here: ${notApplicable.map((skip) => skip.id).join(', ') || 'none'}`,
             ].join('\n'),
         );
     }

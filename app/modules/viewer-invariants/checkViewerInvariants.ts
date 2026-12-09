@@ -1,3 +1,4 @@
+import {VIEWER_INVARIANT_IDS} from '@contracts/diagnostics/viewerBugReport';
 import {HORIZONTAL_SCROLL_CLAMP_EPSILON_PX} from '@app/modules/pdf-viewer/public/domContracts';
 import {readViewerSurface} from '@app/modules/viewer-invariants/readViewerSurface';
 import {
@@ -157,6 +158,7 @@ function checkToolbarPageVisible(
     if (surface.toolbarPageNumber === null) {
         skipped.push({
             id: 'R1-toolbar-page-visible',
+            kind: 'not-applicable',
             reason:
                 surface.toolbarPageText === null
                     ? 'the toolbar page control is not on screen'
@@ -167,6 +169,7 @@ function checkToolbarPageVisible(
     if (visiblePages.length === 0) {
         skipped.push({
             id: 'R1-toolbar-page-visible',
+            kind: 'not-applicable',
             reason: 'no page covers enough of the viewport yet',
         });
         return;
@@ -215,6 +218,7 @@ function checkFitModeScrollRange(
     if (surface.zoomMode === 'custom') {
         skipped.push({
             id: 'L1-fit-mode-scroll-range',
+            kind: 'not-applicable',
             reason: 'the viewer is at a custom zoom, not a fit mode',
         });
         return;
@@ -223,6 +227,7 @@ function checkFitModeScrollRange(
     if (!currentPage) {
         skipped.push({
             id: 'L1-fit-mode-scroll-range',
+            kind: 'not-applicable',
             reason: 'no page covers enough of the viewport yet',
         });
         return;
@@ -248,6 +253,7 @@ function checkFitModeScrollRange(
     if (surface.continuousScroll) {
         skipped.push({
             id: 'L1-fit-mode-scroll-range',
+            kind: 'not-applicable',
             reason: 'fit-height bounds one page, which only holds in paged mode',
         });
         return;
@@ -282,6 +288,7 @@ function checkOverlayContainment(
     if (checkable.length === 0) {
         skipped.push({
             id: 'A1-annotation-page-containment',
+            kind: 'not-applicable',
             reason:
                 surface.overlays.length === 0
                     ? 'no annotation overlay is mounted'
@@ -423,6 +430,7 @@ function checkOverlayDrift(
     if (compared === 0) {
         skipped.push({
             id: 'A1-annotation-normalized-drift',
+            kind: 'not-applicable',
             reason: 'no annotation had a comparable earlier observation on the same page and rotation',
         });
     }
@@ -477,6 +485,7 @@ function checkNoteWindowPlacement(surface: IViewerSurface, violations: IViewerIn
     if (surface.noteWindows.length === 0) {
         skipped.push({
             id: 'A2-note-window-over-chrome',
+            kind: 'not-applicable',
             reason: 'no note window is open',
         });
         return;
@@ -670,6 +679,7 @@ function checkNoteWindowFollowsAnchor(
     if (compared === 0) {
         skipped.push({
             id: 'A2-note-window-follows-anchor',
+            kind: 'not-applicable',
             reason:
                 'no open note window had a comparable unclamped earlier observation' +
                 ' with its anchor on screen both times and the same user placement',
@@ -687,9 +697,18 @@ function checkRendererDiagnostics(
     violations: IViewerInvariantViolation[],
     skipped: IViewerInvariantSkip[],
 ) {
+    if (options.stateless === true) {
+        skipped.push({
+            id: 'C2-renderer-diagnostics-clean',
+            kind: 'not-applicable',
+            reason: 'stateless observation skips retained renderer diagnostics',
+        });
+        return;
+    }
     if (options.documentWellFormed !== true) {
         skipped.push({
             id: 'C2-renderer-diagnostics-clean',
+            kind: 'not-applicable',
             reason: 'the caller did not declare the open document well formed',
         });
         return;
@@ -730,25 +749,41 @@ function describeObservedIdentities(surface: IViewerSurface | null): IViewerObse
     };
 }
 
+function computePassedInvariants(violations: readonly IViewerInvariantViolation[], skipped: readonly IViewerInvariantSkip[]) {
+    const violatedIds = new Set(violations.map((entry) => entry.id));
+    const skippedIds = new Set(skipped.map((entry) => entry.id));
+    return VIEWER_INVARIANT_IDS.filter((id) => !violatedIds.has(id) && !skippedIds.has(id));
+}
+
 /**
- * Reads the rendered viewer once and judges every implemented invariant
- * against it. Cheap enough to run on every settled state.
+ * Evaluates every implemented invariant against a previously read viewer
+ * surface (or `null` when the surface was unreadable). Kept separate from DOM
+ * reading so unit tests can exercise every rule directly.
  */
-export function checkViewerInvariants(options: IViewerInvariantOptions = {}): IViewerInvariantReport {
+export function evaluateViewerSurfaceInvariants(
+    surface: IViewerSurface | null,
+    unavailableReason: string | null,
+    options: IViewerInvariantOptions = {},
+): IViewerInvariantReport {
     ensureViewerDiagnosticLog();
     const violations: IViewerInvariantViolation[] = [];
     const skipped: IViewerInvariantSkip[] = [];
     const unresolved: IViewerInvariantUnresolved[] = [];
 
-    if (options.settleFailure) {
+    if (typeof options.settleFailure === 'string' && options.settleFailure.length > 0) {
         violations.push({
             evidence: {reason: options.settleFailure},
             id: 'S0-viewer-settled',
             message: `the viewer did not settle: ${options.settleFailure}`,
         });
+    } else if (options.settleFailure === undefined) {
+        skipped.push({
+            id: 'S0-viewer-settled',
+            kind: 'not-applicable',
+            reason: 'no settle wait was requested for this observation',
+        });
     }
 
-    const {surface, unavailableReason} = readViewerSurface();
     if (!surface) {
         const reason = unavailableReason ?? 'the viewer surface was unreadable';
         for (const id of [
@@ -761,6 +796,7 @@ export function checkViewerInvariants(options: IViewerInvariantOptions = {}): IV
         ] as const) {
             skipped.push({
                 id,
+                kind: 'unavailable',
                 reason,
             });
         }
@@ -768,31 +804,61 @@ export function checkViewerInvariants(options: IViewerInvariantOptions = {}): IV
         return {
             observed: describeObservedIdentities(null),
             observedAt: Date.now(),
+            passed: computePassedInvariants(violations, skipped),
             skipped,
             unresolved,
             violations,
         };
     }
 
-    forgetOtherWorkspace(surface, options.remember ?? true);
+    const stateless = options.stateless === true;
+    if (!stateless) {
+        forgetOtherWorkspace(surface, options.remember ?? true);
+    }
     const visiblePages = findVisiblePages(surface);
     const pagesByNumber = new Map(surface.pages.map((page) => [page.pageNumber, page]));
 
     checkToolbarPageVisible(surface, visiblePages, violations, skipped);
     checkFitModeScrollRange(surface, visiblePages, violations, skipped);
     checkOverlayContainment(surface, pagesByNumber, violations, skipped);
-    checkOverlayDrift(surface, pagesByNumber, options, violations, skipped);
+    if (stateless) {
+        skipped.push({
+            id: 'A1-annotation-normalized-drift',
+            kind: 'not-applicable',
+            reason: 'stateless observation skips two-observation comparisons',
+        });
+    } else {
+        checkOverlayDrift(surface, pagesByNumber, options, violations, skipped);
+    }
     checkNoteWindowPlacement(surface, violations, skipped);
-    checkNoteWindowFollowsAnchor(surface, options, violations, skipped);
+    if (stateless) {
+        skipped.push({
+            id: 'A2-note-window-follows-anchor',
+            kind: 'not-applicable',
+            reason: 'stateless observation skips two-observation comparisons',
+        });
+    } else {
+        checkNoteWindowFollowsAnchor(surface, options, violations, skipped);
+    }
     checkRendererDiagnostics(options, violations, skipped);
 
     return {
         observed: describeObservedIdentities(surface),
         observedAt: Date.now(),
+        passed: computePassedInvariants(violations, skipped),
         skipped,
         unresolved,
         violations,
     };
+}
+
+/**
+ * Reads the rendered viewer once and judges every implemented invariant
+ * against it. Cheap enough to run on every settled state.
+ */
+export function checkViewerInvariants(options: IViewerInvariantOptions = {}): IViewerInvariantReport {
+    const {surface, unavailableReason} = readViewerSurface();
+    return evaluateViewerSurfaceInvariants(surface, unavailableReason, options);
 }
 
 export function formatViewerInvariantViolations(report: IViewerInvariantReport) {

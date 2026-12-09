@@ -85,6 +85,7 @@ export type IViewerUserAction = IViewerKeyAction | IViewerPointerAction | IViewe
 let gestures: IViewerWheelGestureAction[] = [];
 let actions: IViewerUserAction[] = [];
 let openGesture: IViewerWheelGestureAction | null = null;
+let openGestureHost: HTMLElement | null = null;
 let openTyping: IViewerTypingAction | null = null;
 let lastInputAt = 0;
 let disposeListeners: (() => void) | null = null;
@@ -112,14 +113,42 @@ function describeTarget(target: EventTarget | null) {
     return identity.trim().slice(0, CONTROL_DESCRIPTOR_LIMIT);
 }
 
+const ACTIVE_WORKSPACE_HOST_SELECTORS = [
+    '.editor-pane.is-active .workspace-host[data-workspace-active="true"]',
+    '.editor-pane.is-active .workspace-host',
+    '.workspace-host[data-workspace-active="true"]',
+    '.workspace-host',
+] as const;
+
+/**
+ * Resolves the event's workspace host using selector/attribute reads only,
+ * never layout measurement, so wheel/key/pointer recording stays layout-free.
+ */
+function findTargetWorkspaceHost(target: EventTarget | null) {
+    if (target instanceof Element) {
+        const closestHost = target.closest<HTMLElement>('.workspace-host');
+        if (closestHost) {
+            return closestHost;
+        }
+    }
+    for (const selector of ACTIVE_WORKSPACE_HOST_SELECTORS) {
+        const host = document.querySelector<HTMLElement>(selector);
+        if (host) {
+            return host;
+        }
+    }
+    return null;
+}
+
 /**
  * Attribute reads on one element. This runs inside every wheel, pointer and
  * key event, so it must not measure: a rect read or a viewport size read here
  * forces layout on the gesture the monitor is trying to observe, and can
  * manufacture the very settle failure it would then report.
  */
-function readViewerState(): IViewerActionViewerState {
-    const pageTrack = document.querySelector<HTMLElement>(PAGE_TRACK_SELECTOR);
+function readViewerState(target: EventTarget | null): IViewerActionViewerState {
+    const scope = findTargetWorkspaceHost(target) ?? document;
+    const pageTrack = scope.querySelector<HTMLElement>(PAGE_TRACK_SELECTOR);
     if (!pageTrack) {
         return {
             continuousScroll: null,
@@ -134,8 +163,9 @@ function readViewerState(): IViewerActionViewerState {
     };
 }
 
-function pointInViewport(clientX: number, clientY: number) {
-    const viewport = document.querySelector<HTMLElement>(VIEWPORT_SELECTOR);
+function pointInViewport(target: EventTarget | null, clientX: number, clientY: number) {
+    const scope = findTargetWorkspaceHost(target) ?? document;
+    const viewport = scope.querySelector<HTMLElement>(VIEWPORT_SELECTOR);
     if (!viewport) {
         return null;
     }
@@ -160,6 +190,7 @@ function closeOpenEntries() {
             gestures.splice(0, gestures.length - MAX_RETAINED_GESTURES);
         }
         openGesture = null;
+        openGestureHost = null;
     }
     if (openTyping) {
         pushAction(openTyping);
@@ -188,7 +219,8 @@ function recordWheel(event: WheelEvent, now: number) {
         pushAction(openTyping);
         openTyping = null;
     }
-    if (openGesture && continuesGesture(openGesture, event, now)) {
+    const host = findTargetWorkspaceHost(event.target);
+    if (openGesture && openGestureHost === host && continuesGesture(openGesture, event, now)) {
         openGesture.endedAt = now;
         openGesture.lastDelta = {
             x: event.deltaX,
@@ -206,6 +238,7 @@ function recordWheel(event: WheelEvent, now: number) {
         x: event.deltaX ?? 0,
         y: event.deltaY ?? 0,
     };
+    openGestureHost = host;
     // The single rect read a gesture costs, on its first packet only.
     openGesture = {
         ctrlKey: event.ctrlKey,
@@ -213,12 +246,12 @@ function recordWheel(event: WheelEvent, now: number) {
         firstDelta: delta,
         lastDelta: delta,
         packets: 1,
-        startPoint: pointInViewport(event.clientX ?? 0, event.clientY ?? 0),
+        startPoint: pointInViewport(event.target, event.clientX ?? 0, event.clientY ?? 0),
         startedAt: now,
         summedDelta: {...delta},
         target: describeTarget(event.target),
         type: 'wheel-gesture',
-        viewerState: readViewerState(),
+        viewerState: readViewerState(event.target),
     };
 }
 
@@ -237,11 +270,11 @@ function recordPointer(event: PointerEvent, now: number) {
                       y: Number(((clientY - rect.top) / rect.height).toFixed(3)),
                   }
                 : null,
-        pointInViewport: pointInViewport(clientX, clientY),
+        pointInViewport: pointInViewport(event.target, clientX, clientY),
         startedAt: now,
         target: describeTarget(event.target),
         type: event.type === 'pointerup' ? 'pointerup' : 'pointerdown',
-        viewerState: readViewerState(),
+        viewerState: readViewerState(event.target),
     });
 }
 
@@ -270,7 +303,7 @@ function recordKey(event: KeyboardEvent, now: number) {
             startedAt: now,
             target: describeTarget(event.target),
             type: 'typing',
-            viewerState: readViewerState(),
+            viewerState: readViewerState(event.target),
         };
         return;
     }
@@ -284,7 +317,7 @@ function recordKey(event: KeyboardEvent, now: number) {
         startedAt: now,
         target: describeTarget(event.target),
         type: 'key',
-        viewerState: readViewerState(),
+        viewerState: readViewerState(event.target),
     });
 }
 
@@ -328,6 +361,7 @@ export function disposeViewerActionLog() {
     actions = [];
     gestures = [];
     openGesture = null;
+    openGestureHost = null;
     openTyping = null;
     lastInputAt = 0;
 }

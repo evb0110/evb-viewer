@@ -43,6 +43,7 @@ let loadedCancellationToken: TCancellationTokenConstructor | null = null;
 
 const logger = createLogger('updates');
 const METADATA_REQUEST_TIMEOUT_MS = 10_000;
+const INSTALL_REVERIFY_TIMEOUT_MS = 3_000;
 const MIN_POLL_INTERVAL_MS = 60_000;
 const MAX_JITTER_RATIO = 0.12;
 const UPDATE_PROGRESS_BROADCAST_THROTTLE_MS = 250;
@@ -87,6 +88,7 @@ let currentCheckPromise: Promise<void> | null = null;
 let currentDownloadPromise: Promise<void> | null = null;
 let currentDownloadCancel: (() => void) | null = null;
 let currentCheckOrigin: TAppUpdateCheckOrigin = 'auto';
+let installInFlight = false;
 let isShuttingDown = false;
 let downloadedVersion: string | null = null;
 let pendingVersion: string | null = null;
@@ -335,7 +337,18 @@ function configureUpdaterFeed(autoUpdater: TAutoUpdater, targetVersion: string) 
     });
 }
 
-async function hasUpdaterMetadataForVersion(version: string) {
+function remainingDeadlineMs(deadlineMs: number | undefined, fallbackMs: number) {
+    if (deadlineMs === undefined) {
+        return fallbackMs;
+    }
+    const remaining = deadlineMs - Date.now();
+    if (remaining <= 0) {
+        throw new DOMException('Install rollout verification timed out', 'TimeoutError');
+    }
+    return remaining;
+}
+
+async function hasUpdaterMetadataForVersion(version: string, deadlineMs?: number) {
     const assetName = getUpdaterMetadataAssetName();
     if (!assetName) {
         return false;
@@ -354,7 +367,7 @@ async function hasUpdaterMetadataForVersion(version: string) {
             const url = `${getUpdaterReleaseFeedUrl(version, baseUrl)}/${assetName}`;
             const response = await fetch(url, {
                 method: 'HEAD',
-                signal: AbortSignal.timeout(METADATA_REQUEST_TIMEOUT_MS),
+                signal: AbortSignal.timeout(remainingDeadlineMs(deadlineMs, METADATA_REQUEST_TIMEOUT_MS)),
             });
             if (response.status === 404) {
                 continue;
@@ -414,43 +427,70 @@ function discardDownloadedCandidateIfNotNewer(context: string) {
     return true;
 }
 
-async function maybeClearSupersededDownloadedVersion() {
-    if (!downloadedVersion) {
+async function maybeClearSupersededDownloadedVersion(timeoutMs?: number) {
+    const candidateVersion = downloadedVersion;
+    if (!candidateVersion) {
         return false;
     }
+    const deadlineMs = timeoutMs === undefined ? undefined : Date.now() + timeoutMs;
 
     try {
-        const latestVersion = await fetchLatestReleaseMetadataVersion(resolveMetadataUrl(), logger);
-        const comparison = compareVersions(latestVersion, downloadedVersion);
+        const latestVersion = await fetchLatestReleaseMetadataVersion(
+            resolveMetadataUrl(),
+            logger,
+            deadlineMs === undefined ? undefined : {timeoutMs: remainingDeadlineMs(deadlineMs, timeoutMs!)},
+        );
+        if (downloadedVersion !== candidateVersion) {
+            return false;
+        }
+        const comparison = compareVersions(latestVersion, candidateVersion);
         if (comparison < 0) {
-            logger.warn('Discarding cached downloaded update because release metadata rolled back', {downloadedVersion, latestVersion});
+            const currentVersion = getCurrentVersion();
+            logger.warn('Discarding cached downloaded update because release metadata rolled back', {
+                downloadedVersion: candidateVersion,
+                latestVersion,
+            });
             downloadedVersion = null;
-            pendingVersion = latestVersion;
+            pendingVersion = currentVersion && compareVersions(latestVersion, currentVersion) > 0 ? latestVersion : null;
+            lastCheckCompletedAt = 0;
             return true;
         }
 
         if (comparison === 0) {
-            if (!(await hasUpdaterMetadataForVersion(downloadedVersion))) {
-                logger.warn('Discarding cached downloaded update because its updater feed is unavailable', {downloadedVersion});
+            if (!(await hasUpdaterMetadataForVersion(candidateVersion, deadlineMs))) {
+                if (downloadedVersion !== candidateVersion) {
+                    return false;
+                }
+                logger.warn('Discarding cached downloaded update because its updater feed is unavailable', {
+                    downloadedVersion: candidateVersion,
+                });
                 downloadedVersion = null;
                 pendingVersion = null;
+                lastCheckCompletedAt = 0;
                 return true;
             }
             return false;
         }
 
-        if (!(await hasUpdaterMetadataForVersion(latestVersion))) {
+        if (!(await hasUpdaterMetadataForVersion(latestVersion, deadlineMs))) {
             logger.info('Keeping cached downloaded update because the newer release has no updater feed', {
-                downloadedVersion,
+                downloadedVersion: candidateVersion,
                 latestVersion,
                 assetName: getUpdaterMetadataAssetName() ?? '<unsupported platform>',
             });
             return false;
         }
 
-        logger.info('Discarding cached downloaded update in favor of newer metadata release', {downloadedVersion, latestVersion});
+        if (downloadedVersion !== candidateVersion) {
+            return false;
+        }
+        logger.info('Discarding cached downloaded update in favor of newer metadata release', {
+            downloadedVersion: candidateVersion,
+            latestVersion,
+        });
         downloadedVersion = null;
         pendingVersion = latestVersion;
+        lastCheckCompletedAt = 0;
         return true;
     } catch (error) {
         logger.warn('Unable to verify whether downloaded update is current', {
@@ -1207,7 +1247,8 @@ export function downloadAvailableUpdate(requester: IUpdateRequester) {
             if (isShuttingDown || downloadCancelled) {
                 return false;
             }
-            if (lastCheckCompletedAt > 0 && Date.now() - lastCheckCompletedAt >= STALE_OFFER_REFRESH_MS) {
+            const feedMismatch = getUpdaterReleaseFeedUrl(candidateVersion) !== configuredUpdaterFeedUrl;
+            if (feedMismatch || (lastCheckCompletedAt > 0 && Date.now() - lastCheckCompletedAt >= STALE_OFFER_REFRESH_MS)) {
                 const decision = await resolveUpdaterCheckDecision();
                 if (isShuttingDown || downloadCancelled) {
                     return false;
@@ -1328,7 +1369,7 @@ export function downloadAvailableUpdate(requester: IUpdateRequester) {
 }
 
 export async function installDownloadedUpdate(requester: IUpdateRequester) {
-    if (!downloadedVersion) {
+    if (isShuttingDown || !downloadedVersion || installInFlight) {
         return {started: false};
     }
 
@@ -1361,10 +1402,58 @@ export async function installDownloadedUpdate(requester: IUpdateRequester) {
         return {started: false};
     }
 
+    installInFlight = true;
     try {
-        await writeSkippedVersion(null);
-    } catch (error) {
-        logger.warn('Failed to clear skipped update version before install', {error: getErrorMessage(error)});
+        // Re-verify rollout eligibility before installing so a canary withdrawn
+        // or superseded after download cannot install on a direct Restart click.
+        // Network/timeout failures return false and preserve offline installs.
+        const superseded = await maybeClearSupersededDownloadedVersion(INSTALL_REVERIFY_TIMEOUT_MS);
+        if (isShuttingDown) {
+            return {started: false};
+        }
+        if (superseded) {
+            const replacementVersion = pendingVersion;
+            const currentVersion = getCurrentVersion();
+            if (replacementVersion && (!currentVersion || compareVersions(replacementVersion, currentVersion) > 0)) {
+                updateStatus(
+                    {
+                        phase: 'available',
+                        origin: 'manual',
+                        version: replacementVersion,
+                        percent: null,
+                        message: null,
+                    },
+                    requesters,
+                );
+            } else {
+                pendingVersion = null;
+                updateStatus(
+                    {
+                        phase: 'no-update',
+                        origin: 'manual',
+                        version: currentVersion,
+                        percent: null,
+                        message: null,
+                    },
+                    requesters,
+                );
+            }
+            return {started: false};
+        }
+        if (downloadedVersion !== candidateVersion) {
+            return {started: false};
+        }
+
+        try {
+            await writeSkippedVersion(null);
+        } catch (error) {
+            logger.warn('Failed to clear skipped update version before install', {error: getErrorMessage(error)});
+        }
+        if (isShuttingDown || downloadedVersion !== candidateVersion) {
+            return {started: false};
+        }
+    } finally {
+        installInFlight = false;
     }
     // Windows show the restart as soon as the request passes its checks.
     updateStatus(

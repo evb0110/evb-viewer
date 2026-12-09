@@ -153,13 +153,17 @@ async function fetchRolloutMetadata(url: string, init: RequestInit, logger: IRel
     return response;
 }
 
-export async function fetchLatestReleaseMetadataVersion(metadataUrl: string, logger: IReleaseMetadataLogger) {
+export async function fetchLatestReleaseMetadataVersion(
+    metadataUrl: string,
+    logger: IReleaseMetadataLogger,
+    options: {timeoutMs?: number} = {},
+) {
     try {
         const response = await fetchRolloutMetadata(
             metadataUrl,
             {
                 headers: {accept: 'application/json'},
-                signal: AbortSignal.timeout(METADATA_REQUEST_TIMEOUT_MS),
+                signal: AbortSignal.timeout(options.timeoutMs ?? METADATA_REQUEST_TIMEOUT_MS),
             },
             logger,
         );

@@ -1,5 +1,6 @@
 export {
     checkViewerInvariants,
+    evaluateViewerSurfaceInvariants,
     formatViewerInvariantViolations,
     resetViewerInvariantMemory,
     VIEWER_INVARIANT_CONSOLE_ALLOWLIST,
@@ -12,6 +13,7 @@ export type {IViewerBugReport} from '@app/modules/viewer-invariants/buildViewerB
 export {captureViewerBugReport} from '@app/modules/viewer-invariants/captureViewerBugReport';
 export {installViewerInvariantMonitor} from '@app/modules/viewer-invariants/installViewerInvariantMonitor';
 export type {
+    IViewerInvariantCheckNowOptions,
     IViewerInvariantMonitorHandle,
     IViewerInvariantMonitorOptions,
 } from '@app/modules/viewer-invariants/installViewerInvariantMonitor';
@@ -24,5 +26,6 @@ export type {
     IViewerInvariantViolation,
     IViewerSurface,
     TViewerInvariantId,
+    TViewerInvariantSkipKind,
     TViewerUnresolvedId,
 } from '@app/modules/viewer-invariants/viewerInvariantTypes';

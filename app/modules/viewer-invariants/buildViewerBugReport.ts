@@ -102,7 +102,7 @@ export function buildViewerBugReport(appVersion: string, root: Document = docume
         checkpointShape: readCheckpointShape(root),
         devicePixelRatio: window.devicePixelRatio,
         document: {pageCount: surface?.toolbarTotalPages ?? null},
-        invariantReport: checkViewerInvariants({remember: false}),
+        invariantReport: checkViewerInvariants({remember: false, stateless: true}),
         recentActions: readViewerUserActions(),
         schemaVersion: VIEWER_BUG_REPORT_SCHEMA_VERSION,
         toolbar: {
