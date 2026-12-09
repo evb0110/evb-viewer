@@ -23,9 +23,14 @@ const MAX_RETAINED_VIOLATIONS = 40;
 const SETTLE_POLL_TIMEOUT_MS = 4_000;
 const BUG_REPORT_SHORTCUT_CODE = 'KeyB';
 
+export interface IViewerInvariantCheckNowOptions extends IViewerInvariantOptions {
+    /** When false, evaluates without buffering violations or updating throttle state. Default true. */
+    retain?: boolean;
+}
+
 export interface IViewerInvariantMonitorHandle {
     captureBugReport: () => Promise<void>;
-    checkNow: (options?: IViewerInvariantOptions) => IViewerInvariantReport;
+    checkNow: (options?: IViewerInvariantCheckNowOptions) => IViewerInvariantReport;
     dispose: () => void;
     readUnresolved: () => readonly IViewerInvariantUnresolved[];
     readViolations: () => readonly IViewerInvariantViolation[];
@@ -69,7 +74,7 @@ export function installViewerInvariantMonitor(options: IViewerInvariantMonitorOp
     const violations: IViewerInvariantViolation[] = [];
     const unresolved: IViewerInvariantUnresolved[] = [];
     let lastCheckAt = 0;
-    let checkInFlight = false;
+    let activeCheckAbort: AbortController | null = null;
     const lifetime = new AbortController();
 
     installViewerActionLog();
@@ -101,32 +106,38 @@ export function installViewerInvariantMonitor(options: IViewerInvariantMonitorOp
         }
     }
 
-    function checkNow(checkOptions: IViewerInvariantOptions = {}) {
-        const report = checkViewerInvariants(checkOptions);
-        retainViolations(report);
-        lastCheckAt = Date.now();
+    function checkNow(checkOptions: IViewerInvariantCheckNowOptions = {}) {
+        const {retain = true, ...invariantOptions} = checkOptions;
+        const report = checkViewerInvariants(invariantOptions);
+        if (retain) {
+            retainViolations(report);
+            lastCheckAt = Date.now();
+        }
         return report;
     }
 
     async function checkWhenSettled() {
-        if (lifetime.signal.aborted || checkInFlight || Date.now() - lastCheckAt < CHECK_THROTTLE_MS) {
+        if (lifetime.signal.aborted || activeCheckAbort !== null || Date.now() - lastCheckAt < CHECK_THROTTLE_MS) {
             return;
         }
-        checkInFlight = true;
+        const checkAbort = new AbortController();
+        activeCheckAbort = checkAbort;
         try {
             const outcome = await waitForViewerSettled({
-                signal: lifetime.signal,
+                signal: AbortSignal.any([lifetime.signal, checkAbort.signal]),
                 timeoutMs: SETTLE_POLL_TIMEOUT_MS,
             });
-            if (lifetime.signal.aborted || !outcome.settled) {
+            if (lifetime.signal.aborted || checkAbort.signal.aborted || !outcome.settled) {
                 // A monitor watching ordinary use cannot tell a slow render
                 // from an idle user, so an unsettled sample is dropped here
                 // rather than reported. A test declares its own settle bound.
                 return;
             }
-            checkNow();
+            checkNow({settleFailure: null});
         } finally {
-            checkInFlight = false;
+            if (activeCheckAbort === checkAbort) {
+                activeCheckAbort = null;
+            }
         }
     }
 
@@ -163,6 +174,8 @@ export function installViewerInvariantMonitor(options: IViewerInvariantMonitorOp
         captureBugReport,
         checkNow,
         dispose: () => {
+            activeCheckAbort?.abort();
+            activeCheckAbort = null;
             lifetime.abort();
             window.removeEventListener('keydown', handleKeydown, {capture: true});
             for (const type of ['pointerup', 'keyup', 'wheel'] as const) {
@@ -181,6 +194,9 @@ export function installViewerInvariantMonitor(options: IViewerInvariantMonitorOp
         readUnresolved: () => unresolved,
         readViolations: () => violations,
         resetMemory: () => {
+            activeCheckAbort?.abort();
+            activeCheckAbort = null;
+            lastCheckAt = 0;
             violations.length = 0;
             unresolved.length = 0;
             resetViewerInvariantMemory();

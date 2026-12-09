@@ -1,12 +1,15 @@
 import {copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {delimiter, join} from 'node:path';
-import {afterAll, beforeAll, beforeEach} from 'vitest';
+import {afterAll, afterEach, beforeAll, beforeEach} from 'vitest';
 import {stopSingleSession} from '@scripts/electron-run/stopSession';
 import {startElectronE2ESession, startHostVisibleElectronE2ESession} from '@tests/e2e/electron/helpers/startElectronE2ESession';
 import type {IElectronE2ESession} from '@tests/e2e/electron/helpers/startElectronE2ESession';
 import {formatElectronE2ESessionFailure, runElectronE2EInfrastructureStage} from '@tests/e2e/electron/helpers/electronE2ESessionFailure';
 import {getErrorMessage} from '@contracts/getErrorMessage';
+import {waitForBoundedOperation} from '@node-runtime/waitForBoundedOperation';
+
+const TEARDOWN_INVARIANT_AUDIT_TIMEOUT_MS = 2_000;
 
 type TSessionNameFactory = string | (() => string);
 type TElectronE2ESessionStarter = typeof startElectronE2ESession;
@@ -227,6 +230,79 @@ function createElectronE2ESessionFixtureWithStarter(options: IElectronE2ESession
         }
         testExecutionCount += 1;
     }, options.timeoutMs);
+
+    afterEach(async (context) => {
+        if (!session?.browser.connected) {
+            return;
+        }
+        const testFailed = context.task.result?.state === 'fail';
+        const resetSharedPageMemory = options.restartBeforeEach === false;
+        if (testFailed && !resetSharedPageMemory) {
+            return;
+        }
+        try {
+            const audit = await waitForBoundedOperation(
+                session.page.evaluate(
+                    (input: {captureAudit: boolean; resetMemoryAfterRead: boolean}) => {
+                        interface ITeardownInvariantHandle {
+                            checkNow: (checkOptions: Record<string, unknown>) => {
+                                passed: string[];
+                                skipped: Array<{id: string; kind: string}>;
+                                violations: Array<{id: string; message: string}>;
+                            };
+                            readViolations: () => readonly {id: string; message: string}[];
+                            resetMemory: () => void;
+                        }
+                        const invariants = (window as Window & {__evbViewerInvariants?: ITeardownInvariantHandle}).__evbViewerInvariants;
+                        if (!invariants) {
+                            return null;
+                        }
+                        if (!input.captureAudit) {
+                            if (input.resetMemoryAfterRead) {
+                                invariants.resetMemory();
+                            }
+                            return null;
+                        }
+                        const report = invariants.checkNow({
+                            remember: false,
+                            retain: false,
+                            stateless: true,
+                        });
+                        const monitorViolations = invariants.readViolations().map(({id, message}) => ({id, message}));
+                        if (input.resetMemoryAfterRead) {
+                            invariants.resetMemory();
+                        }
+                        return {
+                            monitorViolations,
+                            passedCount: report.passed.length,
+                            statelessViolations: report.violations.map(({id, message}) => ({id, message})),
+                        };
+                    },
+                    {
+                        captureAudit: !testFailed,
+                        resetMemoryAfterRead: resetSharedPageMemory,
+                    },
+                ),
+                {
+                    timeoutMs: TEARDOWN_INVARIANT_AUDIT_TIMEOUT_MS,
+                    timeoutResult: null,
+                    unref: true,
+                },
+            );
+            if (!audit) {
+                return;
+            }
+            const verboseAudit = process.env.EVB_E2E_INVARIANT_AUDIT === '1';
+            if (verboseAudit || audit.statelessViolations.length > 0 || audit.monitorViolations.length > 0) {
+                const label = context.task.fullTestName ?? context.task.name;
+                console.warn(
+                    `[E2E viewer-invariants] ${label}: stateless=${JSON.stringify(audit.statelessViolations)} monitor=${JSON.stringify(audit.monitorViolations)} passed=${String(audit.passedCount)}`,
+                );
+            }
+        } catch {
+            // Advisory audit only: a spec may intentionally close, crash or navigate its page.
+        }
+    });
 
     afterAll(async () => {
         await controls.stop({preserveArtifacts: preserveFailureArtifacts});

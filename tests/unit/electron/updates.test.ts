@@ -836,6 +836,169 @@ describe('updates robustness', () => {
         });
     });
 
+    it('re-checks rollout eligibility with the persisted cohort cookie on direct install and blocks a withdrawn canary', async () => {
+        const cohortCookie = 'cohort-canary-1234567890abcdef';
+        const sentCookies: Array<string | null> = [];
+        let serverTag = '1.2.0';
+        mocks.session.defaultSession.cookies.get.mockResolvedValueOnce([]);
+        mocks.fetch.mockImplementation(async (url: string, init?: {headers?: Headers; method?: string}) => {
+            if (init?.method === 'HEAD') {
+                return createEmptyResponse(200);
+            }
+            if (url === 'https://updates.example.test/latest') {
+                sentCookies.push(new Headers(init?.headers).get('cookie'));
+                return createMetadataResponse(
+                    serverTag,
+                    sentCookies.length === 1 ? `evb_release_cohort=${cohortCookie}; Path=/; HttpOnly` : undefined,
+                );
+            }
+            return createEmptyResponse(200);
+        });
+        mocks.autoUpdater.checkForUpdates.mockImplementation(async () => {
+            mocks.autoUpdater.emit('checking-for-update');
+            mocks.autoUpdater.emit('update-available', {version: '1.2.0'});
+            mocks.autoUpdater.emit('update-downloaded', {version: '1.2.0'});
+        });
+
+        const updates = await loadUpdatesModule();
+        updates.initializeUpdates(() => undefined);
+        await updates.triggerManualUpdateCheck(requester);
+        await flushPromises();
+
+        // Rollout endpoint withdraws 1.2.0 and falls back to the running stable 1.0.0.
+        serverTag = '1.0.0';
+        await expect(updates.installDownloadedUpdate(requester)).resolves.toEqual({started: false});
+        expect(sentCookies).toEqual([null, `evb_release_cohort=${cohortCookie}`]);
+        expect(mocks.session.defaultSession.cookies.set).toHaveBeenCalledWith(
+            expect.objectContaining({name: 'evb_release_cohort', value: cohortCookie}),
+        );
+        expect(updates.getUpdateStatus(requester)).toMatchObject({phase: 'no-update', version: '1.0.0'});
+        expect(mocks.markUpdateInstallPending).not.toHaveBeenCalled();
+        expect(mocks.autoUpdater.quitAndInstall).not.toHaveBeenCalled();
+        expect(mocks.logger.warn).toHaveBeenCalledWith('Discarding cached downloaded update because release metadata rolled back', {
+            downloadedVersion: '1.2.0',
+            latestVersion: '1.0.0',
+        });
+    });
+
+    it('reconfigures the updater feed when downloading the replacement stable release after a canary rollback', async () => {
+        let serverTag = '1.2.0';
+        mocks.fetch.mockImplementation(async (url: string, init?: {method?: string}) => {
+            if (init?.method === 'HEAD') {
+                return createEmptyResponse(200);
+            }
+            if (url === 'https://updates.example.test/latest') {
+                return createMetadataResponse(serverTag);
+            }
+            return createEmptyResponse(200);
+        });
+        mocks.autoUpdater.checkForUpdates.mockImplementationOnce(async () => {
+            mocks.autoUpdater.emit('checking-for-update');
+            mocks.autoUpdater.emit('update-available', {version: '1.2.0'});
+            mocks.autoUpdater.emit('update-downloaded', {version: '1.2.0'});
+        });
+
+        const updates = await loadUpdatesModule();
+        updates.initializeUpdates(() => undefined);
+        await updates.triggerManualUpdateCheck(requester);
+        await flushPromises();
+
+        serverTag = '1.1.0';
+        await expect(updates.installDownloadedUpdate(requester)).resolves.toEqual({started: false});
+        expect(updates.getUpdateStatus(requester)).toMatchObject({phase: 'available', version: '1.1.0'});
+        expect(mocks.markUpdateInstallPending).not.toHaveBeenCalled();
+        expect(mocks.autoUpdater.quitAndInstall).not.toHaveBeenCalled();
+
+        mocks.autoUpdater.setFeedURL.mockClear();
+        mocks.autoUpdater.checkForUpdates.mockImplementationOnce(async () => {
+            mocks.autoUpdater.emit('update-available', {version: '1.1.0'});
+        });
+        mocks.autoUpdater.downloadUpdate.mockImplementationOnce(async () => {
+            mocks.autoUpdater.emit('update-downloaded', {version: '1.1.0'});
+            return [];
+        });
+        expect(updates.downloadAvailableUpdate(requester)).toEqual({started: true});
+        await vi.advanceTimersByTimeAsync(0);
+        await flushPromises();
+
+        expect(mocks.autoUpdater.setFeedURL).toHaveBeenCalledWith(expect.objectContaining({url: expect.stringMatching(/\/v1\.1\.0$/u)}));
+        expect(mocks.autoUpdater.downloadUpdate).toHaveBeenCalledOnce();
+        expect(updates.getUpdateStatus(requester)).toMatchObject({phase: 'downloaded', version: '1.1.0'});
+    });
+
+    it('still installs an already-downloaded update when install-time rollout verification is offline', async () => {
+        mocks.fetch.mockResolvedValue(createMetadataResponse('1.1.0'));
+        mocks.autoUpdater.checkForUpdates.mockImplementation(async () => {
+            mocks.autoUpdater.emit('checking-for-update');
+            mocks.autoUpdater.emit('update-available', {version: '1.1.0'});
+            mocks.autoUpdater.emit('update-downloaded', {version: '1.1.0'});
+        });
+
+        const updates = await loadUpdatesModule();
+        updates.initializeUpdates(() => undefined);
+        await updates.triggerManualUpdateCheck(requester);
+        await flushPromises();
+
+        mocks.fetch.mockRejectedValue(Object.assign(new Error('offline'), {code: 'ENETUNREACH'}));
+        await expect(updates.installDownloadedUpdate(requester)).resolves.toEqual({started: true});
+        expect(mocks.markUpdateInstallPending).toHaveBeenCalledWith('1.1.0');
+        expect(mocks.autoUpdater.quitAndInstall).toHaveBeenCalledWith(false, true);
+    });
+
+    it('completes an ordinary quit without installing when a held Restart candidate is later withdrawn', async () => {
+        let serverTag = '1.2.0';
+        mocks.fetch.mockImplementation(async (url: string, init?: {method?: string}) => {
+            if (init?.method === 'HEAD') {
+                return createEmptyResponse(200);
+            }
+            if (url === 'https://updates.example.test/latest') {
+                return createMetadataResponse(serverTag);
+            }
+            return createEmptyResponse(200);
+        });
+        mocks.autoUpdater.checkForUpdates.mockImplementationOnce(async () => {
+            mocks.autoUpdater.emit('checking-for-update');
+            mocks.autoUpdater.emit('update-available', {version: '1.2.0'});
+            mocks.autoUpdater.emit('update-downloaded', {version: '1.2.0'});
+        });
+
+        const updates = await loadUpdatesModule();
+        let held = true;
+        const app = {exit: vi.fn(), quit: vi.fn()};
+        const coordinator = createShutdownCoordinator({
+            app,
+            logger: {...mocks.logger, debug: vi.fn()},
+            runPreservationSteps: async (context) => {
+                if (held) {
+                    context.retryablePreservationFailure = true;
+                }
+            },
+            runBestEffortCleanupSteps: async () => {},
+        });
+        updates.configureUpdateInstallShutdown((install, onHeld) => coordinator.requestGracefulQuit({afterCleanup: install, onHeld}));
+        updates.initializeUpdates(() => undefined);
+        await updates.triggerManualUpdateCheck(requester);
+        await flushPromises();
+
+        // First Restart is held by a retryable preservation failure; coordinator retains afterCleanup.
+        await expect(updates.installDownloadedUpdate(requester)).resolves.toEqual({started: true});
+        await vi.advanceTimersByTimeAsync(0);
+        expect(updates.getUpdateStatus(requester)).toMatchObject({phase: 'downloaded', reason: 'restart-held', version: '1.2.0'});
+
+        // Server withdraws 1.2.0; second Restart rejects and clears the downloaded candidate.
+        serverTag = '1.0.0';
+        await expect(updates.installDownloadedUpdate(requester)).resolves.toEqual({started: false});
+        expect(updates.getUpdateStatus(requester)).toMatchObject({phase: 'no-update', version: '1.0.0'});
+
+        // Later ordinary Quit must not install the withdrawn candidate.
+        held = false;
+        coordinator.requestGracefulQuit();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(mocks.markUpdateInstallPending).not.toHaveBeenCalled();
+        expect(mocks.autoUpdater.quitAndInstall).not.toHaveBeenCalled();
+        expect(mocks.app.quit).toHaveBeenCalledOnce();
+    });
+
     it('aborts installation when the diagnostic health marker cannot be written', async () => {
         mocks.fetch.mockResolvedValue(createMetadataResponse('1.1.0'));
         mocks.markUpdateInstallPending.mockRejectedValueOnce(new Error('disk is read-only'));

@@ -109,8 +109,11 @@ export interface IViewerInvariantViolation {
     message: string;
 }
 
+export type TViewerInvariantSkipKind = 'not-applicable' | 'unavailable';
+
 export interface IViewerInvariantSkip {
     id: TViewerInvariantId;
+    kind: TViewerInvariantSkipKind;
     reason: string;
 }
 
@@ -142,6 +145,8 @@ export interface IViewerObservedIdentities {
 export interface IViewerInvariantReport {
     observed: IViewerObservedIdentities;
     observedAt: number;
+    /** Invariants that ran on this observation and produced no violation. */
+    passed: TViewerInvariantId[];
     skipped: IViewerInvariantSkip[];
     /** Never a failure. Carried so a bug bundle shows what was seen. */
     unresolved: IViewerInvariantUnresolved[];
@@ -174,6 +179,16 @@ export interface IViewerInvariantOptions {
     editedAnnotationIds?: readonly string[];
     /** Keeps this observation for the next stateful comparison. Default true. */
     remember?: boolean;
-    /** A settle wait that timed out, reported as an S0 violation. */
+    /**
+     * A settle wait outcome: a non-empty string reports an S0 violation, `null`
+     * records that settle succeeded, and `undefined` records S0 as not
+     * applicable because no settle wait was requested.
+     */
     settleFailure?: string | null;
+    /**
+     * When true, skips stateful two-observation checks (`A1-annotation-normalized-drift`,
+     * `A2-note-window-follows-anchor`) and neither reads nor mutates retained
+     * invariant memory.
+     */
+    stateless?: boolean;
 }
