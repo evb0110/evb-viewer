@@ -150,6 +150,7 @@ function hocrPage(...blocks: IHocrParagraph[][]): IHocrPage {
 const LANGUAGE_SCRIPTS: Readonly<Partial<Record<TOcrLanguageCode, TOcrLanguageScript>>> = {
     eng: 'latin',
     deu: 'latin',
+    lat: 'latin',
     rus: 'cyrillic',
     ell: 'greek',
     grc: 'greek',
@@ -1589,6 +1590,167 @@ describe('fuseMultilingualHocrPages', () => {
         // Weak-pass `uh[46]` must not steal `ܗܢܘ[42]` or flip the pure Syriac line to LTR.
         expect(lineTexts(fused)).toEqual(['ܘܡܠܦܢܐ ܕܒ̈ܢܝ ܐܢܫܐ ܗܢܘ ܘܢ ܕܒܪܓܬܐ ܡܩܿܒܠܝܢ ܠܗ ܠܫܪܪ̈ܐ']);
         expect(lines(fused)[0]!.direction).toBe('rtl');
+    });
+
+    it('drops uncontested low-confidence weak-pass noise on lines with a strong pass in either direction', () => {
+        const syr = {direction: 'rtl', lang: 'syr'} as const;
+        const lat = {direction: 'ltr', lang: 'lat'} as const;
+
+        // Latin Primary emits an uncontested c=20 noise speck `o` in the middle of a pure Syriac line.
+        const syriacLine = fuseMultilingualHocrPages([
+            hocrPass(
+                'lat',
+                hocrPage([
+                    hocrParagraph([
+                        hocrLine(
+                            100,
+                            [
+                                ['foo', 100, 200, 15],
+                                ['o', 260, 300, 20],
+                                ['bar', 340, 480, 12],
+                            ],
+                            lat,
+                        ),
+                    ]),
+                ]),
+            ),
+            hocrPass(
+                'syr',
+                hocrPage([
+                    hocrParagraph([
+                        hocrLine(
+                            100,
+                            [
+                                ['ܕܐܠܗܐ', 340, 480, 88],
+                                ['ܣܢܝܩ', 100, 200, 90],
+                            ],
+                            syr,
+                        ),
+                    ]),
+                ]),
+            ),
+        ]);
+        expect(lineTexts(syriacLine)).toEqual(['ܕܐܠܗܐ ܣܢܝܩ']);
+        expect(lines(syriacLine)[0]).toMatchObject({direction: 'rtl', lang: 'syr'});
+
+        // Symmetric case: Syriac Primary emits an uncontested c=2 speck `ܬ` on a strong Latin line.
+        const latinLine = fuseMultilingualHocrPages([
+            hocrPass(
+                'syr',
+                hocrPage([
+                    hocrParagraph([
+                        hocrLine(
+                            100,
+                            [
+                                ['ܬ', 600, 625, 2],
+                                ['ܢܢܢ', 260, 420, 10],
+                                ['ܣܢ', 100, 220, 8],
+                            ],
+                            syr,
+                        ),
+                    ]),
+                ]),
+            ),
+            hocrPass(
+                'lat',
+                hocrPage([
+                    hocrParagraph([
+                        hocrLine(
+                            100,
+                            [
+                                ['manus', 100, 220, 95],
+                                ['dextera', 260, 420, 92],
+                            ],
+                            lat,
+                        ),
+                    ]),
+                ]),
+            ),
+        ]);
+        expect(lineTexts(latinLine)).toEqual(['manus dextera']);
+        expect(lines(latinLine)[0]).toMatchObject({direction: 'ltr', lang: 'lat'});
+    });
+
+    it('keeps RTL reading order when Primary only retains a weak fragment or tiny opposite-direction marker on a strong Syriac line', () => {
+        const syr = {direction: 'rtl', lang: 'syr'} as const;
+        const lat = {direction: 'ltr', lang: 'lat'} as const;
+
+        // Weak Primary token `uo[60]` (no >=75 Primary word) on a strong Syriac line must not reverse the line to LTR.
+        const weakAnchor = fuseMultilingualHocrPages([
+            hocrPass(
+                'lat',
+                hocrPage([
+                    hocrParagraph([
+                        hocrLine(
+                            100,
+                            [
+                                ['msh', 100, 240, 10],
+                                ['ala', 260, 340, 10],
+                                ['uo', 360, 420, 60],
+                                ['mtl', 440, 560, 12],
+                            ],
+                            lat,
+                        ),
+                    ]),
+                ]),
+            ),
+            hocrPass(
+                'syr',
+                hocrPage([
+                    hocrParagraph([
+                        hocrLine(
+                            100,
+                            [
+                                ['ܡܛܠ', 440, 560, 88],
+                                ['ܦܬܐ', 360, 420, 15],
+                                ['ܐܠܐ', 260, 340, 82],
+                                ['ܡܫܝܚܐ', 100, 240, 91],
+                            ],
+                            syr,
+                        ),
+                    ]),
+                ]),
+            ),
+        ]);
+        expect(lineTexts(weakAnchor)).toEqual(['ܡܛܠ uo ܐܠܐ ܡܫܝܚܐ']);
+        expect(lines(weakAnchor)[0]).toMatchObject({direction: 'rtl', lang: 'syr'});
+
+        // A single high-confidence 1-letter Latin footnote marker `a[92]` on a long Syriac line also keeps RTL direction.
+        const footnoteMarker = fuseMultilingualHocrPages([
+            hocrPass(
+                'lat',
+                hocrPage([
+                    hocrParagraph([
+                        hocrLine(
+                            100,
+                            [
+                                ['msh', 100, 240, 10],
+                                ['a', 260, 285, 92],
+                                ['mtl', 310, 460, 12],
+                            ],
+                            lat,
+                        ),
+                    ]),
+                ]),
+            ),
+            hocrPass(
+                'syr',
+                hocrPage([
+                    hocrParagraph([
+                        hocrLine(
+                            100,
+                            [
+                                ['ܡܬܝܐܒܢܘܬܐ', 310, 460, 90],
+                                ['ܡܫܝܚܐ', 100, 240, 91],
+                            ],
+                            syr,
+                        ),
+                    ]),
+                ]),
+            ),
+        ]);
+        expect(lineTexts(footnoteMarker)).toEqual(['ܡܬܝܐܒܢܘܬܐ a ܡܫܝܚܐ']);
+        expect(lines(footnoteMarker)[0]).toMatchObject({direction: 'rtl', lang: 'syr'});
     });
 
     it('preserves unselected-script letters read only by a non-flanking pass between flanking words', () => {
