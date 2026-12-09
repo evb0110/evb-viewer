@@ -2,11 +2,15 @@ import {describe, expect, it} from 'vitest';
 import {
     AVAILABLE_OCR_LANGUAGES,
     EARLY_PRINT_MODEL_CODES,
+    EVB_CUSTOM_OCR_MODEL_CODES,
+    EVB_OCR_MODELS_REF,
+    getOcrModelDownloadUrl,
     OCR_LANGUAGE_MODEL_BYTES,
     OCR_LANGUAGE_MODEL_SHA256,
     OCR_MAX_LANGUAGES_PER_PAGE,
     OCR_MODEL_CODES,
     OCR_MODEL_SUBLANGUAGES,
+    TESSDATA_BEST_REF,
     type TOcrModelCode,
     validateOcrLanguageSelection,
     withOcrModelSublanguages,
@@ -88,5 +92,18 @@ describe('OCR language registry', () => {
             expect(validateOcrLanguageSelection(value)).toEqual({ok: false, problem: 'Choose an OCR language to recognize'});
         }
         expect(validateOcrLanguageSelection(Array.from({length: 129}, () => 'eng'))).toMatchObject({ok: false});
+    });
+
+    it('routes custom EVB models to evb-ocr-models and upstream models to tessdata_best', () => {
+        expect(EVB_CUSTOM_OCR_MODEL_CODES.has('syr')).toBe(true);
+        expect(getOcrModelDownloadUrl('syr')).toBe(
+            `https://raw.githubusercontent.com/evb0110/evb-ocr-models/${EVB_OCR_MODELS_REF}/syr.traineddata`,
+        );
+        expect(getOcrModelDownloadUrl('eng')).toBe(
+            `https://raw.githubusercontent.com/tesseract-ocr/tessdata_best/${TESSDATA_BEST_REF}/eng.traineddata`,
+        );
+        expect(getOcrModelDownloadUrl('lat')).toBe(
+            `https://raw.githubusercontent.com/tesseract-ocr/tessdata_best/${TESSDATA_BEST_REF}/script/Latin.traineddata`,
+        );
     });
 });

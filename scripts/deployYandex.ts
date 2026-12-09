@@ -131,12 +131,17 @@ async function sanitizeSource(source: string) {
     delete manifest.scripts.prepare;
     await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
     const registry = path.join(source, 'packages/contracts/ocrLanguages.ts');
-    const original = await readFile(registry, 'utf8');
-    const upstream = 'https://raw.githubusercontent.com/tesseract-ocr/tessdata_best/${TESSDATA_BEST_REF}/';
-    if (original.split(upstream).length !== 2) {
-        throw new Error('OCR download contract changed; expected exactly one upstream URL template.');
+    let rewritten = await readFile(registry, 'utf8');
+    for (const [upstream, mirrorPrefix] of [
+        ['https://raw.githubusercontent.com/tesseract-ocr/tessdata_best/${TESSDATA_BEST_REF}/', '/ocr-models/${TESSDATA_BEST_REF}/'],
+        ['https://raw.githubusercontent.com/evb0110/evb-ocr-models/${EVB_OCR_MODELS_REF}/', '/ocr-models/${EVB_OCR_MODELS_REF}/'],
+    ] as const) {
+        if (rewritten.split(upstream).length !== 2) {
+            throw new Error(`OCR download contract changed; expected exactly one upstream URL template (${upstream}).`);
+        }
+        rewritten = rewritten.replace(upstream, mirrorPrefix);
     }
-    await writeFile(registry, original.replace(upstream, '/ocr-models/${TESSDATA_BEST_REF}/'));
+    await writeFile(registry, rewritten);
 }
 
 function contentType(key: string) {
@@ -512,7 +517,7 @@ async function deploy() {
                         'tsx',
                         '--input-type=module',
                         '--eval',
-                        "import {TESSDATA_BEST_REF, OCR_MODEL_CODES, OCR_LANGUAGE_MODEL_SHA256, OCR_LANGUAGE_MODEL_BYTES, getOcrModelSourcePath} from './packages/contracts/ocrLanguages.ts'; console.log(JSON.stringify(OCR_MODEL_CODES.map(code=>({key:'ocr-models/'+TESSDATA_BEST_REF+'/'+getOcrModelSourcePath(code)+'.traineddata',url:'https://raw.githubusercontent.com/tesseract-ocr/tessdata_best/'+TESSDATA_BEST_REF+'/'+getOcrModelSourcePath(code)+'.traineddata',sha256:OCR_LANGUAGE_MODEL_SHA256[code],bytes:OCR_LANGUAGE_MODEL_BYTES[code]}))))",
+                        "import {TESSDATA_BEST_REF, EVB_OCR_MODELS_REF, EVB_CUSTOM_OCR_MODEL_CODES, OCR_MODEL_CODES, OCR_LANGUAGE_MODEL_SHA256, OCR_LANGUAGE_MODEL_BYTES, getOcrModelSourcePath, getOcrModelDownloadUrl} from './packages/contracts/ocrLanguages.ts'; console.log(JSON.stringify(OCR_MODEL_CODES.map(code=>{const ref=EVB_CUSTOM_OCR_MODEL_CODES.has(code)?EVB_OCR_MODELS_REF:TESSDATA_BEST_REF; return {key:'ocr-models/'+ref+'/'+getOcrModelSourcePath(code)+'.traineddata',url:getOcrModelDownloadUrl(code),sha256:OCR_LANGUAGE_MODEL_SHA256[code],bytes:OCR_LANGUAGE_MODEL_BYTES[code]};})))",
                     ],
                     source,
                     env,

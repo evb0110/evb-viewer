@@ -405,12 +405,21 @@ export function getOcrModelSourcePath(code: string) {
     return code === 'lat_dictionary' ? 'lat' : code;
 }
 
-/** The tessdata_best commit every OCR model, on desktop and in the browser, is pinned to. */
+/** The tessdata_best commit upstream OCR models, on desktop and in the browser, are pinned to. */
 export const TESSDATA_BEST_REF = 'e12c65a915945e4c28e237a9b52bc4a8f39a0cec';
+
+/** The evb-ocr-models commit EVB-trained custom OCR models are pinned to. */
+export const EVB_OCR_MODELS_REF = '40b8e484aa1e5112e65c7ca147d683100c186a05';
+
+/** Models hosted in `evb0110/evb-ocr-models` rather than upstream `tessdata_best`. */
+export const EVB_CUSTOM_OCR_MODEL_CODES: ReadonlySet<TOcrModelCode> = new Set<TOcrModelCode>(['syr']);
 
 /** Where a pinned model downloads from; its bytes must match `OCR_LANGUAGE_MODEL_SHA256`. */
 export function getOcrModelDownloadUrl(code: TOcrModelCode) {
     const sourcePath = getOcrModelSourcePath(code).split('/').map(encodeURIComponent).join('/');
+    if (EVB_CUSTOM_OCR_MODEL_CODES.has(code)) {
+        return `https://raw.githubusercontent.com/evb0110/evb-ocr-models/${EVB_OCR_MODELS_REF}/${sourcePath}.traineddata`;
+    }
     return `https://raw.githubusercontent.com/tesseract-ocr/tessdata_best/${TESSDATA_BEST_REF}/${sourcePath}.traineddata`;
 }
 
@@ -451,7 +460,7 @@ export const OCR_LANGUAGE_MODEL_SHA256 = {
     sqi: '42fa3ff84e1684b8989423d53c9f7d4fb8adaa65a54a3d87f9d259228d01226c',
     srp: 'b090f9bb22366d9b4b0cb6baa2136c4f75e992ddba01ecb78240896e359e4072',
     swe: '360303308aa5d4a912ac3b3637691152b7532d9bd6e960639db1affb83db7ea9',
-    syr: '7642168b7731866d0ec4c74c67780913db4a04583874fcff0078daa8430bd887',
+    syr: '7b8c7e805167d7a01969171e631db8af2b9629ac3fc742d4b28ebc8277a915fa',
     tur: 'e0c3338dc17503dc7d335a507c9ae01b2b46cfd07561171e1e1ac55d85e8e438',
     ukr: '1277f6e3b6f707063a92d40e7678e7f57154e8414e328e340be9ee9275eea9c8',
     vie: 'b6b49293d95d0b6dbd8780174627e82c75be957b6f4ed9862155540d6b00bb45',
@@ -494,7 +503,7 @@ export const OCR_LANGUAGE_MODEL_BYTES = {
     sqi: 4631498,
     srp: 9345851,
     swe: 14325549,
-    syr: 12498294,
+    syr: 11806414,
     tur: 7456265,
     ukr: 10859081,
     vie: 12435550,
