@@ -1723,10 +1723,14 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
         options,
         timings,
     });
-    // Run lightweight 512px semantic perception once per upright page (bypassed on OCR mode
-    // or tiny synthetic rasters < 128px). Keep `rotated` intact for acquisition-bar and
-    // vertical-track detectors, while feeding outside-masked paper to illumination fitting!
-    let perception = (!options.ocr_mode && render_policy.analyze_layout)
+    // Run lightweight 512px semantic perception once per upright raw-scan page
+    // (bypassed on OCR mode, producer-authored compact MRC sources, or tiny
+    // synthetic rasters < 128px). Keep `rotated` intact for acquisition-bar and
+    // vertical-track detectors, while feeding outside-masked paper to illumination fitting.
+    let perception = (!options.ocr_mode
+        && !options.trusted_mrc_source_available
+        && trusted_mrc_background.is_none()
+        && render_policy.analyze_layout)
         .then(|| crate::perception::run_page_perception(&rotated, analysis_rgb.as_ref()))
         .flatten();
     let perception_outside_mask = perception.as_ref().and_then(|p| {
@@ -1816,7 +1820,12 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
                 let is_landscape = rotated.width() * 100 >= rotated.height() * 108;
                 let center_tone =
                     crate::perception::center_band_tone_fraction(&p.tone_mask, &p.sheet_mask);
-                let gutter_peak = p.gutter_profile.iter().copied().fold(0.0f32, f32::max);
+                let g_lo = (p.gutter_profile.len() * 32) / 100;
+                let g_hi = (p.gutter_profile.len() * 68) / 100;
+                let gutter_peak = p.gutter_profile[g_lo..g_hi]
+                    .iter()
+                    .copied()
+                    .fold(0.0f32, f32::max);
                 // Promote classical SingleUncutPage misses on real physical landscape book
                 // spreads (e.g. dark-bed, colored-margin, or camera-photographed spreads
                 // where borders/shading confused classical splitting), while never splitting
@@ -2166,8 +2175,24 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
         let photo_alpha = (tonal_mode || color_picture)
             .then_some(photo_preservation_alpha.as_deref())
             .flatten();
+        // When manual content/picture/fill zones protect pixels overlapping the
+        // perceived outside mask, apply quality normalization to a source that
+        // keeps those protected pixels untouched instead of paper-filled.
+        let quality_source = if page_manual_protected.is_some() {
+            perception_outside_unprotected.as_ref().map(|outside| {
+                let sheet = outside.invert();
+                crate::perception::fill_outside_with_paper(&rotated, &sheet)
+            })
+        } else {
+            None
+        };
+        let norm_input = if page_manual_protected.is_some() {
+            quality_source.as_ref().unwrap_or(&rotated)
+        } else {
+            illumination_source.as_ref().unwrap_or(&rotated)
+        };
         Arc::new(normalize_illumination_prepared_with_masks(
-            illumination_source.as_ref().unwrap_or(&rotated),
+            norm_input,
             model_exclusion,
             semantic_alpha,
             photo_alpha,

@@ -2193,8 +2193,14 @@ fn threshold_local_midpoint(
     // Only the three extreme fields and the source feed the cut.
     drop(ink_source);
     drop(smoothed);
-    let pixel_depth_floor =
-        ((f32::from(minimum_depth) * 0.72).round() as i16).max(LOCAL_MIDPOINT_MIN_DEPTH);
+    // Only enforce the shallow-pixel veto on normal-contrast pages where
+    // page_depth >= minimum_depth; faint-only pages (e.g. paper 240, ink 224)
+    // must fall through to `page_threshold` so their faint print stays intact.
+    let pixel_depth_floor = if page_depth >= minimum_depth {
+        ((f32::from(minimum_depth) * 0.72).round() as i16).max(LOCAL_MIDPOINT_MIN_DEPTH)
+    } else {
+        0
+    };
     let max_local_paper = i16::from(page.paper).saturating_add(6).min(255);
     let output = BinaryImage::from_fn_parallel(source.width(), source.height(), |x, y| {
         if illuminated_paper.is_some_and(|(plane, floor)| i16::from(plane.get(x, y)) >= floor) {
@@ -2204,7 +2210,7 @@ fn threshold_local_midpoint(
         let src_val = i16::from(source.get(x, y));
         // Shallow show-through and flat paper texture near a white margin must
         // never turn black just because local_depth barely crossed minimum_depth.
-        if (local_paper - src_val) < (pixel_depth_floor - bias).max(12) {
+        if pixel_depth_floor > 0 && (local_paper - src_val) < (pixel_depth_floor - bias).max(12) {
             return false;
         }
         let depth = |core: &GrayImage| f32::from(local_paper - i16::from(core.get(x, y)));
@@ -6409,5 +6415,34 @@ mod tests {
                 "{label} Otsu with normalize_illumination=false dropped faded stroke shoulders ({shoulder_ink}/100)"
             );
         }
+    }
+
+    #[test]
+    fn local_midpoint_preserves_faint_print_16_levels_below_paper() {
+        let mut raw = GrayImage::new(220, 220, 240);
+        for row in 0..4 {
+            let y0 = 40 + row * 36;
+            for y in y0..y0 + 10 {
+                for x in 40..180 {
+                    if (x / 10) % 2 == 0 {
+                        raw.set(x, y, 224);
+                    }
+                }
+            }
+        }
+        let page = GlobalThresholdDecision {
+            paper: 240,
+            ink_core: 224,
+            threshold: 232,
+            uniform_empty: false,
+        };
+        let mask = threshold_local_midpoint(&raw, None, None, None, 150.0, 12, page, 232, 0);
+        let kept = (40..180)
+            .filter(|&x| (x / 10) % 2 == 0 && mask.get(x, 45))
+            .count();
+        assert!(
+            kept >= 60,
+            "expected faint 224-on-240 print to stay black under page fallback, got {kept}"
+        );
     }
 }

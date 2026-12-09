@@ -515,12 +515,14 @@ pub(crate) fn render_page(
                 }
             }
             if let Some(raw) = rotated_source.as_mut() {
-                let raw_mut = raw.to_mut();
-                if raw_mut.width() == full_outside.width()
-                    && raw_mut.height() == full_outside.height()
+                if raw.as_ref().width() == full_outside.width()
+                    && raw.as_ref().height() == full_outside.height()
                 {
                     let sheet = full_outside.invert();
-                    *raw_mut = crate::perception::fill_outside_with_paper(raw_mut, &sheet);
+                    *raw = Cow::Owned(crate::perception::fill_outside_with_paper(
+                        raw.as_ref(),
+                        &sheet,
+                    ));
                 }
             }
         }

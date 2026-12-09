@@ -776,54 +776,79 @@ fn detect_white_canvas_border(gray: &GrayImage) -> BinaryImage {
     }
     is_edge[0] = false;
 
-    let mut white_count = 0usize;
-    let mut flat_254_count = 0usize;
+    // Validate flatness (>= 80% pixels >= 254) and sharp boundary drop (>= 10 levels
+    // immediately outside the component) per edge-connected component so a valid white
+    // strip on one side cannot smuggle a smooth scanner overexposure highlight elsewhere.
+    let num_labels = comps.components().len() + 1;
+    let mut comp_total = vec![0usize; num_labels];
+    let mut comp_flat254 = vec![0usize; num_labels];
     for y in 0..h {
         let row = gray.row(y);
-        for x in 0..w {
-            if is_edge[comps.label_at(x, y) as usize] {
-                empty.set(x, y, true);
-                white_count += 1;
-                if row[x] >= 254 {
-                    flat_254_count += 1;
+        for (x, &px) in row.iter().enumerate().take(w) {
+            let lab = comps.label_at(x, y) as usize;
+            if is_edge[lab] {
+                comp_total[lab] += 1;
+                if px >= 254 {
+                    comp_flat254[lab] += 1;
                 }
             }
         }
     }
-    if white_count == 0 || white_count * 100 > w * h * 45 {
-        return BinaryImage::new(w, h);
+    let mut valid_comp = vec![false; num_labels];
+    for (lab, &edge) in is_edge.iter().enumerate().take(num_labels) {
+        if !edge || comp_total[lab] == 0 || comp_flat254[lab] * 100 < comp_total[lab] * 80 {
+            continue;
+        }
+        // Check median intensity in the 2px exterior ring around this component.
+        let mut comp_mask = BinaryImage::new(w, h);
+        for y in 0..h {
+            for x in 0..w {
+                if comps.label_at(x, y) as usize == lab {
+                    comp_mask.set(x, y, true);
+                }
+            }
+        }
+        let border_band =
+            scan_primitives::morphology::dilate(&comp_mask, 2, 2).subtract(&comp_mask);
+        let mut band_hist = [0u32; 256];
+        let mut band_count = 0u64;
+        for y in 0..h {
+            let row = gray.row(y);
+            for (x, &px) in row.iter().enumerate().take(w) {
+                if border_band.get(x, y) {
+                    band_hist[usize::from(px)] += 1;
+                    band_count += 1;
+                }
+            }
+        }
+        if band_count == 0 {
+            continue;
+        }
+        let band_target = band_count / 2;
+        let mut band_acc = 0u64;
+        let mut band_median = 255u8;
+        for (v, &c) in band_hist.iter().enumerate() {
+            band_acc += u64::from(c);
+            if band_acc >= band_target {
+                band_median = v as u8;
+                break;
+            }
+        }
+        if 255u8.saturating_sub(band_median) >= 10 {
+            valid_comp[lab] = true;
+        }
     }
-    // A real digital PDF canvas border is flat 254..255 padding with a sharp step
-    // drop into dimmer scanned paper, never a smooth scanner overexposure highlight.
-    if flat_254_count * 100 < white_count * 80 {
-        return BinaryImage::new(w, h);
-    }
-    let border_band = scan_primitives::morphology::dilate(&empty, 2, 2).subtract(&empty);
-    let mut band_hist = [0u32; 256];
-    let mut band_count = 0u64;
+
+    let mut white_count = 0usize;
     for y in 0..h {
-        let row = gray.row(y);
         for x in 0..w {
-            if border_band.get(x, y) {
-                band_hist[usize::from(row[x])] += 1;
-                band_count += 1;
+            if valid_comp[comps.label_at(x, y) as usize] {
+                empty.set(x, y, true);
+                white_count += 1;
             }
         }
     }
-    if band_count == 0 {
-        return BinaryImage::new(w, h);
-    }
-    let band_target = band_count / 2;
-    let mut band_acc = 0u64;
-    let mut band_median = 255u8;
-    for (v, &c) in band_hist.iter().enumerate() {
-        band_acc += u64::from(c);
-        if band_acc >= band_target {
-            band_median = v as u8;
-            break;
-        }
-    }
-    if 255u8.saturating_sub(band_median) < 10 {
+    if white_count == 0 || white_count * 100 > w * h * 45 {
         return BinaryImage::new(w, h);
     }
     empty
@@ -998,11 +1023,44 @@ pub(crate) fn run_page_perception(
 
     let outside_mask = if verified_outside.count_black() > 0 {
         let mut dilated = scan_primitives::morphology::dilate(&verified_outside, 3, 3);
-        // Preserve pixels on raster edges that were originally inside the sheet (full-bleed edges)
+        // Compute interior paper reference so 3-px halo expansion across a white
+        // canvas step never erases dark authored ink sitting right at the sheet rim.
+        let mut sheet_hist = [0u32; 256];
+        let mut sheet_cnt = 0u64;
+        for y in (0..h).step_by(2) {
+            let row = gray.row(y);
+            for x in (0..w).step_by(2) {
+                if !verified_outside.get(x, y) {
+                    sheet_hist[usize::from(row[x])] += 1;
+                    sheet_cnt += 1;
+                }
+            }
+        }
+        let sheet_p80 = if sheet_cnt > 0 {
+            let target = (sheet_cnt * 80) / 100;
+            let mut acc = 0u64;
+            let mut p80 = 235u8;
+            for (v, &c) in sheet_hist.iter().enumerate() {
+                acc += u64::from(c);
+                if acc >= target {
+                    p80 = v as u8;
+                    break;
+                }
+            }
+            p80
+        } else {
+            235u8
+        };
+        let white_frame_ink_guard = sheet_p80.saturating_sub(28);
+        // Preserve full-bleed raster edges and dark authored pixels inside the sheet.
         for y in 0..h {
-            for x in 0..w {
+            let row = gray.row(y);
+            for (x, &px) in row.iter().enumerate().take(w) {
+                if !dilated.get(x, y) || verified_outside.get(x, y) {
+                    continue;
+                }
                 let on_edge = x < 4 || x + 4 >= w || y < 4 || y + 4 >= h;
-                if on_edge && !verified_outside.get(x, y) {
+                if on_edge || (has_white_canvas && px < white_frame_ink_guard) {
                     dilated.set(x, y, false);
                 }
             }

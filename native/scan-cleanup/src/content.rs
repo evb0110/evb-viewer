@@ -221,9 +221,41 @@ fn detect_content_at_analysis_scale(
     // to interior paper before local Wolf thresholding so the step never fabricates
     // a black border frame in crop detection, while leaving dark scanner rails visible
     // to `side_edge_rails` (and subsequently stripped by `borders.or(acq)`).
-    let crop_paper_ref = crate::bw::paper_reference(working);
+    // Compute the sheet paper reference from pixels outside `acq` so a wide (>= 25%)
+    // white surround cannot saturate the 75th percentile to 255.
+    let fill_paper_ref = match effective_acquisition.as_ref() {
+        Some(acq) => {
+            let mut hist = [0u32; 256];
+            let mut count = 0u64;
+            for y in (0..working.height()).step_by(2) {
+                let row = working.row(y);
+                for x in (0..working.width()).step_by(2) {
+                    if !acq.get(x, y) {
+                        hist[usize::from(row[x])] += 1;
+                        count += 1;
+                    }
+                }
+            }
+            if count > 0 {
+                let target = (count * 3) / 4;
+                let mut acc = 0u64;
+                let mut p75 = 255u8;
+                for (v, &c) in hist.iter().enumerate() {
+                    acc += u64::from(c);
+                    if acc > target {
+                        p75 = v as u8;
+                        break;
+                    }
+                }
+                p75
+            } else {
+                crate::bw::paper_reference(working)
+            }
+        }
+        None => crate::bw::paper_reference(working),
+    };
     let working_owned = effective_acquisition.as_ref().and_then(|acq| {
-        let bright_cutoff = crop_paper_ref.saturating_add(8);
+        let bright_cutoff = fill_paper_ref.saturating_add(8);
         let mut has_bright = false;
         'check: for y in (0..working.height()).step_by(2) {
             let row = working.row(y);
@@ -240,7 +272,7 @@ fn detect_content_at_analysis_scale(
                 let row = out.row_mut(y);
                 for (x, px) in row.iter_mut().enumerate() {
                     if acq.get(x, y) && *px >= bright_cutoff {
-                        *px = crop_paper_ref;
+                        *px = fill_paper_ref;
                     }
                 }
             }
@@ -261,7 +293,8 @@ fn detect_content_at_analysis_scale(
     );
     // Reject shallow show-through (< 28 gray levels below interior paper) that
     // Wolf promotes inside blank margins (e.g. reverse-page illustration ghosts),
-    // but only on pages that actually have dark printed ink (contrast >= 100),
+    // but only on pages that actually have dark printed ink inside the sheet
+    // (contrast >= 100, excluding dark scanner beds under `effective_acquisition`),
     // so faint-pencil-only pages keep all of their subtle strokes intact.
     let crop_paper = crate::bw::paper_reference(crop_working);
     let has_strong_ink = {
@@ -271,6 +304,12 @@ fn detect_content_at_analysis_scale(
         'scan: for y in (0..crop_working.height()).step_by(2) {
             let row = crop_working.row(y);
             for x in (0..crop_working.width()).step_by(2) {
+                if effective_acquisition
+                    .as_ref()
+                    .is_some_and(|acq| acq.get(x, y))
+                {
+                    continue;
+                }
                 if row[x] <= dark_cutoff {
                     dark_count += 1;
                     if dark_count >= needed {
@@ -293,7 +332,7 @@ fn detect_content_at_analysis_scale(
     // in edge-rail reach measurement, while keeping bright white-canvas surrounds
     // out of `rail_reach` so picture bounds inside white canvases stay unclamped.
     let rail_binary = effective_acquisition.as_ref().map(|acq| {
-        let bright_cutoff = crop_paper_ref.saturating_add(8);
+        let bright_cutoff = fill_paper_ref.saturating_add(8);
         BinaryImage::from_fn_parallel(binary.width(), binary.height(), |x, y| {
             binary.get(x, y) || (acq.get(x, y) && working.get(x, y) < bright_cutoff)
         })
