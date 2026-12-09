@@ -1,11 +1,10 @@
 import {globSync, readFileSync} from 'node:fs';
-import {createRequire} from 'node:module';
 import {basename, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import stylelint from 'stylelint';
+import {NodeTypes, type ElementNode, type RootNode, type TemplateChildNode} from '@vue/compiler-dom';
 import ts from 'typescript';
 import {beforeAll, describe, expect, it} from 'vitest';
-import {parse} from 'vue/compiler-sfc';
+import {parse, type SFCDescriptor} from 'vue/compiler-sfc';
 import {READER_COMMAND_DESCRIPTORS} from '@contracts/readerCommands';
 
 const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
@@ -13,112 +12,51 @@ const ICON_TOKEN = /(?<![\w:$/-])(?:i-(?:ph|circle-flags)-|(?:ph|circle-flags|ev
 // Startup events and performance marks share the evb: namespace with icons.
 const STARTUP_LABEL =
     /\b(?:new Event|markStartupMetricOnce|traceRendererStartup)\(\s*['"]evb:[^'"\n]*['"]|\bconst \w+_EVENT_NAME\s*=\s*['"]evb:[^'"\n]*['"]|\btype TStartupMetric\s*=[^;]+/gu;
-const ACCENT_BACKGROUND = /\bvar\(\s*(?:--ui-primary|--app-accent)\s*[,)]/u;
-const CSS_STRING = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/gsu;
+// The fix, shown when the rule fails.
+const ACCENT_TOGGLE_FIX =
+    'Selection stays neutral ("Selection has two neutral looks" in app/assets/css/main.css): use color="neutral" with a fixed variant. ' +
+    'Add class="app-choice-toggle" for a choice in a group, or style a standalone toggle with --app-control-active-bg and --app-control-active-border.';
+const PRIMARY_LITERAL = /(['"`])primary\1/u;
 
-interface ISelectorNode {
-    parent?: ISelectorNode;
-    type: string;
-    value: string;
+/** Reads a static attribute or a `v-bind` with a static argument. Props spread by `v-bind="object"` are not visible here. */
+function readTemplateProp(element: ElementNode, name: string) {
+    for (const prop of element.props) {
+        if (prop.type === NodeTypes.ATTRIBUTE && prop.name === name) {
+            return {bound: false, text: prop.value?.content ?? ''};
+        }
+        if (
+            prop.type === NodeTypes.DIRECTIVE &&
+            prop.name === 'bind' &&
+            prop.arg?.type === NodeTypes.SIMPLE_EXPRESSION &&
+            prop.arg.isStatic &&
+            prop.arg.content === name
+        ) {
+            return {bound: true, text: prop.exp?.loc.source ?? ''};
+        }
+    }
+    return undefined;
 }
 
-interface IAttributeSelector extends ISelectorNode {
-    attribute: string;
-    operator?: string;
-}
-
-// Reuse Stylelint's selector parser, including escaped names and functional pseudos.
-const requireStylelintDependency = createRequire(import.meta.resolve('stylelint'));
-const selectorParser: () => {
-    astSync: (selector: string) => {
-        nodes: Array<{toString: () => string}>;
-        walkAttributes: (visit: (node: IAttributeSelector) => void) => void;
+function collectAccentedToggles(file: string, ast: RootNode | undefined) {
+    const accented: string[] = [];
+    const visit = (children: TemplateChildNode[]) => {
+        for (const child of children) {
+            if (child.type !== NodeTypes.ELEMENT) {
+                continue;
+            }
+            const color = readTemplateProp(child, 'color');
+            const isToggle =
+                readTemplateProp(child, 'aria-pressed') !== undefined ||
+                (readTemplateProp(child, 'role')?.text === 'switch' && readTemplateProp(child, 'aria-checked') !== undefined);
+            if (isToggle && color && (color.bound ? PRIMARY_LITERAL.test(color.text) : color.text === 'primary')) {
+                accented.push(`${file}:${child.loc.start.line} <${child.tag}> color=${color.text}`);
+            }
+            visit(child.children);
+        }
     };
-} = requireStylelintDependency('postcss-selector-parser');
-
-interface IPostcssNode {
-    parent?: IPostcssNode | undefined;
-    selector?: string | undefined;
-    type: string;
+    visit(ast?.children ?? []);
+    return accented;
 }
-
-function splitSelectors(selector: string) {
-    return selectorParser()
-        .astSync(selector)
-        .nodes.map((node) => node.toString().trim())
-        .filter(Boolean);
-}
-
-function resolveRuleSelectors(declaration: IPostcssNode) {
-    const rules: string[] = [];
-    for (let current = declaration.parent; current; current = current.parent) {
-        if (current.type === 'rule' && typeof current.selector === 'string') {
-            rules.unshift(current.selector);
-        }
-    }
-    if (rules.length === 0) {
-        return [];
-    }
-    let resolved = [''];
-    for (const selector of rules) {
-        const parts = splitSelectors(selector);
-        const next: string[] = [];
-        for (const parent of resolved) {
-            for (const part of parts) {
-                if (!parent) {
-                    next.push(part);
-                } else if (part.includes('&')) {
-                    next.push(part.replaceAll('&', parent));
-                } else {
-                    next.push(`${parent} ${part}`);
-                }
-            }
-        }
-        resolved = next;
-    }
-    return resolved;
-}
-
-function targetsPressedState(selector: string) {
-    let pressed = false;
-    selectorParser()
-        .astSync(selector)
-        .walkAttributes((node) => {
-            if (node.attribute !== 'aria-pressed' || node.operator !== '=' || node.value !== 'true') {
-                return;
-            }
-            for (let parent = node.parent; parent; parent = parent.parent) {
-                if (parent.type === 'pseudo' && [':not', ':has'].includes(parent.value.toLowerCase())) {
-                    return;
-                }
-            }
-            pressed = true;
-        });
-    return pressed;
-}
-
-const neutralPressedBackground: stylelint.Rule = Object.assign(
-    (): ReturnType<stylelint.Rule> => (root, result) => {
-        root.walkDecls(/^background(?:-color|-image)?$/iu, (declaration) => {
-            if (!ACCENT_BACKGROUND.test(declaration.value.replace(CSS_STRING, ''))) {
-                return;
-            }
-            const pressedSelectors = resolveRuleSelectors(declaration).filter(targetsPressedState);
-            if (pressedSelectors.length > 0) {
-                stylelint.utils.report({
-                    message: `Use a neutral pressed-state background in ${pressedSelectors.join(', ')}`,
-                    node: declaration,
-                    result,
-                    ruleName: neutralPressedBackground.ruleName,
-                });
-            }
-        });
-    },
-    {
-        ruleName: 'evb/neutral-pressed-background',
-        messages: {},
-    },
-);
 
 function readRegisteredIcons() {
     const source = ts.createSourceFile('nuxt.config.ts', readFileSync(join(repoRoot, 'nuxt.config.ts'), 'utf8'), ts.ScriptTarget.Latest);
@@ -158,6 +96,7 @@ function readRegisteredIcons() {
 describe('App UI policy', () => {
     let registeredIcons: ReturnType<typeof readRegisteredIcons>;
     let appSources: Array<[file: string, source: string]>;
+    let appSfcs: Array<{file: string; descriptor: SFCDescriptor; errors: ReturnType<typeof parse>['errors']}>;
 
     beforeAll(() => {
         registeredIcons = readRegisteredIcons();
@@ -167,6 +106,9 @@ describe('App UI policy', () => {
         })
             .sort()
             .map((file) => [file, readFileSync(join(repoRoot, file), 'utf8')]);
+        appSfcs = appSources
+            .filter(([file]) => file.endsWith('.vue'))
+            .map(([file, source]) => ({file, ...parse(source, {filename: file, sourceMap: false})}));
     });
 
     it('registers every custom icon SVG and provides an SVG for every custom icon', () => {
@@ -200,11 +142,7 @@ describe('App UI policy', () => {
 
     it('orders top-level Vue blocks as template, script, then style', () => {
         const outOfOrder: string[] = [];
-        for (const [file, source] of appSources) {
-            if (!file.endsWith('.vue')) {
-                continue;
-            }
-            const {descriptor, errors} = parse(source, {filename: file, sourceMap: false});
+        for (const {file, descriptor, errors} of appSfcs) {
             expect(errors, file).toEqual([]);
             const {template, script, scriptSetup, styles} = descriptor;
             const scripts = [script, scriptSetup].filter((block) => block !== null).sort((a, b) => a.loc.start.offset - b.loc.start.offset);
@@ -218,40 +156,37 @@ describe('App UI policy', () => {
         expect(outOfOrder).toEqual([]);
     });
 
-    it('detects nested pressed-state accent fills while allowing unpressed controls', async () => {
-        const scssConfig = await stylelint.resolveConfig(join(repoRoot, 'app/fixture.scss'));
-        if (!scssConfig?.customSyntax) {
-            throw new Error('Expected Stylelint SCSS parser configuration');
-        }
-        const {ruleName} = neutralPressedBackground;
-        const result = await stylelint.lint({
-            code: [
-                '.button[aria-pressed="true"] {',
-                '    background-color: var(--app-surface-active);',
-                '    &:hover {',
-                '        background-color: var(--ui-primary);',
-                '    }',
-                '}',
-                '.button[aria-pressed="false"] {',
-                '    &:hover {',
-                '        background-color: var(--ui-primary);',
-                '    }',
-                '}',
-                '.button:not([aria-pressed="true"]) {',
-                '    &:hover {',
-                '        background-color: var(--app-accent);',
-                '    }',
-                '}',
-            ].join('\n'),
-            config: {
-                customSyntax: scssConfig.customSyntax,
-                plugins: [stylelint.createPlugin(ruleName, neutralPressedBackground)],
-                rules: {[ruleName]: true},
-            },
-        });
+    it('keeps the accent off pressed toggles and checked switches', () => {
+        expect(
+            appSfcs.flatMap(({file, descriptor}) => collectAccentedToggles(file, descriptor.template?.ast)),
+            ACCENT_TOGGLE_FIX,
+        ).toEqual([]);
+    });
 
-        expect(result.results.flatMap(({warnings}) => warnings.map(({line, text}) => `${line}:${text}`))).toEqual([
-            '4:Use a neutral pressed-state background in .button[aria-pressed="true"]:hover (evb/neutral-pressed-background)',
+    it('reports accent colors on toggle-state elements only', () => {
+        const fixture = [
+            '<template>',
+            '    <UButton color="primary" aria-pressed="true" />',
+            '    <UButton :color="on ? \'primary\' : \'neutral\'" :aria-pressed="on" />',
+            '    <UButton role="switch" :aria-checked="on" :color=\'on ? "primary" : "neutral"\' />',
+            '    <template v-if="shown">',
+            '        <div v-for="item in items" :key="item">',
+            '            <UButton :color="item.on ? \'primary\' : \'neutral\'" :aria-pressed="item.on" />',
+            '        </div>',
+            '    </template>',
+            '    <UButton color="primary" />',
+            '    <UButton color="neutral" :aria-pressed="on" />',
+            "    <UButton :color=\"invalid ? 'error' : 'primary'\" />",
+            '    <UButton role="radio" :aria-checked="on" color="primary" />',
+            '</template>',
+        ].join('\n');
+        const {descriptor} = parse(fixture, {filename: 'fixture.vue', sourceMap: false});
+
+        expect(collectAccentedToggles('fixture.vue', descriptor.template?.ast)).toEqual([
+            'fixture.vue:2 <UButton> color=primary',
+            "fixture.vue:3 <UButton> color=on ? 'primary' : 'neutral'",
+            'fixture.vue:4 <UButton> color=on ? "primary" : "neutral"',
+            "fixture.vue:7 <UButton> color=item.on ? 'primary' : 'neutral'",
         ]);
     });
 });

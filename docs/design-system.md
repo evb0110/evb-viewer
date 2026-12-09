@@ -13,7 +13,7 @@ Canonical tokens live in `app/assets/css/main.css`, and `stylelint.config.mjs` e
 
 - **Keyboard focus:** use `--app-toolbar-focus-ring` and the shared Sass mixins in `app/assets/css/_mixins.scss` (`@include app.focus-ring-inset` / `@include app.focus-ring-forced-colors`) so focus stays visible inside clipped groups and retains a `2px solid Highlight` outline under `@media (forced-colors: active)`.
 - **Selection (neutral, no accent fills on pressed toggles):**
-  - *Grouped choice* (segmented controls, radio cards/tables, search option toggles): `--app-choice-selected-bg` and `--app-choice-selected-border`.
+  - *Grouped choice* (segmented controls, radio cards/tables, search option toggles): `--app-choice-selected-bg` and `--app-choice-selected-border`. A `UButton` choice takes `class="app-choice-toggle"` with `color="neutral"`.
   - *Standalone toggle / current row*: `--app-control-active-bg` and `--app-control-active-border`.
   - *Row hover*: `--app-sidebar-control-hover-bg`. Keep focus visible on selected rows.
 - **Reduced motion:** reuse `AppSpinner` for loading indicators, add `motion-reduce:animate-none` to utility spin icons, and provide static indicators under `@media (prefers-reduced-motion: reduce)` for progress dots, skeletons, and focus highlights.

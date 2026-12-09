@@ -19,8 +19,8 @@
                     <UButton
                         class="scan-thumbnail-needs-review"
                         type="button"
-                        :color="needsReviewOnly ? 'primary' : 'neutral'"
-                        :variant="needsReviewOnly ? 'soft' : 'ghost'"
+                        color="neutral"
+                        variant="ghost"
                         size="xs"
                         :aria-label="needsReviewLabel"
                         :aria-pressed="needsReviewOnly"
@@ -631,7 +631,7 @@ function resolveOverlayProjection(position: number) {
         toggleProps: {
             type: 'button' as const,
             class: ['scan-thumbnail-exclude-toggle', {'is-excluded': override.excluded}],
-            color: (override.excluded ? 'neutral' : 'primary') as 'neutral' | 'primary',
+            color: 'neutral' as const,
             variant: 'soft' as const,
             size: 'xs' as const,
             square: true,
@@ -752,6 +752,13 @@ function handleKeydown(event: KeyboardEvent) {
 .scan-thumbnail-needs-review {
     min-width: 0;
     flex: 0 1 auto;
+}
+
+/* A standalone toggle, raised like the toolbar's toggles. */
+.scan-thumbnail-needs-review[aria-pressed='true'] {
+    background: var(--app-control-active-bg);
+    box-shadow: inset 0 0 0 var(--app-hairline-height) var(--app-control-active-border);
+    color: var(--ui-text);
 }
 
 .scan-thumbnail-needs-review-text {

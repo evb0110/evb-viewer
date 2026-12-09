@@ -53,8 +53,8 @@
                             <UButton
                                 v-for="option in group.options"
                                 :key="option.value"
-                                :color="option.selected ? 'primary' : 'neutral'"
-                                :variant="option.selected ? 'soft' : 'outline'"
+                                color="neutral"
+                                variant="outline"
                                 :aria-pressed="option.selected"
                                 :class="optionButtonClass"
                                 @click="option.select"
@@ -167,7 +167,7 @@ const dialogUi = {
 // `wrap-anywhere` rather than `break-words`: only `overflow-wrap: anywhere`
 // shrinks the text's min-content width, so a locale that names an option with
 // one unbreakable compound word wraps it instead of spilling past the button.
-const optionButtonClass = 'min-w-0 justify-start wrap-anywhere text-start';
+const optionButtonClass = 'app-choice-toggle min-w-0 justify-start wrap-anywhere text-start';
 
 const viewMode = ref<TPdfViewMode>('single');
 const orientation = ref<TPrintOrientation>('auto');
