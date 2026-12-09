@@ -210,4 +210,90 @@ describe('usePdfViewportViewModel', () => {
             scope.stop();
         }
     });
+
+    it('centers fitting narrow pages and bounds slightly overflowing narrow pages in custom zoom on mixed-width documents', () => {
+        const scope = effectScope();
+        const writePort = createTestPdfViewportWritePort();
+        const container = document.createElement('div');
+        const effectiveScale = ref(0.53);
+        Object.defineProperty(container, 'clientWidth', {
+            configurable: true,
+            value: 360,
+        });
+        Object.defineProperty(container, 'scrollWidth', {
+            configurable: true,
+            get: () => Math.max(360, Math.round(1312 * effectiveScale.value + 32)),
+        });
+        container.scrollLeft = 0;
+
+        const viewModel = scope.run(() =>
+            usePdfViewportViewModel({
+                performancePolicy,
+                isActive: computed(() => true),
+                viewportWritePort: writePort.port,
+                viewerContainer: ref(container),
+                bufferPages: computed(() => 2),
+                viewMode: computed(() => 'single' as const),
+                numPages: ref(3),
+                currentPage: ref(1),
+                continuousScroll: computed(() => true),
+                basePageWidth: ref(560),
+                basePageHeight: ref(1000),
+                pageMetrics: ref([
+                    {width: 560, height: 1000}, // narrow active page
+                    {width: 440, height: 1000}, // narrower neighbor
+                    {width: 1312, height: 900}, // wide off-screen page
+                ]),
+                pageMetricsVersion: ref(0),
+                effectiveScale,
+                doesFitHeightSpreadFitWidth: () => false,
+                scaledMargin: ref(16),
+                visibleRange: ref({
+                    start: 1,
+                    end: 2,
+                }),
+                navigationAnchorPage: computed(() => null),
+                physicalScrollOrigin: ref(0),
+                scaleContainerStyle: computed(() => ({})),
+                selectionMarkupStyle: computed(() => null),
+                classState: {
+                    isAnySaving: computed(() => false),
+                    isDragging: ref(false),
+                    isViewerPanDragModeActive: computed(() => false),
+                    isSelectionMarkupToolActive: computed(() => false),
+                    isTextSelectionModeActive: computed(() => false),
+                    fitMode: computed(() => 'width' as const),
+                    zoomMode: computed(() => 'custom' as const),
+                },
+            }),
+        )!;
+        try {
+            // At 53%, visible pages 1-2 fit inside 360px, while off-screen page 3
+            // makes the track 727.36px wide. Horizontal pan stays locked and centered.
+            const trackWidth53 = 1312 * 0.53 + 32;
+            expect(viewModel.isActiveSpreadHorizontalScrollLocked.value).toBe(true);
+            expect(viewModel.syncHorizontalScrollForZoomMode()).toBe(true);
+            expect(container.scrollLeft).toBeCloseTo((trackWidth53 - 360) / 2, 4);
+
+            // At 63%, page 1 (352.8px + 32px = 384.8px) overflows 360px by 24.8px.
+            // Pan unlocks, and scrollLeft clamps strictly to page 1's bounds rather than
+            // exposing empty track space from off-screen page 3 (858.56px wide).
+            effectiveScale.value = 0.63;
+            const trackWidth63 = 1312 * 0.63 + 32;
+            const page1Left63 = (trackWidth63 - 560 * 0.63) / 2;
+            const page1MinScrollLeft = page1Left63 - 16;
+            const page1MaxScrollLeft = page1Left63 + 560 * 0.63 + 16 - 360;
+
+            expect(viewModel.isActiveSpreadHorizontalScrollLocked.value).toBe(false);
+            container.scrollLeft = 0;
+            expect(viewModel.syncHorizontalScrollForZoomMode()).toBe(false);
+            expect(container.scrollLeft).toBeCloseTo(page1MinScrollLeft, 4);
+
+            container.scrollLeft = trackWidth63 - 360;
+            expect(viewModel.syncHorizontalScrollForZoomMode()).toBe(false);
+            expect(container.scrollLeft).toBeCloseTo(page1MaxScrollLeft, 4);
+        } finally {
+            scope.stop();
+        }
+    });
 });

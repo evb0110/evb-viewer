@@ -151,28 +151,24 @@ function endTouchPinch() {
 }
 
 function moveTouchPinch(event: TouchEvent) {
-    const viewport = viewportElement.value;
     const next = readTouchPinch(event);
-    if (!viewport || !next || !pinch || isPageMagnified()) {
+    if (!viewportElement.value || !next || !pinch || isPageMagnified()) {
         endTouchPinch();
         return;
     }
-    // Each finger's target receives the same move; act on it once.
     if (next.span === pinch.span && next.x === pinch.x && next.y === pinch.y) {
         return;
     }
-    // A second finger added during a one-finger scroll arrives as moves the
-    // browser already scrolls with and will not let us cancel; scrolling them
-    // again would double the speed.
+    const panBy = event.cancelable ? {x: pinch.x - next.x, y: pinch.y - next.y} : undefined;
     if (event.cancelable) {
         event.preventDefault();
-        viewport.scrollBy(pinch.x - next.x, pinch.y - next.y);
     }
     const deltaPx = resolveDocumentPinchZoomDeltaPx(pinch.span, next.span);
     pinch = next;
     emit('wheel', {
         deltaPx,
         intent: 'zoom',
+        ...(panBy ? {panBy} : {}),
         event: {
             cancelable: event.cancelable,
             clientX: next.x,
@@ -181,7 +177,6 @@ function moveTouchPinch(event: TouchEvent) {
             deltaX: 0,
             deltaY: deltaPx,
             timeStamp: event.timeStamp,
-            // The move was already canceled above wherever the browser allows it.
             preventDefault: () => {},
         },
     });

@@ -330,6 +330,7 @@ function placeOnPageLayout(
         return null;
     }
     // Paged mode's content is the page's spread alone, from the top inset.
+    const pagedRowLeft = Math.max(gutter, (viewport.width - laidOutRow.rect.width) / 2);
     const placedPage = policy.continuousScroll
         ? {
               ...rect,
@@ -337,6 +338,7 @@ function placeOnPageLayout(
           }
         : {
               ...rect,
+              left: pagedRowLeft + (rect.left - laidOutRow.rect.left),
               top: rect.top - laidOutRow.rect.top + gutter,
           };
     const contentWidth = policy.continuousScroll ? laidOut.contentWidth : Math.max(viewport.width, laidOutRow.rect.width + gutter * 2);

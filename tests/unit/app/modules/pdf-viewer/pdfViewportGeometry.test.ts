@@ -1,7 +1,9 @@
 import {
     resolveAnchorFromScroll,
     resolvePageIndicatorFromScroll,
+    resolveScrollForAnchor,
     buildPageLayoutMetrics,
+    createPdfViewportGeometryFromLayout,
     getLayoutContentHeight,
     getLayoutPhysicalScrollSegment,
     resolveLayoutPhysicalScrollOrigin,
@@ -296,6 +298,81 @@ describe('pdfViewportGeometry', () => {
             top: rightPage.top,
         });
         expect(rightPageAnchor.page).toBe(3);
+    });
+
+    it('centers mixed-width pages on one track centerline and bounds anchor scrollLeft to visible rows', () => {
+        const mixedPages = [
+            {width: 560, height: 1000}, // narrow page 1 (fitting at 53%, slightly overflowing at 63%)
+            {width: 440, height: 1000}, // narrower page 2
+            {width: 1312, height: 900}, // wide page 3 (off-screen while viewing page 1)
+        ];
+
+        // At 53% zoom on a 360px viewport: page 1 (296.8px + 32px = 328.8px) fits,
+        // while off-screen page 3 (695.36px + 32px = 727.36px) sets contentWidth.
+        const layout53 = buildPageLayoutMetrics({
+            pageMetrics: mixedPages,
+            totalPages: mixedPages.length,
+            viewMode: 'single',
+            scale: 0.53,
+            gap: 16,
+            paddingTop: 16,
+            paddingBottom: 16,
+        })!;
+        const geometry53 = createPdfViewportGeometryFromLayout(layout53, {width: 360, height: 500, paddingInline: 16}, 1, 0);
+        const trackCenter53 = geometry53.contentWidth / 2;
+        for (const rect of geometry53.pageRects) {
+            expect(rect.left + rect.width / 2).toBeCloseTo(trackCenter53, 4);
+        }
+
+        // Off-center pinch on fitting page 1 still centers scrollLeft at (contentWidth - viewportWidth) / 2.
+        const scroll53 = resolveScrollForAnchor(geometry53, {
+            page: 1,
+            pageXFraction: 0.85,
+            pageYFraction: 0.4,
+            viewportXFraction: 0.25,
+            viewportYFraction: 0.4,
+            affinity: 'center',
+        });
+        expect(scroll53.left).toBeCloseTo((geometry53.contentWidth - 360) / 2, 4);
+
+        // At 63% zoom: page 1 (352.8px + 32px = 384.8px) slightly overflows 360px,
+        // while off-screen page 3 (826.56px + 32px = 858.56px) sets a much wider track.
+        const layout63 = buildPageLayoutMetrics({
+            pageMetrics: mixedPages,
+            totalPages: mixedPages.length,
+            viewMode: 'single',
+            scale: 0.63,
+            gap: 16,
+            paddingTop: 16,
+            paddingBottom: 16,
+        })!;
+        const geometry63 = createPdfViewportGeometryFromLayout(layout63, {width: 360, height: 500, paddingInline: 16}, 2, 0);
+        const page1Rect63 = geometry63.pageRects[0]!;
+        const page1MinLeft = page1Rect63.left - 16;
+        const page1MaxLeft = page1Rect63.left + page1Rect63.width + 16 - 360;
+        expect(page1MinLeft).toBeGreaterThan(200);
+        expect(page1MaxLeft - page1MinLeft).toBeCloseTo(352.8 + 32 - 360, 4);
+
+        // Extreme left/right anchors on page 1 clamp strictly to page 1's bounds, never empty track space.
+        const scroll63Right = resolveScrollForAnchor(geometry63, {
+            page: 1,
+            pageXFraction: 1,
+            pageYFraction: 0.3,
+            viewportXFraction: 0.1,
+            viewportYFraction: 0.3,
+            affinity: 'center',
+        });
+        expect(scroll63Right.left).toBeCloseTo(page1MaxLeft, 4);
+
+        const scroll63Left = resolveScrollForAnchor(geometry63, {
+            page: 1,
+            pageXFraction: 0,
+            pageYFraction: 0.3,
+            viewportXFraction: 0.9,
+            viewportYFraction: 0.3,
+            affinity: 'center',
+        });
+        expect(scroll63Left.left).toBeCloseTo(page1MinLeft, 4);
     });
 });
 
