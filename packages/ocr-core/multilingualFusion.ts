@@ -23,7 +23,7 @@ import {resolveTesseractLanguageConfig} from '@ocr-core/resolveTesseractLanguage
  * Bump whenever pass partitioning, line placement, span decision, or reading
  * order semantics change so checkpointed pages from older recipes are not reused.
  */
-export const MULTILINGUAL_FUSION_RECIPE_REVISION = 2;
+export const MULTILINGUAL_FUSION_RECIPE_REVISION = 3;
 
 /** One Tesseract pass of a multi-language selection: the selected languages written in one script. */
 export interface IMultilingualScriptPass {
@@ -611,39 +611,9 @@ function groupSpans(entries: readonly ISpanEntry[]): ISpan[] {
  * break the visual ambiguity instead of local single-character confidence.
  */
 const SINGLE_LETTER_HOMOGLYPH_GROUP: ReadonlyMap<string, string> = new Map(
-    (
-        [
-            ['A', ['A', 'А', 'Α']],
-            ['B', ['B', 'В', 'Β']],
-            ['C', ['C', 'С', 'Ϲ']],
-            ['E', ['E', 'Е', 'Ε']],
-            ['H', ['H', 'Н', 'Η']],
-            ['I', ['I', 'І', 'Ι']],
-            ['J', ['J', 'Ј']],
-            ['K', ['K', 'К', 'Κ']],
-            ['M', ['M', 'М', 'Μ']],
-            ['N', ['N', 'Ν']],
-            ['O', ['O', 'О', 'Ο']],
-            ['P', ['P', 'Р', 'Ρ']],
-            ['S', ['S', 'Ѕ']],
-            ['T', ['T', 'Т', 'Τ']],
-            ['X', ['X', 'Х', 'Χ']],
-            ['Y', ['Y', 'У', 'Υ']],
-            ['Z', ['Z', 'Ζ']],
-            ['a', ['a', 'а']],
-            ['c', ['c', 'с', 'ϲ']],
-            ['e', ['e', 'е']],
-            ['i', ['i', 'і']],
-            ['j', ['j', 'ј']],
-            ['k', ['k', 'к', 'κ']],
-            ['o', ['o', 'о', 'ο']],
-            ['p', ['p', 'р', 'ρ']],
-            ['s', ['s', 'ѕ']],
-            ['v', ['v', 'ν', 'υ']],
-            ['x', ['x', 'х', 'χ']],
-            ['y', ['y', 'у']],
-        ] as const
-    ).flatMap(([group, letters]) => letters.map((letter) => [letter, group] as const)),
+    'AАΑ BВΒ CСϹ EЕΕ HНΗ IІΙ JЈ KКΚ MМΜ NΝ OОΟ PРΡ SЅ TТΤ XХΧ YУΥ ZΖ aа cсϲ eе iі jј kкκ oоο pрρ sѕ vνυ xхχ yу'
+        .split(' ')
+        .flatMap((group) => [...group].map((letter) => [letter, group[0]!] as const)),
 );
 
 /**
@@ -793,6 +763,12 @@ function scoreSpanByScript(span: ISpan) {
     return best;
 }
 
+function clearSpan(span: ISpan) {
+    span.winner = -1;
+    span.scores.clear();
+    delete span.run;
+}
+
 /**
  * Drops uncontested edge slivers: a span containing entries from only one pass
  * whose box strictly overlaps a surviving neighboring script-decided span won
@@ -801,56 +777,38 @@ function scoreSpanByScript(span: ISpan) {
  * it can justify dropping a lower-scoring span.
  */
 function dropUncontestedEdgeSlivers(spans: readonly ISpan[]) {
-    const candidates: Array<{span: ISpan; ownScore: number}> = [];
-    for (const span of spans) {
-        if (span.scores.size !== 1 || span.winner < 0) {
-            continue;
-        }
-        const pass = span.winner;
-        if (!span.entries.every((entry) => entry.piece.pass === pass)) {
-            continue;
-        }
-        const ownScore = span.scores.get(pass)!;
-        if (ownScore >= HIGH_CONFIDENCE_SWITCH_THRESHOLD) {
-            continue;
-        }
-        candidates.push({span, ownScore});
-    }
-    candidates.sort((a, b) => b.ownScore - a.ownScore);
+    const candidates = spans
+        .filter(
+            (span) =>
+                span.scores.size === 1 &&
+                span.winner >= 0 &&
+                span.entries.every((entry) => entry.piece.pass === span.winner) &&
+                span.scores.get(span.winner)! < HIGH_CONFIDENCE_SWITCH_THRESHOLD,
+        )
+        .map((span) => ({span, ownScore: span.scores.get(span.winner)!}))
+        .toSorted((a, b) => b.ownScore - a.ownScore);
     const dropped = new Set<ISpan>();
     for (const {span, ownScore} of candidates) {
-        const pass = span.winner;
         const spanWidth = span.end - span.start;
         for (const other of spans) {
-            if (other === span || dropped.has(other) || other.winner < 0 || other.winner === pass) {
+            if (other === span || dropped.has(other) || other.winner < 0 || other.winner === span.winner) {
                 continue;
             }
             const overlap = Math.min(span.end, other.end) - Math.max(span.start, other.start);
-            if (overlap > 0 && (spanWidth <= 0 || overlap * 4 >= spanWidth)) {
-                const otherScore = other.scores.get(other.winner);
-                if (otherScore !== undefined && otherScore > ownScore) {
-                    dropped.add(span);
-                    break;
-                }
+            if (overlap > 0 && (spanWidth <= 0 || overlap * 4 >= spanWidth) && (other.scores.get(other.winner) ?? -1) > ownScore) {
+                dropped.add(span);
+                break;
             }
         }
     }
-    for (const span of dropped) {
-        span.winner = -1;
-        span.scores.clear();
-        delete span.run;
-    }
+    dropped.forEach(clearSpan);
 }
 
 /**
  * Smooths script-decided spans along a line with a symmetric 1D Viterbi decode.
- * Spans whose winning reading scores at least 75 are anchored to their winning
- * score so genuine high-confidence inline foreign words can never be replaced
- * by a lower-scoring reading due to continuity penalties; lower-confidence
- * contested spans pay a continuity penalty on switches (and at line boundaries
- * when another pass has high-confidence support on the line), preventing random
- * low-confidence fragments from interrupting a coherent line or breaking ties
- * in favor of the wrong script.
+ * High-confidence (>= 75) winners switch freely; weaker passes pay a 20-point
+ * transition/boundary penalty, and uncontested weak-pass fragments below 40
+ * are dropped when another pass has strong support on the line.
  */
 function resolveLineScriptCoherence(spans: readonly ISpan[]) {
     const decided = spans.filter((span) => span.scores.size > 0);
@@ -858,16 +816,33 @@ function resolveLineScriptCoherence(spans: readonly ISpan[]) {
         return;
     }
     const strongPasses = new Set<number>();
-    const candidatesBySpan: Array<Array<[number, number]>> = [];
     for (const span of decided) {
-        const winScore = span.winner >= 0 ? span.scores.get(span.winner) : undefined;
-        if (winScore !== undefined && winScore >= HIGH_CONFIDENCE_SWITCH_THRESHOLD) {
+        if (span.winner >= 0 && (span.scores.get(span.winner) ?? -1) >= HIGH_CONFIDENCE_SWITCH_THRESHOLD) {
             strongPasses.add(span.winner);
-            candidatesBySpan.push([...span.scores.entries()].filter(([, score]) => score === winScore));
-        } else {
-            candidatesBySpan.push([...span.scores.entries()]);
         }
     }
+    if (strongPasses.size > 0) {
+        for (const span of decided) {
+            if (
+                span.scores.size === 1 &&
+                span.winner >= 0 &&
+                !strongPasses.has(span.winner) &&
+                span.scores.get(span.winner)! < LINE_SCRIPT_SWITCH_PENALTY * 2
+            ) {
+                clearSpan(span);
+            }
+        }
+    }
+    const surviving = decided.filter((span) => span.scores.size > 0);
+    if (surviving.length <= 1) {
+        return;
+    }
+    const candidatesBySpan = surviving.map((span) => {
+        const winScore = span.winner >= 0 ? span.scores.get(span.winner) : undefined;
+        return winScore !== undefined && winScore >= HIGH_CONFIDENCE_SWITCH_THRESHOLD
+            ? [...span.scores.entries()].filter(([, score]) => score === winScore)
+            : [...span.scores.entries()];
+    });
     const boundaryPenalty = (pass: number) => (strongPasses.size > 0 && !strongPasses.has(pass) ? LINE_SCRIPT_SWITCH_PENALTY : 0);
     const transitionPenalty = (fromPass: number, toPass: number) =>
         fromPass !== toPass && (!strongPasses.has(fromPass) || !strongPasses.has(toPass)) ? LINE_SCRIPT_SWITCH_PENALTY : 0;
@@ -876,7 +851,7 @@ function resolveLineScriptCoherence(spans: readonly ISpan[]) {
         new Map(candidatesBySpan[0]!.map(([pass, score]) => [pass, {value: score - boundaryPenalty(pass), prev: -1}])),
     ];
 
-    for (let index = 1; index < decided.length; index += 1) {
+    for (let index = 1; index < surviving.length; index += 1) {
         const nextStates = new Map<number, {value: number; prev: number}>();
         for (const [pass, score] of candidatesBySpan[index]!) {
             let bestValue = Number.NEGATIVE_INFINITY;
@@ -908,8 +883,8 @@ function resolveLineScriptCoherence(spans: readonly ISpan[]) {
         }
     }
 
-    for (let index = decided.length - 1; index >= 0; index -= 1) {
-        decided[index]!.winner = current;
+    for (let index = surviving.length - 1; index >= 0; index -= 1) {
+        surviving[index]!.winner = current;
         current = dp[index]!.get(current)!.prev;
     }
 }
@@ -1173,36 +1148,48 @@ function continuesToken(a: IPiece, b: IPiece, axis: IAxis) {
 
 /**
  * A line's or paragraph's direction and language: its own while the pass it
- * came from still wrote letters in it, else those of the pass that wrote most
- * of it. Primary's paragraph over a column only another script's pass read
- * correctly reads in that pass's direction.
+ * came from still holds genuine ownership, else those of the main reader.
+ * Primary yields to a dominant other script when Primary kept only weak
+ * fragments against a strong reader or a <=2-letter opposite-direction token.
  */
 function labelContainer(pieces: readonly IPiece[], anchor: number, own: TContainerLabel, fusion: IFusion): TContainerLabel {
-    const reader = pieces.some((piece) => piece.pass === anchor && piece.owner === anchor) ? anchor : findMainReader(pieces, anchor);
+    const stats = new Map<number, {letters: number; strong: boolean}>();
+    for (const piece of pieces) {
+        if (piece.owner < 0) {
+            continue;
+        }
+        const entry = stats.get(piece.pass) ?? {letters: 0, strong: false};
+        entry.letters += countLetters(piece.word.text);
+        if (piece.owner === piece.pass && piece.word.confidence >= HIGH_CONFIDENCE_SWITCH_THRESHOLD) {
+            entry.strong = true;
+        }
+        stats.set(piece.pass, entry);
+    }
+    let main = anchor;
+    let most = 0;
+    for (const [pass, {letters}] of stats) {
+        if (letters > most || (letters === most && pass < main)) {
+            main = pass;
+            most = letters;
+        }
+    }
+    const anchorStat = stats.get(anchor);
+    const mainStat = stats.get(main);
+    const overwhelmed =
+        anchorStat !== undefined &&
+        mainStat !== undefined &&
+        fusion.directions[anchor] !== fusion.directions[main] &&
+        anchorStat.letters <= 2 &&
+        mainStat.letters >= anchorStat.letters * 4;
+    const reader =
+        main === anchor || (anchorStat && anchorStat.letters > 0 && (!mainStat?.strong || anchorStat.strong) && !overwhelmed)
+            ? anchor
+            : main;
     if (reader === anchor) {
         return own.lang === undefined ? {direction: own.direction} : {direction: own.direction, lang: own.lang};
     }
     const lang = fusion.passes[reader]!.languages[0];
     return {direction: fusion.directions[reader]!, ...(lang === undefined ? {} : {lang})};
-}
-
-/** The pass whose letters make up most of `pieces`, ties going to the earlier pass. */
-function findMainReader(pieces: readonly IPiece[], fallback: number) {
-    const letters = new Map<number, number>();
-    for (const piece of pieces) {
-        if (piece.owner >= 0) {
-            letters.set(piece.pass, (letters.get(piece.pass) ?? 0) + countLetters(piece.word.text));
-        }
-    }
-    let reader = fallback;
-    let most = 0;
-    for (const [pass, count] of letters) {
-        if (count > most || (count === most && pass < reader)) {
-            reader = pass;
-            most = count;
-        }
-    }
-    return reader;
 }
 
 /** The line around its kept words, its baseline moved so it still runs through the same pixels. */
