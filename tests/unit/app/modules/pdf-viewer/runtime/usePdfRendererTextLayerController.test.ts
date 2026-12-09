@@ -26,17 +26,43 @@ const pdfjsStructure = vi.hoisted(() => ({
 // each text item as a span and hold the optional structure tree until the
 // test releases it.
 vi.mock('@app/services/pdfjs/pdfViewerFacade', () => ({
-    createPdfjsTextLayer: (options: {textContentSource: {items: Array<{str: string}>}; container: HTMLElement}) => {
+    createPdfjsTextLayer: (options: {
+        textContentSource: {items: Array<{str: string; dir?: string; transform?: readonly number[]}>} | ReadableStream;
+        container: HTMLElement;
+    }) => {
         const textDivs: HTMLElement[] = [];
+        const textContentItemsStr: string[] = [];
         return {
             textDivs,
-            textContentItemsStr: options.textContentSource.items.map((item) => item.str),
+            textContentItemsStr,
             async render() {
-                for (const item of options.textContentSource.items) {
-                    const span = document.createElement('span');
-                    span.textContent = item.str;
-                    textDivs.push(span);
-                    options.container.append(span);
+                const appendItems = (items: Array<{str: string; dir?: string; transform?: readonly number[]}>) => {
+                    for (const item of items) {
+                        textContentItemsStr.push(item.str);
+                        const span = document.createElement('span');
+                        span.textContent = item.str;
+                        if (item.dir) {
+                            span.dir = item.dir;
+                        }
+                        if (item.transform) {
+                            const [a = 1, b = 0, c = 0, d = 1] = item.transform;
+                            span.style.setProperty('--scale-x', a * d - b * c < 0 ? '-1' : '1');
+                        }
+                        textDivs.push(span);
+                        options.container.append(span);
+                    }
+                };
+                if (options.textContentSource instanceof ReadableStream) {
+                    const reader = options.textContentSource.getReader();
+                    for (;;) {
+                        const {value, done} = await reader.read();
+                        if (done) {
+                            break;
+                        }
+                        appendItems(value.items);
+                    }
+                } else {
+                    appendItems(options.textContentSource.items);
                 }
             },
             update() {},
@@ -328,6 +354,41 @@ describe('usePdfRendererTextLayerController', () => {
             pdfjsStructure.holds.forEach((hold) => hold.resolve());
             scrollActivity.reset();
             vi.useRealTimers();
+            harness.dispose();
+        }
+    });
+
+    it('coalesces streamed mirrored RTL OCR glyphs into unified positive-scale dir=rtl spans', async () => {
+        const harness = createHarness();
+        try {
+            const items = [
+                {str: 'ܕ', dir: 'rtl', transform: [-16, 0, 0, 12, 300, 600], width: 8, height: 12, fontName: 'f1', hasEOL: false},
+                {str: '̈ܣ', dir: 'rtl', transform: [-16, 0, 0, 12, 292, 600], width: 8, height: 12, fontName: 'f1', hasEOL: false},
+                {str: ' ', dir: 'ltr', transform: [-16, 0, 0, 12, 284, 600], width: 8, height: 0, fontName: 'f1', hasEOL: false},
+                {str: 'ܐ', dir: 'rtl', transform: [-16, 0, 0, 12, 276, 600], width: 8, height: 12, fontName: 'f1', hasEOL: false},
+            ];
+            const page = cast<IPdfPage>({
+                pageNumber: 1,
+                streamTextContent: vi.fn(
+                    () =>
+                        new ReadableStream({
+                            start(controller) {
+                                controller.enqueue({items: items.slice(0, 2), styles: {f1: {fontFamily: 'sans-serif'}}, lang: null});
+                                controller.enqueue({items: items.slice(2), styles: {f1: {fontFamily: 'sans-serif'}}, lang: null});
+                                controller.close();
+                            },
+                        }),
+                ),
+            });
+
+            const result = await harness.render(page, 1);
+            expect(result).toBe(true);
+            const spans = Array.from(harness.textLayerDiv.querySelectorAll('span'));
+            expect(spans).toHaveLength(1);
+            expect(spans[0]!.textContent).toBe('ܕܣ̈ܐ');
+            expect(spans[0]!.dir).toBe('rtl');
+            expect(spans[0]!.style.getPropertyValue('--scale-x')).toBe('1');
+        } finally {
             harness.dispose();
         }
     });
