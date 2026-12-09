@@ -1067,7 +1067,7 @@ const MLOCR_02_BASELINE_MAX_ERRORS = {
     kat: {rawOcr: [0.001, 0.0149], pdfjsText: [0.001, 0.0149], popplerText: [0.001, 0.0149]},
     ara: {rawOcr: [0.0295, 0.0431], pdfjsText: [0.0295, 0.0431], popplerText: [0.1082, 0.0728]},
     heb: {rawOcr: [0.0043, 0.0245], pdfjsText: [0.0043, 0.0245], popplerText: [0.0439, 0.0367]},
-    syr: {rawOcr: [0.0124, 0.0583], pdfjsText: [0.0124, 0.0583], popplerText: [0.0821, 0.0583]},
+    syr: {rawOcr: [0.0015, 0.007], pdfjsText: [0.0015, 0.007], popplerText: [0.07, 0.007]},
 };
 
 // The report keeps every non-zero score in `failures`; the run fails only when
