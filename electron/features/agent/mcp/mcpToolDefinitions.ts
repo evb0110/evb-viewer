@@ -1,4 +1,5 @@
 import type {
+    IAgentCapabilityTemplate,
     IMcpPromptDefinition,
     IMcpResourceTemplateDefinition,
     IMcpToolDefinition,
@@ -9,6 +10,7 @@ import * as v from 'valibot';
 import {toJsonSchema} from '@valibot/to-json-schema';
 import {AGENT_CAPABILITY_TEMPLATES} from '@electron/features/agent/mcp/agentCapabilityTemplates';
 import {AGENT_INPUT_JSON_SCHEMA_CONFIG} from '@electron/features/agent/mcp/mcpCapabilityDescriptors';
+import {SEARCH_INPUT_SCHEMA} from '@electron/features/agent/mcp/mcpCapabilitySchemas';
 import type {GenericSchema} from 'valibot';
 
 const WINDOW_ID_SCHEMA = v.pipe(v.number(), v.description('Optional Electron window id. Defaults to the focused window or main window.'));
@@ -47,6 +49,12 @@ const CAPABILITY_ID_SCHEMA = v.pipe(
         'Stable EVB capability id, for example document.search, document.capture_page_image, annotation.open_note, page_labels.apply_range, bookmarks.add, ocr.start, or ocr.open_popup.',
     ),
 );
+const READ_CAPABILITY_ID_SCHEMA = v.pipe(
+    v.string(),
+    v.description(
+        'Stable read-only EVB capability id, for example document.search, document.read_pages, page_labels.preview, or bookmarks.preview_tree.',
+    ),
+);
 const RESOURCE_URI_SCHEMA = v.pipe(
     v.string(),
     v.description('EVB resource URI such as evb://document/{tabId}/annotations, /bookmarks, /page-labels, or /toc.'),
@@ -81,28 +89,40 @@ const ACTION_VALIDATION_SCHEMA = v.strictObject({
     input: v.optional(v.record(v.string(), v.unknown())),
     dryRun: v.optional(v.pipe(v.boolean(), v.description('Validate and preview without mutating visible app state when supported.'))),
 });
-const ACTION_INPUT_SCHEMA = {
-    type: 'object',
-    oneOf: AGENT_CAPABILITY_TEMPLATES.map((capability) => {
-        const schema = toMcpJsonSchema(
-            v.strictObject({
-                windowId: v.optional(WINDOW_ID_SCHEMA),
-                tabId: v.optional(TAB_ID_SCHEMA),
-                id: v.literal(capability.id),
-                input: v.is(capability.inputSchema, {}) ? v.optional(capability.inputSchema) : capability.inputSchema,
-                dryRun: v.optional(
-                    v.pipe(v.boolean(), v.description('Validate and preview without mutating visible app state when supported.')),
-                ),
-            }),
-        );
-        const properties = schema.properties as Record<string, Record<string, unknown>>;
-        properties.id = {
-            ...toMcpJsonSchema(CAPABILITY_ID_SCHEMA),
-            ...properties.id,
-        };
-        return schema;
-    }),
-};
+function createActionInputSchema(templates: readonly IAgentCapabilityTemplate[], capabilityIdSchema: GenericSchema) {
+    const idMetadata = toMcpJsonSchema(capabilityIdSchema);
+    return {
+        type: 'object',
+        oneOf: templates.map((capability) => {
+            const schema = toMcpJsonSchema(
+                v.strictObject({
+                    windowId: v.optional(WINDOW_ID_SCHEMA),
+                    tabId: v.optional(TAB_ID_SCHEMA),
+                    id: v.literal(capability.id),
+                    input: v.is(capability.inputSchema, {}) ? v.optional(capability.inputSchema) : capability.inputSchema,
+                    dryRun: v.optional(
+                        v.pipe(v.boolean(), v.description('Validate and preview without mutating visible app state when supported.')),
+                    ),
+                }),
+            );
+            const properties = schema.properties as Record<string, Record<string, unknown>>;
+            properties.id = {
+                ...idMetadata,
+                ...properties.id,
+            };
+            return schema;
+        }),
+    };
+}
+const TOP_LEVEL_SEARCH_INPUT_SCHEMA = v.strictObject({
+    windowId: v.optional(WINDOW_ID_SCHEMA),
+    ...SEARCH_INPUT_SCHEMA.entries,
+});
+const ACTION_INPUT_SCHEMA = createActionInputSchema(AGENT_CAPABILITY_TEMPLATES, CAPABILITY_ID_SCHEMA);
+const READ_ACTION_INPUT_SCHEMA = createActionInputSchema(
+    AGENT_CAPABILITY_TEMPLATES.filter((capability) => capability.risk === 'read'),
+    READ_CAPABILITY_ID_SCHEMA,
+);
 
 const MCP_TOOL_SCHEMA_DEFINITIONS = [
     {
@@ -218,15 +238,7 @@ const MCP_TOOL_SCHEMA_DEFINITIONS = [
         title: 'EVB Viewer search open PDF',
         description:
             "Search searchable text in an open PDF using EVB Viewer's cached search index. Use when the user asks to find, locate, search, or navigate to a topic in EVB Viewer / evb-viewer. Returns page numbers and bounded excerpts, so use this before rendering pages or reading the file directly.",
-        inputSchema: v.strictObject({
-            windowId: v.optional(WINDOW_ID_SCHEMA),
-            tabId: v.optional(TAB_ID_SCHEMA),
-            query: v.pipe(v.string(), v.description('Text or regex query to search for in the PDF.')),
-            maxResults: v.optional(v.pipe(v.number(), v.description('Maximum results to return. Defaults to 25 and is capped at 100.'))),
-            matchCase: v.optional(v.pipe(v.boolean(), v.description('Whether case must match exactly.'))),
-            wholeWord: v.optional(v.pipe(v.boolean(), v.description('Whether matches must be whole words.'))),
-            useRegex: v.optional(v.pipe(v.boolean(), v.description('Treat query as a regular expression.'))),
-        }),
+        inputSchema: TOP_LEVEL_SEARCH_INPUT_SCHEMA,
         outputSchema: OBJECT_OUTPUT_SCHEMA,
         annotations: READ_ONLY_CLOSED_ANNOTATIONS,
     },
@@ -235,15 +247,7 @@ const MCP_TOOL_SCHEMA_DEFINITIONS = [
         title: 'EVB Viewer search open document',
         description:
             "Use this when the user asks to find a word, topic, table, paradigm, or section in the document currently open in EVB Viewer / evb-viewer. It searches the active PDF with EVB Viewer's index and returns page candidates for navigation.",
-        inputSchema: v.strictObject({
-            windowId: v.optional(WINDOW_ID_SCHEMA),
-            tabId: v.optional(TAB_ID_SCHEMA),
-            query: v.pipe(v.string(), v.description('Text or regex query to search for in the currently open EVB Viewer PDF.')),
-            maxResults: v.optional(v.pipe(v.number(), v.description('Maximum results to return. Defaults to 25 and is capped at 100.'))),
-            matchCase: v.optional(v.pipe(v.boolean(), v.description('Whether case must match exactly.'))),
-            wholeWord: v.optional(v.pipe(v.boolean(), v.description('Whether matches must be whole words.'))),
-            useRegex: v.optional(v.pipe(v.boolean(), v.description('Treat query as a regular expression.'))),
-        }),
+        inputSchema: TOP_LEVEL_SEARCH_INPUT_SCHEMA,
         outputSchema: OBJECT_OUTPUT_SCHEMA,
         annotations: READ_ONLY_CLOSED_ANNOTATIONS,
     },
@@ -251,14 +255,26 @@ const MCP_TOOL_SCHEMA_DEFINITIONS = [
         name: 'evb_read_document_pages',
         title: 'EVB Viewer read PDF page text',
         description:
-            'Read extracted text for specific one-based PDF pages. Uses cached search text when available and otherwise performs a bounded direct page probe, so use this for huge/slow PDFs before attempting full text coverage.',
+            'Read extracted text for specific one-based PDF pages via a bounded direct page probe (up to 50 pages per call). Requests over 50 pages return the first 50 pages with truncated=true and continuation fields (nextPages and/or nextStartPage/nextEndPage); pass all present continuation fields in the follow-up call.',
         inputSchema: v.strictObject({
             windowId: v.optional(WINDOW_ID_SCHEMA),
             tabId: v.optional(TAB_ID_SCHEMA),
             pages: v.optional(
-                v.pipe(v.array(v.number()), v.description('One-based page numbers to read. If omitted, reads the current page.')),
+                v.pipe(
+                    v.array(v.number()),
+                    v.description(
+                        'One-based page numbers to read. If omitted, reads the current page. Returns up to 50 pages per call with continuation metadata when truncated.',
+                    ),
+                ),
             ),
-            startPage: v.optional(v.pipe(v.number(), v.description('Optional first page in a one-based inclusive range.'))),
+            startPage: v.optional(
+                v.pipe(
+                    v.number(),
+                    v.description(
+                        'Optional first page in a one-based inclusive range. Ranges over 50 pages return the first 50 pages with nextStartPage/nextEndPage.',
+                    ),
+                ),
+            ),
             endPage: v.optional(v.pipe(v.number(), v.description('Optional last page in a one-based inclusive range.'))),
             maxCharsPerPage: v.optional(
                 v.pipe(v.number(), v.description('Maximum characters to return per page. Defaults to 6000 and is capped at 30000.')),
@@ -296,7 +312,11 @@ const MCP_TOOL_SCHEMA_DEFINITIONS = [
 export const MCP_TOOLS: readonly IMcpToolDefinition[] = MCP_TOOL_SCHEMA_DEFINITIONS.map((tool) => ({
     ...tool,
     inputSchema:
-        tool.name === 'evb_run_action' || tool.name === 'evb_read_action' ? ACTION_INPUT_SCHEMA : toMcpJsonSchema(tool.inputSchema),
+        tool.name === 'evb_run_action'
+            ? ACTION_INPUT_SCHEMA
+            : tool.name === 'evb_read_action'
+              ? READ_ACTION_INPUT_SCHEMA
+              : toMcpJsonSchema(tool.inputSchema),
 }));
 
 export function validateJsonObjectAgainstSchema(label: string, value: unknown, schema: GenericSchema) {
