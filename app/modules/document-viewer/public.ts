@@ -186,6 +186,8 @@ export {
     forEachKnownPageMetric,
     getIndexedValue,
     getPageMetricMaximum,
+    isExplicitSparsePageMetrics,
+    markSparsePageMetrics,
     normalizePageMetrics,
     projectPdfPageMetricForView,
     type IPdfLazyIndexedCollection,

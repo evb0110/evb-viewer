@@ -32,6 +32,36 @@ export const PDF_PAGE_METRICS_CHUNK_SIZE = 256;
 // page-count-sized layout graph in the renderer.
 export const PDF_PAGE_METRICS_DENSE_LIMIT = 20_000;
 
+const EXPLICIT_SPARSE_PAGE_METRICS = Symbol('explicitSparsePageMetrics');
+
+/**
+ * Marks a raw page-metrics array as explicitly sparse so normalization and
+ * layout stay on the sparse path even when `totalPages <= PDF_PAGE_METRICS_DENSE_LIMIT`
+ * (for example, low-tier PDF.js fallback opens above the low-tier eager cutoff).
+ */
+export function markSparsePageMetrics<T extends IPdfPageMetric[]>(pageMetrics: T): T {
+    if (!isExplicitSparsePageMetrics(pageMetrics)) {
+        Object.defineProperty(pageMetrics, EXPLICIT_SPARSE_PAGE_METRICS, {
+            configurable: true,
+            enumerable: false,
+            value: true,
+        });
+    }
+    return pageMetrics;
+}
+
+export function isExplicitSparsePageMetrics(value: unknown): boolean {
+    if (isSparsePageMetricCollection(value)) {
+        return true;
+    }
+    return (
+        typeof value === 'object' &&
+        value !== null &&
+        EXPLICIT_SPARSE_PAGE_METRICS in value &&
+        (value as Record<PropertyKey, unknown>)[EXPLICIT_SPARSE_PAGE_METRICS] === true
+    );
+}
+
 interface IKnownMetricEntry {
     index: number;
     metric: IPdfPageMetric;
@@ -157,11 +187,11 @@ function createSparsePageMetrics(options: {
     entries: readonly IKnownMetricEntry[];
     viewRotation: TPdfViewRotation;
 }): IPdfPageMetricCollection {
-    const exactIndices = new Set(options.entries.map((entry) => entry.index));
     const projectedEntries = options.entries.map((entry) => ({
         index: entry.index,
         metric: projectPdfPageMetricForView(entry.metric, options.viewRotation),
     }));
+    const projectedByIndex = new Map<number, IPdfPageMetric>(projectedEntries.map((entry) => [entry.index, entry.metric]));
     let maximumWidth = options.fallbackMetric.width;
     let maximumHeight = options.fallbackMetric.height;
     const estimatedWidthPrefixes = [0];
@@ -199,9 +229,9 @@ function createSparsePageMetrics(options: {
     const collection = createLazyIndexedCollection<IPdfPageMetric>({
         length: options.totalPages,
         getValue: (index) => {
-            const exactMetric = getIndexedValue(options.pageMetrics, index);
-            if (isValidPageMetric(exactMetric)) {
-                return projectPdfPageMetricForView(exactMetric, options.viewRotation);
+            const exactMetric = projectedByIndex.get(index);
+            if (exactMetric) {
+                return clonePageMetric(exactMetric);
             }
             return clonePageMetric(estimate(index));
         },
@@ -216,7 +246,7 @@ function createSparsePageMetrics(options: {
         exactPageCount: {
             configurable: false,
             enumerable: false,
-            value: exactIndices.size,
+            value: projectedByIndex.size,
         },
         estimate: {
             configurable: false,
@@ -246,7 +276,7 @@ function createSparsePageMetrics(options: {
         hasExact: {
             configurable: false,
             enumerable: false,
-            value: (index: number) => exactIndices.has(index),
+            value: (index: number) => projectedByIndex.has(index),
         },
     });
     return collection;
@@ -267,7 +297,10 @@ export function getPageMetricMaximum(
     }
 
     let maximum = 0;
-    if (pageMetrics.length > PDF_PAGE_METRICS_DENSE_LIMIT && !isLazyIndexedCollection(pageMetrics)) {
+    if (
+        (pageMetrics.length > PDF_PAGE_METRICS_DENSE_LIMIT || isExplicitSparsePageMetrics(pageMetrics)) &&
+        !isLazyIndexedCollection(pageMetrics)
+    ) {
         // A caller may hand the layout a raw sparse array instead of the
         // normalized collection. Own numeric keys are the only measured
         // pages, so do not probe every virtual hole just to find a maximum.
@@ -294,6 +327,9 @@ export function getPageMetricMaximum(
 
 export function cloneSparsePageMetrics(pageMetrics: readonly IPdfPageMetric[] | IPdfLazyIndexedCollection<IPdfPageMetric>) {
     const clone: IPdfPageMetric[] = [];
+    if (isExplicitSparsePageMetrics(pageMetrics)) {
+        markSparsePageMetrics(clone);
+    }
     // Preserve the indexed snapshot contract without materializing holes. A
     // million-page source therefore keeps a million-length sparse array, not
     // a million metric objects.
@@ -353,8 +389,9 @@ export function normalizePageMetrics(options: {
     fallbackWidth: number | null;
     fallbackHeight: number | null;
     viewRotation?: TPdfViewRotation;
+    sparse?: boolean;
 }): IPdfPageMetric[] {
-    const {pageMetrics, totalPages, fallbackWidth, fallbackHeight, viewRotation = 0} = options;
+    const {pageMetrics, totalPages, fallbackWidth, fallbackHeight, viewRotation = 0, sparse = false} = options;
 
     if (totalPages <= 0) {
         return [];
@@ -367,7 +404,7 @@ export function normalizePageMetrics(options: {
         height: safeFallbackHeight,
     } satisfies IPdfPageMetric;
     const projectedFallbackMetric = projectPdfPageMetricForView(fallbackMetric, viewRotation);
-    if (totalPages > PDF_PAGE_METRICS_DENSE_LIMIT) {
+    if (sparse || totalPages > PDF_PAGE_METRICS_DENSE_LIMIT || isExplicitSparsePageMetrics(pageMetrics)) {
         const knownEntries = collectKnownMetricEntries(pageMetrics, totalPages);
         // `IPdfPageMetric[]` remains the compatibility type used by the
         // viewer. The returned value is a lazy indexed collection at this

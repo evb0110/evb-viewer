@@ -139,9 +139,11 @@ import type {IScrollToPageOptions} from '@app/modules/pdf-viewer/runtime/composa
 import {isPdfDocumentOperational} from '@app/services/pdfjs/isPdfDocumentOperational';
 import {
     buildOutlineFromBookmarkEntries,
+    createBookmarkPageIndex,
     flattenBookmarks,
+    type IBookmarkPageIndex,
     type IResolvedBookmarkPageTarget,
-    resolveActiveBookmarkForPage,
+    resolveActiveBookmarkFromPageIndex,
     resolveBookmarkPageTargets,
     resolveMaxBookmarkDepth,
 } from '@app/utils/pdfOutlineHelpers';
@@ -547,10 +549,22 @@ const contextRemoveBookmarkLabel = computed(() => {
 });
 
 let outlineRunId = 0;
+let outlinePageIndexRevision = 0;
+let cachedOutlinePageIndex: {
+    pdfDocument: IPdfDocument | null;
+    items: readonly IBookmarkItem[];
+    revision: number;
+    index: IBookmarkPageIndex;
+} | null = null;
 const initialBookmarkEntries = shallowRef<IPdfBookmarkEntry[]>([]);
 const bookmarkDestinationCache = new Map<string, unknown[] | null>();
 const bookmarkPageRefCache = new Map<string, number | null>();
 let activeItemResolution: AbortController | null = null;
+
+function invalidateOutlinePageIndex() {
+    outlinePageIndexRevision += 1;
+    cachedOutlinePageIndex = null;
+}
 
 function cancelActiveItemResolution() {
     activeItemResolution?.abort();
@@ -559,6 +573,7 @@ function cancelActiveItemResolution() {
 
 function emitBookmarksChange() {
     cancelActiveItemResolution();
+    invalidateOutlinePageIndex();
     const persisted = editing.mapBookmarksForPersistence(bookmarks.value);
     emit('bookmarks-change', {
         bookmarks: persisted,
@@ -579,13 +594,51 @@ function setBookmarkBaseline() {
     });
 }
 
+function applyResolvedActiveBookmark(active: IBookmarkItem | null) {
+    activeItemId.value = active?.id ?? null;
+    if (!isEditMode.value) {
+        if (activeItemId.value) {
+            selection.applySingleSelection(activeItemId.value);
+        } else {
+            selection.clearSelection();
+        }
+    }
+}
+
 async function updateActiveItemFromCurrentPage() {
     cancelActiveItemResolution();
-    const controller = new AbortController();
-    activeItemResolution = controller;
     const targetPdfDocument = pdfDocument;
     const targetCurrentPage = currentPage;
     const items = flatBookmarks.value;
+    const revision = outlinePageIndexRevision;
+    if (
+        cachedOutlinePageIndex &&
+        cachedOutlinePageIndex.pdfDocument === targetPdfDocument &&
+        cachedOutlinePageIndex.items === items &&
+        cachedOutlinePageIndex.revision === revision
+    ) {
+        applyResolvedActiveBookmark(
+            resolveActiveBookmarkFromPageIndex(cachedOutlinePageIndex.index, targetCurrentPage, activeItemId.value),
+        );
+        return;
+    }
+
+    const needsDestinationResolution =
+        targetPdfDocument !== null && items.some((item) => (item.pageIndex === null || item.pageIndex === undefined) && Boolean(item.dest));
+    if (!needsDestinationResolution) {
+        const index = createBookmarkPageIndex(items);
+        cachedOutlinePageIndex = {
+            pdfDocument: targetPdfDocument,
+            items,
+            revision,
+            index,
+        };
+        applyResolvedActiveBookmark(resolveActiveBookmarkFromPageIndex(index, targetCurrentPage, activeItemId.value));
+        return;
+    }
+
+    const controller = new AbortController();
+    activeItemResolution = controller;
     let targets: Map<IBookmarkItem, IResolvedBookmarkPageTarget | null> | null;
     try {
         targets = await resolveBookmarkPageTargets(
@@ -607,7 +660,13 @@ async function updateActiveItemFromCurrentPage() {
     if (!targets) {
         return;
     }
-    if (controller.signal.aborted || currentPage !== targetCurrentPage || pdfDocument !== targetPdfDocument) {
+    if (
+        controller.signal.aborted ||
+        currentPage !== targetCurrentPage ||
+        pdfDocument !== targetPdfDocument ||
+        flatBookmarks.value !== items ||
+        outlinePageIndexRevision !== revision
+    ) {
         return;
     }
     activeItemResolution = null;
@@ -620,20 +679,14 @@ async function updateActiveItemFromCurrentPage() {
         item.pageIndex ??= requirePageIndex(target.pageIndex);
         item.pageYRatio ??= target.pageYRatio;
     }
-    const active = resolveActiveBookmarkForPage(
+    const index = createBookmarkPageIndex(items, (item) => targets.get(item)?.pageIndex ?? null);
+    cachedOutlinePageIndex = {
+        pdfDocument: targetPdfDocument,
         items,
-        targetCurrentPage,
-        activeItemId.value,
-        (item) => targets.get(item)?.pageIndex ?? null,
-    );
-    activeItemId.value = active?.id ?? null;
-    if (!isEditMode.value) {
-        if (activeItemId.value) {
-            selection.applySingleSelection(activeItemId.value);
-        } else {
-            selection.clearSelection();
-        }
-    }
+        revision,
+        index,
+    };
+    applyResolvedActiveBookmark(resolveActiveBookmarkFromPageIndex(index, targetCurrentPage, activeItemId.value));
 }
 
 // The document's bookmarks, once it has them for the bytes in hand, outrank
@@ -656,6 +709,7 @@ function applyPendingBookmarkItems(entries: IPdfBookmarkEntry[], options: {syncB
     }
 
     resetBookmarkIdentity();
+    invalidateOutlinePageIndex();
     bookmarks.value = buildOutlineFromBookmarkEntries(entries, createBookmarkId);
     closeBookmarkContextMenu();
     editing.cancelEditingBookmark();
@@ -695,6 +749,7 @@ function clearLoadedOutline() {
     }
 
     stopOutlineLoading();
+    invalidateOutlinePageIndex();
     outlineError.value = false;
     bookmarks.value = [];
     activeItemId.value = null;
@@ -721,6 +776,7 @@ async function applyLoadedBookmarks(resolved: IBookmarkItem[]) {
     }
 
     outlineError.value = false;
+    invalidateOutlinePageIndex();
     bookmarks.value = resolved;
     activeItemId.value = null;
     const initialSelection = updateActiveItemFromCurrentPage().catch((error: unknown) => {
@@ -784,6 +840,7 @@ async function loadUsableOutline(pdfDocument: IPdfDocument, documentRef: TDocume
 async function loadOutline() {
     bookmarkDestinationCache.clear();
     bookmarkPageRefCache.clear();
+    invalidateOutlinePageIndex();
     const targetPdfDocument = pdfDocument;
     const targetDocumentRef = documentRef;
     outlineRunId += 1;

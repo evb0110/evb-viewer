@@ -59,6 +59,113 @@ function mixSearchWordGeometry(hash: number, words: IPdfSearchMatch['words']) {
     return nextHash;
 }
 
+function areSearchWordsEqual(left: IPdfSearchMatch['words'], right: IPdfSearchMatch['words']) {
+    if (left === right) {
+        return true;
+    }
+    if (!left || !right || left.length !== right.length) {
+        return false;
+    }
+    for (let index = 0; index < left.length; index += 1) {
+        const a = left[index]!;
+        const b = right[index]!;
+        if (a.text !== b.text || a.x !== b.x || a.y !== b.y || a.width !== b.width || a.height !== b.height) {
+            return false;
+        }
+    }
+    return true;
+}
+
+function areSearchExcerptsEqual(left: IPdfSearchResult['excerpt'] | undefined, right: IPdfSearchResult['excerpt'] | undefined) {
+    if (left === right) {
+        return true;
+    }
+    if (!left || !right) {
+        return false;
+    }
+    return (
+        left.prefix === right.prefix &&
+        left.suffix === right.suffix &&
+        left.before === right.before &&
+        left.match === right.match &&
+        left.after === right.after
+    );
+}
+
+function areSearchResultsEqual(left: IPdfSearchResult, right: IPdfSearchResult) {
+    if (left === right) {
+        return true;
+    }
+    return (
+        left.pageNumber === right.pageNumber &&
+        left.pageMatchIndex === right.pageMatchIndex &&
+        left.matchIndex === right.matchIndex &&
+        left.startOffset === right.startOffset &&
+        left.endOffset === right.endOffset &&
+        left.rotation === right.rotation &&
+        left.pageWidth === right.pageWidth &&
+        left.pageHeight === right.pageHeight &&
+        areSearchExcerptsEqual(left.excerpt, right.excerpt) &&
+        areSearchWordsEqual(left.words, right.words)
+    );
+}
+
+function areSearchResultListsEqual(left: readonly IPdfSearchResult[], right: readonly IPdfSearchResult[]) {
+    if (left === right) {
+        return true;
+    }
+    if (left.length !== right.length) {
+        return false;
+    }
+    for (let index = 0; index < left.length; index += 1) {
+        if (!areSearchResultsEqual(left[index]!, right[index]!)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+function areSearchOptionsEqual(left: ISearchMatchOptions | undefined, right: IResolvedSearchMatchOptions) {
+    return (
+        left !== undefined &&
+        Boolean(left.matchCase) === right.matchCase &&
+        Boolean(left.wholeWord) === right.wholeWord &&
+        Boolean(left.useRegex) === right.useRegex
+    );
+}
+
+function matchesExistingPageMatches(
+    existing: IPdfPageMatches,
+    pageSearchResults: readonly IPdfSearchResult[],
+    query: string,
+    options: IResolvedSearchMatchOptions,
+) {
+    if (
+        existing.searchQuery !== query ||
+        !areSearchOptionsEqual(existing.searchOptions, options) ||
+        existing.matches.length !== pageSearchResults.length
+    ) {
+        return false;
+    }
+    for (let index = 0; index < pageSearchResults.length; index += 1) {
+        const prev = existing.matches[index]!;
+        const next = pageSearchResults[index]!;
+        if (
+            prev.matchIndex !== next.matchIndex ||
+            prev.pageMatchIndex !== next.pageMatchIndex ||
+            prev.start !== next.startOffset ||
+            prev.end !== next.endOffset ||
+            prev.rotation !== next.rotation ||
+            prev.pageWidth !== next.pageWidth ||
+            prev.pageHeight !== next.pageHeight ||
+            !areSearchWordsEqual(prev.words, next.words)
+        ) {
+            return false;
+        }
+    }
+    return true;
+}
+
 export const usePdfSearch = (hookOptions: IUsePdfSearchOptions = {}) => {
     const {t} = useTypedI18n();
     const searchQuery = ref('');
@@ -68,8 +175,8 @@ export const usePdfSearch = (hookOptions: IUsePdfSearchOptions = {}) => {
         wholeWord: false,
         useRegex: false,
     });
-    const results = ref<IPdfSearchMatch[]>([]);
-    const pageMatches = ref<Map<number, IPdfPageMatches>>(new Map());
+    const results = shallowRef<IPdfSearchMatch[]>([]);
+    const pageMatches = shallowRef<Map<number, IPdfPageMatches>>(new Map());
     const currentResultIndex = ref(-1);
     const currentResultNavigationId = ref(0);
     const isSearching = ref(false);
@@ -165,7 +272,31 @@ export const usePdfSearch = (hookOptions: IUsePdfSearchOptions = {}) => {
         return runId === searchRunId && getCurrentDocumentRevisionToken() === documentRevisionToken;
     }
 
-    function normalizeSearchResponse(response: IPdfSearchResponse, query: string, options: IResolvedSearchMatchOptions) {
+    function createPageMatchEntry(
+        pageIndex: TPageIndex,
+        matches: IPdfPageMatches['matches'],
+        query: string,
+        options: IResolvedSearchMatchOptions,
+    ): IPdfPageMatches {
+        const pageMatchData: IPdfPageMatches = {
+            pageIndex,
+            pageText: '',
+            searchQuery: query,
+            searchOptions: {...options},
+            matches,
+        };
+        return {
+            ...pageMatchData,
+            signatureToken: buildPageMatchSignatureToken(pageMatchData),
+        };
+    }
+
+    function normalizeSearchResponse(
+        response: IPdfSearchResponse,
+        query: string,
+        options: IResolvedSearchMatchOptions,
+        previousPageMatches?: ReadonlyMap<number, IPdfPageMatches>,
+    ) {
         const mergedResults = response.results.map(mapPdfSearchResultToUiMatch);
 
         const pageResults = new Map<TPageIndex, IPdfSearchResult[]>();
@@ -178,25 +309,23 @@ export const usePdfSearch = (hookOptions: IUsePdfSearchOptions = {}) => {
             pageSearchResults.push(result);
         });
 
-        const matchesMap = new Map(
-            Array.from(pageResults.entries()).map(([pageIndex, pageSearchResults]) => {
-                const pageMatchData: IPdfPageMatches = {
+        const matchesMap = new Map<number, IPdfPageMatches>();
+        for (const [pageIndex, pageSearchResults] of pageResults) {
+            const existing = previousPageMatches?.get(pageIndex);
+            if (existing && matchesExistingPageMatches(existing, pageSearchResults, query, options)) {
+                matchesMap.set(pageIndex, existing);
+                continue;
+            }
+            matchesMap.set(
+                pageIndex,
+                createPageMatchEntry(
                     pageIndex,
-                    pageText: '',
-                    searchQuery: query,
-                    searchOptions: {...options},
-                    matches: pageSearchResults.map((result) => mapPdfSearchResultToUiPageMatchEntry(result)),
-                };
-
-                return [
-                    pageIndex,
-                    {
-                        ...pageMatchData,
-                        signatureToken: buildPageMatchSignatureToken(pageMatchData),
-                    },
-                ];
-            }),
-        );
+                    pageSearchResults.map((result) => mapPdfSearchResultToUiPageMatchEntry(result)),
+                    query,
+                    options,
+                ),
+            );
+        }
 
         return {
             results: mergedResults,
@@ -204,28 +333,28 @@ export const usePdfSearch = (hookOptions: IUsePdfSearchOptions = {}) => {
         };
     }
 
-    function applySearchResponse(
-        response: IPdfSearchResponse,
-        query: string,
-        options: IResolvedSearchMatchOptions,
+    function commitSearchWindow(
+        nextResults: IPdfSearchMatch[],
+        nextPageMatches: Map<number, IPdfPageMatches>,
+        truncated: boolean,
+        coverage?: IPdfSearchResponse['coverage'],
         direction?: TSearchDirection,
         targetMatchIndex?: number,
     ) {
-        const normalizedResponse = normalizeSearchResponse(response, query, options);
         const previousCurrentResult = currentResult.value;
 
-        results.value = normalizedResponse.results;
-        pageMatches.value = normalizedResponse.pageMatches;
-        isTruncated.value = response.truncated;
-        if (response.coverage) {
+        results.value = nextResults;
+        pageMatches.value = nextPageMatches;
+        isTruncated.value = truncated;
+        if (coverage) {
             searchProgress.value = {
-                processed: response.coverage.pagesScanned,
-                total: response.coverage.pageCount,
-                coverage: response.coverage,
+                processed: coverage.pagesScanned,
+                total: coverage.pageCount,
+                coverage,
             };
         }
 
-        if (normalizedResponse.results.length === 0) {
+        if (nextResults.length === 0) {
             currentResultIndex.value = -1;
             return;
         }
@@ -241,12 +370,10 @@ export const usePdfSearch = (hookOptions: IUsePdfSearchOptions = {}) => {
             return;
         }
 
-        const preservedCurrentResultIndex = normalizedResponse.results.findIndex((match) =>
-            isSameSearchMatchTarget(match, previousCurrentResult),
-        );
+        const preservedCurrentResultIndex = nextResults.findIndex((match) => isSameSearchMatchTarget(match, previousCurrentResult));
         if (preservedCurrentResultIndex >= 0) {
             currentResultIndex.value = preservedCurrentResultIndex;
-            const preserved = normalizedResponse.results[preservedCurrentResultIndex]!;
+            const preserved = nextResults[preservedCurrentResultIndex]!;
             if (
                 previousCurrentResult &&
                 (Math.round(previousCurrentResult.pageWidth ?? 0) !== Math.round(preserved.pageWidth ?? 0) ||
@@ -256,29 +383,187 @@ export const usePdfSearch = (hookOptions: IUsePdfSearchOptions = {}) => {
             ) {
                 currentResultNavigationId.value += 1;
             }
-        } else if (currentResultIndex.value >= normalizedResponse.results.length) {
-            currentResultIndex.value = normalizedResponse.results.length - 1;
+        } else if (currentResultIndex.value >= nextResults.length) {
+            currentResultIndex.value = nextResults.length - 1;
             currentResultNavigationId.value += 1;
-        } else if (!isSameSearchMatchTarget(previousCurrentResult, normalizedResponse.results[currentResultIndex.value] ?? null)) {
+        } else if (!isSameSearchMatchTarget(previousCurrentResult, nextResults[currentResultIndex.value] ?? null)) {
             currentResultNavigationId.value += 1;
         }
     }
 
-    function applySearchProgressResults(
+    function applySearchResponse(
+        response: IPdfSearchResponse,
+        query: string,
+        options: IResolvedSearchMatchOptions,
+        direction?: TSearchDirection,
+        targetMatchIndex?: number,
+    ) {
+        const normalizedResponse = normalizeSearchResponse(response, query, options, pageMatches.value);
+        commitSearchWindow(
+            normalizedResponse.results,
+            normalizedResponse.pageMatches,
+            response.truncated,
+            response.coverage,
+            direction,
+            targetMatchIndex,
+        );
+    }
+
+    function applyStreamedProgressWindow(
         currentResults: IPdfSearchResult[],
+        currentUiResults: IPdfSearchMatch[],
         incomingResults: readonly IPdfSearchResult[],
         resultsStartIndex: number | undefined,
-    ) {
-        if (resultsStartIndex === undefined) {
-            return [...incomingResults];
-        }
-        if (resultsStartIndex > currentResults.length) {
-            return currentResults;
+        query: string,
+        options: IResolvedSearchMatchOptions,
+    ): {
+        changed: boolean;
+        results: IPdfSearchResult[];
+        uiResults: IPdfSearchMatch[];
+        pageMatches: Map<number, IPdfPageMatches>;
+    } {
+        if (resultsStartIndex !== undefined) {
+            if (resultsStartIndex > currentResults.length) {
+                return {
+                    changed: false,
+                    results: currentResults,
+                    uiResults: currentUiResults,
+                    pageMatches: pageMatches.value,
+                };
+            }
+            if (resultsStartIndex === currentResults.length) {
+                if (incomingResults.length === 0) {
+                    return {
+                        changed: false,
+                        results: currentResults,
+                        uiResults: currentUiResults,
+                        pageMatches: pageMatches.value,
+                    };
+                }
+                const nextResults = [...currentResults, ...incomingResults];
+                const nextUiResults = [...currentUiResults, ...incomingResults.map(mapPdfSearchResultToUiMatch)];
+                const addedByPage = new Map<TPageIndex, IPdfSearchResult[]>();
+                for (const item of incomingResults) {
+                    const pageIndex = pageNumberToPageIndex(item.pageNumber);
+                    let list = addedByPage.get(pageIndex);
+                    if (!list) {
+                        list = [];
+                        addedByPage.set(pageIndex, list);
+                    }
+                    list.push(item);
+                }
+                const nextPageMatches = new Map(pageMatches.value);
+                for (const [pageIndex, addedForPage] of addedByPage) {
+                    const existing = nextPageMatches.get(pageIndex);
+                    const appendedMatches = addedForPage.map((result) => mapPdfSearchResultToUiPageMatchEntry(result));
+                    if (existing && existing.searchQuery === query && areSearchOptionsEqual(existing.searchOptions, options)) {
+                        nextPageMatches.set(
+                            pageIndex,
+                            createPageMatchEntry(pageIndex, [...existing.matches, ...appendedMatches], query, options),
+                        );
+                    } else {
+                        nextPageMatches.set(pageIndex, createPageMatchEntry(pageIndex, appendedMatches, query, options));
+                    }
+                }
+                return {
+                    changed: true,
+                    results: nextResults,
+                    uiResults: nextUiResults,
+                    pageMatches: nextPageMatches,
+                };
+            }
+            if (resultsStartIndex === 0 && areSearchResultListsEqual(currentResults, incomingResults)) {
+                return {
+                    changed: false,
+                    results: currentResults,
+                    uiResults: currentUiResults,
+                    pageMatches: pageMatches.value,
+                };
+            }
+            const removedSlice = currentResults.slice(resultsStartIndex);
+            if (areSearchResultListsEqual(removedSlice, incomingResults)) {
+                return {
+                    changed: false,
+                    results: currentResults,
+                    uiResults: currentUiResults,
+                    pageMatches: pageMatches.value,
+                };
+            }
+            const affectedPages = new Set<TPageIndex>();
+            for (const item of removedSlice) {
+                affectedPages.add(pageNumberToPageIndex(item.pageNumber));
+            }
+            for (const item of incomingResults) {
+                affectedPages.add(pageNumberToPageIndex(item.pageNumber));
+            }
+            const nextResults = [...currentResults.slice(0, resultsStartIndex), ...incomingResults];
+            const nextUiResults = [...currentUiResults.slice(0, resultsStartIndex), ...incomingResults.map(mapPdfSearchResultToUiMatch)];
+            const rebuiltByPage = new Map<TPageIndex, IPdfSearchResult[]>();
+            for (const item of nextResults) {
+                const pageIndex = pageNumberToPageIndex(item.pageNumber);
+                if (!affectedPages.has(pageIndex)) {
+                    continue;
+                }
+                let list = rebuiltByPage.get(pageIndex);
+                if (!list) {
+                    list = [];
+                    rebuiltByPage.set(pageIndex, list);
+                }
+                list.push(item);
+            }
+            const nextPageMatches = new Map(pageMatches.value);
+            for (const pageIndex of affectedPages) {
+                const pageSearchResults = rebuiltByPage.get(pageIndex);
+                if (!pageSearchResults || pageSearchResults.length === 0) {
+                    nextPageMatches.delete(pageIndex);
+                    continue;
+                }
+                const existing = nextPageMatches.get(pageIndex);
+                if (existing && matchesExistingPageMatches(existing, pageSearchResults, query, options)) {
+                    continue;
+                }
+                nextPageMatches.set(
+                    pageIndex,
+                    createPageMatchEntry(
+                        pageIndex,
+                        pageSearchResults.map((result) => mapPdfSearchResultToUiPageMatchEntry(result)),
+                        query,
+                        options,
+                    ),
+                );
+            }
+            return {
+                changed: true,
+                results: nextResults,
+                uiResults: nextUiResults,
+                pageMatches: nextPageMatches,
+            };
         }
 
-        const nextResults = currentResults.slice(0, resultsStartIndex);
-        nextResults.push(...incomingResults);
-        return nextResults;
+        if (areSearchResultListsEqual(currentResults, incomingResults)) {
+            return {
+                changed: false,
+                results: currentResults,
+                uiResults: currentUiResults,
+                pageMatches: pageMatches.value,
+            };
+        }
+        const nextResults = [...incomingResults];
+        const normalized = normalizeSearchResponse(
+            {
+                results: nextResults,
+                truncated: false,
+            },
+            query,
+            options,
+            pageMatches.value,
+        );
+        return {
+            changed: true,
+            results: nextResults,
+            uiResults: normalized.results,
+            pageMatches: normalized.pageMatches,
+        };
     }
 
     async function runScheduledSearch(payload: IScheduledPdfSearch): Promise<boolean> {
@@ -367,6 +652,7 @@ export const usePdfSearch = (hookOptions: IUsePdfSearchOptions = {}) => {
             const api = getSearchCapability();
             const searchId = requestId;
             let streamedResults: IPdfSearchResult[] = [];
+            let streamedUiResults: IPdfSearchMatch[] = [];
             activeRequestId = requestId;
 
             progressCleanup = api.onProgress((progress) => {
@@ -387,16 +673,21 @@ export const usePdfSearch = (hookOptions: IUsePdfSearchOptions = {}) => {
                     return;
                 }
                 if (progress.results && !direction) {
-                    streamedResults = applySearchProgressResults(streamedResults, progress.results, progress.resultsStartIndex);
-                    applySearchResponse(
-                        {
-                            results: streamedResults,
-                            truncated: Boolean(progress.truncated),
-                            ...(progress.coverage ? {coverage: progress.coverage} : {}),
-                        },
+                    const updated = applyStreamedProgressWindow(
+                        streamedResults,
+                        streamedUiResults,
+                        progress.results,
+                        progress.resultsStartIndex,
                         query,
                         options,
                     );
+                    if (updated.changed) {
+                        streamedResults = updated.results;
+                        streamedUiResults = updated.uiResults;
+                        commitSearchWindow(updated.uiResults, updated.pageMatches, Boolean(progress.truncated), progress.coverage);
+                    } else if (progress.truncated !== undefined && isTruncated.value !== Boolean(progress.truncated)) {
+                        isTruncated.value = Boolean(progress.truncated);
+                    }
                 }
             });
 

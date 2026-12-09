@@ -1771,9 +1771,14 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                     refuseReplaced();
                     return documentSession.getPage(requirePageNumber(pageNumber, document.numPages));
                 },
-                // The page geometry, including a rotation preview.
-                getPageMetrics: async (pageNumber) => {
-                    await documentSession.ensurePageMetricsInRange(pageNumber, pageNumber);
+                // The page geometry, including a rotation preview. Read uncached
+                // sample pages via transient background leases so rail sampling
+                // never evicts active main-viewport entries from the LRU cache.
+                getPageMetrics: async (pageNumber, signal) => {
+                    await documentSession.ensurePageMetricsInRange(pageNumber, pageNumber, {
+                        retention: 'transient-background',
+                        signal,
+                    });
                     const metric = documentSession.pageMetrics.value[pageNumber - 1];
                     return (
                         metric && {

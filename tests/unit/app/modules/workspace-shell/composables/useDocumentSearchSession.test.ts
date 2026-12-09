@@ -1,4 +1,4 @@
-import {effectScope, ref} from 'vue';
+import {effectScope, isReactive, ref} from 'vue';
 import {describe, expect, it, vi} from 'vitest';
 import {DOCUMENT_SOURCE_SEARCH_MIN_QUERY_LENGTH} from '@contracts/search';
 import {useDocumentSearchSession} from '@app/modules/workspace-shell/composables/useDocumentSearchSession';
@@ -77,6 +77,7 @@ describe('useDocumentSearchSession', () => {
                 excerpt: {match: ' hello '},
             },
         ]);
+        expect(isReactive(harness.session.results.value[0])).toBe(false);
         harness.stop();
     });
 

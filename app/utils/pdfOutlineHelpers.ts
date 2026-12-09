@@ -483,7 +483,7 @@ export function resolveMaxBookmarkDepth(items: IBookmarkItem[]) {
  * Depth of every entry of a pre-order flattened outline, keyed by identity.
  * A parent always precedes its children in that order, so one pass is enough.
  */
-function resolveFlattenedBookmarkDepths(flatBookmarks: IBookmarkItem[]) {
+function resolveFlattenedBookmarkDepths(flatBookmarks: readonly IBookmarkItem[]) {
     const depths = new Map<IBookmarkItem, number>();
 
     for (const item of flatBookmarks) {
@@ -497,41 +497,112 @@ function resolveFlattenedBookmarkDepths(flatBookmarks: IBookmarkItem[]) {
     return depths;
 }
 
+export interface IBookmarkPageIndex {
+    readonly itemsById: ReadonlyMap<
+        string,
+        {
+            readonly item: IBookmarkItem;
+            readonly pageIndex: number | null;
+        }
+    >;
+    readonly sortedPages: readonly number[];
+    readonly winnerByPage: ReadonlyMap<number, IBookmarkItem>;
+}
+
+/**
+ * Builds a per-outline-revision page index for O(1) same-page lookup and
+ * O(log K) nearest-preceding-page passive bookmark following, preserving exact
+ * hierarchy depth precedence and same-page tie-breaking.
+ */
+export function createBookmarkPageIndex(
+    flatBookmarks: readonly IBookmarkItem[],
+    getPageIndex: (item: IBookmarkItem) => number | null = (item) => item.pageIndex,
+): IBookmarkPageIndex {
+    const depths = resolveFlattenedBookmarkDepths(flatBookmarks);
+    const itemsById = new Map<string, {readonly item: IBookmarkItem; readonly pageIndex: number | null}>();
+    const winnerRecordByPage = new Map<number, {item: IBookmarkItem; depth: number}>();
+
+    for (const item of flatBookmarks) {
+        const rawPageIndex = getPageIndex(item);
+        const itemPageIndex = typeof rawPageIndex === 'number' && Number.isFinite(rawPageIndex) ? rawPageIndex : null;
+        if (!itemsById.has(item.id)) {
+            itemsById.set(item.id, {
+                item,
+                pageIndex: itemPageIndex,
+            });
+        }
+        if (itemPageIndex === null) {
+            continue;
+        }
+        const depth = depths.get(item) ?? 0;
+        const existing = winnerRecordByPage.get(itemPageIndex);
+        // Nearest preceding page wins; later equal-page candidates win unless
+        // a child inherits the page of the parent that names the section.
+        if (!existing || depth <= existing.depth) {
+            winnerRecordByPage.set(itemPageIndex, {
+                item,
+                depth,
+            });
+        }
+    }
+
+    const sortedPages = Array.from(winnerRecordByPage.keys()).sort((left, right) => left - right);
+    const winnerByPage = new Map<number, IBookmarkItem>();
+    for (const [pageIndex, record] of winnerRecordByPage) {
+        winnerByPage.set(pageIndex, record.item);
+    }
+
+    return {
+        itemsById,
+        sortedPages,
+        winnerByPage,
+    };
+}
+
+export function resolveActiveBookmarkFromPageIndex(
+    index: IBookmarkPageIndex,
+    currentPage: number,
+    currentActiveItemId: string | null,
+): IBookmarkItem | null {
+    const pageIndex = Math.max(0, (Number.isFinite(currentPage) ? currentPage : 1) - 1);
+    if (currentActiveItemId) {
+        const currentActive = index.itemsById.get(currentActiveItemId);
+        if (currentActive && currentActive.pageIndex === pageIndex) {
+            return currentActive.item;
+        }
+    }
+
+    const {sortedPages, winnerByPage} = index;
+    if (sortedPages.length === 0) {
+        return null;
+    }
+
+    let low = 0;
+    let high = sortedPages.length - 1;
+    let matchIndex = -1;
+    while (low <= high) {
+        const mid = (low + high) >>> 1;
+        const candidate = sortedPages[mid]!;
+        if (candidate <= pageIndex) {
+            matchIndex = mid;
+            low = mid + 1;
+        } else {
+            high = mid - 1;
+        }
+    }
+    if (matchIndex < 0) {
+        return null;
+    }
+    return winnerByPage.get(sortedPages[matchIndex]!) ?? null;
+}
+
 export function resolveActiveBookmarkForPage(
     flatBookmarks: IBookmarkItem[],
     currentPage: number,
     currentActiveItemId: string | null,
     getPageIndex: (item: IBookmarkItem) => number | null = (item) => item.pageIndex,
 ) {
-    const pageIndex = Math.max(0, (Number.isFinite(currentPage) ? currentPage : 1) - 1);
-    const currentActive = currentActiveItemId ? (flatBookmarks.find((item) => item.id === currentActiveItemId) ?? null) : null;
-
-    if (currentActive && getPageIndex(currentActive) === pageIndex) {
-        return currentActive;
-    }
-
-    const depths = resolveFlattenedBookmarkDepths(flatBookmarks);
-    let active: IBookmarkItem | null = null;
-    let activePageIndex = Number.NEGATIVE_INFINITY;
-
-    for (const item of flatBookmarks) {
-        const itemPageIndex = getPageIndex(item);
-        if (typeof itemPageIndex !== 'number' || !Number.isFinite(itemPageIndex) || itemPageIndex > pageIndex) {
-            continue;
-        }
-        // Nearest preceding page wins; later equal-page candidates win unless
-        // a child inherits the page of the parent that names the section.
-        if (
-            active === null ||
-            itemPageIndex > activePageIndex ||
-            (itemPageIndex === activePageIndex && (depths.get(item) ?? 0) <= (depths.get(active) ?? 0))
-        ) {
-            active = item;
-            activePageIndex = itemPageIndex;
-        }
-    }
-
-    return active;
+    return resolveActiveBookmarkFromPageIndex(createBookmarkPageIndex(flatBookmarks, getPageIndex), currentPage, currentActiveItemId);
 }
 
 /**

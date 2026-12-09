@@ -14,7 +14,7 @@ interface ICreatePdfPageSourceOptions {
     /** Reuses the document session's bounded page-proxy owner for background metrics. */
     getPage?: (pageNumber: number) => Promise<IPdfPage>;
     /** Metrics the viewer already holds, when it has them for the page. */
-    getPageMetrics?: (pageNumber: number) => Promise<IDocumentPageMetrics | undefined>;
+    getPageMetrics?: (pageNumber: number, signal?: AbortSignal) => Promise<IDocumentPageMetrics | undefined>;
     /**
      * The viewer's raster scheduler, which owns page leases, the surface
      * budget, cancellation, view rotation and annotation suppression. The
@@ -38,7 +38,8 @@ export function createPdfPageSource(options: ICreatePdfPageSourceOptions): IDocu
         async getPageMetrics(pageNumber, signal) {
             assertDocumentPageNumber(pageNumber, options.pdfDocument.numPages);
             signal?.throwIfAborted();
-            const known = await options.getPageMetrics?.(pageNumber);
+            const known = await options.getPageMetrics?.(pageNumber, signal);
+            signal?.throwIfAborted();
             if (known) {
                 return known;
             }

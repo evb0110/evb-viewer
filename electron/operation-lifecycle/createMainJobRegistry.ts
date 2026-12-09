@@ -134,7 +134,7 @@ export interface IMainJobRegistryOptions<
         channel: string;
         intervalMs?: number;
         getEventKey(progress: TProgress): string | null;
-        send?(sender: TSender, channel: string, progress: TProgress): void;
+        send?(sender: TSender, channel: string, progress: TProgress, meta?: {readonly replay: boolean}): void;
     };
     toError(cause: unknown, kind: TMainJobErrorKind): TError;
     terminalProgress: {
@@ -272,7 +272,7 @@ export function createMainJobRegistry<
             isDestroyed: () => record.actor.sender.isDestroyed(),
             send: (channel, progress) =>
                 options.progress?.send
-                    ? options.progress.send(record.actor.sender, channel, progress)
+                    ? options.progress.send(record.actor.sender, channel, progress, {replay: false})
                     : record.actor.sender.send(channel, progress),
         };
         publishingTerminal = terminal;
@@ -621,7 +621,9 @@ export function createMainJobRegistry<
                 key: ownerKeyOf(actor),
                 isDestroyed: () => actor.sender.isDestroyed(),
                 send: (channel, progress) =>
-                    options.progress?.send ? options.progress.send(actor.sender, channel, progress) : actor.sender.send(channel, progress),
+                    options.progress?.send
+                        ? options.progress.send(actor.sender, channel, progress, {replay: true})
+                        : actor.sender.send(channel, progress),
             });
         },
         cancel: (jobId, actor, reason) => {

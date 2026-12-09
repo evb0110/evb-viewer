@@ -3,6 +3,7 @@
         ref="list"
         :source="source"
         :current-page="currentPage"
+        :defer-slot-shape-sampling="deferSlotShapeSampling"
         :focus-page="rovingFocusPage"
         :is-active="isActive"
         :is-resizing="isResizing"
@@ -89,6 +90,7 @@ const {
     annotationComments = undefined,
     annotationSettings = undefined,
     currentPage,
+    deferSlotShapeSampling = false,
     hiddenAnnotationIds = undefined,
     invalidationRequest = undefined,
     isActive = true,

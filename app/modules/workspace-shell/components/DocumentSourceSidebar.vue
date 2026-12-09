@@ -14,6 +14,7 @@
             <DocumentThumbnailList
                 :source="source"
                 :current-page="currentPage"
+                :defer-slot-shape-sampling="documentOpening"
                 :is-active="isActive && activeTab === 'thumbnails'"
                 :is-resizing="isResizing"
                 @go-to-page="forwardThumbnailActivation"
@@ -78,17 +79,19 @@ import DocumentThumbnailList from '@app/components/document-viewer/DocumentThumb
 import DocumentSidebarPagesPanel from '@app/components/document-viewer/DocumentSidebarPagesPanel.vue';
 
 const {t} = useTypedI18n();
-const {source, currentPage, isActive, searchSession, isResizing, searchFocusRequest, activeTab, availableTabs} = defineProps<{
-    source: IDocumentPageSource | null;
-    currentPage: number;
-    isActive?: boolean;
-    searchSession: IDocumentSearchSession;
-    isResizing?: boolean;
-    searchFocusRequest?: number;
-    /** The tab shown: the preference clamped to `availableTabs`, or none. */
-    activeTab: TDocumentSidebarTab | null;
-    availableTabs: readonly TDocumentSidebarTab[];
-}>();
+const {source, currentPage, documentOpening, isActive, searchSession, isResizing, searchFocusRequest, activeTab, availableTabs} =
+    defineProps<{
+        source: IDocumentPageSource | null;
+        currentPage: number;
+        documentOpening?: boolean;
+        isActive?: boolean;
+        searchSession: IDocumentSearchSession;
+        isResizing?: boolean;
+        searchFocusRequest?: number;
+        /** The tab shown: the preference clamped to `availableTabs`, or none. */
+        activeTab: TDocumentSidebarTab | null;
+        availableTabs: readonly TDocumentSidebarTab[];
+    }>();
 const emit = defineEmits<{
     // Optional because bookmark rows navigate without a selection event; see
     // IDocumentThumbnailListEmits for what the thumbnail rail hands over.

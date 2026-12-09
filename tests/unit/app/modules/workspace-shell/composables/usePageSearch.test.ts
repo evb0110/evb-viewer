@@ -5,6 +5,7 @@ import {requireDocumentRevisionToken, type TDocumentRevisionToken} from '@contra
 import type {TDocumentSidebarTab} from '@app/modules/document-viewer/sidebar/documentSidebarTabs';
 import {useDocumentSidebarCapabilitySession} from '@app/modules/document-viewer/sidebar/useDocumentSidebarCapabilitySession';
 import {usePageSearch} from '@app/modules/workspace-shell/composables/usePageSearch';
+import * as performanceProfileModule from '@app/utils/performanceProfile';
 
 const mocks = vi.hoisted(() => ({
     isDesktop: true,
@@ -88,12 +89,13 @@ function createPageSearch(options: ICreatePageSearchOptions = {}) {
         })),
     });
     const clearSearch = vi.fn();
+    const search = vi.fn(async () => true);
     const scope = effectScope();
     const pageSearch = scope.run(() =>
         usePageSearch({
             ...state,
             sidebarTabs,
-            search: vi.fn(async () => true),
+            search,
             goToResult: vi.fn(),
             setResultIndex: vi.fn(),
             clearSearch,
@@ -105,6 +107,7 @@ function createPageSearch(options: ICreatePageSearchOptions = {}) {
     return {
         ...state,
         clearSearch,
+        search,
         pageSearch,
         stop: () => scope.stop(),
     };
@@ -398,5 +401,59 @@ describe('usePageSearch desktop PDF search-index warmup', () => {
             error,
         });
         harness.stop();
+    });
+
+    it('skips speculative search-index warmup on low-tier hosts while keeping eager warmup on high-tier hosts', async () => {
+        const lowProfile = performanceProfileModule.resolvePerformanceProfile({
+            tier: 'low',
+            hardwareConcurrency: 2,
+            totalMemoryBytes: 4 * 1024 ** 3,
+        });
+        const highProfile = performanceProfileModule.resolvePerformanceProfile({
+            tier: 'high',
+            hardwareConcurrency: 12,
+            totalMemoryBytes: 32 * 1024 ** 3,
+        });
+
+        const lowSpy = vi.spyOn(performanceProfileModule, 'getPerformanceProfile').mockReturnValue(lowProfile);
+        const lowHarness = createPageSearch({
+            tabs: ['thumbnails', 'search'],
+            workingCopyPath: PDF_A,
+            documentRevisionToken: REV_1,
+            totalPages: 500,
+        });
+        try {
+            lowHarness.pageSearch.openSearch();
+            await nextTick();
+            expect(mocks.warmIndex).not.toHaveBeenCalled();
+
+            lowHarness.searchQuery.value = 'needle';
+            await lowHarness.pageSearch.handleSearch();
+            expect(lowHarness.search).toHaveBeenCalledOnce();
+            expect(mocks.warmIndex).not.toHaveBeenCalled();
+        } finally {
+            lowHarness.stop();
+            lowSpy.mockRestore();
+        }
+
+        const highSpy = vi.spyOn(performanceProfileModule, 'getPerformanceProfile').mockReturnValue(highProfile);
+        const highHarness = createPageSearch({
+            tabs: ['thumbnails', 'search'],
+            workingCopyPath: PDF_A,
+            documentRevisionToken: REV_1,
+            totalPages: 500,
+        });
+        try {
+            highHarness.pageSearch.openSearch();
+            await nextTick();
+            expect(mocks.warmIndex).toHaveBeenCalledTimes(1);
+            expect(mocks.warmIndex).toHaveBeenCalledWith(PDF_A, {
+                pageCount: 500,
+                documentRevision: REV_1,
+            });
+        } finally {
+            highHarness.stop();
+            highSpy.mockRestore();
+        }
     });
 });

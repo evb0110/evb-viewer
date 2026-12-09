@@ -47,6 +47,7 @@
                 :hidden-annotation-ids="thumbnailHiddenAnnotationIds"
                 :annotation-comments="annotationComments"
                 :annotation-settings="annotationSettings"
+                :defer-slot-shape-sampling="documentOpening"
                 :is-active="isActive && isOpen && activeTab === 'thumbnails'"
                 :is-resizing="isResizing"
                 @go-to-page="goToPage"
@@ -148,6 +149,7 @@ type TPageSelectionInput = number[] | TPageSelection;
 
 interface IProps {
     isOpen: boolean;
+    documentOpening?: boolean | undefined;
     isOverlay?: boolean | undefined;
     isActive?: boolean | undefined;
     isResizing?: boolean | undefined;
@@ -224,6 +226,7 @@ const {
     currentPage,
     currentResultNavigationId,
     currentResultIndex,
+    documentOpening = false,
     isDjvuMode = false,
     isActive = true,
     isOpen,

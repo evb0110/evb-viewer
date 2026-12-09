@@ -1079,6 +1079,7 @@ describe('provisional search matches', () => {
                 source,
                 progress,
                 provisional,
+                replayProgress: () => service.subscribeProgress({sender: sender as never}),
                 // The index is written once the test has seen what it shows before.
                 releaseIndexer: () => indexer.resolve(undefined),
                 response,
@@ -1163,6 +1164,41 @@ describe('provisional search matches', () => {
             );
             releaseIndexer();
 
+            await expect(response).resolves.toMatchObject({results: [indexedMatch]});
+        }));
+
+    it('omits unchanged provisional result arrays on subsequent progress-only page ticks while replaying the full window', () =>
+        withIndexDirectory(async (indexPath, onCleanup) => {
+            const {source, progress, provisional, replayProgress, releaseIndexer, response} = await searchWhileIndexing(indexPath, {
+                pages: ['a needle here', 'nothing on page two', 'still nothing on page three'],
+                onCleanup,
+            });
+            source.open(1);
+            await vi.waitFor(() => expect(provisional()).toHaveLength(1));
+            const initialProvisionalCount = provisional().length;
+
+            source.open(2);
+            await vi.waitFor(() => expect(progress().some((event) => event.processed >= 2 && event.status === 'running')).toBe(true));
+            source.open(3);
+            await vi.waitFor(() => expect(progress().some((event) => event.processed >= 3 && event.status === 'running')).toBe(true));
+
+            // Subsequent progress-only ticks advance `processed` without resending the unchanged provisional results window.
+            expect(provisional()).toHaveLength(initialProvisionalCount);
+            const page3Progress = progress().find((event) => event.processed === 3 && event.status === 'running');
+            expect(page3Progress).toBeDefined();
+            expect(page3Progress?.results).toBeUndefined();
+
+            // Replaying progress to a subscribing owner delivers the full retained provisional window intact.
+            replayProgress();
+            expect(provisional()).toHaveLength(initialProvisionalCount + 1);
+            expect(provisional().at(-1)).toMatchObject({
+                processed: 3,
+                status: 'running',
+                results: [expect.objectContaining({pageNumber: 1, matchIndex: 0})],
+                truncated: false,
+            });
+
+            releaseIndexer();
             await expect(response).resolves.toMatchObject({results: [indexedMatch]});
         }));
 });

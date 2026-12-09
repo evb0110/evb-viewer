@@ -1219,7 +1219,7 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
                                 requestId,
                                 processed: lastPage.pageNumber,
                                 total: lastPage.pageCount,
-                                ...(matchOptions.useRegex || resultOffset === 'last'
+                                ...(matchOptions.useRegex || resultOffset === 'last' || delta.length === 0
                                     ? {}
                                     : {
                                           results: delta,
@@ -1297,7 +1297,7 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
                                     processed: incompleteCoverage.pagesScanned,
                                     total: incompleteCoverage.pageCount,
                                     coverage: incompleteCoverage,
-                                    ...(matchOptions.useRegex || resultOffset === 'last'
+                                    ...(matchOptions.useRegex || resultOffset === 'last' || (delta.length === 0 && !truncated)
                                         ? {}
                                         : {
                                               results: delta,

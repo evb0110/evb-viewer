@@ -135,4 +135,4 @@ export interface IPdfDocumentPageLease {
     readonly page: IPdfPage;
     release: () => void;
 }
-export type TPdfDocumentPageLeaseRetention = 'render-cache' | 'transient-background';
+export type TPdfDocumentPageLeaseRetention = 'render-cache' | 'transient-background' | 'transient-render';
