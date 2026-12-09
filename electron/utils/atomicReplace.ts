@@ -42,17 +42,6 @@ function attachFailureReceipt(error: Error, receipt: FailureReceipt | undefined)
     return error;
 }
 
-export interface IAtomicReplaceBackupCleanupOptions {
-    isDestinationActive?: (destinationPath: string) => boolean;
-    maxAgeMs?: number;
-    now?: number;
-}
-
-export interface IAtomicReplaceBackupCleanupResult {
-    hasRetainedBackup: boolean;
-    removedBackups: number;
-}
-
 function randomSuffix() {
     return randomBytes(8).toString('hex');
 }
@@ -81,6 +70,13 @@ function atomicReplaceJournalPath(destinationPath: string) {
     return `${destinationPath}.evb-atomic-replace.json`;
 }
 
+const OWNED_BACKUP_SUFFIX = /^[0-9a-f]{16}$/u;
+
+function isOwnedAtomicReplaceBackupPath(destinationPath: string, backupPath: unknown): backupPath is string {
+    const prefix = `${destinationPath}.bak-`;
+    return typeof backupPath === 'string' && backupPath.startsWith(prefix) && OWNED_BACKUP_SUFFIX.test(backupPath.slice(prefix.length));
+}
+
 async function readWindowsAtomicReplaceJournal(destinationPath: string) {
     const path = atomicReplaceJournalPath(destinationPath);
     let value: unknown;
@@ -98,7 +94,7 @@ async function readWindowsAtomicReplaceJournal(destinationPath: string) {
         (value as Record<string, unknown>).version !== ATOMIC_REPLACE_JOURNAL_VERSION ||
         (value as Record<string, unknown>).destinationPath !== destinationPath ||
         typeof (value as Record<string, unknown>).sourcePath !== 'string' ||
-        typeof (value as Record<string, unknown>).backupPath !== 'string' ||
+        !isOwnedAtomicReplaceBackupPath(destinationPath, (value as Record<string, unknown>).backupPath) ||
         !(value as Record<string, unknown>).destinationSnapshot ||
         !(value as Record<string, unknown>).sourceSnapshot
     ) {
