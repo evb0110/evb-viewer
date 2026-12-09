@@ -288,3 +288,433 @@ export function pdfjsTextItemIntersectsBox(
         Math.min(y, endY) - yRadius <= box.yMax
     );
 }
+
+export interface IPdfjsTextLayerRawItem {
+    readonly str: string;
+    readonly dir: string;
+    readonly transform: readonly number[];
+    readonly width: number;
+    readonly height: number;
+    readonly fontName?: string | undefined;
+    readonly hasEOL: boolean;
+    readonly actualText?: boolean | undefined;
+}
+
+export interface IPdfjsTextLayerMarkedContentItem {
+    readonly type: string;
+    readonly id?: string | undefined;
+}
+
+export type TPdfjsTextLayerContentItem = IPdfjsTextLayerRawItem | IPdfjsTextLayerMarkedContentItem;
+
+export interface IPdfjsTextLayerContentLike<
+    TItem extends TPdfjsTextLayerContentItem = TPdfjsTextLayerContentItem,
+    TStyle extends IPdfjsTextRunStyle = IPdfjsTextRunStyle,
+> {
+    readonly items: readonly TItem[];
+    readonly styles: Readonly<Record<string, TStyle>>;
+    readonly lang: string | null;
+}
+
+const MIRRORED_RTL_AXIS_ALIGNMENT_MIN_DOT = 0.99;
+const MIRRORED_RTL_MAX_HEIGHT_DIFF_RATIO = 0.35;
+const MIRRORED_RTL_MIN_ALONG_GAP_RATIO = -0.35;
+const MIRRORED_RTL_MAX_ALONG_GAP_RATIO = 2.5;
+const MIRRORED_RTL_MAX_ACROSS_STEP_RATIO = 0.45;
+const MIRRORED_RTL_MAX_ACROSS_DRIFT_RATIO = 1.2;
+const MIRRORED_RTL_IMPLICIT_SPACE_GAP_RATIO = 0.15;
+
+function isRawTextLayerItem(item: TPdfjsTextLayerContentItem): item is IPdfjsTextLayerRawItem {
+    return 'str' in item && typeof item.str === 'string';
+}
+
+function isMirroredNonVerticalTextLayerItem(
+    item: TPdfjsTextLayerContentItem,
+    styles?: Readonly<Record<string, IPdfjsTextRunStyle>>,
+): item is IPdfjsTextLayerRawItem {
+    if (!isRawTextLayerItem(item)) {
+        return false;
+    }
+    const {transform} = item;
+    if (!Array.isArray(transform) || transform.length !== 6 || !transform.every(Number.isFinite)) {
+        return false;
+    }
+    if (item.fontName && styles?.[item.fontName]?.vertical) {
+        return false;
+    }
+    const [a, b, c, d] = transform as [number, number, number, number, number, number];
+    return a * d - b * c < 0;
+}
+
+function toPdfjsTextItem(item: IPdfjsTextLayerRawItem): IPdfjsTextItem {
+    return {
+        text: item.str,
+        dir: item.dir,
+        separatorAfter: item.hasEOL ? 'line' : 'none',
+        transform: item.transform,
+        width: item.width,
+        ...(item.fontName !== undefined ? {fontName: item.fontName} : {}),
+    };
+}
+
+interface IMirroredRtlCoalesceRun<TItem extends IPdfjsTextLayerRawItem> {
+    readonly items: TItem[];
+    readonly fontName: string | undefined;
+    readonly ux: number;
+    readonly uy: number;
+    readonly fontHeight: number;
+    readonly startX: number;
+    readonly startY: number;
+    text: string;
+    lastItem: TItem;
+    lastRestoredText: string;
+    lastX: number;
+    lastY: number;
+    lastEndX: number;
+    lastEndY: number;
+    minAcross: number;
+    maxAcross: number;
+    maxFontHeight: number;
+    hasRtlDir: boolean;
+    hasEOL: boolean;
+}
+
+function emitMirroredRtlRun<TItem extends IPdfjsTextLayerRawItem>(
+    run: IMirroredRtlCoalesceRun<TItem>,
+    output: TPdfjsTextLayerContentItem[],
+) {
+    if (!run.hasRtlDir) {
+        output.push(...run.items);
+        return;
+    }
+    const first = run.items[0]!;
+    const [firstA, firstB, firstC, firstD] = first.transform as [number, number, number, number, number, number];
+    const ax = -run.uy;
+    const ay = run.ux;
+    const midAcrossOffset = (run.minAcross + run.maxAcross) * 0.5;
+    const totalAlong = (run.lastEndX - run.startX) * run.ux + (run.lastEndY - run.startY) * run.uy;
+    const originX = run.startX + run.ux * totalAlong + ax * midAcrossOffset;
+    const originY = run.startY + run.uy * totalAlong + ay * midAcrossOffset;
+    const totalWidth = Math.max(run.lastItem.width, (run.startX - run.lastEndX) * -run.ux + (run.startY - run.lastEndY) * -run.uy);
+    output.push({
+        ...first,
+        str: run.text,
+        dir: 'rtl',
+        transform: [-firstA, -firstB, firstC, firstD, originX, originY],
+        width: totalWidth,
+        height: run.maxFontHeight,
+        hasEOL: run.hasEOL,
+    });
+}
+
+function coalesceMirroredRtlRawSlice<TItem extends IPdfjsTextLayerRawItem>(
+    slice: readonly TItem[],
+    styles: Readonly<Record<string, IPdfjsTextRunStyle>> | undefined,
+    output: TPdfjsTextLayerContentItem[],
+) {
+    const adapterItems = slice.map(toPdfjsTextItem);
+    const restoredTexts = restorePdfjsRtlItemTexts(adapterItems);
+    let activeRun: IMirroredRtlCoalesceRun<TItem> | null = null;
+    let hasPendingSpace = false;
+
+    const flushRun = (forceEOL = false) => {
+        if (!activeRun) {
+            hasPendingSpace = false;
+            return;
+        }
+        if (forceEOL) {
+            activeRun.hasEOL = true;
+        }
+        emitMirroredRtlRun(activeRun, output);
+        activeRun = null;
+        hasPendingSpace = false;
+    };
+
+    const canContinueRunAt = (
+        run: IMirroredRtlCoalesceRun<TItem>,
+        candidate: TItem,
+    ): {canJoin: boolean; alongDelta: number; acrossFromStart: number; ux: number; uy: number; fontHeight: number} | null => {
+        if (!isMirroredNonVerticalTextLayerItem(candidate, styles)) {
+            return null;
+        }
+        const [a, b, c, d, x, y] = candidate.transform as [number, number, number, number, number, number];
+        const scale = Math.hypot(a, b);
+        const fontHeight = Math.hypot(c, d);
+        if (!Number.isFinite(scale) || scale <= Number.EPSILON || !Number.isFinite(fontHeight) || fontHeight <= Number.EPSILON) {
+            return null;
+        }
+        const ux = a / scale;
+        const uy = b / scale;
+        const maxHeight = Math.max(fontHeight, run.fontHeight);
+        const axisDot = run.ux * ux + run.uy * uy;
+        const heightDiffRatio = Math.abs(fontHeight - run.fontHeight) / maxHeight;
+        const alongDelta = (x - run.lastEndX) * run.ux + (y - run.lastEndY) * run.uy;
+        const acrossStep = (x - run.lastX) * -run.uy + (y - run.lastY) * run.ux;
+        const acrossFromStart = (x - run.startX) * -run.uy + (y - run.startY) * run.ux;
+        const canJoin =
+            run.fontName === candidate.fontName &&
+            axisDot >= MIRRORED_RTL_AXIS_ALIGNMENT_MIN_DOT &&
+            heightDiffRatio <= MIRRORED_RTL_MAX_HEIGHT_DIFF_RATIO &&
+            alongDelta >= MIRRORED_RTL_MIN_ALONG_GAP_RATIO * run.fontHeight &&
+            alongDelta <= MIRRORED_RTL_MAX_ALONG_GAP_RATIO * run.fontHeight &&
+            Math.abs(acrossStep) <= MIRRORED_RTL_MAX_ACROSS_STEP_RATIO * run.fontHeight &&
+            Math.abs(acrossFromStart) <= MIRRORED_RTL_MAX_ACROSS_DRIFT_RATIO * run.fontHeight;
+        return {canJoin, alongDelta, acrossFromStart, ux, uy, fontHeight};
+    };
+
+    for (let index = 0; index < slice.length; index += 1) {
+        const item = slice[index]!;
+        const restored = restoredTexts[index]!;
+
+        // Dropped mark-advance space inside a mirrored RTL word.
+        if (restored === '' && item.str !== '') {
+            if (item.hasEOL) {
+                flushRun(true);
+            }
+            continue;
+        }
+
+        // Empty EOL marker emitted by PDF.js between mirrored lines (or
+        // spuriously between words on a slightly sloped mirrored RTL line).
+        if (item.str === '' && item.hasEOL) {
+            if (activeRun) {
+                const probe = canContinueRunAt(activeRun, item);
+                if (probe?.canJoin && probe.alongDelta >= 0) {
+                    hasPendingSpace = true;
+                } else {
+                    flushRun(true);
+                }
+            } else {
+                output.push(item);
+            }
+            continue;
+        }
+
+        if (!isMirroredNonVerticalTextLayerItem(item, styles)) {
+            flushRun();
+            output.push(item);
+            continue;
+        }
+
+        if (/^ +$/u.test(restored)) {
+            if (activeRun) {
+                hasPendingSpace = true;
+                if (item.hasEOL) {
+                    flushRun(true);
+                }
+            } else {
+                output.push(item);
+            }
+            continue;
+        }
+
+        if (restored.length === 0) {
+            if (item.hasEOL) {
+                flushRun(true);
+            }
+            continue;
+        }
+
+        const [a, b, c, d, x, y] = item.transform as [number, number, number, number, number, number];
+        const scale = Math.hypot(a, b);
+        const fontHeight = Math.hypot(c, d);
+        if (!Number.isFinite(scale) || scale <= Number.EPSILON || !Number.isFinite(fontHeight) || fontHeight <= Number.EPSILON) {
+            flushRun();
+            output.push(item);
+            continue;
+        }
+        const ux = a / scale;
+        const uy = b / scale;
+        const width = Number.isFinite(item.width) && item.width >= 0 ? item.width : 0;
+        const endX = x + ux * width;
+        const endY = y + uy * width;
+
+        const continuation = activeRun ? canContinueRunAt(activeRun, item) : null;
+        if (activeRun && continuation?.canJoin) {
+            const {alongDelta, acrossFromStart} = continuation;
+            const needsSpace =
+                !activeRun.text.endsWith(' ') &&
+                !restored.startsWith(' ') &&
+                (hasPendingSpace ||
+                    (!areAdjacentPdfjsGlyphs(toPdfjsTextItem(activeRun.lastItem), activeRun.lastRestoredText, adapterItems[index]!) &&
+                        alongDelta > Math.max(1, activeRun.fontHeight * MIRRORED_RTL_IMPLICIT_SPACE_GAP_RATIO)));
+            if (needsSpace) {
+                activeRun.text += ' ';
+            }
+            activeRun.text += restored;
+            activeRun.lastItem = item;
+            activeRun.lastRestoredText = restored;
+            activeRun.lastX = x;
+            activeRun.lastY = y;
+            activeRun.lastEndX = endX;
+            activeRun.lastEndY = endY;
+            activeRun.minAcross = Math.min(activeRun.minAcross, acrossFromStart);
+            activeRun.maxAcross = Math.max(activeRun.maxAcross, acrossFromStart);
+            activeRun.maxFontHeight = Math.max(activeRun.maxFontHeight, fontHeight);
+            activeRun.hasRtlDir = activeRun.hasRtlDir || item.dir === 'rtl';
+            activeRun.items.push(item);
+            hasPendingSpace = false;
+            if (item.hasEOL) {
+                flushRun(true);
+            }
+            continue;
+        }
+
+        flushRun();
+        const initialText = restored.replace(/^ +/u, '');
+        activeRun = {
+            items: [item],
+            fontName: item.fontName,
+            ux,
+            uy,
+            fontHeight,
+            startX: x,
+            startY: y,
+            text: initialText.length > 0 ? initialText : restored,
+            lastItem: item,
+            lastRestoredText: restored,
+            lastX: x,
+            lastY: y,
+            lastEndX: endX,
+            lastEndY: endY,
+            minAcross: 0,
+            maxAcross: 0,
+            maxFontHeight: fontHeight,
+            hasRtlDir: item.dir === 'rtl',
+            hasEOL: item.hasEOL,
+        };
+        if (item.hasEOL) {
+            flushRun(true);
+        }
+    }
+
+    flushRun();
+}
+
+/**
+ * Coalesces mirrored single-glyph right-to-left runs (as emitted by EVB's OCR
+ * PDF layer so PDF.js's bidi pass cannot scramble combining marks) into unified
+ * positive-scale `dir="rtl"` line items before `TextLayer` renders them.
+ *
+ * Non-mirrored LTR and visual-order RTL text passes through unchanged.
+ */
+export function coalesceMirroredRtlTextLayerItems<TItem extends TPdfjsTextLayerContentItem>(
+    items: readonly TItem[],
+    styles?: Readonly<Record<string, IPdfjsTextRunStyle>>,
+): TItem[] {
+    let hasMirroredRtl = false;
+    for (const item of items) {
+        if (isMirroredNonVerticalTextLayerItem(item, styles) && item.dir === 'rtl') {
+            hasMirroredRtl = true;
+            break;
+        }
+    }
+    if (!hasMirroredRtl) {
+        return items as TItem[];
+    }
+
+    const output: TPdfjsTextLayerContentItem[] = [];
+    let rawSlice: IPdfjsTextLayerRawItem[] = [];
+    const flushRawSlice = () => {
+        if (rawSlice.length === 0) {
+            return;
+        }
+        coalesceMirroredRtlRawSlice(rawSlice, styles, output);
+        rawSlice = [];
+    };
+
+    for (const item of items) {
+        if (isRawTextLayerItem(item)) {
+            rawSlice.push(item);
+        } else {
+            flushRawSlice();
+            output.push(item);
+        }
+    }
+    flushRawSlice();
+    return output as TItem[];
+}
+
+export function coalesceMirroredRtlTextContent<TContent extends IPdfjsTextLayerContentLike>(content: TContent): TContent {
+    const coalesced = coalesceMirroredRtlTextLayerItems(content.items, content.styles);
+    if (coalesced === content.items) {
+        return content;
+    }
+    return {
+        ...content,
+        items: coalesced,
+    };
+}
+
+/**
+ * Streaming transform for `page.streamTextContent()` that buffers only an open
+ * mirrored RTL tail across chunk boundaries, keeping non-mirrored chunks
+ * zero-copy.
+ */
+export function createMirroredRtlTextContentTransformStream<TContent extends IPdfjsTextLayerContentLike>() {
+    let pendingItems: TPdfjsTextLayerContentItem[] = [];
+    let mergedStyles: Record<string, IPdfjsTextRunStyle> = {};
+    let mergedLang: string | null = null;
+    let lastChunk: TContent | null = null;
+
+    return new TransformStream<TContent, TContent>({
+        transform(chunk, controller) {
+            if (pendingItems.length === 0) {
+                let hasMirrored = false;
+                for (const item of chunk.items) {
+                    if (isMirroredNonVerticalTextLayerItem(item, chunk.styles)) {
+                        hasMirrored = true;
+                        break;
+                    }
+                }
+                if (!hasMirrored) {
+                    controller.enqueue(chunk);
+                    return;
+                }
+            }
+
+            lastChunk = chunk;
+            mergedStyles = {...mergedStyles, ...chunk.styles};
+            mergedLang = chunk.lang ?? mergedLang;
+            const combined = pendingItems.length > 0 ? [...pendingItems, ...chunk.items] : [...chunk.items];
+
+            // Find the last hard boundary (marked content, non-mirrored item,
+            // or non-empty explicit EOL) so a mirrored RTL line split across
+            // stream chunks stays together until its next boundary or flush.
+            let flushEnd = 0;
+            for (let index = combined.length - 1; index >= 0; index -= 1) {
+                const item = combined[index]!;
+                if (!isMirroredNonVerticalTextLayerItem(item, mergedStyles) || (item.hasEOL && item.str !== '')) {
+                    flushEnd = index + 1;
+                    break;
+                }
+            }
+
+            if (flushEnd > 0) {
+                const ready = combined.slice(0, flushEnd);
+                pendingItems = combined.slice(flushEnd);
+                controller.enqueue({
+                    ...chunk,
+                    items: coalesceMirroredRtlTextLayerItems(ready, mergedStyles),
+                    styles: mergedStyles,
+                    lang: mergedLang,
+                });
+            } else {
+                pendingItems = combined;
+            }
+        },
+        flush(controller) {
+            if (pendingItems.length === 0 || !lastChunk) {
+                return;
+            }
+            const remaining = pendingItems;
+            pendingItems = [];
+            controller.enqueue({
+                ...lastChunk,
+                items: coalesceMirroredRtlTextLayerItems(remaining, mergedStyles),
+                styles: mergedStyles,
+                lang: mergedLang,
+            });
+        },
+    });
+}

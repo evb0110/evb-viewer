@@ -29,6 +29,12 @@ import {
     validateMcpToolArguments,
 } from '@electron/features/agent/mcp/mcpToolDefinitions';
 import type {IMcpResourceDefinition} from '@electron/features/agent/mcp/mcpDefinitionTypes';
+import {
+    MAX_READ_DOCUMENT_PAGES_PER_REQUEST,
+    getDocumentSearchPages,
+    normalizePageNumber,
+    planDocumentPageRead,
+} from '@electron/features/agent/mcp/mcpPageSelection';
 import {createMcpToolExecutionErrorResult, createMcpToolResult} from '@electron/features/agent/mcp/createMcpToolResult';
 import type {ILocalMcpServerIdentity, IProcessMcpRequestOptions, TMcpCallerKind} from '@electron/features/agent/mcp/mcpServerCoreTypes';
 import {enforceCapabilityPolicy, enforceReadActionToolPolicy, getMcpCallerKind} from '@electron/features/agent/mcp/mcpToolPolicy';
@@ -40,7 +46,6 @@ export type {
 } from '@electron/features/agent/mcp/mcpServerCoreTypes';
 
 const MCP_PROTOCOL_VERSION = '2025-11-25';
-const MAX_READ_DOCUMENT_PAGES_PER_REQUEST = 50;
 
 interface IJsonRpcRequest {
     jsonrpc?: unknown;
@@ -82,7 +87,7 @@ function createInitializeInstructions(_callerKind: TMcpCallerKind) {
         'Use the compact capability workflow: evb_workspace_snapshot for state; evb_list_capabilities to discover compact action ids by domain; evb_describe_capability for schemas, policy, and availability before unfamiliar writes; evb_read_resource for notes, annotations, bookmarks, page labels, page text, and OCR status; evb_read_action for non-mutating preview/read capabilities; evb_run_action for write, destructive, navigation, and long-running actions.',
         'Use semantic capability ids through evb_read_action for read/preview capabilities such as document.open_documents, document.readiness, document.inspect_text, document.search, document.read_pages, page_labels.preview, and bookmarks.preview_tree; use evb_run_action for document.capture_page_image, view.go_to_page, annotation.*, page_labels writes, bookmarks writes, ocr.*, file.save, and other non-read actions.',
         'Recent files in workspace snapshots are metadata only; do not summarize contents until opened and read through EVB tools.',
-        'For large, scanned, or slow PDFs, prefer bounded document.read_pages/search/page-image probes before document.inspect_text. Call document.search with pages or startPage/endPage on large PDFs; avoid unbounded search unless global coverage is truly needed. Treat requested-page coverage as local evidence, not full-document OCR coverage.',
+        'For large, scanned, or slow PDFs, prefer bounded document.read_pages/search/page-image probes before document.inspect_text. document.read_pages returns up to 50 pages per call and includes truncated=true with continuation fields (nextPages and/or nextStartPage/nextEndPage) when more pages were requested; pass all present continuation fields in the follow-up call. Call document.search with pages or startPage/endPage on large PDFs; avoid unbounded search unless global coverage is truly needed. Treat requested-page coverage as local evidence, not full-document OCR coverage.',
         'For search/navigation, search first, read candidate pages, then navigate only after selecting the best page. If text is missing or visual evidence matters, use bounded page reads or capture a page image before global text inspection.',
         'For annotations, use direct create/update capabilities instead of only selecting toolbar tools. Read annotation/note resources first when updating existing content.',
         ASSISTANT_DOCUMENT_EDIT_SAFETY_WORKFLOW,
@@ -150,60 +155,8 @@ function getOptionalFiniteNumber(params: unknown, key: string) {
     return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }
 
-function normalizePageNumber(value: unknown, pageCount: number | null = null) {
-    if (typeof value !== 'number' || !Number.isFinite(value)) {
-        return null;
-    }
-
-    const page = Math.max(1, Math.trunc(value));
-    return pageCount === null ? page : Math.min(page, pageCount);
-}
-
 function getTabPageCount(tab: IAgentTabSnapshot) {
     return typeof tab.totalPages === 'number' && Number.isFinite(tab.totalPages) && tab.totalPages > 0 ? Math.trunc(tab.totalPages) : null;
-}
-
-function assertReadPageBudget(pageCount: number) {
-    if (pageCount > MAX_READ_DOCUMENT_PAGES_PER_REQUEST) {
-        throw new Error(`Too many pages requested; maximum is ${MAX_READ_DOCUMENT_PAGES_PER_REQUEST}.`);
-    }
-}
-
-function addReadPage(pages: Set<number>, page: number) {
-    pages.add(page);
-    assertReadPageBudget(pages.size);
-}
-
-function getReadPages(params: unknown, fallbackPage: number | null, pageCount: number | null) {
-    const paramsObject = getParamsObject(params);
-    const pages = new Set<number>();
-    if (Array.isArray(paramsObject.pages)) {
-        for (const page of paramsObject.pages) {
-            const normalizedPage = normalizePageNumber(page, pageCount);
-            if (normalizedPage !== null) {
-                addReadPage(pages, normalizedPage);
-            }
-        }
-    }
-
-    const startPage = normalizePageNumber(paramsObject.startPage, pageCount);
-    const endPage = normalizePageNumber(paramsObject.endPage, pageCount);
-    if (startPage !== null || endPage !== null) {
-        const start = startPage ?? endPage ?? 1;
-        const end = endPage ?? startPage ?? start;
-        const lower = Math.min(start, end);
-        const upper = Math.max(start, end);
-        assertReadPageBudget(upper - lower + 1);
-        for (let page = lower; page <= upper; page += 1) {
-            addReadPage(pages, page);
-        }
-    }
-
-    if (pages.size === 0 && fallbackPage !== null) {
-        addReadPage(pages, fallbackPage);
-    }
-
-    return Array.from(pages).sort((left, right) => left - right);
 }
 
 function getDocumentSearchOptions(params: unknown, tab?: IAgentTabSnapshot): IAgentDocumentSearchOptions {
@@ -211,7 +164,7 @@ function getDocumentSearchOptions(params: unknown, tab?: IAgentTabSnapshot): IAg
     const matchCase = getOptionalBoolean(params, 'matchCase');
     const wholeWord = getOptionalBoolean(params, 'wholeWord');
     const useRegex = getOptionalBoolean(params, 'useRegex');
-    const pages = tab ? getReadPages(params, null, getTabPageCount(tab)) : [];
+    const pages = tab ? getDocumentSearchPages(params, getTabPageCount(tab)) : [];
     return {
         query: getRequiredQuery(params),
         ...(maxResults === undefined ? {} : {maxResults}),
@@ -222,11 +175,33 @@ function getDocumentSearchOptions(params: unknown, tab?: IAgentTabSnapshot): IAg
     };
 }
 
-function getDocumentPageReadOptions(params: unknown, tab: IAgentTabSnapshot): IAgentDocumentPageReadOptions {
+async function executeReadDocumentPages(params: unknown, options: IProcessMcpRequestOptions, capabilityName: string) {
+    const {windowId, tab} = await getTargetTabFromParams(params, options);
+    const readDocumentPages = getRequiredCapability(options.readDocumentPages, capabilityName);
+    const pageCount = getTabPageCount(tab);
+    const plan = planDocumentPageRead(params, tab.currentPage ?? (pageCount !== null ? 1 : null), pageCount);
     const maxCharsPerPage = getOptionalFiniteNumber(params, 'maxCharsPerPage');
-    return {
-        pages: getReadPages(params, tab.currentPage, getTabPageCount(tab)),
+    const readOptions: IAgentDocumentPageReadOptions = {
+        pages: plan.pages,
         ...(maxCharsPerPage === undefined ? {} : {maxCharsPerPage}),
+    };
+    const result = await readDocumentPages(
+        {
+            tab,
+            options: readOptions,
+        },
+        windowId,
+    );
+    return {
+        ...result,
+        requestedPageCount: plan.requestedPageCount,
+        returnedPageCount: plan.pages.length,
+        remainingPageCount: plan.remainingPageCount,
+        maxPagesPerRequest: MAX_READ_DOCUMENT_PAGES_PER_REQUEST,
+        truncated: plan.truncated,
+        ...(plan.nextStartPage === undefined ? {} : {nextStartPage: plan.nextStartPage}),
+        ...(plan.nextEndPage === undefined ? {} : {nextEndPage: plan.nextEndPage}),
+        ...(plan.nextPages === undefined ? {} : {nextPages: plan.nextPages}),
     };
 }
 
@@ -374,15 +349,7 @@ async function runAgentActionTool(params: unknown, options: IProcessMcpRequestOp
     }
 
     if (id === 'document.read_pages') {
-        const {tab} = await getTargetTabFromParams(actionParams, options);
-        const readDocumentPages = getRequiredCapability(options.readDocumentPages, id);
-        return readDocumentPages(
-            {
-                tab,
-                options: getDocumentPageReadOptions(actionParams, tab),
-            },
-            windowId,
-        );
+        return executeReadDocumentPages(actionParams, options, id);
     }
 
     if (
@@ -538,17 +505,7 @@ async function callTool(name: string, params: unknown, options: IProcessMcpReque
     }
 
     if (name === 'evb_read_document_pages') {
-        const {tab} = await getTargetTabFromParams(params, options);
-        const readDocumentPages = getRequiredCapability(options.readDocumentPages, 'evb_read_document_pages');
-        return createMcpToolResult(
-            await readDocumentPages(
-                {
-                    tab,
-                    options: getDocumentPageReadOptions(params, tab),
-                },
-                windowId,
-            ),
-        );
+        return createMcpToolResult(await executeReadDocumentPages(params, options, 'evb_read_document_pages'));
     }
 
     if (name === 'evb_activate_tab') {
