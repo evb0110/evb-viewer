@@ -164,6 +164,7 @@
                 :tab-context-availability-by-pane="tabContextAvailabilityByPane"
                 :start-presentation-by-tab-id="startPresentationByTabId"
                 :start-busy-tab-ids="startBusyTabIds"
+                :assistant-busy-tab-ids="assistantTabStore.assistantBusyTabIds.value"
                 :tab-lifecycle-by-id="tabLifecycleById"
                 :document-sessions-by-tab-id="documentSessionsByTabId"
                 :zen-mode="isFullscreen"
@@ -186,16 +187,14 @@
             />
             <AgentAssistantPanel
                 v-if="assistantPanelEnabled && assistantPanelOpen && !isFullscreen"
+                :active-tab-id="activeTabId"
                 :chat-scope="assistantChatScope"
                 :is-chat-scope-pending="assistantChatScopePending"
-                :is-assistant-command-running="assistantCommandRunning"
-                :has-active-document="assistantHasActiveDocument"
-                :has-any-document="assistantHasAnyDocument"
                 :active-document-name="assistantActiveDocumentName"
                 :width="assistantPanelWidth"
                 :is-resizing="isAssistantPanelResizing"
                 @resize-start="startAssistantPanelResize"
-                @close="assistantPanelOpen = false"
+                @close="assistantPanel.close()"
             />
         </div>
 
@@ -288,6 +287,7 @@ import {useAssistantPanelResize} from '@app/modules/workspace-shell/composables/
 import {useAssistantChatScope} from '@app/modules/workspace-shell/composables/useAssistantChatScope';
 import {provideAppUpdates} from '@app/composables/useAppUpdates';
 import {provideAssistantPanel} from '@app/composables/useAssistantPanel';
+import {provideAssistantTabStore} from '@app/composables/useAssistantTabStore';
 import {useRuntimeEnvironment} from '@app/composables/useRuntimeEnvironment';
 import {useEditorPanesManager} from '@app/modules/workspace-shell/composables/useEditorPanesManager';
 import {useWorkspaceRestoreTracker} from '@app/modules/workspace-shell/composables/useWorkspaceRestoreTracker';
@@ -430,6 +430,10 @@ watch(
     },
     {immediate: true},
 );
+const assistantPanelEnabled = computed(() => isDesktopRuntime.value && appSettings.value.assistantPanelEnabled);
+const assistantTabStore = provideAssistantTabStore({
+    isEnabled: assistantPanelEnabled,
+});
 const tabLifecycleById = computed(() =>
     Object.fromEntries(
         resolveTabLifecycleStates({
@@ -453,6 +457,7 @@ const tabLifecycleById = computed(() =>
                 }),
             ),
             startBusyTabIds: startBusyTabIds.value,
+            assistantBusyTabIds: assistantTabStore.assistantBusyTabIds.value,
             tier: workspaceMemoryBudget.value.deviceTier,
             targetWarmViewers: workspaceMemoryBudget.value.targetWarmViewers,
         }).map((state) => [state.tabId, state]),
@@ -540,31 +545,51 @@ const activeTabDocument = computed(() => {
 });
 const {
     hasActiveDocument: assistantHasActiveDocument,
-    hasAnyDocument: assistantHasAnyDocument,
     activeDocumentName: assistantActiveDocumentName,
     chatScopePending: assistantChatScopePending,
     chatScope: assistantChatScope,
-    commandRunning: assistantCommandRunning,
 } = useAssistantChatScope({
     activeTabId,
-    tabs,
     activeDocumentSession,
     activeTabDocument,
     isTabEmpty,
-    // Read lazily: the command owner is set up further down.
-    isScopedCommandRunning: (tabId) => isScopedCommandRunning(tabId),
 });
-const assistantPanelEnabled = computed(() => isDesktopRuntime.value && appSettings.value.assistantPanelEnabled);
 const assistantPanel = provideAssistantPanel({
     isEnabled: computed(() => assistantPanelEnabled.value && !isFullscreen.value),
     hasActiveDocument: assistantHasActiveDocument,
+    activeTabId,
 });
 const {isAvailable: assistantPanelAvailable, isEnabled: assistantToggleShown, isOpen: assistantPanelOpen} = assistantPanel;
 watch(assistantPanelEnabled, (enabled) => {
     if (!enabled) {
-        assistantPanelOpen.value = false;
+        assistantPanel.closeAll();
     }
 });
+watch(
+    () =>
+        tabs.value.map((tab) => ({
+            id: tab.id,
+            empty: isTabEmpty(tab.id),
+            phase: documentSessionsByTabId.value[tab.id]?.snapshot.value.phase ?? null,
+        })),
+    (nextTabs, previousTabs) => {
+        if (!previousTabs) {
+            return;
+        }
+        const nextById = new Map(nextTabs.map((tab) => [tab.id, tab]));
+        for (const previous of previousTabs) {
+            const current = nextById.get(previous.id);
+            const removed = !current;
+            const closedToStart = Boolean(
+                current && !previous.empty && current.empty && current.phase !== 'opening' && current.phase !== 'closing',
+            );
+            if (removed || closedToStart) {
+                assistantPanel.closeTab(previous.id);
+                assistantTabStore.disposeTab(previous.id);
+            }
+        }
+    },
+);
 const shellState = useWorkspaceShellState({
     activeDocumentSession,
     activeDocumentView,
@@ -832,7 +857,7 @@ function activateTabById(tabId: string) {
 
 const {recentFiles, isResolved: recentFilesResolved, loadRecentFiles, clearRecentFiles} = useRecentFiles();
 
-const {isScopedCommandRunning} = useAgentWorkspaceSnapshot({
+useAgentWorkspaceSnapshot({
     panes,
     tabs,
     layout,

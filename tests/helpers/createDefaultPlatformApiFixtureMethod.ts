@@ -36,6 +36,7 @@ const FEATURE_RESULTS: Readonly<Record<string, unknown>> = {
     },
     'agent.interruptAssistant': createBrowserAssistantState(),
     'agent.resetAssistantChat': createBrowserAssistantState(),
+    'agent.disposeAssistantTab': {ok: true},
     'agent.getAssistantInstances': {
         ok: true,
         instances: [],

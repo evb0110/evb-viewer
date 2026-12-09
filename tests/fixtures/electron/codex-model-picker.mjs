@@ -29,7 +29,7 @@ if (process.argv.includes('--version')) {
     // Calls the embedded EVB MCP server the way Codex does: the URL from the
     // server override EVB passes on the command line, the bearer token from
     // the environment.
-    const callEvbTool = async (name, args, callId) => {
+    const callEvbToolJson = async (name, args, callId) => {
         const override = process.argv.find(arg => arg.startsWith('mcp_servers.evb_viewer_embedded_v4='));
         const url = /url="([^"]+)"/u.exec(override ?? '')?.[1];
         const response = await fetch(url, {
@@ -48,9 +48,18 @@ if (process.argv.includes('--version')) {
                 },
             }),
         });
+        const payload = await response.json();
+        return {
+            response,
+            payload,
+        };
+    };
+    const callEvbTool = async (name, args, callId) => {
         const {
-            result, error,
-        } = await response.json();
+            response, payload: {
+                result, error,
+            },
+        } = await callEvbToolJson(name, args, callId);
         if (error) {return `error ${JSON.stringify(error)}`;}
         if (!response.ok || !result) {throw new Error(`MCP request failed: HTTP ${response.status}`);}
         return result.isError ? `error ${result.content?.[0]?.text ?? ''}` : 'ok';
@@ -110,6 +119,21 @@ if (process.argv.includes('--version')) {
                         }, `${turnId}-save`);
                         const read = await callEvbTool('evb_workspace_snapshot', {}, `${turnId}-read`);
                         finishTurn(emit, turnId, `save:${save} read:${read}`);
+                    })().catch(error => finishTurn(emit, turnId, `fixture:${error.message}`));
+                } else if (prompt.includes('PER-TAB-BG-READ')) {
+                    // Wait briefly so the user switches to another tab mid-turn, then discover
+                    // workspace snapshot and read page-labels on the discovered activeTabId.
+                    void (async () => {
+                        await new Promise(resolve => setTimeout(resolve, 600));
+                        const {payload: snapPayload} = await callEvbToolJson('evb_workspace_snapshot', {}, `${turnId}-snap`);
+                        const snap = snapPayload.result?.structuredContent;
+                        const discoveredTabId = snap?.activeTabId ?? '';
+                        const tabCount = Array.isArray(snap?.tabs) ? snap.tabs.length : -1;
+                        const fileName = snap?.tabs?.[0]?.fileName ?? '';
+                        const labels = await callEvbTool('evb_read_resource', {
+                            uri: `evb://document/${encodeURIComponent(discoveredTabId)}/page-labels`,
+                        }, `${turnId}-labels`);
+                        finishTurn(emit, turnId, `bg-done count:${tabCount} file:${fileName} labels:${labels}`);
                     })().catch(error => finishTurn(emit, turnId, `fixture:${error.message}`));
                 } else {
                     finishTurn(emit, turnId, 'Image received.');

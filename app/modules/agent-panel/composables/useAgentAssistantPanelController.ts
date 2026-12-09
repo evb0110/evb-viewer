@@ -1,10 +1,16 @@
 import {cloneAssistantScope} from '@app/modules/agent-panel/utils/assistantScope';
 import type {IAgentAssistantChatScope, TAgentAssistantPresetId} from '@contracts/agent';
-import {assistantSessionKey, type IAssistantEvent, type IAssistantState} from '@contracts/assistant';
+import {assistantSessionKey, type IAssistantEvent, type IAssistantSelection, type IAssistantState} from '@contracts/assistant';
 import {defaultWindow, useEventListener} from '@vueuse/core';
 import {getAgentCapability} from '@app/utils/getAgentCapability';
 import {getErrorMessage} from '@app/utils/error';
 import {useRuntimeErrorReports} from '@app/composables/useRuntimeErrorReports';
+import {
+    createAssistantTabStore,
+    injectAssistantTabStore,
+    type IAssistantTimelineScrollState,
+    type ITabAssistantStoreEntry,
+} from '@app/composables/useAssistantTabStore';
 import {captureAssistantFailure, type TAssistantFailureAction} from '@app/modules/agent-panel/utils/assistantFailure';
 import {useTypedI18n} from '@app/composables/useTypedI18n';
 import {
@@ -17,42 +23,164 @@ import {useAssistantImageComposer} from '@app/modules/agent-panel/composables/us
 import type {TAssistantComposerImage} from '@app/modules/agent-panel/utils/assistantImageAttachments';
 
 export interface IAgentAssistantPanelControllerProps {
+    activeTabId?: string | null | undefined;
     activeDocumentName?: string | null | undefined;
     chatScope?: IAgentAssistantChatScope | null | undefined;
     isChatScopePending?: boolean | undefined;
-    isAssistantCommandRunning?: boolean | undefined;
-    hasActiveDocument?: boolean | undefined;
-    hasAnyDocument?: boolean | undefined;
     width?: number | undefined;
     isResizing?: boolean | undefined;
 }
 
+const STANDALONE_TAB_KEY = '__standalone__';
+
 export const useAgentAssistantPanelController = (props: Readonly<IAgentAssistantPanelControllerProps>) => {
     const {t} = useTypedI18n();
     const {reportRuntimeError} = useRuntimeErrorReports();
-    const state = ref<IAssistantState>({
-        supported: true,
-        enabled: true,
-        instances: [],
-        selection: null,
-        chat: null,
+    const injectedStore = injectAssistantTabStore();
+    const initialPreference = readAssistantSelectionPreference(defaultWindow?.localStorage);
+    const store = injectedStore ?? createAssistantTabStore({initialSelection: initialPreference});
+    if (injectedStore && !store.defaultSelection.value && initialPreference) {
+        store.defaultSelection.value = {...initialPreference};
+    }
+
+    const activeTabKey = computed(() => props.activeTabId ?? props.chatScope?.tabId ?? STANDALONE_TAB_KEY);
+
+    // Only keep a previous scope while the SAME tab is momentarily in opening/closing.
+    // Switching to another tab never carries over the previous tab's scope.
+    let previousScopeTabKey: string | null = null;
+    const scope = computed<IAgentAssistantChatScope | null>((previous) => {
+        const currentTabKey = activeTabKey.value;
+        if (props.isChatScopePending) {
+            return previous && previousScopeTabKey === currentTabKey ? previous : null;
+        }
+        previousScopeTabKey = currentTabKey;
+        return props.chatScope ?? null;
     });
-    const selection = ref(readAssistantSelectionPreference(defaultWindow?.localStorage));
-    const scope = computed<IAgentAssistantChatScope | null>((previous) =>
-        props.isChatScopePending ? (previous ?? null) : (props.chatScope ?? null),
+
+    const documentTitle = computed(() => scope.value?.title ?? props.activeDocumentName ?? null);
+
+    watch(
+        [activeTabKey, scope],
+        ([tabKey, nextScope]) => {
+            store.syncEntryDocument(tabKey, nextScope);
+        },
+        {
+            immediate: true,
+        },
     );
-    const sessionKey = computed(() =>
-        scope.value && selection.value ? assistantSessionKey(selection.value.instanceId, scope.value.key) : null,
+
+    const activeEntry = computed<ITabAssistantStoreEntry>(
+        () => store.entriesByTabId[activeTabKey.value] ?? store.ensureEntry(activeTabKey.value),
     );
-    const requestIdentity = computed(() => JSON.stringify([scope.value, selection.value]));
-    const chat = computed(() => (state.value.chat?.sessionKey === sessionKey.value ? state.value.chat : null));
-    const instance = computed(() => state.value.instances.find((item) => item.id === selection.value?.instanceId) ?? null);
-    const draft = ref('');
-    const composerImages = ref<TAssistantComposerImage[]>([]);
-    const composerError = ref('');
-    const busyAction = ref<string | null>(null);
-    const sending = ref(false);
-    const interrupting = ref(false);
+
+    function persistSelection(value: IAssistantSelection) {
+        store.defaultSelection.value = {...value};
+        const failure = persistAssistantSelection(defaultWindow?.localStorage, value);
+        if (failure) {
+            reportRuntimeError(
+                captureAssistantFailure(failure.error, {
+                    action: 'switch-provider',
+                    title: t('errors.settings.save'),
+                }),
+            );
+        }
+    }
+
+    if (initialPreference) {
+        persistSelection(initialPreference);
+    }
+
+    const selection = computed<IAssistantSelection | null>({
+        get: () => activeEntry.value.selection,
+        set: (next) => {
+            activeEntry.value.selection = next ? {...next} : null;
+            if (next) {
+                persistSelection(next);
+            }
+        },
+    });
+
+    const sessionKey = computed(() => {
+        if (!scope.value || !selection.value) {
+            return null;
+        }
+        return (
+            activeEntry.value.sessionKeyByInstanceId[selection.value.instanceId] ??
+            assistantSessionKey(selection.value.instanceId, scope.value.key)
+        );
+    });
+
+    const requestIdentity = computed(() => JSON.stringify([activeTabKey.value, scope.value, selection.value]));
+
+    const chat = computed(() => {
+        const instanceId = selection.value?.instanceId;
+        if (!instanceId || !sessionKey.value) {
+            return null;
+        }
+        const entryChat = activeEntry.value.chatsByInstanceId[instanceId] ?? null;
+        return entryChat?.sessionKey === sessionKey.value ? entryChat : null;
+    });
+
+    const state = computed<IAssistantState>(() => ({
+        supported: store.supported.value,
+        enabled: store.enabled.value,
+        instances: store.instances.value,
+        selection: selection.value,
+        chat: chat.value,
+    }));
+
+    const instance = computed(() => store.instances.value.find((item) => item.id === selection.value?.instanceId) ?? null);
+
+    const draft = computed<string>({
+        get: () => activeEntry.value.draft,
+        set: (value) => {
+            activeEntry.value.draft = value;
+        },
+    });
+    const composerImages = computed<TAssistantComposerImage[]>({
+        get: () => activeEntry.value.composerImages,
+        set: (value) => {
+            activeEntry.value.composerImages = value;
+        },
+    });
+    const composerError = computed<string>({
+        get: () => activeEntry.value.composerError,
+        set: (value) => {
+            activeEntry.value.composerError = value;
+        },
+    });
+    const busyAction = computed<string | null>({
+        get: () => activeEntry.value.busyAction,
+        set: (value) => {
+            activeEntry.value.busyAction = value;
+        },
+    });
+    const sending = computed<boolean>({
+        get: () => activeEntry.value.sending,
+        set: (value) => {
+            activeEntry.value.sending = value;
+        },
+    });
+    const interrupting = computed<boolean>({
+        get: () => activeEntry.value.interrupting,
+        set: (value) => {
+            activeEntry.value.interrupting = value;
+        },
+    });
+
+    const scrollState = computed<IAssistantTimelineScrollState | null>(() => {
+        const key = sessionKey.value;
+        return key ? (activeEntry.value.scrollBySessionKey[key] ?? null) : null;
+    });
+
+    function updateScrollState(next: IAssistantTimelineScrollState) {
+        const key = sessionKey.value;
+        if (!key) {
+            return;
+        }
+        activeEntry.value.scrollBySessionKey[key] = next;
+    }
+
     const imageComposer = useAssistantImageComposer({
         composerImages,
         composerError,
@@ -67,13 +195,13 @@ export const useAgentAssistantPanelController = (props: Readonly<IAgentAssistant
         if (!scope.value) {
             return t('assistant.noDocumentDescription');
         }
-        if (!state.value.supported) {
+        if (!store.supported.value) {
             return t('assistant.unsupportedTitle');
         }
         if (!instance.value) {
             return t('assistant.instanceMissing');
         }
-        if (!state.value.enabled || !instance.value.enabled || instance.value.state === 'disabled') {
+        if (!store.enabled.value || !instance.value.enabled || instance.value.state === 'disabled') {
             return t('assistant.instanceDisabled');
         }
         if (instance.value.state === 'missing') {
@@ -92,57 +220,42 @@ export const useAgentAssistantPanelController = (props: Readonly<IAgentAssistant
             (!hasPayload.value ? t('assistant.emptyDraft') : ''),
     );
 
-    function applyState(next: IAssistantState) {
-        const currentChat = chat.value;
-        state.value = {
-            ...next,
-            chat: next.chat?.sessionKey === sessionKey.value ? next.chat : currentChat,
-        };
-        const resolved = resolveAssistantSelection(selection.value, next.instances, next.selection);
-        if (JSON.stringify(resolved) !== JSON.stringify(selection.value)) {
-            selection.value = resolved;
+    function resolveEntrySelection(
+        entry: ITabAssistantStoreEntry,
+        nextInstances: IAssistantState['instances'],
+        fallback: IAssistantSelection | null,
+    ) {
+        const resolved = resolveAssistantSelection(entry.selection, nextInstances, fallback);
+        if (JSON.stringify(resolved) !== JSON.stringify(entry.selection)) {
+            entry.selection = resolved ? {...resolved} : null;
+            if (resolved) {
+                persistSelection(resolved);
+            }
         }
     }
-    function handleEvent(event: IAssistantEvent) {
+
+    function applyState(entry: ITabAssistantStoreEntry, next: IAssistantState) {
+        const instanceId = entry.selection?.instanceId ?? next.selection?.instanceId ?? null;
+        store.applyStateSnapshot(entry.tabId, instanceId, next);
+        resolveEntrySelection(entry, next.instances, next.selection);
+    }
+
+    function handleStandaloneEvent(event: IAssistantEvent) {
+        store.applyEvent(event);
         if (event.type === 'instances') {
-            state.value.instances = event.instances;
-            const resolved = resolveAssistantSelection(selection.value, event.instances, state.value.selection);
-            if (JSON.stringify(resolved) !== JSON.stringify(selection.value)) {
-                selection.value = resolved;
-            }
-        } else if (event.type === 'chat') {
-            if (event.chat.sessionKey === sessionKey.value) {
-                state.value.chat = event.chat;
-            }
-        } else if (event.sessionKey === sessionKey.value && scope.value && selection.value) {
-            const current = chat.value ?? {
-                sessionKey: event.sessionKey,
-                scope: scope.value,
-                instanceId: selection.value.instanceId,
-                model: selection.value.model,
-                items: [],
-                turn: null,
-            };
-            state.value.chat = current;
-            if (event.type === 'turn') {
-                current.turn = event.turn;
-            }
-            if (event.type === 'item') {
-                const index = current.items.findIndex((item) => item.id === event.item.id);
-                if (index < 0) {
-                    current.items.push(event.item);
-                } else {
-                    current.items[index] = event.item;
-                }
-            }
-            if (event.type === 'item-delta') {
-                const item = current.items.find((item) => item.id === event.itemId);
-                if (item) {
-                    item.text += event.delta;
-                }
-            }
+            resolveEntrySelection(activeEntry.value, event.instances, store.defaultSelection.value);
         }
     }
+
+    watch(
+        () => store.instances.value,
+        (nextInstances) => {
+            if (nextInstances.length > 0) {
+                resolveEntrySelection(activeEntry.value, nextInstances, store.defaultSelection.value);
+            }
+        },
+    );
+
     function reportFailure(error: unknown, action: TAssistantFailureAction) {
         reportRuntimeError(
             captureAssistantFailure(error, {
@@ -153,65 +266,74 @@ export const useAgentAssistantPanelController = (props: Readonly<IAgentAssistant
             }),
         );
     }
-    async function run(action: 'reset' | 'login' | 'cancel', callback: () => Promise<void>) {
-        if (busyAction.value) {
+
+    async function run(entry: ITabAssistantStoreEntry, action: 'reset' | 'login' | 'cancel', callback: () => Promise<void>) {
+        if (entry.busyAction) {
             return;
         }
-        busyAction.value = action;
-        const owner = sessionKey.value;
+        entry.busyAction = action;
+        const ownerTabKey = entry.tabId;
         try {
             await callback();
         } catch (error) {
-            if (mounted && owner === sessionKey.value) {
+            if (mounted && ownerTabKey === activeTabKey.value) {
                 reportFailure(error, action);
             }
         } finally {
-            busyAction.value = null;
+            entry.busyAction = null;
         }
     }
-    // A reset or a newer refresh retires the replies of earlier refreshes.
-    let refreshSerial = 0;
+
+    // A reset or a newer refresh retires the replies of earlier refreshes for that tab.
+    const refreshSerialByTab = new Map<string, number>();
     async function refresh(probe = false) {
+        const entry = activeEntry.value;
+        const tabKey = entry.tabId;
         const identity = requestIdentity.value;
-        const serial = ++refreshSerial;
+        const serial = (refreshSerialByTab.get(tabKey) ?? 0) + 1;
+        refreshSerialByTab.set(tabKey, serial);
         try {
             const next = await getAgentCapability().getAssistantState({
                 scope: scope.value ? cloneAssistantScope(scope.value) : null,
-                ...(selection.value ? {selection: {...selection.value}} : {}),
+                ...(entry.selection ? {selection: {...entry.selection}} : {}),
                 probe,
             });
-            if (mounted && serial === refreshSerial && identity === requestIdentity.value) {
-                applyState(next);
+            if (mounted && serial === refreshSerialByTab.get(tabKey) && identity === requestIdentity.value) {
+                applyState(entry, next);
             }
         } catch (error) {
-            if (mounted && serial === refreshSerial && identity === requestIdentity.value) {
+            if (mounted && serial === refreshSerialByTab.get(tabKey) && identity === requestIdentity.value) {
                 reportFailure(error, 'refresh');
             }
         }
     }
+
     /**
      * Sends the composer's draft, or an explicit payload (retry, preset). Only
      * a composer send clears the composer, so a retry keeps what is being typed.
      */
     async function send(payload?: {text: string; attachments: readonly TAssistantComposerImage[]; presetId?: TAgentAssistantPresetId}) {
+        const entry = activeEntry.value;
         const fromComposer = payload === undefined;
-        const text = payload ? payload.text : draft.value.trim();
-        const attachments = payload ? payload.attachments : composerImages.value;
+        const text = payload ? payload.text : entry.draft.trim();
+        const attachments = payload ? payload.attachments : entry.composerImages;
         const presetId = payload?.presetId;
         if (
             providerDisabledReason.value ||
-            sending.value ||
+            entry.sending ||
             imageComposer.isImageIngestionPending.value ||
             !scope.value ||
-            !selection.value ||
+            !entry.selection ||
             (!text && !attachments.length)
         ) {
             return;
         }
-        const owner = sessionKey.value;
-        const existingSystemIds = new Set(chat.value?.items.filter((item) => item.kind === 'system').map((item) => item.id));
+        const currentInstanceId = entry.selection.instanceId;
+        const ownerKey = sessionKey.value;
+        const currentChat = entry.chatsByInstanceId[currentInstanceId] ?? null;
+        const existingSystemIds = new Set(currentChat?.items.filter((item) => item.kind === 'system').map((item) => item.id));
         const hasNewSystemItem = (next: IAssistantState['chat']) =>
-            next?.sessionKey === owner && next.items.some((item) => item.kind === 'system' && !existingSystemIds.has(item.id));
+            Boolean(next && next.items.some((item) => item.kind === 'system' && !existingSystemIds.has(item.id)));
         const reportRefusal = (message: string) =>
             reportRuntimeError(
                 captureAssistantFailure(new Error(message), {
@@ -225,49 +347,48 @@ export const useAgentAssistantPanelController = (props: Readonly<IAgentAssistant
             text,
             attachments: attachments.map(({previewDataUrl: _preview, ...image}) => image),
             scope: cloneAssistantScope(scope.value),
-            selection: {...selection.value},
+            selection: {...entry.selection},
             ...(presetId ? {presetId} : {}),
         };
-        sending.value = true;
+        entry.sending = true;
         if (fromComposer) {
-            draft.value = '';
-            imageComposer.clearComposerImages();
+            entry.draft = '';
+            entry.composerImages = [];
+            entry.composerError = '';
+            imageComposer.invalidatePendingImageIngestion();
         }
         try {
             const result = await getAgentCapability().sendAssistantMessage(request);
-            if (owner !== sessionKey.value || !mounted) {
-                return;
-            }
-            const pushedChat = chat.value;
+            const pushedChat = entry.chatsByInstanceId[currentInstanceId] ?? null;
             const hasReturnedReply = hasNewSystemItem(result.state.chat);
             const hasPushedReply = hasNewSystemItem(pushedChat);
             const hasReply = hasReturnedReply || hasPushedReply;
-            applyState(result.state);
+            applyState(entry, result.state);
             // A failure already pushed is newer than a snapshot that lacks it.
-            if (hasPushedReply && !hasReturnedReply) {
-                state.value.chat = pushedChat;
+            if (hasPushedReply && !hasReturnedReply && pushedChat) {
+                entry.chatsByInstanceId[currentInstanceId] = pushedChat;
             }
-            if (!result.ok && !hasReply && result.error) {
+            if (!result.ok && !hasReply && result.error && mounted && entry.tabId === activeTabKey.value) {
                 reportRefusal(result.error.message);
             }
-            if (fromComposer && !result.ok && !hasReply && !draft.value && !composerImages.value.length) {
-                draft.value = text;
-                imageComposer.replaceComposerImages(attachments);
+            if (fromComposer && !result.ok && !hasReply && !entry.draft && !entry.composerImages.length) {
+                entry.draft = text;
+                entry.composerImages = attachments.map((image) => ({...image}));
             }
         } catch (error) {
-            if (mounted && owner === sessionKey.value) {
-                if (!hasNewSystemItem(chat.value)) {
-                    reportRefusal(getErrorMessage(error));
-                }
-                if (fromComposer && !draft.value && !composerImages.value.length) {
-                    draft.value = text;
-                    imageComposer.replaceComposerImages(attachments);
-                }
+            const latestChat = entry.chatsByInstanceId[currentInstanceId] ?? null;
+            if (mounted && ownerKey === sessionKey.value && !hasNewSystemItem(latestChat)) {
+                reportRefusal(getErrorMessage(error));
+            }
+            if (fromComposer && !entry.draft && !entry.composerImages.length) {
+                entry.draft = text;
+                entry.composerImages = attachments.map((image) => ({...image}));
             }
         } finally {
-            sending.value = false;
+            entry.sending = false;
         }
     }
+
     /** Resends the user message of the failed turn, with its images. */
     async function retry(turnId: string | null) {
         const items = chat.value?.items ?? [];
@@ -284,47 +405,49 @@ export const useAgentAssistantPanelController = (props: Readonly<IAgentAssistant
             });
         }
     }
+
     async function interrupt() {
-        if (!scope.value || !selection.value || interrupting.value || chat.value?.turn?.phase === 'interrupting') {
+        const entry = activeEntry.value;
+        if (!scope.value || !entry.selection || entry.interrupting || chat.value?.turn?.phase === 'interrupting') {
             return;
         }
-        interrupting.value = true;
-        const owner = sessionKey.value;
+        entry.interrupting = true;
+        const ownerTabKey = entry.tabId;
         try {
             const next = await getAgentCapability().interruptAssistant({
                 scope: cloneAssistantScope(scope.value),
-                instanceId: selection.value.instanceId,
+                instanceId: entry.selection.instanceId,
             });
-            if (mounted && owner === sessionKey.value) {
-                applyState(next);
-            }
+            applyState(entry, next);
         } catch (error) {
-            if (mounted && owner === sessionKey.value) {
+            if (mounted && ownerTabKey === activeTabKey.value) {
                 reportFailure(error, 'interrupt');
             }
         } finally {
-            interrupting.value = false;
+            entry.interrupting = false;
         }
     }
+
     function reset() {
-        if (!scope.value || !selection.value) {
+        const entry = activeEntry.value;
+        if (!scope.value || !entry.selection) {
             return;
         }
         const request = {
             scope: cloneAssistantScope(scope.value),
-            instanceId: selection.value.instanceId,
+            instanceId: entry.selection.instanceId,
         };
-        const owner = sessionKey.value;
-        refreshSerial += 1;
-        void run('reset', async () => {
+        refreshSerialByTab.set(entry.tabId, (refreshSerialByTab.get(entry.tabId) ?? 0) + 1);
+        void run(entry, 'reset', async () => {
             const next = await getAgentCapability().resetAssistantChat(request);
-            if (mounted && owner === sessionKey.value) {
-                applyState(next);
-                draft.value = '';
-                imageComposer.clearComposerImages();
-            }
+            applyState(entry, next);
+            entry.draft = '';
+            entry.composerImages = [];
+            entry.composerError = '';
+            imageComposer.invalidatePendingImageIngestion();
         });
     }
+
     const presetLabel = (id: TAgentAssistantPresetId) =>
         t(
             id === 'add-bookmarks'
@@ -333,6 +456,7 @@ export const useAgentAssistantPanelController = (props: Readonly<IAgentAssistant
                   ? 'assistant.presetNumberPages'
                   : 'assistant.presetCheckOcr',
         );
+
     function sendPreset(id: TAgentAssistantPresetId) {
         void send({
             text: presetLabel(id),
@@ -340,54 +464,39 @@ export const useAgentAssistantPanelController = (props: Readonly<IAgentAssistant
             presetId: id,
         });
     }
+
     let mounted = false;
-    let unsubscribe: (() => void) | undefined;
-    watch([requestIdentity, sessionKey], ([identity, key], [previousIdentity, previousKey]) => {
+    let unsubscribeStandalone: (() => void) | undefined;
+
+    watch([requestIdentity, activeTabKey], ([identity, tabKey], [previousIdentity, previousTabKey]) => {
+        if (tabKey !== previousTabKey) {
+            imageComposer.invalidatePendingImageIngestion();
+            imageComposer.closeExpandedImage();
+        }
         if (identity !== previousIdentity && mounted) {
             void refresh();
         }
-        if (key !== previousKey && !(previousKey === null && key !== null)) {
-            draft.value = '';
-            imageComposer.clearComposerImages();
-            imageComposer.closeExpandedImage();
-        }
     });
-    watch(
-        selection,
-        (value) => {
-            if (!value) {
-                return;
-            }
-            const failure = persistAssistantSelection(defaultWindow?.localStorage, value);
-            if (failure) {
-                reportRuntimeError(
-                    captureAssistantFailure(failure.error, {
-                        action: 'switch-provider',
-                        title: t('errors.settings.save'),
-                    }),
-                );
-            }
-        },
-        {
-            deep: true,
-            immediate: true,
-        },
-    );
+
     onMounted(() => {
         mounted = true;
-        unsubscribe = getAgentCapability().onAssistantEvent(handleEvent);
+        if (!injectedStore) {
+            unsubscribeStandalone = getAgentCapability().onAssistantEvent(handleStandaloneEvent);
+        }
         void refresh(true);
     });
     onBeforeUnmount(() => {
         mounted = false;
-        unsubscribe?.();
+        unsubscribeStandalone?.();
         imageComposer.invalidatePendingImageIngestion();
     });
     useEventListener(defaultWindow, 'keydown', imageComposer.handleExpandedImageKeydown);
+
     return {
         t,
         state,
         scope,
+        documentTitle,
         sessionKey,
         selection,
         instance,
@@ -402,6 +511,8 @@ export const useAgentAssistantPanelController = (props: Readonly<IAgentAssistant
         hasPayload,
         providerDisabledReason,
         sendDisabledReason,
+        scrollState,
+        updateScrollState,
         refresh,
         send,
         retry,

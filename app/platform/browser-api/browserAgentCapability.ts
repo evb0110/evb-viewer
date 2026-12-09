@@ -61,6 +61,7 @@ export const browserAgentCapability = {
         }),
     interruptAssistant: (_request) => Promise.resolve(createBrowserAssistantState()),
     resetAssistantChat: (_request) => Promise.resolve(createBrowserAssistantState()),
+    disposeAssistantTab: (_request) => Promise.resolve({ok: false}),
     getAssistantInstances: () =>
         Promise.resolve({
             ok: false,

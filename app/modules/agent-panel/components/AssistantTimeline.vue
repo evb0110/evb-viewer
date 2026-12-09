@@ -120,16 +120,18 @@
 import {useIntervalFn, useResizeObserver} from '@vueuse/core';
 import type {IAssistantItem, IAssistantTurn} from '@contracts/assistant';
 import type {TAssistantComposerImage} from '@app/modules/agent-panel/utils/assistantImageAttachments';
+import type {IAssistantTimelineScrollState} from '@app/composables/useAssistantTabStore';
 import AssistantMessage from '@app/modules/agent-panel/components/AssistantMessage.vue';
 import AssistantWorkGroup from '@app/modules/agent-panel/components/AssistantWorkGroup.vue';
 import {useTypedI18n} from '@app/composables/useTypedI18n';
-const {sessionKey, items, turn, running, hasDocument, documentName, copyIcon, copyLabel, copiedId} = defineProps<{
+const {sessionKey, items, turn, running, hasDocument, documentName, savedScroll, copyIcon, copyLabel, copiedId} = defineProps<{
     sessionKey: string | null;
     items: IAssistantItem[];
     turn: IAssistantTurn | null;
     running: boolean;
     hasDocument: boolean;
     documentName?: string | null | undefined;
+    savedScroll?: IAssistantTimelineScrollState | null | undefined;
     copyIcon: (id: string) => string;
     copyLabel: (id: string) => string;
     copiedId: string | null;
@@ -139,6 +141,7 @@ const emit = defineEmits<{
     preview: [images: TAssistantComposerImage[] | undefined, id: string];
     retry: [turnId: string | null];
     'change-model': [];
+    'update:scroll': [state: IAssistantTimelineScrollState];
 }>();
 const {t} = useTypedI18n();
 const viewport = ref<HTMLElement | null>(null);
@@ -224,6 +227,16 @@ const follow = ref<'following' | 'released'>('following');
 let lastScrollTop = 0;
 const anchorId = ref<string | null>(null);
 const anchorSpace = ref(0);
+function emitScrollState() {
+    const element = viewport.value;
+    if (!element) {
+        return;
+    }
+    emit('update:scroll', {
+        follow: follow.value,
+        scrollTop: element.scrollTop,
+    });
+}
 function handleScroll() {
     const element = viewport.value;
     if (!element) {
@@ -236,13 +249,28 @@ function handleScroll() {
         follow.value = 'following';
     }
     lastScrollTop = element.scrollTop;
+    emitScrollState();
 }
 function scrollToEnd() {
     follow.value = 'following';
     if (viewport.value) {
         viewport.value.scrollTop = viewport.value.scrollHeight;
         lastScrollTop = viewport.value.scrollTop;
+        emitScrollState();
     }
+}
+function restoreSavedScroll() {
+    const element = viewport.value;
+    if (!element) {
+        return;
+    }
+    if (savedScroll && savedScroll.follow === 'released') {
+        follow.value = 'released';
+        element.scrollTop = savedScroll.scrollTop;
+        lastScrollTop = element.scrollTop;
+        return;
+    }
+    scrollToEnd();
 }
 // Opening or closing a disclosure keeps it under the pointer: following pauses until the
 // next frame's layout, then releases only if the view has actually moved off the end.
@@ -306,8 +334,14 @@ watch(
     ([session, userId], [previousSession, previousUserId]) => {
         const resetSession = session !== previousSession;
         const user = userId && userId !== previousUserId ? latestUser.value : null;
-        if (resetSession || (user && (user === items.at(-1) || (running && user.turnId === turn?.id)))) {
-            anchorId.value = resetSession ? null : (userId ?? null);
+        if (resetSession) {
+            anchorId.value = null;
+            disclosurePending = false;
+            restoreSavedScroll();
+            return;
+        }
+        if (user && (user === items.at(-1) || (running && user.turnId === turn?.id))) {
+            anchorId.value = userId ?? null;
             disclosurePending = false;
             follow.value = 'following';
         }
@@ -318,7 +352,7 @@ watch(
 useResizeObserver([content, viewport], () => {
     void layout();
 });
-onMounted(scrollToEnd);
+onMounted(restoreSavedScroll);
 </script>
 
 <style scoped>

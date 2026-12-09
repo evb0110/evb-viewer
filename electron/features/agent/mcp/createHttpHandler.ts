@@ -10,6 +10,7 @@ const MAX_JSON_RPC_BATCH_ITEMS = 32;
 
 interface IHttpHandlerOptions {
     bearerToken?: string | null;
+    authenticateRequest?: (request: IncomingMessage) => {authorized: boolean; context?: unknown};
     allowUnauthenticated?: boolean;
     allowBrowserOrigins?: boolean;
     activeRequestControllers?: Map<AbortController, unknown>;
@@ -159,27 +160,25 @@ function isBrowserOriginMcpRequest(request: IncomingMessage) {
     );
 }
 
+function authenticateMcpRequest(request: IncomingMessage, options: IHttpHandlerOptions) {
+    if (options.authenticateRequest) {
+        return options.authenticateRequest(request);
+    }
+    return {
+        authorized: isAuthorizedMcpRequest(request, options),
+        context: undefined,
+    };
+}
+
 export function createHttpHandler(options: IProcessMcpRequestOptions, httpOptions: IHttpHandlerOptions = {}) {
     return async (request: IncomingMessage, response: ServerResponse) => {
-        const requestAbortController = createRequestAbortController(request, response);
-        const requestContext = httpOptions.getRequestContext?.();
-        httpOptions.activeRequestControllers?.set(requestAbortController, requestContext);
-        const releaseRequestController = () => {
-            httpOptions.activeRequestControllers?.delete(requestAbortController);
-        };
-        response.once('finish', releaseRequestController);
-        response.once('close', releaseRequestController);
-        const requestOptions = withRequestAbortSignal(
-            httpOptions.createRequestOptions?.(requestContext) ?? options,
-            requestAbortController.signal,
-        );
         if (httpOptions.allowBrowserOrigins !== true && isBrowserOriginMcpRequest(request)) {
             writeJson(response, 403, {error: 'Browser-origin MCP requests are not allowed.'});
             return;
         }
 
         if (request.method === 'GET' && request.url === '/health') {
-            if (!isAuthorizedMcpRequest(request, httpOptions)) {
+            if (!authenticateMcpRequest(request, httpOptions).authorized) {
                 writeJson(response, 401, {error: 'Unauthorized.'});
                 return;
             }
@@ -192,10 +191,24 @@ export function createHttpHandler(options: IProcessMcpRequestOptions, httpOption
             return;
         }
 
-        if (!isAuthorizedMcpRequest(request, httpOptions)) {
+        const auth = authenticateMcpRequest(request, httpOptions);
+        if (!auth.authorized) {
             writeJson(response, 401, {error: 'Unauthorized.'});
             return;
         }
+
+        const requestAbortController = createRequestAbortController(request, response);
+        const requestContext = auth.context !== undefined ? auth.context : httpOptions.getRequestContext?.();
+        httpOptions.activeRequestControllers?.set(requestAbortController, requestContext);
+        const releaseRequestController = () => {
+            httpOptions.activeRequestControllers?.delete(requestAbortController);
+        };
+        response.once('finish', releaseRequestController);
+        response.once('close', releaseRequestController);
+        const requestOptions = withRequestAbortSignal(
+            httpOptions.createRequestOptions?.(requestContext) ?? options,
+            requestAbortController.signal,
+        );
 
         try {
             const body = await readRequestBody(request, requestAbortController.signal);

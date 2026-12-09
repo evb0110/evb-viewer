@@ -17,9 +17,9 @@
         <header class="agent-assistant-header">
             <UIcon name="i-ph-chat-circle-dots" />
             <AppTooltip
-                :text="activeDocumentName || t('assistant.title')"
+                :text="documentTitle || t('assistant.title')"
                 usefulness="overflow"
-                ><span class="agent-assistant-title">{{ activeDocumentName || t('assistant.title') }}</span></AppTooltip
+                ><span class="agent-assistant-title">{{ documentTitle || t('assistant.title') }}</span></AppTooltip
             >
             <UButton
                 :aria-label="t('assistant.newChat')"
@@ -66,7 +66,8 @@
             :turn="chat?.turn ?? null"
             :running="running"
             :has-document="!!scope"
-            :document-name="activeDocumentName"
+            :document-name="documentTitle"
+            :saved-scroll="scrollState"
             :copy-icon="copyMessageIcon"
             :copy-label="copyMessageTooltip"
             :copied-id="copiedMessageId"
@@ -74,6 +75,7 @@
             @preview="expandImage"
             @retry="retry"
             @change-model="composer?.openPicker()"
+            @update:scroll="updateScrollState"
         >
             <template #empty><ReusePresets /></template>
         </AssistantTimeline>
@@ -159,6 +161,7 @@ const {
     t,
     state,
     scope,
+    documentTitle,
     sessionKey,
     selection,
     instance,
@@ -172,6 +175,8 @@ const {
     running,
     providerDisabledReason,
     sendDisabledReason,
+    scrollState,
+    updateScrollState,
     refresh,
     send,
     retry,

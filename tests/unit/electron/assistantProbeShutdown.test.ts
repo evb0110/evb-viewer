@@ -15,7 +15,10 @@ const config = {id: 'pi', driver: 'pi', enabled: true, displayName: 'Pi'};
 
 vi.mock('electron', () => ({default: {app: {getPath: () => fixture.root}}, app: {getPath: () => fixture.root, getVersion: () => 'test'}}));
 vi.mock('@electron/settings', () => ({loadSettings: async () => ({assistantPanelEnabled: true})}));
-vi.mock('@electron/window/registry', () => ({getAllRegisteredAppWindows: () => []}));
+vi.mock('@electron/window/registry', () => ({
+    getAllRegisteredAppWindows: () => [],
+    getWindowByIdFromRegistry: () => null,
+}));
 vi.mock('@electron/features/agent/assistantInstances', () => ({
     assistantInstanceLabel: () => 'Pi',
     getAssistantInstanceConfigs: async () => [config],

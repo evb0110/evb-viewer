@@ -50,6 +50,7 @@ const mocks = vi.hoisted(() => {
         })),
         interruptAssistant: vi.fn(async () => agentState),
         resetAssistantChat: vi.fn(async () => agentState),
+        disposeAssistantTab: vi.fn(async () => ({ok: true})),
         submitWorkspaceSnapshot: vi.fn(async () => ({accepted: true})),
         submitCommandResponse: vi.fn(async () => ({accepted: true})),
         shutdownAssistant: vi.fn(async () => undefined),

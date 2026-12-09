@@ -16,6 +16,8 @@ import {
     assistantSessionKey,
     type IAssistantChat,
     type IAssistantChatRequest,
+    type IAssistantDisposeTabRequest,
+    type IAssistantDisposeTabResult,
     type IAssistantEvent,
     type IAssistantInstanceConfig,
     type IAssistantInstanceStatus,
@@ -32,7 +34,7 @@ import {
 import {ASSISTANT_DEFAULT_EFFORT} from '@contracts/agentModels';
 import {isRecord} from '@contracts/runtimeGuards';
 import {createIsoTimestamp} from '@contracts/timestamps';
-import {parseTabId} from '@contracts/windowTabs';
+import {parseTabId, type TTabId} from '@contracts/windowTabs';
 import {
     AssistantChatPersistence,
     type IPersistedAssistantChatSession,
@@ -48,8 +50,10 @@ import {
     type IAssistantBinaryResolvers,
 } from '@electron/features/agent/assistantInstances';
 import {
+    allocateAssistantTurnGeneration,
     clearAssistantMcpSessionScope,
-    getActiveAssistantMcpSessionScope,
+    issueAssistantMcpToken,
+    revokeAssistantMcpToken,
     setActiveAssistantMcpSessionScope,
     setAssistantTurnSuccessorListener,
 } from '@electron/features/agent/assistantMcpSessionScope';
@@ -73,10 +77,11 @@ import type {IPiChatCallbacks, PiAssistantSession} from '@electron/features/agen
 import {abortActiveEmbeddedMcpRequests, shutdownEmbeddedMcpServer, startEmbeddedMcpServer} from '@electron/features/agent/mcpServer';
 import {loadSettings} from '@electron/settings';
 import {te} from '@electron/te';
+import {createKeyedSerialQueue} from '@electron/utils/createKeyedSerialQueue';
 import {createLogger} from '@electron/utils/createLogger';
 import {getErrorMessage} from '@electron/utils/error';
 import {sendPlatformEvent} from '@electron/utils/sendPlatformEvent';
-import {getAllRegisteredAppWindows} from '@electron/window/registry';
+import {getAllRegisteredAppWindows, getWindowByIdFromRegistry} from '@electron/window/registry';
 
 const logger = createLogger('agent-assistant-service');
 const MAX_CACHED_SESSIONS = 64;
@@ -84,9 +89,11 @@ const TOOL_DETAIL_MAX_LENGTH = 4_000;
 const ASSISTANT_MODEL_PROBE_DEADLINE_MS = 15_000;
 const TERMINAL_PHASES = new Set<IAssistantTurn['phase']>(['done', 'failed', 'cancelled']);
 
-export interface IAgentAssistantSendOptions {
+export interface IAgentAssistantWindowContext {
     windowId: number | null;
 }
+
+export type IAgentAssistantSendOptions = IAgentAssistantWindowContext;
 
 interface IInstanceEntry {
     config: IAssistantInstanceConfig;
@@ -99,6 +106,12 @@ interface IInstanceEntry {
 
 interface IChatSession {
     key: string;
+    baseKey: string;
+    persisted: boolean;
+    ownerKey: string | null;
+    ownerWindowId: number | null;
+    ownerTabId: TTabId | null;
+    documentInstanceId: string | null;
     instanceId: string;
     driver: IAssistantInstanceConfig['driver'];
     scope: IAgentAssistantChatScope;
@@ -111,8 +124,11 @@ interface IChatSession {
     turn: IAssistantTurn | null;
     providerTurnId: string | null;
     binding: IAssistantSessionScopeBinding | null;
+    mcpToken: string | null;
+    codex: CodexInstanceRuntime | null;
     claude: ClaudeAgentAssistantSession | null;
     pi: PiAssistantSession | null;
+    retiring: Promise<void> | null;
     pendingError: unknown;
     /** Resolved when the current turn ends; a steer waits on it. */
     settleWaiters: Array<() => void>;
@@ -121,6 +137,11 @@ interface IChatSession {
 const instances = new Map<string, IInstanceEntry>();
 const activeProbes = new Map<IInstanceEntry, {controller: AbortController; done: Promise<void>}>();
 const sessions = new Map<string, IChatSession>();
+const sessionKeyByOwner = new Map<string, string>();
+const ownerByBaseKey = new Map<string, string>();
+const observedWindowIds = new Set<number>();
+const runTabAdmission = createKeyedSerialQueue();
+const runBaseKeyClaim = createKeyedSerialQueue();
 const persistence = new AssistantChatPersistence({
     onError: (message, error) =>
         logger.warn('Assistant chat persistence event', {message, error: sanitizeAssistantProviderText(getErrorMessage(error))}),
@@ -137,14 +158,121 @@ function nowIso() {
     return createIsoTimestamp();
 }
 
-function publish(event: IAssistantEvent) {
-    for (const window of getAllRegisteredAppWindows()) {
+function publishToWindows(windows: readonly Electron.BrowserWindow[], event: IAssistantEvent) {
+    for (const window of windows) {
         sendPlatformEvent<IAgentEventMap, typeof AGENT_PLATFORM_FEATURE.eventChannels.onAssistantEvent>(
             window,
             AGENT_PLATFORM_FEATURE.eventChannels.onAssistantEvent,
             event,
             (error) => logger.warn('Failed to send assistant event', {error: sanitizeAssistantProviderText(getErrorMessage(error))}),
         );
+    }
+}
+
+function publish(event: IAssistantEvent) {
+    publishToWindows(getAllRegisteredAppWindows(), event);
+}
+
+function publishSessionEvent(session: IChatSession, event: Exclude<IAssistantEvent, {type: 'instances'}>) {
+    const tagged = session.ownerTabId ? {...event, tabId: session.ownerTabId} : event;
+    if (session.ownerWindowId !== null) {
+        const target = getWindowByIdFromRegistry(session.ownerWindowId);
+        if (target) {
+            publishToWindows([target], tagged);
+        }
+        return;
+    }
+    publish(tagged);
+}
+
+function revokeSessionMcpToken(session: IChatSession) {
+    if (session.mcpToken) {
+        revokeAssistantMcpToken(session.mcpToken);
+        session.mcpToken = null;
+    }
+}
+
+async function embeddedMcpForSession(session: IChatSession) {
+    const {descriptor} = await startEmbeddedMcpServer();
+    session.mcpToken ??= issueAssistantMcpToken(session.key);
+    return {
+        url: descriptor.url,
+        token: session.mcpToken,
+    };
+}
+
+function isWindowGone(windowId: number | null) {
+    if (windowId === null) {
+        return false;
+    }
+    const target = getWindowByIdFromRegistry(windowId);
+    return !target || (typeof target.isDestroyed === 'function' && target.isDestroyed());
+}
+
+function observeWindowClose(windowId: number | null) {
+    if (windowId === null || observedWindowIds.has(windowId)) {
+        return;
+    }
+    const target = getWindowByIdFromRegistry(windowId);
+    if (!target || (typeof target.isDestroyed === 'function' && target.isDestroyed())) {
+        return;
+    }
+    observedWindowIds.add(windowId);
+    target.once('closed', () => {
+        observedWindowIds.delete(windowId);
+        void disposeWindowSessions(windowId);
+    });
+}
+
+function ownerKeyOf(windowId: number | null, tabId: TTabId | null, instanceId: string) {
+    return tabId === null ? null : `${windowId ?? -1}:${tabId}:${instanceId}`;
+}
+
+function tabAdmissionKey(tabId: TTabId | null, windowId: number | null, fallbackKey: string) {
+    return tabId === null ? fallbackKey : `${windowId ?? -1}:${tabId}`;
+}
+
+function detachSessionOwnership(session: IChatSession, expectedOwnerKey?: string | null) {
+    if (expectedOwnerKey !== undefined && session.ownerKey !== expectedOwnerKey) {
+        return;
+    }
+    if (session.ownerKey !== null) {
+        if (sessionKeyByOwner.get(session.ownerKey) === session.key) {
+            sessionKeyByOwner.delete(session.ownerKey);
+        }
+        if (ownerByBaseKey.get(session.baseKey) === session.ownerKey) {
+            ownerByBaseKey.delete(session.baseKey);
+        }
+    }
+    session.ownerKey = null;
+    session.ownerWindowId = null;
+    session.ownerTabId = null;
+}
+
+async function retireSessionRuntimes(session: IChatSession, reason: string) {
+    revokeSessionMcpToken(session);
+    while (session.retiring || session.codex || session.claude || session.pi) {
+        if (session.retiring) {
+            await session.retiring;
+            continue;
+        }
+        const codex = session.codex;
+        const claude = session.claude;
+        const pi = session.pi;
+        session.codex = null;
+        session.claude = null;
+        session.pi = null;
+        const retiring = Promise.all([codex?.shutdown().catch(() => undefined), claude?.retire(reason), pi?.retire(reason)]).then(
+            () => undefined,
+        );
+        session.retiring = retiring;
+        try {
+            await retiring;
+        } finally {
+            if (session.retiring === retiring) {
+                session.retiring = null;
+            }
+        }
     }
 }
 
@@ -342,13 +470,7 @@ async function retireInstance(entry: IInstanceEntry) {
     await Promise.all([
         entry.codex?.shutdown().catch(() => undefined),
         probe?.done,
-        ...affected.map(async (session) => {
-            const claude = session.claude;
-            const pi = session.pi;
-            session.claude = null;
-            session.pi = null;
-            await Promise.all([claude?.retire('after its instance changed'), pi?.retire('after its instance changed')]);
-        }),
+        ...affected.map((session) => retireSessionRuntimes(session, 'after its instance changed')),
     ]);
     for (const session of affected) {
         if (isTurnActive(session)) {
@@ -676,11 +798,25 @@ function toMessage(item: IAssistantItem): IPersistedAssistantMessage {
     };
 }
 
+function persistedScope(session: IChatSession): IAgentAssistantChatScope {
+    if (assistantSessionKey(session.instanceId, session.scope.key) === session.key) {
+        return session.scope;
+    }
+    const prefix = `${session.instanceId}:`;
+    if (session.key.startsWith(prefix)) {
+        return {
+            ...session.scope,
+            key: session.key.slice(prefix.length),
+        };
+    }
+    return session.scope;
+}
+
 function persistedSession(session: IChatSession): IPersistedAssistantChatSession {
     return {
         provider: session.driver,
         ...(session.instanceId === session.driver ? {} : {instanceId: session.instanceId}),
-        scope: session.scope,
+        scope: persistedScope(session),
         model: session.model,
         effort: session.effort,
         speedMode: session.speedMode,
@@ -728,6 +864,9 @@ function boundItems(session: IChatSession) {
 
 function save(session: IChatSession) {
     boundItems(session);
+    if (!session.persisted) {
+        return;
+    }
     persistence.recordSessionSnapshot(session.key, persistedSession(session));
 }
 
@@ -766,6 +905,12 @@ function fromPersisted(key: string, stored: IPersistedAssistantChatSession): ICh
     }
     return {
         key,
+        baseKey: key,
+        persisted: true,
+        ownerKey: null,
+        ownerWindowId: null,
+        ownerTabId: null,
+        documentInstanceId: stored.scope.documentInstanceId ?? null,
         instanceId,
         driver: stored.provider,
         scope: stored.scope,
@@ -778,8 +923,11 @@ function fromPersisted(key: string, stored: IPersistedAssistantChatSession): ICh
         turn: null,
         providerTurnId: null,
         binding: null,
+        mcpToken: null,
+        codex: null,
         claude: null,
         pi: null,
+        retiring: null,
         pendingError: null,
         settleWaiters: [],
     };
@@ -798,39 +946,252 @@ function evictSessions() {
         .sort((left, right) => left.lastAccessedAtMs - right.lastAccessedAtMs);
     for (const session of idle.slice(0, sessions.size - MAX_CACHED_SESSIONS)) {
         sessions.delete(session.key);
-        void session.claude?.retire('after eviction');
-        void session.pi?.retire('after eviction');
+        detachSessionOwnership(session);
+        void retireSessionRuntimes(session, 'after eviction');
     }
 }
 
-async function findSession(scope: IAgentAssistantChatScope, instanceId: string) {
+function sameDocumentActivation(session: IChatSession, scope: IAgentAssistantChatScope, baseKey: string) {
+    if (session.documentInstanceId && scope.documentInstanceId) {
+        return session.documentInstanceId === scope.documentInstanceId;
+    }
+    return session.baseKey === baseKey;
+}
+
+async function flushPendingSaveAsMigration(session: IChatSession, expectedOwnerKey: string | null) {
+    if (!session.persisted || !expectedOwnerKey || session.ownerKey !== expectedOwnerKey || sessions.get(session.key) !== session) {
+        return;
+    }
+    const targetBaseKey = assistantSessionKey(session.instanceId, session.scope.key);
+    if (targetBaseKey !== session.baseKey) {
+        await migrateOwnedPersistedSessionKey(session, expectedOwnerKey, session.scope, targetBaseKey);
+    }
+}
+
+async function releaseReplacedSession(session: IChatSession) {
+    const expectedOwnerKey = session.ownerKey;
+    if (isTurnActive(session)) {
+        await interruptActiveTurn(session);
+    }
+    await retireSessionRuntimes(session, 'after switching documents');
+    await flushPendingSaveAsMigration(session, expectedOwnerKey);
+    if (session.persisted) {
+        save(session);
+    } else if (expectedOwnerKey === null || session.ownerKey === expectedOwnerKey) {
+        sessions.delete(session.key);
+    }
+    detachSessionOwnership(session, expectedOwnerKey);
+}
+
+async function migrateOwnedPersistedSessionKey(
+    ownedSession: IChatSession,
+    ownerKey: string,
+    scope: IAgentAssistantChatScope,
+    targetBaseKey: string,
+) {
+    await runBaseKeyClaim(targetBaseKey, async () => {
+        if (
+            ownedSession.ownerKey !== ownerKey ||
+            !ownedSession.persisted ||
+            ownedSession.baseKey === targetBaseKey ||
+            sessions.get(ownedSession.key) !== ownedSession
+        ) {
+            ownedSession.scope = scope;
+            return;
+        }
+        const claimedBy = ownerByBaseKey.get(targetBaseKey);
+        if (isTurnActive(ownedSession) || (claimedBy !== undefined && claimedBy !== ownerKey)) {
+            ownedSession.scope = scope;
+            return;
+        }
+        await retireSessionRuntimes(ownedSession, 'after saving document to a new path');
+        if (ownedSession.ownerKey !== ownerKey || sessions.get(ownedSession.key) !== ownedSession) {
+            return;
+        }
+        const existingAtTarget = sessions.get(targetBaseKey);
+        if (existingAtTarget && existingAtTarget !== ownedSession && !isTurnActive(existingAtTarget)) {
+            await retireSessionRuntimes(existingAtTarget, 'after target path replaced');
+            detachSessionOwnership(existingAtTarget);
+        }
+        const previousKey = ownedSession.key;
+        const previousBaseKey = ownedSession.baseKey;
+        sessions.delete(previousKey);
+        if (ownerByBaseKey.get(previousBaseKey) === ownerKey) {
+            ownerByBaseKey.delete(previousBaseKey);
+        }
+        ownedSession.key = targetBaseKey;
+        ownedSession.baseKey = targetBaseKey;
+        ownedSession.scope = scope;
+        sessions.set(targetBaseKey, ownedSession);
+        sessionKeyByOwner.set(ownerKey, targetBaseKey);
+        ownerByBaseKey.set(targetBaseKey, ownerKey);
+        save(ownedSession);
+    });
+}
+
+async function resolveOrOpenSession(
+    scope: IAgentAssistantChatScope,
+    instanceId: string,
+    windowId: number | null,
+    createSession?: (resolved: {sessionKey: string; baseKey: string; persisted: boolean}) => IChatSession,
+): Promise<{session: IChatSession | null; sessionKey: string; baseKey: string; persisted: boolean}> {
     await ensureSessionsReady();
-    const key = assistantSessionKey(instanceId, scope.key);
-    let session = sessions.get(key);
-    if (!session) {
-        // A recovery failure surfaces to the caller; a blank chat must not
-        // replace history that is only temporarily unreadable.
-        const recovered = await persistence.recoverSession(key);
-        session = recovered ? (fromPersisted(key, recovered.session) ?? undefined) : undefined;
-        if (session) {
-            sessions.set(key, session);
+    const baseKey = assistantSessionKey(instanceId, scope.key);
+    if (isWindowGone(windowId)) {
+        return {
+            session: null,
+            sessionKey: baseKey,
+            baseKey,
+            persisted: false,
+        };
+    }
+    observeWindowClose(windowId);
+    const tabId = parseTabId(scope.tabId);
+    const ownerKey = ownerKeyOf(windowId, tabId, instanceId);
+
+    if (ownerKey !== null) {
+        const ownedKey = sessionKeyByOwner.get(ownerKey);
+        const ownedSession = ownedKey ? sessions.get(ownedKey) : undefined;
+        if (ownedSession) {
+            if (sameDocumentActivation(ownedSession, scope, baseKey)) {
+                if (ownedSession.persisted && baseKey !== ownedSession.baseKey) {
+                    await migrateOwnedPersistedSessionKey(ownedSession, ownerKey, scope, baseKey);
+                } else {
+                    ownedSession.scope = scope;
+                }
+                return {
+                    session: ownedSession,
+                    sessionKey: ownedSession.key,
+                    baseKey: ownedSession.baseKey,
+                    persisted: ownedSession.persisted,
+                };
+            }
+            await releaseReplacedSession(ownedSession);
         }
     }
-    if (session) {
-        // The live document identity always comes from the renderer.
-        session.scope = scope;
-    }
-    return session ?? null;
+
+    return runBaseKeyClaim(baseKey, async () => {
+        if (isWindowGone(windowId)) {
+            return {
+                session: null,
+                sessionKey: baseKey,
+                baseKey,
+                persisted: false,
+            };
+        }
+
+        if (ownerKey !== null) {
+            const ownedKey = sessionKeyByOwner.get(ownerKey);
+            const ownedSession = ownedKey ? sessions.get(ownedKey) : undefined;
+            if (ownedSession && sameDocumentActivation(ownedSession, scope, baseKey)) {
+                ownedSession.scope = scope;
+                return {
+                    session: ownedSession,
+                    sessionKey: ownedSession.key,
+                    baseKey: ownedSession.baseKey,
+                    persisted: ownedSession.persisted,
+                };
+            }
+        }
+
+        const claimedBy = ownerByBaseKey.get(baseKey);
+        const sameTabWithoutWindow =
+            windowId === null && tabId !== null && claimedBy !== undefined && claimedBy.endsWith(`:${tabId}:${instanceId}`);
+        const claimedByOtherTab = claimedBy !== undefined && claimedBy !== ownerKey && !sameTabWithoutWindow;
+        if (claimedByOtherTab && tabId !== null) {
+            const tabSessionKey = `${baseKey}#tab:${windowId ?? -1}:${tabId}`;
+            let existingTabSession = sessions.get(tabSessionKey) ?? null;
+            if (!existingTabSession && createSession) {
+                existingTabSession = createSession({
+                    sessionKey: tabSessionKey,
+                    baseKey,
+                    persisted: false,
+                });
+                sessions.set(existingTabSession.key, existingTabSession);
+            }
+            if (existingTabSession) {
+                existingTabSession.scope = scope;
+                if (ownerKey !== null) {
+                    existingTabSession.ownerKey = ownerKey;
+                    existingTabSession.ownerWindowId = windowId;
+                    existingTabSession.ownerTabId = tabId;
+                    sessionKeyByOwner.set(ownerKey, existingTabSession.key);
+                }
+            }
+            return {
+                session: existingTabSession,
+                sessionKey: tabSessionKey,
+                baseKey,
+                persisted: false,
+            };
+        }
+
+        let session = sessions.get(baseKey);
+        if (!session) {
+            // A recovery failure surfaces to the caller; a blank chat must not
+            // replace history that is only temporarily unreadable.
+            const recovered = await persistence.recoverSession(baseKey);
+            session = recovered ? (fromPersisted(baseKey, recovered.session) ?? undefined) : undefined;
+            if (session) {
+                sessions.set(baseKey, session);
+            }
+        }
+        if (isWindowGone(windowId)) {
+            return {
+                session: null,
+                sessionKey: baseKey,
+                baseKey,
+                persisted: false,
+            };
+        }
+        if (!session && createSession) {
+            session = createSession({
+                sessionKey: baseKey,
+                baseKey,
+                persisted: true,
+            });
+            sessions.set(session.key, session);
+        }
+        if (session) {
+            session.scope = scope;
+            if (ownerKey !== null) {
+                session.ownerKey = ownerKey;
+                session.ownerWindowId = windowId;
+                session.ownerTabId = tabId;
+                session.documentInstanceId = scope.documentInstanceId ?? null;
+                sessionKeyByOwner.set(ownerKey, session.key);
+                ownerByBaseKey.set(baseKey, ownerKey);
+            }
+        }
+        return {
+            session: session ?? null,
+            sessionKey: baseKey,
+            baseKey,
+            persisted: true,
+        };
+    });
 }
 
-async function openSession(scope: IAgentAssistantChatScope, entry: IInstanceEntry, selection: IAssistantSelection) {
-    const existing = await findSession(scope, entry.config.id);
-    if (existing) {
-        existing.lastAccessedAtMs = Date.now();
-        return existing;
-    }
-    const session: IChatSession = {
-        key: assistantSessionKey(entry.config.id, scope.key),
+async function resolveSessionForScope(scope: IAgentAssistantChatScope, instanceId: string, windowId: number | null) {
+    return resolveOrOpenSession(scope, instanceId, windowId);
+}
+
+async function openSession(
+    scope: IAgentAssistantChatScope,
+    entry: IInstanceEntry,
+    selection: IAssistantSelection,
+    windowId: number | null,
+) {
+    const tabId = parseTabId(scope.tabId);
+    const ownerKey = ownerKeyOf(windowId, tabId, entry.config.id);
+    const resolved = await resolveOrOpenSession(scope, entry.config.id, windowId, ({sessionKey, baseKey, persisted}) => ({
+        key: sessionKey,
+        baseKey,
+        persisted,
+        ownerKey,
+        ownerWindowId: windowId,
+        ownerTabId: tabId,
+        documentInstanceId: scope.documentInstanceId ?? null,
         instanceId: entry.config.id,
         driver: entry.config.driver,
         scope,
@@ -843,14 +1204,20 @@ async function openSession(scope: IAgentAssistantChatScope, entry: IInstanceEntr
         turn: null,
         providerTurnId: null,
         binding: null,
+        mcpToken: null,
+        codex: null,
         claude: null,
         pi: null,
+        retiring: null,
         pendingError: null,
         settleWaiters: [],
-    };
-    sessions.set(session.key, session);
+    }));
+    if (!resolved.session) {
+        return null;
+    }
+    resolved.session.lastAccessedAtMs = Date.now();
     evictSessions();
-    return session;
+    return resolved.session;
 }
 
 function upsertItem(session: IChatSession, item: IAssistantItem) {
@@ -860,7 +1227,7 @@ function upsertItem(session: IChatSession, item: IAssistantItem) {
     } else {
         session.items[index] = item;
     }
-    publish({
+    publishSessionEvent(session, {
         type: 'item',
         sessionKey: session.key,
         item,
@@ -879,7 +1246,7 @@ function appendToItem(session: IChatSession, base: Omit<IAssistantItem, 'text' |
         return;
     }
     existing.text += delta;
-    publish({
+    publishSessionEvent(session, {
         type: 'item-delta',
         sessionKey: session.key,
         itemId: existing.id,
@@ -889,7 +1256,7 @@ function appendToItem(session: IChatSession, base: Omit<IAssistantItem, 'text' |
 
 function setTurn(session: IChatSession, turn: IAssistantTurn | null) {
     session.turn = turn;
-    publish({
+    publishSessionEvent(session, {
         type: 'turn',
         sessionKey: session.key,
         turn,
@@ -934,7 +1301,7 @@ function finishTurn(session: IChatSession, requestedPhase: 'done' | 'failed' | '
         if (item.turnId === turnId && item.status === 'streaming') {
             item.status = itemStatus;
             item.completedAt = nowIso();
-            publish({
+            publishSessionEvent(session, {
                 type: 'item',
                 sessionKey: session.key,
                 item,
@@ -958,6 +1325,9 @@ function finishTurn(session: IChatSession, requestedPhase: 'done' | 'failed' | '
         phase,
     });
     save(session);
+    if (session.persisted && session.ownerKey && assistantSessionKey(session.instanceId, session.scope.key) !== session.baseKey) {
+        void flushPendingSaveAsMigration(session, session.ownerKey);
+    }
     for (const resolve of session.settleWaiters.splice(0)) {
         resolve();
     }
@@ -972,7 +1342,7 @@ function createBinding(session: IChatSession, windowId: number): IAssistantSessi
         sessionKey: session.key,
         scopeKey: session.scope.key,
         provider: session.driver,
-        turnGeneration: 0,
+        turnGeneration: allocateAssistantTurnGeneration(),
         windowId,
         tabId,
         documentSessionKey: session.scope.documentSessionKey ?? null,
@@ -991,6 +1361,8 @@ setAssistantTurnSuccessorListener((binding, successor: IAgentCommandSuccessor) =
     if (
         !session ||
         !current ||
+        current.turnGeneration !== binding.turnGeneration ||
+        current.windowId !== binding.windowId ||
         current.commandTarget?.tabId !== successor.commandTarget.tabId ||
         current.commandTarget.documentRef !== successor.commandTarget.documentRef ||
         (current.commandTarget.documentInstanceId ?? null) !== (successor.commandTarget.documentInstanceId ?? null)
@@ -1494,19 +1866,20 @@ function codexServiceTier(entry: IInstanceEntry, selection: IAssistantSelection)
 async function buildState(
     scope: IAgentAssistantChatScope | null | undefined,
     requested: IAssistantSelection | undefined,
+    windowId: number | null = null,
 ): Promise<IAssistantState> {
     const selection = resolveSelection(requested);
-    const session = scope && selection ? await findSession(scope, selection.instanceId) : null;
+    const resolved = scope && selection ? await resolveSessionForScope(scope, selection.instanceId, windowId) : null;
     return {
         supported: true,
         enabled: true,
         instances: instanceStatuses(),
         selection,
-        chat: session
-            ? chatOf(session)
+        chat: resolved?.session
+            ? chatOf(resolved.session)
             : scope && selection
               ? {
-                    sessionKey: assistantSessionKey(selection.instanceId, scope.key),
+                    sessionKey: resolved?.sessionKey ?? assistantSessionKey(selection.instanceId, scope.key),
                     scope,
                     instanceId: selection.instanceId,
                     model: selection.model,
@@ -1545,7 +1918,10 @@ onAssistantInstancesChanged(() => {
  * Returns the configured instances and cached statuses at once. Each enabled
  * instance's metadata probe runs in the background and publishes its result.
  */
-export async function getAgentAssistantState(request?: IAssistantStateRequest): Promise<IAssistantState> {
+export async function getAgentAssistantState(
+    request?: IAssistantStateRequest,
+    options?: IAgentAssistantWindowContext,
+): Promise<IAssistantState> {
     if (!(await isAssistantEnabled())) {
         await shutdownAgentAssistant();
         return disabledState();
@@ -1558,7 +1934,7 @@ export async function getAgentAssistantState(request?: IAssistantStateRequest): 
             updateStatus(entry, {state: 'disabled'});
         }
     }
-    return buildState(request?.scope, request?.selection);
+    return buildState(request?.scope, request?.selection, options?.windowId ?? null);
 }
 
 function errorResult(state: IAssistantState, message: unknown): IAssistantOperationResult {
@@ -1580,11 +1956,10 @@ async function interruptActiveTurn(session: IChatSession) {
     }
     const turnId = session.turn.id;
     const stillOwns = () => session.turn?.id === turnId && isTurnActive(session);
-    const entry = instances.get(session.instanceId);
     const codexTurn =
-        session.driver === 'codex' && entry?.codex && session.providerThreadId && session.providerTurnId
+        session.driver === 'codex' && session.codex && session.providerThreadId && session.providerTurnId
             ? {
-                  runtime: entry.codex,
+                  runtime: session.codex,
                   threadId: session.providerThreadId,
                   providerTurnId: session.providerTurnId,
               }
@@ -1620,23 +1995,29 @@ async function interruptActiveTurn(session: IChatSession) {
         if (!stillOwns()) {
             return;
         }
-        // An unconfirmed stop ends the provider process before the document
-        // grant is released, so old work cannot continue under a new grant.
+        // An unconfirmed stop ends only this chat's provider process before its
+        // document grant is released, leaving other tabs' turns untouched.
         logger.warn('Assistant interrupt was not confirmed; stopping the provider', {
             error: sanitizeAssistantProviderText(getErrorMessage(error)),
         });
         if (codexTurn) {
             await codexTurn.runtime.shutdown().catch(() => undefined);
+            if (session.codex === codexTurn.runtime) {
+                session.codex = null;
+            }
+            revokeSessionMcpToken(session);
         } else if (claude) {
             await claude.retire('after an unconfirmed interrupt');
             if (session.claude === claude) {
                 session.claude = null;
             }
+            revokeSessionMcpToken(session);
         } else if (pi) {
             await pi.retire('after an unconfirmed interrupt');
             if (session.pi === pi) {
                 session.pi = null;
             }
+            revokeSessionMcpToken(session);
         }
     }
     // A stop that finishes after its turn ended must not touch a newer turn.
@@ -1656,10 +2037,16 @@ async function startCodexTurn(
     attachments: IAgentAssistantImageAttachment[],
     owns: () => boolean,
 ) {
-    const runtime = entry.codex;
-    if (!runtime) {
+    if (!entry.codex) {
         throw new Error(te('dialogs.agentAssistant.instanceNotAvailable'));
     }
+    session.codex ??= new CodexInstanceRuntime({
+        resolveContext: () => resolveAssistantLaunchContext(entry.config.id, binaryResolvers),
+        cwd: assistantCwd,
+        embeddedMcp: () => embeddedMcpForSession(session),
+        initialUserTools: entry.codex.getCachedUserTools?.() ?? null,
+    });
+    const runtime = session.codex;
     // A thread from another home (such as EVB's former private Codex home)
     // fails to resume, and the runtime starts a fresh one.
     const opened = await runtime.openThread(session.providerThreadId, selection.model, codexListener(session));
@@ -1686,15 +2073,23 @@ async function startCodexTurn(
         });
     } catch (error) {
         // A start without a reply may still be running in Codex; only stopping
-        // the process makes it safe to release the document grant.
+        // this chat's process makes it safe to release its document grant.
         if (isCodexAppServerRequestTimeoutError(error)) {
             await runtime.shutdown().catch(() => undefined);
+            if (session.codex === runtime) {
+                session.codex = null;
+            }
+            revokeSessionMcpToken(session);
         }
         throw error;
     }
     if (!owns()) {
-        // Accepted after the turn was stopped or replaced: end the work for certain.
+        // Accepted after the turn was stopped or replaced: end only this chat's process.
         await runtime.shutdown().catch(() => undefined);
+        if (session.codex === runtime) {
+            session.codex = null;
+        }
+        revokeSessionMcpToken(session);
         throw new TurnEndedError();
     }
     session.providerTurnId = providerTurnId;
@@ -1732,7 +2127,7 @@ async function startClaudeTurn(
     }
     if (!session.claude) {
         const {ClaudeAgentAssistantSession, hasClaudeSessionTranscript} = await import('@electron/features/agent/claudeAgentSdkAssistant');
-        const mcp = await embeddedMcp();
+        const mcp = await embeddedMcpForSession(session);
         const resumable = session.providerThreadId !== null && (await hasClaudeSessionTranscript(context.env, session.providerThreadId));
         if (!resumable && session.items.some((item) => item.kind === 'assistant')) {
             addSystemNotice(session, te('dialogs.agentAssistant.freshContext', {provider: 'Claude'}));
@@ -1807,7 +2202,7 @@ async function startPiTurn(
     if (!session.pi) {
         const [{PiAssistantSession}, mcp, cwd] = await Promise.all([
             import('@electron/features/agent/piInstanceRuntime'),
-            embeddedMcp(),
+            embeddedMcpForSession(session),
             assistantCwd(),
         ]);
         if (!owns()) {
@@ -1854,44 +2249,36 @@ async function startPiTurn(
     }
 }
 
-let admission: Promise<unknown> = Promise.resolve();
-
 /**
- * Runs turn admission one send at a time, from the grant check to the
- * provider's acceptance of the turn, so two sends never share or swap the
- * single document grant. Stop does not wait here.
- */
-function admit<T>(work: () => Promise<T>) {
-    const next = admission.then(work, work);
-    admission = next.catch(() => undefined);
-    return next;
-}
-
-/**
- * Sends one message. A running turn in this chat is interrupted first, so a
- * message typed while the assistant works steers it. Another chat's running
- * turn keeps the shared document tools, so that send is refused.
+ * Sends one message. Operations on the same tab serialize so steering stops
+ * the tab's own running turn cleanly; distinct tabs run concurrently with
+ * independent provider runtimes and scoped MCP credentials.
  */
 export function sendAgentAssistantMessage(
     request: IAssistantSendRequest,
     options: IAgentAssistantSendOptions,
 ): Promise<IAssistantOperationResult> {
-    return admit(() => sendAdmitted(request, options));
+    const queueKey = tabAdmissionKey(parseTabId(request.scope.tabId), options.windowId ?? null, request.scope.key);
+    return runTabAdmission(queueKey, () => sendAdmitted(request, options));
 }
 
 async function sendAdmitted(request: IAssistantSendRequest, options: IAgentAssistantSendOptions): Promise<IAssistantOperationResult> {
+    const windowId = options.windowId ?? null;
     if (!(await isAssistantEnabled())) {
         await shutdownAgentAssistant();
         return errorResult(disabledState(), te('dialogs.agentAssistant.disabledMessage'));
     }
     await syncInstances();
     const entry = instances.get(request.selection.instanceId);
-    const fallbackState = () => buildState(request.scope, request.selection);
+    const fallbackState = () => buildState(request.scope, request.selection, windowId);
     if (!entry || !entry.config.enabled) {
         return errorResult(await fallbackState(), te('dialogs.agentAssistant.instanceUnavailable'));
     }
     startProbe(entry, entry.status.models.length === 0);
     await activeProbes.get(entry)?.done;
+    if (isWindowGone(windowId)) {
+        return errorResult(await buildState(null, undefined, null), te('dialogs.agentAssistant.instanceUnavailable'));
+    }
     if (instances.get(entry.config.id) !== entry || !entry.config.enabled) {
         return errorResult(await fallbackState(), te('dialogs.agentAssistant.instanceUnavailable'));
     }
@@ -1915,16 +2302,26 @@ async function sendAdmitted(request: IAssistantSendRequest, options: IAgentAssis
     if (!normalized.text && normalized.attachments.length === 0 && !presetInstructions) {
         return errorResult(await fallbackState(), te('dialogs.agentAssistant.emptyMessage'));
     }
-    const session = await openSession(request.scope, entry, selection);
-    const activeBinding = getActiveAssistantMcpSessionScope();
-    if (activeBinding && activeBinding.sessionKey !== session.key) {
-        const other = sessions.get(activeBinding.sessionKey);
-        if (other && isTurnActive(other)) {
-            return errorResult(await buildState(request.scope, selection), te('dialogs.agentAssistant.otherDocumentBusy'));
+    const session = await openSession(request.scope, entry, selection, windowId);
+    if (!session || isWindowGone(windowId)) {
+        if (session) {
+            await releaseReplacedSession(session);
         }
-        clearAssistantMcpSessionScope(activeBinding.sessionKey);
+        return errorResult(await buildState(null, undefined, null), te('dialogs.agentAssistant.instanceUnavailable'));
+    }
+    const tabId = parseTabId(request.scope.tabId);
+    if (tabId !== null) {
+        const otherActiveOnSameTab = [...sessions.values()].filter(
+            (candidate) =>
+                candidate !== session && candidate.ownerTabId === tabId && candidate.ownerWindowId === windowId && isTurnActive(candidate),
+        );
+        await Promise.all(otherActiveOnSameTab.map((candidate) => interruptActiveTurn(candidate)));
     }
     await interruptActiveTurn(session);
+    if (isWindowGone(windowId)) {
+        await releaseReplacedSession(session);
+        return errorResult(await buildState(null, undefined, null), te('dialogs.agentAssistant.instanceUnavailable'));
+    }
     session.model = selection.model;
     session.effort = selection.effort;
     session.speedMode = selection.speedMode;
@@ -1950,7 +2347,7 @@ async function sendAdmitted(request: IAssistantSendRequest, options: IAgentAssis
         if (!visibleModelsOf(entry.status.models, entry.config.hiddenModels).some((model) => model.id === selection.model)) {
             throw new Error(entry.status.message ?? te('dialogs.agentAssistant.modelListEmpty'));
         }
-        session.binding = createBinding(session, options.windowId ?? -1);
+        session.binding = createBinding(session, windowId ?? -1);
         setActiveAssistantMcpSessionScope(session.binding);
         if (entry.config.driver === 'codex') {
             await startCodexTurn(session, entry, selection, modelText, normalized.attachments, owns);
@@ -1962,14 +2359,14 @@ async function sendAdmitted(request: IAssistantSendRequest, options: IAgentAssis
         save(session);
         return {
             ok: true,
-            state: await buildState(request.scope, selection),
+            state: await buildState(request.scope, selection, windowId),
         };
     } catch (error) {
         if (error instanceof TurnEndedError || !owns()) {
             // Stopped or replaced while starting; the stop already settled the turn.
             return {
                 ok: true,
-                state: await buildState(request.scope, selection),
+                state: await buildState(request.scope, selection, windowId),
             };
         }
         const message = createAssistantErrorEnvelope(error).message;
@@ -1980,12 +2377,13 @@ async function sendAdmitted(request: IAssistantSendRequest, options: IAgentAssis
                 message,
             });
         }
-        return errorResult(await buildState(request.scope, selection), error);
+        return errorResult(await buildState(request.scope, selection, windowId), error);
     }
 }
 
-export async function interruptAgentAssistant(request: IAssistantChatRequest) {
-    const session = await findSession(request.scope, request.instanceId);
+export async function interruptAgentAssistant(request: IAssistantChatRequest, options?: IAgentAssistantWindowContext) {
+    const windowId = options?.windowId ?? null;
+    const {session} = await resolveSessionForScope(request.scope, request.instanceId, windowId);
     if (session) {
         await interruptActiveTurn(session);
     }
@@ -1999,48 +2397,98 @@ export async function interruptAgentAssistant(request: IAssistantChatRequest) {
                   speedMode: session.speedMode,
               }
             : undefined,
+        windowId,
     );
 }
 
-export async function resetAgentAssistantChat(request: IAssistantChatRequest) {
-    const session = await findSession(request.scope, request.instanceId);
-    if (session) {
-        sessions.delete(session.key);
-        await interruptActiveTurn(session);
-        while (session.claude || session.pi) {
-            const claude = session.claude;
-            const pi = session.pi;
-            session.claude = null;
-            session.pi = null;
-            await Promise.all([claude?.retire('after a chat reset'), pi?.retire('after a chat reset')]);
+export async function resetAgentAssistantChat(request: IAssistantChatRequest, options?: IAgentAssistantWindowContext) {
+    const windowId = options?.windowId ?? null;
+    const queueKey = tabAdmissionKey(parseTabId(request.scope.tabId), windowId, request.scope.key);
+    return runTabAdmission(queueKey, async () => {
+        const {session} = await resolveSessionForScope(request.scope, request.instanceId, windowId);
+        if (session) {
+            const eventTargetWindow = session.ownerWindowId;
+            const eventTargetTab = session.ownerTabId;
+            sessions.delete(session.key);
+            await interruptActiveTurn(session);
+            await retireSessionRuntimes(session, 'after a chat reset');
+            if (session.persisted) {
+                persistence.archiveSession(session.key, 'reset');
+            }
+            detachSessionOwnership(session);
+            const emptyEvent = {
+                type: 'chat' as const,
+                ...(eventTargetTab ? {tabId: eventTargetTab} : {}),
+                chat: {
+                    sessionKey: session.key,
+                    scope: request.scope,
+                    instanceId: session.instanceId,
+                    model: session.model,
+                    items: [],
+                    turn: null,
+                },
+            };
+            if (eventTargetWindow !== null) {
+                const target = getWindowByIdFromRegistry(eventTargetWindow);
+                if (target) {
+                    publishToWindows([target], emptyEvent);
+                }
+            } else {
+                publish(emptyEvent);
+            }
         }
-        if (session.providerThreadId && session.driver === 'codex') {
-            instances.get(session.instanceId)?.codex?.releaseThread(session.providerThreadId);
-        }
-        persistence.archiveSession(session.key, 'reset');
-        publish({
-            type: 'chat',
-            chat: {
-                sessionKey: session.key,
-                scope: request.scope,
-                instanceId: session.instanceId,
-                model: session.model,
-                items: [],
-                turn: null,
-            },
-        });
-    }
-    return buildState(
-        request.scope,
-        session
-            ? {
-                  instanceId: session.instanceId,
-                  model: session.model,
-                  effort: session.effort,
-                  speedMode: session.speedMode,
-              }
-            : undefined,
+        return buildState(
+            request.scope,
+            session
+                ? {
+                      instanceId: session.instanceId,
+                      model: session.model,
+                      effort: session.effort,
+                      speedMode: session.speedMode,
+                  }
+                : undefined,
+            windowId,
+        );
+    });
+}
+
+async function disposeSessionsForOwnerFilter(predicate: (session: IChatSession) => boolean, reason: string) {
+    const matching = [...sessions.values()].filter(predicate);
+    await Promise.all(
+        matching.map(async (session) => {
+            const expectedOwnerKey = session.ownerKey;
+            if (isTurnActive(session)) {
+                await interruptActiveTurn(session);
+            }
+            await retireSessionRuntimes(session, reason);
+            await flushPendingSaveAsMigration(session, expectedOwnerKey);
+            if (session.persisted) {
+                save(session);
+            } else if (expectedOwnerKey === null || session.ownerKey === expectedOwnerKey) {
+                sessions.delete(session.key);
+            }
+            detachSessionOwnership(session, expectedOwnerKey);
+        }),
     );
+}
+
+export async function disposeAgentAssistantTab(
+    request: IAssistantDisposeTabRequest,
+    options?: IAgentAssistantWindowContext,
+): Promise<IAssistantDisposeTabResult> {
+    const windowId = options?.windowId ?? null;
+    const queueKey = tabAdmissionKey(request.tabId, windowId, request.tabId);
+    await runTabAdmission(queueKey, () =>
+        disposeSessionsForOwnerFilter(
+            (session) => session.ownerTabId === request.tabId && (windowId === null || session.ownerWindowId === windowId),
+            'after its tab closed',
+        ),
+    );
+    return {ok: true};
+}
+
+async function disposeWindowSessions(windowId: number) {
+    await disposeSessionsForOwnerFilter((session) => session.ownerWindowId === windowId, 'after its window closed');
 }
 
 /** Retires the current instances before releasing their document grants. */
@@ -2052,8 +2500,21 @@ export async function shutdownAgentAssistant() {
     for (const probe of probes) {
         probe.controller.abort();
     }
+    const allSessions = [...sessions.values()];
     // Processes stop before any turn ends, because ending a turn releases the document grant.
-    await Promise.all([...retiring.map((entry) => retireInstance(entry)), ...probes.map((probe) => probe.done)]);
+    await Promise.all([
+        ...retiring.map((entry) => retireInstance(entry)),
+        ...allSessions.map((session) => retireSessionRuntimes(session, 'after assistant shutdown')),
+        ...probes.map((probe) => probe.done),
+    ]);
+    for (const session of allSessions) {
+        detachSessionOwnership(session);
+        if (isTurnActive(session)) {
+            finishTurn(session, 'cancelled');
+        }
+    }
+    sessionKeyByOwner.clear();
+    ownerByBaseKey.clear();
     clearAssistantMcpSessionScope();
     await shutdownEmbeddedMcpServer().catch(() => undefined);
 }

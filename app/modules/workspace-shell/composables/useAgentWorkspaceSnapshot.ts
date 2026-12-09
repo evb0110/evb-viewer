@@ -226,6 +226,35 @@ export const useAgentWorkspaceSnapshot = (options: IUseAgentWorkspaceSnapshotOpt
         };
     }
 
+    // Actions whose UI dialogs are presented by WorkspaceSaveDialogHost only
+    // when the tab is both visible and the active tab (`visible && isActive`).
+    const ACTIVE_DIALOG_SCOPED_ACTION_IDS = new Set(['export.images', 'export.multi_page_tiff', 'page_ops.convert_to_pdf', 'file.print']);
+
+    // Actions whose implementation needs a visible rendered reader or user-facing UI.
+    // A scoped assistant turn never steals tab focus for these: it runs directly if
+    // the tab is already visible in any pane, or reports a recoverable visibility error.
+    const VISUAL_SCOPED_ACTION_IDS = new Set([
+        'document.capture_page_image',
+        'document.screenshot_page',
+        'ui.close_popups',
+        'ocr.open_popup',
+        'annotation.open_note',
+        'annotation.focus',
+        'annotation.create_note',
+        'annotation.start_note_placement',
+        'annotation.select_tool',
+        'annotation.set_tool',
+        'annotation.create_text_markup',
+        'annotation.mark_text',
+        'page_ops.insert_pages',
+        'file.save_as',
+        'file.print_current_page',
+    ]);
+
+    function isTabVisibleInAnyPane(tabId: string) {
+        return options.panes.value.some((pane) => pane.activeTabId === tabId);
+    }
+
     // A passive command reads only an already mounted view and never activates.
     function getMountedWorkspace(tabId: string) {
         return getTabSession(tabId)?.getView(tabId)?.mountedWorkspace.value ?? null;
@@ -419,6 +448,23 @@ export const useAgentWorkspaceSnapshot = (options: IUseAgentWorkspaceSnapshotOpt
             const expectedIdentity = request.scope?.documentIdentity ?? getTabDocumentIdentity(tabId);
             const expectedCommandTarget = request.scope?.commandTarget ?? getTabCommandTarget(tabId);
             assertCommandCurrentDocument(request, tabId, signal, expectedIdentity, true, expectedCommandTarget);
+            if (request.scope !== undefined) {
+                if (!isTabVisibleInAnyPane(tabId)) {
+                    throw new Error(`Activating tab ${tabId} requires it to be visible. Switch to this tab and retry.`);
+                }
+                const pane = options.getPaneByTabId(tabId);
+                if (!pane) {
+                    throw new Error(`Tab ${tabId} is not open.`);
+                }
+                const workspace = getMountedWorkspace(tabId);
+                if (!workspace) {
+                    throw new Error(`Workspace for tab ${tabId} is not available.`);
+                }
+                return {
+                    activePaneId: pane.paneId,
+                    activeTabId: tabId,
+                };
+            }
             const {paneId, workspace} = await activateTabForAgent(tabId, signal);
             assertSignalActive(signal);
             if (!workspace) {
@@ -469,7 +515,22 @@ export const useAgentWorkspaceSnapshot = (options: IUseAgentWorkspaceSnapshotOpt
                 request.command.arguments.id === 'page_labels.preview' ||
                 request.command.arguments.id === 'toc.preview_tree' ||
                 request.command.arguments.id === 'page_numbering.preview';
-            const workspace = passive ? getMountedWorkspace(tabId) : (await activateTabForAgent(tabId, signal)).workspace;
+            const scoped = request.scope !== undefined;
+            if (scoped && !passive) {
+                const actionId = request.command.arguments.id;
+                if (
+                    ACTIVE_DIALOG_SCOPED_ACTION_IDS.has(actionId) &&
+                    (options.activeTabId.value !== tabId || !isTabVisibleInAnyPane(tabId))
+                ) {
+                    throw new Error(
+                        `Action "${actionId}" requires tab ${tabId} to be the active tab so its dialog can be presented. Switch to this tab and retry.`,
+                    );
+                }
+                if (VISUAL_SCOPED_ACTION_IDS.has(actionId) && !isTabVisibleInAnyPane(tabId)) {
+                    throw new Error(`Action "${actionId}" requires tab ${tabId} to be visible. Switch to this tab and retry.`);
+                }
+            }
+            const workspace = passive || scoped ? getMountedWorkspace(tabId) : (await activateTabForAgent(tabId, signal)).workspace;
             assertCommandCurrentDocument(request, tabId, signal, expectedIdentity, true, expectedCommandTarget);
             if (!workspace) {
                 throw new Error(
@@ -499,7 +560,24 @@ export const useAgentWorkspaceSnapshot = (options: IUseAgentWorkspaceSnapshotOpt
         const expectedIdentity = request.scope?.documentIdentity ?? getTabDocumentIdentity(tabId);
         const expectedCommandTarget = request.scope?.commandTarget ?? getTabCommandTarget(tabId);
         assertCommandCurrentDocument(request, tabId, signal, expectedIdentity, true, expectedCommandTarget);
-        const {paneId, workspace} = await activateTabForAgent(tabId, signal);
+        const scoped = request.scope !== undefined;
+        let paneId: string;
+        let workspace: ReturnType<typeof getMountedWorkspace>;
+        if (scoped) {
+            if (!isTabVisibleInAnyPane(tabId)) {
+                throw new Error(`Navigating to a page requires tab ${tabId} to be visible. Switch to this tab and retry.`);
+            }
+            const pane = options.getPaneByTabId(tabId);
+            if (!pane) {
+                throw new Error(`Tab ${tabId} is not open.`);
+            }
+            paneId = pane.paneId;
+            workspace = getMountedWorkspace(tabId);
+        } else {
+            const activated = await activateTabForAgent(tabId, signal);
+            paneId = activated.paneId;
+            workspace = activated.workspace;
+        }
         assertCommandCurrentDocument(request, tabId, signal, expectedIdentity, true, expectedCommandTarget);
         if (!workspace) {
             throw new Error(`Workspace for tab ${tabId} is not available.`);
@@ -650,6 +728,5 @@ export const useAgentWorkspaceSnapshot = (options: IUseAgentWorkspaceSnapshotOpt
 
     return {
         buildSnapshot: () => buildAgentWorkspaceSnapshot(options),
-        isScopedCommandRunning: (tabId: string) => [...activeCommands.values()].some((command) => command.tabId === tabId),
     };
 };

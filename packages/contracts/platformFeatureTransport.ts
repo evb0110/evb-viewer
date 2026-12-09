@@ -67,6 +67,7 @@ export const PLATFORM_FEATURE_TRANSPORTS = defineTransports({
         sendAssistantMessage: 'agent:sendAssistantMessage',
         interruptAssistant: 'agent:interruptAssistant',
         resetAssistantChat: 'agent:resetAssistantChat',
+        disposeAssistantTab: 'agent:disposeAssistantTab',
         getAssistantInstances: 'agent:getAssistantInstances',
         saveAssistantInstances: 'agent:saveAssistantInstances',
         submitWorkspaceSnapshot: 'agent:submitWorkspaceSnapshot',
