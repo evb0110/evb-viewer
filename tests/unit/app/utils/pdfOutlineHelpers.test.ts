@@ -323,19 +323,18 @@ describe('pdfOutlineHelpers', () => {
         expect(resolveActiveBookmarkFromPageIndex(index, 8, null)?.id).toBe('appendix-backref');
         expect(resolveActiveBookmarkFromPageIndex(index, 1999, null)?.id).toBe('ch-499-b');
 
-        for (const [page, activeId] of [
-            [1, null],
-            [1, 'ch-0-a'],
-            [3, null],
-            [3, 'ch-0-b-1'],
-            [8, 'ch-1'],
-            [41, null],
-            [1000, null],
-            [2000, 'ch-499-b-1'],
+        for (const [page, activeId, expectedId] of [
+            [1, null, 'ch-0-anchor-2'],
+            [1, 'ch-0-a', 'ch-0-a'],
+            [3, null, 'ch-0-b'],
+            [3, 'ch-0-b-1', 'ch-0-b-1'],
+            [8, 'ch-1', 'appendix-backref'],
+            [41, null, 'ch-10-anchor-2'],
+            [1000, null, 'ch-249-b'],
+            [2000, 'ch-499-b-1', 'ch-499-b'],
         ] as const) {
-            expect(resolveActiveBookmarkFromPageIndex(index, page, activeId)?.id).toBe(
-                resolveActiveBookmarkForPage(flat, page, activeId)?.id,
-            );
+            expect(resolveActiveBookmarkFromPageIndex(index, page, activeId)?.id).toBe(expectedId);
+            expect(resolveActiveBookmarkForPage(flat, page, activeId)?.id).toBe(expectedId);
         }
     });
 

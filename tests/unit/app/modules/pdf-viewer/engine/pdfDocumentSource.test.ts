@@ -417,6 +417,7 @@ describe('createPdfDocumentPageCache rail-only thumbnail isolation', () => {
             lease.release();
         } finally {
             await scheduler.dispose();
+            vi.unstubAllGlobals();
         }
     });
 
@@ -430,11 +431,13 @@ describe('createPdfDocumentPageCache rail-only thumbnail isolation', () => {
             getViewport: vi.fn(() => ({width: 200, height: 300, rotation: 0, userUnit: 1})),
         });
         const cachedPages = new Map<number, {page: IPdfPage; cleanup: ReturnType<typeof vi.fn>}>();
+        let sampleRequestPromise: Promise<IPdfPage> | null = null;
         const document = cast<IPdfDocument>({
             numPages: 200,
-            getPage: vi.fn(async (pageNumber: number) => {
+            getPage: vi.fn((pageNumber: number) => {
                 if (pageNumber === 99) {
-                    return pendingSample.promise;
+                    sampleRequestPromise = pendingSample.promise;
+                    return sampleRequestPromise;
                 }
                 let entry = cachedPages.get(pageNumber);
                 if (!entry) {
@@ -449,7 +452,7 @@ describe('createPdfDocumentPageCache rail-only thumbnail isolation', () => {
                     };
                     cachedPages.set(pageNumber, entry);
                 }
-                return entry.page;
+                return Promise.resolve(entry.page);
             }),
             loadingTask: {destroy: vi.fn(async () => {})},
         });
@@ -484,6 +487,7 @@ describe('createPdfDocumentPageCache rail-only thumbnail isolation', () => {
         controller.abort();
         await expect(metricPromise).rejects.toMatchObject({name: 'AbortError'});
         pendingSample.resolve(sampleProxy);
+        await sampleRequestPromise;
         await Promise.resolve();
 
         expect(fallbackGetPage).not.toHaveBeenCalled();

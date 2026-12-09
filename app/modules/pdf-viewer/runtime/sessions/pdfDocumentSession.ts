@@ -454,7 +454,11 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
             return inFlight;
         }
 
-        const isStaleMetricLoad = () => version !== getRenderVersion() || document !== pdfDocument.value || Boolean(signal?.aborted);
+        const isStaleMetricLoad = () =>
+            version !== getRenderVersion() ||
+            document !== pdfDocument.value ||
+            Boolean(signal?.aborted) ||
+            Boolean(pendingPageMutationGeometryPreview?.pages.includes(pageNumber));
         const runLoad = async (): Promise<IPdfPageMetric | null> => {
             if (useTransient) {
                 let lease: Awaited<ReturnType<typeof pageCache.leaseTransientBackgroundPage>>;
@@ -1601,7 +1605,11 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
                 return false;
             }
             if (hasOptimisticPreview) {
-                preservePageMetrics = normalizedPages.every((page) => isValidPageMetric(pageMetrics.value[page - 1]));
+                preservePageMetrics = normalizedPages.every(
+                    (page) =>
+                        isValidPageMetric(pendingPageMutationGeometryPreview?.previousMetrics.get(page)) &&
+                        isValidPageMetric(pageMetrics.value[page - 1]),
+                );
                 pendingPageMutationGeometryPreview = null;
             } else {
                 preservePageMetrics = true;
