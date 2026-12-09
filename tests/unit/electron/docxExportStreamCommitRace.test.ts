@@ -8,6 +8,7 @@ import type {WebContents} from 'electron';
 import type * as AtomicReplaceModule from '@electron/utils/atomicReplace';
 import {describe, expect, it, vi} from 'vitest';
 import {allowDocxWritePath} from '@electron/file-access/docxExportPaths';
+import {requireRevealPath} from '@electron/file-access/openPathCapabilities';
 import type {IDocumentsSenderIdContext} from '@electron/features/documents/documentsContexts';
 
 const mocks = vi.hoisted(() => ({
@@ -118,6 +119,44 @@ describe('DOCX export stream commit cancellation race', () => {
             await expect(commitPromise).resolves.toBe(true);
             await expect(readFile(targetPath)).resolves.toEqual(Buffer.from([4, 5, 6]));
             await expect(readdir(directory)).resolves.toEqual(['export.docx']);
+        } finally {
+            await rm(directory, {
+                recursive: true,
+                force: true,
+            });
+        }
+    });
+
+    it('skips granting reveal capability when the exporting renderer ends during atomic replace', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'evb-docx-commit-race-'));
+        try {
+            const sender = new FakeWebContents();
+            const senderWebContents = sender as WebContents;
+            const targetPath = join(directory, 'export.docx');
+            allowDocxWritePath(targetPath, senderWebContents);
+            const context = {
+                sender: senderWebContents,
+                senderId: sender.id,
+            } satisfies IDocumentsSenderIdContext;
+            const {sessionId} = await beginDocxExportStream(context, targetPath);
+            await writeDocxExportStreamChunk(context, sessionId, Uint8Array.of(7, 8, 9));
+
+            const replacementStarted = Promise.withResolvers<undefined>();
+            const releaseReplacement = Promise.withResolvers<undefined>();
+            mocks.atomicReplace.mockImplementationOnce(async (sourcePath, destinationPath) => {
+                replacementStarted.resolve(undefined);
+                await releaseReplacement.promise;
+                await rename(sourcePath, destinationPath);
+            });
+
+            const commitPromise = commitDocxExportStream(context, sessionId);
+            await replacementStarted.promise;
+            sender.emit('render-process-gone');
+
+            releaseReplacement.resolve(undefined);
+            await expect(commitPromise).resolves.toBe(true);
+            await expect(readFile(targetPath)).resolves.toEqual(Buffer.from([7, 8, 9]));
+            expect(() => requireRevealPath(targetPath, senderWebContents)).toThrow('Path not allowed');
         } finally {
             await rm(directory, {
                 recursive: true,

@@ -11,6 +11,7 @@ import {allowDocxWritePath} from '@electron/file-access/docxExportPaths';
 import {allowDjvuWritePath} from '@electron/features/djvu/public';
 import {
     assertQueuedWorkingCopyMutationPreconditions,
+    getWorkingCopyOriginalPath,
     normalizeExpectedDocumentRevisionToken,
     requireDocumentFile,
     requireOpenDocument,
@@ -231,7 +232,10 @@ export async function saveDocxAs(
     showSaveDialogWithExtension: TShowSaveDialogWithExtension,
 ) {
     const trimmed = typeof workingPath === 'string' ? workingPath.trim() : '';
-    const suggestedBase = trimmed ? basename(trimmed, extname(trimmed)) : 'ocrText';
+    const originalPath = trimmed ? getWorkingCopyOriginalPath(trimmed, context.senderId)?.originalPath : undefined;
+    const nameSource = originalPath ?? trimmed;
+    const rawBase = nameSource ? basename(nameSource, extname(nameSource)) : '';
+    const suggestedBase = rawBase.trim().length > 0 ? rawBase : 'ocrText';
     const targetPath = await promptSaveTarget(context, showSaveDialogWithExtension, {
         title: te('dialogs.saveOcrTextAs'),
         defaultPath: `${suggestedBase}.docx`,

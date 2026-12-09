@@ -8,6 +8,7 @@ import {
     type IDocxExportStreamBeginResult,
 } from '@contracts/docxExport';
 import {consumeAllowedDocxWritePath} from '@electron/file-access/docxExportPaths';
+import {allowRevealPath} from '@electron/file-access/openPathCapabilities';
 import {assertNoSymlinkPathSegments} from '@electron/file-access/assertNoSymlinkPathSegments';
 import {normalizeNonEmptyPath} from '@electron/features/documents/main/documentFilePathResolution';
 import {atomicReplace, makeSiblingTempPath} from '@electron/utils/atomicReplace';
@@ -27,6 +28,7 @@ interface IDocxExportStreamSession {
     receivedBytes: number;
     committing: boolean;
     cancelRequested: boolean;
+    senderLifetimeEnded: boolean;
     replacementStarted: boolean;
     committed: boolean;
     commitPromise: Promise<boolean> | null;
@@ -98,7 +100,8 @@ function unregisterSessionSenderCleanup(session: IDocxExportStreamSession) {
 
 function registerSessionSenderCleanup(session: IDocxExportStreamSession) {
     const cleanup = () => {
-        if (sessions.get(session.id) === session) {
+        session.senderLifetimeEnded = true;
+        if (sessions.get(session.id) === session && !session.committing) {
             void abortSession(session);
         }
     };
@@ -159,6 +162,7 @@ export async function beginDocxExportStream(context: IDocumentsSenderIdContext, 
         receivedBytes: 0,
         committing: false,
         cancelRequested: false,
+        senderLifetimeEnded: false,
         replacementStarted: false,
         committed: false,
         commitPromise: null,
@@ -203,7 +207,6 @@ export async function commitDocxExportStream(context: IDocumentsSenderIdContext,
     const session = getSession(context, rawSessionId);
     session.committing = true;
     clearSessionTimeout(session);
-    unregisterSessionSenderCleanup(session);
     const commitPromise = (async () => {
         try {
             await session.queue;
@@ -229,11 +232,15 @@ export async function commitDocxExportStream(context: IDocumentsSenderIdContext,
             session.replacementStarted = true;
             await atomicReplace(session.tempPath, session.targetPath);
             session.committed = true;
+            if (!session.senderLifetimeEnded) {
+                allowRevealPath(session.targetPath, session.sender);
+            }
             return true;
         } catch (error) {
             await closeAndRemoveTemp(session);
             throw error;
         } finally {
+            unregisterSessionSenderCleanup(session);
             if (sessions.get(session.id) === session) {
                 sessions.delete(session.id);
             }

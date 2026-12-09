@@ -12,6 +12,7 @@ vi.mock('@app/composables/useTypedI18n', () => ({
 }));
 const imageExportMocks = vi.hoisted(() => ({
     exportPdfToImages: vi.fn(),
+    showItemInFolder: vi.fn(async () => true),
 }));
 vi.mock('@app/utils/platformDocuments', async (importOriginal) => ({
     ...(await importOriginal<typeof PlatformDocuments>()),
@@ -23,6 +24,10 @@ vi.mock('@app/utils/platformDocuments', async (importOriginal) => ({
     getDocumentWorkingCopyCapability: () => ({
         cleanupFile: async () => undefined,
         createWorkingCopyFromPath: async () => WORKING_COPY,
+    }),
+    getDocumentWindowCapability: () => ({
+        setWindowTitle: async () => undefined,
+        showItemInFolder: imageExportMocks.showItemInFolder,
     }),
 }));
 
@@ -52,6 +57,7 @@ describe('an image export outcome', () => {
         scope.stop();
         toastAdd.mockReset();
         imageExportMocks.exportPdfToImages.mockReset();
+        imageExportMocks.showItemInFolder.mockReset().mockResolvedValue(true);
         vi.unstubAllGlobals();
     });
 
@@ -69,13 +75,41 @@ describe('an image export outcome', () => {
         await exporting;
     }
 
-    it('ends its activity and tells the export succeeded', async () => {
+    it('ends its activity, tells the export succeeded, and offers Reveal in Folder on desktop', async () => {
         await exportPages({success: true, outputPaths: ['/out/page-1.png', '/out/page-2.png']});
         expect(exportWorkflow.runningExport.value).toBeNull();
-        expect(toastAdd).toHaveBeenCalledExactlyOnceWith({
+        expect(toastAdd).toHaveBeenCalledOnce();
+        const toastPayload = toastAdd.mock.calls[0]![0] as {
+            color: string;
+            title: string;
+            description: string;
+            duration?: number;
+            actions?: Array<{label: string; icon?: string; onClick: () => void}>;
+        };
+        expect(toastPayload).toMatchObject({
             color: 'success',
             title: 'export.successImages',
             description: 'export.pageCount:{"count":2}',
+            duration: 8_000,
+        });
+        expect(toastPayload.actions).toHaveLength(1);
+        expect(toastPayload.actions![0]).toMatchObject({
+            label: 'status.showInFolder',
+            icon: 'i-ph-folder-open',
+        });
+
+        toastPayload.actions![0]!.onClick();
+        await vi.waitFor(() => {
+            expect(imageExportMocks.showItemInFolder).toHaveBeenCalledExactlyOnceWith('/out/page-1.png');
+        });
+    });
+
+    it('omits the Reveal in Folder action for browser-stored exports', async () => {
+        await exportPages({success: true, outputPaths: ['browser://documents/abc/page-1.png']});
+        expect(toastAdd).toHaveBeenCalledExactlyOnceWith({
+            color: 'success',
+            title: 'export.successImages',
+            description: 'export.pageCount:{"count":1}',
         });
     });
 

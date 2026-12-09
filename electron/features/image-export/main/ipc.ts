@@ -4,7 +4,7 @@ import {normalizeImageExportFileName, resolveImageExportFormat} from '@pdf-core/
 import {BrowserWindow, dialog, screen, type IpcMainInvokeEvent, type WebContents} from 'electron';
 import {extname} from 'path';
 import {getAutomationSaveDialogPath} from '@electron/utils/dialogDefaultPaths';
-import {requireOpenPath} from '@electron/file-access/openPathCapabilities';
+import {allowRevealPath, requireOpenPath} from '@electron/file-access/openPathCapabilities';
 import {getAdmittedDjvuViewingSource, isAllowedDjvuViewingPath} from '@electron/features/djvu/public';
 import {getWorkingCopyBackingEntry, isPinnedDocumentRevisionRef, runWithWorkingCopyReadBacking} from '@electron/file-access/documentStore';
 import {
@@ -36,6 +36,7 @@ import {openCommandCancellationScope} from '@electron/native-tools/commandCancel
 import type {SetOptional} from 'type-fest';
 import {exportDjvuAsMultiPageTiff, exportDjvuPagesAsImages} from '@electron/features/image-export/main/djvuImageExport';
 import {createMainJobRegistry, type IMainJobRunContext} from '@electron/operation-lifecycle/createMainJobRegistry';
+import {onSenderLifetimeEnd} from '@electron/utils/onSenderLifetimeEnd';
 import type {ISerializableErrorEnvelope} from '@contracts/serializableError';
 
 const logger = createLogger('image-export');
@@ -291,6 +292,14 @@ async function runImageExportJob(
     const normalizedRequestId = normalizeExportRequestId(requestId);
     // One scope owns the job's PageOps, qpdf and native commands from start until they settle.
     const cancellation = openCommandCancellationScope({prefix: 'image-export'});
+    let senderLifetimeEnded = false;
+    const stopSenderLifetimeWatch = onSenderLifetimeEnd(
+        context.sender,
+        () => {
+            senderLifetimeEnded = true;
+        },
+        {navigation: true},
+    );
     try {
         const initialProgress: IImageExportProgress = {
             requestId: normalizedRequestId,
@@ -355,6 +364,10 @@ async function runImageExportJob(
         const terminal = await handle.terminal;
         await handle.settled;
         if (terminal.status === 'completed') {
+            const firstOutputPath = terminal.result.outputPath ?? terminal.result.outputPaths?.[0];
+            if (!senderLifetimeEnded && terminal.result.success && firstOutputPath) {
+                allowRevealPath(firstOutputPath, context.sender);
+            }
             return terminal.result;
         }
         if (terminal.status === 'canceled') {
@@ -365,6 +378,7 @@ async function runImageExportJob(
         }
         throw recreateImageExportFailure(terminal.error);
     } finally {
+        stopSenderLifetimeWatch();
         cancellation.close();
     }
 }

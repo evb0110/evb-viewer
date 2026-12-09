@@ -39,8 +39,13 @@ vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
     }),
 }));
 
+const showItemInFolder = vi.fn(async () => true);
 vi.mock('@app/utils/platformDocuments', () => ({
     getDocumentMenuCapability: () => ({onPdfOptimizeProgress: () => () => undefined}),
+    getDocumentWindowCapability: () => ({
+        setWindowTitle: async () => undefined,
+        showItemInFolder,
+    }),
 }));
 
 const encoder = vi.fn<(options: TPdfOptimizeDraftOptions) => Promise<Uint8Array | null>>();
@@ -183,6 +188,7 @@ async function flush() {
 
 beforeEach(() => {
     toastAdd.mockReset();
+    showItemInFolder.mockReset().mockResolvedValue(true);
     encoder.mockReset().mockImplementation(async ({jpegQuality}) => new Uint8Array([jpegQuality]));
 });
 
@@ -297,6 +303,43 @@ describe('useDocumentWorkspaceOptimizeDialog', () => {
         });
         // The platform removed the saved candidate itself.
         expect(service.discardOptimizedPdfCandidate).not.toHaveBeenCalled();
+    });
+
+    it('adds a Reveal in Folder action on desktop when an optimized copy is saved or adoption fails', async () => {
+        const {service} = createSaveService();
+        const desktopPath = requireDocumentRef('/Users/tester/Documents/scan-optimized.pdf');
+        service.prepareOptimizedPdfCandidate.mockResolvedValueOnce({status: 'ready', session: readySession()});
+        service.saveOptimizedPdfCandidate.mockResolvedValueOnce({
+            outcome: 'saved',
+            result: {...savedResult(), path: desktopPath},
+            adoptionFailed: true,
+        });
+        const {state} = mountDialogState(service);
+        state.openOptimizeDialog();
+        await flush();
+        await state.handleOptimizeDialogSubmit({preset: 'highQuality'});
+
+        state.handleSaveOptimizedCopy();
+        await flush();
+
+        expect(toastAdd).toHaveBeenCalledOnce();
+        const payload = toastAdd.mock.calls[0]![0] as {
+            color: string;
+            duration?: number;
+            actions?: Array<{label: string; icon?: string; onClick: () => void}>;
+        };
+        expect(payload.color).toBe('warning');
+        expect(payload.duration).toBe(8_000);
+        expect(payload.actions).toHaveLength(1);
+        expect(payload.actions![0]).toMatchObject({
+            label: 'Reveal in Folder',
+            icon: 'i-ph-folder-open',
+        });
+
+        payload.actions![0]!.onClick();
+        await vi.waitFor(() => {
+            expect(showItemInFolder).toHaveBeenCalledExactlyOnceWith(desktopPath);
+        });
     });
 
     it('cannot be closed while the copy is being written', async () => {

@@ -5,6 +5,7 @@ import {tmpdir} from 'node:os';
 import type {WebContents} from 'electron';
 import {afterEach, describe, expect, it} from 'vitest';
 import {allowDocxWritePath} from '@electron/file-access/docxExportPaths';
+import {requireRevealPath} from '@electron/file-access/openPathCapabilities';
 import {
     beginDocxExportStream,
     cancelDocxExportStream,
@@ -64,6 +65,8 @@ describe('docxExportStream', () => {
         await expect(commitDocxExportStream(context, sessionId)).resolves.toBe(true);
 
         await expect(readFile(targetPath)).resolves.toEqual(Buffer.from([1, 2, 3, 4, 5]));
+        expect(requireRevealPath(targetPath, context.sender)).toBeTruthy();
+        expect(() => requireRevealPath(targetPath, 999)).toThrow('Path not allowed');
         await expect(cancelDocxExportStream(context, sessionId)).resolves.toBe(false);
     });
 

@@ -15,6 +15,7 @@ import {hasRtlOcrLanguage} from '@app/utils/ocr/hasRtlOcrLanguage';
 import {getDocumentRefBaseName, isBrowserDocumentRef} from '@app/utils/documentRef';
 import {loadDocumentTextCatalogPages, prepareDocumentTextCatalogTextPages} from '@app/utils/ocr/loadOcrText';
 import {getDocumentFilesCapability, getDocumentWorkingCopyCapability} from '@app/utils/platformDocuments';
+import {createRevealInFolderToastAction, REVEAL_TOAST_DURATION_MS} from '@app/utils/revealSavedFileInFolder';
 
 type TDocxChunkBuilder = (
     pages: TDocxTextPageSource,
@@ -186,10 +187,17 @@ export async function exportTextAsDocx(params: {
                         : await params.buildDocxChunks(getNonEmptyPages(catalogPages), direction, params.signal);
                 await writeDocxChunksThroughSerialTransport(documentFiles, outPath, docxChunks, params.signal);
             }
+            const revealAction = createRevealInFolderToastAction(outPath, {
+                t: params.t,
+                toast: params.toast,
+                logScope: 'ocr',
+                logMessage: 'Exported DOCX reveal failed',
+            });
             params.toast.add({
                 color: 'success',
                 title: params.t('notifications.docxSavedTitle'),
                 description: params.t('notifications.docxSavedDescription', {name: getDocumentRefBaseName(outPath) ?? outPath}),
+                ...(revealAction ? {duration: REVEAL_TOAST_DURATION_MS, actions: [revealAction]} : {}),
             });
             return true;
         } finally {
