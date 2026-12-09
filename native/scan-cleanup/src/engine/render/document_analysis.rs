@@ -423,6 +423,7 @@ pub(crate) fn run(input: Input<'_, '_>) -> Result<PreparedAnalysis, super::Analy
         whitespace_score,
         text_axis: analysis.text_axis,
         acquisition_edge_mask: analysis.acquisition_edge_mask.clone(),
+        perception_outside_mask: analysis.perception_outside_mask.clone(),
         source_cleanup_geometry: analysis.source_cleanup_geometry.clone(),
         content_picture_mask: analysis.content_picture_mask.clone(),
         faint_stroke_masks: analysis.faint_stroke_masks.clone(),
@@ -656,6 +657,7 @@ struct LeafEvidenceInput<'a, 'p> {
     layout_plane: &'a GrayImage,
     analysis_rgb: Option<&'a RgbImage>,
     trusted_mrc_tone_mask: Option<&'a BinaryImage>,
+    perception_tone_mask: Option<&'a BinaryImage>,
     acquisition_edge_mask: Option<&'a BinaryImage>,
     effective_dpi: f64,
     calibration: PageCalibration,
@@ -706,6 +708,7 @@ fn prepare_leaf_evidence(input: LeafEvidenceInput<'_, '_>) -> LeafEvidence {
         layout_plane,
         analysis_rgb,
         trusted_mrc_tone_mask,
+        perception_tone_mask,
         acquisition_edge_mask,
         effective_dpi,
         calibration,
@@ -735,14 +738,23 @@ fn prepare_leaf_evidence(input: LeafEvidenceInput<'_, '_>) -> LeafEvidence {
         Arc::new(if blank_scan_candidate {
             BinaryImage::new(rotated.width(), rotated.height())
         } else {
-            detect_picture_mask_with_continuous_tone(
+            let mut base = detect_picture_mask_with_continuous_tone(
                 rotated,
                 effective_dpi,
                 calibration,
                 continuous_tone_mask
                     .as_deref()
                     .expect("layout analysis must prepare continuous-tone evidence"),
-            )
+            );
+            if let Some(ptone) = perception_tone_mask {
+                let leaf_area = rotated.width() * rotated.height();
+                if !options.trusted_mrc_source_available
+                    && ptone.count_black() * 100 >= leaf_area * 30
+                {
+                    base = base.or(ptone);
+                }
+            }
+            base
         })
     });
     let picture_mask = automatic_picture_mask.as_deref().map(|automatic| {
@@ -1711,6 +1723,31 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
         options,
         timings,
     });
+    // Run lightweight 512px semantic perception once per upright raw-scan page
+    // (bypassed on OCR mode, producer-authored compact MRC sources, or tiny
+    // synthetic rasters < 128px). Keep `rotated` intact for acquisition-bar and
+    // vertical-track detectors, while feeding outside-masked paper to illumination fitting.
+    let perception = (!options.ocr_mode
+        && !options.trusted_mrc_source_available
+        && trusted_mrc_background.is_none()
+        && render_policy.analyze_layout)
+        .then(|| crate::perception::run_page_perception(&rotated, analysis_rgb.as_ref()))
+        .flatten();
+    let perception_outside_mask = perception.as_ref().and_then(|p| {
+        if p.outside_mask.count_black() == 0 {
+            return None;
+        }
+        let manual = manual_picture_crop_authority(options, rotated.width(), rotated.height());
+        let cleaned = match manual {
+            Some(ref m) => p.outside_mask.subtract(m),
+            None => p.outside_mask.clone(),
+        };
+        (cleaned.count_black() > 0).then(|| Arc::new(cleaned))
+    });
+    let illumination_source = perception_outside_mask.as_ref().map(|outside| {
+        let sheet = outside.invert();
+        crate::perception::fill_outside_with_paper(&rotated, &sheet)
+    });
     let normalization_started = Instant::now();
     let LayoutEvidenceOutput {
         illumination_preparation,
@@ -1720,7 +1757,7 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
         trusted_mrc_tone_mask,
         content_evidence_complete,
     } = prepare_layout_evidence(LayoutEvidenceInput {
-        rotated: &rotated,
+        rotated: illumination_source.as_ref().unwrap_or(&rotated),
         effective_dpi,
         full_width,
         full_height,
@@ -1779,6 +1816,50 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
         let auto_unpinned =
             matches!(options.layout, crate::LayoutMode::Auto) && !options.has_split_evidence();
         if auto_unpinned {
+            if let Some(ref p) = perception {
+                let is_landscape = rotated.width() * 100 >= rotated.height() * 108;
+                let center_tone =
+                    crate::perception::center_band_tone_fraction(&p.tone_mask, &p.sheet_mask);
+                let g_lo = (p.gutter_profile.len() * 32) / 100;
+                let g_hi = (p.gutter_profile.len() * 68) / 100;
+                let gutter_peak = p.gutter_profile[g_lo..g_hi]
+                    .iter()
+                    .copied()
+                    .fold(0.0f32, f32::max);
+                // Promote classical SingleUncutPage misses on real physical landscape book
+                // spreads (e.g. dark-bed, colored-margin, or camera-photographed spreads
+                // where borders/shading confused classical splitting), while never splitting
+                // portrait 2-column dictionaries, born-digital pure-white 255 sheets, or
+                // AbstentionFallback sheets.
+                let physical_scanned_paper = crate::bw::paper_reference(&rotated) <= 245;
+                let can_promote = is_landscape
+                    && physical_scanned_paper
+                    && split.classification == LayoutClassification::SingleUncutPage
+                    && split.decision_basis
+                        != crate::split::LayoutDecisionBasis::AbstentionFallback
+                    && !is_blank_scan_candidate(&rotated, analysis_rgb.as_ref());
+                if p.is_spread_prob >= 0.85
+                    && gutter_peak >= 0.80
+                    && can_promote
+                    && center_tone < 0.30
+                {
+                    if let Some(threshold) = analysis_threshold {
+                        if let Some(gx) = crate::perception::refine_gutter_from_profile(
+                            layout_plane,
+                            &p.sheet_mask,
+                            &p.gutter_profile,
+                            threshold,
+                        ) {
+                            split = crate::split::perception_spread_at(
+                                rotated.width(),
+                                rotated.height(),
+                                gx,
+                                f64::from(p.is_spread_prob),
+                            );
+                        }
+                    }
+                }
+            }
             if let Some(prior) = applicable_prior {
                 split.apply_document_prior(
                     rotated.width(),
@@ -1934,6 +2015,21 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
     // planes alike, excludes the same support.
     let acquisition_edge_mask =
         union_optional_masks(acquisition_edge_mask.as_ref(), ownership_mask.as_ref());
+    let perception_outside_unprotected =
+        perception_outside_mask
+            .as_ref()
+            .map(|outside| match page_manual_protected.as_ref() {
+                Some(manual) => Arc::new(outside.subtract(manual)),
+                None => Arc::clone(outside),
+            });
+    let acquisition_edge_mask = union_optional_masks(
+        acquisition_edge_mask.as_ref(),
+        perception_outside_unprotected.as_ref(),
+    );
+    let perception_tone_mask = perception
+        .as_ref()
+        .filter(|p| p.tone_mask.count_black() > 0)
+        .map(|p| Arc::new(p.tone_mask.clone()));
     // A domain covering the page borrows the page planes, so a single page
     // reads the same pixels through the same code as before.
     let leaf_planes: Vec<_> = domain_specs
@@ -1951,6 +2047,9 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
                 trusted_mrc_tone_mask
                     .as_ref()
                     .map(|mask| domain_plane(mask, crop, crop_binary)),
+                perception_tone_mask
+                    .as_deref()
+                    .map(|mask| domain_plane(mask, crop, crop_binary)),
                 acquisition_edge_mask
                     .as_deref()
                     .map(|mask| domain_plane(mask, crop, crop_binary)),
@@ -1959,12 +2058,13 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
         .collect();
     let mut leaves: Vec<LeafEvidence> = leaf_planes
         .iter()
-        .map(|(rotated, layout, rgb, trusted, acq)| {
+        .map(|(rotated, layout, rgb, trusted, ptone, acq)| {
             prepare_leaf_evidence(LeafEvidenceInput {
                 rotated,
                 layout_plane: layout.as_deref().unwrap_or(rotated),
                 analysis_rgb: rgb.as_deref(),
                 trusted_mrc_tone_mask: trusted.as_deref(),
+                perception_tone_mask: ptone.as_deref(),
                 acquisition_edge_mask: acq.as_deref(),
                 effective_dpi,
                 calibration,
@@ -1994,7 +2094,7 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
     let modes: Vec<_> = leaves
         .iter_mut()
         .zip(&leaf_planes)
-        .map(|(leaf, (rotated, layout, rgb, _, _))| {
+        .map(|(leaf, (rotated, layout, rgb, _, _, _))| {
             let mode = resolve_mode_and_preservation(ModePreservationInput {
                 rotated,
                 layout_normalized: layout.as_deref().unwrap_or(rotated),
@@ -2075,8 +2175,24 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
         let photo_alpha = (tonal_mode || color_picture)
             .then_some(photo_preservation_alpha.as_deref())
             .flatten();
+        // When manual content/picture/fill zones protect pixels overlapping the
+        // perceived outside mask, apply quality normalization to a source that
+        // keeps those protected pixels untouched instead of paper-filled.
+        let quality_source = if page_manual_protected.is_some() {
+            perception_outside_unprotected.as_ref().map(|outside| {
+                let sheet = outside.invert();
+                crate::perception::fill_outside_with_paper(&rotated, &sheet)
+            })
+        } else {
+            None
+        };
+        let norm_input = if page_manual_protected.is_some() {
+            quality_source.as_ref().unwrap_or(&rotated)
+        } else {
+            illumination_source.as_ref().unwrap_or(&rotated)
+        };
         Arc::new(normalize_illumination_prepared_with_masks(
-            &rotated,
+            norm_input,
             model_exclusion,
             semantic_alpha,
             photo_alpha,
@@ -2116,6 +2232,7 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
         text_mask: leaf(|leaf| leaf.text_mask.as_ref()),
         text_vicinity_mask,
         acquisition_edge_mask,
+        perception_outside_mask: perception_outside_unprotected,
         source_cleanup_geometry,
         content_picture_mask: leaf(|leaf| leaf.content_picture_mask.as_ref()),
         faint_stroke_masks,

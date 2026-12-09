@@ -4146,6 +4146,31 @@ pub(crate) fn single_page(width: usize, height: usize) -> SplitResult {
     result
 }
 
+/// Construct a certified two-page spread split from neural perception's 1D gutter
+/// heatmap peak (already refined in a narrow minimum-ink column band).
+pub(crate) fn perception_spread_at(
+    width: usize,
+    height: usize,
+    x: f64,
+    confidence: f64,
+) -> SplitResult {
+    let mut diagnostics = SplitDiagnostics {
+        decision_x: x,
+        whitespace_x: x,
+        ..SplitDiagnostics::default()
+    };
+    diagnostics.fold_band = FoldBand::unmeasured(FoldBandUnmeasuredReason::NotApplicable);
+    split_at(
+        width,
+        height,
+        x,
+        diagnostics.fold_band,
+        LayoutClassification::TwoPageSpread,
+        confidence.clamp(0.55, 0.96),
+        diagnostics,
+    )
+}
+
 fn single(
     width: usize,
     height: usize,
