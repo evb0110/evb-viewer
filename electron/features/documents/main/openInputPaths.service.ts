@@ -15,12 +15,7 @@ import {
 import {createDocumentFromFile, openFileAsDocument} from '@electron/features/documents/main/documentWorkingCopyHandlers';
 import {PdfDecryptAttemptError} from '@electron/file-access/workingCopyDecryption';
 import {DocumentOpenRefusalError} from '@contracts/documentOpenErrors';
-import {
-    cleanupWorkingCopy,
-    documentRevisionToken,
-    getWorkingCopyBackingEntry,
-    runWithWorkingCopyReadBacking,
-} from '@electron/file-access/documentStore';
+import {cleanupWorkingCopy, type IOpenDocument} from '@electron/file-access/documentStore';
 import {allowOpenPaths, requireOpenPath} from '@electron/file-access/openPathCapabilities';
 import {te} from '@electron/te';
 import {createLogger} from '@electron/utils/createLogger';
@@ -37,11 +32,13 @@ import {mainJobBroker, type IJobResourceVector} from '@electron/resources/jobBro
 import {assertOpenInputPathCount, MAX_COMBINE_INPUT_PATHS} from '@electron/features/documents/public/assertOpenInputPathCount';
 import {isScanCleanupGeneratedOutputPath, touchScanCleanupGeneratedOutput} from '@electron/features/scan-cleanup/public/generatedOutputs';
 import {findKeptOriginal} from '@electron/file-access/keptOriginalNotices';
-import {readExactPageGeometry, registerNativePdfSenderCleanup} from '@electron/features/documents/main/nativePdfMetadata';
-import {openCommandCancellationScope} from '@electron/native-tools/commandCancellationScope';
+import {
+    adoptPreflightOpeningGeometry,
+    cancelOpeningPageGeometry,
+    registerNativePdfSenderCleanup,
+    startOpeningPageGeometry,
+} from '@electron/features/documents/main/openingPageGeometryOwner';
 import {PAGE_OPS_WASM_RESOURCES} from '@electron/native-tools/pdfPageOpsWorkerClient';
-import {NativeToolBuildMismatchError} from '@electron/native-tools/runNativeToolCommand';
-import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
 
 const PDF_OPEN_ADMISSION_TIMEOUT_MS = 15_000;
 
@@ -200,22 +197,7 @@ async function openSinglePdfInputPath(
     };
     // A canceled copy must finish before this owner disposes of it.
     let unclaimedPath: string | null = null;
-    const geometry: {read?: Promise<Awaited<ReturnType<typeof readExactPageGeometry>> | null>} = {};
-    // The opening geometry read runs beside the open; once the open settles, it is canceled for good.
-    const geometryScope = openCommandCancellationScope({prefix: 'pdf-open-geometry'});
-    const geometryGroup = geometryScope.name;
-    const settleOpeningGeometry = async () => {
-        geometryScope.cancel();
-        try {
-            await geometry.read?.catch((error) => {
-                if (getUnprovenNativeTerminationDetail(error) !== undefined) {
-                    throw error;
-                }
-            });
-        } finally {
-            geometryScope.close();
-        }
-    };
+    let openedEntry: IOpenDocument | null = null;
     try {
         throwIfAborted(signal);
         const inputBytes = await probeInputFileSize(originalPath);
@@ -243,51 +225,17 @@ async function openSinglePdfInputPath(
                 admitRewrite: () => admitNative('pdf-open-rewrite', createPdfNativeWriteResources(inputBytes)),
             });
             const {entry} = opened;
+            openedEntry = entry;
             unclaimedPath = entry.ref;
+            openLease?.release();
+            openLease = null;
             throwIfAborted(signal);
-            if (inputBytes > MAX_DOCUMENT_ALLOCATION_BYTES) {
-                try {
-                    await admitNative('pdf-opening-geometry', {
-                        cpuTokens: 1,
-                        estimatedResidentBytes: 256 * 1024 * 1024,
-                        nativeProcesses: 1,
-                        ioWeight: 2,
-                    });
-                    geometry.read = runWithWorkingCopyReadBacking(entry.ref, (path) =>
-                        readExactPageGeometry(path, signal, geometryGroup),
-                    ).catch((error) => {
-                        if (
-                            signal.aborted ||
-                            error instanceof NativeToolBuildMismatchError ||
-                            getUnprovenNativeTerminationDetail(error) !== undefined
-                        ) {
-                            throw error;
-                        }
-                        logger.warn('Opening geometry unavailable', {error: getErrorMessage(error)});
-                        return null;
-                    });
-                } catch (error) {
-                    if (signal.aborted) {
-                        throw error;
-                    }
-                    logger.warn('Opening geometry admission unavailable', {error: getErrorMessage(error)});
-                }
-            }
-            const revisionToken = documentRevisionToken(entry);
-            const pages = await geometry.read;
-            throwIfAborted(signal);
-            if (
-                pages &&
-                getWorkingCopyBackingEntry(entry.ref, ownerWebContentsId) === entry &&
-                documentRevisionToken(entry) === revisionToken
-            ) {
-                entry.openingPageGeometry = {
-                    kind: 'exact',
-                    documentRef: requireDocumentRef(entry.ref),
-                    documentRevisionToken: revisionToken,
-                    pageCount: pages.length,
-                    pages,
-                };
+            const adoptedPreflight = adoptPreflightOpeningGeometry(entry, originalPath, ownerWebContentsId);
+            if (!adoptedPreflight && inputBytes > MAX_DOCUMENT_ALLOCATION_BYTES) {
+                startOpeningPageGeometry(entry, {
+                    sender: typeof owner === 'object' ? owner : undefined,
+                    senderId: ownerWebContentsId,
+                });
             }
             if (isGenerated) {
                 // Opening a generated output renews its retention window.
@@ -329,13 +277,14 @@ async function openSinglePdfInputPath(
                 : error;
         }
     } finally {
-        try {
-            await settleOpeningGeometry();
-        } finally {
-            openLease?.release();
-            lifecycle.cleanup();
-        }
+        openLease?.release();
+        lifecycle.cleanup();
         if (unclaimedPath) {
+            if (openedEntry) {
+                await cancelOpeningPageGeometry(openedEntry, 'PDF open canceled before working copy was claimed').catch((error) => {
+                    logger.warn('Failed to cancel unclaimed opening geometry job', {error: getErrorMessage(error)});
+                });
+            }
             await cleanupWorkingCopy(unclaimedPath, ownerWebContentsId).catch((error) => {
                 logger.warn('Failed to clean unclaimed PDF copy', {error: getErrorMessage(error)});
             });

@@ -143,7 +143,8 @@ async function validateQpdfInput(
                 : display(getErrorMessage(error));
         if (fullCheck && error instanceof BrowserQpdfEngineTimeoutError) {
             try {
-                await readPdfStructuralFacts(new Blob([(await readFallbackInput()) as BlobPart]), signal);
+                const fallbackInput = await readFallbackInput();
+                await readPdfStructuralFacts(fallbackInput instanceof Blob ? fallbackInput : new Blob([fallbackInput as BlobPart]), signal);
                 return validationResult(
                     true,
                     [],
