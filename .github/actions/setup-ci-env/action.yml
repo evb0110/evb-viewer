@@ -52,7 +52,7 @@ runs:
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/setup-pnpm
-        key: pnpm-toolchain-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package.json') }}
+        key: pnpm-toolchain-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package.json') }}
 
     - name: Set up pnpm on a cache miss
       if: inputs.install-dependencies == 'true' && (runner.os == 'Windows' || steps.pnpm-toolchain.outputs.cache-hit != 'true')
@@ -65,6 +65,16 @@ runs:
         pnpm_home="$HOME/setup-pnpm/node_modules/.bin"
         printf '%s\n' "$pnpm_home" "$pnpm_home/bin" >> "$GITHUB_PATH"
         printf 'PNPM_HOME=%s\n' "$pnpm_home" >> "$GITHUB_ENV"
+
+    # Save the toolchain before restoring the pnpm store, which lives under
+    # ~/setup-pnpm/node_modules/.bin/store/v10 and would otherwise bloat the
+    # toolchain archive by ~400 MB on every job.
+    - name: Save the pinned pnpm installation on main
+      if: inputs.install-dependencies == 'true' && runner.os != 'Windows' && github.ref == 'refs/heads/main' && steps.pnpm-toolchain.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/setup-pnpm
+        key: ${{ steps.pnpm-toolchain.outputs.cache-primary-key }}
 
     - name: Setup Node.js
       if: inputs.setup-node == 'true' || inputs.install-dependencies == 'true'
@@ -89,14 +99,6 @@ runs:
       with:
         path: ${{ steps.pnpm-store.outputs.path }}
         key: node-cache-${{ runner.os }}-${{ steps.pnpm-store.outputs.arch }}-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
-
-    # Save the toolchain before the install fills its nested pnpm store.
-    - name: Save the pinned pnpm installation on main
-      if: inputs.install-dependencies == 'true' && runner.os != 'Windows' && github.ref == 'refs/heads/main' && steps.pnpm-toolchain.outputs.cache-hit != 'true'
-      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: ~/setup-pnpm
-        key: ${{ steps.pnpm-toolchain.outputs.cache-primary-key }}
 
     # Windows: pnpm postinstall uses Unix commands (mkdir -p, cp) that
     # require bash. Configure pnpm to use Git Bash for lifecycle scripts.
@@ -245,22 +247,33 @@ runs:
           console.log('build-ids=' + createHash('sha256').update(identities).digest('hex'));
         " >> "$GITHUB_OUTPUT"
 
+    # Keep paths and key identical regardless of scan-simd-oracle so main CI
+    # and release tag builds share the exact same actions/cache entry (GitHub
+    # hashes the path list into the cache version). The test-only SIMD oracle
+    # lives in its own cache below.
     - name: Restore browser WASM builds
       if: inputs.wasm == 'true'
       id: wasm-cache
-      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
           public/wasm
           resources/wasm
           .tmp/wasm-build-ids.json
-          ${{ inputs.scan-simd-oracle == 'true' && '.tmp/wasm-tests' || '' }}
-        key: wasm-v6-${{ runner.os }}-${{ steps.wasm-sources.outputs.build-ids }}-${{ hashFiles('scripts/build-wasm-tool.mjs', 'scripts/wasm-artifacts.mjs', 'scripts/lib/build-environment.mjs', 'scripts/lib/lower-wasm-bulk-memory.mjs', 'scripts/build-libjpeg-wasm32.sh', 'scripts/build-openjpeg-wasm32.sh') }}${{ inputs.scan-simd-oracle == 'true' && format('-simd-oracle-{0}', hashFiles('scripts/build-scan-primitives-simd-oracle.mjs')) || '' }}
+        key: wasm-v6-${{ runner.os }}-${{ steps.wasm-sources.outputs.build-ids }}-${{ hashFiles('scripts/build-wasm-tool.mjs', 'scripts/wasm-artifacts.mjs', 'scripts/lib/build-environment.mjs', 'scripts/lib/lower-wasm-bulk-memory.mjs', 'scripts/build-libjpeg-wasm32.sh', 'scripts/build-openjpeg-wasm32.sh') }}
         # ensure-wasm-artifacts.mjs checks each artifact's buildId and sha256
         # individually, so a prefix restore keeps unchanged binaries and
         # rebuilds only the modified crate(s).
         restore-keys: |
           wasm-v6-${{ runner.os }}-
+
+    - name: Restore scan-primitives SIMD oracle
+      if: inputs.wasm == 'true' && inputs.scan-simd-oracle == 'true'
+      id: wasm-simd-oracle-cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .tmp/wasm-tests
+        key: wasm-simd-oracle-v1-${{ runner.os }}-${{ steps.wasm-sources.outputs.build-ids }}-${{ hashFiles('scripts/build-scan-primitives-simd-oracle.mjs', 'scripts/build-wasm-tool.mjs', 'scripts/wasm-artifacts.mjs', 'scripts/lib/build-environment.mjs') }}
 
     # On a WASM cache miss, restore compiled wasm32 dependency crates so a
     # single edited crate does not recompile the dependency graph cold. Keep
@@ -311,3 +324,20 @@ runs:
             fi
           done
         fi
+
+    - name: Save browser WASM builds on main
+      if: inputs.wasm == 'true' && github.ref == 'refs/heads/main' && steps.wasm-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          public/wasm
+          resources/wasm
+          .tmp/wasm-build-ids.json
+        key: ${{ steps.wasm-cache.outputs.cache-primary-key }}
+
+    - name: Save scan-primitives SIMD oracle on main
+      if: inputs.wasm == 'true' && inputs.scan-simd-oracle == 'true' && github.ref == 'refs/heads/main' && steps.wasm-simd-oracle-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .tmp/wasm-tests
+        key: ${{ steps.wasm-simd-oracle-cache.outputs.cache-primary-key }}
