@@ -31,7 +31,8 @@ reviews:
     - path: "app/**"
       instructions: >-
         Flag observable regressions in Vue reactivity, lifecycle cleanup,
-        concurrent updates, document identity, and revision handling.
+        concurrent updates, document identity, revision handling, and
+        cross-consumer impact on shared rendering or session code.
     - path: "electron/**"
       instructions: >-
         Check IPC sender and payload validation, process cleanup, path and
