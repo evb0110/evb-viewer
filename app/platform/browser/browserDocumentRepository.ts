@@ -1046,6 +1046,9 @@ export class BrowserDocumentStore {
         {memoryFallback = true}: {memoryFallback?: boolean} = {},
     ) {
         const {durable, memory} = await this.stores();
+        if (!durable && !memoryFallback) {
+            throw new DOMException('Durable browser storage is unavailable', 'QuotaExceededError');
+        }
         const id = browserDocumentRefId(ref);
         const release = await this.lock(id, 0);
         const fileName = meta.fileName ?? getBrowserDocumentFileName(ref);

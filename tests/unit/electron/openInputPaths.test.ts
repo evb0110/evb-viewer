@@ -4,7 +4,7 @@ import {beforeEach, describe, expect, it, vi} from 'vitest';
 
 const mocks = vi.hoisted(() => ({
     broker: {current: null as TJobBrokerModule.JobBroker | null},
-    readExactPageGeometry: vi.fn(),
+    readPdfNativePageGeometry: vi.fn(),
     openFileAsDocument: vi.fn(),
     getWorkingCopyBackingEntry: vi.fn(),
     addRecentInputs: vi.fn(async (..._args: unknown[]) => undefined),
@@ -36,7 +36,10 @@ vi.mock('@electron/file-access/documentStore', () => ({
     cleanupWorkingCopy: vi.fn(async () => undefined),
     documentRevisionToken: () => 'rev-1',
     getWorkingCopyBackingEntry: (...args: unknown[]) => mocks.getWorkingCopyBackingEntry(...args),
+    onDocumentRevisionChanged: vi.fn(() => () => undefined),
+    onOpenDocumentClosed: vi.fn(() => () => undefined),
     runWithWorkingCopyReadBacking: (_ref: string, read: (path: string) => Promise<unknown>) => read('/tmp/large-book.pdf'),
+    WorkingCopyMaterializationError: class WorkingCopyMaterializationError extends Error {},
 }));
 vi.mock('@electron/file-access/openPathCapabilities', () => ({
     allowOpenPaths: vi.fn(),
@@ -52,11 +55,15 @@ vi.mock('@electron/utils/pathValidator', () => ({
     isReservedTempPath: () => false,
 }));
 vi.mock('@electron/operation-lifecycle/mainOperationLifecycle', () => ({
-    registerMainOperation: () => ({
-        id: 'op-open-1',
-        signal: new AbortController().signal,
-        complete: vi.fn(),
-    }),
+    registerMainOperation: () => {
+        const controller = new AbortController();
+        return {
+            id: 'op-open-1',
+            signal: controller.signal,
+            abort: (reason?: string) => controller.abort(new DOMException(reason ?? 'Aborted', 'AbortError')),
+            complete: vi.fn(),
+        };
+    },
 }));
 vi.mock('@electron/features/scan-cleanup/public/generatedOutputs', () => ({
     isScanCleanupGeneratedOutputPath: () => false,
@@ -65,9 +72,14 @@ vi.mock('@electron/features/scan-cleanup/public/generatedOutputs', () => ({
 vi.mock('@electron/file-access/keptOriginalNotices', () => ({
     findKeptOriginal: (...args: unknown[]) => mocks.findKeptOriginal(...args),
 }));
-vi.mock('@electron/features/documents/main/nativePdfMetadata', () => ({
-    readExactPageGeometry: (...args: unknown[]) => mocks.readExactPageGeometry(...args),
-    registerNativePdfSenderCleanup: () => () => undefined,
+vi.mock('@electron/features/page-ops/public/nativePageOpsPath', () => ({
+    resolveNativePageOpsPath: () => '/tools/evb-pdf-page-ops',
+}));
+vi.mock('@electron/utils/appTempDir', () => ({
+    getAppTempDir: () => '/tmp',
+}));
+vi.mock('@electron/pdf/pdfPageSizes', () => ({
+    readPdfNativePageGeometry: (...args: unknown[]) => mocks.readPdfNativePageGeometry(...args),
 }));
 vi.mock('@electron/native-tools/runNativeCommand', () => ({
     cancelNativeCommandGroup: vi.fn(),
@@ -82,10 +94,13 @@ vi.mock('@electron/utils/createLogger', () => ({
 }));
 
 const {openInputPaths} = await import('@electron/features/documents/main/openInputPaths.service');
+const {resetOpeningPageGeometryOwnerForTests, waitForOpeningPageGeometrySettledForTests} =
+    await import('@electron/features/documents/main/openingPageGeometryOwner');
 
 describe('openInputPaths broker admission', () => {
     beforeEach(async () => {
         vi.clearAllMocks();
+        await resetOpeningPageGeometryOwnerForTests();
         const {
             JobBroker,
             MAIN_JOB_BROKER_INTERACTIVE_RESERVE,
@@ -108,7 +123,7 @@ describe('openInputPaths broker admission', () => {
         );
     });
 
-    it('admits pdf-opening-geometry for oversized PDFs on a 2-core 4 GiB low-tier broker', async () => {
+    it('returns >512 MiB open immediately without blocking on geometry and settles under one low-tier broker lease', async () => {
         const entry = {
             ref: '/tmp/working-large-book.pdf',
             openingPageGeometry: undefined as unknown,
@@ -118,7 +133,42 @@ describe('openInputPaths broker admission', () => {
             wasEncrypted: false,
         });
         mocks.getWorkingCopyBackingEntry.mockReturnValue(entry);
-        mocks.readExactPageGeometry.mockResolvedValueOnce([
+        const pendingGeometry = Promise.withResolvers<
+            Array<{
+                pageNumber: number;
+                xPoints: number;
+                yPoints: number;
+                widthPoints: number;
+                heightPoints: number;
+                rotation: number;
+                userUnit: number;
+            }>
+        >();
+        let observedBrokerRun: unknown;
+        let observedSignal: AbortSignal | undefined;
+        mocks.readPdfNativePageGeometry.mockImplementationOnce((_path: string, opts: {brokerRun?: unknown; signal?: AbortSignal}) => {
+            observedBrokerRun = opts.brokerRun;
+            observedSignal = opts.signal;
+            return pendingGeometry.promise;
+        });
+
+        const result = await openInputPaths(['/tmp/large-book.pdf'], {recordRecent: false}, 7);
+
+        expect(result).toEqual({
+            kind: 'pdf',
+            workingPath: '/tmp/working-large-book.pdf',
+            originalPath: '/tmp/large-book.pdf',
+        });
+        // Non-blocking: openInputPaths returned while geometry is still running and NOT canceled.
+        await vi.waitFor(() => expect(mocks.readPdfNativePageGeometry).toHaveBeenCalledTimes(1));
+        expect(observedSignal?.aborted).toBe(false);
+        expect(observedBrokerRun).toBeDefined();
+        expect(mocks.broker.current!.getSnapshot()).toMatchObject({
+            active: 1,
+            queued: 0,
+        });
+
+        pendingGeometry.resolve([
             {
                 pageNumber: 1,
                 xPoints: 0,
@@ -129,19 +179,41 @@ describe('openInputPaths broker admission', () => {
                 userUnit: 1,
             },
         ]);
+        await waitForOpeningPageGeometrySettledForTests(entry as never);
 
-        const result = await openInputPaths(['/tmp/large-book.pdf'], {recordRecent: false}, 7);
-
-        expect(result).toEqual({
-            kind: 'pdf',
-            workingPath: '/tmp/working-large-book.pdf',
-            originalPath: '/tmp/large-book.pdf',
-        });
-        expect(mocks.readExactPageGeometry).toHaveBeenCalledTimes(1);
         expect(entry.openingPageGeometry).toMatchObject({
             kind: 'exact',
             pageCount: 1,
         });
+        expect(mocks.broker.current!.getSnapshot()).toMatchObject({
+            active: 0,
+            queued: 0,
+        });
+    });
+
+    it('cancels the in-flight opening geometry job when an unclaimed >512 MiB open fails before returning', async () => {
+        const entry = {
+            ref: '/tmp/working-aborted-large.pdf',
+            openingPageGeometry: undefined as unknown,
+        };
+        mocks.openFileAsDocument.mockResolvedValueOnce({
+            entry,
+            wasEncrypted: false,
+        });
+        mocks.getWorkingCopyBackingEntry.mockReturnValue(entry);
+        let capturedSignal: AbortSignal | undefined;
+        mocks.readPdfNativePageGeometry.mockImplementationOnce(
+            (_path: string, opts: {signal?: AbortSignal}) =>
+                new Promise((_resolve, reject) => {
+                    capturedSignal = opts.signal;
+                    opts.signal?.addEventListener('abort', () => reject(opts.signal?.reason ?? new Error('aborted')), {once: true});
+                }),
+        );
+        mocks.findKeptOriginal.mockRejectedValueOnce(new Error('kept original lookup failed'));
+
+        await expect(openInputPaths(['/tmp/large-book.pdf'], {recordRecent: false}, 7)).rejects.toThrow('kept original lookup failed');
+
+        expect(capturedSignal?.aborted).toBe(true);
         expect(mocks.broker.current!.getSnapshot()).toMatchObject({
             active: 0,
             queued: 0,
@@ -159,9 +231,10 @@ describe('openInputPaths broker admission', () => {
             requiresSaveAsOnFirstSave: true,
         });
         mocks.getWorkingCopyBackingEntry.mockReturnValue(entry);
-        mocks.readExactPageGeometry.mockResolvedValueOnce(null);
+        mocks.readPdfNativePageGeometry.mockResolvedValueOnce([]);
 
         const result = await openInputPaths(['/tmp/signed-repaired.pdf'], {recordRecent: false}, 7);
+        await waitForOpeningPageGeometrySettledForTests(entry as never);
 
         expect(result).toEqual({
             kind: 'pdf',

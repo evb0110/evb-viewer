@@ -1813,6 +1813,12 @@ export class JobBroker {
     private getOwnerActiveCount(ownerId: string, kind: string) {
         let count = 0;
         for (const active of this.active.values()) {
+            // A lease retained solely for an unproven native exit keeps its
+            // resource charge in `usedResources` so global capacity stays honest,
+            // but is no longer an active running job for per-owner serialization.
+            if (this.retained.has(active.token)) {
+                continue;
+            }
             if (active.ownerId === ownerId && active.kind === kind) {
                 count += 1;
             }

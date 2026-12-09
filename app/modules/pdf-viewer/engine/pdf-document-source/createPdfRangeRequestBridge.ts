@@ -7,6 +7,18 @@ import {logPdfRenderTrace} from '@app/utils/pdfRenderTrace';
 const PDF_RANGE_SUBREAD_BYTES = 8 * 1024 * 1024;
 const PDF_RANGE_DELIVERY_BYTES = 1024 * 1024;
 
+/**
+ * Returns `chunk` directly when it already owns its exact `ArrayBuffer`, so
+ * PDF.js's transport transfers that buffer to its worker without copying.
+ * Partial views into a larger buffer are sliced into an exact owned buffer.
+ */
+function toOwnedDeliveryChunk(chunk: Uint8Array): Uint8Array<ArrayBuffer> {
+    if (chunk.buffer instanceof ArrayBuffer && chunk.byteOffset === 0 && chunk.byteLength === chunk.buffer.byteLength) {
+        return chunk as Uint8Array<ArrayBuffer>;
+    }
+    return chunk.slice();
+}
+
 interface IPdfChunkedRangeTransport extends PDFDataRangeTransport {
     onDataRange(begin: number, chunk: Uint8Array, isLast?: boolean): void;
 }
@@ -111,21 +123,23 @@ export function createPdfRangeRequestBridge({getRenderVersion, onRangeReadFailur
             if (isAbandoned()) {
                 return false;
             }
+            const ownedChunk = toOwnedDeliveryChunk(chunk);
+            const deliveredBytes = ownedChunk.byteLength;
             if (isLast) {
-                transport.onDataRange(begin, chunk);
+                transport.onDataRange(begin, ownedChunk);
             } else {
-                transport.onDataRange(begin, chunk, false);
+                transport.onDataRange(begin, ownedChunk, false);
             }
             logPdfRenderTrace('pdf-document-range-delivery', {
                 begin: deliveryBegin,
-                end: deliveryBegin + chunk.byteLength,
+                end: deliveryBegin + deliveredBytes,
                 requestedBegin: begin,
                 requestedEnd: end,
-                byteLength: chunk.byteLength,
+                byteLength: deliveredBytes,
                 isLast,
                 version,
             });
-            deliveryBegin += chunk.byteLength;
+            deliveryBegin += deliveredBytes;
             return true;
         };
 
@@ -133,7 +147,7 @@ export function createPdfRangeRequestBridge({getRenderVersion, onRangeReadFailur
             if (!deliveryBuffer || deliveryLength === 0) {
                 return true;
             }
-            const chunk = deliveryBuffer.subarray(0, deliveryLength);
+            const chunk = deliveryLength === deliveryBuffer.byteLength ? deliveryBuffer : deliveryBuffer.subarray(0, deliveryLength);
             const delivered = deliver(chunk, isLast);
             deliveryBuffer = null;
             deliveryLength = 0;
@@ -154,6 +168,7 @@ export function createPdfRangeRequestBridge({getRenderVersion, onRangeReadFailur
 
             const requestedLength = Math.min(PDF_RANGE_SUBREAD_BYTES, end - cursor);
             const chunk = await documentFiles.readFileRange(src.path, cursor, requestedLength);
+            const chunkByteLength = chunk.byteLength;
             if (isAbandoned()) {
                 logPdfRenderTrace('pdf-document-range-request-stale-after-read', {
                     begin,
@@ -164,45 +179,49 @@ export function createPdfRangeRequestBridge({getRenderVersion, onRangeReadFailur
                 });
                 return;
             }
-            if (chunk.byteLength === 0) {
+            if (chunkByteLength === 0) {
                 throw new Error(`Range read returned no bytes at ${cursor} before requested end ${end}`);
             }
 
-            if (chunk.byteLength > requestedLength) {
-                throw new Error(`Range read returned ${chunk.byteLength} bytes for ${requestedLength} requested bytes`);
+            if (chunkByteLength > requestedLength) {
+                throw new Error(`Range read returned ${chunkByteLength} bytes for ${requestedLength} requested bytes`);
             }
 
             let sourceOffset = 0;
-            while (sourceOffset < chunk.byteLength) {
+            while (sourceOffset < chunkByteLength) {
                 if (!deliveryBuffer && deliveryLength === 0) {
-                    const remaining = chunk.byteLength - sourceOffset;
+                    const remaining = chunkByteLength - sourceOffset;
+                    const reachesEnd = cursor + chunkByteLength === end;
                     const canDeliverDirectly =
-                        remaining >= PDF_RANGE_DELIVERY_BYTES &&
-                        (remaining % PDF_RANGE_DELIVERY_BYTES === 0 || cursor + chunk.byteLength === end);
+                        reachesEnd || (remaining >= PDF_RANGE_DELIVERY_BYTES && remaining % PDF_RANGE_DELIVERY_BYTES === 0);
                     if (canDeliverDirectly) {
                         let directOffset = sourceOffset;
-                        while (directOffset < chunk.byteLength) {
-                            const directLength = Math.min(PDF_RANGE_DELIVERY_BYTES, chunk.byteLength - directOffset);
+                        while (directOffset < chunkByteLength) {
+                            const directLength = Math.min(PDF_RANGE_DELIVERY_BYTES, chunkByteLength - directOffset);
                             const directEnd = cursor + directOffset + directLength;
-                            if (!deliver(chunk.subarray(directOffset, directOffset + directLength), directEnd === end)) {
+                            const piece =
+                                directOffset === 0 && directLength === chunkByteLength
+                                    ? chunk
+                                    : chunk.subarray(directOffset, directOffset + directLength);
+                            if (!deliver(piece, directEnd === end)) {
                                 return;
                             }
                             directOffset += directLength;
                         }
-                        sourceOffset = chunk.byteLength;
+                        sourceOffset = chunkByteLength;
                         continue;
                     }
-                    deliveryBuffer = new Uint8Array(PDF_RANGE_DELIVERY_BYTES);
+                    deliveryBuffer = new Uint8Array(Math.min(PDF_RANGE_DELIVERY_BYTES, end - (cursor + sourceOffset)));
                 }
 
-                const copyLength = Math.min(chunk.byteLength - sourceOffset, PDF_RANGE_DELIVERY_BYTES - deliveryLength);
                 if (!deliveryBuffer) {
                     throw new Error('PDF range delivery buffer was not allocated');
                 }
+                const copyLength = Math.min(chunkByteLength - sourceOffset, deliveryBuffer.byteLength - deliveryLength);
                 deliveryBuffer.set(chunk.subarray(sourceOffset, sourceOffset + copyLength), deliveryLength);
                 sourceOffset += copyLength;
                 deliveryLength += copyLength;
-                if (deliveryLength === PDF_RANGE_DELIVERY_BYTES) {
+                if (deliveryLength === deliveryBuffer.byteLength) {
                     const isLast = cursor + sourceOffset === end;
                     if (!flushDeliveryBuffer(isLast)) {
                         return;
@@ -211,13 +230,13 @@ export function createPdfRangeRequestBridge({getRenderVersion, onRangeReadFailur
             }
             logPdfRenderTrace('pdf-document-range-subread', {
                 begin: cursor,
-                end: cursor + chunk.byteLength,
+                end: cursor + chunkByteLength,
                 requestedEnd: end,
-                byteLength: chunk.byteLength,
+                byteLength: chunkByteLength,
                 requestedLength,
                 version,
             });
-            cursor += chunk.byteLength;
+            cursor += chunkByteLength;
         }
 
         if (deliveryLength > 0 && !flushDeliveryBuffer(true)) {

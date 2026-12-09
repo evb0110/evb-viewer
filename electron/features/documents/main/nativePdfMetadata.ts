@@ -9,6 +9,16 @@ import {requirePageNumber} from '@contracts/pageNumbers';
 import type {IDocumentsSenderIdContext} from '@electron/features/documents/documentsContexts';
 import {resolveDocumentReadTransport} from '@electron/features/documents/main/documentFileReadHandlers';
 import {resolveExistingReadablePdfPath} from '@electron/features/documents/main/documentFilePathResolution';
+import {
+    getOrStartOpeningPageGeometry,
+    readExactPageGeometry,
+    recordPreflightOpeningGeometry,
+    registerNativePdfSenderCleanup,
+    runOpeningGeometryUnderBroker,
+    runSharedPreflightOpeningGeometry,
+    type IExactFileIdentity,
+    type TExactOpeningPage,
+} from '@electron/features/documents/main/openingPageGeometryOwner';
 import {allowOpenPath} from '@electron/file-access/openPathCapabilities';
 import {getRecentFiles} from '@electron/recentFiles';
 import {readingViewSourceOf, readRecentReadingViewOf} from '@electron/recentReadingViews';
@@ -18,7 +28,6 @@ import {registerMainOperation} from '@electron/operation-lifecycle/mainOperation
 import {abortErrorFromSignal, isAbortError} from '@electron/utils/abort';
 import {createLogger} from '@electron/utils/createLogger';
 import {getErrorMessage} from '@contracts/getErrorMessage';
-import {onSenderLifetimeEnd} from '@electron/utils/onSenderLifetimeEnd';
 import {isErrnoException} from '@contracts/runtimeGuards';
 import {
     assertWorkingCopyRevisionCurrent,
@@ -26,12 +35,11 @@ import {
     getWorkingCopyRevision,
     isWorkingCopyDocumentPath,
 } from '@electron/file-access/documentStore';
-import {normalizePathForLookup} from '@electron/file-access/normalizePathForLookup';
 import {requireEpochMs} from '@contracts/timestamps';
 import {readNativePdfCatalogPart, resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
-import {getAppTempDir} from '@electron/utils/appTempDir';
-import {readPdfNativePageGeometry} from '@electron/pdf/pdfPageSizes';
 import * as v from 'valibot';
+
+export {readExactPageGeometry, registerNativePdfSenderCleanup};
 
 const logger = createLogger('native-pdf-metadata');
 
@@ -111,28 +119,6 @@ async function runNativePdfRead<T>(
     }
 }
 
-export function registerNativePdfSenderCleanup(
-    sender: Electron.WebContents | undefined,
-    abort: (reason: string) => void,
-    navigationReason = 'Renderer navigation canceled native PDF metadata read',
-) {
-    if (!sender) {
-        return () => undefined;
-    }
-    if (sender.isDestroyed()) {
-        abort('Renderer lifecycle ended');
-        return () => undefined;
-    }
-
-    return onSenderLifetimeEnd(
-        sender,
-        (end) => {
-            abort(end === 'main-frame-navigation' ? navigationReason : 'Renderer lifecycle ended');
-        },
-        {navigation: true},
-    );
-}
-
 export async function handlePdfNativePageSizes(
     context: IDocumentsSenderIdContext,
     filePath: unknown,
@@ -153,11 +139,19 @@ export async function handlePdfNativePageSizes(
         });
     }
     await assertWorkingCopyRevisionCurrent(resolvedPath, expectedRevisionToken);
-    const prepared = readPreparedPageGeometry(resolvedPath, context.senderId, expectedRevisionToken);
-    if (prepared) {
-        delete getWorkingCopyBackingEntry(resolvedPath, context.senderId)!.openingPageGeometry;
+    const entry = getWorkingCopyBackingEntry(resolvedPath, context.senderId);
+    if (entry) {
+        const geometry = await getOrStartOpeningPageGeometry(entry, {
+            resolvedPath,
+            expectedRevisionToken,
+            sender: context.sender,
+            senderId: context.senderId,
+            consume: true,
+            originalBackedRead,
+        });
+        await assertWorkingCopyRevisionCurrent(resolvedPath, expectedRevisionToken);
         return {
-            ...prepared,
+            ...geometry,
             documentRef: requireDocumentRef(filePath),
         };
     }
@@ -170,8 +164,10 @@ export async function handlePdfNativePageSizes(
             navigation: 'Renderer navigation canceled native PDF exact page geometry',
         },
         async (signal, cancelGroup) => {
-            const read = (physicalPath: string) => readExactPageGeometry(physicalPath, signal, cancelGroup);
-            const pages = originalBackedRead ? await originalBackedRead.read(read) : await read(resolvedPath);
+            const pages = await runOpeningGeometryUnderBroker(context.senderId, signal, async (brokerRun) => {
+                const read = (physicalPath: string) => readExactPageGeometry(physicalPath, signal, cancelGroup, {brokerRun});
+                return originalBackedRead ? originalBackedRead.read(read) : read(resolvedPath);
+            });
             throwIfAborted(signal);
             await assertWorkingCopyRevisionCurrent(resolvedPath, expectedRevisionToken);
             return pages;
@@ -184,67 +180,6 @@ export async function handlePdfNativePageSizes(
         pageCount: pages.length,
         pages,
     };
-}
-
-/** Every page's box, page rotation and UserUnit, from the same native reader. */
-export async function readExactPageGeometry(physicalPath: string, signal: AbortSignal, cancelGroup: string) {
-    const binaryPath = resolveNativePageOpsPath();
-    if (!binaryPath) {
-        throw new Error('Native page operations are required for exact PDF geometry');
-    }
-    const pages = await readPdfNativePageGeometry(physicalPath, {
-        pdfPageOpsBinary: binaryPath,
-        tempDir: getAppTempDir(),
-        signal,
-        cancelGroup,
-        log: (level, message) => {
-            if (level === 'debug') {
-                logger.debug(message);
-            } else {
-                logger.warn(message);
-            }
-        },
-    });
-    throwIfAborted(signal);
-    if (pages.length < 1) {
-        throw new Error('Native exact geometry returned no pages');
-    }
-    return pages.map((page) => {
-        if (![0, 90, 180, 270].includes(page.rotation) || page.userUnit === undefined) {
-            throw new Error(`Native exact geometry returned invalid page ${String(page.pageNumber)}`);
-        }
-        return {
-            pageNumber: requirePageNumber(page.pageNumber, pages.length),
-            xPoints: page.xPoints,
-            yPoints: page.yPoints,
-            widthPoints: page.widthPoints,
-            heightPoints: page.heightPoints,
-            rotation: page.rotation as 0 | 90 | 180 | 270,
-            userUnit: page.userUnit,
-        };
-    });
-}
-
-function readPreparedPageGeometry(
-    path: string,
-    senderId: number | undefined,
-    revision: NonNullable<ReturnType<typeof parseDocumentRevisionToken>>,
-) {
-    const entry = getWorkingCopyBackingEntry(path, senderId);
-    const geometry = entry?.openingPageGeometry;
-    if (!geometry) {
-        return null;
-    }
-    if (
-        normalizePathForLookup(geometry.documentRef) === normalizePathForLookup(path) &&
-        geometry.documentRevisionToken === revision &&
-        geometry.pageCount > 0 &&
-        geometry.pages.length === geometry.pageCount
-    ) {
-        return geometry;
-    }
-    delete entry.openingPageGeometry;
-    return null;
 }
 
 const nativePdfPageLabelRangeSchema = v.pipe(
@@ -304,8 +239,28 @@ export async function handlePdfPageLabelRanges(context: IDocumentsSenderIdContex
 async function readPdfOpeningGeometryIdentity(resolvedPath: string) {
     try {
         // The file version as a Recent reading view names it, so a remembered view compares exactly.
-        const source = readingViewSourceOf(await stat(resolvedPath, {bigint: true}));
-        return {...source, size: source.sourceSize, modifiedAt: requireEpochMs(Math.trunc(source.sourceModifiedAtMs))};
+        const fileStat = await stat(resolvedPath, {bigint: true});
+        const source = readingViewSourceOf(fileStat);
+        const fileIdentity: IExactFileIdentity | null =
+            typeof fileStat.dev === 'bigint' &&
+            typeof fileStat.ino === 'bigint' &&
+            typeof fileStat.size === 'bigint' &&
+            typeof fileStat.mtimeNs === 'bigint' &&
+            typeof fileStat.ctimeNs === 'bigint'
+                ? {
+                      dev: fileStat.dev,
+                      ino: fileStat.ino,
+                      size: fileStat.size,
+                      mtimeNs: fileStat.mtimeNs,
+                      ctimeNs: fileStat.ctimeNs,
+                  }
+                : null;
+        return {
+            ...source,
+            size: source.sourceSize,
+            modifiedAt: requireEpochMs(Math.trunc(source.sourceModifiedAtMs)),
+            fileIdentity,
+        };
     } catch (error) {
         if (isMissingPdfOpeningGeometrySource(error)) {
             return null;
@@ -326,6 +281,56 @@ function isUnregisteredManagedWorkingCopy(filePath: unknown, senderId?: number) 
     return isWorkingCopyDocumentPath(normalizedPath) && getWorkingCopyBackingEntry(normalizedPath, senderId) === null;
 }
 
+function buildPdfOpeningGeometryShape(
+    identityBefore: Pick<IPdfOpeningGeometry, 'size' | 'modifiedAt'>,
+    openingPage: number,
+    pages: TExactOpeningPage[],
+): IPdfOpeningGeometry {
+    const pageNumber = requirePageNumber(openingPage, pages.length);
+    const opening = pages[pageNumber - 1]!;
+    const displayed = pages.map((page) => {
+        const turned = page.rotation === 90 || page.rotation === 270;
+        return {
+            width: (turned ? page.heightPoints : page.widthPoints) * page.userUnit,
+            height: (turned ? page.widthPoints : page.heightPoints) * page.userUnit,
+        };
+    });
+    return {
+        size: identityBefore.size,
+        modifiedAt: identityBefore.modifiedAt,
+        pageNumber,
+        pageCount: pages.length,
+        width: displayed[pageNumber - 1]!.width,
+        height: displayed[pageNumber - 1]!.height,
+        rotation: opening.rotation,
+        widestPageWidth: displayed.reduce((width, page) => Math.max(width, page.width), 0),
+        tallestPageHeight: displayed.reduce((height, page) => Math.max(height, page.height), 0),
+        pages,
+    };
+}
+
+function handleOpeningGeometryError(error: unknown, signal?: AbortSignal): null {
+    if (signal?.aborted) {
+        throw abortErrorFromSignal(signal);
+    }
+    if (isAbortError(error) || getUnprovenNativeTerminationDetail(error) !== undefined || error instanceof NativeToolBuildMismatchError) {
+        throw error;
+    }
+    if (hasNativeErrorCode(error) && (error.code === 'encrypted' || error.code === 'needs-password')) {
+        // Opening geometry runs before the password prompt, so
+        // an encrypted trailer is an expected no-shape outcome.
+        logger.debug('PDF opening page geometry skipped for encrypted PDF', {error: getErrorMessage(error)});
+        return null;
+    }
+    if (hasNativeErrorCode(error) && NON_FATAL_OPENING_GEOMETRY_ERROR_CODES.has(error.code)) {
+        // Leave repairable recovery or malformed refusal to the
+        // ordinary document open flow without an uncertain shape.
+        logger.warn('PDF opening page geometry unavailable', {error: getErrorMessage(error)});
+        return null;
+    }
+    throw error;
+}
+
 export async function handlePdfOpeningGeometry(context: IDocumentsSenderIdContext, filePath: unknown): Promise<IPdfOpeningGeometry | null> {
     if (isUnregisteredManagedWorkingCopy(filePath, context.senderId)) {
         return null;
@@ -343,7 +348,27 @@ export async function handlePdfOpeningGeometry(context: IDocumentsSenderIdContex
     // A working copy that still reads its original keeps its admission
     // identity when the original changes, so only the checked read can tell.
     if (originalBackedRead) {
-        return readPdfOpeningGeometry(context, resolvedPath, originalBackedRead, normalizePdfOpeningIdentity(originalBackedRead.identity));
+        const identity = normalizePdfOpeningIdentity(originalBackedRead.identity);
+        const entry = getWorkingCopyBackingEntry(resolvedPath, context.senderId);
+        if (entry) {
+            try {
+                const revision = await getWorkingCopyRevision(resolvedPath, context.senderId);
+                await assertWorkingCopyRevisionCurrent(resolvedPath, revision.token);
+                const geometry = await getOrStartOpeningPageGeometry(entry, {
+                    resolvedPath,
+                    expectedRevisionToken: revision.token,
+                    sender: context.sender,
+                    senderId: context.senderId,
+                    consume: false,
+                    originalBackedRead,
+                });
+                return buildPdfOpeningGeometryShape(identity, 1, geometry.pages);
+            } catch (error) {
+                return handleOpeningGeometryError(error);
+            }
+        }
+        const pages = await readPdfOpeningGeometryPages(context, resolvedPath, originalBackedRead);
+        return pages ? buildPdfOpeningGeometryShape(identity, 1, pages) : null;
     }
     const identityBefore = await readPdfOpeningGeometryIdentity(resolvedPath);
     if (identityBefore === null) {
@@ -358,12 +383,41 @@ export async function handlePdfOpeningGeometry(context: IDocumentsSenderIdContex
         return null;
     }
     const readingPage = readingView?.anchor?.page ?? readingView?.currentPage ?? 1;
-    const shape = await readPdfOpeningGeometry(context, resolvedPath, null, identityBefore, readingPage);
-    const matched = readingView !== null && shape?.pageNumber === readingPage && shape.pageCount === readingView.pageCount;
+    let pages: TExactOpeningPage[] | null;
+    try {
+        pages = await runSharedPreflightOpeningGeometry(context, resolvedPath, identityBefore.fileIdentity, async () => {
+            const read = await readPdfOpeningGeometryPages(context, resolvedPath, null);
+            if (!read) {
+                return [];
+            }
+            return read;
+        });
+        if (pages.length === 0) {
+            pages = null;
+        }
+    } catch (error) {
+        pages = handleOpeningGeometryError(error);
+    }
     const identityAfter = await readPdfOpeningGeometryIdentity(resolvedPath);
     if (identityAfter?.size !== identityBefore.size || identityAfter.sourceModifiedAtMs !== identityBefore.sourceModifiedAtMs) {
         return null;
     }
+    const exactIdentityPresent = identityBefore.fileIdentity !== null && identityAfter.fileIdentity !== null;
+    const exactIdentityMatches =
+        exactIdentityPresent &&
+        identityBefore.fileIdentity!.dev === identityAfter.fileIdentity!.dev &&
+        identityBefore.fileIdentity!.ino === identityAfter.fileIdentity!.ino &&
+        identityBefore.fileIdentity!.size === identityAfter.fileIdentity!.size &&
+        identityBefore.fileIdentity!.mtimeNs === identityAfter.fileIdentity!.mtimeNs &&
+        identityBefore.fileIdentity!.ctimeNs === identityAfter.fileIdentity!.ctimeNs;
+    if (exactIdentityPresent && !exactIdentityMatches) {
+        return null;
+    }
+    if (pages && exactIdentityMatches) {
+        recordPreflightOpeningGeometry(context, resolvedPath, identityBefore.fileIdentity!, pages);
+    }
+    const shape = pages ? buildPdfOpeningGeometryShape(identityBefore, readingPage, pages) : null;
+    const matched = readingView !== null && shape?.pageNumber === readingPage && shape.pageCount === readingView.pageCount;
     return shape && (matched || shape.pageNumber === 1)
         ? {
               ...shape,
@@ -372,13 +426,11 @@ export async function handlePdfOpeningGeometry(context: IDocumentsSenderIdContex
         : null;
 }
 
-async function readPdfOpeningGeometry(
+async function readPdfOpeningGeometryPages(
     context: IDocumentsSenderIdContext,
     resolvedPath: string,
     originalBackedRead: ReturnType<typeof resolveDocumentReadTransport>,
-    identityBefore: Pick<IPdfOpeningGeometry, 'size' | 'modifiedAt'>,
-    openingPage = 1,
-): Promise<IPdfOpeningGeometry | null> {
+): Promise<TExactOpeningPage[] | null> {
     return runNativePdfRead(
         context,
         resolvedPath,
@@ -387,64 +439,16 @@ async function readPdfOpeningGeometry(
             navigation: 'Renderer navigation canceled PDF opening geometry discovery',
         },
         async (signal, cancelGroup) => {
-            const read = async (physicalPath: string): Promise<IPdfOpeningGeometry | null> => {
-                let pages: Awaited<ReturnType<typeof readExactPageGeometry>>;
-                try {
-                    let prepared: IPdfNativePageGeometry | null = null;
-                    if (getWorkingCopyBackingEntry(resolvedPath, context.senderId)?.openingPageGeometry) {
-                        const revision = await getWorkingCopyRevision(resolvedPath, context.senderId);
-                        await assertWorkingCopyRevisionCurrent(resolvedPath, revision.token);
-                        prepared = readPreparedPageGeometry(resolvedPath, context.senderId, revision.token);
-                    }
-                    pages = prepared?.pages ?? (await readExactPageGeometry(physicalPath, signal, cancelGroup));
-                } catch (error) {
-                    throwIfAborted(signal);
-                    if (
-                        isAbortError(error) ||
-                        getUnprovenNativeTerminationDetail(error) !== undefined ||
-                        error instanceof NativeToolBuildMismatchError
-                    ) {
-                        throw error;
-                    }
-                    if (hasNativeErrorCode(error) && (error.code === 'encrypted' || error.code === 'needs-password')) {
-                        // Opening geometry runs before the password prompt, so
-                        // an encrypted trailer is an expected no-shape outcome.
-                        logger.debug('PDF opening page geometry skipped for encrypted PDF', {error: getErrorMessage(error)});
-                        return null;
-                    }
-                    if (hasNativeErrorCode(error) && NON_FATAL_OPENING_GEOMETRY_ERROR_CODES.has(error.code)) {
-                        // Leave repairable recovery or malformed refusal to the
-                        // ordinary document open flow without an uncertain shape.
-                        logger.warn('PDF opening page geometry unavailable', {error: getErrorMessage(error)});
-                        return null;
-                    }
-                    throw error;
-                }
-                const pageNumber = requirePageNumber(openingPage, pages.length);
-                const opening = pages[pageNumber - 1]!;
-                const displayed = pages.map((page) => {
-                    const turned = page.rotation === 90 || page.rotation === 270;
-                    return {
-                        width: (turned ? page.heightPoints : page.widthPoints) * page.userUnit,
-                        height: (turned ? page.widthPoints : page.heightPoints) * page.userUnit,
-                    };
+            try {
+                const pages = await runOpeningGeometryUnderBroker(context.senderId, signal, async (brokerRun) => {
+                    const read = (physicalPath: string) => readExactPageGeometry(physicalPath, signal, cancelGroup, {brokerRun});
+                    return originalBackedRead ? originalBackedRead.read(read) : read(resolvedPath);
                 });
-                return {
-                    size: identityBefore.size,
-                    modifiedAt: identityBefore.modifiedAt,
-                    pageNumber,
-                    pageCount: pages.length,
-                    width: displayed[pageNumber - 1]!.width,
-                    height: displayed[pageNumber - 1]!.height,
-                    rotation: opening.rotation,
-                    widestPageWidth: displayed.reduce((width, page) => Math.max(width, page.width), 0),
-                    tallestPageHeight: displayed.reduce((height, page) => Math.max(height, page.height), 0),
-                    pages,
-                };
-            };
-            const shape = originalBackedRead ? await originalBackedRead.read(read) : await read(resolvedPath);
-            throwIfAborted(signal);
-            return shape;
+                throwIfAborted(signal);
+                return pages;
+            } catch (error) {
+                return handleOpeningGeometryError(error, signal);
+            }
         },
     );
 }

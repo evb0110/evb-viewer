@@ -12,10 +12,14 @@ import type * as BrowserQpdfEngineClient from '@app/platform/browser-api/browser
 import {cast} from '@tests/helpers/cast';
 
 const qpdfMock = vi.hoisted(() => ({runBrowserQpdfCommand: vi.fn()}));
+const pageOpsWorkerMock = vi.hoisted(() => ({runBrowserPageOpsWorkerRequest: vi.fn()}));
 
 vi.mock('@app/platform/browser-api/browserQpdfEngineClient', async (importOriginal) => ({
     ...(await importOriginal<typeof BrowserQpdfEngineClient>()),
     runBrowserQpdfCommand: (...args: unknown[]) => qpdfMock.runBrowserQpdfCommand(...args),
+}));
+vi.mock('@app/platform/browser-api/browserPageOpsWorkerClient', () => ({
+    runBrowserPageOpsWorkerRequest: (...args: unknown[]) => pageOpsWorkerMock.runBrowserPageOpsWorkerRequest(...args),
 }));
 
 // The engine's range SHA-256 runs in a worker; here it is the same digest over the Blob's bytes.
@@ -334,5 +338,295 @@ describe('browser save target publication facts', () => {
         const downloaded = objectUrl.mock.calls[0]![0];
         assert(downloaded instanceof Blob);
         expect(new Uint8Array(await downloaded.arrayBuffer())).toEqual(bytes);
+    });
+
+    it('validates Save As below the qpdf cutoff with the captured Blob without calling input.arrayBuffer()', async () => {
+        const bytes = new TextEncoder().encode('%PDF-1.7\n% blob-backed save as\n%%EOF\n');
+        const inputBlob = new Blob([bytes], {type: 'application/pdf'});
+        const arrayBufferSpy = vi.spyOn(inputBlob, 'arrayBuffer').mockImplementation(() => {
+            throw new Error('Save As validation must not materialize the full Blob via arrayBuffer()');
+        });
+        const writtenChunks: unknown[] = [];
+        const writable = {
+            write: vi.fn(async (chunk: unknown) => {
+                writtenChunks.push(chunk);
+            }),
+            close: vi.fn(async () => undefined),
+            abort: vi.fn(async () => undefined),
+        };
+        const targetHandle = cast<FileSystemFileHandle>({
+            name: 'copy.pdf',
+            queryPermission: vi.fn(async () => 'granted'),
+            createWritable: vi.fn(async () => writable),
+            isSameEntry: vi.fn(async () => false),
+        });
+        const adoptedRef = requireDocumentRef('browser://documents/adopted-copy/copy.pdf');
+        vi.stubGlobal('window', {showSaveFilePicker: vi.fn(async () => targetHandle)});
+        vi.spyOn(browserDocumentStore, 'assertDocumentRevisionCurrent').mockResolvedValue(undefined);
+        vi.spyOn(browserDocumentStore, 'getSaveTarget').mockResolvedValue({saveName: 'paper.pdf', saveKind: 'pdf', saveHandle: null});
+        vi.spyOn(browserDocumentStore, 'getSourceRef').mockResolvedValue(sourceRef);
+        vi.spyOn(browserDocumentStore, 'readableRevision').mockResolvedValue({
+            blob: inputBlob,
+            token: revision.token,
+            byteRevision: undefined,
+            instance: Symbol('instance-1'),
+        });
+        vi.spyOn(browserDocumentStore, 'requireEntry').mockResolvedValue(
+            cast({
+                ref: workingRef,
+                sourceRef,
+                saveName: 'paper.pdf',
+                saveHandle: null,
+                doc: {state: () => ({current: {id: 1}, destination: null, baseline: null})},
+            }),
+        );
+        vi.spyOn(browserDocumentStore, 'createStoredDocument').mockResolvedValue(adoptedRef);
+        vi.spyOn(browserDocumentStore, 'touchRecentFile').mockResolvedValue(undefined);
+        qpdfMock.runBrowserQpdfCommand.mockReset();
+        qpdfMock.runBrowserQpdfCommand.mockResolvedValue({
+            exitCode: 0,
+            stdout: 'checking document.pdf\nNo syntax or stream encoding errors found',
+            stderr: '',
+            output: null,
+        });
+        pageOpsWorkerMock.runBrowserPageOpsWorkerRequest.mockReset();
+        pageOpsWorkerMock.runBrowserPageOpsWorkerRequest.mockResolvedValue({
+            isSigned: true,
+            isEncrypted: false,
+            isTagged: false,
+            pdfaLevel: null,
+            hasAcroForm: true,
+            hasXfa: false,
+            canIncrementalSave: true,
+        });
+
+        const {savePdfAsFromWorkingCopy} = await import('@app/platform/browser-api/browserSaveTargets');
+        await expect(
+            savePdfAsFromWorkingCopy(workingRef, {optimizeLossless: true}, {expectedDocumentRevisionToken: revision.token}),
+        ).resolves.toBe(adoptedRef);
+
+        expect(arrayBufferSpy).not.toHaveBeenCalled();
+        expect(qpdfMock.runBrowserQpdfCommand).toHaveBeenCalledWith('check', inputBlob, expect.any(Object));
+        expect(pageOpsWorkerMock.runBrowserPageOpsWorkerRequest).toHaveBeenCalledWith(
+            'conformance',
+            {source: inputBlob},
+            expect.any(Object),
+        );
+        expect(writtenChunks).toEqual([inputBlob]);
+    });
+
+    it('stages an independent snapshot before createWritable() on same-handle Save As overwrite and keeps conflict checks', async () => {
+        const bytes = new TextEncoder().encode('%PDF-1.7\n% same handle\n%%EOF\n');
+        let generation = 0;
+        const makeHandleFile = (gen: number, lastModified: number) => {
+            const file = new File([bytes], 'same.pdf', {type: 'application/pdf', lastModified});
+            const origSlice = file.slice.bind(file);
+            vi.spyOn(file, 'arrayBuffer').mockImplementation(async () => {
+                throw new Error('Validation must not call full File.arrayBuffer()');
+            });
+            vi.spyOn(file, 'slice').mockImplementation((start?: number, end?: number, contentType?: string) => {
+                if (gen !== generation) {
+                    throw new DOMException('Invalidated file snapshot', 'NotReadableError');
+                }
+                return origSlice(start, end, contentType);
+            });
+            return file;
+        };
+
+        let diskModifiedAt = 1000;
+        const initialFile = makeHandleFile(0, diskModifiedAt);
+        const writtenChunks: unknown[] = [];
+        const writable = {
+            write: vi.fn(async (chunk: unknown) => {
+                writtenChunks.push(chunk);
+            }),
+            close: vi.fn(async () => undefined),
+            abort: vi.fn(async () => undefined),
+        };
+        const sameHandle = cast<FileSystemFileHandle>({
+            name: 'same.pdf',
+            queryPermission: vi.fn(async () => 'granted'),
+            isSameEntry: vi.fn(async (other: FileSystemFileHandle) => other === sameHandle),
+            getFile: vi.fn(async () => makeHandleFile(generation, diskModifiedAt)),
+            createWritable: vi.fn(async () => {
+                // Opening createWritable invalidates earlier File snapshots on the same OS handle.
+                generation += 1;
+                return writable;
+            }),
+        });
+        const stagedSelfRef = requireDocumentRef('browser://documents/transient-self/same.pdf');
+        const stagedSelfBlob = new Blob([bytes], {type: 'application/pdf'});
+        const adoptedRef = requireDocumentRef('browser://documents/adopted-same/same.pdf');
+        vi.stubGlobal('window', {showSaveFilePicker: vi.fn(async () => sameHandle)});
+        vi.spyOn(browserDocumentStore, 'assertDocumentRevisionCurrent').mockResolvedValue(undefined);
+        vi.spyOn(browserDocumentStore, 'getSaveTarget').mockResolvedValue({saveName: 'same.pdf', saveKind: 'pdf', saveHandle: sameHandle});
+        vi.spyOn(browserDocumentStore, 'getSourceRef').mockResolvedValue(sourceRef);
+        vi.spyOn(browserDocumentStore, 'readableRevision').mockResolvedValue({
+            blob: initialFile,
+            token: revision.token,
+            byteRevision: undefined,
+            instance: Symbol('instance-1'),
+        });
+        vi.spyOn(browserDocumentStore, 'requireEntry').mockResolvedValue(
+            cast({
+                ref: workingRef,
+                sourceRef,
+                saveName: 'same.pdf',
+                saveHandle: sameHandle,
+                doc: {state: () => ({current: null, destination: null, baseline: null})},
+            }),
+        );
+        const createStoredSpy = vi
+            .spyOn(browserDocumentStore, 'createStoredDocument')
+            .mockResolvedValueOnce(stagedSelfRef)
+            .mockResolvedValueOnce(adoptedRef);
+        vi.spyOn(browserDocumentStore, 'readableBlob').mockResolvedValue(stagedSelfBlob);
+        const removeSpy = vi.spyOn(browserDocumentStore, 'remove').mockResolvedValue(undefined);
+        vi.spyOn(browserDocumentStore, 'touchRecentFile').mockResolvedValue(undefined);
+        qpdfMock.runBrowserQpdfCommand.mockReset();
+        qpdfMock.runBrowserQpdfCommand.mockResolvedValue({
+            exitCode: 0,
+            stdout: '',
+            stderr: '',
+            output: null,
+        });
+
+        const {savePdfAsFromWorkingCopy} = await import('@app/platform/browser-api/browserSaveTargets');
+        await expect(savePdfAsFromWorkingCopy(workingRef, undefined, {expectedDocumentRevisionToken: revision.token})).resolves.toBe(
+            adoptedRef,
+        );
+
+        // Staged an independent copy before createWritable(), wrote that independent snapshot, and removed it afterward.
+        expect(createStoredSpy).toHaveBeenNthCalledWith(
+            1,
+            'same.pdf',
+            initialFile,
+            expect.objectContaining({kind: 'output', retention: 'transient'}),
+        );
+        expect(writtenChunks).toEqual([stagedSelfBlob]);
+        expect(removeSpy).toHaveBeenCalledWith(stagedSelfRef);
+
+        // Conflict check: if the same handle changed externally before publish, Save As refuses without writing.
+        generation = 0;
+        const freshInitialFile = makeHandleFile(0, diskModifiedAt);
+        diskModifiedAt = 2000;
+        vi.spyOn(browserDocumentStore, 'readableRevision').mockResolvedValueOnce({
+            blob: freshInitialFile,
+            token: revision.token,
+            byteRevision: undefined,
+            instance: Symbol('instance-1'),
+        });
+        createStoredSpy.mockResolvedValueOnce(stagedSelfRef);
+        (sameHandle.createWritable as ReturnType<typeof vi.fn>).mockClear();
+
+        await expect(savePdfAsFromWorkingCopy(workingRef, undefined, {expectedDocumentRevisionToken: revision.token})).rejects.toThrow();
+        expect(sameHandle.createWritable).not.toHaveBeenCalled();
+
+        // Same-size and same-mtime external edit must be rejected even when baseline is metadata-only (freshly opened handle).
+        const {fileFact} = await import('@app/platform/browser/browserPublication');
+        const originalBytes = new TextEncoder().encode('%PDF-1.7\n% ORIG-111\n%%EOF\n');
+        const editedSameSizeBytes = new TextEncoder().encode('%PDF-1.7\n% EDIT-222\n%%EOF\n');
+        expect(editedSameSizeBytes.byteLength).toBe(originalBytes.byteLength);
+        const baselineFile = new File([originalBytes], 'same.pdf', {type: 'application/pdf', lastModified: 3000});
+        const metadataOnlyBaseline = fileFact(baselineFile);
+        const externalEditedFile = new File([editedSameSizeBytes], 'same.pdf', {type: 'application/pdf', lastModified: 3000});
+
+        (sameHandle.getFile as ReturnType<typeof vi.fn>).mockResolvedValueOnce(externalEditedFile);
+        vi.spyOn(browserDocumentStore, 'readableRevision').mockResolvedValueOnce({
+            blob: baselineFile,
+            token: revision.token,
+            byteRevision: undefined,
+            instance: Symbol('instance-2'),
+        });
+        vi.spyOn(browserDocumentStore, 'requireEntry').mockResolvedValueOnce(
+            cast({
+                ref: workingRef,
+                sourceRef,
+                saveName: 'same.pdf',
+                saveHandle: sameHandle,
+                doc: {state: () => ({current: null, destination: null, baseline: metadataOnlyBaseline})},
+            }),
+        );
+        createStoredSpy.mockResolvedValueOnce(stagedSelfRef);
+        (sameHandle.createWritable as ReturnType<typeof vi.fn>).mockClear();
+
+        await expect(savePdfAsFromWorkingCopy(workingRef, undefined, {expectedDocumentRevisionToken: revision.token})).rejects.toThrow();
+        expect(sameHandle.createWritable).not.toHaveBeenCalled();
+
+        // When OPFS transient staging rejects with QuotaExceededError, same-handle Save As falls back to a single owned Uint8Array without readableBlob.
+        const fallbackFile = new File([originalBytes], 'same.pdf', {type: 'application/pdf', lastModified: 4000});
+        (sameHandle.getFile as ReturnType<typeof vi.fn>).mockResolvedValueOnce(fallbackFile);
+        vi.spyOn(browserDocumentStore, 'readableRevision').mockResolvedValueOnce({
+            blob: fallbackFile,
+            token: revision.token,
+            byteRevision: undefined,
+            instance: Symbol('instance-3'),
+        });
+        vi.spyOn(browserDocumentStore, 'requireEntry').mockResolvedValueOnce(
+            cast({
+                ref: workingRef,
+                sourceRef,
+                saveName: 'same.pdf',
+                saveHandle: sameHandle,
+                doc: {state: () => ({current: null, destination: null, baseline: fileFact(fallbackFile)})},
+            }),
+        );
+        const readableBlobSpy = vi.spyOn(browserDocumentStore, 'readableBlob');
+        readableBlobSpy.mockClear();
+        writtenChunks.length = 0;
+        createStoredSpy.mockRejectedValueOnce(new DOMException('OPFS unavailable', 'QuotaExceededError')).mockResolvedValueOnce(adoptedRef);
+
+        await expect(savePdfAsFromWorkingCopy(workingRef, undefined, {expectedDocumentRevisionToken: revision.token})).resolves.toBe(
+            adoptedRef,
+        );
+        expect(readableBlobSpy).not.toHaveBeenCalled();
+        expect(writtenChunks).toHaveLength(1);
+        expect(writtenChunks[0]).toBeInstanceOf(ArrayBuffer);
+        expect(Array.from(new Uint8Array(writtenChunks[0] as ArrayBuffer))).toEqual(Array.from(originalBytes));
+
+        // When the captured File throws NotReadableError and the baseline carries a content-v2 witness,
+        // same-handle Save As must reject a same-size/same-mtime external replacement.
+        class UnreadableFile extends File {
+            public override slice(start?: number, end?: number, type?: string): Blob {
+                const sliced = super.slice(start, end, type);
+                return Object.assign(sliced, {
+                    arrayBuffer: () => Promise.reject(new DOMException('File became unreadable', 'NotReadableError')),
+                });
+            }
+        }
+        const {contentWitness} = await import('@document-store/contentWitness');
+        const originalContentWitness = await contentWitness(originalBytes.byteLength, async (offset, length) =>
+            originalBytes.subarray(offset, offset + length),
+        );
+        const unreadableBaselineFile = new UnreadableFile([originalBytes], 'same.pdf', {
+            type: 'application/pdf',
+            lastModified: 3000,
+        });
+        (sameHandle.getFile as ReturnType<typeof vi.fn>).mockResolvedValueOnce(externalEditedFile);
+        vi.spyOn(browserDocumentStore, 'readableRevision').mockResolvedValueOnce({
+            blob: unreadableBaselineFile,
+            token: revision.token,
+            byteRevision: undefined,
+            instance: Symbol('instance-4'),
+        });
+        vi.spyOn(browserDocumentStore, 'requireEntry').mockResolvedValueOnce(
+            cast({
+                ref: workingRef,
+                sourceRef,
+                saveName: 'same.pdf',
+                saveHandle: sameHandle,
+                doc: {
+                    state: () => ({
+                        current: null,
+                        destination: null,
+                        baseline: `${fileFact(unreadableBaselineFile)} ${originalContentWitness}`,
+                    }),
+                },
+            }),
+        );
+        (sameHandle.createWritable as ReturnType<typeof vi.fn>).mockClear();
+
+        await expect(savePdfAsFromWorkingCopy(workingRef, undefined, {expectedDocumentRevisionToken: revision.token})).rejects.toThrow();
+        expect(sameHandle.createWritable).not.toHaveBeenCalled();
     });
 });

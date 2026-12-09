@@ -1,3 +1,6 @@
+import {createHash} from 'node:crypto';
+import type {BigIntStats} from 'node:fs';
+import {open, stat} from 'node:fs/promises';
 import {extname, isAbsolute} from 'path';
 import {isSupportedOpenPath} from '@electron/image/pdfConversion';
 import {
@@ -27,7 +30,8 @@ import type {TDocumentRevisionToken} from '@contracts/documentRevision';
 import {isPdfFileEncrypted} from '@electron/file-access/isPdfFileEncrypted';
 import {decryptWorkingCopyWithWriter, encodePdfPasswordBytes, PdfDecryptAttemptError} from '@electron/file-access/workingCopyDecryption';
 import type {TOpenPath} from '@electron/file-access/openPathCapabilities';
-import {normalizePdfAppendBase, pdfNeedsAppendBaseRewrite} from '@electron/pdf/pdfAppendBase';
+import {normalizePdfAppendBase, probePdfAppendAdmission} from '@electron/pdf/pdfAppendBase';
+import type {TPdfAppendAdmission} from '@contracts/pdfAppendAdmission';
 import {analyzePdfConformancePath} from '@electron/features/documents/main/pdfConformancePathAnalysis';
 import {isAbortError} from '@electron/utils/abort';
 import {createLogger} from '@electron/utils/createLogger';
@@ -85,6 +89,70 @@ async function isSourceSignedOrInconclusive(filePath: string, signal?: AbortSign
     }
 }
 
+const FULL_PROBE_DIGEST_MAX_BYTES = 4 * 1024 * 1024;
+const LARGE_PROBE_HEAD_BYTES = 64 * 1024;
+const LARGE_PROBE_TAIL_BYTES = 128 * 1024;
+
+async function statFileIdentity(filePath: string): Promise<BigIntStats | null> {
+    return stat(filePath, {bigint: true}).catch(() => null);
+}
+
+function sameFileIdentity(left: BigIntStats | null, right: BigIntStats | null): boolean {
+    return (
+        left !== null &&
+        right !== null &&
+        left.dev === right.dev &&
+        left.ino === right.ino &&
+        left.size === right.size &&
+        left.mtimeNs === right.mtimeNs &&
+        left.ctimeNs === right.ctimeNs
+    );
+}
+
+async function computeFileProbeDigest(filePath: string, expectedSize: bigint): Promise<string | null> {
+    if (expectedSize < 0n || expectedSize > BigInt(Number.MAX_SAFE_INTEGER)) {
+        return null;
+    }
+    const size = Number(expectedSize);
+    const hash = createHash('sha256');
+    let handle: Awaited<ReturnType<typeof open>> | null = null;
+    try {
+        handle = await open(filePath, 'r');
+        const readRange = async (offset: number, length: number) => {
+            const buffer = Buffer.allocUnsafe(length);
+            let filled = 0;
+            while (filled < length) {
+                const {bytesRead} = await handle!.read(buffer, filled, length - filled, offset + filled);
+                if (bytesRead <= 0) {
+                    return false;
+                }
+                filled += bytesRead;
+            }
+            hash.update(buffer);
+            return true;
+        };
+        if (size <= FULL_PROBE_DIGEST_MAX_BYTES) {
+            if (size > 0 && !(await readRange(0, size))) {
+                return null;
+            }
+            return `full:${size}:${hash.digest('hex')}`;
+        }
+        const headLen = Math.min(LARGE_PROBE_HEAD_BYTES, size);
+        const tailLen = Math.min(LARGE_PROBE_TAIL_BYTES, size - headLen);
+        if (!(await readRange(0, headLen))) {
+            return null;
+        }
+        if (tailLen > 0 && !(await readRange(size - tailLen, tailLen))) {
+            return null;
+        }
+        return `edges:${size}:${hash.digest('hex')}`;
+    } catch {
+        return null;
+    } finally {
+        await handle?.close().catch(() => undefined);
+    }
+}
+
 /**
  * Decrypting or repairing a PDF is its first mutation, made before anyone reads it: the viewer reads decrypted
  * bytes, and the object numbers it captures belong to the file its edits are appended to. An ordinary PDF is left
@@ -95,7 +163,23 @@ async function preparePdf(entry: IOpenDocument, readPath: string, options: IPrep
     let requiresSaveAsOnFirstSave = false;
     try {
         const encrypted = await isPdfFileEncrypted(readPath);
-        const needsRewrite = !encrypted && (await pdfNeedsAppendBaseRewrite(readPath, options.signal));
+        let verifiedInitialProbe: {admission: TPdfAppendAdmission; stat: BigIntStats; digest: string} | null = null;
+        let needsRewrite = false;
+        if (!encrypted) {
+            const statBeforeProbe = await statFileIdentity(readPath);
+            const initialAdmission = await probePdfAppendAdmission(readPath, options.signal);
+            const statAfterProbe = await statFileIdentity(readPath);
+            needsRewrite = initialAdmission?.verdict === 'repairable';
+            if (needsRewrite && initialAdmission !== null && sameFileIdentity(statBeforeProbe, statAfterProbe)) {
+                const digest = await computeFileProbeDigest(readPath, statBeforeProbe!.size);
+                const statAfterDigest = await statFileIdentity(readPath);
+                const canTrustMetadataOnLargeFile =
+                    statBeforeProbe!.size <= BigInt(FULL_PROBE_DIGEST_MAX_BYTES) || statBeforeProbe!.ctimeNs !== 0n;
+                if (digest !== null && canTrustMetadataOnLargeFile && sameFileIdentity(statBeforeProbe, statAfterDigest)) {
+                    verifiedInitialProbe = {admission: initialAdmission, stat: statBeforeProbe!, digest};
+                }
+            }
+        }
         if (!encrypted && !needsRewrite) {
             return {wasEncrypted: false, requiresSaveAsOnFirstSave: false};
         }
@@ -111,13 +195,29 @@ async function preparePdf(entry: IOpenDocument, readPath: string, options: IPrep
                     }
                     wasEncrypted = decryption.wasEncrypted;
                 }
-                const willRewriteBase = wasEncrypted || needsRewrite || (await pdfNeedsAppendBaseRewrite(staged, options.signal));
+                let reusableAdmission: TPdfAppendAdmission | undefined;
+                if (!encrypted && !wasEncrypted && verifiedInitialProbe !== null) {
+                    const [sourceAfterStage, stagedStat] = await Promise.all([statFileIdentity(readPath), statFileIdentity(staged)]);
+                    if (
+                        sameFileIdentity(sourceAfterStage, verifiedInitialProbe.stat) &&
+                        stagedStat?.size === verifiedInitialProbe.stat.size
+                    ) {
+                        const stagedDigest = await computeFileProbeDigest(staged, stagedStat.size);
+                        if (stagedDigest === verifiedInitialProbe.digest) {
+                            reusableAdmission = verifiedInitialProbe.admission;
+                        }
+                    }
+                } else if (encrypted && !wasEncrypted) {
+                    reusableAdmission = (await probePdfAppendAdmission(staged, options.signal)) ?? undefined;
+                }
+                const willRewriteBase = wasEncrypted || needsRewrite || reusableAdmission?.verdict === 'repairable';
                 const sourceSignedOrInconclusive = willRewriteBase
                     ? await isSourceSignedOrInconclusive(wasEncrypted ? staged : readPath, options.signal)
                     : false;
                 const normalized = await normalizePdfAppendBase(staged, staged, {
                     ...(options.signal ? {signal: options.signal} : {}),
                     ...(options.admitRewrite ? {admitRewrite: options.admitRewrite} : {}),
+                    ...(reusableAdmission ? {initialAdmission: reusableAdmission} : {}),
                 });
                 if (wasEncrypted || normalized) {
                     requiresSaveAsOnFirstSave = sourceSignedOrInconclusive;

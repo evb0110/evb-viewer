@@ -193,10 +193,18 @@ export function createMemoryStorePort(): IStorePort {
     const contents = (file: TMemoryFile) => file.buffer.subarray(0, file.length);
     const bytesOf = (path: string) => contents(entryOf(path));
     const blobFor = async (file: TMemoryFile) => (file.blob ??= new Blob([contents(file) as Uint8Array<ArrayBuffer>]));
-    const put = (path: string, bytes: Uint8Array) => void files.set(path, {buffer: bytes.slice(), length: bytes.byteLength});
+    const putOwned = (path: string, bytes: Uint8Array) => void files.set(path, {buffer: bytes, length: bytes.byteLength});
+    const put = (path: string, bytes: Uint8Array) => putOwned(path, bytes.slice());
     // Hashes nothing: the bytes stay in memory, so the caller's witness reads cost no I/O.
-    const copyIn = async (source: Blob | string, path: string) =>
-        void put(path, typeof source === 'string' ? bytesOf(source) : new Uint8Array(await source.arrayBuffer()));
+    // Avoid a second full-file copy when `source` is a Blob because `arrayBuffer()` already allocates fresh owned bytes.
+    const copyIn = async (source: Blob | string, path: string): Promise<undefined> => {
+        if (typeof source === 'string') {
+            put(path, bytesOf(source));
+            return undefined;
+        }
+        putOwned(path, new Uint8Array(await source.arrayBuffer()));
+        return undefined;
+    };
     const open = async (path: string) => {
         const file = files.get(path) ?? (put(path, new Uint8Array()), files.get(path)!);
         const write = (offset: number, chunk: Uint8Array, signal?: AbortSignal) => {

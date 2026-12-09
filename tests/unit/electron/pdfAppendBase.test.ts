@@ -79,4 +79,32 @@ describe('normalizePdfAppendBase rewrite failures', () => {
         await expect(normalizePdfAppendBase(sourcePath, workingPath)).rejects.toMatchObject({code: 'no-pages'});
         expect(existsSync(workingPath)).toBe(false);
     });
+
+    it('reuses a verified initialAdmission verdict without pre-probing the byte-identical staged copy and still re-probes after rewrite', async () => {
+        const probePaths: string[] = [];
+        runDesktopPageOpsWasmMock.mockImplementation(
+            async (_binary: string, args: TDesktopPageOpsRequest<'appendAdmission' | 'repairPageTree'>) => {
+                if (args.kind === 'appendAdmission') {
+                    probePaths.push(args.inputPath);
+                    return {verdict: 'appendable', reason: null};
+                }
+                throw new Error('unexpected repairPageTree');
+            },
+        );
+        runQpdfMock.mockImplementation(async () => {
+            writeFileSync(rewrittenPath, '%PDF-1.7\nrepaired\n%%EOF\n');
+            return {exitCode: 0, stdout: '', stderr: ''};
+        });
+
+        await expect(
+            normalizePdfAppendBase(sourcePath, workingPath, {
+                initialAdmission: REPAIRABLE_XREF as {verdict: 'repairable'; repairKind: 'xref'; reason: string},
+            }),
+        ).resolves.toBe(true);
+
+        expect(runQpdfMock).toHaveBeenCalledTimes(1);
+        // Only the post-rewrite output is probed; the byte-identical sourcePath was NOT re-probed before qpdf ran.
+        expect(probePaths).toEqual([rewrittenPath]);
+        expect(existsSync(workingPath)).toBe(true);
+    });
 });

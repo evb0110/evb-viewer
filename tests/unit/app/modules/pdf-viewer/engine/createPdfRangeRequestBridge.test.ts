@@ -134,4 +134,63 @@ describe('createPdfRangeRequestBridge', () => {
         expect(deliveries.map((delivery) => delivery.bytes[0])).toEqual([0, DELIVERY_BYTES % 251]);
         expect(deliveries.every((delivery) => delivery.bytes.byteLength === DELIVERY_BYTES)).toBe(true);
     });
+
+    it('delivers an owned ArrayBuffer directly without copying for sub-1MiB and 1MiB reads even when transport detaches it', async () => {
+        const receivedBuffers: ArrayBufferLike[] = [];
+        const deliveredLengths: number[] = [];
+        const deliveredFirstBytes: number[] = [];
+        const transport = new (class extends PDFDataRangeTransport {
+            constructor() {
+                super(2 * 1024 * 1024 * 1024, null);
+            }
+
+            override onDataRange(_begin: number, bytes: Uint8Array | null) {
+                if (!bytes) {
+                    throw new Error('empty');
+                }
+                receivedBuffers.push(bytes.buffer);
+                deliveredLengths.push(bytes.byteLength);
+                deliveredFirstBytes.push(bytes[0]!);
+                // Simulate PDF.js transferring the exact-sized ArrayBuffer to its worker (detaches bytes.buffer).
+                structuredClone(bytes, {transfer: [bytes.buffer as ArrayBuffer]});
+            }
+        })();
+
+        const subChunk = createPatternChunk(64, 65_536, true);
+        const subChunkBuffer = subChunk.buffer;
+        const fullChunk = createPatternChunk(128, DELIVERY_BYTES, true);
+        const fullChunkBuffer = fullChunk.buffer;
+        documentMocks.readFileRange.mockResolvedValueOnce(subChunk).mockResolvedValueOnce(fullChunk);
+        const {rangeFailure} = attachTransport(transport as unknown as TestTransport);
+
+        transport.requestDataRange!(64, 64 + 65_536);
+        transport.requestDataRange!(128, 128 + DELIVERY_BYTES);
+        await vi.waitFor(() => expect(deliveredLengths).toHaveLength(2));
+        rangeFailure.complete();
+
+        expect(receivedBuffers[0]).toBe(subChunkBuffer);
+        expect(receivedBuffers[1]).toBe(fullChunkBuffer);
+        expect(deliveredLengths).toEqual([65_536, DELIVERY_BYTES]);
+        expect(deliveredFirstBytes).toEqual([64 % 251, 128 % 251]);
+    });
+
+    it('safely slices partial views into exact owned ArrayBuffers without retaining the parent buffer', async () => {
+        const deliveries: IRangeDelivery[] = [];
+        const transport = createTransport(deliveries);
+        const parent = createPatternChunk(0, 128 * 1024, true);
+        const partialView = parent.subarray(16, 16 + 4096);
+        documentMocks.readFileRange.mockResolvedValueOnce(partialView);
+        const {rangeFailure} = attachTransport(transport);
+
+        transport.requestDataRange!(16, 16 + 4096);
+        await vi.waitFor(() => expect(deliveries).toHaveLength(1));
+        rangeFailure.complete();
+
+        const delivered = deliveries[0]!.bytes;
+        expect(delivered.buffer).not.toBe(parent.buffer);
+        expect(delivered.byteOffset).toBe(0);
+        expect(delivered.byteLength).toBe(4096);
+        expect(delivered.buffer.byteLength).toBe(4096);
+        expect(delivered[0]).toBe(16 % 251);
+    });
 });

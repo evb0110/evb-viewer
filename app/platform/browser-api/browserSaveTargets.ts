@@ -1,5 +1,5 @@
 import {isAbortError} from '@contracts/isAbortError';
-import {sameWitness} from '@document-store/contentWitness';
+import {contentOf, contentWitness, sameWitness} from '@document-store/contentWitness';
 import {type IPendingPublish, SavePublicationError} from '@document-store/documentDirectory';
 import type {TDocumentRef} from '@contracts/documentRef';
 import type {IDocumentRevisionInfo} from '@contracts/documentRevision';
@@ -38,6 +38,7 @@ import {getBrowserProtectedSignedOriginal} from '@app/platform/browser-api/brows
 import {
     analyzeBrowserPdfConformanceData,
     validateBrowserPdfData,
+    validateBrowserPdfFile,
     validateBrowserPdfLoadability,
 } from '@app/platform/browser-api/browserPdfValidation';
 import {getErrorMessage} from '@app/utils/error';
@@ -319,16 +320,17 @@ export async function saveWorkingBytesToSourceStructured(
  * Callers decide eligibility before calling.
  */
 export async function finishBrowserPdfCandidate(
-    input: Uint8Array,
+    input: Uint8Array | Blob,
     options: {
         fileName: string;
         signal?: AbortSignal;
     },
 ): Promise<Uint8Array | null> {
     const {signal} = options;
+    const inputSize = input instanceof Blob ? input.size : input.byteLength;
     try {
         signal?.throwIfAborted();
-        const result = await runBrowserQpdfCommand('lossless-rewrite', input.slice(), {
+        const result = await runBrowserQpdfCommand('lossless-rewrite', input instanceof Blob ? input : input.slice(), {
             timeoutMs: QPDF_LOSSLESS_REWRITE_TIMEOUT_MS,
             priority: 'batch',
             ...(signal ? {signal} : {}),
@@ -336,12 +338,12 @@ export async function finishBrowserPdfCandidate(
         signal?.throwIfAborted();
         const candidate = result.output;
         // The cheap size gate runs before the candidate's full check.
-        if (!isQpdfSuccessExitCode(result.exitCode) || !candidate?.byteLength || candidate.byteLength >= input.byteLength) {
+        if (!isQpdfSuccessExitCode(result.exitCode) || !candidate?.byteLength || candidate.byteLength >= inputSize) {
             return null;
         }
         const validation = await validateBrowserPdfData(candidate, options);
         signal?.throwIfAborted();
-        return shouldKeepPdfOptimizationCandidate(input.byteLength, candidate.byteLength, validation) ? candidate : null;
+        return shouldKeepPdfOptimizationCandidate(inputSize, candidate.byteLength, validation) ? candidate : null;
     } catch (error) {
         signal?.throwIfAborted();
         if (isAbortError(error)) {
@@ -352,9 +354,9 @@ export async function finishBrowserPdfCandidate(
 }
 
 /** Ordinary Save As skips optional optimization unless strict analysis proves the PDF eligible. */
-async function isEligibleForSaveAsOptimization(source: Uint8Array) {
+async function isEligibleForSaveAsOptimization(source: Uint8Array | Blob, signal?: AbortSignal) {
     try {
-        return getPdfLosslessOptimizationSkipReason(await analyzeBrowserPdfConformanceData(source)) === null;
+        return getPdfLosslessOptimizationSkipReason(await analyzeBrowserPdfConformanceData(source, signal ? {signal} : {})) === null;
     } catch (error) {
         if (isAbortError(error)) {
             throw error;
@@ -385,6 +387,32 @@ function isNotReadableError(error: unknown) {
     );
 }
 
+function isQuotaExceededError(error: unknown): boolean {
+    if (error instanceof Error) {
+        return error.name === 'QuotaExceededError';
+    }
+    return isRecord(error) && error.name === 'QuotaExceededError';
+}
+
+async function computeBlobContentWitness(blob: Blob): Promise<string> {
+    return contentWitness(blob.size, async (offset, length) => new Uint8Array(await blob.slice(offset, offset + length).arrayBuffer()));
+}
+
+async function fileMatchesExpectedWitness(file: File, expectedWitness: string | null): Promise<boolean> {
+    if (!expectedWitness) {
+        return false;
+    }
+    const metaFact = fileFact(file);
+    if (!sameWitness(metaFact, expectedWitness)) {
+        return false;
+    }
+    if (!contentOf(expectedWitness)) {
+        return true;
+    }
+    const currentContent = await computeBlobContentWitness(file);
+    return sameWitness(`${metaFact} ${currentContent}`, expectedWitness);
+}
+
 async function ensureReadableBlobForSameHandleOverwrite(
     blob: Blob,
     handle: FileSystemFileHandle,
@@ -400,7 +428,7 @@ async function ensureReadableBlobForSameHandleOverwrite(
         }
         const refreshed = await handle.getFile();
         const witness = expectedWitness ?? (blob instanceof File ? fileFact(blob) : null);
-        if (!witness || !sameWitness(fileFact(refreshed), witness)) {
+        if (!(await fileMatchesExpectedWitness(refreshed, witness))) {
             throw new BrowserDocumentSourceChangedError(sourceRef);
         }
         return refreshed;
@@ -482,12 +510,18 @@ export async function savePdfAsFromWorkingCopy(
         (saveResult.handle === backingHandle || (await saveResult.handle.isSameEntry?.(backingHandle).catch(() => false))),
     );
     let input: Blob = staged ? staged.blob : (appendedContent ?? workingCopyRevision!.blob);
-    const expectedSameHandleWitness =
+    let expectedSameHandleWitness =
         overwritesBackingHandle && saveResult.handle
             ? (workingEntry?.doc?.state().baseline ?? (input instanceof File ? fileFact(input) : null))
             : null;
     if (overwritesBackingHandle && saveResult.handle) {
         input = await ensureReadableBlobForSameHandleOverwrite(input, saveResult.handle, expectedSameHandleWitness, previousSourceRef);
+        // Freshly opened handle-backed documents may record only size + mtime in their
+        // baseline; bind a streaming content-v2 witness from the captured input bytes so
+        // the pre-publish conflict check catches same-size/same-mtime external edits.
+        if (expectedSameHandleWitness && !contentOf(expectedSameHandleWitness)) {
+            expectedSameHandleWitness = `${expectedSameHandleWitness} ${await computeBlobContentWitness(input)}`;
+        }
     }
     const publishRevisionToken = workingCopyRevision ? workingCopyRevision.token : expected.token;
     const publishRevisionCheckOptions = workingCopyRevision
@@ -496,50 +530,62 @@ export async function savePdfAsFromWorkingCopy(
     let published: Uint8Array | Blob = input;
     if (!publication) {
         const size = input.size;
-        const oversized = size > BROWSER_QPDF_MAX_INPUT_BYTES ? input : null;
-        let source: Uint8Array | null = oversized ? null : new Uint8Array(await input.arrayBuffer());
-        // A larger native edit was checked by the engine that appended it; a larger working copy is checked by PDF.js.
-        let validation = source
-            ? await validateBrowserPdfData(source, {fileName: saveTarget.saveName})
-            : oversized && !appendedContent
-              ? await validateBrowserPdfLoadability(oversized)
+        const withinQpdfLimit = size <= BROWSER_QPDF_MAX_INPUT_BYTES;
+        // Validate by range in the qpdf worker below the cutoff without materializing full-file
+        // buffers; a larger native edit was checked by the engine that appended it, and a larger
+        // working copy is checked by PDF.js.
+        let validation = withinQpdfLimit
+            ? await validateBrowserPdfFile(input, {fileName: saveTarget.saveName, ...(signal ? {signal} : {})})
+            : !appendedContent
+              ? await validateBrowserPdfLoadability(input)
               : null;
         // Damage the file already had is repaired once, by the qpdf rewrite a page edit's recovery uses.
-        const repaired = source && validation?.isValid === false ? await repairBrowserPdfBytes(source).catch(() => null) : null;
+        let optimizationSource: Uint8Array | Blob | null = withinQpdfLimit ? input : null;
+        const repaired =
+            withinQpdfLimit && validation?.isValid === false ? await repairBrowserPdfBytes(input, signal).catch(() => null) : null;
         if (repaired) {
-            source = repaired;
+            optimizationSource = repaired;
             published = repaired;
-            validation = await validateBrowserPdfData(repaired, {fileName: saveTarget.saveName});
+            validation = await validateBrowserPdfData(repaired, {fileName: saveTarget.saveName, ...(signal ? {signal} : {})});
         }
         if (validation && !validation.isValid) {
             throw new Error('Working copy is not a valid PDF');
         }
         const candidate =
-            source &&
+            optimizationSource &&
             (saveOptions?.optimizeLossless === true || size >= PDF_LOSSLESS_OPTIMIZE_MIN_BYTES) &&
-            (await isEligibleForSaveAsOptimization(source))
-                ? await finishBrowserPdfCandidate(source, {fileName})
+            (await isEligibleForSaveAsOptimization(optimizationSource, signal))
+                ? await finishBrowserPdfCandidate(optimizationSource, {fileName, ...(signal ? {signal} : {})})
                 : null;
-        // Unchanged bytes keep the streaming path unless writing back to the same OS file handle,
-        // where opening a writable stream invalidates the handle's pre-write File snapshot.
-        published = candidate ?? (overwritesBackingHandle && source ? source : published);
+        published = candidate ?? published;
     }
     signal?.throwIfAborted();
     // The picker and the checks above take time; an edit made meanwhile is not in this frontier.
     let stagedSelfCopyRef: TDocumentRef | null = null;
     try {
         if (saveResult.handle) {
-            // Oversized unmodified self-overwrites still hold the target OS file's Blob; stage it into a
-            // transient store copy before opening createWritable() on that same OS file.
+            // Unmodified self-overwrites still hold the target OS file's Blob; stage it into a
+            // durable OPFS transient copy before opening createWritable() on that same OS file.
+            // When OPFS is unavailable or full, fall back directly to a single owned Uint8Array
+            // instead of holding both a memory-store buffer and a Blob simultaneously.
             if (overwritesBackingHandle && published instanceof Blob) {
-                stagedSelfCopyRef = await browserDocumentStore.createStoredDocument(fileName, published, {
-                    mimeType: 'application/pdf',
-                    saveKind: 'pdf',
-                    kind: 'output',
-                    retention: 'transient',
-                });
-                signal?.throwIfAborted();
-                published = await browserDocumentStore.readableBlob(stagedSelfCopyRef);
+                try {
+                    stagedSelfCopyRef = await browserDocumentStore.createStoredDocument(fileName, published, {
+                        mimeType: 'application/pdf',
+                        saveKind: 'pdf',
+                        kind: 'output',
+                        retention: 'transient',
+                        memoryFallback: false,
+                    });
+                    signal?.throwIfAborted();
+                    published = await browserDocumentStore.readableBlob(stagedSelfCopyRef);
+                } catch (error) {
+                    if (!isQuotaExceededError(error)) {
+                        throw error;
+                    }
+                    signal?.throwIfAborted();
+                    published = new Uint8Array(await published.arrayBuffer());
+                }
             }
             // The picked file may be one another document saves to; its write waits for that Save's check and hash. An
             // edit that lands while it waits is not in this frontier either.
@@ -552,8 +598,8 @@ export async function savePdfAsFromWorkingCopy(
                     publishRevisionCheckOptions,
                 );
                 if (overwritesBackingHandle) {
-                    const currentWitness = fileFact(await handle.getFile());
-                    if (!expectedSameHandleWitness || !sameWitness(currentWitness, expectedSameHandleWitness)) {
+                    const currentFile = await handle.getFile();
+                    if (!(await fileMatchesExpectedWitness(currentFile, expectedSameHandleWitness))) {
                         throw new BrowserDocumentSourceChangedError(previousSourceRef);
                     }
                 }

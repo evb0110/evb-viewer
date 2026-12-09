@@ -61,18 +61,23 @@ function readPdfAppendAdmission(binaryPath: string, filePath: string, signal?: A
     );
 }
 
-export async function pdfNeedsAppendBaseRewrite(filePath: string, signal?: AbortSignal) {
+export async function probePdfAppendAdmission(filePath: string, signal?: AbortSignal): Promise<TPdfAppendAdmission | null> {
     const binaryPath = resolveNativePageOpsPath();
     if (!binaryPath) {
-        return false;
+        return null;
     }
-    return (await readPdfAppendAdmission(binaryPath, filePath, signal)).verdict === 'repairable';
+    return readPdfAppendAdmission(binaryPath, filePath, signal);
 }
 
 export interface INormalizePdfAppendBaseOptions {
     /** Takes the resources a whole-file rewrite needs before it starts. */
     admitRewrite?: () => Promise<void>;
     signal?: AbortSignal;
+    /**
+     * Verified append-admission verdict already computed on byte-identical input bytes,
+     * avoiding a redundant pre-repair probe on the staged working copy.
+     */
+    initialAdmission?: TPdfAppendAdmission;
 }
 
 async function repairPdfPageTree(binaryPath: string, inputPath: string, outputPath: string, signal?: AbortSignal) {
@@ -110,7 +115,7 @@ export async function normalizePdfAppendBase(sourcePath: string, workingPath: st
     if (!binaryPath) {
         return false;
     }
-    const admission = await readPdfAppendAdmission(binaryPath, sourcePath, signal);
+    const admission = options.initialAdmission ?? (await readPdfAppendAdmission(binaryPath, sourcePath, signal));
     if (admission.verdict !== 'repairable') {
         return false;
     }

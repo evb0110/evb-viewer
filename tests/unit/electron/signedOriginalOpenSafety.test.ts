@@ -11,7 +11,7 @@ const mocks = vi.hoisted(() => ({
     isPdfFileEncrypted: vi.fn(),
     decryptWorkingCopyWithWriter: vi.fn(),
     normalizePdfAppendBase: vi.fn(),
-    pdfNeedsAppendBaseRewrite: vi.fn(),
+    probePdfAppendAdmission: vi.fn(),
     loggerWarn: vi.fn(),
 }));
 
@@ -42,7 +42,7 @@ vi.mock('@electron/file-access/workingCopyDecryption', async (importOriginal) =>
 });
 vi.mock('@electron/pdf/pdfAppendBase', () => ({
     normalizePdfAppendBase: (...args: unknown[]) => mocks.normalizePdfAppendBase(...args),
-    pdfNeedsAppendBaseRewrite: (...args: unknown[]) => mocks.pdfNeedsAppendBaseRewrite(...args),
+    probePdfAppendAdmission: (...args: unknown[]) => mocks.probePdfAppendAdmission(...args),
     rewritePdfWithQpdf: vi.fn(async () => undefined),
 }));
 vi.mock('@electron/features/documents/main/pdfConformance', () => ({
@@ -94,7 +94,7 @@ describe('desktop openFileAsDocument signed-original provenance (WS-08a)', () =>
         resetPathValidatorCachesForTests();
         await store.setDocumentStoreRootForTests(testStoreRoot);
         mocks.isPdfFileEncrypted.mockResolvedValue(false);
-        mocks.pdfNeedsAppendBaseRewrite.mockResolvedValue(false);
+        mocks.probePdfAppendAdmission.mockResolvedValue({verdict: 'appendable', reason: null});
         mocks.normalizePdfAppendBase.mockResolvedValue(false);
         mocks.decryptWorkingCopyWithWriter.mockResolvedValue({
             outcome: 'plain',
@@ -114,7 +114,8 @@ describe('desktop openFileAsDocument signed-original provenance (WS-08a)', () =>
     it('fails closed with requiresSaveAsOnFirstSave when the pre-rewrite signature probe is inconclusive', async () => {
         const pdfPath = join(tempRoot, 'inconclusive.pdf') as TOpenPath;
         await writeFile(pdfPath, SAMPLE_PDF);
-        mocks.pdfNeedsAppendBaseRewrite.mockResolvedValueOnce(true);
+        const repairableAdmission = {verdict: 'repairable' as const, repairKind: 'xref' as const, reason: 'damaged xref'};
+        mocks.probePdfAppendAdmission.mockResolvedValueOnce(repairableAdmission);
         mocks.normalizePdfAppendBase.mockResolvedValueOnce(true);
         mocks.analyzePdfConformancePath.mockRejectedValueOnce(new Error('conformance reader failed'));
 
@@ -122,11 +123,36 @@ describe('desktop openFileAsDocument signed-original provenance (WS-08a)', () =>
 
         expect(opened.wasEncrypted).toBe(false);
         expect(opened.requiresSaveAsOnFirstSave).toBe(true);
+        expect(mocks.probePdfAppendAdmission).toHaveBeenCalledTimes(1);
+        expect(mocks.normalizePdfAppendBase).toHaveBeenCalledWith(
+            expect.any(String),
+            expect.any(String),
+            expect.objectContaining({initialAdmission: repairableAdmission}),
+        );
         expect(mocks.analyzePdfConformancePath).toHaveBeenCalledWith(pdfPath, {markerEvidence: 'structural-only'});
         expect(mocks.loggerWarn).toHaveBeenCalledWith(
             'Pre-rewrite PDF signature probe was inconclusive; requiring Save As on first save',
             expect.objectContaining({error: 'conformance reader failed'}),
         );
+    });
+
+    it('never reuses pre-decrypt append admission after decrypting an encrypted PDF', async () => {
+        const pdfPath = join(tempRoot, 'encrypted-source.pdf') as TOpenPath;
+        await writeFile(pdfPath, SAMPLE_PDF);
+        mocks.isPdfFileEncrypted.mockResolvedValueOnce(true);
+        mocks.decryptWorkingCopyWithWriter.mockResolvedValueOnce({
+            outcome: 'decrypted',
+            wasEncrypted: true,
+            revision: null,
+        });
+        mocks.normalizePdfAppendBase.mockResolvedValueOnce(false);
+
+        const opened = await openFileAsDocument(pdfPath, 11);
+
+        expect(opened.wasEncrypted).toBe(true);
+        expect(mocks.probePdfAppendAdmission).not.toHaveBeenCalled();
+        const normalizeOptions = mocks.normalizePdfAppendBase.mock.calls[0]?.[2] as Record<string, unknown> | undefined;
+        expect(normalizeOptions?.initialAdmission).toBeUndefined();
     });
 
     it('rejects Save As overwriting a protected signed original (directly or via symlink) and clears the guard after saving to a new path', async () => {
@@ -138,7 +164,11 @@ describe('desktop openFileAsDocument signed-original provenance (WS-08a)', () =>
         await writeFile(pdfPath, originalBytes);
         await symlink(pdfPath, symlinkPath);
 
-        mocks.pdfNeedsAppendBaseRewrite.mockResolvedValueOnce(true);
+        mocks.probePdfAppendAdmission.mockResolvedValueOnce({
+            verdict: 'repairable',
+            repairKind: 'xref',
+            reason: 'damaged xref',
+        });
         mocks.analyzePdfConformancePath.mockResolvedValueOnce(conformanceProfile(true));
         mocks.normalizePdfAppendBase.mockImplementationOnce(async (_src: string, dest: string) => {
             await writeFile(dest, rewrittenBytes);
@@ -186,5 +216,35 @@ describe('desktop openFileAsDocument signed-original provenance (WS-08a)', () =>
         });
         expect(resavedCopyRef).toBe(copyPath);
         expect(new Uint8Array(await readFile(pdfPath))).toEqual(originalBytes);
+    });
+
+    it('does not reuse initialAdmission when source bytes are rewritten in place with preserved length and restored mtime before staging', async () => {
+        const {utimes} = await import('node:fs/promises');
+        const initialBytes = new TextEncoder().encode('%PDF-1.7\n% DAMAGED-V1\n1 0 obj\n<<>>\nendobj\n%%EOF\n');
+        const modifiedBytes = new TextEncoder().encode('%PDF-1.7\n% CHANGED-V2\n1 0 obj\n<<>>\nendobj\n%%EOF\n');
+        expect(modifiedBytes.byteLength).toBe(initialBytes.byteLength);
+
+        const pdfPath = join(tempRoot, 'inplace-rewrite.pdf') as TOpenPath;
+        const fixedTime = new Date(1_700_000_000_000);
+        await writeFile(pdfPath, initialBytes);
+        await utimes(pdfPath, fixedTime, fixedTime);
+
+        mocks.probePdfAppendAdmission.mockImplementationOnce(async () => {
+            // Mutate source in place preserving exact size and nanosecond mtime right after probing.
+            await writeFile(pdfPath, modifiedBytes);
+            await utimes(pdfPath, fixedTime, fixedTime);
+            return {
+                verdict: 'repairable',
+                repairKind: 'xref',
+                reason: 'damaged xref',
+            };
+        });
+        mocks.analyzePdfConformancePath.mockResolvedValueOnce(conformanceProfile(false));
+        mocks.normalizePdfAppendBase.mockResolvedValueOnce(true);
+
+        await openFileAsDocument(pdfPath, 11);
+
+        const normalizeOptions = mocks.normalizePdfAppendBase.mock.calls[0]?.[2] as Record<string, unknown> | undefined;
+        expect(normalizeOptions?.initialAdmission).toBeUndefined();
     });
 });
