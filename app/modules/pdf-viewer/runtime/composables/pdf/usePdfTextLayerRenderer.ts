@@ -40,6 +40,7 @@ import {
 } from '@app/services/pdfjs/pdfViewerFacade';
 import {isEligibleForStructTreeLinkOwnership} from '@app/modules/pdf-viewer/runtime/rendering/usePdfAnnotationLayerRenderer';
 import {PDF_PAGE_SCALE_CSS_VARS} from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageScale';
+import {coalesceMirroredRtlTextContent, createMirroredRtlTextContentTransformStream} from '@pdf-core/pdfjsTextItems';
 const HIGHLIGHT_REFRESH_BUDGET_MS = 8;
 const HIGHLIGHT_REFRESH_MAX_PAGES_PER_SLICE = 4;
 const PDFJS_ANNOTATION_ELEMENT_ID_PREFIX = 'pdfjs_internal_id_';
@@ -1058,11 +1059,15 @@ export const usePdfTextLayerRenderer = (deps: {
             }
         }
 
-        const textContentSource = await resolveTextContentSource(record, signal);
+        const rawTextContentSource = await resolveTextContentSource(record, signal);
         throwIfAborted(signal);
         if (!isTextLayerRecordCurrent(record, textLayerDiv, wasConnected)) {
             throw createAbortError();
         }
+        const textContentSource: TTextLayerTextContentSource =
+            rawTextContentSource instanceof ReadableStream
+                ? rawTextContentSource.pipeThrough(createMirroredRtlTextContentTransformStream())
+                : coalesceMirroredRtlTextContent(rawTextContentSource);
 
         const textLayer = createPdfjsTextLayer({
             textContentSource,

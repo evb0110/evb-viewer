@@ -425,12 +425,12 @@ describe('saved RTL OCR search', () => {
                             const pageNumber = /[\u0590-\u05ff]/u.test(word) ? 2 : 1;
                             const container = document.querySelector(`.page_container[data-page="${pageNumber}"]`);
                             const layer = container?.querySelector('.textLayer');
-                            const spans = [...(layer?.querySelectorAll(':scope > span') ?? [])];
+                            const spans = [...(layer?.querySelectorAll<HTMLSpanElement>(':scope > span') ?? [])];
                             const clean = (text: string) => text.replace(/[\p{M}\s]/gu, '');
                             const texts = spans.map((span) => clean(span.textContent ?? ''));
                             const start = texts.join('').indexOf(clean(word));
                             let offset = 0;
-                            const glyphs = spans.filter((span, spanIndex) => {
+                            const lineSpans = spans.filter((span, spanIndex) => {
                                 const before = offset;
                                 offset += texts[spanIndex]!.length;
                                 return start >= 0 && offset > start && before < start + clean(word).length;
@@ -447,9 +447,22 @@ describe('saved RTL OCR search', () => {
                                       }
                                     : null;
                             };
+                            const selection = window.getSelection();
+                            let selectedLineText = '';
+                            if (selection && lineSpans.length === 1) {
+                                const range = document.createRange();
+                                range.selectNodeContents(lineSpans[0]!);
+                                selection.removeAllRanges();
+                                selection.addRange(range);
+                                selectedLineText = selection.toString();
+                                selection.removeAllRanges();
+                            }
                             return {
                                 text: clean(current.map((element) => element.textContent).join('')),
-                                wordBox: union(glyphs),
+                                lineSpanCount: lineSpans.length,
+                                lineScaleX: lineSpans[0] ? Number.parseFloat(lineSpans[0].style.getPropertyValue('--scale-x') || '1') : 0,
+                                selectedLineText,
+                                wordBox: union(lineSpans),
                                 highlightBox: union(current),
                                 pageNumber,
                                 canvasVisible: Boolean(container?.querySelector('canvas')),
@@ -491,6 +504,12 @@ describe('saved RTL OCR search', () => {
                         await page.screenshot({path: resolve(evidence, `${opening}-${index}.png`)});
                     }
                     expect.soft(paint.text, `${opening}: ${query}`).toBe(query.replace(/\p{M}/gu, ''));
+                    expect.soft(paint.lineSpanCount, `${opening}: ${query} unified RTL line span`).toBe(1);
+                    expect.soft(paint.lineScaleX, `${opening}: ${query} positive horizontal scale`).toBeGreaterThan(0);
+                    expect.soft(paint.selectedLineText, `${opening}: ${query} horizontal selection`).not.toContain('\n');
+                    expect
+                        .soft(paint.selectedLineText.replace(/\p{M}/gu, ''), `${opening}: ${query}`)
+                        .toContain(query.replace(/\p{M}/gu, ''));
                     expect.soft(paint.canvasVisible).toBe(true);
                     expect.soft(paint.wordBox).not.toBeNull();
                     expect.soft(paint.highlightBox).not.toBeNull();
@@ -504,8 +523,8 @@ describe('saved RTL OCR search', () => {
                     expect(highlight.right).toBeLessThanOrEqual(paint.viewport.width);
                     expect(highlight.top).toBeGreaterThanOrEqual(0);
                     expect(highlight.bottom).toBeLessThanOrEqual(paint.viewport.height);
-                    expect(highlight.left).toBeLessThanOrEqual(word.left + 1);
-                    expect(highlight.right).toBeGreaterThanOrEqual(word.right - 1);
+                    expect(highlight.left).toBeGreaterThanOrEqual(word.left - 2);
+                    expect(highlight.right).toBeLessThanOrEqual(word.right + 2);
                     expect(highlight.top).toBeLessThanOrEqual(word.top + 1);
                     expect(highlight.bottom).toBeGreaterThanOrEqual(word.bottom - 1);
                 }

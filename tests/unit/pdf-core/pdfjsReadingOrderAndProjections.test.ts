@@ -6,7 +6,14 @@ import {createPdfjsNodeDocumentOptions} from '@electron/features/search/pdfjsPag
 import {readPdfjsPageText, resolvePdfjsPageCropStatus, type IPdfjsPageTextSource} from '@pdf-core/pdfjsPageText';
 import {canAttachOperatorWordsToCanonicalText} from '@pdf-core/pdfjsTextGeometry';
 import {assembleSearchablePageTextItems} from '@pdf-core/pdfSearchAlgorithms';
-import {mergePositionedPdfjsGlyphItems, type IPdfjsTextItem} from '@pdf-core/pdfjsTextItems';
+import {
+    coalesceMirroredRtlTextContent,
+    coalesceMirroredRtlTextLayerItems,
+    createMirroredRtlTextContentTransformStream,
+    mergePositionedPdfjsGlyphItems,
+    type IPdfjsTextItem,
+    type IPdfjsTextLayerRawItem,
+} from '@pdf-core/pdfjsTextItems';
 
 function buildSyntheticPdf({
     catalogExtra = '',
@@ -663,5 +670,98 @@ describe('P2-03 catalog reading order, tagged-table veto, and canonical visible 
         } finally {
             await twoTablesTask.destroy();
         }
+    });
+
+    it('coalesces mirrored single-glyph RTL OCR lines into unified positive-scale dir=rtl items while keeping columns and non-mirrored text intact', async () => {
+        const glyph = (
+            str: string,
+            x: number,
+            y: number,
+            width: number,
+            dir: 'rtl' | 'ltr' = 'rtl',
+            hasEOL = false,
+        ): IPdfjsTextLayerRawItem => ({
+            str,
+            dir,
+            transform: [-width * 2, 0, 0, 12, x, y],
+            width,
+            height: 12,
+            fontName: 'g_d0_f1',
+            hasEOL,
+        });
+
+        // Two Syriac words on one mildly tilted line (including Seyame U+0308 reversed by PDF.js
+        // + fake mark-advance space + real inter-word space + trailing period), followed by an
+        // empty EOL item and a second line, plus a wide-gutter column word.
+        const rawItems: IPdfjsTextLayerRawItem[] = [
+            glyph('ܕ', 400, 600, 8),
+            glyph('̈ܣ', 392, 600, 8),
+            {str: ' ', dir: 'ltr', transform: [-16, 0, 0, 12, 384, 600], width: 8, height: 0, fontName: 'g_d0_f1', hasEOL: false},
+            glyph('ܐ', 376, 600, 8),
+            {str: ' ', dir: 'ltr', transform: [-16, 0, 0, 12, 368, 600], width: 10, height: 0, fontName: 'g_d0_f1', hasEOL: false},
+            glyph('ܠ', 358, 603, 8),
+            glyph('ܼܗ', 350, 603, 8),
+            {str: ' ', dir: 'ltr', transform: [-16, 0, 0, 12, 342, 603], width: 8, height: 0, fontName: 'g_d0_f1', hasEOL: false},
+            glyph('.', 334, 603, 8, 'ltr'),
+            {str: '', dir: 'ltr', transform: [-16, 0, 0, 12, 400, 560], width: 0, height: 0, fontName: 'g_d0_f1', hasEOL: true},
+            // Second line with a 50pt (> 2.5 * 12) column gutter separating two columns.
+            glyph('ܡ', 400, 560, 8),
+            glyph('ܢ', 392, 560, 8),
+            glyph('ܗ', 330, 560, 8),
+            glyph('ܘ', 322, 560, 8),
+        ];
+
+        const coalesced = coalesceMirroredRtlTextLayerItems(rawItems, {g_d0_f1: {vertical: false}});
+        expect(coalesced).toHaveLength(3);
+
+        const line1 = coalesced[0] as IPdfjsTextLayerRawItem;
+        expect(line1.str).toBe('ܕܣ̈ܐ ܠܗܼ.');
+        expect(line1.dir).toBe('rtl');
+        expect(line1.hasEOL).toBe(true);
+        // Positive determinant -> non-mirrored positive --scale-x in PDF.js TextLayer.
+        expect(line1.transform[0]! * line1.transform[3]! - line1.transform[1]! * line1.transform[2]!).toBeGreaterThan(0);
+        // Left origin at 334 - 8 = 326, total visual width 400 - 326 = 74, midpoint y = 601.5.
+        expect(line1.transform[4]).toBeCloseTo(326, 4);
+        expect(line1.transform[5]).toBeCloseTo(601.5, 4);
+        expect(line1.width).toBeCloseTo(74, 4);
+
+        const col1 = coalesced[1] as IPdfjsTextLayerRawItem;
+        const col2 = coalesced[2] as IPdfjsTextLayerRawItem;
+        expect(col1.str).toBe('ܡܢ');
+        expect(col2.str).toBe('ܗܘ');
+        expect(col1.transform[4]).toBeCloseTo(384, 4);
+        expect(col2.transform[4]).toBeCloseTo(314, 4);
+
+        // Streaming across chunk boundaries keeps a split mirrored RTL line together.
+        const chunk1 = {items: rawItems.slice(0, 5), styles: {g_d0_f1: {vertical: false}}, lang: null};
+        const chunk2 = {items: rawItems.slice(5), styles: {g_d0_f1: {vertical: false}}, lang: null};
+        const stream = new ReadableStream({
+            start(controller) {
+                controller.enqueue(chunk1);
+                controller.enqueue(chunk2);
+                controller.close();
+            },
+        }).pipeThrough(createMirroredRtlTextContentTransformStream());
+        const reader = stream.getReader();
+        const streamedItems: IPdfjsTextLayerRawItem[] = [];
+        for (;;) {
+            const {value, done} = await reader.read();
+            if (done) {
+                break;
+            }
+            streamedItems.push(...(value.items as IPdfjsTextLayerRawItem[]));
+        }
+        expect(streamedItems.map((item) => item.str)).toEqual(['ܕܣ̈ܐ ܠܗܼ.', 'ܡܢ', 'ܗܘ']);
+
+        // Non-mirrored visual-order RTL and LTR text passes through by reference without allocation.
+        const normalContent = {
+            items: [
+                {str: 'שלום', dir: 'rtl', transform: [12, 0, 0, 12, 100, 700], width: 32, height: 12, fontName: 'f1', hasEOL: false},
+                {str: 'Hello', dir: 'ltr', transform: [12, 0, 0, 12, 150, 700], width: 30, height: 12, fontName: 'f1', hasEOL: true},
+            ],
+            styles: {f1: {vertical: false}},
+            lang: null,
+        };
+        expect(coalesceMirroredRtlTextContent(normalContent)).toBe(normalContent);
     });
 });
