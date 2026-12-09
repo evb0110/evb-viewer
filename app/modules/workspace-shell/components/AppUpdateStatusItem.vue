@@ -2,10 +2,14 @@
     <div
         v-if="status.phase !== 'unsupported'"
         class="update-status"
-        :class="presentation.kind ? ['is-visible', `update-status--${presentation.kind}`] : null"
+        :class="[
+            presentation.kind ? ['is-visible', `update-status--${presentation.kind}`] : null,
+            {'has-version': presentation.kind === null && Boolean(versionLabel)},
+        ]"
     >
         <AppTooltip
             v-if="presentation.kind !== null"
+            key="status"
             :text="presentation.tooltip"
             :usefulness="presentation.tooltip === presentation.label ? 'auto' : 'always'"
             :delay-duration="400"
@@ -44,6 +48,15 @@
                 >
             </span>
         </AppTooltip>
+        <AppTooltip
+            v-else-if="versionLabel"
+            key="version"
+            :text="versionTooltip"
+            usefulness="auto"
+            :delay-duration="400"
+        >
+            <span class="update-status-version">{{ versionLabel }}</span>
+        </AppTooltip>
         <!-- Announces stage changes, never each progress tick. -->
         <span
             class="sr-only"
@@ -57,7 +70,10 @@
 import type {IAppUpdateStatus} from '@contracts/updatesPlatformFeature';
 import {resolveUpdateStatusPresentation} from '@app/modules/workspace-shell/updateStatusPresentation';
 
-const {status} = defineProps<{status: IAppUpdateStatus}>();
+const {status, appVersion} = defineProps<{
+    status: IAppUpdateStatus;
+    appVersion: string;
+}>();
 
 const emit = defineEmits<{
     download: [];
@@ -67,6 +83,9 @@ const emit = defineEmits<{
 const {t, locale} = useTypedI18n();
 const focusTarget = useTemplateRef<HTMLElement>('focusTarget');
 const presentation = computed(() => resolveUpdateStatusPresentation(status, t, locale));
+const normalizedAppVersion = computed(() => appVersion.trim());
+const versionLabel = computed(() => (normalizedAppVersion.value ? `v${normalizedAppVersion.value}` : ''));
+const versionTooltip = computed(() => (normalizedAppVersion.value ? t('about.version', {version: normalizedAppVersion.value}) : ''));
 
 function handleClick() {
     if (presentation.value.kind === 'ready') {
@@ -113,8 +132,21 @@ watch(
     font-size: var(--app-statusbar-font-size);
 }
 
-.update-status.is-visible {
+.update-status.is-visible,
+.update-status.has-version {
     border-inline-start-color: var(--app-status-bar-divider);
+}
+
+.update-status-version {
+    min-inline-size: 0;
+    max-inline-size: 100%;
+    padding-inline: var(--app-space-sm);
+    border: 1px solid transparent;
+    color: var(--ui-text-dimmed);
+    font-variant-numeric: tabular-nums;
+    line-height: var(--app-line-height-snug);
+
+    @include app.truncate-single-line;
 }
 
 .update-status-control {
@@ -187,7 +219,12 @@ html.app-low-graphics .update-status-spinner {
         inline-size: 12ch;
     }
 
-    .update-status-label {
+    .update-status:not(.is-visible) {
+        border-inline-start-color: transparent;
+    }
+
+    .update-status-label,
+    .update-status-version {
         display: none;
     }
 }

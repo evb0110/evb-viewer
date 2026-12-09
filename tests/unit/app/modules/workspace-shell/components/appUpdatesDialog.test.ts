@@ -30,7 +30,7 @@ const UIcon = defineComponent({
 });
 
 describe('AppUpdateStatusItem', () => {
-    function mountStatusItem(status: Partial<IAppUpdateStatus> & Pick<IAppUpdateStatus, 'phase'>) {
+    function mountStatusItem(status: Partial<IAppUpdateStatus> & Pick<IAppUpdateStatus, 'phase'>, appVersion = '1.2.3') {
         const host = document.createElement('div');
         const current = ref<IAppUpdateStatus>({
             origin: 'manual',
@@ -39,7 +39,7 @@ describe('AppUpdateStatusItem', () => {
             message: null,
             ...status,
         });
-        const app = createApp({render: () => h(AppUpdateStatusItem, {status: current.value})});
+        const app = createApp({render: () => h(AppUpdateStatusItem, {status: current.value, appVersion})});
         app.component('AppTooltip', AppTooltip);
         app.component('UIcon', UIcon);
         app.mount(host);
@@ -48,6 +48,7 @@ describe('AppUpdateStatusItem', () => {
             host,
             current,
             label: () => host.querySelector('.update-status-label')?.textContent ?? null,
+            version: () => host.querySelector('.update-status-version')?.textContent ?? null,
             announcement: () => host.querySelector('[role="status"]')?.textContent ?? null,
         };
     }
@@ -62,7 +63,50 @@ describe('AppUpdateStatusItem', () => {
 
         const autoChecking = mountStatusItem({phase: 'checking', origin: 'auto', version: null});
         expect(autoChecking.label()).toBeNull();
+        expect(autoChecking.version()).toBe('v1.2.3');
         expect(autoChecking.announcement()).toBe('');
+    });
+
+    it('renders the static app version in the reserved slot when idle and swaps it out during active update phases', async () => {
+        const {host, current, label, version, announcement} = mountStatusItem({phase: 'idle', origin: 'auto', version: null}, '0.1.459');
+        const slot = host.querySelector('.update-status');
+        expect(slot?.classList.contains('has-version')).toBe(true);
+        expect(slot?.classList.contains('is-visible')).toBe(false);
+        expect(version()).toBe('v0.1.459');
+        expect(label()).toBeNull();
+        expect(announcement()).toBe('');
+        expect(host.querySelector('button')).toBeNull();
+        const versionEl = host.querySelector<HTMLElement>('.update-status-version');
+        expect(versionEl?.getAttribute('tabindex')).toBeNull();
+        expect(versionEl?.closest('[data-tooltip]')?.getAttribute('data-tooltip')).toBe('about.version:{"version":"0.1.459"}');
+
+        current.value = {phase: 'checking', origin: 'manual', version: null, percent: null, message: null};
+        await nextTick();
+        expect(host.querySelector('.update-status')).toBe(slot);
+        expect(slot?.classList.contains('has-version')).toBe(false);
+        expect(slot?.classList.contains('is-visible')).toBe(true);
+        expect(version()).toBeNull();
+        expect(label()).toBe('updates.checkingStatus');
+
+        current.value = {phase: 'no-update', origin: 'manual', version: '0.1.459', percent: null, message: null};
+        await nextTick();
+        expect(host.querySelector('.update-status')).toBe(slot);
+        expect(slot?.classList.contains('has-version')).toBe(true);
+        expect(slot?.classList.contains('is-visible')).toBe(false);
+        expect(version()).toBe('v0.1.459');
+        expect(announcement()).toBe('');
+
+        const blankVersion = mountStatusItem({phase: 'idle', origin: 'auto', version: null}, '   ');
+        expect(blankVersion.version()).toBeNull();
+        expect(blankVersion.host.querySelector('.update-status')?.classList.contains('has-version')).toBe(false);
+
+        const source = readFileSync('app/modules/workspace-shell/components/AppUpdateStatusItem.vue', 'utf8');
+        expect(source).toMatch(
+            /\.update-status\.is-visible,\s*\.update-status\.has-version \{[^}]*border-inline-start-color: var\(--app-status-bar-divider\);/u,
+        );
+        expect(source).toMatch(
+            /@media \(width <= 640px\) \{[\s\S]*\.update-status:not\(\.is-visible\) \{[^}]*border-inline-start-color: transparent;[\s\S]*\.update-status-version \{[^}]*display: none;/u,
+        );
     });
 
     it('reserves the status slot and a tabular percentage through the digit boundaries and ready phase', async () => {
@@ -101,7 +145,8 @@ describe('AppUpdateStatusItem', () => {
         const download = vi.fn();
         const openReady = vi.fn();
         const app = createApp({
-            render: () => h(AppUpdateStatusItem, {status: current.value, onDownload: download, onOpenReady: openReady}),
+            render: () =>
+                h(AppUpdateStatusItem, {status: current.value, appVersion: '1.2.3', onDownload: download, onOpenReady: openReady}),
         });
         app.component('AppTooltip', AppTooltip);
         app.component('UIcon', UIcon);
@@ -146,7 +191,7 @@ describe('AppUpdateStatusItem', () => {
             message: null,
         });
         const app = createApp({
-            render: () => h(AppUpdateStatusItem, {status: current.value}),
+            render: () => h(AppUpdateStatusItem, {status: current.value, appVersion: '1.2.3'}),
         });
         app.component('AppTooltip', AppTooltip);
         app.component('UIcon', UIcon);

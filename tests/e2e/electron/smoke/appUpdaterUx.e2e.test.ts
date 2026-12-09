@@ -1,3 +1,4 @@
+import {readFileSync} from 'node:fs';
 import {createServer, type IncomingMessage, type Server, type ServerResponse} from 'node:http';
 import type {AddressInfo} from 'node:net';
 import {afterEach, describe, expect, it} from 'vitest';
@@ -134,6 +135,15 @@ async function startFakeUpdateServer(options: IFakeUpdateServerOptions): Promise
     };
 }
 
+function resolveExpectedAppVersion() {
+    const envVersion = process.env.EVB_APP_VERSION?.trim();
+    if (envVersion) {
+        return envVersion;
+    }
+    const pkg = JSON.parse(readFileSync('package.json', 'utf8')) as {version: string};
+    return pkg.version.trim();
+}
+
 async function openSettingsAndClickCheckForUpdates(page: Page) {
     await page.waitForFunction(() => document.querySelector('#evb-startup-overlay') === null, {timeout: 30_000});
     await clickAsUser(page, 'button[aria-label="Settings"]');
@@ -174,6 +184,22 @@ describe('Electron E2E - App updater UX (AP-17b)', () => {
             extraEnv: {EVB_E2E_UPDATE_FEED_URL: fakeServer.baseUrl},
         });
         const {page} = session;
+        const expectedVersionLabel = `v${resolveExpectedAppVersion()}`;
+
+        // 0. Idle status slot displays the running app version before any check begins.
+        await page.waitForFunction(() => document.querySelector('#evb-startup-overlay') === null, {timeout: 30_000});
+        const idleSnapshot = await evaluateInPage(page, () => {
+            const status = document.querySelector<HTMLElement>('.update-status');
+            const version = status?.querySelector<HTMLElement>('.update-status-version') ?? null;
+            return {
+                versionVisible: Boolean(version?.checkVisibility()),
+                versionText: version?.textContent?.trim() ?? null,
+                slotWidth: status?.getBoundingClientRect().width ?? 0,
+            };
+        });
+        expect(idleSnapshot.versionVisible).toBe(true);
+        expect(idleSnapshot.versionText).toBe(expectedVersionLabel);
+        expect(idleSnapshot.slotWidth).toBeGreaterThan(0);
 
         await openSettingsAndClickCheckForUpdates(page);
         await fakeServer.waitForMetadataRequest();
@@ -188,6 +214,8 @@ describe('Electron E2E - App updater UX (AP-17b)', () => {
                         return {
                             checkingVisible: Boolean(status?.checkVisibility() && spinner?.checkVisibility()),
                             label: status?.querySelector('.update-status-label')?.textContent?.trim() ?? null,
+                            hasVersionElement: Boolean(status?.querySelector('.update-status-version')),
+                            slotWidth: status?.getBoundingClientRect().width ?? 0,
                         };
                     }),
                 {timeout: 15_000},
@@ -195,6 +223,8 @@ describe('Electron E2E - App updater UX (AP-17b)', () => {
             .toEqual({
                 checkingVisible: true,
                 label: 'Checking for updates...',
+                hasVersionElement: false,
+                slotWidth: idleSnapshot.slotWidth,
             });
 
         // Release metadata so the available update dialog and status bar action appear.
@@ -305,6 +335,84 @@ describe('Electron E2E - App updater UX (AP-17b)', () => {
             });
 
         expect(fakeServer.requests).toEqual(expect.arrayContaining(['GET /latest', `GET /v${targetVersion}/update-${targetVersion}.zip`]));
+    });
+
+    it('restores the idle app version without shifting the status slot after a no-update check', async () => {
+        const expectedVersionLabel = `v${resolveExpectedAppVersion()}`;
+        fakeServer = await startFakeUpdateServer({
+            version: '0.0.1',
+            holdMetadataCheck: true,
+        });
+        session = await startElectronE2ESession(`e2e-updater-ux-no-update-${Date.now()}`, {
+            clean: true,
+            extraEnv: {EVB_E2E_UPDATE_FEED_URL: fakeServer.baseUrl},
+        });
+        const {page} = session;
+
+        await page.waitForFunction(() => document.querySelector('#evb-startup-overlay') === null, {timeout: 30_000});
+        const initialSnapshot = await evaluateInPage(page, () => {
+            const status = document.querySelector<HTMLElement>('.update-status');
+            const version = status?.querySelector<HTMLElement>('.update-status-version') ?? null;
+            return {
+                versionVisible: Boolean(version?.checkVisibility()),
+                versionText: version?.textContent?.trim() ?? null,
+                slotWidth: status?.getBoundingClientRect().width ?? 0,
+            };
+        });
+        expect(initialSnapshot.versionVisible).toBe(true);
+        expect(initialSnapshot.versionText).toBe(expectedVersionLabel);
+        expect(initialSnapshot.slotWidth).toBeGreaterThan(0);
+
+        await openSettingsAndClickCheckForUpdates(page);
+        await fakeServer.waitForMetadataRequest();
+
+        await expect
+            .poll(
+                () =>
+                    evaluateInPage(page, () => {
+                        const status = document.querySelector<HTMLElement>('.update-status.is-visible.update-status--checking');
+                        return {
+                            checkingVisible: Boolean(status?.checkVisibility()),
+                            hasVersionElement: Boolean(status?.querySelector('.update-status-version')),
+                            slotWidth: status?.getBoundingClientRect().width ?? 0,
+                        };
+                    }),
+                {timeout: 15_000},
+            )
+            .toEqual({
+                checkingVisible: true,
+                hasVersionElement: false,
+                slotWidth: initialSnapshot.slotWidth,
+            });
+
+        fakeServer.releaseMetadataCheck();
+
+        await expect
+            .poll(
+                () =>
+                    evaluateInPage(page, () => {
+                        const status = document.querySelector<HTMLElement>('.update-status');
+                        const version = status?.querySelector<HTMLElement>('.update-status-version') ?? null;
+                        const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
+                        return {
+                            isVisible: Boolean(status?.classList.contains('is-visible')),
+                            hasVersion: Boolean(status?.classList.contains('has-version')),
+                            versionVisible: Boolean(version?.checkVisibility()),
+                            versionText: version?.textContent?.trim() ?? null,
+                            slotWidth: status?.getBoundingClientRect().width ?? 0,
+                            upToDateDialogVisible: Boolean(dialog?.checkVisibility() && dialog.textContent?.includes('You are up to date')),
+                        };
+                    }),
+                {timeout: 15_000},
+            )
+            .toEqual({
+                isVisible: false,
+                hasVersion: true,
+                versionVisible: true,
+                versionText: expectedVersionLabel,
+                slotWidth: initialSnapshot.slotWidth,
+                upToDateDialogVisible: true,
+            });
     });
 
     it('surfaces a visible error toast and retry control when update download fails', async () => {
