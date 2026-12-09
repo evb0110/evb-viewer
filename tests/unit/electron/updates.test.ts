@@ -945,6 +945,60 @@ describe('updates robustness', () => {
         expect(mocks.autoUpdater.quitAndInstall).toHaveBeenCalledWith(false, true);
     });
 
+    it('completes an ordinary quit without installing when a held Restart candidate is later withdrawn', async () => {
+        let serverTag = '1.2.0';
+        mocks.fetch.mockImplementation(async (url: string, init?: {method?: string}) => {
+            if (init?.method === 'HEAD') {
+                return createEmptyResponse(200);
+            }
+            if (url === 'https://updates.example.test/latest') {
+                return createMetadataResponse(serverTag);
+            }
+            return createEmptyResponse(200);
+        });
+        mocks.autoUpdater.checkForUpdates.mockImplementationOnce(async () => {
+            mocks.autoUpdater.emit('checking-for-update');
+            mocks.autoUpdater.emit('update-available', {version: '1.2.0'});
+            mocks.autoUpdater.emit('update-downloaded', {version: '1.2.0'});
+        });
+
+        const updates = await loadUpdatesModule();
+        let held = true;
+        const app = {exit: vi.fn(), quit: vi.fn()};
+        const coordinator = createShutdownCoordinator({
+            app,
+            logger: {...mocks.logger, debug: vi.fn()},
+            runPreservationSteps: async (context) => {
+                if (held) {
+                    context.retryablePreservationFailure = true;
+                }
+            },
+            runBestEffortCleanupSteps: async () => {},
+        });
+        updates.configureUpdateInstallShutdown((install, onHeld) => coordinator.requestGracefulQuit({afterCleanup: install, onHeld}));
+        updates.initializeUpdates(() => undefined);
+        await updates.triggerManualUpdateCheck(requester);
+        await flushPromises();
+
+        // First Restart is held by a retryable preservation failure; coordinator retains afterCleanup.
+        await expect(updates.installDownloadedUpdate(requester)).resolves.toEqual({started: true});
+        await vi.advanceTimersByTimeAsync(0);
+        expect(updates.getUpdateStatus(requester)).toMatchObject({phase: 'downloaded', reason: 'restart-held', version: '1.2.0'});
+
+        // Server withdraws 1.2.0; second Restart rejects and clears the downloaded candidate.
+        serverTag = '1.0.0';
+        await expect(updates.installDownloadedUpdate(requester)).resolves.toEqual({started: false});
+        expect(updates.getUpdateStatus(requester)).toMatchObject({phase: 'no-update', version: '1.0.0'});
+
+        // Later ordinary Quit must not install the withdrawn candidate.
+        held = false;
+        coordinator.requestGracefulQuit();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(mocks.markUpdateInstallPending).not.toHaveBeenCalled();
+        expect(mocks.autoUpdater.quitAndInstall).not.toHaveBeenCalled();
+        expect(mocks.app.quit).toHaveBeenCalledOnce();
+    });
+
     it('aborts installation when the diagnostic health marker cannot be written', async () => {
         mocks.fetch.mockResolvedValue(createMetadataResponse('1.1.0'));
         mocks.markUpdateInstallPending.mockRejectedValueOnce(new Error('disk is read-only'));

@@ -1412,32 +1412,16 @@ export async function installDownloadedUpdate(requester: IUpdateRequester) {
             return {started: false};
         }
         if (superseded) {
-            const replacementVersion = pendingVersion;
-            const currentVersion = getCurrentVersion();
-            if (replacementVersion && (!currentVersion || compareVersions(replacementVersion, currentVersion) > 0)) {
-                updateStatus(
-                    {
-                        phase: 'available',
-                        origin: 'manual',
-                        version: replacementVersion,
-                        percent: null,
-                        message: null,
-                    },
-                    requesters,
-                );
-            } else {
-                pendingVersion = null;
-                updateStatus(
-                    {
-                        phase: 'no-update',
-                        origin: 'manual',
-                        version: currentVersion,
-                        percent: null,
-                        message: null,
-                    },
-                    requesters,
-                );
-            }
+            updateStatus(
+                {
+                    phase: pendingVersion ? 'available' : 'no-update',
+                    origin: 'manual',
+                    version: pendingVersion ?? getCurrentVersion(),
+                    percent: null,
+                    message: null,
+                },
+                requesters,
+            );
             return {started: false};
         }
         if (downloadedVersion !== candidateVersion) {
@@ -1487,6 +1471,10 @@ export async function installDownloadedUpdate(requester: IUpdateRequester) {
     // behind by an install that was never attempted reads on the next launch as
     // a failed install, and three of those suppress the version for a week.
     requestUpdateInstallShutdown(async () => {
+        if (downloadedVersion !== candidateVersion) {
+            app.quit();
+            return;
+        }
         try {
             await markUpdateInstallPending(candidateVersion);
         } catch (error) {
