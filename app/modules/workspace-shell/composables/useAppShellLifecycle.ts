@@ -5,7 +5,7 @@ import {BrowserLogger} from '@app/utils/browserLogger';
 
 interface IUseAppShellLifecycleOptions {
     cleanupEmptyPanes: () => void;
-    ensureUpdatesInitialized: () => Promise<void>;
+    ensureUpdatesInitialized: () => Promise<unknown>;
     handleIncomingTabTransfer: (transfer: IWindowTabIncomingTransfer) => Promise<void>;
     cleanupDirectionalTabs: () => void;
     cleanupExternalFileDrop: () => void;

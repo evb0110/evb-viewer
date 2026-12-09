@@ -410,7 +410,7 @@ function attachRendererDiagnostics(window: BrowserWindow, options: IRendererDiag
     };
 
     const isRecoveryUnavailable = (includePrompt = false, allowSupersedeInFlight = false) => {
-        pruneRecoveryAttempts(Date.now());
+        pruneRecoveryAttempts(performance.now());
         return (
             (!allowSupersedeInFlight && recoveryInFlight) ||
             window.isDestroyed() ||
@@ -471,7 +471,7 @@ function attachRendererDiagnostics(window: BrowserWindow, options: IRendererDiag
             return false;
         }
 
-        const now = Date.now();
+        const now = performance.now();
         recoveryEpisodeStartedAt ??= now;
         const remainingEpisodeMs = RENDERER_RECOVERY_TOTAL_WINDOW_MS - (now - recoveryEpisodeStartedAt);
         if (remainingEpisodeMs <= 0) {

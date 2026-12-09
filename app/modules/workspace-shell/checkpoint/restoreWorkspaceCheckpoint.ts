@@ -87,7 +87,21 @@ async function applyAnnotationRecovery(
     return true;
 }
 
+function matchesCheckpointDocument(tab: IWorkspaceCheckpointTab, session: IWorkspaceDocumentController): boolean {
+    const {identity} = session.snapshot.value;
+    if (identity.isDjvu !== tab.isDjvu) {
+        return false;
+    }
+    if (tab.sourceRef !== null) {
+        return identity.originalPath === tab.sourceRef;
+    }
+    return tab.workingCopyRef === null || identity.workingCopyPath === tab.workingCopyRef || identity.documentRef === tab.workingCopyRef;
+}
+
 async function restoreTab(checkpointTab: IWorkspaceCheckpointTab, session: IWorkspaceDocumentController, shown: boolean) {
+    if (!matchesCheckpointDocument(checkpointTab, session)) {
+        return false;
+    }
     const recoveryTarget = getRecoveryTarget(checkpointTab);
     // A tab that is not shown opens its document when it is, at the place it
     // was checkpointed at. Shown tabs and tabs with unsaved work (kept
@@ -98,7 +112,7 @@ async function restoreTab(checkpointTab: IWorkspaceCheckpointTab, session: IWork
         return true;
     }
     const workspace = (await session.getView(checkpointTab.tabId)?.whenMounted()) ?? null;
-    if (!workspace) {
+    if (!workspace || !matchesCheckpointDocument(checkpointTab, session)) {
         return false;
     }
     // Nothing replaces the stored drafts before they are applied; drafts that are not applied stay as stored.
@@ -115,7 +129,7 @@ async function restoreTab(checkpointTab: IWorkspaceCheckpointTab, session: IWork
         if (shown) {
             await workspace.waitForDocumentOpenSettled();
         }
-        if (session.snapshot.value.phase !== 'presented') {
+        if (session.snapshot.value.phase !== 'presented' || !matchesCheckpointDocument(checkpointTab, session)) {
             return false;
         }
         recoveryApplied = await applyAnnotationRecovery(checkpointTab, workspace, session);
@@ -183,6 +197,7 @@ export async function restoreWorkspaceCheckpoint(checkpoint: IWorkspaceCheckpoin
     const linkedToTabId = new Map<string, string>();
     const firstTabByWorkingCopy = new Map<TDocumentRef, string>();
     const firstTabIds = new Set<string>();
+    const tabById = new Map<string, IWorkspaceCheckpointTab>(checkpoint.tabs.map((tab) => [tab.tabId, tab] as const));
     for (const tab of checkpoint.tabs) {
         const named = tab.linkedToTabId && firstTabIds.has(tab.linkedToTabId) ? tab.linkedToTabId : undefined;
         const firstTabId = tab.isDjvu
@@ -215,10 +230,13 @@ export async function restoreWorkspaceCheckpoint(checkpoint: IWorkspaceCheckpoin
         const firstTabId = linkedToTabId.get(tab.tabId);
         const restored = (async () => {
             if (firstTabId) {
+                const sourceRestored = (await restoredByTabId.get(firstTabId)) === true;
+                const sourceTab = tabById.get(firstTabId);
+                const sourceSession = options.documentSessions.getSession(firstTabId);
+                const sourceMatches =
+                    sourceTab !== undefined && sourceSession !== null && matchesCheckpointDocument(sourceTab, sourceSession);
                 const documentToolbar =
-                    (await restoredByTabId.get(firstTabId)) === true
-                        ? options.documentSessions.getView(firstTabId)?.toolbarSnapshot.value
-                        : undefined;
+                    sourceRestored && sourceMatches ? options.documentSessions.getView(firstTabId)?.toolbarSnapshot.value : undefined;
                 return (
                     documentToolbar !== undefined &&
                     options.documentSessions.linkView(firstTabId, tab.tabId, createCheckpointViewSeed(tab, documentToolbar)) &&
@@ -226,7 +244,7 @@ export async function restoreWorkspaceCheckpoint(checkpoint: IWorkspaceCheckpoin
                 );
             }
             const session = options.documentSessions.getSession(tab.tabId);
-            if (session === null) {
+            if (session === null || !matchesCheckpointDocument(tab, session)) {
                 return false;
             }
             session.releaseDeferredRestore?.();

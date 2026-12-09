@@ -618,6 +618,12 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
                 if (startupExternalPaths.length === 0) {
                     return;
                 }
+                // Keep early window reveal above while preventing queued launch
+                // PDFs from overlapping a constrained background checkpoint restore.
+                await checkpointRestore.completion;
+                if (lifecycle.isDisposed.valueOf()) {
+                    return;
+                }
                 traceRendererStartup('tabs shell claimed startup external paths', {pathCount: startupExternalPaths.length});
                 const targets = getWorkspaceViewerChunkTargetsForPaths(startupExternalPaths);
                 const matchingWarmupTraceData = {

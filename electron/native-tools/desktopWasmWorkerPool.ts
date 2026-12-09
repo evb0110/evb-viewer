@@ -159,6 +159,7 @@ export interface IDesktopWasmLane {
     detachedForCommit: boolean;
     closed: boolean;
     exited: boolean;
+    retireWhenIdle: boolean;
     hostFailure: Error | undefined;
     idleTimer: NodeJS.Timeout | null;
     exitProof: Promise<boolean> | null;
@@ -734,11 +735,15 @@ export function createDesktopWasmWorkerPool<TTask extends IDesktopWasmTask<TResu
                 ) {
                     lane.busy = false;
                     lane.detachedForCommit = false;
-                    // Reclaim the lane that has been idle longest first.
-                    lanes.delete(lane);
-                    lanes.add(lane);
-                    scheduleIdleEviction(lane);
-                    notifyDesktopEngineFamilyLaneIdle(engine.family);
+                    if (lane.retireWhenIdle && lane.sessions.size === 0) {
+                        void retireLane(lane);
+                    } else {
+                        // Reclaim the lane that has been idle longest first.
+                        lanes.delete(lane);
+                        lanes.add(lane);
+                        scheduleIdleEviction(lane);
+                        notifyDesktopEngineFamilyLaneIdle(engine.family);
+                    }
                     broker?.recheck();
                 } else {
                     lane.closed = true;
@@ -837,6 +842,7 @@ export function createDesktopWasmWorkerPool<TTask extends IDesktopWasmTask<TResu
                 detachedForCommit: false,
                 closed: false,
                 exited: laneHandle.exited === true,
+                retireWhenIdle: false,
                 hostFailure: laneHandle.failure,
                 idleTimer: null,
                 exitProof: null,
@@ -1218,10 +1224,26 @@ export function createDesktopWasmWorkerPool<TTask extends IDesktopWasmTask<TResu
         }
     }
 
+    /**
+     * Unpins a session whose close timed out or failed before reaching the
+     * lane and marks the lane to retire as soon as no live sessions or busy
+     * work remain, preventing abandoned WASM guest state from sticking forever.
+     */
+    function abandonSession(lane: IDesktopWasmLane, sessionKey: string) {
+        if (lane.closed || !lane.sessions.delete(sessionKey)) {
+            return;
+        }
+        lane.retireWhenIdle = true;
+        if (!lane.busy && lane.sessions.size === 0) {
+            scheduleIdleEviction(lane);
+        }
+    }
+
     return {
         lanes: lanes as ReadonlySet<IDesktopWasmLane>,
         resolveLaneBroker,
         clearDeadSession,
+        abandonSession,
         createTaskLease,
         run,
         shutdown,

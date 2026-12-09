@@ -913,6 +913,11 @@ async function closeSessionHolders(
                     }
                 }
                 if (task.timedOut) {
+                    for (const remainingHolder of holders) {
+                        if (!remainingHolder.closed && remainingHolder.sessions.has(closeSessionKey)) {
+                            pageOpsWorkerPool.abandonSession(remainingHolder, closeSessionKey);
+                        }
+                    }
                     break;
                 }
             }

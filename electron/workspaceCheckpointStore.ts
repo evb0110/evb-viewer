@@ -718,7 +718,7 @@ export function deferCleanCheckpointDocumentsForOomRecovery(senderId: number, ow
         if (documents.tabIds.size === 0) {
             return false;
         }
-        return closeRestoreDocuments(ownerId, documents, shouldContinue);
+        return closeRestoreDocuments(ownerId, {tabIds: documents.tabIds, sourceRefs: new Set()}, shouldContinue);
     });
 }
 

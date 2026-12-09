@@ -98,6 +98,7 @@ describe('DjVu text capability cache', () => {
         const {getCachedDjvuHasText} = await loadCacheModule();
 
         const background = getCachedDjvuHasText(filePath);
+        await vi.waitFor(() => expect(mocks.detectDjvuHasText).toHaveBeenCalledTimes(1));
         const interactive = getCachedDjvuHasText(filePath, undefined, undefined, {memoryAdmissionTimeoutMs: 20_000});
         await vi.waitFor(() => expect(mocks.detectDjvuHasText).toHaveBeenCalledTimes(2));
         expect(mocks.detectDjvuHasText.mock.calls[0]?.[3]).toBeUndefined();

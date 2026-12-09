@@ -398,13 +398,11 @@ function resolveResultingDpi(subsample: number) {
 
 async function loadInfo() {
     dialogGeneration.value += 1;
+    info.value = null;
+    infoError.value = null;
+    estimates.value = [];
+    estimatesLoading.value = false;
     if (!open.value || !djvuPath) {
-        // A closed dialog or a missing source must not keep stale info and
-        // estimates that would leave Convert enabled for a source that is gone.
-        info.value = null;
-        infoError.value = null;
-        estimates.value = [];
-        estimatesLoading.value = false;
         infoLoading.value = false;
         return;
     }
@@ -415,10 +413,6 @@ async function loadInfo() {
     selectedPresetValue.value = DJVU_COMPACT_BALANCED_PRESET_VALUE;
     advancedRasterOpen.value = false;
     preserveBookmarks.value = true;
-    info.value = null;
-    infoError.value = null;
-    estimates.value = [];
-    estimatesLoading.value = false;
     infoLoading.value = true;
 
     try {
@@ -462,9 +456,7 @@ async function loadInfo() {
     }
 }
 
-watch([open, () => djvuPath], () => {
-    void loadInfo();
-});
+watch([open, () => djvuPath], loadInfo, {immediate: true});
 
 function setAdvancedRasterOpen(nextOpen: boolean) {
     const wasOpen = advancedRasterOpen.value;

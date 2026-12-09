@@ -1220,7 +1220,8 @@ export class JobBroker {
             const grant = this.evaluateGrant(view.request, memoryInfo, pendingBytes);
             let blockedByMemory = grant.shortOfMemory;
             if (!blockedByMemory && grant.grantable && waiting !== undefined && waiting.id !== queued.id) {
-                blockedByMemory = this.evaluateRunAhead(view, waiting, memoryInfo, pendingBytes).blockedByLiveMemory;
+                const runAhead = this.evaluateRunAhead(view, waiting, memoryInfo, pendingBytes);
+                blockedByMemory = runAhead.blockedByLiveMemory || runAhead.blockedByStaticMemory;
             }
             if (!blockedByMemory) {
                 queued.blockedByMemory = false;
@@ -1552,10 +1553,10 @@ export class JobBroker {
         const waitingIsProtected = this.getAgeSteps(waiting) >= 1
             || this.getEffectivePriorityRank(waiting) < this.getEffectivePriorityRank(candidate);
         if (!waitingIsProtected) {
-            return {allowed: true, blockedByLiveMemory: false, dependsOnLiveMemory: false};
+            return {allowed: true, blockedByLiveMemory: false, blockedByStaticMemory: false, dependsOnLiveMemory: false};
         }
         if (this.canEscapeAsLeaf(candidate.request, memoryInfo, pendingBytes)) {
-            return {allowed: true, blockedByLiveMemory: false, dependsOnLiveMemory: false};
+            return {allowed: true, blockedByLiveMemory: false, blockedByStaticMemory: false, dependsOnLiveMemory: false};
         }
         const waitingDependsOnLiveHeadroom = memoryInfo !== null && waiting.request.resources.estimatedResidentBytes > 0;
         const waitingIdleLiveHeadroom = waitingDependsOnLiveHeadroom
@@ -1566,13 +1567,19 @@ export class JobBroker {
         // `waiting` run and would stall all fitting work behind external memory
         // pressure.
         if (waitingDependsOnLiveHeadroom && waiting.request.resources.estimatedResidentBytes > waitingIdleLiveHeadroom) {
-            return {allowed: true, blockedByLiveMemory: false, dependsOnLiveMemory: false};
+            return {allowed: true, blockedByLiveMemory: false, blockedByStaticMemory: false, dependsOnLiveMemory: false};
         }
-        if (this.takesStaticResourcesWaitingNeeds(candidate.request, waiting.request)) {
+        const staticOverlap = this.classifyStaticResourcesWaitingNeeds(candidate.request, waiting.request);
+        if (staticOverlap.memory || staticOverlap.nonMemory) {
             // Even when static fairness denies run-ahead today, a future drop
             // in live OS headroom below `waiting`'s requirement would make this
             // grantable candidate eligible to run ahead, so keep polling armed.
-            return {allowed: false, blockedByLiveMemory: false, dependsOnLiveMemory: waitingDependsOnLiveHeadroom};
+            return {
+                allowed: false,
+                blockedByLiveMemory: false,
+                blockedByStaticMemory: staticOverlap.memory && !staticOverlap.nonMemory,
+                dependsOnLiveMemory: waitingDependsOnLiveHeadroom,
+            };
         }
         // Only reserve live OS memory (and idle-drain opportunity) for `waiting`
         // when `waiting` is not already blocked by an independent non-memory
@@ -1600,10 +1607,10 @@ export class JobBroker {
                     + waiting.request.resources.estimatedResidentBytes
                     > waitingLiveHeadroom;
             if (candidatePreventsIdleDrain || candidateExceedsLiveHeadroom) {
-                return {allowed: false, blockedByLiveMemory: true, dependsOnLiveMemory: true};
+                return {allowed: false, blockedByLiveMemory: true, blockedByStaticMemory: false, dependsOnLiveMemory: true};
             }
         }
-        return {allowed: true, blockedByLiveMemory: false, dependsOnLiveMemory: false};
+        return {allowed: true, blockedByLiveMemory: false, blockedByStaticMemory: false, dependsOnLiveMemory: false};
     }
 
     private fitsNonMemoryStatic(request: IJobBrokerRequest) {
@@ -1635,24 +1642,25 @@ export class JobBroker {
     // request would then no longer find room in. Lightweight interactive work
     // is charged to the total only, heavy interactive work also to bulk memory
     // and I/O, and bulk work to all bulk dimensions.
-    private takesStaticResourcesWaitingNeeds(candidate: IJobBrokerRequest, waiting: IJobBrokerRequest) {
+    private classifyStaticResourcesWaitingNeeds(candidate: IJobBrokerRequest, waiting: IJobBrokerRequest) {
         const checkBulk = waiting.admissionClass !== 'interactive' && candidate.admissionClass !== 'interactive';
         const checkBulkMemoryAndIo =
             this.usesBulkMemoryAndIoBudget(waiting) && this.usesBulkMemoryAndIoBudget(candidate);
-        return (
-            (candidate.resources.cpuTokens > 0 && (
-                this.usedResources.cpuTokens + candidate.resources.cpuTokens + waiting.resources.cpuTokens
-                    > this.capacity.cpuTokens + this.interactiveReserve.cpuTokens
-                || (checkBulk && this.usedBulkResources.cpuTokens
-                    + candidate.resources.cpuTokens + waiting.resources.cpuTokens > this.capacity.cpuTokens)
-            ))
-            || (candidate.resources.estimatedResidentBytes > 0 && (
+        const memory =
+            candidate.resources.estimatedResidentBytes > 0 && (
                 this.usedResources.estimatedResidentBytes
                     + candidate.resources.estimatedResidentBytes + waiting.resources.estimatedResidentBytes
                     > this.capacity.estimatedResidentBytes + this.interactiveReserve.estimatedResidentBytes
                 || (checkBulkMemoryAndIo && this.usedBulkResources.estimatedResidentBytes
                     + candidate.resources.estimatedResidentBytes + waiting.resources.estimatedResidentBytes
                     > this.capacity.estimatedResidentBytes)
+            );
+        const nonMemory =
+            (candidate.resources.cpuTokens > 0 && (
+                this.usedResources.cpuTokens + candidate.resources.cpuTokens + waiting.resources.cpuTokens
+                    > this.capacity.cpuTokens + this.interactiveReserve.cpuTokens
+                || (checkBulk && this.usedBulkResources.cpuTokens
+                    + candidate.resources.cpuTokens + waiting.resources.cpuTokens > this.capacity.cpuTokens)
             ))
             || (candidate.resources.nativeProcesses > 0 && (
                 this.usedResources.nativeProcesses
@@ -1667,8 +1675,8 @@ export class JobBroker {
                     > this.capacity.ioWeight + this.interactiveReserve.ioWeight
                 || (checkBulkMemoryAndIo && this.usedBulkResources.ioWeight
                     + candidate.resources.ioWeight + waiting.resources.ioWeight > this.capacity.ioWeight)
-            ))
-        );
+            ));
+        return {memory, nonMemory};
     }
 
     private isOwnerLimited(request: IJobBrokerRequest) {
@@ -1755,8 +1763,26 @@ export class JobBroker {
     }
 
     private evaluateGrant(request: IJobBrokerRequest, memoryInfo: ISystemMemoryInfo | null, pendingBytes: number) {
-        if (this.isOwnerLimited(request) || this.isHeavyInteractiveBurstLimited(request)) {
+        if (this.isOwnerLimited(request)) {
             return {grantable: false, blockedByLiveMemory: false, shortOfMemory: false};
+        }
+        if (this.isHeavyInteractiveBurstLimited(request)) {
+            const fitsLive = this.fitsLiveMemory(request, memoryInfo, pendingBytes);
+            const memoryBlockedBurst =
+                !fitsLive
+                || this.isShortOfStaticMemory(request)
+                || (request.resources.estimatedResidentBytes > 0
+                    && this.usedResources.estimatedResidentBytes + request.resources.estimatedResidentBytes
+                        > this.capacity.estimatedResidentBytes);
+            const nonMemoryBlockedBurst =
+                this.usedResources.cpuTokens + request.resources.cpuTokens > this.capacity.cpuTokens
+                || this.usedResources.nativeProcesses + request.resources.nativeProcesses > this.capacity.nativeProcesses
+                || this.usedResources.ioWeight + request.resources.ioWeight > this.capacity.ioWeight;
+            return {
+                grantable: false,
+                blockedByLiveMemory: !fitsLive,
+                shortOfMemory: memoryBlockedBurst && !nonMemoryBlockedBurst,
+            };
         }
         if (this.canEscapeAsLeafWithoutLiveMemory(request)) {
             if (this.fitsLeafLiveMemory(request, memoryInfo, pendingBytes)) {
