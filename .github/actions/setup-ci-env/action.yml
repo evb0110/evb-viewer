@@ -152,6 +152,11 @@ runs:
     - name: Stage OCR language data
       if: inputs.install-dependencies == 'true' && inputs.skip-install-scripts == 'true' && inputs.stage-tessdata == 'true'
       shell: bash
+      env:
+        # When skip-install-scripts skips nuxi prepare (prepare-nuxt != 'true'),
+        # .nuxt/tsconfig.json does not exist; use tsconfig.scripts.json so tsx
+        # resolves @contracts/* and @scripts/* aliases.
+        TSX_TSCONFIG_PATH: tsconfig.scripts.json
       run: pnpm run fetch:runtime-binaries --tessdata-only --if-published
 
     - name: Save the pnpm store on main

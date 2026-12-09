@@ -1,9 +1,10 @@
 import {mkdir, mkdtemp, readFile, rm} from 'node:fs/promises';
 import {createServer, type Server} from 'node:http';
-import {join, resolve} from 'node:path';
-import {build} from 'esbuild';
+import {basename, join, resolve} from 'node:path';
+import {build, type Plugin} from 'esbuild';
 import {chromium, firefox, webkit, type Page} from 'playwright';
 import {afterAll, beforeAll, describe, expect, it} from 'vitest';
+import {BROWSER_WASM_ENGINES} from '@scripts/wasm-artifacts.mjs';
 
 let server: Server;
 let origin = '';
@@ -57,6 +58,33 @@ if (mode === 'fork') {
 }
 `;
 
+// The store-port harness bundles `browserStorePort.ts` (which references
+// `PDF_PAGE_OPS_WASM_PATH` for precompiled-module forwarding) without executing
+// any WASM engine. Provide a virtual manifest so standalone and nightly runs
+// without staged browser WASM do not require `browserWasmAssets.generated.json`.
+const browserWasmAssetsStubPlugin: Plugin = {
+    name: 'browser-wasm-assets-stub',
+    setup(builder) {
+        builder.onResolve({filter: /(?:^|\/)browserWasmAssets\.generated\.json$/}, (args) => ({
+            path: args.path,
+            namespace: 'browser-wasm-assets-stub',
+        }));
+        builder.onLoad({filter: /.*/, namespace: 'browser-wasm-assets-stub'}, () => ({
+            loader: 'json',
+            contents: JSON.stringify(
+                Object.fromEntries(
+                    BROWSER_WASM_ENGINES.flatMap(({members}) =>
+                        members.map((sourcePath) => {
+                            const name = basename(sourcePath);
+                            return [name, {path: `/wasm/unused/${name}`, sha256: ''}];
+                        }),
+                    ),
+                ),
+            ),
+        }));
+    },
+};
+
 beforeAll(async () => {
     await mkdir(join(process.cwd(), '.devkit'), {recursive: true});
     temporaryDirectory = await mkdtemp(join(process.cwd(), '.devkit/browser-store-port-'));
@@ -69,7 +97,8 @@ beforeAll(async () => {
             platform: 'browser',
             sourcemap: false,
             banner: {js: prelude},
-            tsconfig: resolve(process.cwd(), 'tsconfig.json'),
+            plugins: [browserWasmAssetsStubPlugin],
+            tsconfig: resolve(process.cwd(), 'tsconfig.base.json'),
         });
     await Promise.all([
         bundle('tests/integration/browser/browserStorePortAcceptanceEntry.ts', 'entry.js'),
