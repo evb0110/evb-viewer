@@ -1360,9 +1360,9 @@ function collected() {
             const {publication} = docStore;
             const settling: IPublicationPort = {
                 ...publication,
-                settle: async (record, baseline) => {
+                settle: async (record, baseline, expected) => {
                     try {
-                        return await publication.settle!(record, baseline);
+                        return await publication.settle!(record, baseline, expected);
                     } catch (error) {
                         kept(error);
                         throw error;

@@ -56,7 +56,7 @@ describe('atomicReplace real filesystem policy', () => {
                     version: 1,
                     sourcePath: source,
                     destinationPath: destination,
-                    backupPath: `${destination}.bak-gone`,
+                    backupPath: `${destination}.bak-0123456789abcdef`,
                     destinationSnapshot: destinationWitness!.getSnapshotForJournal(),
                     sourceSnapshot: sourceWitness!.getSnapshotForJournal(),
                 }),
