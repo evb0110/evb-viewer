@@ -40,7 +40,7 @@ vi.mock('@electron/pdf/pdfAppendBase', () => ({
         await copyFile(sourcePath, outputPath);
     }),
     normalizePdfAppendBase: vi.fn(async () => undefined),
-    pdfNeedsAppendBaseRewrite: vi.fn(async () => false),
+    probePdfAppendAdmission: vi.fn(async () => ({verdict: 'appendable', reason: null})),
 }));
 vi.mock('@electron/recentFiles', () => ({
     addRecentFile: vi.fn(async () => undefined),

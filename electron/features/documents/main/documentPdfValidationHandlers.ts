@@ -8,6 +8,7 @@ import {
 } from '@electron/features/documents/main/pdfConformance';
 import {resolveDocumentReadTransport, withContentReadLease} from '@electron/features/documents/main/documentFileReadHandlers';
 import {resolveExistingReadablePdfPath} from '@electron/features/documents/main/documentFilePathResolution';
+import {validateOpeningPdfWithGeometry} from '@electron/features/documents/main/openingPageGeometryOwner';
 import {getWorkingCopyBackingEntry} from '@electron/file-access/documentStore';
 import {registerMainOperation} from '@electron/operation-lifecycle/mainOperationLifecycle';
 import type {IDocumentsSenderIdContext} from '@electron/features/documents/documentsContexts';
@@ -52,9 +53,18 @@ export async function handleValidatePdfPath(
     filePath: unknown,
     options?: IPdfPathValidationOptions,
 ): Promise<IPdfValidationResult> {
-    return readResolvedPdf(
-        context,
-        filePath,
-        options?.purpose === 'opening' ? validatePdfFileForOpening : options?.purpose === 'save' ? validatePdfFileForSave : validatePdfFile,
-    );
+    const resolvedPath = await resolveExistingReadablePdfPath(filePath, context.senderId);
+    if (options?.purpose === 'opening') {
+        const entry = getWorkingCopyBackingEntry(resolvedPath, context.senderId);
+        if (entry) {
+            const geometryValidation = await validateOpeningPdfWithGeometry(context, entry, resolvedPath);
+            if (geometryValidation !== null) {
+                return geometryValidation;
+            }
+        }
+    }
+    const originalBackedRead = resolveDocumentReadTransport(resolvedPath, context.senderId);
+    const validator =
+        options?.purpose === 'opening' ? validatePdfFileForOpening : options?.purpose === 'save' ? validatePdfFileForSave : validatePdfFile;
+    return originalBackedRead?.read(validator) ?? withContentReadLease(resolvedPath, () => validator(resolvedPath));
 }

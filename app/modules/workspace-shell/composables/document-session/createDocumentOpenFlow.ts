@@ -163,8 +163,28 @@ export function createDocumentOpenFlow(state: IDocumentSessionState, deps: ICrea
         deps.setOpeningLabel(null);
     }
 
+    let unvalidatedPublishedWorkingPath: TDocumentRef | null = null;
+
+    function rollbackUnvalidatedPublishedTab(targetPath: TDocumentRef) {
+        if (unvalidatedPublishedWorkingPath === targetPath) {
+            unvalidatedPublishedWorkingPath = null;
+        }
+        if (state.workingCopyPath.value === targetPath || state.documentRevisionInfo.value?.documentRef === targetPath) {
+            state.documentRevisionInfo.value = null;
+            state.commitFile({originalPath: null, workingCopyPath: null, revisionInfo: null, isDjvu: false}, null);
+            state.openedWorkingCopyPath.value = null;
+            state.pdfData.value = null;
+            state.pdfSrc.value = null;
+            state.pdfReloadSrc.value = null;
+            deps.resetDocumentPresentation();
+        }
+    }
+
     function beginOpenRequest() {
         cancelPasswordPrompt();
+        if (unvalidatedPublishedWorkingPath !== null) {
+            rollbackUnvalidatedPublishedTab(unvalidatedPublishedWorkingPath);
+        }
         return deps.readOpenTransactionId();
     }
 
@@ -823,28 +843,108 @@ export function createDocumentOpenFlow(state: IDocumentSessionState, deps: ICrea
         const validationRevision = opts.validationBackingPath
             ? await resolveValidationSourceRevision(path, opts.validationBackingPath, revisionBeforeRead)
             : null;
-        const {validation, cacheResult} = await validatePdfRevision(
+        if (!isCurrent()) {
+            BrowserLogger.debug('pdf-file', 'Skipped stale PDF load before validation', {
+                path,
+                ...traceContext,
+                currentOpenRequestId: deps.readOpenTransactionId(),
+            });
+            return null;
+        }
+        // On a large path-backed (>512 MiB) open into an empty tab there is no active
+        // validated document to preserve, so launch opening validation concurrently with
+        // publishLoadedPdfState so PDF.js initialization overlaps the single shared
+        // native opening geometry walk while commitPdfLoadedOpeningPageGeometry keeps
+        // the first-presentation fence intact.
+        const hasValidatedActiveDocument =
+            (state.workingCopyPath.value !== null && state.workingCopyPath.value !== unvalidatedPublishedWorkingPath) ||
+            (state.pdfSrc.value !== null && unvalidatedPublishedWorkingPath === null);
+        const overlapValidationWithPdfjs = nextState.pdfData === null && !hasValidatedActiveDocument;
+        const validationPromise = validatePdfRevision(
             validationRevision,
             () => getDocumentPdfCapability().validatePdfPath(path, {purpose: 'opening'}),
             'opening',
         );
-        logPdfRenderTrace('pdf-open-validate-end', {
-            path,
-            ...traceContext,
-            isValid: validation.isValid,
-            cacheResult,
-            elapsedMs: performance.now() - validateStartedAt,
-        });
-        if (!isCurrent()) {
-            return null;
-        }
-        if (!validation.isValid) {
-            BrowserLogger.warn('pdf-file', 'Rejected invalid staged PDF', {
+        const assertValidationAccepted = (validationResult: Awaited<typeof validationPromise>) => {
+            const {validation, cacheResult} = validationResult;
+            logPdfRenderTrace('pdf-open-validate-end', {
                 path,
                 ...traceContext,
-                validationErrors: validation.errors,
+                isValid: validation.isValid,
+                cacheResult,
+                elapsedMs: performance.now() - validateStartedAt,
             });
-            throw new DocumentOpenRefusalError('invalid-pdf', `Staged PDF failed ${validation.tool} validation`);
+            if (!isCurrent()) {
+                return false;
+            }
+            if (!validation.isValid) {
+                BrowserLogger.warn('pdf-file', 'Rejected invalid staged PDF', {
+                    path,
+                    ...traceContext,
+                    validationErrors: validation.errors,
+                });
+                throw new DocumentOpenRefusalError('invalid-pdf', `Staged PDF failed ${validation.tool} validation`);
+            }
+            return true;
+        };
+
+        if (overlapValidationWithPdfjs) {
+            const settledValidation = validationPromise.then(
+                (value) => ({ok: true as const, value}),
+                (error: unknown) => ({ok: false as const, error}),
+            );
+            const commitStartedAt = performance.now();
+            logPdfRenderTrace('pdf-open-state-commit-start', {
+                path,
+                ...traceContext,
+                sourceKind: 'path',
+            });
+            unvalidatedPublishedWorkingPath = path;
+            let job: Awaited<ReturnType<typeof publishLoadedPdfState>>;
+            try {
+                job = await publishLoadedPdfState(path, nextState, {
+                    ...(opts.originalPath ? {originalPath: opts.originalPath} : {}),
+                    isCurrent,
+                    markDirty: !!opts.markDirty,
+                    recoveryDirtyBaseline: opts.recoveryDirtyBaseline === true,
+                    previousPath: state.workingCopyPath.value,
+                });
+            } catch (error) {
+                rollbackUnvalidatedPublishedTab(path);
+                throw error;
+            }
+            logPdfRenderTrace('pdf-open-state-commit-end', {
+                path,
+                ...traceContext,
+                didCommit: job !== null,
+                elapsedMs: performance.now() - commitStartedAt,
+            });
+            const validationOutcome = await settledValidation;
+            if (!isCurrent()) {
+                rollbackUnvalidatedPublishedTab(path);
+                return null;
+            }
+            if (!validationOutcome.ok) {
+                rollbackUnvalidatedPublishedTab(path);
+                throw validationOutcome.error;
+            }
+            try {
+                if (!assertValidationAccepted(validationOutcome.value)) {
+                    rollbackUnvalidatedPublishedTab(path);
+                    return null;
+                }
+            } catch (error) {
+                rollbackUnvalidatedPublishedTab(path);
+                throw error;
+            }
+            if (unvalidatedPublishedWorkingPath === path) {
+                unvalidatedPublishedWorkingPath = null;
+            }
+            return job;
+        }
+
+        if (!assertValidationAccepted(await validationPromise)) {
+            return null;
         }
         // Keep the previous working copy until the new file is fully validated and loaded.
         // This avoids dropping recoverable state when opening the next file fails midway.

@@ -4,6 +4,7 @@ import {ref} from 'vue';
 import type {TOpenFileResult} from '@contracts/electronApiDocuments';
 import {OPEN_FILE_RESULT_SCHEMA} from '@contracts/pdfOpenFileSchemas';
 import {requireDocumentRef} from '@contracts/documentRef';
+import {requireDocumentRevisionToken} from '@contracts/documentRevision';
 import {requireEpochMs} from '@contracts/timestamps';
 import type {TTranslateFn} from '@i18n-app';
 import {clearRegisteredPdfRasterDisplayProfilesForTests} from '@app/types/pdfRasterDisplayProfile';
@@ -529,5 +530,154 @@ describe('createDocumentOpenFlow', () => {
         expect(deps.deferPdfConformanceProfile).toHaveBeenCalledTimes(1);
         expect(deps.deferPdfConformanceProfile).toHaveBeenCalledWith('/tmp/second-working.pdf', {fileSize: PDF_BYTES.byteLength});
         expect(deps.cleanupPreviousWorkingCopy).toHaveBeenCalledWith('/tmp/first-working.pdf', '/tmp/second-working.pdf');
+    });
+
+    it('overlaps path-backed (>512 MiB) opening validation with publishPdfSource on an empty tab and rolls back on refusal', async () => {
+        const {deps, openFlow, state} = createOpenFlowHarness();
+        const largeSize = 600 * 1024 * 1024;
+        const validationGate = Promise.withResolvers<{isValid: boolean; tool: 'qpdf'; errors: string[]; warnings: string[]}>();
+        mocks.documentFiles.statFile.mockResolvedValue({size: largeSize});
+        mocks.documentPdf.validatePdfPath.mockImplementationOnce(() => validationGate.promise);
+
+        const largeCandidate: TOpenFileResult = {
+            kind: 'pdf',
+            originalPath: requireDocumentRef('/documents/large.pdf'),
+            workingPath: requireDocumentRef('/tmp/large-working.pdf'),
+        };
+
+        const openPromise = openFlow.openFile(largeCandidate);
+        // publishPdfSource must run BEFORE validatePdfPath settles so PDF.js overlaps native geometry.
+        await vi.waitFor(() => {
+            expect(state.pdfSrc.value).toEqual({
+                kind: 'path',
+                path: '/tmp/large-working.pdf',
+                size: largeSize,
+            });
+        });
+
+        validationGate.resolve({isValid: true, tool: 'qpdf', errors: [], warnings: []});
+        await expect(openPromise).resolves.toMatchObject({status: 'opened', result: largeCandidate});
+
+        // Reset to empty tab and verify a failing concurrent validation rolls back state and cleans up.
+        state.commitFile({originalPath: null, workingCopyPath: null, isDjvu: false}, null);
+        state.openedWorkingCopyPath.value = null;
+        state.pdfSrc.value = null;
+        state.pdfReloadSrc.value = null;
+        state.pdfData.value = null;
+
+        const invalidGate = Promise.withResolvers<{isValid: boolean; tool: 'qpdf'; errors: string[]; warnings: string[]}>();
+        mocks.documentPdf.validatePdfPath.mockImplementationOnce(() => invalidGate.promise);
+        const invalidCandidate: TOpenFileResult = {
+            kind: 'pdf',
+            originalPath: requireDocumentRef('/documents/corrupt-large.pdf'),
+            workingPath: requireDocumentRef('/tmp/corrupt-large-working.pdf'),
+        };
+        const invalidOpen = openFlow.openFile(invalidCandidate);
+        await vi.waitFor(() => {
+            expect(state.workingCopyPath.value).toBe('/tmp/corrupt-large-working.pdf');
+        });
+        invalidGate.resolve({isValid: false, tool: 'qpdf', errors: ['broken'], warnings: []});
+        await expect(invalidOpen).resolves.toMatchObject({status: 'failed', error: 'errors.file.invalid'});
+        expect(state.workingCopyPath.value).toBeNull();
+        expect(state.documentRevisionInfo.value).toBeNull();
+        expect(state.pdfSrc.value).toBeNull();
+        expect(deps.cleanupAbandonedWorkingCopy).toHaveBeenCalledWith('/tmp/corrupt-large-working.pdf');
+
+        // Superseded unvalidated large open followed by a second refused open must leave the tab empty and clean up both copies.
+        const firstGate = Promise.withResolvers<{isValid: boolean; tool: 'qpdf'; errors: string[]; warnings: string[]}>();
+        const secondGate = Promise.withResolvers<{isValid: boolean; tool: 'qpdf'; errors: string[]; warnings: string[]}>();
+        mocks.documentPdf.validatePdfPath.mockImplementationOnce(() => firstGate.promise).mockImplementationOnce(() => secondGate.promise);
+        const firstBad: TOpenFileResult = {
+            kind: 'pdf',
+            originalPath: requireDocumentRef('/documents/bad-1.pdf'),
+            workingPath: requireDocumentRef('/tmp/bad-1-working.pdf'),
+        };
+        const secondBad: TOpenFileResult = {
+            kind: 'pdf',
+            originalPath: requireDocumentRef('/documents/bad-2.pdf'),
+            workingPath: requireDocumentRef('/tmp/bad-2-working.pdf'),
+        };
+
+        const openOne = openFlow.openFile(firstBad);
+        await vi.waitFor(() => {
+            expect(state.workingCopyPath.value).toBe('/tmp/bad-1-working.pdf');
+        });
+        const openTwo = openFlow.openFile(secondBad);
+        await vi.waitFor(() => {
+            expect(state.workingCopyPath.value).toBe('/tmp/bad-2-working.pdf');
+        });
+
+        secondGate.resolve({isValid: false, tool: 'qpdf', errors: ['bad 2'], warnings: []});
+        await expect(openTwo).resolves.toMatchObject({status: 'failed', error: 'errors.file.invalid'});
+        firstGate.resolve({isValid: false, tool: 'qpdf', errors: ['bad 1'], warnings: []});
+        await expect(openOne).resolves.toMatchObject({status: 'stale', result: firstBad});
+
+        expect(state.workingCopyPath.value).toBeNull();
+        expect(state.documentRevisionInfo.value).toBeNull();
+        expect(state.pdfSrc.value).toBeNull();
+        expect(deps.cleanupAbandonedWorkingCopy).toHaveBeenCalledWith('/tmp/bad-1-working.pdf');
+        expect(deps.cleanupAbandonedWorkingCopy).toHaveBeenCalledWith('/tmp/bad-2-working.pdf');
+
+        // A stale open that yields inside resolveValidationSourceRevision must not clobber a newer open's rollback marker.
+        const slowRevGate = Promise.withResolvers<{
+            version: 1;
+            token: ReturnType<typeof requireDocumentRevisionToken>;
+            documentRef: ReturnType<typeof requireDocumentRef>;
+            authority: 'electron-document-store';
+            contentRevision: number;
+            mintedAt: ReturnType<typeof requireEpochMs>;
+        }>();
+        const newerValidationGate = Promise.withResolvers<{isValid: boolean; tool: 'qpdf'; errors: string[]; warnings: string[]}>();
+        let slowGetRevCalls = 0;
+        mocks.documentFiles.getDocumentRevision.mockImplementation((path: string) => {
+            if (path === '/tmp/slow-stale-working.pdf') {
+                slowGetRevCalls += 1;
+                if (slowGetRevCalls === 2) {
+                    return slowRevGate.promise;
+                }
+            }
+            return Promise.resolve({
+                version: 1 as const,
+                token: requireDocumentRevisionToken(`drt1:desktop:${path}:1`),
+                documentRef: requireDocumentRef(path),
+                authority: 'electron-document-store' as const,
+                contentRevision: 1,
+                mintedAt: requireEpochMs(1),
+            });
+        });
+        mocks.documentPdf.validatePdfPath.mockImplementationOnce(() => newerValidationGate.promise);
+        const slowStale: TOpenFileResult = {
+            kind: 'pdf',
+            originalPath: requireDocumentRef('/documents/slow-stale.pdf'),
+            workingPath: requireDocumentRef('/tmp/slow-stale-working.pdf'),
+        };
+        const newerInvalid: TOpenFileResult = {
+            kind: 'pdf',
+            originalPath: requireDocumentRef('/documents/newer-invalid.pdf'),
+            workingPath: requireDocumentRef('/tmp/newer-invalid-working.pdf'),
+        };
+
+        const slowOpen = openFlow.openFile(slowStale);
+        await vi.waitFor(() => {
+            expect(slowGetRevCalls).toBe(2);
+        });
+        const newerOpen = openFlow.openFile(newerInvalid);
+        await vi.waitFor(() => {
+            expect(state.workingCopyPath.value).toBe('/tmp/newer-invalid-working.pdf');
+        });
+        slowRevGate.resolve({
+            version: 1,
+            token: requireDocumentRevisionToken('drt1:desktop:/tmp/slow-stale-working.pdf:1'),
+            documentRef: requireDocumentRef('/tmp/slow-stale-working.pdf'),
+            authority: 'electron-document-store',
+            contentRevision: 1,
+            mintedAt: requireEpochMs(1),
+        });
+        await expect(slowOpen).resolves.toMatchObject({status: 'stale', result: slowStale});
+
+        newerValidationGate.resolve({isValid: false, tool: 'qpdf', errors: ['bad newer'], warnings: []});
+        await expect(newerOpen).resolves.toMatchObject({status: 'failed', error: 'errors.file.invalid'});
+        expect(state.workingCopyPath.value).toBeNull();
+        expect(state.pdfSrc.value).toBeNull();
     });
 });

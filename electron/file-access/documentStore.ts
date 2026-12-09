@@ -178,6 +178,25 @@ let normalizedStorePaths: INormalizedStorePaths | null = null;
 /** Names a document's directory in its window's workspace checkpoint; the checkpoint store provides it. */
 let nameDirectory: (entry: IOpenDocument) => Promise<void> = () => Promise.resolve();
 const revisionListeners = new Set<(event: IDocumentRevisionChangedEvent) => void>();
+const closeListeners = new Set<(entry: IOpenDocument) => void>();
+
+export function onOpenDocumentClosed(listener: (entry: IOpenDocument) => void) {
+    closeListeners.add(listener);
+    return () => {
+        closeListeners.delete(listener);
+    };
+}
+
+function notifyOpenDocumentClosed(entry: IOpenDocument) {
+    delete entry.openingPageGeometry;
+    for (const listener of closeListeners) {
+        try {
+            listener(entry);
+        } catch (error) {
+            log.debug('Failed to notify a document close listener', {errorMessage: getErrorMessage(error)});
+        }
+    }
+}
 
 function getDocumentStoreRoot() {
     return storeRoot ?? join(getAppTempDirPath(), STORE_DIR);
@@ -273,8 +292,12 @@ export async function setDocumentStoreRootForTests(root: string | null) {
     } else if (reclamationHolds.size > 0) {
         await Promise.allSettled([...reclamationHolds.values()]);
     }
-    await Promise.all([...openDocuments.values()].map((entry) => entry.doc.close()));
+    const closingEntries = [...openDocuments.values()];
     openDocuments.clear();
+    for (const entry of closingEntries) {
+        notifyOpenDocumentClosed(entry);
+    }
+    await Promise.all(closingEntries.map((entry) => entry.doc.close()));
     await Promise.all([...pinnedRevisions.values()].map(endPin));
     storeRoot = root;
     store = null;
@@ -590,6 +613,7 @@ function notifyRevisionChanged(entry: IOpenDocument, previousToken: TDocumentRev
     if (event.token === previousToken) {
         return event;
     }
+    delete entry.openingPageGeometry;
     for (const listener of revisionListeners) {
         try {
             listener(event);
@@ -1336,6 +1360,7 @@ export async function discardOpenDocument(entry: IOpenDocument) {
         return false;
     }
     openDocuments.delete(entry.ref);
+    notifyOpenDocumentClosed(entry);
     await endPins((pin) => pin.entry === entry);
     const current = entry.doc.state().current;
     const quarantined = isWorkingCopyQuarantined(entry.ref) || Boolean(current && isWorkingCopyQuarantined(revisionPath(entry, current)));
@@ -1393,6 +1418,7 @@ export async function clearAllWorkingCopies(options: {skipPaths?: ReadonlySet<st
         [...openDocuments.values()].map(async (entry) => {
             if (options.skipPaths?.has(entry.ref)) {
                 openDocuments.delete(entry.ref);
+                notifyOpenDocumentClosed(entry);
                 await entry.doc.close();
             } else {
                 await discardOpenDocument(entry);
