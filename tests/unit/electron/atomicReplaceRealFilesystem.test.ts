@@ -110,7 +110,7 @@ describe('atomicReplace real filesystem policy', () => {
         await expect(recoverWindowsAtomicReplace(destination)).rejects.toThrow();
         await expect(stat(destination)).rejects.toMatchObject({code: 'ENOENT'});
         expect(await readFile(backup, 'utf8')).toBe('tampered-backup-bytes');
-        expect(await readFile(journal, 'utf8')).toContain(backup);
+        expect((JSON.parse(await readFile(journal, 'utf8')) as {backupPath?: string}).backupPath).toBe(backup);
 
         // 2. Replay after link + failed backup unlink (nlink=2, destination and backup are the same original file).
         await rm(backup);
@@ -348,7 +348,14 @@ describe('desktop document publication', () => {
     it('propagates a fallback install error and restores the displaced bytes on settlement', async () => {
         const expected = await publication.witness(destination);
         const denied = Object.assign(new Error('install denied'), {code: 'EACCES'});
-        vi.mocked(link).mockRejectedValueOnce(denied);
+        let blockInstallLink = true;
+        const actualFs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+        vi.mocked(link).mockImplementation(async (src, dst) => {
+            if (blockInstallLink && String(dst) === destination) {
+                throw denied;
+            }
+            return actualFs.link(src, dst);
+        });
         let temp: string | undefined;
         let witness: string | undefined;
         const publish = publication.publish(
@@ -365,6 +372,7 @@ describe('desktop document publication', () => {
         );
 
         await expect(publish).rejects.toBe(denied);
+        blockInstallLink = false;
         expect((await readdir(root)).sort()).toEqual(['.report.pdf.evb-replaced', 'revision.pdf']);
         await expect(publication.settle!({destination, witness, temp}, expected)).resolves.toBe(expected);
         await expect(readFile(destination, 'utf8')).resolves.toBe('original');

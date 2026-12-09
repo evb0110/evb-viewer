@@ -344,7 +344,7 @@ describe('atomicReplace', () => {
                 ).rejects.toBe(promotionFailure);
 
                 // Journal and displaced backup must both remain intact for subsequent recovery.
-                expect(readFileSync(journal, 'utf8')).toContain(observedBackupPath);
+                expect((JSON.parse(readFileSync(journal, 'utf8')) as {backupPath?: string}).backupPath).toBe(observedBackupPath);
                 expect(readFileSync(observedBackupPath, 'utf8')).toBe('{"theme":"dark"}\n');
             } finally {
                 rmSync(root, {force: true, recursive: true});
@@ -481,7 +481,7 @@ describe('atomicReplace', () => {
             await expect(recoverWindowsAtomicReplace(destination, {windowsRetry: {platform: 'win32'}})).rejects.toThrow(
                 'refused to overwrite destination',
             );
-            expect(readFileSync(journal, 'utf8')).toContain(backup);
+            expect((JSON.parse(readFileSync(journal, 'utf8')) as {backupPath?: string}).backupPath).toBe(backup);
             expect(readFileSync(backup)[128 * 1024]).toBe(0x41);
         } finally {
             rmSync(root, {force: true, recursive: true});
@@ -626,7 +626,9 @@ describe('atomicReplace', () => {
                 // Witness mismatch on backup is caught BEFORE restoring into the missing destination.
                 expect(() => readFileSync(destination, 'utf8')).toThrow();
                 expect(readFileSync(backup, 'utf8')).toBe('external');
-                expect(readFileSync(`${destination}.evb-atomic-replace.json`, 'utf8')).toContain(backup);
+                expect(
+                    (JSON.parse(readFileSync(`${destination}.evb-atomic-replace.json`, 'utf8')) as {backupPath?: string}).backupPath,
+                ).toBe(backup);
             } else {
                 expect(readFileSync(destination, 'utf8')).toBe(cut === 'install' ? 'accepted-saved-work' : 'original');
             }
