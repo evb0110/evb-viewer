@@ -13,13 +13,14 @@ use crate::{CleanupOptions, OrthogonalRotation, PageAlignment};
 use scan_primitives::Rect;
 use serde::{Deserialize, Serialize};
 use std::error::Error;
+use std::ops::{Add, Div, Mul, Sub};
 
 /// Paper that is already the canvas needs no scaling at all; anything past
 /// this is a real difference in the paper the scanner produced.
 const CONTENT_SCALE_EPSILON: f64 = 0.001;
 /// A sheet rounded onto the shared grid may land one pixel past the rectangle
 /// it is identical to; only paper needing more grid than that is larger.
-const GRID_TOLERANCE_PX: f64 = 1.0;
+const GRID_TOLERANCE_PX: GridPx = GridPx(1.0);
 
 /// The source page's view box in PDF user space, its display rotation, and the
 /// resolution of its raster, which is the grid margins are fitted on.
@@ -104,12 +105,137 @@ pub struct LosslessPlacement {
     pub preview: Option<PreviewPlacement>,
 }
 
+/// Physical PDF points, 1/72 in: the document canvas, millimetre margins, anchor offsets.
+#[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
+#[repr(transparent)]
+struct PhysPt(f64);
+
+impl PhysPt {
+    fn get(self) -> f64 {
+        self.0
+    }
+
+    fn to_user(self, unit: f64) -> UserPt {
+        UserPt(self.0 / unit)
+    }
+
+    fn grid_px_at_dpi(self, dpi: f64) -> GridPx {
+        GridPx((self.0 / 72.0 * dpi).round().max(1.0))
+    }
+
+    fn to_rounded_px(self, px_per_pt: f64) -> f64 {
+        (self.0 * px_per_pt).round()
+    }
+
+    fn px_per_pt(self, pixels: usize) -> f64 {
+        pixels as f64 / self.0
+    }
+}
+
+impl Mul<f64> for PhysPt {
+    type Output = Self;
+
+    fn mul(self, rhs: f64) -> Self {
+        Self(self.0 * rhs)
+    }
+}
+
+impl Div<GridPx> for PhysPt {
+    type Output = Self;
+
+    fn div(self, rhs: GridPx) -> Self {
+        Self(self.0 / rhs.0)
+    }
+}
+
+/// The page's own user space, `/UserUnit` physical points to the unit: page geometry, crops, the output box.
+#[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
+#[repr(transparent)]
+struct UserPt(f64);
+
+impl UserPt {
+    fn get(self) -> f64 {
+        self.0
+    }
+
+    fn to_phys(self, unit: f64) -> PhysPt {
+        PhysPt(self.0 * unit)
+    }
+
+    fn max(self, other: Self) -> Self {
+        Self(self.0.max(other.0))
+    }
+}
+
+impl Add for UserPt {
+    type Output = Self;
+
+    fn add(self, rhs: Self) -> Self {
+        Self(self.0 + rhs.0)
+    }
+}
+
+impl Sub for UserPt {
+    type Output = Self;
+
+    fn sub(self, rhs: Self) -> Self {
+        Self(self.0 - rhs.0)
+    }
+}
+
+impl Div for UserPt {
+    type Output = f64;
+
+    fn div(self, rhs: Self) -> f64 {
+        self.0 / rhs.0
+    }
+}
+
+impl Mul<f64> for UserPt {
+    type Output = Self;
+
+    fn mul(self, rhs: f64) -> Self {
+        Self(self.0 * rhs)
+    }
+}
+
+/// Pixels of a raster grid at a stated resolution.
+#[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
+#[repr(transparent)]
+struct GridPx(f64);
+
+impl GridPx {
+    fn get(self) -> f64 {
+        self.0
+    }
+
+    fn as_usize(self) -> usize {
+        self.0 as usize
+    }
+}
+
+impl Add for GridPx {
+    type Output = Self;
+
+    fn add(self, rhs: Self) -> Self {
+        Self(self.0 + rhs.0)
+    }
+}
+
+impl Mul<f64> for GridPx {
+    type Output = Self;
+
+    fn mul(self, rhs: f64) -> Self {
+        Self(self.0 * rhs)
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
-struct Insets {
-    left: f64,
-    top: f64,
-    right: f64,
-    bottom: f64,
+struct Insets<U> {
+    left: U,
+    top: U,
+    right: U,
+    bottom: U,
 }
 
 fn quarter_turns(degrees: f64) -> i64 {
@@ -118,7 +244,7 @@ fn quarter_turns(degrees: f64) -> i64 {
 
 /// Turns margins named on the displayed sheet back into the unrotated page
 /// space `split-pages` works in.
-fn orient_insets(insets: Insets, degrees: f64) -> Insets {
+fn orient_insets<U: Copy>(insets: Insets<U>, degrees: f64) -> Insets<U> {
     let Insets {
         left,
         top,
@@ -148,14 +274,11 @@ fn orient_insets(insets: Insets, degrees: f64) -> Insets {
     }
 }
 
-fn grid_at_dpi(width_points: f64, height_points: f64, dpi: f64) -> (f64, f64) {
-    (
-        (width_points / 72.0 * dpi).round().max(1.0),
-        (height_points / 72.0 * dpi).round().max(1.0),
-    )
+fn grid_at_dpi(width: PhysPt, height: PhysPt, dpi: f64) -> (GridPx, GridPx) {
+    (width.grid_px_at_dpi(dpi), height.grid_px_at_dpi(dpi))
 }
 
-fn fit_scale(box_width: f64, box_height: f64, width: f64, height: f64) -> f64 {
+fn fit_scale(box_width: UserPt, box_height: UserPt, width: UserPt, height: UserPt) -> f64 {
     (box_width / width).min(box_height / height)
 }
 
@@ -353,11 +476,11 @@ pub(crate) fn analysis_rect_to_pdf(
 }
 
 struct FittedMargins {
-    visual: Insets,
-    page_left: f64,
-    page_bottom: f64,
-    inner_width: f64,
-    inner_height: f64,
+    visual: Insets<PhysPt>,
+    page_left: UserPt,
+    page_bottom: UserPt,
+    inner_width: UserPt,
+    inner_height: UserPt,
     reduced: bool,
 }
 
@@ -383,7 +506,7 @@ fn displayed_anchor_x(
     let fraction = (anchor.source.x_normalized * sheet_width - crop.x) / crop.width;
     (crop.width > 0.0 && fraction.is_finite()).then_some(DisplayedAnchorX {
         fraction,
-        offset: anchor.target_offset_points / unit,
+        offset: PhysPt(anchor.target_offset_points).to_user(unit).get(),
     })
 }
 
@@ -437,23 +560,25 @@ pub(crate) fn plan_lossless_page(
     let display_degrees = page.rotation as f64 + f64::from(options.rotation.degrees());
     let turns = quarter_turns(display_degrees);
     let swaps_axes = turns % 2 == 1;
+    let canvas_width = PhysPt(canvas.width_points);
+    let canvas_height = PhysPt(canvas.height_points);
     // Physical canvas in the page's unrotated axes, and the same canvas in the
     // page's own user space where split-pages writes MediaBox while keeping
     // the source page's /UserUnit.
     let (phys_box_width, phys_box_height) = if swaps_axes {
-        (canvas.height_points, canvas.width_points)
+        (canvas_height, canvas_width)
     } else {
-        (canvas.width_points, canvas.height_points)
+        (canvas_width, canvas_height)
     };
-    let (box_width, box_height) = (phys_box_width / unit, phys_box_height / unit);
+    let (box_width, box_height) = (phys_box_width.to_user(unit), phys_box_height.to_user(unit));
     // Margins are fitted on the pixel grid this page's raster would carry,
     // which is the grid the raster route fits them on.
     let dpi = page.source_dpi;
-    let (grid_width, grid_height) = grid_at_dpi(canvas.width_points, canvas.height_points, dpi);
+    let (grid_width, grid_height) = grid_at_dpi(canvas_width, canvas_height, dpi);
     let (page_grid_width, page_grid_height) = grid_at_dpi(phys_box_width, phys_box_height, dpi);
-    let grid_dpi = grid_width / canvas.width_points * 72.0;
-    let points_per_pixel_x = canvas.width_points / grid_width;
-    let points_per_pixel_y = canvas.height_points / grid_height;
+    let grid_dpi = grid_width.get() / canvas_width.get() * 72.0;
+    let points_per_pixel_x = canvas_width / grid_width;
+    let points_per_pixel_y = canvas_height / grid_height;
     let margins_mm = options
         .margins_mm
         .map(crate::MarginsMm::values)
@@ -462,7 +587,7 @@ pub(crate) fn plan_lossless_page(
     // placement measures them at the scan's own resolution.
     let (raster_width, raster_height) = grid_at_dpi(phys_box_width, phys_box_height, options.dpi);
     let placement_scale = options
-        .at_scan_resolution(raster_width as usize, raster_height as usize)
+        .at_scan_resolution(raster_width.as_usize(), raster_height.as_usize())
         .placement_scale;
     let requested = margins_mm.map(|millimeters| {
         (millimeters * grid_dpi * placement_scale / 25.4)
@@ -476,25 +601,29 @@ pub(crate) fn plan_lossless_page(
         |output: &AnalysisOutputMetadata| options.crop_content && output.content_box.is_some();
     let fit_margins = |available: bool| {
         let [left, top, right, bottom] = if available { requested } else { [0.0; 4] };
-        let (left_px, right_px) = fit_margin_axis(left, right, grid_width);
-        let (top_px, bottom_px) = fit_margin_axis(top, bottom, grid_height);
+        let (left_px, right_px) = fit_margin_axis(left, right, grid_width.get());
+        let (top_px, bottom_px) = fit_margin_axis(top, bottom, grid_height.get());
         let visual = Insets {
-            left: left_px * points_per_pixel_x,
-            top: top_px * points_per_pixel_y,
-            right: right_px * points_per_pixel_x,
-            bottom: bottom_px * points_per_pixel_y,
+            left: points_per_pixel_x * left_px,
+            top: points_per_pixel_y * top_px,
+            right: points_per_pixel_x * right_px,
+            bottom: points_per_pixel_y * bottom_px,
         };
         let oriented = orient_insets(visual, display_degrees);
-        let page_left = oriented.left / unit;
-        let page_right = oriented.right / unit;
-        let page_top = oriented.top / unit;
-        let page_bottom = oriented.bottom / unit;
+        let page_left = oriented.left.to_user(unit);
+        let page_right = oriented.right.to_user(unit);
+        let page_top = oriented.top.to_user(unit);
+        let page_bottom = oriented.bottom.to_user(unit);
         FittedMargins {
             visual,
             page_left,
             page_bottom,
-            inner_width: (points_per_pixel_x / unit).max(box_width - page_left - page_right),
-            inner_height: (points_per_pixel_y / unit).max(box_height - page_top - page_bottom),
+            inner_width: points_per_pixel_x
+                .to_user(unit)
+                .max(box_width - page_left - page_right),
+            inner_height: points_per_pixel_y
+                .to_user(unit)
+                .max(box_height - page_top - page_bottom),
             reduced: left_px != left || top_px != top || right_px != right || bottom_px != bottom,
         }
     };
@@ -502,12 +631,18 @@ pub(crate) fn plan_lossless_page(
     let frame_for =
         |output: &AnalysisOutputMetadata| &frames[usize::from(margins_available(output))];
     // Split halves share one frame: the oriented sheet divided by output count.
-    let paper = |half: PageHalf| {
+    let paper = |half: PageHalf| -> (UserPt, UserPt) {
         let divisor = if half == PageHalf::Full { 1.0 } else { 2.0 };
         if swaps_axes {
-            (page.width_points, page.height_points / divisor)
+            (
+                UserPt(page.width_points),
+                UserPt(page.height_points / divisor),
+            )
         } else {
-            (page.width_points / divisor, page.height_points)
+            (
+                UserPt(page.width_points / divisor),
+                UserPt(page.height_points),
+            )
         }
     };
     let scales = outputs
@@ -524,8 +659,8 @@ pub(crate) fn plan_lossless_page(
             let leaf_fit = fit_scale(
                 fitted.inner_width,
                 fitted.inner_height,
-                crop.width * paper_scale,
-                crop.height * paper_scale,
+                UserPt(crop.width) * paper_scale,
+                UserPt(crop.height) * paper_scale,
             )
             .min(1.0);
             (paper_scale, leaf_fit)
@@ -554,27 +689,27 @@ pub(crate) fn plan_lossless_page(
         let fit = shared_spread_fit.unwrap_or(leaf_fit);
         let scale = paper_scale * fit;
         if !options.crop_content
-            && (paper_width / box_width * page_grid_width > page_grid_width + GRID_TOLERANCE_PX
-                || paper_height / box_height * page_grid_height
+            && (page_grid_width * (paper_width / box_width) > page_grid_width + GRID_TOLERANCE_PX
+                || page_grid_height * (paper_height / box_height)
                     > page_grid_height + GRID_TOLERANCE_PX)
         {
             warning_events.push(CleanupWarningEvent::MatchedCanvasPaperDownscaled {
                 unit: WarningExtentUnit::Pt,
                 scale_percent_tenths: quantize_decimal_half_up(paper_scale * 100.0, 1),
-                document_canvas_width: phys_box_width,
-                document_canvas_height: phys_box_height,
-                paper_width: Some(paper_width * unit),
-                paper_height: Some(paper_height * unit),
+                document_canvas_width: phys_box_width.get(),
+                document_canvas_height: phys_box_height.get(),
+                paper_width: Some(paper_width.to_phys(unit).get()),
+                paper_height: Some(paper_height.to_phys(unit).get()),
             });
         }
         let canvas_overflow = fit < 1.0 - CONTENT_SCALE_EPSILON;
         if canvas_overflow {
             warning_events.push(CleanupWarningEvent::MatchedCanvasContentFitted {
                 unit: WarningExtentUnit::Pt,
-                content_width: crop.width * scale * unit,
-                content_height: crop.height * scale * unit,
-                inner_width: fitted.inner_width * unit,
-                inner_height: fitted.inner_height * unit,
+                content_width: (UserPt(crop.width) * scale).to_phys(unit).get(),
+                content_height: (UserPt(crop.height) * scale).to_phys(unit).get(),
+                inner_width: fitted.inner_width.to_phys(unit).get(),
+                inner_height: fitted.inner_height.to_phys(unit).get(),
                 document_canvas_width: None,
                 document_canvas_height: None,
             });
@@ -593,8 +728,8 @@ pub(crate) fn plan_lossless_page(
                     width: crop.width * scale,
                     height: crop.height * scale,
                 },
-                fitted.inner_width,
-                fitted.inner_height,
+                fitted.inner_width.get(),
+                fitted.inner_height.get(),
                 alignment,
                 anchor,
                 anchor_x,
@@ -602,8 +737,8 @@ pub(crate) fn plan_lossless_page(
             );
             let transform = ContentTransform {
                 scale,
-                translate_x: -(placed.x - fitted.page_left),
-                translate_y: -(placed.y - fitted.page_bottom),
+                translate_x: -(UserPt(placed.x) - fitted.page_left).get(),
+                translate_y: -(UserPt(placed.y) - fitted.page_bottom).get(),
             };
             let placed_content = PdfRect {
                 x: crop.x * scale + transform.translate_x,
@@ -614,25 +749,25 @@ pub(crate) fn plan_lossless_page(
             let crop_rect = PdfRect {
                 x: 0.0,
                 y: 0.0,
-                width: box_width,
-                height: box_height,
+                width: box_width.get(),
+                height: box_height.get(),
             };
             (crop_rect, Some(transform), placed_content)
         } else {
             let inner = place_box(
                 crop,
-                fitted.inner_width,
-                fitted.inner_height,
+                fitted.inner_width.get(),
+                fitted.inner_height.get(),
                 alignment,
                 anchor,
                 anchor_x,
                 display_degrees,
             );
             let crop_rect = PdfRect {
-                x: inner.x - fitted.page_left,
-                y: inner.y - fitted.page_bottom,
-                width: box_width,
-                height: box_height,
+                x: (UserPt(inner.x) - fitted.page_left).get(),
+                y: (UserPt(inner.y) - fitted.page_bottom).get(),
+                width: box_width.get(),
+                height: box_height.get(),
             };
             let placed_content = PdfRect {
                 x: crop.x - crop_rect.x,
@@ -644,26 +779,34 @@ pub(crate) fn plan_lossless_page(
         };
         let preview = preview_grid.map(|grid| {
             let display = page_rect_to_display(placed_content, box_width, box_height, turns);
-            let scale_x = grid.width_px as f64 / canvas.width_points;
-            let scale_y = grid.height_px as f64 / canvas.height_points;
-            let content_width_px =
-                ((display.width * unit * scale_x).round() as usize).clamp(1, grid.width_px);
-            let content_height_px =
-                ((display.height * unit * scale_y).round() as usize).clamp(1, grid.height_px);
+            let scale_x = canvas_width.px_per_pt(grid.width_px);
+            let scale_y = canvas_height.px_per_pt(grid.height_px);
+            let content_width_px = (UserPt(display.width).to_phys(unit).to_rounded_px(scale_x)
+                as usize)
+                .clamp(1, grid.width_px);
+            let content_height_px = (UserPt(display.height).to_phys(unit).to_rounded_px(scale_y)
+                as usize)
+                .clamp(1, grid.height_px);
             PreviewPlacement {
                 canvas_width_px: grid.width_px,
                 canvas_height_px: grid.height_px,
                 content_width_px,
                 content_height_px,
-                offset_x_px: ((display.x * unit * scale_x).round().max(0.0) as usize)
+                offset_x_px: (UserPt(display.x)
+                    .to_phys(unit)
+                    .to_rounded_px(scale_x)
+                    .max(0.0) as usize)
                     .min(grid.width_px - content_width_px),
-                offset_y_px: ((display.y * unit * scale_y).round().max(0.0) as usize)
+                offset_y_px: (UserPt(display.y)
+                    .to_phys(unit)
+                    .to_rounded_px(scale_y)
+                    .max(0.0) as usize)
                     .min(grid.height_px - content_height_px),
                 margins: AppliedMargins::from([
-                    (fitted.visual.left * scale_x).round(),
-                    (fitted.visual.top * scale_y).round(),
-                    (fitted.visual.right * scale_x).round(),
-                    (fitted.visual.bottom * scale_y).round(),
+                    fitted.visual.left.to_rounded_px(scale_x),
+                    fitted.visual.top.to_rounded_px(scale_y),
+                    fitted.visual.right.to_rounded_px(scale_x),
+                    fitted.visual.bottom.to_rounded_px(scale_y),
                 ]),
                 canvas_overflow,
             }
@@ -682,7 +825,12 @@ pub(crate) fn plan_lossless_page(
 /// A rectangle on the output page's unrotated user space (origin bottom-left)
 /// seen on the displayed sheet (origin top-left) under `turns` clockwise
 /// quarter turns.
-fn page_rect_to_display(rect: PdfRect, box_width: f64, box_height: f64, turns: i64) -> PdfRect {
+fn page_rect_to_display(
+    rect: PdfRect,
+    box_width: UserPt,
+    box_height: UserPt,
+    turns: i64,
+) -> PdfRect {
     match turns {
         1 => PdfRect {
             x: rect.y,
@@ -691,20 +839,20 @@ fn page_rect_to_display(rect: PdfRect, box_width: f64, box_height: f64, turns: i
             height: rect.width,
         },
         2 => PdfRect {
-            x: box_width - (rect.x + rect.width),
+            x: (box_width - (UserPt(rect.x) + UserPt(rect.width))).get(),
             y: rect.y,
             width: rect.width,
             height: rect.height,
         },
         3 => PdfRect {
-            x: box_height - (rect.y + rect.height),
-            y: box_width - (rect.x + rect.width),
+            x: (box_height - (UserPt(rect.y) + UserPt(rect.height))).get(),
+            y: (box_width - (UserPt(rect.x) + UserPt(rect.width))).get(),
             width: rect.height,
             height: rect.width,
         },
         _ => PdfRect {
             x: rect.x,
-            y: box_height - (rect.y + rect.height),
+            y: (box_height - (UserPt(rect.y) + UserPt(rect.height))).get(),
             width: rect.width,
             height: rect.height,
         },
@@ -731,16 +879,20 @@ pub(crate) fn record_source_preservation_json(
         page,
     );
     let unit = page.effective_user_unit();
-    let target_width = metadata
-        .matched_canvas_target_width_points
-        .unwrap_or(metadata.canvas_width as f64 / metadata.render_dpi * 72.0)
-        / unit;
-    let target_height = metadata
-        .matched_canvas_target_height_points
-        .unwrap_or(metadata.canvas_height as f64 / metadata.render_dpi * 72.0)
-        / unit;
+    let target_width = PhysPt(
+        metadata
+            .matched_canvas_target_width_points
+            .unwrap_or(metadata.canvas_width as f64 / metadata.render_dpi * 72.0),
+    )
+    .to_user(unit);
+    let target_height = PhysPt(
+        metadata
+            .matched_canvas_target_height_points
+            .unwrap_or(metadata.canvas_height as f64 / metadata.render_dpi * 72.0),
+    )
+    .to_user(unit);
     metadata.source_pdf_placement =
-        plan_source_preservation(crop, target_width, target_height, options);
+        plan_source_preservation(crop, target_width.get(), target_height.get(), options);
     Ok(Some(serde_json::to_vec(&metadata)?))
 }
 
