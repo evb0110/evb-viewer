@@ -14,6 +14,7 @@ import type {
     TImageExportProgressFormat,
 } from '@contracts/imageExportPlatformFeature';
 import {getDocumentWorkingCopyCapability, getImageExportCapability} from '@app/utils/platformDocuments';
+import {createRevealInFolderToastAction, REVEAL_TOAST_DURATION_MS} from '@app/utils/revealSavedFileInFolder';
 import {isBrowserDocumentRef} from '@app/utils/documentRef';
 import {getErrorMessage} from '@app/utils/error';
 import {stripIpcInvocationPrefix} from '@app/utils/stripIpcInvocationPrefix';
@@ -205,12 +206,20 @@ export const useWorkspaceExport = (deps: IWorkspaceExportDeps) => {
         };
     }
 
-    function showExportSuccess(kind: IWorkspaceRunningExport['kind'], pageCount: number) {
+    function showExportSuccess(kind: IWorkspaceRunningExport['kind'], pageCount: number, revealPath?: string | null) {
         runningExport.value = null;
+        const revealAction = createRevealInFolderToastAction(revealPath, {
+            t,
+            toast,
+            presentFailureToast,
+            logScope: 'workspace-export',
+            logMessage: 'Exported-file reveal failed',
+        });
         toast.add({
             color: 'success',
             title: kind === 'images' ? t('export.successImages') : t('export.successTiff'),
             description: t('export.pageCount', {count: pageCount}),
+            ...(revealAction ? {duration: REVEAL_TOAST_DURATION_MS, actions: [revealAction]} : {}),
         });
     }
 
@@ -410,7 +419,11 @@ export const useWorkspaceExport = (deps: IWorkspaceExportDeps) => {
             return;
         }
         if (result.success && (kind === 'images' || outputPaths.length > 0)) {
-            showExportSuccess(kind, kind === 'images' ? outputPaths.length || selectedPageCount : selectedPageCount);
+            showExportSuccess(
+                kind,
+                kind === 'images' ? outputPaths.length || selectedPageCount : selectedPageCount,
+                outputPaths[0] ?? null,
+            );
             return;
         }
         runningExport.value = null;

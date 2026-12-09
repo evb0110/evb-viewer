@@ -13,11 +13,6 @@ export {handleSetWindowTitle} from '@electron/features/documents/main/windowTitl
 const logger = createLogger('documents-dialogs');
 
 async function resolveRevealablePath(filePath: string, owner?: TOpenPathOwner) {
-    const resolvedReadPath = await resolveAllowedReadPath(filePath);
-    if (resolvedReadPath) {
-        return resolvedReadPath;
-    }
-
     const allowedRevealPath = (() => {
         try {
             return requireRevealPath(resolve(filePath), owner);
@@ -29,6 +24,11 @@ async function resolveRevealablePath(filePath: string, owner?: TOpenPathOwner) {
         return allowedRevealPath;
     }
 
+    const resolvedReadPath = await resolveAllowedReadPath(filePath);
+    if (resolvedReadPath) {
+        return resolvedReadPath;
+    }
+
     const normalizedPath = resolve(filePath);
     const ownerId = typeof owner === 'number' ? owner : owner?.id;
     if (findWorkingCopyPathByOriginalPath(normalizedPath, ownerId) === null || !existsSync(normalizedPath)) {
@@ -38,13 +38,12 @@ async function resolveRevealablePath(filePath: string, owner?: TOpenPathOwner) {
 }
 
 export async function handleShowItemInFolder(context: IDocumentsOpenPathContext, filePath: string) {
-    const normalizedPath = typeof filePath === 'string' ? filePath.trim() : '';
-    if (!normalizedPath) {
+    if (typeof filePath !== 'string' || !filePath.trim()) {
         return false;
     }
 
     try {
-        const revealablePath = await resolveRevealablePath(normalizedPath, context.owner);
+        const revealablePath = await resolveRevealablePath(filePath, context.owner);
         if (!revealablePath) {
             return false;
         }

@@ -86,4 +86,24 @@ describe('documents show item in folder', () => {
 
         expect(mocks.showItemInFolder).not.toHaveBeenCalled();
     });
+
+    it('preserves trailing spaces when revealing a granted path even if a trimmed sibling exists', async () => {
+        if (process.platform === 'win32') {
+            return;
+        }
+        const trimmedPath = join(tempRoot, 'Report.docx');
+        const spacedPath = join(tempRoot, 'Report.docx ');
+        writeFileSync(trimmedPath, new Uint8Array([1]));
+        writeFileSync(spacedPath, new Uint8Array([2]));
+        // Even if the temp-directory resolver would normalize to the trimmed sibling, the explicit grant wins.
+        mocks.resolveAllowedReadPath.mockResolvedValueOnce(resolve(trimmedPath) as never);
+
+        const {allowRevealPath} = await import('@electron/file-access/openPathCapabilities');
+        const {handleShowItemInFolder} = await import('@electron/features/documents/main/documentWindowHandlers');
+
+        allowRevealPath(spacedPath);
+
+        await expect(handleShowItemInFolder({}, spacedPath)).resolves.toBe(true);
+        expect(mocks.showItemInFolder).toHaveBeenCalledWith(resolve(spacedPath));
+    });
 });

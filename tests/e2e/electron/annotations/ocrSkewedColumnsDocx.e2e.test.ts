@@ -182,7 +182,22 @@ describe('DOCX export of an OCR layer on a skewed two-column scan', () => {
             {timeout: 60_000},
         );
         await activateMenuItemAsUser(page, {accelerator: 'CmdOrCtrl+Shift+E'});
-        await waitForFunctionInPage(page, () => document.body.innerText.includes('DOCX saved'), {timeout: 60_000});
+        await waitForFunctionInPage(
+            page,
+            () => {
+                const toast = Array.from(document.querySelectorAll<HTMLElement>('.app-toast')).find((entry) =>
+                    entry.innerText.includes('DOCX saved'),
+                );
+                if (!toast) {
+                    return false;
+                }
+                const revealButton = Array.from(toast.querySelectorAll<HTMLButtonElement>('button')).find(
+                    (button) => (button.textContent ?? '').trim() === 'Reveal in Folder' && !button.disabled && button.checkVisibility(),
+                );
+                return Boolean(revealButton);
+            },
+            {timeout: 60_000},
+        );
         expect(existsSync(docxPath)).toBe(true);
 
         const xml = readDocxDocument(docxPath);

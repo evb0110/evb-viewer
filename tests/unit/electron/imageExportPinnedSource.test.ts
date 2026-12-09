@@ -1,5 +1,5 @@
 import {EventEmitter} from 'node:events';
-import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'fs';
+import {mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'fs';
 import {tmpdir} from 'os';
 import {join} from 'path';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
@@ -25,6 +25,7 @@ describe('image export sources and cancellation in main', () => {
     let tempRoot = '';
     const showSaveDialog = vi.fn();
     const exportPdfPagesAsImages = vi.fn();
+    const exportPdfAsMultiPageTiff = vi.fn();
 
     beforeEach(() => {
         vi.resetModules();
@@ -38,7 +39,7 @@ describe('image export sources and cancellation in main', () => {
             webContents: {fromId: () => undefined},
         }));
         vi.doMock('@electron/features/image-export/main/export', () => ({
-            exportPdfAsMultiPageTiff: vi.fn(),
+            exportPdfAsMultiPageTiff,
             exportPdfPagesAsImages,
             getPdfPageCount: vi.fn(async () => 1),
             IMAGE_EXPORT_ROLLBACK_ERROR_NAME: 'ImageExportRollbackError',
@@ -53,6 +54,7 @@ describe('image export sources and cancellation in main', () => {
         vi.doUnmock('@electron/features/image-export/main/export');
         showSaveDialog.mockReset();
         exportPdfPagesAsImages.mockReset();
+        exportPdfAsMultiPageTiff.mockReset();
         if (originalAppStateDir === undefined) {
             delete process.env.EVB_APP_STATE_DIR;
         } else {
@@ -178,5 +180,47 @@ describe('image export sources and cancellation in main', () => {
                 phase: 'committing',
             }),
         );
+    });
+
+    it('grants reveal capability to the exporting window for exported images and multi-page TIFFs', async () => {
+        const {pinnedRef} = await openPinnedDocument();
+        const {handlePdfExportImages, handlePdfExportMultiPageTiff} = await import('@electron/features/image-export/main/ipc');
+        const {requireRevealPath} = await import('@electron/file-access/openPathCapabilities');
+        const sender = createSender(7);
+        const outDir = join(tempRoot, 'out');
+        mkdirSync(outDir, {recursive: true});
+
+        const firstImage = join(outDir, 'page-1.jpg');
+        const secondImage = join(outDir, 'page-2.jpg');
+        showSaveDialog.mockResolvedValueOnce({canceled: false, filePath: firstImage});
+        exportPdfPagesAsImages.mockImplementationOnce(async () => {
+            writeFileSync(firstImage, 'img1');
+            writeFileSync(secondImage, 'img2');
+            return [firstImage, secondImage];
+        });
+
+        await expect(
+            handlePdfExportImages({sender: sender as never, senderId: 7, parentWindow: null}, pinnedRef, undefined, 'export-reveal-img'),
+        ).resolves.toEqual({success: true, outputPaths: [firstImage, secondImage]});
+        expect(requireRevealPath(firstImage, sender as never)).toBeTruthy();
+        expect(() => requireRevealPath(firstImage, 8)).toThrow('Path not allowed');
+
+        const tiffPath = join(outDir, 'pages.tiff');
+        showSaveDialog.mockResolvedValueOnce({canceled: false, filePath: tiffPath});
+        exportPdfAsMultiPageTiff.mockImplementationOnce(async () => {
+            writeFileSync(tiffPath, 'tiff');
+            return [tiffPath];
+        });
+
+        await expect(
+            handlePdfExportMultiPageTiff(
+                {sender: sender as never, senderId: 7, parentWindow: null},
+                pinnedRef,
+                undefined,
+                'export-reveal-tiff',
+            ),
+        ).resolves.toEqual({success: true, outputPath: tiffPath, outputPaths: [tiffPath]});
+        expect(requireRevealPath(tiffPath, sender as never)).toBeTruthy();
+        expect(() => requireRevealPath(tiffPath, 8)).toThrow('Path not allowed');
     });
 });

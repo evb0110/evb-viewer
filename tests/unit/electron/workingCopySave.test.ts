@@ -54,7 +54,7 @@ vi.mock('@electron/file-access/openPathCapabilities', () => ({
 
 const store = await import('@electron/file-access/documentStore');
 const {handleFileSaveStructured} = await import('@electron/features/documents/main/workingCopySave');
-const {savePdfAs} = await import('@electron/features/documents/main/documentSave.service');
+const {saveDocxAs, savePdfAs} = await import('@electron/features/documents/main/documentSave.service');
 const {addRecentFile} = await import('@electron/recentFiles');
 const {getAppTempDirPath} = await import('@electron/utils/appTempDir');
 const {resetPathValidatorCachesForTests} = await import('@electron/utils/pathValidator');
@@ -275,5 +275,41 @@ describe('workingCopySave publication facts', () => {
         expect(await store.saveOpenDocument(entry, store.documentRevisionToken(entry))).toMatchObject({status: 'saved'});
         expect(await readFile(originalPath)).toEqual(Buffer.from(EDITED));
         expect(entry.originalPath).toBe(originalPath);
+    });
+
+    it('suggests the original document basename when exporting DOCX from a managed working copy', async () => {
+        const originalPath = join(tempRoot, 'Annual Report 2026.pdf');
+        await writeFile(originalPath, ORIGINAL);
+        const entry = await store.openDocumentFromFile(originalPath, {ownerWebContentsId: 42});
+        const capturedOptions: Array<{defaultPath: string}> = [];
+        const showSaveDialog = vi.fn(async (_context: unknown, options: {defaultPath: string}) => {
+            capturedOptions.push({defaultPath: options.defaultPath});
+            return join(tempRoot, options.defaultPath);
+        });
+        const makeSender = (id: number) =>
+            ({
+                id,
+                isDestroyed: () => false,
+                on: vi.fn(),
+            }) as never;
+
+        const outPath = await saveDocxAs({senderId: 42, sender: makeSender(42), parentWindow: null}, entry.ref, showSaveDialog);
+        expect(capturedOptions).toEqual([{defaultPath: 'Annual Report 2026.docx'}]);
+        expect(outPath).toBe(join(tempRoot, 'Annual Report 2026.docx'));
+
+        // A different window does not inherit this window's original path mapping.
+        await saveDocxAs({senderId: 99, sender: makeSender(99), parentWindow: null}, entry.ref, showSaveDialog);
+        expect(capturedOptions[1]).toEqual({defaultPath: 'document.docx'});
+
+        // Empty path keeps the ocrText fallback.
+        await saveDocxAs({senderId: 42, sender: makeSender(42), parentWindow: null}, '', showSaveDialog);
+        expect(capturedOptions[2]).toEqual({defaultPath: 'ocrText.docx'});
+
+        // Surrounding spaces in the original stem are preserved rather than trimmed away.
+        const spacedOriginalPath = join(tempRoot, ' Annual Report .pdf');
+        await writeFile(spacedOriginalPath, ORIGINAL);
+        const spacedEntry = await store.openDocumentFromFile(spacedOriginalPath, {ownerWebContentsId: 42});
+        await saveDocxAs({senderId: 42, sender: makeSender(42), parentWindow: null}, spacedEntry.ref, showSaveDialog);
+        expect(capturedOptions[3]).toEqual({defaultPath: ' Annual Report .docx'});
     });
 });
