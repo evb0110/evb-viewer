@@ -73,7 +73,6 @@ vi.mock('@node-runtime/pdfImageCombineHostWasmRunner', async (importOriginal) =>
         runPdfImageCombineHostInWorker: mocks.runHostCombine,
     };
 });
-vi.mock('@electron/native-tools/resolveNativeToolPath', () => ({resolveNativeToolPath: () => '/native/evb-pdf-image-combine'}));
 vi.mock('@electron/utils/nativeChildProcess', () => ({
     spawnNativeChildProcess: (command: string, args: string[], options: object) =>
         mocks.spawn(command, args, {

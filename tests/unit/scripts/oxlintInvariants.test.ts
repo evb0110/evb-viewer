@@ -125,7 +125,12 @@ tester.run('save-to-original-boundary', rules['save-to-original-boundary']!, {
     ].map((code) => ({
         code,
         filename: 'app/fixture.ts',
-        errors: [{message: 'Publish to the original through saveToOriginalFile in createDocumentPersistence.'}],
+        errors: [
+            {
+                message:
+                    'Publish to the original through useWorkspaceSaveService; only createDocumentPersistence calls the original-write ports.',
+            },
+        ],
     })),
 });
 

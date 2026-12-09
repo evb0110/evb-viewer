@@ -205,6 +205,10 @@ function analyzeRepository() {
     return {reported, pendingWithViolations, pendingHostInstances, compileSites};
 }
 
+// Both tree-wide assertions read one scan.
+let repositoryAnalysis: ReturnType<typeof analyzeRepository> | undefined;
+const analyzeRepositoryOnce = () => (repositoryAnalysis ??= analyzeRepository());
+
 describe('Wasm constructor policy', () => {
     it('reports both synchronous constructor forms with whitespace, comments, parentheses and element access', () => {
         const source = [
@@ -270,7 +274,7 @@ describe('Wasm constructor policy', () => {
             expect(analyzeSource(path, readFileSync(`${repoRoot}${path}`, 'utf8')).violations).not.toHaveLength(0);
         }
 
-        const {reported, pendingWithViolations, pendingHostInstances} = analyzeRepository();
+        const {reported, pendingWithViolations, pendingHostInstances} = analyzeRepositoryOnce();
 
         expect(reported.map(formatViolation)).toEqual([]);
         expect([...pendingWithViolations].sort()).toEqual([...PENDING_MIGRATION_FILES].sort());
@@ -278,7 +282,7 @@ describe('Wasm constructor policy', () => {
         expect(pendingHostInstances.map(({workerSource}) => workerSource)).toEqual([undefined]);
     });
     it('allows byte compilation only in the verified loader', () => {
-        const {compileSites} = analyzeRepository();
+        const {compileSites} = analyzeRepositoryOnce();
         expect(compileSites.map(({path, finding, workerSource}) => [path, finding, workerSource])).toEqual([
             [VERIFIED_LOADER, 'new WebAssembly.Module', undefined],
             [VERIFIED_LOADER, 'WebAssembly.compile', undefined],

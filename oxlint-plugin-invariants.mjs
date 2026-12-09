@@ -533,7 +533,11 @@ const architectureRules = {
         }
 
         function report(node) {
-            context.report({node, message: 'Publish to the original through saveToOriginalFile in createDocumentPersistence.'});
+            context.report({
+                node,
+                message:
+                    'Publish to the original through useWorkspaceSaveService; only createDocumentPersistence calls the original-write ports.',
+            });
         }
 
         return {
@@ -575,7 +579,7 @@ const architectureRules = {
             },
         };
     }),
-    'annotation-storage-public-access': makeArchitectureRule('Require public annotation storage diagnostics access', (context) => {
+    'annotation-storage-public-access': makeArchitectureRule('Keep PDF.js annotationStorage internals unused', (context) => {
         const fileName = toRepoPath(context.filename);
         if (!['app', 'electron', 'landing', 'packages', 'scripts', 'server'].some((root) => hasRepoPathPrefix(fileName, root))) {
             return {};
@@ -600,7 +604,8 @@ const architectureRules = {
                 ) {
                     context.report({
                         node: context.sourceCode.ast,
-                        message: 'PDF.js annotationStorage internals must be accessed through the public annotation diagnostics accessor.',
+                        message:
+                            'PDF.js annotationStorage stays unused: the EVB annotation store owns annotation state. Remove this annotationStorage access.',
                     });
                 }
             },

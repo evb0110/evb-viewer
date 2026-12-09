@@ -119,7 +119,6 @@ vi.mock('@electron/resources/jobBroker', async (importOriginal) => {
     };
 });
 vi.mock('@electron/resources/hostResourceProfile', () => ({getHostResourceProfileSnapshot: mocks.hostProfile}));
-vi.mock('@electron/native-tools/resolveNativeToolPath', () => ({resolveNativeToolPath: () => '/scan-cleanup'}));
 vi.mock('@electron/image/tryCreatePdfWithNativeImageCombiner', () => ({
     resolveHostImageCombineWasmPath: () => '/wasm/evb-pdf-image-combine-host.wasm',
 }));
