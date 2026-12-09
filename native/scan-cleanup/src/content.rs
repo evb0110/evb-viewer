@@ -217,8 +217,39 @@ fn detect_content_at_analysis_scale(
         .zip(effective_acquisition.as_ref())
         .map(|(mask, acq)| mask.subtract(acq));
     let effective_picture_mask = filtered_picture_mask.as_ref().or(picture_mask);
-    let binary = threshold_local(
-        working,
+    // Paint bright white-canvas acquisition borders (e.g. 255 surround around 233 paper)
+    // to interior paper before local Wolf thresholding so the step never fabricates
+    // a black border frame in crop detection, while leaving dark scanner rails visible
+    // to `side_edge_rails` (and subsequently stripped by `borders.or(acq)`).
+    let crop_paper_ref = crate::bw::paper_reference(working);
+    let working_owned = effective_acquisition.as_ref().and_then(|acq| {
+        let bright_cutoff = crop_paper_ref.saturating_add(8);
+        let mut has_bright = false;
+        'check: for y in (0..working.height()).step_by(2) {
+            let row = working.row(y);
+            for x in (0..working.width()).step_by(2) {
+                if acq.get(x, y) && row[x] >= bright_cutoff {
+                    has_bright = true;
+                    break 'check;
+                }
+            }
+        }
+        has_bright.then(|| {
+            let mut out = working.clone();
+            for y in 0..out.height() {
+                let row = out.row_mut(y);
+                for (x, px) in row.iter_mut().enumerate() {
+                    if acq.get(x, y) && *px >= bright_cutoff {
+                        *px = crop_paper_ref;
+                    }
+                }
+            }
+            out
+        })
+    });
+    let crop_working = working_owned.as_ref().unwrap_or(working);
+    let raw_binary = threshold_local(
+        crop_working,
         25,
         LocalThreshold::Wolf {
             k: 0.5,
@@ -228,8 +259,48 @@ fn detect_content_at_analysis_scale(
             hard_paper: 248,
         },
     );
-    let (rails, side_rail_reach) = side_edge_rails(&binary, None);
-    let (horizontal_rails, horizontal_rail_reach) = horizontal_edge_rails(&binary);
+    // Reject shallow show-through (< 28 gray levels below interior paper) that
+    // Wolf promotes inside blank margins (e.g. reverse-page illustration ghosts),
+    // but only on pages that actually have dark printed ink (contrast >= 100),
+    // so faint-pencil-only pages keep all of their subtle strokes intact.
+    let crop_paper = crate::bw::paper_reference(crop_working);
+    let has_strong_ink = {
+        let dark_cutoff = crop_paper.saturating_sub(100);
+        let mut dark_count = 0usize;
+        let needed = (crop_working.width() * crop_working.height() / 1000).max(24);
+        'scan: for y in (0..crop_working.height()).step_by(2) {
+            let row = crop_working.row(y);
+            for x in (0..crop_working.width()).step_by(2) {
+                if row[x] <= dark_cutoff {
+                    dark_count += 1;
+                    if dark_count >= needed {
+                        break 'scan;
+                    }
+                }
+            }
+        }
+        dark_count >= needed
+    };
+    let binary = if crop_paper >= 180 && has_strong_ink {
+        let show_through_ceiling = crop_paper.saturating_sub(28);
+        BinaryImage::from_fn_parallel(raw_binary.width(), raw_binary.height(), |x, y| {
+            raw_binary.get(x, y) && crop_working.get(x, y) <= show_through_ceiling
+        })
+    } else {
+        raw_binary
+    };
+    // Include dark acquisition rails (masked out before illumination normalization)
+    // in edge-rail reach measurement, while keeping bright white-canvas surrounds
+    // out of `rail_reach` so picture bounds inside white canvases stay unclamped.
+    let rail_binary = effective_acquisition.as_ref().map(|acq| {
+        let bright_cutoff = crop_paper_ref.saturating_add(8);
+        BinaryImage::from_fn_parallel(binary.width(), binary.height(), |x, y| {
+            binary.get(x, y) || (acq.get(x, y) && working.get(x, y) < bright_cutoff)
+        })
+    });
+    let rail_source = rail_binary.as_ref().unwrap_or(&binary);
+    let (rails, side_rail_reach) = side_edge_rails(rail_source, None);
+    let (horizontal_rails, horizontal_rail_reach) = horizontal_edge_rails(rail_source);
     let rail_reach = [
         side_rail_reach[0],
         horizontal_rail_reach[0],

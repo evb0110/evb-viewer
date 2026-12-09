@@ -2193,11 +2193,20 @@ fn threshold_local_midpoint(
     // Only the three extreme fields and the source feed the cut.
     drop(ink_source);
     drop(smoothed);
+    let pixel_depth_floor =
+        ((f32::from(minimum_depth) * 0.72).round() as i16).max(LOCAL_MIDPOINT_MIN_DEPTH);
+    let max_local_paper = i16::from(page.paper).saturating_add(6).min(255);
     let output = BinaryImage::from_fn_parallel(source.width(), source.height(), |x, y| {
         if illuminated_paper.is_some_and(|(plane, floor)| i16::from(plane.get(x, y)) >= floor) {
             return false;
         }
-        let local_paper = i16::from(paper.get(x, y));
+        let local_paper = i16::from(paper.get(x, y)).min(max_local_paper);
+        let src_val = i16::from(source.get(x, y));
+        // Shallow show-through and flat paper texture near a white margin must
+        // never turn black just because local_depth barely crossed minimum_depth.
+        if (local_paper - src_val) < (pixel_depth_floor - bias).max(12) {
+            return false;
+        }
         let depth = |core: &GrayImage| f32::from(local_paper - i16::from(core.get(x, y)));
         let local_depth = depth(&ink);
         let threshold = if local_depth >= f32::from(minimum_depth) {
@@ -2212,7 +2221,7 @@ fn threshold_local_midpoint(
         } else {
             i16::from(page_threshold)
         };
-        i16::from(source.get(x, y)) < (threshold + bias).clamp(0, 255)
+        src_val < (threshold + bias).clamp(0, 255)
     });
     match exclusion {
         Some(mask) => output.subtract(mask),

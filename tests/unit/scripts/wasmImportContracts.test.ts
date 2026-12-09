@@ -75,18 +75,18 @@ describe('exact WASM import allowlists', () => {
         },
     );
 
-    it.each([['maximum', [3, 32, 0xff, 0xff, 3], '{"min":32,"max":65535,"shared":true}']])(
+    it.each([['maximum', [3, 48, 0xff, 0xff, 3], '{"min":48,"max":65535,"shared":true}']])(
         'rejects a changed memory %s',
         (_, replacement, signature) => {
             const wasm = readFileSync(new URL(`../../../public/wasm/${threadsEngine}`, import.meta.url));
-            const memoryImport = Buffer.from([...env('memory'), 2, 3, 32, 0x80, 0x80, 4]);
+            const memoryImport = Buffer.from([...env('memory'), 2, 3, 48, 0x80, 0x80, 4]);
             const offset = wasm.indexOf(memoryImport);
             expect(offset).toBeGreaterThanOrEqual(0);
             expect(wasm.lastIndexOf(memoryImport)).toBe(offset);
             wasm.set(replacement, offset + memoryImport.length - replacement.length);
             expect(WebAssembly.validate(wasm)).toBe(true);
             expect(() => assertWasmImportContract(threadsEngine, wasm)).toThrow(
-                `changed import "env"."memory": expected memory {"min":32,"max":65536,"shared":true}, found memory ${signature}`,
+                `changed import "env"."memory": expected memory {"min":48,"max":65536,"shared":true}, found memory ${signature}`,
             );
         },
     );

@@ -462,6 +462,7 @@ pub(crate) fn render_page(
         calibration,
         mut rotated_color,
         acquisition_edge_mask,
+        perception_outside_mask,
         source_cleanup_geometry,
         content_picture_mask,
         faint_stroke_masks,
@@ -486,6 +487,44 @@ pub(crate) fn render_page(
     // Keep analysis on its canonical pixels, and clean the source taps once
     // for both leaves before deskew, dewarp, or any output resampling.
     let analysis_normalized = analysis_normalized.unwrap_or_else(|| Arc::clone(&normalized));
+    // Whiten outside-sheet scanner beds, white PDF canvas margins, and clips
+    // cleanly at full resolution before binarization or tonal rendering.
+    if let Some(outside_analysis) = perception_outside_mask.as_deref() {
+        let full_outside =
+            resample_binary_mask_nearest(outside_analysis, normalized.width(), normalized.height());
+        if full_outside.count_black() > 0 {
+            let norm_mut = Arc::make_mut(&mut normalized);
+            for y in 0..norm_mut.height() {
+                let row = norm_mut.row_mut(y);
+                for (x, px) in row.iter_mut().enumerate() {
+                    if full_outside.get(x, y) {
+                        *px = 255;
+                    }
+                }
+            }
+            if let Some(color) = rotated_color.as_mut() {
+                if color.width() == full_outside.width() && color.height() == full_outside.height()
+                {
+                    for y in 0..color.height() {
+                        for x in 0..color.width() {
+                            if full_outside.get(x, y) {
+                                color.set(x, y, [255, 255, 255]);
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(raw) = rotated_source.as_mut() {
+                let raw_mut = raw.to_mut();
+                if raw_mut.width() == full_outside.width()
+                    && raw_mut.height() == full_outside.height()
+                {
+                    let sheet = full_outside.invert();
+                    *raw_mut = crate::perception::fill_outside_with_paper(raw_mut, &sheet);
+                }
+            }
+        }
+    }
     let vertical_geometry = source_cleanup_geometry
         .as_ref()
         .filter(|g| !g.vertical_ownership.is_empty());
