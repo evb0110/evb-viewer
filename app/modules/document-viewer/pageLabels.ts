@@ -101,15 +101,33 @@ export function getMaxPageIndicatorLength(
         return 0;
     }
 
-    if (!pageLabels || (isPageLabelArray(pageLabels) && pageLabels.length !== totalPages)) {
+    if (!pageLabels || (isPageLabelArray(pageLabels) ? pageLabels.length !== totalPages : pageLabels.totalPages !== totalPages)) {
         return String(totalPages).length;
     }
 
     if (!isPageLabelArray(pageLabels)) {
         let maxLength = String(totalPages).length;
         for (const segment of pageLabels.segments) {
+            if (segment.style === 'R' || segment.style === 'r') {
+                // Roman lengths are non-monotonic mod 1000 (e.g. VIII > X, LXXXVIII > C),
+                // while +1000 only appends M and increases physical page width.
+                const windowStart = Math.max(segment.startPage, segment.endPage - 999);
+                for (let page = windowStart; page <= segment.endPage; page += 1) {
+                    maxLength = Math.max(
+                        maxLength,
+                        formatPageIndicatorLabel(page, formatPageLabelForDisplay(segment, page - segment.startPage).trim(), options).length,
+                    );
+                }
+                continue;
+            }
             // A one-page segment, the usual shape of literal labels, has one candidate.
-            const candidatePages = new Set([segment.startPage, segment.endPage, Math.min(segment.endPage, segment.startPage + 1)]);
+            // Include endPage - 1 so a prefix-only label matching String(endPage) still measures its widest physical suffix.
+            const candidatePages = new Set([
+                segment.startPage,
+                Math.min(segment.endPage, segment.startPage + 1),
+                Math.max(segment.startPage, segment.endPage - 1),
+                segment.endPage,
+            ]);
             for (const page of candidatePages) {
                 maxLength = Math.max(
                     maxLength,
@@ -136,7 +154,7 @@ export function getPageIndicatorLayoutMetrics(
     showTotal: boolean,
     options: IPageIndicatorFormatOptions = {},
 ) {
-    const currentMinimumWidth = showTotal ? 5 : 3;
+    const currentMinimumWidth = PAGE_INDICATOR_MIN_TOTAL_WIDTH_CH;
     const currentWidthCh = Math.max(currentMinimumWidth, getMaxPageIndicatorLength(totalPages, pageLabels, options));
 
     if (!showTotal) {

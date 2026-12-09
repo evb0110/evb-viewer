@@ -64,12 +64,16 @@ it('keeps the page field through loading, a long logical label, and editing', as
     expect(host.querySelector('.page-controls-compact')?.textContent).toBe('450');
     expect(field()?.getAttribute('aria-label')).toBe('Appendix-450 (450) / 1200');
     expect(field()?.title).toBe('Appendix-450 (450) / 1200');
+    expect(field()?.style.getPropertyValue('--page-current-width-ch')).toBe('20ch');
+    expect(field()?.style.getPropertyValue('--page-total-width-ch')).toBe('4ch');
     field()?.click();
     await nextTick();
     const input = field()?.querySelector('input');
     expect(input?.value).toBe('Appendix-450');
     expect(field()?.querySelector('.page-controls-current-secondary')).toBeNull();
     expect(field()?.style.inlineSize).toBe('');
+    expect(field()?.style.getPropertyValue('--page-current-width-ch')).toBe('20ch');
+    expect(field()?.style.getPropertyValue('--page-total-width-ch')).toBe('4ch');
     if (input) {
         input.value = 'Appendix-451';
         input.dispatchEvent(new Event('input'));
@@ -105,12 +109,15 @@ it('reserves the ETA and primary icon slots before either becomes active', async
 });
 
 // The unit DOM does not lay out grids or evaluate viewport and container queries.
-it('sizes every page field state using the same toolbar density setting', () => {
+it('expands the page field for document labels instead of truncating page numbers', () => {
     const dropdown = readFileSync('app/modules/pdf-viewer/components/PdfPageDropdown.vue', 'utf8');
     const toolbar = readFileSync('app/modules/pdf-viewer/components/PdfToolbar.vue', 'utf8');
-    expect(dropdown).toMatch(/\.page-controls-display \{[^}]*inline-size: var\(--pdf-toolbar-page-field-width\);/u);
+    expect(dropdown).toMatch(/\.page-controls-display \{[^}]*min-inline-size: var\(--pdf-toolbar-page-field-width\);/u);
+    expect(dropdown).toMatch(/\.page-controls-display \{[^}]*inline-size: max-content;/u);
+    expect(dropdown).toMatch(/\.page-controls-display \{[^}]*font-size: var\(--app-text-size-body\);/u);
+    expect(dropdown).not.toMatch(/truncate-single-line/u);
     expect(toolbar).toMatch(/\.toolbar-center \{\s*--pdf-toolbar-page-field-width: 8rem;/u);
-    expect(toolbar).toMatch(/@container \(max-width: 520px\) \{\s*\.toolbar-center \{\s*--pdf-toolbar-page-field-width: 4.5rem;/u);
+    expect(toolbar).toMatch(/@container \(max-width: 520px\) \{\s*\.toolbar-center \{\s*--pdf-toolbar-page-field-width: 4\.5rem;/u);
 });
 
 it('reserves time before actions in both Start recent-file layouts', () => {

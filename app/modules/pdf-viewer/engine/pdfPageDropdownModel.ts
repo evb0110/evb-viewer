@@ -1,6 +1,6 @@
 import type {TPdfViewMode} from '@contracts/shared';
 import {stepBySpread} from '@app/utils/pdfViewMode';
-import {getVisiblePageLabel, type TDocumentPageLabelLookup} from '@app/modules/document-viewer/public';
+import {getPageIndicatorLayoutMetrics, getVisiblePageLabel, type TDocumentPageLabelLookup} from '@app/modules/document-viewer/public';
 
 export interface IPdfPageDropdownDisplayPageOptions {
     currentPage: number;
@@ -65,5 +65,42 @@ export function getPdfPageDropdownIndicatorParts(options: IPdfPageDropdownIndica
     return {
         primary: logical,
         secondary: `(${page})`,
+    };
+}
+
+export function resolveEffectivePdfPageLabels(pageLabels: TDocumentPageLabelLookup, totalPages: number): TDocumentPageLabelLookup {
+    if (!pageLabels) {
+        return null;
+    }
+    if (Array.isArray(pageLabels)) {
+        return pageLabels.length === totalPages ? pageLabels : null;
+    }
+    return 'totalPages' in pageLabels && pageLabels.totalPages === totalPages ? pageLabels : null;
+}
+
+export function getPdfPageDropdownDisplayState(options: IPdfPageDropdownIndicatorOptions) {
+    const effectivePageLabels = resolveEffectivePdfPageLabels(options.pageLabels, options.totalPages);
+    const parts = getPdfPageDropdownIndicatorParts({
+        page: options.page,
+        pageLabels: effectivePageLabels,
+        totalPages: options.totalPages,
+    });
+    if (options.totalPages <= 0) {
+        return {
+            effectivePageLabels,
+            parts,
+            label: undefined,
+            style: undefined,
+        };
+    }
+    const metrics = getPageIndicatorLayoutMetrics(options.totalPages, effectivePageLabels, true);
+    return {
+        effectivePageLabels,
+        parts,
+        label: `${parts.secondary ? `${parts.primary} ${parts.secondary}` : parts.primary} / ${options.totalPages}`,
+        style: {
+            '--page-current-width-ch': `${metrics.currentWidthCh}ch`,
+            '--page-total-width-ch': `${metrics.totalWidthCh}ch`,
+        },
     };
 }
