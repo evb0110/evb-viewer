@@ -117,6 +117,7 @@ const store = await import('@electron/file-access/documentStore');
 const {SavePublicationError} = await import('@document-store/documentDirectory');
 const {createNodeStorePort} = await import('@document-store/nodeStorePort');
 const {createDesktopPublication} = await import('@electron/file-access/documentPublication');
+const {capturePathSaveWitness} = await import('@electron/file-access/originalPathSaveWitness');
 const {explainWriteRefusal} = await import('@electron/file-access/explainWriteRefusal');
 const checkpoints = await import('@electron/workspaceCheckpointStore');
 const {findKeptOriginal} = await import('@electron/file-access/keptOriginalNotices');
@@ -518,6 +519,137 @@ describe('desktop document store', () => {
             expect(await findKeptOriginal(pdf)).toBeUndefined();
         },
     );
+
+    it('restores an existing Windows Save As target from its atomicReplace journal on reopen, and refuses to overwrite a foreign recreation (#2107 D1)', async () => {
+        const originalPlatform = process.platform;
+        Object.defineProperty(process, 'platform', {configurable: true, value: 'win32'});
+        try {
+            // Case 1: Crash after Windows fallback moved `copy.pdf -> copy.pdf.bak-*` and before promoting staged temp.
+            const {entry} = await openPdf();
+            const existingTargetBytes = new TextEncoder().encode('%PDF-1.7\nexisting copy bytes\n%%EOF\n');
+            const target = await writeTemp('copy.pdf', existingTargetBytes);
+            await store.commitDocumentMutation(
+                entry,
+                store.documentRevisionToken(entry),
+                {kind: 'rewrite', source: editedFixture},
+                'write',
+            );
+            const stagedTemp = join(dirname(target), '.0123456789abcdef.tmp');
+            await writeFile(stagedTemp, await readAll(entry));
+            const backupPath = `${target}.bak-deadbeef01234567`;
+            const journalPath = `${target}.evb-atomic-replace.json`;
+            const destinationWitness = await capturePathSaveWitness(target);
+            const sourceWitness = await capturePathSaveWitness(stagedTemp);
+            const stagedMetadataWitness = (await entry.doc.store.publication.witness(stagedTemp))!;
+            await writeFile(
+                journalPath,
+                `${JSON.stringify({
+                    version: 1,
+                    sourcePath: stagedTemp,
+                    destinationPath: target,
+                    backupPath,
+                    destinationSnapshot: destinationWitness!.getSnapshotForJournal(),
+                    sourceSnapshot: sourceWitness!.getSnapshotForJournal(),
+                })}\n`,
+                'utf8',
+            );
+            // Record Save As pendingPublish, then move target aside without promoting stagedTemp.
+            await entry.doc.run(async () => {
+                const current = (await entry.doc.ensureCurrent())!;
+                await entry.doc.commit({
+                    ...entry.doc.snapshot(),
+                    current: {...current, witness: stagedMetadataWitness},
+                    pendingPublish: {destination: target, witness: stagedMetadataWitness, temp: stagedTemp},
+                });
+            });
+            await rename(target, backupPath);
+            expect(existsSync(target)).toBe(false);
+            const id = entry.doc.id;
+            await restart();
+
+            const reopened = await store.reopenStoredDocument(id, {ownerWebContentsId: 7});
+            expect(existsSync(target)).toBe(true);
+            expect(await readFile(target)).toEqual(Buffer.from(existingTargetBytes));
+            expect(existsSync(backupPath)).toBe(false);
+            expect(existsSync(journalPath)).toBe(false);
+            expect(existsSync(stagedTemp)).toBe(false);
+            expect(reopened.doc.snapshot().pendingPublish).toBeUndefined();
+            expect(reopened.doc.state().dirty).toBe(true);
+            expect(await readAll(reopened)).toEqual(EDITED);
+
+            // Case 2: If a foreign writer recreated `target` before reopen while the journal + backup exist,
+            // recovery refuses to overwrite the foreign file and keeps pendingPublish unsettled.
+            const foreignTarget = await writeTemp('foreign-copy.pdf', existingTargetBytes);
+            const foreignStaged = join(dirname(foreignTarget), '.fedcba9876543210.tmp');
+            await writeFile(foreignStaged, EDITED);
+            const foreignBackup = `${foreignTarget}.bak-1122334455667788`;
+            const foreignJournal = `${foreignTarget}.evb-atomic-replace.json`;
+            const foreignDestWitness = await capturePathSaveWitness(foreignTarget);
+            const foreignSrcWitness = await capturePathSaveWitness(foreignStaged);
+            const foreignStagedMeta = (await reopened.doc.store.publication.witness(foreignStaged))!;
+            await writeFile(
+                foreignJournal,
+                `${JSON.stringify({
+                    version: 1,
+                    sourcePath: foreignStaged,
+                    destinationPath: foreignTarget,
+                    backupPath: foreignBackup,
+                    destinationSnapshot: foreignDestWitness!.getSnapshotForJournal(),
+                    sourceSnapshot: foreignSrcWitness!.getSnapshotForJournal(),
+                })}\n`,
+                'utf8',
+            );
+            await reopened.doc.run(async () => {
+                const current = (await reopened.doc.ensureCurrent())!;
+                await reopened.doc.commit({
+                    ...reopened.doc.snapshot(),
+                    current: {...current, witness: foreignStagedMeta},
+                    pendingPublish: {destination: foreignTarget, witness: foreignStagedMeta, temp: foreignStaged},
+                });
+            });
+            await rename(foreignTarget, foreignBackup);
+            const foreignCreated = new TextEncoder().encode('%PDF-1.7\nforeign recreated bytes\n%%EOF\n');
+            await writeFile(foreignTarget, foreignCreated);
+            await restart();
+
+            const reopenedForeign = await store.reopenStoredDocument(id, {ownerWebContentsId: 7});
+            expect(await readFile(foreignTarget)).toEqual(Buffer.from(foreignCreated));
+            expect(existsSync(foreignJournal)).toBe(true);
+            expect(existsSync(foreignBackup)).toBe(true);
+            expect(reopenedForeign.doc.snapshot().pendingPublish).toEqual({
+                destination: foreignTarget,
+                witness: foreignStagedMeta,
+                temp: foreignStaged,
+            });
+
+            // Case 3 (S1): A journal naming an arbitrary backupPath outside `<target>.bak-<16 hex>` is rejected
+            // without moving or unlinking that outside file.
+            const outsideVictim = await writeTemp('outside-victim.pdf', existingTargetBytes);
+            const tamperedTarget = join(tempRoot, 'tampered-target.pdf');
+            const tamperedJournal = `${tamperedTarget}.evb-atomic-replace.json`;
+            await writeFile(
+                tamperedJournal,
+                `${JSON.stringify({
+                    version: 1,
+                    sourcePath: foreignStaged,
+                    destinationPath: tamperedTarget,
+                    backupPath: outsideVictim,
+                    destinationSnapshot: foreignDestWitness!.getSnapshotForJournal(),
+                    sourceSnapshot: foreignSrcWitness!.getSnapshotForJournal(),
+                })}\n`,
+                'utf8',
+            );
+            const pub = createDesktopPublication((name) => join(tempRoot, name));
+            await expect(pub.settle!({destination: tamperedTarget, witness: foreignStagedMeta}, null)).rejects.toThrow(
+                'Windows atomic replace journal is invalid',
+            );
+            expect(existsSync(outsideVictim)).toBe(true);
+            expect(await readFile(outsideVictim)).toEqual(Buffer.from(existingTargetBytes));
+            expect(existsSync(tamperedTarget)).toBe(false);
+        } finally {
+            Object.defineProperty(process, 'platform', {configurable: true, value: originalPlatform});
+        }
+    });
 
     it("commits a native tool's output as the next revision without copying the document first, and drops it when the tool fails", async () => {
         const {pdf, entry} = await openPdf();
@@ -1070,6 +1202,104 @@ describe('#353 Save on a volume whose renames renumber files (FAT32 under Window
         expect(await readFile(pdf)).toEqual(Buffer.from(EDITED));
         expect(await besidePdf(pdf)).toEqual(['report (original).pdf', 'report.pdf']);
         expect(await findKeptOriginal(pdf)).toBe(kept);
+    });
+
+    it('adopts a renumbered FAT32 Save that crashed before acknowledgement without false conflict, and rejects same-size foreign bytes (#2107 D2)', async () => {
+        const withoutInode = (witness: string) => witness.slice(0, witness.lastIndexOf(':'));
+
+        // Case 1: Save installed `EDITED` under a renumbered inode and crashed before manifest acknowledgement -> cold reopen adopts it.
+        {
+            const {pdf, entry} = await openOnFat32();
+            const stagedCopy = await crashDuringPublish(entry, await writeTemp('edited-fat32.pdf', EDITED));
+            await rename(pdf, displaced(pdf));
+            await rename(stagedCopy, pdf);
+            const id = entry.doc.id;
+            await restart();
+
+            const reopened = await store.reopenStoredDocument(id, {ownerWebContentsId: 7});
+            expect(reopened.doc.snapshot().pendingPublish).toBeUndefined();
+            expect(reopened.doc.state().dirty).toBe(false);
+            expect(await readFile(pdf)).toEqual(Buffer.from(EDITED));
+
+            const secondEdit = new TextEncoder().encode('%PDF-1.7\nsecond edit!\n%%EOF\n');
+            const saved = await store.saveOpenDocument(reopened, store.documentRevisionToken(reopened), {
+                commit: {kind: 'rewrite', source: await writeTemp('edited-fat32-2.pdf', secondEdit)},
+            });
+            expect(saved).toMatchObject({status: 'saved'});
+            expect(await readFile(pdf)).toEqual(Buffer.from(secondEdit));
+            await restart();
+        }
+
+        // Case 2 (S3): Intermediate edit followed by a live Save with another commit right after an unacknowledged FAT32 Save
+        // retains the pending revision in history until settlement so Save succeeds without false conflict.
+        {
+            const pdf = await writeTemp('live-second-save-fat32.pdf', ORIGINAL);
+            await utimes(pdf, WRITTEN, WRITTEN);
+            const entry = await store.openDocumentFromFile(pdf, {ownerWebContentsId: 7});
+            const stagedCopy = await crashDuringPublish(entry, await writeTemp('edited-fat32-live.pdf', EDITED));
+            await rename(pdf, displaced(pdf));
+            await rename(stagedCopy, pdf);
+
+            const intermediateEdit = new TextEncoder().encode('%PDF-1.7\nintermediate edit\n%%EOF\n');
+            await store.commitDocumentMutation(
+                entry,
+                store.documentRevisionToken(entry),
+                {kind: 'rewrite', source: await writeTemp('edited-fat32-mid.pdf', intermediateEdit)},
+                'write',
+            );
+            const thirdEdit = new TextEncoder().encode('%PDF-1.7\nthird live edit\n%%EOF\n');
+            const saved = await store.saveOpenDocument(entry, store.documentRevisionToken(entry), {
+                commit: {kind: 'rewrite', source: await writeTemp('edited-fat32-live-2.pdf', thirdEdit)},
+            });
+            expect(saved).toMatchObject({status: 'saved'});
+            expect(await readFile(pdf)).toEqual(Buffer.from(thirdEdit));
+            await restart();
+        }
+
+        // Case 3 (S6): Foreign writer installed bytes of identical length to EDITED (28 bytes) and exact mtimeNs (differing only by inode) -> must enter hash check and NOT adopt.
+        {
+            const sameSizeAsEdited = new TextEncoder().encode('%PDF-1.7\nFOREIGNBYTES\n%%EOF\n');
+            expect(sameSizeAsEdited.byteLength).toBe(EDITED.byteLength);
+            const pdf = await writeTemp('foreign-fat32.pdf', ORIGINAL);
+            await utimes(pdf, WRITTEN, WRITTEN);
+            const entry = await store.openDocumentFromFile(pdf, {ownerWebContentsId: 7});
+            await store.commitDocumentMutation(
+                entry,
+                store.documentRevisionToken(entry),
+                {kind: 'rewrite', source: await writeTemp('edited-fat32-foreign.pdf', EDITED)},
+                'write',
+            );
+            const stagedCopy = join(dirname(pdf), '.0123456789abcdef.tmp');
+            await writeFile(stagedCopy, await readAll(entry));
+            await utimes(stagedCopy, WRITTEN, WRITTEN);
+            const stagedWitness = (await entry.doc.store.publication.witness(stagedCopy))!;
+            await entry.doc.run(async () => {
+                const current = (await entry.doc.ensureCurrent())!;
+                await entry.doc.commit({
+                    ...entry.doc.snapshot(),
+                    current: {...current, witness: stagedWitness},
+                    pendingPublish: {destination: pdf, witness: stagedWitness, temp: stagedCopy},
+                });
+            });
+            await rename(pdf, displaced(pdf));
+            await writeFile(pdf, sameSizeAsEdited);
+            await utimes(pdf, WRITTEN, WRITTEN);
+            const foreignWitness = (await entry.doc.store.publication.witness(pdf))!;
+            // Prove the witnesses differ ONLY by inode so `renumbered()` and content hashing are guaranteed to execute.
+            expect(foreignWitness).not.toBe(stagedWitness);
+            expect(withoutInode(foreignWitness)).toBe(withoutInode(stagedWitness));
+
+            const id = entry.doc.id;
+            await restart();
+
+            const reopened = await store.reopenStoredDocument(id, {ownerWebContentsId: 7});
+            expect(reopened.doc.snapshot().pendingPublish).toBeUndefined();
+            expect(reopened.doc.state().dirty).toBe(true);
+            expect(await readFile(pdf)).toEqual(Buffer.from(sameSizeAsEdited));
+            const nextSave = await store.saveOpenDocument(reopened, store.documentRevisionToken(reopened));
+            expect(nextSave).toMatchObject({status: 'conflict'});
+            expect(await readFile(pdf)).toEqual(Buffer.from(sameSizeAsEdited));
+        }
     });
 });
 

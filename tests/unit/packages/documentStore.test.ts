@@ -171,6 +171,7 @@ interface IMemoryStore {
     publication: IPublicationPort;
     clone(): IMemoryStore;
     writeDestination(destination: string, text: string): void;
+    deleteDestination(destination: string): void;
     readDestination(destination: string): string | null;
 }
 
@@ -290,6 +291,9 @@ function createMemoryStore(
         clone: () => createMemoryStore(files, destinations),
         writeDestination: (destination, text) => {
             destinations.set(destination, encode(text));
+        },
+        deleteDestination: (destination) => {
+            destinations.delete(destination);
         },
         readDestination: (destination) => {
             const bytes = destinations.get(destination);
@@ -978,26 +982,27 @@ describe('recovery after a crash', () => {
         ['the old bytes', 'old', false],
         ['foreign bytes', 'foreign', false],
     ])('settles a publish that crashed before its acknowledgement, with the destination holding %s', async (_label, onDisk, adopted) => {
-        const destination = path.join(workDir, 'paper.pdf');
-        await writeFile(destination, 'old');
-        const doc = await create(store(), {ext: 'pdf', destination});
+        const destination = '/doc/paper.pdf';
+        const mem = createMemoryStore();
+        mem.writeDestination(destination, 'old');
+        const doc = await createDocument({port: mem.port, publication: mem.publication}, {ext: 'pdf', destination});
         await doc.mutate(null, append(' new'));
 
         let published = false;
         await doc.close();
         const crash = crashingPort(
-            createNodeStorePort(root),
+            mem.port,
             (operation, target) => published && operation === 'writeAtomic' && target.endsWith('manifest.json'),
         );
-        const crashed = await openDocument(
-            store(
-                crash.port,
-                filePublication(() => {
-                    published = true;
-                }),
-            ),
-            doc.id,
-        );
+        const publication: IPublicationPort = {
+            ...mem.publication,
+            async publish(dest, source, expected, stage, reserve) {
+                const outcome = await mem.publication.publish(dest, source, expected, stage, reserve);
+                published = true;
+                return outcome;
+            },
+        };
+        const crashed = await openDocument({port: crash.port, publication}, doc.id);
         const unacknowledged = await crashed.save({expected: 2});
         expect(unacknowledged).toMatchObject({
             status: 'saved',
@@ -1006,18 +1011,734 @@ describe('recovery after a crash', () => {
         });
         expect(unacknowledged.status === 'saved' && unacknowledged.acknowledgmentError).toBeInstanceOf(Error);
         await crash.kill();
-        expect(await readFile(destination, 'utf8')).toBe('old new');
-        await writeFile(destination, onDisk);
+        expect(mem.readDestination(destination)).toBe('old new');
+        mem.writeDestination(destination, onDisk);
 
-        const reopened = await open(store(), doc.id);
-        expect(reopened.snapshot().pendingPublish).toBeUndefined();
-        expect(reopened.state()).toMatchObject({
-            baseline: await witnessOf(encode(adopted ? 'old new' : 'old')),
-            dirty: !adopted,
-        });
-        const saved = await reopened.save({expected: 2});
-        expect(saved.status).toBe(onDisk === 'foreign' ? 'conflict' : 'saved');
-        expect(await readFile(destination, 'utf8')).toBe(onDisk === 'foreign' ? 'foreign' : 'old new');
+        const reopened = await openDocument({port: mem.port, publication: mem.publication}, doc.id);
+        try {
+            expect(reopened.snapshot().pendingPublish).toBeUndefined();
+            expect(reopened.state()).toMatchObject({
+                baseline: await witnessOf(encode(adopted ? 'old new' : 'old')),
+                dirty: !adopted,
+            });
+            const saved = await reopened.save({expected: 2});
+            expect(saved.status).toBe(onDisk === 'foreign' ? 'conflict' : 'saved');
+            expect(mem.readDestination(destination)).toBe(onDisk === 'foreign' ? 'foreign' : 'old new');
+        } finally {
+            await reopened.close();
+        }
+    });
+
+    it('verifies bounded BFS save, Save As, foreign-writer, unreadability, recovery, and collection invariants (VSTACK-4 #2107)', async () => {
+        const PATH_A = '/doc/a.pdf';
+        const PATH_B = '/doc/b.pdf';
+        const DOC_ID = 'bfs-model-doc';
+        const MAX_DEPTH = 4;
+        const MAX_FAULTS = 1;
+        const MAX_FOREIGN = 1;
+        const MAX_UNREADABLE = 1;
+        const MAX_STATES = 2_000;
+
+        type TPublishFault =
+            | 'none'
+            | 'crash-after-stage'
+            | 'crash-after-write-before-ack'
+            | 'crash-mid-replace-gap'
+            | 'foreign-before-check'
+            | 'foreign-during-replace'
+            | 'foreign-after-write';
+
+        interface IModelNode {
+            mem: IMemoryStore;
+            acceptedBytes: string;
+            acceptedDrafts: {note: string} | undefined;
+            backups: ReadonlyMap<string, string>;
+            keptOriginals: ReadonlyMap<string, string>;
+            foreignPaths: ReadonlyMap<string, string>;
+            unreadableA: boolean;
+            faultsUsed: number;
+            foreignUsed: number;
+            unreadableUsed: number;
+            depth: number;
+            trace: readonly string[];
+        }
+
+        const canonicalManifest = (manifest: IManifest) => {
+            const identityMap = new Map<string, string>();
+            const normIdentity = (id: string | undefined) => {
+                if (id === undefined) {
+                    return undefined;
+                }
+                let mapped = identityMap.get(id);
+                if (mapped === undefined) {
+                    mapped = `ti1:${identityMap.size}`;
+                    identityMap.set(id, mapped);
+                }
+                return mapped;
+            };
+            return JSON.stringify({
+                ...manifest,
+                destinationTextIdentity: normIdentity(manifest.destinationTextIdentity),
+                current: manifest.current ? {...manifest.current, textIdentity: normIdentity(manifest.current.textIdentity)} : undefined,
+                history: manifest.history.map((rev) => ({...rev, textIdentity: normIdentity(rev.textIdentity)})),
+                drafts: manifest.drafts ? 'drafts-norm.json' : undefined,
+            });
+        };
+
+        const stateKey = async (node: IModelNode) => {
+            const raw = await node.mem.port.read(`documents/${DOC_ID}/manifest.json`);
+            const manifest = decodeManifest(raw);
+            const backups = [...node.backups.entries()].sort(([l], [r]) => l.localeCompare(r));
+            const kept = [...node.keptOriginals.entries()].sort(([l], [r]) => l.localeCompare(r));
+            const foreign = [...node.foreignPaths.entries()].sort(([l], [r]) => l.localeCompare(r));
+            return JSON.stringify([
+                canonicalManifest(manifest),
+                node.mem.readDestination(PATH_A),
+                node.mem.readDestination(PATH_B),
+                backups,
+                kept,
+                foreign,
+                node.unreadableA,
+                node.faultsUsed,
+                node.foreignUsed,
+                node.unreadableUsed,
+                node.acceptedBytes,
+                node.acceptedDrafts ?? null,
+            ]);
+        };
+
+        const makeStoreFor = (
+            mem: IMemoryStore,
+            backups: Map<string, string>,
+            keptOriginals: Map<string, string>,
+            foreignPaths: Map<string, string>,
+            unreadableA: boolean,
+            fault: TPublishFault = 'none',
+        ) => {
+            let failNextManifestWrite = false;
+            const port: IStorePort = {
+                ...mem.port,
+                writeAtomic: async (target, bytes) => {
+                    if (failNextManifestWrite && target.endsWith('manifest.json')) {
+                        failNextManifestWrite = false;
+                        throw new Error('ENOSPC: ack failed');
+                    }
+                    return mem.port.writeAtomic(target, bytes);
+                },
+            };
+            const readWitness = async (destination: string) => {
+                if (unreadableA && destination === PATH_A) {
+                    throw new Error('EACCES: destination unreadable');
+                }
+                return mem.publication.witness(destination);
+            };
+            const publication: IPublicationPort = {
+                witness: readWitness,
+                async settle(record) {
+                    if (unreadableA && record.destination === PATH_A) {
+                        throw new Error('EACCES: destination unreadable');
+                    }
+                    // P5: restore an owned backup left when a crash occurred during a replacement gap.
+                    if (mem.readDestination(record.destination) === null && backups.has(record.destination)) {
+                        mem.writeDestination(record.destination, backups.get(record.destination)!);
+                        backups.delete(record.destination);
+                    }
+                    return mem.publication.witness(record.destination);
+                },
+                async source(destination) {
+                    if (unreadableA && destination === PATH_A) {
+                        throw new Error('EACCES: destination unreadable');
+                    }
+                    return mem.publication.source(destination);
+                },
+                async publish(destination, source, expected, stage, reserve) {
+                    if (unreadableA && destination === PATH_A) {
+                        throw new Error('EACCES: destination unreadable');
+                    }
+                    if (fault === 'foreign-before-check') {
+                        mem.writeDestination(destination, 'foreign-ext');
+                        foreignPaths.set(destination, 'foreign-ext');
+                    }
+                    if (expected !== null && (await readWitness(destination)) !== expected) {
+                        return {status: 'conflict'};
+                    }
+                    const bytes = await source.file.readAt(0, source.length);
+                    const published = await witnessOf(bytes);
+                    await reserve?.(`${destination}.0123456789abcdef.tmp`);
+                    await stage(published);
+                    if (fault === 'crash-after-stage') {
+                        throw new Error('crash after stage');
+                    }
+                    if (fault === 'crash-mid-replace-gap') {
+                        const displaced = mem.readDestination(destination);
+                        if (displaced !== null) {
+                            backups.set(destination, displaced);
+                            mem.deleteDestination(destination);
+                        }
+                        throw new Error('crash mid replace gap');
+                    }
+                    // P4 post-check displacement (desktop destinationBackupPath): foreign writer writes after check,
+                    // replacement installs EVB bytes and preserves the displaced foreign bytes as `(original)`.
+                    if (fault === 'foreign-during-replace' && expected !== null) {
+                        const keptPath = `${destination} (original)`;
+                        keptOriginals.set(destination, 'foreign-displaced');
+                        mem.writeDestination(destination, new TextDecoder().decode(bytes));
+                        foreignPaths.delete(destination);
+                        return {status: 'published', witness: published, keptOriginal: keptPath};
+                    }
+                    mem.writeDestination(destination, new TextDecoder().decode(bytes));
+                    foreignPaths.delete(destination);
+                    if (fault === 'foreign-after-write') {
+                        mem.writeDestination(destination, 'foreign-after');
+                        foreignPaths.set(destination, 'foreign-after');
+                        return {status: 'conflict'};
+                    }
+                    if (fault === 'crash-after-write-before-ack') {
+                        failNextManifestWrite = true;
+                    }
+                    return {status: 'published', witness: published};
+                },
+            };
+            return {port, publication};
+        };
+
+        const assertCollectionInvariants = async (node: IModelNode) => {
+            const rawManifest = decodeManifest(await node.mem.port.read(`documents/${DOC_ID}/manifest.json`));
+            const dirty =
+                rawManifest.drafts !== undefined ||
+                rawManifest.pendingPublish !== undefined ||
+                rawManifest.unsettled !== undefined ||
+                (rawManifest.current !== undefined && rawManifest.current.witness !== rawManifest.baseline);
+
+            // P3a: held directory is never removed.
+            {
+                const clone = node.mem.clone();
+                const res = await collectDocuments({port: clone.port, publication: clone.publication}, async () => null);
+                expect(res.held, node.trace.join(' -> ')).toContain(DOC_ID);
+                expect(res.removed, node.trace.join(' -> ')).toEqual([]);
+            }
+
+            // P3b: unheld dirty/unsettled directory is kept as unsaved; unheld clean unreferenced directory is removed.
+            {
+                const clone = node.mem.clone();
+                const res = await collectDocuments({port: clone.port, publication: clone.publication}, async () => () => undefined);
+                if (dirty) {
+                    expect(res.unsaved, node.trace.join(' -> ')).toContain(DOC_ID);
+                    expect(res.removed, node.trace.join(' -> ')).toEqual([]);
+                } else {
+                    expect(res.removed, node.trace.join(' -> ')).toContain(DOC_ID);
+                }
+            }
+
+            // P3c: unreadable checkpoint keeps even a clean unreferenced directory.
+            {
+                const clone = node.mem.clone();
+                await clone.port.writeAtomic('workspaces/corrupt-window.json', encode('{bad json'));
+                const res = await collectDocuments({port: clone.port, publication: clone.publication}, async () => () => undefined);
+                expect(res.removed, node.trace.join(' -> ')).toEqual([]);
+                expect(res.unreadable, node.trace.join(' -> ')).toHaveLength(1);
+            }
+
+            // P3d: unreadable manifest keeps its directory and reports unreadable.
+            {
+                const clone = node.mem.clone();
+                await clone.port.writeAtomic(`documents/${DOC_ID}/manifest.json`, encode('{bad manifest'));
+                const res = await collectDocuments({port: clone.port, publication: clone.publication}, async () => () => undefined);
+                expect(res.removed, node.trace.join(' -> ')).toEqual([]);
+                expect(
+                    res.unreadable.some((entry) => entry.directory === DOC_ID),
+                    node.trace.join(' -> '),
+                ).toBe(true);
+            }
+        };
+
+        // Seed initial state.
+        const initialMem = createMemoryStore();
+        initialMem.writeDestination(PATH_A, 'v1');
+        const seedDoc = await createDocument(
+            {port: initialMem.port, publication: initialMem.publication},
+            {id: DOC_ID, ext: 'pdf', destination: PATH_A},
+        );
+        await seedDoc.close();
+
+        const rootNode: IModelNode = {
+            mem: initialMem,
+            acceptedBytes: 'v1',
+            acceptedDrafts: undefined,
+            backups: new Map(),
+            keptOriginals: new Map(),
+            foreignPaths: new Map(),
+            unreadableA: false,
+            faultsUsed: 0,
+            foreignUsed: 0,
+            unreadableUsed: 0,
+            depth: 0,
+            trace: ['init'],
+        };
+
+        const visited = new Set<string>([await stateKey(rootNode)]);
+        const queue: IModelNode[] = [rootNode];
+        let transitionsChecked = 0;
+        const reached = {
+            cleanSaved: 0,
+            saveAsAdopted: 0,
+            plainConflictOnForeign: 0,
+            foreignDuringReplaceKept: 0,
+            foreignAfterWriteConflict: 0,
+            replaceGapRestored: 0,
+            unreadableRetainedPending: 0,
+            unsettledCreated: 0,
+            explicitReopenEnqueued: 0,
+        };
+
+        const assertStateInvariants = async (node: IModelNode) => {
+            const label = node.trace.join(' -> ');
+            const rawManifest = decodeManifest(await node.mem.port.read(`documents/${DOC_ID}/manifest.json`));
+            // P5: PATH_A is either present or backed by an identifiable owned backup.
+            expect(
+                node.mem.readDestination(PATH_A) !== null || node.backups.has(PATH_A),
+                `P5 violated at ${label}: PATH_A missing with no owned backup`,
+            ).toBe(true);
+
+            // P1 & P6: verify reopen on a cloned store without mutating node; check recovery idempotence.
+            const verifyClone = node.mem.clone();
+            const verifyBackups = new Map(node.backups);
+            const verifyKept = new Map(node.keptOriginals);
+            const verifyForeign = new Map(node.foreignPaths);
+            const verifyStore = makeStoreFor(verifyClone, verifyBackups, verifyKept, verifyForeign, node.unreadableA);
+            const reopened = await openDocument(verifyStore, DOC_ID);
+            let firstManifestAfterReopen = '';
+            try {
+                const state = reopened.state();
+                expect(state.damaged, label).toBe(false);
+                // P1: admitted working bytes & drafts survive.
+                const readableBytes =
+                    state.current !== null
+                        ? new TextDecoder().decode(await reopened.read(0, state.current.length))
+                        : state.destination !== null
+                          ? verifyClone.readDestination(state.destination)
+                          : null;
+                expect(readableBytes, `P1 bytes violated at ${label}`).toBe(node.acceptedBytes);
+                expect(state.drafts, `P1 drafts violated at ${label}`).toEqual(node.acceptedDrafts);
+
+                // P5: once readable, any replacement-gap backup for PATH_A is restored on reopen.
+                if (!node.unreadableA && node.backups.has(PATH_A)) {
+                    expect(verifyClone.readDestination(PATH_A), `P5 restore violated at ${label}`).toBe(node.backups.get(PATH_A));
+                    expect(verifyBackups.has(PATH_A), label).toBe(false);
+                    reached.replaceGapRestored += 1;
+                }
+
+                // P6: readable paths settle cleanly; unreadable PATH_A retains its pending/unsettled record.
+                const snapshot = reopened.snapshot();
+                if (!node.unreadableA) {
+                    expect(snapshot.pendingPublish, `P6 pendingPublish leaked at ${label}`).toBeUndefined();
+                    expect(snapshot.unsettled, `P6 unsettled leaked at ${label}`).toBeUndefined();
+                    if (rawManifest.pendingPublish?.destination === PATH_B && state.destination === PATH_B) {
+                        reached.saveAsAdopted += 1;
+                    }
+                } else if (
+                    rawManifest.pendingPublish?.destination === PATH_A ||
+                    rawManifest.unsettled?.some((entry) => entry.destination === PATH_A)
+                ) {
+                    const retained =
+                        snapshot.pendingPublish?.destination === PATH_A ||
+                        Boolean(snapshot.unsettled?.some((entry) => entry.destination === PATH_A));
+                    expect(retained, `P6 dropped unreadable record at ${label}`).toBe(true);
+                    reached.unreadableRetainedPending += 1;
+                    if (snapshot.unsettled && snapshot.unsettled.length > 0) {
+                        reached.unsettledCreated += 1;
+                    }
+                }
+
+                // No orphaned revision or draft files remain after reopen.
+                const entries = (await verifyClone.port.list(`documents/${DOC_ID}`)).sort();
+                const kept = new Set<string>(['manifest.json']);
+                if (state.current !== null) {
+                    kept.add(state.current.file);
+                }
+                for (const item of state.history) {
+                    if ('file' in item) {
+                        kept.add(item.file);
+                    }
+                }
+                if (snapshot.drafts !== undefined) {
+                    kept.add(snapshot.drafts);
+                }
+                expect(entries, `orphan files at ${label}`).toEqual([...kept].sort());
+                firstManifestAfterReopen = canonicalManifest(snapshot);
+            } finally {
+                await reopened.close();
+            }
+
+            // P6 idempotence: reopening a second time yields the exact same canonical manifest.
+            const reopenedTwice = await openDocument(verifyStore, DOC_ID);
+            try {
+                expect(canonicalManifest(reopenedTwice.snapshot()), `P6 idempotence at ${label}`).toBe(firstManifestAfterReopen);
+            } finally {
+                await reopenedTwice.close();
+            }
+
+            // P6 recovery after unreadability clears: once PATH_A becomes readable again, retained unsettled records settle cleanly.
+            if (node.unreadableA && rawManifest.unsettled && rawManifest.unsettled.length > 0) {
+                const readableClone = node.mem.clone();
+                const readableBackups = new Map(node.backups);
+                const readableKept = new Map(node.keptOriginals);
+                const readableForeign = new Map(node.foreignPaths);
+                const readableStore = makeStoreFor(readableClone, readableBackups, readableKept, readableForeign, false);
+                const recovered = await openDocument(readableStore, DOC_ID);
+                try {
+                    expect(recovered.snapshot().unsettled, `P6 unsettled not cleared at ${label}`).toBeUndefined();
+                    expect(recovered.snapshot().pendingPublish, `P6 pending not cleared at ${label}`).toBeUndefined();
+                    if (node.backups.has(PATH_A)) {
+                        expect(readableClone.readDestination(PATH_A)).toBe(node.backups.get(PATH_A));
+                    }
+                } finally {
+                    await recovered.close();
+                }
+            }
+
+            await assertCollectionInvariants(node);
+        };
+
+        await assertStateInvariants(rootNode);
+
+        const enqueueIfNew = async (candidate: IModelNode) => {
+            transitionsChecked += 1;
+            const key = await stateKey(candidate);
+            if (visited.has(key)) {
+                return;
+            }
+            expect(visited.size).toBeLessThan(MAX_STATES);
+            visited.add(key);
+            await assertStateInvariants(candidate);
+            if (candidate.depth < MAX_DEPTH) {
+                queue.push(candidate);
+            }
+        };
+
+        while (queue.length > 0) {
+            const node = queue.shift()!;
+            if (node.depth >= MAX_DEPTH) {
+                continue;
+            }
+
+            // 1. Mutate (append bytes, keeping drafts) -> P1/P2 (becomes dirty).
+            {
+                const mem = node.mem.clone();
+                const backups = new Map(node.backups);
+                const keptOriginals = new Map(node.keptOriginals);
+                const foreignPaths = new Map(node.foreignPaths);
+                const st = makeStoreFor(mem, backups, keptOriginals, foreignPaths, node.unreadableA);
+                const doc = await openDocument(st, DOC_ID);
+                let result: Awaited<ReturnType<DocumentDirectory['mutate']>> | undefined;
+                let caught: unknown;
+                try {
+                    const expected = doc.state().current?.id ?? null;
+                    result = await doc.mutate(expected, append('+e', 'keep'));
+                } catch (error) {
+                    caught = error;
+                }
+                const dirtyAfter = doc.state().dirty;
+                await doc.close().catch(() => undefined);
+                if (caught !== undefined) {
+                    expect(node.unreadableA, `unexpected edit error at ${node.trace.join(' -> ')}`).toBe(true);
+                    expect((caught as Error).message).toBe('EACCES: destination unreadable');
+                } else if (result!.status === 'committed') {
+                    expect(dirtyAfter).toBe(true);
+                    await enqueueIfNew({
+                        mem,
+                        acceptedBytes: `${node.acceptedBytes}+e`,
+                        acceptedDrafts: node.acceptedDrafts,
+                        backups,
+                        keptOriginals,
+                        foreignPaths,
+                        unreadableA: node.unreadableA,
+                        faultsUsed: node.faultsUsed,
+                        foreignUsed: node.foreignUsed,
+                        unreadableUsed: node.unreadableUsed,
+                        depth: node.depth + 1,
+                        trace: [...node.trace, 'edit'],
+                    });
+                } else {
+                    // Unmaterialized append against externally modified destination returns conflict without losing bytes.
+                    expect(result!.status).toBe('conflict');
+                }
+            }
+
+            // 2. Set durable drafts.
+            if (node.acceptedDrafts === undefined) {
+                const mem = node.mem.clone();
+                const backups = new Map(node.backups);
+                const keptOriginals = new Map(node.keptOriginals);
+                const foreignPaths = new Map(node.foreignPaths);
+                const st = makeStoreFor(mem, backups, keptOriginals, foreignPaths, node.unreadableA);
+                const doc = await openDocument(st, DOC_ID);
+                const nextDrafts = {note: `d${node.depth + 1}`};
+                const stored = await doc.setDrafts(doc.state().current?.id ?? null, nextDrafts);
+                const dirtyAfter = doc.state().dirty;
+                await doc.close();
+                expect(stored.status).toBe('stored');
+                expect(dirtyAfter).toBe(true);
+                await enqueueIfNew({
+                    mem,
+                    acceptedBytes: node.acceptedBytes,
+                    acceptedDrafts: nextDrafts,
+                    backups,
+                    keptOriginals,
+                    foreignPaths,
+                    unreadableA: node.unreadableA,
+                    faultsUsed: node.faultsUsed,
+                    foreignUsed: node.foreignUsed,
+                    unreadableUsed: node.unreadableUsed,
+                    depth: node.depth + 1,
+                    trace: [...node.trace, 'draft'],
+                });
+            }
+
+            // 3. Plain Save (clean or with bounded publish fault / foreign race).
+            const plainFaults: readonly TPublishFault[] =
+                node.faultsUsed < MAX_FAULTS
+                    ? [
+                          'none',
+                          'crash-after-stage',
+                          'crash-after-write-before-ack',
+                          'crash-mid-replace-gap',
+                          ...(node.foreignUsed < MAX_FOREIGN
+                              ? (['foreign-before-check', 'foreign-during-replace', 'foreign-after-write'] as const)
+                              : []),
+                      ]
+                    : ['none'];
+
+            for (const fault of plainFaults) {
+                const mem = node.mem.clone();
+                const backups = new Map(node.backups);
+                const keptOriginals = new Map(node.keptOriginals);
+                const foreignPaths = new Map(node.foreignPaths);
+                const st = makeStoreFor(mem, backups, keptOriginals, foreignPaths, node.unreadableA, fault);
+                const doc = await openDocument(st, DOC_ID);
+                const beforeForeignA = foreignPaths.get(PATH_A);
+                const stateBefore = doc.state();
+                const expected = stateBefore.current?.id ?? null;
+                const hadDirtyBytes = stateBefore.current !== null && stateBefore.current.witness !== stateBefore.baseline;
+                const destBefore = stateBefore.destination;
+                let res: Awaited<ReturnType<DocumentDirectory['save']>> | undefined;
+                let caught: unknown;
+                try {
+                    res = await doc.save({expected});
+                } catch (error) {
+                    caught = error;
+                }
+                const stateAfter = doc.state();
+                await doc.close().catch(() => undefined);
+
+                const stepLabel = [...node.trace, `save(${fault})`].join(' -> ');
+                if (caught !== undefined) {
+                    const message = caught instanceof Error ? caught.message : String(caught);
+                    const expectedUnreadable = node.unreadableA && destBefore === PATH_A && message === 'EACCES: destination unreadable';
+                    const expectedStageCrash = fault === 'crash-after-stage' && message === 'crash after stage';
+                    const expectedGapCrash = fault === 'crash-mid-replace-gap' && message === 'crash mid replace gap';
+                    expect(
+                        expectedUnreadable || expectedStageCrash || expectedGapCrash,
+                        `unexpected save throw at ${stepLabel}: ${message}`,
+                    ).toBe(true);
+                } else {
+                    // P4: plain Save with dirty bytes must never overwrite an existing foreign edit on PATH_A.
+                    if (destBefore === PATH_A && beforeForeignA !== undefined && hadDirtyBytes) {
+                        expect(res!.status, `P4 violated on ${stepLabel}`).toBe('conflict');
+                        expect(mem.readDestination(PATH_A)).toBe(beforeForeignA);
+                        reached.plainConflictOnForeign += 1;
+                    }
+                    if (fault === 'foreign-during-replace' && hadDirtyBytes && beforeForeignA === undefined) {
+                        expect(res!.status, `P4 displacement on ${stepLabel}`).toBe('saved');
+                        expect(res!.status === 'saved' && res!.keptOriginal).toBe(`${destBefore} (original)`);
+                        expect(keptOriginals.get(destBefore!)).toBe('foreign-displaced');
+                        reached.foreignDuringReplaceKept += 1;
+                    }
+                    if (fault === 'foreign-after-write' && hadDirtyBytes && res!.status === 'conflict') {
+                        reached.foreignAfterWriteConflict += 1;
+                    }
+                    if (res!.status === 'saved' && res!.acknowledgmentError === undefined) {
+                        // P2: clean saved result means dirty clears (when no drafts remain) and admitted witness matches baseline & destination.
+                        if (stateAfter.drafts === undefined) {
+                            expect(stateAfter.dirty, `P2 dirty at ${stepLabel}`).toBe(false);
+                        }
+                        if (hadDirtyBytes && stateAfter.destination !== null) {
+                            expect(mem.readDestination(stateAfter.destination), `P2 dest bytes at ${stepLabel}`).toBe(node.acceptedBytes);
+                            expect(stateAfter.current?.witness, `P2 witness at ${stepLabel}`).toBe(stateAfter.baseline);
+                            reached.cleanSaved += 1;
+                        }
+                    }
+                }
+                const usedFault = fault !== 'none' ? 1 : 0;
+                const usedForeign =
+                    fault === 'foreign-before-check' || fault === 'foreign-during-replace' || fault === 'foreign-after-write' ? 1 : 0;
+                await enqueueIfNew({
+                    mem,
+                    acceptedBytes: node.acceptedBytes,
+                    acceptedDrafts: node.acceptedDrafts,
+                    backups,
+                    keptOriginals,
+                    foreignPaths,
+                    unreadableA: node.unreadableA,
+                    faultsUsed: node.faultsUsed + usedFault,
+                    foreignUsed: node.foreignUsed + usedForeign,
+                    unreadableUsed: node.unreadableUsed,
+                    depth: node.depth + 1,
+                    trace: [...node.trace, `save(${fault})`],
+                });
+            }
+
+            // 4. Save As to PATH_B (clean or with bounded publish fault).
+            const saveAsFaults: readonly TPublishFault[] =
+                node.faultsUsed < MAX_FAULTS ? ['none', 'crash-after-stage', 'crash-after-write-before-ack'] : ['none'];
+
+            for (const fault of saveAsFaults) {
+                const mem = node.mem.clone();
+                const backups = new Map(node.backups);
+                const keptOriginals = new Map(node.keptOriginals);
+                const foreignPaths = new Map(node.foreignPaths);
+                const st = makeStoreFor(mem, backups, keptOriginals, foreignPaths, node.unreadableA, fault);
+                const doc = await openDocument(st, DOC_ID);
+                const expected = doc.state().current?.id ?? null;
+                const pathABefore = mem.readDestination(PATH_A);
+                let res: Awaited<ReturnType<DocumentDirectory['save']>> | undefined;
+                let caught: unknown;
+                try {
+                    res = await doc.save({expected, saveAs: PATH_B});
+                } catch (error) {
+                    caught = error;
+                }
+                const stateAfter = doc.state();
+                const acceptedBytesAfter =
+                    stateAfter.current !== null
+                        ? new TextDecoder().decode(await doc.read(0, stateAfter.current.length))
+                        : node.acceptedBytes;
+                await doc.close().catch(() => undefined);
+
+                const stepLabel = [...node.trace, `saveAsB(${fault})`].join(' -> ');
+                // P4: Save As to PATH_B must never alter PATH_A.
+                expect(mem.readDestination(PATH_A), `P4 Save As altered PATH_A at ${stepLabel}`).toBe(pathABefore);
+                if (caught !== undefined) {
+                    const message = caught instanceof Error ? caught.message : String(caught);
+                    if (fault === 'crash-after-write-before-ack' && (!node.unreadableA || stateAfter.current !== null)) {
+                        expect(caught, stepLabel).toBeInstanceOf(SavePublicationError);
+                        expect((caught as SavePublicationError).externalWriteCommitted, stepLabel).toBe(true);
+                    } else {
+                        const expectedUnreadable =
+                            node.unreadableA && stateAfter.current === null && message === 'EACCES: destination unreadable';
+                        const expectedStageCrash = fault === 'crash-after-stage' && message === 'crash after stage';
+                        expect(expectedUnreadable || expectedStageCrash, `unexpected saveAsB throw at ${stepLabel}: ${message}`).toBe(true);
+                    }
+                } else if (res!.status === 'saved' && res!.acknowledgmentError === undefined) {
+                    expect(stateAfter.destination, stepLabel).toBe(PATH_B);
+                    expect(mem.readDestination(PATH_B), stepLabel).toBe(acceptedBytesAfter);
+                    expect(stateAfter.current?.witness, stepLabel).toBe(stateAfter.baseline);
+                }
+                await enqueueIfNew({
+                    mem,
+                    acceptedBytes: acceptedBytesAfter,
+                    acceptedDrafts: node.acceptedDrafts,
+                    backups,
+                    keptOriginals,
+                    foreignPaths,
+                    unreadableA: node.unreadableA,
+                    faultsUsed: node.faultsUsed + (fault === 'none' ? 0 : 1),
+                    foreignUsed: node.foreignUsed,
+                    unreadableUsed: node.unreadableUsed,
+                    depth: node.depth + 1,
+                    trace: [...node.trace, `saveAsB(${fault})`],
+                });
+            }
+
+            // 5. Explicit crash+reopen transition when pendingPublish/unsettled exists so post-recovery states feed further transitions.
+            {
+                const rawManifest = decodeManifest(await node.mem.port.read(`documents/${DOC_ID}/manifest.json`));
+                if (rawManifest.pendingPublish !== undefined || rawManifest.unsettled !== undefined) {
+                    const mem = node.mem.clone();
+                    const backups = new Map(node.backups);
+                    const keptOriginals = new Map(node.keptOriginals);
+                    const foreignPaths = new Map(node.foreignPaths);
+                    const st = makeStoreFor(mem, backups, keptOriginals, foreignPaths, node.unreadableA);
+                    const doc = await openDocument(st, DOC_ID);
+                    await doc.close();
+                    reached.explicitReopenEnqueued += 1;
+                    await enqueueIfNew({
+                        mem,
+                        acceptedBytes: node.acceptedBytes,
+                        acceptedDrafts: node.acceptedDrafts,
+                        backups,
+                        keptOriginals,
+                        foreignPaths,
+                        unreadableA: node.unreadableA,
+                        faultsUsed: node.faultsUsed,
+                        foreignUsed: node.foreignUsed,
+                        unreadableUsed: node.unreadableUsed,
+                        depth: node.depth + 1,
+                        trace: [...node.trace, 'reopen'],
+                    });
+                }
+            }
+
+            // 6. External foreign overwrite on PATH_A.
+            if (node.foreignUsed < MAX_FOREIGN && !node.unreadableA && node.mem.readDestination(PATH_A) !== null) {
+                const mem = node.mem.clone();
+                const backups = new Map(node.backups);
+                const keptOriginals = new Map(node.keptOriginals);
+                const foreignPaths = new Map(node.foreignPaths);
+                mem.writeDestination(PATH_A, 'foreign-a');
+                foreignPaths.set(PATH_A, 'foreign-a');
+                const rawManifest = decodeManifest(await mem.port.read(`documents/${DOC_ID}/manifest.json`));
+                if (rawManifest.current !== undefined) {
+                    await enqueueIfNew({
+                        mem,
+                        acceptedBytes: node.acceptedBytes,
+                        acceptedDrafts: node.acceptedDrafts,
+                        backups,
+                        keptOriginals,
+                        foreignPaths,
+                        unreadableA: node.unreadableA,
+                        faultsUsed: node.faultsUsed,
+                        foreignUsed: node.foreignUsed + 1,
+                        unreadableUsed: node.unreadableUsed,
+                        depth: node.depth + 1,
+                        trace: [...node.trace, 'foreignWriteA'],
+                    });
+                }
+            }
+
+            // 7. Toggle PATH_A unreadability (exercises pendingPublish/unsettled retention across unreadable destination).
+            if (node.unreadableUsed < MAX_UNREADABLE || node.unreadableA) {
+                const nextUnreadable = !node.unreadableA;
+                await enqueueIfNew({
+                    mem: node.mem.clone(),
+                    acceptedBytes: node.acceptedBytes,
+                    acceptedDrafts: node.acceptedDrafts,
+                    backups: new Map(node.backups),
+                    keptOriginals: new Map(node.keptOriginals),
+                    foreignPaths: new Map(node.foreignPaths),
+                    unreadableA: nextUnreadable,
+                    faultsUsed: node.faultsUsed,
+                    foreignUsed: node.foreignUsed,
+                    unreadableUsed: node.unreadableUsed + (nextUnreadable ? 1 : 0),
+                    depth: node.depth + 1,
+                    trace: [...node.trace, nextUnreadable ? 'unreadableA' : 'readableA'],
+                });
+            }
+        }
+
+        // Bounded coverage assertion (Time Budget Rule 5): exact deterministic state count + non-vacuity checks.
+        expect(visited.size).toBe(737);
+        expect(visited.size).toBeLessThanOrEqual(MAX_STATES);
+        expect(transitionsChecked).toBeGreaterThan(visited.size);
+        expect(reached.cleanSaved).toBeGreaterThan(0);
+        expect(reached.saveAsAdopted).toBeGreaterThan(0);
+        expect(reached.plainConflictOnForeign).toBeGreaterThan(0);
+        expect(reached.foreignDuringReplaceKept).toBeGreaterThan(0);
+        expect(reached.foreignAfterWriteConflict).toBeGreaterThan(0);
+        expect(reached.replaceGapRestored).toBeGreaterThan(0);
+        expect(reached.unreadableRetainedPending).toBeGreaterThan(0);
+        expect(reached.unsettledCreated).toBeGreaterThan(0);
+        expect(reached.explicitReopenEnqueued).toBeGreaterThan(0);
     });
 });
 
@@ -1685,157 +2406,175 @@ it('refuses queued and later operations on a closed DocumentDirectory without to
 
 describe('save publication facts under fault injection', () => {
     it('returns saved with externalWriteCommitted=true and preserves pendingPublish when final manifest acknowledgement fails', async () => {
-        const destination = path.join(workDir, 'ack-fail.pdf');
-        await writeFile(destination, 'v1');
+        const destination = '/doc/ack-fail.pdf';
+        const mem = createMemoryStore();
+        mem.writeDestination(destination, 'v1');
         let failAck = false;
-        const basePort = createNodeStorePort(root);
         const port: IStorePort = {
-            ...basePort,
+            ...mem.port,
             writeAtomic: async (target, bytes) => {
                 if (failAck && target.endsWith('manifest.json')) {
                     failAck = false;
                     throw new Error('ENOSPC: manifest acknowledgement failed');
                 }
-                return basePort.writeAtomic(target, bytes);
+                return mem.port.writeAtomic(target, bytes);
             },
         };
-        const publication = filePublication(() => {
-            failAck = true;
-        });
-        const doc = await create(store(port, publication), {ext: 'pdf', destination});
-        await doc.mutate(null, append('+edited'));
-
-        const saved = await doc.save({expected: 2});
-        const expectedWitness = await witnessOf(encode('v1+edited'));
-        expect(saved).toMatchObject({
-            status: 'saved',
-            externalWriteCommitted: true,
-            revision: {id: 2, witness: expectedWitness},
-            pendingPublish: {destination, witness: expectedWitness},
-        });
-        expect(saved.status === 'saved' && saved.acknowledgmentError).toBeInstanceOf(Error);
-        expect(await readFile(destination, 'utf8')).toBe('v1+edited');
-
-        const manifestOnDisk = JSON.parse(await readFile(path.join(docDir(doc), 'manifest.json'), 'utf8')) as {
-            pendingPublish?: {destination: string; witness?: string};
+        const publication: IPublicationPort = {
+            ...mem.publication,
+            async publish(dest, source, expected, stage, reserve) {
+                const outcome = await mem.publication.publish(dest, source, expected, stage, reserve);
+                failAck = true;
+                return outcome;
+            },
         };
-        expect(manifestOnDisk.pendingPublish).toEqual({destination, witness: expectedWitness});
+        const doc = await createDocument({port, publication}, {ext: 'pdf', destination});
+        try {
+            await doc.mutate(null, append('+edited'));
 
-        // The next save settles the surviving pending witness without a false conflict and clears dirty state.
-        const settled = await doc.save({expected: 2});
-        expect(settled).toMatchObject({status: 'saved', revision: {id: 2, witness: expectedWitness}});
-        expect(settled.status === 'saved' && settled.acknowledgmentError).toBeUndefined();
-        expect(doc.snapshot().pendingPublish).toBeUndefined();
-        expect(doc.state().dirty).toBe(false);
+            const saved = await doc.save({expected: 2});
+            const expectedWitness = await witnessOf(encode('v1+edited'));
+            expect(saved).toMatchObject({
+                status: 'saved',
+                externalWriteCommitted: true,
+                revision: {id: 2, witness: expectedWitness},
+                pendingPublish: {destination, witness: expectedWitness},
+            });
+            expect(saved.status === 'saved' && saved.acknowledgmentError).toBeInstanceOf(Error);
+            expect(mem.readDestination(destination)).toBe('v1+edited');
+
+            const manifestOnDisk = JSON.parse(new TextDecoder().decode(await mem.port.read(`documents/${doc.id}/manifest.json`))) as {
+                pendingPublish?: {destination: string; witness?: string};
+            };
+            expect(manifestOnDisk.pendingPublish).toEqual({destination, witness: expectedWitness});
+
+            // The next save settles the surviving pending witness without a false conflict and clears dirty state.
+            const settled = await doc.save({expected: 2});
+            expect(settled).toMatchObject({status: 'saved', revision: {id: 2, witness: expectedWitness}});
+            expect(settled.status === 'saved' && settled.acknowledgmentError).toBeUndefined();
+            expect(doc.snapshot().pendingPublish).toBeUndefined();
+            expect(doc.state().dirty).toBe(false);
+        } finally {
+            await doc.close();
+        }
     });
 
     it('reports externalWriteCommitted=null and preserves pendingPublish when publish throws after staging completes', async () => {
-        const destination = path.join(workDir, 'unverified.pdf');
-        await writeFile(destination, 'v1');
-        const basePublication = filePublication();
+        const destination = '/doc/unverified.pdf';
+        const mem = createMemoryStore();
+        mem.writeDestination(destination, 'v1');
         const publication: IPublicationPort = {
-            ...basePublication,
-            async publish(dest, source, expected, stage, reserve) {
+            ...mem.publication,
+            async publish(_dest, source, _expected, stage, reserve) {
                 const bytes = await source.file.readAt(0, source.length);
                 const witness = await witnessOf(bytes);
-                await reserve?.(path.join(workDir, '.0123456789abcdef.tmp'));
+                await reserve?.('/doc/.0123456789abcdef.tmp');
                 await stage(witness);
                 throw new Error('I/O failure during close: write outcome unknown');
             },
         };
-        const doc = await create(store(undefined, publication), {ext: 'pdf', destination});
-        await doc.mutate(null, append('+uncertain'));
-
-        let caught: unknown;
+        const doc = await createDocument({port: mem.port, publication}, {ext: 'pdf', destination});
         try {
-            await doc.save({expected: 2});
-        } catch (error) {
-            caught = error;
+            await doc.mutate(null, append('+uncertain'));
+
+            let caught: unknown;
+            try {
+                await doc.save({expected: 2});
+            } catch (error) {
+                caught = error;
+            }
+            const expectedWitness = await witnessOf(encode('v1+uncertain'));
+            expect(caught).toBeInstanceOf(SavePublicationError);
+            expect(caught).toMatchObject({
+                externalWriteCommitted: null,
+                pendingPublish: {destination, witness: expectedWitness},
+                message: 'I/O failure during close: write outcome unknown',
+            });
+            expect(doc.snapshot().pendingPublish).toMatchObject({destination, witness: expectedWitness});
+        } finally {
+            await doc.close();
         }
-        const expectedWitness = await witnessOf(encode('v1+uncertain'));
-        expect(caught).toBeInstanceOf(SavePublicationError);
-        expect(caught).toMatchObject({
-            externalWriteCommitted: null,
-            pendingPublish: {destination, witness: expectedWitness},
-            message: 'I/O failure during close: write outcome unknown',
-        });
-        expect(doc.snapshot().pendingPublish).toMatchObject({destination, witness: expectedWitness});
     });
 
     it('throws SavePublicationError(externalWriteCommitted=true) when Save As manifest acknowledgement fails before adopting the new destination', async () => {
-        const original = path.join(workDir, 'original.pdf');
-        const copy = path.join(workDir, 'copy.pdf');
-        await writeFile(original, 'v1');
+        const original = '/doc/original.pdf';
+        const copy = '/doc/copy.pdf';
+        const mem = createMemoryStore();
+        mem.writeDestination(original, 'v1');
         let failAck = false;
-        const basePort = createNodeStorePort(root);
         const port: IStorePort = {
-            ...basePort,
+            ...mem.port,
             writeAtomic: async (target, bytes) => {
                 if (failAck && target.endsWith('manifest.json')) {
                     failAck = false;
                     throw new Error('ENOSPC: Save As manifest acknowledgement failed');
                 }
-                return basePort.writeAtomic(target, bytes);
+                return mem.port.writeAtomic(target, bytes);
             },
         };
-        const doc = await create(
-            store(
-                port,
-                filePublication(() => {
+        const publication: IPublicationPort = {
+            ...mem.publication,
+            async publish(dest, source, expected, stage, reserve) {
+                const outcome = await mem.publication.publish(dest, source, expected, stage, reserve);
+                if (dest === copy) {
                     failAck = true;
-                }),
-            ),
-            {ext: 'pdf', destination: original},
-        );
-        await doc.mutate(null, append('+copy-edit'));
-
-        let caught: unknown;
+                }
+                return outcome;
+            },
+        };
+        const doc = await createDocument({port, publication}, {ext: 'pdf', destination: original});
         try {
-            await doc.save({expected: 2, saveAs: copy});
-        } catch (error) {
-            caught = error;
-        }
-        const expectedWitness = await witnessOf(encode('v1+copy-edit'));
-        expect(caught).toBeInstanceOf(SavePublicationError);
-        expect(caught).toMatchObject({
-            externalWriteCommitted: true,
-            pendingPublish: {destination: copy, witness: expectedWitness},
-            message: 'ENOSPC: Save As manifest acknowledgement failed',
-        });
-        expect(await readFile(copy, 'utf8')).toBe('v1+copy-edit');
-        expect(await readFile(original, 'utf8')).toBe('v1');
-        // Manifest still names `original`, so adoption was NOT reported as complete.
-        expect(doc.state().destination).toBe(original);
-        expect(doc.snapshot().pendingPublish).toEqual({destination: copy, witness: expectedWitness});
+            await doc.mutate(null, append('+copy-edit'));
 
-        // After another edit, plain Save settles leftovers without silently switching destination to `copy.pdf`.
-        await doc.mutate(2, append('+followup'));
-        const plainSaved = await doc.save({expected: 3});
-        expect(plainSaved).toMatchObject({status: 'saved', revision: {id: 3}});
-        expect(doc.state().destination).toBe(original);
-        expect(await readFile(original, 'utf8')).toBe('v1+copy-edit+followup');
-        expect(await readFile(copy, 'utf8')).toBe('v1+copy-edit');
+            let caught: unknown;
+            try {
+                await doc.save({expected: 2, saveAs: copy});
+            } catch (error) {
+                caught = error;
+            }
+            const expectedWitness = await witnessOf(encode('v1+copy-edit'));
+            expect(caught).toBeInstanceOf(SavePublicationError);
+            expect(caught).toMatchObject({
+                externalWriteCommitted: true,
+                pendingPublish: {destination: copy, witness: expectedWitness},
+                message: 'ENOSPC: Save As manifest acknowledgement failed',
+            });
+            expect(mem.readDestination(copy)).toBe('v1+copy-edit');
+            expect(mem.readDestination(original)).toBe('v1');
+            // Manifest still names `original`, so adoption was NOT reported as complete.
+            expect(doc.state().destination).toBe(original);
+            expect(doc.snapshot().pendingPublish).toEqual({destination: copy, witness: expectedWitness});
+
+            // After another edit, plain Save settles leftovers without silently switching destination to `copy.pdf`.
+            await doc.mutate(2, append('+followup'));
+            const plainSaved = await doc.save({expected: 3});
+            expect(plainSaved).toMatchObject({status: 'saved', revision: {id: 3}});
+            expect(doc.state().destination).toBe(original);
+            expect(mem.readDestination(original)).toBe('v1+copy-edit+followup');
+            expect(mem.readDestination(copy)).toBe('v1+copy-edit');
+        } finally {
+            await doc.close();
+        }
     });
 
     it('retains conflict and keptOriginal when clearing staged pendingPublish fails after a publication conflict', async () => {
-        const destination = path.join(workDir, 'conflict-cleanup-fail.pdf');
-        const keptOriginal = path.join(workDir, 'conflict-cleanup-fail (original).pdf');
-        await writeFile(destination, 'v1');
-        const basePort = createNodeStorePort(root);
+        const destination = '/doc/conflict-cleanup-fail.pdf';
+        const keptOriginal = '/doc/conflict-cleanup-fail (original).pdf';
+        const mem = createMemoryStore();
+        mem.writeDestination(destination, 'v1');
         let failConflictCleanup = false;
         const port: IStorePort = {
-            ...basePort,
+            ...mem.port,
             writeAtomic: async (target, bytes) => {
                 if (failConflictCleanup && target.endsWith('manifest.json')) {
                     failConflictCleanup = false;
                     throw new Error('ENOSPC: conflict cleanup manifest write failed');
                 }
-                return basePort.writeAtomic(target, bytes);
+                return mem.port.writeAtomic(target, bytes);
             },
         };
-        const basePublication = filePublication();
         const publication: IPublicationPort = {
-            ...basePublication,
+            ...mem.publication,
             async publish(_dest, source, _expected, stage) {
                 const bytes = await source.file.readAt(0, source.length);
                 await stage(await witnessOf(bytes));
@@ -1843,18 +2582,22 @@ describe('save publication facts under fault injection', () => {
                 return {status: 'conflict', keptOriginal};
             },
         };
-        const doc = await create(store(port, publication), {ext: 'pdf', destination});
-        await doc.mutate(null, append('+edit'));
+        const doc = await createDocument({port, publication}, {ext: 'pdf', destination});
+        try {
+            await doc.mutate(null, append('+edit'));
 
-        const result = await doc.save({expected: 2});
-        const expectedWitness = await witnessOf(encode('v1+edit'));
-        expect(result).toMatchObject({
-            status: 'conflict',
-            keptOriginal,
-            pendingPublish: {destination, witness: expectedWitness},
-        });
-        expect(result.status === 'conflict' && result.acknowledgmentError).toBeInstanceOf(Error);
-        expect(doc.snapshot().pendingPublish).toEqual({destination, witness: expectedWitness});
+            const result = await doc.save({expected: 2});
+            const expectedWitness = await witnessOf(encode('v1+edit'));
+            expect(result).toMatchObject({
+                status: 'conflict',
+                keptOriginal,
+                pendingPublish: {destination, witness: expectedWitness},
+            });
+            expect(result.status === 'conflict' && result.acknowledgmentError).toBeInstanceOf(Error);
+            expect(doc.snapshot().pendingPublish).toEqual({destination, witness: expectedWitness});
+        } finally {
+            await doc.close();
+        }
     });
 });
 

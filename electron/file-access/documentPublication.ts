@@ -4,11 +4,17 @@ import {open, rename, rm, truncate, type FileHandle} from 'node:fs/promises';
 import {basename, dirname, join} from 'node:path';
 import {promisify} from 'node:util';
 import {contentWitness, sameWitness} from '@document-store/contentWitness';
-import type {IPendingPublish, IPublicationPort, IPublishSource} from '@document-store/documentDirectory';
+import type {IPendingPublish, IPublicationPort, IPublishSource, ISettleExpectedContent} from '@document-store/documentDirectory';
 import {copyNewFile} from '@document-store/nodeStorePort';
 import {isErrnoException} from '@contracts/runtimeGuards';
 import {resolveNativeProcessSupervisorPath} from '@electron/native-tools/resolveNativeToolsBase';
-import {atomicReplace, fsyncParentDirectory, makeSiblingTempPath, moveFileToMissingPath} from '@electron/utils/atomicReplace';
+import {
+    atomicReplace,
+    fsyncParentDirectory,
+    makeSiblingTempPath,
+    moveFileToMissingPath,
+    recoverWindowsAtomicReplace,
+} from '@electron/utils/atomicReplace';
 import {keepOriginalBeside} from '@electron/utils/boundedPathComponent';
 import {isSameFile} from '@electron/utils/fileIdentity';
 import {assertNoSymlinkPathSegments} from '@electron/file-access/assertNoSymlinkPathSegments';
@@ -169,8 +175,15 @@ function holdsOnlyStagedCopy(temp: string, staged: string | undefined) {
  * that name is taken, and never deleted. Returns the PDF's witness afterwards; throws while the PDF cannot be read,
  * so the document keeps the save to settle later.
  */
-function settleInterruptedPublish({destination, witness: published, temp}: IPendingPublish, baseline: string | null) {
+function settleInterruptedPublish(
+    {destination, witness: published, temp}: IPendingPublish,
+    baseline: string | null,
+    expected?: ISettleExpectedContent,
+) {
     return withOriginalPathMutationLock(destination, async () => {
+        if (process.platform === 'win32') {
+            await recoverWindowsAtomicReplace(destination);
+        }
         if (temp !== undefined && dirname(temp) === dirname(destination) && SIBLING_TEMP_NAME.test(basename(temp))) {
             if (holdsOnlyStagedCopy(temp, published)) {
                 await rm(temp, {force: true});
@@ -188,8 +201,17 @@ function settleInterruptedPublish({destination, witness: published, temp}: IPend
                 });
             }
         }
-        await settleDisplacedOriginal(destination, baseline, sameWitness(await fileWitness(destination), published));
-        return fileWitness(destination);
+        const after = await fileWitness(destination);
+        const renumberedContent =
+            after !== null && renumbered(after, published) && expected !== undefined
+                ? await Promise.all([pathContent(destination, expected.length), expected.witness()]).then(async ([found, stagedContent]) =>
+                      found === stagedContent && (await fileWitness(destination)) === after ? found : null,
+                  )
+                : null;
+        const installed = sameWitness(after, published) || renumberedContent !== null;
+        await settleDisplacedOriginal(destination, baseline, installed);
+        const finalWitness = await fileWitness(destination);
+        return renumberedContent !== null && finalWitness === after ? `${after} ${renumberedContent}` : finalWitness;
     });
 }
 

@@ -81,6 +81,12 @@ export interface IPublishSource {
  */
 export type TPublishResult = {status: 'published'; keptOriginal?: string; witness: string} | {status: 'conflict'; keptOriginal?: string};
 
+/** Lazy content-witness verifier for the pending current revision during interrupted-publish settlement. */
+export interface ISettleExpectedContent {
+    readonly length: number;
+    readonly witness: () => Promise<string>;
+}
+
 /** Everything platform-specific about where a document is saved. */
 export interface IPublicationPort {
     /**
@@ -90,10 +96,12 @@ export interface IPublicationPort {
     witness(destination: string, content?: boolean): Promise<string | null>;
     /**
      * Ends what the interrupted publish `record` left at its destination, which held `baseline` before (on desktop, its
-     * staged copy and the file it moved aside), then answers as `witness` does. Throws while the destination cannot be
-     * read. Without it, recovery asks `witness`, for the content when the record's witness names it.
+     * staged copy and the file it moved aside), then answers as `witness` does. When `expected` is provided for the
+     * latest pending revision, a volume whose renames renumber file ids may verify the destination's content against
+     * `expected` and return a combined metadata + content witness. Throws while the destination cannot be read.
+     * Without it, recovery asks `witness`, for the content when the record's witness names it.
      */
-    settle?(record: IPendingPublish, baseline: string | null): Promise<string | null>;
+    settle?(record: IPendingPublish, baseline: string | null, expected?: ISettleExpectedContent): Promise<string | null>;
     /** The destination's bytes, to copy in as the first revision. */
     source(destination: string): Promise<TExternalSource>;
     /**
@@ -510,7 +518,9 @@ export class DocumentDirectory {
     retain(revisionIds: readonly number[]) {
         return this.run(async () => {
             this.retained = new Set(revisionIds);
-            const history = this.manifest.history.filter((revision) => this.retained.has(revision.id));
+            const history = this.manifest.history.filter(
+                (revision) => this.retained.has(revision.id) || this.isPendingVerificationRevision(revision),
+            );
             if (history.length < this.manifest.history.length) {
                 await this.commit({...this.manifest, history});
             }
@@ -793,6 +803,17 @@ export class DocumentDirectory {
             .filter((other) => current !== undefined && other.file === current.file && other.length > current.length);
     }
 
+    /** Whether `revision` must stay in history so an unsettled metadata-only publish can verify its bytes on renumbering volumes. */
+    private isPendingVerificationRevision(revision: THistoryRevision) {
+        const pendingWitness = this.manifest.pendingPublish?.witness;
+        return (
+            pendingWitness !== undefined &&
+            contentOf(pendingWitness) === undefined &&
+            hasFile(revision) &&
+            sameWitness(revision.witness, pendingWitness)
+        );
+    }
+
     /** The history a change leaves: what the caller retains, and the revision the change replaces. */
     private historyAfter(history: readonly THistoryRevision[]): THistoryRevision[] {
         const {current, baseline} = this.manifest;
@@ -807,7 +828,10 @@ export class DocumentDirectory {
                       ...(this.manifest.destinationTextIdentity === undefined ? {} : {textIdentity: this.manifest.destinationTextIdentity}),
                   });
         return [
-            ...history.filter((revision) => this.retained.has(revision.id) && revision.id !== replaced?.id),
+            ...history.filter(
+                (revision) =>
+                    (this.retained.has(revision.id) || this.isPendingVerificationRevision(revision)) && revision.id !== replaced?.id,
+            ),
             ...(replaced ? [replaced] : []),
         ];
     }
@@ -1072,10 +1096,41 @@ export class DocumentDirectory {
             return;
         }
         const {publication} = this.store;
+        let cachedExpectedWitness: Promise<string> | undefined;
+        const currentMatchesPending =
+            pending !== undefined && manifest.current !== undefined && sameWitness(manifest.current.witness, pending.witness);
+        const historyPendingRevision =
+            !currentMatchesPending && pending !== undefined
+                ? manifest.history.find(
+                      (revision): revision is IRevision => hasFile(revision) && sameWitness(revision.witness, pending.witness),
+                  )
+                : undefined;
+        const expectedPendingContent: ISettleExpectedContent | undefined =
+            pending && contentOf(pending.witness) === undefined
+                ? currentMatchesPending && this.file !== null
+                    ? {
+                          length: manifest.current!.length,
+                          witness: () => (cachedExpectedWitness ??= this.file!.witness(manifest.current!.length)),
+                      }
+                    : historyPendingRevision
+                      ? {
+                            length: historyPendingRevision.length,
+                            witness: () =>
+                                (cachedExpectedWitness ??= (async () => {
+                                    const handle = await this.store.port.open(this.path(historyPendingRevision.file));
+                                    try {
+                                        return await handle.witness(historyPendingRevision.length);
+                                    } finally {
+                                        await handle.close().catch(() => undefined);
+                                    }
+                                })()),
+                        }
+                      : undefined
+                : undefined;
         // A witness without content names the published file by its metadata, which is enough to compare.
-        const settle = (record: IPendingPublish, baseline: string | undefined) =>
+        const settle = (record: IPendingPublish, baseline: string | undefined, expected?: ISettleExpectedContent) =>
             (publication.settle
-                ? publication.settle(record, baseline ?? null)
+                ? publication.settle(record, baseline ?? null, expected)
                 : publication.witness(record.destination, contentOf(record.witness) !== undefined)
             ).catch(() => undefined);
         const left: IPendingPublish[] = [];
@@ -1084,17 +1139,33 @@ export class DocumentDirectory {
                 left.push(record);
             }
         }
-        const witness = pending && (await settle(pending, manifest.baseline));
+        const witness = pending && (await settle(pending, manifest.baseline, expectedPendingContent));
+        const directMatch = Boolean(pending && witness && sameWitness(witness, pending.witness));
+        const verifiedContentMatch =
+            !directMatch &&
+            Boolean(
+                pending &&
+                witness &&
+                contentOf(witness) !== undefined &&
+                expectedPendingContent !== undefined &&
+                sameWitness(witness, await expectedPendingContent.witness().catch(() => undefined)),
+            );
         const adopted =
-            pending && witness && sameWitness(witness, pending.witness)
+            pending && witness && (directMatch || verifiedContentMatch)
                 ? {
                       destination: pending.destination,
                       baseline: witness,
                       ...(manifest.current === undefined && !sameWitness(witness, manifest.baseline)
                           ? {destinationTextIdentity: mintTextIdentity()}
                           : {}),
-                      ...(manifest.current?.foreign === 'staged' && sameWitness(manifest.current.witness, pending.witness)
-                          ? {current: {...manifest.current, foreign: 'committed' as const}}
+                      ...(currentMatchesPending && (verifiedContentMatch || manifest.current!.foreign === 'staged')
+                          ? {
+                                current: {
+                                    ...manifest.current!,
+                                    ...(verifiedContentMatch ? {witness} : {}),
+                                    ...(manifest.current!.foreign === 'staged' ? {foreign: 'committed' as const} : {}),
+                                },
+                            }
                           : {}),
                   }
                 : {};
