@@ -642,7 +642,7 @@ function prepareShutdown() {
         clearTimeout(defaultViewerPromptTimer);
         defaultViewerPromptTimer = null;
     }
-    externalOpenManager.clearTimers();
+    externalOpenManager.dispose();
 }
 
 shutdownCoordinator = createShutdownCoordinator({

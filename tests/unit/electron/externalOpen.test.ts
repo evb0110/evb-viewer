@@ -556,11 +556,11 @@ describe('createExternalOpenManager', () => {
         vi.useFakeTimers();
         const stalledPath = resolve('/net/offline-share/stalled.pdf');
         const localPath = resolve('/docs/local-fast.pdf');
-        let stalledAvailable = false;
+        const stalledGate = Promise.withResolvers<void>();
 
         mocks.accessImpl = async (path: string) => {
-            if (path === stalledPath && !stalledAvailable) {
-                await new Promise<void>(() => undefined);
+            if (path === stalledPath) {
+                await stalledGate.promise;
             }
         };
 
@@ -579,9 +579,9 @@ describe('createExternalOpenManager', () => {
         await vi.advanceTimersByTimeAsync(1_500);
         await expect(claimPromise).resolves.toEqual([localPath]);
 
-        // Stalled path remains queued and retries once renderer is interactive.
+        // Stalled path remains queued and delivers once its in-flight probe settles after renderer is interactive.
         harness.setRendererReady(true);
-        stalledAvailable = true;
+        stalledGate.resolve();
         harness.manager.scheduleFlushPendingFiles();
         await vi.advanceTimersByTimeAsync(200);
         await flushAsync();
@@ -599,7 +599,7 @@ describe('createExternalOpenManager', () => {
         await vi.advanceTimersByTimeAsync(1_500);
         await expect(waveClaim).resolves.toEqual([]);
 
-        // A permanently stalled path stops retrying after the bounded retry budget.
+        // A permanently stalled path does not pile duplicate in-flight access calls onto libuv and stops retrying after its budget.
         const foreverStalledPath = resolve('/net/offline-share/forever.pdf');
         let checkCount = 0;
         mocks.accessImpl = async (path: string) => {
@@ -611,11 +611,59 @@ describe('createExternalOpenManager', () => {
         harness.manager.queueOpenRequest([foreverStalledPath]);
         await vi.advanceTimersByTimeAsync(10_000);
         await flushAsync();
-        expect(checkCount).toBe(3);
+        expect(checkCount).toBe(1);
         const countAfterBudget = checkCount;
         await vi.advanceTimersByTimeAsync(10_000);
         await flushAsync();
         expect(checkCount).toBe(countAfterBudget);
+
+        // Unstarted checks behind eight stalled network paths keep their retries and run first on the next pass.
+        const stalledPrefix = Array.from({length: 8}, (_, index) => resolve(`/net/offline-share/prefix-${index}.pdf`));
+        const trailingLocal = resolve('/docs/local-after-prefix.pdf');
+        mocks.accessImpl = async (path: string) => {
+            if (path === trailingLocal) {
+                return;
+            }
+            await new Promise<void>(() => undefined);
+        };
+        const priorityDelivered: string[][] = [];
+        const priorityHarness = createManagerHarness({
+            isRendererReady: false,
+            dispatchOpenPaths: (paths) => {
+                priorityDelivered.push(paths);
+                return true;
+            },
+        });
+        priorityHarness.manager.markBootstrapReady();
+        priorityHarness.manager.queueOpenRequest([...stalledPrefix, trailingLocal]);
+        const initialClaim = priorityHarness.manager.claimPendingOpenPaths();
+        await vi.advanceTimersByTimeAsync(1_500);
+        await expect(initialClaim).resolves.toEqual([]);
+
+        priorityHarness.setRendererReady(true);
+        priorityHarness.manager.scheduleFlushPendingFiles();
+        await vi.advanceTimersByTimeAsync(12_000);
+        await flushAsync();
+        expect(priorityDelivered).toEqual([[trailingLocal]]);
+
+        // Calling dispose() during an active drain prevents post-shutdown dispatch.
+        const disposeGate = Promise.withResolvers<void>();
+        const disposeStarted = Promise.withResolvers<void>();
+        const disposeTarget = resolve('/docs/after-dispose.pdf');
+        mocks.accessImpl = async (path: string) => {
+            if (path === disposeTarget) {
+                disposeStarted.resolve();
+                await disposeGate.promise;
+            }
+        };
+        const disposeHarness = createManagerHarness({isRendererReady: true});
+        disposeHarness.manager.markBootstrapReady();
+        disposeHarness.manager.queueOpenRequest([disposeTarget]);
+        await disposeStarted.promise;
+        disposeHarness.manager.dispose();
+        disposeGate.resolve();
+        await flushAsync();
+        expect(disposeHarness.dispatchOpenPaths).not.toHaveBeenCalled();
     });
 
     describe('second-instance hand-off', () => {

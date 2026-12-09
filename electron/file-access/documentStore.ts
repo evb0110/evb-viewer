@@ -145,6 +145,7 @@ interface IStaleDocumentCandidate {
 
 interface IStartupDiscoveryResult {
     readonly unsaved: readonly string[];
+    readonly openOnlyUnsaved: ReadonlySet<string>;
     readonly unreadable: readonly IUnreadableEntry[];
     readonly stale: readonly IStaleDocumentCandidate[];
     readonly staleSignedOriginals: readonly string[];
@@ -1484,6 +1485,7 @@ function ensureStartupSettled(prefetchedWorkspaces?: IPrefetchedStartupWorkspace
         // ahead of dependent opens, and refresh only the manifests settlement touched.
         const documentEntries = await port.list(DOCUMENTS_DIR);
         const unsaved: string[] = [];
+        const openOnlyUnsaved = new Set<string>();
         const stale: IStaleDocumentCandidate[] = [];
         const surviving = new Set<string>();
 
@@ -1524,6 +1526,9 @@ function ensureStartupSettled(prefetchedWorkspaces?: IPrefetchedStartupWorkspace
             const unnamed = referencesKnown && !referenced.has(id);
             if (manifest && isDirty(manifest) && !(unnamed && isOpenOnlyManifest(manifest))) {
                 unsaved.push(id);
+                if (isOpenOnlyManifest(manifest)) {
+                    openOnlyUnsaved.add(id);
+                }
                 surviving.add(id);
             } else if (!manifest || unnamed) {
                 if (referencesKnown) {
@@ -1550,6 +1555,7 @@ function ensureStartupSettled(prefetchedWorkspaces?: IPrefetchedStartupWorkspace
 
         return {
             unsaved,
+            openOnlyUnsaved,
             unreadable,
             stale,
             staleSignedOriginals,
@@ -1574,6 +1580,7 @@ function ensureStartupSettled(prefetchedWorkspaces?: IPrefetchedStartupWorkspace
             }
             return {
                 unsaved: [],
+                openOnlyUnsaved: new Set<string>(),
                 unreadable: [],
                 stale: [],
                 staleSignedOriginals: [],
@@ -1668,6 +1675,9 @@ function reclaimStaleDocuments(): Promise<IStartupCollectionResult> {
             await refreshCheckpointReferences().catch(() => {
                 referencesKnown = false;
             });
+            if (signal.aborted) {
+                return {removed, unsaved: [...plan.unsaved], held, unreadable: [...plan.unreadable]};
+            }
         }
 
         let batchRemoved = 0;
@@ -1683,6 +1693,9 @@ function reclaimStaleDocuments(): Promise<IStartupCollectionResult> {
                 await refreshCheckpointReferences().catch(() => {
                     referencesKnown = false;
                 });
+                if (signal.aborted) {
+                    break;
+                }
             }
 
             const {id, hasManifest} = candidate;
@@ -1759,9 +1772,16 @@ export function hasSessionTouchedDocuments(): boolean {
  * The unsaved directories startup discovery kept that no window holds now, and those whose manifest it could
  * not read, for the recovery offer. Does not block behind stale-directory deletion.
  */
-export async function unheldUnsavedDocuments(prefetchedWorkspaces?: IPrefetchedStartupWorkspaces) {
-    const {unsaved, unreadable} = await ensureStartupSettled(prefetchedWorkspaces);
-    return [...unsaved, ...unreadable.flatMap((entry) => entry.directory ?? [])].filter((id) => findByDirectory(id) === null);
+export async function unheldUnsavedDocuments(
+    prefetchedWorkspaces?: IPrefetchedStartupWorkspaces,
+    options: {excludeOpenOnlyWhenReferencesKnown?: boolean} = {},
+) {
+    const {unsaved, openOnlyUnsaved, unreadable, referencesKnown} = await ensureStartupSettled(prefetchedWorkspaces);
+    const excludeOpenOnly = options.excludeOpenOnlyWhenReferencesKnown === true && referencesKnown;
+    return [
+        ...(excludeOpenOnly ? unsaved.filter((id) => !openOnlyUnsaved.has(id)) : unsaved),
+        ...unreadable.flatMap((entry) => entry.directory ?? []),
+    ].filter((id) => findByDirectory(id) === null);
 }
 
 /** The document `ref` names, with the file it was opened from or saved to. */

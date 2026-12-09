@@ -15,7 +15,9 @@ const EXTERNAL_OPEN_RETRY_DISPATCH_MS = 1_000;
 const EXTERNAL_OPEN_MAX_DISPATCH_FAILURES = Math.ceil(EXTERNAL_OPEN_MAX_BATCH_WAIT_MS / EXTERNAL_OPEN_RETRY_DISPATCH_MS);
 const EXTERNAL_OPEN_STARTUP_EMPTY_CLAIM_GRACE_MS = 300;
 const EXTERNAL_OPEN_PENDING_MAX_PATHS = 256;
-const EXTERNAL_OPEN_EXISTENCE_CHECK_CONCURRENCY = 8;
+// Keep below Node's default 4-thread libuv pool so stalled network probes
+// cannot starve local file checks or unrelated desktop I/O.
+const EXTERNAL_OPEN_EXISTENCE_CHECK_CONCURRENCY = 2;
 const EXTERNAL_OPEN_ACCESS_TIMEOUT_MS = 1_500;
 const EXTERNAL_OPEN_MAX_TIMEOUT_RETRIES = 3;
 
@@ -46,12 +48,30 @@ type TExternalOpenBatchPhase =
           deadline: number;
       };
 
-type TExternalOpenPathCheckResult = 'exists' | 'missing' | 'timed-out';
+type TExternalOpenPathCheckResult = 'exists' | 'missing' | 'timed-out' | 'deferred';
 
-function checkExternalOpenPathExists(filePath: string, deadlineMs: number): Promise<TExternalOpenPathCheckResult> {
+function checkExternalOpenPathExists(
+    filePath: string,
+    deadlineMs: number,
+    inFlightAccessChecks: Map<string, Promise<'exists' | 'missing'>>,
+): Promise<TExternalOpenPathCheckResult> {
     const remainingMs = deadlineMs - Date.now();
     if (remainingMs <= 0) {
-        return Promise.resolve('timed-out');
+        return Promise.resolve('deferred');
+    }
+    let probe = inFlightAccessChecks.get(filePath);
+    if (!probe) {
+        const nextProbe = access(filePath).then(
+            (): 'exists' => 'exists',
+            (): 'missing' => 'missing',
+        );
+        probe = nextProbe;
+        inFlightAccessChecks.set(filePath, nextProbe);
+        void nextProbe.finally(() => {
+            if (inFlightAccessChecks.get(filePath) === nextProbe) {
+                inFlightAccessChecks.delete(filePath);
+            }
+        });
     }
     return new Promise<TExternalOpenPathCheckResult>((resolveResult) => {
         let settled = false;
@@ -67,14 +87,14 @@ function checkExternalOpenPathExists(filePath: string, deadlineMs: number): Prom
             finish('timed-out');
         }, remainingMs);
         timer.unref();
-        access(filePath).then(
-            () => finish('exists'),
-            () => finish('missing'),
-        );
+        void probe.then((result) => finish(result));
     });
 }
 
-async function checkPathsExistInOrder(paths: readonly string[]): Promise<TExternalOpenPathCheckResult[]> {
+async function checkPathsExistInOrder(
+    paths: readonly string[],
+    inFlightAccessChecks: Map<string, Promise<'exists' | 'missing'>>,
+): Promise<TExternalOpenPathCheckResult[]> {
     const results = new Array<TExternalOpenPathCheckResult>(paths.length).fill('missing');
     const deadlineMs = Date.now() + EXTERNAL_OPEN_ACCESS_TIMEOUT_MS;
     const limit = Math.max(1, Math.min(paths.length, EXTERNAL_OPEN_EXISTENCE_CHECK_CONCURRENCY));
@@ -87,7 +107,7 @@ async function checkPathsExistInOrder(paths: readonly string[]): Promise<TExtern
                 return;
             }
             nextIndex += 1;
-            results[index] = await checkExternalOpenPathExists(paths[index]!, deadlineMs);
+            results[index] = await checkExternalOpenPathExists(paths[index]!, deadlineMs, inFlightAccessChecks);
         }
     }
 
@@ -154,6 +174,8 @@ export function createExternalOpenManager(options: ICreateExternalOpenManagerOpt
     const pendingExternalOpenPaths: string[] = [];
     const pendingExternalOpenPathSet = new Set<string>();
     const timedOutCheckAttempts = new Map<string, number>();
+    const inFlightAccessChecks = new Map<string, Promise<'exists' | 'missing'>>();
+    let disposed = false;
     let flushPendingFilesTimer: ReturnType<typeof setTimeout> | null = null;
     let retryPendingFilesTimer: ReturnType<typeof setTimeout> | null = null;
     let batchPhase: TExternalOpenBatchPhase = {type: 'idle'};
@@ -204,6 +226,7 @@ export function createExternalOpenManager(options: ICreateExternalOpenManagerOpt
                 settledPaths: [] as string[],
                 validPaths: [] as string[],
                 timedOutPaths: [] as string[],
+                deferredPaths: [] as string[],
             };
         }
 
@@ -218,16 +241,18 @@ export function createExternalOpenManager(options: ICreateExternalOpenManagerOpt
                 settledPaths: normalizedPaths,
                 validPaths: [] as string[],
                 timedOutPaths: [] as string[],
+                deferredPaths: [] as string[],
             };
         }
 
         const supportedFlags = normalizedPaths.map((normalizedPath) => isSupportedOpenPath(normalizedPath));
         const supportedPaths = normalizedPaths.filter((_, index) => supportedFlags[index]);
-        const existenceResults = supportedPaths.length > 0 ? await checkPathsExistInOrder(supportedPaths) : [];
+        const existenceResults = supportedPaths.length > 0 ? await checkPathsExistInOrder(supportedPaths, inFlightAccessChecks) : [];
 
         const settledPaths: string[] = [];
         const validPaths: string[] = [];
         const timedOutPaths: string[] = [];
+        const deferredPaths: string[] = [];
         let supportedCursor = 0;
         for (let index = 0; index < normalizedPaths.length; index += 1) {
             const normalizedPath = normalizedPaths[index]!;
@@ -238,6 +263,10 @@ export function createExternalOpenManager(options: ICreateExternalOpenManagerOpt
             }
             const status = existenceResults[supportedCursor] ?? 'missing';
             supportedCursor += 1;
+            if (status === 'deferred') {
+                deferredPaths.push(normalizedPath);
+                continue;
+            }
             if (status === 'timed-out') {
                 options.logger.warn('Timed out checking external open path availability; deferring retry', {
                     source,
@@ -259,6 +288,7 @@ export function createExternalOpenManager(options: ICreateExternalOpenManagerOpt
             settledPaths,
             validPaths,
             timedOutPaths,
+            deferredPaths,
         };
     }
 
@@ -359,6 +389,15 @@ export function createExternalOpenManager(options: ICreateExternalOpenManagerOpt
                 maxAttempts: EXTERNAL_OPEN_MAX_TIMEOUT_RETRIES,
             });
         }
+        // Rotate timed-out paths behind unstarted/deferred paths so a stalled network
+        // prefix cannot starve local files queued after it on the next pass.
+        for (const path of retryablePaths) {
+            const existingIndex = pendingExternalOpenPaths.indexOf(path);
+            if (existingIndex >= 0) {
+                pendingExternalOpenPaths.splice(existingIndex, 1);
+                pendingExternalOpenPaths.push(path);
+            }
+        }
         return retryablePaths;
     }
 
@@ -421,15 +460,15 @@ export function createExternalOpenManager(options: ICreateExternalOpenManagerOpt
                 return [];
             }
             const validation = await validateClaimedOpenPaths(snapshot, 'startup claim');
-            if (claimOptions?.shouldCommit && !claimOptions.shouldCommit()) {
+            if (disposed || (claimOptions?.shouldCommit && !claimOptions.shouldCommit())) {
                 return [];
             }
             const paths = validation.validPaths;
             removePendingPaths(validation.settledPaths);
             if (paths.length === 0) {
-                if (validation.timedOutPaths.length === 0) {
+                if (validation.timedOutPaths.length === 0 && validation.deferredPaths.length === 0) {
                     clearRetryPendingFilesTimer();
-                } else {
+                } else if (validation.timedOutPaths.length > 0) {
                     recordTimedOutPaths(validation.timedOutPaths);
                 }
                 return [];
@@ -500,7 +539,7 @@ export function createExternalOpenManager(options: ICreateExternalOpenManagerOpt
     }
 
     function scheduleRetryPendingFiles() {
-        if (retryPendingFilesTimer) {
+        if (disposed || retryPendingFilesTimer) {
             return;
         }
 
@@ -556,7 +595,7 @@ export function createExternalOpenManager(options: ICreateExternalOpenManagerOpt
         }
         batchPhase = {type: 'idle'};
 
-        if (pendingExternalOpenPaths.length === 0) {
+        if (disposed || pendingExternalOpenPaths.length === 0) {
             clearRetryPendingFilesTimer();
             return;
         }
@@ -568,7 +607,7 @@ export function createExternalOpenManager(options: ICreateExternalOpenManagerOpt
 
         clearRetryPendingFilesTimer();
         void enqueueDrain(async () => {
-            if (pendingExternalOpenPaths.length === 0) {
+            if (disposed || pendingExternalOpenPaths.length === 0) {
                 clearRetryPendingFilesTimer();
                 return;
             }
@@ -577,18 +616,16 @@ export function createExternalOpenManager(options: ICreateExternalOpenManagerOpt
             }
 
             const validation = await validateClaimedOpenPaths(getPendingPathsSnapshot(), 'dispatch');
-            if (!options.isMainWindowRendererReady()) {
+            if (disposed || !options.isMainWindowRendererReady()) {
                 return;
             }
             const paths = validation.validPaths;
             if (paths.length === 0) {
                 dispatchFailureCount = 0;
                 removePendingPaths(validation.settledPaths);
-                if (validation.timedOutPaths.length > 0) {
-                    const retryablePaths = recordTimedOutPaths(validation.timedOutPaths);
-                    if (retryablePaths.length > 0 && pendingExternalOpenPaths.length > 0) {
-                        scheduleRetryPendingFiles();
-                    }
+                const retryableTimedOut = validation.timedOutPaths.length > 0 ? recordTimedOutPaths(validation.timedOutPaths) : [];
+                if ((retryableTimedOut.length > 0 || validation.deferredPaths.length > 0) && pendingExternalOpenPaths.length > 0) {
+                    scheduleRetryPendingFiles();
                 }
                 return;
             }
@@ -604,11 +641,9 @@ export function createExternalOpenManager(options: ICreateExternalOpenManagerOpt
                         pathCount: validation.settledPaths.length,
                     });
                     dispatchFailureCount = 0;
-                    if (validation.timedOutPaths.length > 0) {
-                        const retryablePaths = recordTimedOutPaths(validation.timedOutPaths);
-                        if (retryablePaths.length > 0 && pendingExternalOpenPaths.length > 0) {
-                            scheduleRetryPendingFiles();
-                        }
+                    const retryableTimedOut = validation.timedOutPaths.length > 0 ? recordTimedOutPaths(validation.timedOutPaths) : [];
+                    if ((retryableTimedOut.length > 0 || validation.deferredPaths.length > 0) && pendingExternalOpenPaths.length > 0) {
+                        scheduleRetryPendingFiles();
                     }
                     return;
                 }
@@ -622,12 +657,10 @@ export function createExternalOpenManager(options: ICreateExternalOpenManagerOpt
             removePendingPaths(validation.settledPaths);
             options.logStartupPhase(`Dispatched external file open batch (${paths.length} path(s))`);
 
-            if (validation.timedOutPaths.length > 0) {
-                const retryablePaths = recordTimedOutPaths(validation.timedOutPaths);
-                if (retryablePaths.length > 0 && pendingExternalOpenPaths.length > 0) {
-                    scheduleRetryPendingFiles();
-                    return;
-                }
+            const retryableTimedOut = validation.timedOutPaths.length > 0 ? recordTimedOutPaths(validation.timedOutPaths) : [];
+            if ((retryableTimedOut.length > 0 || validation.deferredPaths.length > 0) && pendingExternalOpenPaths.length > 0) {
+                scheduleRetryPendingFiles();
+                return;
             }
 
             if (pendingExternalOpenPaths.length > 0 && options.isMainWindowRendererReady() && !flushPendingFilesTimer) {
@@ -656,7 +689,7 @@ export function createExternalOpenManager(options: ICreateExternalOpenManagerOpt
     }
 
     function scheduleFlushPendingFiles(newPathCount = 0) {
-        if (pendingExternalOpenPaths.length === 0) {
+        if (disposed || pendingExternalOpenPaths.length === 0) {
             clearRetryPendingFilesTimer();
             return;
         }
@@ -714,8 +747,14 @@ export function createExternalOpenManager(options: ICreateExternalOpenManagerOpt
         batchPhase = {type: 'idle'};
     }
 
+    function dispose() {
+        disposed = true;
+        clearTimers();
+    }
+
     return {
         clearTimers,
+        dispose,
         isSupportedFile: isSupportedOpenPath,
         markAppReady,
         markBootstrapReady() {

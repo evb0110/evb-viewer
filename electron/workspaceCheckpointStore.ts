@@ -345,7 +345,9 @@ async function unshownUnsavedDirectories(checkpoints: ReadonlyMap<string, IStore
     );
     if (!hasSessionTouchedDocuments()) {
         const prefetchedWorkspaces = workspaceEntries ? {workspaceEntries, checkpoints} : undefined;
-        return (await unheldUnsavedDocuments(prefetchedWorkspaces)).filter((directory) => !shownDirectories.has(directory));
+        return (await unheldUnsavedDocuments(prefetchedWorkspaces, {excludeOpenOnlyWhenReferencesKnown: true})).filter(
+            (directory) => !shownDirectories.has(directory),
+        );
     }
     return findUnshownUnsavedDirectories({
         port: port(),

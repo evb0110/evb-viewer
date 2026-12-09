@@ -671,4 +671,58 @@ describe('recentFiles persistence', () => {
             vi.useRealTimers();
         }
     });
+
+    it('skips stale background metadata patches when an entry is updated by addRecentFile while another entry is still being inspected', async () => {
+        const fileA = writeFixture('race-a.pdf', 'initial-a');
+        const fileB = writeFixture('race-b.pdf', 'initial-b');
+        const storagePath = join(userDataDir, 'recentFiles.json');
+        writeFileSync(
+            storagePath,
+            JSON.stringify({
+                version: 1,
+                files: [
+                    {originalPath: fileA, fileName: 'race-a.pdf', timestamp: 20, fileSize: 1},
+                    {originalPath: fileB, fileName: 'race-b.pdf', timestamp: 10, fileSize: 1},
+                ],
+            }),
+        );
+
+        const realStat = mocks.stat.getMockImplementation()!;
+        const statAFinished = Promise.withResolvers<void>();
+        const statBStarted = Promise.withResolvers<void>();
+        const releaseStatB = Promise.withResolvers<void>();
+        let sawInitialStatA = false;
+        mocks.stat.mockImplementation(async (path: unknown) => {
+            if (path === fileA && !sawInitialStatA) {
+                sawInitialStatA = true;
+                const info = await realStat(path);
+                statAFinished.resolve();
+                return info;
+            }
+            if (path === fileB) {
+                statBStarted.resolve();
+                await releaseStatB.promise;
+            }
+            return realStat(path);
+        });
+
+        const recentFiles = await loadRecentFilesModule();
+        await recentFiles.initRecentFilesCache();
+        const refreshing = recentFiles.refreshRecentFilesMetadata();
+        await Promise.all([statAFinished.promise, statBStarted.promise]);
+
+        // Update fileA on disk and re-add it while fileB's stat is still paused.
+        const newerContents = 'newer-file-a-contents-from-concurrent-open';
+        writeFileSync(fileA, newerContents);
+        await recentFiles.addRecentFile(fileA);
+
+        releaseStatB.resolve();
+        await expect(refreshing).resolves.toBe(true);
+
+        const current = await recentFiles.getRecentFiles();
+        const entryA = current.find((entry) => entry.originalPath === fileA);
+        const entryB = current.find((entry) => entry.originalPath === fileB);
+        expect(entryA?.fileSize).toBe(Buffer.byteLength(newerContents));
+        expect(entryB?.fileSize).toBe(Buffer.byteLength('initial-b'));
+    });
 });

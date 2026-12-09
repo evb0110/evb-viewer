@@ -249,13 +249,15 @@ describe('pdfSearchWorkerClient hosted lane pool, deadlines, and staged index pu
         const firstGate = Promise.withResolvers<IDesktopEngineLaneReadyInfo>();
         const secondGate = Promise.withResolvers<IDesktopEngineLaneReadyInfo>();
         let openCalls = 0;
-        mockState.openReady = () => {
+        let firstUnabortedGateAssigned = false;
+        mockState.openReady = (_callIndex, _start, options) => {
             openCalls += 1;
-            if (openCalls === 1) {
-                return firstGate.promise;
-            }
-            if (openCalls === 2) {
+            if (options?.signal === abortController.signal) {
                 return secondGate.promise;
+            }
+            if (!firstUnabortedGateAssigned) {
+                firstUnabortedGateAssigned = true;
+                return firstGate.promise;
             }
             return Promise.resolve({});
         };

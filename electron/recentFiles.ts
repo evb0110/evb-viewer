@@ -561,7 +561,8 @@ export function refreshRecentFilesMetadata(): Promise<boolean> {
             let changed = false;
             const nextFiles = data.files.map((file) => {
                 const patch = updatesByPath.get(file.originalPath);
-                if (!patch) {
+                const baseline = baselineByPath.get(file.originalPath);
+                if (!patch || !baseline || !isEqual(file, baseline)) {
                     return file;
                 }
                 const nextEntry = {

@@ -43,14 +43,18 @@ export async function readDirectoryManifest(
 export async function collectDocuments(store: IDocumentStore, hold: (id: string) => Promise<(() => void) | null>) {
     const {port} = store;
     const workspaceEntries = await port.list(WORKSPACES_DIR);
+    let removedStaleWorkspaceEntry = false;
     for (const name of workspaceEntries) {
         // A temporary file another window still has open refuses removal; it is that window's to finish.
         if (checkpointWindowId(name) === null) {
             await port.remove(`${WORKSPACES_DIR}/${name}`).catch(() => undefined);
+            removedStaleWorkspaceEntry = true;
         }
     }
     const unreadable: IUnreadableEntry[] = [];
-    const checkpoints = [...(await readWorkspaceCheckpoints(port, unreadable, workspaceEntries)).values()];
+    const checkpoints = [
+        ...(await readWorkspaceCheckpoints(port, unreadable, removedStaleWorkspaceEntry ? undefined : workspaceEntries)).values(),
+    ];
     const referenced = new Set(
         checkpoints.flatMap((checkpoint) => (checkpoint ? Object.values(checkpoint.tabs).map((tab) => tab.directory) : [])),
     );

@@ -238,7 +238,8 @@ export function waitForUnrefDelay(delayMs: number, signal?: AbortSignal): Promis
 
 /**
  * Waits for an optional pacing delay and yields while any foreground document
- * open is active. Returns `false` if `shouldStop` becomes true or `signal` aborts.
+ * open is active. Pass `signal` when a stop request must wake a parked wait
+ * immediately; `shouldStop` is evaluated at entry and wake boundaries.
  */
 export async function waitForStartupBackgroundSlot(
     delayMs = 0,

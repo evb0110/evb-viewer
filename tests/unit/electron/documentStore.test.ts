@@ -2770,20 +2770,22 @@ describe('#2154 startup document-store single-pass settlement and off-critical-p
             expect(reopenedRemaining.doc.id).toBe(remainingId);
 
             // Attempting to reopen pausedId waits on pausedId's per-directory hold rather than racing rm.
-            let pausedReopened = false;
+            let pausedOutcome: 'pending' | 'resolved' | 'rejected' = 'pending';
             const reopenPaused = store.reopenStoredDocument(pausedId!, {ownerWebContentsId: 9}).then(
                 () => {
-                    pausedReopened = true;
+                    pausedOutcome = 'resolved';
                 },
-                () => undefined,
+                () => {
+                    pausedOutcome = 'rejected';
+                },
             );
             await new Promise((resolve) => setImmediate(resolve));
-            expect(pausedReopened).toBe(false);
+            expect(pausedOutcome).toBe('pending');
 
             releaseFirstRm.resolve();
             expect(await collecting).toBe(1);
             await reopenPaused;
-            expect(pausedReopened).toBe(false);
+            expect(pausedOutcome).toBe('rejected');
             expect(existsSync(dirname(pausedEntry.ref))).toBe(false);
             expect(existsSync(dirname(remainingEntry.ref))).toBe(true);
             expect(startedRemovals).not.toContain(`documents/${remainingId}`);
