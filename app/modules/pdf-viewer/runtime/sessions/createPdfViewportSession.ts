@@ -1412,8 +1412,13 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         const isPreservedSelectiveReload = plan.preserveVisibleContent && plan.isSelectiveReload;
         if (!plan.preserveVisibleContent || isPreservedSelectiveReload) {
             // Geometry is complete at ready except on a sparse source, which
-            // measures the page it restores.
-            await documentSession.ensurePageMetricsInRange(currentPage.value, currentPage.value);
+            // measures the opening row it restores (including both spread pages).
+            const openingRow = getPageRowBoundsForViewMode({
+                pageNumber: clampPageNumber(currentPage.value, numPages.value),
+                viewMode: options.viewMode.value,
+                totalPages: numPages.value,
+            });
+            await documentSession.ensurePageMetricsInRange(openingRow.start, openingRow.end);
             if (!transition.isCurrent()) {
                 return;
             }

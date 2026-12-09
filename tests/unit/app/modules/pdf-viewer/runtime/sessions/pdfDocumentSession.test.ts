@@ -71,9 +71,12 @@ const electronApi = createElectronPlatformApiFixture({documentFiles: {readFileRa
 
 vi.mock('@app/utils/platform', () => ({getPlatformAPI: () => electronApi}));
 
-const {createPdfDocumentSession} = await import('@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSession');
+const {createPdfDocumentSession, PDF_LOW_TIER_FALLBACK_GEOMETRY_DENSE_LIMIT} =
+    await import('@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSession');
 const {createPdfSourceJob} = await import('@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSessionSlot');
-const {PDF_PAGE_METRICS_DENSE_LIMIT} = await import('@app/modules/document-viewer/public');
+const {PDF_PAGE_METRICS_DENSE_LIMIT, buildPageLayoutMetrics, isExplicitSparsePageMetrics, normalizePageMetrics} =
+    await import('@app/modules/document-viewer/public');
+const performanceProfileModule = await import('@app/utils/performanceProfile');
 const {runCoordinatedPdfPageOperation} =
     await import('@app/modules/pdf-viewer/engine/pdf-page-render-coordinator/coordinatedPdfPageRender');
 const {recordPdfDocumentLoadedRevision, recordPdfDocumentOriginalAnnotations} =
@@ -1573,5 +1576,292 @@ describe('PdfDocumentSession range loading', () => {
 
         expect(getPage).toHaveBeenCalledOnce();
         expect(loadedPages.get(1)?.[1]?.cleanup).not.toHaveBeenCalled();
+    });
+
+    it('switches low-tier PDF.js fallback opens above the low-tier cutoff directly to explicit sparse layout and hydrates on demand', async () => {
+        const pageCount = PDF_LOW_TIER_FALLBACK_GEOMETRY_DENSE_LIMIT + 372;
+        const lowProfile = performanceProfileModule.resolvePerformanceProfile({
+            tier: 'low',
+            hardwareConcurrency: 2,
+            totalMemoryBytes: 4 * 1024 ** 3,
+        });
+        const profileSpy = vi.spyOn(performanceProfileModule, 'getPerformanceProfile').mockReturnValue(lowProfile);
+        const getPage = vi.fn(async (pageNumber: number) => ({
+            cleanup: vi.fn(),
+            getViewport: vi.fn(() =>
+                pageNumber === 250
+                    ? {width: 842, height: 595, rotation: 90, userUnit: 2}
+                    : {width: 612, height: 792, rotation: 0, userUnit: 1},
+            ),
+        }));
+        pdfjsState.getDocument.mockReturnValue({
+            promise: Promise.resolve({
+                numPages: pageCount,
+                getPage,
+                loadingTask: {destroy: vi.fn()},
+            }),
+            destroy: vi.fn(),
+        });
+        electronApi.documentFiles.readFileRange.mockResolvedValue(new Uint8Array([1, 2, 3, 4]));
+
+        const documentState = createPdfDocumentSession();
+        try {
+            const result = await documentState.loadPdf({
+                kind: 'path',
+                path: requireDocumentRef('/tmp/low-tier-fallback-500.pdf'),
+                size: 4096,
+            });
+
+            expect(result).not.toBeNull();
+            expect(PDF_PAGE_METRICS_DENSE_LIMIT).toBe(20_000);
+            expect(documentState.numPages.value).toBe(pageCount);
+            expect(getPage).toHaveBeenCalledTimes(1);
+            expect(getPage).toHaveBeenCalledWith(1);
+            expect(isExplicitSparsePageMetrics(documentState.pageMetrics.value)).toBe(true);
+
+            const normalized = normalizePageMetrics({
+                pageMetrics: documentState.pageMetrics.value,
+                totalPages: pageCount,
+                fallbackWidth: documentState.basePageWidth.value,
+                fallbackHeight: documentState.basePageHeight.value,
+            });
+            const layout = buildPageLayoutMetrics({
+                pageMetrics: normalized,
+                pageMetricsVersion: documentState.pageMetricsVersion.value,
+                totalPages: pageCount,
+                viewMode: 'facing',
+                scale: 1,
+                gap: 16,
+                paddingTop: 16,
+            });
+            expect(layout?.base.isSparse).toBe(true);
+
+            await expect(documentState.ensurePageMetricsInRange(249, 250)).resolves.toBe(true);
+            expect(getPage).toHaveBeenCalledTimes(3);
+            expect(documentState.pageMetrics.value[249]).toEqual({
+                width: 842,
+                height: 595,
+                rotation: 90,
+                userUnit: 2,
+            });
+            expect(documentState.basePageWidth.value).toBe(842);
+        } finally {
+            documentState.cleanup();
+            profileSpy.mockRestore();
+        }
+    });
+
+    it('bounds low-tier PDF.js fallback scan concurrency to at most 4 while keeping high-tier eager fallback untouched', async () => {
+        const lowProfile = performanceProfileModule.resolvePerformanceProfile({
+            tier: 'low',
+            hardwareConcurrency: 2,
+            totalMemoryBytes: 4 * 1024 ** 3,
+        });
+        const highProfile = performanceProfileModule.resolvePerformanceProfile({
+            tier: 'high',
+            hardwareConcurrency: 12,
+            totalMemoryBytes: 32 * 1024 ** 3,
+        });
+
+        async function measureConcurrencyAndScan(
+            pageCount: number,
+            profile: ReturnType<typeof performanceProfileModule.resolvePerformanceProfile>,
+        ) {
+            const profileSpy = vi.spyOn(performanceProfileModule, 'getPerformanceProfile').mockReturnValue(profile);
+            let inFlight = 0;
+            let peakInFlight = 0;
+            const getPage = vi.fn(async () => {
+                inFlight += 1;
+                peakInFlight = Math.max(peakInFlight, inFlight);
+                await Promise.resolve();
+                inFlight -= 1;
+                return {
+                    cleanup: vi.fn(),
+                    getViewport: vi.fn(() => ({width: 612, height: 792, rotation: 0, userUnit: 1})),
+                };
+            });
+            pdfjsState.getDocument.mockReturnValue({
+                promise: Promise.resolve({
+                    numPages: pageCount,
+                    getPage,
+                    loadingTask: {destroy: vi.fn()},
+                }),
+                destroy: vi.fn(),
+            });
+            electronApi.documentFiles.readFileRange.mockResolvedValue(new Uint8Array([1, 2, 3, 4]));
+            const session = createPdfDocumentSession();
+            try {
+                await session.loadPdf({
+                    kind: 'path',
+                    path: requireDocumentRef(`/tmp/fallback-${profile.tier}-${pageCount}.pdf`),
+                    size: 2048,
+                });
+                return {
+                    peakInFlight,
+                    getPageCalls: getPage.mock.calls.length,
+                    isSparse: isExplicitSparsePageMetrics(session.pageMetrics.value),
+                };
+            } finally {
+                session.cleanup();
+                profileSpy.mockRestore();
+            }
+        }
+
+        const lowSmall = await measureConcurrencyAndScan(24, lowProfile);
+        expect(lowSmall.getPageCalls).toBe(24);
+        expect(lowSmall.peakInFlight).toBeGreaterThanOrEqual(2);
+        expect(lowSmall.peakInFlight).toBeLessThanOrEqual(4);
+        expect(lowSmall.isSparse).toBe(false);
+
+        const highLarge = await measureConcurrencyAndScan(PDF_LOW_TIER_FALLBACK_GEOMETRY_DENSE_LIMIT + 32, highProfile);
+        expect(highLarge.getPageCalls).toBe(PDF_LOW_TIER_FALLBACK_GEOMETRY_DENSE_LIMIT + 32);
+        expect(highLarge.peakInFlight).toBeGreaterThan(4);
+        expect(highLarge.isSparse).toBe(false);
+    });
+
+    it('preserves revision-verified Blob bulk native geometry eligibility up to PDF_PAGE_METRICS_DENSE_LIMIT on low-tier hosts', async () => {
+        const pageCount = 1_500;
+        const lowProfile = performanceProfileModule.resolvePerformanceProfile({
+            tier: 'low',
+            hardwareConcurrency: 2,
+            totalMemoryBytes: 4 * 1024 ** 3,
+        });
+        const profileSpy = vi.spyOn(performanceProfileModule, 'getPerformanceProfile').mockReturnValue(lowProfile);
+        const path = requireDocumentRef('/tmp/blob-bulk-low-tier.pdf');
+        const revision = requireDocumentRevisionToken('rev-blob-1500');
+        const getPdfNativePageSizes = vi.fn(async () => ({
+            kind: 'exact' as const,
+            documentRef: path,
+            documentRevisionToken: revision,
+            pageCount,
+            pages: Array.from({length: pageCount}, (_, index) => ({
+                pageNumber: requirePageNumber(index + 1),
+                xPoints: 0,
+                yPoints: 0,
+                widthPoints: 612,
+                heightPoints: 792,
+                rotation: 0 as const,
+                userUnit: 1,
+            })),
+        }));
+        electronApi.documentFiles.getPdfNativePageSizes = getPdfNativePageSizes;
+        const getPage = vi.fn(async () => ({
+            cleanup: vi.fn(),
+            getViewport: vi.fn(() => ({width: 612, height: 792, rotation: 0, userUnit: 1})),
+        }));
+        pdfjsState.getDocument.mockReturnValue({
+            promise: Promise.resolve({
+                numPages: pageCount,
+                getPage,
+                loadingTask: {destroy: vi.fn()},
+            }),
+            destroy: vi.fn(),
+        });
+
+        const session = createPdfDocumentSession({
+            workingCopyPath: ref(path),
+            documentRevisionToken: ref(revision),
+        });
+        try {
+            const loaded = await session.loadPdf(new Blob(['%PDF-1.7']));
+            expect(loaded).not.toBeNull();
+            expect(getPdfNativePageSizes).toHaveBeenCalledOnce();
+            expect(session.pageMetrics.value).toHaveLength(pageCount);
+            expect(isExplicitSparsePageMetrics(session.pageMetrics.value)).toBe(false);
+            // Page 1 verification only; no fallback scan.
+            expect(getPage).toHaveBeenCalledTimes(1);
+        } finally {
+            session.cleanup();
+            profileSpy.mockRestore();
+            Reflect.deleteProperty(electronApi.documentFiles, 'getPdfNativePageSizes');
+        }
+    });
+
+    it('keeps sparse mode across numPages publish, page rotation, snapshot isolation, Fit Width spreads, and transient sampling', async () => {
+        const {normalizePageMetrics, resolvePdfFitWidthRowWidths} = await import('@app/modules/document-viewer/public');
+        const pageCount = 500;
+        const lowProfile = performanceProfileModule.resolvePerformanceProfile({
+            tier: 'low',
+            hardwareConcurrency: 2,
+            totalMemoryBytes: 4 * 1024 ** 3,
+        });
+        const profileSpy = vi.spyOn(performanceProfileModule, 'getPerformanceProfile').mockReturnValue(lowProfile);
+        const pageProxies = new Map<number, {cleanup: ReturnType<typeof vi.fn>; getViewport: ReturnType<typeof vi.fn>}>();
+        const getPage = vi.fn(async (pageNumber: number) => {
+            let proxy = pageProxies.get(pageNumber);
+            if (!proxy) {
+                const width = pageNumber === 250 ? 1000 : 612;
+                proxy = {
+                    cleanup: vi.fn(),
+                    getViewport: vi.fn(() => ({width, height: 792, rotation: 0, userUnit: 1})),
+                };
+                pageProxies.set(pageNumber, proxy);
+            }
+            return proxy;
+        });
+        pdfjsState.getDocument.mockReturnValue({
+            promise: Promise.resolve({
+                numPages: pageCount,
+                getPage,
+                loadingTask: {destroy: vi.fn()},
+            }),
+            destroy: vi.fn(),
+        });
+
+        const session = createPdfDocumentSession();
+        let sparseWhenNumPagesPublished: boolean | null = null;
+        const stopWatch = watch(
+            session.numPages,
+            (nextCount) => {
+                if (nextCount === pageCount && sparseWhenNumPagesPublished === null) {
+                    sparseWhenNumPagesPublished = isExplicitSparsePageMetrics(session.pageMetrics.value);
+                }
+            },
+            {flush: 'sync'},
+        );
+        try {
+            await session.loadPdf(new Blob(['%PDF-1.7']));
+            // Fix 4: sparse mode is active synchronously before numPages triggers layout watchers.
+            expect(sparseWhenNumPagesPublished).toBe(true);
+            expect(isExplicitSparsePageMetrics(session.pageMetrics.value)).toBe(true);
+
+            // Fix 1: Fit Width row-width scan includes interior two-page rows in even-length facing-first-single spreads.
+            const snapshotBefore = normalizePageMetrics({
+                pageMetrics: session.pageMetrics.value,
+                totalPages: pageCount,
+                fallbackWidth: 612,
+                fallbackHeight: 792,
+                viewRotation: 0,
+            });
+            const widthRows = resolvePdfFitWidthRowWidths({
+                metrics: snapshotBefore,
+                viewMode: 'facing-first-single',
+                totalPages: pageCount,
+            });
+            expect(widthRows.get(1)).toBe(612);
+            expect(widthRows.get(2)).toBe(612 * 2);
+
+            // Fix 3: hydrating a later page does NOT mutate an earlier sparse snapshot's indexed reads.
+            await session.ensurePageMetricsInRange(250, 250, {retention: 'transient-background'});
+            expect(snapshotBefore[249]?.width).toBe(612);
+            const snapshotAfter = normalizePageMetrics({
+                pageMetrics: session.pageMetrics.value,
+                totalPages: pageCount,
+                fallbackWidth: 612,
+                fallbackHeight: 792,
+                viewRotation: 0,
+            });
+            expect(snapshotAfter[249]?.width).toBe(1000);
+
+            // Fix 2: rotation preview and rollback preserve the explicit sparse marker.
+            expect(session.beginPageMutationRotationPreview([1], 90)).toBe(true);
+            expect(isExplicitSparsePageMetrics(session.pageMetrics.value)).toBe(true);
+            expect(session.cancelPageMutationRotationPreview()).toBe(true);
+            expect(isExplicitSparsePageMetrics(session.pageMetrics.value)).toBe(true);
+        } finally {
+            stopWatch();
+            session.cleanup();
+            profileSpy.mockRestore();
+        }
     });
 });

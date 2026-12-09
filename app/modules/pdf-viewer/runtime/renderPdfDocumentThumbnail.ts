@@ -100,7 +100,7 @@ export async function renderPdfDocumentThumbnail(options: {
                 lane: 'thumbnail-visible',
                 ordinal: 0,
                 estimatedPixels: request.widthPx * request.widthPx * 2,
-                retention: 'render-cache',
+                retention: 'transient-render',
                 documentFence: scheduler.documentFence,
                 consumerGeneration: 0,
             },

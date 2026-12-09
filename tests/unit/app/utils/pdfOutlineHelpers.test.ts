@@ -4,9 +4,11 @@ import type {IBookmarkItem} from '@app/types/pdfOutline';
 import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
 import {
     buildOutlineFromBookmarkEntries,
+    createBookmarkPageIndex,
     flattenBookmarks,
     normalizeBookmarkColor,
     resolveActiveBookmarkForPage,
+    resolveActiveBookmarkFromPageIndex,
     resolveBookmarkDestinationTarget,
     resolveBookmarkPageTargets,
     summarizeBookmarkStyles,
@@ -291,6 +293,49 @@ describe('pdfOutlineHelpers', () => {
         ];
 
         expect(resolveActiveBookmarkForPage(bookmarks, 5, 'intro')?.id).toBe('last-on-page');
+    });
+
+    it('matches full-walk active bookmark precedence across large nested, same-page, and out-of-order outlines via the page index', () => {
+        const roots: IBookmarkItem[] = [];
+        for (let chapter = 0; chapter < 500; chapter += 1) {
+            const chapterPage = chapter * 4;
+            const childA = createBookmark(`ch-${chapter}-a`, chapterPage);
+            const childB = createBookmark(`ch-${chapter}-b`, chapterPage + 2);
+            const grandchild = createBookmark(`ch-${chapter}-b-1`, chapterPage + 2);
+            childB.items = [grandchild];
+            const parent = createBookmark(`ch-${chapter}`, chapterPage);
+            parent.items = [childA, childB];
+            roots.push(parent);
+            if (chapter % 10 === 0) {
+                roots.push(createBookmark(`ch-${chapter}-anchor-2`, chapterPage));
+            }
+        }
+        roots.push(createBookmark('appendix-backref', 7));
+
+        const flat = flattenBookmarks(roots);
+        const index = createBookmarkPageIndex(flat);
+
+        expect(resolveActiveBookmarkFromPageIndex(index, 5, null)?.id).toBe('ch-1');
+        expect(resolveActiveBookmarkFromPageIndex(index, 1, null)?.id).toBe('ch-0-anchor-2');
+        expect(resolveActiveBookmarkFromPageIndex(index, 1, 'ch-0')?.id).toBe('ch-0');
+        expect(resolveActiveBookmarkFromPageIndex(index, 1, 'ch-0-a')?.id).toBe('ch-0-a');
+        expect(resolveActiveBookmarkFromPageIndex(index, 3, null)?.id).toBe('ch-0-b');
+        expect(resolveActiveBookmarkFromPageIndex(index, 8, null)?.id).toBe('appendix-backref');
+        expect(resolveActiveBookmarkFromPageIndex(index, 1999, null)?.id).toBe('ch-499-b');
+
+        for (const [page, activeId, expectedId] of [
+            [1, null, 'ch-0-anchor-2'],
+            [1, 'ch-0-a', 'ch-0-a'],
+            [3, null, 'ch-0-b'],
+            [3, 'ch-0-b-1', 'ch-0-b-1'],
+            [8, 'ch-1', 'appendix-backref'],
+            [41, null, 'ch-10-anchor-2'],
+            [1000, null, 'ch-249-b'],
+            [2000, 'ch-499-b-1', 'ch-499-b'],
+        ] as const) {
+            expect(resolveActiveBookmarkFromPageIndex(index, page, activeId)?.id).toBe(expectedId);
+            expect(resolveActiveBookmarkForPage(flat, page, activeId)?.id).toBe(expectedId);
+        }
     });
 
     it('reports mixed flags and colors instead of picking one target', () => {

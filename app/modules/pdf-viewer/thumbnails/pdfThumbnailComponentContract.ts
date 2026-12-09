@@ -36,6 +36,7 @@ export interface IPdfThumbnailsProps {
     hiddenAnnotationIds?: string[] | undefined;
     annotationComments?: IAnnotationCommentSummary[] | undefined;
     annotationSettings?: IAnnotationSettings | null | undefined;
+    deferSlotShapeSampling?: boolean | undefined;
     isActive?: boolean | undefined;
     isResizing?: boolean | undefined;
 }

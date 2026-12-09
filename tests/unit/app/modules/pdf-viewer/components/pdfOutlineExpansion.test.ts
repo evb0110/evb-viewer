@@ -3,7 +3,7 @@
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
 import {afterEach, describe, expect, it, vi} from 'vitest';
-import {createApp, defineComponent, h, nextTick, type PropType} from 'vue';
+import {createApp, defineComponent, h, nextTick, ref, type PropType} from 'vue';
 import type {PDFDocumentProxy} from 'pdfjs-dist';
 import {requireDocumentRef} from '@contracts/documentRef';
 import {requirePageIndex} from '@contracts/pageNumbers';
@@ -47,6 +47,10 @@ vi.mock('@app/components/document-viewer/DocumentBookmarkTree.vue', () => ({
                 type: Array as PropType<IDocumentBookmarkTreeItem[]>,
                 required: true,
             },
+            activeId: {
+                type: String as PropType<string | null>,
+                default: null,
+            },
             displayMode: {
                 type: String as PropType<TDocumentBookmarkDisplayMode>,
                 required: true,
@@ -66,8 +70,9 @@ vi.mock('@app/components/document-viewer/DocumentBookmarkTree.vue', () => ({
             () =>
                 h(
                     'ul',
+                    {'data-active-id': props.activeId ?? ''},
                     getDocumentBookmarkVisibleRows(props.items, props).map((row) =>
-                        h('li', {'data-row': row.item.title}, [
+                        h('li', {'data-row': row.item.title, 'data-row-id': row.item.id}, [
                             h('button', {
                                 type: 'button',
                                 'data-toggle': row.item.title,
@@ -134,5 +139,110 @@ describe('PdfOutline branch expansion', () => {
 
         const rows = Array.from(host.querySelectorAll('[data-row]'), (row) => row.getAttribute('data-row'));
         expect(rows).toEqual(['Part 1', 'Chapter 1', 'Part 2']);
+    });
+
+    it('reuses the per-revision outline page index across repeated page changes without re-resolving named destinations', async () => {
+        outlineEntries = [
+            {
+                title: 'Intro',
+                pageIndex: null,
+                namedDest: 'dest-intro',
+                bold: false,
+                italic: false,
+                color: null,
+                items: [],
+            },
+            {
+                title: 'Section 5',
+                pageIndex: null,
+                namedDest: 'dest-sec-5',
+                bold: false,
+                italic: false,
+                color: null,
+                items: [
+                    {
+                        title: 'Section 5 Opening',
+                        pageIndex: null,
+                        namedDest: 'dest-sec-5-open',
+                        bold: false,
+                        italic: false,
+                        color: null,
+                        items: [],
+                    },
+                ],
+            },
+            {
+                title: 'Section 12',
+                pageIndex: null,
+                namedDest: 'dest-sec-12',
+                bold: false,
+                italic: false,
+                color: null,
+                items: [],
+            },
+        ];
+        const getDestination = vi.fn(async (dest: string) => {
+            if (dest === 'dest-intro') {
+                return [0, {name: 'Fit'}];
+            }
+            if (dest === 'dest-sec-5' || dest === 'dest-sec-5-open') {
+                return [4, {name: 'Fit'}];
+            }
+            if (dest === 'dest-sec-12') {
+                return [11, {name: 'Fit'}];
+            }
+            return null;
+        });
+        const currentPage = ref(1);
+        const pdfDocument = cast<PDFDocumentProxy>({
+            _transport: {},
+            numPages: 20,
+            getDestination,
+        });
+        const documentRef = requireDocumentRef('/working/indexed-outline.pdf');
+        const host = document.createElement('div');
+        document.body.append(host);
+        const app = createApp(() =>
+            h(PdfOutline, {
+                currentPage: currentPage.value,
+                isEditMode: false,
+                pdfDocument,
+                documentRef,
+            }),
+        );
+        app.component(
+            'UButton',
+            defineComponent(() => () => h('button')),
+        );
+        app.mount(host);
+        activeUnmounts.add(() => {
+            app.unmount();
+            host.remove();
+        });
+
+        await vi.waitFor(() => expect(host.querySelector('[data-active-id]')?.getAttribute('data-active-id')).toBeTruthy());
+        expect(getDestination).toHaveBeenCalledTimes(4);
+
+        const introId = host.querySelector('[data-row="Intro"]')?.getAttribute('data-row-id');
+        const sec5Id = host.querySelector('[data-row="Section 5"]')?.getAttribute('data-row-id');
+        const sec12Id = host.querySelector('[data-row="Section 12"]')?.getAttribute('data-row-id');
+        expect(host.querySelector('[data-active-id]')?.getAttribute('data-active-id')).toBe(introId);
+
+        // Scroll across pages: active bookmark updates from the cached index without re-resolving destinations.
+        currentPage.value = 5;
+        await nextTick();
+        await nextTick();
+        expect(host.querySelector('[data-active-id]')?.getAttribute('data-active-id')).toBe(sec5Id);
+
+        currentPage.value = 15;
+        await nextTick();
+        await nextTick();
+        expect(host.querySelector('[data-active-id]')?.getAttribute('data-active-id')).toBe(sec12Id);
+
+        currentPage.value = 6;
+        await nextTick();
+        await nextTick();
+        expect(host.querySelector('[data-active-id]')?.getAttribute('data-active-id')).toBe(sec5Id);
+        expect(getDestination).toHaveBeenCalledTimes(4);
     });
 });

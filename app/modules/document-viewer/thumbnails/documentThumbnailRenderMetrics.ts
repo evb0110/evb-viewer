@@ -15,6 +15,28 @@ export interface IResolveThumbnailItemChromeHeightOptions {
 }
 
 const DEFAULT_THUMBNAIL_RASTER_WIDTH_BUCKET = 32;
+export const THUMBNAIL_VIRTUAL_OVERSCAN_PX_DEFAULT = 700;
+export const THUMBNAIL_VIRTUAL_OVERSCAN_PX_LOW_TIER = 320;
+export const THUMBNAIL_RENDER_OVERSCAN_PX_DEFAULT = 420;
+export const THUMBNAIL_RENDER_OVERSCAN_PX_LOW_TIER = 120;
+
+export interface IThumbnailOverscanMetrics {
+    readonly virtualOverscanPx: number;
+    readonly renderOverscanPx: number;
+}
+
+export function resolveThumbnailOverscanMetrics(lowTier: boolean): IThumbnailOverscanMetrics {
+    if (lowTier) {
+        return {
+            virtualOverscanPx: THUMBNAIL_VIRTUAL_OVERSCAN_PX_LOW_TIER,
+            renderOverscanPx: THUMBNAIL_RENDER_OVERSCAN_PX_LOW_TIER,
+        };
+    }
+    return {
+        virtualOverscanPx: THUMBNAIL_VIRTUAL_OVERSCAN_PX_DEFAULT,
+        renderOverscanPx: THUMBNAIL_RENDER_OVERSCAN_PX_DEFAULT,
+    };
+}
 
 function parseCssPixelValue(value: string) {
     const parsed = Number.parseFloat(value);

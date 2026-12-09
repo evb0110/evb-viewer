@@ -5,6 +5,7 @@ import type {IResolvedSearchMatchOptions, ISearchMatchOptions} from '@contracts/
 import type {TPdfSidebarTab} from '@app/modules/workspace-shell/types/workspaceOrchestration.types';
 import {reconcileDocumentSidebarTab} from '@app/modules/document-viewer/public';
 import {BrowserLogger} from '@app/utils/browserLogger';
+import {getPerformanceProfile} from '@app/utils/performanceProfile';
 import {getSearchCapability} from '@app/utils/getSearchCapability';
 import {isDesktopPlatformActive} from '@app/utils/platform';
 
@@ -90,8 +91,12 @@ export const usePageSearch = (deps: IPageSearchDeps) => {
     }
 
     function warmPdfSearchIndexIfEligible() {
+        // On low-tier hosts, skip speculative Search-sidebar index warmup so
+        // foreground renders and explicit queries (including in other tabs on
+        // 2-core CPUs) never contend with an unrequested full-document extract.
         if (
             !isDesktopPlatformActive() ||
+            getPerformanceProfile().tier === 'low' ||
             !isPdfDocument.value ||
             !showSidebar.value ||
             sidebarTab.value !== 'search' ||

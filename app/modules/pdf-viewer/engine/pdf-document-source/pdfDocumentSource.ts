@@ -30,9 +30,19 @@ interface IPdfCachedPageEntry {
     cleaned: boolean;
 }
 
+interface IPdfTransientPageLeaseEntry {
+    page: IPdfPage;
+    pageNumber: number;
+    leases: number;
+    cleanupOnRelease: boolean;
+    cleaned: boolean;
+    adoptedBy: IPdfCachedPageEntry | null;
+}
+
 interface ICreatePdfDocumentPageCacheOptions {
     getDocument: () => IPdfDocument | null;
     getRenderVersion: () => number;
+    maxCachedPages?: number | undefined;
 }
 
 async function waitForPdfPageRequest(request: Promise<IPdfPage>, signal: AbortSignal | undefined, onLatePage: (page: IPdfPage) => void) {
@@ -56,7 +66,7 @@ async function waitForPdfPageRequest(request: Promise<IPdfPage>, signal: AbortSi
     void request.then(
         (page) => {
             if (aborted || signal.aborted) {
-                onLatePage(page);
+                onLatePage?.(page);
             }
         },
         () => undefined,
@@ -93,7 +103,13 @@ export function createStalePdfDocumentError(message: string) {
 export function createPdfDocumentPageCache(options: ICreatePdfDocumentPageCacheOptions) {
     const entriesByPageNumber = new Map<number, IPdfCachedPageEntry>();
     const entriesByProxy = new WeakMap<IPdfPage, IPdfCachedPageEntry>();
+    const transientLeasesByProxy = new WeakMap<IPdfPage, IPdfTransientPageLeaseEntry>();
+    const activeTransientLeases = new Set<IPdfTransientPageLeaseEntry>();
     let documentTeardown = new AbortController();
+
+    function resolveMaxCachedPages() {
+        return Math.max(1, Math.trunc(options.maxCachedPages ?? getPerformanceProfile().maxCachedPdfPages));
+    }
 
     function touch(pageNumber: number, entry: IPdfCachedPageEntry) {
         entriesByPageNumber.delete(pageNumber);
@@ -156,8 +172,9 @@ export function createPdfDocumentPageCache(options: ICreatePdfDocumentPageCacheO
     }
 
     function enforceLimit() {
+        const limit = resolveMaxCachedPages();
         for (const oldestPageNumber of [...entriesByPageNumber.keys()]) {
-            if (entriesByPageNumber.size <= maxCachedPdfPages) {
+            if (entriesByPageNumber.size <= limit) {
                 break;
             }
             evictPage(oldestPageNumber);
@@ -179,6 +196,17 @@ export function createPdfDocumentPageCache(options: ICreatePdfDocumentPageCacheO
                         pendingEviction: false,
                         cleaned: false,
                     };
+        const transientEntry = transientLeasesByProxy.get(page);
+        if (transientEntry && transientEntry.adoptedBy === null && !transientEntry.cleaned) {
+            // A main-viewport render claimed a page while a rail/background
+            // lease was still active: adopt its active leases so eviction stays
+            // deferred until they settle and releasing them never cleans up the
+            // newly cached viewport entry.
+            entry.leases += transientEntry.leases;
+            transientEntry.adoptedBy = entry;
+            transientLeasesByProxy.delete(page);
+            activeTransientLeases.delete(transientEntry);
+        }
         entry.pageNumber = pageNumber;
         entry.pendingEviction = false;
         entriesByProxy.set(page, entry);
@@ -189,7 +217,7 @@ export function createPdfDocumentPageCache(options: ICreatePdfDocumentPageCacheO
     }
 
     function cleanupUnclaimedPage(page: IPdfPage) {
-        if (!entriesByProxy.has(page)) {
+        if (!entriesByProxy.has(page) && !transientLeasesByProxy.has(page)) {
             page.cleanup();
         }
     }
@@ -264,34 +292,110 @@ export function createPdfDocumentPageCache(options: ICreatePdfDocumentPageCacheO
         };
     }
 
-    async function leaseTransientBackgroundPage(pageNumber: number, signal?: AbortSignal): Promise<IPdfDocumentPageLease> {
+    function createCachedEntryLease(entry: IPdfCachedPageEntry): IPdfDocumentPageLease {
+        entry.leases += 1;
+        logPdfRenderTrace('pdf-document-page-lease-acquire', {
+            pageNumber: entry.pageNumber,
+            leases: entry.leases,
+            renderVersion: options.getRenderVersion(),
+        });
+        let released = false;
+        return {
+            page: entry.page,
+            release: () => {
+                if (released) {
+                    return;
+                }
+                released = true;
+                releaseEntry(entry);
+            },
+        };
+    }
+
+    function releaseTransientEntry(entry: IPdfTransientPageLeaseEntry) {
+        if (entry.adoptedBy !== null) {
+            releaseEntry(entry.adoptedBy);
+            return;
+        }
+        entry.leases = Math.max(0, entry.leases - 1);
+        if (entry.leases > 0) {
+            return;
+        }
+        activeTransientLeases.delete(entry);
+        if (transientLeasesByProxy.get(entry.page) === entry) {
+            transientLeasesByProxy.delete(entry.page);
+        }
+        if (entry.cleanupOnRelease && !entry.cleaned) {
+            const ownedByCache = entriesByProxy.get(entry.page);
+            if (!ownedByCache || ownedByCache.cleaned) {
+                entry.cleaned = true;
+                logPdfRenderTrace('pdf-document-page-transient-cleanup', {
+                    pageNumber: entry.pageNumber,
+                    renderVersion: options.getRenderVersion(),
+                });
+                entry.page.cleanup();
+            }
+        }
+    }
+
+    async function acquireTransientLease(
+        pageNumber: number,
+        cleanupOnRelease: boolean,
+        signal?: AbortSignal,
+    ): Promise<IPdfDocumentPageLease> {
         const document = options.getDocument();
         const version = options.getRenderVersion();
         if (!document) {
             throw new Error('No PDF document loaded');
         }
 
+        // Reuse an already-cached viewport entry without touching LRU order or
+        // inserting rail-only pages into the shared render-cache LRU.
         const cached = entriesByPageNumber.get(pageNumber);
         if (cached && !cached.cleaned) {
-            return leasePage(pageNumber, signal);
+            return createCachedEntryLease(cached);
         }
 
-        const page = await waitForPdfPageRequest(document.getPage(pageNumber), signal, cleanupUnclaimedPage);
+        const page = await waitForPdfPageRequest(
+            document.getPage(pageNumber),
+            signal,
+            cleanupOnRelease ? cleanupUnclaimedPage : () => undefined,
+        );
         if (version !== options.getRenderVersion() || document !== options.getDocument()) {
+            if (cleanupOnRelease) {
+                cleanupUnclaimedPage(page);
+            }
             throw createStalePdfDocumentError('Background PDF page request became stale');
         }
+        pageDocumentTeardownSignals.set(page, documentTeardown.signal);
 
         // A visible render may have claimed the same PDF.js proxy while the
-        // background request was in flight. Join that owner instead of
-        // cleaning a page which is about to paint.
+        // transient request was in flight. Join that owner instead of cleaning
+        // a page which is about to paint.
         const claimed = entriesByProxy.get(page);
         if (claimed && !claimed.cleaned) {
-            claimed.leases += 1;
-            return {
-                page,
-                release: () => releaseEntry(claimed),
-            };
+            return createCachedEntryLease(claimed);
         }
+
+        const existingTransient = transientLeasesByProxy.get(page);
+        const transientEntry: IPdfTransientPageLeaseEntry =
+            existingTransient && !existingTransient.cleaned && existingTransient.adoptedBy === null
+                ? existingTransient
+                : {
+                      page,
+                      pageNumber,
+                      leases: 0,
+                      cleanupOnRelease: false,
+                      cleaned: false,
+                      adoptedBy: null,
+                  };
+        transientEntry.pageNumber = pageNumber;
+        transientEntry.leases += 1;
+        if (cleanupOnRelease) {
+            transientEntry.cleanupOnRelease = true;
+        }
+        transientLeasesByProxy.set(page, transientEntry);
+        activeTransientLeases.add(transientEntry);
 
         let released = false;
         return {
@@ -301,13 +405,24 @@ export function createPdfDocumentPageCache(options: ICreatePdfDocumentPageCacheO
                     return;
                 }
                 released = true;
-                // Do not call page.cleanup() here. PDF.js returns the same
-                // page to a later visible render, and cleaning a
-                // metrics/annotation-only page has caused scanned-page renders
-                // to stall. The document remains the owner and releases these
-                // transient pages on destroy.
+                releaseTransientEntry(transientEntry);
             },
         };
+    }
+
+    function leaseTransientBackgroundPage(pageNumber: number, signal?: AbortSignal): Promise<IPdfDocumentPageLease> {
+        // Do not call page.cleanup() on release for metrics/annotation-only
+        // background leases: PDF.js returns the same page to a later visible
+        // render, and cleaning a metrics/annotation-only page has caused
+        // scanned-page renders to stall.
+        return acquireTransientLease(pageNumber, false, signal);
+    }
+
+    function leaseTransientRenderPage(pageNumber: number, signal?: AbortSignal): Promise<IPdfDocumentPageLease> {
+        // Rail-only thumbnail renders never enter or evict the shared viewport
+        // LRU; once the last uncached lease settles, release PDF.js render data
+        // so long thumbnail sweeps maintain a flat retained-memory plateau.
+        return acquireTransientLease(pageNumber, true, signal);
     }
 
     function cleanupAll() {
@@ -325,12 +440,16 @@ export function createPdfDocumentPageCache(options: ICreatePdfDocumentPageCacheO
             cleanupEntry(pageNumber, entry);
             entriesByPageNumber.delete(pageNumber);
         }
+        for (const transientEntry of activeTransientLeases) {
+            transientEntry.cleanupOnRelease = true;
+        }
     }
 
     return {
         getPage,
         leasePage,
         leaseTransientBackgroundPage,
+        leaseTransientRenderPage,
         evictPage,
         cleanupAll,
     };

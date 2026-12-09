@@ -43,6 +43,13 @@ export function resolvePdfFitWidthRowWidths(options: {
 }) {
     const widthRows = new Map<number, number>();
     const candidates = new Set<number>([1, options.totalPages]);
+    if (options.totalPages >= 2) {
+        // Even-length facing-first-single documents have singleton rows at both
+        // ends (page 1 and totalPages); sample interior pages so two-page rows
+        // are always represented in sparse Fit Width sizing.
+        candidates.add(2);
+        candidates.add(options.totalPages - 1);
+    }
     if (isSparsePageMetricCollection(options.metrics)) {
         // Nearest-page estimates only change at measured pages and halfway
         // between them. Inspect neighboring rows at those boundaries without

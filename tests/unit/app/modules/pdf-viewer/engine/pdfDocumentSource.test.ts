@@ -1,6 +1,13 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {requireDocumentRef} from '@contracts/documentRef';
-import {createPdfjsDocumentSourceLoader} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
+import {
+    createPdfDocumentPageCache,
+    createPdfjsDocumentSourceLoader,
+} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
+import {renderPdfDocumentThumbnail} from '@app/modules/pdf-viewer/runtime/renderPdfDocumentThumbnail';
+import {createPdfPageRasterScheduler} from '@app/modules/pdf-viewer/engine/pdf-page-raster-scheduler/pdfPageRasterScheduler';
+import type {IPdfDocument, IPdfPage} from '@app/types/pdfDocument';
+import {cast} from '@tests/helpers/cast';
 import {pdfjsDocumentTeardownCoordinator} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfjsDocumentTeardownCoordinator';
 
 const mocks = vi.hoisted(() => {
@@ -36,6 +43,12 @@ vi.mock('@app/services/pdfjs/runtimeLib', () => ({
     default: {
         getDocument: mocks.getDocument,
         PDFDataRangeTransport: mocks.MockPdfDataRangeTransport,
+    },
+    AnnotationMode: {
+        DISABLE: 0,
+        ENABLE: 1,
+        ENABLE_FORMS: 2,
+        ENABLE_STORAGE: 3,
     },
     configurePdfjsWorkerSrc: vi.fn(),
     createPdfjsDocumentOptions: mocks.createPdfjsDocumentOptions,
@@ -252,5 +265,234 @@ describe('createPdfjsDocumentSourceLoader', () => {
         expect(observedStart).toBe(requestedStart);
         expect(observedData.byteLength).toBe(requestedEnd - requestedStart);
         expect(mocks.documentFiles.readFileRange).toHaveBeenNthCalledWith(3, path, requestedStart, requestedEnd - requestedStart);
+    });
+});
+
+describe('createPdfDocumentPageCache rail-only thumbnail isolation', () => {
+    function createMockPdfDocument() {
+        const pages = new Map<number, {page: IPdfPage; cleanup: ReturnType<typeof vi.fn>}>();
+        const getPage = vi.fn(async (pageNumber: number) => {
+            let entry = pages.get(pageNumber);
+            if (!entry) {
+                const cleanup = vi.fn();
+                const page = cast<IPdfPage>({
+                    pageNumber,
+                    cleanup,
+                    getViewport: vi.fn(() => ({width: 200, height: 300, rotation: 0, userUnit: 1})),
+                });
+                entry = {page, cleanup};
+                pages.set(pageNumber, entry);
+            }
+            return entry.page;
+        });
+        const document = cast<IPdfDocument>({
+            numPages: 200,
+            getPage,
+            loadingTask: {destroy: vi.fn(async () => {})},
+        });
+        return {document, pages, getPage};
+    }
+
+    it('never evicts main-viewport LRU entries during long thumbnail sweeps and cleans up each uncached rail page on last lease release', async () => {
+        const {document, pages} = createMockPdfDocument();
+        const cache = createPdfDocumentPageCache({
+            getDocument: () => document,
+            getRenderVersion: () => 1,
+            maxCachedPages: 3,
+        });
+
+        // Main viewport populates its 3-entry LRU cache.
+        await cache.getPage(1);
+        await cache.getPage(2);
+        await cache.getPage(3);
+
+        // Long thumbnail rail sweep over pages 10..40 using transient-render leases.
+        for (let pageNumber = 10; pageNumber <= 40; pageNumber += 1) {
+            const lease = await cache.leaseTransientRenderPage(pageNumber);
+            expect(pages.get(pageNumber)?.cleanup).not.toHaveBeenCalled();
+            lease.release();
+            expect(pages.get(pageNumber)?.cleanup).toHaveBeenCalledOnce();
+        }
+
+        // Active main-viewport LRU entries 1, 2, 3 must remain untouched and never cleaned.
+        expect(pages.get(1)?.cleanup).not.toHaveBeenCalled();
+        expect(pages.get(2)?.cleanup).not.toHaveBeenCalled();
+        expect(pages.get(3)?.cleanup).not.toHaveBeenCalled();
+
+        // A rail lease hitting an already-cached viewport entry reuses it without cleaning on release.
+        const cachedRailLease = await cache.leaseTransientRenderPage(2);
+        cachedRailLease.release();
+        expect(pages.get(2)?.cleanup).not.toHaveBeenCalled();
+    });
+
+    it('waits for all concurrent transient leases on the same page and preserves pages promoted into the main-viewport cache', async () => {
+        const {document, pages} = createMockPdfDocument();
+        const cache = createPdfDocumentPageCache({
+            getDocument: () => document,
+            getRenderVersion: () => 1,
+            maxCachedPages: 2,
+        });
+
+        // Two overlapping transient leases on uncached page 20: cleanup runs only when the last settles.
+        const railLeaseA = await cache.leaseTransientRenderPage(20);
+        const bgLeaseB = await cache.leaseTransientBackgroundPage(20);
+        railLeaseA.release();
+        expect(pages.get(20)?.cleanup).not.toHaveBeenCalled();
+        bgLeaseB.release();
+        expect(pages.get(20)?.cleanup).toHaveBeenCalledOnce();
+
+        // Rail lease starts on page 25, then main viewport promotes page 25 into the render cache.
+        const railLeaseC = await cache.leaseTransientRenderPage(25);
+        await cache.getPage(25);
+        railLeaseC.release();
+        expect(pages.get(25)?.cleanup).not.toHaveBeenCalled();
+
+        // Evicting page 25 while a promoted rail lease is still active defers cleanup until the rail lease settles.
+        const railLeaseD = await cache.leaseTransientRenderPage(25);
+        await cache.getPage(26);
+        await cache.getPage(27);
+        expect(pages.get(25)?.cleanup).not.toHaveBeenCalled();
+        railLeaseD.release();
+        expect(pages.get(25)?.cleanup).toHaveBeenCalledOnce();
+    });
+
+    it('renders PDF thumbnails with transient-render retention and preserves AnnotationMode.ENABLE_STORAGE', async () => {
+        const renderSpy = vi.fn(() => ({
+            cancel: vi.fn(),
+            promise: Promise.resolve(),
+        }));
+        const pageCleanup = vi.fn();
+        const mockPage = cast<IPdfPage>({
+            pageNumber: 7,
+            cleanup: pageCleanup,
+            getViewport: vi.fn(() => ({width: 200, height: 300, rotation: 0, userUnit: 1})),
+            render: renderSpy,
+        });
+        const leasePage = vi.fn(async (_pageNumber, _retention) => ({
+            page: mockPage,
+            release: () => pageCleanup(),
+        }));
+        const scheduler = createPdfPageRasterScheduler({
+            documentFence: {loadToken: 1, documentVersion: 1, documentRevision: 'rev-1'},
+            leasePage,
+            maxConcurrency: 1,
+        });
+        const fakeCanvas = {
+            width: 0,
+            height: 0,
+            getContext: () => ({}),
+            addEventListener: vi.fn(),
+            removeEventListener: vi.fn(),
+        } as unknown as HTMLCanvasElement;
+        vi.stubGlobal('window', {
+            document: {
+                createElement: vi.fn(() => fakeCanvas),
+            },
+        });
+        const surfaceBudget = {
+            reserve: vi.fn(() => ({release: vi.fn(), resize: vi.fn(() => true), setPriority: vi.fn()})),
+            tryReserve: vi.fn(() => ({release: vi.fn(), resize: vi.fn(() => true), setPriority: vi.fn()})),
+            enforceBudget: vi.fn(),
+            snapshot: vi.fn(),
+        };
+
+        try {
+            const lease = await renderPdfDocumentThumbnail({
+                scheduler,
+                sourceId: 'thumb-rail',
+                request: {
+                    pageNumber: 7,
+                    widthPx: 160,
+                    priority: 'visible',
+                    signal: new AbortController().signal,
+                },
+                surfaceBudget: cast(surfaceBudget),
+                rotation: undefined,
+                hiddenAnnotationIds: new Set(),
+            });
+
+            expect(leasePage).toHaveBeenCalledWith(7, 'transient-render', expect.any(AbortSignal));
+            expect(renderSpy).toHaveBeenCalledWith(expect.objectContaining({annotationMode: 3}));
+            expect(pageCleanup).toHaveBeenCalledOnce();
+            lease.release();
+        } finally {
+            await scheduler.dispose();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('does not evict viewport cache or call cleanup() when a background metrics sample is aborted mid-flight', async () => {
+        const {createPdfPageSource} = await import('@app/modules/document-viewer/source/createPdfPageSource');
+        const pendingSample = Promise.withResolvers<IPdfPage>();
+        const sampleCleanup = vi.fn();
+        const sampleProxy = cast<IPdfPage>({
+            pageNumber: 99,
+            cleanup: sampleCleanup,
+            getViewport: vi.fn(() => ({width: 200, height: 300, rotation: 0, userUnit: 1})),
+        });
+        const cachedPages = new Map<number, {page: IPdfPage; cleanup: ReturnType<typeof vi.fn>}>();
+        let sampleRequestPromise: Promise<IPdfPage> | null = null;
+        const document = cast<IPdfDocument>({
+            numPages: 200,
+            getPage: vi.fn((pageNumber: number) => {
+                if (pageNumber === 99) {
+                    sampleRequestPromise = pendingSample.promise;
+                    return sampleRequestPromise;
+                }
+                let entry = cachedPages.get(pageNumber);
+                if (!entry) {
+                    const cleanup = vi.fn();
+                    entry = {
+                        page: cast<IPdfPage>({
+                            pageNumber,
+                            cleanup,
+                            getViewport: vi.fn(() => ({width: 200, height: 300, rotation: 0, userUnit: 1})),
+                        }),
+                        cleanup,
+                    };
+                    cachedPages.set(pageNumber, entry);
+                }
+                return Promise.resolve(entry.page);
+            }),
+            loadingTask: {destroy: vi.fn(async () => {})},
+        });
+
+        const cache = createPdfDocumentPageCache({
+            getDocument: () => document,
+            getRenderVersion: () => 1,
+            maxCachedPages: 2,
+        });
+        await cache.getPage(1);
+        await cache.getPage(2);
+
+        const controller = new AbortController();
+        const fallbackGetPage = vi.fn((pageNumber: number) => cache.getPage(pageNumber));
+        const pageSource = createPdfPageSource({
+            documentRef: requireDocumentRef('/tmp/aborted-sample.pdf'),
+            pdfDocument: document,
+            getPage: fallbackGetPage,
+            getPageMetrics: async (pageNumber, signal) => {
+                try {
+                    const lease = await cache.leaseTransientBackgroundPage(pageNumber, signal);
+                    lease.release();
+                    return {widthPoints: 200, heightPoints: 300, rotation: 0};
+                } catch {
+                    return undefined;
+                }
+            },
+            renderThumbnail: vi.fn(),
+        });
+
+        const metricPromise = pageSource.getPageMetrics(99, controller.signal);
+        controller.abort();
+        await expect(metricPromise).rejects.toMatchObject({name: 'AbortError'});
+        pendingSample.resolve(sampleProxy);
+        await sampleRequestPromise;
+        await Promise.resolve();
+
+        expect(fallbackGetPage).not.toHaveBeenCalled();
+        expect(cachedPages.get(1)?.cleanup).not.toHaveBeenCalled();
+        expect(cachedPages.get(2)?.cleanup).not.toHaveBeenCalled();
+        expect(sampleCleanup).not.toHaveBeenCalled();
     });
 });

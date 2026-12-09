@@ -55,6 +55,14 @@ function getSearchPdfPathKey(pdfPath: string) {
  */
 export function createSearchService() {
     const replay = SEARCH_PLATFORM_FEATURE.events.onProgress.subscription.replay;
+    const lastSentProvisionalByJob = new Map<
+        string,
+        {
+            results: IPdfSearchProgress['results'];
+            resultsStartIndex: IPdfSearchProgress['resultsStartIndex'];
+            truncated: IPdfSearchProgress['truncated'];
+        }
+    >();
     const jobs = createMainJobRegistry<IPdfSearchProgress, IPdfSearchResponse, ISearchErrorEnvelope>({
         retention: {
             eventReplayTtlMs: replay.terminalRetentionMs,
@@ -64,6 +72,43 @@ export function createSearchService() {
             channel: SEARCH_PLATFORM_FEATURE.eventChannels.onProgress,
             intervalMs: replay.intervalMs,
             getEventKey: (progress) => replay.key(progress) || null,
+            send: (sender, channel, progress, meta) => {
+                if (progress.status !== 'running') {
+                    lastSentProvisionalByJob.delete(progress.requestId);
+                    sender.send(channel, progress);
+                    return;
+                }
+                if (progress.results === undefined) {
+                    sender.send(channel, progress);
+                    return;
+                }
+                if (meta?.replay) {
+                    lastSentProvisionalByJob.set(progress.requestId, {
+                        results: progress.results,
+                        resultsStartIndex: progress.resultsStartIndex,
+                        truncated: progress.truncated,
+                    });
+                    sender.send(channel, progress);
+                    return;
+                }
+                const previous = lastSentProvisionalByJob.get(progress.requestId);
+                if (
+                    previous &&
+                    previous.results === progress.results &&
+                    previous.resultsStartIndex === progress.resultsStartIndex &&
+                    previous.truncated === progress.truncated
+                ) {
+                    const {results: _results, resultsStartIndex: _startIndex, truncated: _truncated, ...progressOnly} = progress;
+                    sender.send(channel, progressOnly);
+                    return;
+                }
+                lastSentProvisionalByJob.set(progress.requestId, {
+                    results: progress.results,
+                    resultsStartIndex: progress.resultsStartIndex,
+                    truncated: progress.truncated,
+                });
+                sender.send(channel, progress);
+            },
         },
         toError: toSearchRegistryError,
         terminalProgress: {
@@ -171,6 +216,7 @@ export function createSearchService() {
             },
         });
         const terminal = await handle.terminal;
+        lastSentProvisionalByJob.delete(requestId);
         if (terminal.status === 'completed') {
             return terminal.result;
         }
@@ -209,6 +255,7 @@ export function createSearchService() {
         },
         cancelAll: (reason: string) => jobs.cancelWhere(() => true, reason),
         shutdown: async () => {
+            lastSentProvisionalByJob.clear();
             await jobs.dispose();
             await cancelAllSearchIndexBuilds();
             await shutdownPdfSearchWorkers();

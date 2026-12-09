@@ -9,6 +9,7 @@ import {
 import {
     resolveThumbnailItemChromeHeightFromStyles,
     resolveThumbnailOutputScale,
+    resolveThumbnailOverscanMetrics,
     resolveThumbnailRasterWidth,
     resolveThumbnailRenderWidthFromStyles,
 } from '@app/modules/document-viewer/thumbnails/documentThumbnailRenderMetrics';
@@ -33,8 +34,6 @@ import {
 } from '@app/modules/document-viewer/thumbnails/documentThumbnailViewport';
 
 const MIN_CSS_WIDTH = 96;
-const VIRTUAL_OVERSCAN_PX = 700;
-const RENDER_OVERSCAN_PX = 420;
 const CURRENT_NEIGHBOR_COUNT = 2;
 /**
  * The scheduler re-queues a page after every failed render, so a page that
@@ -91,6 +90,8 @@ export function placeDocumentThumbnailRailsWithin(container: HTMLElement) {
 
 interface IUseDocumentThumbnailControllerOptions {
     currentPage: Ref<number>;
+    /** Defers distant first/middle/last slot-shape sampling on low-tier hosts until opening page paint settles. */
+    deferSlotShapeSampling?: Ref<boolean> | undefined;
     isActive: Ref<boolean>;
     isResizing: Ref<boolean>;
     itemMetricsKey: Ref<unknown>;
@@ -154,6 +155,11 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
     const isVisible = ref(false);
     const cssWidth = ref(MIN_CSS_WIDTH);
     let slotShapeRequest: AbortController | null = null;
+    let deferredSlotShapeSource: IDocumentPageSource | null = null;
+    let measuredSlotShapeSource: IDocumentPageSource | null = null;
+    let deferredSlotShapeFrame: number | null = null;
+    const isLowTier = () => getPerformanceProfile().tier === 'low';
+    const resolveOverscan = () => resolveThumbnailOverscanMetrics(isLowTier());
     const outputScale = ref(resolveThumbnailOutputScale(window.devicePixelRatio));
     const viewportWritePort = createDocumentViewportWritePort();
     const itemChromeHeight = ref(DEFAULT_DOCUMENT_THUMBNAIL_ITEM_CHROME_HEIGHT);
@@ -564,7 +570,7 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
             return [];
         }
         const visibleRange = resolveRange(0);
-        const retainedRange = resolveRange(RENDER_OVERSCAN_PX);
+        const retainedRange = resolveRange(resolveOverscan().renderOverscanPx);
         const visiblePages = new Set<number>();
         const retainedPages = new Set<number>();
         addRange(visiblePages, visibleRange, source.pageCount);
@@ -730,21 +736,30 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
         });
     }
 
+    function cancelDeferredSlotShapeSampling() {
+        if (deferredSlotShapeFrame !== null) {
+            cancelAnimationFrame(deferredSlotShapeFrame);
+            deferredSlotShapeFrame = null;
+        }
+        deferredSlotShapeSource = null;
+    }
+
     // The slot shape follows the document's pages and is measured again for
     // every source, a reload after page operations included; until then the
     // previous shape stands. A new shape moves the rows once, by one rule: a
     // current page the user can see stays in view, otherwise their place in
     // the rail is kept, and a resize in progress keeps its own anchor.
-    function measureSlotShape(source: IDocumentPageSource | null) {
+    function runSlotShapeMeasurement(source: IDocumentPageSource) {
         slotShapeRequest?.abort();
         slotShapeRequest = null;
-        if (!source) {
-            return;
-        }
         const request = new AbortController();
         slotShapeRequest = request;
         void measureSlotAspectRatio(source, request.signal).then((aspectRatio) => {
-            if (request.signal.aborted || aspectRatio === layout.slotAspectRatio) {
+            if (request.signal.aborted) {
+                return;
+            }
+            measuredSlotShapeSource = source;
+            if (aspectRatio === layout.slotAspectRatio) {
                 return;
             }
             const root = options.scrollRoot.value;
@@ -763,6 +778,45 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
         });
     }
 
+    function measureSlotShape(source: IDocumentPageSource | null) {
+        slotShapeRequest?.abort();
+        slotShapeRequest = null;
+        cancelDeferredSlotShapeSampling();
+        if (!source) {
+            measuredSlotShapeSource = null;
+            return;
+        }
+        if (measuredSlotShapeSource === source) {
+            return;
+        }
+        if (!options.isActive.value) {
+            deferredSlotShapeSource = source;
+            return;
+        }
+        if (!isLowTier() || source.pageCount <= 2) {
+            runSlotShapeMeasurement(source);
+            return;
+        }
+        if (options.deferSlotShapeSampling?.value) {
+            deferredSlotShapeSource = source;
+            return;
+        }
+        deferredSlotShapeSource = source;
+        deferredSlotShapeFrame = requestAnimationFrame(() => {
+            deferredSlotShapeFrame = null;
+            if (
+                deferredSlotShapeSource !== source ||
+                options.source.value !== source ||
+                !options.isActive.value ||
+                options.deferSlotShapeSampling?.value
+            ) {
+                return;
+            }
+            deferredSlotShapeSource = null;
+            runSlotShapeMeasurement(source);
+        });
+    }
+
     const virtualItems = computed<IDocumentThumbnailVirtualItem[]>(() => {
         void layoutRevision.value;
         void viewportRevision.value;
@@ -771,7 +825,7 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
             return [];
         }
         const pages = new Set<number>();
-        addRange(pages, resolveRange(VIRTUAL_OVERSCAN_PX), source.pageCount);
+        addRange(pages, resolveRange(resolveOverscan().virtualOverscanPx), source.pageCount);
         const currentPage = Math.min(source.pageCount, Math.max(1, options.currentPage.value));
         for (
             let page = Math.max(getActiveScrollSegment().startPage, currentPage - CURRENT_NEIGHBOR_COUNT);
@@ -934,12 +988,24 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
     });
     watch(options.isActive, async (active) => {
         if (!active) {
+            slotShapeRequest?.abort();
+            slotShapeRequest = null;
+            if (deferredSlotShapeFrame !== null) {
+                cancelAnimationFrame(deferredSlotShapeFrame);
+                deferredSlotShapeFrame = null;
+            }
+            if (options.source.value && measuredSlotShapeSource !== options.source.value) {
+                deferredSlotShapeSource = options.source.value;
+            }
             if (options.source.value?.kind === 'djvu') {
                 scheduler.reset();
             } else {
                 scheduler.reconcile([]);
             }
             return;
+        }
+        if (deferredSlotShapeSource !== null && deferredSlotShapeSource === options.source.value) {
+            measureSlotShape(deferredSlotShapeSource);
         }
         await nextTick();
         measureViewport();
@@ -1003,10 +1069,19 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
         void revealPage(options.currentPage.value, {force: true});
         scheduleRefresh();
     });
+    watch(
+        () => options.deferSlotShapeSampling?.value ?? false,
+        (deferred) => {
+            if (!deferred && deferredSlotShapeSource !== null && deferredSlotShapeSource === options.source.value) {
+                measureSlotShape(deferredSlotShapeSource);
+            }
+        },
+    );
     onBeforeUnmount(() => {
         mounted = false;
         viewportWritePort.retire();
         slotShapeRequest?.abort();
+        cancelDeferredSlotShapeSampling();
         unsubscribeWheelScrollSequence();
         if (scheduledFrame !== null) {
             cancelAnimationFrame(scheduledFrame);

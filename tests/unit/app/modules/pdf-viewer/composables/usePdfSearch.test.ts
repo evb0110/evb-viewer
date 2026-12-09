@@ -3,7 +3,7 @@ import {requirePageIndex} from '@contracts/pageNumbers';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {encodeSerializableErrorEnvelope} from '@contracts/serializableError';
 import type {IPdfSearchRequestOptions, ISearchErrorEnvelope} from '@contracts/search';
-import {ref, type Ref} from 'vue';
+import {isReactive, ref, type Ref} from 'vue';
 import type {TDocumentRevisionToken} from '@contracts/documentRevision';
 import {requireDocumentRevisionToken} from '@contracts/documentRevision';
 import {createElectronPlatformApiFixture} from '@tests/helpers/createElectronPlatformApiFixture';
@@ -1014,5 +1014,153 @@ describe('usePdfSearch', () => {
         expect(search.isTruncated.value).toBe(false);
         expect(search.isSearching.value).toBe(false);
         expect(search.submittedSearchQuery.value).toBe('alpha');
+    });
+
+    it('uses shallowRef for results and pageMatches, skips empty/unchanged deltas, and retains unchanged page entries by reference', async () => {
+        let requestId = '';
+        let progressListener: (progress: IPdfSearchTestProgress) => void = () => {
+            throw new Error('Progress listener was not registered');
+        };
+        let resolveSearch: (value: IPdfSearchRunResult) => void = () => {};
+        const hitPage1: IPdfSearchBackendMatch = {
+            pageNumber: 1,
+            pageMatchIndex: 0,
+            matchIndex: 0,
+            startOffset: 4,
+            endOffset: 9,
+            excerpt: {before: 'a ', match: 'alpha', after: ' b'},
+        };
+        const hitPage2: IPdfSearchBackendMatch = {
+            pageNumber: 2,
+            pageMatchIndex: 0,
+            matchIndex: 1,
+            startOffset: 10,
+            endOffset: 15,
+            excerpt: {before: 'c ', match: 'alpha', after: ' d'},
+        };
+        const hitPage3: IPdfSearchBackendMatch = {
+            pageNumber: 3,
+            pageMatchIndex: 0,
+            matchIndex: 2,
+            startOffset: 20,
+            endOffset: 25,
+            excerpt: {before: 'e ', match: 'alpha', after: ' f'},
+        };
+        const hitPage4Replacement: IPdfSearchBackendMatch = {
+            pageNumber: 4,
+            pageMatchIndex: 0,
+            matchIndex: 1,
+            startOffset: 30,
+            endOffset: 35,
+            excerpt: {before: 'g ', match: 'alpha', after: ' h'},
+        };
+
+        mockSearch.onProgress.mockImplementation((listener) => {
+            progressListener = listener;
+            return vi.fn();
+        });
+        mockSearch.run.mockImplementation(async (_pdfPath, _query, options) => {
+            requestId = options.requestId;
+            return new Promise((resolve) => {
+                resolveSearch = resolve;
+            });
+        });
+        const search = await createPdfSearch();
+
+        const promise = search.search('alpha', '/tmp/work.pdf', 500);
+        await vi.advanceTimersByTimeAsync(0);
+
+        // Initial streamed batch on page 1.
+        progressListener({
+            requestId,
+            processed: 1,
+            total: 500,
+            results: [hitPage1],
+            resultsStartIndex: 0,
+            truncated: false,
+        });
+        const resultsAfterBatch1 = search.results.value;
+        const pageMatchesAfterBatch1 = search.pageMatches.value;
+        const page0Entry = search.getMatchesForPage(requirePageIndex(0));
+        expect(page0Entry).not.toBeNull();
+        expect(isReactive(resultsAfterBatch1[0])).toBe(false);
+        expect(isReactive(pageMatchesAfterBatch1)).toBe(false);
+
+        // Progress-only update without results must NOT touch results/pageMatches references.
+        progressListener({
+            requestId,
+            processed: 50,
+            total: 500,
+        });
+        expect(search.searchProgress.value?.processed).toBe(50);
+        expect(search.results.value).toBe(resultsAfterBatch1);
+        expect(search.pageMatches.value).toBe(pageMatchesAfterBatch1);
+
+        // Empty append delta must NOT rebuild results or pageMatches.
+        progressListener({
+            requestId,
+            processed: 100,
+            total: 500,
+            results: [],
+            resultsStartIndex: 1,
+            truncated: false,
+        });
+        expect(search.searchProgress.value?.processed).toBe(100);
+        expect(search.results.value).toBe(resultsAfterBatch1);
+        expect(search.pageMatches.value).toBe(pageMatchesAfterBatch1);
+
+        // Unchanged provisional window resend (startIndex 0) must NOT rebuild, but still updates truncated flag.
+        progressListener({
+            requestId,
+            processed: 120,
+            total: 500,
+            results: [{...hitPage1, excerpt: {...hitPage1.excerpt!}}],
+            resultsStartIndex: 0,
+            truncated: true,
+        });
+        expect(search.results.value).toBe(resultsAfterBatch1);
+        expect(search.pageMatches.value).toBe(pageMatchesAfterBatch1);
+        expect(search.isTruncated.value).toBe(true);
+
+        // Pure append delta on page 2 replaces top-level refs cleanly while retaining page 0 entry by reference.
+        progressListener({
+            requestId,
+            processed: 150,
+            total: 500,
+            results: [hitPage2, hitPage3],
+            resultsStartIndex: 1,
+            truncated: false,
+        });
+        expect(search.results.value).not.toBe(resultsAfterBatch1);
+        expect(search.pageMatches.value).not.toBe(pageMatchesAfterBatch1);
+        expect(search.results.value).toHaveLength(3);
+        expect(search.getMatchesForPage(requirePageIndex(0))).toBe(page0Entry);
+        expect(search.getMatchesForPage(requirePageIndex(1))).not.toBeNull();
+        expect(search.getMatchesForPage(requirePageIndex(2))).not.toBeNull();
+
+        // Suffix replacement starting at index 1 drops pages 1 & 2, adds page 3, and retains page 0 by reference.
+        progressListener({
+            requestId,
+            processed: 200,
+            total: 500,
+            results: [hitPage4Replacement],
+            resultsStartIndex: 1,
+            truncated: false,
+        });
+        expect(search.results.value).toHaveLength(2);
+        expect(search.getMatchesForPage(requirePageIndex(0))).toBe(page0Entry);
+        expect(search.getMatchesForPage(requirePageIndex(1))).toBeNull();
+        expect(search.getMatchesForPage(requirePageIndex(2))).toBeNull();
+        const page3Entry = search.getMatchesForPage(requirePageIndex(3));
+        expect(page3Entry).not.toBeNull();
+
+        // Final response with identical matches retains both page 0 and page 3 entries by reference.
+        resolveSearch({
+            results: [hitPage1, hitPage4Replacement],
+            truncated: false,
+        });
+        await promise;
+        expect(search.getMatchesForPage(requirePageIndex(0))).toBe(page0Entry);
+        expect(search.getMatchesForPage(requirePageIndex(3))).toBe(page3Entry);
     });
 });

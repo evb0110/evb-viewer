@@ -96,22 +96,35 @@ import {useDocumentThumbnailController} from '@app/modules/document-viewer/publi
 import DocumentThumbnailItem from '@app/components/document-viewer/DocumentThumbnailItem.vue';
 import DocumentThumbnailRail from '@app/components/document-viewer/DocumentThumbnailRail.vue';
 
-const {source, currentPage, isActive, isResizing, itemMetricsKey, itemTag, selectedPages, focusPage, pageRevision, documentPage, disabled} =
-    defineProps<{
-        source: IDocumentPageSource | null;
-        currentPage: number;
-        isActive?: boolean;
-        isResizing?: boolean;
-        itemMetricsKey?: unknown;
-        itemTag?: 'button' | 'div';
-        selectedPages?: Pick<ReadonlySet<number>, 'has'>;
-        /** The row that holds the tab stop; the current page by default. */
-        focusPage?: number | null;
-        pageRevision?: (pageNumber: number) => string;
-        /** The document page a row names, when rows are not in page order. */
-        documentPage?: (pageNumber: number) => number;
-        disabled?: boolean;
-    }>();
+const {
+    source,
+    currentPage,
+    deferSlotShapeSampling,
+    isActive,
+    isResizing,
+    itemMetricsKey,
+    itemTag,
+    selectedPages,
+    focusPage,
+    pageRevision,
+    documentPage,
+    disabled,
+} = defineProps<{
+    source: IDocumentPageSource | null;
+    currentPage: number;
+    deferSlotShapeSampling?: boolean;
+    isActive?: boolean;
+    isResizing?: boolean;
+    itemMetricsKey?: unknown;
+    itemTag?: 'button' | 'div';
+    selectedPages?: Pick<ReadonlySet<number>, 'has'>;
+    /** The row that holds the tab stop; the current page by default. */
+    focusPage?: number | null;
+    pageRevision?: (pageNumber: number) => string;
+    /** The document page a row names, when rows are not in page order. */
+    documentPage?: (pageNumber: number) => number;
+    disabled?: boolean;
+}>();
 const labelPage = (pageNumber: number) => documentPage?.(pageNumber) ?? pageNumber;
 const emit = defineEmits<IDocumentThumbnailListEmits>();
 const {t} = useTypedI18n();
@@ -137,6 +150,7 @@ const {
     virtualItems,
 } = useDocumentThumbnailController({
     currentPage: toRef(() => currentPage),
+    deferSlotShapeSampling: computed(() => Boolean(deferSlotShapeSampling)),
     isActive: computed(() => isActive),
     isResizing: computed(() => isResizing),
     itemMetricsKey: toRef(() => itemMetricsKey),

@@ -28,6 +28,7 @@ import {
     type IDocumentViewerRuntime,
     cloneSparsePageMetrics,
     forEachKnownPageMetric,
+    markSparsePageMetrics,
     PDF_PAGE_METRICS_DENSE_LIMIT,
 } from '@app/modules/document-viewer/public';
 import {isPathPdfSource} from '@app/modules/pdf-viewer/engine/pdf-document-source/isPathPdfSource';
@@ -51,6 +52,14 @@ import {
 // Below the measured native crossover, Blob opens keep PDF.js geometry
 // independent of background whole-document metadata reads.
 const PDF_BLOB_NATIVE_GEOMETRY_MIN_PAGES = 1_000;
+// On low-tier hosts, PDF.js fallback geometry scanning switches directly to
+// explicit sparse layout above this cutoff and bounds worker concurrency so
+// opening a large fallback PDF never stalls on thousands of eager getPage()
+// requests. `PDF_PAGE_METRICS_DENSE_LIMIT` stays untouched for Blob bulk-reader
+// eligibility and medium/high hosts.
+export const PDF_LOW_TIER_FALLBACK_GEOMETRY_DENSE_LIMIT = 128;
+const PDF_FALLBACK_GEOMETRY_CONCURRENCY_DEFAULT = 32;
+const PDF_FALLBACK_GEOMETRY_CONCURRENCY_LOW_TIER = 4;
 
 type TPdfDocumentLoadState = TaggedUnion<
     'status',
@@ -416,7 +425,15 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
         basePageHeight.value = height > 0 ? height : null;
     }
 
-    async function loadPageMetric(document: IPdfDocument, pageNumber: TPageNumber, version: number): Promise<IPdfPageMetric | null> {
+    async function loadPageMetric(
+        document: IPdfDocument,
+        pageNumber: TPageNumber,
+        version: number,
+        options?: {
+            readonly retention?: 'render-cache' | 'transient-background';
+            readonly signal?: AbortSignal | undefined;
+        },
+    ): Promise<IPdfPageMetric | null> {
         if (pageNumber < 1 || pageNumber > document.numPages) {
             return null;
         }
@@ -426,14 +443,50 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
             return cachedMetric;
         }
 
+        const useTransient = options?.retention === 'transient-background';
+        const signal = options?.signal;
+        if (signal?.aborted) {
+            return null;
+        }
+
         const inFlight = pageMetricLoads.get(pageNumber);
-        if (inFlight) {
+        if (inFlight && !signal) {
             return inFlight;
         }
 
-        const isStaleMetricLoad = () => version !== getRenderVersion() || document !== pdfDocument.value;
-        let loadPromise: Promise<IPdfPageMetric | null> | null = null;
-        loadPromise = (async () => {
+        const isStaleMetricLoad = () =>
+            version !== getRenderVersion() ||
+            document !== pdfDocument.value ||
+            Boolean(signal?.aborted) ||
+            Boolean(pendingPageMutationGeometryPreview?.pages.includes(pageNumber));
+        const runLoad = async (): Promise<IPdfPageMetric | null> => {
+            if (useTransient) {
+                let lease: Awaited<ReturnType<typeof pageCache.leaseTransientBackgroundPage>>;
+                try {
+                    lease = await pageCache.leaseTransientBackgroundPage(pageNumber, signal);
+                } catch (error) {
+                    if (isStaleMetricLoad()) {
+                        return null;
+                    }
+                    throw error;
+                }
+                try {
+                    if (isStaleMetricLoad()) {
+                        return null;
+                    }
+                    const metric = readPdfjsPageMetric(lease.page);
+                    if (!isValidPageMetric(metric)) {
+                        return null;
+                    }
+                    pageMetrics.value[pageNumber - 1] = metric;
+                    triggerRef(pageMetrics);
+                    updateBaseMetrics(metric);
+                    bumpPageMetricsVersion();
+                    return metric;
+                } finally {
+                    lease.release();
+                }
+            }
             /**
              * Keep metric-loaded page proxies in the bounded render cache.
              *
@@ -445,7 +498,7 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
              */
             let page: IPdfPage;
             try {
-                page = await pageCache.getPage(pageNumber);
+                page = await pageCache.getPage(pageNumber, signal);
             } catch (error) {
                 // A request that outlived its document rejects, for example a
                 // fast scroll still hydrating when the tab closes. The cache
@@ -471,7 +524,13 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
             updateBaseMetrics(metric);
             bumpPageMetricsVersion();
             return metric;
-        })().finally(() => {
+        };
+
+        if (signal) {
+            return runLoad();
+        }
+        let loadPromise: Promise<IPdfPageMetric | null> | null = null;
+        loadPromise = runLoad().finally(() => {
             if (loadPromise && pageMetricLoads.get(pageNumber) === loadPromise) {
                 pageMetricLoads.delete(pageNumber);
             }
@@ -482,7 +541,14 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
     }
 
     /** Measures the pages in a range that have no geometry yet (sparse sources only). */
-    async function ensurePageMetricsInRange(startPage: number, endPage: number) {
+    async function ensurePageMetricsInRange(
+        startPage: number,
+        endPage: number,
+        options?: {
+            readonly retention?: 'render-cache' | 'transient-background';
+            readonly signal?: AbortSignal | undefined;
+        },
+    ) {
         const document = pdfDocument.value;
         const totalPages = numPages.value;
         if (!document || totalPages <= 0) {
@@ -513,13 +579,13 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
                 while (nextPageNumber <= rangeEnd) {
                     const pageNumber = nextPageNumber;
                     nextPageNumber += 1;
-                    if (version !== getRenderVersion()) {
+                    if (version !== getRenderVersion() || options?.signal?.aborted) {
                         return;
                     }
                     if (isValidPageMetric(pageMetrics.value[pageNumber - 1])) {
                         continue;
                     }
-                    await loadPageMetric(document, requirePageNumber(pageNumber, totalPages), version);
+                    await loadPageMetric(document, requirePageNumber(pageNumber, totalPages), version, options);
                 }
             }),
         );
@@ -577,18 +643,34 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
         if (pdfDocument.value !== document) {
             throw createStalePdfDocumentError('Rendering cancelled: PDF page lease owner became stale');
         }
-        return retention === 'transient-background'
-            ? pageCache.leaseTransientBackgroundPage(pageNumber, signal)
-            : pageCache.leasePage(pageNumber, signal);
+        if (retention === 'transient-background') {
+            return pageCache.leaseTransientBackgroundPage(pageNumber, signal);
+        }
+        if (retention === 'transient-render') {
+            return pageCache.leaseTransientRenderPage(pageNumber, signal);
+        }
+        return pageCache.leasePage(pageNumber, signal);
     }
 
     async function readPdfjsPageGeometry(document: IPdfDocument, version: number) {
+        const lowTier = getPerformanceProfile().tier === 'low';
+        const fallbackDenseLimit = lowTier ? PDF_LOW_TIER_FALLBACK_GEOMETRY_DENSE_LIMIT : PDF_PAGE_METRICS_DENSE_LIMIT;
         // Keep the established sparse path for exceptionally large browser
-        // sources; native path-backed documents use the bulk reader above.
+        // sources and larger low-tier PDF.js fallback opens; native path-backed
+        // documents use the bulk reader above on every tier.
         // The old dimensions of rewritten pages are measured again on demand.
-        if (document.numPages > PDF_PAGE_METRICS_DENSE_LIMIT) {
+        if (document.numPages > fallbackDenseLimit) {
+            markSparsePageMetrics(pageMetrics.value);
+            let invalidatedAny = false;
             for (const pageNumber of activePlan.pagesToInvalidate ?? []) {
-                Reflect.deleteProperty(pageMetrics.value, pageNumber - 1);
+                if (pageNumber - 1 in pageMetrics.value) {
+                    Reflect.deleteProperty(pageMetrics.value, pageNumber - 1);
+                    invalidatedAny = true;
+                }
+            }
+            if (invalidatedAny) {
+                triggerRef(pageMetrics);
+                bumpPageMetricsVersion();
             }
             return;
         }
@@ -607,7 +689,8 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
         const isCurrent = () => version === getRenderVersion() && document === pdfDocument.value;
 
         let nextPage = 1;
-        const workerCount = Math.min(32, document.numPages);
+        const maxConcurrency = lowTier ? PDF_FALLBACK_GEOMETRY_CONCURRENCY_LOW_TIER : PDF_FALLBACK_GEOMETRY_CONCURRENCY_DEFAULT;
+        const workerCount = Math.min(maxConcurrency, document.numPages);
         await Promise.all(
             Array.from({length: workerCount}, async () => {
                 while (nextPage <= document.numPages && isCurrent()) {
@@ -674,11 +757,13 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
         cleanup();
 
         if (savedState) {
-            numPages.value = savedState.numPages;
+            // Restore the marked sparse metrics array before numPages so
+            // synchronous layout watchers never build a dense placeholder table.
+            pageMetrics.value = savedState.pageMetrics;
             basePageWidth.value = savedState.basePageWidth;
             basePageHeight.value = savedState.basePageHeight;
-            pageMetrics.value = savedState.pageMetrics;
             bumpPageMetricsVersion();
+            numPages.value = savedState.numPages;
         }
 
         const version = incrementRenderVersion();
@@ -920,6 +1005,17 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
                 leasePage,
                 maxConcurrency: Math.min(2, getPerformanceProfile().concurrentPdfRenders),
             });
+            const willUseSparseFallback =
+                loadOptions?.preservePageMetrics !== true &&
+                !(nativeGeometry && isNativeGeometryCurrent()) &&
+                document.numPages >
+                    (getPerformanceProfile().tier === 'low' ? PDF_LOW_TIER_FALLBACK_GEOMETRY_DENSE_LIMIT : PDF_PAGE_METRICS_DENSE_LIMIT);
+            if (willUseSparseFallback) {
+                // Mark sparse mode before publishing numPages so synchronous layout
+                // watchers never build a dense placeholder table for large fallback opens.
+                markSparsePageMetrics(pageMetrics.value);
+                bumpPageMetricsVersion();
+            }
             numPages.value = document.numPages;
             if (loadOptions?.preservePageMetrics !== true) {
                 if (nativeGeometry && isNativeGeometryCurrent()) {
@@ -1413,7 +1509,7 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
             return false;
         }
 
-        const nextMetrics = pageMetrics.value.slice();
+        const nextMetrics = cloneSparsePageMetrics(pageMetrics.value);
         const previousMetrics = new Map<number, IPdfPageMetric | undefined>();
         let measuredPageCount = 0;
         for (const pageNumber of normalizedPages) {
@@ -1459,7 +1555,7 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
         if (!preview) {
             return null;
         }
-        const restoredMetrics = pageMetrics.value.slice();
+        const restoredMetrics = cloneSparsePageMetrics(pageMetrics.value);
         for (const pageNumber of preview.pages) {
             const previousMetric = preview.previousMetrics.get(pageNumber);
             if (previousMetric) {
@@ -1509,11 +1605,15 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
                 return false;
             }
             if (hasOptimisticPreview) {
-                preservePageMetrics = normalizedPages.every((page) => isValidPageMetric(pageMetrics.value[page - 1]));
+                preservePageMetrics = normalizedPages.every(
+                    (page) =>
+                        isValidPageMetric(pendingPageMutationGeometryPreview?.previousMetrics.get(page)) &&
+                        isValidPageMetric(pageMetrics.value[page - 1]),
+                );
                 pendingPageMutationGeometryPreview = null;
             } else {
                 preservePageMetrics = true;
-                const nextMetrics = pageMetrics.value.slice();
+                const nextMetrics = cloneSparsePageMetrics(pageMetrics.value);
                 for (const pageNumberToRotate of pages) {
                     const metric = nextMetrics[pageNumberToRotate - 1];
                     const rotated = isValidPageMetric(metric) ? rotatePageMetric(metric, rotationDelta) : null;
@@ -1554,8 +1654,15 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
         pageMetricsVersion,
         hasExactPageGeometry,
         getPage: (pageNumber: TPageNumber): Promise<IPdfPage> => pageCache.getPage(pageNumber),
-        leasePage: (pageNumber: TPageNumber, retention: TPdfDocumentPageLeaseRetention = 'render-cache') =>
-            retention === 'transient-background' ? pageCache.leaseTransientBackgroundPage(pageNumber) : pageCache.leasePage(pageNumber),
+        leasePage: (pageNumber: TPageNumber, retention: TPdfDocumentPageLeaseRetention = 'render-cache') => {
+            if (retention === 'transient-background') {
+                return pageCache.leaseTransientBackgroundPage(pageNumber);
+            }
+            if (retention === 'transient-render') {
+                return pageCache.leaseTransientRenderPage(pageNumber);
+            }
+            return pageCache.leasePage(pageNumber);
+        },
         ensurePageMetricsInRange,
         beginPageMutationRotationPreview,
         cancelPageMutationRotationPreview,
