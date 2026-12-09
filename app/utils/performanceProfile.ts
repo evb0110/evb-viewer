@@ -5,8 +5,10 @@ import {
     HOST_TIER_LOW_CPU_MAX,
     HOST_TIER_LOW_RAM_MAX_GIB,
     resolveDetectedHostResourceTier,
+    resolveHostPhysicalMemoryClass,
     usesSoftwareCanvasRendering,
     type IHostGpuStatusSnapshot,
+    type THostPhysicalMemoryClass,
     type THostResourceTier,
     type TPerformanceMode,
 } from '@contracts/hostResourceProfile';
@@ -145,6 +147,10 @@ export function resolveBrowserEstimatedMemoryGiB(environment: IBrowserMemoryEnvi
 export interface IPerformanceProfile {
     performanceMode: TPerformanceMode;
     tier: THostResourceTier;
+    /** Constrained physical-memory band derived solely from positive OS-visible total RAM (`'standard'` on web/unknown/>4 GiB). */
+    physicalMemoryClass?: THostPhysicalMemoryClass;
+    /** Positively reported `navigator.deviceMemory` (GiB) on browser runtimes; null when absent or on desktop. */
+    reportedDeviceMemoryGiB?: number | null;
     /** A phone or tablet browser, whose tab the OS kills well below desktop memory limits. */
     mobile: boolean;
     lowMemory: boolean;
@@ -215,10 +221,13 @@ function resolveWorkstationProfile(tier: THostResourceTier, hardwareConcurrency:
 function resolveCanonicalPerformanceProfile(
     tier: THostResourceTier,
     hardwareConcurrency: number | null,
-    totalMemoryGiB: number | null,
+    totalMemoryBytes: number | null,
+    reportedDeviceMemoryGiB: number | null,
     performanceMode: TPerformanceMode,
     mobile: boolean,
 ): IPerformanceProfile {
+    const totalMemoryGiB = totalMemoryBytes === null ? null : totalMemoryBytes / 1024 ** 3;
+    const physicalMemoryClass = totalMemoryBytes === null ? 'standard' : resolveHostPhysicalMemoryClass(totalMemoryBytes);
     const workstationProfile = resolveWorkstationProfile(tier, hardwareConcurrency, totalMemoryGiB);
     const lowTier = tier === 'low';
     const canvasPixelCeiling = mobile ? MOBILE_MAX_CANVAS_PIXELS : Number.POSITIVE_INFINITY;
@@ -226,6 +235,8 @@ function resolveCanonicalPerformanceProfile(
     return {
         performanceMode,
         tier,
+        physicalMemoryClass,
+        reportedDeviceMemoryGiB,
         mobile,
         lowMemory: lowTier,
         lowCpu: lowTier,
@@ -332,6 +343,7 @@ export function resolvePerformanceProfile(
 ): IPerformanceProfile {
     const hardwareConcurrency = normalizePositiveNumber(environment.hardwareConcurrency);
     const totalMemoryBytes = normalizePositiveNumber(environment.totalMemoryBytes);
+    const reportedDeviceMemoryGiB = totalMemoryBytes === null ? normalizePositiveNumber(environment.deviceMemory) : null;
     const mobile =
         environment.mobile ??
         (environment.userAgent !== undefined ? isMobileBrowserUserAgent(environment.userAgent, environment.maxTouchPoints) : false);
@@ -341,13 +353,7 @@ export function resolvePerformanceProfile(
         (performanceMode === 'auto' ? resolveDetectedTier(environment, hardwareConcurrency, totalMemoryBytes, mobile) : performanceMode);
 
     return applySoftwareCanvasConstraint(
-        resolveCanonicalPerformanceProfile(
-            tier,
-            hardwareConcurrency,
-            totalMemoryBytes === null ? null : totalMemoryBytes / 1024 ** 3,
-            performanceMode,
-            mobile,
-        ),
+        resolveCanonicalPerformanceProfile(tier, hardwareConcurrency, totalMemoryBytes, reportedDeviceMemoryGiB, performanceMode, mobile),
         environment.gpuStatus,
     );
 }

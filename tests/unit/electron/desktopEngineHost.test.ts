@@ -391,4 +391,122 @@ describe('desktopEngineHostClient', () => {
         const overStructuralStringCap = Array.from({length: 20_001}, () => 'x');
         expect(isBoundedDesktopEnginePlainData({items: overStructuralStringCap})).toBe(false);
     });
+
+    it('shortens empty host keepalive on 2 GiB (5s) and 4 GiB (10s) while keeping >4 GiB at 30s', async () => {
+        const GIB = 1024 ** 3;
+        for (const [totalRamBytes, expectedTtlMs] of [
+            [2 * GIB, 5_000],
+            [4 * GIB, 10_000],
+            [8 * GIB, 30_000],
+        ] as const) {
+            children.length = 0;
+            const registry = createDesktopEngineHostRegistry({
+                hostPath: '/app/dist-electron/desktop-engine-host.js',
+                getTotalRamBytes: () => totalRamBytes,
+                fork(modulePath, args, options) {
+                    const child = new FakeUtilityChild(modulePath, args, options);
+                    children.push(child);
+                    return child;
+                },
+            });
+            const lane = registry.openLane('djvu', {kind: 'djvu'});
+            const child = children[0]!;
+            child.spawn();
+            child.sendEvent({type: 'ready', lane: lane.id});
+            await lane.ready;
+            await lane.terminate();
+
+            vi.advanceTimersByTime(expectedTtlMs - 1);
+            expect(child.exited).toBe(false);
+            vi.advanceTimersByTime(1);
+            expect(child.exited).toBe(true);
+            await registry.shutdown();
+        }
+    });
+
+    it('enforces cross-family idle cap (1 healthy, 0 under pressure) on <=4 GiB without touching busy, pinned, or live PageOps sessions', async () => {
+        const GIB = 1024 ** 3;
+        let pressure: 'none' | 'moderate' | 'critical' = 'none';
+        const registry = createDesktopEngineHostRegistry({
+            hostPath: '/app/dist-electron/desktop-engine-host.js',
+            getTotalRamBytes: () => 4 * GIB,
+            getMemoryPressureLevel: () => pressure,
+            onMemoryPressureChange: () => () => undefined,
+            fork(modulePath, args, options) {
+                const child = new FakeUtilityChild(modulePath, args, options);
+                children.push(child);
+                return child;
+            },
+        });
+
+        // Open djvu at t=0 and finish it -> 1 idle family retained when healthy.
+        const djvuLane = registry.openLane('djvu', {kind: 'djvu'});
+        const djvuChild = children[0]!;
+        djvuChild.spawn();
+        djvuChild.sendEvent({type: 'ready', lane: djvuLane.id});
+        await djvuLane.ready;
+        await djvuLane.terminate();
+        expect(djvuChild.exited).toBe(false);
+
+        // Open search at t=1000 and finish it -> exceeds healthy cap (1), so older djvu exits immediately.
+        vi.advanceTimersByTime(1_000);
+        const searchLane = registry.openLane('search', {kind: 'pdf-search'});
+        const searchChild = children[1]!;
+        searchChild.spawn();
+        searchChild.sendEvent({type: 'ready', lane: searchLane.id});
+        await searchLane.ready;
+        await searchLane.terminate();
+        expect(djvuChild.exited).toBe(true);
+        expect(searchChild.exited).toBe(false);
+
+        // Register protected PageOps (live session) and pinned QPDF lanes: must survive moderate & critical pressure.
+        const pageOpsLane = registry.openLane('page-ops', {kind: 'pdf-page-ops'});
+        const pageOpsChild = children[2]!;
+        pageOpsChild.spawn();
+        pageOpsChild.sendEvent({type: 'ready', lane: pageOpsLane.id});
+        await pageOpsLane.ready;
+        const pageOpsReclaim = vi.fn();
+        registry.registerFamilyIdleLanePolicy('page-ops', {
+            hasProtectedLanes: () => true,
+            hasReclaimableIdleLanes: () => false,
+            reclaimIdleLanes: pageOpsReclaim,
+        });
+
+        const qpdfLane = registry.openLane('qpdf', {kind: 'pdf-qpdf'});
+        const qpdfChild = children[3]!;
+        qpdfChild.spawn();
+        qpdfChild.sendEvent({type: 'ready', lane: qpdfLane.id});
+        await qpdfLane.ready;
+        let qpdfPinned = true;
+        const qpdfReclaim = vi.fn(() => {
+            if (!qpdfPinned) {
+                void qpdfLane.terminate();
+            }
+        });
+        registry.registerFamilyIdleLanePolicy('qpdf', {
+            hasProtectedLanes: () => qpdfPinned,
+            hasReclaimableIdleLanes: () => !qpdfPinned,
+            reclaimIdleLanes: qpdfReclaim,
+        });
+
+        // Under moderate pressure: cap drops to 0 -> idle search host closes; protected page-ops and pinned qpdf stay alive.
+        pressure = 'moderate';
+        registry.applyMemoryPressure('moderate');
+        expect(searchChild.exited).toBe(true);
+        expect(pageOpsChild.exited).toBe(false);
+        expect(qpdfChild.exited).toBe(false);
+        expect(pageOpsReclaim).not.toHaveBeenCalled();
+        expect(qpdfReclaim).not.toHaveBeenCalled();
+
+        // Once QPDF is no longer pinned under critical pressure, its idle lane and host reclaim immediately.
+        qpdfPinned = false;
+        pressure = 'critical';
+        registry.applyMemoryPressure('critical');
+        expect(qpdfReclaim).toHaveBeenCalledOnce();
+        await qpdfLane.exitProof;
+        expect(qpdfChild.exited).toBe(true);
+        expect(pageOpsChild.exited).toBe(false);
+
+        await registry.shutdown();
+    });
 });

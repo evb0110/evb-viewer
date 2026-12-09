@@ -13,7 +13,7 @@ import {
 } from '@app/modules/pdf-viewer/engine/pdf-render-supervisor/pdfRenderSupervisor';
 import type {IWorkspaceSurfaceBudgetController, IWorkspaceSurfaceLease} from '@app/modules/document-viewer/public';
 import {RGBA_BYTES_PER_PIXEL, workspaceSurfaceBudgetController} from '@app/modules/document-viewer/public';
-import {PDF_PAGE_RENDER_TIMEOUT_MS} from '@app/constants/timeouts';
+import {resolvePdfPageRenderTimeoutMs} from '@app/constants/timeouts';
 import {getErrorMessage} from '@app/utils/error';
 import {logPdfRenderTrace} from '@app/utils/pdfRenderTrace';
 import type {IPageRenderStallPayload} from '@app/modules/pdf-viewer/engine/pdf-page-render-timeout/pdfPageRenderTimeoutTypes';
@@ -522,7 +522,7 @@ export function createPdfPageRasterScheduler(options: ICreatePdfPageRasterSchedu
                     payload: {
                         pageNumber: work.demand.pageNumber,
                         stage: 'canvas-render',
-                        timeoutMs: PDF_PAGE_RENDER_TIMEOUT_MS,
+                        timeoutMs: resolvePdfPageRenderTimeoutMs(),
                     },
                     renderSupervisor,
                     shouldNotify: () =>

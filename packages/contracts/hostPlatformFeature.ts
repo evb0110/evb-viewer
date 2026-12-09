@@ -10,6 +10,7 @@ import {
     HOST_RASTER_POOL_MIN_BYTES,
     HOST_WINDOW_RASTER_SHARE_MIN_BYTES,
     type IHostResourceProfileSnapshot,
+    type THostMemoryPressureLevel,
 } from '@contracts/hostResourceProfile';
 import {VIEWER_BUG_REPORT_MAX_JSON_CHARS} from '@contracts/diagnostics/viewerBugReport';
 import * as v from 'valibot';
@@ -131,6 +132,8 @@ const hostRasterBudgetSchema = v.pipe(
 );
 export type IHostRasterBudgetSnapshot = v.InferOutput<typeof hostRasterBudgetSchema>;
 
+const hostMemoryPressureLevelSchema = v.picklist(['none', 'moderate', 'critical'], 'invalid host memory pressure');
+
 const resourceProfileSchema = v.custom<IHostResourceProfileSnapshot | null>(() => true);
 const noArgs = v.strictTuple([]);
 
@@ -153,6 +156,12 @@ export const HOST_PLATFORM_FEATURE = definePlatformFeature({
             args: noArgs,
             result: v.nullable(hostRasterBudgetSchema),
             main: 'snapshotHostRasterBudgetForWindow',
+        }),
+        getMemoryPressure: defineForwardedPlatformMethod({
+            name: 'getMemoryPressure',
+            args: noArgs,
+            result: v.nullable(hostMemoryPressureLevelSchema),
+            main: 'snapshotHostMemoryPressureForWindow',
         }),
         getEnvironment: defineForwardedPlatformMethod({
             name: 'getEnvironment',
@@ -197,6 +206,10 @@ export const HOST_PLATFORM_FEATURE = definePlatformFeature({
             name: 'onRasterBudgetChange',
             payload: hostRasterBudgetSchema,
         }),
+        onMemoryPressureChange: defineForwardedPlatformEvent({
+            name: 'onMemoryPressureChange',
+            payload: hostMemoryPressureLevelSchema,
+        }),
         onZenModeChange: defineForwardedPlatformEvent({
             name: 'onZenModeChange',
             payload: hostZenModeStateSchema,
@@ -210,4 +223,4 @@ export const HOST_PLATFORM_FEATURE = definePlatformFeature({
 });
 
 export type IHostCapability = TFeatureCapability<typeof HOST_PLATFORM_FEATURE>;
-export type {IHostResourceProfileSnapshot};
+export type {IHostResourceProfileSnapshot, THostMemoryPressureLevel};

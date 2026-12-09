@@ -96,6 +96,7 @@ const FEATURE_RESULTS: Readonly<Record<string, unknown>> = {
         tier: 'high',
     },
     'host.getRasterBudget': null,
+    'host.getMemoryPressure': null,
     'host.getEnvironment': {
         platform: 'linux',
         osScaleFactor: 1,

@@ -90,7 +90,12 @@ function reportTerminationProof(task: ITextCapabilityTask, proof: Promise<boolea
     }
 }
 
-function createTextCapabilityTask(normalizedPath: string, fingerprint: string, taskKey: string) {
+function createTextCapabilityTask(
+    normalizedPath: string,
+    fingerprint: string,
+    taskKey: string,
+    options?: {memoryAdmissionTimeoutMs?: number},
+) {
     const abortController = new AbortController();
     const task: ITextCapabilityTask = {
         abortController,
@@ -100,17 +105,20 @@ function createTextCapabilityTask(normalizedPath: string, fingerprint: string, t
         proofs: [],
         settled: false,
     };
-    const scanPromise = detectDjvuHasText(normalizedPath, abortController.signal, (proof) => reportTerminationProof(task, proof)).then(
-        async (hasText) => {
-            // Do not publish a result produced while the source was being replaced.
-            // The current caller may still use it, but the next request must rescan.
-            const finalFingerprint = await getFileFingerprint(normalizedPath).catch(() => null);
-            if (finalFingerprint === fingerprint) {
-                cacheCapability(normalizedPath, fingerprint, hasText);
-            }
-            return hasText;
-        },
-    );
+    const scanPromise = detectDjvuHasText(
+        normalizedPath,
+        abortController.signal,
+        (proof) => reportTerminationProof(task, proof),
+        options,
+    ).then(async (hasText) => {
+        // Do not publish a result produced while the source was being replaced.
+        // The current caller may still use it, but the next request must rescan.
+        const finalFingerprint = await getFileFingerprint(normalizedPath).catch(() => null);
+        if (finalFingerprint === fingerprint) {
+            cacheCapability(normalizedPath, fingerprint, hasText);
+        }
+        return hasText;
+    });
     task.promise = scanPromise.then(
         (hasText) => {
             task.settled = true;
@@ -164,7 +172,12 @@ async function consumeTextCapabilityTask(task: ITextCapabilityTask, signal?: Abo
  * proofs, so each caller's lease stays charged until that worker is proven
  * gone.
  */
-export async function getCachedDjvuHasText(filePath: string, signal?: AbortSignal, onTerminationProof?: TTerminationProofSink) {
+export async function getCachedDjvuHasText(
+    filePath: string,
+    signal?: AbortSignal,
+    onTerminationProof?: TTerminationProofSink,
+    options?: {memoryAdmissionTimeoutMs?: number},
+) {
     if (signal?.aborted) {
         throw abortErrorFromSignal(signal);
     }
@@ -180,12 +193,14 @@ export async function getCachedDjvuHasText(filePath: string, signal?: AbortSigna
         return cached;
     }
 
-    const taskKey = `${normalizedPath}\0${fingerprint}`;
+    const admissionSuffix =
+        options?.memoryAdmissionTimeoutMs === undefined ? '' : `\0admit:${Math.max(1, Math.floor(options.memoryAdmissionTimeoutMs))}`;
+    const taskKey = `${normalizedPath}\0${fingerprint}${admissionSuffix}`;
     let task = inFlightTasksByFingerprint.get(taskKey);
     if (task?.abortController.signal.aborted) {
         inFlightTasksByFingerprint.delete(taskKey);
         task = undefined;
     }
-    task ??= createTextCapabilityTask(normalizedPath, fingerprint, taskKey);
+    task ??= createTextCapabilityTask(normalizedPath, fingerprint, taskKey, options);
     return consumeTextCapabilityTask(task, signal, onTerminationProof);
 }

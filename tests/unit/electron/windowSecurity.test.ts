@@ -15,6 +15,8 @@ const mocks = vi.hoisted(() => ({
     openExternal: vi.fn(async () => {}),
     setupContentSecurityPolicy: vi.fn(),
     showMessageBox: vi.fn<() => Promise<{response: number}>>(),
+    totalRamBytes: 16 * 1024 ** 3,
+    deferCleanCheckpointDocumentsForOomRecovery: vi.fn(async () => true),
 }));
 
 vi.mock('electron', () => ({
@@ -48,6 +50,19 @@ vi.mock('@electron/window/createWindowStartupOptions', () => ({
     }),
 }));
 vi.mock('@electron/window/windowCloseHandshake', () => ({attachNativeWindowCloseHandshake: vi.fn()}));
+vi.mock('@electron/resources/hostResourceProfile', () => ({
+    getHostResourceProfileSnapshot: () => ({
+        logicalCpus: 4,
+        totalRamBytes: mocks.totalRamBytes,
+        safeMode: false,
+        detectedTier: 'low',
+        performanceMode: 'auto',
+        tier: 'low',
+    }),
+}));
+vi.mock('@electron/workspaceCheckpointStore', () => ({
+    deferCleanCheckpointDocumentsForOomRecovery: mocks.deferCleanCheckpointDocumentsForOomRecovery,
+}));
 
 function createWindowMock() {
     return {
@@ -153,6 +168,9 @@ describe('main window startup phases', () => {
         mocks.loadSettings.mockClear();
         mocks.setupContentSecurityPolicy.mockReset();
         mocks.showMessageBox.mockReset();
+        mocks.totalRamBytes = 16 * 1024 ** 3;
+        mocks.deferCleanCheckpointDocumentsForOomRecovery.mockReset();
+        mocks.deferCleanCheckpointDocumentsForOomRecovery.mockResolvedValue(true);
     });
 
     afterEach(() => {
@@ -214,6 +232,153 @@ describe('main window startup phases', () => {
         expect(mocks.setupContentSecurityPolicy).toHaveBeenCalledTimes(2);
         expect(mocks.loadURL).toHaveBeenCalledExactlyOnceWith('evb-viewer://app/electron');
         expect(mocks.setupContentSecurityPolicy.mock.invocationCallOrder[1]).toBeLessThan(mocks.loadURL.mock.invocationCallOrder[0]!);
+    });
+
+    it('doubles shell-ready and unresponsive delays on <=4 GiB hosts while leaving >4 GiB unchanged', async () => {
+        const {resolveUnresponsiveRecoveryDelayMs} = await import('@electron/window');
+        const {resolveWindowRendererReadyTimeoutMs} = await import('@electron/window/rendererReady');
+        const GIB = 1024 ** 3;
+
+        expect(resolveWindowRendererReadyTimeoutMs(2 * GIB)).toBe(60_000);
+        expect(resolveWindowRendererReadyTimeoutMs(4 * GIB)).toBe(60_000);
+        expect(resolveWindowRendererReadyTimeoutMs(Math.round(4.1 * GIB))).toBe(30_000);
+        expect(resolveWindowRendererReadyTimeoutMs(8 * GIB)).toBe(30_000);
+        expect(resolveWindowRendererReadyTimeoutMs(0)).toBe(30_000);
+
+        expect(resolveUnresponsiveRecoveryDelayMs(2 * GIB)).toBe(30_000);
+        expect(resolveUnresponsiveRecoveryDelayMs(4 * GIB)).toBe(30_000);
+        expect(resolveUnresponsiveRecoveryDelayMs(8 * GIB)).toBe(15_000);
+        expect(resolveUnresponsiveRecoveryDelayMs(0)).toBe(15_000);
+
+        // Verify live 60s shell-ready timer on a 4 GiB host.
+        mocks.totalRamBytes = 4 * GIB;
+        const {window, outcome} = await startWindow();
+        const phases: TRendererStartupPhase[] = [];
+        subscribeWindowStartupPhase(window.id, {onPhase: (phase) => phases.push(phase), requestReveal: () => false});
+        await vi.advanceTimersByTimeAsync(59_999);
+        expect(phases).toEqual([]);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(phases).toEqual([{phase: 'failed', reason: 'timed-out'}]);
+        expect(await outcome).toEqual(new Error('Renderer startup timed out after 60000ms'));
+    });
+
+    it('fences generation-superseded recoveries when a second render-process-gone arrives mid-reload and caps total recovery at 120s', async () => {
+        mocks.totalRamBytes = 4 * 1024 ** 3;
+        const {window, outcome} = await startWindow();
+        const phases: TRendererStartupPhase[] = [];
+        subscribeWindowStartupPhase(window.id, {onPhase: (phase) => phases.push(phase), requestReveal: () => false});
+        const hungLoad1 = Promise.withResolvers<void>();
+        const hungLoad2 = Promise.withResolvers<void>();
+        mocks.loadURL.mockImplementationOnce(() => hungLoad1.promise);
+        mocks.loadURL.mockImplementationOnce(() => hungLoad2.promise);
+
+        // 1st render-process-gone starts recovery generation 1 (loadURL hangs).
+        await vi.advanceTimersByTimeAsync(50_000);
+        endRenderer(window);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(mocks.loadURL).toHaveBeenCalledTimes(2); // initial + recovery 1
+
+        // 2nd render-process-gone WHILE recovery 1 is still in flight MUST NOT be swallowed.
+        await vi.advanceTimersByTimeAsync(10_000);
+        endRenderer(window);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(mocks.loadURL).toHaveBeenCalledTimes(3); // recovery 2 started immediately
+
+        // Late failure from superseded recovery 1 is fenced and ignored.
+        hungLoad1.reject(new Error('stale recovery 1 error'));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(phases).toEqual([]);
+
+        // Recovery 2 gets a fresh 60s deadline (remaining of 120s episode is 110s -> capped at 60s).
+        await vi.advanceTimersByTimeAsync(55_000);
+        expect(phases).toEqual([]);
+
+        // 3rd render-process-gone at 65s into the 120s episode gets remaining 55s (capped by 120s total window).
+        endRenderer(window);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(mocks.loadURL).toHaveBeenCalledTimes(4);
+
+        await vi.advanceTimersByTimeAsync(54_999);
+        expect(phases).toEqual([]);
+
+        await vi.advanceTimersByTimeAsync(1);
+        expect(phases).toEqual([{phase: 'failed', reason: 'timed-out'}]);
+        expect(await outcome).toEqual(new Error('Renderer startup timed out after 55000ms'));
+        hungLoad2.resolve();
+    });
+
+    it('defers clean checkpoint document reopens before reloading on first OOM recovery', async () => {
+        const {window} = await startWindow();
+        publishWindowStartupPhase(window.id, interactive);
+        await vi.advanceTimersByTimeAsync(0);
+
+        const order: string[] = [];
+        mocks.deferCleanCheckpointDocumentsForOomRecovery.mockImplementationOnce(async () => {
+            order.push('defer-clean-oom');
+            return true;
+        });
+        mocks.loadURL.mockImplementationOnce(async () => {
+            order.push('reload');
+        });
+
+        window.webContents.emit('render-process-gone', {}, {reason: 'oom', exitCode: 137});
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(mocks.deferCleanCheckpointDocumentsForOomRecovery).toHaveBeenCalledOnce();
+        expect(order).toEqual(['defer-clean-oom', 'reload']);
+    });
+
+    it('invalidates the recovery generation on watchdog timeout so late OOM deferral cannot trigger a stale reload', async () => {
+        mocks.totalRamBytes = 4 * 1024 ** 3;
+        const {window} = await startWindow();
+        publishWindowStartupPhase(window.id, interactive);
+        await vi.advanceTimersByTimeAsync(0);
+        const loadCountBeforeCrash = mocks.loadURL.mock.calls.length;
+
+        const hungDeferral = Promise.withResolvers<boolean>();
+        mocks.deferCleanCheckpointDocumentsForOomRecovery.mockImplementationOnce(() => hungDeferral.promise);
+
+        window.webContents.emit('render-process-gone', {}, {reason: 'oom', exitCode: 137});
+        await vi.advanceTimersByTimeAsync(0);
+        expect(mocks.deferCleanCheckpointDocumentsForOomRecovery).toHaveBeenCalledOnce();
+
+        // Advance past the 60s constrained recovery readiness deadline so the watchdog fires.
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(getWindowStartupPhase(window.id)).toEqual({phase: 'failed', reason: 'timed-out'});
+
+        // Resolving the hung OOM deferral after timeout MUST NOT call loadURL.
+        hungDeferral.resolve(true);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(mocks.loadURL).toHaveBeenCalledTimes(loadCountBeforeCrash);
+    });
+
+    it('clears the unresponsive prompt in-flight guard on recovery so a subsequent unresponsive event still prompts', async () => {
+        const prompt1 = Promise.withResolvers<{response: number}>();
+        const prompt2 = Promise.withResolvers<{response: number}>();
+        mocks.showMessageBox.mockReturnValueOnce(prompt1.promise).mockReturnValueOnce(prompt2.promise);
+
+        const window = await startWindowWithNativePrompts();
+        publishWindowStartupPhase(window.id, interactive);
+        await vi.advanceTimersByTimeAsync(0);
+
+        // First unresponsive event prompts and reloads when user confirms Reload (response 1).
+        window.emit('unresponsive');
+        await vi.advanceTimersByTimeAsync(15_000);
+        expect(mocks.showMessageBox).toHaveBeenCalledTimes(1);
+
+        prompt1.resolve({response: 1});
+        await vi.advanceTimersByTimeAsync(0);
+        expect(mocks.loadURL).toHaveBeenCalledTimes(2);
+
+        // Replacement shell reports interactive; a second unresponsive event MUST prompt again.
+        publishWindowStartupPhase(window.id, interactive);
+        await vi.advanceTimersByTimeAsync(0);
+        window.emit('unresponsive');
+        await vi.advanceTimersByTimeAsync(15_000);
+        expect(mocks.showMessageBox).toHaveBeenCalledTimes(2);
+
+        prompt2.resolve({response: 0});
+        await vi.advanceTimersByTimeAsync(0);
     });
 });
 

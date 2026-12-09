@@ -1,9 +1,23 @@
 import type {BrowserWindow} from 'electron';
+import {resolveHostTimeoutScale} from '@contracts/hostResourceProfile';
 import type {TRendererStartupPhase} from '@contracts/windowTabsPlatformFeature';
+import {getHostResourceProfileSnapshot} from '@electron/resources/hostResourceProfile';
 import {onWindowClosed} from '@electron/window/onWindowClosed';
 
-/** Timeout (ms) for waiting for the first renderer to fully signal readiness. */
-const WINDOW_RENDERER_READY_TIMEOUT_MS = 30_000;
+/** Timeout (ms) for waiting for the first renderer to fully signal readiness on standard hosts. */
+export const WINDOW_RENDERER_READY_TIMEOUT_MS = 30_000;
+
+function readHostTotalRamBytes(): number {
+    try {
+        return getHostResourceProfileSnapshot().totalRamBytes ?? 0;
+    } catch {
+        return 0;
+    }
+}
+
+export function resolveWindowRendererReadyTimeoutMs(totalRamBytes = readHostTotalRamBytes()): number {
+    return WINDOW_RENDERER_READY_TIMEOUT_MS * resolveHostTimeoutScale(totalRamBytes);
+}
 
 /** The window's show lifecycle. */
 export interface IWindowStartupConsumer {
@@ -18,6 +32,8 @@ interface IWindowStartup {
     consumer: IWindowStartupConsumer | null;
     /** Settles the initial startup and clears its deadline; null once it settled. */
     settleInitial: ((phase: TRendererStartupPhase, cause?: Error) => void) | null;
+    /** Rearms the active startup deadline for a newer automatic recovery generation. */
+    rearmInitialDeadline: ((timeoutMs: number, onTimeout?: () => void) => void) | null;
 }
 
 const windowStartups = new Map<number, IWindowStartup>();
@@ -29,6 +45,7 @@ function getWindowStartup(windowId: number) {
             phase: null,
             consumer: null,
             settleInitial: null,
+            rearmInitialDeadline: null,
         };
         windowStartups.set(windowId, startup);
     }
@@ -37,10 +54,26 @@ function getWindowStartup(windowId: number) {
 
 export interface IWaitForInitialRendererReadyOptions {
     onInitialLoadFailure?: (error: Error) => void;
+    onTimeout?: () => void;
+    timeoutMs?: number;
 }
 
 export function getWindowStartupPhase(windowId: number) {
     return windowStartups.get(windowId)?.phase ?? null;
+}
+
+export function hasPendingInitialRendererReady(windowId: number) {
+    return windowStartups.get(windowId)?.settleInitial !== null && windowStartups.get(windowId)?.settleInitial !== undefined;
+}
+
+/** Rearms the pending initial-readiness timeout for a fresh automatic recovery generation. */
+export function rearmInitialRendererReadyDeadline(windowId: number, timeoutMs: number, onTimeout?: () => void): boolean {
+    const startup = windowStartups.get(windowId);
+    if (!startup?.rearmInitialDeadline) {
+        return false;
+    }
+    startup.rearmInitialDeadline(timeoutMs, onTimeout);
+    return true;
 }
 
 /** The consumer gets the window's current phase at once, then each one published. */
@@ -86,19 +119,65 @@ export function deleteWindowStartup(windowId: number) {
  * starts once that failure settled it: resolves when its shell becomes interactive
  * and rejects when its startup fails or when the window closes first. A
  * renderer exit that recovery takes over leaves it pending for the recovered
- * document; its one deadline publishes `failed` with `timed-out`.
+ * document and may rearm its deadline for the new generation; timeout publishes
+ * `failed` with `timed-out`.
  */
 export function waitForInitialRendererReady(window: BrowserWindow, options: IWaitForInitialRendererReadyOptions = {}) {
     const windowId = window.id;
     const startup = getWindowStartup(windowId);
+    const initialTimeoutMs = options.timeoutMs ?? resolveWindowRendererReadyTimeoutMs();
     return new Promise<void>((resolve, reject) => {
         let disposeClosed = () => {};
+        let timeoutHandle: NodeJS.Timeout | null = null;
+        let deadlineSequence = 0;
+        let currentOnTimeout = options.onTimeout;
+
+        const clearDeadline = () => {
+            if (timeoutHandle !== null) {
+                clearTimeout(timeoutHandle);
+                timeoutHandle = null;
+            }
+        };
+
+        const armDeadline = (timeoutMs: number) => {
+            clearDeadline();
+            const sequence = ++deadlineSequence;
+            const effectiveTimeoutMs = Math.max(1, Math.floor(timeoutMs));
+            timeoutHandle = setTimeout(() => {
+                if (startup.settleInitial !== settleInitial || sequence !== deadlineSequence) {
+                    return;
+                }
+                timeoutHandle = null;
+                try {
+                    currentOnTimeout?.();
+                } catch {
+                    // Timeout invalidation must not prevent publishing the startup timeout.
+                }
+                const error = new Error(`Renderer startup timed out after ${effectiveTimeoutMs}ms`);
+                try {
+                    options.onInitialLoadFailure?.(error);
+                } catch {
+                    // Diagnostic reporting must not change the published failure.
+                }
+                publishWindowStartupPhase(
+                    windowId,
+                    {
+                        phase: 'failed',
+                        reason: 'timed-out',
+                    },
+                    error,
+                );
+            }, effectiveTimeoutMs);
+            timeoutHandle.unref();
+        };
+
         const finish = (error?: Error) => {
             if (startup.settleInitial !== settleInitial) {
                 return;
             }
             startup.settleInitial = null;
-            clearTimeout(timeoutHandle);
+            startup.rearmInitialDeadline = null;
+            clearDeadline();
             disposeClosed();
             if (error) {
                 reject(error);
@@ -115,25 +194,14 @@ export function waitForInitialRendererReady(window: BrowserWindow, options: IWai
             finish(new Error('Window closed before renderer startup completed'));
         };
 
-        const timeoutHandle = setTimeout(() => {
-            const error = new Error(`Renderer startup timed out after ${WINDOW_RENDERER_READY_TIMEOUT_MS}ms`);
-            try {
-                options.onInitialLoadFailure?.(error);
-            } catch {
-                // Diagnostic reporting must not change the published failure.
-            }
-            publishWindowStartupPhase(
-                windowId,
-                {
-                    phase: 'failed',
-                    reason: 'timed-out',
-                },
-                error,
-            );
-        }, WINDOW_RENDERER_READY_TIMEOUT_MS);
-        timeoutHandle.unref();
-
         startup.settleInitial = settleInitial;
+        startup.rearmInitialDeadline = (timeoutMs: number, nextOnTimeout?: () => void) => {
+            if (startup.settleInitial === settleInitial) {
+                currentOnTimeout = nextOnTimeout;
+                armDeadline(timeoutMs);
+            }
+        };
+        armDeadline(initialTimeoutMs);
         disposeClosed = onWindowClosed(window, handleClosed);
     });
 }

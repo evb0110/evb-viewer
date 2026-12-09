@@ -251,7 +251,7 @@ export const useWorkspaceDocumentLifecycle = (options: IUseWorkspaceDocumentLife
     function presentWhenShown() {
         const current = snapshot.value;
         const path = current.identity.originalPath;
-        if (!options.isShown() || current.phase !== 'presented' || current.activeTransaction !== null) {
+        if (!options.isShown() || current.phase !== 'presented' || current.activeTransaction !== null || current.deferredRestore) {
             return;
         }
         if (hasDocument.value) {
@@ -288,6 +288,17 @@ export const useWorkspaceDocumentLifecycle = (options: IUseWorkspaceDocumentLife
     // A view opens or presents its document when shown and when given one;
     // an open that ends without presenting re-presents what the tab held.
     watch([options.isShown, () => snapshot.value.identity.documentSessionKey], presentWhenShown);
+    // Releasing a sequential checkpoint deferral must claim the open synchronously
+    // before the checkpoint loop awaits `waitForDocumentOpenSettled()`.
+    watch(
+        () => snapshot.value.deferredRestore,
+        (deferred) => {
+            if (!deferred) {
+                presentWhenShown();
+            }
+        },
+        {flush: 'sync'},
+    );
 
     // While an open has not claimed a surface yet, a page command waits for it.
     function goToPage(page: number, scrollOptions?: IScrollToPageOptions) {

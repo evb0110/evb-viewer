@@ -1,4 +1,6 @@
+import {isConstrainedHostMemory, resolveConstrainedIdleStatefulLaneTtlMs} from '@contracts/hostResourceProfile';
 import {isAbortError} from '@contracts/isAbortError';
+import {getConfiguredHostTotalRamBytes} from '@electron/resources/hostMemoryPressureMonitor';
 import {
     getActiveJobBrokerLease,
     getConfiguredMainJobBroker,
@@ -17,7 +19,12 @@ import {
     trackCommandExitProof,
 } from '@electron/native-tools/commandCancellationScope';
 import {createAbortError} from '@electron/utils/abort';
-import {openDesktopEngineLane, type IOpenDesktopEngineLaneOptions} from '@electron/utils/desktopEngineHostClient';
+import {
+    notifyDesktopEngineFamilyLaneIdle,
+    openDesktopEngineLane,
+    registerDesktopEngineFamilyIdleLanePolicy,
+    type IOpenDesktopEngineLaneOptions,
+} from '@electron/utils/desktopEngineHostClient';
 import {
     DesktopEngineHostExitError,
     isDesktopEngineHostError,
@@ -30,6 +37,14 @@ const MAX_LANES = 2;
 const LANE_IDLE_TTL_MS = 30_000;
 const DEFAULT_TIMEOUT_MS = 15 * 60 * 1_000;
 const MAX_DEAD_SESSIONS = 512;
+
+export function resolveDesktopWasmMaxLanes(totalRamBytes = getConfiguredHostTotalRamBytes()): number {
+    return isConstrainedHostMemory(totalRamBytes) ? 1 : MAX_LANES;
+}
+
+export function resolveDesktopWasmLaneIdleTtlMs(totalRamBytes = getConfiguredHostTotalRamBytes()): number {
+    return resolveConstrainedIdleStatefulLaneTtlMs(totalRamBytes, LANE_IDLE_TTL_MS);
+}
 
 export const DESKTOP_WASM_WORKER_MEMORY_FLOOR_BYTES = 64 * 1024 * 1024;
 
@@ -144,6 +159,7 @@ export interface IDesktopWasmLane {
     detachedForCommit: boolean;
     closed: boolean;
     exited: boolean;
+    retireWhenIdle: boolean;
     hostFailure: Error | undefined;
     idleTimer: NodeJS.Timeout | null;
     exitProof: Promise<boolean> | null;
@@ -285,10 +301,33 @@ export function createDesktopWasmWorkerPool<TTask extends IDesktopWasmTask<TResu
     const live = new Set<TTask>();
     const pendingCleanups = new Set<Promise<unknown>>();
     const reclaimers = new Map<JobBroker, () => void>();
+    let unregisterFamilyIdlePolicy: (() => void) | null = null;
     let startingLanes = 0;
     let shuttingDown = false;
     let suspendPumpDepth = 0;
     let nextRequestId = 0;
+
+    function isLaneProtected(lane: IDesktopWasmLane) {
+        return lane.busy || lane.sessions.size > 0 || lane.memory.token?.pinned === true;
+    }
+
+    function ensureFamilyIdlePolicyRegistered() {
+        if (unregisterFamilyIdlePolicy !== null) {
+            return;
+        }
+        unregisterFamilyIdlePolicy = registerDesktopEngineFamilyIdleLanePolicy(engine.family, {
+            hasProtectedLanes: () =>
+                startingLanes > 0 || queue.length > 0 || [...lanes].some((lane) => !lane.closed && isLaneProtected(lane)),
+            hasReclaimableIdleLanes: () => [...lanes].some((lane) => !lane.closed && !isLaneProtected(lane)),
+            reclaimIdleLanes: () => {
+                for (const lane of [...lanes]) {
+                    if (!lane.closed && !isLaneProtected(lane)) {
+                        void retireLane(lane);
+                    }
+                }
+            },
+        });
+    }
 
     // One group cancellation runs all its handlers before anything queued behind them starts.
     registerCommandCancelBatchHook({
@@ -491,7 +530,7 @@ export function createDesktopWasmWorkerPool<TTask extends IDesktopWasmTask<TResu
         if (warm !== undefined) {
             return warm;
         }
-        if (lanes.size + retiring.size + startingLanes < MAX_LANES) {
+        if (lanes.size + retiring.size + startingLanes < resolveDesktopWasmMaxLanes()) {
             return 'cold';
         }
         // The evicted lane keeps its slot until its exit is proven; that proof pumps again.
@@ -593,7 +632,8 @@ export function createDesktopWasmWorkerPool<TTask extends IDesktopWasmTask<TResu
     }
 
     function launch(task: TTask, warm?: IDesktopWasmLane) {
-        // Reserve the slot synchronously so a burst of cold starts never exceeds MAX_LANES.
+        ensureFamilyIdlePolicyRegistered();
+        // Reserve the slot synchronously so a burst of cold starts never exceeds the active lane cap.
         let holdsSlot = false;
         const takeSlot = () => {
             holdsSlot = true;
@@ -695,10 +735,15 @@ export function createDesktopWasmWorkerPool<TTask extends IDesktopWasmTask<TResu
                 ) {
                     lane.busy = false;
                     lane.detachedForCommit = false;
-                    // Reclaim the lane that has been idle longest first.
-                    lanes.delete(lane);
-                    lanes.add(lane);
-                    scheduleIdleEviction(lane);
+                    if (lane.retireWhenIdle && lane.sessions.size === 0) {
+                        void retireLane(lane);
+                    } else {
+                        // Reclaim the lane that has been idle longest first.
+                        lanes.delete(lane);
+                        lanes.add(lane);
+                        scheduleIdleEviction(lane);
+                        notifyDesktopEngineFamilyLaneIdle(engine.family);
+                    }
                     broker?.recheck();
                 } else {
                     lane.closed = true;
@@ -728,11 +773,20 @@ export function createDesktopWasmWorkerPool<TTask extends IDesktopWasmTask<TResu
             return;
         }
         lane.worker.unref?.();
+        if (lane.sessions.size > 0) {
+            return;
+        }
         lane.idleTimer = setTimeout(() => {
-            if (!lane.busy) {
-                void retireLane(lane);
+            lane.idleTimer = null;
+            if (lane.closed || lane.busy || lane.sessions.size > 0) {
+                return;
             }
-        }, LANE_IDLE_TTL_MS);
+            if (lane.memory.token?.pinned === true) {
+                scheduleIdleEviction(lane);
+                return;
+            }
+            void retireLane(lane);
+        }, resolveDesktopWasmLaneIdleTtlMs());
         lane.idleTimer.unref();
     }
 
@@ -788,6 +842,7 @@ export function createDesktopWasmWorkerPool<TTask extends IDesktopWasmTask<TResu
                 detachedForCommit: false,
                 closed: false,
                 exited: laneHandle.exited === true,
+                retireWhenIdle: false,
                 hostFailure: laneHandle.failure,
                 idleTimer: null,
                 exitProof: null,
@@ -1140,6 +1195,8 @@ export function createDesktopWasmWorkerPool<TTask extends IDesktopWasmTask<TResu
      */
     async function shutdown(): Promise<void> {
         shuttingDown = true;
+        unregisterFamilyIdlePolicy?.();
+        unregisterFamilyIdlePolicy = null;
         for (const unregister of reclaimers.values()) {
             unregister();
         }
@@ -1167,10 +1224,26 @@ export function createDesktopWasmWorkerPool<TTask extends IDesktopWasmTask<TResu
         }
     }
 
+    /**
+     * Unpins a session whose close timed out or failed before reaching the
+     * lane and marks the lane to retire as soon as no live sessions or busy
+     * work remain, preventing abandoned WASM guest state from sticking forever.
+     */
+    function abandonSession(lane: IDesktopWasmLane, sessionKey: string) {
+        if (lane.closed || !lane.sessions.delete(sessionKey)) {
+            return;
+        }
+        lane.retireWhenIdle = true;
+        if (!lane.busy && lane.sessions.size === 0) {
+            scheduleIdleEviction(lane);
+        }
+    }
+
     return {
         lanes: lanes as ReadonlySet<IDesktopWasmLane>,
         resolveLaneBroker,
         clearDeadSession,
+        abandonSession,
         createTaskLease,
         run,
         shutdown,

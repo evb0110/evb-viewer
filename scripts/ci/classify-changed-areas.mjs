@@ -123,6 +123,7 @@ const BROWSER_IMPORTED_ELECTRON_FILES = new Set([
     'electron/pdf/pdfPageCount.ts',
     'electron/pdf/pdfjsSnapshot.ts',
     'electron/platform-ipc/coreContract.ts',
+    'electron/resources/hostMemoryPressureMonitor.ts',
     'electron/resources/jobBroker.ts',
     'electron/resources/systemMemoryInfo.ts',
     'electron/runtimeConfig.ts',

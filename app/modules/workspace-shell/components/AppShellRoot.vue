@@ -966,16 +966,11 @@ watch(
             return;
         }
 
-        guardAsync(
-            (async () => {
-                await getDocumentWindowCapability().setWindowTitle(nextTitle);
-            })(),
-            {
-                category: 'background-diagnostic',
-                scope: 'window-title',
-                message: 'Failed to sync window title',
-            },
-        );
+        guardAsync(getDocumentWindowCapability().setWindowTitle(nextTitle), {
+            category: 'background-diagnostic',
+            scope: 'window-title',
+            message: 'Failed to sync window title',
+        });
     },
     {immediate: true},
 );
@@ -986,21 +981,19 @@ useTabsShellBindings({
     workspaceRefs,
     activeTabId,
     activeWorkspace,
-    createTab: () => {
-        return createTab({activate: true});
-    },
+    createTab: () => createTab({activate: true}),
     activateTab: (tabId) => {
         const pane = getPaneByTabId(tabId);
         if (pane) {
             activateTab(pane.paneId, tabId);
         }
     },
+    isTabShown: (tabId) => (!isFullscreen.value || activeTabId.value === tabId) && getPaneByTabId(tabId)?.activeTabId === tabId,
     handleCloseTab: async (tabId) => {
         const pane = getPaneByTabId(tabId);
-        if (!pane) {
-            return;
+        if (pane) {
+            await handleCloseTab(pane.paneId, tabId);
         }
-        await handleCloseTab(pane.paneId, tabId);
     },
     handleFallbackToolbarOpenFile,
     openPathInAppropriateTab,
@@ -1033,9 +1026,7 @@ function handleUpdatesDialogOpenUpdate(open: boolean) {
 traceRendererStartup('index.vue setup wiring complete');
 useAppShellLifecycle({
     cleanupEmptyPanes,
-    ensureUpdatesInitialized: async () => {
-        await ensureUpdatesInitialized();
-    },
+    ensureUpdatesInitialized,
     handleIncomingTabTransfer,
     cleanupDirectionalTabs,
     cleanupExternalFileDrop,

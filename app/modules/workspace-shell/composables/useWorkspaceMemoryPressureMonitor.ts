@@ -1,6 +1,12 @@
 import {getCurrentScope, onScopeDispose} from 'vue';
 import {useIntervalFn} from '@vueuse/core';
 import type {IHostRasterBudgetSnapshot} from '@contracts/hostPlatformFeature';
+import {
+    createMemoryPressureHysteresis,
+    resolveConstrainedHostPressureReserveBytes,
+    type IMemoryPressureHysteresis,
+    type THostMemoryPressureLevel,
+} from '@contracts/hostResourceProfile';
 import {guardAsync} from '@app/utils/asyncGuard';
 import {getHostCapability} from '@app/utils/getHostCapability';
 import {getSystemCapability} from '@app/utils/getSystemCapability';
@@ -13,23 +19,28 @@ const MEMORY_SAMPLE_INTERVAL_MS = 2_000;
 /** Keeps the renderer raster ledger aligned with live host memory headroom and per-window share. */
 export const useWorkspaceMemoryPressureMonitor = () => {
     const performanceProfile = resolvePerformanceProfile();
+    const constrainedMemoryClass = performanceProfile.physicalMemoryClass ?? 'standard';
+    const constrainedReserveBytes = resolveConstrainedHostPressureReserveBytes(constrainedMemoryClass);
+    const isConstrainedDesktopHost = constrainedReserveBytes !== null;
+    const localHysteresis: IMemoryPressureHysteresis | null =
+        constrainedReserveBytes === null ? null : createMemoryPressureHysteresis({moderateThresholdBytes: constrainedReserveBytes});
+
     const currentBudget = shallowRef(resolveWorkspaceMemoryBudget({performanceProfile}));
     let hostRasterSurfaceBytes: number | undefined;
     let receivedLiveRasterBudgetEvent = false;
+    let hostMemoryPressureLevel: THostMemoryPressureLevel | null = null;
+    let receivedLivePressureEvent = false;
     let disposed = false;
 
-    const sample = () => {
-        const memoryInfo = getSystemCapability().getMemoryInfo();
-        const environment = memoryInfo ? {totalMemoryBytes: memoryInfo.totalBytes} : undefined;
-        const baseBudget = resolveWorkspaceMemoryBudget({
+    const applyResolvedBudget = (
+        environment: {totalMemoryBytes: number} | undefined,
+        pressureLevel: THostMemoryPressureLevel,
+        baseBudget = resolveWorkspaceMemoryBudget({
             environment,
             performanceProfile,
             hostRasterSurfaceBytes,
-        });
-        const pressureLevel = resolveWorkspaceResourcePressureLevel({
-            memoryInfo,
-            systemFreeReserveBytes: baseBudget.systemFreeReserveBytes,
-        });
+        }),
+    ) => {
         workspaceSurfaceBudgetController.setBudget({
             maxBytes: baseBudget.maxRasterSurfaceBytes,
             pressureLevel,
@@ -41,6 +52,40 @@ export const useWorkspaceMemoryPressureMonitor = () => {
             hostRasterSurfaceBytes,
         });
     };
+
+    const sample = () => {
+        const memoryInfo = getSystemCapability().getMemoryInfo();
+        const environment = memoryInfo ? {totalMemoryBytes: memoryInfo.totalBytes} : undefined;
+        const baseBudget = resolveWorkspaceMemoryBudget({
+            environment,
+            performanceProfile,
+            hostRasterSurfaceBytes,
+        });
+        const pressureLevel: THostMemoryPressureLevel =
+            isConstrainedDesktopHost && hostMemoryPressureLevel !== null
+                ? hostMemoryPressureLevel
+                : localHysteresis !== null
+                  ? memoryInfo === null
+                      ? localHysteresis.getLevel()
+                      : localHysteresis.sample(memoryInfo.availableBytes)
+                  : resolveWorkspaceResourcePressureLevel({
+                        memoryInfo,
+                        systemFreeReserveBytes: baseBudget.systemFreeReserveBytes,
+                    });
+        applyResolvedBudget(environment, pressureLevel, baseBudget);
+    };
+
+    const isDocumentHidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden';
+
+    const interval = useIntervalFn(
+        () => {
+            if (!disposed && !isDocumentHidden() && !(isConstrainedDesktopHost && hostMemoryPressureLevel !== null)) {
+                sample();
+            }
+        },
+        MEMORY_SAMPLE_INTERVAL_MS,
+        {immediate: !isDocumentHidden()},
+    );
 
     const applyHostRasterBudget = (snapshot: IHostRasterBudgetSnapshot | null) => {
         if (disposed || !snapshot) {
@@ -57,7 +102,20 @@ export const useWorkspaceMemoryPressureMonitor = () => {
         return true;
     };
 
-    const isDocumentHidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden';
+    const applyHostMemoryPressure = (level: THostMemoryPressureLevel | null) => {
+        if (disposed || !isConstrainedDesktopHost || level === null) {
+            return false;
+        }
+        const changed = hostMemoryPressureLevel !== level;
+        hostMemoryPressureLevel = level;
+        // Main owns periodic 2 s sampling on constrained hosts; stop local polling
+        // while still applying pushed transitions immediately even when minimized/hidden.
+        interval?.pause();
+        if (changed) {
+            applyResolvedBudget(undefined, level);
+        }
+        return true;
+    };
 
     sample();
     const host = getHostCapability();
@@ -66,6 +124,14 @@ export const useWorkspaceMemoryPressureMonitor = () => {
             receivedLiveRasterBudgetEvent = true;
         }
     });
+    const unsubscribeMemoryPressure = isConstrainedDesktopHost
+        ? host.onMemoryPressureChange((level) => {
+              if (applyHostMemoryPressure(level)) {
+                  receivedLivePressureEvent = true;
+              }
+          })
+        : () => undefined;
+
     guardAsync(
         host.getRasterBudget().then((snapshot) => {
             if (!receivedLiveRasterBudgetEvent) {
@@ -78,19 +144,27 @@ export const useWorkspaceMemoryPressureMonitor = () => {
             message: 'Failed to read host raster budget',
         },
     );
-
-    const interval = useIntervalFn(
-        () => {
-            if (!disposed && !isDocumentHidden()) {
-                sample();
-            }
-        },
-        MEMORY_SAMPLE_INTERVAL_MS,
-        {immediate: !isDocumentHidden()},
-    );
+    if (isConstrainedDesktopHost) {
+        guardAsync(
+            host.getMemoryPressure().then((level) => {
+                if (!receivedLivePressureEvent) {
+                    applyHostMemoryPressure(level);
+                }
+            }),
+            {
+                category: 'background-diagnostic',
+                scope: 'workspace-memory',
+                message: 'Failed to read host memory pressure',
+            },
+        );
+    }
 
     const handleVisibilityChange = () => {
         if (disposed) {
+            return;
+        }
+        if (isConstrainedDesktopHost && hostMemoryPressureLevel !== null) {
+            // Main pushes pressure updates directly regardless of visibility.
             return;
         }
         if (isDocumentHidden()) {
@@ -115,6 +189,7 @@ export const useWorkspaceMemoryPressureMonitor = () => {
             interval?.pause();
             removeVisibilityListener();
             unsubscribeRasterBudget();
+            unsubscribeMemoryPressure();
         });
     }
     return readonly(currentBudget);

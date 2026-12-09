@@ -644,15 +644,21 @@ function getRestoreOpenedDocuments(checkpoint: IWorkspaceCheckpoint) {
     };
 }
 
-async function closeRestoreDocuments(ownerId: string, documents: IRestoreInFlight) {
+async function closeRestoreDocuments(ownerId: string, documents: IRestoreInFlight, shouldContinue?: () => boolean) {
+    if (shouldContinue && !shouldContinue()) {
+        return false;
+    }
     if (owners.get(ownerId)?.phase === 'discarded') {
-        return;
+        return false;
     }
     const own = await readOwnerCheckpoint(ownerId);
-    if (!own) {
-        return;
+    if (!own || (shouldContinue && !shouldContinue())) {
+        return false;
     }
     const unsaved = await unsavedTabIds(own.stored);
+    if (shouldContinue && !shouldContinue()) {
+        return false;
+    }
     const notReopened = [...(own.checkpoint.notReopened ?? [])];
     let closedTabCount = 0;
     const tabs = own.checkpoint.tabs.map((tab) => {
@@ -669,7 +675,7 @@ async function closeRestoreDocuments(ownerId: string, documents: IRestoreInFligh
         return blankTab(tab.tabId, tab.paneId);
     });
     if (closedTabCount === 0) {
-        return;
+        return false;
     }
     log.warn('Renderer ended while restoring; document tabs will not reopen', {closedTabCount});
     const directories = new Map(
@@ -677,7 +683,43 @@ async function closeRestoreDocuments(ownerId: string, documents: IRestoreInFligh
             tab.workingCopyRef !== null && own.stored.tabs[tab.tabId] ? [[tab.tabId, own.stored.tabs[tab.tabId]!.directory] as const] : [],
         ),
     );
+    if (shouldContinue && !shouldContinue()) {
+        return false;
+    }
     await writeOwnerCheckpoint(ownerId, undefined, encodeStored({...own.checkpoint, tabs, notReopened}, directories));
+    return true;
+}
+
+/**
+ * Defers automatic reopens of clean shown documents in the window's checkpoint
+ * on first renderer OOM recovery while preserving all unsaved/dirty tabs and
+ * their stored drafts.
+ */
+export function deferCleanCheckpointDocumentsForOomRecovery(senderId: number, owner?: WebContents, shouldContinue?: () => boolean) {
+    if (shouldContinue && !shouldContinue()) {
+        return Promise.resolve(false);
+    }
+    const {ownerId, record} = getOwner(senderId, owner, true);
+    if (!ownerId || !record || record.phase === 'discarded') {
+        return Promise.resolve(false);
+    }
+    return serialize(async () => {
+        if (shouldContinue && !shouldContinue()) {
+            return false;
+        }
+        if (owners.get(ownerId)?.phase === 'discarded') {
+            return false;
+        }
+        const own = await readOwnerCheckpoint(ownerId);
+        if (!own || (shouldContinue && !shouldContinue())) {
+            return false;
+        }
+        const documents = getRestoreOpenedDocuments(own.checkpoint);
+        if (documents.tabIds.size === 0) {
+            return false;
+        }
+        return closeRestoreDocuments(ownerId, {tabIds: documents.tabIds, sourceRefs: new Set()}, shouldContinue);
+    });
 }
 
 export function acknowledgeWorkspaceCheckpoint(senderId: number, owner?: WebContents) {

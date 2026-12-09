@@ -50,7 +50,7 @@ import {createPdfDetailRaster} from '@app/modules/pdf-viewer/runtime/sessions/cr
 import {getParsedPageAnnotations} from '@app/modules/pdf-viewer/runtime/rendering/usePdfAnnotationLayerRenderer';
 import type {IPdfPage} from '@app/types/pdfDocument';
 import {withPageStageTimeout} from '@app/modules/pdf-viewer/engine/pdf-page-render-timeout/withPageStageTimeout';
-import {PDF_PAGE_RENDER_TIMEOUT_MS, PDF_PAGE_TEXT_LAYER_TIMEOUT_MS} from '@app/constants/timeouts';
+import {resolvePdfPageRenderTimeoutMs, resolvePdfPageTextLayerTimeoutMs} from '@app/constants/timeouts';
 import {resolvePdfRasterJobPages} from '@app/modules/pdf-viewer/runtime/sessions/resolvePdfRasterJobPages';
 import type {TPdfDocumentView} from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSession';
 import type {TPdfViewportSession} from '@app/modules/pdf-viewer/runtime/sessions/createPdfViewportSession';
@@ -224,7 +224,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                 },
                 {flush: 'sync'},
             );
-            const timeoutId = window.setTimeout(giveUp, PDF_PAGE_TEXT_LAYER_TIMEOUT_MS);
+            const timeoutId = window.setTimeout(giveUp, resolvePdfPageTextLayerTimeoutMs());
             signal.addEventListener('abort', onAbort, {once: true});
             textLayerWaits.add(giveUp);
         });
@@ -341,7 +341,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             {
                 pageNumber,
                 stage: 'canvas-prepare',
-                timeoutMs: PDF_PAGE_RENDER_TIMEOUT_MS,
+                timeoutMs: resolvePdfPageRenderTimeoutMs(),
             },
             shouldContinue,
             undefined,

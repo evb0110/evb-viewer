@@ -72,8 +72,13 @@ vi.mock('@electron/features/djvu/main/ddjvuConversion', async (importOriginal) =
     convertDjvuPageToImage: mocks.convertDjvuPageToImage,
 }));
 
-const {clearDjvuPageSizeCacheForTests, getDjvuPageSizeWindowsForViewing, renderDjvuPagePreview} =
-    await import('@electron/features/djvu/main/pagePreview');
+const {
+    clearDjvuPageSizeCacheForTests,
+    getDjvuPageSizesForViewing,
+    getDjvuPageSizeWindowsForViewing,
+    getDjvuPageSourceInfoForViewing,
+    renderDjvuPagePreview,
+} = await import('@electron/features/djvu/main/pagePreview');
 
 describe('DjVu page preview helpers (DjVuLibre WASM)', () => {
     beforeEach(() => {
@@ -183,5 +188,35 @@ describe('DjVu page preview helpers (DjVuLibre WASM)', () => {
 
         await expect(renderDjvuPagePreview('/tmp/book.djvu', 1, undefined, {signal: controller.signal})).rejects.toThrow('Scroll canceled');
         expect(mocks.open).not.toHaveBeenCalled();
+    });
+
+    it('forwards memoryAdmissionTimeoutMs to runDjvuEngine when probing viewing page sizes', async () => {
+        mocks.runDjvuEngine.mockResolvedValueOnce([{width: 800, height: 1200, dpi: 300}]);
+        const sizes = await getDjvuPageSizesForViewing('/tmp/bounded-sizes.djvu', 1, {
+            memoryAdmissionTimeoutMs: 20_000,
+        });
+        expect(sizes).toEqual([{width: 800, height: 1200, dpi: 300}]);
+        expect(mocks.runDjvuEngine).toHaveBeenCalledWith(
+            {type: 'getPageSizes', djvuPath: '/tmp/bounded-sizes.djvu'},
+            expect.objectContaining({memoryAdmissionTimeoutMs: 20_000}),
+        );
+    });
+
+    it('forwards memoryAdmissionTimeoutMs to both outer lease and inner engine probe in getDjvuPageSourceInfoForViewing', async () => {
+        mocks.runDjvuEngine.mockImplementationOnce(async () => ({
+            pageCount: 2,
+            sourceDpi: 300,
+            isIndirect: false,
+            files: [],
+        }));
+        mocks.runDjvuEngine.mockResolvedValueOnce([{width: 800, height: 1200, dpi: 300}]);
+        const info = await getDjvuPageSourceInfoForViewing('/tmp/bounded-source-info.djvu', 1, {
+            memoryAdmissionTimeoutMs: 20_000,
+        });
+        expect(info.pageCount).toBe(2);
+        expect(mocks.runDjvuEngine).toHaveBeenCalledWith(
+            {type: 'getPageSizes', djvuPath: '/tmp/bounded-source-info.djvu', pageNumbers: [1]},
+            expect.objectContaining({memoryAdmissionTimeoutMs: 20_000}),
+        );
     });
 });

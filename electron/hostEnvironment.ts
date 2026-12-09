@@ -10,10 +10,20 @@ import {
     type IHostZenModeState,
     type THostPlatform,
 } from '@contracts/hostPlatformFeature';
-import {HOST_RASTER_POOL_MAX_BYTES, resolveHostWindowRasterShare, type THostResourceTier} from '@contracts/hostResourceProfile';
+import {
+    HOST_RASTER_POOL_MAX_BYTES,
+    resolveHostWindowRasterShare,
+    type THostMemoryPressureLevel,
+    type THostResourceTier,
+} from '@contracts/hostResourceProfile';
 import {writeHostBugReportBundle} from '@electron/writeHostBugReportBundle';
 import type {TFeatureEventMap, TFeatureMainBindings} from '@contracts/platformFeature';
 import {tryGetHostResourceProfileSnapshot} from '@electron/resources/hostResourceProfile';
+import {
+    getHostMemoryPressureLevel,
+    onHostMemoryPressureChange,
+    startHostMemoryPressureMonitor,
+} from '@electron/resources/hostMemoryPressureMonitor';
 import {getAllRegisteredAppWindows, onAppWindowRegistryChange} from '@electron/window/registry';
 import {onWindowClosed} from '@electron/window/onWindowClosed';
 import {createLogger} from '@electron/utils/createLogger';
@@ -53,6 +63,7 @@ interface IHostEnvironmentBroadcastState {
 }
 const hostEnvironmentBroadcastStateByWindow = new WeakMap<BrowserWindow, IHostEnvironmentBroadcastState>();
 const lastSentRasterBudgetByWindow = new WeakMap<BrowserWindow, IHostRasterBudgetSnapshot>();
+const lastSentMemoryPressureByWindow = new WeakMap<BrowserWindow, THostMemoryPressureLevel>();
 
 function areHostRasterBudgetSnapshotsEqual(left: IHostRasterBudgetSnapshot, right: IHostRasterBudgetSnapshot) {
     return (
@@ -111,6 +122,44 @@ function snapshotHostRasterBudgetForWindow(window: BrowserWindow | null): IHostR
         lastSentRasterBudgetByWindow.set(window, snapshot);
     }
     return snapshot;
+}
+
+function sendHostMemoryPressureToWindow(window: BrowserWindow, level: THostMemoryPressureLevel, options: {force?: boolean} = {}) {
+    if (window.isDestroyed()) {
+        return;
+    }
+    const webContents = window.webContents;
+    if (typeof webContents.isDestroyed === 'function' && webContents.isDestroyed()) {
+        return;
+    }
+    const lastSent = lastSentMemoryPressureByWindow.get(window);
+    if (!options.force && lastSent === level) {
+        return;
+    }
+    try {
+        sendHostEvent(webContents, HOST_PLATFORM_FEATURE.eventChannels.onMemoryPressureChange, level);
+        lastSentMemoryPressureByWindow.set(window, level);
+    } catch (error) {
+        logger.warn('Failed to send host memory pressure update', {error: getErrorMessage(error)});
+    }
+}
+
+export function broadcastHostMemoryPressureToAllWindows(level: THostMemoryPressureLevel | null = getHostMemoryPressureLevel()) {
+    if (level === null) {
+        return;
+    }
+    for (const window of getAllRegisteredAppWindows()) {
+        sendHostMemoryPressureToWindow(window, level);
+    }
+}
+
+function snapshotHostMemoryPressureForWindow(window: BrowserWindow | null): THostMemoryPressureLevel | null {
+    startHostMemoryPressureMonitor();
+    const level = getHostMemoryPressureLevel();
+    if (level !== null && window && !window.isDestroyed()) {
+        lastSentMemoryPressureByWindow.set(window, level);
+    }
+    return level;
 }
 
 function resolvePlatform(): THostPlatform {
@@ -412,6 +461,7 @@ export async function restoreHostNormalWindowForWindow(
 
 export const hostMainBindings = {
     snapshotHostRasterBudgetForWindow: (context) => snapshotHostRasterBudgetForWindow(BrowserWindow.fromWebContents(context.sender)),
+    snapshotHostMemoryPressureForWindow: (context) => snapshotHostMemoryPressureForWindow(BrowserWindow.fromWebContents(context.sender)),
     snapshotHostEnvironmentForWindow: (context) => snapshotHostEnvironmentForWindow(BrowserWindow.fromWebContents(context.sender)),
     snapshotHostZenModeForWindow: (context) => snapshotHostZenModeForWindow(BrowserWindow.fromWebContents(context.sender)),
     setHostZenModeForWindow: (context, active) => setHostZenModeForWindow(BrowserWindow.fromWebContents(context.sender), active),
@@ -488,6 +538,17 @@ function broadcastHostEnvironmentToAllWindows() {
 
 let displayWatcherInstalled = false;
 let rasterBudgetRegistryWatcherInstalled = false;
+let memoryPressureWatcherInstalled = false;
+
+function ensureHostMemoryPressureWatcher() {
+    if (!memoryPressureWatcherInstalled) {
+        memoryPressureWatcherInstalled = true;
+        onHostMemoryPressureChange((level) => {
+            broadcastHostMemoryPressureToAllWindows(level);
+        });
+    }
+    startHostMemoryPressureMonitor();
+}
 
 function ensureHostRasterBudgetRegistryWatcher() {
     if (rasterBudgetRegistryWatcherInstalled || typeof onAppWindowRegistryChange !== 'function') {
@@ -501,6 +562,7 @@ function ensureHostRasterBudgetRegistryWatcher() {
 
 export function installHostEnvironmentDisplayWatcher() {
     ensureHostRasterBudgetRegistryWatcher();
+    ensureHostMemoryPressureWatcher();
     if (displayWatcherInstalled) {
         return;
     }
@@ -517,6 +579,7 @@ export function installHostEnvironmentDisplayWatcher() {
 
 export function attachHostEnvironmentToWindow(window: BrowserWindow) {
     ensureHostRasterBudgetRegistryWatcher();
+    ensureHostMemoryPressureWatcher();
     const webContents = window.webContents;
     const handleMove = () => {
         scheduleHostEnvironmentBroadcastForWindow(window);
@@ -528,6 +591,10 @@ export function attachHostEnvironmentToWindow(window: BrowserWindow) {
         const snapshot = resolveCurrentHostRasterBudgetSnapshot();
         if (snapshot) {
             sendHostRasterBudgetToWindow(window, snapshot, {force: true});
+        }
+        const pressureLevel = getHostMemoryPressureLevel();
+        if (pressureLevel !== null) {
+            sendHostMemoryPressureToWindow(window, pressureLevel, {force: true});
         }
     };
     const handleZenModeChange = () => {
@@ -582,6 +649,7 @@ export function attachHostEnvironmentToWindow(window: BrowserWindow) {
         }
         hostEnvironmentBroadcastStateByWindow.delete(window);
         lastSentRasterBudgetByWindow.delete(window);
+        lastSentMemoryPressureByWindow.delete(window);
         window.removeListener('move', handleMove);
         window.removeListener('moved', handleMove);
         window.removeListener('enter-full-screen', handleZenModeChange);

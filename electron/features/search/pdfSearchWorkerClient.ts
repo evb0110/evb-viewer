@@ -3,6 +3,7 @@ import {randomUUID} from 'node:crypto';
 import {renameSync, rmSync, statSync} from 'node:fs';
 import {lstat, mkdtemp, open, rm, type FileHandle} from 'node:fs/promises';
 import {join} from 'node:path';
+import {isConstrainedHostMemory, resolveConstrainedIdleStatefulLaneTtlMs} from '@contracts/hostResourceProfile';
 import {isAbortError} from '@contracts/isAbortError';
 import {NATIVE_ERROR_CODES, type TNativeErrorCode} from '@contracts/nativeErrors';
 import {PDF_SEARCH_WASM_MAX_INDEX_BYTES} from '@contracts/searchIndexWire';
@@ -14,8 +15,15 @@ import type {
     IWorkerIndexFileStamp,
     TPdfSearchWorkerCommand,
 } from '@electron/features/search/pdfSearchWorkerOps';
+import {getHostResourceProfileSnapshot} from '@electron/resources/hostResourceProfile';
 import {getAppTempDir} from '@electron/utils/appTempDir';
-import {openDesktopEngineLane, type IDesktopEngineLane, type IOpenDesktopEngineLaneOptions} from '@electron/utils/desktopEngineHostClient';
+import {
+    notifyDesktopEngineFamilyLaneIdle,
+    openDesktopEngineLane,
+    registerDesktopEngineFamilyIdleLanePolicy,
+    type IDesktopEngineLane,
+    type IOpenDesktopEngineLaneOptions,
+} from '@electron/utils/desktopEngineHostClient';
 import {isDesktopEngineHostError, type IDesktopEngineLaneStartDescriptor} from '@electron/utils/desktopEngineHostProtocol';
 import {getErrorMessage} from '@electron/utils/error';
 import {isSameFileIdentity, readFileIdentity, type IFileIdentity} from '@electron/utils/fileIdentity';
@@ -23,6 +31,22 @@ import {WasmJob} from '@wasm-runtime/wasmJobTelemetry';
 
 const MAX_WARM_WORKERS = 2;
 const WORKER_IDLE_TTL_MS = 30_000;
+
+function readHostTotalRamBytes(): number {
+    try {
+        return getHostResourceProfileSnapshot().totalRamBytes ?? 0;
+    } catch {
+        return 0;
+    }
+}
+
+export function resolvePdfSearchMaxWarmWorkers(totalRamBytes = readHostTotalRamBytes()): number {
+    return isConstrainedHostMemory(totalRamBytes) ? 1 : MAX_WARM_WORKERS;
+}
+
+export function resolvePdfSearchWorkerIdleTtlMs(totalRamBytes = readHostTotalRamBytes()): number {
+    return resolveConstrainedIdleStatefulLaneTtlMs(totalRamBytes, WORKER_IDLE_TTL_MS);
+}
 // Matches DEFAULT_NATIVE_COMMAND_TIMEOUT_MS in runNativeCommand.ts (15 minutes).
 const DEFAULT_SEARCH_WORKER_TIMEOUT_MS = 15 * 60 * 1_000;
 // Maximum delay supported by Node.js setTimeout (32-bit signed integer ms).
@@ -226,8 +250,26 @@ function createSearchWorkerPool() {
     const queue: IQueuedTask[] = [];
     let nextRequestId = 0;
     let exitHookRegistered = false;
+    let unregisterFamilyIdlePolicy: (() => void) | null = null;
     let responseDirPromise: Promise<string> | null = null;
     let responseDirPath: string | null = null;
+
+    function ensureFamilyIdlePolicyRegistered() {
+        if (unregisterFamilyIdlePolicy !== null) {
+            return;
+        }
+        unregisterFamilyIdlePolicy = registerDesktopEngineFamilyIdleLanePolicy('search', {
+            hasProtectedLanes: () => startingWorkers > 0 || queue.length > 0 || [...workers].some((entry) => !entry.closed && entry.busy),
+            hasReclaimableIdleLanes: () => [...workers].some((entry) => !entry.closed && !entry.busy),
+            reclaimIdleLanes: () => {
+                for (const entry of [...workers]) {
+                    if (!entry.closed && !entry.busy) {
+                        void destroyWorker(entry);
+                    }
+                }
+            },
+        });
+    }
 
     const cleanupPendingStagedPathsOnProcessExit = () => {
         if (pendingStagedIndexPaths.size === 0) {
@@ -371,8 +413,9 @@ function createSearchWorkerPool() {
             if (!entry.busy) {
                 void destroyWorker(entry);
             }
-        }, WORKER_IDLE_TTL_MS);
+        }, resolvePdfSearchWorkerIdleTtlMs());
         entry.idleTimer.unref();
+        notifyDesktopEngineFamilyLaneIdle('search');
     }
 
     function commandIndexPath(command: TPdfSearchWorkerCommand): string | undefined {
@@ -421,7 +464,7 @@ function createSearchWorkerPool() {
         while (queue.length > 0) {
             const candidate = queue[0]!;
             const idle = selectIdleWorker(commandIndexPath(candidate.command));
-            if (!idle && workers.size + startingWorkers >= MAX_WARM_WORKERS) {
+            if (!idle && workers.size + startingWorkers >= resolvePdfSearchMaxWarmWorkers()) {
                 return;
             }
             const next = queue.shift()!;
@@ -438,7 +481,8 @@ function createSearchWorkerPool() {
                 continue;
             }
             // Reserve the slot synchronously before awaiting hosted lane readiness so a
-            // burst of cold-start calls never exceeds MAX_WARM_WORKERS.
+            // burst of cold-start calls never exceeds the active worker cap.
+            ensureFamilyIdlePolicyRegistered();
             startingWorkers += 1;
             startWorkerAndDispatch(next);
         }
@@ -953,6 +997,8 @@ function createSearchWorkerPool() {
     }
 
     function shutdown(): Promise<void> {
+        unregisterFamilyIdlePolicy?.();
+        unregisterFamilyIdlePolicy = null;
         const shutdownError = new Error('Search worker pool shut down');
         bumpPathCommitSeq(undefined);
         for (const task of queue.splice(0)) {

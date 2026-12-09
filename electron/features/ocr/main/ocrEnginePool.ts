@@ -13,9 +13,12 @@ import {
     resolveOcrLaneResources,
     sumOcrModelBytes,
 } from '@electron/features/ocr/main/ocrRuntimePolicy';
+import {resolveConstrainedIdleStatefulLaneTtlMs} from '@contracts/hostResourceProfile';
 import {createAbortError} from '@contracts/isAbortError';
 import type {TOcrModelCode} from '@contracts/ocrLanguages';
 import type {IOcrEngineLaneReply, TDesktopOcrEngineRequest} from '@electron/features/ocr/main/ocrEngineHostProtocol';
+import {onHostMemoryPressureChange} from '@electron/resources/hostMemoryPressureMonitor';
+import {getHostResourceProfileSnapshot} from '@electron/resources/hostResourceProfile';
 import {mainJobBroker, type IJobBrokerLease, type IJobBrokerRequest, type JobBroker} from '@electron/resources/jobBroker';
 import {getUnprovenNativeTerminationDetail, markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
 import {resolveUnpackedWorkerPath} from '@electron/utils/workerTask';
@@ -23,6 +26,18 @@ import {resolveUnpackedWorkerPath} from '@electron/utils/workerTask';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 // A worker keeps its engine and models loaded between pages for a while.
 const ENGINE_IDLE_TTL_MS = 60_000;
+
+function readHostTotalRamBytes(): number {
+    try {
+        return getHostResourceProfileSnapshot().totalRamBytes ?? 0;
+    } catch {
+        return 0;
+    }
+}
+
+export function resolveOcrEngineIdleTtlMs(totalRamBytes = readHostTotalRamBytes()): number {
+    return resolveConstrainedIdleStatefulLaneTtlMs(totalRamBytes, ENGINE_IDLE_TTL_MS);
+}
 // One Tesseract pass may run three minutes, as in the browser.
 const PASS_TIMEOUT_MS = 3 * 60 * 1000;
 // How long a canceled/timed-out/failed pass waits for its lane to confirm exit
@@ -237,7 +252,7 @@ export function createOcrEnginePool(options: IOcrEnginePoolOptions) {
             return;
         }
         entry.busy = false;
-        entry.idleTimer = setTimeout(() => end(entry), ENGINE_IDLE_TTL_MS);
+        entry.idleTimer = setTimeout(() => end(entry), resolveOcrEngineIdleTtlMs());
         entry.idleTimer.unref();
         wakeWaiter();
     };
@@ -258,6 +273,11 @@ export function createOcrEnginePool(options: IOcrEnginePoolOptions) {
         }
     };
     const unregisterReclaimer = broker.registerMemoryReclaimer(reclaimIdleWorkers);
+    const unregisterPressure = onHostMemoryPressureChange((level) => {
+        if (level !== 'none') {
+            reclaimIdleWorkers();
+        }
+    });
 
     /**
      * An idle worker for a pass, preferring one whose warm instance has the
@@ -704,6 +724,7 @@ export function createOcrEnginePool(options: IOcrEnginePoolOptions) {
         terminate() {
             closed = true;
             unregisterReclaimer();
+            unregisterPressure();
             for (const entry of Array.from(workers)) {
                 end(entry);
             }

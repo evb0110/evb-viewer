@@ -87,6 +87,8 @@ export type TWorkspaceDocumentAssignment = Omit<ITabMetadataCore, 'originalBacke
     recoveryWorkingCopyPath?: TDocumentRef | null | undefined;
     /** The reader asked to open it; its hidden tab opens it when shown. Otherwise the tab restores what it held. */
     deferredReaderOpen?: boolean | undefined;
+    /** Hold automatic shown-tab restore until `releaseDeferredRestore()` runs (used by sequential checkpoint restore). */
+    deferAutoRestore?: boolean | undefined;
 };
 
 export type TReadonlyWorkspaceDocumentTarget = Readonly<IWorkspaceDocumentTarget>;
@@ -131,6 +133,8 @@ export interface IWorkspaceDocumentController {
     readonly views: Readonly<ShallowRef<ReadonlyMap<string, IWorkspaceDocumentView>>>;
     readonly operationLease: IDocumentOperationLease;
     assign(document: TWorkspaceDocumentAssignment): void;
+    /** Releases a deferred sequential checkpoint restore so a shown tab can begin opening. */
+    releaseDeferredRestore(): void;
     /** Whether the assigned document waits to open as the reader's own open; any claimed open ends the wait. */
     isDeferredReaderOpen(): boolean;
     claimOpen(request: IWorkspaceOpenRequest, onPresented?: () => void): string;
@@ -316,6 +320,7 @@ export function createWorkspaceDocumentController(options: {
         failure: null,
         dirty: false,
         recoveryWorkingCopyPath: null,
+        deferredRestore: false,
     });
     const views = shallowRef(new Map<string, IWorkspaceDocumentViewRecord>());
     const operationLease = createDocumentOperationLease();
@@ -460,9 +465,17 @@ export function createWorkspaceDocumentController(options: {
                 failure: null,
                 dirty: document.isDirty,
                 recoveryWorkingCopyPath: document.recoveryWorkingCopyPath ?? null,
+                deferredRestore: hasDocument && document.deferAutoRestore === true,
             },
             true,
         );
+    }
+
+    function releaseDeferredRestore() {
+        if (!snapshot.value.deferredRestore) {
+            return;
+        }
+        update({deferredRestore: false});
     }
 
     function claimOpen(request: IWorkspaceOpenRequest, onPresented?: () => void) {
@@ -483,6 +496,7 @@ export function createWorkspaceDocumentController(options: {
                 activeTransaction: transaction,
                 openingLabel: null,
                 failure: null,
+                deferredRestore: false,
             },
             true,
         );
@@ -607,6 +621,7 @@ export function createWorkspaceDocumentController(options: {
                         identity: next,
                         phase: snapshot.value.phase === 'presented' ? 'empty' : snapshot.value.phase,
                         recoveryWorkingCopyPath: null,
+                        deferredRestore: false,
                     },
                     true,
                 );
@@ -645,6 +660,7 @@ export function createWorkspaceDocumentController(options: {
                 openingLabel: null,
                 failure: null,
                 recoveryWorkingCopyPath: null,
+                deferredRestore: false,
                 ...(transaction.kind === 'open' && !resumesCheckpointWorkingCopy
                     ? {
                           identity: {
@@ -745,6 +761,7 @@ export function createWorkspaceDocumentController(options: {
                 failure: null,
                 dirty: false,
                 recoveryWorkingCopyPath: null,
+                deferredRestore: false,
             },
             true,
             releaseDjvu,
@@ -902,6 +919,7 @@ export function createWorkspaceDocumentController(options: {
         views,
         operationLease,
         assign,
+        releaseDeferredRestore,
         isDeferredReaderOpen: () => deferredReaderOpen,
         claimOpen,
         cancelOpen,

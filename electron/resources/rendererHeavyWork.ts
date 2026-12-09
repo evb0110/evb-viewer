@@ -10,6 +10,7 @@ import type {
 import {getCurrentMainOperationCancellationSignal} from '@electron/operation-lifecycle/mainOperationLifecycle';
 import {
     createStableJobBrokerOwnerId,
+    JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS,
     mainJobBroker,
     type IJobBrokerParkedMemory,
     type IJobBrokerRunContext,
@@ -91,6 +92,7 @@ export interface IRendererHeavyWorkControllerOptions {
     broker?: JobBroker;
     resources?: IJobResourceVector;
     parkedDjvuBytes?: number;
+    memoryAdmissionTimeoutMs?: number | undefined;
     sendReclaimEvent?: (sender: IRendererHeavyWorkSender, event: IRendererHeavyWorkReclaimEvent) => void;
 }
 
@@ -221,6 +223,7 @@ export class RendererHeavyWorkController {
     private readonly broker: JobBroker;
     private readonly resources: IJobResourceVector;
     private readonly parkedDjvuBytes: number;
+    private readonly memoryAdmissionTimeoutMs: number;
     private readonly sendReclaimEvent: (sender: IRendererHeavyWorkSender, event: IRendererHeavyWorkReclaimEvent) => void;
     private readonly windows = new Map<IRendererHeavyWorkSender, IWindowLeaseState>();
     private readonly epochs = new WeakMap<IRendererHeavyWorkSender, number>();
@@ -233,6 +236,7 @@ export class RendererHeavyWorkController {
         this.broker = options.broker ?? mainJobBroker;
         this.resources = {...(options.resources ?? RENDERER_HEAVY_WORK_RESOURCES)};
         this.parkedDjvuBytes = options.parkedDjvuBytes ?? RENDERER_HEAVY_WORK_PARKED_DJVU_BYTES;
+        this.memoryAdmissionTimeoutMs = options.memoryAdmissionTimeoutMs ?? JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS;
         this.sendReclaimEvent = options.sendReclaimEvent ?? defaultSendReclaimEvent;
         this.unregisterReclaimer = this.broker.registerMemoryReclaimer(() => this.handleMemoryPressure());
     }
@@ -797,6 +801,7 @@ export class RendererHeavyWorkController {
                     admissionClass: 'interactive',
                     resources: {...this.resources},
                     perOwnerLimit: 1,
+                    memoryAdmissionTimeoutMs: this.memoryAdmissionTimeoutMs,
                     signal: pending.brokerAbortController.signal,
                     ...(parkedToResume ? {resumeParked: parkedToResume.token} : {}),
                 },

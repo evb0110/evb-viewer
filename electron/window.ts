@@ -8,7 +8,15 @@ import {createLogger} from '@electron/utils/createLogger';
 import {createWindowSecurity} from '@electron/window/createWindowSecurity';
 import {setupContentSecurityPolicy} from '@electron/security/csp';
 import {getErrorMessage} from '@electron/utils/error';
-import {getWindowStartupPhase, publishWindowStartupPhase, waitForInitialRendererReady} from '@electron/window/rendererReady';
+import {
+    getWindowStartupPhase,
+    hasPendingInitialRendererReady,
+    publishWindowStartupPhase,
+    rearmInitialRendererReadyDeadline,
+    resetWindowStartupPhase,
+    resolveWindowRendererReadyTimeoutMs,
+    waitForInitialRendererReady,
+} from '@electron/window/rendererReady';
 import {loadStartupPlaceholder, STARTUP_WINDOW_BACKGROUNDS} from '@electron/window/loadStartupPlaceholder';
 import {getAllRegisteredAppWindows, getRegisteredMainWindow, registerAppWindow} from '@electron/window/registry';
 import {onWindowClosed} from '@electron/window/onWindowClosed';
@@ -18,7 +26,10 @@ import type {IRawIpcRegistrationAudit} from '@electron/platform-ipc/rawIpcRegist
 import {captureMainFailure} from '@electron/features/diagnostics/public';
 import {createWindowStartupOptions} from '@electron/window/createWindowStartupOptions';
 import {loadSettings} from '@electron/settings';
+import {getHostResourceProfileSnapshot} from '@electron/resources/hostResourceProfile';
+import {deferCleanCheckpointDocumentsForOomRecovery} from '@electron/workspaceCheckpointStore';
 import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
+import {resolveHostTimeoutScale} from '@contracts/hostResourceProfile';
 import {UI_SCALE_PREFERENCE_ARGUMENT_PREFIX} from '@contracts/settings';
 import type {TUiScalePreference} from '@contracts/shared';
 import type {TRendererStartupFailure} from '@contracts/windowTabsPlatformFeature';
@@ -35,7 +46,20 @@ const windowStartupStartedAt = Date.now();
 const STARTUP_TRACE_ENABLED = runtimeConfig.startupTrace;
 const UNRESPONSIVE_RECOVERY_DELAY_MS = 15_000;
 const RENDERER_RECOVERY_WINDOW_MS = 5 * 60_000;
+export const RENDERER_RECOVERY_TOTAL_WINDOW_MS = 120_000;
 const RENDERER_RECOVERY_MAX_ATTEMPTS = 3;
+
+function readHostTotalRamBytes(): number {
+    try {
+        return getHostResourceProfileSnapshot().totalRamBytes ?? 0;
+    } catch {
+        return 0;
+    }
+}
+
+export function resolveUnresponsiveRecoveryDelayMs(totalRamBytes = readHostTotalRamBytes()): number {
+    return UNRESPONSIVE_RECOVERY_DELAY_MS * resolveHostTimeoutScale(totalRamBytes);
+}
 
 // Match the renderer's useUiScale presets. Both use the display the window opens on.
 const STARTUP_UI_SCALES: Record<Exclude<TUiScalePreference, 'auto'>, number> = {
@@ -177,10 +201,12 @@ function createWindowLoadFailureOwner(): IWindowLoadFailureOwner {
 interface IRendererDiagnosticsOptions {
     onRendererGone?: () => void;
     onRecoveryFailure?: (receipt: FailureReceipt | undefined) => void;
+    onArmRecoveryReadiness?: (timeoutMs: number, onTimeout: () => void) => void;
 }
 
 interface IRendererDiagnosticsHandle {
     isRecoveryLoadInFlight: () => boolean;
+    onShellInteractive: () => void;
     presentFailure: (failure: TRendererStartupFailure, reload: () => void) => void;
     reportRecoveryLoadFailure: (error: unknown) => FailureReceipt | undefined;
 }
@@ -244,8 +270,13 @@ async function lockRendererZoom(window: BrowserWindow) {
     }
 }
 
-async function promptUnresponsiveRendererRecovery(window: BrowserWindow, windowId: number, recoverRenderer: (reason: string) => void) {
-    if (window.isDestroyed()) {
+async function promptUnresponsiveRendererRecovery(
+    window: BrowserWindow,
+    windowId: number,
+    isCurrentGeneration: () => boolean,
+    recoverRenderer: (reason: string) => void,
+) {
+    if (window.isDestroyed() || !isCurrentGeneration()) {
         return;
     }
 
@@ -269,7 +300,7 @@ async function promptUnresponsiveRendererRecovery(window: BrowserWindow, windowI
             noLink: true,
         });
 
-        if (response === BUTTON_RELOAD && !window.isDestroyed()) {
+        if (response === BUTTON_RELOAD && !window.isDestroyed() && isCurrentGeneration()) {
             recoverRenderer('unresponsive-dialog-reload');
         }
     } catch (error) {
@@ -282,7 +313,9 @@ async function promptUnresponsiveRendererRecovery(window: BrowserWindow, windowI
         } else {
             reportWindowFailure('MAIN_UNRESPONSIVE_RECOVERY_FAILED', message, error);
         }
-        recoverRenderer('unresponsive-dialog-fallback');
+        if (!window.isDestroyed() && isCurrentGeneration()) {
+            recoverRenderer('unresponsive-dialog-fallback');
+        }
     }
 }
 
@@ -290,15 +323,17 @@ async function promptUnresponsiveRendererRecovery(window: BrowserWindow, windowI
 // or whose startup timed out shows no app. Instead of leaving it blank, the
 // user may reload it once more or close it; unsaved work stays in the
 // workspace recovery record either way. The answer acts only while that failure
-// is still the window's phase: a recovered shell or a newer load supersedes it.
+// is still the window's phase and generation: a recovered shell or a newer load
+// supersedes it.
 async function promptFailedRendererRecovery(
     window: BrowserWindow,
     windowId: number,
     failure: Exclude<TRendererStartupFailure, {reason: 'renderer-error'}>,
+    isCurrentGeneration: () => boolean,
     reloadRenderer: () => void,
 ) {
     const {reason} = failure;
-    if (window.isDestroyed()) {
+    if (window.isDestroyed() || !isCurrentGeneration()) {
         return;
     }
     if (config.automation.hideWindow || config.automation.noFocus) {
@@ -343,7 +378,7 @@ async function promptFailedRendererRecovery(
                 return BUTTON_CLOSE;
             },
         );
-    if (window.isDestroyed() || getWindowStartupPhase(windowId) !== failure) {
+    if (window.isDestroyed() || !isCurrentGeneration() || getWindowStartupPhase(windowId) !== failure) {
         return;
     }
     if (response === BUTTON_RELOAD) {
@@ -356,21 +391,28 @@ async function promptFailedRendererRecovery(
 function attachRendererDiagnostics(window: BrowserWindow, options: IRendererDiagnosticsOptions = {}): IRendererDiagnosticsHandle {
     const webContents = window.webContents;
     const windowId = window.id;
+    let generation = 0;
     let recoveryInFlight = false;
+    let recoveryEpisodeStartedAt: number | null = null;
     let recentRecoveryAttempts: number[] = [];
     let unresponsiveRecoveryTimer: NodeJS.Timeout | null = null;
     let unresponsivePromptInFlight = false;
+    let unresponsivePromptToken = 0;
     let activeRecoveryFailure: {
+        generation: number;
         reason: string;
         reported: boolean;
         receipt?: FailureReceipt;
     } | null = null;
 
-    const isRecoveryUnavailable = (includePrompt = false) => {
-        const now = Date.now();
+    const pruneRecoveryAttempts = (now: number) => {
         recentRecoveryAttempts = recentRecoveryAttempts.filter((attemptedAt) => now - attemptedAt < RENDERER_RECOVERY_WINDOW_MS);
+    };
+
+    const isRecoveryUnavailable = (includePrompt = false, allowSupersedeInFlight = false) => {
+        pruneRecoveryAttempts(performance.now());
         return (
-            recoveryInFlight ||
+            (!allowSupersedeInFlight && recoveryInFlight) ||
             window.isDestroyed() ||
             recentRecoveryAttempts.length >= RENDERER_RECOVERY_MAX_ATTEMPTS ||
             (includePrompt && unresponsivePromptInFlight)
@@ -385,10 +427,10 @@ function attachRendererDiagnostics(window: BrowserWindow, options: IRendererDiag
         unresponsiveRecoveryTimer = null;
     };
 
-    const reportRecoveryLoadFailure = (error: unknown) => {
+    const reportRecoveryLoadFailure = (error: unknown, expectedGeneration = generation) => {
         const failure = activeRecoveryFailure;
-        if (!failure || failure.reported) {
-            return failure?.receipt;
+        if (!failure || failure.generation !== expectedGeneration || failure.reported) {
+            return failure?.generation === expectedGeneration ? failure.receipt : undefined;
         }
 
         failure.reported = true;
@@ -418,37 +460,89 @@ function attachRendererDiagnostics(window: BrowserWindow, options: IRendererDiag
         return receipt;
     };
 
-    const recoverRenderer = (reason: string) => {
-        if (config.isDev || isRecoveryUnavailable()) {
-            return;
+    const recoverRenderer = (reason: string, recoverOptions: {isOom?: boolean; supersedeInFlight?: boolean} = {}): boolean => {
+        if (config.isDev || isRecoveryUnavailable(false, recoverOptions.supersedeInFlight === true)) {
+            if (recoverOptions.supersedeInFlight) {
+                // Fence any superseded in-flight attempt so late completions cannot mutate state.
+                generation += 1;
+                activeRecoveryFailure = null;
+                recoveryInFlight = false;
+            }
+            return false;
         }
 
+        const now = performance.now();
+        recoveryEpisodeStartedAt ??= now;
+        const remainingEpisodeMs = RENDERER_RECOVERY_TOTAL_WINDOW_MS - (now - recoveryEpisodeStartedAt);
+        if (remainingEpisodeMs <= 0) {
+            generation += 1;
+            activeRecoveryFailure = null;
+            recoveryInFlight = false;
+            return false;
+        }
+
+        const myGeneration = ++generation;
+        const readinessTimeoutMs = Math.min(resolveWindowRendererReadyTimeoutMs(), remainingEpisodeMs);
         recoveryInFlight = true;
-        recentRecoveryAttempts.push(Date.now());
+        recentRecoveryAttempts.push(now);
         activeRecoveryFailure = {
+            generation: myGeneration,
             reason,
             reported: false,
         };
         clearUnresponsiveRecoveryTimer();
+        unresponsivePromptToken += 1;
+        unresponsivePromptInFlight = false;
+        options.onArmRecoveryReadiness?.(readinessTimeoutMs, () => {
+            if (myGeneration === generation) {
+                generation += 1;
+                activeRecoveryFailure = null;
+                recoveryInFlight = false;
+            }
+        });
         logger.warn('Attempting renderer recovery load', {
             reason,
             windowId,
             attempt: recentRecoveryAttempts.length,
+            generation: myGeneration,
+            readinessTimeoutMs,
         });
         void (async () => {
             try {
                 await ensureWindowRuntimeReady();
-                if (window.isDestroyed()) {
+                if (myGeneration !== generation || window.isDestroyed()) {
+                    return;
+                }
+                if (recoverOptions.isOom) {
+                    try {
+                        await deferCleanCheckpointDocumentsForOomRecovery(
+                            webContents.id,
+                            webContents,
+                            () => myGeneration === generation && !window.isDestroyed(),
+                        );
+                    } catch (error) {
+                        logger.warn('Could not defer clean checkpoint documents before OOM recovery', {
+                            windowId,
+                            error: getErrorMessage(error),
+                        });
+                    }
+                }
+                if (myGeneration !== generation || window.isDestroyed()) {
                     return;
                 }
                 await window.loadURL(config.renderer.url);
             } catch (error) {
-                reportRecoveryLoadFailure(error);
+                if (myGeneration === generation) {
+                    reportRecoveryLoadFailure(error, myGeneration);
+                }
             } finally {
-                activeRecoveryFailure = null;
-                recoveryInFlight = false;
+                if (myGeneration === generation) {
+                    activeRecoveryFailure = null;
+                    recoveryInFlight = false;
+                }
             }
         })();
+        return true;
     };
 
     webContents.on('render-process-gone', (_event, details) => {
@@ -468,14 +562,23 @@ function attachRendererDiagnostics(window: BrowserWindow, options: IRendererDiag
         }
         reportWindowFailure('MAIN_RENDERER_PROCESS_GONE', message);
         // Development runs no recovery, so its renderer is as gone as one out of attempts.
-        if (config.isDev || (!recoveryInFlight && isRecoveryUnavailable())) {
+        if (config.isDev) {
             publishWindowStartupPhase(windowId, {
                 phase: 'failed',
                 reason: 'renderer-gone',
             });
             return;
         }
-        recoverRenderer(`render-process-gone:${details.reason}`);
+        const started = recoverRenderer(`render-process-gone:${details.reason}`, {
+            isOom: details.reason === 'oom',
+            supersedeInFlight: true,
+        });
+        if (!started) {
+            publishWindowStartupPhase(windowId, {
+                phase: 'failed',
+                reason: 'renderer-gone',
+            });
+        }
     });
 
     webContents.on('preload-error', (_event, preloadPath, error) => {
@@ -493,54 +596,88 @@ function attachRendererDiagnostics(window: BrowserWindow, options: IRendererDiag
 
     window.on('unresponsive', () => {
         logger.warn('Renderer window unresponsive', {windowId});
-        if (config.isDev || isRecoveryUnavailable(true) || UNRESPONSIVE_RECOVERY_DELAY_MS <= 0) {
+        const unresponsiveDelayMs = resolveUnresponsiveRecoveryDelayMs();
+        if (config.isDev || isRecoveryUnavailable(true) || unresponsiveDelayMs <= 0) {
             return;
         }
         clearUnresponsiveRecoveryTimer();
+        const scheduledGeneration = generation;
         unresponsiveRecoveryTimer = setTimeout(() => {
             unresponsiveRecoveryTimer = null;
-            if (isRecoveryUnavailable(true)) {
+            if (scheduledGeneration !== generation || isRecoveryUnavailable(true)) {
                 return;
             }
 
             unresponsivePromptInFlight = true;
-            const message = `[renderer] window remained unresponsive after ${UNRESPONSIVE_RECOVERY_DELAY_MS}ms ` + `(windowId=${windowId})`;
+            const myPromptToken = ++unresponsivePromptToken;
+            const message = `[renderer] window remained unresponsive after ${unresponsiveDelayMs}ms ` + `(windowId=${windowId})`;
             reportWindowFailure('MAIN_UNRESPONSIVE_RENDERER', message);
             logger.warn('Prompting recovery for unresponsive renderer', {windowId});
-            void promptUnresponsiveRendererRecovery(window, windowId, recoverRenderer).finally(() => {
-                unresponsivePromptInFlight = false;
+            void promptUnresponsiveRendererRecovery(
+                window,
+                windowId,
+                () => scheduledGeneration === generation && myPromptToken === unresponsivePromptToken,
+                (reason) => {
+                    recoverRenderer(reason);
+                },
+            ).finally(() => {
+                if (myPromptToken === unresponsivePromptToken) {
+                    unresponsivePromptInFlight = false;
+                }
             });
-        }, UNRESPONSIVE_RECOVERY_DELAY_MS);
+        }, unresponsiveDelayMs);
         unresponsiveRecoveryTimer.unref();
     });
 
     window.on('responsive', () => {
         logger.debug('Renderer window responsive', {windowId});
         clearUnresponsiveRecoveryTimer();
+        unresponsivePromptToken += 1;
+        unresponsivePromptInFlight = false;
     });
 
     onWindowClosed(window, () => {
+        generation += 1;
         clearUnresponsiveRecoveryTimer();
+        unresponsivePromptToken += 1;
+        unresponsivePromptInFlight = false;
     });
 
     const rendererDiagnostics: IRendererDiagnosticsHandle = {
         isRecoveryLoadInFlight: () => recoveryInFlight,
+        onShellInteractive: () => {
+            recoveryEpisodeStartedAt = null;
+        },
         // The renderer presents its own failure; development keeps the window as it is.
         // A reload replaces any pending recovery load and gets a fresh recovery budget.
         presentFailure: (failure, reload) => {
             if (config.isDev || failure.reason === 'renderer-error') {
                 return;
             }
-            void promptFailedRendererRecovery(window, windowId, failure, () => {
-                recentRecoveryAttempts = [];
-                logger.warn('Reloading the renderer after its failure prompt', {
-                    reason: failure.reason,
-                    windowId,
-                });
-                reload();
-            });
+            const failureGeneration = generation;
+            void promptFailedRendererRecovery(
+                window,
+                windowId,
+                failure,
+                () => failureGeneration === generation,
+                () => {
+                    generation += 1;
+                    clearUnresponsiveRecoveryTimer();
+                    unresponsivePromptToken += 1;
+                    unresponsivePromptInFlight = false;
+                    recentRecoveryAttempts = [];
+                    recoveryEpisodeStartedAt = null;
+                    activeRecoveryFailure = null;
+                    recoveryInFlight = false;
+                    logger.warn('Reloading the renderer after its failure prompt', {
+                        reason: failure.reason,
+                        windowId,
+                    });
+                    reload();
+                },
+            );
         },
-        reportRecoveryLoadFailure,
+        reportRecoveryLoadFailure: (error) => reportRecoveryLoadFailure(error),
     };
 
     if (!config.isDev) {
@@ -638,23 +775,47 @@ export async function createAppWindow(options: ICreateAppWindowOptions = {}) {
         onRecoveryFailure: (receipt) => {
             windowLoadFailureOwner.adopt(windowLoadFailureOwner.getCurrentAttempt(), receipt);
         },
+        onArmRecoveryReadiness: (timeoutMs, onTimeout) => {
+            if (hasPendingInitialRendererReady(window.id)) {
+                rearmInitialRendererReadyDeadline(window.id, timeoutMs, onTimeout);
+                return;
+            }
+            resetWindowStartupPhase(window.id);
+            void waitForInitialRendererReady(window, {
+                timeoutMs,
+                onTimeout,
+                onInitialLoadFailure: (error) => {
+                    windowLoadFailureOwner.report(windowLoadFailureOwner.getCurrentAttempt(), error);
+                },
+            }).then(
+                () => rendererDiagnostics.onShellInteractive(),
+                () => {},
+            );
+        },
     });
     // The initial load and a reload after a failure prompt share one startup
     // deadline; its timeout belongs to the current load.
-    const loadRenderer = (beforeLoad: Promise<unknown>) => ({
-        readyPromise: waitForInitialRendererReady(window, {
+    const loadRenderer = (beforeLoad: Promise<unknown>) => {
+        const readyPromise = waitForInitialRendererReady(window, {
             onInitialLoadFailure: (error) => {
                 windowLoadFailureOwner.report(windowLoadFailureOwner.getCurrentAttempt(), error);
             },
-        }),
-        loadPromise: (async () => {
-            await beforeLoad;
-            if (window.isDestroyed()) {
-                return;
-            }
-            await window.loadURL(config.renderer.url);
-        })(),
-    });
+        });
+        void readyPromise.then(
+            () => rendererDiagnostics.onShellInteractive(),
+            () => {},
+        );
+        return {
+            readyPromise,
+            loadPromise: (async () => {
+                await beforeLoad;
+                if (window.isDestroyed()) {
+                    return;
+                }
+                await window.loadURL(config.renderer.url);
+            })(),
+        };
+    };
     // A failure the reload meets is published as a startup phase and presented again.
     const reloadAfterFailure = () => {
         const {readyPromise, loadPromise} = loadRenderer(ensureWindowRuntimeReady());
@@ -666,6 +827,7 @@ export async function createAppWindow(options: ICreateAppWindowOptions = {}) {
         logger,
         showAndFocusMaximizedWindow,
         presentStartupFailure: (failure) => rendererDiagnostics.presentFailure(failure, reloadAfterFailure),
+        onShellInteractive: () => rendererDiagnostics.onShellInteractive(),
         logWindowStartup,
     });
 

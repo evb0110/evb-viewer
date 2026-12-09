@@ -10,7 +10,7 @@ import {
     DJVU_RENDER_SERIALIZE_THRESHOLD_BYTES,
     estimateDjvuRenderResidentBytes,
 } from '@contracts/djvuEngine';
-import type {IHostResourceProfileSnapshot} from '@contracts/hostResourceProfile';
+import {resolveConstrainedIdleStatefulLaneTtlMs, type IHostResourceProfileSnapshot} from '@contracts/hostResourceProfile';
 import {getHostResourceProfileSnapshot} from '@electron/resources/hostResourceProfile';
 import {
     getActiveJobBrokerLease,
@@ -23,7 +23,13 @@ import {
 import {abortErrorFromSignal, raceWithAbortSignal} from '@electron/utils/abort';
 import {getAppTempDir} from '@electron/utils/appTempDir';
 import {createLogger} from '@electron/utils/createLogger';
-import {openDesktopEngineLane, type IDesktopEngineLane, type IOpenDesktopEngineLaneOptions} from '@electron/utils/desktopEngineHostClient';
+import {
+    notifyDesktopEngineFamilyLaneIdle,
+    openDesktopEngineLane,
+    registerDesktopEngineFamilyIdleLanePolicy,
+    type IDesktopEngineLane,
+    type IOpenDesktopEngineLaneOptions,
+} from '@electron/utils/desktopEngineHostClient';
 import {isDesktopEngineHostError, type IDesktopEngineLaneStartDescriptor} from '@electron/utils/desktopEngineHostProtocol';
 import {getErrorMessage} from '@electron/utils/error';
 import {isSameFileIdentity, type IFileIdentity} from '@electron/utils/fileIdentity';
@@ -42,6 +48,18 @@ const logger = createLogger('djvu-engine-pool');
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ENGINE_IDLE_TTL_MS = 60_000;
 const ENGINE_TASK_TIMEOUT_MS = 3 * 60 * 1000;
+
+function tryReadTotalRamBytes(): number {
+    try {
+        return getHostResourceProfileSnapshot().totalRamBytes;
+    } catch {
+        return 0;
+    }
+}
+
+export function resolveDjvuEngineIdleTtlMs(totalRamBytes = tryReadTotalRamBytes()): number {
+    return resolveConstrainedIdleStatefulLaneTtlMs(totalRamBytes, ENGINE_IDLE_TTL_MS);
+}
 export const DJVU_ENGINE_ABORT_GRACE_MS = 250;
 const ENGINE_HIGH_WATER_HEAP_BYTES = 256 * 1024 * 1024;
 const GIB = 1024 ** 3;
@@ -88,6 +106,8 @@ export type TDjvuEngineLaneFactory = (
 export interface IRunDjvuEngineOptions {
     signal?: AbortSignal;
     timeoutMs?: number;
+    /** Optional bounded broker admission deadline (ms) while memory-blocked before execution begins. */
+    memoryAdmissionTimeoutMs?: number;
     /**
      * Owning broker run context (`broker`, `lease`, `onTerminationProof`).
      * While `broker.isRunningLease(lease)` holds, the engine runs under that
@@ -310,6 +330,7 @@ class DjvuEnginePool {
     private readonly waiters: Array<() => void> = [];
     private readonly registeredReclaimBrokers = new WeakSet<NonNullable<ReturnType<typeof getConfiguredMainJobBroker>>>();
     private readonly unregisterReclaimers: Array<() => void> = [];
+    private unregisterFamilyIdlePolicy: (() => void) | null = null;
     private readonly pageSizeCache = new Map<string, Map<number, IDjvuPageDimensions>>();
     private readonly pendingResponseCleanups = new Set<Promise<void>>();
     private responseDirPromise: Promise<string> | null = null;
@@ -321,7 +342,20 @@ class DjvuEnginePool {
     public constructor(
         private readonly openLane: TDjvuEngineLaneFactory = defaultOpenDjvuLane,
         private readonly resolveEngineDirFn: () => string = resolveDjvuEngineDir,
-    ) {}
+    ) {
+        this.unregisterFamilyIdlePolicy = registerDesktopEngineFamilyIdleLanePolicy('djvu', {
+            hasProtectedLanes: () =>
+                this.waiters.length > 0 || [...this.workers].some((entry) => !entry.ending && !entry.exited && entry.busy),
+            hasReclaimableIdleLanes: () => [...this.workers].some((entry) => !entry.ending && !entry.exited && !entry.busy),
+            reclaimIdleLanes: () => {
+                for (const entry of [...this.workers]) {
+                    if (!entry.ending && !entry.exited && !entry.busy) {
+                        void this.endWorker(entry);
+                    }
+                }
+            },
+        });
+    }
 
     public ensureBrokerReclaimer(broker: NonNullable<ReturnType<typeof getConfiguredMainJobBroker>>) {
         if (this.closed || this.registeredReclaimBrokers.has(broker)) {
@@ -549,8 +583,9 @@ class DjvuEnginePool {
         entry.busy = false;
         entry.idleTimer = setTimeout(() => {
             void this.endWorker(entry);
-        }, ENGINE_IDLE_TTL_MS);
+        }, resolveDjvuEngineIdleTtlMs());
         entry.idleTimer.unref();
+        notifyDesktopEngineFamilyLaneIdle('djvu');
         this.wakeWaiters();
         return null;
     }
@@ -1145,6 +1180,8 @@ class DjvuEnginePool {
         this.closed = true;
         this.largeRenderActive = false;
         this.pageSizeCache.clear();
+        this.unregisterFamilyIdlePolicy?.();
+        this.unregisterFamilyIdlePolicy = null;
         for (const unregister of this.unregisterReclaimers.splice(0)) {
             unregister();
         }
@@ -1229,6 +1266,7 @@ export async function runDjvuEngine<TType extends TDjvuEngineWorkerRequest['type
                 priority: 'user',
                 admissionClass: 'leaf',
                 resources: leafResources,
+                ...(options?.memoryAdmissionTimeoutMs === undefined ? {} : {memoryAdmissionTimeoutMs: options.memoryAdmissionTimeoutMs}),
                 ...(signal === undefined ? {} : {signal}),
             },
             ({onTerminationProof}) => {

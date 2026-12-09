@@ -89,4 +89,25 @@ describe('DjVu text capability cache', () => {
         scan.resolve(true);
         await expect(second).resolves.toBe(true);
     });
+
+    it('forwards memoryAdmissionTimeoutMs without joining an unbounded background scan', async () => {
+        const filePath = await createSource('bounded-vs-unbounded.djvu');
+        const backgroundScan = createDeferred<boolean>();
+        const interactiveScan = createDeferred<boolean>();
+        mocks.detectDjvuHasText.mockImplementationOnce(() => backgroundScan.promise).mockImplementationOnce(() => interactiveScan.promise);
+        const {getCachedDjvuHasText} = await loadCacheModule();
+
+        const background = getCachedDjvuHasText(filePath);
+        await vi.waitFor(() => expect(mocks.detectDjvuHasText).toHaveBeenCalledTimes(1));
+        const interactive = getCachedDjvuHasText(filePath, undefined, undefined, {memoryAdmissionTimeoutMs: 20_000});
+        await vi.waitFor(() => expect(mocks.detectDjvuHasText).toHaveBeenCalledTimes(2));
+        expect(mocks.detectDjvuHasText.mock.calls[0]?.[3]).toBeUndefined();
+        expect(mocks.detectDjvuHasText.mock.calls[1]?.[3]).toEqual({memoryAdmissionTimeoutMs: 20_000});
+
+        interactiveScan.reject(new Error('low-memory-timeout'));
+        await expect(interactive).rejects.toThrow('low-memory-timeout');
+
+        backgroundScan.resolve(true);
+        await expect(background).resolves.toBe(true);
+    });
 });

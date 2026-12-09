@@ -305,7 +305,12 @@ export async function addDjvuMatchGeometry(
     });
 }
 
-export async function detectDjvuHasText(filePath: string, signal?: AbortSignal, onTerminationProof?: TTerminationProofSink) {
+export async function detectDjvuHasText(
+    filePath: string,
+    signal?: AbortSignal,
+    onTerminationProof?: TTerminationProofSink,
+    options?: {memoryAdmissionTimeoutMs?: number},
+) {
     return runDjvuEngine(
         {
             type: 'hasText',
@@ -314,6 +319,7 @@ export async function detectDjvuHasText(filePath: string, signal?: AbortSignal, 
         {
             ...(signal ? {signal} : {}),
             ...(onTerminationProof ? {onTerminationProof} : {}),
+            ...(options?.memoryAdmissionTimeoutMs === undefined ? {} : {memoryAdmissionTimeoutMs: options.memoryAdmissionTimeoutMs}),
             timeoutMs: 60_000,
         },
     );

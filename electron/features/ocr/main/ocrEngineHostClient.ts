@@ -1,5 +1,6 @@
 import {EventEmitter} from 'node:events';
 import * as electron from 'electron';
+import {isConstrainedHostMemory} from '@contracts/hostResourceProfile';
 import type {IOcrEngineWorkerData} from '@electron/features/ocr/main/ocrEngineWorker';
 import {
     decodeOcrEngineHostEvent,
@@ -7,6 +8,7 @@ import {
     type IOcrEngineLaneRequest,
     type TOcrEngineHostRequest,
 } from '@electron/features/ocr/main/ocrEngineHostProtocol';
+import {getHostResourceProfileSnapshot} from '@electron/resources/hostResourceProfile';
 import {createLogger} from '@electron/utils/createLogger';
 import {OCR_ENGINE_SERVICE_NAME} from '@electron/processDeathRecovery';
 
@@ -92,13 +94,17 @@ class HostLane extends EventEmitter implements IOcrEngineLane {
     private readonly exitedPromise: Promise<number>;
     private resolveExited!: (code: number) => void;
     private endTimer: NodeJS.Timeout | undefined;
+    private host: IHostProcess | null = null;
+    private readonly pendingRequests: IOcrEngineLaneRequest[] = [];
+    private terminating = false;
     failure: Error | undefined;
 
     constructor(
-        private readonly send: (request: TOcrEngineHostRequest) => void,
+        private readonly dispatchToHost: (host: IHostProcess, request: TOcrEngineHostRequest) => void,
         readonly id: number,
         /** Called when the lane has not confirmed its end within its grace time. */
-        private readonly onEndUnconfirmed: (lane: HostLane) => void,
+        private readonly onEndUnconfirmed: (host: IHostProcess, lane: HostLane) => void,
+        private readonly onCancelPendingLaunch: (lane: HostLane) => void,
     ) {
         super();
         this.exitedPromise = new Promise((resolve) => {
@@ -110,25 +116,63 @@ class HostLane extends EventEmitter implements IOcrEngineLane {
         return this.exitCode !== null;
     }
 
-    postMessage(message: IOcrEngineLaneRequest) {
-        if (this.exited) {
+    attachToHost(host: IHostProcess, startRequest: Extract<TOcrEngineHostRequest, {type: 'start'}>) {
+        if (this.exited || this.host !== null) {
             return;
         }
-        this.send({
+        this.host = host;
+        host.lanes.set(this.id, this);
+        this.dispatchToHost(host, startRequest);
+        for (const message of this.pendingRequests.splice(0)) {
+            this.dispatchToHost(host, {
+                type: 'run',
+                lane: this.id,
+                message,
+            });
+        }
+        if (this.terminating && !this.exited && this.endTimer === undefined) {
+            this.armEndGraceAndSend(host);
+        }
+    }
+
+    postMessage(message: IOcrEngineLaneRequest) {
+        if (this.exited || this.terminating) {
+            return;
+        }
+        if (this.host === null) {
+            this.pendingRequests.push(message);
+            return;
+        }
+        this.dispatchToHost(this.host, {
             type: 'run',
             lane: this.id,
             message,
         });
     }
 
+    private armEndGraceAndSend(host: IHostProcess) {
+        this.endTimer = setTimeout(() => this.onEndUnconfirmed(host, this), HOST_EXIT_GRACE_MS);
+        this.endTimer.unref();
+        this.dispatchToHost(host, {
+            type: 'end',
+            lane: this.id,
+        });
+    }
+
     terminate() {
-        if (!this.exited && this.endTimer === undefined) {
-            this.endTimer = setTimeout(() => this.onEndUnconfirmed(this), HOST_EXIT_GRACE_MS);
-            this.endTimer.unref();
-            this.send({
-                type: 'end',
-                lane: this.id,
-            });
+        if (this.exited) {
+            return this.exitedPromise;
+        }
+        if (this.host === null) {
+            this.terminating = true;
+            this.pendingRequests.length = 0;
+            this.onCancelPendingLaunch(this);
+            this.markExited(0);
+            return this.exitedPromise;
+        }
+        if (!this.terminating && this.endTimer === undefined) {
+            this.terminating = true;
+            this.armEndGraceAndSend(this.host);
         }
         return this.exitedPromise;
     }
@@ -149,6 +193,7 @@ class HostLane extends EventEmitter implements IOcrEngineLane {
             return;
         }
         clearTimeout(this.endTimer);
+        this.pendingRequests.length = 0;
         this.exitCode = code;
         this.resolveExited(code);
         this.emit('exit', code);
@@ -161,6 +206,12 @@ export interface IOcrEngineHostOptions {
     /** The engine worker thread each lane runs inside the utility process. */
     workerPath: string;
     workerData: IOcrEngineWorkerData;
+    /**
+     * When true, waits for any retiring predecessor OCR host to exit before
+     * launching a successor host so two OCR utility processes never overlap in
+     * RAM. Defaults to true on constrained (`<= 4 GiB`) hosts.
+     */
+    waitForPredecessorExit?: boolean;
 }
 
 /**
@@ -176,8 +227,34 @@ export interface IOcrEngineHostOptions {
  */
 export function createOcrEngineHost(options: IOcrEngineHostOptions) {
     const processes = new Set<IHostProcess>();
+    const pendingSuccessorLanes: HostLane[] = [];
     let current: IHostProcess | null = null;
     let nextLane = 0;
+
+    const shouldWaitForPredecessorExit = () => {
+        if (options.waitForPredecessorExit !== undefined) {
+            return options.waitForPredecessorExit;
+        }
+        try {
+            return isConstrainedHostMemory(getHostResourceProfileSnapshot().totalRamBytes ?? 0);
+        } catch {
+            return false;
+        }
+    };
+
+    const removePendingSuccessor = (lane: HostLane) => {
+        const index = pendingSuccessorLanes.indexOf(lane);
+        if (index !== -1) {
+            pendingSuccessorLanes.splice(index, 1);
+        }
+    };
+
+    const buildStartRequest = (laneId: number): Extract<TOcrEngineHostRequest, {type: 'start'}> => ({
+        type: 'start',
+        lane: laneId,
+        workerPath: options.workerPath,
+        workerData: options.workerData,
+    });
 
     const send = (host: IHostProcess, request: TOcrEngineHostRequest) => {
         if (host.exited) {
@@ -299,6 +376,31 @@ export function createOcrEngineHost(options: IOcrEngineHostOptions) {
         }
     };
 
+    const launchPendingSuccessors = () => {
+        if (processes.size > 0 || pendingSuccessorLanes.length === 0) {
+            return;
+        }
+        const waiting = pendingSuccessorLanes.splice(0).filter((lane) => !lane.exited);
+        if (waiting.length === 0) {
+            return;
+        }
+        let host: IHostProcess;
+        try {
+            host = current ?? spawn();
+            current = host;
+        } catch (error) {
+            const forkError = error instanceof Error ? error : new Error(String(error));
+            for (const lane of waiting) {
+                lane.fail(forkError);
+                lane.markExited(1);
+            }
+            return;
+        }
+        for (const lane of waiting) {
+            lane.attachToHost(host, buildStartRequest(lane.id));
+        }
+    };
+
     const hostExited = (host: IHostProcess, code: number) => {
         if (host.exited) {
             return;
@@ -328,6 +430,7 @@ export function createOcrEngineHost(options: IOcrEngineHostOptions) {
         for (const lane of lanes) {
             lane.markExited(code);
         }
+        launchPendingSuccessors();
     };
 
     const spawn = (): IHostProcess => {
@@ -413,25 +516,30 @@ export function createOcrEngineHost(options: IOcrEngineHostOptions) {
     return {
         /** Starts an engine lane in the OCR utility process, starting the process if none runs. */
         startLane(): IOcrEngineLane {
+            const lane = new HostLane(send, nextLane++, laneEndUnconfirmed, removePendingSuccessor);
+            if (current !== null && !current.closing && !current.exited) {
+                lane.attachToHost(current, buildStartRequest(lane.id));
+                return lane;
+            }
+            if (shouldWaitForPredecessorExit() && processes.size > 0) {
+                pendingSuccessorLanes.push(lane);
+                return lane;
+            }
             // A fork that throws leaves no process behind; the next lane tries again.
-            const host = current ?? spawn();
+            const host = spawn();
             current = host;
-            const lane = new HostLane(
-                (request) => send(host, request),
-                nextLane++,
-                (unconfirmed) => laneEndUnconfirmed(host, unconfirmed),
-            );
-            host.lanes.set(lane.id, lane);
-            send(host, {
-                type: 'start',
-                lane: lane.id,
-                workerPath: options.workerPath,
-                workerData: options.workerData,
-            });
+            lane.attachToHost(host, buildStartRequest(lane.id));
             return lane;
         },
         /** Asks every OCR utility process to end its lanes and exit. */
         shutdown() {
+            if (pendingSuccessorLanes.length > 0) {
+                const error = new OcrEngineHostDisplacedError('shutting down before predecessor exited');
+                for (const lane of pendingSuccessorLanes.splice(0)) {
+                    lane.fail(error);
+                    lane.markExited(1);
+                }
+            }
             for (const host of processes) {
                 close(host);
             }

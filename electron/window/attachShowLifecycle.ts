@@ -9,6 +9,7 @@ interface IAttachShowLifecycleOptions {
     logger: ILogger;
     showAndFocusMaximizedWindow: (window: BrowserWindow) => void;
     presentStartupFailure: (failure: TRendererStartupFailure) => void;
+    onShellInteractive?: () => void;
     logWindowStartup: (phase: string, details?: Record<string, unknown>) => void;
 }
 
@@ -82,6 +83,7 @@ export function attachShowLifecycle(window: BrowserWindow, options: IAttachShowL
         onPhase: (phase) => {
             if (phase.phase === 'shell-interactive') {
                 shellInteractive = true;
+                options.onShellInteractive?.();
                 scheduleShow();
                 return;
             }

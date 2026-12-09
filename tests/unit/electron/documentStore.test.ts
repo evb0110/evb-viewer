@@ -757,6 +757,91 @@ describe('desktop document store', () => {
         },
     );
 
+    it('defers clean shown documents on first OOM recovery while preserving unsaved drafts', async () => {
+        const cleanPdf = await writeTemp('clean-large.pdf', ORIGINAL);
+        const cleanEntry = await store.openDocumentFromFile(cleanPdf, {ownerWebContentsId: 7});
+        const dirtyPdf = await writeTemp('dirty-drafts.pdf', EDITED);
+        const dirtyEntry = await store.openDocumentFromFile(dirtyPdf, {ownerWebContentsId: 7});
+        const dirtyToken = store.documentRevisionToken(dirtyEntry);
+
+        const paneLeft = requirePaneId('pane-left');
+        const paneRight = requirePaneId('pane-right');
+        const cleanTabId = requireTabId('tab-clean');
+        const dirtyTabId = requireTabId('tab-dirty');
+        const checkpoint: IWorkspaceCheckpoint = {
+            version: 1,
+            capturedAt: requireEpochMs(Date.now()),
+            activePaneId: paneLeft,
+            activeTabId: cleanTabId,
+            layout: {type: 'leaf', paneId: paneLeft},
+            panes: [
+                {paneId: paneLeft, tabIds: [cleanTabId], activeTabId: cleanTabId},
+                {paneId: paneRight, tabIds: [dirtyTabId], activeTabId: dirtyTabId},
+            ],
+            tabs: [
+                {
+                    tabId: cleanTabId,
+                    paneId: paneLeft,
+                    fileName: 'clean-large.pdf',
+                    sourceRef: cleanPdf as never,
+                    workingCopyRef: cleanEntry.ref as never,
+                    isDirty: false,
+                    isDjvu: false,
+                    currentPage: 1,
+                    zoom: 1,
+                    zoomMode: null,
+                },
+                {
+                    tabId: dirtyTabId,
+                    paneId: paneRight,
+                    fileName: 'dirty-drafts.pdf',
+                    sourceRef: dirtyPdf as never,
+                    workingCopyRef: dirtyEntry.ref as never,
+                    isDirty: true,
+                    isDjvu: false,
+                    currentPage: 2,
+                    zoom: 1.25,
+                    zoomMode: null,
+                },
+            ],
+        };
+
+        expect(await checkpoints.saveWorkspaceCheckpoint(checkpoint, 7)).toBe(true);
+        expect(
+            await checkpoints.setWorkspaceDocumentDrafts(
+                {
+                    artifactId: 'artifact-oom',
+                    documentInstanceId: 'instance-oom',
+                    workingCopyRef: dirtyEntry.ref as never,
+                    workingByteRevision: dirtyToken,
+                    annotationMutationGeneration: 1,
+                    payload: {entities: [{kind: 'note', text: 'must survive oom'}]},
+                },
+                7,
+            ),
+        ).toBe(true);
+
+        expect(await checkpoints.deferCleanCheckpointDocumentsForOomRecovery(7, undefined, () => false)).toBe(false);
+        expect(await checkpoints.deferCleanCheckpointDocumentsForOomRecovery(7)).toBe(true);
+        await restart();
+        const claimed = await checkpoints.claimWorkspaceCheckpoint(9);
+
+        expect(claimed?.notReopened).toEqual([{fileName: 'clean-large.pdf', sourceRef: cleanPdf}]);
+        const claimedClean = claimed?.tabs.find((tab) => tab.tabId === cleanTabId);
+        expect(claimedClean).toMatchObject({fileName: null, sourceRef: null, workingCopyRef: null, isDirty: false});
+        const claimedDirty = claimed?.tabs.find((tab) => tab.tabId === dirtyTabId);
+        expect(claimedDirty).toMatchObject({
+            fileName: 'dirty-drafts.pdf',
+            sourceRef: dirtyPdf,
+            workingCopyRef: dirtyEntry.ref,
+            isDirty: true,
+            annotationRecovery: {
+                workingByteRevision: dirtyToken,
+                payload: {entities: [{kind: 'note', text: 'must survive oom'}]},
+            },
+        });
+    });
+
     it('ignores a malformed persisted draft envelope without losing the reopened document, draft file, or healthy sibling tab', async () => {
         const healthyPdf = await writeTemp('healthy.pdf', ORIGINAL);
         const healthyEntry = await store.openDocumentFromFile(healthyPdf, {ownerWebContentsId: 7});

@@ -78,6 +78,10 @@ export const browserHostCapability = {
         return Promise.resolve(null);
     },
     onRasterBudgetChange: noopUnsubscribe,
+    getMemoryPressure() {
+        return Promise.resolve(null);
+    },
+    onMemoryPressureChange: noopUnsubscribe,
     getEnvironment() {
         return Promise.resolve(snapshotBrowserHostEnvironment());
     },

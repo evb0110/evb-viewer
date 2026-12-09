@@ -1435,4 +1435,45 @@ describe('Optimize append extents through the PageOps and qpdf clients', () => {
         await expect(reorderPending).resolves.toEqual({written: true});
         await expect(fsPromises.stat(reorderMsg.requestJsonPath!)).rejects.toMatchObject({code: 'ENOENT'});
     });
+
+    it('keeps a live PageOps session lane alive past the constrained idle TTL and retires it after the session closes', async () => {
+        const {setConfiguredHostTotalRamBytes} = await import('@electron/resources/hostMemoryPressureMonitor');
+        const {runDesktopPageOpsWasm} = await import('@electron/native-tools/pdfPageOpsWorkerClient');
+        const wasmPath = '/fake/evb-pdf-page-ops.wasm';
+        setConfiguredHostTotalRamBytes(2 * 1024 ** 3);
+        vi.useFakeTimers();
+        try {
+            const batch1 = runDesktopPageOpsWasm(wasmPath, {
+                kind: 'ocrTextVisibility',
+                inputPath: '/tmp/session-doc.pdf',
+                sessionId: 501,
+                pages: [1],
+            } as const);
+            await vi.advanceTimersByTimeAsync(0);
+            const worker = mocks.workers[0]!;
+            worker.reply(worker.messages[0]!.id, JSON.stringify({pages: []}));
+            await expect(batch1).resolves.toEqual({pages: []});
+
+            // Wait well past the 10s constrained idle TTL while the session stays open between batches.
+            await vi.advanceTimersByTimeAsync(25_000);
+            expect(worker.terminateCalls).toBe(0);
+
+            // Closing the session makes the lane eligible for idle eviction after the 10s TTL.
+            const closeReq = runDesktopPageOpsWasm(wasmPath, {
+                kind: 'closeOcrTextVisibilitySession',
+                sessionId: 501,
+            } as const);
+            await vi.advanceTimersByTimeAsync(0);
+            worker.reply(worker.messages[1]!.id, JSON.stringify({closed: true}));
+            await expect(closeReq).resolves.toEqual({closed: true});
+
+            await vi.advanceTimersByTimeAsync(9_999);
+            expect(worker.terminateCalls).toBe(0);
+            await vi.advanceTimersByTimeAsync(1);
+            expect(worker.terminateCalls).toBe(1);
+        } finally {
+            vi.useRealTimers();
+            setConfiguredHostTotalRamBytes(0);
+        }
+    });
 });
