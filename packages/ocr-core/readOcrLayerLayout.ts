@@ -1,4 +1,17 @@
-import type {IDocumentTextPageLayout, IDocumentTextRegion, TDocumentTextDirection} from '@contracts/documentTextCatalog';
+import type {
+    IDocumentTextPageLayout,
+    IDocumentTextRegion,
+    IDocumentTextTableCell,
+    TDocumentTextDirection,
+    TDocumentTextRegionKind,
+} from '@contracts/documentTextCatalog';
+import {
+    OCR_MAX_TABLE_COLS,
+    OCR_MAX_TABLE_ROWS,
+    type IOcrTableCellLocation,
+    type TOcrBlockRole,
+    type TOcrHeadingLevel,
+} from '@contracts/ocrStructuredPageLayer';
 import type {IPdfOcrLayerLine} from '@contracts/pdfOcrTextVisibility';
 
 // Letters of the scripts written right to left, and of the left-to-right
@@ -25,6 +38,10 @@ interface ILine {
     readonly baseline: number;
     readonly size: number;
     readonly direction: TDocumentTextDirection;
+    readonly role?: TOcrBlockRole;
+    readonly headingLevel?: TOcrHeadingLevel;
+    readonly paragraphBreak?: boolean;
+    readonly tableCell?: IOcrTableCellLocation;
 }
 
 interface IBlock {
@@ -33,6 +50,9 @@ interface IBlock {
     high: number;
     top: number;
     bottom: number;
+    role?: TOcrBlockRole;
+    headingLevel?: TOcrHeadingLevel;
+    tableCell?: IOcrTableCellLocation;
 }
 
 const SIDES = ['left', 'right'] as const;
@@ -53,6 +73,10 @@ const INDENT_SHARE = 0.6;
 const SHORT_LINE_SHARE = 2.5;
 // Scans are skewed, so a line is measured against this many lines around it.
 const NEIGHBOURHOOD = 4;
+// Heuristic heading size ratios over page body median font size for untagged layers.
+const HEADING_MIN_SIZE_RATIO = 1.3;
+const HEADING_LEVEL1_SIZE_RATIO = 1.6;
+const HEADING_MAX_LINES = 2;
 
 /**
  * The writer mirrors the text matrix of a right-to-left word and puts its
@@ -68,6 +92,10 @@ function lineOf(line: IPdfOcrLayerLine): ILine {
         baseline: line.baseline,
         size: line.size,
         direction: line.left === line.right ? (strongTextDirection(line.text) ?? 'ltr') : line.left > line.right ? 'rtl' : 'ltr',
+        ...(line.role === undefined ? {} : {role: line.role}),
+        ...(line.headingLevel === undefined ? {} : {headingLevel: line.headingLevel}),
+        ...(line.paragraphBreak === undefined ? {} : {paragraphBreak: line.paragraphBreak}),
+        ...(line.tableCell === undefined ? {} : {tableCell: line.tableCell}),
     };
 }
 
@@ -88,6 +116,9 @@ function blocksOf(lines: readonly IPdfOcrLayerLine[]) {
                 high: line.high,
                 top: line.baseline,
                 bottom: line.baseline,
+                ...(line.role === undefined ? {} : {role: line.role}),
+                ...(line.headingLevel === undefined ? {} : {headingLevel: line.headingLevel}),
+                ...(line.tableCell === undefined ? {} : {tableCell: line.tableCell}),
             });
         }
     }
@@ -111,12 +142,65 @@ function directionOf(blocks: readonly IBlock[]): TDocumentTextDirection {
 }
 
 function median(values: number[]) {
-    values.sort((a, b) => a - b);
-    return values[Math.floor(values.length / 2)]!;
+    const sorted = [...values].sort((a, b) => a - b);
+    return sorted[Math.floor(sorted.length / 2)]!;
+}
+
+function blockMedianSize(block: IBlock) {
+    return median(block.lines.map((line) => line.size));
+}
+
+function estimateBodyFontSize(blocks: readonly IBlock[]): number | null {
+    const bodyCandidates = blocks.filter((block) => (block.role === undefined || block.role === 'body') && block.lines.length >= 2);
+    const pool =
+        bodyCandidates.length > 0
+            ? bodyCandidates.flatMap((block) => block.lines.map((line) => line.size))
+            : blocks
+                  .filter((block) => block.role === undefined || block.role === 'body')
+                  .flatMap((block) => block.lines.map((line) => line.size));
+    const positive = pool.filter((size) => size > 0);
+    return positive.length > 0 ? median(positive) : null;
+}
+
+function inferHeadingLevel(block: IBlock, bodySize: number | null): TOcrHeadingLevel {
+    if (block.headingLevel !== undefined) {
+        return block.headingLevel;
+    }
+    if (bodySize !== null && bodySize > 0) {
+        const ratio = blockMedianSize(block) / bodySize;
+        if (ratio >= HEADING_LEVEL1_SIZE_RATIO) {
+            return 1;
+        }
+        if (ratio >= HEADING_MIN_SIZE_RATIO) {
+            return 2;
+        }
+    }
+    return 2;
+}
+
+function looksLikeUntaggedHeading(block: IBlock, bodySize: number | null): boolean {
+    if (block.role !== undefined || bodySize === null || bodySize <= 0) {
+        return false;
+    }
+    if (block.lines.length === 0 || block.lines.length > HEADING_MAX_LINES) {
+        return false;
+    }
+    if (blockMedianSize(block) < bodySize * HEADING_MIN_SIZE_RATIO) {
+        return false;
+    }
+    const text = block.lines
+        .map((line) => line.text.trim())
+        .filter(Boolean)
+        .join(' ');
+    if (lettersOf(text) < 2) {
+        return false;
+    }
+    return !/[,;-]\s*$/u.test(text);
 }
 
 /**
- * A column's paragraphs: a block starts one unless it continues a sentence
+ * A column's paragraphs: an explicit `paragraphBreak` (from hOCR `ocr_par`)
+ * starts one unconditionally; a block starts one unless it continues a sentence
  * (a hyphenated word, a small letter), and so does a line indented past its
  * neighbours and the line before, or one after a line that stops short. A
  * right-to-left column is indented from the right and stops short on the
@@ -146,7 +230,7 @@ function paragraphsOf(blocks: readonly IBlock[], direction: TDocumentTextDirecti
             (index === 0 || start(line) > start(lines[index - 1]!.line) + INDENT_SHARE * line.size);
         const afterShort = index > 0 && end(lines[index - 1]!.line) < near(index - 1, end) - SHORT_LINE_SHARE * line.size;
         const continues = previous !== undefined && (/\p{L}-$/u.test(previous) || /^\p{Ll}/u.test(text));
-        if (previous === undefined || indented || afterShort || (startsBlock && !continues)) {
+        if (previous === undefined || line.paragraphBreak === true || indented || afterShort || (startsBlock && !continues)) {
             paragraphs.push(text);
         } else if (/\p{L}-$/u.test(previous) && /^\p{Ll}/u.test(text)) {
             paragraphs[paragraphs.length - 1] = previous.slice(0, -1) + text;
@@ -158,42 +242,132 @@ function paragraphsOf(blocks: readonly IBlock[], direction: TDocumentTextDirecti
 }
 
 /** A region of columns given left to right, listed in the order the region reads them. */
-function regionOf(columns: readonly (readonly IBlock[])[]): IDocumentTextRegion {
+function regionOf(
+    columns: readonly (readonly IBlock[])[],
+    metadata?: {kind?: TDocumentTextRegionKind; headingLevel?: TOcrHeadingLevel},
+): IDocumentTextRegion {
     const direction = directionOf(columns.flat());
     const ordered = direction === 'rtl' ? [...columns].reverse() : columns;
     return {
         columns: ordered.map((blocks) => paragraphsOf(blocks, directionOf(blocks))),
         direction,
+        ...(metadata?.kind === undefined ? {} : {kind: metadata.kind}),
+        ...(metadata?.headingLevel === undefined ? {} : {headingLevel: metadata.headingLevel}),
     };
 }
 
+function headingRegionOf(block: IBlock, bodySize: number | null): IDocumentTextRegion {
+    const direction = directionOf([block]);
+    const joined = block.lines
+        .map((line) => line.text.trim())
+        .filter(Boolean)
+        .reduce((acc, text) => {
+            if (!acc) {
+                return text;
+            }
+            if (/\p{L}-$/u.test(acc) && /^\p{Ll}/u.test(text)) {
+                return acc.slice(0, -1) + text;
+            }
+            return `${acc} ${text}`;
+        }, '');
+    return {
+        columns: [joined ? [joined] : []],
+        direction,
+        kind: 'heading',
+        headingLevel: inferHeadingLevel(block, bodySize),
+    };
+}
+
+function tableRegionOf(tableBlocks: readonly IBlock[]): IDocumentTextRegion {
+    const direction = directionOf(tableBlocks);
+    let rows = 0;
+    let cols = 0;
+    const grouped = new Map<string, {cell: IOcrTableCellLocation; blocks: IBlock[]}>();
+    for (const block of tableBlocks) {
+        const cell = block.tableCell;
+        if (!cell) {
+            continue;
+        }
+        const rowSpan = cell.rowSpan ?? 1;
+        const colSpan = cell.colSpan ?? 1;
+        rows = Math.max(rows, cell.row + rowSpan);
+        cols = Math.max(cols, cell.col + colSpan);
+        const key = `${cell.row}:${cell.col}`;
+        const existing = grouped.get(key);
+        if (existing) {
+            existing.blocks.push(block);
+        } else {
+            grouped.set(key, {cell, blocks: [block]});
+        }
+    }
+    if (rows === 0 || cols === 0 || rows > OCR_MAX_TABLE_ROWS || cols > OCR_MAX_TABLE_COLS) {
+        return regionOf([tableBlocks]);
+    }
+    const cells: IDocumentTextTableCell[] = [];
+    const fallbackRows: string[][] = Array.from({length: rows}, () => []);
+    const sortedEntries = [...grouped.values()].sort((a, b) => a.cell.row - b.cell.row || a.cell.col - b.cell.col);
+    for (const {cell, blocks} of sortedEntries) {
+        const cellDirection = directionOf(blocks);
+        const paragraphs = paragraphsOf(blocks, cellDirection);
+        cells.push({
+            row: cell.row,
+            col: cell.col,
+            ...(cell.rowSpan === undefined ? {} : {rowSpan: cell.rowSpan}),
+            ...(cell.colSpan === undefined ? {} : {colSpan: cell.colSpan}),
+            paragraphs,
+            direction: cellDirection,
+        });
+        const summary = paragraphs.join(' ').trim();
+        if (summary) {
+            fallbackRows[cell.row]!.push(summary);
+        }
+    }
+    const fallbackLines = fallbackRows.map((rowCells) => rowCells.join('\t')).filter(Boolean);
+    return {
+        columns: [fallbackLines.length > 0 ? fallbackLines : ['']],
+        direction,
+        kind: 'table',
+        table: {rows, cols, cells},
+    };
+}
+
+function isPlainProseRegion(region: IDocumentTextRegion) {
+    return region.kind === undefined || region.kind === 'prose';
+}
+
 /**
- * How an EVB OCR layer sets its page: blocks that span the gutter run across
- * the page, and blocks on either side of it, read in the same stretch, form
- * columns, in reading order: right to left where most of their letters read
- * that way.
+ * How an EVB OCR layer sets its page: blocks that carry explicit semantic roles
+ * (`heading`, `table`, `note`, `caption`, `header`, `footer`, `aside`) keep
+ * their structure; remaining blocks that span the gutter run across the page,
+ * and blocks on either side of it, read in the same stretch, form columns, in
+ * reading order: right to left where most of their letters read that way.
  */
 export function readOcrLayerLayout(lines: readonly IPdfOcrLayerLine[]): IDocumentTextPageLayout {
     const blocks = blocksOf(lines);
     if (blocks.length === 0) {
         return {regions: []};
     }
+    const bodySize = estimateBodyFontSize(blocks);
     const pageWidth = Math.max(...blocks.map((block) => block.high)) - Math.min(...blocks.map((block) => block.low));
     const isNarrow = (block: IBlock) => block.high - block.low < ASIDE_MAX_WIDTH_SHARE * pageWidth;
     // A one-word line has no measured width, so a centered heading is narrow
-    // too; only narrow text beside the band the wider blocks span is an aside.
+    // too; only narrow untagged text beside the band the wider blocks span is an aside.
     const wide = blocks.filter((block) => !isNarrow(block));
-    const bandLow = Math.min(...wide.map((block) => block.low));
-    const bandHigh = Math.max(...wide.map((block) => block.high));
-    const isAside = (block: IBlock) => isNarrow(block) && (block.low < bandLow || block.high > bandHigh);
-    const body = blocks.filter((block) => !isAside(block));
+    const bandLow = wide.length > 0 ? Math.min(...wide.map((block) => block.low)) : -Infinity;
+    const bandHigh = wide.length > 0 ? Math.max(...wide.map((block) => block.high)) : Infinity;
+    const isImplicitAside = (block: IBlock) =>
+        block.role === undefined && isNarrow(block) && (block.low < bandLow || block.high > bandHigh);
+
+    const flowBlocks = blocks.filter((block) => !isImplicitAside(block));
+    const asideBlocks = blocks.filter(isImplicitAside);
     const regions: IDocumentTextRegion[] = [];
-    const aside = blocks.filter(isAside);
-    if (body.length > 0) {
-        // The text's extent, from blocks of several lines: specks and page
-        // edges Tesseract read as one line would move the gutter.
-        const columns = body.filter((block) => block.lines.length >= EXTENT_MIN_LINES);
-        const extent = columns.length > 0 ? columns : body;
+
+    if (flowBlocks.length > 0) {
+        // The text's extent, from multi-line prose blocks: specks, page edges,
+        // headers, or tables must not distort the column gutter.
+        const proseLike = flowBlocks.filter((block) => block.role === undefined || block.role === 'body');
+        const columns = proseLike.filter((block) => block.lines.length >= EXTENT_MIN_LINES);
+        const extent = columns.length > 0 ? columns : proseLike.length > 0 ? proseLike : flowBlocks;
         const left = Math.min(...extent.map((block) => block.low));
         const right = Math.max(...extent.map((block) => block.high));
         const gutter = (left + right) / 2;
@@ -214,10 +388,48 @@ export function readOcrLayerLayout(lines: readonly IPdfOcrLayerLine[]): IDocumen
             regions.push(overlap ? regionOf(sides) : regionOf([sides.flat().sort((a, b) => b.top - a.top)]));
             open = null;
         };
-        for (const block of body) {
+
+        for (let index = 0; index < flowBlocks.length; index += 1) {
+            const block = flowBlocks[index]!;
+            if (block.role === 'table' && block.tableCell !== undefined) {
+                close();
+                const tableId = block.tableCell.tableId;
+                const tableBlocks: IBlock[] = [block];
+                while (
+                    index + 1 < flowBlocks.length &&
+                    flowBlocks[index + 1]!.role === 'table' &&
+                    flowBlocks[index + 1]!.tableCell?.tableId === tableId
+                ) {
+                    index += 1;
+                    tableBlocks.push(flowBlocks[index]!);
+                }
+                regions.push(tableRegionOf(tableBlocks));
+                continue;
+            }
+            if (block.role === 'heading') {
+                close();
+                regions.push(headingRegionOf(block, bodySize));
+                continue;
+            }
+            if (
+                block.role === 'note' ||
+                block.role === 'caption' ||
+                block.role === 'header' ||
+                block.role === 'footer' ||
+                block.role === 'aside'
+            ) {
+                close();
+                regions.push(regionOf([[block]], {kind: block.role}));
+                continue;
+            }
             const side = sideOf(block);
-            if (side === null && letterCount(block) < FULL_WIDTH_MIN_LETTERS) {
-                aside.push(block);
+            if (side === null && block.role === undefined && looksLikeUntaggedHeading(block, bodySize)) {
+                close();
+                regions.push(headingRegionOf(block, bodySize));
+                continue;
+            }
+            if (side === null && block.role === undefined && letterCount(block) < FULL_WIDTH_MIN_LETTERS) {
+                asideBlocks.push(block);
                 continue;
             }
             if (side === null) {
@@ -230,15 +442,30 @@ export function readOcrLayerLayout(lines: readonly IPdfOcrLayerLine[]): IDocumen
         }
         close();
     }
-    if (aside.length > 0) {
-        regions.push(regionOf([aside]));
+    if (asideBlocks.length > 0) {
+        regions.push(regionOf([asideBlocks]));
     }
-    // Consecutive single-column regions that read the same way read as one run.
+    // Consecutive single-column prose runs (or note runs) that read the same way merge cleanly.
     const merged: IDocumentTextRegion[] = [];
-    for (const region of regions.filter((entry) => entry.columns.some((column) => column.length > 0))) {
+    for (const region of regions.filter((entry) => entry.kind === 'table' || entry.columns.some((column) => column.length > 0))) {
         const previous = merged.at(-1);
-        if (previous && previous.columns.length === 1 && region.columns.length === 1 && previous.direction === region.direction) {
+        const canMergeProse =
+            previous !== undefined &&
+            isPlainProseRegion(previous) &&
+            isPlainProseRegion(region) &&
+            previous.columns.length === 1 &&
+            region.columns.length === 1 &&
+            previous.direction === region.direction;
+        const canMergeNotes =
+            previous !== undefined &&
+            previous.kind === 'note' &&
+            region.kind === 'note' &&
+            previous.columns.length === 1 &&
+            region.columns.length === 1 &&
+            previous.direction === region.direction;
+        if (canMergeProse || canMergeNotes) {
             merged[merged.length - 1] = {
+                ...previous,
                 columns: [[...previous.columns[0]!, ...region.columns[0]!]],
                 direction: region.direction,
             };

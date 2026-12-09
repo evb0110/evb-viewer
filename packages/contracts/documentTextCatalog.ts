@@ -4,6 +4,7 @@ import {parsePageNumber} from '@contracts/pageNumbers';
 import type {IOcrWord} from '@contracts/shared';
 import {isOcrWord} from '@contracts/shared';
 import {parseDocumentRevisionToken, type TDocumentRevisionToken} from '@contracts/documentRevision';
+import {OCR_MAX_TABLE_COLS, OCR_MAX_TABLE_ROWS, type TOcrHeadingLevel} from '@contracts/ocrStructuredPageLayer';
 import {isOneOf, isRecord, isStringArray} from '@contracts/runtimeGuards';
 
 export type TDocumentTextSource = 'pdf-native' | 'foreign-ocr' | 'evb-ocr';
@@ -12,14 +13,38 @@ export type TDocumentTextDirection = 'ltr' | 'rtl';
 
 const DOCUMENT_TEXT_DIRECTIONS = ['ltr', 'rtl'] as const satisfies readonly TDocumentTextDirection[];
 
+export const DOCUMENT_TEXT_REGION_KINDS = ['prose', 'heading', 'note', 'caption', 'header', 'footer', 'aside', 'table'] as const;
+export type TDocumentTextRegionKind = (typeof DOCUMENT_TEXT_REGION_KINDS)[number];
+
+export interface IDocumentTextTableCell {
+    readonly row: number;
+    readonly col: number;
+    readonly rowSpan?: number;
+    readonly colSpan?: number;
+    readonly paragraphs: readonly string[];
+    readonly direction?: TDocumentTextDirection;
+}
+
+export interface IDocumentTextTable {
+    readonly rows: number;
+    readonly cols: number;
+    readonly cells: readonly IDocumentTextTableCell[];
+}
+
 /**
  * A run of a page's text: across the page, or set in columns, each a list of
  * paragraphs. Columns come in reading order, so a right-to-left region lists
- * its right column first; `direction` is how the region reads.
+ * its right column first; `direction` is how the region reads. Optional
+ * semantic metadata (`kind`, `headingLevel`, `table`) lets DOCX export style
+ * headings, notes, captions, running headers/footers, and structured tables
+ * while leaving legacy plain-column consumers intact.
  */
 export interface IDocumentTextRegion {
     readonly columns: ReadonlyArray<readonly string[]>;
     readonly direction: TDocumentTextDirection;
+    readonly kind?: TDocumentTextRegionKind;
+    readonly headingLevel?: TOcrHeadingLevel;
+    readonly table?: IDocumentTextTable;
 }
 
 /**
@@ -99,6 +124,59 @@ export const MAX_DOCUMENT_OCR_AVAILABILITY_RANGES = 4_096;
 const MAX_DOCUMENT_TEXT_PAGE_LAYOUT_REGIONS = 4_096;
 const MAX_DOCUMENT_TEXT_REGION_COLUMNS = 8;
 
+function isSafeIntInRange(value: unknown, min: number, max: number): value is number {
+    return typeof value === 'number' && Number.isSafeInteger(value) && value >= min && value <= max;
+}
+
+function decodeDocumentTextTable(candidate: unknown): {table: IDocumentTextTable; textLength: number} | null {
+    if (
+        !isRecord(candidate) ||
+        !isSafeIntInRange(candidate.rows, 1, OCR_MAX_TABLE_ROWS) ||
+        !isSafeIntInRange(candidate.cols, 1, OCR_MAX_TABLE_COLS) ||
+        !Array.isArray(candidate.cells) ||
+        candidate.cells.length > candidate.rows * candidate.cols
+    ) {
+        return null;
+    }
+    const cells: IDocumentTextTableCell[] = [];
+    let textLength = 0;
+    for (const entry of candidate.cells) {
+        if (
+            !isRecord(entry) ||
+            !isSafeIntInRange(entry.row, 0, candidate.rows - 1) ||
+            !isSafeIntInRange(entry.col, 0, candidate.cols - 1) ||
+            (entry.rowSpan !== undefined && !isSafeIntInRange(entry.rowSpan, 1, candidate.rows - entry.row)) ||
+            (entry.colSpan !== undefined && !isSafeIntInRange(entry.colSpan, 1, candidate.cols - entry.col)) ||
+            !isStringArray(entry.paragraphs) ||
+            (entry.direction !== undefined && !isOneOf(DOCUMENT_TEXT_DIRECTIONS, entry.direction))
+        ) {
+            return null;
+        }
+        const paragraphs = [...entry.paragraphs];
+        textLength += paragraphs.reduce((length, paragraph) => length + paragraph.length, 0);
+        cells.push({
+            row: entry.row,
+            col: entry.col,
+            ...(entry.rowSpan === undefined ? {} : {rowSpan: entry.rowSpan}),
+            ...(entry.colSpan === undefined ? {} : {colSpan: entry.colSpan}),
+            paragraphs,
+            ...(entry.direction === undefined ? {} : {direction: entry.direction}),
+        });
+    }
+    return {
+        table: {
+            rows: candidate.rows,
+            cols: candidate.cols,
+            cells,
+        },
+        textLength,
+    };
+}
+
+function isHeadingLevel(value: unknown): value is TOcrHeadingLevel {
+    return value === 1 || value === 2 || value === 3;
+}
+
 function decodeDocumentTextPageLayout(candidate: unknown): IDocumentTextPageLayout | null {
     if (!isRecord(candidate) || !Array.isArray(candidate.regions) || candidate.regions.length > MAX_DOCUMENT_TEXT_PAGE_LAYOUT_REGIONS) {
         return null;
@@ -112,16 +190,35 @@ function decodeDocumentTextPageLayout(candidate: unknown): IDocumentTextPageLayo
             region.columns.length === 0 ||
             region.columns.length > MAX_DOCUMENT_TEXT_REGION_COLUMNS ||
             !region.columns.every(isStringArray) ||
-            !isOneOf(DOCUMENT_TEXT_DIRECTIONS, region.direction)
+            !isOneOf(DOCUMENT_TEXT_DIRECTIONS, region.direction) ||
+            (region.kind !== undefined && !isOneOf(DOCUMENT_TEXT_REGION_KINDS, region.kind)) ||
+            (region.headingLevel !== undefined && (region.kind !== 'heading' || !isHeadingLevel(region.headingLevel))) ||
+            (region.table !== undefined && region.kind !== 'table')
         ) {
             return null;
+        }
+        const headingLevel = region.headingLevel;
+        let decodedTable: IDocumentTextTable | undefined;
+        if (region.table !== undefined) {
+            const parsed = decodeDocumentTextTable(region.table);
+            if (!parsed) {
+                return null;
+            }
+            decodedTable = parsed.table;
+            textLength += parsed.textLength;
         }
         const columns = region.columns.map((column) => [...column]);
         textLength += columns.flat().reduce((length, paragraph) => length + paragraph.length, 0);
         if (textLength > MAX_DOCUMENT_TEXT_CATALOG_PAGE_TEXT_LENGTH) {
             return null;
         }
-        regions.push({columns, direction: region.direction});
+        regions.push({
+            columns,
+            direction: region.direction,
+            ...(region.kind === undefined ? {} : {kind: region.kind}),
+            ...(headingLevel === undefined ? {} : {headingLevel}),
+            ...(decodedTable === undefined ? {} : {table: decodedTable}),
+        });
     }
     return {regions};
 }

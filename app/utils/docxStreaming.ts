@@ -1,4 +1,4 @@
-import type {IDocumentTextPageLayout} from '@contracts/documentTextCatalog';
+import type {IDocumentTextPageLayout, IDocumentTextRegion, IDocumentTextTable} from '@contracts/documentTextCatalog';
 import {LTR_STRONG_CHARACTER_RE, RTL_STRONG_CHARACTER_RE, strongTextDirection} from '@ocr-core/readOcrLayerLayout';
 import {yieldToBrowser} from '@app/utils/yieldToBrowser';
 
@@ -340,8 +340,15 @@ function takeTextRun(text: string, start: number, paragraphRtl: boolean) {
     };
 }
 
-function paragraphPrefix(isRtl: boolean) {
-    return isRtl ? '<w:p><w:pPr><w:bidi/></w:pPr>' : '<w:p>';
+export type TDocxParagraphStyle = 'Heading1' | 'Heading2' | 'Heading3' | 'NoteText' | 'Caption' | 'AsideText';
+
+function paragraphPrefix(isRtl: boolean, style?: TDocxParagraphStyle) {
+    if (!style && !isRtl) {
+        return '<w:p>';
+    }
+    const styleXml = style ? `<w:pStyle w:val="${style}"/>` : '';
+    const bidiXml = isRtl ? '<w:bidi/>' : '';
+    return `<w:p><w:pPr>${styleXml}${bidiXml}</w:pPr>`;
 }
 
 function runPrefix(isRtl: boolean) {
@@ -366,6 +373,9 @@ const COLUMN_GUTTER_TWIPS = 360;
 // Letter width less one-inch margins.
 const TEXT_WIDTH_TWIPS = 9360;
 const FULL_WIDTH_PERCENT_FIFTIETHS = 5000;
+const MAX_RUNNING_HEADER_MEMORY = 64;
+const FOLIO_RE = /^\s*(?:[-–—]\s*)?(?:\d{1,5}|[ivxlcdmIVXLCDM]{1,8})(?:\s*[-–—])?\s*$/u;
+const SENTENCE_END_RE = /[.!?؟。:»”"')\]…]\s*$/u;
 
 function columnsTableStart(columns: number, rtl: boolean) {
     const borders = ['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map((edge) => `<w:${edge} w:val="nil"/>`).join('');
@@ -381,6 +391,78 @@ function columnsTableStart(columns: number, rtl: boolean) {
     );
 }
 
+function structuredTableStart(columns: number, rtl: boolean) {
+    const borders = ['top', 'left', 'bottom', 'right', 'insideH', 'insideV']
+        .map((edge) => `<w:${edge} w:val="single" w:sz="4" w:space="0" w:color="BFBFBF"/>`)
+        .join('');
+    return (
+        '<w:tbl><w:tblPr>' +
+        (rtl ? '<w:bidiVisual/>' : '') +
+        `<w:tblW w:w="${FULL_WIDTH_PERCENT_FIFTIETHS}" w:type="pct"/><w:tblLayout w:type="fixed"/>` +
+        `<w:tblBorders>${borders}</w:tblBorders>` +
+        '<w:tblCellMar><w:top w:w="60" w:type="dxa"/><w:bottom w:w="60" w:type="dxa"/>' +
+        '<w:left w:w="100" w:type="dxa"/><w:right w:w="100" w:type="dxa"/></w:tblCellMar>' +
+        '</w:tblPr><w:tblGrid>' +
+        `<w:gridCol w:w="${Math.floor(TEXT_WIDTH_TWIPS / columns)}"/>`.repeat(columns) +
+        '</w:tblGrid>'
+    );
+}
+
+function normalizeRunningHeaderKey(text: string) {
+    return text.replace(/\d+/gu, '').replace(/\s+/gu, ' ').trim().toLowerCase();
+}
+
+function headingStyleFor(level?: 1 | 2 | 3): TDocxParagraphStyle {
+    if (level === 1) {
+        return 'Heading1';
+    }
+    if (level === 3) {
+        return 'Heading3';
+    }
+    return 'Heading2';
+}
+
+function styleForRegion(region: IDocumentTextRegion): TDocxParagraphStyle | undefined {
+    switch (region.kind) {
+        case 'heading':
+            return headingStyleFor(region.headingLevel);
+        case 'note':
+            return 'NoteText';
+        case 'caption':
+            return 'Caption';
+        case 'aside':
+        case 'header':
+        case 'footer':
+            return 'AsideText';
+        default:
+            return undefined;
+    }
+}
+
+function isPlainProseRegion(region: IDocumentTextRegion) {
+    return (region.kind === undefined || region.kind === 'prose') && region.columns.length === 1;
+}
+
+function looksOpenParagraph(text: string) {
+    const trimmed = text.trim();
+    if (trimmed.length === 0) {
+        return false;
+    }
+    if (/\p{L}-$/u.test(trimmed)) {
+        return true;
+    }
+    return trimmed.length >= 20 && !SENTENCE_END_RE.test(trimmed);
+}
+
+function joinCrossPageParagraphs(previous: string, next: string) {
+    const left = previous.trimEnd();
+    const right = next.trimStart();
+    if (/\p{L}-$/u.test(left) && /^\p{Ll}/u.test(right)) {
+        return left.slice(0, -1) + right;
+    }
+    return `${left} ${right}`;
+}
+
 /** What the document body holds, in order: markup, or a paragraph of text. */
 export type TDocxBodyPart =
     | {
@@ -391,19 +473,23 @@ export type TDocxBodyPart =
           readonly kind: 'paragraph';
           readonly text: string;
           readonly rtl: boolean;
+          readonly style?: TDocxParagraphStyle;
       };
 
 /**
- * Lays pages out as the document body, each page on a new page. A page whose
- * OCR layout sets text in columns puts each run of columns in a borderless
- * table of one row, a cell per column, so every viewer shows the columns side
- * by side as the page prints them; Quick Look and Pages ignore Word's section
- * columns.
+ * Lays pages out as the document body. Plain text pages stay separated by page
+ * breaks; OCR-layout pages style headings, notes, captions and structured
+ * `<w:tbl>` tables, deduplicate repeated running headers/folios, set multi-column
+ * runs side by side, and join paragraphs broken mid-sentence across page turns.
  */
 export class DocxBodyWriter {
     private hasContent = false;
 
     private endsWithTable = false;
+
+    private pendingTail: {text: string; rtl: boolean} | null = null;
+
+    private readonly seenRunningHeaders = new Set<string>();
 
     constructor(private readonly direction: TDocxParagraphDirection) {}
 
@@ -411,34 +497,228 @@ export class DocxBodyWriter {
         return typeof this.direction === 'function' ? this.direction(text) : resolveDocxParagraphDirection(text, this.direction);
     }
 
-    private *paragraphs(texts: Iterable<string>): Generator<TDocxBodyPart> {
+    private *paragraphs(texts: Iterable<string>, style?: TDocxParagraphStyle): Generator<TDocxBodyPart> {
         for (const text of texts) {
             yield {
                 kind: 'paragraph',
                 text,
                 rtl: this.isRtl(text),
+                ...(style === undefined ? {} : {style}),
             };
             this.endsWithTable = false;
         }
     }
 
-    *page(page: TDocxTextPage): Generator<TDocxBodyPart> {
-        if (this.hasContent) {
-            yield {
-                kind: 'markup',
-                xml: DOCUMENT_PAGE_BREAK,
-            };
+    private shouldSuppressRunningRegion(region: IDocumentTextRegion): boolean {
+        if (region.kind !== 'header' && region.kind !== 'footer') {
+            return false;
         }
-        this.hasContent = true;
+        const texts = region.columns
+            .flat()
+            .map((text) => text.trim())
+            .filter(Boolean);
+        if (texts.length === 0) {
+            return true;
+        }
+        if (texts.every((text) => FOLIO_RE.test(text))) {
+            return true;
+        }
+        const key = normalizeRunningHeaderKey(texts.join(' '));
+        if (key.length === 0) {
+            return true;
+        }
+        if (this.seenRunningHeaders.has(key)) {
+            return true;
+        }
+        if (this.seenRunningHeaders.size < MAX_RUNNING_HEADER_MEMORY) {
+            this.seenRunningHeaders.add(key);
+        }
+        return false;
+    }
+
+    private *emitStructuredTable(table: IDocumentTextTable, rtl: boolean): Generator<TDocxBodyPart> {
+        const {rows, cols, cells} = table;
+        type TSlot =
+            | {kind: 'start'; cell: IDocumentTextTable['cells'][number]; colSpan: number; rowSpan: number}
+            | {kind: 'vcont'; colSpan: number}
+            | {kind: 'covered'};
+        const grid: Array<Array<TSlot | null>> = Array.from({length: rows}, () => Array.from({length: cols}, () => null));
+        const sortedCells = [...cells].sort((a, b) => a.row - b.row || a.col - b.col);
+        for (const cell of sortedCells) {
+            if (cell.row < 0 || cell.row >= rows || cell.col < 0 || cell.col >= cols) {
+                continue;
+            }
+            if (grid[cell.row]![cell.col] !== null) {
+                continue;
+            }
+            const maxColSpan = Math.min(cell.colSpan ?? 1, cols - cell.col);
+            const maxRowSpan = Math.min(cell.rowSpan ?? 1, rows - cell.row);
+            let colSpan = 1;
+            while (colSpan < maxColSpan && grid[cell.row]![cell.col + colSpan] === null) {
+                colSpan += 1;
+            }
+            let rowSpan = 1;
+            while (rowSpan < maxRowSpan) {
+                let clear = true;
+                for (let dc = 0; dc < colSpan; dc += 1) {
+                    if (grid[cell.row + rowSpan]![cell.col + dc] !== null) {
+                        clear = false;
+                        break;
+                    }
+                }
+                if (!clear) {
+                    break;
+                }
+                rowSpan += 1;
+            }
+            grid[cell.row]![cell.col] = {kind: 'start', cell, colSpan, rowSpan};
+            for (let dc = 1; dc < colSpan; dc += 1) {
+                grid[cell.row]![cell.col + dc] = {kind: 'covered'};
+            }
+            for (let dr = 1; dr < rowSpan; dr += 1) {
+                grid[cell.row + dr]![cell.col] = {kind: 'vcont', colSpan};
+                for (let dc = 1; dc < colSpan; dc += 1) {
+                    grid[cell.row + dr]![cell.col + dc] = {kind: 'covered'};
+                }
+            }
+        }
+
+        const unitWidth = Math.floor(FULL_WIDTH_PERCENT_FIFTIETHS / cols);
+        yield {kind: 'markup', xml: structuredTableStart(cols, rtl)};
+        for (let r = 0; r < rows; r += 1) {
+            yield {kind: 'markup', xml: '<w:tr>'};
+            for (let c = 0; c < cols; c += 1) {
+                const slot = grid[r]![c];
+                if (slot?.kind === 'covered') {
+                    continue;
+                }
+                if (slot?.kind === 'start') {
+                    const width = unitWidth * slot.colSpan;
+                    const gridSpanXml = slot.colSpan > 1 ? `<w:gridSpan w:val="${slot.colSpan}"/>` : '';
+                    const vMergeXml = slot.rowSpan > 1 ? '<w:vMerge w:val="restart"/>' : '';
+                    yield {
+                        kind: 'markup',
+                        xml: `<w:tc><w:tcPr><w:tcW w:w="${width}" w:type="pct"/>${gridSpanXml}${vMergeXml}</w:tcPr>`,
+                    };
+                    const texts = slot.cell.paragraphs.length > 0 ? slot.cell.paragraphs : [''];
+                    yield* this.paragraphs(texts);
+                    yield {kind: 'markup', xml: '</w:tc>'};
+                } else if (slot?.kind === 'vcont') {
+                    const width = unitWidth * slot.colSpan;
+                    const gridSpanXml = slot.colSpan > 1 ? `<w:gridSpan w:val="${slot.colSpan}"/>` : '';
+                    yield {
+                        kind: 'markup',
+                        xml: `<w:tc><w:tcPr><w:tcW w:w="${width}" w:type="pct"/>${gridSpanXml}<w:vMerge/></w:tcPr><w:p/></w:tc>`,
+                    };
+                } else {
+                    yield {
+                        kind: 'markup',
+                        xml: `<w:tc><w:tcPr><w:tcW w:w="${unitWidth}" w:type="pct"/></w:tcPr><w:p/></w:tc>`,
+                    };
+                }
+            }
+            yield {kind: 'markup', xml: '</w:tr>'};
+        }
+        yield {kind: 'markup', xml: '</w:tbl>'};
+        this.endsWithTable = true;
+    }
+
+    private *flushPendingTail(): Generator<TDocxBodyPart> {
+        const pending = this.pendingTail;
+        if (!pending) {
+            return;
+        }
+        this.pendingTail = null;
+        yield {
+            kind: 'paragraph',
+            text: pending.text,
+            rtl: pending.rtl,
+        };
+        this.endsWithTable = false;
+    }
+
+    *page(page: TDocxTextPage): Generator<TDocxBodyPart> {
         const text = typeof page === 'string' ? page : page.text;
-        const regions = typeof page === 'string' || !page.layout || page.layout.regions.length === 0 ? null : page.layout.regions;
-        if (!regions) {
+        const rawRegions = typeof page === 'string' || !page.layout || page.layout.regions.length === 0 ? null : page.layout.regions;
+        if (!rawRegions) {
+            yield* this.flushPendingTail();
+            if (this.hasContent) {
+                yield {kind: 'markup', xml: DOCUMENT_PAGE_BREAK};
+            }
+            this.hasContent = true;
             yield* this.paragraphs(iterateLines(text));
             return;
         }
-        for (const region of regions) {
+
+        const regions = rawRegions.filter((region) => !this.shouldSuppressRunningRegion(region));
+        if (regions.length === 0) {
+            return;
+        }
+
+        // Check whether the previous layout page ended mid-sentence and this page continues it.
+        let mergedLead = false;
+        const firstRegion = regions[0]!;
+        const firstParagraph = isPlainProseRegion(firstRegion) ? firstRegion.columns[0]?.[0] : undefined;
+        if (
+            this.pendingTail !== null &&
+            firstParagraph !== undefined &&
+            (/\p{L}-$/u.test(this.pendingTail.text.trimEnd()) || /^\p{Ll}/u.test(firstParagraph.trimStart()))
+        ) {
+            const joined = joinCrossPageParagraphs(this.pendingTail.text, firstParagraph);
+            this.pendingTail = null;
+            mergedLead = true;
+            // If this joined paragraph is ALSO the only paragraph on the page and stays open,
+            // keep it pending for the following page.
+            const isSoleParagraphOnPage = regions.length === 1 && firstRegion.columns[0]!.length === 1;
+            if (isSoleParagraphOnPage && looksOpenParagraph(joined)) {
+                this.pendingTail = {text: joined, rtl: this.isRtl(joined)};
+                return;
+            }
+            yield {
+                kind: 'paragraph',
+                text: joined,
+                rtl: this.isRtl(joined),
+            };
+            this.endsWithTable = false;
+        } else {
+            yield* this.flushPendingTail();
+            if (this.hasContent) {
+                yield {kind: 'markup', xml: DOCUMENT_PAGE_BREAK};
+            }
+        }
+        this.hasContent = true;
+
+        for (let regionIndex = 0; regionIndex < regions.length; regionIndex += 1) {
+            const region = regions[regionIndex]!;
+            const isLastRegion = regionIndex === regions.length - 1;
+            if (region.kind === 'table' && region.table !== undefined) {
+                yield* this.emitStructuredTable(region.table, region.direction === 'rtl');
+                continue;
+            }
             if (region.columns.length === 1) {
-                yield* this.paragraphs(region.columns[0]!);
+                const style = styleForRegion(region);
+                const column = region.columns[0]!;
+                const startIndex = mergedLead && regionIndex === 0 ? 1 : 0;
+                const holdTail =
+                    isLastRegion &&
+                    isPlainProseRegion(region) &&
+                    column.length > startIndex &&
+                    looksOpenParagraph(column[column.length - 1]!);
+                const endIndex = holdTail ? column.length - 1 : column.length;
+                for (let index = startIndex; index < endIndex; index += 1) {
+                    const paragraphText = column[index]!;
+                    yield {
+                        kind: 'paragraph',
+                        text: paragraphText,
+                        rtl: this.isRtl(paragraphText),
+                        ...(style === undefined ? {} : {style}),
+                    };
+                    this.endsWithTable = false;
+                }
+                if (holdTail) {
+                    const tailText = column[column.length - 1]!;
+                    this.pendingTail = {text: tailText, rtl: this.isRtl(tailText)};
+                }
                 continue;
             }
             // Columns come in reading order; a bidi table shows the first cell
@@ -468,9 +748,21 @@ export class DocxBodyWriter {
         }
     }
 
+    /** Flushes any buffered cross-page paragraph before closing the document body. */
+    *finish(): Generator<TDocxBodyPart> {
+        yield* this.flushPendingTail();
+    }
+
     /** The body ends with a paragraph, as Word requires after a table. */
     end() {
-        return `${this.endsWithTable ? '<w:p/>' : ''}${DOCUMENT_SECTION_PROPERTIES}</w:body></w:document>`;
+        let tailXml = '';
+        if (this.pendingTail !== null) {
+            const pending = this.pendingTail;
+            this.pendingTail = null;
+            tailXml = `${paragraphPrefix(pending.rtl)}${runPrefix(pending.rtl)}${escapeXml(pending.text)}</w:t></w:r></w:p>`;
+            this.endsWithTable = false;
+        }
+        return `${tailXml}${this.endsWithTable ? '<w:p/>' : ''}${DOCUMENT_SECTION_PROPERTIES}</w:body></w:document>`;
     }
 }
 
@@ -480,6 +772,7 @@ const CONTENT_TYPES_XML =
     '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
     '<Default Extension="xml" ContentType="application/xml"/>' +
     '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>' +
+    '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>' +
     '</Types>';
 const RELS_XML =
     '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
@@ -488,7 +781,48 @@ const RELS_XML =
     '</Relationships>';
 const DOCUMENT_RELS_XML =
     '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
-    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>';
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+    '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>' +
+    '</Relationships>';
+const STYLES_XML =
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
+    '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+    '<w:style w:type="paragraph" w:default="1" w:styleId="Normal">' +
+    '<w:name w:val="Normal"/>' +
+    '<w:pPr><w:spacing w:after="120" w:line="276" w:lineRule="auto"/></w:pPr>' +
+    '<w:rPr><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr>' +
+    '</w:style>' +
+    '<w:style w:type="paragraph" w:styleId="Heading1">' +
+    '<w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/>' +
+    '<w:pPr><w:keepNext/><w:spacing w:before="240" w:after="120"/><w:outlineLvl w:val="0"/></w:pPr>' +
+    '<w:rPr><w:b/><w:bCs/><w:sz w:val="32"/><w:szCs w:val="32"/></w:rPr>' +
+    '</w:style>' +
+    '<w:style w:type="paragraph" w:styleId="Heading2">' +
+    '<w:name w:val="heading 2"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/>' +
+    '<w:pPr><w:keepNext/><w:spacing w:before="200" w:after="80"/><w:outlineLvl w:val="1"/></w:pPr>' +
+    '<w:rPr><w:b/><w:bCs/><w:sz w:val="26"/><w:szCs w:val="26"/></w:rPr>' +
+    '</w:style>' +
+    '<w:style w:type="paragraph" w:styleId="Heading3">' +
+    '<w:name w:val="heading 3"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/>' +
+    '<w:pPr><w:keepNext/><w:spacing w:before="160" w:after="60"/><w:outlineLvl w:val="2"/></w:pPr>' +
+    '<w:rPr><w:b/><w:bCs/><w:sz w:val="23"/><w:szCs w:val="23"/></w:rPr>' +
+    '</w:style>' +
+    '<w:style w:type="paragraph" w:styleId="NoteText">' +
+    '<w:name w:val="Footnote Text"/><w:basedOn w:val="Normal"/>' +
+    '<w:pPr><w:spacing w:after="60" w:line="240" w:lineRule="auto"/><w:ind w:left="360"/></w:pPr>' +
+    '<w:rPr><w:sz w:val="19"/><w:szCs w:val="19"/></w:rPr>' +
+    '</w:style>' +
+    '<w:style w:type="paragraph" w:styleId="Caption">' +
+    '<w:name w:val="caption"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/>' +
+    '<w:pPr><w:spacing w:after="120"/></w:pPr>' +
+    '<w:rPr><w:i/><w:iCs/><w:sz w:val="19"/><w:szCs w:val="19"/></w:rPr>' +
+    '</w:style>' +
+    '<w:style w:type="paragraph" w:styleId="AsideText">' +
+    '<w:name w:val="Aside Text"/><w:basedOn w:val="Normal"/>' +
+    '<w:pPr><w:spacing w:after="80"/><w:ind w:left="480"/></w:pPr>' +
+    '<w:rPr><w:sz w:val="19"/><w:szCs w:val="19"/></w:rPr>' +
+    '</w:style>' +
+    '</w:styles>';
 
 interface ICentralDirectoryEntry extends IZipEntryLayout {
     name: Uint8Array;
@@ -679,9 +1013,9 @@ export async function* createDocxFromTextChunks(
         throwIfAborted(signal);
         yield* emitDocumentBytes(encodeUtf8(text));
     };
-    const emitParagraph = async function* (line: string, isRtl: boolean): AsyncGenerator<Uint8Array> {
+    const emitParagraph = async function* (line: string, isRtl: boolean, style?: TDocxParagraphStyle): AsyncGenerator<Uint8Array> {
         throwIfAborted(signal);
-        yield* emitDocumentText(paragraphPrefix(isRtl));
+        yield* emitDocumentText(paragraphPrefix(isRtl, style));
         if (line.length === 0) {
             yield* emitDocumentText(runPrefix(isRtl));
             yield* emitDocumentText(`</w:t>${paragraphSuffix()}`);
@@ -716,8 +1050,16 @@ export async function* createDocxFromTextChunks(
                 if (part.kind === 'markup') {
                     yield* emitDocumentText(part.xml);
                 } else {
-                    yield* emitParagraph(part.text, part.rtl);
+                    yield* emitParagraph(part.text, part.rtl, part.style);
                 }
+            }
+        }
+        for (const part of body.finish()) {
+            throwIfAborted(signal);
+            if (part.kind === 'markup') {
+                yield* emitDocumentText(part.xml);
+            } else {
+                yield* emitParagraph(part.text, part.rtl, part.style);
             }
         }
 
@@ -747,6 +1089,10 @@ export async function* createDocxFromTextChunks(
     yield* emitKnownEntry({
         name: 'word/_rels/document.xml.rels',
         data: encodeUtf8(DOCUMENT_RELS_XML),
+    });
+    yield* emitKnownEntry({
+        name: 'word/styles.xml',
+        data: encodeUtf8(STYLES_XML),
     });
 
     const centralOffset = archiveOffset;

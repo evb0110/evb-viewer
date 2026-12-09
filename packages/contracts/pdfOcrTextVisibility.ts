@@ -1,7 +1,8 @@
 import * as v from 'valibot';
+import {OCR_BLOCK_ROLE_SCHEMA, OCR_HEADING_LEVEL_SCHEMA, OCR_TABLE_CELL_SCHEMA} from '@contracts/ocrStructuredPageLayer';
 
 export const PDF_OCR_TEXT_VISIBILITY_FORMAT = 'evb-pdf-ocr-text-visibility';
-export const PDF_OCR_TEXT_VISIBILITY_SCHEMA_VERSION = 4;
+export const PDF_OCR_TEXT_VISIBILITY_SCHEMA_VERSION = 5;
 export const PDF_OCR_TEXT_VISIBILITY_REPORT_MAX_BYTES = 64 * 1024 * 1024;
 
 const UNIT_COORD_SCHEMA = v.pipe(v.number(), v.finite(), v.minValue(0), v.maxValue(1));
@@ -11,16 +12,25 @@ export type TPdfOcrNormalizedBox = [number, number, number, number];
 
 /**
  * One line of an EVB OCR layer in the layer's text space, y up: its text
- * block, the origins of its first and last glyphs, its baseline and font size.
+ * block, the origins of its first and last glyphs, its baseline, font size,
+ * and optional semantic block/paragraph metadata encoded in marked content.
  */
-const PDF_OCR_LAYER_LINE_SCHEMA = v.strictObject({
-    block: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
-    text: v.string(),
-    left: v.pipe(v.number(), v.finite()),
-    right: v.pipe(v.number(), v.finite()),
-    baseline: v.pipe(v.number(), v.finite()),
-    size: v.pipe(v.number(), v.finite()),
-});
+const PDF_OCR_LAYER_LINE_SCHEMA = v.pipe(
+    v.strictObject({
+        block: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
+        text: v.string(),
+        left: v.pipe(v.number(), v.finite()),
+        right: v.pipe(v.number(), v.finite()),
+        baseline: v.pipe(v.number(), v.finite()),
+        size: v.pipe(v.number(), v.finite()),
+        role: v.optional(OCR_BLOCK_ROLE_SCHEMA),
+        headingLevel: v.optional(OCR_HEADING_LEVEL_SCHEMA),
+        paragraphBreak: v.optional(v.boolean()),
+        tableCell: v.optional(OCR_TABLE_CELL_SCHEMA),
+    }),
+    v.check((line) => line.headingLevel === undefined || line.role === 'heading', 'Only heading lines may declare a heading level'),
+    v.check((line) => line.tableCell === undefined || line.role === 'table', 'Only table lines may declare a table cell'),
+);
 
 export type IPdfOcrLayerLine = v.InferOutput<typeof PDF_OCR_LAYER_LINE_SCHEMA>;
 

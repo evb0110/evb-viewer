@@ -242,7 +242,7 @@ vi.mock('@electron/native-tools/pdfPageOpsWorkerClient', () => ({
             await fake.visibilityRelease;
             return {
                 format: 'evb-pdf-ocr-text-visibility',
-                schemaVersion: 4,
+                schemaVersion: 5,
                 pages: request.pages.map((pageNumber) => {
                     const pageEvbText = fake.evbOcrPages !== null ? fake.evbOcrPages.get(pageNumber) : fake.evbOcrText;
                     if (pageEvbText === undefined || pageEvbText === null) {

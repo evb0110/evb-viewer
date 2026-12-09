@@ -122,7 +122,7 @@ export function filterOcrLayerPaintedWords(
             }
         }
         if (lines.length > 0) {
-            blocks.push({lines});
+            blocks.push({...block, lines});
         }
     }
     const lastWord = blocks.at(-1)?.lines.at(-1)?.words.at(-1);

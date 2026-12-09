@@ -442,7 +442,7 @@ describe('scan-cleanup source text omission evidence', () => {
             async () =>
                 ({
                     format: 'evb-pdf-ocr-text-visibility' as const,
-                    schemaVersion: 4 as const,
+                    schemaVersion: 5 as const,
                     pages: pages.map((page) => ({
                         evbOcrLayer: false,
                         paintedText: false,
