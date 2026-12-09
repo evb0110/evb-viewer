@@ -68,4 +68,6 @@ export interface IWorkspaceDocumentSnapshot {
     dirty: boolean;
     /** A checkpoint working copy that must be recovered before the source file. */
     recoveryWorkingCopyPath: TDocumentRef | null;
+    /** A sequentially restored checkpoint tab whose automatic open waits until its turn. */
+    deferredRestore?: boolean | undefined;
 }

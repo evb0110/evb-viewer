@@ -90,6 +90,7 @@ function clampPreviewTargetWidth(requestedTargetWidth: number, pageSize: Omit<ID
 interface IDjvuPagePreviewLifecycleOptions {
     brokerRun?: IJobBrokerRunContext;
     cancelGroup?: string;
+    memoryAdmissionTimeoutMs?: number;
     onTerminationProof?: TTerminationProofSink;
     pageNumbers?: readonly number[];
     signal?: AbortSignal;
@@ -213,6 +214,7 @@ export async function getDjvuPageSourceInfoForViewing(
                     ...(options.signal ? {signal: options.signal} : {}),
                     ...(options.brokerRun ? {brokerRun: options.brokerRun} : {}),
                     ...(onTerminationProof ? {onTerminationProof} : {}),
+                    ...(options.memoryAdmissionTimeoutMs === undefined ? {} : {memoryAdmissionTimeoutMs: options.memoryAdmissionTimeoutMs}),
                     timeoutMs: DJVU_PAGE_SIZE_TIMEOUT_MS,
                 },
             );
@@ -236,6 +238,7 @@ export async function getDjvuPageSourceInfoForViewing(
             jobId: `djvu-page-source-info:${djvuPath}`,
             kind: 'metadata',
             ...(options.signal ? {signal: options.signal} : {}),
+            ...(options.memoryAdmissionTimeoutMs === undefined ? {} : {memoryAdmissionTimeoutMs: options.memoryAdmissionTimeoutMs}),
             task: (onTerminationProof) => runProbe(onTerminationProof),
         });
     });
@@ -269,6 +272,7 @@ export async function getDjvuPageSizesForViewing(
             ...(options.signal ? {signal: options.signal} : {}),
             ...(options.brokerRun ? {brokerRun: options.brokerRun} : {}),
             ...(options.onTerminationProof ? {onTerminationProof: options.onTerminationProof} : {}),
+            ...(options.memoryAdmissionTimeoutMs === undefined ? {} : {memoryAdmissionTimeoutMs: options.memoryAdmissionTimeoutMs}),
             timeoutMs: DJVU_PAGE_SIZE_TIMEOUT_MS,
         },
     );

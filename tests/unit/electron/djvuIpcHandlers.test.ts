@@ -389,7 +389,9 @@ describe('registerDjvuIpcAdapter', () => {
                 pageNumber: 1,
             });
 
-            expect(mocks.getDjvuPageSourceInfoForViewing).toHaveBeenCalledWith(realPath, 1);
+            expect(mocks.getDjvuPageSourceInfoForViewing).toHaveBeenCalledWith(realPath, 1, {
+                memoryAdmissionTimeoutMs: 20_000,
+            });
             expect(mocks.isAllowedDjvuViewingPath).not.toHaveBeenCalled();
         } finally {
             rmSync(tempRoot, {

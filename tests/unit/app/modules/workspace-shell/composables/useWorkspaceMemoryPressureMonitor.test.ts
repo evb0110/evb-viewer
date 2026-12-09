@@ -1,5 +1,5 @@
 import {beforeEach, describe, expect, it, vi} from 'vitest';
-import type {IHostRasterBudgetSnapshot} from '@contracts/hostPlatformFeature';
+import type {IHostRasterBudgetSnapshot, THostMemoryPressureLevel} from '@contracts/hostPlatformFeature';
 import type {IHostResourceProfileSnapshot} from '@contracts/hostResourceProfile';
 import type {ISystemMemoryInfo} from '@contracts/systemPlatformFeature';
 import {createElectronPlatformApiFixture} from '@tests/helpers/createElectronPlatformApiFixture';
@@ -11,11 +11,19 @@ const mocks = vi.hoisted(() => ({
     getMemoryInfo: vi.fn<() => ISystemMemoryInfo | null>(),
     getResourceProfile: vi.fn<() => Partial<IHostResourceProfileSnapshot>>(),
     getRasterBudget: vi.fn<() => Promise<IHostRasterBudgetSnapshot | null>>(),
+    getMemoryPressure: vi.fn<() => Promise<THostMemoryPressureLevel | null>>(),
     rasterBudgetListeners: new Set<(snapshot: IHostRasterBudgetSnapshot) => void>(),
+    memoryPressureListeners: new Set<(level: THostMemoryPressureLevel) => void>(),
     onRasterBudgetChange: vi.fn((callback: (snapshot: IHostRasterBudgetSnapshot) => void) => {
         mocks.rasterBudgetListeners.add(callback);
         return () => {
             mocks.rasterBudgetListeners.delete(callback);
+        };
+    }),
+    onMemoryPressureChange: vi.fn((callback: (level: THostMemoryPressureLevel) => void) => {
+        mocks.memoryPressureListeners.add(callback);
+        return () => {
+            mocks.memoryPressureListeners.delete(callback);
         };
     }),
     intervalCallbacks: [] as Array<() => void>,
@@ -46,6 +54,8 @@ const platformApi = createElectronPlatformApiFixture({
         getResourceProfile: mocks.getResourceProfile as never,
         getRasterBudget: mocks.getRasterBudget,
         onRasterBudgetChange: mocks.onRasterBudgetChange,
+        getMemoryPressure: mocks.getMemoryPressure,
+        onMemoryPressureChange: mocks.onMemoryPressureChange,
     },
 });
 vi.mock('@app/utils/platform', () => ({getPlatformAPI: () => platformApi}));
@@ -88,7 +98,9 @@ describe('workspace memory pressure monitor', () => {
         mocks.intervalCallbacks.length = 0;
         mocks.intervalPaused = false;
         mocks.rasterBudgetListeners.clear();
+        mocks.memoryPressureListeners.clear();
         mocks.getRasterBudget.mockResolvedValue(null);
+        mocks.getMemoryPressure.mockResolvedValue(null);
         useHost(32 * GIB, 16 * GIB, 8, 'high');
     });
 
@@ -259,5 +271,53 @@ describe('workspace memory pressure monitor', () => {
 
         expect(controller.getSnapshot().maxBytes).toBe(768 * MIB);
         expect(budget.value.maxRasterSurfaceBytes).toBe(768 * MIB);
+    });
+
+    it('applies main-pushed pressure transitions on constrained hosts even while the window is hidden/minimized', async () => {
+        useHost(4 * GIB, 1500 * MIB, 4, 'low');
+        mocks.getMemoryPressure.mockResolvedValue('none');
+        vi.stubGlobal('document', {
+            visibilityState: 'hidden',
+            addEventListener: vi.fn(),
+            removeEventListener: vi.fn(),
+        });
+        try {
+            const {controller, useWorkspaceMemoryPressureMonitor} = await loadMonitor();
+            const budget = useWorkspaceMemoryPressureMonitor();
+            await Promise.resolve();
+
+            const evicted: string[] = [];
+            controller.reserve({
+                scopeId: 'cached-pages',
+                category: 'pdf-page-canvas',
+                bytes: 160 * MIB,
+                priority: 10,
+                evict: () => evicted.push('cached-pages'),
+            });
+            expect(budget.value.maxRasterSurfaceBytes).toBe(192 * MIB);
+            expect(budget.value.targetWarmViewers).toBe(1);
+
+            for (const listener of mocks.memoryPressureListeners) {
+                listener('moderate');
+            }
+            expect(evicted).toEqual(['cached-pages']);
+            expect(controller.getSnapshot()).toMatchObject({
+                pressureLevel: 'moderate',
+                maxBytes: 192 * MIB,
+                effectiveMaxBytes: Math.floor(192 * MIB * 0.75),
+            });
+            expect(budget.value.targetWarmViewers).toBe(0);
+            expect(mocks.intervalPaused).toBe(true);
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('does not subscribe to constrained main memory pressure on >4 GiB hosts', async () => {
+        useHost(8 * GIB, 4 * GIB, 4, 'low');
+        const {useWorkspaceMemoryPressureMonitor} = await loadMonitor();
+        useWorkspaceMemoryPressureMonitor();
+        expect(mocks.onMemoryPressureChange).not.toHaveBeenCalled();
+        expect(mocks.getMemoryPressure).not.toHaveBeenCalled();
     });
 });

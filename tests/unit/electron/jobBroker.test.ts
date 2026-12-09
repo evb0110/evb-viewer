@@ -1,7 +1,10 @@
-import {describe, expect, it} from 'vitest';
+import {afterEach, describe, expect, it, vi} from 'vitest';
 import {
     JobBroker,
+    JobBrokerLowMemoryAdmissionError,
+    JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS,
     getActiveJobBrokerLease,
+    isJobBrokerLowMemoryAdmissionError,
     type IJobBrokerRequest,
     type IJobBrokerRunContext,
     MAIN_JOB_BROKER_INTERACTIVE_RESERVE,
@@ -1328,5 +1331,182 @@ describe('JobBroker', () => {
         expect(broker.isActive(ocrWorker)).toBe(true);
         conformance.release();
         ocrWorker.release();
+    });
+
+    describe('bounded memory-blocked admission deadline', () => {
+        const MIB = 1024 * 1024;
+
+        afterEach(() => {
+            vi.useRealTimers();
+        });
+
+        it('rejects a memory-blocked request at 20s with a distinct typed low-memory admission error while keeping safety margins intact', async () => {
+            vi.useFakeTimers();
+            const availableBytes = 200 * MIB;
+            const broker = new JobBroker(
+                {
+                    cpuTokens: 2,
+                    estimatedResidentBytes: 2 * GIB,
+                    nativeProcesses: 2,
+                    ioWeight: 4,
+                },
+                {
+                    maxInteractiveJobResources: MAIN_JOB_BROKER_MAX_INTERACTIVE_JOB_RESOURCES,
+                    interactiveReserve: MAIN_JOB_BROKER_INTERACTIVE_RESERVE,
+                    readSystemMemoryInfo: () => ({
+                        totalBytes: 4 * GIB,
+                        availableBytes,
+                        freeBytes: availableBytes,
+                    }),
+                },
+            );
+
+            const req = createRequest({
+                ownerId: 'djvu-meta',
+                kind: 'djvu-engine',
+                admissionClass: 'interactive',
+                memoryAdmissionTimeoutMs: JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS,
+                resources: {
+                    cpuTokens: 1,
+                    estimatedResidentBytes: 256 * MIB,
+                    nativeProcesses: 0,
+                    ioWeight: 1,
+                },
+            });
+            const pending = broker.acquire(req);
+            const outcome = pending.then(
+                () => 'granted',
+                (error: unknown) => error,
+            );
+
+            await vi.advanceTimersByTimeAsync(JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS - 1);
+            expect(broker.isQueued(req)).toBe(true);
+
+            await vi.advanceTimersByTimeAsync(1);
+            const error = await outcome;
+            expect(isJobBrokerLowMemoryAdmissionError(error)).toBe(true);
+            expect(error).toBeInstanceOf(JobBrokerLowMemoryAdmissionError);
+            expect(error).toMatchObject({
+                code: 'JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT',
+                kind: 'djvu-engine',
+                timeoutMs: JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS,
+                requiredBytes: 256 * MIB,
+                availableBytes,
+            });
+            expect(broker.isQueued(req)).toBe(false);
+        });
+
+        it('cancels the admission deadline on abort or grant and does not trip on non-memory CPU waits', async () => {
+            vi.useFakeTimers();
+            let availableBytes = 200 * MIB;
+            const broker = new JobBroker(
+                {
+                    cpuTokens: 1,
+                    estimatedResidentBytes: 2 * GIB,
+                    nativeProcesses: 1,
+                    ioWeight: 4,
+                },
+                {
+                    readSystemMemoryInfo: () => ({
+                        totalBytes: 4 * GIB,
+                        availableBytes,
+                        freeBytes: availableBytes,
+                    }),
+                },
+            );
+
+            // 1) Aborting before 20s rejects with AbortError, not low-memory error.
+            const abortController = new AbortController();
+            const aborted = broker.acquire(
+                createRequest({
+                    ownerId: 'aborted-owner',
+                    kind: 'djvu-engine',
+                    memoryAdmissionTimeoutMs: JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS,
+                    signal: abortController.signal,
+                    resources: {cpuTokens: 1, estimatedResidentBytes: 256 * MIB, nativeProcesses: 0, ioWeight: 1},
+                }),
+            );
+            await vi.advanceTimersByTimeAsync(5_000);
+            abortController.abort(new DOMException('User canceled', 'AbortError'));
+            await expect(aborted).rejects.toMatchObject({name: 'AbortError'});
+
+            // 2) Recovering memory before 20s grants cleanly and clears the timer.
+            const grantedPromise = broker.acquire(
+                createRequest({
+                    ownerId: 'recover-owner',
+                    kind: 'djvu-engine',
+                    memoryAdmissionTimeoutMs: JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS,
+                    resources: {cpuTokens: 1, estimatedResidentBytes: 256 * MIB, nativeProcesses: 0, ioWeight: 1},
+                }),
+            );
+            await vi.advanceTimersByTimeAsync(5_000);
+            availableBytes = 1500 * MIB;
+            await vi.advanceTimersByTimeAsync(1_000);
+            const grantedLease = await grantedPromise;
+
+            // 3) Waiting >20s ONLY for a CPU slot (ample memory) does NOT trigger low-memory admission timeout.
+            const cpuBlocked = broker.acquire(
+                createRequest({
+                    ownerId: 'cpu-only-owner',
+                    kind: 'djvu-engine',
+                    memoryAdmissionTimeoutMs: JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS,
+                    resources: {cpuTokens: 1, estimatedResidentBytes: 64 * MIB, nativeProcesses: 0, ioWeight: 1},
+                }),
+            );
+            await vi.advanceTimersByTimeAsync(JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS + 5_000);
+            expect(broker.getSnapshot().queued).toBe(1);
+
+            grantedLease.release();
+            const cpuLease = await cpuBlocked;
+            cpuLease.release();
+        });
+
+        it('re-evaluates fresh OS memory at deadline expiry and grants instead of rejecting when RAM has recovered', async () => {
+            vi.useFakeTimers();
+            let availableBytes = 200 * MIB;
+            const broker = new JobBroker(
+                {
+                    cpuTokens: 2,
+                    estimatedResidentBytes: 2 * GIB,
+                    nativeProcesses: 2,
+                    ioWeight: 4,
+                },
+                {
+                    maxInteractiveJobResources: MAIN_JOB_BROKER_MAX_INTERACTIVE_JOB_RESOURCES,
+                    interactiveReserve: MAIN_JOB_BROKER_INTERACTIVE_RESERVE,
+                    // Disable periodic pressure polling so RAM recovery is observed for the first time on deadline expiry.
+                    memoryPressurePollIntervalMs: 0,
+                    readSystemMemoryInfo: () => ({
+                        totalBytes: 4 * GIB,
+                        availableBytes,
+                        freeBytes: availableBytes,
+                    }),
+                },
+            );
+
+            const req = createRequest({
+                ownerId: 'djvu-recover-at-deadline',
+                kind: 'djvu-engine',
+                admissionClass: 'interactive',
+                memoryAdmissionTimeoutMs: JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS,
+                resources: {
+                    cpuTokens: 1,
+                    estimatedResidentBytes: 256 * MIB,
+                    nativeProcesses: 0,
+                    ioWeight: 1,
+                },
+            });
+            const pending = broker.acquire(req);
+            await vi.advanceTimersByTimeAsync(JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS - 1);
+            expect(broker.isQueued(req)).toBe(true);
+
+            // OS RAM recovers just before expiry.
+            availableBytes = 1_500 * MIB;
+            await vi.advanceTimersByTimeAsync(1);
+
+            const lease = await pending;
+            expect(broker.isActive(lease)).toBe(true);
+            lease.release();
+        });
     });
 });

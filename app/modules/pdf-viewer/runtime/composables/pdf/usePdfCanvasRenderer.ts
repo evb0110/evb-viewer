@@ -11,7 +11,7 @@ import type {MaybeRefOrGetter} from 'vue';
 import {AnnotationMode} from '@app/services/pdfjs/runtimeLib';
 import {toPdfjsHiddenAnnotationIds} from '@app/modules/pdf-viewer/engine/toPdfjsHiddenAnnotationIds';
 import {formatPdfJsAnnotationRef} from '@app/utils/pdfAnnotationRefs';
-import {PDF_PAGE_RENDER_TIMEOUT_MS} from '@app/constants/timeouts';
+import {resolvePdfPageRenderTimeoutMs} from '@app/constants/timeouts';
 import {withPageStageTimeout} from '@app/modules/pdf-viewer/engine/pdf-page-render-timeout/withPageStageTimeout';
 import type {IPageRenderStallPayload} from '@app/modules/pdf-viewer/engine/pdf-page-render-timeout/pdfPageRenderTimeoutTypes';
 import {PDF_PAGE_SCALE_CSS_VARS} from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageScale';
@@ -405,7 +405,7 @@ export const usePdfCanvasRenderer = (deps: {
             {
                 pageNumber: requirePageNumber(pdfPage.pageNumber),
                 stage: 'canvas-prepare',
-                timeoutMs: PDF_PAGE_RENDER_TIMEOUT_MS,
+                timeoutMs: resolvePdfPageRenderTimeoutMs(),
             },
             () => shouldContinueCanvasPreparation(options),
             undefined,

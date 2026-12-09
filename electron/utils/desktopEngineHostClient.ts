@@ -3,7 +3,17 @@ import {dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import * as electron from 'electron';
 import {WORKER_BUNDLES_BY_ID} from '@electron-worker-bundles/electronWorkerBundles.js';
+import {
+    isConstrainedHostMemory,
+    resolveConstrainedEmptyEngineHostKeepaliveMs,
+    type THostMemoryPressureLevel,
+} from '@contracts/hostResourceProfile';
 import {createAbortError} from '@contracts/isAbortError';
+import {
+    getConfiguredHostTotalRamBytes,
+    getHostMemoryPressureLevel,
+    onHostMemoryPressureChange,
+} from '@electron/resources/hostMemoryPressureMonitor';
 import {createLogger} from '@electron/utils/createLogger';
 import {
     DESKTOP_ENGINE_HOST_SERVICE_NAMES,
@@ -29,8 +39,21 @@ const log = createLogger('desktop-engine-host');
 /** Shared keepalive for an idle family utility process holding only compiled WASM module caches. */
 export const DESKTOP_ENGINE_HOST_IDLE_KEEPALIVE_MS = 30_000;
 
+export function resolveDesktopEngineHostIdleKeepaliveMs(totalRamBytes = getConfiguredHostTotalRamBytes()): number {
+    return resolveConstrainedEmptyEngineHostKeepaliveMs(totalRamBytes, DESKTOP_ENGINE_HOST_IDLE_KEEPALIVE_MS);
+}
+
 /** Bound before escalating an unconfirmed lane end or host shutdown to a forced process kill. */
 export const DESKTOP_ENGINE_HOST_EXIT_GRACE_MS = 5_000;
+
+export interface IDesktopEngineFamilyIdleLanePolicy {
+    /** True when the family holds at least one idle, unpinned, session-free lane that may be retired. */
+    hasReclaimableIdleLanes(): boolean;
+    /** True when the family holds any busy lane, pinned resume, or live session that must not be evicted. */
+    hasProtectedLanes(): boolean;
+    /** Retires evictable idle lanes only, leaving protected lanes untouched. */
+    reclaimIdleLanes(): void;
+}
 
 export interface IDesktopEngineUtilityProcess {
     readonly pid: number | undefined;
@@ -105,12 +128,24 @@ export interface IDesktopEngineHostControllerOptions {
     fork?: TDesktopEngineUtilityProcessFork | undefined;
     clock?: IDesktopEngineHostClock | undefined;
     idleKeepaliveMs?: number | undefined;
+    resolveIdleKeepaliveMs?: (() => number) | undefined;
     exitGraceMs?: number | undefined;
+    onHostBecameIdle?: (() => void) | undefined;
+    onLaneOpened?: (() => void) | undefined;
+}
+
+export interface IDesktopEngineHostControllerIdleSnapshot {
+    readonly hasLiveHost: boolean;
+    readonly laneCount: number;
+    readonly pendingSuccessorCount: number;
+    readonly lastActivityAt: number;
 }
 
 export interface IDesktopEngineHostController {
     readonly family: TDesktopEngineFamily;
     openLane(start: IDesktopEngineLaneStartDescriptor, options?: IOpenDesktopEngineLaneOptions): IDesktopEngineLane;
+    getIdleSnapshot(): IDesktopEngineHostControllerIdleSnapshot;
+    closeIfIdle(): boolean;
     beginShutdown(): void;
     waitForShutdown(): Promise<void>;
     shutdown(): Promise<void>;
@@ -122,6 +157,9 @@ export interface IDesktopEngineHostRegistryOptions {
     clock?: IDesktopEngineHostClock | undefined;
     idleKeepaliveMs?: number | undefined;
     exitGraceMs?: number | undefined;
+    getTotalRamBytes?: (() => number) | undefined;
+    getMemoryPressureLevel?: (() => THostMemoryPressureLevel) | undefined;
+    onMemoryPressureChange?: ((listener: (level: THostMemoryPressureLevel) => void) => () => void) | undefined;
 }
 
 export interface IDesktopEngineHostRegistry {
@@ -131,6 +169,9 @@ export interface IDesktopEngineHostRegistry {
         options?: IOpenDesktopEngineLaneOptions,
     ): IDesktopEngineLane;
     getController(family: TDesktopEngineFamily): IDesktopEngineHostController;
+    registerFamilyIdleLanePolicy(family: TDesktopEngineFamily, policy: IDesktopEngineFamilyIdleLanePolicy): () => void;
+    notifyFamilyLaneIdle(family: TDesktopEngineFamily): void;
+    applyMemoryPressure(level: THostMemoryPressureLevel): void;
     shutdown(): Promise<void>;
 }
 
@@ -427,7 +468,9 @@ export function createDesktopEngineHostController(options: IDesktopEngineHostCon
     const serviceName = DESKTOP_ENGINE_HOST_SERVICE_NAMES[family];
     const fork = options.fork ?? defaultForkUtilityProcess;
     const clock = options.clock ?? DEFAULT_CLOCK;
-    const idleKeepaliveMs = options.idleKeepaliveMs ?? DESKTOP_ENGINE_HOST_IDLE_KEEPALIVE_MS;
+    const resolveIdleKeepaliveMs =
+        options.resolveIdleKeepaliveMs ??
+        (options.idleKeepaliveMs !== undefined ? () => options.idleKeepaliveMs! : () => resolveDesktopEngineHostIdleKeepaliveMs());
     const exitGraceMs = options.exitGraceMs ?? DESKTOP_ENGINE_HOST_EXIT_GRACE_MS;
 
     const processes = new Set<IHostProcess>();
@@ -568,7 +611,12 @@ export function createDesktopEngineHostController(options: IDesktopEngineHostCon
         if (host.exited || host.closing || host.lanes.size > 0) {
             return;
         }
+        options.onHostBecameIdle?.();
+        if (host.exited || host.closing || host.lanes.size > 0) {
+            return;
+        }
         clearIdleTimer(host);
+        const idleKeepaliveMs = resolveIdleKeepaliveMs();
         const elapsedMs = Math.max(0, clock.now() - host.lastActivityAt);
         const remainingMs = Math.max(0, idleKeepaliveMs - elapsedMs);
         if (remainingMs === 0) {
@@ -818,8 +866,28 @@ export function createDesktopEngineHostController(options: IDesktopEngineHostCon
         await Promise.allSettled(pending);
     };
 
+    const getIdleSnapshot = (): IDesktopEngineHostControllerIdleSnapshot => {
+        const liveHost = current !== null && !current.closing && !current.exited ? current : null;
+        return {
+            hasLiveHost: liveHost !== null,
+            laneCount: liveHost?.lanes.size ?? 0,
+            pendingSuccessorCount: pendingSuccessorLanes.length,
+            lastActivityAt: liveHost?.lastActivityAt ?? 0,
+        };
+    };
+
+    const closeIfIdle = (): boolean => {
+        if (current === null || current.closing || current.exited || current.lanes.size > 0 || pendingSuccessorLanes.length > 0) {
+            return false;
+        }
+        close(current);
+        return true;
+    };
+
     return {
         family,
+        getIdleSnapshot,
+        closeIfIdle,
         openLane(start: IDesktopEngineLaneStartDescriptor, laneOptions?: IOpenDesktopEngineLaneOptions): IDesktopEngineLane {
             if (!isDesktopEngineLaneKindForFamily(family, start.kind)) {
                 throw new DesktopEngineHostProtocolError(family, `lane kind "${start.kind}" does not belong to family "${family}"`);
@@ -851,6 +919,7 @@ export function createDesktopEngineHostController(options: IDesktopEngineHostCon
                 clearIdleTimer(current);
                 lane.installStartupGuards(laneOptions);
                 lane.attachToHost(current);
+                options.onLaneOpened?.();
                 return lane;
             }
 
@@ -858,6 +927,7 @@ export function createDesktopEngineHostController(options: IDesktopEngineHostCon
             if (processes.size > 0) {
                 lane.installStartupGuards(laneOptions);
                 pendingSuccessorLanes.push(lane);
+                options.onLaneOpened?.();
                 return lane;
             }
 
@@ -866,6 +936,7 @@ export function createDesktopEngineHostController(options: IDesktopEngineHostCon
             current = host;
             lane.installStartupGuards(laneOptions);
             lane.attachToHost(host);
+            options.onLaneOpened?.();
             return lane;
         },
         beginShutdown,
@@ -879,10 +950,107 @@ export function createDesktopEngineHostController(options: IDesktopEngineHostCon
 
 /**
  * Memoizes one utility-process controller per engine family and coordinates
- * simultaneous shutdown across every started family host.
+ * simultaneous shutdown and constrained-host cross-family idle caps across
+ * every started family host.
  */
 export function createDesktopEngineHostRegistry(options: IDesktopEngineHostRegistryOptions = {}): IDesktopEngineHostRegistry {
     const controllers = new Map<TDesktopEngineFamily, IDesktopEngineHostController>();
+    const familyIdlePolicies = new Map<TDesktopEngineFamily, Set<IDesktopEngineFamilyIdleLanePolicy>>();
+    const getTotalRamBytes = options.getTotalRamBytes ?? getConfiguredHostTotalRamBytes;
+    const getMemoryPressureLevel = options.getMemoryPressureLevel ?? (() => getHostMemoryPressureLevel() ?? 'none');
+    const subscribeMemoryPressure =
+        options.onMemoryPressureChange ?? ((listener) => onHostMemoryPressureChange((level) => listener(level)));
+    let currentPressureLevel: THostMemoryPressureLevel | null = null;
+    let enforcingIdleCap = false;
+
+    const resolveEffectivePressureLevel = (): THostMemoryPressureLevel => currentPressureLevel ?? getMemoryPressureLevel();
+
+    const enforceIdleFamilyCap = () => {
+        if (enforcingIdleCap || !isConstrainedHostMemory(getTotalRamBytes())) {
+            return;
+        }
+        enforcingIdleCap = true;
+        try {
+            const pressureLevel = resolveEffectivePressureLevel();
+            const maxIdleFamilies = pressureLevel === 'none' ? 1 : 0;
+            interface IIdleFamilyCandidate {
+                readonly family: TDesktopEngineFamily;
+                readonly controller: IDesktopEngineHostController;
+                readonly lastActivityAt: number;
+                readonly kind: 'empty' | 'warm-idle';
+                readonly policies: readonly IDesktopEngineFamilyIdleLanePolicy[];
+            }
+            const idleFamilies: IIdleFamilyCandidate[] = [];
+
+            for (const [family, controller] of controllers) {
+                const snapshot = controller.getIdleSnapshot();
+                if (!snapshot.hasLiveHost || snapshot.pendingSuccessorCount > 0) {
+                    continue;
+                }
+                if (snapshot.laneCount === 0) {
+                    idleFamilies.push({
+                        family,
+                        controller,
+                        lastActivityAt: snapshot.lastActivityAt,
+                        kind: 'empty',
+                        policies: [],
+                    });
+                    continue;
+                }
+                const policies = [...(familyIdlePolicies.get(family) ?? [])];
+                if (policies.length === 0) {
+                    continue;
+                }
+                const hasProtected = policies.some((policy) => policy.hasProtectedLanes());
+                if (hasProtected) {
+                    // Under memory pressure, reclaim any unprotected idle sibling lanes in this family
+                    // while leaving protected lanes (busy, pinned resumes, live PageOps sessions) untouched.
+                    if (pressureLevel !== 'none') {
+                        for (const policy of policies) {
+                            if (policy.hasReclaimableIdleLanes()) {
+                                policy.reclaimIdleLanes();
+                            }
+                        }
+                    }
+                    continue;
+                }
+                if (policies.some((policy) => policy.hasReclaimableIdleLanes())) {
+                    idleFamilies.push({
+                        family,
+                        controller,
+                        lastActivityAt: snapshot.lastActivityAt,
+                        kind: 'warm-idle',
+                        policies,
+                    });
+                }
+            }
+
+            if (idleFamilies.length <= maxIdleFamilies) {
+                return;
+            }
+            idleFamilies.sort((left, right) => left.lastActivityAt - right.lastActivityAt);
+            const excessCount = idleFamilies.length - maxIdleFamilies;
+            for (let index = 0; index < excessCount; index += 1) {
+                const candidate = idleFamilies[index]!;
+                if (candidate.kind === 'empty') {
+                    candidate.controller.closeIfIdle();
+                } else {
+                    for (const policy of candidate.policies) {
+                        policy.reclaimIdleLanes();
+                    }
+                    // If reclaiming emptied the host synchronously, close it right away.
+                    candidate.controller.closeIfIdle();
+                }
+            }
+        } finally {
+            enforcingIdleCap = false;
+        }
+    };
+
+    const unsubscribePressure = subscribeMemoryPressure((level) => {
+        currentPressureLevel = level;
+        enforceIdleFamilyCap();
+    });
 
     const getController = (family: TDesktopEngineFamily): IDesktopEngineHostController => {
         const existing = controllers.get(family);
@@ -895,7 +1063,12 @@ export function createDesktopEngineHostRegistry(options: IDesktopEngineHostRegis
             fork: options.fork,
             clock: options.clock,
             idleKeepaliveMs: options.idleKeepaliveMs,
+            ...(options.idleKeepaliveMs === undefined
+                ? {resolveIdleKeepaliveMs: () => resolveDesktopEngineHostIdleKeepaliveMs(getTotalRamBytes())}
+                : {}),
             exitGraceMs: options.exitGraceMs,
+            onHostBecameIdle: () => enforceIdleFamilyCap(),
+            onLaneOpened: () => enforceIdleFamilyCap(),
         });
         controllers.set(family, controller);
         return controller;
@@ -906,7 +1079,29 @@ export function createDesktopEngineHostRegistry(options: IDesktopEngineHostRegis
         openLane(family, start, laneOptions) {
             return getController(family).openLane(start, laneOptions);
         },
+        registerFamilyIdleLanePolicy(family, policy) {
+            let set = familyIdlePolicies.get(family);
+            if (!set) {
+                set = new Set();
+                familyIdlePolicies.set(family, set);
+            }
+            set.add(policy);
+            return () => {
+                set?.delete(policy);
+                if (set && set.size === 0) {
+                    familyIdlePolicies.delete(family);
+                }
+            };
+        },
+        notifyFamilyLaneIdle() {
+            enforceIdleFamilyCap();
+        },
+        applyMemoryPressure(level) {
+            currentPressureLevel = level;
+            enforceIdleFamilyCap();
+        },
         async shutdown() {
+            unsubscribePressure();
             const activeControllers = Array.from(controllers.values());
             // Start every family retirement before awaiting any process exit.
             for (const controller of activeControllers) {
@@ -933,10 +1128,25 @@ export function openDesktopEngineLane(
     return getDefaultDesktopEngineHostRegistry().openLane(family, start, options);
 }
 
+/** Registers a pool's idle-lane policy with the shared desktop engine host registry for cross-family reclamation. */
+export function registerDesktopEngineFamilyIdleLanePolicy(
+    family: TDesktopEngineFamily,
+    policy: IDesktopEngineFamilyIdleLanePolicy,
+): () => void {
+    return getDefaultDesktopEngineHostRegistry().registerFamilyIdleLanePolicy(family, policy);
+}
+
+/** Notifies the shared desktop engine host registry that a pool lane became idle. */
+export function notifyDesktopEngineFamilyLaneIdle(family: TDesktopEngineFamily): void {
+    defaultRegistry?.notifyFamilyLaneIdle(family);
+}
+
 /** Idempotently retires and awaits every active generic desktop utility process. */
 export async function shutdownDesktopEngineHosts(): Promise<void> {
     if (defaultRegistry === null) {
         return;
     }
-    await defaultRegistry.shutdown();
+    const registry = defaultRegistry;
+    defaultRegistry = null;
+    await registry.shutdown();
 }

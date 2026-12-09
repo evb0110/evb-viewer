@@ -230,6 +230,7 @@ export const PLATFORM_FEATURE_TRANSPORTS = defineTransports({
     host: {
         getResourceProfile: DIRECT,
         getRasterBudget: 'host:getRasterBudget',
+        getMemoryPressure: 'host:getMemoryPressure',
         getEnvironment: 'host:getEnvironment',
         getZenModeState: 'host:getZenModeState',
         setZenMode: 'host:setZenMode',
@@ -237,6 +238,7 @@ export const PLATFORM_FEATURE_TRANSPORTS = defineTransports({
         writeBugReportBundle: 'host:writeBugReportBundle',
         onEnvironmentChange: {event: 'host:environmentChanged'},
         onRasterBudgetChange: {event: 'host:rasterBudgetChanged'},
+        onMemoryPressureChange: {event: 'host:memoryPressureChanged'},
         onZenModeChange: {event: 'host:zenModeChanged'},
         onWheelScrollSequenceChange: {event: 'host:wheelScrollSequenceChanged'},
     },

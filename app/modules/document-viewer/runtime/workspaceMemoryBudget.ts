@@ -5,9 +5,18 @@ import {
     type IPerformanceProfileEnvironment,
 } from '@app/utils/performanceProfile';
 import {
+    HOST_MEMORY_VERY_LOW_2G_MAX_GIB,
+    HOST_MEMORY_VERY_LOW_4G_MAX_GIB,
     HOST_RASTER_POOL_MAX_BYTES,
+    HOST_RASTER_POOL_VERY_LOW_2G_BYTES,
+    HOST_RASTER_POOL_VERY_LOW_4G_BYTES,
     HOST_WINDOW_RASTER_SHARE_MIN_BYTES,
+    resolveConstrainedHostPressureReserveBytes,
+    resolveConstrainedHostRasterPoolBytes,
+    resolveConstrainedHostWarmViewersBase,
+    resolveHostPhysicalMemoryClass,
     resolveHostRasterPoolBytes,
+    type THostPhysicalMemoryClass,
     type THostResourceTier,
 } from '@contracts/hostResourceProfile';
 import {normalizeMemoryPressureLevel, type IRuntimeMemoryPressureSignal, type TMemoryPressureLevel} from '@app/utils/viewerResidencyPolicy';
@@ -76,9 +85,25 @@ function clamp(value: number, minimum: number, maximum: number) {
     return Math.min(maximum, Math.max(minimum, value));
 }
 
+function resolvePositiveNumber(value: number | null | undefined) {
+    return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
+}
+
 function resolveTotalMemoryBytes(options: IResolveWorkspaceMemoryBudgetOptions) {
-    const totalMemoryBytes = options.environment?.totalMemoryBytes;
-    return typeof totalMemoryBytes === 'number' && Number.isFinite(totalMemoryBytes) && totalMemoryBytes > 0 ? totalMemoryBytes : null;
+    return resolvePositiveNumber(options.environment?.totalMemoryBytes);
+}
+
+function resolveDesktopWebConstrainedRasterBytes(deviceMemoryGiB: number | null, mobile: boolean): number | null {
+    if (mobile || deviceMemoryGiB === null) {
+        return null;
+    }
+    if (deviceMemoryGiB <= HOST_MEMORY_VERY_LOW_2G_MAX_GIB) {
+        return HOST_RASTER_POOL_VERY_LOW_2G_BYTES;
+    }
+    if (deviceMemoryGiB <= HOST_MEMORY_VERY_LOW_4G_MAX_GIB) {
+        return HOST_RASTER_POOL_VERY_LOW_4G_BYTES;
+    }
+    return null;
 }
 
 export function resolveWorkspaceMemoryDeviceTier(performanceProfile: IPerformanceProfile): THostResourceTier {
@@ -91,18 +116,33 @@ export function resolveWorkspaceMemoryBudget(options: IResolveWorkspaceMemoryBud
     const pressureLevel = normalizeMemoryPressureLevel(options.pressure?.level);
     const base = BASE_BUDGETS[deviceTier];
     const totalMemoryBytes = resolveTotalMemoryBytes(options);
-    const maxWarmViewers = resolvePressureAdjustedWarmViewers(base.maxWarmViewers, pressureLevel);
+    const physicalMemoryClass: THostPhysicalMemoryClass =
+        totalMemoryBytes !== null
+            ? resolveHostPhysicalMemoryClass(totalMemoryBytes)
+            : (performanceProfile.physicalMemoryClass ?? 'standard');
+    const baseWarmViewers = resolveConstrainedHostWarmViewersBase(physicalMemoryClass) ?? base.maxWarmViewers;
+    const maxWarmViewers = resolvePressureAdjustedWarmViewers(baseWarmViewers, pressureLevel);
     const hostRasterSurfaceBytes =
         typeof options.hostRasterSurfaceBytes === 'number' &&
         Number.isFinite(options.hostRasterSurfaceBytes) &&
         options.hostRasterSurfaceBytes > 0
             ? clamp(Math.floor(options.hostRasterSurfaceBytes), HOST_WINDOW_RASTER_SHARE_MIN_BYTES, HOST_RASTER_POOL_MAX_BYTES)
             : null;
+    const reportedDeviceMemoryGiB =
+        resolvePositiveNumber(options.environment?.deviceMemory) ?? resolvePositiveNumber(performanceProfile.reportedDeviceMemoryGiB);
+    const fallbackRasterPoolBytes =
+        resolveConstrainedHostRasterPoolBytes(physicalMemoryClass) ??
+        resolveDesktopWebConstrainedRasterBytes(reportedDeviceMemoryGiB, performanceProfile.mobile) ??
+        Math.min(base.maxEstimatedWorkspaceBytes, HOST_RASTER_POOL_MAX_BYTES);
     const maxRasterSurfaceBytes =
         hostRasterSurfaceBytes ??
+        (totalMemoryBytes === null ? fallbackRasterPoolBytes : (resolveHostRasterPoolBytes(totalMemoryBytes) ?? fallbackRasterPoolBytes));
+    const constrainedPressureReserveBytes = resolveConstrainedHostPressureReserveBytes(physicalMemoryClass);
+    const systemFreeReserveBytes =
+        constrainedPressureReserveBytes ??
         (totalMemoryBytes === null
-            ? Math.min(base.maxEstimatedWorkspaceBytes, HOST_RASTER_POOL_MAX_BYTES)
-            : (resolveHostRasterPoolBytes(totalMemoryBytes) ?? Math.min(base.maxEstimatedWorkspaceBytes, HOST_RASTER_POOL_MAX_BYTES)));
+            ? SYSTEM_FREE_RESERVE_MIN_BYTES
+            : clamp(totalMemoryBytes * 0.15, SYSTEM_FREE_RESERVE_MIN_BYTES, SYSTEM_FREE_RESERVE_MAX_BYTES));
 
     return {
         deviceTier,
@@ -114,10 +154,7 @@ export function resolveWorkspaceMemoryBudget(options: IResolveWorkspaceMemoryBud
         maxRasterSurfaceBytes: performanceProfile.mobile
             ? Math.min(maxRasterSurfaceBytes, MOBILE_RASTER_BUDGET_MAX_BYTES)
             : maxRasterSurfaceBytes,
-        systemFreeReserveBytes:
-            totalMemoryBytes === null
-                ? SYSTEM_FREE_RESERVE_MIN_BYTES
-                : clamp(totalMemoryBytes * 0.15, SYSTEM_FREE_RESERVE_MIN_BYTES, SYSTEM_FREE_RESERVE_MAX_BYTES),
+        systemFreeReserveBytes,
         reclaimTargetBytes: pressureLevel === 'critical' ? base.reclaimTargetBytes * 2 : base.reclaimTargetBytes,
     };
 }

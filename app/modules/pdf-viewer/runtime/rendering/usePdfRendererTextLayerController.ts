@@ -4,7 +4,7 @@ import {isAbortError} from '@contracts/isAbortError';
 import type {TPageNumber} from '@contracts/pageNumbers';
 import type {usePdfTextLayerRenderer} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfTextLayerRenderer';
 import type {IPdfLayerRenderResult} from '@app/modules/pdf-viewer/runtime/rendering/pdfRendererTypes';
-import {PDF_PAGE_TEXT_LAYER_TIMEOUT_MS} from '@app/constants/timeouts';
+import {resolvePdfPageTextLayerTimeoutMs} from '@app/constants/timeouts';
 import {isPageRenderTimeoutError} from '@app/modules/pdf-viewer/engine/pdf-page-render-timeout/isPageRenderTimeoutError';
 import {withPageStageTimeout} from '@app/modules/pdf-viewer/engine/pdf-page-render-timeout/withPageStageTimeout';
 import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
@@ -72,7 +72,7 @@ export const usePdfRendererTextLayerController = (options: IUsePdfRendererTextLa
                 {
                     pageNumber,
                     stage: 'text-layer',
-                    timeoutMs: PDF_PAGE_TEXT_LAYER_TIMEOUT_MS,
+                    timeoutMs: resolvePdfPageTextLayerTimeoutMs(),
                 },
                 shouldContinue,
                 () => controller.abort(),

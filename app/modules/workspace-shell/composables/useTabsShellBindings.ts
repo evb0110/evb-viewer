@@ -3,9 +3,11 @@ import type {TPaneDirection} from '@contracts/editorPanes';
 import {isMacClientPlatform} from '@app/utils/clientPlatform';
 import {useEventListener} from '@vueuse/core';
 import type {TDocumentRef} from '@contracts/documentRef';
+import {isConstrainedHostMemory} from '@contracts/hostResourceProfile';
 import type {IWorkspaceCheckpoint} from '@contracts/workspaceCheckpoint';
 import type {IEvbTestCommandResult, IEvbTestApi, IEvbTestWorkspaceDebugState} from '@app/types/evbTestApi';
 import type {IWorkspaceAutomationStateSnapshot, IWorkspaceExpose, IWorkspaceToolbarSnapshot} from '@app/types/workspaceExpose';
+import {getRawElectronPlatformApi} from '@app/utils/electronPlatformBridge';
 import {isBrowserPlatformActive, shouldPreferDesktopPlatform} from '@app/utils/platform';
 import {BrowserLogger} from '@app/utils/browserLogger';
 import {useFatalRuntimeError} from '@app/composables/useFatalRuntimeError';
@@ -63,6 +65,7 @@ interface IUseTabsShellBindingsOptions extends ITabsMenuBindingDeps {
     workspaceRefs: Ref<Map<string, IWorkspaceExpose>>;
     isStartupOpenClaimPending: Ref<boolean>;
     activateTab: (tabId: string) => void;
+    isTabShown?: (tabId: string) => boolean;
     beginOpenPathsInAppropriateTab: (paths: TDocumentRef[]) => Promise<TDocumentRef[]>;
     restoreWorkspaceCheckpointGraph: Parameters<typeof restoreWorkspaceCheckpoint>[1]['restoreGraph'];
     documentSessions: TWorkspaceDocumentSessions;
@@ -84,6 +87,7 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
         activeWorkspace,
         createTab,
         activateTab,
+        isTabShown,
         handleCloseTab,
         handleFallbackToolbarOpenFile,
         openPathInAppropriateTab,
@@ -467,67 +471,91 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
     // Recovery is best effort. The main process refuses a checkpoint it
     // cannot authorize and keeps it as evidence; a refused or failed restore
     // reports the lost session and lets startup continue.
-    async function restoreStartupWorkspaceCheckpoint(windowTabsCapability: ReturnType<typeof getWindowTabsCapability>) {
-        let preservedExtensionLaunch: ReturnType<typeof preserveBrowserExtensionLaunchForRecovery> = null;
-        try {
-            const workspaceCheckpoint =
-                typeof windowTabsCapability.claimWorkspaceCheckpoint === 'function'
-                    ? await windowTabsCapability.claimWorkspaceCheckpoint()
-                    : null;
-            if (lifecycle.isDisposed.valueOf()) {
-                return;
-            }
-            if (workspaceCheckpoint) {
-                traceRendererStartup('tabs shell restoring workspace checkpoint', {tabCount: workspaceCheckpoint.tabs.length});
-                preservedExtensionLaunch = preserveBrowserExtensionLaunchForRecovery();
-                const failedCheckpointPaths = await restoreWorkspaceCheckpoint(
-                    {
-                        ...workspaceCheckpoint,
-                        tabs: workspaceCheckpoint.tabs.filter((tab) => !tab.workingCopyLost || tab.sourceRef),
-                    },
-                    {
-                        activeTabId,
-                        documentSessions,
-                        restoreGraph: restoreWorkspaceCheckpointGraph,
-                        activateTab,
-                    },
-                );
+    // On constrained (`<= 4 GiB`) hosts, restore tabs sequentially (active tab
+    // first) and resolve `readyForShell` once the active tab settles so shell
+    // readiness is signaled independently while checkpoint ownership remains
+    // held through final acknowledgement.
+    function startStartupWorkspaceCheckpointRestore(windowTabsCapability: ReturnType<typeof getWindowTabsCapability>): {
+        readyForShell: Promise<void>;
+        completion: Promise<void>;
+    } {
+        const isConstrainedHost = isConstrainedHostMemory(getRawElectronPlatformApi()?.host.getResourceProfile()?.totalRamBytes ?? 0);
+        const primaryTabSettled = Promise.withResolvers<void>();
+        const completion = (async () => {
+            let preservedExtensionLaunch: ReturnType<typeof preserveBrowserExtensionLaunchForRecovery> = null;
+            try {
+                const workspaceCheckpoint =
+                    typeof windowTabsCapability.claimWorkspaceCheckpoint === 'function'
+                        ? await windowTabsCapability.claimWorkspaceCheckpoint()
+                        : null;
                 if (lifecycle.isDisposed.valueOf()) {
                     return;
                 }
-                reportDocumentsNotReopened(workspaceCheckpoint);
-                if (failedCheckpointPaths.length === 0) {
-                    await windowTabsCapability.acknowledgeWorkspaceCheckpoint();
-                } else {
-                    BrowserLogger.warn('tabs-shell', 'Workspace checkpoint restore was incomplete; keeping recovery evidence', {
-                        failedPathCount: failedCheckpointPaths.length,
-                    });
+                if (workspaceCheckpoint) {
+                    traceRendererStartup('tabs shell restoring workspace checkpoint', {tabCount: workspaceCheckpoint.tabs.length});
+                    preservedExtensionLaunch = preserveBrowserExtensionLaunchForRecovery();
+                    const failedCheckpointPaths = await restoreWorkspaceCheckpoint(
+                        {
+                            ...workspaceCheckpoint,
+                            tabs: workspaceCheckpoint.tabs.filter((tab) => !tab.workingCopyLost || tab.sourceRef),
+                        },
+                        {
+                            activeTabId,
+                            documentSessions,
+                            restoreGraph: restoreWorkspaceCheckpointGraph,
+                            activateTab,
+                            ...(isTabShown ? {isTabShown} : {}),
+                            ...(isConstrainedHost
+                                ? {
+                                      sequential: true,
+                                      onPrimaryTabSettled: () => primaryTabSettled.resolve(),
+                                  }
+                                : {}),
+                        },
+                    );
+                    if (lifecycle.isDisposed.valueOf()) {
+                        return;
+                    }
+                    reportDocumentsNotReopened(workspaceCheckpoint);
+                    if (failedCheckpointPaths.length === 0) {
+                        await windowTabsCapability.acknowledgeWorkspaceCheckpoint();
+                    } else {
+                        BrowserLogger.warn('tabs-shell', 'Workspace checkpoint restore was incomplete; keeping recovery evidence', {
+                            failedPathCount: failedCheckpointPaths.length,
+                        });
+                    }
                 }
-            }
-        } catch (error) {
-            if (lifecycle.isDisposed.valueOf()) {
-                return;
-            }
-            const failure = BrowserLogger.error('tabs-shell', 'Workspace checkpoint restore failed', error, {
-                code: 'RENDERER_WORKSPACE_OPERATION_FAILED',
-            });
-            presentFailureToast({
-                failure,
-                title: t('errors.workspace.sessionRestoreTitle'),
-                description: t('errors.workspace.sessionRestoreDescription'),
-                // Startup can still be covered by its overlay; the notice
-                // must outlast it.
-                persistent: true,
-            });
-        } finally {
-            if (preservedExtensionLaunch) {
+            } catch (error) {
                 if (lifecycle.isDisposed.valueOf()) {
-                    preservedExtensionLaunch.discard();
-                } else if (preservedExtensionLaunch.resume()) {
-                    createTab();
+                    return;
+                }
+                const failure = BrowserLogger.error('tabs-shell', 'Workspace checkpoint restore failed', error, {
+                    code: 'RENDERER_WORKSPACE_OPERATION_FAILED',
+                });
+                presentFailureToast({
+                    failure,
+                    title: t('errors.workspace.sessionRestoreTitle'),
+                    description: t('errors.workspace.sessionRestoreDescription'),
+                    // Startup can still be covered by its overlay; the notice
+                    // must outlast it.
+                    persistent: true,
+                });
+            } finally {
+                primaryTabSettled.resolve();
+                if (preservedExtensionLaunch) {
+                    if (lifecycle.isDisposed.valueOf()) {
+                        preservedExtensionLaunch.discard();
+                    } else if (preservedExtensionLaunch.resume()) {
+                        createTab();
+                    }
                 }
             }
-        }
+        })();
+
+        return {
+            readyForShell: isConstrainedHost ? Promise.race([primaryTabSettled.promise, completion]) : completion,
+            completion,
+        };
     }
 
     onMounted(() => {
@@ -573,7 +601,8 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
             menuCleanups.push(...registeredMenuCleanups);
             traceRendererStartup('tabs shell menu bindings registered');
 
-            await restoreStartupWorkspaceCheckpoint(windowTabsCapability);
+            const checkpointRestore = startStartupWorkspaceCheckpointRestore(windowTabsCapability);
+            await checkpointRestore.readyForShell;
             if (lifecycle.isDisposed.valueOf()) {
                 return;
             }
@@ -609,7 +638,7 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
                 await windowTabsCapability.acknowledgePendingExternalOpenPaths(failedPaths);
             })();
             notifyRendererReadyAndScheduleViewerWarmup();
-            await startupOpen;
+            await Promise.all([startupOpen, checkpointRestore.completion]);
             if (lifecycle.isDisposed.valueOf()) {
                 return;
             }

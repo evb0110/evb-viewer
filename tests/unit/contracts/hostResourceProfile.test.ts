@@ -1,11 +1,20 @@
 import {describe, expect, it} from 'vitest';
 import {
+    createMemoryPressureHysteresis,
     decodeHostResourceProfileSnapshot,
+    HOST_PRESSURE_RECOVERY_HYSTERESIS_BYTES,
+    isConstrainedHostMemory,
+    resolveConstrainedEmptyEngineHostKeepaliveMs,
+    resolveConstrainedIdleStatefulLaneTtlMs,
     resolveDetectedHostResourceTier,
     resolveEffectiveHostResourceTier,
+    resolveHostPhysicalMemoryClass,
+    resolveHostRasterPoolBytes,
+    resolveHostTimeoutScale,
     usesSoftwareCanvasRendering,
 } from '@contracts/hostResourceProfile';
 
+const MIB = 1024 ** 2;
 const GIB = 1024 ** 3;
 
 describe('host resource profile contract', () => {
@@ -68,5 +77,84 @@ describe('host resource profile contract', () => {
                 ...override,
             }),
         ).toBeNull();
+    });
+
+    it('classifies positive constrained physical RAM without changing >4 GiB or unknown-RAM behavior', () => {
+        expect(resolveHostPhysicalMemoryClass(2 * GIB)).toBe('very-low-2g');
+        expect(resolveHostPhysicalMemoryClass(4 * GIB)).toBe('very-low-4g');
+        expect(resolveHostPhysicalMemoryClass(Math.round(4.1 * GIB))).toBe('standard');
+        expect(resolveHostPhysicalMemoryClass(8 * GIB)).toBe('standard');
+        expect(resolveHostPhysicalMemoryClass(12 * GIB)).toBe('standard');
+        expect(resolveHostPhysicalMemoryClass(16 * GIB)).toBe('standard');
+        expect(resolveHostPhysicalMemoryClass(32 * GIB)).toBe('standard');
+        expect(resolveHostPhysicalMemoryClass(0)).toBe('standard');
+        expect(resolveHostPhysicalMemoryClass(-1)).toBe('standard');
+        expect(resolveHostPhysicalMemoryClass(Number.NaN)).toBe('standard');
+
+        expect(isConstrainedHostMemory(2 * GIB)).toBe(true);
+        expect(isConstrainedHostMemory(4 * GIB)).toBe(true);
+        expect(isConstrainedHostMemory(Math.round(4.1 * GIB))).toBe(false);
+        expect(isConstrainedHostMemory(0)).toBe(false);
+
+        // Existing tier classification for 8-12 GiB hosts stays unchanged.
+        expect(resolveDetectedHostResourceTier({logicalCpus: 4, totalRamBytes: 8 * GIB})).toBe('low');
+        expect(resolveDetectedHostResourceTier({logicalCpus: 4, totalRamBytes: 12 * GIB})).toBe('low');
+        expect(resolveDetectedHostResourceTier({logicalCpus: 8, totalRamBytes: 12 * GIB})).toBe('medium');
+
+        // Raster pool before pressure scaling.
+        expect(resolveHostRasterPoolBytes(2 * GIB)).toBe(128 * MIB);
+        expect(resolveHostRasterPoolBytes(4 * GIB)).toBe(192 * MIB);
+        expect(resolveHostRasterPoolBytes(Math.round(4.1 * GIB))).toBe(Math.round(4.1 * GIB) * 0.06);
+        expect(resolveHostRasterPoolBytes(8 * GIB)).toBe(8 * GIB * 0.06);
+        expect(resolveHostRasterPoolBytes(32 * GIB)).toBe(1536 * MIB);
+        expect(resolveHostRasterPoolBytes(0)).toBeNull();
+
+        // Timeout scale and engine TTL tables.
+        expect(resolveHostTimeoutScale(2 * GIB)).toBe(2);
+        expect(resolveHostTimeoutScale(4 * GIB)).toBe(2);
+        expect(resolveHostTimeoutScale(Math.round(4.1 * GIB))).toBe(1);
+        expect(resolveHostTimeoutScale(8 * GIB)).toBe(1);
+        expect(resolveHostTimeoutScale(0)).toBe(1);
+
+        expect(resolveConstrainedEmptyEngineHostKeepaliveMs(2 * GIB, 30_000)).toBe(5_000);
+        expect(resolveConstrainedEmptyEngineHostKeepaliveMs(4 * GIB, 30_000)).toBe(10_000);
+        expect(resolveConstrainedEmptyEngineHostKeepaliveMs(8 * GIB, 30_000)).toBe(30_000);
+        expect(resolveConstrainedEmptyEngineHostKeepaliveMs(0, 30_000)).toBe(30_000);
+
+        expect(resolveConstrainedIdleStatefulLaneTtlMs(2 * GIB, 30_000)).toBe(10_000);
+        expect(resolveConstrainedIdleStatefulLaneTtlMs(4 * GIB, 30_000)).toBe(20_000);
+        expect(resolveConstrainedIdleStatefulLaneTtlMs(8 * GIB, 30_000)).toBe(30_000);
+        expect(resolveConstrainedIdleStatefulLaneTtlMs(8 * GIB, 60_000)).toBe(60_000);
+    });
+
+    it('applies hysteresis for moderate entry, immediate critical entry, and +64 MiB recovery', () => {
+        const hysteresis = createMemoryPressureHysteresis({moderateThresholdBytes: 512 * MIB});
+
+        // Single dip below moderate does not trigger; healthy sample resets counter.
+        expect(hysteresis.sample(450 * MIB)).toBe('none');
+        expect(hysteresis.sample(520 * MIB)).toBe('none');
+        expect(hysteresis.sample(450 * MIB)).toBe('none');
+        expect(hysteresis.sample(450 * MIB)).toBe('moderate');
+
+        // Deadband below moderate + 64 MiB keeps moderate.
+        expect(hysteresis.sample(512 * MIB + HOST_PRESSURE_RECOVERY_HYSTERESIS_BYTES - 1)).toBe('moderate');
+        expect(hysteresis.sample(576 * MIB)).toBe('moderate');
+        expect(hysteresis.sample(576 * MIB)).toBe('moderate');
+        expect(hysteresis.sample(576 * MIB)).toBe('none');
+
+        // Critical enters immediately on a single sample <= 256 MiB.
+        expect(hysteresis.sample(256 * MIB)).toBe('critical');
+
+        // Critical -> moderate requires 3 consecutive samples >= 256 + 64 = 320 MiB.
+        expect(hysteresis.sample(319 * MIB)).toBe('critical');
+        expect(hysteresis.sample(320 * MIB)).toBe('critical');
+        expect(hysteresis.sample(320 * MIB)).toBe('critical');
+        expect(hysteresis.sample(320 * MIB)).toBe('moderate');
+
+        // Critical -> none directly after 3 consecutive samples >= 576 MiB.
+        expect(hysteresis.sample(200 * MIB)).toBe('critical');
+        expect(hysteresis.sample(600 * MIB)).toBe('critical');
+        expect(hysteresis.sample(600 * MIB)).toBe('critical');
+        expect(hysteresis.sample(600 * MIB)).toBe('none');
     });
 });

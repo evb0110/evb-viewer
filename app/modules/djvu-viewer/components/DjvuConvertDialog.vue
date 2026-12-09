@@ -26,6 +26,21 @@
                     </div>
                 </dl>
 
+                <div
+                    v-if="infoError"
+                    role="alert"
+                    class="convert-info-error"
+                >
+                    <p class="convert-info-error-text">{{ infoError }}</p>
+                    <UButton
+                        :label="t('common.retry')"
+                        color="neutral"
+                        variant="outline"
+                        size="xs"
+                        @click="void loadInfo()"
+                    />
+                </div>
+
                 <div class="convert-presets flex flex-col gap-2">
                     <URadioGroup
                         v-model="presetSelection"
@@ -156,7 +171,7 @@
                 :label="t('common.convert')"
                 color="primary"
                 :loading="infoLoading"
-                :disabled="infoLoading"
+                :disabled="infoLoading || info === null"
                 @click="handleConvert"
             >
                 <template #leading>
@@ -241,6 +256,7 @@ interface IResolvedPreset {
 // per-object reactive proxies.
 const info = shallowRef<IInfo | null>(null);
 const infoLoading = ref(false);
+const infoError = ref<string | null>(null);
 const estimates = ref<IDjvuSizeEstimate[]>([]);
 const estimatesLoading = ref(false);
 const dialogGeneration = ref(0);
@@ -343,8 +359,12 @@ const selectedConversionPolicy = computed(() => {
 });
 
 const fileName = computed(() => getDocumentRefBaseName(djvuPath) ?? '');
-const pageCountLabel = computed(() => info.value?.pageCount.toLocaleString(locale.value) ?? t('common.loading'));
-const sourceResolutionLabel = computed(() => (info.value ? `${info.value.sourceDpi} ${t('common.unitDpi')}` : t('common.loading')));
+const pageCountLabel = computed(() =>
+    info.value ? info.value.pageCount.toLocaleString(locale.value) : infoLoading.value ? t('common.loading') : '-',
+);
+const sourceResolutionLabel = computed(() =>
+    info.value ? `${info.value.sourceDpi} ${t('common.unitDpi')}` : infoLoading.value ? t('common.loading') : '-',
+);
 
 function resolveEstimateLabel(subsample: number) {
     switch (subsample) {
@@ -376,12 +396,13 @@ function resolveResultingDpi(subsample: number) {
     return Math.round(info.value.sourceDpi / subsample);
 }
 
-watch([open, () => djvuPath], async ([isOpen]) => {
+async function loadInfo() {
     dialogGeneration.value += 1;
-    if (!isOpen || !djvuPath) {
+    if (!open.value || !djvuPath) {
         // A closed dialog or a missing source must not keep stale info and
         // estimates that would leave Convert enabled for a source that is gone.
         info.value = null;
+        infoError.value = null;
         estimates.value = [];
         estimatesLoading.value = false;
         infoLoading.value = false;
@@ -395,6 +416,7 @@ watch([open, () => djvuPath], async ([isOpen]) => {
     advancedRasterOpen.value = false;
     preserveBookmarks.value = true;
     info.value = null;
+    infoError.value = null;
     estimates.value = [];
     estimatesLoading.value = false;
     infoLoading.value = true;
@@ -428,6 +450,7 @@ watch([open, () => djvuPath], async ([isOpen]) => {
         if (generation !== dialogGeneration.value) {
             return;
         }
+        infoError.value = error instanceof Error && error.message.trim().length > 0 ? error.message : t('errors.djvu.open');
         BrowserLogger.warn('djvu-convert-dialog', 'Failed to load DjVu conversion info', {
             path: requestPath,
             error,
@@ -437,6 +460,10 @@ watch([open, () => djvuPath], async ([isOpen]) => {
             infoLoading.value = false;
         }
     }
+}
+
+watch([open, () => djvuPath], () => {
+    void loadInfo();
 });
 
 function setAdvancedRasterOpen(nextOpen: boolean) {
@@ -481,7 +508,7 @@ async function loadEstimates() {
 }
 
 function handleConvert() {
-    if (infoLoading.value) {
+    if (infoLoading.value || info.value === null) {
         return;
     }
     const policy = selectedConversionPolicy.value;
@@ -598,5 +625,23 @@ function handleConvert() {
 
 .convert-option {
     padding-top: var(--app-space-sm);
+}
+
+.convert-info-error {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--app-space-md);
+    padding: var(--app-space-sm) var(--app-space-md);
+    border: 1px solid var(--ui-error);
+    border-radius: var(--ui-radius);
+    font-size: var(--app-text-size-kicker);
+    color: var(--ui-error);
+}
+
+.convert-info-error-text {
+    margin: 0;
+    min-width: 0;
+    overflow-wrap: anywhere;
 }
 </style>

@@ -995,6 +995,7 @@ useTabsShellBindings({
             activateTab(pane.paneId, tabId);
         }
     },
+    isTabShown: (tabId) => getPaneByTabId(tabId)?.activeTabId === tabId,
     handleCloseTab: async (tabId) => {
         const pane = getPaneByTabId(tabId);
         if (!pane) {

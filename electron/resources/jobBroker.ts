@@ -17,6 +17,40 @@ const DEFAULT_JOB_BROKER_MAX_QUEUED_JOBS_PER_OWNER = 64;
 const LIVE_MEMORY_RESERVE_MIN_BYTES = 512 * MIB;
 const LIVE_MEMORY_RESERVE_MAX_BYTES = 1 * GIB;
 
+export const JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS = 20_000;
+export const JOB_BROKER_LOW_MEMORY_ADMISSION_ERROR_CODE = 'JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT';
+
+export class JobBrokerLowMemoryAdmissionError extends Error {
+    readonly code = JOB_BROKER_LOW_MEMORY_ADMISSION_ERROR_CODE;
+    readonly kind: string;
+    readonly timeoutMs: number;
+    readonly requiredBytes: number;
+    readonly availableBytes: number | null;
+
+    constructor(options: {
+        kind: string;
+        timeoutMs: number;
+        requiredBytes: number;
+        availableBytes: number | null;
+    }) {
+        super(
+            `Job ${options.kind} could not be admitted within ${options.timeoutMs}ms due to insufficient available memory`,
+        );
+        this.name = 'JobBrokerLowMemoryAdmissionError';
+        this.kind = options.kind;
+        this.timeoutMs = options.timeoutMs;
+        this.requiredBytes = options.requiredBytes;
+        this.availableBytes = options.availableBytes;
+    }
+}
+
+export function isJobBrokerLowMemoryAdmissionError(error: unknown): error is JobBrokerLowMemoryAdmissionError {
+    return (
+        error instanceof JobBrokerLowMemoryAdmissionError
+        || (error instanceof Error && Reflect.get(error, 'code') === JOB_BROKER_LOW_MEMORY_ADMISSION_ERROR_CODE)
+    );
+}
+
 export const MAIN_JOB_BROKER_MAX_SINGLE_JOB_RESOURCES: Readonly<IJobResourceVector> = {
     cpuTokens: 1,
     estimatedResidentBytes: 512 * MIB,
@@ -69,6 +103,13 @@ export interface IJobBrokerRequest {
     resources: IJobResourceVector;
     perOwnerLimit?: number;
     signal?: AbortSignal;
+    /**
+     * Optional bounded queue-admission deadline (ms) while blocked on memory
+     * (live OS memory or static memory capacity). Rejects with
+     * `JobBrokerLowMemoryAdmissionError` instead of waiting indefinitely
+     * before execution starts. Canceled on grant, abort, or owner cancel.
+     */
+    memoryAdmissionTimeoutMs?: number;
     /**
      * A standalone parked charge of the lane this work reactivates. Static
      * fit counts only growth above the carried bytes, and live memory is
@@ -300,6 +341,9 @@ interface IQueuedJob {
     resolve: (lease: IJobBrokerLease) => void;
     reject: (reason: Error) => void;
     removeAbortListener: () => void;
+    memoryAdmissionTimer: ReturnType<typeof setTimeout> | null;
+    blockedByMemory: boolean;
+    clearMemoryAdmissionTimer: () => void;
 }
 
 interface IJobBrokerOptions {
@@ -411,6 +455,7 @@ export class JobBroker {
     private readonly pendingAllocationSettleMs: number;
     private lastObservedAvailableBytes: number | null = null;
     private memoryPressureTimer: ReturnType<typeof setTimeout> | null = null;
+    private lastDispatchMemoryInfo: ISystemMemoryInfo | null = null;
     private reclaimingMemory = false;
     private dispatching = false;
     private dispatchRequested = false;
@@ -474,6 +519,12 @@ export class JobBroker {
 
     private enqueue(request: IJobBrokerRequest, preserveOnAbort: boolean): Promise<IJobBrokerLease> {
         validateResourceVector(request.resources);
+        if (
+            request.memoryAdmissionTimeoutMs !== undefined
+            && (!Number.isFinite(request.memoryAdmissionTimeoutMs) || request.memoryAdmissionTimeoutMs <= 0)
+        ) {
+            return Promise.reject(new TypeError('Job memory admission timeout must be a positive finite number'));
+        }
         let resumeEntry: IParkedEntry | undefined;
         if (request.resumeParked !== undefined) {
             resumeEntry = this.parkedEntries.get(request.resumeParked);
@@ -534,18 +585,28 @@ export class JobBroker {
             // A queued resume pins its token so pressure eviction leaves the
             // lane alone; cancellation leaves the token charged with its lane.
             resumeEntry?.pinnedBy.add(id);
-            this.queue.push({
+            const queuedItem: IQueuedJob = {
                 id,
                 enqueuedAt: this.now(),
                 request,
                 preserveOnAbort,
                 resolve,
                 reject,
+                memoryAdmissionTimer: null,
+                blockedByMemory: false,
+                clearMemoryAdmissionTimer: () => {
+                    if (queuedItem.memoryAdmissionTimer !== null) {
+                        clearTimeout(queuedItem.memoryAdmissionTimer);
+                        queuedItem.memoryAdmissionTimer = null;
+                    }
+                },
                 removeAbortListener: () => {
+                    queuedItem.clearMemoryAdmissionTimer();
                     resumeEntry?.pinnedBy.delete(id);
                     request.signal?.removeEventListener('abort', handleAbort);
                 },
-            });
+            };
+            this.queue.push(queuedItem);
             this.dispatch();
         });
     }
@@ -1025,6 +1086,8 @@ export class JobBroker {
             const selection = this.findNextGrantable(memoryInfo, pendingBytes);
             if (selection.index < 0) {
                 let shouldPollLiveMemory = selection.shouldPollLiveMemory;
+                let finalMemoryInfo = memoryInfo;
+                let finalPendingBytes = pendingBytes;
                 if (!this.reclaimingMemory && this.memoryReclaimers.size > 0 && selection.shortOfMemory) {
                     const usedBeforeReclaim = this.usedResources;
                     this.reclaimingMemory = true;
@@ -1059,11 +1122,15 @@ export class JobBroker {
                         const updatedPendingBytes = this.reconcilePendingMemory(updatedMemoryInfo);
                         const rechecked = this.findNextGrantable(updatedMemoryInfo, updatedPendingBytes);
                         shouldPollLiveMemory = rechecked.shouldPollLiveMemory;
+                        finalMemoryInfo = updatedMemoryInfo;
+                        finalPendingBytes = updatedPendingBytes;
                         if (rechecked.index >= 0) {
                             continue;
                         }
                     }
                 }
+                this.lastDispatchMemoryInfo = finalMemoryInfo;
+                this.syncMemoryAdmissionTimers(finalMemoryInfo, finalPendingBytes);
                 this.syncMemoryPressureTimer(shouldPollLiveMemory);
                 return;
             }
@@ -1117,6 +1184,85 @@ export class JobBroker {
             next.resolve(lease);
         }
         this.clearMemoryPressureTimer();
+    }
+
+    private syncMemoryAdmissionTimers(memoryInfo: ISystemMemoryInfo | null, pendingBytes: number) {
+        if (this.queue.length === 0) {
+            return;
+        }
+        let hasTimedItem = false;
+        for (const item of this.queue) {
+            if (item.request.memoryAdmissionTimeoutMs !== undefined) {
+                hasTimedItem = true;
+                break;
+            }
+        }
+        if (!hasTimedItem) {
+            return;
+        }
+        const views = this.queue.map(queued => this.toAdmissionView(queued));
+        let waiting: IQueuedJob | undefined;
+        for (const candidate of views) {
+            if (this.isOwnerLimited(candidate.request) || this.isHeavyInteractiveBurstLimited(candidate.request)) {
+                continue;
+            }
+            if (!waiting || this.compareQueued(candidate, waiting) < 0) {
+                waiting = candidate;
+            }
+        }
+        for (let index = 0; index < this.queue.length; index += 1) {
+            const queued = this.queue[index]!;
+            const timeoutMs = queued.request.memoryAdmissionTimeoutMs;
+            if (timeoutMs === undefined) {
+                continue;
+            }
+            const view = views[index]!;
+            const grant = this.evaluateGrant(view.request, memoryInfo, pendingBytes);
+            let blockedByMemory = grant.shortOfMemory;
+            if (!blockedByMemory && grant.grantable && waiting !== undefined && waiting.id !== queued.id) {
+                blockedByMemory = this.evaluateRunAhead(view, waiting, memoryInfo, pendingBytes).blockedByLiveMemory;
+            }
+            if (!blockedByMemory) {
+                queued.blockedByMemory = false;
+                queued.clearMemoryAdmissionTimer();
+                continue;
+            }
+            queued.blockedByMemory = true;
+            if (queued.memoryAdmissionTimer !== null) {
+                continue;
+            }
+            const timer = setTimeout(() => {
+                queued.memoryAdmissionTimer = null;
+                if (!this.queue.some(item => item.id === queued.id)) {
+                    return;
+                }
+                // Re-evaluate admission against fresh OS memory and existing
+                // safety margins (including reclaimers) before rejecting.
+                this.dispatch();
+                const currentIndex = this.queue.findIndex(item => item.id === queued.id);
+                if (currentIndex < 0) {
+                    return;
+                }
+                if (!queued.blockedByMemory) {
+                    return;
+                }
+                const [expired] = this.queue.splice(currentIndex, 1);
+                expired?.clearMemoryAdmissionTimer();
+                expired?.removeAbortListener();
+                const currentView = this.toAdmissionView(queued);
+                queued.reject(
+                    new JobBrokerLowMemoryAdmissionError({
+                        kind: queued.request.kind,
+                        timeoutMs,
+                        requiredBytes: currentView.request.resources.estimatedResidentBytes,
+                        availableBytes: this.lastDispatchMemoryInfo?.availableBytes ?? null,
+                    }),
+                );
+                this.dispatch();
+            }, timeoutMs);
+            timer.unref?.();
+            queued.memoryAdmissionTimer = timer;
+        }
     }
 
     private clearMemoryPressureTimer() {

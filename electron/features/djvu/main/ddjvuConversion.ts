@@ -164,6 +164,7 @@ export async function withDjvuNativeResourceLease<T>(options: {
     jobId: string;
     kind: 'metadata' | 'structure';
     signal?: AbortSignal;
+    memoryAdmissionTimeoutMs?: number;
     task: (onTerminationProof: (proof: Promise<boolean>) => void) => Promise<T>;
 }) {
     return mainJobBroker.run(
@@ -178,6 +179,7 @@ export async function withDjvuNativeResourceLease<T>(options: {
                 ioWeight: 1,
             },
             ...(options.signal ? {signal: options.signal} : {}),
+            ...(options.memoryAdmissionTimeoutMs === undefined ? {} : {memoryAdmissionTimeoutMs: options.memoryAdmissionTimeoutMs}),
         },
         ({onTerminationProof}) => options.task(onTerminationProof),
     );

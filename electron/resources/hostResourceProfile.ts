@@ -14,6 +14,7 @@ import {
 } from '@contracts/hostResourceProfile';
 import { isRecord } from '@contracts/runtimeGuards';
 import { PROCESS_SAFE_MODE_ARGUMENT } from '@electron/processDeathRecovery';
+import { setConfiguredHostTotalRamBytes } from '@electron/resources/hostMemoryPressureMonitor';
 
 interface ICreateHostResourceProfileSnapshotOptions {
     logicalCpus: number;
@@ -125,6 +126,7 @@ export function initializeHostResourceProfile(
         ...(gpuStatus === undefined ? {} : {gpuStatus}),
         performanceMode: options.performanceMode,
     });
+    setConfiguredHostTotalRamBytes(hostResourceProfileSnapshot.totalRamBytes);
     return hostResourceProfileSnapshot;
 }
 

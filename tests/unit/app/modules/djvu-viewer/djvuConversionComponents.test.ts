@@ -237,4 +237,40 @@ describe('DjvuConvertDialog', () => {
         expect(convert.querySelector('[aria-hidden="true"]')).toBe(leading);
         expect(leading.firstElementChild).toBeNull();
     });
+
+    it('surfaces getInfo failures, keeps Convert disabled until retry succeeds, and preserves bookmarks after retry', async () => {
+        const getInfo = vi
+            .fn<() => Promise<IDjvuInfo>>()
+            .mockRejectedValueOnce(new Error('DjVu job blocked on low memory for 20000ms'))
+            .mockResolvedValueOnce({pageCount: 12, sourceDpi: 300, hasBookmarks: true, hasText: false, metadata: {}});
+        const getPageSizes = vi.fn<() => Promise<IDjvuPageSize[]>>().mockResolvedValue([]);
+        setBrowserPlatformApi(
+            createPlatformApiFixture({
+                backend: 'browser',
+                overrides: {djvu: {getInfo, getPageSizes}},
+            }),
+        );
+
+        const open = ref(false);
+        const onConvert = vi.fn();
+        const djvuPath = requireDocumentRef('/documents/bookmarked.djvu');
+        const host = mount(() => h(DjvuConvertDialog, {open: open.value, djvuPath, onConvert}));
+        open.value = true;
+        await nextTick();
+
+        await vi.waitFor(() => expect(host.querySelector('[role="alert"]')?.textContent).toContain('20000ms'));
+        const convert = Array.from(host.querySelectorAll('button')).find((button) => button.textContent?.trim() === 'common.convert')!;
+        expect(convert.disabled).toBe(true);
+        convert.click();
+        expect(onConvert).not.toHaveBeenCalled();
+
+        const retry = Array.from(host.querySelectorAll('button')).find((button) => button.textContent?.trim() === 'common.retry')!;
+        retry.click();
+
+        await vi.waitFor(() => expect(convert.disabled).toBe(false));
+        expect(host.querySelector('[role="alert"]')).toBeNull();
+        convert.click();
+        expect(onConvert).toHaveBeenCalledOnce();
+        expect(onConvert.mock.calls[0]?.[1]).toBe(true);
+    });
 });

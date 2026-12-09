@@ -601,6 +601,8 @@ const shutdownPhaseRunners = createShutdownPhaseRunners(logger, {
         {
             label: 'desktop-engine-hosts',
             run: async () => {
+                const {stopHostMemoryPressureMonitor} = await import('@electron/resources/hostMemoryPressureMonitor');
+                stopHostMemoryPressureMonitor();
                 const {shutdownDesktopEngineHosts} = await import('@electron/utils/desktopEngineHostClient');
                 await shutdownDesktopEngineHosts();
             },

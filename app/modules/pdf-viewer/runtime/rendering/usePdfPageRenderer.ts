@@ -25,7 +25,7 @@ import {
 } from '@app/modules/pdf-viewer/runtime/rendering/usePdfRendererTextLayerController';
 import {isPdfPageBusy, type IPdfLayerHydration} from '@app/modules/pdf-viewer/runtime/rendering/pdfPageResources';
 import {withPageStageTimeout} from '@app/modules/pdf-viewer/engine/pdf-page-render-timeout/withPageStageTimeout';
-import {PDF_PAGE_RENDER_TIMEOUT_MS} from '@app/constants/timeouts';
+import {resolvePdfPageRenderTimeoutMs} from '@app/constants/timeouts';
 import {clearPdfSelectionForLayerTeardown} from '@app/modules/pdf-viewer/engine/pdf-selection-cleanup/clearPdfSelectionForLayerTeardown';
 import {createPdfRenderSupervisor} from '@app/modules/pdf-viewer/engine/pdf-render-supervisor/pdfRenderSupervisor';
 import type {
@@ -300,7 +300,7 @@ export const usePdfPageRenderer = (options: IUsePdfPageRendererOptions) => {
                 {
                     pageNumber,
                     stage: 'annotation-layer',
-                    timeoutMs: PDF_PAGE_RENDER_TIMEOUT_MS,
+                    timeoutMs: resolvePdfPageRenderTimeoutMs(),
                 },
                 shouldContinue,
                 () => controller.abort(),

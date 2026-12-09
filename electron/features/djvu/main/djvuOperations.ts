@@ -51,7 +51,12 @@ import type {
     IDjvuTextSearchProgress,
 } from '@contracts/electronApiDjvu';
 import {createRequestId, parseRequestId, requireJobId, type TJobId, type TRequestId} from '@contracts/shared';
-import {mainJobBroker, type IJobBrokerRunContext} from '@electron/resources/jobBroker';
+import {
+    isJobBrokerLowMemoryAdmissionError,
+    JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS,
+    mainJobBroker,
+    type IJobBrokerRunContext,
+} from '@electron/resources/jobBroker';
 import {getHostResourceProfileSnapshot} from '@electron/resources/hostResourceProfile';
 
 const DJVU_SEARCH_PROGRESS_PAGE_BATCH = 8;
@@ -405,6 +410,7 @@ async function runCoalescedPreviewRequest<TResult>(
                 kind: 'djvu-preview',
                 priority: resolveDjvuPreviewBrokerPriority(priority),
                 perOwnerLimit: maxInFlight,
+                ...(priority >= 50 ? {memoryAdmissionTimeoutMs: JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS} : {}),
                 resources: {
                     cpuTokens: 1,
                     // Both the DjVu Wasm renderer and the PNG encoder run under this lease, on up to a 45 MP page.
@@ -732,7 +738,7 @@ async function getOptionalDjvuOutlineBookmarks(filePath: string): Promise<IPdfBo
     try {
         return await getDjvuOutlineBookmarks(filePath);
     } catch (error) {
-        if (isAbortError(error) || getUnprovenNativeTerminationDetail(error) !== undefined) {
+        if (isAbortError(error) || isJobBrokerLowMemoryAdmissionError(error) || getUnprovenNativeTerminationDetail(error) !== undefined) {
             throw error;
         }
         logger.debug('Failed to read optional DjVu outline', {filePath, error: String(error)});
@@ -806,7 +812,9 @@ export async function handleDjvuGetPageSizes(context: IDjvuOperationContext, djv
         throw new Error('DjVu viewing path is not active');
     }
     const pageCount = await getDjvuPageCount(normalizedDjvuPath);
-    return getDjvuPageSizesForViewing(normalizedDjvuPath, pageCount);
+    return getDjvuPageSizesForViewing(normalizedDjvuPath, pageCount, {
+        memoryAdmissionTimeoutMs: JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS,
+    });
 }
 
 export async function handleDjvuGetPageText(context: IDjvuOperationContext, djvuPath: string, pageNumber: number) {
@@ -839,7 +847,9 @@ export async function handleDjvuGetPageSourceInfo(context: IDjvuOperationContext
     if (!Number.isSafeInteger(pageNumber) || pageNumber < 1) {
         throw new Error(`Invalid DjVu page number: ${pageNumber}`);
     }
-    return getDjvuPageSourceInfoForViewing(normalizedDjvuPath, pageNumber);
+    return getDjvuPageSourceInfoForViewing(normalizedDjvuPath, pageNumber, {
+        memoryAdmissionTimeoutMs: JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS,
+    });
 }
 
 export async function handleDjvuRenderPagePreview(

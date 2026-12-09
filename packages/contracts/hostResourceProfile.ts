@@ -1,6 +1,8 @@
 import {isRecord} from '@contracts/runtimeGuards';
 
 export type THostResourceTier = 'low' | 'medium' | 'high';
+export type THostPhysicalMemoryClass = 'very-low-2g' | 'very-low-4g' | 'standard';
+export type THostMemoryPressureLevel = 'none' | 'moderate' | 'critical';
 export type TDocumentSavePerformanceTier = 'low' | 'balanced' | 'high';
 export type TPerformanceMode = 'auto' | THostResourceTier;
 
@@ -41,9 +43,215 @@ export const HOST_TIER_HIGH_CPU_MIN = 8;
 const MIB = 1024 ** 2;
 const GIB = 1024 ** 3;
 
+export const HOST_MEMORY_VERY_LOW_2G_MAX_GIB = 2;
+export const HOST_MEMORY_VERY_LOW_4G_MAX_GIB = 4;
+export const HOST_MEMORY_VERY_LOW_2G_MAX_BYTES = HOST_MEMORY_VERY_LOW_2G_MAX_GIB * GIB;
+export const HOST_MEMORY_VERY_LOW_4G_MAX_BYTES = HOST_MEMORY_VERY_LOW_4G_MAX_GIB * GIB;
+
 export const HOST_RASTER_POOL_RAM_FRACTION = 0.06;
 export const HOST_RASTER_POOL_MIN_BYTES = 128 * MIB;
 export const HOST_RASTER_POOL_MAX_BYTES = 1536 * MIB;
+export const HOST_RASTER_POOL_VERY_LOW_2G_BYTES = 128 * MIB;
+export const HOST_RASTER_POOL_VERY_LOW_4G_BYTES = 192 * MIB;
+
+export const HOST_PRESSURE_RESERVE_VERY_LOW_2G_BYTES = 384 * MIB;
+export const HOST_PRESSURE_RESERVE_VERY_LOW_4G_BYTES = 512 * MIB;
+export const HOST_PRESSURE_RECOVERY_HYSTERESIS_BYTES = 64 * MIB;
+export const HOST_PRESSURE_MODERATE_ENTRY_SAMPLES = 2;
+export const HOST_PRESSURE_RECOVERY_SAMPLES = 3;
+
+export interface IMemoryPressureHysteresisOptions {
+    moderateThresholdBytes: number;
+    criticalThresholdBytes?: number | undefined;
+    recoveryHysteresisBytes?: number | undefined;
+    moderateEntrySamples?: number | undefined;
+    recoverySamples?: number | undefined;
+}
+
+export interface IMemoryPressureHysteresis {
+    sample(availableBytes: number): THostMemoryPressureLevel;
+    getLevel(): THostMemoryPressureLevel;
+    reset(): void;
+}
+
+/**
+ * Hysteresis state machine for constrained-host memory pressure:
+ * - enters `'critical'` immediately when `availableBytes <= criticalThresholdBytes`
+ * - enters `'moderate'` after `moderateEntrySamples` (default 2) consecutive samples below `moderateThresholdBytes`
+ * - recovers after `recoverySamples` (default 3) consecutive samples at least `recoveryHysteresisBytes` (default 64 MiB)
+ *   above the relevant entry threshold.
+ */
+export function createMemoryPressureHysteresis(options: IMemoryPressureHysteresisOptions): IMemoryPressureHysteresis {
+    const moderateEntryBytes = options.moderateThresholdBytes;
+    const criticalEntryBytes = options.criticalThresholdBytes ?? Math.floor(moderateEntryBytes / 2);
+    const hysteresisBytes = options.recoveryHysteresisBytes ?? HOST_PRESSURE_RECOVERY_HYSTERESIS_BYTES;
+    const moderateEntrySamples = Math.max(1, Math.floor(options.moderateEntrySamples ?? HOST_PRESSURE_MODERATE_ENTRY_SAMPLES));
+    const recoverySamples = Math.max(1, Math.floor(options.recoverySamples ?? HOST_PRESSURE_RECOVERY_SAMPLES));
+
+    const criticalRecoveryBytes = criticalEntryBytes + hysteresisBytes;
+    const moderateRecoveryBytes = moderateEntryBytes + hysteresisBytes;
+
+    let level: THostMemoryPressureLevel = 'none';
+    let moderateConsecutive = 0;
+    let recoverToModerateConsecutive = 0;
+    let recoverToNoneConsecutive = 0;
+
+    const resetCounters = () => {
+        moderateConsecutive = 0;
+        recoverToModerateConsecutive = 0;
+        recoverToNoneConsecutive = 0;
+    };
+
+    return {
+        sample(availableBytes: number): THostMemoryPressureLevel {
+            if (typeof availableBytes !== 'number' || !Number.isFinite(availableBytes) || availableBytes < 0) {
+                return level;
+            }
+            if (availableBytes <= criticalEntryBytes) {
+                level = 'critical';
+                resetCounters();
+                return level;
+            }
+
+            if (level === 'none') {
+                if (availableBytes < moderateEntryBytes) {
+                    moderateConsecutive += 1;
+                    if (moderateConsecutive >= moderateEntrySamples) {
+                        level = 'moderate';
+                        resetCounters();
+                    }
+                } else {
+                    moderateConsecutive = 0;
+                }
+                return level;
+            }
+
+            if (level === 'moderate') {
+                if (availableBytes >= moderateRecoveryBytes) {
+                    recoverToNoneConsecutive += 1;
+                    if (recoverToNoneConsecutive >= recoverySamples) {
+                        level = 'none';
+                        resetCounters();
+                    }
+                } else {
+                    recoverToNoneConsecutive = 0;
+                }
+                return level;
+            }
+
+            // level === 'critical'
+            if (availableBytes >= criticalRecoveryBytes) {
+                recoverToModerateConsecutive += 1;
+                if (availableBytes >= moderateRecoveryBytes) {
+                    recoverToNoneConsecutive += 1;
+                } else {
+                    recoverToNoneConsecutive = 0;
+                }
+                if (recoverToNoneConsecutive >= recoverySamples) {
+                    level = 'none';
+                    resetCounters();
+                } else if (recoverToModerateConsecutive >= recoverySamples) {
+                    level = 'moderate';
+                    resetCounters();
+                }
+            } else {
+                recoverToModerateConsecutive = 0;
+                recoverToNoneConsecutive = 0;
+            }
+            return level;
+        },
+        getLevel() {
+            return level;
+        },
+        reset() {
+            level = 'none';
+            resetCounters();
+        },
+    };
+}
+
+export const HOST_EMPTY_ENGINE_HOST_KEEPALIVE_VERY_LOW_2G_MS = 5_000;
+export const HOST_EMPTY_ENGINE_HOST_KEEPALIVE_VERY_LOW_4G_MS = 10_000;
+export const HOST_IDLE_STATEFUL_LANE_TTL_VERY_LOW_2G_MS = 10_000;
+export const HOST_IDLE_STATEFUL_LANE_TTL_VERY_LOW_4G_MS = 20_000;
+
+/**
+ * Classifies positive OS-visible physical RAM into constrained bands while
+ * leaving `> 4 GiB` and unknown RAM (`<= 0`, non-finite) on `'standard'`.
+ */
+export function resolveHostPhysicalMemoryClass(totalRamBytes: number): THostPhysicalMemoryClass {
+    if (typeof totalRamBytes !== 'number' || !Number.isFinite(totalRamBytes) || totalRamBytes <= 0) {
+        return 'standard';
+    }
+    if (totalRamBytes <= HOST_MEMORY_VERY_LOW_2G_MAX_BYTES) {
+        return 'very-low-2g';
+    }
+    if (totalRamBytes <= HOST_MEMORY_VERY_LOW_4G_MAX_BYTES) {
+        return 'very-low-4g';
+    }
+    return 'standard';
+}
+
+export function isConstrainedHostMemory(totalRamBytes: number): boolean {
+    return resolveHostPhysicalMemoryClass(totalRamBytes) !== 'standard';
+}
+
+export function resolveConstrainedHostRasterPoolBytes(memoryClass: THostPhysicalMemoryClass): number | null {
+    if (memoryClass === 'very-low-2g') {
+        return HOST_RASTER_POOL_VERY_LOW_2G_BYTES;
+    }
+    if (memoryClass === 'very-low-4g') {
+        return HOST_RASTER_POOL_VERY_LOW_4G_BYTES;
+    }
+    return null;
+}
+
+export function resolveConstrainedHostPressureReserveBytes(memoryClass: THostPhysicalMemoryClass): number | null {
+    if (memoryClass === 'very-low-2g') {
+        return HOST_PRESSURE_RESERVE_VERY_LOW_2G_BYTES;
+    }
+    if (memoryClass === 'very-low-4g') {
+        return HOST_PRESSURE_RESERVE_VERY_LOW_4G_BYTES;
+    }
+    return null;
+}
+
+export function resolveConstrainedHostWarmViewersBase(memoryClass: THostPhysicalMemoryClass): number | null {
+    if (memoryClass === 'very-low-2g') {
+        return 0;
+    }
+    if (memoryClass === 'very-low-4g') {
+        return 1;
+    }
+    return null;
+}
+
+export function resolveHostTimeoutScale(totalRamBytes: number): 1 | 2 {
+    return isConstrainedHostMemory(totalRamBytes) ? 2 : 1;
+}
+
+export function resolveConstrainedEmptyEngineHostKeepaliveMs(totalRamBytes: number, standardMs: number): number {
+    const memoryClass = resolveHostPhysicalMemoryClass(totalRamBytes);
+    if (memoryClass === 'very-low-2g') {
+        return HOST_EMPTY_ENGINE_HOST_KEEPALIVE_VERY_LOW_2G_MS;
+    }
+    if (memoryClass === 'very-low-4g') {
+        return HOST_EMPTY_ENGINE_HOST_KEEPALIVE_VERY_LOW_4G_MS;
+    }
+    return standardMs;
+}
+
+export function resolveConstrainedIdleStatefulLaneTtlMs(totalRamBytes: number, standardMs: number): number {
+    const memoryClass = resolveHostPhysicalMemoryClass(totalRamBytes);
+    if (memoryClass === 'very-low-2g') {
+        return HOST_IDLE_STATEFUL_LANE_TTL_VERY_LOW_2G_MS;
+    }
+    if (memoryClass === 'very-low-4g') {
+        return HOST_IDLE_STATEFUL_LANE_TTL_VERY_LOW_4G_MS;
+    }
+    return standardMs;
+}
+
 /**
  * Floor for a single window's raster share: matches one low-tier settled RGBA
  * canvas (2^24 * 4 = 64 MiB) and half of the minimum host raster pool (128 MiB),
@@ -66,6 +274,10 @@ function clampHostBytes(value: number, minimum: number, maximum: number) {
 export function resolveHostRasterPoolBytes(totalRamBytes: number): number | null {
     if (typeof totalRamBytes !== 'number' || !Number.isFinite(totalRamBytes) || totalRamBytes <= 0) {
         return null;
+    }
+    const constrainedBytes = resolveConstrainedHostRasterPoolBytes(resolveHostPhysicalMemoryClass(totalRamBytes));
+    if (constrainedBytes !== null) {
+        return constrainedBytes;
     }
     return clampHostBytes(totalRamBytes * HOST_RASTER_POOL_RAM_FRACTION, HOST_RASTER_POOL_MIN_BYTES, HOST_RASTER_POOL_MAX_BYTES);
 }
