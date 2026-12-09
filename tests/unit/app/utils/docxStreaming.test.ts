@@ -234,7 +234,13 @@ describe('createDocxFromTextChunks', () => {
     it('gives every central directory entry the general-purpose flags of its local header', async () => {
         const entries = readZipEntries(await collectDocxBytes(['preface', 'appendix']));
 
-        expect([...entries.keys()]).toEqual(['[Content_Types].xml', '_rels/.rels', 'word/document.xml', 'word/_rels/document.xml.rels']);
+        expect([...entries.keys()]).toEqual([
+            '[Content_Types].xml',
+            '_rels/.rels',
+            'word/document.xml',
+            'word/_rels/document.xml.rels',
+            'word/styles.xml',
+        ]);
         // The streamed document entry sets the data-descriptor bit locally.
         expect(entries.get('word/document.xml')?.localFlags).toBe(0x0008);
         for (const [name, entry] of entries) {
@@ -429,5 +435,67 @@ describe('createDocxFromTextChunks', () => {
         controller.abort(new DOMException('DOCX export was canceled.', 'AbortError'));
 
         await expect(stream.next()).rejects.toMatchObject({name: 'AbortError'});
+    });
+
+    it('emits word/styles.xml, styled headings/notes/captions, real bordered tables with spans, running-header suppression, and cross-page paragraph joining', async () => {
+        const zip = await collectDocxBytes([
+            {
+                text: 'Running Head 1\nChapter One\nThis paragraph begins on the first page and splits a hyphen-',
+                layout: {
+                    regions: [
+                        {kind: 'header', columns: [['Running Head 1']], direction: 'ltr'},
+                        {kind: 'heading', headingLevel: 1, columns: [['Chapter One']], direction: 'ltr'},
+                        {kind: 'prose', columns: [['This paragraph begins on the first page and splits a hyphen-']], direction: 'ltr'},
+                    ],
+                },
+            },
+            {
+                text: 'Running Head 2\nated word across the page turn.\n1. Apparatus note.\nTable',
+                layout: {
+                    regions: [
+                        {kind: 'header', columns: [['Running Head 2']], direction: 'ltr'},
+                        {kind: 'footer', columns: [['2']], direction: 'ltr'},
+                        {kind: 'prose', columns: [['ated word across the page turn.']], direction: 'ltr'},
+                        {
+                            kind: 'table',
+                            direction: 'rtl',
+                            columns: [['فعل\tمعنى', 'كتب\twrite']],
+                            table: {
+                                rows: 2,
+                                cols: 3,
+                                cells: [
+                                    {row: 0, col: 0, colSpan: 2, paragraphs: ['فعل']},
+                                    {row: 0, col: 2, rowSpan: 2, paragraphs: ['معنى']},
+                                    {row: 1, col: 0, paragraphs: ['كتب']},
+                                    {row: 1, col: 1, paragraphs: ['يكتب']},
+                                ],
+                            },
+                        },
+                        {kind: 'note', columns: [['1. Apparatus note.']], direction: 'ltr'},
+                        {kind: 'caption', columns: [['Fig. 1. Manuscript plate']], direction: 'ltr'},
+                    ],
+                },
+            },
+        ]);
+        const entries = readZipEntries(zip);
+        expect(entries.has('word/styles.xml')).toBe(true);
+        const xml = inflateRawSync(entries.get('word/document.xml')!.compressed).toString('utf8');
+
+        // Heading1, NoteText, and Caption styles applied.
+        expect(xml).toContain('<w:pStyle w:val="Heading1"/>');
+        expect(xml).toContain('<w:pStyle w:val="NoteText"/>');
+        expect(xml).toContain('<w:pStyle w:val="Caption"/>');
+        // Running header suppressed on page 2 and standalone folio suppressed.
+        expect(xml).not.toContain('Running Head 2');
+        expect(xml).not.toContain('<w:t xml:space="preserve">2</w:t>');
+        // Cross-page hyphenated paragraph joined seamlessly without a mid-sentence page break.
+        expect(xml).toContain('This paragraph begins on the first page and splits a hyphenated word across the page turn.');
+        expect(xml).not.toContain('<w:br w:type="page"/>');
+        // Real bordered RTL table with gridSpan and vMerge.
+        expect(xml).toContain('<w:tblBorders><w:top w:val="single"');
+        expect(xml).toContain('<w:bidiVisual/>');
+        expect(xml).toContain('<w:gridSpan w:val="2"/>');
+        expect(xml).toContain('<w:vMerge w:val="restart"/>');
+        expect(xml).toContain('<w:vMerge/>');
     });
 });

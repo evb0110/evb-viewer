@@ -30,11 +30,17 @@
     {"label": "a singular inverse", "path": ["preprocessInverse"], "value": [0, 0, 0, 0, 0, 0]},
     {"label": "an inverse of five numbers", "path": ["preprocessInverse"], "value": [1, 0, 0, 1, 0]},
     {"label": "an inverse of seven numbers", "path": ["preprocessInverse"], "value": [1, 0, 0, 1, 0, 0, 0]},
-    {"label": "a null inverse", "path": ["preprocessInverse"], "value": null}
+    {"label": "a null inverse", "path": ["preprocessInverse"], "value": null},
+    {"label": "an unknown block role", "path": ["blocks", 0, "role"], "value": "sidebar"},
+    {"label": "a heading level without a heading role", "path": ["blocks", 0, "headingLevel"], "value": 1},
+    {"label": "a table cell without a table role", "path": ["blocks", 0, "tableCell"], "value": {"tableId": 0, "row": 0, "col": 0}},
+    {"label": "a null paragraph break", "path": ["blocks", 0, "lines", 0, "paragraphBreak"], "value": null}
   ],
   "accepted": [
     {"label": "no preprocessing inverse", "path": ["preprocessInverse"], "omit": true},
     {"label": "no blocks", "path": ["blocks"], "value": []},
+    {"label": "a block with a semantic role", "path": ["blocks", 0, "role"], "value": "note"},
+    {"label": "a line with a paragraph break", "path": ["blocks", 0, "lines", 1, "paragraphBreak"], "value": true},
     {"label": "a word led by a zero-width no-break space, which is not white space", "path": ["blocks", 0, "lines", 0, "words", 0, "text"], "value": "\ufeffἘν"},
     {"label": "a word of an escaped surrogate pair", "path": ["blocks", 0, "lines", 0, "words", 0, "text"], "valueSource": "\"\\ud835\\udc65\""},
     {"label": "a line of as many words as a collection holds", "path": ["blocks", 0, "lines", 1, "words"], "repeat": 100000}

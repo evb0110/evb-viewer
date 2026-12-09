@@ -467,7 +467,7 @@ use crate::ocr_layer::layout;
 /// The layer's content: in text space (the displayed page's points, raster
 /// pixels scaled by `scale`) mapped by `matrix`, one invisible text object per
 /// block, `T*` before each later line, and each word drawn over its box.
-fn layer_content(
+pub(crate) fn layer_content(
     layer: &OcrStructuredPageLayer,
     matrix: [f64; 6],
     scale: (f64, f64),
@@ -478,11 +478,45 @@ fn layer_content(
     content.push(placement_cm(matrix)?)?;
     let mut prev_bottom_edge = None;
     for (block_index, block) in layer.blocks.iter().enumerate() {
+        let has_block_mark = block.role.is_some();
+        if let Some(role) = block.role {
+            let mut props = Dictionary::new();
+            props.set("Role", Object::Name(role.pdf_name().to_vec()));
+            if let Some(level) = block.heading_level {
+                props.set("Level", Object::Integer(i64::from(level)));
+            }
+            if let Some(cell) = block.table_cell {
+                props.set("TableId", Object::Integer(i64::from(cell.table_id)));
+                props.set("Row", Object::Integer(i64::from(cell.row)));
+                props.set("Col", Object::Integer(i64::from(cell.col)));
+                if let Some(row_span) = cell.row_span {
+                    props.set("RowSpan", Object::Integer(i64::from(row_span)));
+                }
+                if let Some(col_span) = cell.col_span {
+                    props.set("ColSpan", Object::Integer(i64::from(col_span)));
+                }
+            }
+            content.push(ContentOperation::new(
+                "BDC",
+                vec![
+                    Object::Name(crate::ocr_layer::OCR_BLOCK_MARKED_TAG.to_vec()),
+                    Object::Dictionary(props),
+                ],
+            ))?;
+        }
         content.push(ContentOperation::new("BT", Vec::new()))?;
         content.push(ContentOperation::new("Tr", vec![3.into()]))?;
         for (index, line) in block.lines.iter().enumerate() {
             if index > 0 {
                 content.push(ContentOperation::new("T*", Vec::new()))?;
+            }
+            if line.paragraph_break == Some(true) {
+                content.push(ContentOperation::new(
+                    "MP",
+                    vec![Object::Name(
+                        crate::ocr_layer::OCR_PARAGRAPH_BREAK_TAG.to_vec(),
+                    )],
+                ))?;
             }
             let next_line = block.lines.get(index + 1).or_else(|| {
                 layer
@@ -503,6 +537,9 @@ fn layer_content(
             }
         }
         content.push(ContentOperation::new("ET", Vec::new()))?;
+        if has_block_mark {
+            content.push(ContentOperation::new("EMC", Vec::new()))?;
+        }
     }
     content.push(ContentOperation::new("Q", Vec::new()))?;
     Ok(content)

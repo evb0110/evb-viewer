@@ -569,4 +569,69 @@ describe('OCR layer layout', () => {
         expect(readOcrLayerLayout(words(['שלום', 'עולם', 'ומלואו'])).regions.map((region) => region.direction)).toEqual(['rtl']);
         expect(readOcrLayerLayout(words(['Hello', 'world', 'again'])).regions.map((region) => region.direction)).toEqual(['ltr']);
     });
+
+    it('preserves explicit semantic block roles, paragraph breaks, and table cell grids', () => {
+        const structured: IPdfOcrLayerLine[] = [
+            {block: 0, text: 'CHAPTER I', left: 100, right: 400, baseline: 960, size: 42, role: 'heading', headingLevel: 1},
+            {block: 1, text: 'First paragraph line one', left: 100, right: 800, baseline: 880, size: 24, role: 'body'},
+            {
+                block: 1,
+                text: 'Second paragraph via ocr_par',
+                left: 100,
+                right: 800,
+                baseline: 840,
+                size: 24,
+                role: 'body',
+                paragraphBreak: true,
+            },
+            {
+                block: 2,
+                text: 'Singular',
+                left: 100,
+                right: 300,
+                baseline: 760,
+                size: 22,
+                role: 'table',
+                tableCell: {tableId: 0, row: 0, col: 0},
+            },
+            {
+                block: 3,
+                text: 'Plural',
+                left: 350,
+                right: 550,
+                baseline: 760,
+                size: 22,
+                role: 'table',
+                tableCell: {tableId: 0, row: 0, col: 1},
+            },
+            {
+                block: 4,
+                text: '1. Footnote apparatus.',
+                left: 100,
+                right: 700,
+                baseline: 120,
+                size: 18,
+                role: 'note',
+            },
+        ];
+        const {regions} = readOcrLayerLayout(structured);
+        expect(regions).toEqual([
+            {columns: [['CHAPTER I']], direction: 'ltr', kind: 'heading', headingLevel: 1},
+            {columns: [['First paragraph line one', 'Second paragraph via ocr_par']], direction: 'ltr'},
+            {
+                columns: [['Singular\tPlural']],
+                direction: 'ltr',
+                kind: 'table',
+                table: {
+                    rows: 1,
+                    cols: 2,
+                    cells: [
+                        {row: 0, col: 0, paragraphs: ['Singular'], direction: 'ltr'},
+                        {row: 0, col: 1, paragraphs: ['Plural'], direction: 'ltr'},
+                    ],
+                },
+            },
+            {columns: [['1. Footnote apparatus.']], direction: 'ltr', kind: 'note'},
+        ]);
+    });
 });

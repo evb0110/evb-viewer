@@ -186,6 +186,28 @@ describe('buildOcrPageLayer', () => {
             blocks: [],
         });
     });
+
+    it('preserves hOCR ocr_par paragraph breaks and ocr_header / ocr_caption block roles', () => {
+        const multiParHocr =
+            `<!doctype html><html><body><div class='ocr_page' title='bbox 0 0 1000 1000'>` +
+            `<div class='ocr_carea' title='bbox 100 50 900 120'><p class='ocr_par' dir='ltr'>` +
+            `<span class='ocr_header' id='line_1' title='bbox 100 50 900 120'><span class='ocrx_word' title='bbox 100 50 350 120; x_wconf 95'>Heading</span></span>` +
+            `</p></div>` +
+            `<div class='ocr_carea' title='bbox 100 150 900 400'>` +
+            `<p class='ocr_par' dir='ltr'><span class='ocr_line' id='line_2' title='bbox 100 150 900 190'><span class='ocrx_word' title='bbox 100 150 250 190; x_wconf 95'>First</span></span></p>` +
+            `<p class='ocr_par' dir='ltr'><span class='ocr_line' id='line_3' title='bbox 100 220 900 260'><span class='ocrx_word' title='bbox 100 220 280 260; x_wconf 95'>Second</span></span></p>` +
+            `</div>` +
+            `<div class='ocr_carea' title='bbox 100 450 900 500'><p class='ocr_par' dir='ltr'>` +
+            `<span class='ocr_caption' id='line_4' title='bbox 100 450 900 500'><span class='ocrx_word' title='bbox 100 450 280 500; x_wconf 95'>Figure</span></span>` +
+            `</p></div></div></body></html>`;
+        const layer = buildOcrPageLayer(readHocrPages(multiParHocr), {width: 1000, height: 1000});
+        expect(v.is(OCR_STRUCTURED_PAGE_LAYER_SCHEMA, layer)).toBe(true);
+        expect(layer.blocks[0]?.role).toBe('heading');
+        expect(layer.blocks[1]?.role).toBeUndefined();
+        expect(layer.blocks[1]?.lines[0]?.paragraphBreak).toBeUndefined();
+        expect(layer.blocks[1]?.lines[1]?.paragraphBreak).toBe(true);
+        expect(layer.blocks[2]?.role).toBe('caption');
+    });
 });
 
 describe('normalizeGreekMicroSign', () => {

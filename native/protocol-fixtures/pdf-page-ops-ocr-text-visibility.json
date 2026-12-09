@@ -1,6 +1,6 @@
 {
   "format": "evb-pdf-ocr-text-visibility",
-  "schemaVersion": 4,
+  "schemaVersion": 5,
   "pages": [
     {
       "pageNumber": 1,
