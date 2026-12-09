@@ -44,7 +44,9 @@ export const SEARCH_INPUT_SCHEMA = v.strictObject({
         v.pipe(
             v.array(v.number()),
             v.minLength(1),
-            v.description('Optional one-based pages to search. Use this for bounded probes in large PDFs.'),
+            v.description(
+                'Optional one-based pages to search. Up to 50 pages probes directly on cache miss; larger scopes use the document search index.',
+            ),
         ),
     ),
     startPage: v.optional(v.pipe(v.number(), v.description('Optional first page in a one-based inclusive search range.'))),
@@ -56,9 +58,22 @@ export const SEARCH_INPUT_SCHEMA = v.strictObject({
 export const READ_PAGES_INPUT_SCHEMA = v.strictObject({
     tabId: v.optional(TAB_ID_SCHEMA),
     pages: v.optional(
-        v.pipe(v.array(v.number()), v.minLength(1), v.description('One-based page numbers to read. If omitted, reads the current page.')),
+        v.pipe(
+            v.array(v.number()),
+            v.minLength(1),
+            v.description(
+                'One-based page numbers to read. If omitted, reads the current page. Returns up to 50 pages per call; larger requests return the first 50 pages with truncated=true and continuation fields (nextPages and/or nextStartPage/nextEndPage; pass all present continuation fields in the follow-up call).',
+            ),
+        ),
     ),
-    startPage: v.optional(v.pipe(v.number(), v.description('Optional first page in a one-based inclusive range.'))),
+    startPage: v.optional(
+        v.pipe(
+            v.number(),
+            v.description(
+                'Optional first page in a one-based inclusive range. Ranges over 50 pages return the first 50 pages with nextStartPage/nextEndPage.',
+            ),
+        ),
+    ),
     endPage: v.optional(v.pipe(v.number(), v.description('Optional last page in a one-based inclusive range.'))),
     maxCharsPerPage: v.optional(
         v.pipe(v.number(), v.description('Maximum characters to return per page. Defaults to 6000 and is capped at 30000.')),

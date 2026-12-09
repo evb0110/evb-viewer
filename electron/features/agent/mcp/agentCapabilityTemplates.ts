@@ -88,7 +88,7 @@ export const AGENT_CAPABILITY_TEMPLATES = [
         domain: 'document',
         title: 'Search open PDF',
         summary:
-            'Search the open PDF using EVB Viewer cached search indexes and return page candidates with excerpts. For large PDFs, pass pages or startPage/endPage to keep probes bounded.',
+            'Search the open PDF using EVB Viewer cached search indexes and return page candidates with excerpts. For large PDFs, pass up to 50 pages via pages or startPage/endPage for a fast direct probe on cache miss; larger scopes use the document search index.',
         risk: 'read',
         inputSchema: SEARCH_INPUT_SCHEMA,
         outputSchema: OBJECT_OUTPUT_SCHEMA,
@@ -100,7 +100,7 @@ export const AGENT_CAPABILITY_TEMPLATES = [
         domain: 'document',
         title: 'Read PDF page text',
         summary:
-            'Read extracted text for selected one-based PDF pages. Uses cached search text when available and otherwise performs a bounded direct page probe, which is safer for huge or slow PDFs than full-document indexing.',
+            'Read extracted text for selected one-based PDF pages via a bounded direct page probe (up to 50 pages per call). Larger requests return the first 50 pages with truncated=true and continuation fields (nextPages and/or nextStartPage/nextEndPage); pass all present continuation fields in the follow-up call.',
         risk: 'read',
         inputSchema: READ_PAGES_INPUT_SCHEMA,
         outputSchema: OBJECT_OUTPUT_SCHEMA,

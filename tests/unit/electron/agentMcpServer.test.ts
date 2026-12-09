@@ -1044,9 +1044,9 @@ describe('processMcpRequest', () => {
         );
     });
 
-    it('rejects document page reads that exceed the MCP page budget', async () => {
+    it('batches document page range reads over 50 pages with range continuation instead of failing', async () => {
         const options = createOptions();
-        options.getWorkspaceSnapshot.mockResolvedValueOnce({
+        options.getWorkspaceSnapshot.mockResolvedValue({
             ...workspaceSnapshot,
             tabs: [
                 {
@@ -1061,11 +1061,343 @@ describe('processMcpRequest', () => {
             endPage: 1000,
         });
 
+        expect(response?.result).not.toHaveProperty('isError', true);
+        expect(options.readDocumentPages).toHaveBeenCalledWith(
+            {
+                tab: expect.objectContaining({totalPages: 1000}),
+                options: {pages: Array.from({length: 50}, (_value, index) => index + 1)},
+            },
+            undefined,
+        );
         expect(response?.result).toMatchObject({
-            isError: true,
-            structuredContent: {message: 'Too many pages requested; maximum is 50.'},
+            structuredContent: {
+                requestedPageCount: 1000,
+                returnedPageCount: 50,
+                remainingPageCount: 950,
+                maxPagesPerRequest: 50,
+                truncated: true,
+                nextStartPage: 51,
+                nextEndPage: 1000,
+            },
         });
-        expect(options.readDocumentPages).not.toHaveBeenCalled();
+        expect((response?.result as {structuredContent?: Record<string, unknown>}).structuredContent).not.toHaveProperty('nextPages');
+    });
+
+    it('batches sparse document.read_pages and evb_read_document_pages requests over 50 pages and supports follow-up continuation', async () => {
+        const options = createOptions();
+        options.getWorkspaceSnapshot.mockResolvedValue({
+            ...workspaceSnapshot,
+            tabs: [
+                {
+                    ...workspaceSnapshot.tabs[0]!,
+                    totalPages: 380,
+                },
+            ],
+        });
+        const firstFifty = Array.from({length: 50}, (_value, index) => index + 1);
+        const tailPages = [370, 371, 372, 373, 374, 378, 379, 380];
+
+        const firstBatch = await callTool(options, 'evb_read_action', {
+            id: 'document.read_pages',
+            input: {
+                pages: [...firstFifty, ...tailPages],
+                maxCharsPerPage: 6000,
+            },
+        });
+
+        expect(firstBatch?.result).not.toHaveProperty('isError', true);
+        expect(options.readDocumentPages).toHaveBeenNthCalledWith(
+            1,
+            {
+                tab: expect.objectContaining({totalPages: 380}),
+                options: {
+                    pages: firstFifty,
+                    maxCharsPerPage: 6000,
+                },
+            },
+            undefined,
+        );
+        expect(firstBatch?.result).toMatchObject({
+            structuredContent: {
+                requestedPageCount: 58,
+                returnedPageCount: 50,
+                remainingPageCount: 8,
+                maxPagesPerRequest: 50,
+                truncated: true,
+                nextPages: tailPages,
+            },
+        });
+
+        const nextPages = (firstBatch?.result as {structuredContent?: {nextPages?: number[]}}).structuredContent?.nextPages;
+        const secondBatch = await callTool(options, 'evb_read_document_pages', {
+            pages: nextPages,
+            maxCharsPerPage: 6000,
+        });
+
+        expect(secondBatch?.result).not.toHaveProperty('isError', true);
+        expect(options.readDocumentPages).toHaveBeenNthCalledWith(
+            2,
+            {
+                tab: expect.objectContaining({totalPages: 380}),
+                options: {
+                    pages: tailPages,
+                    maxCharsPerPage: 6000,
+                },
+            },
+            undefined,
+        );
+        expect(secondBatch?.result).toMatchObject({
+            structuredContent: {
+                requestedPageCount: 8,
+                returnedPageCount: 8,
+                remainingPageCount: 0,
+                maxPagesPerRequest: 50,
+                truncated: false,
+            },
+        });
+    });
+
+    it('preserves all remaining pages across multi-batch sparse and mixed range+pages continuations', async () => {
+        const options = createOptions();
+        options.getWorkspaceSnapshot.mockResolvedValue({
+            ...workspaceSnapshot,
+            tabs: [
+                {
+                    ...workspaceSnapshot.tabs[0]!,
+                    totalPages: 400,
+                },
+            ],
+        });
+
+        const sparsePages = Array.from({length: 120}, (_value, index) => index * 2 + 1);
+        const collectedSparse: number[] = [];
+        let sparseArgs: Record<string, unknown> = {pages: sparsePages};
+        for (let batch = 0; batch < 3; batch += 1) {
+            const response = await callTool(options, 'evb_read_document_pages', sparseArgs);
+            expect(response?.result).not.toHaveProperty('isError', true);
+            const structured = (
+                response?.result as {
+                    structuredContent: {
+                        pages: Array<{page: number}>;
+                        truncated: boolean;
+                        remainingPageCount: number;
+                        nextPages?: number[];
+                        nextStartPage?: number;
+                        nextEndPage?: number;
+                    };
+                }
+            ).structuredContent;
+            collectedSparse.push(...structured.pages.map((entry) => entry.page));
+            if (batch < 2) {
+                expect(structured.truncated).toBe(true);
+                expect(structured.nextPages).toHaveLength(120 - (batch + 1) * 50);
+                sparseArgs = {pages: structured.nextPages};
+            } else {
+                expect(structured.truncated).toBe(false);
+                expect(structured.remainingPageCount).toBe(0);
+            }
+        }
+        expect(collectedSparse).toEqual(sparsePages);
+
+        const collectedMixed: number[] = [];
+        let mixedArgs: Record<string, unknown> = {
+            startPage: 1,
+            endPage: 120,
+            pages: [300],
+        };
+        for (let batch = 0; batch < 3; batch += 1) {
+            const response = await callTool(options, 'evb_read_action', {
+                id: 'document.read_pages',
+                input: mixedArgs,
+            });
+            expect(response?.result).not.toHaveProperty('isError', true);
+            const structured = (
+                response?.result as {
+                    structuredContent: {
+                        pages: Array<{page: number}>;
+                        truncated: boolean;
+                        remainingPageCount: number;
+                        nextPages?: number[];
+                        nextStartPage?: number;
+                        nextEndPage?: number;
+                    };
+                }
+            ).structuredContent;
+            collectedMixed.push(...structured.pages.map((entry) => entry.page));
+            if (batch < 2) {
+                expect(structured.truncated).toBe(true);
+                expect(structured.nextStartPage).toBe((batch + 1) * 50 + 1);
+                expect(structured.nextEndPage).toBe(120);
+                expect(structured.nextPages).toEqual([300]);
+                mixedArgs = {
+                    startPage: structured.nextStartPage,
+                    endPage: structured.nextEndPage,
+                    pages: structured.nextPages,
+                };
+            } else {
+                expect(structured.truncated).toBe(false);
+                expect(structured.remainingPageCount).toBe(0);
+            }
+        }
+        expect(collectedMixed).toEqual([...Array.from({length: 120}, (_value, index) => index + 1), 300]);
+    });
+
+    it('uses range continuation for large contiguous page lists and falls back to page 1 when currentPage is null', async () => {
+        const options = createOptions();
+        options.getWorkspaceSnapshot.mockResolvedValue({
+            ...workspaceSnapshot,
+            tabs: [
+                {
+                    ...workspaceSnapshot.tabs[0]!,
+                    currentPage: null,
+                    totalPages: 200,
+                },
+            ],
+        });
+
+        const largeList = await callTool(options, 'evb_read_action', {
+            id: 'document.read_pages',
+            input: {pages: Array.from({length: 120}, (_value, index) => index + 1)},
+        });
+        expect(largeList?.result).toMatchObject({
+            structuredContent: {
+                requestedPageCount: 120,
+                returnedPageCount: 50,
+                remainingPageCount: 70,
+                truncated: true,
+                nextStartPage: 51,
+                nextEndPage: 120,
+            },
+        });
+
+        const fallbackRead = await callTool(options, 'evb_read_action', {
+            id: 'document.read_pages',
+            input: {},
+        });
+        expect(fallbackRead?.result).not.toHaveProperty('isError', true);
+        expect(options.readDocumentPages).toHaveBeenLastCalledWith(
+            {
+                tab: expect.objectContaining({currentPage: null, totalPages: 200}),
+                options: {pages: [1]},
+            },
+            undefined,
+        );
+    });
+
+    it('allows scoped document searches over 50 pages, elides whole-document page filters, and caps oversized subsets', async () => {
+        const options = createOptions();
+        options.getWorkspaceSnapshot.mockResolvedValue({
+            ...workspaceSnapshot,
+            tabs: [
+                {
+                    ...workspaceSnapshot.tabs[0]!,
+                    totalPages: 380,
+                },
+            ],
+        });
+
+        const scoped = await callTool(options, 'evb_read_action', {
+            id: 'document.search',
+            input: {
+                query: 'Grammar',
+                startPage: 1,
+                endPage: 100,
+            },
+        });
+        expect(scoped?.result).not.toHaveProperty('isError', true);
+        expect(options.searchDocument).toHaveBeenNthCalledWith(
+            1,
+            {
+                tab: expect.objectContaining({totalPages: 380}),
+                options: {
+                    query: 'Grammar',
+                    pages: Array.from({length: 100}, (_value, index) => index + 1),
+                },
+            },
+            undefined,
+        );
+
+        const wholeDoc = await callTool(options, 'evb_search_document', {
+            query: 'Grammar',
+            startPage: 1,
+            endPage: 380,
+        });
+        expect(wholeDoc?.result).not.toHaveProperty('isError', true);
+        expect(options.searchDocument).toHaveBeenNthCalledWith(
+            2,
+            {
+                tab: expect.objectContaining({totalPages: 380}),
+                options: {query: 'Grammar'},
+            },
+            undefined,
+        );
+
+        options.getWorkspaceSnapshot.mockResolvedValueOnce({
+            ...workspaceSnapshot,
+            tabs: [
+                {
+                    ...workspaceSnapshot.tabs[0]!,
+                    totalPages: 2400,
+                },
+            ],
+        });
+        const largeScoped = await callTool(options, 'evb_viewer_search_open_document', {
+            query: 'Grammar',
+            startPage: 1,
+            endPage: 2001,
+        });
+        expect(largeScoped?.result).not.toHaveProperty('isError', true);
+        expect(options.searchDocument).toHaveBeenNthCalledWith(
+            3,
+            {
+                tab: expect.objectContaining({totalPages: 2400}),
+                options: {
+                    query: 'Grammar',
+                    pages: Array.from({length: 2001}, (_value, index) => index + 1),
+                },
+            },
+            undefined,
+        );
+
+        options.getWorkspaceSnapshot.mockResolvedValueOnce({
+            ...workspaceSnapshot,
+            tabs: [
+                {
+                    ...workspaceSnapshot.tabs[0]!,
+                    totalPages: 60_000,
+                },
+            ],
+        });
+        const oversizedSubset = await callTool(options, 'evb_read_action', {
+            id: 'document.search',
+            input: {
+                query: 'Grammar',
+                startPage: 1,
+                endPage: 55_000,
+            },
+        });
+        expect(oversizedSubset?.result).toMatchObject({
+            isError: true,
+            structuredContent: {message: expect.stringContaining('maximum is 50000 pages')},
+        });
+    });
+
+    it('advertises only read-only capabilities in evb_read_action inputSchema', async () => {
+        const options = createOptions();
+        const tools = await request(options, 'tools/list', undefined, 99);
+        const readActionTool = (
+            tools?.result as {tools?: Array<{name: string; inputSchema?: {oneOf?: Array<{properties?: {id?: {const?: string}}}>}}>}
+        ).tools?.find((tool) => tool.name === 'evb_read_action');
+        const advertisedIds = (readActionTool?.inputSchema?.oneOf ?? [])
+            .map((branch) => branch.properties?.id?.const)
+            .filter((id): id is string => typeof id === 'string');
+
+        expect(advertisedIds).toContain('document.read_pages');
+        expect(advertisedIds).toContain('document.search');
+        expect(advertisedIds).toContain('page_labels.preview');
+        expect(advertisedIds).not.toContain('bookmarks.apply_plan');
+        expect(advertisedIds).not.toContain('document.capture_page_image');
+        expect(advertisedIds).not.toContain('view.go_to_page');
     });
 
     it.each(['document.inspect_text', 'document.search', 'document.read_pages'])(
