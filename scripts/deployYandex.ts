@@ -7,6 +7,16 @@ import {fileURLToPath} from 'node:url';
 import {parseEnv} from 'node:util';
 import {chunk, pick} from 'es-toolkit';
 import * as v from 'valibot';
+import {
+    EVB_CUSTOM_OCR_MODEL_CODES,
+    EVB_OCR_MODELS_REF,
+    getOcrModelDownloadUrl,
+    getOcrModelSourcePath,
+    OCR_LANGUAGE_MODEL_BYTES,
+    OCR_LANGUAGE_MODEL_SHA256,
+    OCR_MODEL_CODES,
+    TESSDATA_BEST_REF,
+} from '@contracts/ocrLanguages';
 import {getCliErrorMessage} from './lib/cli-error.mjs';
 import {getWebDeployVendorDependencies} from './check-web-deploy-source.mjs';
 import {acquireProductionDeployLock, shouldCopyPrivateDeployPath} from './deployVercelPrivate.mjs';
@@ -31,10 +41,9 @@ const projectRoot = path.resolve(import.meta.dirname, '..');
 const endpoint = 'https://storage.yandexcloud.net';
 const digest = (bytes: string | Buffer) => createHash('sha256').update(bytes).digest('hex');
 
-function command(executable: string, args: string[], cwd = projectRoot, env: NodeJS.ProcessEnv = process.env) {
+function command(executable: string, args: string[]) {
     return execFileSync(executable, args, {
-        cwd,
-        env,
+        cwd: projectRoot,
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'inherit'],
     }).trim();
@@ -500,30 +509,16 @@ async function deploy() {
                 stdio: 'inherit',
             });
         }
-        const modelData = v.parse(
-            v.array(
-                v.object({
-                    key: v.string(),
-                    url: v.string(),
-                    sha256: v.string(),
-                    bytes: v.number(),
-                }),
-            ),
-            JSON.parse(
-                command(
-                    process.execPath,
-                    [
-                        '--import',
-                        'tsx',
-                        '--input-type=module',
-                        '--eval',
-                        "import {TESSDATA_BEST_REF, EVB_OCR_MODELS_REF, EVB_CUSTOM_OCR_MODEL_CODES, OCR_MODEL_CODES, OCR_LANGUAGE_MODEL_SHA256, OCR_LANGUAGE_MODEL_BYTES, getOcrModelSourcePath, getOcrModelDownloadUrl} from './packages/contracts/ocrLanguages.ts'; console.log(JSON.stringify(OCR_MODEL_CODES.map(code=>{const ref=EVB_CUSTOM_OCR_MODEL_CODES.has(code)?EVB_OCR_MODELS_REF:TESSDATA_BEST_REF; return {key:'ocr-models/'+ref+'/'+getOcrModelSourcePath(code)+'.traineddata',url:getOcrModelDownloadUrl(code),sha256:OCR_LANGUAGE_MODEL_SHA256[code],bytes:OCR_LANGUAGE_MODEL_BYTES[code]};})))",
-                    ],
-                    source,
-                    env,
-                ),
-            ),
-        );
+        // The staged browser build rewrites its registry to use mirror-relative URLs.
+        const modelData = OCR_MODEL_CODES.map((code) => {
+            const ref = EVB_CUSTOM_OCR_MODEL_CODES.has(code) ? EVB_OCR_MODELS_REF : TESSDATA_BEST_REF;
+            return {
+                key: `ocr-models/${ref}/${getOcrModelSourcePath(code)}.traineddata`,
+                url: getOcrModelDownloadUrl(code),
+                sha256: OCR_LANGUAGE_MODEL_SHA256[code],
+                bytes: OCR_LANGUAGE_MODEL_BYTES[code],
+            };
+        });
         const output = path.join(source, '.vercel/output');
         assertTransferredWasmOutput(source, path.join(output, 'static'));
         const config = v.parse(
