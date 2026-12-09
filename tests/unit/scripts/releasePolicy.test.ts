@@ -569,4 +569,82 @@ describe('release policy', () => {
             ),
         ).toEqual(['exec', 'electron-builder', '--publish', 'never', '--mac', '--arm64']);
     });
+
+    it('keeps setup-ci-env WASM cache shared between CI and release and saves pnpm toolchain before store restore', () => {
+        const setupSource = readFileSync(resolve(process.cwd(), '.github/actions/setup-ci-env/action.yml'), 'utf8');
+        const setupAction = cast<{
+            runs: {
+                steps: Array<{
+                    id?: string;
+                    if?: string;
+                    name?: string;
+                    uses?: string;
+                    with?: Record<string, string>;
+                }>;
+            };
+        }>(getStaticYAMLValue(parseYAML(setupSource)));
+        const steps = setupAction.runs.steps;
+
+        const wasmCache = steps.find((step) => step.id === 'wasm-cache');
+        const wasmOracleCache = steps.find((step) => step.id === 'wasm-simd-oracle-cache');
+        expect(wasmCache?.uses).toContain('actions/cache/restore@');
+        expect(wasmCache?.with?.key).not.toContain('simd-oracle');
+        expect(wasmCache?.with?.path).not.toContain('.tmp/wasm-tests');
+        expect(wasmOracleCache?.with?.path).toBe('.tmp/wasm-tests');
+        expect(wasmOracleCache?.if).toContain("inputs.scan-simd-oracle == 'true'");
+
+        const saveToolchainIndex = steps.findIndex((step) => step.name === 'Save the pinned pnpm installation on main');
+        const restoreStoreIndex = steps.findIndex((step) => step.id === 'pnpm-store-cache');
+        expect(saveToolchainIndex).toBeGreaterThan(-1);
+        expect(restoreStoreIndex).toBeGreaterThan(saveToolchainIndex);
+    });
+
+    it('keeps release workflow lean finalization, tag cache cleanup, macOS notarization join, and protected cut-release dispatch', () => {
+        const releaseSource = readFileSync(resolve(process.cwd(), '.github/workflows/release.yml'), 'utf8');
+        const releaseWorkflow = cast<{
+            jobs: {
+                cleanup_tag_caches: {steps: IWorkflowStep[]};
+                finalize: {
+                    env?: Record<string, string>;
+                    steps: Array<IWorkflowStep & {uses?: string; with?: Record<string, string>}>;
+                };
+                gate: {steps: Array<IWorkflowStep & {with?: Record<string, string>}>};
+                package: {steps: IWorkflowStep[]};
+            };
+        }>(getStaticYAMLValue(parseYAML(releaseSource)));
+
+        const gateCheckout = releaseWorkflow.jobs.gate.steps[0];
+        expect(gateCheckout?.with?.filter).toBe('blob:none');
+
+        expect(releaseWorkflow.jobs.finalize.env?.TSX_TSCONFIG_PATH).toBe('tsconfig.scripts.json');
+        const finalizeSetup = releaseWorkflow.jobs.finalize.steps.find((step) => step.uses === './.github/actions/setup-ci-env');
+        expect(finalizeSetup?.with).toMatchObject({
+            electron: 'false',
+            'runtime-data-cache': 'false',
+            'skip-install-scripts': 'true',
+        });
+
+        const cleanupRun = releaseWorkflow.jobs.cleanup_tag_caches.steps[0]?.run ?? '';
+        expect(cleanupRun).toContain('refs/heads/$REF');
+
+        const packageSteps = releaseWorkflow.jobs.package.steps;
+        const startNotarizeIdx = packageSteps.findIndex((step) => step.name === 'Start macOS DMG notarization and stapling');
+        const appSmokeIdx = packageSteps.findIndex((step) => step.name === 'Verify packaged macOS arm64 core PDF journey');
+        const waitNotarizeIdx = packageSteps.findIndex((step) => step.name === 'Wait for macOS DMG notarization');
+        const dmgVerifyIdx = packageSteps.findIndex((step) => step.name === 'Verify macOS DMG signature and staple');
+        const launchServicesIdx = packageSteps.findIndex((step) => step.name === 'Verify signed bundle through LaunchServices');
+        expect(startNotarizeIdx).toBeGreaterThan(-1);
+        expect(appSmokeIdx).toBeGreaterThan(startNotarizeIdx);
+        expect(waitNotarizeIdx).toBeGreaterThan(appSmokeIdx);
+        expect(dmgVerifyIdx).toBeGreaterThan(waitNotarizeIdx);
+        expect(launchServicesIdx).toBeGreaterThan(dmgVerifyIdx);
+
+        const cutSource = readFileSync(resolve(process.cwd(), '.github/workflows/cut-release.yml'), 'utf8');
+        const cutWorkflow = cast<{
+            jobs: {cut: {environment?: unknown; steps: IWorkflowStep[]}};
+        }>(getStaticYAMLValue(parseYAML(cutSource)));
+        expect(cutWorkflow.jobs.cut.environment).toBeUndefined();
+        expect(cutWorkflow.jobs.cut.steps.some((step) => (step.run ?? '').includes('refs/heads/main'))).toBe(true);
+        expect(cutWorkflow.jobs.cut.steps.some((step) => (step.run ?? '').includes('gh workflow run release.yml'))).toBe(true);
+    });
 });

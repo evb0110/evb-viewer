@@ -16,11 +16,13 @@ import {
 import {describe, expect, it, vi} from 'vitest';
 import {
     cleanupMirrorPrefix,
+    MIRROR_EXCLUDED_ASSETS,
     publishReleaseMirror,
     reconcileReleasePromotion,
     requireEnvironment,
     resolveMirrorPaths,
 } from '@scripts/release/publish-release-mirror.mjs';
+import {RELEASE_SHARED_ARCHIVE} from '@scripts/wasm-transfer.mjs';
 import {createTestTemporaryDirectory} from '@tests/helpers/removeTemporaryDirectory';
 
 const environment = {
@@ -474,13 +476,13 @@ describe('release mirror publisher', () => {
 
         expect(result.assets.map((asset) => asset.name)).toEqual(['EVB Viewer.exe', 'latest.yml']);
         expect(result.prunedTags).toEqual(['v1.0.0']);
-        expect(puts.map((command) => command.input.Key)).toEqual([
-            'evb-viewer/releases/v2.0.0/EVB Viewer.exe',
-            'evb-viewer/releases/v2.0.0/latest.yml',
-            'evb-viewer/releases/v2.0.0/manifest.json',
-            'evb-viewer/channels/stable.json',
-        ]);
-        expect(puts[0]?.input).toMatchObject({
+        const putKeys = puts.map((command) => command.input.Key);
+        expect(new Set(putKeys.slice(0, 2))).toEqual(
+            new Set(['evb-viewer/releases/v2.0.0/EVB Viewer.exe', 'evb-viewer/releases/v2.0.0/latest.yml']),
+        );
+        expect(putKeys.slice(2)).toEqual(['evb-viewer/releases/v2.0.0/manifest.json', 'evb-viewer/channels/stable.json']);
+        const exePut = puts.find((command) => command.input.Key === 'evb-viewer/releases/v2.0.0/EVB Viewer.exe');
+        expect(exePut?.input).toMatchObject({
             Bucket: 'releases',
             ContentLength: 7,
             ContentType: 'application/vnd.microsoft.portable-executable',
@@ -618,12 +620,15 @@ describe('release mirror publisher', () => {
             'EVB-Viewer-2.1.0-win-arm64-provenance.json',
         ]);
         expect(repaired.assets).toEqual(first.assets);
-        expect(puts.map((command) => command.input.Key)).toEqual([
-            'evb-viewer/releases/v2.1.0/core.zip',
-            'evb-viewer/releases/v2.1.0/EVB-Viewer-2.1.0-arm64-setup.exe',
-            'evb-viewer/releases/v2.1.0/EVB-Viewer-2.1.0-win-arm64-provenance.json',
-            'evb-viewer/releases/v2.1.0/manifest.json',
-        ]);
+        const repairPutKeys = puts.map((command) => command.input.Key);
+        expect(new Set(repairPutKeys.slice(0, 3))).toEqual(
+            new Set([
+                'evb-viewer/releases/v2.1.0/core.zip',
+                'evb-viewer/releases/v2.1.0/EVB-Viewer-2.1.0-arm64-setup.exe',
+                'evb-viewer/releases/v2.1.0/EVB-Viewer-2.1.0-win-arm64-provenance.json',
+            ]),
+        );
+        expect(repairPutKeys.slice(3)).toEqual(['evb-viewer/releases/v2.1.0/manifest.json']);
     });
 
     it('completes an interrupted same-tag mirror from the same bytes without re-uploading finished objects', async () => {
@@ -680,6 +685,7 @@ describe('release mirror publisher', () => {
             publishChannel: false,
             environment,
             client,
+            fileConcurrency: 1,
         };
 
         await expect(publishReleaseMirror(publishOptions)).rejects.toThrow('AccessDenied');
@@ -1094,5 +1100,168 @@ describe('release mirror publisher', () => {
             }),
         ).resolves.toBe('unresolved');
         expect(JSON.parse(unresolvedFixture.stored.get('evb-viewer/channels/stable.json')!.toString()).release.tag).toBe('v2.0.0');
+    });
+
+    it('excludes the internal Store shared-build tarball from the public mirror', async () => {
+        expect(MIRROR_EXCLUDED_ASSETS.has(RELEASE_SHARED_ARCHIVE)).toBe(true);
+        const artifactDirectory = await createTestTemporaryDirectory('evb-mirror-exclude-tar-');
+        await writeFile(join(artifactDirectory, 'asset.zip'), 'payload');
+        await writeFile(join(artifactDirectory, RELEASE_SHARED_ARCHIVE), 'store-only-shared-build');
+        const stored = new Map<string, Buffer>();
+        const puts: string[] = [];
+        const client = {
+            send: vi.fn(async (command: unknown) => {
+                if (command instanceof HeadObjectCommand) {
+                    const bytes = stored.get(command.input.Key!);
+                    return bytes ? {ContentLength: bytes.byteLength} : {$metadata: {httpStatusCode: 404}};
+                }
+                if (command instanceof GetObjectCommand) {
+                    const bytes = stored.get(command.input.Key!);
+                    if (!bytes) {
+                        throw Object.assign(new Error('missing'), {$metadata: {httpStatusCode: 404}});
+                    }
+                    return {Body: objectBody(bytes)};
+                }
+                if (command instanceof PutObjectCommand) {
+                    puts.push(command.input.Key!);
+                    stored.set(command.input.Key!, await commandBodyBytes(command.input.Body));
+                    return {};
+                }
+                throw new Error(`Unexpected command: ${String(command)}`);
+            }),
+        };
+
+        const result = await publishReleaseMirror({
+            artifactDirectory,
+            releaseTag: 'v2.2.0',
+            publishChannel: false,
+            environment,
+            client,
+        });
+
+        expect(result.assets.map((asset) => asset.name)).toEqual(['asset.zip']);
+        expect(puts).toEqual(['evb-viewer/releases/v2.2.0/asset.zip', 'evb-viewer/releases/v2.2.0/manifest.json']);
+        expect(stored.has(`evb-viewer/releases/v2.2.0/${RELEASE_SHARED_ARCHIVE}`)).toBe(false);
+    });
+
+    it('keeps manifest asset order deterministic when concurrent uploads finish out of order', async () => {
+        const artifactDirectory = await createTestTemporaryDirectory('evb-mirror-concurrent-order-');
+        await writeFile(join(artifactDirectory, 'a-slow.zip'), 'slow-file');
+        await writeFile(join(artifactDirectory, 'b-mid.zip'), 'mid-file');
+        await writeFile(join(artifactDirectory, 'c-fast.zip'), 'fast-file');
+        const stored = new Map<string, Buffer>();
+        const putKeys: string[] = [];
+        let activeUploads = 0;
+        let maxActiveUploads = 0;
+        const delays: Record<string, number> = {
+            'a-slow.zip': 40,
+            'b-mid.zip': 20,
+            'c-fast.zip': 0,
+        };
+        const client = {
+            send: vi.fn(async (command: unknown) => {
+                if (command instanceof HeadObjectCommand) {
+                    const bytes = stored.get(command.input.Key!);
+                    return bytes ? {ContentLength: bytes.byteLength} : {$metadata: {httpStatusCode: 404}};
+                }
+                if (command instanceof GetObjectCommand) {
+                    const bytes = stored.get(command.input.Key!);
+                    if (!bytes) {
+                        throw Object.assign(new Error('missing'), {$metadata: {httpStatusCode: 404}});
+                    }
+                    return {Body: objectBody(bytes)};
+                }
+                if (command instanceof PutObjectCommand) {
+                    const key = command.input.Key!;
+                    const fileName = key.split('/').at(-1) ?? '';
+                    const waitMs = delays[fileName];
+                    if (waitMs !== undefined) {
+                        activeUploads += 1;
+                        maxActiveUploads = Math.max(maxActiveUploads, activeUploads);
+                        if (waitMs > 0) {
+                            await new Promise((resolvePromise) => setTimeout(resolvePromise, waitMs));
+                        }
+                        activeUploads -= 1;
+                    }
+                    putKeys.push(key);
+                    stored.set(key, await commandBodyBytes(command.input.Body));
+                    return {};
+                }
+                throw new Error(`Unexpected command: ${String(command)}`);
+            }),
+        };
+
+        const result = await publishReleaseMirror({
+            artifactDirectory,
+            releaseTag: 'v2.3.0',
+            publishChannel: false,
+            environment,
+            client,
+            fileConcurrency: 3,
+        });
+
+        expect(maxActiveUploads).toBeGreaterThan(1);
+        expect(result.assets.map((asset) => asset.name)).toEqual(['a-slow.zip', 'b-mid.zip', 'c-fast.zip']);
+        expect(JSON.parse(result.manifest).assets.map((asset: {name: string}) => asset.name)).toEqual([
+            'a-slow.zip',
+            'b-mid.zip',
+            'c-fast.zip',
+        ]);
+        expect(putKeys.at(-1)).toBe('evb-viewer/releases/v2.3.0/manifest.json');
+    });
+
+    it('stops admitting new files and drains active uploads when a concurrent upload fails', async () => {
+        const artifactDirectory = await createTestTemporaryDirectory('evb-mirror-concurrent-fail-');
+        await writeFile(join(artifactDirectory, '1-fail.zip'), 'fail');
+        await writeFile(join(artifactDirectory, '2-active.zip'), 'active');
+        await writeFile(join(artifactDirectory, '3-unstarted.zip'), 'unstarted');
+        const stored = new Map<string, Buffer>();
+        const startedKeys: string[] = [];
+        let activeDrained = false;
+        const client = {
+            send: vi.fn(async (command: unknown) => {
+                if (command instanceof HeadObjectCommand) {
+                    const bytes = stored.get(command.input.Key!);
+                    return bytes ? {ContentLength: bytes.byteLength} : {$metadata: {httpStatusCode: 404}};
+                }
+                if (command instanceof GetObjectCommand) {
+                    const bytes = stored.get(command.input.Key!);
+                    if (!bytes) {
+                        throw Object.assign(new Error('missing'), {$metadata: {httpStatusCode: 404}});
+                    }
+                    return {Body: objectBody(bytes)};
+                }
+                if (command instanceof PutObjectCommand) {
+                    const key = command.input.Key!;
+                    startedKeys.push(key);
+                    if (key.endsWith('/1-fail.zip')) {
+                        throw Object.assign(new Error('AccessDenied'), {$metadata: {httpStatusCode: 403}});
+                    }
+                    if (key.endsWith('/2-active.zip')) {
+                        await new Promise((resolvePromise) => setTimeout(resolvePromise, 30));
+                        activeDrained = true;
+                    }
+                    stored.set(key, await commandBodyBytes(command.input.Body));
+                    return {};
+                }
+                throw new Error(`Unexpected command: ${String(command)}`);
+            }),
+        };
+
+        await expect(
+            publishReleaseMirror({
+                artifactDirectory,
+                releaseTag: 'v2.4.0',
+                publishChannel: false,
+                environment,
+                client,
+                fileConcurrency: 2,
+                uploadRetryDelayMs: 0,
+            }),
+        ).rejects.toThrow('AccessDenied');
+
+        expect(activeDrained).toBe(true);
+        expect(startedKeys).not.toContain('evb-viewer/releases/v2.4.0/3-unstarted.zip');
+        expect(startedKeys).not.toContain('evb-viewer/releases/v2.4.0/manifest.json');
     });
 });

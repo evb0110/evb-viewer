@@ -37,7 +37,12 @@ export const MIRROR_TRANSFER_TIMEOUTS = Object.freeze({
 });
 // Yandex Object Storage rejects multipart parts below 5 MiB except the last.
 export const MULTIPART_PART_BYTES = 8 * 1024 * 1024;
+export const FILE_UPLOAD_CONCURRENCY = 4;
 const MULTIPART_CONCURRENCY = 4;
+// Internal Store packaging input stays on GitHub Releases (consumed by
+// store-appx.yml via restore-store-inputs.mjs) and is not served to desktop
+// auto-updaters from the public S3 mirror.
+export const MIRROR_EXCLUDED_ASSETS = Object.freeze(new Set(['release-shared-build.tar']));
 const IMMUTABLE_CACHE_CONTROL = 'public, max-age=31536000, immutable';
 const UPLOAD_ATTEMPTS = 3;
 const TRANSIENT_TRANSFER_ERROR_CODES = new Set(['ECONNRESET', 'ETIMEDOUT', 'EPIPE', 'ECONNREFUSED', 'EAI_AGAIN', 'EHOSTUNREACH']);
@@ -50,7 +55,7 @@ const TRANSIENT_TRANSFER_ERROR_CODES = new Set(['ECONNRESET', 'ETIMEDOUT', 'EPIP
 /** @typedef {{body: string, etag?: string | undefined, sha256: string, size: number, tag: string}} IStableChannel */
 /** @typedef {{schemaVersion: 1, releaseTag: string, artifactIdentity: string, previousChannel: IStableChannel | null, activatedChannel: IStableChannel | null, promotion: 'pending' | 'public'}} IReleaseTransaction */
 /** @typedef {{Key?: string | undefined}} IMirrorObject */
-/** @typedef {{artifactDirectory?: string | undefined, drill?: boolean | undefined, releaseTag?: string | undefined, publishChannel?: boolean | undefined, durableTransaction?: boolean | undefined, environment?: NodeJS.ProcessEnv | undefined, client?: TMirrorClient | undefined, uploadRetryDelayMs?: number | undefined, partBytes?: number | undefined}} IPublishMirrorOptions */
+/** @typedef {{artifactDirectory?: string | undefined, drill?: boolean | undefined, releaseTag?: string | undefined, publishChannel?: boolean | undefined, durableTransaction?: boolean | undefined, environment?: NodeJS.ProcessEnv | undefined, client?: TMirrorClient | undefined, uploadRetryDelayMs?: number | undefined, partBytes?: number | undefined, fileConcurrency?: number | undefined}} IPublishMirrorOptions */
 /** @typedef {{drill?: boolean | undefined, files?: string[] | undefined, releaseTag?: string | undefined, environment?: NodeJS.ProcessEnv | undefined, client?: TMirrorClient | undefined, uploadRetryDelayMs?: number | undefined, partBytes?: number | undefined}} IPublishSupplementalMirrorOptions */
 /** @typedef {{environment?: NodeJS.ProcessEnv | undefined, prefix?: string | undefined, client?: TMirrorClient | undefined}} ICleanupMirrorOptions */
 /** @typedef {{[Symbol.asyncIterator]?: () => AsyncIterator<unknown>, transformToByteArray?: () => Promise<Uint8Array>, transformToString?: () => Promise<string>}} IMirrorBody */
@@ -73,6 +78,7 @@ export async function publishReleaseMirror({
     client: providedClient,
     uploadRetryDelayMs = 5_000,
     partBytes = MULTIPART_PART_BYTES,
+    fileConcurrency = FILE_UPLOAD_CONCURRENCY,
 }) {
     if (!artifactDirectory || !releaseTag) {
         throw new Error('Usage: publish-release-mirror.mjs <artifact-directory> <release-tag>');
@@ -86,41 +92,65 @@ export async function publishReleaseMirror({
     const {bucket, client} = createMirrorClient(environment, providedClient);
 
     const artifactNames = (await readdir(artifactDirectory))
-        .filter((name) => !name.startsWith('.'))
+        .filter((name) => !name.startsWith('.') && !MIRROR_EXCLUDED_ASSETS.has(name))
         .sort((left, right) => left.localeCompare(right));
 
     if (artifactNames.length === 0) {
         throw new Error(`No release artifacts found in ${artifactDirectory}`);
     }
 
-    const assets = [];
+    /** @type {{filePath: string, name: string, size: number}[]} */
+    const regularFiles = [];
     for (const name of artifactNames) {
         const filePath = join(artifactDirectory, name);
         const fileStat = await stat(filePath);
         if (!fileStat.isFile()) {
             continue;
         }
-
-        assets.push(
-            await mirrorImmutableAsset(
-                client,
-                bucket,
-                `${mirrorPaths.releasePrefix}${releaseTag}/${name}`,
-                {
-                    filePath,
-                    name,
-                    size: fileStat.size,
-                },
-                {
-                    partBytes,
-                    retryDelayMs: uploadRetryDelayMs,
-                },
-            ),
-        );
+        regularFiles.push({
+            filePath,
+            name,
+            size: fileStat.size,
+        });
     }
 
-    if (assets.length === 0) {
+    if (regularFiles.length === 0) {
         throw new Error(`No regular release artifact files found in ${artifactDirectory}`);
+    }
+
+    /** @type {IMirrorAsset[]} */
+    const assets = new Array(regularFiles.length);
+    const workerCount = Math.max(1, Math.min(fileConcurrency, regularFiles.length));
+    let nextIndex = 0;
+    let failed = false;
+    const worker = async () => {
+        while (!failed && nextIndex < regularFiles.length) {
+            const index = nextIndex;
+            nextIndex += 1;
+            const file = regularFiles[index];
+            if (!file) {
+                continue;
+            }
+            // Write by original sorted index so manifest.json (and therefore
+            // prepareReleaseTransaction's artifactIdentity) stays deterministic
+            // regardless of upload completion order.
+            assets[index] = await mirrorImmutableAsset(client, bucket, `${mirrorPaths.releasePrefix}${releaseTag}/${file.name}`, file, {
+                partBytes,
+                retryDelayMs: uploadRetryDelayMs,
+            });
+        }
+    };
+    const outcomes = await Promise.allSettled(
+        Array.from({length: workerCount}, () =>
+            worker().catch((error) => {
+                failed = true;
+                throw error;
+            }),
+        ),
+    );
+    const firstFailure = outcomes.find((outcome) => outcome.status === 'rejected');
+    if (firstFailure) {
+        throw firstFailure.reason;
     }
 
     const manifest = JSON.stringify(

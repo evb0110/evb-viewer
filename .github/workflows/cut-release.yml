@@ -1,0 +1,99 @@
+name: Cut Release
+run-name: Cut ${{ inputs.level }} release
+
+concurrency:
+  group: cut-release-${{ github.repository }}
+  cancel-in-progress: false
+
+on:
+  workflow_dispatch:
+    inputs:
+      level:
+        description: Semver level to bump from the latest stable vMAJOR.MINOR.PATCH tag.
+        required: true
+        default: patch
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+
+permissions:
+  actions: write
+  contents: write
+
+env:
+  NODE_VERSION: '26.13.0'
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  cut:
+    name: Wait for main CI and dispatch release
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    steps:
+      - name: Require protected main ref
+        shell: bash
+        run: |
+          if [ "${GITHUB_REF:-}" != "refs/heads/main" ]; then
+            echo "::error::Cut Release must be dispatched from main (saw ${GITHUB_REF:-unset})."
+            exit 1
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Wait for exact-SHA main CI and plan release tag
+        id: plan
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          LEVEL: ${{ inputs.level }}
+        run: |
+          set -euo pipefail
+          plan="$(node scripts/release/cut-release.mjs "$LEVEL" --wait --plan-json)"
+          echo "Planned release: $plan"
+          {
+            echo "tag=$(jq -r .tag <<< "$plan")"
+            echo "candidate_sha=$(jq -r .candidateSha <<< "$plan")"
+            echo "ci_run_url=$(jq -r .candidateCiRunUrl <<< "$plan")"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Create release tag and dispatch release workflow
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.plan.outputs.tag }}
+          CANDIDATE_SHA: ${{ steps.plan.outputs.candidate_sha }}
+          CI_RUN_URL: ${{ steps.plan.outputs.ci_run_url }}
+        run: |
+          set -euo pipefail
+          if ! gh api -X POST "repos/${GITHUB_REPOSITORY}/git/refs" \
+            -f "ref=refs/tags/${TAG}" \
+            -f "sha=${CANDIDATE_SHA}" >/dev/null 2>"$RUNNER_TEMP/tag-create.err"; then
+            existing_sha="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" --jq '.object.sha' 2>/dev/null || true)"
+            if [ "$existing_sha" != "$CANDIDATE_SHA" ]; then
+              cat "$RUNNER_TEMP/tag-create.err" >&2
+              echo "::error::Failed to create tag ${TAG} at ${CANDIDATE_SHA} (existing ref sha: ${existing_sha:-none})."
+              exit 1
+            fi
+            echo "::notice::Tag ${TAG} already points to ${CANDIDATE_SHA}; dispatching release workflow."
+          fi
+
+          # GITHUB_TOKEN tag creation does not trigger on: push: tags, so
+          # dispatch release.yml explicitly on the tag ref. Passing --ref "$TAG"
+          # keeps github.ref = refs/tags/$TAG so release.yml's tag gate,
+          # attestations, and tag-cache cleanup match a pushed tag identically.
+          gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$TAG"
+          echo "Tagged ${CANDIDATE_SHA} as ${TAG} and dispatched release.yml (CI: ${CI_RUN_URL})."
