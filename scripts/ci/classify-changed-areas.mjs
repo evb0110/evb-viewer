@@ -190,6 +190,7 @@ const OXLINT_INVARIANTS_PLUGIN = 'oxlint-plugin-invariants.mjs';
 
 const SCOPED_SCRIPT_UNIT_ONLY_PATTERNS = Object.freeze([
     OXLINT_INVARIANTS_PLUGIN,
+    '.coderabbit.yaml',
     '.fallowrc.json',
     '.github/workflows/ci-nightly.yml',
     '.github/workflows/dependency-audit.yml',

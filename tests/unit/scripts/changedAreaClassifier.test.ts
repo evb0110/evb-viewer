@@ -744,8 +744,9 @@ describe('changed-area classifier', () => {
         expect(nullDiff.lanes).toEqual(ALL_LANES);
     });
 
-    it('keeps dead-code config and non-CI workflows on baseline unit and lint checks', () => {
+    it('keeps review config, dead-code config, and non-CI workflows on baseline unit and lint checks', () => {
         for (const file of [
+            '.coderabbit.yaml',
             '.fallowrc.json',
             '.github/workflows/ci-nightly.yml',
             '.github/workflows/dependency-audit.yml',
@@ -758,6 +759,12 @@ describe('changed-area classifier', () => {
             expect(selection.browser_specs, file).toEqual([]);
             expect(selection.fallback_reasons, file).toEqual([]);
         }
+        expect(selectLocalPrelandChecks(['.coderabbit.yaml'])).toMatchObject({
+            unit_projects: [],
+            electron_lanes: [],
+            browser_specs: [],
+            fallback_reasons: [],
+        });
     });
 
     it('routes standalone fuzz crates, OCR corpus scripts, eval-history, and mutation configs to the baseline only', () => {
