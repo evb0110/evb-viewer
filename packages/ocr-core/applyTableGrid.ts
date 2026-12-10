@@ -97,14 +97,66 @@ export function applyTableGridsToStructuredLayer(
     layer: IOcrStructuredPageLayer,
     tables: readonly ITableRegionAssignment[],
 ): IOcrStructuredPageLayer {
-    const validTables = tables.filter(
+    const candidateTables = tables.filter(
         (t) => t.grid.confidence >= MIN_TABLE_GRID_CONFIDENCE && t.grid.rows >= 2 && t.grid.cols >= 2 && t.grid.cells.length > 0,
     );
-    if (validTables.length === 0 || layer.blocks.length === 0) {
+    if (candidateTables.length === 0 || layer.blocks.length === 0) {
         return layer;
     }
 
     const {rasterWidthPx: rw, rasterHeightPx: rh} = layer;
+
+    // Guard against turning a two-column continuous-prose block into a tall N×2
+    // line-by-line grid table before removing any words from the layer's blocks.
+    const allLayerWords = layer.blocks.flatMap((block) => block.lines.flatMap((line) => line.words));
+    const validTables = candidateTables.filter((t) => {
+        if (t.grid.cols !== 2 || t.grid.rows < 6) {
+            return true;
+        }
+        if (t.grid.cells.some((c) => c.rowSpan > 1 || c.colSpan > 1)) {
+            return true;
+        }
+        const [nx1, ny1, nx2, ny2] = t.tableBbox;
+        const tx1 = nx1 * rw;
+        const ty1 = ny1 * rh;
+        const tx2 = nx2 * rw;
+        const ty2 = ny2 * rh;
+        const tw = Math.max(1, tx2 - tx1);
+        const th = Math.max(1, ty2 - ty1);
+        const cellCounts = new Map<number, number>();
+        for (const word of allLayerWords) {
+            const wArea = boxArea(word.bbox);
+            if (wArea <= 0 || boxIntersectionArea(word.bbox, [tx1, ty1, tx2, ty2]) / wArea < 0.5) {
+                continue;
+            }
+            const cx = (0.5 * (word.bbox[0] + word.bbox[2]) - tx1) / tw;
+            const cy = (0.5 * (word.bbox[1] + word.bbox[3]) - ty1) / th;
+            let bestCellIdx = 0;
+            let bestScore = -Infinity;
+            t.grid.cells.forEach((cell, ci) => {
+                const [cx1, cy1, cx2, cy2] = cell.bbox;
+                const inside = cx >= cx1 && cx <= cx2 && cy >= cy1 && cy <= cy2;
+                const dx = cx < cx1 ? cx1 - cx : cx > cx2 ? cx - cx2 : 0;
+                const dy = cy < cy1 ? cy1 - cy : cy > cy2 ? cy - cy2 : 0;
+                const score = (inside ? 10 : 0) - Math.hypot(dx, dy);
+                if (score > bestScore) {
+                    bestScore = score;
+                    bestCellIdx = ci;
+                }
+            });
+            cellCounts.set(bestCellIdx, (cellCounts.get(bestCellIdx) ?? 0) + 1);
+        }
+        if (cellCounts.size < 10) {
+            return true;
+        }
+        const counts = [...cellCounts.values()].sort((a, b) => a - b);
+        const medianWordsPerCell = counts[Math.floor(counts.length / 2)] ?? 0;
+        return medianWordsPerCell < 4;
+    });
+    if (validTables.length === 0) {
+        return layer;
+    }
+
     const tablePixelBoxes = validTables.map((t) => {
         const [nx1, ny1, nx2, ny2] = t.tableBbox;
         return [nx1 * rw, ny1 * rh, nx2 * rw, ny2 * rh] as const;

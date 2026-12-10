@@ -11,7 +11,9 @@ import {
     findBridgedColumnGutter,
     offsetHocrPages,
     replaceBridgedGutterLines,
+    sampleLayoutRoleScores,
 } from '@ocr-core/applyPageLayout';
+import {decodeOcrLayoutRoleGrid} from '@contracts/ocrPageLayout';
 import {applyTableGridsToStructuredLayer, type ITableRegionAssignment} from '@ocr-core/applyTableGrid';
 import {confirmsEarlyPrintLongS, hasLongSSignature, planEarlyPrintWordEdits, readEarlyPrintDictionary} from '@ocr-core/earlyPrintReading';
 import {hocrPagesToLines, hocrWordText, readHocrLines, readHocrPages, stripTrailingBidiMarks, type IHocrPage} from '@ocr-core/hocrReading';
@@ -618,7 +620,41 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
             const baseLayer = buildOcrPageLayer(pages, raster, edits, request.paintedTextBoxes);
             let layer = layoutAnalysis !== null ? applyPageLayoutToStructuredLayer(baseLayer, layoutAnalysis) : baseLayer;
             if (layoutAnalysis !== null && layoutAnalysis.tableBoxes.length > 0 && input.analyzeTableGrid !== undefined) {
-                const candidateTables = layoutAnalysis.tableBoxes.filter((box) => box.confidence >= 0.5).slice(0, 8);
+                const roleGrid = decodeOcrLayoutRoleGrid(layoutAnalysis);
+                const candidateTables = layoutAnalysis.tableBoxes
+                    .filter((box) => {
+                        if (box.confidence < 0.55) {
+                            return false;
+                        }
+                        if (roleGrid !== null) {
+                            const scores = sampleLayoutRoleScores(
+                                roleGrid,
+                                layoutAnalysis.gridWidth,
+                                layoutAnalysis.gridHeight,
+                                [box.bbox[0], box.bbox[1], box.bbox[2], box.bbox[3]],
+                                1,
+                                1,
+                            );
+                            // Require table signal to clearly dominate body prose; avoids turning
+                            // two-column prose pages into multi-row grid tables.
+                            if (scores.table < 0.5 || scores.table < scores.body * 1.15) {
+                                return false;
+                            }
+                            const hasSpanningBodyGutter = layoutAnalysis.columnGutters.some(
+                                (gutter) =>
+                                    gutter.confidence >= 0.55 &&
+                                    gutter.x > box.bbox[0] + 0.15 * (box.bbox[2] - box.bbox[0]) &&
+                                    gutter.x < box.bbox[2] - 0.15 * (box.bbox[2] - box.bbox[0]) &&
+                                    Math.min(gutter.yBottom, box.bbox[3]) - Math.max(gutter.yTop, box.bbox[1]) >=
+                                        0.6 * (box.bbox[3] - box.bbox[1]),
+                            );
+                            if (hasSpanningBodyGutter && scores.body >= 0.4 && scores.table < 0.8) {
+                                return false;
+                            }
+                        }
+                        return true;
+                    })
+                    .slice(0, 8);
                 const assignments: ITableRegionAssignment[] = [];
                 const rw = Math.max(1, layer.rasterWidthPx);
                 const rh = Math.max(1, layer.rasterHeightPx);
