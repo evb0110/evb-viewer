@@ -21,6 +21,9 @@ pub(crate) struct Output {
     pub analysis_working: GrayImage,
     pub analysis_acquisition_working: Option<BinaryImage>,
     pub analysis_picture_working: Option<BinaryImage>,
+    /// Picture/tonal exclusion mask available for deskew even when cropping is
+    /// disabled or automatic content boxes are already complete.
+    pub deskew_picture_working: Option<BinaryImage>,
     pub manual_picture_crop_authority: Option<BinaryImage>,
     pub faint_stroke_masks: [Option<BinaryImage>; 2],
     pub text_tone_diagnostics: Option<TextToneDiagnostics>,
@@ -43,6 +46,18 @@ pub(crate) fn prepare(input: Input<'_>) -> Output {
     let analysis_picture_working = input
         .analysis_picture_mask
         .map(|mask| crop_binary(mask, analysis_region));
+    let tone_picture_working = input
+        .tone_picture_mask
+        .map(|mask| crop_binary(mask, analysis_region));
+    let deskew_picture_working = match (
+        analysis_picture_working.as_ref(),
+        tone_picture_working.as_ref(),
+    ) {
+        (Some(content_pic), Some(tone_pic)) => Some(content_pic.or(tone_pic)),
+        (Some(content_pic), None) => Some(content_pic.clone()),
+        (None, Some(tone_pic)) => Some(tone_pic.clone()),
+        (None, None) => None,
+    };
     let manual_picture_crop_authority = manual_picture_crop_authority(
         input.options,
         input.analysis_normalized.width(),
@@ -60,9 +75,6 @@ pub(crate) fn prepare(input: Input<'_>) -> Output {
         {
             Some(diagnostics)
         } else {
-            let tone_picture_working = input
-                .tone_picture_mask
-                .map(|mask| crop_binary(mask, analysis_region));
             let text_working = input
                 .text_mask
                 .map(|mask| crop_binary(mask, analysis_region));
@@ -98,6 +110,7 @@ pub(crate) fn prepare(input: Input<'_>) -> Output {
         analysis_working,
         analysis_acquisition_working,
         analysis_picture_working,
+        deskew_picture_working,
         manual_picture_crop_authority,
         faint_stroke_masks: input
             .faint_stroke_masks

@@ -834,7 +834,15 @@ async function renderDetail(
     if (isBasePreviewEnlargedForDetail(request.detail.viewports, base.outputs, base.source.dpi)) {
         return {result: emptyResult, base: null};
     }
-    if (request.detail.outputMode === 'mixed' || hasManualZones) {
+    const requestedHalfModes = (['full', 'left', 'right'] as const)
+        .filter((half) => request.detail.viewports[half] !== undefined)
+        .map((half) => {
+            const mode = base.outputs[half]?.outputMode;
+            return mode === 'bw' || mode === 'mixed' || mode === 'grayscale' || mode === 'color' ? mode : request.detail.outputMode;
+        });
+    const effectiveDetailModes = requestedHalfModes.length > 0 ? requestedHalfModes : [request.detail.outputMode];
+    const hasMixedHalf = effectiveDetailModes.includes('mixed');
+    if (hasMixedHalf || hasManualZones) {
         const sourceDpi = sourceDpiCandidate ?? DEFAULT_SOURCE_DPI;
         const fallback = resolveFallbackDetailDpi(
             request,
@@ -844,6 +852,7 @@ async function renderDetail(
             documentCanvas,
             base.source.dpi,
             pageSize,
+            effectiveDetailModes.includes('bw') || effectiveDetailModes.includes('mixed'),
         );
         if (fallback === null) {
             return {result: emptyResult, base: null};
@@ -892,22 +901,28 @@ async function renderDetail(
               matchPageSize: false,
           }
         : request.options;
-    const options = resolveScanCleanupManifestPageOptions({
-        options: effectiveOptions,
-        qualityPath: 'raster',
-        experimental: {autoDewarp: false},
-        rasterMaxPixels: SCAN_CLEANUP_PREVIEW_MAX_PIXELS,
-        rasterMaxDimensionPx: SCAN_CLEANUP_PREVIEW_MAX_DIMENSION_PX,
-        page: {
-            pageNumber: request.pageNumber,
-            dpi: plan.renderDpi,
-            sourceDpi: plan.sourceDpi,
-            requestedRenderDpi: plan.requestedRenderDpi,
-            resolvedOutputMode: request.detail.outputMode,
-        },
-    });
     const outputs: Extract<TScanCleanupPreviewWireResult, {pageMetadata: unknown}>['outputs'] = [];
     for (const half of plan.halves) {
+        const baseHalfMode = base.outputs[half.half]?.outputMode;
+        const halfOutputMode =
+            baseHalfMode === 'bw' || baseHalfMode === 'mixed' || baseHalfMode === 'grayscale' || baseHalfMode === 'color'
+                ? baseHalfMode
+                : request.detail.outputMode;
+        const options = resolveScanCleanupManifestPageOptions({
+            options: effectiveOptions,
+            qualityPath: 'raster',
+            experimental: {autoDewarp: false},
+            rasterMaxPixels: SCAN_CLEANUP_PREVIEW_MAX_PIXELS,
+            rasterMaxDimensionPx: SCAN_CLEANUP_PREVIEW_MAX_DIMENSION_PX,
+            page: {
+                pageNumber: request.pageNumber,
+                dpi: plan.renderDpi,
+                sourceDpi: plan.sourceDpi,
+                requestedRenderDpi: plan.requestedRenderDpi,
+                resolvedOutputMode: halfOutputMode,
+                lockResolvedOutputMode: true,
+            },
+        });
         const tile = await pageInput.renderRaster(
             base.pageSize,
             plan.renderDpi,

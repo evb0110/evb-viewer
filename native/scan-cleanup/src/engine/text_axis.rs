@@ -1,8 +1,9 @@
-use scan_primitives::GrayImage;
+use scan_primitives::{BinaryImage, GrayImage};
 use serde::{Deserialize, Serialize};
 
 const MIN_AXIS_CONFIDENCE: f64 = 0.25;
 const MIN_SUPPORTED_LINES: usize = 12;
+const MIN_UNEXCLUDED_INK_DENSITY: f64 = 0.002;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -18,8 +19,21 @@ struct ProjectionEvidence {
     period: usize,
 }
 
+#[cfg(test)]
 pub(crate) fn detect_text_axis(image: &GrayImage, otsu_threshold: u8) -> Option<TextAxisHint> {
-    let (rows, columns) = ink_projections(image, otsu_threshold.clamp(48, 232));
+    detect_text_axis_excluding(image, otsu_threshold, None)
+}
+
+pub(crate) fn detect_text_axis_excluding(
+    image: &GrayImage,
+    otsu_threshold: u8,
+    exclude: Option<&BinaryImage>,
+) -> Option<TextAxisHint> {
+    let (rows, columns, ink_density) =
+        ink_projections(image, otsu_threshold.clamp(48, 232), exclude);
+    if exclude.is_some() && ink_density < MIN_UNEXCLUDED_INK_DENSITY {
+        return None;
+    }
     let horizontal = projection_evidence(&rows);
     let vertical = projection_evidence(&columns);
     let sideways = vertical.score > horizontal.score;
@@ -40,7 +54,11 @@ pub(crate) fn detect_text_axis(image: &GrayImage, otsu_threshold: u8) -> Option<
     )
 }
 
-fn ink_projections(image: &GrayImage, threshold: u8) -> (Vec<f64>, Vec<f64>) {
+fn ink_projections(
+    image: &GrayImage,
+    threshold: u8,
+    exclude: Option<&BinaryImage>,
+) -> (Vec<f64>, Vec<f64>, f64) {
     let mut rows = vec![0.0; image.height()];
     let mut columns = vec![0.0; image.width()];
     let x_margin = image.width() / 25;
@@ -51,12 +69,18 @@ fn ink_projections(image: &GrayImage, threshold: u8) -> (Vec<f64>, Vec<f64>) {
     let y_end = image.height().saturating_sub(y_margin).max(y_start);
     let threshold = f64::from(threshold);
     let softness = 24.0;
+    let mut total_ink = 0.0;
+    let mask = exclude.filter(|m| m.width() == image.width() && m.height() == image.height());
     for (y, row_sum) in rows.iter_mut().enumerate().take(y_end).skip(y_start) {
         for (x, column_sum) in columns.iter_mut().enumerate().take(x_end).skip(x_start) {
+            if mask.is_some_and(|m| m.get(x, y)) {
+                continue;
+            }
             let value = f64::from(image.get(x, y));
             let ink = ((threshold + softness - value) / softness).clamp(0.0, 1.0);
             *row_sum += ink;
             *column_sum += ink;
+            total_ink += ink;
         }
     }
     let row_scale = (x_end.saturating_sub(x_start)).max(1) as f64;
@@ -67,7 +91,8 @@ fn ink_projections(image: &GrayImage, threshold: u8) -> (Vec<f64>, Vec<f64>) {
     for value in &mut columns[x_start..x_end] {
         *value /= column_scale;
     }
-    (rows, columns)
+    let interior_area = row_scale * column_scale;
+    (rows, columns, total_ink / interior_area.max(1.0))
 }
 
 fn projection_evidence(profile: &[f64]) -> ProjectionEvidence {
@@ -311,5 +336,30 @@ mod tests {
         )
         .unwrap();
         assert!(corrected.text_axis.is_some_and(|axis| !axis.sideways));
+    }
+
+    #[test]
+    fn detect_text_axis_excluding_ignores_vertical_architectural_photo() {
+        let mut image = GrayImage::new(400, 300, 235);
+        let mut picture = BinaryImage::new(400, 300);
+        // Periodic vertical columns inside a photograph region mimic sideways text lines.
+        for x in (40..360).step_by(14) {
+            for dx in 0..5 {
+                for y in 25..275 {
+                    image.set(x + dx, y, 40);
+                }
+            }
+        }
+        for y in 20..280 {
+            for x in 30..370 {
+                picture.set(x, y, true);
+            }
+        }
+        let threshold = otsu_threshold(&image);
+        assert!(detect_text_axis(&image, threshold).is_some_and(|axis| axis.sideways));
+        assert_eq!(
+            detect_text_axis_excluding(&image, threshold, Some(&picture)),
+            None
+        );
     }
 }

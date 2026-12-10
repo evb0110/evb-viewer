@@ -126,6 +126,12 @@ export interface IResolveEffectiveScanCleanupOptionsInput {
     requestedRenderDpi?: number;
     renderCrop?: INativeScanCleanupOptionsV3['renderCrop'];
     resolvedOutputMode?: TScanCleanupOutputMode;
+    /**
+     * Locks `resolvedOutputMode` even on an Auto two-page spread (used when
+     * rendering a single leaf's detail tile whose base output mode is already
+     * known).
+     */
+    lockResolvedOutputMode?: boolean;
     preferSoftAlphaForeground?: boolean;
     resolvedTextToneDiagnostics?: INativeScanCleanupOptionsV3['resolvedTextToneDiagnostics'];
     observedLayout?: TScanCleanupLayoutClassification;
@@ -372,6 +378,7 @@ export function resolveEffectiveScanCleanupOptions({
     requestedRenderDpi = dpi,
     renderCrop,
     resolvedOutputMode,
+    lockResolvedOutputMode = false,
     preferSoftAlphaForeground,
     resolvedTextToneDiagnostics,
     observedLayout,
@@ -384,19 +391,6 @@ export function resolveEffectiveScanCleanupOptions({
     experimental = DEFAULT_SCAN_CLEANUP_EXPERIMENTAL_OPTIONS,
 }: IResolveEffectiveScanCleanupOptionsInput): IEffectiveNativeScanCleanupOptionsV3 {
     const lossless = qualityPath === 'lossless';
-    const outputMode = lossless
-        ? 'color'
-        : (resolvedOutputMode ??
-          resolveScanCleanupEffectiveOutputMode({
-              options,
-              pageOverride,
-          }) ??
-          'auto');
-    const autoResolvedColor =
-        !lossless && options.outputMode === 'auto' && pageOverride.outputModeOverride === undefined && resolvedOutputMode === 'color';
-    const hasBinaryLayer = outputMode === 'auto' || outputMode === 'bw' || outputMode === 'mixed';
-    const dewarpRequested = !lossless && experimental.autoDewarp;
-    const despeckleLevel = !lossless && hasBinaryLayer ? resolveScanCleanupDespeckleLevel(options) : 'off';
     const configuredLayout = resolveScanCleanupPageLayout(options.layoutMode, pageOverride.layoutOverride);
     const layout =
         configuredLayout !== 'auto' || pageOverride.manualSplit !== null
@@ -411,6 +405,34 @@ export function resolveEffectiveScanCleanupOptions({
                     // plan. Re-running only the label at another DPI can select a
                     // different gutter and delete real page content.
                     'auto';
+    // In Auto mode on a two-page spread, facing leaves may need different
+    // output modes (e.g. a grayscale photograph facing crisp B&W text).
+    // Keep `outputMode: 'auto'` so the engine resolves each leaf independently.
+    const autoSpreadPerLeaf =
+        !lossless &&
+        !lockResolvedOutputMode &&
+        options.outputMode === 'auto' &&
+        pageOverride.outputModeOverride === undefined &&
+        (layout === 'force-two-page' || observedLayout === 'two-page-spread');
+    const outputMode = lossless
+        ? 'color'
+        : autoSpreadPerLeaf
+          ? 'auto'
+          : (resolvedOutputMode ??
+            resolveScanCleanupEffectiveOutputMode({
+                options,
+                pageOverride,
+            }) ??
+            'auto');
+    const autoResolvedColor =
+        !lossless &&
+        !autoSpreadPerLeaf &&
+        options.outputMode === 'auto' &&
+        pageOverride.outputModeOverride === undefined &&
+        resolvedOutputMode === 'color';
+    const hasBinaryLayer = outputMode === 'auto' || outputMode === 'bw' || outputMode === 'mixed';
+    const dewarpRequested = !lossless && experimental.autoDewarp;
+    const despeckleLevel = !lossless && hasBinaryLayer ? resolveScanCleanupDespeckleLevel(options) : 'off';
     const replayedSourceGeometry = resolveReplayedSourceCleanupGeometry(sourceCleanupGeometry, pageOverride, automaticSplit);
     return {
         dpi,

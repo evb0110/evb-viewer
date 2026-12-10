@@ -1082,6 +1082,7 @@ async function runSampleInkCall(
         trustedMrcBackgroundPath: string;
     },
     brokerRun: IJobBrokerRunContext,
+    cpuTokens: number,
     signal: AbortSignal,
 ): Promise<DocumentInkSample | null> {
     const trustedForegroundJbig2 = isJbig2SelectionPath(input.trustedForegroundMaskPath);
@@ -1107,7 +1108,7 @@ async function runSampleInkCall(
         },
         {
             brokerRun,
-            cpuTokens: 1,
+            cpuTokens,
             exclusivePage: false,
             signal,
         },
@@ -1191,6 +1192,7 @@ async function resolveManifestInkCalibration(
                     trustedMrcBackgroundPath: page.trustedMrcBackgroundPath!,
                 },
                 brokerRun,
+                1,
                 laneSignal,
             );
         });
@@ -1216,6 +1218,7 @@ async function resolveManifestInkCalibration(
                     trustedMrcBackgroundPath: calPage.trustedMrcBackgroundPath,
                 },
                 brokerRun,
+                1,
                 laneSignal,
             ),
         );
@@ -1254,6 +1257,7 @@ async function resolveManifestInkCalibration(
                     trustedMrcBackgroundPath: page.trustedMrcBackgroundPath!,
                 },
                 brokerRun,
+                1,
                 laneSignal,
             );
         });
@@ -1285,6 +1289,7 @@ async function resolveManifestInkCalibration(
                 trustedMrcBackgroundPath: page.trustedMrcBackgroundPath!,
             },
             brokerRun,
+            getConcurrency(),
             laneSignal,
         );
     });
@@ -1559,7 +1564,7 @@ async function executeRenderManifest(
                 },
                 {
                     brokerRun,
-                    cpuTokens: singlePageManifest ? getExclusiveCpuTokens() : 1,
+                    cpuTokens: singlePageManifest ? getExclusiveCpuTokens() : getPageConcurrency(),
                     exclusivePage: singlePageManifest,
                     signal: laneSignal,
                     onSlotAdmitted: () => {
@@ -1771,7 +1776,7 @@ async function executeAnalyzeManifest(
                 },
                 {
                     brokerRun,
-                    cpuTokens: useExclusivePage ? getExclusiveCpuTokens() : 1,
+                    cpuTokens: useExclusivePage ? getExclusiveCpuTokens() : getPageConcurrency(),
                     exclusivePage: useExclusivePage,
                     signal: laneSignal,
                     hasMoreWorkInChunk,
@@ -2089,7 +2094,7 @@ export async function runScanCleanupEngineManifest(
             const baseCpuTokens = Math.max(1, Math.min(leaseCpuTokens, requestedMaxThreads));
             const getCpuConcurrency = () => {
                 if (options.priority === 'background' && options.isPreviewPending?.() === true) {
-                    return Math.max(1, Math.floor(baseCpuTokens / 2));
+                    return Math.max(1, baseCpuTokens - 1);
                 }
                 return baseCpuTokens;
             };

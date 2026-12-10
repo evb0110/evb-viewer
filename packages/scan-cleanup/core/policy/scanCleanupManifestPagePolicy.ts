@@ -37,6 +37,8 @@ export interface IScanCleanupManifestPageFacts {
     requestedRenderDpi?: number;
     renderCrop?: TManifestPageOptions['renderCrop'];
     resolvedOutputMode?: TScanCleanupOutputMode;
+    /** Locks `resolvedOutputMode` for a single already-resolved leaf (detail tiles). */
+    lockResolvedOutputMode?: boolean;
     preferSoftAlphaForeground?: boolean;
     resolvedTextToneDiagnostics?: TManifestPageOptions['resolvedTextToneDiagnostics'];
     observedLayout?: TScanCleanupLayoutClassification;
@@ -123,6 +125,7 @@ export function resolveScanCleanupManifestPageOptions({
             ...(page.requestedRenderDpi === undefined ? {} : {requestedRenderDpi: page.requestedRenderDpi}),
             ...(page.renderCrop === undefined ? {} : {renderCrop: page.renderCrop}),
             ...(resolvedOutputMode === undefined ? {} : {resolvedOutputMode}),
+            ...(page.lockResolvedOutputMode === true && !pagePlan ? {lockResolvedOutputMode: true} : {}),
             ...(page.preferSoftAlphaForeground === undefined ? {} : {preferSoftAlphaForeground: page.preferSoftAlphaForeground}),
             ...(page.resolvedTextToneDiagnostics === undefined ? {} : {resolvedTextToneDiagnostics: page.resolvedTextToneDiagnostics}),
             ...(page.observedLayout === undefined ? {} : {observedLayout: page.observedLayout}),

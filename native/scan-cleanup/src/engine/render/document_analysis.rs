@@ -444,6 +444,7 @@ pub(crate) fn run(input: Input<'_, '_>) -> Result<PreparedAnalysis, super::Analy
         preserve_confirmed_photo_tones: analysis.preserve_confirmed_photo_tones,
         use_soft_alpha_foreground: analysis.use_soft_alpha_foreground,
         resolved_output_mode: analysis.resolved_output_mode,
+        leaf_resolved_output_modes: analysis.leaf_resolved_output_modes.clone(),
     })
 }
 
@@ -505,7 +506,13 @@ fn prepare_analysis_plane(input: AnalysisPlaneInput<'_>) -> AnalysisPlaneOutput 
         scale_y: _,
     } = build_analysis_level(source, options.dpi, analysis_dpi_ceiling);
     let rotated = rotate_orthogonal(&image, options.rotation);
+    let color_has_chroma = color_source.is_some_and(|rgb| {
+        rgb.data()
+            .chunks_exact(3)
+            .any(|px| px[0] != px[1] || px[1] != px[2])
+    });
     let analysis_rgb = color_source
+        .filter(|_| color_has_chroma)
         .map(|rgb| rgb.resample_to_dimensions(image.width(), image.height()))
         .map(|rgb| rotate_rgb_orthogonal(&rgb, options.rotation));
     let (full_width, full_height) = match options.rotation {
@@ -1771,13 +1778,9 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
     crate::sub_page_progress::report_sub_page_stage(
         crate::sub_page_progress::SubPageStage::Analyze,
     );
-    let text_axis_started = Instant::now();
     let analysis_threshold = render_policy
         .analyze_layout
         .then(|| otsu_threshold(layout_plane));
-    let text_axis =
-        analysis_threshold.and_then(|threshold| detect_text_axis(layout_plane, threshold));
-    timings.text_axis_ms += text_axis_started.elapsed().as_secs_f64() * 1_000.0;
     let split_started = Instant::now();
     let applicable_prior =
         document_prior.filter(|prior| prior.applies_to_dimensions(full_width, full_height));
@@ -2077,24 +2080,23 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
             })
         })
         .collect();
-    let recommendations: Vec<_> = leaves
-        .iter()
-        .filter_map(|leaf| leaf.recommendation)
-        .collect();
-    let mut output_mode_recommendation =
-        join_leaf_recommendations(&recommendations).filter(|_| render_policy.recommend_output_mode);
-    let resolved_output_mode = if options.output_mode == OutputMode::Auto {
-        output_mode_recommendation
-            .map(|recommendation| recommendation.mode)
-            .unwrap_or(OutputMode::Bw)
-    } else {
-        options.output_mode
-    }
-    .into();
+    let mut leaf_recommendations = Vec::with_capacity(leaves.len());
+    let mut leaf_resolved_output_modes = Vec::with_capacity(leaves.len());
     let modes: Vec<_> = leaves
         .iter_mut()
         .zip(&leaf_planes)
         .map(|(leaf, (rotated, layout, rgb, _, _, _))| {
+            let leaf_rec = leaf
+                .recommendation
+                .filter(|_| render_policy.recommend_output_mode);
+            let leaf_resolved: ResolvedOutputMode = if options.output_mode == OutputMode::Auto {
+                leaf_rec
+                    .map(|recommendation| recommendation.mode)
+                    .unwrap_or(OutputMode::Bw)
+            } else {
+                options.output_mode
+            }
+            .into();
             let mode = resolve_mode_and_preservation(ModePreservationInput {
                 rotated,
                 layout_normalized: layout.as_deref().unwrap_or(rotated),
@@ -2103,13 +2105,34 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
                 calibration,
                 options,
                 render_policy,
-                output_mode_recommendation,
-                resolved_output_mode,
+                output_mode_recommendation: leaf_rec,
+                resolved_output_mode: leaf_resolved,
             });
-            output_mode_recommendation = mode.output_mode_recommendation;
+            let final_rec = mode.output_mode_recommendation;
+            let final_resolved: ResolvedOutputMode = if options.output_mode == OutputMode::Auto {
+                final_rec
+                    .map(|recommendation| recommendation.mode)
+                    .unwrap_or(OutputMode::Bw)
+            } else {
+                options.output_mode
+            }
+            .into();
+            leaf_recommendations.push(final_rec);
+            leaf_resolved_output_modes.push(final_resolved);
             mode
         })
         .collect();
+    let final_recommendations: Vec<_> = leaf_recommendations.iter().flatten().copied().collect();
+    let output_mode_recommendation = join_leaf_recommendations(&final_recommendations)
+        .filter(|_| render_policy.recommend_output_mode);
+    let resolved_output_mode = if options.output_mode == OutputMode::Auto {
+        output_mode_recommendation
+            .map(|recommendation| recommendation.mode)
+            .unwrap_or(OutputMode::Bw)
+    } else {
+        options.output_mode
+    }
+    .into();
     drop(leaf_planes);
     timings.mode_recommendation_ms += mode_recommendation_started.elapsed().as_secs_f64() * 1_000.0;
     // The page views of the leaf evidence: each leaf's planes pasted at its
@@ -2123,6 +2146,17 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
     let picture_mask = leaf(|leaf| leaf.picture_mask.as_ref());
     let tonal_protection_mask = leaf(|leaf| leaf.tonal_protection_mask.as_ref());
     let text_vicinity_mask = leaf(|leaf| leaf.text_vicinity_mask.as_ref());
+    let text_axis_started = Instant::now();
+    let text_axis = analysis_threshold.and_then(|threshold| {
+        let non_text = union_optional_masks(picture_mask.as_ref(), tonal_protection_mask.as_ref());
+        let non_text = union_optional_masks(non_text.as_ref(), acquisition_edge_mask.as_ref());
+        crate::engine::text_axis::detect_text_axis_excluding(
+            layout_plane,
+            threshold,
+            non_text.as_deref(),
+        )
+    });
+    timings.text_axis_ms += text_axis_started.elapsed().as_secs_f64() * 1_000.0;
     let semantic_preservation_alpha = paste_domains(&domains, size, &leaves, |leaf| {
         leaf.semantic_preservation_alpha.as_ref()
     });
@@ -2244,6 +2278,7 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
             .any(|mode| mode.preserve_confirmed_photo_tones),
         use_soft_alpha_foreground: modes.iter().any(|mode| mode.use_soft_alpha_foreground),
         resolved_output_mode,
+        leaf_resolved_output_modes,
         text_axis,
         split,
     });

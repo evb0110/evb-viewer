@@ -118,6 +118,7 @@ export function resolveFallbackDetailDpi(
     documentCanvas: IScanCleanupDocumentCanvasPlan | null,
     baseRenderDpi: number,
     pageSize?: IPdfPageSize | undefined,
+    outputCarriesBinaryLayerOverride?: boolean | undefined,
 ) {
     const pageOverride = getScanCleanupPageOverride(
         request.options.pageOverrides,
@@ -138,7 +139,8 @@ export function resolveFallbackDetailDpi(
         );
     const requestedRenderDpi = resolveScanCleanupRequestedRenderDpi({
         sourceDpi: Math.max(sourceDpi, raw.dpi),
-        outputCarriesBinaryLayer: request.detail.outputMode === 'bw' || request.detail.outputMode === 'mixed',
+        outputCarriesBinaryLayer:
+            outputCarriesBinaryLayerOverride ?? (request.detail.outputMode === 'bw' || request.detail.outputMode === 'mixed'),
         sourceRasterDetected,
     });
     let renderDpi = Math.max(1, Math.floor(Math.min(requestedRenderDpi, budgetDpi)));
@@ -416,9 +418,15 @@ export function planScanCleanupDetailPreview(input: {
         Number.isFinite(input.sourceDpiCandidate) &&
         input.sourceDpiCandidate > 0;
     const sourceDpi = sourceDpiDetected ? Number(input.sourceDpiCandidate) : DEFAULT_SOURCE_DPI;
+    const resolveHalfOutputMode = (mode: string | undefined) =>
+        mode === 'bw' || mode === 'mixed' || mode === 'grayscale' || mode === 'color' ? mode : request.detail.outputMode;
+    const pendingOutputModes = (['full', 'left', 'right'] as const)
+        .filter((half) => pendingViewports[half] !== undefined && input.baseOutputs[half] !== undefined)
+        .map((half) => resolveHalfOutputMode(input.baseOutputs[half]?.outputMode));
+    const effectiveOutputModes = pendingOutputModes.length > 0 ? pendingOutputModes : [request.detail.outputMode];
     const requestedRenderDpi = resolveScanCleanupRequestedRenderDpi({
         sourceDpi: Math.max(sourceDpi, input.baseRenderDpi),
-        outputCarriesBinaryLayer: request.detail.outputMode === 'bw',
+        outputCarriesBinaryLayer: effectiveOutputModes.includes('bw'),
         sourceRasterDetected: input.sourceRasterDetected,
     });
     let renderDpi = resolveDetailRenderDpi(pendingViewports, input.baseOutputs, requestedRenderDpi, input.baseRenderDpi);
@@ -426,7 +434,7 @@ export function planScanCleanupDetailPreview(input: {
         return {kind: 'base-suffices'};
     }
     const maxSourcePixels = Math.min(
-        resolveScanCleanupPipelineMaxPixels(request.detail.outputMode, input.rasterMaxPixels),
+        ...effectiveOutputModes.map((mode) => resolveScanCleanupPipelineMaxPixels(mode, input.rasterMaxPixels)),
         input.rasterMaxPixels ?? DETAIL_TILE_MAX_PIXELS,
     );
     const pageOverride = getScanCleanupPageOverride(
@@ -454,7 +462,8 @@ export function planScanCleanupDetailPreview(input: {
             const renderRegion = resolveDetailViewport(viewport, baseMetadata, renderScale);
             const outputWidth = Math.max(1, Math.round(baseMetadata.outputWidthPx * renderScale));
             const outputHeight = Math.max(1, Math.round(baseMetadata.outputHeightPx * renderScale));
-            const processingApron = request.detail.outputMode === 'bw' || request.detail.outputMode === 'mixed' ? 256 : 8;
+            const halfOutputMode = resolveHalfOutputMode(baseMetadata.outputMode);
+            const processingApron = halfOutputMode === 'bw' || halfOutputMode === 'mixed' ? 256 : 8;
             const sampledLeft = Math.max(0, renderRegion.xPx - processingApron);
             const sampledTop = Math.max(0, renderRegion.yPx - processingApron);
             const sampledRegion = {

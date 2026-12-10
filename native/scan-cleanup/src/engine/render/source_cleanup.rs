@@ -105,8 +105,14 @@ pub(super) fn resolve(input: Input<'_>, split: &mut SplitResult) -> Output {
                 ink: &ink,
                 dpi: effective_dpi,
                 binding_hints: &hints,
-                seam_supported: split.classification == LayoutClassification::TwoPageSpread
-                    && split.decision_basis != LayoutDecisionBasis::AbstentionFallback,
+                seam_supported: (split.classification == LayoutClassification::TwoPageSpread
+                    && split.decision_basis != LayoutDecisionBasis::AbstentionFallback)
+                    || (split.classification == LayoutClassification::PageWithOffcut
+                        && !matches!(
+                            split.decision_basis,
+                            LayoutDecisionBasis::AbstentionFallback
+                                | LayoutDecisionBasis::ExplicitOverride
+                        )),
                 outer_sides: [true, true],
                 manual_protected,
                 x_height_px: x_height,

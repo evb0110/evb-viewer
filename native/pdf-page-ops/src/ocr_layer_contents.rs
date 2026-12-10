@@ -301,10 +301,16 @@ impl PageTextScan {
         // Uncovered text stays the page's own unless a later stream's scan covers it.
         self.painted = self.painted_uncoverable || !self.uncovered.is_empty();
         hidden.sort_unstable();
+        // lopdf 0.47 decodes unfiltered inline images as `BI` with a single
+        // `Object::Stream` operand and `Content::encode` round-trips them via
+        // `encode_inline_image`. Filtered or unrecognized inline images decode
+        // with empty operands (their dictionary and payload were skipped), so
+        // rewriting a stream that carries one would corrupt the image.
         if !hidden.is_empty()
-            && operations
-                .iter()
-                .any(|operation| operation.operator == "BI")
+            && operations.iter().any(|operation| {
+                operation.operator == "BI"
+                    && !matches!(operation.operands.as_slice(), [Object::Stream(_)])
+            })
         {
             self.refuse("hidden text shares a content stream with an inline image");
         }
@@ -389,9 +395,12 @@ pub(crate) fn strip_previous_ocr_text(
     // The page's images and boxes are those the inspection read.
     let cover = PageCover::read(&incremental.previous_document, page_id);
     let mut scan = PageTextScan::with_cover(cover.is_some());
+    let mut saw_incomplete_stream = false;
+    let mut rewrote_foreign_stream = false;
     for content_id in content_ids {
         let Some(bytes) = read_content_stream(incremental, structural, content_id)? else {
             stripped.kept_fonts = None;
+            saw_incomplete_stream = true;
             kept.push(content_id);
             continue;
         };
@@ -404,11 +413,15 @@ pub(crate) fn strip_previous_ocr_text(
             changed = true;
             continue;
         }
-        let Ok(content) = parse_content(&bytes)? else {
+        let Ok((content, complete)) = parse_content_with_completeness(&bytes)? else {
             stripped.kept_fonts = None;
+            saw_incomplete_stream = true;
             kept.push(content_id);
             continue;
         };
+        if !complete {
+            saw_incomplete_stream = true;
+        }
         if let Some(fonts) = stripped.kept_fonts.as_mut() {
             fonts.extend(selected_fonts(&content.operations).map(<[u8]>::to_vec));
         }
@@ -427,7 +440,13 @@ pub(crate) fn strip_previous_ocr_text(
             kept.push(content_id);
             continue;
         }
+        if !complete || saw_incomplete_stream {
+            return Err(unsupported_replacement(
+                "content stream could not be completely decoded for replacement",
+            ));
+        }
         changed = true;
+        rewrote_foreign_stream = true;
         // Only the show operators go. The stream's graphics state (cm, clip,
         // Tr, colour, width) may scale or clip a later stream's painting, so
         // the rest of the stream stays even when it paints nothing itself.
@@ -453,6 +472,11 @@ pub(crate) fn strip_previous_ocr_text(
         stream.compress()?;
         kept.push(incremental.new_document.add_object(stream));
     }
+    if rewrote_foreign_stream && saw_incomplete_stream {
+        return Err(unsupported_replacement(
+            "content stream could not be completely decoded for replacement",
+        ));
+    }
     if changed {
         incremental.new_document.get_dictionary_mut(page_id)?.set(
             "Contents",
@@ -462,217 +486,14 @@ pub(crate) fn strip_previous_ocr_text(
     Ok(stripped)
 }
 
-use crate::ocr_layer::layout;
-
-/// The layer's content: in text space (the displayed page's points, raster
-/// pixels scaled by `scale`) mapped by `matrix`, one invisible text object per
-/// block, `T*` before each later line, and each word drawn over its box.
-pub(crate) fn layer_content(
-    layer: &OcrStructuredPageLayer,
-    matrix: [f64; 6],
-    scale: (f64, f64),
-    fonts: &OcrPageFonts,
-) -> Result<LayerContent> {
-    let mut content = LayerContent::default();
-    content.push(ContentOperation::new("q", Vec::new()))?;
-    content.push(placement_cm(matrix)?)?;
-    let mut prev_bottom_edge = None;
-    for (block_index, block) in layer.blocks.iter().enumerate() {
-        let has_block_mark = block.role.is_some();
-        if let Some(role) = block.role {
-            let mut props = Dictionary::new();
-            props.set("Role", Object::Name(role.pdf_name().to_vec()));
-            if let Some(level) = block.heading_level {
-                props.set("Level", Object::Integer(i64::from(level)));
-            }
-            if let Some(cell) = block.table_cell {
-                props.set("TableId", Object::Integer(i64::from(cell.table_id)));
-                props.set("Row", Object::Integer(i64::from(cell.row)));
-                props.set("Col", Object::Integer(i64::from(cell.col)));
-                if let Some(row_span) = cell.row_span {
-                    props.set("RowSpan", Object::Integer(i64::from(row_span)));
-                }
-                if let Some(col_span) = cell.col_span {
-                    props.set("ColSpan", Object::Integer(i64::from(col_span)));
-                }
-            }
-            content.push(ContentOperation::new(
-                "BDC",
-                vec![
-                    Object::Name(crate::ocr_layer::OCR_BLOCK_MARKED_TAG.to_vec()),
-                    Object::Dictionary(props),
-                ],
-            ))?;
-        }
-        content.push(ContentOperation::new("BT", Vec::new()))?;
-        content.push(ContentOperation::new("Tr", vec![3.into()]))?;
-        for (index, line) in block.lines.iter().enumerate() {
-            if index > 0 {
-                content.push(ContentOperation::new("T*", Vec::new()))?;
-            }
-            if line.paragraph_break == Some(true) {
-                content.push(ContentOperation::new(
-                    "MP",
-                    vec![Object::Name(
-                        crate::ocr_layer::OCR_PARAGRAPH_BREAK_TAG.to_vec(),
-                    )],
-                ))?;
-            }
-            let next_line = block.lines.get(index + 1).or_else(|| {
-                layer
-                    .blocks
-                    .get(block_index + 1)
-                    .and_then(|next_block| next_block.lines.first())
-            });
-            let (frames, next_prev_edge) = layout::layout_line_word_frames(
-                line,
-                layer.raster_height_px,
-                scale,
-                prev_bottom_edge,
-                next_line,
-            );
-            prev_bottom_edge = next_prev_edge;
-            for (word, frame) in line.words.iter().zip(&frames) {
-                layout::word_operations(word, frame, fonts, &mut content)?;
-            }
-        }
-        content.push(ContentOperation::new("ET", Vec::new()))?;
-        if has_block_mark {
-            content.push(ContentOperation::new("EMC", Vec::new()))?;
-        }
-    }
-    content.push(ContentOperation::new("Q", Vec::new()))?;
-    Ok(content)
-}
-
-/// Replaces a page's OCR text with `layer`, which holds words. The new layer
-/// becomes the page's first content stream. The layer's coordinates assume
-/// the default graphics state, and the page may leave a cm, clip or text state
-/// open, so a layer appended after the page's content would be drawn through
-/// it. Placed first, the layer starts in the default state; the page's own
-/// streams keep their painting.
-pub(crate) fn replace_page_ocr_text(
-    incremental: &mut IncrementalDocument,
-    structural: Option<StructuralSource<'_>>,
-    page_id: ObjectId,
-    matrix: [f64; 6],
-    scale: (f64, f64),
-    layer: &OcrStructuredPageLayer,
-    font_cache: &mut OcrFontCache,
-) -> Result<bool> {
-    let stripped = strip_previous_ocr_text(incremental, structural, page_id)?;
-    let fonts = name_ocr_fonts(
-        incremental,
-        structural,
-        page_id,
-        &stripped,
-        layer,
-        font_cache,
-    )?;
-    let content = layer_content(layer, matrix, scale, &fonts)?;
-    let mut stream = Stream::new(
-        Dictionary::new(),
-        [
-            EVB_OCR_LAYER_BEGIN,
-            content.bytes.as_slice(),
-            EVB_OCR_LAYER_END,
-        ]
-        .concat(),
-    );
-    stream.compress()?;
-    let layer_id = incremental.new_document.add_object(stream);
-    let mut contents = incremental.new_document.get_page_contents(page_id);
-    contents.insert(0, layer_id);
-    incremental.new_document.get_dictionary_mut(page_id)?.set(
-        "Contents",
-        Object::Array(contents.into_iter().map(Object::Reference).collect()),
-    );
-    Ok(content.uses_actual_text)
-}
+#[path = "ocr_layer_emit.rs"]
+mod emit;
+#[cfg(test)]
+pub(crate) use emit::layer_content;
+pub(crate) use emit::replace_page_ocr_text;
 
 pub(crate) use crate::ocr_layer::visibility::form_text_omission;
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn text_on_a_page_without_scans_is_painted_without_waiting_for_a_cover() {
-        let mut scan = PageTextScan::default();
-        let first = Content::decode(b"BT (a) Tj (b) Tj ET").unwrap();
-        let second = Content::decode(b"/Im0 Do BT 2 Tr (c) Tj ET").unwrap();
-        assert!(scan
-            .scan_stream(&first.operations, |_, _, _, _, _| false)
-            .is_empty());
-        assert!(scan
-            .scan_stream(&second.operations, |_, _, _, _, _| false)
-            .is_empty());
-        assert!(scan.painted && !scan.hidden && scan.unsupported.is_none());
-        // No later scan can cover the text, so none of it waits for one.
-        assert!(scan.uncovered.is_empty());
-    }
-
-    #[test]
-    fn scan_stream_validates_tr_operands_earlier_stream_cover_inline_images_and_quote_state() {
-        // Fractional and out-of-range Tr values are refused as malformed and never become mode 3.
-        for stream_bytes in [
-            b"BT /F1 12 Tf 3.5 Tr (old) Tj ET".as_slice(),
-            b"BT /F1 12 Tf 8 Tr (old) Tj ET".as_slice(),
-        ] {
-            let mut scan = PageTextScan::default();
-            let content = Content::decode(stream_bytes).unwrap();
-            let hidden = scan.scan_stream(&content.operations, |_, _, _, _, _| false);
-            assert!(hidden.is_empty());
-            assert!(scan.painted && !scan.hidden);
-            assert_eq!(scan.unsupported, Some("a Tr operator is malformed"));
-        }
-
-        // Malformed 3-operand `re` does not panic and leaves clip unset.
-        let mut bad_re = PageTextScan::default();
-        let bad_re_ops = Content::decode(b"0 0 100 re W n").unwrap();
-        assert!(bad_re
-            .scan_stream(&bad_re_ops.operations, |_, _, _, _, _| false)
-            .is_empty());
-        assert!(bad_re.clip.is_none());
-
-        // An opaque cover in a later content stream refuses replacement of text from an earlier stream.
-        let mut multi = PageTextScan::with_cover(true);
-        let s0 = Content::decode(b"BT /F1 12 Tf (old) Tj ET").unwrap();
-        let s1 = Content::decode(b"/Im0 Do").unwrap();
-        assert!(multi
-            .scan_stream(&s0.operations, |_, _, _, _, _| false)
-            .is_empty());
-        assert!(multi
-            .scan_stream(&s1.operations, |_, _, _, _, _| true)
-            .is_empty());
-        assert_eq!(
-            multi.unsupported,
-            Some("an opaque scan covers text an earlier content stream shows")
-        );
-
-        // An inline image with no hidden text must not trigger the inline-image refusal.
-        let mut bi_scan = PageTextScan::default();
-        let bi_ops = vec![
-            ContentOperation::new("BI", Vec::new()),
-            ContentOperation::new("EI", Vec::new()),
-        ];
-        assert!(bi_scan
-            .scan_stream(&bi_ops, |_, _, _, _, _| false)
-            .is_empty());
-        assert_eq!(bi_scan.unsupported, None);
-
-        // Removing a hidden `"` operator preserves Tw and Tc; removing `Tj` leaves no spacing ops.
-        let quote_left = state_left_by_show(ContentOperation::new(
-            "\"",
-            vec![1.into(), 2.into(), Object::string_literal("old")],
-        ));
-        assert_eq!(quote_left.len(), 2);
-        assert_eq!(quote_left[0].operator, "Tw");
-        assert_eq!(quote_left[1].operator, "Tc");
-        assert!(state_left_by_show(ContentOperation::new(
-            "Tj",
-            vec![Object::string_literal("old")],
-        ))
-        .is_empty());
-    }
-}
+#[path = "ocr_layer_contents_tests.rs"]
+mod tests;

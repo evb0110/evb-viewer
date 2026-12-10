@@ -82,12 +82,27 @@ export const defaultScanCleanupDetectionDependencies: IScanCleanupNativeDependen
     getAvailableScratchBytes: readAvailableScratchBytes,
     resolveRasterAdmissionPolicy: (options) => {
         const profile = getHostResourceProfileSnapshot();
-        return resolveScanCleanupHostRasterAdmissionPolicy(
+        const policy = resolveScanCleanupHostRasterAdmissionPolicy(
             mainJobBroker.getSnapshot().capacity,
             options,
             profile.logicalCpus,
             profile.totalRamBytes,
         );
+        // Detection renders lightweight 150-DPI analysis rasters while WASM page
+        // analysis dominates CPU time. Cap overlapping raster producers at 2
+        // (1 active while the engine runs) and assign the remaining leased CPU
+        // tokens to concurrent WASM analysis workers without exceeding the lease.
+        const totalCpuTokens = policy.cpuTokens ?? policy.rasterConcurrency;
+        if (policy.serializeStages === true || totalCpuTokens <= 2) {
+            return policy;
+        }
+        const rasterConcurrency = Math.min(2, policy.rasterConcurrency);
+        const sidecarThreads = Math.max(policy.sidecarThreads ?? 1, totalCpuTokens - 1);
+        return {
+            ...policy,
+            rasterConcurrency,
+            sidecarThreads,
+        };
     },
     getPageCount: getPdfPageCount,
     getPageSizeStore: createPdfPageSizeStore,
@@ -208,7 +223,8 @@ export const defaultScanCleanupDetectionDependencies: IScanCleanupNativeDependen
             options,
             rasterMaxPixels: rasterPolicy.rasterMaxPixels,
         });
-        const estimatedResidentBytes = Math.min(capacityBytes, Math.max(1, rasterPolicy.rasterConcurrency) * slotBytes);
+        const totalSlots = Math.max(1, rasterPolicy.rasterConcurrency, rasterPolicy.cpuTokens ?? rasterPolicy.rasterConcurrency);
+        const estimatedResidentBytes = Math.min(capacityBytes, totalSlots * slotBytes);
         return mainJobBroker.run(
             {
                 ownerId,

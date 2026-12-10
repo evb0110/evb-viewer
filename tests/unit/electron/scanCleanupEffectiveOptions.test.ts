@@ -246,6 +246,57 @@ describe('effective scan cleanup options', () => {
                 qualityPath: 'raster',
             }).outputMode,
         ).toBe('grayscale');
+
+        // On an Auto two-page spread with no per-page override, keep outputMode 'auto'
+        // even when a page-level summary recommendation exists, so facing leaves resolve
+        // independently (e.g. grayscale photo facing B&W text).
+        expect(
+            resolveEffectiveScanCleanupOptions({
+                options: {
+                    ...options,
+                    outputMode: 'auto',
+                },
+                pageOverride: createScanCleanupPageOverride(),
+                observedLayout: 'two-page-spread',
+                resolvedOutputMode: 'grayscale',
+                dpi: 152,
+                qualityPath: 'raster',
+            }).outputMode,
+        ).toBe('auto');
+
+        // When locked for a single-leaf detail tile on a forced Auto spread,
+        // keep the exact resolved leaf outputMode and matching despeckle policy.
+        const lockedGrayDetail = resolveEffectiveScanCleanupOptions({
+            options: {
+                ...options,
+                outputMode: 'auto',
+                despeckleLevel: 'aggressive',
+            },
+            pageOverride: createScanCleanupPageOverride({layoutOverride: 'spread'}),
+            resolvedOutputMode: 'grayscale',
+            lockResolvedOutputMode: true,
+            dpi: 300,
+            qualityPath: 'raster',
+        });
+        expect(lockedGrayDetail.outputMode).toBe('grayscale');
+        expect(lockedGrayDetail.despeckle).toBe(false);
+        expect(lockedGrayDetail.despeckleLevel).toBe('off');
+
+        const lockedBwDetail = resolveEffectiveScanCleanupOptions({
+            options: {
+                ...options,
+                outputMode: 'auto',
+                despeckleLevel: 'aggressive',
+            },
+            pageOverride: createScanCleanupPageOverride({layoutOverride: 'spread'}),
+            resolvedOutputMode: 'bw',
+            lockResolvedOutputMode: true,
+            dpi: 300,
+            qualityPath: 'raster',
+        });
+        expect(lockedBwDetail.outputMode).toBe('bw');
+        expect(lockedBwDetail.despeckle).toBe(true);
+        expect(lockedBwDetail.despeckleLevel).toBe('aggressive');
     });
 
     it('keeps preserve-original-quality analysis free of raster normalization', () => {

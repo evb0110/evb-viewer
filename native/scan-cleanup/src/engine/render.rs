@@ -10,7 +10,7 @@ use crate::engine::render_plan::{
     admit_bilevel_enlargement, bilevel_enlargement_route, content_result_for_dimensions,
     output_regions, BilevelEnlargement, ComposedRenderPlan,
 };
-use crate::engine::text_axis::{detect_text_axis, TextAxisHint};
+use crate::engine::text_axis::TextAxisHint;
 use crate::mode_select::{
     has_pale_tonal_structure, independent_chroma_mask, is_blank_scan_candidate,
     is_line_art_picture, join_leaf_recommendations, protect_bilevel_text_fidelity,
@@ -42,7 +42,7 @@ use crate::{
         analyze_content_evidence_calibrated,
         detect_content_and_margins_calibrated_with_crop_authority,
     },
-    deskew::{detect_skew, DeskewResult},
+    deskew::DeskewResult,
     dewarp::{
         rasterize_inverse_area_rgb_with, rasterize_inverse_area_with, DewarpModel, DEWARP_GRID_SIZE,
     },
@@ -1232,6 +1232,10 @@ struct PreparedPage<'a> {
     analysis_scale_y: f64,
     calibration: PageCalibration,
     rotated_color: Option<RgbImage>,
+    /// Un-normalized rotated RGB plane kept only when an Auto spread mixes an
+    /// Auto Color leaf (which must skip illumination normalization) with a
+    /// Mixed leaf (which requires normalized RGB).
+    raw_rotated_color: Option<RgbImage>,
     acquisition_edge_mask: Option<Arc<BinaryImage>>,
     perception_outside_mask: Option<Arc<BinaryImage>>,
     source_cleanup_geometry: Option<crate::domain::source_geometry::SourceCleanupGeometry>,
@@ -1254,6 +1258,7 @@ struct PreparedPage<'a> {
     preserve_confirmed_photo_tones: bool,
     use_soft_alpha_foreground: bool,
     resolved_output_mode: ResolvedOutputMode,
+    leaf_resolved_output_modes: Vec<ResolvedOutputMode>,
 }
 
 struct PreparedAnalysis {
@@ -1291,6 +1296,7 @@ struct PreparedAnalysis {
     preserve_confirmed_photo_tones: bool,
     use_soft_alpha_foreground: bool,
     resolved_output_mode: ResolvedOutputMode,
+    leaf_resolved_output_modes: Vec<ResolvedOutputMode>,
 }
 
 struct AnalysisArtifact {
@@ -1325,6 +1331,7 @@ struct AnalysisArtifact {
     preserve_confirmed_photo_tones: bool,
     use_soft_alpha_foreground: bool,
     resolved_output_mode: ResolvedOutputMode,
+    leaf_resolved_output_modes: Vec<ResolvedOutputMode>,
     text_axis: Option<TextAxisHint>,
     /// The split whose output leaves the semantic evidence was read from.
     split: SplitResult,
@@ -2122,6 +2129,7 @@ struct PreparedRenderPlanes<'a> {
     normalized: Arc<GrayImage>,
     analysis_normalized: Option<Arc<GrayImage>>,
     rotated_color: Option<RgbImage>,
+    raw_rotated_color: Option<RgbImage>,
     picture_mask: Option<Arc<BinaryImage>>,
     trusted_foreground_mask: Option<BinaryImage>,
 }
@@ -2136,6 +2144,8 @@ struct PreparedRenderPlanesInput<'a, 'b> {
     analysis_photo_preservation_alpha: Option<Arc<GrayImage>>,
     output_mode_recommendation: Option<&'b OutputModeRecommendation>,
     options: &'b CleanupOptions,
+    skip_color_normalization: bool,
+    preserve_raw_color_for_auto_color_leaf: bool,
     rotated_source: Cow<'a, GrayImage>,
     trusted_foreground_mask: Option<&'b BinaryImage>,
     timings: &'b mut PageStageTimings,
@@ -2154,6 +2164,8 @@ fn prepare_render_planes<'a, 'b>(
         analysis_photo_preservation_alpha,
         output_mode_recommendation,
         options,
+        skip_color_normalization,
+        preserve_raw_color_for_auto_color_leaf,
         rotated_source,
         trusted_foreground_mask,
         timings,
@@ -2224,8 +2236,16 @@ fn prepare_render_planes<'a, 'b>(
     });
     let trusted_foreground_mask =
         trusted_foreground_mask.map(|mask| rotate_binary_orthogonal(mask, options.rotation));
+    let normalize_color = options.normalize_illumination && !skip_color_normalization;
+    let raw_rotated_color = if preserve_raw_color_for_auto_color_leaf && normalize_color {
+        rotated_color_source
+            .as_ref()
+            .map(|rotated| rotated.as_ref().clone())
+    } else {
+        None
+    };
     let paired_normalized = if !analysis_is_full
-        && options.normalize_illumination
+        && normalize_color
         && matches!(options.output_mode, OutputMode::Mixed | OutputMode::Color)
     {
         rotated_color_source.as_ref().map(|rotated_color| {
@@ -2243,7 +2263,7 @@ fn prepare_render_planes<'a, 'b>(
     let rotated_color = rotated_color_source.map(|rotated| {
         if let Some((_, normalized_color)) = paired_normalized.as_ref() {
             normalized_color.clone()
-        } else if options.normalize_illumination {
+        } else if normalize_color {
             normalize_illumination_rgb_with_masks(
                 &rotated_source,
                 &rotated,
@@ -2289,6 +2309,7 @@ fn prepare_render_planes<'a, 'b>(
         normalized,
         analysis_normalized,
         rotated_color,
+        raw_rotated_color,
         picture_mask: picture_mask.take(),
         trusted_foreground_mask,
     }
@@ -2418,6 +2439,7 @@ fn prepare_page<'a>(
         preserve_confirmed_photo_tones,
         use_soft_alpha_foreground,
         resolved_output_mode,
+        leaf_resolved_output_modes,
         ..
     } = prepared_analysis;
     // Auto Color is an explicit semantic abstention from paper cleanup: the
@@ -2425,8 +2447,19 @@ fn prepare_page<'a>(
     // illumination normalization enabled here made preview invent a visual
     // change while the compact PDF assembler correctly wanted to preserve the
     // source objects. Explicit Color remains user-controlled and may normalize.
-    let auto_resolved_color = options.output_mode == OutputMode::Auto
-        && resolved_output_mode == ResolvedOutputMode::Color;
+    let all_leaves_color = if leaf_resolved_output_modes.is_empty() {
+        resolved_output_mode == ResolvedOutputMode::Color
+    } else {
+        leaf_resolved_output_modes
+            .iter()
+            .all(|mode| *mode == ResolvedOutputMode::Color)
+    };
+    let any_auto_color_leaf = options.output_mode == OutputMode::Auto
+        && leaf_resolved_output_modes.contains(&ResolvedOutputMode::Color);
+    let any_mixed_leaf = leaf_resolved_output_modes.contains(&ResolvedOutputMode::Mixed);
+    let auto_resolved_color = options.output_mode == OutputMode::Auto && all_leaves_color;
+    let skip_color_normalization = auto_resolved_color || (any_auto_color_leaf && !any_mixed_leaf);
+    let preserve_raw_color_for_auto_color_leaf = any_auto_color_leaf && any_mixed_leaf;
     let mut resolved_options;
     let options =
         if resolved_output_mode.as_output_mode() == options.output_mode && !auto_resolved_color {
@@ -2452,6 +2485,7 @@ fn prepare_page<'a>(
         normalized,
         analysis_normalized,
         rotated_color,
+        raw_rotated_color,
         mut picture_mask,
         trusted_foreground_mask,
     } = prepare_render_planes(PreparedRenderPlanesInput {
@@ -2464,6 +2498,8 @@ fn prepare_page<'a>(
         analysis_photo_preservation_alpha,
         output_mode_recommendation: output_mode_recommendation.as_ref(),
         options,
+        skip_color_normalization,
+        preserve_raw_color_for_auto_color_leaf,
         rotated_source,
         trusted_foreground_mask,
         timings,
@@ -2481,6 +2517,7 @@ fn prepare_page<'a>(
         analysis_scale_y: scale_y,
         calibration,
         rotated_color,
+        raw_rotated_color,
         acquisition_edge_mask: analysis_acquisition_edge_mask,
         perception_outside_mask: analysis_perception_outside_mask,
         source_cleanup_geometry,
@@ -2503,6 +2540,7 @@ fn prepare_page<'a>(
         preserve_confirmed_photo_tones,
         use_soft_alpha_foreground,
         resolved_output_mode,
+        leaf_resolved_output_modes,
     })
 }
 

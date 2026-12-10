@@ -169,6 +169,147 @@ pub fn sigmoid(x: f32) -> f32 {
     1.0 / (1.0 + (-x.clamp(-30.0, 30.0)).exp())
 }
 
+#[inline(always)]
+fn relu_slice(slice: &mut [f32]) {
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        use core::arch::wasm32::{f32x4_max, f32x4_splat, v128_load, v128_store};
+        let zero = f32x4_splat(0.0);
+        let len = slice.len();
+        let mut i = 0;
+        let ptr = slice.as_mut_ptr();
+        while i + 4 <= len {
+            unsafe {
+                let v = v128_load(ptr.add(i) as *const _);
+                v128_store(ptr.add(i) as *mut _, f32x4_max(v, zero));
+            }
+            i += 4;
+        }
+        while i < len {
+            if slice[i] < 0.0 {
+                slice[i] = 0.0;
+            }
+            i += 1;
+        }
+    }
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    {
+        for v in slice {
+            if *v < 0.0 {
+                *v = 0.0;
+            }
+        }
+    }
+}
+
+/// Fused single-channel 3-tap horizontal convolution on interior pixels `1..w-1`
+/// plus boundary pixels `0` and `w - 1`.
+#[inline(always)]
+fn add_3tap_row_1oc(o_row: &mut [f32], in_row: &[f32], w0: f32, w1: f32, w2: f32) {
+    let w = o_row.len();
+    if w == 0 {
+        return;
+    }
+    if w == 1 {
+        o_row[0] += w1 * in_row[0];
+        return;
+    }
+    o_row[0] += w1 * in_row[0] + w2 * in_row[1];
+    let mut x = 1;
+    let end = w - 1;
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        use core::arch::wasm32::{f32x4_add, f32x4_mul, f32x4_splat, v128_load, v128_store};
+        let vw0 = f32x4_splat(w0);
+        let vw1 = f32x4_splat(w1);
+        let vw2 = f32x4_splat(w2);
+        let in_ptr = in_row.as_ptr();
+        let o_ptr = o_row.as_mut_ptr();
+        while x + 4 <= end {
+            unsafe {
+                let vl = v128_load(in_ptr.add(x - 1) as *const _);
+                let vm = v128_load(in_ptr.add(x) as *const _);
+                let vr = v128_load(in_ptr.add(x + 1) as *const _);
+                let acc = v128_load(o_ptr.add(x) as *const _);
+                let sum = f32x4_add(
+                    acc,
+                    f32x4_add(
+                        f32x4_add(f32x4_mul(vw0, vl), f32x4_mul(vw1, vm)),
+                        f32x4_mul(vw2, vr),
+                    ),
+                );
+                v128_store(o_ptr.add(x) as *mut _, sum);
+            }
+            x += 4;
+        }
+    }
+    while x < end {
+        o_row[x] += w0 * in_row[x - 1] + w1 * in_row[x] + w2 * in_row[x + 1];
+        x += 1;
+    }
+    o_row[end] += w0 * in_row[end - 1] + w1 * in_row[end];
+}
+
+/// Fused 4-output-channel 1x1 accumulation: `o_k[i] += w[k] * src[i]`.
+#[inline(always)]
+fn add_1x1_4oc(
+    o0: &mut [f32],
+    o1: &mut [f32],
+    o2: &mut [f32],
+    o3: &mut [f32],
+    src: &[f32],
+    w: [f32; 4],
+) {
+    let n = src.len();
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        let mut i = 0;
+        use core::arch::wasm32::{f32x4_add, f32x4_mul, f32x4_splat, v128_load, v128_store};
+        let vw0 = f32x4_splat(w[0]);
+        let vw1 = f32x4_splat(w[1]);
+        let vw2 = f32x4_splat(w[2]);
+        let vw3 = f32x4_splat(w[3]);
+        let sp = src.as_ptr();
+        let p0 = o0.as_mut_ptr();
+        let p1 = o1.as_mut_ptr();
+        let p2 = o2.as_mut_ptr();
+        let p3 = o3.as_mut_ptr();
+        while i + 4 <= n {
+            unsafe {
+                let vs = v128_load(sp.add(i) as *const _);
+                let a0 = v128_load(p0.add(i) as *const _);
+                let a1 = v128_load(p1.add(i) as *const _);
+                let a2 = v128_load(p2.add(i) as *const _);
+                let a3 = v128_load(p3.add(i) as *const _);
+                v128_store(p0.add(i) as *mut _, f32x4_add(a0, f32x4_mul(vw0, vs)));
+                v128_store(p1.add(i) as *mut _, f32x4_add(a1, f32x4_mul(vw1, vs)));
+                v128_store(p2.add(i) as *mut _, f32x4_add(a2, f32x4_mul(vw2, vs)));
+                v128_store(p3.add(i) as *mut _, f32x4_add(a3, f32x4_mul(vw3, vs)));
+            }
+            i += 4;
+        }
+        while i < n {
+            let s = src[i];
+            o0[i] += w[0] * s;
+            o1[i] += w[1] * s;
+            o2[i] += w[2] * s;
+            o3[i] += w[3] * s;
+            i += 1;
+        }
+    }
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    {
+        let (w0, w1, w2, w3) = (w[0], w[1], w[2], w[3]);
+        for j in 0..n {
+            let s = src[j];
+            o0[j] += w0 * s;
+            o1[j] += w1 * s;
+            o2[j] += w2 * s;
+            o3[j] += w3 * s;
+        }
+    }
+}
+
 pub fn conv2d_3x3_s2_relu(
     input: &[f32],
     c_in: usize,
@@ -180,8 +321,98 @@ pub fn conv2d_3x3_s2_relu(
     let ow = w / 2;
     let out_plane = oh * ow;
     let in_plane = h * w;
-    let mut out = vec![0.0f32; p.c_out * out_plane];
+    if oh == 0 || ow == 0 || p.c_out == 0 {
+        return vec![0.0f32; p.c_out * out_plane];
+    }
+    if ow >= 8 {
+        let k_len = c_in * 9;
+        let c_out = p.c_out;
+        let rows: Vec<Vec<f32>> = (0..oh)
+            .into_par_iter()
+            .map(|oy| {
+                let mut row_out = vec![0.0f32; c_out * ow];
+                let mut col = vec![0.0f32; k_len * 8];
+                let iy_c = (oy * 2) as isize;
+                let mut ox = 0usize;
+                while ox < ow {
+                    let valid = (ow - ox).min(8);
+                    let ox_start = if valid == 8 { ox } else { ow - 8 };
+                    for ic in 0..c_in {
+                        let in_c = &input[ic * in_plane..(ic + 1) * in_plane];
+                        let base_k = ic * 9;
+                        for ky in 0..3isize {
+                            let iy = iy_c + ky - 1;
+                            let k_row = base_k + ky as usize * 3;
+                            if iy < 0 || iy >= h as isize {
+                                col[k_row * 8..(k_row + 3) * 8].fill(0.0);
+                            } else {
+                                let src_row = &in_c[iy as usize * w..(iy as usize + 1) * w];
+                                for j in 0..8 {
+                                    let ix = (ox_start + j) * 2;
+                                    col[k_row * 8 + j] = if ix > 0 { src_row[ix - 1] } else { 0.0 };
+                                    col[(k_row + 1) * 8 + j] = src_row[ix];
+                                    col[(k_row + 2) * 8 + j] =
+                                        if ix + 1 < w { src_row[ix + 1] } else { 0.0 };
+                                }
+                            }
+                        }
+                    }
+                    let mut oc = 0usize;
+                    while oc + 4 <= c_out {
+                        let w0 = &p.w[oc * k_len..(oc + 1) * k_len];
+                        let w1 = &p.w[(oc + 1) * k_len..(oc + 2) * k_len];
+                        let w2 = &p.w[(oc + 2) * k_len..(oc + 3) * k_len];
+                        let w3 = &p.w[(oc + 3) * k_len..(oc + 4) * k_len];
+                        let (left, right) = row_out.split_at_mut((oc + 2) * ow);
+                        let (r0, r1) = left[oc * ow..].split_at_mut(ow);
+                        let (r2, r3) = right.split_at_mut(ow);
+                        gemm_4x8(
+                            w0,
+                            w1,
+                            w2,
+                            w3,
+                            &col,
+                            k_len,
+                            [p.b[oc], p.b[oc + 1], p.b[oc + 2], p.b[oc + 3]],
+                            true,
+                            &mut r0[ox_start..ox_start + 8],
+                            &mut r1[ox_start..ox_start + 8],
+                            &mut r2[ox_start..ox_start + 8],
+                            &mut r3[ox_start..ox_start + 8],
+                        );
+                        oc += 4;
+                    }
+                    while oc < c_out {
+                        let wk = &p.w[oc * k_len..(oc + 1) * k_len];
+                        gemm_1x8(
+                            wk,
+                            &col,
+                            k_len,
+                            p.b[oc],
+                            true,
+                            &mut row_out[oc * ow + ox_start..oc * ow + ox_start + 8],
+                        );
+                        oc += 1;
+                    }
+                    if valid < 8 {
+                        break;
+                    }
+                    ox += 8;
+                }
+                row_out
+            })
+            .collect();
+        let mut out = vec![0.0f32; c_out * out_plane];
+        for (oy, row_out) in rows.iter().enumerate() {
+            for oc in 0..c_out {
+                out[oc * out_plane + oy * ow..oc * out_plane + (oy + 1) * ow]
+                    .copy_from_slice(&row_out[oc * ow..(oc + 1) * ow]);
+            }
+        }
+        return out;
+    }
 
+    let mut out = vec![0.0f32; p.c_out * out_plane];
     out.par_chunks_mut(out_plane)
         .enumerate()
         .for_each(|(oc, o_slice)| {
@@ -201,8 +432,13 @@ pub fn conv2d_3x3_s2_relu(
                         let w0 = p.w[w_base + ky as usize * 3];
                         let w1 = p.w[w_base + ky as usize * 3 + 1];
                         let w2 = p.w[w_base + ky as usize * 3 + 2];
-                        o_row[0] += w1 * in_row[0] + w2 * in_row[1];
-                        for (ox, out_px) in o_row.iter_mut().enumerate().take(ow - 1).skip(1) {
+                        o_row[0] += w1 * in_row[0] + if w > 1 { w2 * in_row[1] } else { 0.0 };
+                        for (ox, out_px) in o_row
+                            .iter_mut()
+                            .enumerate()
+                            .take(ow.saturating_sub(1))
+                            .skip(1)
+                        {
                             let ix = ox * 2;
                             *out_px += w0 * in_row[ix - 1] + w1 * in_row[ix] + w2 * in_row[ix + 1];
                         }
@@ -218,53 +454,306 @@ pub fn conv2d_3x3_s2_relu(
                     }
                 }
             }
-            for v in o_slice {
-                if *v < 0.0 {
-                    *v = 0.0;
-                }
-            }
+            relu_slice(o_slice);
         });
     out
 }
 
+/// 4-output-channel x 8-column register-blocked GEMM microkernel with bias + optional ReLU.
+/// `w0..w3` each have length `k_len`; `col` is packed row-major `[k_len, 8]`.
+#[allow(clippy::too_many_arguments)]
+#[inline(always)]
+fn gemm_4x8(
+    w0: &[f32],
+    w1: &[f32],
+    w2: &[f32],
+    w3: &[f32],
+    col: &[f32],
+    k_len: usize,
+    bias: [f32; 4],
+    relu: bool,
+    o0: &mut [f32],
+    o1: &mut [f32],
+    o2: &mut [f32],
+    o3: &mut [f32],
+) {
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        use core::arch::wasm32::{
+            f32x4_add, f32x4_max, f32x4_mul, f32x4_splat, v128_load, v128_store,
+        };
+        let mut a0_l = f32x4_splat(bias[0]);
+        let mut a0_h = a0_l;
+        let mut a1_l = f32x4_splat(bias[1]);
+        let mut a1_h = a1_l;
+        let mut a2_l = f32x4_splat(bias[2]);
+        let mut a2_h = a2_l;
+        let mut a3_l = f32x4_splat(bias[3]);
+        let mut a3_h = a3_l;
+
+        let cp = col.as_ptr();
+        let wp0 = w0.as_ptr();
+        let wp1 = w1.as_ptr();
+        let wp2 = w2.as_ptr();
+        let wp3 = w3.as_ptr();
+
+        for k in 0..k_len {
+            unsafe {
+                let row = cp.add(k * 8);
+                let vl = v128_load(row as *const _);
+                let vh = v128_load(row.add(4) as *const _);
+
+                let vw0 = f32x4_splat(*wp0.add(k));
+                a0_l = f32x4_add(a0_l, f32x4_mul(vw0, vl));
+                a0_h = f32x4_add(a0_h, f32x4_mul(vw0, vh));
+
+                let vw1 = f32x4_splat(*wp1.add(k));
+                a1_l = f32x4_add(a1_l, f32x4_mul(vw1, vl));
+                a1_h = f32x4_add(a1_h, f32x4_mul(vw1, vh));
+
+                let vw2 = f32x4_splat(*wp2.add(k));
+                a2_l = f32x4_add(a2_l, f32x4_mul(vw2, vl));
+                a2_h = f32x4_add(a2_h, f32x4_mul(vw2, vh));
+
+                let vw3 = f32x4_splat(*wp3.add(k));
+                a3_l = f32x4_add(a3_l, f32x4_mul(vw3, vl));
+                a3_h = f32x4_add(a3_h, f32x4_mul(vw3, vh));
+            }
+        }
+        if relu {
+            let z = f32x4_splat(0.0);
+            a0_l = f32x4_max(a0_l, z);
+            a0_h = f32x4_max(a0_h, z);
+            a1_l = f32x4_max(a1_l, z);
+            a1_h = f32x4_max(a1_h, z);
+            a2_l = f32x4_max(a2_l, z);
+            a2_h = f32x4_max(a2_h, z);
+            a3_l = f32x4_max(a3_l, z);
+            a3_h = f32x4_max(a3_h, z);
+        }
+        unsafe {
+            v128_store(o0.as_mut_ptr() as *mut _, a0_l);
+            v128_store(o0.as_mut_ptr().add(4) as *mut _, a0_h);
+            v128_store(o1.as_mut_ptr() as *mut _, a1_l);
+            v128_store(o1.as_mut_ptr().add(4) as *mut _, a1_h);
+            v128_store(o2.as_mut_ptr() as *mut _, a2_l);
+            v128_store(o2.as_mut_ptr().add(4) as *mut _, a2_h);
+            v128_store(o3.as_mut_ptr() as *mut _, a3_l);
+            v128_store(o3.as_mut_ptr().add(4) as *mut _, a3_h);
+        }
+    }
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    {
+        let mut a0 = [bias[0]; 8];
+        let mut a1 = [bias[1]; 8];
+        let mut a2 = [bias[2]; 8];
+        let mut a3 = [bias[3]; 8];
+        for k in 0..k_len {
+            let c = &col[k * 8..k * 8 + 8];
+            let v0 = w0[k];
+            let v1 = w1[k];
+            let v2 = w2[k];
+            let v3 = w3[k];
+            for j in 0..8 {
+                let x = c[j];
+                a0[j] += v0 * x;
+                a1[j] += v1 * x;
+                a2[j] += v2 * x;
+                a3[j] += v3 * x;
+            }
+        }
+        if relu {
+            for j in 0..8 {
+                if a0[j] < 0.0 {
+                    a0[j] = 0.0;
+                }
+                if a1[j] < 0.0 {
+                    a1[j] = 0.0;
+                }
+                if a2[j] < 0.0 {
+                    a2[j] = 0.0;
+                }
+                if a3[j] < 0.0 {
+                    a3[j] = 0.0;
+                }
+            }
+        }
+        o0[..8].copy_from_slice(&a0);
+        o1[..8].copy_from_slice(&a1);
+        o2[..8].copy_from_slice(&a2);
+        o3[..8].copy_from_slice(&a3);
+    }
+}
+
+/// 1-output-channel x 8-column GEMM microkernel for remainder output channels.
+#[inline(always)]
+fn gemm_1x8(w: &[f32], col: &[f32], k_len: usize, bias: f32, relu: bool, o: &mut [f32]) {
+    let mut a = [bias; 8];
+    for k in 0..k_len {
+        let c = &col[k * 8..k * 8 + 8];
+        let wk = w[k];
+        for j in 0..8 {
+            a[j] += wk * c[j];
+        }
+    }
+    if relu {
+        for v in &mut a {
+            if *v < 0.0 {
+                *v = 0.0;
+            }
+        }
+    }
+    o[..8].copy_from_slice(&a);
+}
+
 pub fn conv2d_3x3_s1_relu(input: &[f32], h: usize, w: usize, p: &ConvParams) -> Vec<f32> {
     let plane = h * w;
-    let mut out = vec![0.0f32; p.c_out * plane];
-    out.par_chunks_mut(plane)
-        .enumerate()
-        .for_each(|(oc, o_slice)| {
-            o_slice.fill(p.b[oc]);
-            for ic in 0..p.c_in {
-                let in_c = &input[ic * plane..(ic + 1) * plane];
-                let w_base = (oc * p.c_in + ic) * 9;
-                for ky in 0..3isize {
-                    let y_start = if ky == 0 { 1 } else { 0 };
-                    let y_end = if ky == 2 { h - 1 } else { h };
-                    let w0 = p.w[w_base + ky as usize * 3];
-                    let w1 = p.w[w_base + ky as usize * 3 + 1];
-                    let w2 = p.w[w_base + ky as usize * 3 + 2];
-                    for y in y_start..y_end {
-                        let iy = (y as isize + ky - 1) as usize;
-                        let in_row = &in_c[iy * w..(iy + 1) * w];
-                        let o_row = &mut o_slice[y * w..(y + 1) * w];
-                        for x in 0..w {
-                            o_row[x] += w1 * in_row[x];
+    if h == 0 || w == 0 || p.c_out == 0 {
+        return vec![0.0f32; p.c_out * plane];
+    }
+    // Row-wise im2col (8 columns per tile -> ~14-27 KB L1-resident) + 4x8 register-blocked GEMM.
+    // Falls back to the direct 4-oc kernel only for tiny widths < 8.
+    if w < 8 {
+        let mut out = vec![0.0f32; p.c_out * plane];
+        out.par_chunks_mut(plane)
+            .enumerate()
+            .for_each(|(oc, o_slice)| {
+                for y in 0..h {
+                    let o_row = &mut o_slice[y * w..(y + 1) * w];
+                    o_row.fill(p.b[oc]);
+                    for ic in 0..p.c_in {
+                        let in_c = &input[ic * plane..(ic + 1) * plane];
+                        let wb = (oc * p.c_in + ic) * 9;
+                        if y > 0 {
+                            add_3tap_row_1oc(
+                                o_row,
+                                &in_c[(y - 1) * w..y * w],
+                                p.w[wb],
+                                p.w[wb + 1],
+                                p.w[wb + 2],
+                            );
                         }
-                        for x in 1..w {
-                            o_row[x] += w0 * in_row[x - 1];
+                        add_3tap_row_1oc(
+                            o_row,
+                            &in_c[y * w..(y + 1) * w],
+                            p.w[wb + 3],
+                            p.w[wb + 4],
+                            p.w[wb + 5],
+                        );
+                        if y + 1 < h {
+                            add_3tap_row_1oc(
+                                o_row,
+                                &in_c[(y + 1) * w..(y + 2) * w],
+                                p.w[wb + 6],
+                                p.w[wb + 7],
+                                p.w[wb + 8],
+                            );
                         }
-                        for x in 0..w - 1 {
-                            o_row[x] += w2 * in_row[x + 1];
+                    }
+                    relu_slice(o_row);
+                }
+            });
+        return out;
+    }
+
+    let k_len = p.c_in * 9;
+    let c_out = p.c_out;
+    let rows: Vec<Vec<f32>> = (0..h)
+        .into_par_iter()
+        .map(|y| {
+            let mut row_out = vec![0.0f32; c_out * w];
+            let mut col = vec![0.0f32; k_len * 8];
+            let mut x = 0usize;
+            while x < w {
+                let valid = (w - x).min(8);
+                let x_start = if valid == 8 { x } else { w - 8 };
+                // Pack 3x3 neighborhood for columns x_start..x_start+8 into col[k_len, 8].
+                for ic in 0..p.c_in {
+                    let in_c = &input[ic * plane..(ic + 1) * plane];
+                    let base_k = ic * 9;
+                    for ky in 0..3isize {
+                        let iy = y as isize + ky - 1;
+                        let k_row = base_k + ky as usize * 3;
+                        if iy < 0 || iy >= h as isize {
+                            col[k_row * 8..(k_row + 3) * 8].fill(0.0);
+                        } else {
+                            let src_row = &in_c[iy as usize * w..(iy as usize + 1) * w];
+                            // kx = 0 (shifted left by 1)
+                            let dst0 = &mut col[k_row * 8..(k_row + 1) * 8];
+                            if x_start == 0 {
+                                dst0[0] = 0.0;
+                                dst0[1..8].copy_from_slice(&src_row[0..7]);
+                            } else {
+                                dst0.copy_from_slice(&src_row[x_start - 1..x_start + 7]);
+                            }
+                            // kx = 1 (center)
+                            col[(k_row + 1) * 8..(k_row + 2) * 8]
+                                .copy_from_slice(&src_row[x_start..x_start + 8]);
+                            // kx = 2 (shifted right by 1)
+                            let dst2 = &mut col[(k_row + 2) * 8..(k_row + 3) * 8];
+                            if x_start + 8 == w {
+                                dst2[0..7].copy_from_slice(&src_row[x_start + 1..w]);
+                                dst2[7] = 0.0;
+                            } else {
+                                dst2.copy_from_slice(&src_row[x_start + 1..x_start + 9]);
+                            }
                         }
                     }
                 }
-            }
-            for v in o_slice {
-                if *v < 0.0 {
-                    *v = 0.0;
+
+                let mut oc = 0usize;
+                while oc + 4 <= c_out {
+                    let w0 = &p.w[oc * k_len..(oc + 1) * k_len];
+                    let w1 = &p.w[(oc + 1) * k_len..(oc + 2) * k_len];
+                    let w2 = &p.w[(oc + 2) * k_len..(oc + 3) * k_len];
+                    let w3 = &p.w[(oc + 3) * k_len..(oc + 4) * k_len];
+                    let (left, right) = row_out.split_at_mut((oc + 2) * w);
+                    let (r0, r1) = left[oc * w..].split_at_mut(w);
+                    let (r2, r3) = right.split_at_mut(w);
+                    gemm_4x8(
+                        w0,
+                        w1,
+                        w2,
+                        w3,
+                        &col,
+                        k_len,
+                        [p.b[oc], p.b[oc + 1], p.b[oc + 2], p.b[oc + 3]],
+                        true,
+                        &mut r0[x_start..x_start + 8],
+                        &mut r1[x_start..x_start + 8],
+                        &mut r2[x_start..x_start + 8],
+                        &mut r3[x_start..x_start + 8],
+                    );
+                    oc += 4;
                 }
+                while oc < c_out {
+                    let wk = &p.w[oc * k_len..(oc + 1) * k_len];
+                    gemm_1x8(
+                        wk,
+                        &col,
+                        k_len,
+                        p.b[oc],
+                        true,
+                        &mut row_out[oc * w + x_start..oc * w + x_start + 8],
+                    );
+                    oc += 1;
+                }
+                if valid < 8 {
+                    break;
+                }
+                x += 8;
             }
-        });
+            row_out
+        })
+        .collect();
+
+    let mut out = vec![0.0f32; c_out * plane];
+    for (y, row_out) in rows.iter().enumerate() {
+        for oc in 0..c_out {
+            out[oc * plane + y * w..oc * plane + (y + 1) * w]
+                .copy_from_slice(&row_out[oc * w..(oc + 1) * w]);
+        }
+    }
     out
 }
 
@@ -275,33 +764,22 @@ pub fn dw_conv2d_3x3_s1_relu(input: &[f32], h: usize, w: usize, p: &ConvParams) 
         .enumerate()
         .for_each(|(c, o_slice)| {
             let in_c = &input[c * plane..(c + 1) * plane];
-            o_slice.fill(p.b[c]);
-            let w_base = c * 9;
-            for ky in 0..3isize {
-                let y_start = if ky == 0 { 1 } else { 0 };
-                let y_end = if ky == 2 { h - 1 } else { h };
-                let w0 = p.w[w_base + ky as usize * 3];
-                let w1 = p.w[w_base + ky as usize * 3 + 1];
-                let w2 = p.w[w_base + ky as usize * 3 + 2];
-                for y in y_start..y_end {
-                    let iy = (y as isize + ky - 1) as usize;
-                    let in_row = &in_c[iy * w..(iy + 1) * w];
-                    let o_row = &mut o_slice[y * w..(y + 1) * w];
-                    for x in 0..w {
-                        o_row[x] += w1 * in_row[x];
-                    }
-                    for x in 1..w {
-                        o_row[x] += w0 * in_row[x - 1];
-                    }
-                    for x in 0..w - 1 {
-                        o_row[x] += w2 * in_row[x + 1];
-                    }
+            let wb = c * 9;
+            let (w0, w1, w2) = (p.w[wb], p.w[wb + 1], p.w[wb + 2]);
+            let (w3, w4, w5) = (p.w[wb + 3], p.w[wb + 4], p.w[wb + 5]);
+            let (w6, w7, w8) = (p.w[wb + 6], p.w[wb + 7], p.w[wb + 8]);
+            let bias = p.b[c];
+            for y in 0..h {
+                let o_row = &mut o_slice[y * w..(y + 1) * w];
+                o_row.fill(bias);
+                if y > 0 {
+                    add_3tap_row_1oc(o_row, &in_c[(y - 1) * w..y * w], w0, w1, w2);
                 }
-            }
-            for v in o_slice {
-                if *v < 0.0 {
-                    *v = 0.0;
+                add_3tap_row_1oc(o_row, &in_c[y * w..(y + 1) * w], w3, w4, w5);
+                if y + 1 < h {
+                    add_3tap_row_1oc(o_row, &in_c[(y + 1) * w..(y + 2) * w], w6, w7, w8);
                 }
+                relu_slice(o_row);
             }
         });
     out
@@ -310,21 +788,64 @@ pub fn dw_conv2d_3x3_s1_relu(input: &[f32], h: usize, w: usize, p: &ConvParams) 
 pub fn conv2d_1x1(input: &[f32], h: usize, w: usize, p: &ConvParams, relu: bool) -> Vec<f32> {
     let plane = h * w;
     let mut out = vec![0.0f32; p.c_out * plane];
-    out.par_chunks_mut(plane)
+    const TILE: usize = 512;
+    out.par_chunks_mut(4 * plane)
         .enumerate()
-        .for_each(|(oc, o_slice)| {
-            o_slice.fill(p.b[oc]);
-            let w_row = &p.w[oc * p.c_in..(oc + 1) * p.c_in];
-            for (ic, &weight) in w_row.iter().enumerate() {
-                let in_c = &input[ic * plane..(ic + 1) * plane];
-                for (dst, &src) in o_slice.iter_mut().zip(in_c.iter()) {
-                    *dst += weight * src;
+        .for_each(|(block_idx, block)| {
+            let oc_base = block_idx * 4;
+            let count = (p.c_out - oc_base).min(4);
+            if count == 4 {
+                let (o0_all, rest) = block.split_at_mut(plane);
+                let (o1_all, rest) = rest.split_at_mut(plane);
+                let (o2_all, o3_all) = rest.split_at_mut(plane);
+                let w0_row = &p.w[oc_base * p.c_in..(oc_base + 1) * p.c_in];
+                let w1_row = &p.w[(oc_base + 1) * p.c_in..(oc_base + 2) * p.c_in];
+                let w2_row = &p.w[(oc_base + 2) * p.c_in..(oc_base + 3) * p.c_in];
+                let w3_row = &p.w[(oc_base + 3) * p.c_in..(oc_base + 4) * p.c_in];
+                let mut offset = 0;
+                while offset < plane {
+                    let end = (offset + TILE).min(plane);
+                    let o0 = &mut o0_all[offset..end];
+                    let o1 = &mut o1_all[offset..end];
+                    let o2 = &mut o2_all[offset..end];
+                    let o3 = &mut o3_all[offset..end];
+                    o0.fill(p.b[oc_base]);
+                    o1.fill(p.b[oc_base + 1]);
+                    o2.fill(p.b[oc_base + 2]);
+                    o3.fill(p.b[oc_base + 3]);
+                    for ic in 0..p.c_in {
+                        let src = &input[ic * plane + offset..ic * plane + end];
+                        add_1x1_4oc(
+                            o0,
+                            o1,
+                            o2,
+                            o3,
+                            src,
+                            [w0_row[ic], w1_row[ic], w2_row[ic], w3_row[ic]],
+                        );
+                    }
+                    if relu {
+                        relu_slice(o0);
+                        relu_slice(o1);
+                        relu_slice(o2);
+                        relu_slice(o3);
+                    }
+                    offset = end;
                 }
-            }
-            if relu {
-                for v in o_slice {
-                    if *v < 0.0 {
-                        *v = 0.0;
+            } else {
+                for k in 0..count {
+                    let oc = oc_base + k;
+                    let o_slice = &mut block[k * plane..(k + 1) * plane];
+                    o_slice.fill(p.b[oc]);
+                    let w_row = &p.w[oc * p.c_in..(oc + 1) * p.c_in];
+                    for (ic, &weight) in w_row.iter().enumerate() {
+                        let in_c = &input[ic * plane..(ic + 1) * plane];
+                        for (dst, &src) in o_slice.iter_mut().zip(in_c.iter()) {
+                            *dst += weight * src;
+                        }
+                    }
+                    if relu {
+                        relu_slice(o_slice);
                     }
                 }
             }

@@ -1,4 +1,5 @@
 mod tests {
+    use crate::deskew::detect_skew;
     use super::*;
 
     use crate::bw::{
@@ -6751,6 +6752,60 @@ mod tests {
         // a parallel test run or a busy CI host while the behaviour was
         // correct. Stage timers cannot replace it either: they bracket the
         // skip check itself, so they stay non-zero when the work is skipped.
+    }
+
+    #[test]
+    fn grayscale_detail_tile_preserves_bright_photo_highlights() {
+        // A continuous-tone photograph with bright sky/pavement highlights
+        // (210-232) must not be punched to pure 255 white when rendered under
+        // `PageRenderPolicy::DETAIL_TILE` (which skips layout/picture analysis).
+        let mut source = GrayImage::new(240, 240, 224);
+        for y in 0..240 {
+            for x in 0..240 {
+                let tone = if y < 120 {
+                    218 + ((x + y) % 10) as u8
+                } else {
+                    80 + ((x * 3 + y * 5) % 60) as u8
+                };
+                source.set(x, y, tone);
+            }
+        }
+        let options = CleanupOptions {
+            dpi: 150.0,
+            layout: crate::LayoutMode::Single,
+            output_mode: OutputMode::Grayscale,
+            normalize_illumination: false,
+            crop_content: false,
+            match_page_size: false,
+            ..CleanupOptions::default()
+        };
+        let mut timings = PageStageTimings::default();
+        let tile = clean_page_with_color_and_calibration_config(
+            &source,
+            None,
+            None,
+            None,
+            None,
+            &options,
+            0,
+            CalibrationConfig::default(),
+            None,
+            None,
+            PageRenderPolicy::DETAIL_TILE,
+            &mut timings,
+        )
+        .expect("grayscale detail tile")
+        .outputs
+        .remove(0);
+        let gray = tile.image.to_gray();
+        let pure_white_sky = (10..110)
+            .flat_map(|y| (10..230).map(move |x| (x, y)))
+            .filter(|&(x, y)| gray.get(x, y) == 255)
+            .count();
+        assert_eq!(
+            pure_white_sky, 0,
+            "grayscale detail tile must not whiten bright photo highlights to 255"
+        );
     }
 
     #[test]

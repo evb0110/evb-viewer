@@ -92,10 +92,28 @@ pub(crate) fn parse_content(bytes: &[u8]) -> Result<lopdf::Result<Content>> {
 /// decode it: width, height, bits per component and whether it is a stencil.
 pub(crate) type TInlineImageFacts = Option<(u32, u32, u32, bool)>;
 
+/// Parses a content stream using the existing inline-image size preflight and
+/// reports whether `lopdf::Content::decode_strict` consumed the entire stream
+/// through EOF without stopping early on an unrecognized token.
+pub(crate) fn parse_content_with_completeness(
+    bytes: &[u8],
+) -> Result<lopdf::Result<(Content, bool)>> {
+    let _ = walk_inline_images(bytes)?;
+    match Content::decode_strict(bytes) {
+        Ok(content) => Ok(Ok((content, true))),
+        Err(_) => Ok(Content::decode(bytes).map(|content| (content, false))),
+    }
+}
+
 /// [`parse_content`], with each read inline image's declared facts in order.
 pub(crate) fn parse_content_with_inline_images(
     bytes: &[u8],
 ) -> Result<(lopdf::Result<Content>, Vec<TInlineImageFacts>)> {
+    let inline_images = walk_inline_images(bytes)?;
+    Ok((Content::decode(bytes), inline_images))
+}
+
+fn walk_inline_images(bytes: &[u8]) -> Result<Vec<TInlineImageFacts>> {
     let mut reader = CandidateReader {
         bytes,
         steps: bytes
@@ -129,7 +147,7 @@ pub(crate) fn parse_content_with_inline_images(
         };
         position = reader.space(position)?;
     }
-    Ok((Content::decode(bytes), reader.inline_images))
+    Ok(reader.inline_images)
 }
 
 fn refusal(detail: &str) -> Box<dyn Error> {
