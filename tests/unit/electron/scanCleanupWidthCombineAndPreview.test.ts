@@ -30,14 +30,20 @@ import {
     JobBroker,
     MAIN_JOB_BROKER_INTERACTIVE_RESERVE,
     MAIN_JOB_BROKER_MAX_INTERACTIVE_JOB_RESOURCES,
+    MAIN_JOB_BROKER_MAX_SINGLE_JOB_RESOURCES,
     mainJobBroker,
     resolveMainJobBrokerCapacity,
     type IJobBrokerLease,
     type IJobBrokerRunContext,
 } from '@electron/resources/jobBroker';
+import {estimatePdfRasterPageResources, resolvePdfRasterOpenLimits} from '@electron/pdf/pdfRasterHost';
+import {PDF_RASTER_LIMIT_PRESETS} from '@contracts/pdfRasterJob';
+import {resolveScanCleanupConversionLeaseResidentBytes} from '@electron/features/scan-cleanup/engine/scanCleanupEngineBudget';
 import {createScanCleanupDetectionService} from '@electron/features/scan-cleanup/scanCleanupDetectionDependencies';
 import {resolvePdfImageCombineThreads} from '@electron/native-tools/pdfImageCombineBudget';
 import {
+    resolveScanCleanupHostLeaseResidentBytes,
+    resolveScanCleanupHostRasterAdmissionPolicy,
     resolveScanCleanupRasterAdmissionPolicy,
     resolveScanCleanupRasterSlotResidentBytes,
 } from '@electron/features/scan-cleanup/scanCleanupRasterAdmission';
@@ -495,14 +501,14 @@ describe('O-3: phase-boundary lease transition for multi-page evb-pdf-image-comb
             kind: 'other-job',
             priority: 'user',
             resources: {
-                cpuTokens: 2,
+                cpuTokens: 3,
                 estimatedResidentBytes: 512 * MIB,
                 nativeProcesses: 1,
                 ioWeight: 2,
             },
         });
         // Hold another blocker so conversion (cpuTokens: 1, ioWeight: 1) fits
-        // while combine (cpuTokens: 5, ioWeight: 3) queues until aborted.
+        // while combine (cpuTokens: 4, ioWeight: 1) queues on CPU until aborted.
         const runPromise = runWithScanCleanupConversionPhaseBroker(
             {
                 broker,
@@ -562,16 +568,25 @@ describe('O-3: phase-boundary lease transition for multi-page evb-pdf-image-comb
 });
 
 describe('O-10: preview PPM retention, sourceDpiCandidate reuse, and no-op qpdf --check skip', () => {
-    it('preserves immediate visible preview headroom across CPU, processes, memory, and I/O on every host profile in conversion and combine phases', async () => {
+    it('preserves immediate visible preview, OCR raster, and save headroom across CPU, processes, memory, and I/O on every host profile in conversion, detection, and combine phases', async () => {
         const profiles = [
             createHostProfile({logicalCpus: 2, totalRamBytes: 4 * GIB}),
             createHostProfile({logicalCpus: 8, totalRamBytes: 8 * GIB}),
             createHostProfile({logicalCpus: 8, totalRamBytes: 16 * GIB, tier: 'medium', detectedTier: 'medium'}),
+            createHostProfile({logicalCpus: 11, totalRamBytes: 36 * GIB, tier: 'high', detectedTier: 'high'}),
             createHostProfile({logicalCpus: 16, totalRamBytes: 8 * GIB}),
+            createHostProfile({logicalCpus: 16, totalRamBytes: 12 * GIB, tier: 'medium', detectedTier: 'medium'}),
             createHostProfile({logicalCpus: 16, totalRamBytes: 32 * GIB, performanceMode: 'low', tier: 'low'}),
             createHostProfile({logicalCpus: 16, totalRamBytes: 32 * GIB}),
             createHostProfile({logicalCpus: 32, totalRamBytes: 10 * GIB, tier: 'high', detectedTier: 'high'}),
         ];
+        const ocrRasterResources = estimatePdfRasterPageResources(resolvePdfRasterOpenLimits(PDF_RASTER_LIMIT_PRESETS.ocr));
+        const saveVerifyResources = {
+            cpuTokens: 1,
+            estimatedResidentBytes: 256 * MIB,
+            nativeProcesses: 1,
+            ioWeight: MAIN_JOB_BROKER_MAX_SINGLE_JOB_RESOURCES.ioWeight,
+        };
         for (const profile of profiles) {
             const capacity = resolveMainJobBrokerCapacity(profile);
             const broker = new JobBroker(capacity, {
@@ -590,7 +605,7 @@ describe('O-10: preview PPM retention, sourceDpiCandidate reuse, and no-op qpdf 
                 broker,
             });
             const previewWindow = lifecycleSender(2);
-            const assertVisiblePreviewAdmitted = async (phaseLabel: string, cycleId: string) => {
+            const assertConcurrentHeadroomAdmitted = async (phaseLabel: string, cycleId: string) => {
                 const beforeSnapshot = broker.getSnapshot();
                 // Memory and I/O must fit within bulk capacity on every profile;
                 // hosts with >1 bulk CPU/process slot must also preserve bulk CPU/process headroom.
@@ -626,7 +641,58 @@ describe('O-10: preview PPM retention, sourceDpiCandidate reuse, and no-op qpdf 
                     retainDjvuDecoder: false,
                 });
                 expect(heavyWork.hasActiveWork('scan-cleanup-preview')).toBe(false);
+
+                // Standalone OCR pdfRasterHost (ioWeight: 2) must admit immediately whenever
+                // the host has >1 CPU/process slot and bulk memory headroom covers it.
+                if (
+                    capacity.cpuTokens > 1 &&
+                    capacity.nativeProcesses > 1 &&
+                    beforeSnapshot.usedBulk.estimatedResidentBytes + ocrRasterResources.estimatedResidentBytes <=
+                        capacity.estimatedResidentBytes
+                ) {
+                    const ocrAbort = new AbortController();
+                    const ocrPromise = broker.acquire({
+                        ownerId: `ocr-concurrent:${cycleId}`,
+                        kind: 'pdf-raster-host',
+                        priority: 'user',
+                        resources: ocrRasterResources,
+                        signal: ocrAbort.signal,
+                    });
+                    if (broker.getSnapshot().queued > 0) {
+                        ocrAbort.abort(new Error(`OCR pdfRasterHost queued during ${phaseLabel}`));
+                    }
+                    const ocrLease = await ocrPromise;
+                    ocrLease.release();
+                }
+
+                // Single-document save verification (ioWeight: 4) must admit immediately on
+                // medium and high tiers without waiting for Scan Cleanup to finish.
+                if (profile.tier !== 'low') {
+                    const saveAbort = new AbortController();
+                    const savePromise = broker.acquire({
+                        ownerId: `save-concurrent:${cycleId}`,
+                        kind: 'document-save-utility',
+                        priority: 'user',
+                        resources: saveVerifyResources,
+                        signal: saveAbort.signal,
+                    });
+                    if (broker.getSnapshot().queued > 0) {
+                        saveAbort.abort(new Error(`Save verification queued during ${phaseLabel}`));
+                    }
+                    const saveLease = await savePromise;
+                    saveLease.release();
+                }
             };
+            const conversionResidentBytes = resolveScanCleanupConversionLeaseResidentBytes({
+                capacity,
+                rasterConcurrency: policy.rasterConcurrency,
+                rasterSlotResidentBytes: slotBytes,
+                rasterMaxPixels: Math.min(80_000_000, policy.rasterMaxPixels ?? 80_000_000),
+                wasmLanes: policy.sidecarThreads ?? 1,
+                mayProduceLayeredFinalOutput: true,
+                serializeStages: policy.serializeStages === true,
+                pageCount: 24,
+            });
             try {
                 await runWithScanCleanupConversionPhaseBroker(
                     {
@@ -634,24 +700,63 @@ describe('O-10: preview PPM retention, sourceDpiCandidate reuse, and no-op qpdf 
                         ownerId: 'scan-cleanup:1:conversion',
                         conversionResources: {
                             cpuTokens: policy.cpuTokens ?? policy.rasterConcurrency,
-                            estimatedResidentBytes: policy.rasterConcurrency * slotBytes,
+                            estimatedResidentBytes: conversionResidentBytes,
                             nativeProcesses: policy.nativeProcesses ?? policy.rasterConcurrency,
-                            ioWeight: policy.ioWeight ?? 3,
+                            ioWeight: policy.ioWeight ?? 1,
                         },
                         logicalCpus: profile.logicalCpus,
                         signal: new AbortController().signal,
                     },
                     async (phaseBroker) => {
-                        await assertVisiblePreviewAdmitted(
+                        await assertConcurrentHeadroomAdmitted(
                             `conversion (${profile.logicalCpus}c/${profile.totalRamBytes / GIB}GiB)`,
                             'cycle-conversion',
                         );
                         await phaseBroker.runWithCombineLease(10, new AbortController().signal, async () => {
-                            await assertVisiblePreviewAdmitted(
+                            await assertConcurrentHeadroomAdmitted(
                                 `combine (${profile.logicalCpus}c/${profile.totalRamBytes / GIB}GiB)`,
                                 'cycle-combine',
                             );
                         });
+                    },
+                );
+
+                // Detection phase must also preserve visible preview, OCR raster, and save headroom.
+                const detectionPolicy = resolveScanCleanupHostRasterAdmissionPolicy(
+                    capacity,
+                    baseCleanupOptions,
+                    profile.logicalCpus,
+                    profile.totalRamBytes,
+                );
+                const detectionSlotBytes = resolveScanCleanupHostLeaseResidentBytes({
+                    capacityBytes: capacity.estimatedResidentBytes,
+                    options: baseCleanupOptions,
+                    rasterMaxPixels: detectionPolicy.rasterMaxPixels,
+                });
+                const detectionSlots = Math.max(
+                    1,
+                    detectionPolicy.rasterConcurrency,
+                    detectionPolicy.cpuTokens ?? detectionPolicy.rasterConcurrency,
+                );
+                const detectionMaxBulkBytes = Math.max(detectionSlotBytes, capacity.estimatedResidentBytes - detectionSlotBytes);
+                await broker.run(
+                    {
+                        ownerId: 'scan-cleanup:1:detection',
+                        kind: 'scan-cleanup-detect-all',
+                        priority: 'user',
+                        resources: {
+                            cpuTokens: detectionPolicy.cpuTokens ?? detectionPolicy.rasterConcurrency,
+                            estimatedResidentBytes: Math.min(detectionMaxBulkBytes, detectionSlots * detectionSlotBytes),
+                            nativeProcesses: detectionPolicy.nativeProcesses ?? detectionPolicy.rasterConcurrency,
+                            ioWeight: Math.min(2, detectionPolicy.ioWeight ?? 1),
+                        },
+                        perOwnerLimit: 1,
+                    },
+                    async () => {
+                        await assertConcurrentHeadroomAdmitted(
+                            `detection (${profile.logicalCpus}c/${profile.totalRamBytes / GIB}GiB)`,
+                            'cycle-detection',
+                        );
                     },
                 );
             } finally {

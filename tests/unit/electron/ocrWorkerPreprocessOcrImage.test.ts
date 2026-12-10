@@ -251,4 +251,149 @@ describe('tryPreprocessOcrImage', () => {
         );
         expect(onDiagnostic).not.toHaveBeenCalled();
     });
+
+    it('uses up to 4 threads when idle and degrades to 1 thread immediately when a batch job holds bulk CPU', async () => {
+        const {
+            JobBroker,
+            MAIN_JOB_BROKER_INTERACTIVE_RESERVE,
+            MAIN_JOB_BROKER_MAX_INTERACTIVE_JOB_RESOURCES,
+            resolveMainJobBrokerCapacity,
+        } = await import('@electron/resources/jobBroker');
+        const renderedPpm = Buffer.from('P6\n100 200\n255\n', 'ascii');
+        mocks.open.mockImplementation(async () => ({
+            read: async (buffer: Buffer, offset: number, length: number, position: number) => {
+                const bytesRead = renderedPpm.copy(buffer, offset, position, Math.min(renderedPpm.length, position + length));
+                return {bytesRead};
+            },
+            close: async () => undefined,
+        }));
+        const capacity = resolveMainJobBrokerCapacity({
+            logicalCpus: 11,
+            totalRamBytes: 36 * 1024 ** 3,
+            safeMode: false,
+            detectedTier: 'high',
+            performanceMode: 'auto',
+            tier: 'high',
+        });
+        let now = 0;
+        const broker = new JobBroker(capacity, {
+            now: () => now,
+            maxInteractiveJobResources: MAIN_JOB_BROKER_MAX_INTERACTIVE_JOB_RESOURCES,
+            interactiveReserve: MAIN_JOB_BROKER_INTERACTIVE_RESERVE,
+        });
+        const {prepareOcrPageRasterFile} = await import('@electron/features/ocr/pipeline/tryPreprocessOcrImage');
+
+        // 1. Idle broker: 1-page clean OCR requests all 4 threads with exclusivePage: true.
+        await prepareOcrPageRasterFile({
+            renderedPath: '/tmp/page-idle.ppm',
+            pageNumber: 1,
+            dpi: 300,
+            cleanupMode: 'clean',
+            cleanupThreads: 4,
+            broker,
+            brokerOwnerId: 'ocr:idle',
+            log: mocks.log,
+            signal: new AbortController().signal,
+        });
+        expect(mocks.runScanCleanupEngineCall).toHaveBeenLastCalledWith(
+            expect.anything(),
+            expect.objectContaining({
+                cpuTokens: 4,
+                exclusivePage: true,
+            }),
+        );
+
+        // 2. Contended broker (Scan Cleanup holds 7/8 CPU, 4/5 processes, 1/5 I/O):
+        //    1-page clean OCR clamps to 1 thread (exclusivePage: false) and admits without queuing.
+        const scanCleanupLease = await broker.acquire({
+            ownerId: 'scan-cleanup:1:doc',
+            kind: 'scan-cleanup',
+            priority: 'user',
+            resources: {
+                cpuTokens: 7,
+                estimatedResidentBytes: 2 * 1024 ** 3,
+                nativeProcesses: 4,
+                ioWeight: 1,
+            },
+        });
+        try {
+            const abortController = new AbortController();
+            const pending = prepareOcrPageRasterFile({
+                renderedPath: '/tmp/page-contended.ppm',
+                pageNumber: 1,
+                dpi: 300,
+                cleanupMode: 'clean',
+                cleanupThreads: 4,
+                broker,
+                brokerOwnerId: 'ocr:contended',
+                log: mocks.log,
+                signal: abortController.signal,
+            });
+            await pending;
+            expect(broker.getSnapshot().queued).toBe(0);
+            expect(mocks.runScanCleanupEngineCall).toHaveBeenLastCalledWith(
+                expect.anything(),
+                expect.objectContaining({
+                    cpuTokens: 1,
+                    exclusivePage: false,
+                }),
+            );
+        } finally {
+            scanCleanupLease.release();
+        }
+
+        // 3. Active combine (4/8 CPU) with an aged 7-CPU conversion queued behind it:
+        //    1-page clean OCR drops to 1 thread so it stays eligible for the single-job
+        //    bypass and runs ahead immediately instead of stalling behind the conversion.
+        const combineLease = await broker.acquire({
+            ownerId: 'scan-cleanup:1:combine',
+            kind: 'scan-cleanup-combine',
+            priority: 'user',
+            resources: {
+                cpuTokens: 4,
+                estimatedResidentBytes: 512 * 1024 ** 2,
+                nativeProcesses: 1,
+                ioWeight: 1,
+            },
+        });
+        const queuedConversionAbort = new AbortController();
+        const queuedConversion = broker.acquire({
+            ownerId: 'scan-cleanup:2:doc',
+            kind: 'scan-cleanup',
+            priority: 'user',
+            resources: {
+                cpuTokens: 7,
+                estimatedResidentBytes: 2 * 1024 ** 3,
+                nativeProcesses: 4,
+                ioWeight: 1,
+            },
+            signal: queuedConversionAbort.signal,
+        });
+        now = 10_000;
+        try {
+            await prepareOcrPageRasterFile({
+                renderedPath: '/tmp/page-combine-queued.ppm',
+                pageNumber: 1,
+                dpi: 300,
+                cleanupMode: 'clean',
+                cleanupThreads: 4,
+                broker,
+                brokerOwnerId: 'ocr:combine-queued',
+                log: mocks.log,
+                signal: new AbortController().signal,
+            });
+            expect(broker.getSnapshot().queued).toBe(1);
+            expect(mocks.runScanCleanupEngineCall).toHaveBeenLastCalledWith(
+                expect.anything(),
+                expect.objectContaining({
+                    cpuTokens: 1,
+                    exclusivePage: false,
+                }),
+            );
+        } finally {
+            queuedConversionAbort.abort();
+            await expect(queuedConversion).rejects.toThrow();
+            combineLease.release();
+        }
+    });
 });
