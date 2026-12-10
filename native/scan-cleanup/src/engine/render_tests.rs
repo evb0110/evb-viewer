@@ -6772,6 +6772,7 @@ mod tests {
         }
         let options = CleanupOptions {
             dpi: 150.0,
+            layout: crate::LayoutMode::Single,
             output_mode: OutputMode::Grayscale,
             normalize_illumination: false,
             crop_content: false,

@@ -140,6 +140,8 @@ export interface ICreateScanCleanupHostRasterBatchOptions {
     getAvailableScratchBytes?: ((directory: string) => Promise<number | null>) | undefined;
     pageTimeoutMs?: number | undefined;
     maxRetainedBatchBytes?: number | undefined;
+    /** Disable batch-local `pdfRasterHost` pooling (e.g. under serialized one-process leases). */
+    disableHostJobPool?: boolean | undefined;
 }
 
 function unscaleBatchDpi(dpi: number, userUnit: number): number {
@@ -207,10 +209,10 @@ export function createScanCleanupHostRasterBatchRenderer(options: ICreateScanCle
 
         const publishedPaths: string[] = [];
         const results: IScanCleanupRasterBatchResult[] = [];
-        let terminationProof: Promise<boolean> | undefined;
+        const terminationProofs: Promise<boolean>[] = [];
         let failure: unknown;
         const recordLocalProof: TTerminationProofSink = (proof) => {
-            terminationProof = proof;
+            terminationProofs.push(proof);
         };
         const scopedBrokerRun = chainJobBrokerRunContext(
             chainJobBrokerRunContext(input.brokerRun, input.onTerminationProof),
@@ -222,6 +224,7 @@ export function createScanCleanupHostRasterBatchRenderer(options: ICreateScanCle
             | import('@electron/features/scan-cleanup/scanCleanupSharedHostJobPool').IScanCleanupSharedHostJobPool
             | undefined;
         if (
+            options.disableHostJobPool !== true &&
             options.renderHostPage === undefined &&
             options.hostOptions?.sharedHostJob === undefined &&
             options.hostOptions?.openRasterJob === undefined &&
@@ -240,8 +243,27 @@ export function createScanCleanupHostRasterBatchRenderer(options: ICreateScanCle
                 ),
             );
 
+        const finalizeFailure = async (error: unknown, allowDeferredRollback: boolean): Promise<unknown> => {
+            if (getUnprovenNativeTerminationDetail(error) === undefined) {
+                await rollbackPublished();
+                return error;
+            }
+            const marked = markUnprovenNativeTermination(
+                error instanceof Error ? error : new Error(getErrorMessage(error)),
+                getUnprovenNativeTerminationDetail(error) ?? 'host raster termination unproven',
+            );
+            if (allowDeferredRollback && terminationProofs.length > 0) {
+                void Promise.all(terminationProofs)
+                    .then((proven) => (proven.every(Boolean) ? rollbackPublished() : undefined))
+                    .catch(() => undefined);
+            }
+            return marked;
+        };
+
+        let hasFailure = false;
         let disposeError: unknown;
         let hasDisposeError = false;
+        let disposeProofRecorded = false;
         let completed = false;
         try {
             for (const target of input.targets) {
@@ -333,38 +355,32 @@ export function createScanCleanupHostRasterBatchRenderer(options: ICreateScanCle
             completed = true;
         } catch (error) {
             failure = error;
-            if (getUnprovenNativeTerminationDetail(failure) === undefined) {
-                await rollbackPublished();
-            } else {
-                const marked = markUnprovenNativeTermination(
-                    failure instanceof Error ? failure : new Error(getErrorMessage(failure)),
-                    getUnprovenNativeTerminationDetail(failure) ?? 'host raster termination unproven',
-                );
-                void terminationProof?.then((proven) => (proven ? rollbackPublished() : undefined)).catch(() => undefined);
-                failure = marked;
-            }
+            hasFailure = true;
         } finally {
             if (ownedBatchHostPool !== undefined) {
+                const proofsBeforeDispose = terminationProofs.length;
                 try {
                     await ownedBatchHostPool.dispose('Scan cleanup host raster batch completed');
                 } catch (error) {
                     disposeError = error;
                     hasDisposeError = true;
                 }
+                disposeProofRecorded = terminationProofs.length > proofsBeforeDispose;
             }
         }
-        if (!completed) {
-            if (
-                hasDisposeError &&
-                getUnprovenNativeTerminationDetail(disposeError) !== undefined &&
-                getUnprovenNativeTerminationDetail(failure) === undefined
-            ) {
-                throw disposeError;
-            }
-            throw failure;
+        const disposeUnproven = hasDisposeError && getUnprovenNativeTerminationDetail(disposeError) !== undefined;
+        if (!completed || hasFailure) {
+            const effectiveError =
+                disposeUnproven && getUnprovenNativeTerminationDetail(failure) === undefined ? disposeError : failure;
+            const allowDeferredRollback = !disposeUnproven || disposeProofRecorded;
+            throw await finalizeFailure(effectiveError, allowDeferredRollback);
         }
         if (hasDisposeError) {
-            throw disposeError;
+            throw await finalizeFailure(disposeError, !disposeUnproven || disposeProofRecorded);
+        }
+        if (input.signal.aborted) {
+            await rollbackPublished();
+            input.signal.throwIfAborted();
         }
         return results;
     };

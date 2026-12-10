@@ -1342,26 +1342,27 @@ pub(crate) fn plan_canvas_placement(
         inner_width.saturating_sub(effective_content_width),
         inner_height.saturating_sub(content_height),
     );
-    // An uncut landscape sheet letterboxed onto a portrait matched canvas has
-    // large vertical slack; under automatic `Ink` placement, center it
-    // vertically instead of pinning it to the top of the portrait page.
-    let letterboxed_landscape_sheet = matches!(alignment, crate::PageAlignment::Ink)
-        && half == PageHalf::Full
-        && (overflow || undersized_paper)
-        && width > height
-        && canvas.height_px > canvas.width_px;
     // Ink placement puts this leaf's content at the height the caller measured
     // its ink at, and nowhere else: horizontally it is centred exactly like
     // `top-center`, and the paper scale and the overflow fit above stay
     // exactly as any other alignment planned them, so an anchored page is
     // never resampled differently from the document it belongs to.
-    let ink_anchor = (matches!(alignment, crate::PageAlignment::Ink)
-        && !letterboxed_landscape_sheet)
-        .then(|| options.placement_anchor_for(half))
-        .flatten();
     // Only a vertical anchor aligns this leaf's ink; a horizontal-only leaf
     // keeps the deferred spread-top behaviour.
-    let ink_anchor = ink_anchor.and_then(|anchor| anchor.y_normalized);
+    let raw_ink_anchor = matches!(alignment, crate::PageAlignment::Ink)
+        .then(|| options.placement_anchor_for(half))
+        .flatten()
+        .and_then(|anchor| anchor.y_normalized);
+    // An anchored uncut landscape sheet letterboxed onto a portrait matched
+    // canvas has large vertical slack; center it vertically instead of pinning
+    // it to the top of the portrait page. Unanchored Ink placement keeps its
+    // TopCenter fallback, and wide crops on portrait sheets stay anchored.
+    let letterboxed_landscape_sheet = raw_ink_anchor.is_some()
+        && half == PageHalf::Full
+        && (overflow || undersized_paper)
+        && paper_width > paper_height
+        && canvas.height_px > canvas.width_px;
+    let ink_anchor = raw_ink_anchor.filter(|_| !letterboxed_landscape_sheet);
     if letterboxed_landscape_sheet {
         aligned_y = inner_height.saturating_sub(content_height) / 2;
     } else if let Some(y_normalized) = ink_anchor {

@@ -372,6 +372,20 @@ fn binding_track_connected_to_outer_spread_perimeter_is_still_owned() {
 }
 
 #[test]
+fn inset_authored_frame_with_center_divider_is_not_exempted_from_paired_border() {
+    let mut sheet = Sheet::new();
+    // Tall inset box (100 px from outer edges, well inside the sheet perimeter)
+    // divided down the center: must remain vetoed as authored artwork.
+    sheet.fill(100, 40, 6, HEIGHT - 80, 0);
+    sheet.fill(WIDTH - 106, 40, 6, HEIGHT - 80, 0);
+    sheet.fill(100, 40, WIDTH - 200, 5, 0);
+    sheet.fill(100, HEIGHT - 45, WIDTH - 200, 5, 0);
+    sheet = sheet.trunk(600.0, 600.0, 40..HEIGHT - 40);
+    let (ownership, _) = sheet.ownership(&[600.0]);
+    assert!(ownership.is_empty());
+}
+
+#[test]
 fn certified_wide_binding_gutter_bar_is_owned() {
     let mut sheet = Sheet::new().text_blocks();
     // A 7 mm wide dark book-binding gutter bar (~41 px at 150 DPI).

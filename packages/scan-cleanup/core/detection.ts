@@ -212,6 +212,13 @@ export interface IScanCleanupDetectionRetention<TDocument> {
 export interface IScanCleanupDetectionDependencies {
     evidenceDirectory?: string | undefined;
     onResultStoreReady?: (store: IScanCleanupDetectionResultStore) => void;
+    /**
+     * Optional teardown hook invoked after batched detection finishes (whether
+     * it succeeded or failed) and before `runScanCleanupDetection` releases the
+     * document claim or removes its scratch directory. Any unproven native
+     * termination thrown here prevents premature document/scratch release.
+     */
+    finalizeRasterSession?: (() => Promise<void>) | undefined;
     fileSystem?: {
         copyFile: (source: string, destination: string) => Promise<void>;
         mkdir: (path: string, options?: {recursive?: boolean}) => Promise<string | undefined>;
@@ -1194,22 +1201,54 @@ export async function runScanCleanupDetection<TDocument>(
                 rasterMaxPixels: policy.rasterMaxPixels,
                 publish,
             });
-            const outcome = await runBatchedScanCleanupDetection(
-                request,
-                signal,
-                retention,
-                pageSizeStore,
-                recorder,
-                dependencies,
-                policy,
-                log,
-                document,
-                pageScope,
-                totalPages,
-                scratch,
-            );
+            let outcome: Awaited<ReturnType<typeof runBatchedScanCleanupDetection>> | undefined;
+            let runError: unknown;
+            let hasRunError = false;
+            let finalizeError: unknown;
+            let hasFinalizeError = false;
+            try {
+                outcome = await runBatchedScanCleanupDetection(
+                    request,
+                    signal,
+                    retention,
+                    pageSizeStore,
+                    recorder,
+                    dependencies,
+                    policy,
+                    log,
+                    document,
+                    pageScope,
+                    totalPages,
+                    scratch,
+                );
+            } catch (error) {
+                runError = error;
+                hasRunError = true;
+            } finally {
+                if (dependencies.finalizeRasterSession !== undefined) {
+                    try {
+                        await dependencies.finalizeRasterSession();
+                    } catch (error) {
+                        finalizeError = error;
+                        hasFinalizeError = true;
+                    }
+                }
+            }
+            if (hasRunError) {
+                if (
+                    hasFinalizeError &&
+                    getUnprovenNativeTerminationDetail(finalizeError) !== undefined &&
+                    getUnprovenNativeTerminationDetail(runError) === undefined
+                ) {
+                    throw finalizeError;
+                }
+                throw runError;
+            }
+            if (hasFinalizeError) {
+                throw finalizeError;
+            }
             resultStoreTransferred = true;
-            return outcome;
+            return outcome!;
         } finally {
             // A failed run must not leave a throttled progress frame pending.
             recorder?.dispose();

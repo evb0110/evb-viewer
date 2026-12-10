@@ -126,4 +126,36 @@ fn scan_stream_validates_tr_operands_earlier_stream_cover_inline_images_and_quot
         vec![Object::string_literal("old")],
     ))
     .is_empty());
+
+    // A stream containing an unrecognized compatibility operator (`BX @ EX`)
+    // causes lopdf's permissive decoder to stop early before trailing drawing
+    // commands; completeness must be false so rewriting refuses instead of
+    // truncating visible page content.
+    let truncated_stream =
+        b"q BI /W 1 /H 1 /IM true /BPC 1 ID \x00 EI Q BT /F1 12 Tf 3 Tr (old) Tj ET BX @ EX 1 0 0 rg 0 0 20 20 re f";
+    let (_, complete_truncated) = parse_content_with_completeness(truncated_stream)
+        .unwrap()
+        .unwrap();
+    assert!(!complete_truncated);
+    // Even when `1 0 R` sequences inside `BX ... EX` happen to match the
+    // trailing operator count, exact operator-name comparison still detects
+    // lopdf's early stop.
+    let same_count_truncated =
+        b"BT /F1 12 Tf 3 Tr (old) Tj ET BX 1 0 R 1 0 R 1 0 R 1 0 R 1 0 R @ EX 1 0 0 rg 0 0 20 20 re f";
+    let (_, complete_same_count) = parse_content_with_completeness(same_count_truncated)
+        .unwrap()
+        .unwrap();
+    assert!(!complete_same_count);
+    let (_, complete_valid) = parse_content_with_completeness(decoded_bi_stream)
+        .unwrap()
+        .unwrap();
+    assert!(complete_valid);
+    // An unfiltered inline image whose pixel byte is 0x20 (space) must still
+    // be recognized as completely decoded by `Content::decode_strict`.
+    let space_pixel_bi_stream =
+        b"q BI /W 1 /H 1 /IM true /BPC 1 ID \x20 EI Q BT /F1 12 Tf 3 Tr (old) Tj ET";
+    let (_, complete_space_pixel) = parse_content_with_completeness(space_pixel_bi_stream)
+        .unwrap()
+        .unwrap();
+    assert!(complete_space_pixel);
 }

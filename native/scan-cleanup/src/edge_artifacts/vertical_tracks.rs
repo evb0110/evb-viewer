@@ -107,9 +107,17 @@ impl PaperField {
                 values.push(level as f64);
             }
         }
-        let mut sorted = values.clone();
-        sorted.sort_by(|a, b| a.total_cmp(b));
-        let sheet_paper = sorted[sorted.len() / 2];
+        let mut paper_tiles: Vec<f64> = values
+            .iter()
+            .copied()
+            .filter(|&v| (180.0..=251.0).contains(&v))
+            .collect();
+        let sheet_paper = if !paper_tiles.is_empty() && paper_tiles.len() * 10 >= values.len() {
+            paper_tiles.sort_by(|a, b| a.total_cmp(b));
+            paper_tiles[paper_tiles.len() / 2]
+        } else {
+            255.0
+        };
         Self {
             tile,
             columns,
@@ -1115,9 +1123,10 @@ fn paired_border(
 ) -> bool {
     let separation = scale.mm(10.0);
     let step = scale.px(FIT_BIN_MM);
-    let width = search.raw.width();
-    let height = search.raw.height();
-    let outer_edge_band = (width / 8).max(scale.px(OUTER_CORRIDOR_MM));
+    let (sheet_top, sheet_bottom) = sheet_vertical_bounds(search.raw);
+    let (sheet_left, sheet_right) = sheet_horizontal_bounds(search.raw);
+    let sheet_height = (sheet_bottom + 1 - sheet_top) as f64;
+    let outer_corridor = scale.px(OUTER_CORRIDOR_MM);
     let mut sampled = 0usize;
     let mut paired = 0usize;
     for run in track.runs.iter().step_by(step.max(1)) {
@@ -1130,12 +1139,16 @@ fn paired_border(
         let centre = run.center();
         let binding_perimeter = track.kind == TrackKind::Binding
             && search.seam_supported
-            && (component.bottom + 1 - component.top) as f64 >= 0.80 * height as f64;
+            && (component.bottom + 1 - component.top) as f64 >= 0.80 * sheet_height
+            && (component.left <= sheet_left + outer_corridor
+                || component.right + outer_corridor >= sheet_right);
         let far = (component.left..=component.right).any(|x| {
             if (x as f64 - centre).abs() < separation || components.label_at(x, run.y) != label {
                 return false;
             }
-            if binding_perimeter && (x < outer_edge_band || x + outer_edge_band >= width) {
+            if binding_perimeter
+                && (x <= sheet_left + outer_corridor || x + outer_corridor >= sheet_right)
+            {
                 return false;
             }
             true
@@ -1653,12 +1666,23 @@ fn sheet_vertical_bounds(raw: &GrayImage) -> (usize, usize) {
     let sheet_min = width / 2;
     let is_canvas_row = |y: usize| raw.row(y).iter().filter(|&&v| v >= 252).count() >= canvas_min;
     let is_sheet_row = |y: usize| raw.row(y).iter().filter(|&&v| v < 250).count() >= sheet_min;
+    let is_paper_row = |y: usize| {
+        raw.row(y)
+            .iter()
+            .filter(|&&v| (120..250).contains(&v))
+            .count()
+            >= sheet_min
+    };
 
     let mut top = 0usize;
     while top < max_pad && is_canvas_row(top) {
         top += 1;
     }
-    if top > 0 && (top >= height || !is_sheet_row(top)) {
+    if top > 0
+        && (top >= height
+            || !is_sheet_row(top)
+            || !(top..=(top + 16).min(height - 1)).any(is_paper_row))
+    {
         top = 0;
     }
     let mut bottom = height - 1;
@@ -1666,10 +1690,62 @@ fn sheet_vertical_bounds(raw: &GrayImage) -> (usize, usize) {
     while bottom > min_bottom && is_canvas_row(bottom) {
         bottom -= 1;
     }
-    if bottom < height - 1 && (bottom <= top || !is_sheet_row(bottom)) {
+    if bottom < height - 1
+        && (bottom <= top
+            || !is_sheet_row(bottom)
+            || !(bottom.saturating_sub(16)..=bottom).any(is_paper_row))
+    {
         bottom = height - 1;
     }
     (top, bottom)
+}
+
+/// Horizontal bounds `(left, right)` (inclusive) of the scanned sheet inside
+/// `raw`, excluding uniform pure-white PDF canvas padding when a grayscale or
+/// color scan is mounted inside a larger page box.
+fn sheet_horizontal_bounds(raw: &GrayImage) -> (usize, usize) {
+    let height = raw.height();
+    let width = raw.width();
+    if height == 0 || width == 0 {
+        return (0, 0);
+    }
+    let max_pad = (width / 10).max(1);
+    let canvas_min = (height * 98) / 100;
+    let sheet_min = height / 2;
+    let is_canvas_col =
+        |x: usize| (0..height).filter(|&y| raw.get(x, y) >= 252).count() >= canvas_min;
+    let is_sheet_col = |x: usize| (0..height).filter(|&y| raw.get(x, y) < 250).count() >= sheet_min;
+    let is_paper_col = |x: usize| {
+        (0..height)
+            .filter(|&y| (120..250).contains(&raw.get(x, y)))
+            .count()
+            >= sheet_min
+    };
+
+    let mut left = 0usize;
+    while left < max_pad && is_canvas_col(left) {
+        left += 1;
+    }
+    if left > 0
+        && (left >= width
+            || !is_sheet_col(left)
+            || !(left..=(left + 16).min(width - 1)).any(is_paper_col))
+    {
+        left = 0;
+    }
+    let mut right = width - 1;
+    let min_right = width.saturating_sub(1 + max_pad);
+    while right > min_right && is_canvas_col(right) {
+        right -= 1;
+    }
+    if right < width - 1
+        && (right <= left
+            || !is_sheet_col(right)
+            || !(right.saturating_sub(16)..=right).any(is_paper_col))
+    {
+        right = width - 1;
+    }
+    (left, right)
 }
 
 /// Rows of a head or tail wedge: the contiguous, overlapping rows that run

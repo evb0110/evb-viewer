@@ -462,7 +462,13 @@ export function scanCleanupDetectionOwner(
                                         return undefined;
                                     }
                                 };
-                                const sharedHostJobPool = usesHostRaster
+                                const leasedNativeProcesses = rasterPolicy.nativeProcesses ?? rasterPolicy.rasterConcurrency;
+                                // Pooling keeps one hidden Chromium renderer open across pages alongside
+                                // Scan Cleanup analysis and any Op 47 worker, so only enable it when the
+                                // broker lease allows at least 3 concurrent native processes.
+                                const allowSharedHostJobPool =
+                                    usesHostRaster && rasterPolicy.serializeStages !== true && leasedNativeProcesses >= 3;
+                                const sharedHostJobPool = allowSharedHostJobPool
                                     ? createScanCleanupSharedHostJobPool({signal: job.signal})
                                     : undefined;
                                 const hostDetectionRenderers = usesHostRaster
@@ -479,6 +485,7 @@ export function scanCleanupDetectionOwner(
                                               fileSystem,
                                               resolvePageGeometry,
                                               legacyDpiIncludesUserUnit: true,
+                                              ...(allowSharedHostJobPool ? {} : {disableHostJobPool: true}),
                                               ...(sharedHostJobPool === undefined
                                                   ? {}
                                                   : {hostOptions: {openRasterJob: sharedHostJobPool.openRasterJob}}),
@@ -555,6 +562,12 @@ export function scanCleanupDetectionOwner(
                                                 detectionRetention,
                                                 {
                                                     ...detectionDependencies,
+                                                    ...(sharedHostJobPool === undefined
+                                                        ? {}
+                                                        : {
+                                                              finalizeRasterSession: () =>
+                                                                  sharedHostJobPool.dispose('Scan cleanup detection finished'),
+                                                          }),
                                                     onResultStoreReady: (store) => detectionLifecycle.ownResultStore(jobId, store),
                                                 },
                                                 {

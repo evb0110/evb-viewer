@@ -2,7 +2,7 @@ use crate::engine::prepare::build_analysis_level;
 use scan_primitives::parallel::{self, prelude::*};
 use scan_primitives::{
     morphology::{open, reconstruct_binary},
-    threshold::{otsu_threshold, threshold_global},
+    threshold::{otsu_from_histogram, otsu_threshold, threshold_global},
     BinaryImage, GrayImage,
 };
 
@@ -20,6 +20,47 @@ pub fn detect_skew(source: &GrayImage, dpi: f64) -> DeskewResult {
     detect_skew_excluding(source, dpi, None)
 }
 
+/// Otsu threshold computed strictly over unmasked pixels (`!excluded`).
+/// Returns `0` (forcing abstention) when the unmasked region has fewer than 64
+/// pixels or lacks ink-level contrast (`p95 - dark_level < 32`), so empty or
+/// lightly streaked paper margins around a masked photograph are never split
+/// into hallucinated ink.
+fn deskew_threshold_excluding(working: &GrayImage, excluded: &BinaryImage) -> u8 {
+    let mut histogram = [0u64; 256];
+    let mut total = 0u64;
+    for y in 0..working.height() {
+        let row = working.row(y);
+        for (x, &v) in row.iter().enumerate() {
+            if !excluded.get(x, y) {
+                histogram[usize::from(v)] += 1;
+                total += 1;
+            }
+        }
+    }
+    if total < 64 {
+        return 0;
+    }
+    let percentile = |target: u64| -> u8 {
+        let mut seen = 0u64;
+        for (level, &count) in histogram.iter().enumerate() {
+            seen += count;
+            if seen >= target.max(1) {
+                return level as u8;
+            }
+        }
+        255
+    };
+    // Sparse text often covers only 1-4% of the page, so measure the dark
+    // tail at the 32-pixel floor that `score_skew` itself requires rather than
+    // a fixed 5th percentile that lands on paper.
+    let dark_level = percentile(32);
+    let p95 = percentile((total * 19).div_ceil(20));
+    if p95.saturating_sub(dark_level) < 32 {
+        return 0;
+    }
+    otsu_from_histogram(&histogram).min(p95.saturating_sub(18))
+}
+
 /// Detects page skew while ignoring pixels inside `exclude` (such as detected
 /// photographs and outer acquisition borders whose internal edges or framing
 /// should not rotate the page).
@@ -29,12 +70,11 @@ pub(crate) fn detect_skew_excluding(
     exclude: Option<&BinaryImage>,
 ) -> DeskewResult {
     let working = build_analysis_level(source, dpi, 150.0).image;
-    let mut binary = threshold_global(&working, otsu_threshold(&working));
-    if let Some(mask) = exclude {
-        let excluded = if mask.width() == binary.width() && mask.height() == binary.height() {
+    let excluded = exclude.map(|mask| {
+        if mask.width() == working.width() && mask.height() == working.height() {
             scan_primitives::morphology::dilate(mask, 2, 2)
         } else {
-            let (bw, bh) = (binary.width(), binary.height());
+            let (bw, bh) = (working.width(), working.height());
             let (mw, mh) = (mask.width(), mask.height());
             let scaled = BinaryImage::from_fn_parallel(bw, bh, |x, y| {
                 let sx = (x * mw / bw.max(1)).min(mw.saturating_sub(1));
@@ -42,7 +82,14 @@ pub(crate) fn detect_skew_excluding(
                 mask.get(sx, sy)
             });
             scan_primitives::morphology::dilate(&scaled, 2, 2)
-        };
+        }
+    });
+    let threshold = excluded.as_ref().map_or_else(
+        || otsu_threshold(&working),
+        |mask| deskew_threshold_excluding(&working, mask),
+    );
+    let mut binary = threshold_global(&working, threshold);
+    if let Some(excluded) = excluded {
         let excluded_area = excluded.count_black();
         let total_area = binary.width().saturating_mul(binary.height()).max(1);
         binary = binary.subtract(&excluded);
@@ -283,5 +330,70 @@ mod tests {
         let masked = detect_skew_excluding(&gray, 150.0, Some(&picture_mask));
         assert!(!masked.accepted);
         assert_eq!(masked.angle_degrees, 0.0);
+    }
+
+    #[test]
+    fn detect_skew_excluding_keeps_faint_text_beside_dark_photo_and_abstains_on_blank_noisy_margins(
+    ) {
+        // Left half: dark photo (masked). Right half: faint tilted text (luma 165 on 235 paper).
+        let tilted_text = rotate(&text_page(220, 220), -3.0);
+        let mut mixed = GrayImage::new(440, 220, 235);
+        let mut mask = BinaryImage::new(440, 220);
+        for y in 0..220 {
+            for x in 0..210 {
+                mixed.set(x, y, 30 + ((x + y) % 25) as u8);
+                mask.set(x, y, true);
+            }
+            for x in 0..220 {
+                if tilted_text.get(x, y) {
+                    mixed.set(220 + x, y, 165);
+                }
+            }
+        }
+        let recovered = detect_skew_excluding(&mixed, 150.0, Some(&mask));
+        assert!(
+            recovered.accepted && (recovered.angle_degrees - (-3.0)).abs() <= 0.35,
+            "expected ~-3 deg skew from faint unmasked text, got {:?}",
+            recovered
+        );
+
+        // Dark masked photo with blank, lightly textured paper margins (224..238):
+        // must NOT split paper noise into ink and hallucinate a skew angle.
+        let mut photo_with_noisy_margins = GrayImage::new(440, 220, 235);
+        for y in 0..220 {
+            for x in 0..440 {
+                if mask.get(x, y) {
+                    photo_with_noisy_margins.set(x, y, 35);
+                } else {
+                    photo_with_noisy_margins.set(x, y, 226 + ((x * 3 + y * 7) % 12) as u8);
+                }
+            }
+        }
+        let abstained = detect_skew_excluding(&photo_with_noisy_margins, 150.0, Some(&mask));
+        assert!(
+            !abstained.accepted,
+            "expected abstention on noisy blank margins, got {:?}",
+            abstained
+        );
+
+        // Light masked photo (232..240) beside short tilted luma-226 paper streaks
+        // on 235 paper must also abstain instead of falling back to full-image Otsu.
+        let mut light_photo_with_streaks = GrayImage::new(440, 220, 235);
+        for y in 0..220 {
+            for x in 0..210 {
+                light_photo_with_streaks.set(x, y, 232 + ((x + y) % 9) as u8);
+            }
+            for x in 0..220 {
+                if tilted_text.get(x, y) {
+                    light_photo_with_streaks.set(220 + x, y, 226);
+                }
+            }
+        }
+        let streak_abstained = detect_skew_excluding(&light_photo_with_streaks, 150.0, Some(&mask));
+        assert!(
+            !streak_abstained.accepted,
+            "expected abstention on shallow paper streaks beside light photo, got {:?}",
+            streak_abstained
+        );
     }
 }

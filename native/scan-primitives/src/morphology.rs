@@ -1037,7 +1037,7 @@ pub fn reconstruct_binary(marker: &BinaryImage, mask: &BinaryImage) -> BinaryIma
     }
 
     // Seed remaining non-causal frontier bits word-by-word and finish via DFS.
-    let mut stack: Vec<(u32, u32)> = Vec::new();
+    let mut stack: Vec<(usize, usize)> = Vec::new();
     {
         let out_words = output.words_mut();
         for y in 0..height {
@@ -1075,7 +1075,7 @@ pub fn reconstruct_binary(marker: &BinaryImage, mask: &BinaryImage) -> BinaryIma
                     while seeds != 0 {
                         let bit = seeds.leading_zeros() as usize;
                         seeds &= !(1u32 << (31 - bit));
-                        stack.push(((base_x + bit) as u32, y as u32));
+                        stack.push((base_x + bit, y));
                     }
                 }
             }
@@ -1083,15 +1083,13 @@ pub fn reconstruct_binary(marker: &BinaryImage, mask: &BinaryImage) -> BinaryIma
     }
 
     let out_words = output.words_mut();
-    while let Some((xu, yu)) = stack.pop() {
-        let x = xu as usize;
-        let y = yu as usize;
+    while let Some((x, y)) = stack.pop() {
         let mut try_visit = |nx: usize, ny: usize| {
             let idx = ny * wpl + (nx >> 5);
             let bit = 1u32 << (31 - (nx & 31));
             if (mask_words[idx] & bit) != 0 && (out_words[idx] & bit) == 0 {
                 out_words[idx] |= bit;
-                stack.push((nx as u32, ny as u32));
+                stack.push((nx, ny));
             }
         };
         if x > 0 {
@@ -1215,7 +1213,7 @@ fn reconstruct_gray_in_place<const EROSION: bool>(output: &mut GrayImage, mask: 
 
     // Vincent's 256-bucket hierarchical queue: monotonic level order guarantees
     // every remaining pixel settles on its first pop (O(N), bit-exact).
-    let mut buckets: [Vec<u32>; 256] = std::array::from_fn(|_| Vec::new());
+    let mut buckets: [Vec<usize>; 256] = std::array::from_fn(|_| Vec::new());
     for y in 1..=height {
         let row = y * stride;
         for x in 1..=width {
@@ -1233,7 +1231,7 @@ fn reconstruct_gray_in_place<const EROSION: bool>(output: &mut GrayImage, mask: 
                     || (v.min(msk[idx + stride]) > out[idx + stride])
             };
             if can_improve {
-                buckets[usize::from(v)].push(idx as u32);
+                buckets[usize::from(v)].push(idx);
             }
         }
     }
@@ -1241,8 +1239,7 @@ fn reconstruct_gray_in_place<const EROSION: bool>(output: &mut GrayImage, mask: 
     if EROSION {
         for level in 0..256usize {
             let v = level as u8;
-            while let Some(idx_u32) = buckets[level].pop() {
-                let idx = idx_u32 as usize;
+            while let Some(idx) = buckets[level].pop() {
                 if out[idx] != v {
                     continue;
                 }
@@ -1250,7 +1247,7 @@ fn reconstruct_gray_in_place<const EROSION: bool>(output: &mut GrayImage, mask: 
                     let cand = v.max(msk[nidx]);
                     if cand < out[nidx] {
                         out[nidx] = cand;
-                        buckets[usize::from(cand)].push(nidx as u32);
+                        buckets[usize::from(cand)].push(nidx);
                     }
                 }
             }
@@ -1258,8 +1255,7 @@ fn reconstruct_gray_in_place<const EROSION: bool>(output: &mut GrayImage, mask: 
     } else {
         for level in (0..256usize).rev() {
             let v = level as u8;
-            while let Some(idx_u32) = buckets[level].pop() {
-                let idx = idx_u32 as usize;
+            while let Some(idx) = buckets[level].pop() {
                 if out[idx] != v {
                     continue;
                 }
@@ -1267,7 +1263,7 @@ fn reconstruct_gray_in_place<const EROSION: bool>(output: &mut GrayImage, mask: 
                     let cand = v.min(msk[nidx]);
                     if cand > out[nidx] {
                         out[nidx] = cand;
-                        buckets[usize::from(cand)].push(nidx as u32);
+                        buckets[usize::from(cand)].push(nidx);
                     }
                 }
             }

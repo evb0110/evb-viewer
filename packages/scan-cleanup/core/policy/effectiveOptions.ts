@@ -126,6 +126,12 @@ export interface IResolveEffectiveScanCleanupOptionsInput {
     requestedRenderDpi?: number;
     renderCrop?: INativeScanCleanupOptionsV3['renderCrop'];
     resolvedOutputMode?: TScanCleanupOutputMode;
+    /**
+     * Locks `resolvedOutputMode` even on an Auto two-page spread (used when
+     * rendering a single leaf's detail tile whose base output mode is already
+     * known).
+     */
+    lockResolvedOutputMode?: boolean;
     preferSoftAlphaForeground?: boolean;
     resolvedTextToneDiagnostics?: INativeScanCleanupOptionsV3['resolvedTextToneDiagnostics'];
     observedLayout?: TScanCleanupLayoutClassification;
@@ -372,6 +378,7 @@ export function resolveEffectiveScanCleanupOptions({
     requestedRenderDpi = dpi,
     renderCrop,
     resolvedOutputMode,
+    lockResolvedOutputMode = false,
     preferSoftAlphaForeground,
     resolvedTextToneDiagnostics,
     observedLayout,
@@ -403,6 +410,7 @@ export function resolveEffectiveScanCleanupOptions({
     // Keep `outputMode: 'auto'` so the engine resolves each leaf independently.
     const autoSpreadPerLeaf =
         !lossless &&
+        !lockResolvedOutputMode &&
         options.outputMode === 'auto' &&
         pageOverride.outputModeOverride === undefined &&
         (layout === 'force-two-page' || observedLayout === 'two-page-spread');

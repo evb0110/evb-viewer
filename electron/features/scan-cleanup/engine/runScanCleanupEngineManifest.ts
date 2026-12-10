@@ -1192,7 +1192,7 @@ async function resolveManifestInkCalibration(
                     trustedMrcBackgroundPath: page.trustedMrcBackgroundPath!,
                 },
                 brokerRun,
-                getConcurrency(),
+                1,
                 laneSignal,
             );
         });
@@ -1218,7 +1218,7 @@ async function resolveManifestInkCalibration(
                     trustedMrcBackgroundPath: calPage.trustedMrcBackgroundPath,
                 },
                 brokerRun,
-                getConcurrency(),
+                1,
                 laneSignal,
             ),
         );
@@ -1257,7 +1257,7 @@ async function resolveManifestInkCalibration(
                     trustedMrcBackgroundPath: page.trustedMrcBackgroundPath!,
                 },
                 brokerRun,
-                getConcurrency(),
+                1,
                 laneSignal,
             );
         });

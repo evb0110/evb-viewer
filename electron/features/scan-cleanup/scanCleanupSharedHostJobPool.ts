@@ -1,6 +1,19 @@
 import {rm} from 'node:fs/promises';
-import {openPdfRasterJob, type IOpenPdfRasterJobOptions, type IPdfRasterCloseResult, type IPdfRasterJob} from '@electron/pdf/pdfRasterHost';
+import {
+    openPdfRasterJob,
+    PdfRasterHostError,
+    type IOpenPdfRasterJobOptions,
+    type IPdfRasterCloseResult,
+    type IPdfRasterJob,
+} from '@electron/pdf/pdfRasterHost';
 import {markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
+
+/**
+ * Proactively recycle a pooled `pdfRasterHost` job once its cumulative unique
+ * PDF byte reads reach half of the default 128 MiB per-job range budget so
+ * large multi-page books do not trip `RANGE_LIMIT_EXCEEDED` mid-run.
+ */
+const SHARED_HOST_RECYCLE_UNIQUE_BYTES = 64 * 1024 * 1024;
 
 export interface IScanCleanupSharedHostJobPool {
     /**
@@ -21,20 +34,18 @@ export interface IScanCleanupSharedHostJobPool {
 export function createScanCleanupSharedHostJobPool(poolOptions?: {
     signal?: AbortSignal | undefined;
     openRasterJob?: typeof openPdfRasterJob | undefined;
+    recycleUniqueBytes?: number | undefined;
 }): IScanCleanupSharedHostJobPool {
     const baseOpenJob = poolOptions?.openRasterJob ?? openPdfRasterJob;
-    let active: {key: string; job: IPdfRasterJob} | null = null;
+    const recycleUniqueBytes = poolOptions?.recycleUniqueBytes ?? SHARED_HOST_RECYCLE_UNIQUE_BYTES;
+    let active: {key: string; job: IPdfRasterJob; reusable: boolean} | null = null;
     let disposed = false;
     let lockTail: Promise<void> = Promise.resolve();
 
-    const closeActive = async (reason: string) => {
-        if (active === null) {
-            return;
-        }
-        const {job} = active;
-        active = null;
+    const closeJobAndVerify = async (job: IPdfRasterJob, reason: string, canceled = false) => {
         const closeResult = await job.close({
             keepStagedOutputs: false,
+            ...(canceled ? {canceled: true} : {}),
             reason,
         });
         if (closeResult.terminationProven !== true) {
@@ -43,9 +54,20 @@ export function createScanCleanupSharedHostJobPool(poolOptions?: {
         }
     };
 
-    const acquireSlot = async (signal: AbortSignal | undefined): Promise<() => void> => {
+    const closeActive = async (reason: string) => {
+        if (active === null) {
+            return;
+        }
+        const {job} = active;
+        active = null;
+        await closeJobAndVerify(job, reason);
+    };
+
+    const acquireSlot = async (signal: AbortSignal | undefined, ignorePoolAbort = false): Promise<() => void> => {
         signal?.throwIfAborted();
-        poolOptions?.signal?.throwIfAborted();
+        if (!ignorePoolAbort) {
+            poolOptions?.signal?.throwIfAborted();
+        }
         const prev = lockTail;
         let release!: () => void;
         lockTail = new Promise<void>((resolve) => {
@@ -54,12 +76,53 @@ export function createScanCleanupSharedHostJobPool(poolOptions?: {
         await prev;
         try {
             signal?.throwIfAborted();
-            poolOptions?.signal?.throwIfAborted();
+            if (!ignorePoolAbort) {
+                poolOptions?.signal?.throwIfAborted();
+            }
         } catch (error) {
             release();
             throw error;
         }
         return release;
+    };
+
+    const openUnderlyingJob = async (
+        sharedOpenOpts: Omit<IOpenPdfRasterJobOptions, 'limits' | 'signal'>,
+        startupSignal: AbortSignal | undefined,
+    ): Promise<IPdfRasterJob> => {
+        startupSignal?.throwIfAborted();
+        poolOptions?.signal?.throwIfAborted();
+        // Honor the calling page's startup timeout/abort only while opening
+        // the hidden host; once opened, detach it so per-page timeout cleanup
+        // never cancels subsequent pages sharing this job.
+        const startupController = new AbortController();
+        const onStartupAbort = () => {
+            startupController.abort(startupSignal?.reason);
+        };
+        if (startupSignal !== undefined) {
+            if (startupSignal.aborted) {
+                startupController.abort(startupSignal.reason);
+            } else {
+                startupSignal.addEventListener('abort', onStartupAbort, {once: true});
+            }
+        }
+        const jobSignal =
+            poolOptions?.signal === undefined ? startupController.signal : AbortSignal.any([poolOptions.signal, startupController.signal]);
+        let opened: IPdfRasterJob;
+        try {
+            opened = await baseOpenJob({
+                ...sharedOpenOpts,
+                signal: jobSignal,
+            });
+        } finally {
+            startupSignal?.removeEventListener('abort', onStartupAbort);
+        }
+        if (startupController.signal.aborted) {
+            await closeJobAndVerify(opened, 'Scan cleanup shared raster startup aborted', true);
+            startupSignal?.throwIfAborted();
+            throw startupController.signal.reason ?? new Error('Scan cleanup shared raster startup aborted');
+        }
+        return opened;
     };
 
     const openPooledJob: typeof openPdfRasterJob = async (openOpts: IOpenPdfRasterJobOptions): Promise<IPdfRasterJob> => {
@@ -75,30 +138,29 @@ export function createScanCleanupSharedHostJobPool(poolOptions?: {
             }
         };
 
+        const {limits: _perPageLimits, signal: perPageSignal, ...sharedOpenOpts} = openOpts;
+        const witness = openOpts.expectedSourceWitness;
+        const witnessKey =
+            witness === undefined ? '' : `${String(witness.dev)}:${String(witness.ino)}:${String(witness.size)}:${String(witness.mtimeNs)}`;
+        const key = `${openOpts.sourcePath}\u0000${openOpts.revisionId ?? ''}\u0000${witnessKey}\u0000${openOpts.limitPreset ?? ''}`;
+
         let underlying: IPdfRasterJob;
         try {
             if (disposed) {
                 throw new Error('Scan cleanup shared host raster pool is disposed');
             }
-            const witness = openOpts.expectedSourceWitness;
-            const witnessKey =
-                witness === undefined
-                    ? ''
-                    : `${String(witness.dev)}:${String(witness.ino)}:${String(witness.size)}:${String(witness.mtimeNs)}`;
-            const key = `${openOpts.sourcePath}\u0000${openOpts.revisionId ?? ''}\u0000${witnessKey}\u0000${openOpts.limitPreset ?? ''}`;
-            if (active !== null && (active.key !== key || active.job.isClosed === true)) {
+            if (
+                active !== null &&
+                (active.key !== key ||
+                    !active.reusable ||
+                    active.job.isClosed === true ||
+                    active.job.getMetrics().uniqueReadBytes >= recycleUniqueBytes)
+            ) {
                 await closeActive('Scan cleanup shared raster job recycled');
             }
             if (active === null) {
-                // Omit per-page tightened `limits` so pages with slightly varying
-                // dimensions within the same `limitPreset` share one open host job;
-                // each page still enforces its own bounds in `renderScanCleanupHostPage`.
-                const {limits: _perPageLimits, signal: _perPageSignal, ...sharedOpenOpts} = openOpts;
-                const opened = await baseOpenJob({
-                    ...sharedOpenOpts,
-                    ...(poolOptions?.signal === undefined ? {} : {signal: poolOptions.signal}),
-                });
-                active = {key, job: opened};
+                const opened = await openUnderlyingJob(sharedOpenOpts, perPageSignal);
+                active = {key, job: opened, reusable: true};
             }
             underlying = active.job;
         } catch (error) {
@@ -107,9 +169,11 @@ export function createScanCleanupSharedHostJobPool(poolOptions?: {
         }
 
         let lastStagedPath: string | null = null;
-        const clearIfClosed = () => {
+        const markUnreusableIfClosed = () => {
+            // Keep `active` populated so recycle/dispose still invokes
+            // `job.close()` and verifies renderer termination proof.
             if (active?.job === underlying && underlying.isClosed === true) {
-                active = null;
+                active.reusable = false;
             }
         };
         const cleanupLastStaged = async () => {
@@ -155,24 +219,39 @@ export function createScanCleanupSharedHostJobPool(poolOptions?: {
                           try {
                               return await underlying.probePage!(request);
                           } catch (error) {
-                              clearIfClosed();
+                              markUnreusableIfClosed();
                               throw error;
                           }
                       },
                   }),
             renderPage: async (request) => {
+                const hadPriorPages = underlying.getMetrics().pagesRendered > 0;
                 try {
                     const result = await underlying.renderPage(request);
                     lastStagedPath = result.outputPath;
                     return result;
                 } catch (error) {
-                    clearIfClosed();
+                    markUnreusableIfClosed();
+                    if (hadPriorPages && !disposed && error instanceof PdfRasterHostError && error.code === 'RANGE_LIMIT_EXCEEDED') {
+                        await closeActive('Scan cleanup shared raster job range budget reached');
+                        const reopened = await openUnderlyingJob(sharedOpenOpts, perPageSignal);
+                        active = {key, job: reopened, reusable: true};
+                        underlying = reopened;
+                        try {
+                            const retryResult = await underlying.renderPage(request);
+                            lastStagedPath = retryResult.outputPath;
+                            return retryResult;
+                        } catch (retryError) {
+                            markUnreusableIfClosed();
+                            throw retryError;
+                        }
+                    }
                     throw error;
                 }
             },
             getMetrics: () => underlying.getMetrics(),
             close: async (closeOpts = {}): Promise<IPdfRasterCloseResult> => {
-                clearIfClosed();
+                markUnreusableIfClosed();
                 if (closeOpts.keepStagedOutputs !== true) {
                     await cleanupLastStaged();
                     releaseOnce();
@@ -185,7 +264,7 @@ export function createScanCleanupSharedHostJobPool(poolOptions?: {
                 };
             },
             cleanupStagedOutputs: async () => {
-                clearIfClosed();
+                markUnreusableIfClosed();
                 await cleanupLastStaged();
                 releaseOnce();
             },
@@ -197,7 +276,7 @@ export function createScanCleanupSharedHostJobPool(poolOptions?: {
         openRasterJob: openPooledJob,
         dispose: async (reason = 'Scan cleanup shared host raster pool disposed'): Promise<void> => {
             disposed = true;
-            const releaseSlot = await acquireSlot(undefined);
+            const releaseSlot = await acquireSlot(undefined, true);
             try {
                 await closeActive(reason);
             } finally {

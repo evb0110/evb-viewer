@@ -1268,21 +1268,17 @@ impl<'a, const N: usize> StreamingWindows<'a, N> {
         let squares = &window.prefix.squares;
         let span_x = 2 * radius + 1;
         let mut best_num = 0u64;
-        let mut best_x = interior_start;
         for x in interior_start..interior_end {
             let x0 = x - radius;
             let x1 = x0 + span_x;
             let s = sums[x1] - sums[x0];
             let sq = squares[x1] - squares[x0];
             let num = sq.saturating_mul(interior_count).saturating_sub(s * s);
-            if num > best_num {
+            if num >= best_num {
                 best_num = num;
-                best_x = x;
-            }
-        }
-        if best_num > 0 {
-            if let Some((_, v)) = self.mean_and_variance(index, best_x) {
-                best = best.max(v);
+                if let Some((_, v)) = self.mean_and_variance(index, x) {
+                    best = best.max(v);
+                }
             }
         }
         for x in interior_end..width {

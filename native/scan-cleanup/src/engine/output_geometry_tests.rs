@@ -2235,4 +2235,31 @@ fn letterboxed_uncut_landscape_sheet_centers_vertically_under_ink_alignment() {
         "expected symmetric top/bottom margins, got {:?}",
         facts.soft_margins_pixels
     );
+
+    // Wide crop on a portrait source sheet must stay anchored, not center.
+    let portrait_wide_crop = plan_canvas_placement_for(
+        1000,
+        400,
+        1200.0,
+        1600.0,
+        true,
+        &options,
+        crate::engine::render::PageHalf::Full,
+        &canvas,
+    );
+    assert_eq!(portrait_wide_crop.top, 30);
+
+    // Unanchored Ink placement keeps TopCenter fallback even for a landscape sheet.
+    options.placement_anchors.full = None;
+    let unanchored = plan_canvas_placement_for(
+        1600,
+        1120,
+        1754.0,
+        1240.0,
+        true,
+        &options,
+        crate::engine::render::PageHalf::Full,
+        &canvas,
+    );
+    assert_eq!(unanchored.top, 30);
 }

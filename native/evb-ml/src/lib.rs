@@ -234,8 +234,8 @@ fn add_3tap_row_1oc(o_row: &mut [f32], in_row: &[f32], w0: f32, w1: f32, w2: f32
                 let sum = f32x4_add(
                     acc,
                     f32x4_add(
-                        f32x4_mul(vw0, vl),
-                        f32x4_add(f32x4_mul(vw1, vm), f32x4_mul(vw2, vr)),
+                        f32x4_add(f32x4_mul(vw0, vl), f32x4_mul(vw1, vm)),
+                        f32x4_mul(vw2, vr),
                     ),
                 );
                 v128_store(o_ptr.add(x) as *mut _, sum);

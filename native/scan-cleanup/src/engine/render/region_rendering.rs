@@ -471,6 +471,7 @@ pub(crate) fn render_page(
         analysis_scale_y,
         calibration,
         mut rotated_color,
+        mut raw_rotated_color,
         acquisition_edge_mask,
         perception_outside_mask,
         source_cleanup_geometry,
@@ -513,7 +514,10 @@ pub(crate) fn render_page(
                     }
                 }
             }
-            if let Some(color) = rotated_color.as_mut() {
+            for color in [rotated_color.as_mut(), raw_rotated_color.as_mut()]
+                .into_iter()
+                .flatten()
+            {
                 if color.width() == full_outside.width() && color.height() == full_outside.height()
                 {
                     for y in 0..color.height() {
@@ -552,6 +556,13 @@ pub(crate) fn render_page(
             let geometry = vertical_geometry?;
             let mask =
                 rasterize_ribbons(&geometry.ribbons(), normalized.width(), normalized.height());
+            if let Some(raw_color) = raw_rotated_color.as_mut() {
+                super::paper_cleanup::paint_owned_as_paper(
+                    &mut normalized.as_ref().clone(),
+                    Some(raw_color),
+                    &mask,
+                );
+            }
             super::paper_cleanup::paint_owned_as_paper(
                 Arc::make_mut(&mut normalized),
                 rotated_color.as_mut(),
@@ -749,7 +760,11 @@ pub(crate) fn render_page(
             canonical_leaf_source,
             canonical_routing_dpi,
             calibration,
-            color_source: rotated_color.as_ref(),
+            color_source: if half_auto_color {
+                raw_rotated_color.as_ref().or(rotated_color.as_ref())
+            } else {
+                rotated_color.as_ref()
+            },
             acquisition_edge_mask: acquisition_edge_mask.as_deref(),
             source_ownership_mask: source_ownership_mask.as_ref(),
             analysis_picture_mask: content_picture_mask.as_deref(),
@@ -1626,6 +1641,7 @@ pub(crate) struct TransformPreparationInput<'a> {
     pub analysis_working: GrayImage,
     pub analysis_acquisition_working: Option<BinaryImage>,
     pub analysis_picture_working: Option<BinaryImage>,
+    pub deskew_picture_working: Option<BinaryImage>,
     pub manual_picture_crop_authority: Option<BinaryImage>,
     pub faint_stroke_masks: [Option<BinaryImage>; 2],
     pub options: &'a CleanupOptions,
@@ -1663,6 +1679,7 @@ fn prepare_region_transforms(
         analysis_working,
         analysis_acquisition_working,
         analysis_picture_working,
+        deskew_picture_working,
         manual_picture_crop_authority,
         faint_stroke_masks,
         options,
@@ -1706,7 +1723,7 @@ fn prepare_region_transforms(
             .map_or_else(
                 || {
                     let deskew_exclusion = match (
-                        analysis_picture_working.as_ref(),
+                        deskew_picture_working.as_ref(),
                         analysis_acquisition_working.as_ref(),
                     ) {
                         (Some(pic), Some(acq)) => Some(std::borrow::Cow::Owned(pic.or(acq))),
@@ -4010,6 +4027,7 @@ pub(crate) fn run(input: Input<'_, '_>) -> Result<RegionSemanticOutput, super::A
         analysis_working,
         analysis_acquisition_working,
         analysis_picture_working,
+        deskew_picture_working,
         manual_picture_crop_authority,
         faint_stroke_masks,
         text_tone_diagnostics,
@@ -4033,6 +4051,7 @@ pub(crate) fn run(input: Input<'_, '_>) -> Result<RegionSemanticOutput, super::A
         analysis_working,
         analysis_acquisition_working,
         analysis_picture_working,
+        deskew_picture_working,
         manual_picture_crop_authority,
         faint_stroke_masks,
         options,
