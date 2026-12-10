@@ -1,26 +1,32 @@
 import {
     BROWSER_OCR_ANALYZE_LAYOUT_RESULT_SCHEMA,
     BROWSER_OCR_ANALYZE_TABLE_GRID_RESULT_SCHEMA,
+    BROWSER_OCR_CANONICAL_RASTER_MISSING_CODE,
     BROWSER_OCR_DETECT_ORIENTATION_RESULT_SCHEMA,
     BROWSER_OCR_ENGINE_RESULT_SCHEMA,
     BROWSER_OCR_PREPROCESS_RESULT_SCHEMA,
+    BROWSER_OCR_TAKE_RASTER_RESULT_SCHEMA,
     readBrowserOcrResidentBytes,
+    readBrowserOcrRetainedRasterBytes,
     readBrowserOcrWasmMemoryBytes,
     type IBrowserOcrAnalyzeLayoutResult,
     type IBrowserOcrAnalyzeTableGridResult,
     type IBrowserOcrDetectOrientationResult,
     type IBrowserOcrEngineResult,
     type IBrowserOcrPreprocessResult,
+    type IBrowserOcrTakeRasterResult,
     type TBrowserOcrAnalyzeLayoutRequest,
     type TBrowserOcrAnalyzeTableGridRequest,
     type TBrowserOcrDetectOrientationRequest,
     type TBrowserOcrEngineRequest,
+    type TBrowserOcrImage,
     type TBrowserOcrPreprocessRequest,
     type TBrowserOcrRecognizeRequest,
 } from '@contracts/browserOcrEngine';
 import {getBrowserPageOpsWorkerRequestId} from '@contracts/browserPageOpsWorker';
 import {OCR_LANGUAGE_MODEL_BYTES} from '@contracts/ocrLanguages';
 import type {TOcrScanCleanupMode} from '@contracts/scan-cleanup/ocrPreprocessing';
+import {SerializableError} from '@contracts/serializableError';
 import {BrowserWorkerClient, BrowserWorkerRequestOwner, BrowserWorkerResetError} from '@app/platform/browser-api/browserWorkerClient';
 import {settleBrowserWorkerResult, type ITypedPendingBrowserWorkerRequest} from '@app/platform/browser-api/settleBrowserWorkerResult';
 import {
@@ -177,7 +183,7 @@ function estimateRecognitionBytes(pagePixels: number, modelBytes: number) {
     return ENGINE_BASE_BYTES + pagePixels * ENGINE_BYTES_PER_PIXEL + modelBytes * MODEL_MEMORY_MULTIPLIER;
 }
 
-function recognitionRasterMemory(image: TBrowserOcrRecognizeRequest['payload']['image']) {
+function recognitionRasterMemory(image: TBrowserOcrImage, copyOnAdmit = false) {
     if (!(image instanceof Uint8Array)) {
         const pixels = image.width * image.height;
         return {pixels, transferBytes: pixels * PAGE_OWNED_RASTER_BYTES_PER_PIXEL};
@@ -191,10 +197,101 @@ function recognitionRasterMemory(image: TBrowserOcrRecognizeRequest['payload']['
     } catch {
         // The worker still owns validation. A raster without a recognized header is estimated from its length.
     }
-    return {pixels, transferBytes: image.buffer.byteLength};
+    return {pixels, transferBytes: copyOnAdmit ? image.byteLength : image.buffer.byteLength};
+}
+
+function closeBrowserOcrImageTiles(image: TBrowserOcrImage) {
+    if (!(image instanceof Uint8Array)) {
+        image.tiles.forEach((tile) => tile.close());
+    }
+}
+
+/**
+ * Duplicates a page-owned OCR image for transfer to a worker so the caller
+ * retains its own raster for subsequent passes. Closes every cloned tile if any
+ * `createImageBitmap` call fails.
+ */
+export async function copyBrowserOcrImage(image: TBrowserOcrImage): Promise<TBrowserOcrImage> {
+    if (image instanceof Uint8Array) {
+        return image.slice();
+    }
+    const copies = await Promise.allSettled(image.tiles.map((tile) => createImageBitmap(tile)));
+    const tiles = copies.flatMap((copy) => (copy.status === 'fulfilled' ? [copy.value] : []));
+    const failure = copies.find((copy) => copy.status === 'rejected');
+    if (failure) {
+        for (const tile of tiles) {
+            tile.close();
+        }
+        throw failure.reason;
+    }
+    return {...image, tiles};
+}
+
+async function copyBrowserOcrImageWithAbort(
+    image: TBrowserOcrImage,
+    signal: AbortSignal,
+    createAbortError: () => Error,
+): Promise<TBrowserOcrImage> {
+    if (signal.aborted) {
+        throw createAbortError();
+    }
+    if (image instanceof Uint8Array) {
+        return image.slice();
+    }
+    const created: ImageBitmap[] = [];
+    const closeCreated = () => {
+        while (created.length > 0) {
+            created.pop()!.close();
+        }
+    };
+    const onAbort = () => {
+        closeCreated();
+    };
+    signal.addEventListener('abort', onAbort, {once: true});
+    try {
+        // Clone one tile at a time so an abort immediately closes every completed
+        // clone without starting remaining tiles, and settles the single in-flight
+        // `createImageBitmap` before returning so admission never releases a live charge.
+        for (const tile of image.tiles) {
+            if (signal.aborted) {
+                closeCreated();
+                throw createAbortError();
+            }
+            const bitmap = await createImageBitmap(tile);
+            if (signal.aborted) {
+                bitmap.close();
+                closeCreated();
+                throw createAbortError();
+            }
+            created.push(bitmap);
+        }
+        return {...image, tiles: created};
+    } catch (error) {
+        closeCreated();
+        if (signal.aborted) {
+            throw createAbortError();
+        }
+        throw error;
+    } finally {
+        signal.removeEventListener('abort', onAbort);
+    }
+}
+
+interface IRecognizeClientRasterState {
+    rasterId: string | null;
+    pixels: number;
+    retainedPpmBytes: number;
 }
 
 const recognizeLaneMemory = new WeakMap<BrowserWorkerClient<TPendingEngineRequest>, BrowserWorkerLaneMemory>();
+const recognizeClientRasterState = new WeakMap<BrowserWorkerClient<TPendingEngineRequest>, IRecognizeClientRasterState>();
+
+export class BrowserOcrCanonicalRasterLostError extends Error {
+    public constructor(public readonly rasterId: string) {
+        super(`Canonical OCR page raster "${rasterId}" is no longer resident in the worker`);
+        this.name = 'BrowserOcrCanonicalRasterLostError';
+    }
+}
 
 export class BrowserOcrEngineUnavailableError extends Error {
     public constructor(message: string) {
@@ -221,17 +318,36 @@ function createWorkerClient(
               reclaim: () => client.resetWorker(),
           })
         : null;
+    const rasterState: IRecognizeClientRasterState | null = recycleCap
+        ? {
+              rasterId: null,
+              pixels: 0,
+              retainedPpmBytes: 0,
+          }
+        : null;
     const client: BrowserWorkerClient<TPendingEngineRequest> = new BrowserWorkerClient<TPendingEngineRequest>({
         idleTtlMs,
         createWorker: (name) => {
             retainedWasmBytes = 0;
+            if (rasterState) {
+                rasterState.rasterId = null;
+                rasterState.pixels = 0;
+                rasterState.retainedPpmBytes = 0;
+            }
             return createWorker(name);
         },
         ...(engine?.budget ? {budget: engine.budget} : {}),
         ...(engine?.preloadWasmPaths ? {preloadWasmPaths: engine.preloadWasmPaths} : {}),
         createError: (event) =>
             new BrowserOcrEngineUnavailableError(event.error instanceof Error ? event.error.message : event.message || fallbackMessage),
-        onWorkerReset: () => lane?.terminate(),
+        onWorkerReset: () => {
+            if (rasterState) {
+                rasterState.rasterId = null;
+                rasterState.pixels = 0;
+                rasterState.retainedPpmBytes = 0;
+            }
+            lane?.terminate();
+        },
         handleMessage: (pendingRequests, response, onSettled) => {
             const responseId = getBrowserPageOpsWorkerRequestId(response);
             if (responseId === null || !pendingRequests.has(responseId)) {
@@ -241,6 +357,13 @@ function createWorkerClient(
                 observeScanCleanupEngineReply(response);
             }
             lane?.observeResidentBytes(readBrowserOcrResidentBytes(response));
+            const reportedRetainedRasterBytes = readBrowserOcrRetainedRasterBytes(response);
+            if (reportedRetainedRasterBytes !== null) {
+                if (rasterState !== null) {
+                    rasterState.retainedPpmBytes = reportedRetainedRasterBytes;
+                }
+                lane?.setRetainedExtraBytes(reportedRetainedRasterBytes);
+            }
             const reportedWasmBytes = recycleCap ? readBrowserOcrWasmMemoryBytes(response) : null;
             if (reportedWasmBytes !== null) {
                 retainedWasmBytes = Math.max(retainedWasmBytes, reportedWasmBytes);
@@ -258,16 +381,23 @@ function createWorkerClient(
     if (lane) {
         recognizeLaneMemory.set(client, lane);
     }
+    if (rasterState) {
+        recognizeClientRasterState.set(client, rasterState);
+    }
     return client;
 }
 
 let recognizeOwner: BrowserWorkerRequestOwner<TPendingEngineRequest> | null = null;
+let recognizeSlotCount = 0;
+let recognizeClients: Array<BrowserWorkerClient<TPendingEngineRequest>> = [];
 let preprocessOwner: BrowserWorkerRequestOwner<TPendingEngineRequest> | null = null;
 
 function getRecognizeOwner() {
-    recognizeOwner ??= new BrowserWorkerRequestOwner(
-        () =>
-            createWorkerClient(
+    if (recognizeOwner === null) {
+        recognizeSlotCount = resolveBrowserOcrLanes().lanes;
+        recognizeClients = [];
+        recognizeOwner = new BrowserWorkerRequestOwner(() => {
+            const client = createWorkerClient(
                 () => new Worker(new URL('./browserOcrEngine.worker.ts', import.meta.url), {type: 'module'}),
                 ENGINE_IDLE_TTL_MS,
                 'The OCR engine stopped',
@@ -275,10 +405,18 @@ function getRecognizeOwner() {
                     wasmHeapRecycleCap: resolveBrowserOcrWasmHeapRecycleBytes,
                     preloadWasmPaths: () => [BROWSER_OCR_ENGINE_WASM_PATH],
                 },
-            ),
-        resolveBrowserOcrLanes().lanes,
-    );
+            );
+            recognizeClients.push(client);
+            return client;
+        }, recognizeSlotCount);
+    }
     return recognizeOwner;
+}
+
+/** Returns the recognition worker pool slot count without spawning workers. */
+export function getBrowserOcrRecognizeLaneCount() {
+    getRecognizeOwner();
+    return recognizeSlotCount;
 }
 
 function getPreprocessOwner() {
@@ -317,6 +455,16 @@ function getPreprocessOwner() {
     return preprocessOwner;
 }
 
+interface IRunWorkerRequestOptions {
+    /**
+     * When true, defers copying `payload.image` until AFTER worker slot and
+     * memory admission succeed, leaving caller ownership of the original intact.
+     */
+    copyImage?: boolean;
+    /** Called right after `worker.postMessage` transfers the image payload. */
+    onImageTransferred?: () => void;
+}
+
 /**
  * Runs one request in a free lane of `pool`. Canceling stops the worker: a lane
  * busy in Tesseract or the cleanup engine cannot read messages, so its worker ends.
@@ -334,25 +482,28 @@ function runWorkerRequest<TResult>(
     timeout: {ms: number; message: string},
     admission: IBrowserWorkerAdmission = {},
     categoryLimit?: TBrowserWorkerCategoryLimit,
+    options: IRunWorkerRequestOptions = {},
 ): Promise<TResult> {
     const {payload} = request;
+    const copyImage = options.copyImage === true;
     const finalAffinityKey = 'passes' in payload ? (payload.passes.at(-1)?.initKey ?? null) : undefined;
-    const closeTiles = () => {
-        if (!(payload.image instanceof Uint8Array)) {
-            payload.image.tiles.forEach((tile) => tile.close());
+    const closeOwnedInputTiles = () => {
+        if (!copyImage && 'image' in payload) {
+            closeBrowserOcrImageTiles(payload.image);
         }
     };
     if (signal.aborted) {
-        closeTiles();
+        closeOwnedInputTiles();
     }
     signal.throwIfAborted();
     const createAbortError = () => (signal.reason instanceof Error ? signal.reason : new DOMException('OCR was canceled', 'AbortError'));
     const run = () => {
         const requestId = pool.createRequestId();
-        let waitingForMemory = false;
+        let deferPoolCancel = false;
         const onAbort = () => {
-            // While weighted admission is pending its abort releases the lane before the pool can reuse the client.
-            if (!waitingForMemory) {
+            // While weighted admission or post-admission image copy is pending, its own
+            // abort settles the lane before the pool can release and reuse the client.
+            if (!deferPoolCancel) {
                 pool.cancel(requestId, createAbortError());
             }
         };
@@ -362,8 +513,21 @@ function runWorkerRequest<TResult>(
                 requestId,
                 async (client, isAdmitted, workerKey) => {
                     const lane = recognizeLaneMemory.get(client);
+                    const rasterState = recognizeClientRasterState.get(client);
+                    let estimatedPixels = 0;
                     if (request.type === 'recognize' && lane) {
-                        const {pixels, transferBytes} = recognitionRasterMemory(request.payload.image);
+                        let transferBytes = 0;
+                        if ('cachedRasterId' in request.payload) {
+                            if (!client.hasWorker() || rasterState?.rasterId !== request.payload.cachedRasterId) {
+                                throw new BrowserOcrCanonicalRasterLostError(request.payload.cachedRasterId);
+                            }
+                            estimatedPixels = rasterState.pixels;
+                            transferBytes = 0;
+                        } else {
+                            const mem = recognitionRasterMemory(request.payload.image, copyImage);
+                            estimatedPixels = mem.pixels;
+                            transferBytes = mem.transferBytes;
+                        }
                         const modelBytes = resolveTesseractRequestModels(request.payload).reduce(
                             (bytes, code) => bytes + OCR_LANGUAGE_MODEL_BYTES[code],
                             0,
@@ -371,21 +535,72 @@ function runWorkerRequest<TResult>(
                         const admitting = lane.admit({
                             priority: 'batch',
                             estimateBytes:
-                                Math.max(estimateRecognitionBytes(pixels, modelBytes), lane.residentBytes + modelBytes) + transferBytes,
+                                Math.max(estimateRecognitionBytes(estimatedPixels, modelBytes), lane.residentBytes + modelBytes) +
+                                transferBytes,
                             signal,
                             createAbortError,
                         });
                         if (admitting) {
-                            waitingForMemory = true;
-                            await admitting;
-                            waitingForMemory = false;
+                            deferPoolCancel = true;
+                            try {
+                                await admitting;
+                            } finally {
+                                deferPoolCancel = false;
+                            }
                         }
                     }
                     if (!isAdmitted() || signal.aborted) {
                         lane?.settle(client.hasWorker());
                         throw signal.aborted ? createAbortError() : new BrowserWorkerResetError();
                     }
+                    if (
+                        request.type === 'recognize' &&
+                        'cachedRasterId' in request.payload &&
+                        (!client.hasWorker() || rasterState?.rasterId !== request.payload.cachedRasterId)
+                    ) {
+                        lane?.settle(client.hasWorker());
+                        throw new BrowserOcrCanonicalRasterLostError(request.payload.cachedRasterId);
+                    }
+
+                    // Defer cloning/slicing the caller's full-page raster until AFTER slot and memory admission.
+                    let wireRequest = request;
+                    let copiedImage: TBrowserOcrImage | null = null;
+                    if (copyImage && 'image' in request.payload) {
+                        deferPoolCancel = true;
+                        try {
+                            copiedImage =
+                                request.payload.image instanceof Uint8Array
+                                    ? request.payload.image.slice()
+                                    : await copyBrowserOcrImageWithAbort(request.payload.image, signal, createAbortError);
+                        } catch (error) {
+                            lane?.settle(client.hasWorker());
+                            throw error;
+                        } finally {
+                            deferPoolCancel = false;
+                        }
+                        if (!isAdmitted() || signal.aborted) {
+                            closeBrowserOcrImageTiles(copiedImage);
+                            lane?.settle(client.hasWorker());
+                            throw signal.aborted ? createAbortError() : new BrowserWorkerResetError();
+                        }
+                        wireRequest = {
+                            ...request,
+                            payload: {
+                                ...request.payload,
+                                image: copiedImage,
+                            },
+                        } as typeof request;
+                    }
+
                     return new Promise<TResult>((resolve, reject) => {
+                        const retainRasterId =
+                            wireRequest.type === 'recognize' && 'image' in wireRequest.payload
+                                ? wireRequest.payload.retainRasterId
+                                : undefined;
+                        const cachedRasterId =
+                            wireRequest.type === 'recognize' && 'cachedRasterId' in wireRequest.payload
+                                ? wireRequest.payload.cachedRasterId
+                                : undefined;
                         try {
                             const worker = client.getWorker(workerKey);
                             const updateAffinity = (nextKey: string | null) => {
@@ -396,9 +611,33 @@ function runWorkerRequest<TResult>(
                             client.registerPendingRequest(
                                 requestId,
                                 {
-                                    requestType: request.type,
+                                    requestType: wireRequest.type,
                                     reject: (error) => {
                                         updateAffinity(null);
+                                        if (
+                                            retainRasterId !== undefined &&
+                                            rasterState !== undefined &&
+                                            rasterState.rasterId === retainRasterId
+                                        ) {
+                                            rasterState.rasterId = null;
+                                            rasterState.pixels = 0;
+                                            rasterState.retainedPpmBytes = 0;
+                                            lane?.setRetainedExtraBytes(0);
+                                        }
+                                        if (
+                                            cachedRasterId !== undefined &&
+                                            error instanceof SerializableError &&
+                                            error.code === BROWSER_OCR_CANONICAL_RASTER_MISSING_CODE
+                                        ) {
+                                            if (rasterState !== undefined && rasterState.rasterId === cachedRasterId) {
+                                                rasterState.rasterId = null;
+                                                rasterState.pixels = 0;
+                                                rasterState.retainedPpmBytes = 0;
+                                                lane?.setRetainedExtraBytes(0);
+                                            }
+                                            reject(new BrowserOcrCanonicalRasterLostError(cachedRasterId));
+                                            return;
+                                        }
                                         reject(error);
                                     },
                                     resolveData: (data) => {
@@ -414,11 +653,37 @@ function runWorkerRequest<TResult>(
                                 () => new Error(timeout.message),
                                 timeout.ms,
                             );
-                            worker.postMessage(
-                                {...request, id: requestId},
-                                payload.image instanceof Uint8Array ? [payload.image.buffer] : payload.image.tiles,
-                            );
+                            const wirePayload = wireRequest.payload;
+                            const transfer: Transferable[] =
+                                'image' in wirePayload
+                                    ? wirePayload.image instanceof Uint8Array
+                                        ? [wirePayload.image.buffer]
+                                        : wirePayload.image.tiles
+                                    : [];
+                            if (retainRasterId !== undefined && rasterState !== undefined) {
+                                const estimatedRetainedBytes =
+                                    'image' in wirePayload
+                                        ? wirePayload.image instanceof Uint8Array
+                                            ? wirePayload.image.byteLength
+                                            : estimatedPixels * 3 + 32
+                                        : 0;
+                                rasterState.rasterId = retainRasterId;
+                                rasterState.pixels = estimatedPixels;
+                                rasterState.retainedPpmBytes = estimatedRetainedBytes;
+                                lane?.setRetainedExtraBytes(estimatedRetainedBytes);
+                            }
+                            worker.postMessage({...wireRequest, id: requestId}, transfer);
+                            options.onImageTransferred?.();
                         } catch (error) {
+                            if (copiedImage !== null) {
+                                closeBrowserOcrImageTiles(copiedImage);
+                            }
+                            if (retainRasterId !== undefined && rasterState !== undefined && rasterState.rasterId === retainRasterId) {
+                                rasterState.rasterId = null;
+                                rasterState.pixels = 0;
+                                rasterState.retainedPpmBytes = 0;
+                                lane?.setRetainedExtraBytes(0);
+                            }
                             reject(error);
                             if (lane) {
                                 // A failed post left a pending request; end its worker before returning the charge.
@@ -447,13 +712,24 @@ function runWorkerRequest<TResult>(
                   },
                   run,
               );
-    return result.finally(closeTiles);
+    return result.finally(closeOwnedInputTiles);
+}
+
+export interface IRunBrowserOcrEngineOptions {
+    /**
+     * Defer copying `payload.image` until after worker slot and memory admission
+     * succeed so queued requests never duplicate full-page bitmaps/PNMs ahead of time.
+     */
+    copyImage?: boolean;
+    /** Invoked right after transferring `payload.image` to the worker. */
+    onImageTransferred?: () => void;
 }
 
 /** Runs one page's Tesseract passes on the dedicated Tesseract worker pool. */
 export function runBrowserOcrEngine(
     payload: TBrowserOcrRecognizeRequest['payload'],
     signal: AbortSignal,
+    options?: IRunBrowserOcrEngineOptions,
 ): Promise<IBrowserOcrEngineResult> {
     const firstInitKey = payload.passes[0]?.initKey;
     return runWorkerRequest(
@@ -466,7 +742,113 @@ export function runBrowserOcrEngine(
         },
         {ms: PASS_TIMEOUT_MS * payload.passes.length, message: 'Tesseract did not finish within its time limit'},
         firstInitKey === undefined ? {} : {affinityKey: firstInitKey},
+        undefined,
+        options,
     );
+}
+
+/**
+ * Releases a 1-lane canonical page raster from the recognition worker.
+ */
+export function releaseBrowserOcrCanonicalRaster(rasterId: string): void {
+    if (recognizeOwner === null) {
+        return;
+    }
+    for (const client of recognizeClients) {
+        const rasterState = recognizeClientRasterState.get(client);
+        if (rasterState === undefined || rasterState.rasterId !== rasterId) {
+            continue;
+        }
+        rasterState.rasterId = null;
+        rasterState.pixels = 0;
+        rasterState.retainedPpmBytes = 0;
+        const lane = recognizeLaneMemory.get(client);
+        lane?.setRetainedExtraBytes(0);
+        client.postControlMessage({
+            type: 'release-raster',
+            payload: {rasterId},
+        });
+    }
+}
+
+/**
+ * Transfers the 1-lane worker's retained canonical PNM back to the caller
+ * (zero-copy) and clears the worker's canonical raster slot, returning `null`
+ * if the worker no longer holds `rasterId` (e.g. after pressure eviction).
+ */
+export function takeBrowserOcrCanonicalRaster(rasterId: string, signal: AbortSignal): Promise<Uint8Array | null> {
+    signal.throwIfAborted();
+    if (recognizeOwner === null) {
+        return Promise.resolve(null);
+    }
+    const pool = recognizeOwner;
+    const requestId = pool.createRequestId();
+    const createAbortError = () => (signal.reason instanceof Error ? signal.reason : new DOMException('OCR was canceled', 'AbortError'));
+    const onAbort = () => {
+        pool.cancel(requestId, createAbortError());
+    };
+    signal.addEventListener('abort', onAbort, {once: true});
+    return pool
+        .run(requestId, async (client, isAdmitted) => {
+            if (!isAdmitted() || signal.aborted) {
+                throw signal.aborted ? createAbortError() : new BrowserWorkerResetError();
+            }
+            const rasterState = recognizeClientRasterState.get(client);
+            if (!client.hasWorker() || rasterState?.rasterId !== rasterId) {
+                return null;
+            }
+            return new Promise<Uint8Array | null>((resolve, reject) => {
+                const lane = recognizeLaneMemory.get(client);
+                try {
+                    const worker = client.getWorker();
+                    client.registerPendingRequest(
+                        requestId,
+                        {
+                            requestType: 'take-raster',
+                            reject: (error) => {
+                                rasterState.rasterId = null;
+                                rasterState.pixels = 0;
+                                rasterState.retainedPpmBytes = 0;
+                                lane?.setRetainedExtraBytes(0);
+                                reject(error);
+                            },
+                            resolveData: (data) => {
+                                const parsed = v.safeParse(BROWSER_OCR_TAKE_RASTER_RESULT_SCHEMA, data, {abortEarly: true});
+                                if (!parsed.success) {
+                                    return false;
+                                }
+                                rasterState.rasterId = null;
+                                rasterState.pixels = 0;
+                                rasterState.retainedPpmBytes = 0;
+                                lane?.setRetainedExtraBytes(0);
+                                resolve((parsed.output as IBrowserOcrTakeRasterResult).image);
+                                return true;
+                            },
+                        },
+                        () => new Error('Timed out reclaiming canonical OCR raster from worker'),
+                        10_000,
+                    );
+                    worker.postMessage({
+                        id: requestId,
+                        type: 'take-raster',
+                        payload: {rasterId},
+                    });
+                } catch (error) {
+                    rasterState.rasterId = null;
+                    rasterState.pixels = 0;
+                    rasterState.retainedPpmBytes = 0;
+                    lane?.setRetainedExtraBytes(0);
+                    reject(error);
+                }
+            });
+        })
+        .catch((error) => {
+            if (!signal.aborted && (error instanceof BrowserOcrEngineUnavailableError || error instanceof BrowserWorkerResetError)) {
+                return null;
+            }
+            throw error;
+        })
+        .finally(() => signal.removeEventListener('abort', onAbort));
 }
 
 /**
@@ -525,6 +907,7 @@ export function analyzeBrowserOcrLayout(
     payload: TBrowserOcrAnalyzeLayoutRequest['payload'],
     signal: AbortSignal,
     concurrency?: number,
+    options?: {copyImage?: boolean; onImageTransferred?: () => void},
 ): Promise<IBrowserOcrAnalyzeLayoutResult> {
     return runWithScanCleanupEngineFailover(payload, (attempt) =>
         runWorkerRequest(
@@ -543,6 +926,13 @@ export function analyzeBrowserOcrLayout(
                 message: 'OCR layout analysis did not finish within its time limit',
             },
             scanCleanupEngineAdmission(concurrency),
+            undefined,
+            {
+                copyImage: options?.copyImage === true && attempt === payload,
+                ...(options?.onImageTransferred !== undefined && attempt === payload
+                    ? {onImageTransferred: options.onImageTransferred}
+                    : {}),
+            },
         ),
     );
 }
@@ -555,6 +945,7 @@ export function analyzeBrowserOcrTableGridInWorker(
     payload: TBrowserOcrAnalyzeTableGridRequest['payload'],
     signal: AbortSignal,
     concurrency?: number,
+    options?: {copyImage?: boolean},
 ): Promise<IBrowserOcrAnalyzeTableGridResult> {
     return runWithScanCleanupEngineFailover(payload, (attempt) =>
         runWorkerRequest(
@@ -573,6 +964,8 @@ export function analyzeBrowserOcrTableGridInWorker(
                 message: 'OCR table grid analysis did not finish within its time limit',
             },
             scanCleanupEngineAdmission(concurrency),
+            undefined,
+            {copyImage: options?.copyImage === true && attempt === payload},
         ),
     );
 }
@@ -585,6 +978,7 @@ export function detectBrowserOcrOrientationInWorker(
     payload: TBrowserOcrDetectOrientationRequest['payload'],
     signal: AbortSignal,
     concurrency?: number,
+    options?: {copyImage?: boolean},
 ): Promise<IBrowserOcrDetectOrientationResult> {
     return runWithScanCleanupEngineFailover(payload, (attempt) =>
         runWorkerRequest(
@@ -603,6 +997,8 @@ export function detectBrowserOcrOrientationInWorker(
                 message: 'OCR orientation detection did not finish within its time limit',
             },
             scanCleanupEngineAdmission(concurrency),
+            undefined,
+            {copyImage: options?.copyImage === true && attempt === payload},
         ),
     );
 }

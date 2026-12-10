@@ -2,6 +2,7 @@ import {describe, expect, it} from 'vitest';
 import {
     PDF_RASTER_MAX_OUTSTANDING_RANGE_REQUESTS,
     PDF_RASTER_MAX_RANGE_READ_BYTES,
+    PDF_RASTER_MAX_TILE_PACKED_BYTES,
     PDF_RASTER_PILOT_TILE_CAP_PX,
     PDF_RASTER_PROTOCOL_VERSION,
     parsePdfRasterMainToRendererMessage,
@@ -20,7 +21,7 @@ const validLimits = {
 } as const;
 
 describe('pdfRasterJob protocol contracts', () => {
-    it('rejects oversized range payloads, oversized tile caps, and unexpected raw pixel fields on main IPC', () => {
+    it('rejects oversized range payloads, oversized tile caps, oversized tiles, and unexpected fields on main IPC', () => {
         expect(
             parsePdfRasterMainToRendererMessage({
                 type: 'range',
@@ -45,24 +46,65 @@ describe('pdfRasterJob protocol contracts', () => {
 
         expect(
             parsePdfRasterRendererToMainMessage({
-                type: 'pageReady',
+                type: 'pageComplete',
                 job: 'job-1',
                 seq: 1,
                 bytes: 100,
-                blobUrl: 'blob:https://pdf-raster.invalid/abc',
                 rawPixels: new Uint8Array(100),
             }),
         ).toBeNull();
 
         expect(
             parsePdfRasterRendererToMainMessage({
-                type: 'pageReady',
+                type: 'tile',
                 job: 'job-1',
                 seq: 1,
-                bytes: 100,
-                blobUrl: 'file:///tmp/evil.ppm',
+                tileIndex: 0,
+                left: 0,
+                top: 0,
+                tileWidth: 16,
+                tileHeight: 16,
+                bytes: new Uint8Array(16 * 16 * 3),
+                fileOffset: 0,
             }),
         ).toBeNull();
+
+        expect(
+            parsePdfRasterRendererToMainMessage({
+                type: 'tile',
+                job: 'job-1',
+                seq: 1,
+                tileIndex: 0,
+                left: 0,
+                top: 0,
+                tileWidth: 16,
+                tileHeight: 16,
+                bytes: new Uint8Array(PDF_RASTER_MAX_TILE_PACKED_BYTES + 1),
+            }),
+        ).toBeNull();
+
+        expect(
+            parsePdfRasterRendererToMainMessage({
+                type: 'tile',
+                job: 'job-1',
+                seq: 1,
+                tileIndex: 0,
+                left: 0,
+                top: 0,
+                tileWidth: 16,
+                tileHeight: 16,
+                bytes: new Uint8Array(16 * 16 * 3),
+            }),
+        ).not.toBeNull();
+
+        expect(
+            parsePdfRasterMainToRendererMessage({
+                type: 'tileAck',
+                job: 'job-1',
+                seq: 1,
+                tileIndex: 0,
+            }),
+        ).not.toBeNull();
     });
 
     it('enforces bounded <=1 MiB reads and strict non-negative offsets in renderer-to-main read frames', () => {

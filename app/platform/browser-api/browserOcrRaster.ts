@@ -1,11 +1,7 @@
 import type {IPdfOperatorList, IPdfPage} from '@app/types/pdfDocument';
 import pdfjsRuntime, {AnnotationMode} from '@app/services/pdfjs/runtimeLib';
 import {renderBrowserPdfRaster} from '@app/platform/browser-api/browserPdfRaster';
-import {
-    BROWSER_OCR_MAX_RASTER_PIXELS,
-    BROWSER_OCR_MAX_RASTER_DIMENSION_PX,
-    type TBrowserOcrEngineRequest,
-} from '@contracts/browserOcrEngine';
+import {BROWSER_OCR_MAX_RASTER_PIXELS, BROWSER_OCR_MAX_RASTER_DIMENSION_PX, type TBrowserOcrImage} from '@contracts/browserOcrEngine';
 import {normalizePdfUserUnit} from '@pdf-core/popplerPageGeometry';
 
 // Poppler paints every annotation's appearance into an OCR raster.
@@ -22,7 +18,7 @@ interface IPageImage {
 
 /** Transfer painted tiles; workers perform readback and RGB packing. */
 export interface IBrowserOcrRaster {
-    image: TBrowserOcrEngineRequest['payload']['image'];
+    image: TBrowserOcrImage;
 }
 
 export class BrowserOcrRasterTooLargeError extends Error {

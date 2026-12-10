@@ -37,6 +37,13 @@ const OCR_MAX_RASTER_PIXELS = PDF_RASTER_LIMIT_PRESETS.ocr.maxPixels;
 const OCR_MAX_RASTER_DIMENSION_PX = PDF_RASTER_LIMIT_PRESETS.ocr.maxDimensionPx;
 const PPM_RGB_CHANNELS = 3;
 
+/**
+ * Disk-independent ceiling on retained multi-page OCR raster lookahead.
+ * Keeps single-write scratch savings (1x staged P6 vs 2x OPFS + download) from
+ * silently expanding retained prefetched work when free disk space is large.
+ */
+export const OCR_RASTER_LOOKAHEAD_MAX_BYTES = 512 * 1024 * 1024;
+
 export const OCR_RASTER_POLICY_VERSION = 1;
 export const OCR_RASTER_PAINT_OPTIONS = {
     intent: 'display',
@@ -287,8 +294,8 @@ function resolvePlannedHostPageBytes(page: {
 
 /**
  * Dynamically splits a planned batch of OCR pages so adding the next
- * host-rendered page never pushes `estimatePdfRasterScratchBytes` (OPFS spool
- * + staged download + session overhead + retained earlier batch pages) past
+ * host-rendered page never pushes `estimatePdfRasterScratchBytes` (single-write
+ * staged Netpbm + session overhead + retained earlier batch pages) past
  * `maxScratchBytes`, always keeping at least one page per batch.
  */
 export function splitOcrHostRasterBatches<
@@ -595,6 +602,12 @@ export async function renderOcrPagesWithPdfRasterHost(input: IRenderOcrPagesWith
                                 message: pageError.message,
                             });
                         }
+                        break;
+                    }
+                    if (hostJob.isClosed === true) {
+                        // A sink/stream failure (e.g. ENOSPC/EDQUOT) tore down the host while
+                        // preserving already-verified pages; stop here so the caller checkpoints
+                        // the prefix and re-dispatches remaining targets on a fresh host.
                         break;
                     }
                 }

@@ -47,6 +47,7 @@ import {writeSearchablePdf} from '@electron/features/ocr/pipeline/writeSearchabl
 import {
     canUsePdfRasterHost,
     estimateOcrHostBatchPeakScratchBytes,
+    OCR_RASTER_LOOKAHEAD_MAX_BYTES,
     OCR_UNMEASURED_RASTER_BYTES,
     planOcrPageRaster,
     renderOcrPagesWithPdfRasterHost,
@@ -603,7 +604,8 @@ async function recognizeOcrJobPages(stage: {
                 };
             });
             type TRenderPlan = (typeof renderPlans)[number];
-            const hostMaxScratchBytes = Math.min(scratchBudgetBytes, PDF_RASTER_DEFAULT_MAX_SCRATCH_BYTES);
+            const lookaheadBudgetBytes = Math.min(scratchBudgetBytes, OCR_RASTER_LOOKAHEAD_MAX_BYTES);
+            const hostMaxScratchBytes = Math.min(lookaheadBudgetBytes, PDF_RASTER_DEFAULT_MAX_SCRATCH_BYTES);
             /**
              * Each page's chunk: consecutive pages sharing a render key. Pages of
              * known geometry form one chunk per key segment; pages the host must
@@ -627,13 +629,13 @@ async function recognizeOcrJobPages(stage: {
             };
             const knownGeometryPlans = renderPlans.filter((plan) => plan.hostPlan !== undefined);
             const probedGeometryPlans = renderPlans.filter((plan) => plan.hostPlan === undefined);
-            // Known geometry is sized at dispatch against the scratch then available.
+            // Known geometry is sized at dispatch against the lookahead budget then available.
             // Splitting before the two-page first run could strand a fitting follow-up
             // across a boundary that assumed those first pages were still staged.
             for (const chunk of planOcrRasterBatches(knownGeometryPlans, Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY)) {
                 mapRasterChunk(chunk);
             }
-            for (const chunk of planOcrRasterBatches(probedGeometryPlans, scratchBudgetBytes)) {
+            for (const chunk of planOcrRasterBatches(probedGeometryPlans, lookaheadBudgetBytes)) {
                 for (const subBatch of splitOcrHostRasterBatches(chunk, hostMaxScratchBytes)) {
                     mapRasterChunk(subBatch);
                 }
@@ -759,11 +761,11 @@ async function recognizeOcrJobPages(stage: {
                 const steadyMaxPages =
                     chunk[startIndex]!.hostPlan !== undefined ? OCR_RASTER_STEADY_BATCH_MAX_PAGES : OCR_RASTER_BATCH_CHUNK_SIZE;
                 const maxPages = firstRasterDispatchPending ? OCR_RASTER_FIRST_BATCH_MAX_PAGES : steadyMaxPages;
-                const remainingOcrBudgetBytes = Math.max(0, scratchBudgetBytes - heldRasterBytes);
-                const hostBatchMaxScratchBytes = Math.min(PDF_RASTER_DEFAULT_MAX_SCRATCH_BYTES, remainingOcrBudgetBytes);
+                const remainingLookaheadBudgetBytes = Math.max(0, lookaheadBudgetBytes - heldRasterBytes);
+                const hostBatchMaxScratchBytes = Math.min(PDF_RASTER_DEFAULT_MAX_SCRATCH_BYTES, remainingLookaheadBudgetBytes);
                 const expandedBatchMaxScratchBytes = Math.min(
                     PDF_RASTER_DEFAULT_MAX_SCRATCH_BYTES,
-                    Math.max(0, remainingOcrBudgetBytes - unmeasuredRasterShortfallBytes),
+                    Math.max(0, remainingLookaheadBudgetBytes - unmeasuredRasterShortfallBytes),
                 );
                 const rasterBatch: TRenderPlan[] = [];
                 let stoppedForScratch = false;
@@ -869,6 +871,20 @@ async function recognizeOcrJobPages(stage: {
                                 rasterBatchByPage.delete(plan.pageNumber);
                             }
                             for (const remapped of planOcrRasterBatches(rangeLimitSuffix)) {
+                                mapRasterChunk(remapped);
+                            }
+                        }
+                        const settledPages = new Set([
+                            ...hostResult.renderedPages.map((page) => page.pageNumber),
+                            ...hostResult.failedPages.map((page) => page.pageNumber),
+                        ]);
+                        const unrenderedSuffix = rasterBatch.filter((plan) => !settledPages.has(plan.pageNumber));
+                        if (unrenderedSuffix.length > 0) {
+                            for (const plan of unrenderedSuffix) {
+                                releaseRasterBytes(plan.pageNumber);
+                                rasterBatchByPage.delete(plan.pageNumber);
+                            }
+                            for (const remapped of planOcrRasterBatches(unrenderedSuffix)) {
                                 mapRasterChunk(remapped);
                             }
                         }

@@ -9,7 +9,6 @@ import {
     MessageChannelMain,
     session,
     webContents as electronWebContents,
-    type DownloadItem,
     type MessagePortMain,
     type Session,
     type WebContents,
@@ -102,8 +101,6 @@ const DEFAULT_COOPERATIVE_SHUTDOWN_MS = 1_500;
 const DEFAULT_GRACE_EXIT_MS = 1_500;
 const DEFAULT_SIGTERM_WAIT_MS = 1_000;
 const DEFAULT_SIGKILL_WAIT_MS = 1_500;
-const DEFAULT_DOWNLOAD_CANCEL_WAIT_MS = 1_500;
-const DEFAULT_PAGE_RELEASE_TIMEOUT_MS = 5_000;
 const EXIT_POLL_INTERVAL_MS = 25;
 const WORKING_SET_POLL_INTERVAL_MS = 50;
 
@@ -200,7 +197,7 @@ export interface IOpenPdfRasterJobOptions {
     priority?: TJobBrokerPriority;
     /** Optional memory allowance ceiling in bytes; shrinks `maxTilePx` when tight. */
     memoryAllowanceBytes?: number;
-    /** Maximum bytes allowed for job scratch (OPFS spool + staged download + retained caller pages). */
+    /** Maximum bytes allowed for job scratch (single-write staged PNM + session metadata + retained caller pages). */
     maxScratchBytes?: number;
     /** Minimum free disk headroom required on the scratch volume after charging this job. */
     minFreeDiskHeadroomBytes?: number;
@@ -228,6 +225,8 @@ export interface IOpenPdfRasterJobOptions {
     pdfjsAssetsDir?: string;
     /** Optional hook invoked right before renderer open (testing/diagnostics). */
     onRendererReady?: (info: {jobId: string; rendererPid: number; rendererStartTime: string; webContents: WebContents}) => void;
+    /** Optional hook invoked right after main writes a streamed tile to the staged file (testing/diagnostics). */
+    onPageTileWritten?: (info: {jobId: string; seq: number; page: number; tileIndex: number; targetPath: string}) => void;
     /** Optional test injection for OS process inspection/signaling. */
     processOps?: Partial<IPdfRasterHostProcessOps>;
 }
@@ -302,6 +301,7 @@ export interface IPdfRasterJob {
     readonly engineIdentity: string;
     readonly stagedDir: string;
     readonly sourceWitness: IFileIdentity;
+    readonly isClosed?: boolean;
     probePage?(request: IPdfRasterPageProbeRequest): Promise<IPdfRasterPageProbeResult>;
     renderPage(request: IPdfRasterPageRequest): Promise<IPdfRasterPageResult>;
     getMetrics(): IPdfRasterJobMetrics;
@@ -673,13 +673,323 @@ export function getPdfRasterHostFlightSnapshot() {
 }
 
 /**
- * Explicitly accounts for BOTH the OPFS spool copy AND the staged DownloadItem
- * copy, plus Chromium session metadata and any retained caller pages.
+ * Accounts for the single-write staged Netpbm file, Chromium session metadata,
+ * and any retained caller pages.
  */
 export function estimatePdfRasterScratchBytes(expectedPageBytes: number, retainedCallerPagesBytes = 0) {
     const pageBytes = Math.max(0, Math.trunc(expectedPageBytes));
     const retained = Math.max(0, Math.trunc(retainedCallerPagesBytes));
-    return pageBytes * 2 + SESSION_SCRATCH_OVERHEAD_BYTES + retained;
+    return pageBytes + SESSION_SCRATCH_OVERHEAD_BYTES + retained;
+}
+
+export interface IStagedNetpbmTileInput {
+    tileIndex: number;
+    left: number;
+    top: number;
+    tileWidth: number;
+    tileHeight: number;
+    bytes: Uint8Array;
+}
+
+export interface IStagedNetpbmTileFileHandle {
+    write(buffer: Uint8Array, offset: number, length: number, position: number): Promise<{bytesWritten: number}>;
+    stat(): Promise<{size: number}>;
+    close(): Promise<void>;
+}
+
+export interface IStagedNetpbmTileWriterOptions {
+    targetPath: string;
+    width: number;
+    height: number;
+    channels: TPdfRasterChannels;
+    tileCapPx: number;
+    /** Optional file-handle opener override for unit tests (e.g. short-write / ENOSPC simulation). */
+    openFile?: (path: string, flags: string, mode: number) => Promise<IStagedNetpbmTileFileHandle>;
+}
+
+export interface IStagedNetpbmTileWriter {
+    readonly targetPath: string;
+    readonly headerBytes: number;
+    readonly expectedTotalBytes: number;
+    readonly expectedTiles: number;
+    writeTile(tile: IStagedNetpbmTileInput): Promise<void>;
+    finish(): Promise<{bytes: number; headerBytes: number}>;
+    abortAndCleanup(): Promise<void>;
+}
+
+function classifyStagingWriteError(error: unknown, context: string): PdfRasterHostError {
+    if (error instanceof PdfRasterHostError) {
+        return error;
+    }
+    const errnoCode =
+        typeof error === 'object' && error !== null && 'code' in error && typeof (error as {code?: unknown}).code === 'string'
+            ? (error as {code: string}).code
+            : undefined;
+    if (errnoCode === 'ENOSPC' || errnoCode === 'EDQUOT') {
+        return new PdfRasterHostError('sink', 'SCRATCH_BUDGET_EXCEEDED', `${context}: disk full (${errnoCode})`, {cause: error});
+    }
+    return new PdfRasterHostError('sink', 'SINK_FAILED', `${context}: ${getErrorMessage(error)}`, {cause: error});
+}
+
+async function writeAllAt(
+    handle: IStagedNetpbmTileFileHandle,
+    buffer: Uint8Array,
+    bufferOffset: number,
+    length: number,
+    fileOffset: number,
+    context: string,
+): Promise<void> {
+    let totalWritten = 0;
+    while (totalWritten < length) {
+        let written: number;
+        try {
+            const result = await handle.write(buffer, bufferOffset + totalWritten, length - totalWritten, fileOffset + totalWritten);
+            written = result.bytesWritten;
+        } catch (error) {
+            throw classifyStagingWriteError(error, context);
+        }
+        if (written <= 0) {
+            throw new PdfRasterHostError(
+                'sink',
+                'SHORT_WRITE',
+                `${context}: short write (${totalWritten} of ${length} bytes at offset ${fileOffset})`,
+            );
+        }
+        totalWritten += written;
+    }
+}
+
+/**
+ * Main-owned exclusive staged P5/P6 Netpbm tile writer.
+ * Creates the staged file exclusively (`wx`, `0o600`), writes the canonical P5/P6
+ * header, writes each validated tile directly at main-derived exact byte offsets
+ * (never trusting renderer file offsets or paths), verifies complete tile coverage
+ * and exact file length, and guarantees handle closure + file removal on any failure
+ * or cancellation.
+ */
+export async function createStagedNetpbmTileWriter(options: IStagedNetpbmTileWriterOptions): Promise<IStagedNetpbmTileWriter> {
+    const {targetPath, width, height, channels, tileCapPx} = options;
+    const layout = computePnmByteLength(width, height, channels);
+    const columns = Math.ceil(width / tileCapPx);
+    const rows = Math.ceil(height / tileCapPx);
+    const expectedTiles = columns * rows;
+    const openFile = options.openFile ?? ((path, flags, mode) => open(path, flags, mode));
+
+    let handle: IStagedNetpbmTileFileHandle | null = null;
+    try {
+        handle = await openFile(targetPath, 'wx', 0o600);
+    } catch (error) {
+        throw classifyStagingWriteError(error, `Failed to open staged Netpbm file ${targetPath}`);
+    }
+
+    try {
+        await writeAllAt(handle, layout.header, 0, layout.headerBytes, 0, 'Staged Netpbm header write failed');
+    } catch (error) {
+        await handle.close().catch(() => undefined);
+        handle = null;
+        await rm(targetPath, {force: true}).catch(() => undefined);
+        throw error;
+    }
+
+    let nextTileIndex = 0;
+    let pixelsWritten = 0;
+    let bytesWritten = layout.headerBytes;
+    let aborted = false;
+    let finalized = false;
+    let writing = false;
+    let inFlightWrite: Promise<void> | null = null;
+    let inFlightClose: Promise<void> | null = null;
+    let cleanupPromise: Promise<void> | null = null;
+
+    const abortAndCleanup = (): Promise<void> => {
+        aborted = true;
+        if (cleanupPromise !== null) {
+            return cleanupPromise;
+        }
+        cleanupPromise = (async () => {
+            if (inFlightWrite !== null) {
+                await inFlightWrite.catch(() => undefined);
+            }
+            if (inFlightClose !== null) {
+                await inFlightClose.catch(() => undefined);
+            }
+            if (handle !== null) {
+                const openHandle = handle;
+                handle = null;
+                await openHandle.close().catch(() => undefined);
+            }
+            if (!finalized) {
+                await rm(targetPath, {force: true}).catch(() => undefined);
+            }
+        })();
+        return cleanupPromise;
+    };
+
+    const writeTile = async (tile: IStagedNetpbmTileInput): Promise<void> => {
+        if (aborted || finalized || handle === null) {
+            throw new PdfRasterHostError('sink', 'CANCELED', 'Staged Netpbm writer is closed or aborted');
+        }
+        if (writing) {
+            await abortAndCleanup();
+            throw new PdfRasterHostError('sink', 'INVALID_STATE', 'Concurrent tile writes are forbidden');
+        }
+        if (tile.tileIndex !== nextTileIndex || tile.tileIndex >= expectedTiles) {
+            await abortAndCleanup();
+            throw new PdfRasterHostError(
+                'sink',
+                'INVALID_MESSAGE',
+                `Unexpected tile index ${tile.tileIndex}; expected ${nextTileIndex} of ${expectedTiles}`,
+            );
+        }
+        const expectedLeft = (tile.tileIndex % columns) * tileCapPx;
+        const expectedTop = Math.floor(tile.tileIndex / columns) * tileCapPx;
+        const expectedTileWidth = Math.min(tileCapPx, width - expectedLeft);
+        const expectedTileHeight = Math.min(tileCapPx, height - expectedTop);
+        if (
+            tile.left !== expectedLeft ||
+            tile.top !== expectedTop ||
+            tile.tileWidth !== expectedTileWidth ||
+            tile.tileHeight !== expectedTileHeight
+        ) {
+            await abortAndCleanup();
+            throw new PdfRasterHostError(
+                'sink',
+                'INVALID_MESSAGE',
+                `Tile ${tile.tileIndex} geometry (${tile.left},${tile.top} ${tile.tileWidth}x${tile.tileHeight}) does not match expected (${expectedLeft},${expectedTop} ${expectedTileWidth}x${expectedTileHeight})`,
+            );
+        }
+        const expectedPackedBytes = expectedTileWidth * expectedTileHeight * channels;
+        if (tile.bytes.byteLength !== expectedPackedBytes) {
+            await abortAndCleanup();
+            throw new PdfRasterHostError(
+                'sink',
+                'INVALID_MESSAGE',
+                `Tile ${tile.tileIndex} byte length ${tile.bytes.byteLength} does not match expected ${expectedPackedBytes}`,
+            );
+        }
+
+        const activeHandle = handle;
+        writing = true;
+        const work = (async () => {
+            try {
+                if (expectedTileWidth === width) {
+                    // Single-column tile rows are contiguous in the Netpbm file.
+                    if (aborted) {
+                        throw new PdfRasterHostError('sink', 'CANCELED', 'Staged Netpbm tile write aborted');
+                    }
+                    const fileOffset = layout.headerBytes + expectedTop * width * channels;
+                    await writeAllAt(
+                        activeHandle,
+                        tile.bytes,
+                        0,
+                        expectedPackedBytes,
+                        fileOffset,
+                        `Staged Netpbm tile ${tile.tileIndex} write failed`,
+                    );
+                } else {
+                    const rowBytes = expectedTileWidth * channels;
+                    for (let row = 0; row < expectedTileHeight; row += 1) {
+                        if (aborted) {
+                            throw new PdfRasterHostError('sink', 'CANCELED', 'Staged Netpbm tile write aborted');
+                        }
+                        const fileOffset = layout.headerBytes + ((expectedTop + row) * width + expectedLeft) * channels;
+                        await writeAllAt(
+                            activeHandle,
+                            tile.bytes,
+                            row * rowBytes,
+                            rowBytes,
+                            fileOffset,
+                            `Staged Netpbm tile ${tile.tileIndex} row ${row} write failed`,
+                        );
+                    }
+                }
+                if (aborted) {
+                    throw new PdfRasterHostError('sink', 'CANCELED', 'Staged Netpbm tile write aborted');
+                }
+                nextTileIndex += 1;
+                pixelsWritten += expectedTileWidth * expectedTileHeight;
+                bytesWritten += expectedPackedBytes;
+            } finally {
+                writing = false;
+                inFlightWrite = null;
+            }
+        })();
+        inFlightWrite = work;
+        try {
+            await work;
+        } catch (error) {
+            await abortAndCleanup();
+            throw error;
+        }
+    };
+
+    const finish = async (): Promise<{bytes: number; headerBytes: number}> => {
+        if (aborted || finalized || handle === null) {
+            await abortAndCleanup();
+            throw new PdfRasterHostError('verify', 'CANCELED', 'Staged Netpbm writer is closed or aborted');
+        }
+        if (writing) {
+            await abortAndCleanup();
+            throw new PdfRasterHostError('verify', 'INVALID_STATE', 'Cannot finish staged Netpbm while a tile write is in progress');
+        }
+        const expectedPixels = width * height;
+        if (nextTileIndex !== expectedTiles || pixelsWritten !== expectedPixels || bytesWritten !== layout.totalBytes) {
+            await abortAndCleanup();
+            throw new PdfRasterHostError(
+                'verify',
+                'VERIFICATION_FAILED',
+                `Incomplete tile coverage: tiles ${nextTileIndex}/${expectedTiles}, pixels ${pixelsWritten}/${expectedPixels}, bytes ${bytesWritten}/${layout.totalBytes}`,
+            );
+        }
+        const activeHandle = handle;
+        try {
+            const fileStat = await activeHandle.stat();
+            if (fileStat.size !== layout.totalBytes) {
+                throw new PdfRasterHostError(
+                    'verify',
+                    'VERIFICATION_FAILED',
+                    `Staged Netpbm size mismatch before close: actual ${fileStat.size}, expected ${layout.totalBytes}`,
+                );
+            }
+            const closePromise = activeHandle.close();
+            inFlightClose = closePromise;
+            handle = null;
+            try {
+                await closePromise;
+            } finally {
+                if (inFlightClose === closePromise) {
+                    inFlightClose = null;
+                }
+            }
+            if (aborted) {
+                throw new PdfRasterHostError('verify', 'CANCELED', 'Staged Netpbm writer was aborted while finalizing');
+            }
+            finalized = true;
+            return {
+                bytes: layout.totalBytes,
+                headerBytes: layout.headerBytes,
+            };
+        } catch (error) {
+            if (handle === activeHandle) {
+                handle = null;
+                await activeHandle.close().catch(() => undefined);
+            }
+            await abortAndCleanup();
+            throw error instanceof PdfRasterHostError
+                ? error
+                : new PdfRasterHostError('verify', 'VERIFICATION_FAILED', getErrorMessage(error), {cause: error});
+        }
+    };
+
+    return {
+        targetPath,
+        headerBytes: layout.headerBytes,
+        expectedTotalBytes: layout.totalBytes,
+        expectedTiles,
+        writeTile,
+        finish,
+        abortAndCleanup,
+    };
 }
 
 /**
@@ -1303,23 +1613,22 @@ function configureIsolatedRasterSession(jobSession: Session, rasterAssetsDir: st
     });
 }
 
-interface IExpectedDownload {
+interface IActivePageStream {
     seq: number;
-    blobUrl: string;
+    page: number;
     targetPath: string;
-    expectedBytes: number;
-    claimed: boolean;
-    item: DownloadItem | null;
-    settledState: 'completed' | 'cancelled' | 'interrupted' | null;
-    donePromise: Promise<'completed' | 'cancelled' | 'interrupted'>;
-    resolveDone: (state: 'completed' | 'cancelled' | 'interrupted') => void;
+    deadline: number;
+    writer: IStagedNetpbmTileWriter;
+    tileWriteDurationMs: number;
+    writingTile: boolean;
+    streamError: Error | null;
 }
 
 /**
  * Opens one isolated hidden-renderer PDF rasterization job backed by a
  * dedicated disk-backed Electron session, bounded positional reads (<=1 MiB,
- * 1 in-flight), OPFS tile-row streaming sink, one-use DownloadItem handoff,
- * JobBroker/scratch accounting, and K1 proven OS PID+creation-time exit.
+ * 1 in-flight), ACK-gated single-write staged P5/P6 tile streaming over the
+ * job MessagePort, JobBroker/scratch accounting, and K1 proven OS PID+creation-time exit.
  */
 export async function openPdfRasterJob(options: IOpenPdfRasterJobOptions): Promise<IPdfRasterJob> {
     if (!app.isReady()) {
@@ -1471,7 +1780,7 @@ export async function openPdfRasterJob(options: IOpenPdfRasterJobOptions): Promi
         return lateExitProofPromise;
     };
     let revoked = false;
-    let activeDownload: IExpectedDownload | null = null;
+    let activePageStream: IActivePageStream | null = null;
     let closePromise: Promise<IPdfRasterCloseResult> | null = null;
     let activePageBusy = false;
 
@@ -1565,36 +1874,26 @@ export async function openPdfRasterJob(options: IOpenPdfRasterJobOptions): Promi
         });
     };
 
-    const cancelDownloadAndWait = async (target?: IExpectedDownload) => {
-        const pending = target ?? activeDownload;
+    const pendingStreamCleanups = new Set<Promise<void>>();
+
+    const beginAbortActivePageStream = (target?: IActivePageStream): Promise<void> => {
+        const pending = target ?? activePageStream;
         if (!pending) {
-            return;
+            return Promise.resolve();
         }
-        if (activeDownload === pending) {
-            activeDownload = null;
+        if (activePageStream === pending) {
+            activePageStream = null;
         }
-        if (pending.settledState === 'completed') {
-            return;
-        }
-        let settledState: 'completed' | 'cancelled' | 'interrupted' = 'cancelled';
-        if (pending.item) {
-            try {
-                if (pending.item.getState() === 'progressing') {
-                    pending.item.cancel();
-                }
-            } catch {
-                // DownloadItem may already be settled.
-            }
-            settledState = await Promise.race([
-                pending.donePromise.catch(() => 'cancelled' as const),
-                processOps.delay(DEFAULT_DOWNLOAD_CANCEL_WAIT_MS).then(() => 'cancelled' as const),
-            ]);
-        } else {
-            pending.resolveDone('cancelled');
-        }
-        if (settledState !== 'completed') {
-            await rm(pending.targetPath, {force: true}).catch(() => undefined);
-        }
+        const cleanup = pending.writer.abortAndCleanup();
+        pendingStreamCleanups.add(cleanup);
+        void cleanup.finally(() => {
+            pendingStreamCleanups.delete(cleanup);
+        });
+        return cleanup;
+    };
+
+    const abortActivePageStream = async (target?: IActivePageStream) => {
+        await beginAbortActivePageStream(target);
     };
 
     const SCRATCH_RM_OPTIONS = {
@@ -1639,8 +1938,9 @@ export async function openPdfRasterJob(options: IOpenPdfRasterJobOptions): Promi
             const reason = closeOptions.reason ?? 'Closed by host';
             const stopError = new PdfRasterHostError('close', closeOptions.canceled ? 'CANCELED' : 'INVALID_STATE', reason);
 
-            // 1. Revoke reads & cancel any active download first.
-            await cancelDownloadAndWait();
+            // 1. Revoke reads & start aborting any active staged tile write immediately
+            // without blocking renderer teardown if a disk write is stalled.
+            void beginAbortActivePageStream();
 
             // 2. Cooperative renderer close if still alive and port bound.
             if (port1 !== null && !rendererCrashed && win !== null && !win.isDestroyed()) {
@@ -1761,7 +2061,19 @@ export async function openPdfRasterJob(options: IOpenPdfRasterJobOptions): Promi
                         await rm(sessionDir, SCRATCH_RM_OPTIONS).catch(() => undefined);
                     }
                 } else {
-                    scratchRemoved = await removeJobScratch();
+                    if (pendingStreamCleanups.size > 0) {
+                        const waitGraceMs = Math.min(500, options.graceExitMs ?? 500);
+                        await Promise.race([Promise.allSettled([...pendingStreamCleanups]), processOps.delay(waitGraceMs)]);
+                    }
+                    if (pendingStreamCleanups.size === 0) {
+                        scratchRemoved = await removeJobScratch();
+                    } else {
+                        // A stalled tile write still owns its FileHandle; keep ownership
+                        // and remove scratch as soon as its cleanup settles so teardown
+                        // never stalls past the deadline or holds the flight slot.
+                        const outstanding = [...pendingStreamCleanups];
+                        void Promise.allSettled(outstanding).then(() => removeJobScratch().catch(() => undefined));
+                    }
                 }
             } else {
                 // K1: Unproven termination retains broker lease and keeps scratch untouched.
@@ -1838,39 +2150,14 @@ export async function openPdfRasterJob(options: IOpenPdfRasterJobOptions): Promi
         configureIsolatedRasterSession(jobSession, rasterAssetsDir, pdfjsAssetsDir);
         options.signal?.throwIfAborted();
 
-        // Install one-use sender/session/URL-bound will-download handler BEFORE any download can start.
-        jobSession.on('will-download', (event, item, senderWebContents) => {
-            const expected = activeDownload;
-            if (
-                !expected ||
-                revoked ||
-                expected.claimed ||
-                senderWebContents.id !== rendererWebContentsId ||
-                item.getURL() !== expected.blobUrl
-            ) {
-                event.preventDefault();
-                try {
-                    item.cancel();
-                } catch {
-                    // Best-effort refuse.
-                }
-                return;
+        // Fail closed on any unexpected download attempt from the sandboxed raster session.
+        jobSession.on('will-download', (event, item) => {
+            event.preventDefault();
+            try {
+                item.cancel();
+            } catch {
+                // Best-effort refuse.
             }
-            expected.claimed = true;
-            expected.item = item;
-            item.setSavePath(expected.targetPath);
-            item.on('updated', () => {
-                if (revoked || item.getReceivedBytes() > expected.expectedBytes) {
-                    try {
-                        item.cancel();
-                    } catch {
-                        // Best-effort cancel.
-                    }
-                }
-            });
-            item.once('done', (_doneEvent, state) => {
-                expected.resolveDone(state);
-            });
         });
 
         // 5. Launch hidden sandboxed BrowserWindow with exclusive session & minimal port-forwarder preload.
@@ -1921,7 +2208,7 @@ export async function openPdfRasterJob(options: IOpenPdfRasterJobOptions): Promi
                 `Hidden PDF raster renderer exited unexpectedly (${details.reason}, exitCode=${details.exitCode})`,
             );
             rejectAllWaiters(crashError);
-            void cancelDownloadAndWait();
+            void abortActivePageStream();
         });
         win.on('closed', () => {
             rejectAllWaiters(new PdfRasterHostError('close', 'RENDERER_CRASHED', 'Hidden PDF raster window closed unexpectedly'));
@@ -2037,6 +2324,91 @@ export async function openPdfRasterJob(options: IOpenPdfRasterJobOptions): Promi
                         }
                     }
                 })();
+                return;
+            }
+            if (parsed.type === 'tile') {
+                void (async () => {
+                    const stream = activePageStream;
+                    if (revoked || !stream || stream.seq !== parsed.seq) {
+                        const stateError = new PdfRasterHostError(
+                            'sink',
+                            revoked ? 'CANCELED' : 'INVALID_STATE',
+                            `Unexpected tile ${parsed.tileIndex} for seq ${parsed.seq}`,
+                        );
+                        if (stream) {
+                            stream.streamError = stateError;
+                            await abortActivePageStream(stream);
+                        }
+                        rejectAllWaiters(stateError);
+                        return;
+                    }
+                    if (stream.writingTile) {
+                        const concurrencyError = new PdfRasterHostError(
+                            'sink',
+                            'INVALID_STATE',
+                            `Concurrent tile ${parsed.tileIndex} arrived before previous tileAck`,
+                        );
+                        stream.streamError = concurrencyError;
+                        await abortActivePageStream(stream);
+                        rejectAllWaiters(concurrencyError);
+                        return;
+                    }
+                    if (Date.now() > stream.deadline) {
+                        const deadlineError = new PdfRasterHostError('sink', 'DEADLINE_EXCEEDED', 'Tile stream exceeded page deadline');
+                        stream.streamError = deadlineError;
+                        await abortActivePageStream(stream);
+                        rejectAllWaiters(deadlineError);
+                        return;
+                    }
+                    stream.writingTile = true;
+                    const writeStartedAt = performance.now();
+                    try {
+                        await stream.writer.writeTile(parsed);
+                        stream.tileWriteDurationMs += performance.now() - writeStartedAt;
+                        stream.writingTile = false;
+                        if (revoked || activePageStream !== stream) {
+                            await stream.writer.abortAndCleanup();
+                            return;
+                        }
+                        options.onPageTileWritten?.({
+                            jobId,
+                            seq: parsed.seq,
+                            page: stream.page,
+                            tileIndex: parsed.tileIndex,
+                            targetPath: stream.targetPath,
+                        });
+                        if (revoked || activePageStream !== stream) {
+                            await stream.writer.abortAndCleanup();
+                            return;
+                        }
+                        postToRenderer({
+                            type: 'tileAck',
+                            job: jobId,
+                            seq: parsed.seq,
+                            tileIndex: parsed.tileIndex,
+                        });
+                    } catch (error) {
+                        stream.writingTile = false;
+                        const hostError =
+                            error instanceof PdfRasterHostError
+                                ? error
+                                : new PdfRasterHostError('sink', 'SINK_FAILED', getErrorMessage(error), {cause: error});
+                        stream.streamError = hostError;
+                        await abortActivePageStream(stream);
+                        rejectAllWaiters(hostError);
+                    }
+                })();
+                return;
+            }
+            if (parsed.type === 'pageComplete' && activePageStream !== null && activePageStream.writingTile) {
+                const concurrencyError = new PdfRasterHostError(
+                    'verify',
+                    'INVALID_STATE',
+                    `Received pageComplete for seq ${parsed.seq} while a tile write was still in progress`,
+                );
+                activePageStream.streamError = concurrencyError;
+                void abortActivePageStream(activePageStream);
+                rejectAllWaiters(concurrencyError);
                 return;
             }
             for (const waiter of Array.from(messageWaiters)) {
@@ -2237,6 +2609,10 @@ export async function openPdfRasterJob(options: IOpenPdfRasterJobOptions): Promi
             let releasePageFlight: (() => void) | null = null;
             let retainSlotOnUnprovenExit = false;
             let workingSetSampler: ReturnType<typeof setInterval> | null = null;
+            let pageStream: IActivePageStream | null = null;
+            let targetPath: string | null = null;
+            let streamFinalized = false;
+            let onStreamAbort: (() => void) | null = null;
             try {
                 await rangeReader!.assertSourceCurrent();
                 combinedController.signal.throwIfAborted();
@@ -2322,10 +2698,112 @@ export async function openPdfRasterJob(options: IOpenPdfRasterJobOptions): Promi
                 const timeoutMs = request.timeoutMs ?? DEFAULT_PAGE_TIMEOUT_MS;
                 const deadline = Date.now() + timeoutMs;
 
-                const pageReadyPromise = waitForRendererMessage(
-                    (msg): msg is Extract<TPdfRasterRendererToMainMessage, {type: 'pageReady'}> =>
-                        msg.type === 'pageReady' && msg.seq === seq,
-                    timeoutMs,
+                const ext = channels === 1 ? 'pgm' : 'ppm';
+                targetPath = join(
+                    stagedDir!,
+                    `page-${String(request.page).padStart(4, '0')}-seq${seq}-${randomBytes(4).toString('hex')}.${ext}`,
+                );
+                const writerPromise = createStagedNetpbmTileWriter({
+                    targetPath,
+                    width: widthPx,
+                    height: heightPx,
+                    channels,
+                    tileCapPx: limits.maxTilePx,
+                });
+                const writer = await new Promise<IStagedNetpbmTileWriter>((resolveWriter, rejectWriter) => {
+                    let settled = false;
+                    const cleanupLateWriter = () => {
+                        void writerPromise
+                            .then((lateWriter) => {
+                                const cleanup = lateWriter.abortAndCleanup();
+                                pendingStreamCleanups.add(cleanup);
+                                void cleanup.finally(() => {
+                                    pendingStreamCleanups.delete(cleanup);
+                                });
+                            })
+                            .catch(() => undefined);
+                    };
+                    const onAbort = () => {
+                        if (settled) {
+                            return;
+                        }
+                        settled = true;
+                        clearTimeout(timer);
+                        cleanupLateWriter();
+                        rejectWriter(
+                            combinedController.signal.reason instanceof Error
+                                ? combinedController.signal.reason
+                                : new DOMException('PDF raster page canceled', 'AbortError'),
+                        );
+                    };
+                    const timer = setTimeout(
+                        () => {
+                            if (settled) {
+                                return;
+                            }
+                            settled = true;
+                            combinedController.signal.removeEventListener('abort', onAbort);
+                            cleanupLateWriter();
+                            rejectWriter(
+                                new PdfRasterHostError(
+                                    'sink',
+                                    'DEADLINE_EXCEEDED',
+                                    `PDF raster staged header write exceeded timeout (${timeoutMs}ms)`,
+                                ),
+                            );
+                        },
+                        Math.max(1, timeoutMs),
+                    );
+                    timer.unref();
+                    if (combinedController.signal.aborted) {
+                        onAbort();
+                        return;
+                    }
+                    combinedController.signal.addEventListener('abort', onAbort, {once: true});
+                    writerPromise.then(
+                        (readyWriter) => {
+                            if (settled) {
+                                return;
+                            }
+                            settled = true;
+                            clearTimeout(timer);
+                            combinedController.signal.removeEventListener('abort', onAbort);
+                            resolveWriter(readyWriter);
+                        },
+                        (writerError) => {
+                            if (settled) {
+                                return;
+                            }
+                            settled = true;
+                            clearTimeout(timer);
+                            combinedController.signal.removeEventListener('abort', onAbort);
+                            rejectWriter(writerError);
+                        },
+                    );
+                });
+                const remainingTimeoutMs = Math.max(1, deadline - Date.now());
+                pageStream = {
+                    seq,
+                    page: request.page,
+                    targetPath,
+                    deadline,
+                    writer,
+                    tileWriteDurationMs: 0,
+                    writingTile: false,
+                    streamError: null,
+                };
+                activePageStream = pageStream;
+                onStreamAbort = () => {
+                    if (pageStream !== null) {
+                        void abortActivePageStream(pageStream);
+                    }
+                };
+                combinedController.signal.addEventListener('abort', onStreamAbort, {once: true});
+
+                const pageCompletePromise = waitForRendererMessage(
+                    (msg): msg is Extract<TPdfRasterRendererToMainMessage, {type: 'pageComplete'}> =>
+                        msg.type === 'pageComplete' && msg.seq === seq,
+                    remainingTimeoutMs,
                     'render',
                     combinedController.signal,
                 );
@@ -2354,121 +2832,52 @@ export async function openPdfRasterJob(options: IOpenPdfRasterJobOptions): Promi
                     deadline,
                 });
 
-                const pageReady = await pageReadyPromise;
+                const pageComplete = await pageCompletePromise;
                 recordWorkingSetSample();
-                const renderDurationMs = Math.round(performance.now() - totalStartedAt);
+                const downloadDurationMs = Math.round(pageStream.tileWriteDurationMs);
+                const renderDurationMs = Math.max(0, Math.round(performance.now() - totalStartedAt) - downloadDurationMs);
                 combinedController.signal.throwIfAborted();
 
-                if (pageReady.bytes !== expectedLayout.totalBytes) {
+                if (pageComplete.bytes !== expectedLayout.totalBytes) {
+                    await abortActivePageStream(pageStream);
                     throw new PdfRasterHostError(
-                        'download',
+                        'verify',
                         'VERIFICATION_FAILED',
-                        `Renderer reported ${pageReady.bytes} bytes, expected ${expectedLayout.totalBytes}`,
+                        `Renderer reported ${pageComplete.bytes} bytes, expected ${expectedLayout.totalBytes}`,
                     );
                 }
-                if (!pageReady.blobUrl.startsWith(PDF_RASTER_BLOB_PREFIX)) {
-                    throw new PdfRasterHostError('download', 'DOWNLOAD_FAILED', `Rejected non-origin-bound blob URL: ${pageReady.blobUrl}`);
-                }
 
-                // Arm one-use sender/session/URL-bound will-download expectation BEFORE starting download.
-                const downloadStartedAt = performance.now();
-                const ext = channels === 1 ? 'pgm' : 'ppm';
-                const targetPath = join(
-                    stagedDir!,
-                    `page-${String(request.page).padStart(4, '0')}-seq${seq}-${randomBytes(4).toString('hex')}.${ext}`,
-                );
-                let resolveDone!: (state: 'completed' | 'cancelled' | 'interrupted') => void;
-                const donePromise = new Promise<'completed' | 'cancelled' | 'interrupted'>((res) => {
-                    resolveDone = res;
-                });
-                const expectedDownload: IExpectedDownload = {
-                    seq,
-                    blobUrl: pageReady.blobUrl,
-                    targetPath,
-                    expectedBytes: expectedLayout.totalBytes,
-                    claimed: false,
-                    item: null,
-                    settledState: null,
-                    donePromise,
-                    resolveDone: (state) => {
-                        if (expectedDownload.settledState === null) {
-                            expectedDownload.settledState = state;
-                        }
-                        resolveDone(state);
-                    },
-                };
-                activeDownload = expectedDownload;
-
-                const onDownloadAbort = () => {
-                    void cancelDownloadAndWait(expectedDownload);
-                };
-                combinedController.signal.addEventListener('abort', onDownloadAbort, {once: true});
-                let downloadState: 'completed' | 'cancelled' | 'interrupted';
-                let downloadDeadlineTimer: ReturnType<typeof setTimeout> | null = null;
-                try {
-                    const remainingMs = Math.max(1, deadline - Date.now());
-                    win.webContents.downloadURL(pageReady.blobUrl);
-                    downloadState = await Promise.race([
-                        donePromise,
-                        new Promise<'cancelled'>((_, rejectTimeout) => {
-                            downloadDeadlineTimer = setTimeout(() => {
-                                void cancelDownloadAndWait(expectedDownload);
-                                rejectTimeout(
-                                    new PdfRasterHostError('download', 'DEADLINE_EXCEEDED', 'Download handoff exceeded page deadline'),
-                                );
-                            }, remainingMs);
-                            downloadDeadlineTimer.unref();
-                        }),
-                    ]);
-                } finally {
-                    if (downloadDeadlineTimer !== null) {
-                        clearTimeout(downloadDeadlineTimer);
-                        downloadDeadlineTimer = null;
-                    }
-                    combinedController.signal.removeEventListener('abort', onDownloadAbort);
-                    if (activeDownload === expectedDownload) {
-                        activeDownload = null;
-                    }
-                }
-                const downloadDurationMs = Math.round(performance.now() - downloadStartedAt);
-                combinedController.signal.throwIfAborted();
-
-                if (downloadState !== 'completed') {
-                    await rm(targetPath, {force: true}).catch(() => undefined);
-                    throw new PdfRasterHostError('download', 'DOWNLOAD_FAILED', `Download ended in state "${downloadState}"`);
-                }
-
-                // Stream-verify P5/P6 header, dimensions, exact byte length, and source witness!
+                // Finalize exclusive writer (verifies exact tile coverage, pixel count, byte count, and file size)
+                // then stream-verify on-disk P5/P6 header, dimensions, exact byte length, and source witness.
                 const verifyStartedAt = performance.now();
                 let headerInfo: IPnmHeaderInfo;
+                const assertNotRevokedDuringVerify = () => {
+                    if (revoked || closePromise !== null) {
+                        throw new PdfRasterHostError('verify', 'CANCELED', 'PDF raster host closed during page verification');
+                    }
+                    combinedController.signal.throwIfAborted();
+                };
                 try {
+                    await writer.finish();
+                    streamFinalized = true;
+                    if (activePageStream === pageStream) {
+                        activePageStream = null;
+                    }
+                    assertNotRevokedDuringVerify();
                     headerInfo = await verifyStagedNetpbmFile(targetPath, {
                         width: widthPx,
                         height: heightPx,
                         channels,
                     });
+                    assertNotRevokedDuringVerify();
                     await rangeReader!.assertSourceCurrent();
-                    combinedController.signal.throwIfAborted();
+                    assertNotRevokedDuringVerify();
                 } catch (error) {
+                    await abortActivePageStream(pageStream);
                     await rm(targetPath, {force: true}).catch(() => undefined);
                     throw error;
                 }
                 const verifyDurationMs = Math.round(performance.now() - verifyStartedAt);
-
-                // ACK renderer to revoke blob URL, release OPFS File, delete OPFS spool, and cleanup page.
-                const releasedPromise = waitForRendererMessage(
-                    (msg): msg is Extract<TPdfRasterRendererToMainMessage, {type: 'pageReleased'}> =>
-                        msg.type === 'pageReleased' && msg.seq === seq,
-                    DEFAULT_PAGE_RELEASE_TIMEOUT_MS,
-                    'release',
-                    combinedController.signal,
-                );
-                postToRenderer({
-                    type: 'pageAck',
-                    job: jobId,
-                    seq,
-                });
-                await releasedPromise;
 
                 pagesRendered += 1;
                 cumulativeJobPixels += pagePixels;
@@ -2491,25 +2900,46 @@ export async function openPdfRasterJob(options: IOpenPdfRasterJobOptions): Promi
                     rendererWorkingSetKb: workingSetKb,
                 };
             } catch (error) {
+                const hadStreamError = pageStream?.streamError !== null && pageStream?.streamError !== undefined;
                 const isDispatchedDeadline = dispatched && error instanceof PdfRasterHostError && error.code === 'DEADLINE_EXCEEDED';
                 const isDispatchedSourceReplaced = dispatched && isSourceReplacedError(error);
                 const isDispatchedRangeLimitExceeded =
                     dispatched && error instanceof PdfRasterHostError && error.code === 'RANGE_LIMIT_EXCEEDED';
-                if (
+                const isRendererCrashed = rendererCrashed || (error instanceof PdfRasterHostError && error.code === 'RENDERER_CRASHED');
+                const willCloseHost =
                     dispatched &&
                     (combinedController.signal.aborted ||
                         revoked ||
+                        hadStreamError ||
                         isDispatchedDeadline ||
                         isDispatchedSourceReplaced ||
-                        isDispatchedRangeLimitExceeded)
-                ) {
+                        isDispatchedRangeLimitExceeded);
+                if (pageStream !== null) {
+                    if (willCloseHost) {
+                        // Start aborting the tile writer without blocking deadline/cancel
+                        // renderer teardown if an OS file write is stalled.
+                        void beginAbortActivePageStream(pageStream);
+                    } else if (isRendererCrashed) {
+                        // Bound cleanup wait on crash so normal crashes delete the partial
+                        // file before returning while a stalled OS write cannot wedge teardown.
+                        const crashCleanup = beginAbortActivePageStream(pageStream);
+                        await Promise.race([crashCleanup, processOps.delay(Math.min(500, options.graceExitMs ?? 500))]);
+                    } else {
+                        await abortActivePageStream(pageStream);
+                    }
+                }
+                if (streamFinalized && targetPath !== null) {
+                    await rm(targetPath, {force: true}).catch(() => undefined);
+                }
+                if (willCloseHost) {
                     options.signal?.removeEventListener('abort', handleJobAbort);
                     let closeError: unknown;
                     try {
                         await performClose({
-                            keepStagedOutputs: isDispatchedRangeLimitExceeded && !combinedController.signal.aborted && !revoked,
+                            keepStagedOutputs:
+                                (isDispatchedRangeLimitExceeded || hadStreamError) && !combinedController.signal.aborted && !revoked,
                             reason: isDispatchedRangeLimitExceeded ? 'range-limit-exceeded' : getErrorMessage(error),
-                            canceled: !isDispatchedSourceReplaced && !isDispatchedRangeLimitExceeded,
+                            canceled: !isDispatchedSourceReplaced && !isDispatchedRangeLimitExceeded && !hadStreamError,
                         });
                     } catch (teardownError) {
                         closeError = teardownError;
@@ -2539,6 +2969,10 @@ export async function openPdfRasterJob(options: IOpenPdfRasterJobOptions): Promi
                 }
                 throw error;
             } finally {
+                if (onStreamAbort !== null) {
+                    combinedController.signal.removeEventListener('abort', onStreamAbort);
+                    onStreamAbort = null;
+                }
                 if (workingSetSampler !== null) {
                     clearInterval(workingSetSampler);
                     workingSetSampler = null;
@@ -2568,6 +3002,9 @@ export async function openPdfRasterJob(options: IOpenPdfRasterJobOptions): Promi
             engineIdentity: rendererEngineIdentity,
             stagedDir: stagedDir!,
             sourceWitness: rangeReader.sourceWitness,
+            get isClosed() {
+                return revoked || closePromise !== null;
+            },
             probePage,
             renderPage,
             getMetrics: (): IPdfRasterJobMetrics => {

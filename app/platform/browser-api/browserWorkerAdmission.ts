@@ -56,6 +56,8 @@ export interface IBrowserWeightedLaneLease {
     readonly pinned: boolean;
     /** Charges reported capacity above the active estimate in full. */
     report(bytes: number): void;
+    /** Updates a parked lane's resident charge when ephemeral retained buffers are released or reclaimed. */
+    updateParked?(bytes: number): void;
     /**
      * Frees the slot and keeps `bytes` charged, in one step. `reclaim` ends the
      * idle worker under memory pressure; a lane without one, such as an open
@@ -469,6 +471,7 @@ export class BrowserHeavyWorkerAdmission {
                 return lane.pinnedBy > 0;
             },
             report: (bytes) => this.reportLane(lane, bytes),
+            updateParked: (bytes) => this.updateParkedLane(lane, bytes),
             park: (bytes, reclaim) => this.parkLane(lane, bytes, reclaim),
             release: () => this.releaseLane(lane),
         };
@@ -507,6 +510,27 @@ export class BrowserHeavyWorkerAdmission {
         this.activeResidentBytes += bytes - lane.bytes;
         lane.bytes = bytes;
         if (this.panelPrewarm && this.activeResidentBytes + this.parkedResidentBytes > this.residentCeiling('batch', this.currentLimit())) {
+            this.reclaimPanelPrewarm();
+        }
+    }
+
+    private updateParkedLane(lane: IWeightedLane, bytes: number) {
+        if (lane.state !== 'parked' || !Number.isFinite(bytes)) {
+            return;
+        }
+        const nextBytes = Math.max(0, bytes);
+        if (nextBytes === lane.bytes) {
+            return;
+        }
+        const previousBytes = lane.bytes;
+        this.parkedResidentBytes += nextBytes - previousBytes;
+        lane.bytes = nextBytes;
+        if (nextBytes < previousBytes) {
+            this.drainQueues();
+        } else if (
+            this.panelPrewarm &&
+            this.activeResidentBytes + this.parkedResidentBytes > this.residentCeiling('batch', this.currentLimit())
+        ) {
             this.reclaimPanelPrewarm();
         }
     }
@@ -945,6 +969,7 @@ export interface IBrowserWorkerLaneMemoryOptions {
 export class BrowserWorkerLaneMemory {
     private lease: IBrowserWeightedLaneLease | null = null;
     private lifetimePeakBytes = 0;
+    private retainedExtraBytes = 0;
 
     public constructor(private readonly options: IBrowserWorkerLaneMemoryOptions) {}
 
@@ -986,8 +1011,13 @@ export class BrowserWorkerLaneMemory {
     private acceptLease(lease: IBrowserWeightedLaneLease) {
         if (this.lease !== lease) {
             this.lifetimePeakBytes = 0;
+            this.retainedExtraBytes = 0;
         }
         this.lease = lease;
+    }
+
+    private currentTotalResidentBytes() {
+        return this.lifetimePeakBytes + this.retainedExtraBytes;
     }
 
     /**
@@ -998,10 +1028,29 @@ export class BrowserWorkerLaneMemory {
         this.observeResidentBytes(sample === null ? null : Math.max(sample.peakLinearBytes, sample.retainedLinearBytes));
     }
 
-    /** Includes measured private memory outside WASM when a worker retains it. */
+    /** Includes measured private memory outside WASM when a worker retains it over its lifetime. */
     public observeResidentBytes(bytes: number | null) {
-        this.lifetimePeakBytes = Math.max(this.lifetimePeakBytes, bytes ?? this.residentBytes);
-        this.lease?.report(this.lifetimePeakBytes);
+        const baseline = Math.max(0, this.residentBytes - this.retainedExtraBytes);
+        this.lifetimePeakBytes = Math.max(this.lifetimePeakBytes, bytes ?? baseline);
+        this.lease?.report(this.currentTotalResidentBytes());
+    }
+
+    /**
+     * Tracks ephemeral worker-retained buffers (such as a canonical PNM kept
+     * between passes) separately from engine lifetime peak so releasing or
+     * reclaiming them lowers parked admission charges immediately.
+     */
+    public setRetainedExtraBytes(bytes: number) {
+        const nextBytes = Number.isFinite(bytes) && bytes > 0 ? Math.ceil(bytes) : 0;
+        if (nextBytes === this.retainedExtraBytes) {
+            return;
+        }
+        this.retainedExtraBytes = nextBytes;
+        if (this.lease?.state === 'active') {
+            this.lease.report(this.currentTotalResidentBytes());
+        } else if (this.lease?.state === 'parked') {
+            this.lease.updateParked?.(Math.max(BROWSER_PARKED_LANE_FLOOR_BYTES, this.currentTotalResidentBytes()));
+        }
     }
 
     /** Gives the slot back and keeps the lane's worker-lifetime charge, before the result reaches its caller. */
@@ -1009,7 +1058,7 @@ export class BrowserWorkerLaneMemory {
         if (this.lease?.state !== 'active') {
             return;
         }
-        this.lease.park(Math.max(BROWSER_PARKED_LANE_FLOOR_BYTES, this.lifetimePeakBytes), this.options.reclaim);
+        this.lease.park(Math.max(BROWSER_PARKED_LANE_FLOOR_BYTES, this.currentTotalResidentBytes()), this.options.reclaim);
     }
 
     /** Ends the lane's charge once its worker has ended (or never started). */
@@ -1017,6 +1066,7 @@ export class BrowserWorkerLaneMemory {
         this.lease?.release();
         this.lease = null;
         this.lifetimePeakBytes = 0;
+        this.retainedExtraBytes = 0;
     }
 
     /** Settles a lane whose operation ended without a reply: parks a live worker, else ends the charge. */
