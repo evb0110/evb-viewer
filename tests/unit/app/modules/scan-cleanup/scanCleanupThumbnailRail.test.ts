@@ -118,6 +118,7 @@ const messages: Record<string, string> = {
         'Per-page output mode is unavailable because preserving original quality forces color.',
     'scanCleanup.pages.rotationFor': 'Rotation for page {page}',
     'scanCleanup.pages.processed': 'Processed',
+    'scanCleanup.pages.processing': 'Processing page {page}',
     'scanCleanup.pages.sourceLoading': 'Loading source pages…',
     'scanCleanup.pages.sourceUnavailable': 'Source pages are unavailable',
     'scanCleanup.pages.sourceUnavailableHint': 'Reopen Scan Cleanup',
@@ -693,30 +694,97 @@ describe('ScanCleanupThumbnailRail', () => {
         expect([...result.selectedPages]).toEqual([2, 3, 4]);
     });
 
-    it('settles a page as soon as the running job reports it, while the rest still spin', async () => {
+    it('shows one spinner only on actively detecting pages, keeps queued pages quiet, and preserves summaries on recheck', async () => {
         const classifications = reactive(new Map<number, IScanCleanupPreviewMetadata['layoutClassification']>());
         const settledPages = reactive(new Set<number>());
         const harness = mountRail({
             classifications,
             detectionActive: true,
             settledPages,
+            activePages: new Set([1, 2, 3]),
+            overrides: {
+                '3': createScanCleanupPageOverride({excluded: true}),
+                '4': createScanCleanupPageOverride({outputModeOverride: 'color'}),
+            },
         });
 
-        // Reading the document is the long stage of a large job and reports no
-        // classifications at all: every page used to spin for its whole run.
-        expect(harness.host.querySelectorAll('.scan-thumbnail-detection-pending')).toHaveLength(5);
+        // Active non-excluded pages get one spinner (in markers) and plain Detecting… text.
+        // Queued pages (4, 5) and excluded pages (3) never spin or display Detecting….
+        expect(harness.host.querySelectorAll('.is-spinning')).toHaveLength(2);
+        expect(harness.host.querySelectorAll('.scan-thumbnail-detection-pending')).toHaveLength(2);
 
+        const row1 = pageRow(harness.host, 1);
+        const row2 = pageRow(harness.host, 2);
+        const row3 = pageRow(harness.host, 3);
+        const row4 = pageRow(harness.host, 4);
+        const row5 = pageRow(harness.host, 5);
+
+        expect(row1.querySelectorAll('.is-spinning')).toHaveLength(1);
+        expect(row1.querySelector('[data-page-active="true"]')?.getAttribute('aria-label')).toBe('Detecting page 1');
+        expect(row1.querySelector('.scan-thumbnail-status')?.textContent).toBe('Detecting…');
+        expect(row1.querySelector('.scan-thumbnail-status [data-icon]')).toBeNull();
+
+        expect(row2.querySelectorAll('.is-spinning')).toHaveLength(1);
+        expect(row2.querySelector('[data-page-active="true"]')?.getAttribute('aria-label')).toBe('Detecting page 2');
+        expect(row2.querySelector('.scan-thumbnail-status')?.textContent).toBe('Detecting…');
+
+        expect(row3.querySelector('.is-spinning')).toBeNull();
+        expect(row3.querySelector('.scan-thumbnail-status')?.textContent).toBe('Excluded');
+
+        expect(row4.querySelector('.is-spinning')).toBeNull();
+        expect(row4.querySelector('.scan-thumbnail-detection-pending')).toBeNull();
+        expect(row4.querySelector('.scan-thumbnail-status')?.textContent).toBe('Color');
+
+        expect(row5.querySelector('.is-spinning')).toBeNull();
+        expect(row5.querySelector('.scan-thumbnail-detection-pending')).toBeNull();
+        expect(row5.querySelector('.scan-thumbnail-status')?.textContent).toBe('');
+
+        // Finishing page 2 and starting page 4 moves the single spinner and clears page 2's pending label.
         settledPages.add(2);
-        settledPages.add(4);
-        await nextTick();
-        expect(harness.host.querySelectorAll('.scan-thumbnail-detection-pending')).toHaveLength(3);
-        expect(harness.host.querySelector('[aria-label="Detecting page 2"]')).toBeNull();
-        expect(harness.host.querySelector('[aria-label="Detecting page 1"]')).not.toBeNull();
-
         classifications.set(2, 'two-page-spread');
+        harness.activePages.value = new Set([1, 4]);
         await nextTick();
-        expect(harness.host.querySelectorAll('.scan-thumbnail-detection-pending')).toHaveLength(3);
-        expect(pageRow(harness.host, 2).querySelector('.scan-thumbnail-status')?.textContent).toContain('Spread');
+
+        expect(harness.host.querySelectorAll('.is-spinning')).toHaveLength(2);
+        expect(row2.querySelector('.is-spinning')).toBeNull();
+        expect(row2.querySelector('.scan-thumbnail-detection-pending')).toBeNull();
+        expect(row2.querySelector('.scan-thumbnail-status')?.textContent).toContain('Spread');
+        expect(row4.querySelectorAll('.is-spinning')).toHaveLength(1);
+        expect(row4.querySelector('.scan-thumbnail-status')?.textContent).toBe('Detecting…');
+
+        // Rechecking an already-classified page keeps its verdict instead of reverting to Detecting….
+        harness.activePages.value = new Set([2]);
+        await nextTick();
+
+        expect(row2.querySelectorAll('.is-spinning')).toHaveLength(1);
+        expect(row2.querySelector('[data-page-active="true"]')?.getAttribute('aria-label')).toBe('Detecting page 2');
+        expect(row2.querySelector('.scan-thumbnail-detection-pending')).toBeNull();
+        expect(row2.querySelector('.scan-thumbnail-status')?.textContent).toContain('Spread');
+    });
+
+    it('uses the processing label for active cleanup pages and replaces the spinner with a checkmark when processed', async () => {
+        const harness = mountRail({
+            classifications: new Map([
+                [1, 'single-uncut-page'],
+                [2, 'two-page-spread'],
+            ]),
+            activePages: new Set([2]),
+        });
+
+        const row1 = pageRow(harness.host, 1);
+        const row2 = pageRow(harness.host, 2);
+
+        expect(row1.querySelector('.is-spinning')).toBeNull();
+        expect(row2.querySelectorAll('.is-spinning')).toHaveLength(1);
+        expect(row2.querySelector('[data-page-active="true"]')?.getAttribute('aria-label')).toBe('Processing page 2');
+        expect(row2.querySelector('.scan-thumbnail-status')?.textContent).toContain('Spread');
+
+        harness.activePages.value = new Set();
+        harness.processed.value = new Set([2]);
+        await nextTick();
+
+        expect(row2.querySelector('.is-spinning')).toBeNull();
+        expect(row2.querySelector('.scan-thumbnail-processed')).not.toBeNull();
     });
 
     it('supports single, Ctrl/Cmd toggle, Shift range, and keyboard leader navigation', async () => {

@@ -181,23 +181,11 @@
                             </span>
                         </span>
                         <span
-                            v-if="label.detectionPending"
-                            class="scan-thumbnail-status scan-thumbnail-detection-pending"
-                            role="status"
-                            :aria-label="label.detectionPendingLabel"
-                        >
-                            <UIcon
-                                name="i-ph-circle-notch"
-                                mode="svg"
-                                class="is-spinning"
-                                aria-hidden="true"
-                            />
-                            <span>{{ t('scanCleanup.pages.detecting') }}</span>
-                        </span>
-                        <span
-                            v-else
                             class="scan-thumbnail-status"
-                            :class="{'is-excluded': label.excluded}"
+                            :class="{
+                                'is-excluded': label.excluded,
+                                'scan-thumbnail-detection-pending': label.detectionPending,
+                            }"
                             >{{ label.summary }}</span
                         >
                     </span>
@@ -600,11 +588,12 @@ function isPageActive(page: number, override: IScanCleanupPageOverride) {
     return activePages?.has(page) === true && processedPages?.has(page) !== true && !override.excluded;
 }
 
-// A page keeps its spinner only while its own detection work is outstanding:
-// once the running job reports that page as read or analyzed it settles, even
-// though the rest of the batch is still going.
-function isDetectionPending(page: number) {
-    return detectionActive && !classifications.has(page) && settledPages?.has(page) !== true;
+// Only pages actively being analyzed show "Detecting…" in the status line;
+// the single spinner in the markers slot carries the live activity cue for both
+// detection and cleanup, so queued pages stay quiet and active pages never show
+// two spinners at once.
+function isDetectionPending(page: number, isActive: boolean) {
+    return detectionActive && isActive && !classifications.has(page) && settledPages?.has(page) !== true;
 }
 
 function includeLabel(page: number, override: IScanCleanupPageOverride) {
@@ -651,18 +640,19 @@ function resolveLabelProjection(position: number) {
     const override = pageOverride(page);
     const isActive = isPageActive(page, override);
     const processed = !isActive && processedPages?.has(page) === true;
-    const detectionPending = isDetectionPending(page);
+    const detectionPending = isDetectionPending(page, isActive);
     return {
         page,
         excluded: override.excluded,
         customized: isCustomized(override),
         active: isActive,
-        activeLabel: isActive ? t('scanCleanup.pages.processing', {page}) : undefined,
+        activeLabel: isActive
+            ? t(detectionActive ? 'scanCleanup.pages.detectionPending' : 'scanCleanup.pages.processing', {page})
+            : undefined,
         processed,
         attentionText: !isActive && !processed ? attentionText(page, override) : '',
         detectionPending,
-        detectionPendingLabel: detectionPending ? t('scanCleanup.pages.detectionPending', {page}) : undefined,
-        summary: detectionPending ? '' : statusSummary(page, override),
+        summary: detectionPending ? t('scanCleanup.pages.detecting') : statusSummary(page, override),
     };
 }
 
@@ -904,8 +894,7 @@ function handleKeydown(event: KeyboardEvent) {
 
 @media (prefers-reduced-motion: reduce) {
     .scan-thumbnail-active.is-spinning,
-    .scan-thumbnail-source-state .is-spinning,
-    .scan-thumbnail-detection-pending .is-spinning {
+    .scan-thumbnail-source-state .is-spinning {
         animation: none;
     }
 }
@@ -916,10 +905,8 @@ function handleKeydown(event: KeyboardEvent) {
 }
 
 .scan-thumbnail-status {
-    display: flex;
+    display: block;
     min-height: var(--scan-thumbnail-label-line-height);
-    align-items: center;
-    gap: var(--app-space-xs);
     color: var(--ui-text-muted);
     font-size: var(--app-text-size-kicker);
 
