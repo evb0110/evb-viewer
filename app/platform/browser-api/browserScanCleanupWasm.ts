@@ -21,18 +21,21 @@ import {
     decodeScanCleanupWasmRenderPreviewResult,
     decodeScanCleanupWasmSampleInkResult,
     decodeScanCleanupWasmSubPageStage,
-    encodeScanCleanupWasmAnalyzeOcrLayoutRequest,
-    encodeScanCleanupWasmAnalyzeRequest,
-    encodeScanCleanupWasmAnalyzeTableGridRequest,
-    encodeScanCleanupWasmDetectOrientationRequest,
-    encodeScanCleanupWasmPlanAnalysisRequest,
-    encodeScanCleanupWasmReduceInkPriorRequest,
-    encodeScanCleanupWasmRenderPageRequest,
-    encodeScanCleanupWasmRenderPreviewRequest,
-    encodeScanCleanupWasmSampleInkRequest,
+    measureScanCleanupWasmRequestFrameBytes,
+    prepareScanCleanupWasmAnalyzeOcrLayoutRequest,
+    prepareScanCleanupWasmAnalyzeRequest,
+    prepareScanCleanupWasmAnalyzeTableGridRequest,
+    prepareScanCleanupWasmDetectOrientationRequest,
+    prepareScanCleanupWasmPlanAnalysisRequest,
+    prepareScanCleanupWasmReduceInkPriorRequest,
+    prepareScanCleanupWasmRenderPageRequest,
+    prepareScanCleanupWasmRenderPreviewRequest,
+    prepareScanCleanupWasmSampleInkRequest,
+    writeScanCleanupWasmRequestFrameInto,
     type IScanCleanupWasmAnalyzeRequest,
     type IScanCleanupWasmAnalyzeResult,
     type IScanCleanupWasmPlane,
+    type IScanCleanupWasmPreparedRequestFrame,
     type IScanCleanupWasmRenderPageRequest,
     type IScanCleanupWasmRenderPageResult,
     type IScanCleanupWasmRenderPreviewRequest,
@@ -122,7 +125,7 @@ function failed(code: INativeErrorEnvelope['code'], message: string) {
 }
 
 async function run<TResult>(
-    encode: () => Uint8Array,
+    prepare: () => IScanCleanupWasmPreparedRequestFrame,
     decode: (output: Uint8Array) => TResult,
     onProgress?: (progress: IScanCleanupWasmSubPageProgress) => void,
     observeIdentity?: TObserveWasmIdentity,
@@ -131,7 +134,15 @@ async function run<TResult>(
     const previousListener = activeProgressListener;
     activeProgressListener = onProgress ?? null;
     try {
-        called = await engine.call(encode(), undefined, undefined, observeIdentity);
+        const prepared = prepare();
+        const byteLength = measureScanCleanupWasmRequestFrameBytes(prepared);
+        called = await engine.invokeWithWriter(
+            byteLength,
+            (target) => writeScanCleanupWasmRequestFrameInto(prepared, target),
+            undefined,
+            undefined,
+            observeIdentity,
+        );
     } catch (error) {
         // The worker hands the request back so the page can run it on today's engine.
         if (error instanceof NativeWasmThreadStartError || error instanceof BrowserWasmIdentityError) {
@@ -161,7 +172,7 @@ export function renderBrowserScanCleanupPreview(
     observeIdentity?: TObserveWasmIdentity,
 ) {
     return run(
-        () => encodeScanCleanupWasmRenderPreviewRequest(request),
+        () => prepareScanCleanupWasmRenderPreviewRequest(request),
         decodeScanCleanupWasmRenderPreviewResult,
         onProgress,
         observeIdentity,
@@ -180,7 +191,7 @@ export function renderBrowserScanCleanupPage(
     observeIdentity?: TObserveWasmIdentity,
 ) {
     return run(
-        () => encodeScanCleanupWasmRenderPageRequest(request),
+        () => prepareScanCleanupWasmRenderPageRequest(request),
         decodeScanCleanupWasmRenderPageResult,
         onProgress,
         observeIdentity,
@@ -194,7 +205,7 @@ export function analyzeBrowserScanCleanupPage(
     observeIdentity?: TObserveWasmIdentity,
 ) {
     return run(
-        () => encodeScanCleanupWasmAnalyzeRequest(request),
+        () => prepareScanCleanupWasmAnalyzeRequest(request),
         decodeScanCleanupWasmAnalyzeResult,
         onProgress,
         observeIdentity,
@@ -208,7 +219,7 @@ export function analyzeBrowserScanCleanupPage(
  */
 export function planBrowserScanCleanupAnalysis(request: TScanCleanupWasmPlanAnalysisRequest, observeIdentity?: TObserveWasmIdentity) {
     return run(
-        () => encodeScanCleanupWasmPlanAnalysisRequest(request),
+        () => prepareScanCleanupWasmPlanAnalysisRequest(request),
         decodeScanCleanupWasmPlanAnalysisResult,
         undefined,
         observeIdentity,
@@ -221,7 +232,7 @@ export function planBrowserScanCleanupAnalysis(request: TScanCleanupWasmPlanAnal
  */
 export function sampleBrowserScanCleanupInk(request: IScanCleanupWasmSampleInkRequest, observeIdentity?: TObserveWasmIdentity) {
     return run(
-        () => encodeScanCleanupWasmSampleInkRequest(request),
+        () => prepareScanCleanupWasmSampleInkRequest(request),
         decodeScanCleanupWasmSampleInkResult,
         undefined,
         observeIdentity,
@@ -231,7 +242,7 @@ export function sampleBrowserScanCleanupInk(request: IScanCleanupWasmSampleInkRe
 /** Reduces page ink samples into the document's ink prior, as desktop's `reduce-ink-prior` engine call does. */
 export function reduceBrowserScanCleanupInkPrior(request: TScanCleanupWasmReduceInkPriorRequest, observeIdentity?: TObserveWasmIdentity) {
     return run(
-        () => encodeScanCleanupWasmReduceInkPriorRequest(request),
+        () => prepareScanCleanupWasmReduceInkPriorRequest(request),
         decodeScanCleanupWasmReduceInkPriorResult,
         undefined,
         observeIdentity,
@@ -241,7 +252,7 @@ export function reduceBrowserScanCleanupInkPrior(request: TScanCleanupWasmReduce
 /** Runs `PageLayoutNet` semantic layout analysis on one OCR page raster (engine op 6). */
 export function analyzeBrowserOcrPageLayout(input: TScanCleanupEncodedRaster, sourcePageIndex = 0, observeIdentity?: TObserveWasmIdentity) {
     return run(
-        () => encodeScanCleanupWasmAnalyzeOcrLayoutRequest({input, sourcePageIndex}),
+        () => prepareScanCleanupWasmAnalyzeOcrLayoutRequest({input, sourcePageIndex}),
         decodeScanCleanupWasmAnalyzeOcrLayoutResult,
         undefined,
         observeIdentity,
@@ -257,7 +268,7 @@ export function analyzeBrowserOcrTableGrid(
     observeIdentity?: TObserveWasmIdentity,
 ) {
     return run(
-        () => encodeScanCleanupWasmAnalyzeTableGridRequest({input, tableBbox, words, sourcePageIndex}),
+        () => prepareScanCleanupWasmAnalyzeTableGridRequest({input, tableBbox, words, sourcePageIndex}),
         decodeScanCleanupWasmAnalyzeTableGridResult,
         undefined,
         observeIdentity,
@@ -267,7 +278,7 @@ export function analyzeBrowserOcrTableGrid(
 /** Runs `OrientationNet` 4-way orientation detection on one OCR page raster (engine op 8). */
 export function detectBrowserOcrOrientation(input: TScanCleanupEncodedRaster, sourcePageIndex = 0, observeIdentity?: TObserveWasmIdentity) {
     return run(
-        () => encodeScanCleanupWasmDetectOrientationRequest({input, sourcePageIndex}),
+        () => prepareScanCleanupWasmDetectOrientationRequest({input, sourcePageIndex}),
         decodeScanCleanupWasmDetectOrientationResult,
         undefined,
         observeIdentity,

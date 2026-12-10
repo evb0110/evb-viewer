@@ -74,6 +74,7 @@ pub(crate) fn analyze_page(
             create_mixed_composite: false,
             recommend_output_mode,
             analyze_layout: true,
+            needs_text_axis: true,
             retain_detail_evidence: false,
             enlarge_bilevel: false,
             cancellation,
@@ -374,6 +375,7 @@ pub(crate) fn run(input: Input<'_, '_>) -> Result<PreparedAnalysis, super::Analy
             render_policy.recommend_output_mode,
             render_policy.analyze_layout,
             render_policy.create_mixed_layers,
+            render_policy.needs_text_axis,
             calibration_config,
         );
         StageCacheKey::split(options, &analysis_key, document_prior)
@@ -872,19 +874,27 @@ fn prepare_leaf_evidence(input: LeafEvidenceInput<'_, '_>) -> LeafEvidence {
         content_picture_mask,
         compute_picture_mask,
     });
+    let mode_masks = ModeMaskRequest {
+        // Concrete tonal modes discard faint-stroke masks in `resolve_mode_and_preservation`.
+        faint_strokes: matches!(options.output_mode, OutputMode::Auto | OutputMode::Bw),
+        // Only Auto (which may resolve to Mixed) and explicit Mixed consume `chroma_mask`.
+        chroma_mask: matches!(options.output_mode, OutputMode::Auto | OutputMode::Mixed),
+    };
     let recommendation = picture_mask.as_deref().map(|picture_mask| {
-        let (recommendation, faint_strokes, chroma_mask) = recommend_output_mode_with_tone(
-            PreparedModeEvidence {
-                analysis: rotated,
-                flattened: layout_plane,
-                analysis_rgb,
-                picture_mask,
-                picture_tone_evidence,
-                text_line_count,
-                source_effectively_blank,
-            },
-            outside_tone,
-        );
+        let (recommendation, faint_strokes, chroma_mask) =
+            recommend_output_mode_with_tone_and_masks(
+                PreparedModeEvidence {
+                    analysis: rotated,
+                    flattened: layout_plane,
+                    analysis_rgb,
+                    picture_mask,
+                    picture_tone_evidence,
+                    text_line_count,
+                    source_effectively_blank,
+                },
+                outside_tone,
+                mode_masks,
+            );
         let recommendation = veto_contradictory_mixed_ownership(
             recommendation,
             options.output_mode == OutputMode::Auto,
@@ -1992,24 +2002,36 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
                 .iter()
                 .map(|&(region, _)| scale_analysis_region(region, scale_x, scale_y, size.0, size.1))
                 .collect();
-            let leaf_masks: Vec<Option<Arc<BinaryImage>>> = acq_domains
-                .iter()
-                .zip(&leaf_regions)
-                .map(|(&domain, &(_, half))| {
-                    let crop = (domain != page).then_some(domain);
-                    let leaf_rotated = domain_plane(&rotated, crop, crop_gray);
-                    let leaf_manual = page_manual_protected
-                        .as_ref()
-                        .map(|mask| domain_plane(mask, crop, crop_binary));
-                    let verdict = detect_acquisition_edge_bars(
-                        &leaf_rotated,
-                        effective_dpi,
-                        allowed_acquisition_sides(half),
-                        leaf_manual.as_deref(),
+            let detect_leaf = |domain: Rect, half: PageHalf| -> Option<Arc<BinaryImage>> {
+                let crop = (domain != page).then_some(domain);
+                let leaf_rotated = domain_plane(&rotated, crop, crop_gray);
+                let leaf_manual = page_manual_protected
+                    .as_ref()
+                    .map(|mask| domain_plane(mask, crop, crop_binary));
+                let verdict = detect_acquisition_edge_bars(
+                    &leaf_rotated,
+                    effective_dpi,
+                    allowed_acquisition_sides(half),
+                    leaf_manual.as_deref(),
+                );
+                (!verdict.is_empty()).then(|| Arc::new(verdict.mask))
+            };
+            let leaf_masks: Vec<Option<Arc<BinaryImage>>> =
+                if let ([left_domain, right_domain], [(_, left_half), (_, right_half)]) =
+                    (acq_domains.as_slice(), leaf_regions.as_slice())
+                {
+                    let (left, right) = scan_primitives::parallel::join(
+                        || detect_leaf(*left_domain, *left_half),
+                        || detect_leaf(*right_domain, *right_half),
                     );
-                    (!verdict.is_empty()).then(|| Arc::new(verdict.mask))
-                })
-                .collect();
+                    vec![left, right]
+                } else {
+                    acq_domains
+                        .iter()
+                        .zip(&leaf_regions)
+                        .map(|(&domain, &(_, half))| detect_leaf(domain, half))
+                        .collect()
+                };
             paste_domains(&acq_domains, size, &leaf_masks, |mask| mask.as_ref())
         })
         .flatten();
@@ -2033,42 +2055,50 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
         .as_ref()
         .filter(|p| p.tone_mask.count_black() > 0)
         .map(|p| Arc::new(p.tone_mask.clone()));
+    struct LeafPlanes<'a> {
+        rotated: Cow<'a, GrayImage>,
+        layout: Option<Cow<'a, GrayImage>>,
+        rgb: Option<Cow<'a, RgbImage>>,
+        trusted: Option<Cow<'a, BinaryImage>>,
+        ptone: Option<Cow<'a, BinaryImage>>,
+        acq: Option<Cow<'a, BinaryImage>>,
+    }
     // A domain covering the page borrows the page planes, so a single page
     // reads the same pixels through the same code as before.
-    let leaf_planes: Vec<_> = domain_specs
+    let leaf_planes: Vec<LeafPlanes<'_>> = domain_specs
         .iter()
         .map(|&(domain, _)| {
             let crop = (domain != page).then_some(domain);
-            (
-                domain_plane(&rotated, crop, crop_gray),
-                layout_normalized
+            LeafPlanes {
+                rotated: domain_plane(&rotated, crop, crop_gray),
+                layout: layout_normalized
                     .as_ref()
                     .map(|plane| domain_plane(plane, crop, crop_gray)),
-                analysis_rgb
+                rgb: analysis_rgb
                     .as_ref()
                     .map(|rgb| domain_plane(rgb, crop, crop_rgb)),
-                trusted_mrc_tone_mask
+                trusted: trusted_mrc_tone_mask
                     .as_ref()
                     .map(|mask| domain_plane(mask, crop, crop_binary)),
-                perception_tone_mask
+                ptone: perception_tone_mask
                     .as_deref()
                     .map(|mask| domain_plane(mask, crop, crop_binary)),
-                acquisition_edge_mask
+                acq: acquisition_edge_mask
                     .as_deref()
                     .map(|mask| domain_plane(mask, crop, crop_binary)),
-            )
+            }
         })
         .collect();
-    let mut leaves: Vec<LeafEvidence> = leaf_planes
-        .iter()
-        .map(|(rotated, layout, rgb, trusted, ptone, acq)| {
-            prepare_leaf_evidence(LeafEvidenceInput {
-                rotated,
-                layout_plane: layout.as_deref().unwrap_or(rotated),
-                analysis_rgb: rgb.as_deref(),
-                trusted_mrc_tone_mask: trusted.as_deref(),
-                perception_tone_mask: ptone.as_deref(),
-                acquisition_edge_mask: acq.as_deref(),
+    let mut leaves: Vec<LeafEvidence> = if let [left_plane, right_plane] = leaf_planes.as_slice() {
+        let run_leaf = |planes: &LeafPlanes<'_>| {
+            let mut leaf_timings = PageStageTimings::default();
+            let leaf = prepare_leaf_evidence(LeafEvidenceInput {
+                rotated: &planes.rotated,
+                layout_plane: planes.layout.as_deref().unwrap_or(&planes.rotated),
+                analysis_rgb: planes.rgb.as_deref(),
+                trusted_mrc_tone_mask: planes.trusted.as_deref(),
+                perception_tone_mask: planes.ptone.as_deref(),
+                acquisition_edge_mask: planes.acq.as_deref(),
                 effective_dpi,
                 calibration,
                 compute_picture_mask,
@@ -2076,16 +2106,47 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
                 prepare_quality_raster,
                 render_policy,
                 options,
-                timings,
+                timings: &mut leaf_timings,
+            });
+            (leaf, leaf_timings)
+        };
+        let ((left, left_timings), (right, right_timings)) =
+            scan_primitives::parallel::join(|| run_leaf(left_plane), || run_leaf(right_plane));
+        *timings += left_timings;
+        *timings += right_timings;
+        vec![left, right]
+    } else {
+        leaf_planes
+            .iter()
+            .map(|planes| {
+                prepare_leaf_evidence(LeafEvidenceInput {
+                    rotated: &planes.rotated,
+                    layout_plane: planes.layout.as_deref().unwrap_or(&planes.rotated),
+                    analysis_rgb: planes.rgb.as_deref(),
+                    trusted_mrc_tone_mask: planes.trusted.as_deref(),
+                    perception_tone_mask: planes.ptone.as_deref(),
+                    acquisition_edge_mask: planes.acq.as_deref(),
+                    effective_dpi,
+                    calibration,
+                    compute_picture_mask,
+                    content_evidence_complete,
+                    prepare_quality_raster,
+                    render_policy,
+                    options,
+                    timings,
+                })
             })
-        })
-        .collect();
+            .collect()
+    };
     let mut leaf_recommendations = Vec::with_capacity(leaves.len());
     let mut leaf_resolved_output_modes = Vec::with_capacity(leaves.len());
     let modes: Vec<_> = leaves
         .iter_mut()
         .zip(&leaf_planes)
-        .map(|(leaf, (rotated, layout, rgb, _, _, _))| {
+        .map(|(leaf, planes)| {
+            let rotated = &planes.rotated;
+            let layout = &planes.layout;
+            let rgb = &planes.rgb;
             let leaf_rec = leaf
                 .recommendation
                 .filter(|_| render_policy.recommend_output_mode);
@@ -2147,15 +2208,18 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
     let tonal_protection_mask = leaf(|leaf| leaf.tonal_protection_mask.as_ref());
     let text_vicinity_mask = leaf(|leaf| leaf.text_vicinity_mask.as_ref());
     let text_axis_started = Instant::now();
-    let text_axis = analysis_threshold.and_then(|threshold| {
-        let non_text = union_optional_masks(picture_mask.as_ref(), tonal_protection_mask.as_ref());
-        let non_text = union_optional_masks(non_text.as_ref(), acquisition_edge_mask.as_ref());
-        crate::engine::text_axis::detect_text_axis_excluding(
-            layout_plane,
-            threshold,
-            non_text.as_deref(),
-        )
-    });
+    let text_axis = analysis_threshold
+        .filter(|_| render_policy.needs_text_axis)
+        .and_then(|threshold| {
+            let non_text =
+                union_optional_masks(picture_mask.as_ref(), tonal_protection_mask.as_ref());
+            let non_text = union_optional_masks(non_text.as_ref(), acquisition_edge_mask.as_ref());
+            crate::engine::text_axis::detect_text_axis_excluding(
+                layout_plane,
+                threshold,
+                non_text.as_deref(),
+            )
+        });
     timings.text_axis_ms += text_axis_started.elapsed().as_secs_f64() * 1_000.0;
     let semantic_preservation_alpha = paste_domains(&domains, size, &leaves, |leaf| {
         leaf.semantic_preservation_alpha.as_ref()

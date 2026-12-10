@@ -18,7 +18,7 @@
 //! cancelled once it has entered the engine; the host stops work by
 //! terminating the worker that owns the instance.
 
-use crate::cache::{PageCache, SourceFingerprint};
+use crate::cache::{ByteLru, PageCache, Sha256, SourceFingerprint};
 use crate::engine::batch_reconciliation::ReconciliationCandidate;
 use crate::engine::document_analysis::{
     next_analysis_step, AlternateView, AnalysisDocument, AnalysisJob, AnalysisPage, AnalysisStep,
@@ -61,9 +61,20 @@ use evb_native_support::{
 };
 use scan_primitives::{BinaryImage, GrayImage};
 use serde::{Deserialize, Serialize};
+#[cfg(any(
+    not(target_os = "wasi"),
+    test,
+    all(target_family = "wasm", feature = "wasm-exports")
+))]
+use std::cell::RefCell;
 #[cfg(any(test, all(target_family = "wasm", feature = "wasm-exports")))]
-use std::{cell::RefCell, slice};
-use std::{error::Error, sync::atomic::AtomicBool};
+use std::slice;
+#[cfg(target_os = "wasi")]
+use std::sync::OnceLock;
+use std::{
+    error::Error,
+    sync::{atomic::AtomicBool, Arc, Mutex},
+};
 
 // Stable Rust exposes no `target_feature = "atomics"` to `cfg`, so the WASI
 // target stands for the threads build: the engine is built for WASI only as
@@ -153,6 +164,115 @@ thread_local! {
     static REQUEST_ALLOCATION: WasmRequestAllocation = const { WasmRequestAllocation::new(MAX_REQUEST_BYTES) };
     static LAST_OUTPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     static LAST_ERROR: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Conservative cap for the persistent single-page preview cache retained on
+/// warm WASM workers, kept well inside the 256 MiB warm-worker ceiling.
+const PREVIEW_PERSISTENT_CACHE_BYTES: usize = 64 * 1024 * 1024;
+
+struct PreviewCacheSlot {
+    cached: Option<PageCache>,
+}
+
+impl PreviewCacheSlot {
+    const fn new() -> Self {
+        Self { cached: None }
+    }
+
+    fn acquire(&mut self, fingerprint: SourceFingerprint) -> PageCache {
+        if let Some(existing) = &self.cached {
+            if !existing.shared.is_poisoned() {
+                if existing.source == fingerprint {
+                    return existing.clone();
+                }
+                existing.clear();
+                let next = PageCache::new(Arc::clone(&existing.shared), fingerprint);
+                self.cached = Some(next.clone());
+                return next;
+            }
+        }
+        let next = PageCache::new(
+            Arc::new(Mutex::new(ByteLru::new(PREVIEW_PERSISTENT_CACHE_BYTES))),
+            fingerprint,
+        );
+        self.cached = Some(next.clone());
+        next
+    }
+
+    fn clear(&mut self) {
+        if let Some(existing) = self.cached.take() {
+            existing.clear();
+        }
+    }
+}
+
+#[cfg(not(target_os = "wasi"))]
+thread_local! {
+    static PREVIEW_CACHE: RefCell<PreviewCacheSlot> = const { RefCell::new(PreviewCacheSlot::new()) };
+}
+
+#[cfg(not(target_os = "wasi"))]
+fn with_preview_cache<R>(f: impl FnOnce(&mut PreviewCacheSlot) -> R) -> R {
+    PREVIEW_CACHE.with(|slot| f(&mut slot.borrow_mut()))
+}
+
+// On `wasm32-wasip1-threads`, each request executes on whichever Rayon pool
+// worker picks up the spawned job, so the single-page preview cache must live
+// at module scope rather than thread-locally to hit across requests and clear
+// deterministically for the entire worker instance.
+#[cfg(target_os = "wasi")]
+static PREVIEW_CACHE: OnceLock<Mutex<PreviewCacheSlot>> = OnceLock::new();
+
+#[cfg(target_os = "wasi")]
+fn with_preview_cache<R>(f: impl FnOnce(&mut PreviewCacheSlot) -> R) -> R {
+    let mutex = PREVIEW_CACHE.get_or_init(|| Mutex::new(PreviewCacheSlot::new()));
+    let mut guard = mutex.lock().unwrap_or_else(|poisoned| {
+        let mut inner = poisoned.into_inner();
+        inner.clear();
+        inner
+    });
+    f(&mut guard)
+}
+
+fn clear_preview_cache() {
+    with_preview_cache(PreviewCacheSlot::clear);
+}
+
+fn preview_page_cache(fingerprint: SourceFingerprint) -> PageCache {
+    with_preview_cache(|slot| slot.acquire(fingerprint))
+}
+
+fn preview_source_fingerprint(
+    request: &WasmRenderPageRequestV2,
+    frame: &RequestFrame<'_>,
+) -> SourceFingerprint {
+    let mut hasher = Sha256::new();
+    hasher.update(&[
+        u8::from(request.analysis_is_input),
+        u8::from(request.trusted_foreground_jbig2),
+        u8::from(request.analysis_dpi.is_some()),
+    ]);
+    hasher.update(
+        &request
+            .analysis_dpi
+            .map(f64::to_bits)
+            .unwrap_or(0)
+            .to_le_bytes(),
+    );
+    let mut total_bytes = 0u64;
+    for role in 1..=(ATTACHMENT_ROLES as u32) {
+        if let Some(bytes) = frame.attachment(role) {
+            hasher.update(&role.to_le_bytes());
+            hasher.update(&(bytes.len() as u64).to_le_bytes());
+            hasher.update(bytes);
+            total_bytes = total_bytes.saturating_add(bytes.len() as u64);
+        }
+    }
+    SourceFingerprint::from_content_digest(
+        request.source_page_index,
+        hasher.finalize(),
+        total_bytes,
+    )
 }
 
 static NEVER_CANCELED: AtomicBool = AtomicBool::new(false);
@@ -818,6 +938,9 @@ fn execute_frame(frame: &RequestFrame<'_>) -> Result<Vec<u8>, Box<dyn Error>> {
         )
         .into());
     }
+    if frame.operation != OP_RENDER_PAGE {
+        clear_preview_cache();
+    }
     match frame.operation {
         OP_RENDER_PAGE => run_render_page(frame),
         OP_ANALYZE_PAGE => run_analyze_page(frame),
@@ -1069,6 +1192,10 @@ fn run_render_page(frame: &RequestFrame<'_>) -> Result<Vec<u8>, Box<dyn Error>> 
     )?;
     let request: WasmRenderPageRequestV2 =
         deserialize_json_slice(frame.request_json, "scan-cleanup WASM render request")?;
+    let final_render = request.render_mode == RenderMode::Final;
+    if final_render {
+        clear_preview_cache();
+    }
     let input = frame.required(ATTACHMENT_INPUT, "input raster")?;
     let analysis = match (
         frame.attachment(ATTACHMENT_ANALYSIS),
@@ -1138,8 +1265,12 @@ fn run_render_page(frame: &RequestFrame<'_>) -> Result<Vec<u8>, Box<dyn Error>> 
         }
         None => None,
     };
-    let final_render = request.render_mode == RenderMode::Final;
     let declared = request.outputs.as_deref().unwrap_or_default();
+    let cache = if !final_render && request.detail_render_plan.is_none() {
+        preview_page_cache(preview_source_fingerprint(&request, frame))
+    } else {
+        page_cache(request.source_page_index)
+    };
     let rendered = render_page(
         &rasters,
         PageRenderRequest {
@@ -1153,7 +1284,7 @@ fn run_render_page(frame: &RequestFrame<'_>) -> Result<Vec<u8>, Box<dyn Error>> 
             layer_destinations: OutputPlanes::take_layers(declared),
             page_ink_consistency,
         },
-        &page_cache(request.source_page_index),
+        &cache,
         &NEVER_CANCELED,
     )?;
     let output_count = rendered.outputs.len();
@@ -1825,3 +1956,210 @@ fn read_len(request: &[u8], offset: &mut usize) -> Result<usize, NativeError> {
 #[cfg(test)]
 #[path = "wasm_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod preview_cache_tests {
+    use super::*;
+    use crate::io::png::encode_gray;
+
+    fn preview_cache_snapshot() -> (Option<SourceFingerprint>, usize, usize) {
+        with_preview_cache(|slot| match &slot.cached {
+            Some(cache) => {
+                let lru = cache.shared.lock().unwrap();
+                (Some(cache.source.clone()), lru.len(), lru.resident_bytes())
+            }
+            None => (None, 0, 0),
+        })
+    }
+
+    fn synthetic_page_png(left_block: bool) -> Vec<u8> {
+        let mut image = GrayImage::new(160, 100, 246);
+        let x_range = if left_block { 20..76 } else { 84..140 };
+        for y in 18..82 {
+            for x in x_range.clone() {
+                if (x % 11 < 3 && y % 9 < 6) || y % 16 < 2 {
+                    image.set(x, y, 22);
+                }
+            }
+        }
+        encode_gray(&image).unwrap()
+    }
+
+    fn render_options(overrides: serde_json::Value) -> serde_json::Value {
+        let mut options = serde_json::to_value(CleanupOptions::default()).unwrap();
+        for (key, value) in overrides.as_object().unwrap() {
+            options[key] = value.clone();
+        }
+        options
+    }
+
+    fn render_preview_bytes(input: &[u8], options: serde_json::Value) -> Vec<u8> {
+        let metadata = serde_json::to_vec(&serde_json::json!({
+            "options": options,
+            "sourcePageIndex": 0,
+            "canvasScope": "page",
+            "renderMode": "preview",
+        }))
+        .unwrap();
+        execute_request(Request {
+            operation: RequestOperation::RenderPage,
+            plane_encoding: PlaneEncoding::Encoded,
+            metadata: &metadata,
+            attachments: &[(Attachment::Input, input)],
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn preview_cache_reuses_analysis_across_tweaks_and_matches_cold_output() {
+        clear_preview_cache();
+        let input = synthetic_page_png(true);
+
+        let first_options = render_options(serde_json::json!({
+            "outputMode": "bw",
+            "layout": "force-single",
+            "matchPageSize": false,
+            "despeckleLevel": "cautious",
+            "margins": {"leftMm": 5, "topMm": 5, "rightMm": 5, "bottomMm": 5},
+        }));
+        let _first = render_preview_bytes(&input, first_options);
+        let (first_fp, first_entries, first_bytes) = preview_cache_snapshot();
+        assert!(first_fp.is_some());
+        assert!(
+            first_entries > 0,
+            "preview should populate persistent cache"
+        );
+        assert!(first_bytes > 0);
+
+        let tweaked_options = render_options(serde_json::json!({
+            "outputMode": "bw",
+            "layout": "force-single",
+            "matchPageSize": false,
+            "despeckleLevel": "aggressive",
+            "margins": {"leftMm": 14, "topMm": 10, "rightMm": 14, "bottomMm": 10},
+        }));
+        let warm_tweaked = render_preview_bytes(&input, tweaked_options.clone());
+        let (second_fp, second_entries, second_bytes) = preview_cache_snapshot();
+        assert_eq!(second_fp, first_fp, "same raster must keep cache resident");
+        assert!(second_entries >= first_entries);
+        assert!(second_bytes > 0);
+
+        clear_preview_cache();
+        let cold_tweaked = render_preview_bytes(&input, tweaked_options);
+        assert_eq!(
+            warm_tweaked, cold_tweaked,
+            "warm cached preview must be bit-identical to a cold preview"
+        );
+        clear_preview_cache();
+    }
+
+    #[test]
+    fn preview_cache_isolates_different_rasters_at_same_source_page_index() {
+        clear_preview_cache();
+        let input_a = synthetic_page_png(true);
+        let input_b = synthetic_page_png(false);
+        let options = render_options(serde_json::json!({
+            "outputMode": "bw",
+            "layout": "force-single",
+            "matchPageSize": false,
+        }));
+
+        let out_a = render_preview_bytes(&input_a, options.clone());
+        let (fp_a, entries_a, _) = preview_cache_snapshot();
+        assert!(fp_a.is_some());
+        assert!(entries_a > 0);
+
+        let out_b_after_a = render_preview_bytes(&input_b, options.clone());
+        let (fp_b, entries_b, _) = preview_cache_snapshot();
+        assert!(fp_b.is_some());
+        assert_ne!(fp_a, fp_b);
+        assert!(entries_b > 0);
+        assert_ne!(out_a, out_b_after_a);
+
+        clear_preview_cache();
+        let out_b_cold = render_preview_bytes(&input_b, options);
+        assert_eq!(
+            out_b_after_a, out_b_cold,
+            "different raster at same page index must never reuse prior page's analysis"
+        );
+        clear_preview_cache();
+    }
+
+    #[test]
+    fn final_render_and_non_render_operations_clear_persistent_preview_cache() {
+        clear_preview_cache();
+        let input = synthetic_page_png(true);
+        let options = render_options(serde_json::json!({
+            "outputMode": "bw",
+            "layout": "force-single",
+            "matchPageSize": false,
+        }));
+
+        let _ = render_preview_bytes(&input, options.clone());
+        let (_, entries, bytes) = preview_cache_snapshot();
+        assert!(entries > 0);
+        assert!(bytes > 0);
+
+        let final_metadata = serde_json::to_vec(&serde_json::json!({
+            "options": options,
+            "sourcePageIndex": 0,
+            "canvasScope": "page",
+            "renderMode": "final",
+        }))
+        .unwrap();
+        execute_request(Request {
+            operation: RequestOperation::RenderPage,
+            plane_encoding: PlaneEncoding::Encoded,
+            metadata: &final_metadata,
+            attachments: &[(Attachment::Input, &input)],
+        })
+        .unwrap();
+        let (fp_after_final, entries_after_final, bytes_after_final) = preview_cache_snapshot();
+        assert!(fp_after_final.is_none());
+        assert_eq!(entries_after_final, 0);
+        assert_eq!(bytes_after_final, 0);
+
+        // Repopulate via preview, then verify OP_ANALYZE_PAGE clears it.
+        let _ = render_preview_bytes(&input, options.clone());
+        assert!(preview_cache_snapshot().1 > 0);
+
+        let analyze_metadata = serde_json::to_vec(&serde_json::json!({
+            "options": options,
+            "sourcePageIndex": 0,
+            "canvasScope": "page",
+        }))
+        .unwrap();
+        execute_request(Request {
+            operation: RequestOperation::AnalyzePage,
+            plane_encoding: PlaneEncoding::Raw,
+            metadata: &analyze_metadata,
+            attachments: &[(Attachment::Input, &input)],
+        })
+        .unwrap();
+        let (fp_after_analyze, entries_after_analyze, bytes_after_analyze) =
+            preview_cache_snapshot();
+        assert!(fp_after_analyze.is_none());
+        assert_eq!(entries_after_analyze, 0);
+        assert_eq!(bytes_after_analyze, 0);
+
+        // Repopulate via preview, then verify OP_REDUCE_INK_PRIOR clears it.
+        let _ = render_preview_bytes(&input, options);
+        assert!(preview_cache_snapshot().1 > 0);
+
+        let reduce_metadata = serde_json::to_vec(&serde_json::json!({
+            "samples": [],
+        }))
+        .unwrap();
+        execute_request(Request {
+            operation: RequestOperation::ReduceInkPrior,
+            plane_encoding: PlaneEncoding::Raw,
+            metadata: &reduce_metadata,
+            attachments: &[],
+        })
+        .unwrap();
+        let (fp_after_reduce, entries_after_reduce, bytes_after_reduce) = preview_cache_snapshot();
+        assert!(fp_after_reduce.is_none());
+        assert_eq!(entries_after_reduce, 0);
+        assert_eq!(bytes_after_reduce, 0);
+    }
+}

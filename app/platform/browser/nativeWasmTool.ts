@@ -15,6 +15,7 @@ import type {INativeErrorEnvelope} from '@contracts/nativeErrors';
 import type {IWasmLinearMemorySample} from '@contracts/wasmLinearMemory';
 import {
     callNativeWasmTool,
+    callNativeWasmToolWithWriter,
     exceedsNativeWasmHighWater,
     isWasmRuntimeError,
     readNativeWasmTool,
@@ -23,16 +24,20 @@ import {
     type INativeWasmTool,
     type INativeWasmToolAbi,
     type TNativeWasmCallResult,
+    type TNativeWasmRequestInput,
+    type TNativeWasmRequestWriter,
 } from '@wasm-runtime/nativeWasmTool';
 import type {WasmJobCollector} from '@wasm-runtime/wasmJobTelemetry';
 
 export {
     callNativeWasmTool,
+    callNativeWasmToolWithWriter,
     NATIVE_WASM_ENGINE_FAULT,
     readNativeWasmTool,
     type ICallNativeWasmToolOptions,
     type INativeWasmTool,
     type TNativeWasmCallResult,
+    type TNativeWasmRequestWriter,
 } from '@wasm-runtime/nativeWasmTool';
 
 /** Another request entry point of the same module: its own run export under the shared allocation and result slots. */
@@ -211,7 +216,7 @@ export function createNativeWasmToolLoader(descriptor: INativeWasmToolDescriptor
     /** Runs one request synchronously on an already-loaded `tool` instance; `observer` samples it before any discard. */
     function callLoaded(
         tool: INativeWasmTool,
-        request: Uint8Array,
+        request: TNativeWasmRequestInput,
         options?: ICallLoadedNativeWasmToolOptions,
         observer?: INativeWasmRequestObserver,
     ): TNativeWasmCallResult {
@@ -229,7 +234,10 @@ export function createNativeWasmToolLoader(descriptor: INativeWasmToolDescriptor
         }
         observeCapacity(observer, tool);
         try {
-            const result = callNativeWasmTool(target, limits, request, options);
+            const result =
+                request instanceof Uint8Array
+                    ? callNativeWasmTool(target, limits, request, options)
+                    : callNativeWasmToolWithWriter(target, limits, request.byteLength, request.writeInto, options);
             observeCapacity(observer, tool);
             // The call has ended; whoever still holds the instance finishes on it.
             // A threaded instance is kept past the high-water mark: its memory
@@ -268,7 +276,7 @@ export function createNativeWasmToolLoader(descriptor: INativeWasmToolDescriptor
 
     /** Loads the tool if needed and runs one request through it. */
     async function call(
-        request: Uint8Array,
+        request: TNativeWasmRequestInput,
         options?: ICallNativeWasmToolOptions,
         observer?: INativeWasmRequestObserver,
         observeIdentity?: TObserveWasmIdentity,
@@ -296,9 +304,21 @@ export function createNativeWasmToolLoader(descriptor: INativeWasmToolDescriptor
         return result;
     }
 
+    /** Loads the tool if needed and writes one request directly into WASM linear memory. */
+    function invokeWithWriter(
+        byteLength: number,
+        writeInto: TNativeWasmRequestWriter,
+        options?: ICallNativeWasmToolOptions,
+        observer?: INativeWasmRequestObserver,
+        observeIdentity?: TObserveWasmIdentity,
+    ): Promise<TNativeWasmCallResult> {
+        return call({byteLength, writeInto}, options, observer, observeIdentity);
+    }
+
     return {
         call,
         callLoaded,
+        invokeWithWriter,
         discard,
         load,
         releaseIfAboveHighWater,

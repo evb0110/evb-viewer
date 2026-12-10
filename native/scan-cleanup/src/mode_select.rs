@@ -523,8 +523,26 @@ pub(crate) fn text_soft_edge_to_ink_ratio(
     (ink > 0).then(|| soft_edges as f64 / ink as f64)
 }
 
+/// Controls which optional binary masks mode selection materializes alongside
+/// the recommendation. Scalar `OutputModeDiagnostics` are always computed
+/// identically regardless of these flags.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ModeMaskRequest {
+    pub faint_strokes: bool,
+    pub chroma_mask: bool,
+}
+
+impl ModeMaskRequest {
+    #[cfg(test)]
+    pub(crate) const ALL: Self = Self {
+        faint_strokes: true,
+        chroma_mask: true,
+    };
+}
+
 /// Also returns the chroma ownership mask the recommendation measured, so a
 /// Mixed page owns exactly the color that selected it.
+#[cfg(test)]
 pub(crate) fn recommend_output_mode_with_tone(
     evidence: PreparedModeEvidence<'_>,
     outside_tone: crate::text_tone::OutsideTonalEvidence,
@@ -533,7 +551,22 @@ pub(crate) fn recommend_output_mode_with_tone(
     [Option<BinaryImage>; 2],
     Option<BinaryImage>,
 ) {
-    let (mut result, faint_strokes, chroma_mask) = recommend_output_mode_and_chroma(evidence);
+    recommend_output_mode_with_tone_and_masks(evidence, outside_tone, ModeMaskRequest::ALL)
+}
+
+/// Evaluates mode recommendation and only constructs the optional faint-stroke
+/// and chroma binary masks requested by the caller.
+pub(crate) fn recommend_output_mode_with_tone_and_masks(
+    evidence: PreparedModeEvidence<'_>,
+    outside_tone: crate::text_tone::OutsideTonalEvidence,
+    masks: ModeMaskRequest,
+) -> (
+    OutputModeRecommendation,
+    [Option<BinaryImage>; 2],
+    Option<BinaryImage>,
+) {
+    let (mut result, faint_strokes, chroma_mask) =
+        recommend_output_mode_and_chroma(evidence, masks);
     result.diagnostics.outside_tonal_fraction = outside_tone.fraction;
     result.diagnostics.outside_tonal_largest_component_fraction =
         outside_tone.largest_component_fraction;
@@ -836,13 +869,15 @@ pub(crate) use crate::faint_core::faint_stroke_masks;
 pub(crate) fn recommend_output_mode(
     evidence: PreparedModeEvidence<'_>,
 ) -> (OutputModeRecommendation, [Option<BinaryImage>; 2]) {
-    let (recommendation, faint_strokes, _) = recommend_output_mode_and_chroma(evidence);
+    let (recommendation, faint_strokes, _) =
+        recommend_output_mode_and_chroma(evidence, ModeMaskRequest::ALL);
     (recommendation, faint_strokes)
 }
 
 /// Auto's mode and preserved/rejected shallow masks share a census and tonal hysteresis.
 fn recommend_output_mode_and_chroma(
     evidence: PreparedModeEvidence<'_>,
+    masks: ModeMaskRequest,
 ) -> (
     OutputModeRecommendation,
     [Option<BinaryImage>; 2],
@@ -860,15 +895,19 @@ fn recommend_output_mode_and_chroma(
             luminance_evidence(evidence.flattened)
         }
     });
-    let (chroma, chroma_mask) = chroma_evidence_and_mask(
-        evidence.analysis,
-        evidence.analysis_rgb,
-        if evidence.source_effectively_blank {
-            0
-        } else {
-            evidence.text_line_count
-        },
-    );
+    let chroma_text_lines = if evidence.source_effectively_blank {
+        0
+    } else {
+        evidence.text_line_count
+    };
+    let (chroma, chroma_mask) = if masks.chroma_mask {
+        chroma_evidence_and_mask(evidence.analysis, evidence.analysis_rgb, chroma_text_lines)
+    } else {
+        (
+            chroma_evidence(evidence.analysis, evidence.analysis_rgb, chroma_text_lines),
+            None,
+        )
+    };
     let picture_fraction = if evidence.source_effectively_blank {
         0.0
     } else {
@@ -1216,7 +1255,9 @@ fn recommend_output_mode_and_chroma(
             OutputModeRule::UncertainFallback,
         )
     })();
-    let faint_strokes = if mode == OutputMode::Bw && reason != OutputModeRecommendationReason::Blank
+    let faint_strokes = if masks.faint_strokes
+        && mode == OutputMode::Bw
+        && reason != OutputModeRecommendationReason::Blank
     {
         faint_stroke_masks(evidence.flattened, *flattened_luminance)
     } else {

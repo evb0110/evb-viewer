@@ -15,20 +15,35 @@ import {markUnprovenNativeTermination} from '@electron/utils/nativeTerminationPr
 import {JobBroker} from '@electron/resources/jobBroker';
 import {
     computeScanCleanupCheckpointWitness,
+    computeScanCleanupRasterRecipeDigest,
     computeScanCleanupRenderPlanSignature,
     openScanCleanupConversionCheckpoint,
     reclaimScanCleanupCheckpointOwner,
 } from '@evb/scan-cleanup/core/conversionCheckpoint';
 import {createFileBackedScanCleanupDetectionResultStore} from '@evb/scan-cleanup/core/fileBackedResultStore';
 import {createArrayBackedPdfPageSizeStore} from '@evb/scan-cleanup/core/pdfPageSizes';
+import {resolveStreamingRasterHandoffBudget} from '@evb/scan-cleanup/core/resolveRasterHandoff';
 import {
     publishValidatedScanCleanupPdf,
+    registerScanCleanupRetainedAnalysisRasterClaimer,
     runScanCleanupConversion,
     type IRunScanCleanupPipelineDependencies,
     type IScanCleanupWorkerPaths,
 } from '@evb/scan-cleanup/core/runScanCleanupConversion';
 import {runBoundedRasterProducerConsumer} from '@evb/scan-cleanup/core/streamingRasterHandoff';
-import type {IPdfPageSize, IScanCleanupStreamingHandoffLimits} from '@evb/scan-cleanup/core/types';
+import {
+    SCAN_CLEANUP_HOST_RASTER_SENTINEL,
+    type IPdfPageSize,
+    type IScanCleanupRasterProducerIdentity,
+    type IScanCleanupStreamingHandoffLimits,
+} from '@evb/scan-cleanup/core/types';
+import {
+    claimRetainedAnalysisRasterFromRetention,
+    retainScanCleanupRasterWithReceipt,
+    scanCleanupRasterRetention,
+} from '@electron/features/scan-cleanup/scanCleanupRasterRetention';
+import {readFileIdentity} from '@electron/utils/fileIdentity';
+import {createScanCleanupDetectionTestContext} from '@tests/unit/electron/scanCleanupDetectionTestHarness';
 import {type TPageOpsTestDouble, pageOpsPort, writingPageOps, writingQpdf} from '@tests/helpers/scanCleanupTestPorts';
 import {loadScanCleanupPipelineWithBatchPages} from '@tests/helpers/loadScanCleanupPipelineWithBatchPages';
 
@@ -2769,5 +2784,293 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
         expect(await readFile(staged4)).toEqual(payload);
         expect(await readFile(out4, 'utf8')).toBe('existing-locked-destination');
         expect(existsSync(temp4)).toBe(false);
+    });
+
+    it('bounds default streaming chunks to 4-8 pages and eagerly dispatches ready prefixes while coalescing available pages up to maxChunkPages', async () => {
+        const defaultConc4 = resolveStreamingRasterHandoffBudget({
+            availableScratchBytes: 4 * 1024 * 1024 * 1024,
+            rasterConcurrency: 4,
+            totalPages: 24,
+        });
+        expect(defaultConc4.maxChunkPages).toBe(8);
+        expect(defaultConc4.minChunkPages).toBe(4);
+        expect(defaultConc4.maxInFlightPages).toBe(16);
+
+        const defaultConc2 = resolveStreamingRasterHandoffBudget({
+            availableScratchBytes: 4 * 1024 * 1024 * 1024,
+            rasterConcurrency: 2,
+            totalPages: 24,
+        });
+        expect(defaultConc2.maxChunkPages).toBe(4);
+        expect(defaultConc2.minChunkPages).toBe(2);
+
+        const serialized = resolveStreamingRasterHandoffBudget({
+            availableScratchBytes: 4 * 1024 * 1024 * 1024,
+            rasterConcurrency: 4,
+            totalPages: 24,
+            serializeStages: true,
+        });
+        expect(serialized.minChunkPages).toBeUndefined();
+
+        const explicitOverride = resolveStreamingRasterHandoffBudget({
+            availableScratchBytes: 4 * 1024 * 1024 * 1024,
+            rasterConcurrency: 4,
+            totalPages: 24,
+            overrides: {maxChunkPages: 6},
+        });
+        expect(explicitOverride.maxChunkPages).toBe(6);
+        expect(explicitOverride.minChunkPages).toBeUndefined();
+
+        // Eager dispatch: when pages 1..2 are ready and page 3 stalls, consumer
+        // immediately dispatches [1, 2] at minChunkPages=2 instead of stalling for maxChunkPages=6.
+        // While [1, 2] runs, pages 3..8 finish so the next chunk coalesces to full maxChunkPages=6.
+        const releasePage3 = Promise.withResolvers<void>();
+        const releaseChunk0 = Promise.withResolvers<void>();
+        const chunk0Started = Promise.withResolvers<void>();
+        const page8Produced = Promise.withResolvers<void>();
+        const consumedChunks: number[][] = [];
+        let producedCount = 0;
+
+        const runPromise = runBoundedRasterProducerConsumer<number, number>({
+            items: [1, 2, 3, 4, 5, 6, 7, 8],
+            budget: {
+                producerConcurrency: 3,
+                minChunkPages: 2,
+                maxChunkPages: 6,
+                maxInFlightPages: 8,
+                maxInFlightBytes: 1024 * 1024,
+            },
+            signal: new AbortController().signal,
+            estimateItemBytes: () => 1024,
+            produce: async (item) => {
+                if (item === 3) {
+                    await releasePage3.promise;
+                }
+                producedCount += 1;
+                if (producedCount === 8) {
+                    page8Produced.resolve();
+                }
+                return {staged: item, actualBytes: 1024};
+            },
+            consumeChunk: async (chunk, chunkIndex) => {
+                consumedChunks.push([...chunk]);
+                if (chunkIndex === 0) {
+                    chunk0Started.resolve();
+                    await releaseChunk0.promise;
+                }
+            },
+            cleanupStaged: async () => undefined,
+        });
+
+        await chunk0Started.promise;
+        expect(consumedChunks).toEqual([[1, 2]]);
+        releasePage3.resolve();
+        await page8Produced.promise;
+        releaseChunk0.resolve();
+        await runPromise;
+
+        expect(consumedChunks).toEqual([
+            [1, 2],
+            [3, 4, 5, 6, 7, 8],
+        ]);
+    });
+
+    it('claims matching retained 150-DPI analysis rasters via hard-link during conversion, skips the second render, preserves retained files, and releases claims on success and failure', async () => {
+        const fixture = await createStreamingFixture({pageCount: 1, rasterWidth: 300, rasterHeight: 300});
+        const {deps: retentionDeps} = await createScanCleanupDetectionTestContext(roots);
+        const producerIdentity: IScanCleanupRasterProducerIdentity = {
+            recipeVersion: 2,
+            policyVersion: 2,
+            rasterProtocolVersion: 1,
+            pdfjsVersion: '5.5.207',
+            pdfjsAssetDigest: 'a'.repeat(64),
+            rasterHostBundleDigest: 'b'.repeat(64),
+            pageOpsWasmSha256: 'c'.repeat(64),
+            paintPolicy: {
+                intent: 'display',
+                annotations: 'disable',
+                layerPolicy: 'pdf-default',
+                channels: 3,
+                whiteRgb: [255, 255, 255],
+            },
+        };
+        const recipeDigest = computeScanCleanupRasterRecipeDigest(producerIdentity);
+        retentionDeps.getRasterRecipeDigest = async () => recipeDigest;
+        const retention = scanCleanupRasterRetention(retentionDeps);
+        try {
+            const sourceWitness = (await readFileIdentity(fixture.sourcePdfPath))!;
+            const doc = await retention.openDocument(
+                {
+                    sourcePdfPath: fixture.sourcePdfPath,
+                    documentRevision: 'rev-conv-1',
+                },
+                'detect-owner',
+            );
+            const analysisPpm = makePpm(150, 150);
+            const primaryPpm = makePpm(300, 300);
+            const retainScratch = await retention.rasterScratchPath(doc, 1, 150);
+            await writeFile(retainScratch, analysisPpm);
+            const retained = await retainScanCleanupRasterWithReceipt(
+                retention,
+                {
+                    document: doc,
+                    dpi: 150,
+                    height: 150,
+                    pageNumber: 1,
+                    scratchPath: retainScratch,
+                    sizeBytes: analysisPpm.byteLength,
+                    width: 150,
+                },
+                {
+                    sourcePdfPath: fixture.sourcePdfPath,
+                    sourceRevision: 'rev-conv-1',
+                    sourceWitness,
+                    rasterRecipeDigest: recipeDigest,
+                    backend: 'exact-scan',
+                    pageNumber: 1,
+                    grid: 'cropbox',
+                    box: {xPoints: 0, yPoints: 0, widthPoints: 72, heightPoints: 72},
+                    rotation: 0,
+                    userUnit: 1,
+                    physicalDpi: 150,
+                    width: 150,
+                    height: 150,
+                    annotations: 'exclude',
+                    maxPixels: 10_000_000,
+                    maxDimensionPx: 10_000,
+                },
+                'detect-owner',
+            );
+            await retention.release(doc, 'detect-owner');
+            expect(doc.pinned).toBe(0);
+
+            const renderedDpis: number[] = [];
+            const renderScanPage = vi.fn(async (req: Parameters<NonNullable<IRunScanCleanupPipelineDependencies['renderScanPage']>>[0]) => {
+                renderedDpis.push(req.physicalDpi);
+                const payload = req.physicalDpi === 150 ? analysisPpm : primaryPpm;
+                const dim = req.physicalDpi === 150 ? 150 : 300;
+                await writeFile(req.outputPath, payload);
+                return {
+                    width: dim,
+                    height: dim,
+                    backend: 'exact-scan' as const,
+                    grid: 'cropbox' as const,
+                    box: {xPoints: 0, yPoints: 0, widthPoints: 72, heightPoints: 72},
+                    rotation: 0 as const,
+                    userUnit: 1,
+                    physicalDpi: req.physicalDpi,
+                };
+            });
+            let observedPinnedDuringSidecar = -1;
+            let expectedBackend: 'exact-scan' | 'host' = 'exact-scan';
+            fixture.dependencies.renderScanPage = renderScanPage;
+            fixture.dependencies.resolveRasterProducerIdentity = async () => producerIdentity;
+            fixture.dependencies.resolveExpectedRasterBackend = async () => expectedBackend;
+            fixture.dependencies.runSidecar = vi.fn(async (_binary, manifestPath, _signal, _log, onProgress) => {
+                observedPinnedDuringSidecar = doc.pinned;
+                const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {pages: ITestManifestPage[]};
+                expect(await readFile(manifest.pages[0]!.analysisInputPath!)).toEqual(analysisPpm);
+                await fixture.writeDefaultSidecarOutputs(manifest, onProgress);
+            });
+            const hostPaths: IScanCleanupWorkerPaths = {
+                ...fixture.workerPaths,
+                rasterBackend: 'host',
+                pdftoppmBinary: SCAN_CLEANUP_HOST_RASTER_SENTINEL,
+            };
+
+            // 1. Matching receipt hits via hard-link, skips 150-DPI render, preserves retained file, releases claim on success.
+            const unregisterSuccess = registerScanCleanupRetainedAnalysisRasterClaimer(fixture.scratchDir!, (claimInput) =>
+                claimRetainedAnalysisRasterFromRetention(retention, claimInput),
+            );
+            try {
+                const summary = await runScanCleanupConversion(
+                    {
+                        sourcePdfPath: fixture.sourcePdfPath,
+                        sourceRevision: 'rev-conv-1',
+                        sourceWitness,
+                        outputPdfPath: fixture.outputPdfPath,
+                        options: baseOptions,
+                    },
+                    hostPaths,
+                    new AbortController().signal,
+                    () => undefined,
+                    basePolicy,
+                    () => undefined,
+                    fixture.dependencies,
+                );
+                expect(summary.outputPages).toBe(1);
+            } finally {
+                unregisterSuccess();
+            }
+            expect(renderedDpis).toEqual([300]);
+            expect(observedPinnedDuringSidecar).toBe(1);
+            expect(doc.pinned).toBe(0);
+            expect(existsSync(retained.path)).toBe(true);
+            expect(await readFile(retained.path)).toEqual(analysisPpm);
+
+            // 2. Claim is also released when sidecar fails after hard-link claim.
+            renderedDpis.length = 0;
+            fixture.dependencies.runSidecar = vi.fn(async () => {
+                expect(doc.pinned).toBe(1);
+                throw new Error('simulated sidecar failure');
+            });
+            const unregisterFail = registerScanCleanupRetainedAnalysisRasterClaimer(fixture.scratchDir!, (claimInput) =>
+                claimRetainedAnalysisRasterFromRetention(retention, claimInput),
+            );
+            try {
+                await expect(
+                    runScanCleanupConversion(
+                        {
+                            sourcePdfPath: fixture.sourcePdfPath,
+                            sourceRevision: 'rev-conv-1',
+                            sourceWitness,
+                            outputPdfPath: fixture.outputPdfPath,
+                            options: baseOptions,
+                        },
+                        hostPaths,
+                        new AbortController().signal,
+                        () => undefined,
+                        basePolicy,
+                        () => undefined,
+                        fixture.dependencies,
+                    ),
+                ).rejects.toThrow('simulated sidecar failure');
+            } finally {
+                unregisterFail();
+            }
+            expect(renderedDpis).toEqual([300]);
+            expect(doc.pinned).toBe(0);
+            expect(existsSync(retained.path)).toBe(true);
+
+            // 3. Mismatched expected backend misses cache and renders 150-DPI normally.
+            renderedDpis.length = 0;
+            expectedBackend = 'host';
+            fixture.dependencies.runSidecar = vi.fn(async (_binary, manifestPath, _signal, _log, onProgress) => {
+                const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {pages: ITestManifestPage[]};
+                await fixture.writeDefaultSidecarOutputs(manifest, onProgress);
+            });
+            await runScanCleanupConversion(
+                {
+                    sourcePdfPath: fixture.sourcePdfPath,
+                    sourceRevision: 'rev-conv-1',
+                    sourceWitness,
+                    outputPdfPath: fixture.outputPdfPath,
+                    options: baseOptions,
+                },
+                hostPaths,
+                new AbortController().signal,
+                () => undefined,
+                basePolicy,
+                () => undefined,
+                {
+                    ...fixture.dependencies,
+                    claimRetainedAnalysisRaster: (claimInput) => claimRetainedAnalysisRasterFromRetention(retention, claimInput),
+                },
+            );
+            expect(renderedDpis).toEqual([300, 150]);
+            expect(doc.pinned).toBe(0);
+        } finally {
+            await retention.dispose();
+        }
     });
 });

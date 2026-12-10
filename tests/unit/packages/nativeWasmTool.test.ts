@@ -2,7 +2,14 @@ import {describe, expect, it, onTestFinished, vi} from 'vitest';
 import {WASM_REQUEST_ALLOCATION_ABI_VERSION} from '@contracts/getCheckedWasmMemoryView';
 import {createPdfSearchWasmRunner, PdfSearchNativeError} from '@electron/features/search/pdfSearchWasmRunner';
 import {PDF_SEARCH_WASM_EXPORT_PREFIX} from '@contracts/searchIndexWire';
-import {callNativeWasmTool, callNativeWasmToolWithRecovery, readNativeWasmTool, type INativeWasmTool} from '@wasm-runtime/nativeWasmTool';
+import {
+    callNativeWasmTool,
+    callNativeWasmToolWithRecovery,
+    callNativeWasmToolWithWriter,
+    NATIVE_WASM_ENGINE_FAULT,
+    readNativeWasmTool,
+    type INativeWasmTool,
+} from '@wasm-runtime/nativeWasmTool';
 
 const wasmPageBytes = 65_536;
 const requestPointer = 16;
@@ -229,5 +236,75 @@ describe('native WASM byte calls', () => {
             status: 'failed',
             error: {code, message},
         });
+    });
+
+    it.each([false, true])('writes directly into WASM linear memory via callNativeWasmToolWithWriter (shared=%s)', (shared) => {
+        const tool = createTool(shared);
+        const grownOutputPointer = wasmPageBytes + outputPointer;
+        const writeInto = vi.fn((target: Uint8Array) => {
+            expect(target.buffer).toBe(tool.memory.buffer);
+            expect(target.byteOffset).toBe(requestPointer);
+            expect(target.byteLength).toBe(3);
+            target.set([7, 8, 9]);
+        });
+        tool.run.mockImplementation((pointer, length) => {
+            expect(pointer).toBe(requestPointer);
+            expect(length).toBe(3);
+            expect(new Uint8Array(tool.memory.buffer, pointer - 1, length + 2)).toEqual(Uint8Array.of(0, 7, 8, 9, 0));
+            tool.memory.grow(1);
+            new Uint8Array(tool.memory.buffer, grownOutputPointer, 3).set([10, 11, 12]);
+            return 0;
+        });
+        tool.outputPtr.mockReturnValue(grownOutputPointer);
+        tool.outputLen.mockReturnValue(3);
+
+        const result = callNativeWasmToolWithWriter(tool, limits, 3, writeInto);
+        expect(result).toEqual({status: 'succeeded', output: Uint8Array.of(10, 11, 12)});
+        expect(writeInto).toHaveBeenCalledOnce();
+        expect(tool.free).toHaveBeenCalledExactlyOnceWith(requestPointer, 3);
+    });
+
+    it.each([0, -1, Number.NaN, limits.maxRequestBytes + 1])(
+        'rejects invalid byteLength %s in callNativeWasmToolWithWriter before alloc or writeInto',
+        (byteLength) => {
+            const tool = createTool();
+            const writeInto = vi.fn();
+            expect(callNativeWasmToolWithWriter(tool, limits, byteLength, writeInto)).toEqual({
+                status: 'failed',
+                error: {code: 'too-large', message: 'test tool request exceeds the admission ceiling'},
+            });
+            expect(tool.alloc).not.toHaveBeenCalled();
+            expect(writeInto).not.toHaveBeenCalled();
+            expect(tool.run).not.toHaveBeenCalled();
+            expect(tool.free).not.toHaveBeenCalled();
+        },
+    );
+
+    it('frees the allocation when writeInto throws, and skips free on WASM trap or engine fault', () => {
+        const writeErrorTool = createTool();
+        const writeFailure = new RangeError('writer mismatch');
+        expect(() =>
+            callNativeWasmToolWithWriter(writeErrorTool, limits, 2, () => {
+                throw writeFailure;
+            }),
+        ).toThrow(writeFailure);
+        expect(writeErrorTool.run).not.toHaveBeenCalled();
+        expect(writeErrorTool.free).toHaveBeenCalledExactlyOnceWith(requestPointer, 2);
+
+        const trapTool = createTool();
+        const trap = new WebAssembly.RuntimeError('run trapped');
+        trapTool.run.mockImplementation(() => {
+            throw trap;
+        });
+        expect(() => callNativeWasmToolWithWriter(trapTool, limits, 2, (target) => target.set([1, 2]))).toThrow(trap);
+        expect(trapTool.free).not.toHaveBeenCalled();
+
+        const faultTool = createTool();
+        faultTool.run.mockReturnValue(NATIVE_WASM_ENGINE_FAULT);
+        expect(callNativeWasmToolWithWriter(faultTool, limits, 2, (target) => target.set([1, 2]))).toEqual({
+            status: 'failed',
+            error: {code: 'panic', message: 'test tool stopped: one of its threads failed'},
+        });
+        expect(faultTool.free).not.toHaveBeenCalled();
     });
 });

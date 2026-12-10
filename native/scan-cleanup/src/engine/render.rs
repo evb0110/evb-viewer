@@ -14,9 +14,9 @@ use crate::engine::text_axis::TextAxisHint;
 use crate::mode_select::{
     has_pale_tonal_structure, independent_chroma_mask, is_blank_scan_candidate,
     is_line_art_picture, join_leaf_recommendations, protect_bilevel_text_fidelity,
-    qualifies_independent_outside_tone, recommend_output_mode_with_tone,
+    qualifies_independent_outside_tone, recommend_output_mode_with_tone_and_masks,
     should_veto_bilevel_fidelity, text_soft_edge_to_ink_ratio, veto_contradictory_mixed_ownership,
-    OutputModeDiagnostics, OutputModeRecommendation, PreparedModeEvidence,
+    ModeMaskRequest, OutputModeDiagnostics, OutputModeRecommendation, PreparedModeEvidence,
 };
 use crate::{
     auto_dewarp::detect_curves_at_dpi_with_depth,
@@ -1703,6 +1703,7 @@ fn classify_page_with_document_prior_impl(
             create_mixed_composite: false,
             recommend_output_mode: true,
             analyze_layout: true,
+            needs_text_axis: true,
             retain_detail_evidence: false,
             enlarge_bilevel: false,
             cancellation: None,
@@ -1851,6 +1852,9 @@ struct PageRenderPolicy<'a> {
     /// binarization without paying for them. Only legal when the layout is
     /// already resolved to a single region.
     analyze_layout: bool,
+    /// Text-orientation axis hint for page classification and analysis. Render
+    /// calls that discard `text_axis` set this to `false` to skip measuring it.
+    needs_text_axis: bool,
     /// Preview metadata carries the faint-stroke masks and vertical ownership
     /// so the detail renderer can reuse both decisions.
     retain_detail_evidence: bool,
@@ -1866,6 +1870,7 @@ impl PageRenderPolicy<'static> {
         create_mixed_composite: true,
         recommend_output_mode: true,
         analyze_layout: true,
+        needs_text_axis: true,
         retain_detail_evidence: true,
         enlarge_bilevel: true,
         cancellation: None,
@@ -1876,6 +1881,7 @@ impl PageRenderPolicy<'static> {
         create_mixed_composite: true,
         recommend_output_mode: false,
         analyze_layout: false,
+        needs_text_axis: false,
         retain_detail_evidence: false,
         enlarge_bilevel: false,
         cancellation: None,
@@ -1889,6 +1895,7 @@ impl<'a> PageRenderPolicy<'a> {
             create_mixed_composite: self.create_mixed_composite,
             recommend_output_mode: self.recommend_output_mode,
             analyze_layout: self.analyze_layout,
+            needs_text_axis: self.needs_text_axis,
             retain_detail_evidence: self.retain_detail_evidence,
             enlarge_bilevel: self.enlarge_bilevel,
             cancellation: Some(cancellation),
@@ -2045,6 +2052,7 @@ pub(crate) fn clean_page_with_color_and_document_prior_cached(
     cache: &PageCache,
     create_mixed_layers: bool,
     recommend_output_mode: bool,
+    needs_text_axis: bool,
     retain_detail_evidence: bool,
     timings: &mut PageStageTimings,
     is_canceled: &AtomicBool,
@@ -2068,6 +2076,7 @@ pub(crate) fn clean_page_with_color_and_document_prior_cached(
             create_mixed_composite: !create_mixed_layers,
             recommend_output_mode,
             analyze_layout: true,
+            needs_text_axis,
             retain_detail_evidence,
             enlarge_bilevel: true,
             cancellation: Some(is_canceled),
@@ -2228,41 +2237,46 @@ fn prepare_render_planes<'a, 'b>(
     } else {
         None
     };
-    let paired_normalized = if !analysis_is_full
+    let (paired_normalized_gray, paired_normalized_color) = if !analysis_is_full
         && normalize_color
         && matches!(options.output_mode, OutputMode::Mixed | OutputMode::Color)
     {
-        rotated_color_source.as_ref().map(|rotated_color| {
-            normalize_illumination_pair_with_masks(
-                &rotated_source,
-                rotated_color,
-                normalization_model_exclusion,
-                semantic_preservation_alpha,
-                photo_preservation_alpha,
-            )
-        })
+        rotated_color_source
+            .as_ref()
+            .map(|rotated_color| {
+                normalize_illumination_pair_with_masks(
+                    &rotated_source,
+                    rotated_color,
+                    normalization_model_exclusion,
+                    semantic_preservation_alpha,
+                    photo_preservation_alpha,
+                )
+            })
+            .unzip()
     } else {
-        None
+        (None, None)
     };
-    let rotated_color = rotated_color_source.map(|rotated| {
-        if let Some((_, normalized_color)) = paired_normalized.as_ref() {
-            normalized_color.clone()
-        } else if normalize_color {
-            normalize_illumination_rgb_with_masks(
-                &rotated_source,
-                &rotated,
-                normalization_model_exclusion,
-                semantic_preservation_alpha,
-                photo_preservation_alpha,
-            )
-        } else {
-            rotated.into_owned()
-        }
-    });
+    let rotated_color = if let Some(normalized_color) = paired_normalized_color {
+        Some(normalized_color)
+    } else {
+        rotated_color_source.map(|rotated| {
+            if normalize_color {
+                normalize_illumination_rgb_with_masks(
+                    &rotated_source,
+                    &rotated,
+                    normalization_model_exclusion,
+                    semantic_preservation_alpha,
+                    photo_preservation_alpha,
+                )
+            } else {
+                rotated.into_owned()
+            }
+        })
+    };
     let (rotated_source, normalized, analysis_normalized) = if analysis_is_full {
         (Some(rotated_source), analysis_normalized, None)
     } else if options.normalize_illumination {
-        let normalized = if let Some((normalized, _)) = paired_normalized {
+        let normalized = if let Some(normalized) = paired_normalized_gray {
             normalized
         } else {
             normalize_illumination_with_masks(
@@ -3691,6 +3705,9 @@ fn render_binary_mask(
     height: usize,
     map: impl Fn(Point) -> Option<Point> + Sync,
 ) -> BinaryImage {
+    if width == 0 || height == 0 || source.count_black() == 0 {
+        return BinaryImage::new(width, height);
+    }
     BinaryImage::from_fn_parallel(width, height, |x, y| {
         let Some(mapped) = map(Point::new(x as f64, y as f64)) else {
             return false;
@@ -3755,6 +3772,9 @@ fn render_binary_mask_preserve_ink(
     footprint_height: f64,
     map: impl Fn(Point) -> Option<Point> + Sync,
 ) -> BinaryImage {
+    if width == 0 || height == 0 || source.count_black() == 0 {
+        return BinaryImage::new(width, height);
+    }
     BinaryImage::from_fn_parallel(width, height, |x, y| {
         let Some(mapped) = map(Point::new(x as f64, y as f64)) else {
             return false;

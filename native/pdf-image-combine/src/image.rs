@@ -40,7 +40,10 @@ use evb_raster_io::{
 };
 
 use crate::{
-    flate::{deflate_up_filtered_rgb_grayscale, deflate_up_filtered_slices},
+    flate::{
+        deflate_up_filtered_rgb_grayscale, deflate_up_filtered_rgb_grayscale_if_smaller,
+        deflate_up_filtered_slices, deflate_up_filtered_slices_if_smaller,
+    },
     jpx::{parse_jpx_metadata, validate_jpx_codestream},
     netpbm::{is_rgb_data_grayscale, parse_netpbm, read_netpbm_file, NetpbmData, OwnedNetpbm},
     pdf::{ImagePage, ImagePayload},
@@ -1479,8 +1482,9 @@ fn read_decoded_raster_jpeg_page(
         preserve_rgb,
     )?;
     if use_flate_fallback {
-        let flate = encode_prepared_netpbm_as_flate(&prepared, preserve_rgb)?;
-        if flate.data.len() < jpeg_data.len() {
+        if let Some(flate) =
+            encode_prepared_netpbm_as_flate_if_smaller(&prepared, preserve_rgb, jpeg_data.len())?
+        {
             let icc_profile = decoded.icc_profile.filter(|profile| {
                 icc_profile_matches_channels(profile, color_space_channels(flate.color_space))
             });
@@ -1613,8 +1617,9 @@ fn read_png_jpeg_page(
         false,
     )?;
     if use_flate_fallback {
-        let flate = encode_prepared_netpbm_as_flate(&prepared, preserve_rgb)?;
-        if flate.data.len() < data.len() {
+        if let Some(flate) =
+            encode_prepared_netpbm_as_flate_if_smaller(&prepared, preserve_rgb, data.len())?
+        {
             let (dpi_x, dpi_y) = png_dpi(png.density, default_dpi);
             let icc_profile = png.icc_profile.filter(|profile| {
                 icc_profile_matches_channels(profile, color_space_channels(flate.color_space))
@@ -1712,47 +1717,55 @@ struct FlateCandidate {
     color_space: &'static str,
 }
 
-fn encode_prepared_netpbm_as_flate(
+fn encode_prepared_netpbm_as_flate_if_smaller(
     prepared: &PreparedNetpbmPixels<'_>,
     preserve_rgb: bool,
-) -> Result<FlateCandidate> {
+    max_bytes: usize,
+) -> Result<Option<FlateCandidate>> {
     let total_pixels = prepared.width as usize * prepared.height as usize;
     let height = prepared.height as usize;
     let (colors, color_space, data) = if prepared.channels == 1 {
         (
             1,
             "DeviceGray",
-            deflate_up_filtered_slices(prepared.pixels.as_ref(), prepared.width as usize, height)?,
+            deflate_up_filtered_slices_if_smaller(
+                prepared.pixels.as_ref(),
+                prepared.width as usize,
+                height,
+                max_bytes,
+            )?,
         )
     } else if !preserve_rgb && is_rgb_data_grayscale(prepared.pixels.as_ref(), total_pixels) {
         (
             1,
             "DeviceGray",
-            deflate_up_filtered_rgb_grayscale(
+            deflate_up_filtered_rgb_grayscale_if_smaller(
                 prepared.pixels.as_ref(),
                 prepared.width as usize,
                 height,
+                max_bytes,
             )?,
         )
     } else {
         (
             3,
             "DeviceRGB",
-            deflate_up_filtered_slices(
+            deflate_up_filtered_slices_if_smaller(
                 prepared.pixels.as_ref(),
                 prepared.width as usize * 3,
                 height,
+                max_bytes,
             )?,
         )
     };
-    Ok(FlateCandidate {
+    Ok(data.map(|data| FlateCandidate {
         data,
         decode_params: format!(
             "<< /Predictor 12 /Colors {colors} /BitsPerComponent 8 /Columns {} >>",
             prepared.width
         ),
         color_space,
-    })
+    }))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1809,8 +1822,9 @@ fn read_netpbm_jpeg_page_data(
         false,
     )?;
     if use_flate_fallback {
-        let flate = encode_prepared_netpbm_as_flate(&prepared, false)?;
-        if flate.data.len() < jpeg_data.len() {
+        if let Some(flate) =
+            encode_prepared_netpbm_as_flate_if_smaller(&prepared, false, jpeg_data.len())?
+        {
             return Ok(ImagePage {
                 width: prepared.width,
                 height: prepared.height,
@@ -3283,6 +3297,132 @@ mod tests {
                 }
             });
             assert_eq!(max_active.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    #[test]
+    fn bounded_flate_fallback_aborts_on_noisy_photo_and_matches_uncapped_on_flat_pages() {
+        // (a) Noisy photo-like RGB image: Flate is much larger than JPEG, so bounded
+        // trial returns None and picks the exact same JPEG bytes as JPEG-only.
+        let width = 128u32;
+        let height = 128u32;
+        let mut noisy = vec![0u8; (width * height * 3) as usize];
+        let mut state: u32 = 0x9e37_79b9;
+        for byte in &mut noisy {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            *byte = (state >> 24) as u8;
+        }
+        let noisy_netpbm = NetpbmData {
+            width,
+            height,
+            channels: 3,
+            pixels: &noisy,
+        };
+        let jpeg_only = read_netpbm_jpeg_page_data(
+            &noisy_netpbm,
+            1_000_000,
+            150,
+            82,
+            ImageProcessing::None,
+            None,
+            None,
+            false,
+        )
+        .unwrap();
+        let fallback_noisy = read_netpbm_jpeg_page_data(
+            &noisy_netpbm,
+            1_000_000,
+            150,
+            82,
+            ImageProcessing::None,
+            None,
+            None,
+            true,
+        )
+        .unwrap();
+        let jpeg_bytes = match &jpeg_only.payload {
+            ImagePayload::Jpeg { data } => data,
+            _ => panic!("expected JPEG payload"),
+        };
+        let prepared_noisy = PreparedNetpbmPixels {
+            width,
+            height,
+            channels: 3,
+            pixels: Cow::Borrowed(&noisy),
+        };
+        let uncapped_noisy =
+            deflate_up_filtered_slices(&noisy, width as usize * 3, height as usize).unwrap();
+        assert!(uncapped_noisy.len() >= jpeg_bytes.len());
+        assert!(encode_prepared_netpbm_as_flate_if_smaller(
+            &prepared_noisy,
+            false,
+            jpeg_bytes.len(),
+        )
+        .unwrap()
+        .is_none());
+        match &fallback_noisy.payload {
+            ImagePayload::Jpeg { data } => assert_eq!(data, jpeg_bytes),
+            _ => panic!("expected JPEG fallback payload on noisy page"),
+        }
+
+        // (b) Flat compressible RGB and grayscale-in-RGB images: Flate < JPEG, so
+        // bounded trial returns Some(flate) byte-identical to uncapped Flate.
+        let mut flat_color = vec![0u8; (width * height * 3) as usize];
+        for px in flat_color.chunks_exact_mut(3) {
+            px[0] = 240;
+            px[1] = 245;
+            px[2] = 250;
+        }
+        let flat_color_netpbm = NetpbmData {
+            width,
+            height,
+            channels: 3,
+            pixels: &flat_color,
+        };
+        let expected_color_flate =
+            deflate_up_filtered_slices(&flat_color, width as usize * 3, height as usize).unwrap();
+        let fallback_color = read_netpbm_jpeg_page_data(
+            &flat_color_netpbm,
+            1_000_000,
+            150,
+            82,
+            ImageProcessing::None,
+            None,
+            None,
+            true,
+        )
+        .unwrap();
+        assert_eq!(fallback_color.color_space, "DeviceRGB");
+        match &fallback_color.payload {
+            ImagePayload::RawFlate { data, .. } => assert_eq!(data, &expected_color_flate),
+            _ => panic!("expected RawFlate payload on flat color page"),
+        }
+
+        let flat_gray_rgb = vec![235u8; (width * height * 3) as usize];
+        let flat_gray_netpbm = NetpbmData {
+            width,
+            height,
+            channels: 3,
+            pixels: &flat_gray_rgb,
+        };
+        let expected_gray_flate =
+            deflate_up_filtered_rgb_grayscale(&flat_gray_rgb, width as usize, height as usize)
+                .unwrap();
+        let fallback_gray = read_netpbm_jpeg_page_data(
+            &flat_gray_netpbm,
+            1_000_000,
+            150,
+            82,
+            ImageProcessing::None,
+            None,
+            None,
+            true,
+        )
+        .unwrap();
+        assert_eq!(fallback_gray.color_space, "DeviceGray");
+        match &fallback_gray.payload {
+            ImagePayload::RawFlate { data, .. } => assert_eq!(data, &expected_gray_flate),
+            _ => panic!("expected RawFlate payload on flat gray page"),
         }
     }
 }

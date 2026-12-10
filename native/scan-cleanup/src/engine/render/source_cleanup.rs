@@ -88,7 +88,7 @@ pub(super) fn resolve(input: Input<'_>, split: &mut SplitResult) -> Output {
         };
     };
     let x_height = calibration.valid.then_some(calibration.x_height_px);
-    let ink = local_ink(rotated, effective_dpi);
+    let ink = std::cell::LazyCell::new(|| local_ink(rotated, effective_dpi));
     let ownership = match options
         .source_cleanup_geometry
         .as_ref()

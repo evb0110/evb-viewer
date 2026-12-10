@@ -310,6 +310,118 @@ fn add_1x1_4oc(
     }
 }
 
+/// Raw CHW output pointer shared across parallel row tasks.
+///
+/// Callers guarantee each parallel task writes exclusively to its own row `y` across
+/// channels `0..c_out`, so all `[oc * plane + y * w .. + w]` slices are disjoint.
+#[derive(Clone, Copy)]
+struct ChwOutPtr(*mut f32);
+
+unsafe impl Send for ChwOutPtr {}
+unsafe impl Sync for ChwOutPtr {}
+
+impl ChwOutPtr {
+    #[inline(always)]
+    fn as_ptr(self) -> *mut f32 {
+        self.0
+    }
+}
+
+#[inline(always)]
+fn pack_s2_row(src_row: &[f32], ix_start: usize, interior_x: bool, dst: &mut [f32]) {
+    if interior_x {
+        let src = &src_row[ix_start - 1..ix_start + 16];
+        for j in 0..8 {
+            dst[j] = src[j * 2];
+            dst[8 + j] = src[j * 2 + 1];
+            dst[16 + j] = src[j * 2 + 2];
+        }
+    } else {
+        let w = src_row.len();
+        for j in 0..8 {
+            let ix = ix_start + j * 2;
+            dst[j] = if ix > 0 { src_row[ix - 1] } else { 0.0 };
+            dst[8 + j] = src_row[ix];
+            dst[16 + j] = if ix + 1 < w { src_row[ix + 1] } else { 0.0 };
+        }
+    }
+}
+
+#[inline(always)]
+fn pack_s1_row(src_row: &[f32], x_start: usize, at_left: bool, at_right: bool, dst: &mut [f32]) {
+    if !at_left && !at_right {
+        let src = &src_row[x_start - 1..x_start + 9];
+        dst[0..8].copy_from_slice(&src[0..8]);
+        dst[8..16].copy_from_slice(&src[1..9]);
+        dst[16..24].copy_from_slice(&src[2..10]);
+    } else {
+        if at_left {
+            dst[0] = 0.0;
+            dst[1..8].copy_from_slice(&src_row[0..7]);
+        } else {
+            dst[0..8].copy_from_slice(&src_row[x_start - 1..x_start + 7]);
+        }
+        dst[8..16].copy_from_slice(&src_row[x_start..x_start + 8]);
+        if at_right {
+            dst[16..23].copy_from_slice(&src_row[x_start + 1..x_start + 8]);
+            dst[23] = 0.0;
+        } else {
+            dst[16..24].copy_from_slice(&src_row[x_start + 1..x_start + 9]);
+        }
+    }
+}
+
+/// Dispatches 4x8 + 1x8 GEMM for one 8-column tile directly into CHW output `out_ptr`.
+///
+/// # Safety
+/// The caller must guarantee that for `row_offset` and `out_plane`, all slices
+/// `[oc * out_plane + row_offset .. + 8]` for `0 <= oc < p.c_out` lie within the
+/// allocation of `out_ptr` and are not accessed by any other thread.
+#[inline(always)]
+unsafe fn gemm_tile_to_chw(
+    p: &ConvParams,
+    col: &[f32],
+    k_len: usize,
+    out_ptr: ChwOutPtr,
+    out_plane: usize,
+    row_offset: usize,
+) {
+    let base = out_ptr.as_ptr();
+    let c_out = p.c_out;
+    let mut oc = 0usize;
+    while oc + 4 <= c_out {
+        let w0 = &p.w[oc * k_len..(oc + 1) * k_len];
+        let w1 = &p.w[(oc + 1) * k_len..(oc + 2) * k_len];
+        let w2 = &p.w[(oc + 2) * k_len..(oc + 3) * k_len];
+        let w3 = &p.w[(oc + 3) * k_len..(oc + 4) * k_len];
+        let o0 = std::slice::from_raw_parts_mut(base.add(oc * out_plane + row_offset), 8);
+        let o1 = std::slice::from_raw_parts_mut(base.add((oc + 1) * out_plane + row_offset), 8);
+        let o2 = std::slice::from_raw_parts_mut(base.add((oc + 2) * out_plane + row_offset), 8);
+        let o3 = std::slice::from_raw_parts_mut(base.add((oc + 3) * out_plane + row_offset), 8);
+        gemm_4x8(
+            w0,
+            w1,
+            w2,
+            w3,
+            col,
+            k_len,
+            [p.b[oc], p.b[oc + 1], p.b[oc + 2], p.b[oc + 3]],
+            true,
+            o0,
+            o1,
+            o2,
+            o3,
+        );
+        oc += 4;
+    }
+    while oc < c_out {
+        let wk = &p.w[oc * k_len..(oc + 1) * k_len];
+        let o = std::slice::from_raw_parts_mut(base.add(oc * out_plane + row_offset), 8);
+        gemm_1x8(wk, col, k_len, p.b[oc], true, o);
+        oc += 1;
+    }
+}
+
 pub fn conv2d_3x3_s2_relu(
     input: &[f32],
     c_in: usize,
@@ -319,96 +431,84 @@ pub fn conv2d_3x3_s2_relu(
 ) -> Vec<f32> {
     let oh = h / 2;
     let ow = w / 2;
-    let out_plane = oh * ow;
-    let in_plane = h * w;
+    let out_plane = oh
+        .checked_mul(ow)
+        .expect("conv2d_3x3_s2 out_plane overflow");
+    let in_plane = h.checked_mul(w).expect("conv2d_3x3_s2 in_plane overflow");
+    let out_len = p
+        .c_out
+        .checked_mul(out_plane)
+        .expect("conv2d_3x3_s2 out_len overflow");
     if oh == 0 || ow == 0 || p.c_out == 0 {
-        return vec![0.0f32; p.c_out * out_plane];
+        return vec![0.0f32; out_len];
     }
     if ow >= 8 {
-        let k_len = c_in * 9;
+        let k_len = c_in.checked_mul(9).expect("conv2d_3x3_s2 k_len overflow");
         let c_out = p.c_out;
-        let rows: Vec<Vec<f32>> = (0..oh)
-            .into_par_iter()
-            .map(|oy| {
-                let mut row_out = vec![0.0f32; c_out * ow];
-                let mut col = vec![0.0f32; k_len * 8];
-                let iy_c = (oy * 2) as isize;
+        let in_len = c_in
+            .checked_mul(in_plane)
+            .expect("conv2d_3x3_s2 in_len overflow");
+        let w_len = c_out
+            .checked_mul(k_len)
+            .expect("conv2d_3x3_s2 weight len overflow");
+        assert!(input.len() >= in_len);
+        assert!(p.w.len() >= w_len);
+        assert!(p.b.len() >= c_out);
+        let mut out = vec![0.0f32; out_len];
+        let out_ptr = ChwOutPtr(out.as_mut_ptr());
+        (0..oh).into_par_iter().for_each_init(
+            || vec![0.0f32; k_len * 8],
+            |col, oy| {
+                let has_top = oy > 0;
+                let has_bot = oy * 2 + 1 < h;
                 let mut ox = 0usize;
                 while ox < ow {
                     let valid = (ow - ox).min(8);
                     let ox_start = if valid == 8 { ox } else { ow - 8 };
+                    let ix_start = ox_start * 2;
+                    let interior_x = ix_start > 0 && ix_start + 15 < w;
                     for ic in 0..c_in {
                         let in_c = &input[ic * in_plane..(ic + 1) * in_plane];
                         let base_k = ic * 9;
-                        for ky in 0..3isize {
-                            let iy = iy_c + ky - 1;
-                            let k_row = base_k + ky as usize * 3;
-                            if iy < 0 || iy >= h as isize {
-                                col[k_row * 8..(k_row + 3) * 8].fill(0.0);
-                            } else {
-                                let src_row = &in_c[iy as usize * w..(iy as usize + 1) * w];
-                                for j in 0..8 {
-                                    let ix = (ox_start + j) * 2;
-                                    col[k_row * 8 + j] = if ix > 0 { src_row[ix - 1] } else { 0.0 };
-                                    col[(k_row + 1) * 8 + j] = src_row[ix];
-                                    col[(k_row + 2) * 8 + j] =
-                                        if ix + 1 < w { src_row[ix + 1] } else { 0.0 };
-                                }
-                            }
+                        if !has_top {
+                            col[base_k * 8..(base_k + 3) * 8].fill(0.0);
+                        } else {
+                            pack_s2_row(
+                                &in_c[(oy * 2 - 1) * w..(oy * 2) * w],
+                                ix_start,
+                                interior_x,
+                                &mut col[base_k * 8..(base_k + 3) * 8],
+                            );
+                        }
+                        pack_s2_row(
+                            &in_c[(oy * 2) * w..(oy * 2 + 1) * w],
+                            ix_start,
+                            interior_x,
+                            &mut col[(base_k + 3) * 8..(base_k + 6) * 8],
+                        );
+                        if !has_bot {
+                            col[(base_k + 6) * 8..(base_k + 9) * 8].fill(0.0);
+                        } else {
+                            pack_s2_row(
+                                &in_c[(oy * 2 + 1) * w..(oy * 2 + 2) * w],
+                                ix_start,
+                                interior_x,
+                                &mut col[(base_k + 6) * 8..(base_k + 9) * 8],
+                            );
                         }
                     }
-                    let mut oc = 0usize;
-                    while oc + 4 <= c_out {
-                        let w0 = &p.w[oc * k_len..(oc + 1) * k_len];
-                        let w1 = &p.w[(oc + 1) * k_len..(oc + 2) * k_len];
-                        let w2 = &p.w[(oc + 2) * k_len..(oc + 3) * k_len];
-                        let w3 = &p.w[(oc + 3) * k_len..(oc + 4) * k_len];
-                        let (left, right) = row_out.split_at_mut((oc + 2) * ow);
-                        let (r0, r1) = left[oc * ow..].split_at_mut(ow);
-                        let (r2, r3) = right.split_at_mut(ow);
-                        gemm_4x8(
-                            w0,
-                            w1,
-                            w2,
-                            w3,
-                            &col,
-                            k_len,
-                            [p.b[oc], p.b[oc + 1], p.b[oc + 2], p.b[oc + 3]],
-                            true,
-                            &mut r0[ox_start..ox_start + 8],
-                            &mut r1[ox_start..ox_start + 8],
-                            &mut r2[ox_start..ox_start + 8],
-                            &mut r3[ox_start..ox_start + 8],
-                        );
-                        oc += 4;
-                    }
-                    while oc < c_out {
-                        let wk = &p.w[oc * k_len..(oc + 1) * k_len];
-                        gemm_1x8(
-                            wk,
-                            &col,
-                            k_len,
-                            p.b[oc],
-                            true,
-                            &mut row_out[oc * ow + ox_start..oc * ow + ox_start + 8],
-                        );
-                        oc += 1;
+                    // SAFETY: `oy` is unique to this task, `ox_start + 8 <= ow`,
+                    // and `out` has length `c_out * out_plane`.
+                    unsafe {
+                        gemm_tile_to_chw(p, col, k_len, out_ptr, out_plane, oy * ow + ox_start);
                     }
                     if valid < 8 {
                         break;
                     }
                     ox += 8;
                 }
-                row_out
-            })
-            .collect();
-        let mut out = vec![0.0f32; c_out * out_plane];
-        for (oy, row_out) in rows.iter().enumerate() {
-            for oc in 0..c_out {
-                out[oc * out_plane + oy * ow..oc * out_plane + (oy + 1) * ow]
-                    .copy_from_slice(&row_out[oc * ow..(oc + 1) * ow]);
-            }
-        }
+            },
+        );
         return out;
     }
 
@@ -607,14 +707,18 @@ fn gemm_1x8(w: &[f32], col: &[f32], k_len: usize, bias: f32, relu: bool, o: &mut
 }
 
 pub fn conv2d_3x3_s1_relu(input: &[f32], h: usize, w: usize, p: &ConvParams) -> Vec<f32> {
-    let plane = h * w;
+    let plane = h.checked_mul(w).expect("conv2d_3x3_s1 plane overflow");
+    let out_len = p
+        .c_out
+        .checked_mul(plane)
+        .expect("conv2d_3x3_s1 out_len overflow");
     if h == 0 || w == 0 || p.c_out == 0 {
-        return vec![0.0f32; p.c_out * plane];
+        return vec![0.0f32; out_len];
     }
     // Row-wise im2col (8 columns per tile -> ~14-27 KB L1-resident) + 4x8 register-blocked GEMM.
     // Falls back to the direct 4-oc kernel only for tiny widths < 8.
     if w < 8 {
-        let mut out = vec![0.0f32; p.c_out * plane];
+        let mut out = vec![0.0f32; out_len];
         out.par_chunks_mut(plane)
             .enumerate()
             .for_each(|(oc, o_slice)| {
@@ -656,104 +760,77 @@ pub fn conv2d_3x3_s1_relu(input: &[f32], h: usize, w: usize, p: &ConvParams) -> 
         return out;
     }
 
-    let k_len = p.c_in * 9;
+    let k_len = p.c_in.checked_mul(9).expect("conv2d_3x3_s1 k_len overflow");
     let c_out = p.c_out;
-    let rows: Vec<Vec<f32>> = (0..h)
-        .into_par_iter()
-        .map(|y| {
-            let mut row_out = vec![0.0f32; c_out * w];
-            let mut col = vec![0.0f32; k_len * 8];
+    let in_len = p
+        .c_in
+        .checked_mul(plane)
+        .expect("conv2d_3x3_s1 in_len overflow");
+    let w_len = c_out
+        .checked_mul(k_len)
+        .expect("conv2d_3x3_s1 weight len overflow");
+    assert!(input.len() >= in_len);
+    assert!(p.w.len() >= w_len);
+    assert!(p.b.len() >= c_out);
+    let mut out = vec![0.0f32; out_len];
+    let out_ptr = ChwOutPtr(out.as_mut_ptr());
+    (0..h).into_par_iter().for_each_init(
+        || vec![0.0f32; k_len * 8],
+        |col, y| {
+            let has_top = y > 0;
+            let has_bot = y + 1 < h;
             let mut x = 0usize;
             while x < w {
                 let valid = (w - x).min(8);
                 let x_start = if valid == 8 { x } else { w - 8 };
+                let at_left = x_start == 0;
+                let at_right = x_start + 8 == w;
                 // Pack 3x3 neighborhood for columns x_start..x_start+8 into col[k_len, 8].
                 for ic in 0..p.c_in {
                     let in_c = &input[ic * plane..(ic + 1) * plane];
                     let base_k = ic * 9;
-                    for ky in 0..3isize {
-                        let iy = y as isize + ky - 1;
-                        let k_row = base_k + ky as usize * 3;
-                        if iy < 0 || iy >= h as isize {
-                            col[k_row * 8..(k_row + 3) * 8].fill(0.0);
-                        } else {
-                            let src_row = &in_c[iy as usize * w..(iy as usize + 1) * w];
-                            // kx = 0 (shifted left by 1)
-                            let dst0 = &mut col[k_row * 8..(k_row + 1) * 8];
-                            if x_start == 0 {
-                                dst0[0] = 0.0;
-                                dst0[1..8].copy_from_slice(&src_row[0..7]);
-                            } else {
-                                dst0.copy_from_slice(&src_row[x_start - 1..x_start + 7]);
-                            }
-                            // kx = 1 (center)
-                            col[(k_row + 1) * 8..(k_row + 2) * 8]
-                                .copy_from_slice(&src_row[x_start..x_start + 8]);
-                            // kx = 2 (shifted right by 1)
-                            let dst2 = &mut col[(k_row + 2) * 8..(k_row + 3) * 8];
-                            if x_start + 8 == w {
-                                dst2[0..7].copy_from_slice(&src_row[x_start + 1..w]);
-                                dst2[7] = 0.0;
-                            } else {
-                                dst2.copy_from_slice(&src_row[x_start + 1..x_start + 9]);
-                            }
-                        }
+                    if !has_top {
+                        col[base_k * 8..(base_k + 3) * 8].fill(0.0);
+                    } else {
+                        pack_s1_row(
+                            &in_c[(y - 1) * w..y * w],
+                            x_start,
+                            at_left,
+                            at_right,
+                            &mut col[base_k * 8..(base_k + 3) * 8],
+                        );
+                    }
+                    pack_s1_row(
+                        &in_c[y * w..(y + 1) * w],
+                        x_start,
+                        at_left,
+                        at_right,
+                        &mut col[(base_k + 3) * 8..(base_k + 6) * 8],
+                    );
+                    if !has_bot {
+                        col[(base_k + 6) * 8..(base_k + 9) * 8].fill(0.0);
+                    } else {
+                        pack_s1_row(
+                            &in_c[(y + 1) * w..(y + 2) * w],
+                            x_start,
+                            at_left,
+                            at_right,
+                            &mut col[(base_k + 6) * 8..(base_k + 9) * 8],
+                        );
                     }
                 }
-
-                let mut oc = 0usize;
-                while oc + 4 <= c_out {
-                    let w0 = &p.w[oc * k_len..(oc + 1) * k_len];
-                    let w1 = &p.w[(oc + 1) * k_len..(oc + 2) * k_len];
-                    let w2 = &p.w[(oc + 2) * k_len..(oc + 3) * k_len];
-                    let w3 = &p.w[(oc + 3) * k_len..(oc + 4) * k_len];
-                    let (left, right) = row_out.split_at_mut((oc + 2) * w);
-                    let (r0, r1) = left[oc * w..].split_at_mut(w);
-                    let (r2, r3) = right.split_at_mut(w);
-                    gemm_4x8(
-                        w0,
-                        w1,
-                        w2,
-                        w3,
-                        &col,
-                        k_len,
-                        [p.b[oc], p.b[oc + 1], p.b[oc + 2], p.b[oc + 3]],
-                        true,
-                        &mut r0[x_start..x_start + 8],
-                        &mut r1[x_start..x_start + 8],
-                        &mut r2[x_start..x_start + 8],
-                        &mut r3[x_start..x_start + 8],
-                    );
-                    oc += 4;
-                }
-                while oc < c_out {
-                    let wk = &p.w[oc * k_len..(oc + 1) * k_len];
-                    gemm_1x8(
-                        wk,
-                        &col,
-                        k_len,
-                        p.b[oc],
-                        true,
-                        &mut row_out[oc * w + x_start..oc * w + x_start + 8],
-                    );
-                    oc += 1;
+                // SAFETY: `y` is unique to this task, `x_start + 8 <= w`,
+                // and `out` has length `c_out * plane`.
+                unsafe {
+                    gemm_tile_to_chw(p, col, k_len, out_ptr, plane, y * w + x_start);
                 }
                 if valid < 8 {
                     break;
                 }
                 x += 8;
             }
-            row_out
-        })
-        .collect();
-
-    let mut out = vec![0.0f32; c_out * plane];
-    for (y, row_out) in rows.iter().enumerate() {
-        for oc in 0..c_out {
-            out[oc * plane + y * w..oc * plane + (y + 1) * w]
-                .copy_from_slice(&row_out[oc * w..(oc + 1) * w]);
-        }
-    }
+        },
+    );
     out
 }
 
@@ -1108,4 +1185,131 @@ pub fn resize_rgb_3ch(
         }
     }
     buf
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn deterministic_vec(len: usize, seed: u64) -> Vec<f32> {
+        let mut state = seed;
+        (0..len)
+            .map(|_| {
+                state = state
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                let bits = ((state >> 33) as u32) as f32 / (u32::MAX as f32);
+                bits * 2.0 - 1.0
+            })
+            .collect()
+    }
+
+    fn naive_conv2d_3x3_relu(
+        input: &[f32],
+        c_in: usize,
+        h: usize,
+        w: usize,
+        p: &ConvParams,
+        stride: usize,
+    ) -> Vec<f32> {
+        let oh = if stride == 2 { h / 2 } else { h };
+        let ow = if stride == 2 { w / 2 } else { w };
+        let in_plane = h * w;
+        let out_plane = oh * ow;
+        let mut out = vec![0.0f32; p.c_out * out_plane];
+        for oc in 0..p.c_out {
+            for oy in 0..oh {
+                for ox in 0..ow {
+                    let mut acc = p.b[oc];
+                    for ic in 0..c_in {
+                        for ky in 0..3isize {
+                            let iy = (oy * stride) as isize + ky - 1;
+                            if iy < 0 || iy >= h as isize {
+                                continue;
+                            }
+                            for kx in 0..3isize {
+                                let ix = (ox * stride) as isize + kx - 1;
+                                if ix < 0 || ix >= w as isize {
+                                    continue;
+                                }
+                                let w_idx = ((oc * c_in + ic) * 3 + ky as usize) * 3 + kx as usize;
+                                let in_idx = ic * in_plane + iy as usize * w + ix as usize;
+                                acc += p.w[w_idx] * input[in_idx];
+                            }
+                        }
+                    }
+                    out[oc * out_plane + oy * ow + ox] = acc.max(0.0);
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn conv2d_3x3_s1_relu_matches_naive_reference() {
+        let cases = [
+            (1, 3, 5, 5),
+            (3, 5, 7, 8),
+            (4, 8, 9, 13),
+            (6, 11, 16, 16),
+            (8, 15, 11, 19),
+            (12, 16, 17, 24),
+        ];
+        for (idx, &(c_in, c_out, h, w)) in cases.iter().enumerate() {
+            let input = deterministic_vec(c_in * h * w, 0x100 + idx as u64);
+            let params = ConvParams {
+                w: deterministic_vec(c_out * c_in * 9, 0x200 + idx as u64),
+                b: deterministic_vec(c_out, 0x300 + idx as u64),
+                c_out,
+                c_in,
+                k: 3,
+            };
+            let actual = conv2d_3x3_s1_relu(&input, h, w, &params);
+            let expected = naive_conv2d_3x3_relu(&input, c_in, h, w, &params, 1);
+            assert_eq!(actual.len(), expected.len());
+            let max_diff = actual
+                .iter()
+                .zip(expected.iter())
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0f32, f32::max);
+            assert!(
+                max_diff <= 1e-6,
+                "s1 case ({c_in},{c_out},{h},{w}) max_diff={max_diff}"
+            );
+        }
+    }
+
+    #[test]
+    fn conv2d_3x3_s2_relu_matches_naive_reference() {
+        let cases = [
+            (1, 3, 6, 6),
+            (3, 5, 10, 16),
+            (4, 8, 17, 19),
+            (6, 11, 18, 23),
+            (8, 15, 24, 32),
+            (12, 16, 25, 33),
+        ];
+        for (idx, &(c_in, c_out, h, w)) in cases.iter().enumerate() {
+            let input = deterministic_vec(c_in * h * w, 0x400 + idx as u64);
+            let params = ConvParams {
+                w: deterministic_vec(c_out * c_in * 9, 0x500 + idx as u64),
+                b: deterministic_vec(c_out, 0x600 + idx as u64),
+                c_out,
+                c_in,
+                k: 3,
+            };
+            let actual = conv2d_3x3_s2_relu(&input, c_in, h, w, &params);
+            let expected = naive_conv2d_3x3_relu(&input, c_in, h, w, &params, 2);
+            assert_eq!(actual.len(), expected.len());
+            let max_diff = actual
+                .iter()
+                .zip(expected.iter())
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0f32, f32::max);
+            assert!(
+                max_diff <= 1e-6,
+                "s2 case ({c_in},{c_out},{h},{w}) max_diff={max_diff}"
+            );
+        }
+    }
 }
