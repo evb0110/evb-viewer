@@ -11,7 +11,7 @@ use crate::split_pages::PdfMatrix;
 use base64::Engine as _;
 
 pub(crate) const OCR_TEXT_VISIBILITY_FORMAT: &str = "evb-pdf-ocr-text-visibility";
-pub(crate) const OCR_TEXT_VISIBILITY_SCHEMA_VERSION: u32 = 4;
+pub(crate) const OCR_TEXT_VISIBILITY_SCHEMA_VERSION: u32 = 5;
 
 /// Maximum Form XObject nesting depth inspected for text and image coverage.
 pub(crate) const MAX_OCR_VISIBILITY_FORM_DEPTH: usize = 16;
@@ -81,6 +81,14 @@ pub(crate) struct OcrLayerLine {
     pub(crate) baseline: f64,
     /// Font size, scaled by the text matrix.
     pub(crate) size: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) role: Option<OcrBlockRole>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) heading_level: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) paragraph_break: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) table_cell: Option<OcrTableCellLocation>,
 }
 
 /// Single page-wide byte-decode and visit budget shared across repeated

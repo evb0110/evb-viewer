@@ -31,7 +31,34 @@ const boxSchema = v.pipe(
     v.strictTuple([finiteSchema, finiteSchema, finiteSchema, finiteSchema]),
     v.check(([left, top, right, bottom]) => left >= 0 && top >= 0 && left < right && top < bottom, 'A box has positive extents'),
 );
+/** Semantic role assigned to an OCR text block for layout-preserving exports. */
+export const OCR_BLOCK_ROLES = ['body', 'heading', 'table', 'note', 'caption', 'header', 'footer', 'aside'] as const;
+export type TOcrBlockRole = (typeof OCR_BLOCK_ROLES)[number];
+
+export const OCR_HEADING_LEVELS = [1, 2, 3] as const;
+export type TOcrHeadingLevel = (typeof OCR_HEADING_LEVELS)[number];
+
+/** Bounds on structured table grids carried through the OCR layer and catalog. */
+export const OCR_MAX_TABLE_ROWS = 256;
+export const OCR_MAX_TABLE_COLS = 64;
+
 const directionSchema = v.picklist(['ltr', 'rtl']);
+export const OCR_BLOCK_ROLE_SCHEMA = v.picklist(OCR_BLOCK_ROLES);
+export const OCR_HEADING_LEVEL_SCHEMA = v.picklist(OCR_HEADING_LEVELS);
+export const OCR_TABLE_CELL_SCHEMA = v.pipe(
+    v.strictObject({
+        tableId: v.pipe(v.number(), v.safeInteger(), v.minValue(0), v.maxValue(MAX_COLLECTION_ITEMS)),
+        row: v.pipe(v.number(), v.safeInteger(), v.minValue(0), v.maxValue(OCR_MAX_TABLE_ROWS - 1)),
+        col: v.pipe(v.number(), v.safeInteger(), v.minValue(0), v.maxValue(OCR_MAX_TABLE_COLS - 1)),
+        rowSpan: v.optional(v.pipe(v.number(), v.safeInteger(), v.minValue(1), v.maxValue(OCR_MAX_TABLE_ROWS))),
+        colSpan: v.optional(v.pipe(v.number(), v.safeInteger(), v.minValue(1), v.maxValue(OCR_MAX_TABLE_COLS))),
+    }),
+    v.check(
+        (cell) => cell.row + (cell.rowSpan ?? 1) <= OCR_MAX_TABLE_ROWS && cell.col + (cell.colSpan ?? 1) <= OCR_MAX_TABLE_COLS,
+        'A table cell fits within the table grid bounds',
+    ),
+);
+export type IOcrTableCellLocation = v.InferOutput<typeof OCR_TABLE_CELL_SCHEMA>;
 
 const wordSchema = v.strictObject({
     /** The recognized text, never empty and without surrounding white space or control characters. */
@@ -55,9 +82,22 @@ const lineSchema = v.pipe(
         baseline: v.optional(v.strictObject({slope: finiteSchema, intercept: finiteSchema})),
         /** hOCR's `textangle`: degrees the line is turned counterclockwise. */
         textAngle: v.optional(v.pipe(v.number(), v.finite(), v.minValue(-360), v.maxValue(360))),
+        /** True when this line starts a new paragraph inside the same block (e.g. hOCR `ocr_par`). */
+        paragraphBreak: v.optional(v.boolean()),
         words: v.pipe(v.array(wordSchema), v.minLength(1), v.maxLength(MAX_COLLECTION_ITEMS)),
     }),
     v.check((line) => line.baseline === undefined || line.textAngle === undefined, 'A line has a baseline or a text angle, not both'),
+);
+
+const blockSchema = v.pipe(
+    v.strictObject({
+        role: v.optional(OCR_BLOCK_ROLE_SCHEMA),
+        headingLevel: v.optional(OCR_HEADING_LEVEL_SCHEMA),
+        tableCell: v.optional(OCR_TABLE_CELL_SCHEMA),
+        lines: v.pipe(v.array(lineSchema), v.minLength(1), v.maxLength(MAX_COLLECTION_ITEMS)),
+    }),
+    v.check((block) => block.headingLevel === undefined || block.role === 'heading', 'Only heading blocks may declare a heading level'),
+    v.check((block) => block.tableCell === undefined || block.role === 'table', 'Only table blocks may declare a table cell'),
 );
 
 /**
@@ -74,10 +114,7 @@ export const OCR_STRUCTURED_PAGE_LAYER_SCHEMA = v.pipe(
         rasterWidthPx: rasterSizeSchema,
         rasterHeightPx: rasterSizeSchema,
         preprocessInverse: v.optional(affineSchema),
-        blocks: v.pipe(
-            v.array(v.strictObject({lines: v.pipe(v.array(lineSchema), v.minLength(1), v.maxLength(MAX_COLLECTION_ITEMS))})),
-            v.maxLength(MAX_COLLECTION_ITEMS),
-        ),
+        blocks: v.pipe(v.array(blockSchema), v.maxLength(MAX_COLLECTION_ITEMS)),
     }),
     v.check(
         (layer) =>

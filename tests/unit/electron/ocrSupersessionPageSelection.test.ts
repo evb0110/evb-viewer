@@ -49,11 +49,11 @@ const probe = vi.hoisted(() => {
             if (state.stripIncrementBase64 === null) {
                 throw new Error('strip increment unavailable');
             }
-            return {format: 'evb-pdf-ocr-text-visibility', schemaVersion: 4, pages: [], stripIncrementBase64: state.stripIncrementBase64};
+            return {format: 'evb-pdf-ocr-text-visibility', schemaVersion: 5, pages: [], stripIncrementBase64: state.stripIncrementBase64};
         }
         const report = {
             format: 'evb-pdf-ocr-text-visibility',
-            schemaVersion: 4,
+            schemaVersion: 5,
             pages: request.pages.map((pageNumber) => ({
                 pageNumber,
                 evbOcrLayer: false,

@@ -65,6 +65,13 @@ const OCR_COMPANION_RECIPE_VERSION: &str = "v1";
 /// Private property marking word-scoped `/Span /ActualText` wrappers emitted
 /// for mirrored astral companion words.
 const OCR_WORD_SPAN_PROPERTY: &[u8] = b"EVBOcrWord";
+/// Private marked-content tag wrapping a block's `BT ... ET` with semantic role
+/// and table-cell metadata, and marked-content point marking an intra-block
+/// paragraph break (e.g. hOCR `ocr_par`).
+pub(crate) const OCR_BLOCK_MARKED_TAG: &[u8] = b"EVBOcrBlock";
+pub(crate) const OCR_PARAGRAPH_BREAK_TAG: &[u8] = b"EVBOcrPar";
+pub(crate) const OCR_MAX_TABLE_ROWS: u32 = 256;
+pub(crate) const OCR_MAX_TABLE_COLS: u32 = 64;
 const MAX_COMPANION_TO_UNICODE_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Deserialize)]
@@ -132,10 +139,106 @@ pub(crate) struct OcrStructuredPageLayer {
     pub(crate) has_astral_words: bool,
 }
 
+/// Semantic role assigned to an OCR text block for layout-preserving exports.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum OcrBlockRole {
+    Body,
+    Heading,
+    Table,
+    Note,
+    Caption,
+    Header,
+    Footer,
+    Aside,
+}
+
+impl OcrBlockRole {
+    pub(crate) fn pdf_name(self) -> &'static [u8] {
+        match self {
+            Self::Body => b"Body",
+            Self::Heading => b"Heading",
+            Self::Table => b"Table",
+            Self::Note => b"Note",
+            Self::Caption => b"Caption",
+            Self::Header => b"Header",
+            Self::Footer => b"Footer",
+            Self::Aside => b"Aside",
+        }
+    }
+
+    pub(crate) fn from_pdf_name(name: &[u8]) -> Option<Self> {
+        match name {
+            b"Body" => Some(Self::Body),
+            b"Heading" => Some(Self::Heading),
+            b"Table" => Some(Self::Table),
+            b"Note" => Some(Self::Note),
+            b"Caption" => Some(Self::Caption),
+            b"Header" => Some(Self::Header),
+            b"Footer" => Some(Self::Footer),
+            b"Aside" => Some(Self::Aside),
+            _ => None,
+        }
+    }
+}
+
+/// Grid coordinates of a table cell carried by a `Table` OCR block.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct OcrTableCellLocation {
+    pub(crate) table_id: u32,
+    pub(crate) row: u32,
+    pub(crate) col: u32,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) row_span: Option<u32>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) col_span: Option<u32>,
+}
+
+impl OcrTableCellLocation {
+    pub(crate) fn is_valid(self) -> bool {
+        let row_span = self.row_span.unwrap_or(1);
+        let col_span = self.col_span.unwrap_or(1);
+        (self.table_id as usize) <= MAX_COLLECTION_ITEMS
+            && self.row < OCR_MAX_TABLE_ROWS
+            && self.col < OCR_MAX_TABLE_COLS
+            && row_span >= 1
+            && col_span >= 1
+            && self.row.saturating_add(row_span) <= OCR_MAX_TABLE_ROWS
+            && self.col.saturating_add(col_span) <= OCR_MAX_TABLE_COLS
+    }
+}
+
 /// One of Tesseract's text blocks; the layer draws each as one text object.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct OcrStructuredBlock {
+    #[serde(
+        default,
+        deserialize_with = "deserialize_present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) role: Option<OcrBlockRole>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) heading_level: Option<u8>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) table_cell: Option<OcrTableCellLocation>,
     #[serde(deserialize_with = "deserialize_collection")]
     pub(crate) lines: Vec<OcrStructuredLine>,
 }
@@ -170,6 +273,13 @@ pub(crate) struct OcrStructuredLine {
         skip_serializing_if = "Option::is_none"
     )]
     pub(crate) text_angle: Option<f64>,
+    /// True when this line starts a new paragraph within the same block.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) paragraph_break: Option<bool>,
     #[serde(deserialize_with = "deserialize_collection")]
     pub(crate) words: Vec<OcrStructuredWord>,
 }
@@ -238,6 +348,20 @@ impl OcrStructuredPageLayer {
         let mut has_bmp_words = false;
         let mut has_astral_words = false;
         for block in &self.blocks {
+            if let Some(level) = block.heading_level {
+                if block.role != Some(OcrBlockRole::Heading) || !(1..=3).contains(&level) {
+                    return Err(invalid(
+                        "only heading blocks may declare a heading level from 1 to 3",
+                    ));
+                }
+            }
+            if let Some(cell) = block.table_cell {
+                if block.role != Some(OcrBlockRole::Table) || !cell.is_valid() {
+                    return Err(invalid(
+                        "only table blocks may declare a valid in-bounds table cell",
+                    ));
+                }
+            }
             if block.lines.is_empty() {
                 return Err(invalid("blocks must hold at least one line"));
             }
@@ -1455,6 +1579,58 @@ fn is_inert_cover_form_operator(operator: &str) -> bool {
 /// unknown CID yields an uncertain result instead of literal CIDs. A layer
 /// drawn as a Form XObject by earlier versions has no inline text. Saved PDFs
 /// keep every one of these layers, so this reader keeps reading all of them.
+#[derive(Clone, Copy)]
+struct ActiveBlockMetadata {
+    role: OcrBlockRole,
+    heading_level: Option<u8>,
+    table_cell: Option<OcrTableCellLocation>,
+}
+
+fn parse_ocr_block_metadata(dict: &Dictionary) -> Option<ActiveBlockMetadata> {
+    let role = dict
+        .get(b"Role")
+        .ok()
+        .and_then(|object| object.as_name().ok())
+        .and_then(OcrBlockRole::from_pdf_name)?;
+    let heading_level = if role == OcrBlockRole::Heading {
+        dict.get(b"Level")
+            .ok()
+            .and_then(|object| object.as_i64().ok())
+            .and_then(|level| u8::try_from(level).ok())
+            .filter(|level| (1..=3).contains(level))
+    } else {
+        None
+    };
+    let table_cell = if role == OcrBlockRole::Table {
+        let int_u32 = |key: &[u8]| {
+            dict.get(key)
+                .ok()
+                .and_then(|object| object.as_i64().ok())
+                .and_then(|value| u32::try_from(value).ok())
+        };
+        match (int_u32(b"TableId"), int_u32(b"Row"), int_u32(b"Col")) {
+            (Some(table_id), Some(row), Some(col)) => {
+                let candidate = OcrTableCellLocation {
+                    table_id,
+                    row,
+                    col,
+                    row_span: int_u32(b"RowSpan"),
+                    col_span: int_u32(b"ColSpan"),
+                };
+                candidate.is_valid().then_some(candidate)
+            }
+            _ => None,
+        }
+    } else {
+        None
+    };
+    Some(ActiveBlockMetadata {
+        role,
+        heading_level,
+        table_cell,
+    })
+}
+
 fn evb_ocr_layer_lines_from_operations(
     operations: &[ContentOperation],
     decoders: &mut OcrPageFontDecoders<'_>,
@@ -1468,6 +1644,8 @@ fn evb_ocr_layer_lines_from_operations(
     let mut matrix = crate::split_pages::PdfMatrix::IDENTITY;
     // Origin and scale of the next word or legacy glyph.
     let mut origin = (0.0f64, 0.0f64, 1.0f64);
+    let mut marked_blocks: Vec<Option<ActiveBlockMetadata>> = Vec::new();
+    let mut pending_paragraph_break = false;
     let break_line = |line: &mut Option<OcrLayerLine>, lines: &mut Vec<OcrLayerLine>| {
         if let Some(mut done) = line.take() {
             done.text.truncate(done.text.trim_end().len());
@@ -1495,11 +1673,13 @@ fn evb_ocr_layer_lines_from_operations(
                 .and_then(|operand| operand.as_float().ok())
                 .map(f64::from)
         };
+        let active_meta = marked_blocks.iter().rev().find_map(|entry| *entry);
         let mut show = |object: &Object,
                         line: &mut Option<OcrLayerLine>,
                         block: u32,
                         origin: (f64, f64, f64),
-                        font_size: f64|
+                        font_size: f64,
+                        pending_paragraph_break: &mut bool|
          -> Option<()> {
             let decoder = match current_font {
                 Some(font_name) => decoders.get(font_name),
@@ -1529,22 +1709,61 @@ fn evb_ocr_layer_lines_from_operations(
             if text.is_empty() {
                 return Some(());
             }
-            let current = line.get_or_insert_with(|| OcrLayerLine {
-                block,
-                text: String::new(),
-                left: round(origin.0),
-                right: round(origin.0),
-                baseline: round(origin.1),
-                size: round(font_size * origin.2),
+            let current = line.get_or_insert_with(|| {
+                let paragraph_break = std::mem::take(pending_paragraph_break).then_some(true);
+                OcrLayerLine {
+                    block,
+                    text: String::new(),
+                    left: round(origin.0),
+                    right: round(origin.0),
+                    baseline: round(origin.1),
+                    size: round(font_size * origin.2),
+                    role: active_meta.map(|meta| meta.role),
+                    heading_level: active_meta.and_then(|meta| meta.heading_level),
+                    paragraph_break,
+                    table_cell: active_meta.and_then(|meta| meta.table_cell),
+                }
             });
             current.text.push_str(&text);
             current.right = round(origin.0);
             Some(())
         };
         match operation.operator.as_str() {
+            "BMC" => marked_blocks.push(None),
+            "BDC" => {
+                let meta = if operation
+                    .operands
+                    .first()
+                    .and_then(|tag| tag.as_name().ok())
+                    == Some(OCR_BLOCK_MARKED_TAG)
+                {
+                    operation
+                        .operands
+                        .get(1)
+                        .and_then(|props| props.as_dict().ok())
+                        .and_then(parse_ocr_block_metadata)
+                } else {
+                    None
+                };
+                marked_blocks.push(meta);
+            }
+            "EMC" => {
+                marked_blocks.pop();
+            }
+            "MP" => {
+                if operation
+                    .operands
+                    .first()
+                    .and_then(|tag| tag.as_name().ok())
+                    == Some(OCR_PARAGRAPH_BREAK_TAG)
+                {
+                    pending_paragraph_break = true;
+                }
+            }
             // Tesseract's text objects and vertical line steps separate lines.
             "BT" => {
                 break_line(&mut line, &mut lines);
+                pending_paragraph_break = false;
                 block = blocks_seen;
                 blocks_seen += 1;
             }
@@ -1574,7 +1793,16 @@ fn evb_ocr_layer_lines_from_operations(
             }
             "Tj" | "TJ" => {
                 if let Some(text) = operation.operands.first() {
-                    if show(text, &mut line, block, origin, font_size).is_none() {
+                    if show(
+                        text,
+                        &mut line,
+                        block,
+                        origin,
+                        font_size,
+                        &mut pending_paragraph_break,
+                    )
+                    .is_none()
+                    {
                         return EvbOcrLayerRead::Uncertain;
                     }
                 }
@@ -1582,7 +1810,16 @@ fn evb_ocr_layer_lines_from_operations(
             "'" | "\"" => {
                 break_line(&mut line, &mut lines);
                 if let Some(text) = operation.operands.last() {
-                    if show(text, &mut line, block, origin, font_size).is_none() {
+                    if show(
+                        text,
+                        &mut line,
+                        block,
+                        origin,
+                        font_size,
+                        &mut pending_paragraph_break,
+                    )
+                    .is_none()
+                    {
                         return EvbOcrLayerRead::Uncertain;
                     }
                 }
@@ -2272,6 +2509,10 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
             right,
             baseline,
             size: 34.0,
+            role: None,
+            heading_level: None,
+            paragraph_break: None,
+            table_cell: None,
         };
         assert_eq!(
             evb_ocr_layer_lines(layer),
@@ -2281,6 +2522,90 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
                 line(1, "\u{17f}i", 1000.0, 1000.0, 2863.0),
             ])
         );
+    }
+
+    #[test]
+    fn round_trips_block_roles_paragraph_breaks_and_table_cells_through_pdf_stream() {
+        let layer_value = serde_json::json!({
+            "rasterWidthPx": 600,
+            "rasterHeightPx": 800,
+            "blocks": [
+                {
+                    "role": "heading",
+                    "headingLevel": 1,
+                    "lines": [{
+                        "bbox": [40, 40, 300, 80],
+                        "direction": "ltr",
+                        "words": [{"text": "Chapter", "bbox": [40, 40, 300, 80], "direction": "ltr", "spaceAfter": false}]
+                    }]
+                },
+                {
+                    "role": "body",
+                    "lines": [
+                        {
+                            "bbox": [40, 110, 400, 134],
+                            "direction": "ltr",
+                            "words": [{"text": "First", "bbox": [40, 110, 120, 134], "direction": "ltr", "spaceAfter": false}]
+                        },
+                        {
+                            "bbox": [40, 150, 400, 174],
+                            "direction": "ltr",
+                            "paragraphBreak": true,
+                            "words": [{"text": "Second", "bbox": [40, 150, 140, 174], "direction": "ltr", "spaceAfter": false}]
+                        }
+                    ]
+                },
+                {
+                    "role": "table",
+                    "tableCell": {"tableId": 0, "row": 0, "col": 1, "rowSpan": 1, "colSpan": 2},
+                    "lines": [{
+                        "bbox": [200, 240, 380, 264],
+                        "direction": "ltr",
+                        "words": [{"text": "Verb", "bbox": [200, 240, 280, 264], "direction": "ltr", "spaceAfter": false}]
+                    }]
+                }
+            ]
+        });
+        let parsed = parse_ocr_page_layer(
+            serde_json::to_vec(&layer_value).unwrap().as_slice(),
+            "roles-round-trip",
+        )
+        .unwrap();
+        let fonts = OcrPageFonts {
+            bmp: Some(b"EVBOcr_f-0-0".to_vec()),
+            companion: None,
+        };
+        let content = crate::ocr_layer_contents::layer_content(
+            &parsed,
+            [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            (1.0, 1.0),
+            &fonts,
+        )
+        .unwrap();
+        let decoded = evb_ocr_layer_lines(&content.bytes).expect("lines decode");
+        assert_eq!(decoded.len(), 4);
+        assert_eq!(decoded[0].role, Some(OcrBlockRole::Heading));
+        assert_eq!(decoded[0].heading_level, Some(1));
+        assert_eq!(decoded[0].paragraph_break, None);
+        assert_eq!(decoded[1].role, Some(OcrBlockRole::Body));
+        assert_eq!(decoded[1].paragraph_break, None);
+        assert_eq!(decoded[2].role, Some(OcrBlockRole::Body));
+        assert_eq!(decoded[2].paragraph_break, Some(true));
+        assert_eq!(decoded[3].role, Some(OcrBlockRole::Table));
+        assert_eq!(
+            decoded[3].table_cell,
+            Some(OcrTableCellLocation {
+                table_id: 0,
+                row: 0,
+                col: 1,
+                row_span: Some(1),
+                col_span: Some(2),
+            })
+        );
+    }
+
+    #[test]
+    fn rejects_empty_evb_ocr_layer_stream() {
         assert_eq!(
             evb_ocr_layer_lines(
                 b"% EVB_VIEWER_OCR_LAYER_BEGIN\n/EvbOcrLayer Do\n% EVB_VIEWER_OCR_LAYER_END\n"
@@ -4824,11 +5149,15 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
             raster_height_px: 792.0,
             preprocess_inverse: None,
             blocks: vec![OcrStructuredBlock {
+                role: None,
+                heading_level: None,
+                table_cell: None,
                 lines: vec![OcrStructuredLine {
                     bbox: [20.0, 80.0, 200.0, 100.0],
                     direction: OcrTextDirection::Ltr,
                     baseline: None,
                     text_angle: None,
+                    paragraph_break: None,
                     words: vec![OcrStructuredWord {
                         text: overflow_text,
                         bbox: [20.0, 80.0, 200.0, 100.0],

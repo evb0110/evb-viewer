@@ -120,7 +120,7 @@ function mockOcrJobPorts(options: {
         renderBrowserOcrRaster: vi.fn(async () => ({image: new Uint8Array([80, 54, 10, 49, 32, 49, 10, 50, 53, 53, 10, 0, 0, 0])})),
     }));
     vi.doMock('@app/platform/browser-api/browserPageOpsWorkerClient', () => ({
-        runBrowserPageOpsWorkerRequest: vi.fn(async () => ({format: 'evb-pdf-ocr-text-visibility', schemaVersion: 4, pages: []})),
+        runBrowserPageOpsWorkerRequest: vi.fn(async () => ({format: 'evb-pdf-ocr-text-visibility', schemaVersion: 5, pages: []})),
     }));
     vi.doMock('@app/platform/browser-api/loadBrowserPdfjsDocument', () => ({
         loadBrowserPdfjsDocument: vi.fn(async () => ({

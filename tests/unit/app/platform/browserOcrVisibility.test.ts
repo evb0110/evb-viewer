@@ -53,7 +53,7 @@ describe('browserOcrVisibility', () => {
             }
             return {
                 format: 'evb-pdf-ocr-text-visibility',
-                schemaVersion: 4,
+                schemaVersion: 5,
                 pages: payload.pages.map((pageNumber) => makeVisibility(pageNumber)),
             };
         });
@@ -91,7 +91,7 @@ describe('browserOcrVisibility', () => {
         } as unknown as IPdfDocument;
         mocks.runBrowserPageOpsWorkerRequest.mockResolvedValueOnce({
             format: 'evb-pdf-ocr-text-visibility',
-            schemaVersion: 4,
+            schemaVersion: 5,
             pages: [],
             stripIncrementBase64: Buffer.from('\n%%EOF\n').toString('base64'),
         });

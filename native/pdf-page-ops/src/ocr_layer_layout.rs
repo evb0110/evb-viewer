@@ -960,6 +960,7 @@ mod tests {
             direction: OcrTextDirection::Ltr,
             baseline,
             text_angle: None,
+            paragraph_break: None,
             words,
         }
     }
@@ -1624,6 +1625,9 @@ mod tests {
             raster_height_px: 100.0,
             preprocess_inverse: None,
             blocks: vec![OcrStructuredBlock {
+                role: None,
+                heading_level: None,
+                table_cell: None,
                 lines: vec![rotated_rtl_line("ש\u{05B8}😀")],
             }],
             has_bmp_words: false,

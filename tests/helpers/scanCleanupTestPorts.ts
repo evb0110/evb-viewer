@@ -20,7 +20,7 @@ export function pageOpsPort(double: TPageOpsTestDouble) {
 function textFreeVisibilityReport(pages: readonly number[]) {
     return {
         format: 'evb-pdf-ocr-text-visibility' as const,
-        schemaVersion: 4 as const,
+        schemaVersion: 5 as const,
         pages: pages.map((pageNumber) => ({
             pageNumber,
             evbOcrLayer: false,

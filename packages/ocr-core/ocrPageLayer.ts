@@ -71,8 +71,12 @@ export function buildOcrPageLayer(
     let ordinal = 0;
     const blocks = pages.flatMap((page) =>
         page.blocks.flatMap((block) => {
-            const lines = block.paragraphs.flatMap((paragraph) =>
-                paragraph.lines.flatMap((line): IOcrStructuredLine[] => {
+            const lines: IOcrStructuredLine[] = [];
+            const lineKinds: string[] = [];
+            let emittedParagraphs = 0;
+            for (const paragraph of block.paragraphs) {
+                let emittedInParagraph = 0;
+                for (const line of paragraph.lines) {
                     const words = line.words.flatMap((word): IOcrStructuredWord[] => {
                         const text = normalizeGreekMicroSign({text: edits.get(ordinal) ?? word.text, lang: word.lang})
                             .replace(CONTROL_CHARACTERS, '')
@@ -82,22 +86,35 @@ export function buildOcrPageLayer(
                         return text && bbox ? [{text, bbox, direction: word.direction, spaceAfter: true}] : [];
                     });
                     if (words.length === 0) {
-                        return [];
+                        continue;
                     }
                     // A line box Tesseract wrote outside the raster gives way to its words'.
                     const bbox = clampBox(line.box, raster) ?? clampBox(unionOf(words.map((word) => word.bbox)), raster)!;
-                    return [
-                        {
-                            bbox,
-                            direction: line.direction,
-                            ...(line.baseline ? {baseline: {slope: line.baseline.slope, intercept: line.baseline.intercept}} : {}),
-                            ...(line.textAngle === undefined ? {} : {textAngle: line.textAngle}),
-                            words,
-                        },
-                    ];
-                }),
-            );
-            return lines.length > 0 ? [{lines}] : [];
+                    const paragraphBreak = emittedParagraphs > 0 && emittedInParagraph === 0 ? true : undefined;
+                    lines.push({
+                        bbox,
+                        direction: line.direction,
+                        ...(line.baseline ? {baseline: {slope: line.baseline.slope, intercept: line.baseline.intercept}} : {}),
+                        ...(line.textAngle === undefined ? {} : {textAngle: line.textAngle}),
+                        ...(paragraphBreak ? {paragraphBreak} : {}),
+                        words,
+                    });
+                    lineKinds.push(line.kind);
+                    emittedInParagraph += 1;
+                }
+                if (emittedInParagraph > 0) {
+                    emittedParagraphs += 1;
+                }
+            }
+            if (lines.length === 0) {
+                return [];
+            }
+            const role = lineKinds.every((kind) => kind === 'header')
+                ? ('heading' as const)
+                : lineKinds.every((kind) => kind === 'caption')
+                  ? ('caption' as const)
+                  : undefined;
+            return [{...(role === undefined ? {} : {role}), lines}];
         }),
     );
     const last = blocks.at(-1)?.lines.at(-1)?.words.at(-1);
