@@ -340,8 +340,8 @@ export function logRasterHandoff(log: TScanCleanupLog, scope: string, handoff: A
 
 const DEFAULT_STREAMING_MAX_IN_FLIGHT_BYTES = 512 * 1024 * 1024;
 const MAX_DISK_DERIVED_IN_FLIGHT_BYTES = 1024 * 1024 * 1024;
-const DEFAULT_MIN_CHUNK_PAGES = 8;
-const DEFAULT_MAX_CHUNK_PAGES = 16;
+const DEFAULT_MIN_CHUNK_PAGES = 4;
+const DEFAULT_MAX_CHUNK_PAGES = 8;
 const DEFAULT_MAX_IN_FLIGHT_PAGES = 32;
 
 function normalizePositiveInteger(value: number | undefined, fallback: number) {
@@ -396,11 +396,15 @@ export function resolveStreamingRasterHandoffBudget(input: {
 }): IResolvedStreamingRasterHandoffBudget {
     const totalPages = Math.max(1, Math.floor(input.totalPages));
     const producerConcurrency = normalizePositiveInteger(input.rasterConcurrency, 1);
-    const defaultChunkPages = Math.max(DEFAULT_MIN_CHUNK_PAGES, Math.min(DEFAULT_MAX_CHUNK_PAGES, producerConcurrency * 4));
+    const defaultChunkPages = Math.max(DEFAULT_MIN_CHUNK_PAGES, Math.min(DEFAULT_MAX_CHUNK_PAGES, producerConcurrency * 2));
     const requestedChunkPages = normalizePositiveInteger(input.overrides?.maxChunkPages, defaultChunkPages);
     const defaultInFlightPages = Math.min(DEFAULT_MAX_IN_FLIGHT_PAGES, Math.max(requestedChunkPages, requestedChunkPages * 2));
     const maxInFlightPages = Math.min(totalPages, normalizePositiveInteger(input.overrides?.maxInFlightPages, defaultInFlightPages));
     const maxChunkPages = Math.min(maxInFlightPages, requestedChunkPages);
+    const minChunkPages =
+        input.serializeStages === true || input.overrides?.maxChunkPages !== undefined || totalPages <= maxChunkPages
+            ? undefined
+            : Math.min(maxChunkPages, Math.max(2, producerConcurrency));
     const scratchBudgetBytes = resolveRasterBudgetBytes(input.availableScratchBytes);
     const derivedInFlightBytes =
         input.availableScratchBytes === null
@@ -410,6 +414,7 @@ export function resolveStreamingRasterHandoffBudget(input: {
     return {
         producerConcurrency: Math.min(producerConcurrency, maxInFlightPages),
         maxChunkPages,
+        ...(minChunkPages === undefined ? {} : {minChunkPages}),
         maxInFlightPages,
         maxInFlightBytes,
         ...(input.serializeStages === true ? {serializeStages: true} : {}),

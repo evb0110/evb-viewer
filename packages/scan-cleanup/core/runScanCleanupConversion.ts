@@ -55,6 +55,7 @@ import {
 import {
     buildScanCleanupCheckpointWitness,
     computeScanCleanupBatchCheckpointSignature,
+    computeScanCleanupRasterRecipeDigest,
     computeScanCleanupRenderPlanSignature,
     isHostWasmPdfImageCombinePath,
     openScanCleanupConversionCheckpoint,
@@ -70,6 +71,9 @@ import {
     renderScanCleanupConversionPageRasters,
     resolveScanCleanupHostPageGeometry,
     resolveScanCleanupStreamingRenderLimits,
+    type IScanCleanupClaimedRetainedAnalysisRaster,
+    type IScanCleanupClaimRetainedAnalysisRasterInput,
+    type TScanCleanupClaimRetainedAnalysisRaster,
 } from '@evb/scan-cleanup/core/policy/scanCleanupPopplerRenderPlan';
 import {withPhysicalPageRasterSource} from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
 import {
@@ -179,6 +183,30 @@ export type {
     IScanCleanupProvenanceInputs,
     IScanCleanupWorkerPaths,
 } from '@evb/scan-cleanup/core/types';
+export type {
+    IScanCleanupClaimedRetainedAnalysisRaster,
+    IScanCleanupClaimRetainedAnalysisRasterInput,
+    TScanCleanupClaimRetainedAnalysisRaster,
+};
+
+const retainedAnalysisRasterClaimersByScratchDir = new Map<string, TScanCleanupClaimRetainedAnalysisRaster>();
+
+/**
+ * Binds an optional retained-analysis-raster claimer to a run's unique scratch
+ * directory so desktop conversion can reuse matching canonical analysis rasters
+ * without altering the transport signature between service and worker helpers.
+ */
+export function registerScanCleanupRetainedAnalysisRasterClaimer(
+    scratchDir: string,
+    claimer: TScanCleanupClaimRetainedAnalysisRaster,
+): () => void {
+    retainedAnalysisRasterClaimersByScratchDir.set(scratchDir, claimer);
+    return () => {
+        if (retainedAnalysisRasterClaimersByScratchDir.get(scratchDir) === claimer) {
+            retainedAnalysisRasterClaimersByScratchDir.delete(scratchDir);
+        }
+    };
+}
 
 const FALLBACK_MIXED_LAYER_PPM = Uint8Array.from([0x50, 0x36, 0x0a, 0x31, 0x20, 0x31, 0x0a, 0x32, 0x35, 0x35, 0x0a, 0xff, 0xff, 0xff]);
 
@@ -736,6 +764,7 @@ async function runStreamingScanCleanupConversion({
     checkpoint,
     checkpointNativeToolIdentity,
     checkpointRasterIdentity,
+    claimRetainedAnalysisRaster,
 }: Omit<IScanCleanupBatchExecution, 'pageSizeStore'> & {
     pageCount: number;
     geometrySidecarPath: string;
@@ -897,6 +926,7 @@ async function runStreamingScanCleanupConversion({
                               ...(checkpointNativeToolIdentity === undefined ? {} : {checkpointNativeToolIdentity}),
                               ...(checkpointRasterIdentity === undefined ? {} : {checkpointRasterIdentity}),
                           }),
+                    ...(claimRetainedAnalysisRaster === undefined ? {} : {claimRetainedAnalysisRaster}),
                     onRecoveryPending: (recovery) => {
                         childRecoveryPending = true;
                         return onRecoveryPending(recovery);
@@ -1237,10 +1267,15 @@ export async function runScanCleanupConversion(
     onProgress: (progress: TScanCleanupProgress) => void,
     policy: IScanCleanupRuntimePolicy,
     log: TScanCleanupLog = () => undefined,
-    dependencies: IRunScanCleanupPipelineDependencies,
+    dependencies: IRunScanCleanupPipelineDependencies & {
+        claimRetainedAnalysisRaster?: TScanCleanupClaimRetainedAnalysisRaster | undefined;
+    },
 ): Promise<TScanCleanupSummary> {
     const ownsScratch = paths.scratchDir === undefined;
     const scratch = paths.scratchDir ?? (await createScanCleanupScratchDir(paths.tempDir));
+    const claimRetainedAnalysisRaster =
+        dependencies.claimRetainedAnalysisRaster ??
+        (paths.scratchDir === undefined ? undefined : retainedAnalysisRasterClaimersByScratchDir.get(paths.scratchDir));
     const sessionId = randomUUID();
     const stagedPdfPath = join(scratch, 'cleaned.pdf');
     const publishTempPath = join(dirname(request.outputPdfPath), `.${sessionId}.scan-cleanup.tmp`);
@@ -1615,6 +1650,7 @@ export async function runScanCleanupConversion(
                                   ...(checkpointNativeToolIdentity === undefined ? {} : {checkpointNativeToolIdentity}),
                                   ...(checkpointRasterIdentity === undefined ? {} : {checkpointRasterIdentity}),
                               }),
+                        ...(claimRetainedAnalysisRaster === undefined ? {} : {claimRetainedAnalysisRaster}),
                         onRecoveryPending: retainScratchUntilRecovery,
                     });
                 } else {
@@ -1653,6 +1689,7 @@ export async function runScanCleanupConversion(
                                   ...(checkpointNativeToolIdentity === undefined ? {} : {checkpointNativeToolIdentity}),
                                   ...(checkpointRasterIdentity === undefined ? {} : {checkpointRasterIdentity}),
                               }),
+                        ...(claimRetainedAnalysisRaster === undefined ? {} : {claimRetainedAnalysisRaster}),
                         onRecoveryPending: retainScratchUntilRecovery,
                     });
                 }
@@ -1779,6 +1816,7 @@ interface IScanCleanupBatchExecution {
     checkpointScopeKey?: string;
     checkpointNativeToolIdentity?: Readonly<Record<string, string>>;
     checkpointRasterIdentity?: IScanCleanupRasterProducerIdentity | null | undefined;
+    claimRetainedAnalysisRaster?: TScanCleanupClaimRetainedAnalysisRaster | undefined;
 }
 
 async function collectExistingPageCheckpointArtifacts(page: INativeScanCleanupPageV3): Promise<IScanCleanupPageArtifactInput[]> {
@@ -1951,6 +1989,7 @@ async function executeScanCleanupBatch({
     checkpointScopeKey,
     checkpointNativeToolIdentity,
     checkpointRasterIdentity,
+    claimRetainedAnalysisRaster,
 }: IScanCleanupBatchExecution): Promise<TScanCleanupSummary> {
     const pageCount = pageNumbers.length;
     const requirePublishedRaster = dependencies.requirePublishedRaster ?? requirePublishedRasterFile;
@@ -2424,12 +2463,26 @@ async function executeScanCleanupBatch({
     }
 
     if (pendingItems.length > 0 && fullManifest !== null) {
+        const requiresWholeDocumentManifest = request.options.matchPageSize && documentCanvas === null;
         const activeStreamingBudget = resolveStreamingRasterHandoffBudget({
             availableScratchBytes,
             rasterConcurrency: policy.rasterConcurrency,
             totalPages: pendingItems.length,
             serializeStages: (policy as IScanCleanupRuntimePolicy & {serializeStages?: boolean}).serializeStages === true,
-            ...(dependencies.streamingHandoff === undefined ? {} : {overrides: dependencies.streamingHandoff}),
+            ...(requiresWholeDocumentManifest
+                ? {
+                      overrides: {
+                          ...dependencies.streamingHandoff,
+                          maxChunkPages: pendingItems.length,
+                          maxInFlightPages: Math.max(
+                              pendingItems.length,
+                              dependencies.streamingHandoff?.maxInFlightPages ?? pendingItems.length,
+                          ),
+                      },
+                  }
+                : dependencies.streamingHandoff === undefined
+                  ? {}
+                  : {overrides: dependencies.streamingHandoff}),
         });
         const eligibleInkCalibrationPages = collectEligibleInkCalibrationPages(allManifestPages);
         const inkPriorEligible = eligibleInkCalibrationPages.length >= MINIMUM_DOCUMENT_INK_PRIOR_PAGES;
@@ -2476,6 +2529,54 @@ async function executeScanCleanupBatch({
                 analysisRasterBackend?: TScanCleanupRasterBackend | undefined;
             }
         >();
+        const analysisClaimReleaseByPage = new Map<number, () => Promise<void>>();
+        const releaseAnalysisClaimForPage = (pageNumber: number): Promise<void> | undefined => {
+            const release = analysisClaimReleaseByPage.get(pageNumber);
+            if (release === undefined) {
+                return undefined;
+            }
+            analysisClaimReleaseByPage.delete(pageNumber);
+            return release();
+        };
+        let resolvedAnalysisRecipeDigestPromise: Promise<string | null> | undefined;
+        const resolveAnalysisRasterRecipeDigest = (): Promise<string | null> => {
+            resolvedAnalysisRecipeDigestPromise ??= (async () => {
+                const identity =
+                    checkpointRasterIdentity !== undefined
+                        ? checkpointRasterIdentity
+                        : dependencies.resolveRasterProducerIdentity !== undefined
+                          ? await dependencies.resolveRasterProducerIdentity()
+                          : null;
+                return identity === null || identity === undefined ? null : computeScanCleanupRasterRecipeDigest(identity);
+            })().catch(() => null);
+            return resolvedAnalysisRecipeDigestPromise;
+        };
+        const claimAnalysisRasterForBatch: TScanCleanupClaimRetainedAnalysisRaster | undefined =
+            claimRetainedAnalysisRaster === undefined || !usesHostRaster
+                ? undefined
+                : async (claimInput) => {
+                      const rasterRecipeDigest = await resolveAnalysisRasterRecipeDigest();
+                      if (rasterRecipeDigest === null) {
+                          return null;
+                      }
+                      return claimRetainedAnalysisRaster({
+                          ...claimInput,
+                          rasterRecipeDigest,
+                          resolveExpectedBackend: async () => {
+                              if (dependencies.resolveExpectedRasterBackend === undefined) {
+                                  return null;
+                              }
+                              return dependencies.resolveExpectedRasterBackend({
+                                  sourcePdfPath: claimInput.sourcePdfPath,
+                                  pageNumber: claimInput.pageNumber,
+                                  physicalDpi: claimInput.physicalDpi,
+                                  pageGeometry: claimInput.pageGeometry,
+                                  limits: claimInput.limits,
+                                  signal: claimInput.signal,
+                              });
+                          },
+                      });
+                  };
         const cleanupStagedItems = async (stagedItems: readonly IStreamingPageWorkItem[]) => {
             const targets: Array<{
                 pageNumber: number;
@@ -2497,6 +2598,16 @@ async function executeScanCleanupBatch({
                 }
             }
             const results = await Promise.allSettled(targets.map((target) => rm(target.path, {force: true})));
+            const claimReleases: Array<Promise<void>> = [];
+            for (const item of stagedItems) {
+                const claimRelease = releaseAnalysisClaimForPage(item.plan.pageNumber);
+                if (claimRelease !== undefined) {
+                    claimReleases.push(claimRelease);
+                }
+            }
+            if (claimReleases.length > 0) {
+                await observeScanCleanupAnalysisReleasePromises(claimReleases, log);
+            }
             const failedByPage = new Map<
                 number,
                 {
@@ -2556,219 +2667,254 @@ async function executeScanCleanupBatch({
                 ...(firstError === undefined ? {} : {error: firstError}),
             };
         };
-        await runBoundedRasterProducerConsumer({
-            items: pendingItems,
-            budget: activeStreamingBudget,
-            signal,
-            estimateItemBytes: estimateStagedPageBytes,
-            produce: async (item, _index, operationSignal) => {
-                operationSignal.throwIfAborted();
-                const {plan, pageInput} = item;
-                const guardrail = plan.guardrail;
-                const analysisDpi = analysisDpiByPage.get(plan.pageNumber)!;
-                const {limits, analysisLimits} = resolveScanCleanupStreamingRenderLimits(
-                    guardrail,
-                    plan.dpi,
-                    analysisDpi,
-                    resolveScanCleanupPipelineMaxPixels(plan.resolvedOutputMode, policy.rasterMaxPixels),
-                );
-                try {
-                    const limitPreset =
-                        plan.resolvedOutputMode === 'bw' ? ('scanCleanupConversionBw' as const) : ('scanCleanupConversionTonal' as const);
-                    const renderedRasters = await renderScanCleanupConversionPageRasters(renderer, {
-                        paths,
-                        log,
-                        pageNumber: plan.pageNumber,
-                        sourcePdfPath: popplerPdfPath,
-                        ...(request.sourceRevision === undefined ? {} : {sourceRevision: request.sourceRevision}),
-                        ...(request.sourceWitness === undefined ? {} : {sourceWitness: request.sourceWitness}),
-                        pageGeometry: pageGeometryByNumber.get(plan.pageNumber),
-                        signal: operationSignal,
-                        onRecoveryPending,
-                        ...(dependencies.renderScanPage === undefined ? {} : {renderScanPage: dependencies.renderScanPage}),
-                        limitPreset,
-                        inputPath: pageInput.inputPath,
-                        analysisInputPath: pageInput.analysisInputPath,
-                        planDpi: plan.dpi,
+        try {
+            await runBoundedRasterProducerConsumer({
+                items: pendingItems,
+                budget: activeStreamingBudget,
+                signal,
+                estimateItemBytes: estimateStagedPageBytes,
+                produce: async (item, _index, operationSignal) => {
+                    operationSignal.throwIfAborted();
+                    const {plan, pageInput} = item;
+                    const guardrail = plan.guardrail;
+                    const analysisDpi = analysisDpiByPage.get(plan.pageNumber)!;
+                    const {limits, analysisLimits} = resolveScanCleanupStreamingRenderLimits(
+                        guardrail,
+                        plan.dpi,
                         analysisDpi,
-                        limits,
-                        analysisLimits,
-                        format: rasterHandoff.format,
-                    });
-                    pageInput.analysisInputPath = renderedRasters.analysisInputPath;
-                    item.manifestPage.analysisInputPath = renderedRasters.analysisInputPath;
-                    if (renderedRasters.primaryResult !== undefined || renderedRasters.analysisResult !== undefined) {
-                        rasterBackendsByPage.set(plan.pageNumber, {
-                            ...(renderedRasters.primaryResult === undefined ? {} : {rasterBackend: renderedRasters.primaryResult.backend}),
-                            ...(renderedRasters.analysisRenderedSeparately && renderedRasters.analysisResult !== undefined
-                                ? {analysisRasterBackend: renderedRasters.analysisResult.backend}
-                                : {}),
+                        resolveScanCleanupPipelineMaxPixels(plan.resolvedOutputMode, policy.rasterMaxPixels),
+                    );
+                    try {
+                        const limitPreset =
+                            plan.resolvedOutputMode === 'bw'
+                                ? ('scanCleanupConversionBw' as const)
+                                : ('scanCleanupConversionTonal' as const);
+                        const renderedRasters = await renderScanCleanupConversionPageRasters(renderer, {
+                            paths,
+                            log,
+                            pageNumber: plan.pageNumber,
+                            sourcePdfPath: popplerPdfPath,
+                            ...(request.sourceRevision === undefined ? {} : {sourceRevision: request.sourceRevision}),
+                            ...(request.sourceWitness === undefined ? {} : {sourceWitness: request.sourceWitness}),
+                            pageGeometry: pageGeometryByNumber.get(plan.pageNumber),
+                            signal: operationSignal,
+                            onRecoveryPending,
+                            ...(dependencies.renderScanPage === undefined ? {} : {renderScanPage: dependencies.renderScanPage}),
+                            ...(claimAnalysisRasterForBatch === undefined
+                                ? {}
+                                : {claimRetainedAnalysisRaster: claimAnalysisRasterForBatch}),
+                            limitPreset,
+                            inputPath: pageInput.inputPath,
+                            analysisInputPath: pageInput.analysisInputPath,
+                            planDpi: plan.dpi,
+                            analysisDpi,
+                            limits,
+                            analysisLimits,
+                            format: rasterHandoff.format,
                         });
+                        if (renderedRasters.releaseAnalysisClaim !== undefined) {
+                            analysisClaimReleaseByPage.set(plan.pageNumber, renderedRasters.releaseAnalysisClaim);
+                        }
+                        pageInput.analysisInputPath = renderedRasters.analysisInputPath;
+                        item.manifestPage.analysisInputPath = renderedRasters.analysisInputPath;
+                        if (renderedRasters.primaryResult !== undefined || renderedRasters.analysisResult !== undefined) {
+                            rasterBackendsByPage.set(plan.pageNumber, {
+                                ...(renderedRasters.primaryResult === undefined
+                                    ? {}
+                                    : {rasterBackend: renderedRasters.primaryResult.backend}),
+                                ...(renderedRasters.analysisRenderedSeparately && renderedRasters.analysisResult !== undefined
+                                    ? {analysisRasterBackend: renderedRasters.analysisResult.backend}
+                                    : {}),
+                            });
+                        }
+                        const sharedInode = pageInput.analysisInputPath === pageInput.inputPath;
+                        const inputStat = await stat(pageInput.inputPath);
+                        const analysisStat = sharedInode ? inputStat : await stat(pageInput.analysisInputPath);
+                        const actualBytes = sharedInode ? inputStat.size : inputStat.size + analysisStat.size;
+                        stagedFileSizes.set(plan.pageNumber, {
+                            inputBytes: inputStat.size,
+                            analysisBytes: analysisStat.size,
+                            sharedInode,
+                        });
+                        rasterizedPageNumbers.add(plan.pageNumber);
+                        if (!renderingStarted) {
+                            emitProgress('rasterizing', rasterizedPageNumbers.size, pageCount, rasterizedPageNumbers);
+                        }
+                        return {
+                            staged: item,
+                            actualBytes,
+                        };
+                    } catch (error) {
+                        if (getUnprovenNativeTerminationDetail(error) === undefined) {
+                            await cleanupStagedItems([item]);
+                        }
+                        throw error;
                     }
-                    const sharedInode = pageInput.analysisInputPath === pageInput.inputPath;
-                    const inputStat = await stat(pageInput.inputPath);
-                    const analysisStat = sharedInode ? inputStat : await stat(pageInput.analysisInputPath);
-                    const actualBytes = sharedInode ? inputStat.size : inputStat.size + analysisStat.size;
-                    stagedFileSizes.set(plan.pageNumber, {
-                        inputBytes: inputStat.size,
-                        analysisBytes: analysisStat.size,
-                        sharedInode,
-                    });
-                    rasterizedPageNumbers.add(plan.pageNumber);
-                    if (!renderingStarted) {
-                        emitProgress('rasterizing', rasterizedPageNumbers.size, pageCount, rasterizedPageNumbers);
-                    }
-                    return {
-                        staged: item,
-                        actualBytes,
+                },
+                consumeChunk: async (chunkItems, chunkIndex, operationSignal) => {
+                    const needsInkPriorForChunk =
+                        inkPriorEligible &&
+                        (chunkItems.length < allManifestPages.length || checkpoint !== undefined || resolvedDocumentInkPrior !== null);
+                    const chunkManifest = {
+                        ...fullManifest,
+                        ...(needsInkPriorForChunk
+                            ? resolvedDocumentInkPrior !== null
+                                ? {documentInkPrior: resolvedDocumentInkPrior}
+                                : {inkCalibrationPages: eligibleInkCalibrationPages}
+                            : {}),
+                        pages: chunkItems.map((item) => item.manifestPage),
                     };
-                } catch (error) {
-                    if (getUnprovenNativeTerminationDetail(error) === undefined) {
-                        await cleanupStagedItems([item]);
-                    }
-                    throw error;
-                }
-            },
-            consumeChunk: async (chunkItems, chunkIndex, operationSignal) => {
-                const needsInkPriorForChunk =
-                    inkPriorEligible &&
-                    (chunkItems.length < allManifestPages.length || checkpoint !== undefined || resolvedDocumentInkPrior !== null);
-                const chunkManifest = {
-                    ...fullManifest,
-                    ...(needsInkPriorForChunk
-                        ? resolvedDocumentInkPrior !== null
-                            ? {documentInkPrior: resolvedDocumentInkPrior}
-                            : {inkCalibrationPages: eligibleInkCalibrationPages}
-                        : {}),
-                    pages: chunkItems.map((item) => item.manifestPage),
-                };
-                const manifestPath = join(scratch, `cleanup-manifest-${String(chunkIndex)}.json`);
-                await writeFile(manifestPath, JSON.stringify(chunkManifest));
-                const analysisReleasePromises: Array<Promise<void>> = [];
-                const releasedAnalysisPages = new Set<number>();
-                const sourcePageNumberByManifestIndex = new Map(chunkItems.map((item, index) => [index + 1, item.plan.pageNumber]));
-                const analysisPathBySourcePage = new Map(
-                    chunkItems
-                        .filter((item) => item.pageInput.analysisInputPath !== item.pageInput.inputPath)
-                        .map((item) => [item.plan.pageNumber, item.pageInput.analysisInputPath]),
-                );
-                const activePages = createScanCleanupActivePageTracker();
-                const reportNativeProgress = (nativeProgress: TNativeScanCleanupProgressV3) => {
-                    if (nativeProgress.stage === 'page-started' && nativeProgress.pageNumber !== undefined) {
-                        const sourcePageNumber = sourcePageNumberByManifestIndex.get(nativeProgress.pageNumber);
-                        if (sourcePageNumber !== undefined) {
-                            activePages.start(sourcePageNumber);
-                            emitProgress('rendering', renderedPageNumbers.size, pageCount, renderedPageNumbers, {
-                                rasterizedUnits: rasterizedPageNumbers.size,
-                                ...activePages.snapshot(),
-                            });
+                    const manifestPath = join(scratch, `cleanup-manifest-${String(chunkIndex)}.json`);
+                    await writeFile(manifestPath, JSON.stringify(chunkManifest));
+                    const analysisReleasePromises: Array<Promise<void>> = [];
+                    const releasedAnalysisPages = new Set<number>();
+                    const sourcePageNumberByManifestIndex = new Map(chunkItems.map((item, index) => [index + 1, item.plan.pageNumber]));
+                    const analysisPathBySourcePage = new Map(
+                        chunkItems
+                            .filter((item) => item.pageInput.analysisInputPath !== item.pageInput.inputPath)
+                            .map((item) => [item.plan.pageNumber, item.pageInput.analysisInputPath]),
+                    );
+                    const activePages = createScanCleanupActivePageTracker();
+                    const reportNativeProgress = (nativeProgress: TNativeScanCleanupProgressV3) => {
+                        if (nativeProgress.stage === 'page-started' && nativeProgress.pageNumber !== undefined) {
+                            const sourcePageNumber = sourcePageNumberByManifestIndex.get(nativeProgress.pageNumber);
+                            if (sourcePageNumber !== undefined) {
+                                activePages.start(sourcePageNumber);
+                                emitProgress('rendering', renderedPageNumbers.size, pageCount, renderedPageNumbers, {
+                                    rasterizedUnits: rasterizedPageNumbers.size,
+                                    ...activePages.snapshot(),
+                                });
+                            }
+                            return;
                         }
-                        return;
-                    }
-                    if (
-                        nativeProgress.stage === 'page-stage' &&
-                        nativeProgress.pageNumber !== undefined &&
-                        nativeProgress.subPageStage !== undefined
-                    ) {
-                        const sourcePageNumber = sourcePageNumberByManifestIndex.get(nativeProgress.pageNumber);
-                        if (sourcePageNumber !== undefined) {
-                            activePages.setStage(sourcePageNumber, nativeProgress.subPageStage);
-                            emitProgress('rendering', renderedPageNumbers.size, pageCount, renderedPageNumbers, {
-                                rasterizedUnits: rasterizedPageNumbers.size,
-                                ...activePages.snapshot(),
-                            });
+                        if (
+                            nativeProgress.stage === 'page-stage' &&
+                            nativeProgress.pageNumber !== undefined &&
+                            nativeProgress.subPageStage !== undefined
+                        ) {
+                            const sourcePageNumber = sourcePageNumberByManifestIndex.get(nativeProgress.pageNumber);
+                            if (sourcePageNumber !== undefined) {
+                                activePages.setStage(sourcePageNumber, nativeProgress.subPageStage);
+                                emitProgress('rendering', renderedPageNumbers.size, pageCount, renderedPageNumbers, {
+                                    rasterizedUnits: rasterizedPageNumbers.size,
+                                    ...activePages.snapshot(),
+                                });
+                            }
+                            return;
                         }
-                        return;
-                    }
-                    if (nativeProgress.stage !== 'page-complete') {
-                        return;
-                    }
-                    if (nativeProgress.pageNumber !== undefined) {
-                        const sourcePageNumber = sourcePageNumberByManifestIndex.get(nativeProgress.pageNumber);
-                        if (sourcePageNumber === undefined) {
-                            throw new Error(`Native cleanup reported unknown manifest page index ${String(nativeProgress.pageNumber)}`);
+                        if (nativeProgress.stage !== 'page-complete') {
+                            return;
                         }
-                        activePages.finish(sourcePageNumber);
-                        renderedPageNumbers.add(sourcePageNumber);
-                        if (!releasedAnalysisPages.has(sourcePageNumber)) {
-                            releasedAnalysisPages.add(sourcePageNumber);
-                            const analysisPath = analysisPathBySourcePage.get(sourcePageNumber);
-                            if (analysisPath !== undefined) {
-                                const release = rm(analysisPath, {force: true});
-                                // Attach a handler immediately so a sidecar failure
-                                // cannot turn a best-effort scratch release into an
-                                // unhandled rejection before the chunk barrier
-                                // has a chance to observe it.
-                                void release.catch(() => undefined);
-                                analysisReleasePromises.push(release);
+                        if (nativeProgress.pageNumber !== undefined) {
+                            const sourcePageNumber = sourcePageNumberByManifestIndex.get(nativeProgress.pageNumber);
+                            if (sourcePageNumber === undefined) {
+                                throw new Error(`Native cleanup reported unknown manifest page index ${String(nativeProgress.pageNumber)}`);
+                            }
+                            activePages.finish(sourcePageNumber);
+                            renderedPageNumbers.add(sourcePageNumber);
+                            if (!releasedAnalysisPages.has(sourcePageNumber)) {
+                                releasedAnalysisPages.add(sourcePageNumber);
+                                const analysisPath = analysisPathBySourcePage.get(sourcePageNumber);
+                                if (analysisPath !== undefined) {
+                                    const release = rm(analysisPath, {force: true});
+                                    // Attach a handler immediately so a sidecar failure
+                                    // cannot turn a best-effort scratch release into an
+                                    // unhandled rejection before the chunk barrier
+                                    // has a chance to observe it.
+                                    void release.catch(() => undefined);
+                                    analysisReleasePromises.push(release);
+                                }
+                                const claimRelease = releaseAnalysisClaimForPage(sourcePageNumber);
+                                if (claimRelease !== undefined) {
+                                    void claimRelease.catch(() => undefined);
+                                    analysisReleasePromises.push(claimRelease);
+                                }
                             }
                         }
-                    }
+                        emitProgress('rendering', renderedPageNumbers.size, pageCount, renderedPageNumbers, {
+                            rasterizedUnits: rasterizedPageNumbers.size,
+                            ...activePages.snapshot(),
+                        });
+                    };
+                    renderingStarted = true;
                     emitProgress('rendering', renderedPageNumbers.size, pageCount, renderedPageNumbers, {
                         rasterizedUnits: rasterizedPageNumbers.size,
-                        ...activePages.snapshot(),
                     });
-                };
-                renderingStarted = true;
-                emitProgress('rendering', renderedPageNumbers.size, pageCount, renderedPageNumbers, {
-                    rasterizedUnits: rasterizedPageNumbers.size,
-                });
-                const sidecarMaxThreads =
-                    (policy as IScanCleanupRuntimePolicy & {sidecarThreads?: number}).sidecarThreads ??
-                    Math.max(1, Math.floor(policy.rasterConcurrency));
-                const serializeStages = (policy as IScanCleanupRuntimePolicy & {serializeStages?: boolean}).serializeStages === true;
-                const overlappingProducerResidentBytes = serializeStages
-                    ? 0
-                    : ((policy as IScanCleanupRuntimePolicy & {overlappingProducerResidentBytes?: number})
-                          .overlappingProducerResidentBytes ??
-                      Math.max(1, Math.floor(policy.rasterConcurrency)) *
-                          (policy.rasterMaxPixels ?? resolveScanCleanupPipelineMaxPixels()) *
-                          4);
-                const chunkExecutedModules: IScanCleanupExecutedEngineModule[] = [];
-                try {
-                    await dependencies.runSidecar(paths.scanCleanupBinary, manifestPath, operationSignal, log, reportNativeProgress, {
-                        allowedPathRoot: scratch,
-                        disposableScratchPublication: true,
-                        maxThreads: sidecarMaxThreads,
-                        ...(overlappingProducerResidentBytes > 0 ? {reservedProducerResidentBytes: overlappingProducerResidentBytes} : {}),
-                        onRecoveryPending,
-                        onResult: (result) => {
-                            if (result.documentInkPrior !== undefined) {
-                                resolvedDocumentInkPrior = result.documentInkPrior;
-                            }
-                            if (result.executedEngineModules !== undefined) {
-                                executedScanCleanupModules.push(...result.executedEngineModules);
-                                chunkExecutedModules.push(...result.executedEngineModules);
-                            }
-                        },
-                    });
-                } finally {
-                    activePages.clear();
-                    await observeScanCleanupAnalysisReleasePromises(analysisReleasePromises, log);
+                    const sidecarMaxThreads =
+                        (policy as IScanCleanupRuntimePolicy & {sidecarThreads?: number}).sidecarThreads ??
+                        Math.max(1, Math.floor(policy.rasterConcurrency));
+                    const serializeStages = (policy as IScanCleanupRuntimePolicy & {serializeStages?: boolean}).serializeStages === true;
+                    const overlappingProducerResidentBytes = serializeStages
+                        ? 0
+                        : ((policy as IScanCleanupRuntimePolicy & {overlappingProducerResidentBytes?: number})
+                              .overlappingProducerResidentBytes ??
+                          Math.max(1, Math.floor(policy.rasterConcurrency)) *
+                              (policy.rasterMaxPixels ?? resolveScanCleanupPipelineMaxPixels()) *
+                              4);
+                    const chunkExecutedModules: IScanCleanupExecutedEngineModule[] = [];
+                    try {
+                        await dependencies.runSidecar(paths.scanCleanupBinary, manifestPath, operationSignal, log, reportNativeProgress, {
+                            allowedPathRoot: scratch,
+                            disposableScratchPublication: true,
+                            maxThreads: sidecarMaxThreads,
+                            ...(overlappingProducerResidentBytes > 0
+                                ? {reservedProducerResidentBytes: overlappingProducerResidentBytes}
+                                : {}),
+                            onRecoveryPending,
+                            onResult: (result) => {
+                                if (result.documentInkPrior !== undefined) {
+                                    resolvedDocumentInkPrior = result.documentInkPrior;
+                                }
+                                if (result.executedEngineModules !== undefined) {
+                                    executedScanCleanupModules.push(...result.executedEngineModules);
+                                    chunkExecutedModules.push(...result.executedEngineModules);
+                                }
+                            },
+                        });
+                    } finally {
+                        activePages.clear();
+                        await observeScanCleanupAnalysisReleasePromises(analysisReleasePromises, log);
+                    }
+                    for (const item of chunkItems) {
+                        renderedPageNumbers.add(item.plan.pageNumber);
+                    }
+                    if (checkpoint !== undefined && renderPlanSignature !== null) {
+                        const commitEntries = await Promise.all(
+                            chunkItems.map(async (item) => {
+                                const backends = rasterBackendsByPage.get(item.plan.pageNumber);
+                                return {
+                                    pageNumber: item.plan.pageNumber,
+                                    ...(backends?.rasterBackend === undefined ? {} : {rasterBackend: backends.rasterBackend}),
+                                    ...(backends?.analysisRasterBackend === undefined
+                                        ? {}
+                                        : {analysisRasterBackend: backends.analysisRasterBackend}),
+                                    ...(chunkExecutedModules.length === 0 ? {} : {executedEngineModules: chunkExecutedModules}),
+                                    artifacts: await collectExistingPageCheckpointArtifacts(item.manifestPage),
+                                };
+                            }),
+                        );
+                        await checkpoint.commitCompletedPages(
+                            commitEntries,
+                            renderPlanSignature,
+                            checkpointScopeKey,
+                            resolvedDocumentInkPrior,
+                        );
+                    }
+                },
+                cleanupStaged: cleanupStagedItems,
+            });
+        } finally {
+            if (analysisClaimReleaseByPage.size > 0) {
+                const leftoverClaims: Array<Promise<void>> = [];
+                for (const pageNumber of [...analysisClaimReleaseByPage.keys()]) {
+                    const release = releaseAnalysisClaimForPage(pageNumber);
+                    if (release !== undefined) {
+                        leftoverClaims.push(release);
+                    }
                 }
-                for (const item of chunkItems) {
-                    renderedPageNumbers.add(item.plan.pageNumber);
-                }
-                if (checkpoint !== undefined && renderPlanSignature !== null) {
-                    const commitEntries = await Promise.all(
-                        chunkItems.map(async (item) => {
-                            const backends = rasterBackendsByPage.get(item.plan.pageNumber);
-                            return {
-                                pageNumber: item.plan.pageNumber,
-                                ...(backends?.rasterBackend === undefined ? {} : {rasterBackend: backends.rasterBackend}),
-                                ...(backends?.analysisRasterBackend === undefined
-                                    ? {}
-                                    : {analysisRasterBackend: backends.analysisRasterBackend}),
-                                ...(chunkExecutedModules.length === 0 ? {} : {executedEngineModules: chunkExecutedModules}),
-                                artifacts: await collectExistingPageCheckpointArtifacts(item.manifestPage),
-                            };
-                        }),
-                    );
-                    await checkpoint.commitCompletedPages(commitEntries, renderPlanSignature, checkpointScopeKey, resolvedDocumentInkPrior);
-                }
-            },
-            cleanupStaged: cleanupStagedItems,
-        });
+                await observeScanCleanupAnalysisReleasePromises(leftoverClaims, log);
+            }
+        }
     }
     const {outputPages, pageMetadataBySource, emptyOutputMappings} = await collectRenderedCleanupOutputs(
         {request, paths, scratch, summary, emitProgress, pageNumbers},

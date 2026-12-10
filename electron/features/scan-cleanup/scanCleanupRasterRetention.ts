@@ -1,13 +1,31 @@
 import {randomUUID} from 'crypto';
+import {link} from 'node:fs/promises';
 import {join} from 'path';
 import {getUnprovenNativeTerminationDetail} from '@contracts/nativeErrors';
+import {isErrnoException} from '@contracts/runtimeGuards';
 import type {IScanCleanupPreviewRequest} from '@contracts/scan-cleanup/electronApiScanCleanup';
 import type {IPdfPageSizeStore} from '@electron/pdf/pdfPageSizes';
 import type {IPdfJobDecryptScope} from '@electron/pdf/sourceDpiDetection';
 import {resolveRasterHandoff} from '@evb/scan-cleanup/core/resolveRasterHandoff';
+import {
+    composeScanCleanupHostRasterRoi,
+    resolveScanCleanupHostPageGeometry,
+    type IScanCleanupClaimedRetainedAnalysisRaster,
+    type IScanCleanupClaimRetainedAnalysisRasterInput,
+} from '@evb/scan-cleanup/core/policy/scanCleanupPopplerRenderPlan';
 import {createLogger} from '@electron/utils/createLogger';
 import {getErrorMessage} from '@electron/utils/error';
-import type {IDetectedPageRaster, IScanCleanupPageRasterSource} from '@evb/scan-cleanup/core/types';
+import {isSameFileIdentity, readFileIdentity, type IFileIdentity} from '@electron/utils/fileIdentity';
+import type {
+    IDetectedPageRaster,
+    IScanCleanupPageRasterSource,
+    IScanCleanupRasterBox,
+    IScanCleanupRasterRoi,
+    IScanCleanupSourceWitness,
+    TScanCleanupQuarterRotation,
+    TScanCleanupRasterBackend,
+    TScanCleanupRasterGrid,
+} from '@evb/scan-cleanup/core/types';
 import {detectPageRasterFromPageSize, normalizeScanCleanupUserUnit, scaleDetectedPageRasterForUserUnit} from '@evb/scan-cleanup/core/types';
 import {
     RAW_RASTER_RETENTION_PREFIX,
@@ -42,6 +60,240 @@ import {
 const logger = createLogger('scan-cleanup-raster-retention');
 // Enough for switching between a few open documents without reopening them.
 const SCAN_CLEANUP_IDLE_DOCUMENT_LIMIT = 4;
+const RECEIPT_BOX_EPSILON = 1e-4;
+const RECEIPT_SCALAR_EPSILON = 1e-6;
+
+export interface IRetainedRasterProducerReceipt {
+    readonly sourcePdfPath: string;
+    readonly sourceRevision: string;
+    readonly sourceWitness: IScanCleanupSourceWitness;
+    readonly rasterRecipeDigest: string;
+    readonly backend: TScanCleanupRasterBackend;
+    readonly pageNumber: number;
+    readonly grid: TScanCleanupRasterGrid;
+    readonly box: IScanCleanupRasterBox;
+    readonly roi?: IScanCleanupRasterRoi | undefined;
+    readonly rotation: TScanCleanupQuarterRotation;
+    readonly userUnit: number;
+    readonly physicalDpi: number;
+    readonly format: 'ppm' | 'png';
+    readonly width: number;
+    readonly height: number;
+    readonly annotations: 'exclude' | 'include';
+    readonly maxPixels: number;
+    readonly maxDimensionPx: number;
+}
+
+export type TRetainedRasterProducerReceiptInput = Omit<IRetainedRasterProducerReceipt, 'format'>;
+
+export interface IClaimRetainedAnalysisRasterOptions {
+    link?: ((existingPath: string, newPath: string) => Promise<void>) | undefined;
+    readSourceWitness?: ((filePath: string) => Promise<IFileIdentity | null>) | undefined;
+}
+
+interface IScanCleanupRetentionReceiptController {
+    retainWithReceipt: (
+        rendered: Omit<IRetainedRawRaster, 'path'> & {scratchPath: string},
+        receipt: TRetainedRasterProducerReceiptInput,
+        claimId?: string,
+    ) => Promise<IRetainedRawRaster>;
+    claimRetainedAnalysisRaster: (
+        input: IScanCleanupClaimRetainedAnalysisRasterInput,
+        options?: IClaimRetainedAnalysisRasterOptions,
+    ) => Promise<IScanCleanupClaimedRetainedAnalysisRaster | null>;
+    getReceipt: (
+        document: IRetainedDocument,
+        pageNumber: number,
+        dpi: number,
+        view?: 'mediabox',
+    ) => IRetainedRasterProducerReceipt | undefined;
+}
+
+const retentionReceiptControllers = new WeakMap<object, IScanCleanupRetentionReceiptController>();
+
+function isNonEmptyString(value: unknown): value is string {
+    return typeof value === 'string' && value.length > 0;
+}
+
+function isValidSourceWitness(witness: IScanCleanupSourceWitness | undefined): witness is IScanCleanupSourceWitness {
+    return (
+        witness !== undefined &&
+        isNonEmptyString(witness.dev) &&
+        isNonEmptyString(witness.ino) &&
+        isNonEmptyString(witness.size) &&
+        isNonEmptyString(witness.mtimeNs)
+    );
+}
+
+function isValidRasterBox(box: IScanCleanupRasterBox | undefined): box is IScanCleanupRasterBox {
+    return (
+        box !== undefined &&
+        Number.isFinite(box.xPoints) &&
+        Number.isFinite(box.yPoints) &&
+        Number.isFinite(box.widthPoints) &&
+        Number.isFinite(box.heightPoints) &&
+        box.widthPoints > 0 &&
+        box.heightPoints > 0
+    );
+}
+
+function isValidRasterRoi(roi: IScanCleanupRasterRoi | undefined): boolean {
+    if (roi === undefined) {
+        return true;
+    }
+    return (
+        Number.isSafeInteger(roi.x) &&
+        roi.x >= 0 &&
+        Number.isSafeInteger(roi.y) &&
+        roi.y >= 0 &&
+        Number.isSafeInteger(roi.width) &&
+        roi.width >= 1 &&
+        Number.isSafeInteger(roi.height) &&
+        roi.height >= 1
+    );
+}
+
+function isValidReceiptForRaster(receipt: IRetainedRasterProducerReceipt, raster: IRetainedRawRaster): boolean {
+    return (
+        isNonEmptyString(receipt.sourcePdfPath) &&
+        receipt.sourcePdfPath === raster.document.sourcePdfPath &&
+        isNonEmptyString(receipt.sourceRevision) &&
+        receipt.sourceRevision === raster.document.documentRevision &&
+        isValidSourceWitness(receipt.sourceWitness) &&
+        isNonEmptyString(receipt.rasterRecipeDigest) &&
+        receipt.rasterRecipeDigest === raster.document.rasterRecipeDigest &&
+        (receipt.backend === 'exact-scan' || receipt.backend === 'host') &&
+        Number.isSafeInteger(receipt.pageNumber) &&
+        receipt.pageNumber === raster.pageNumber &&
+        receipt.pageNumber >= 1 &&
+        (receipt.grid === 'cropbox' || receipt.grid === 'mediabox' || receipt.grid === 'mediabox-slice') &&
+        isValidRasterBox(receipt.box) &&
+        isValidRasterRoi(receipt.roi) &&
+        (receipt.rotation === 0 || receipt.rotation === 90 || receipt.rotation === 180 || receipt.rotation === 270) &&
+        Number.isFinite(receipt.userUnit) &&
+        receipt.userUnit > 0 &&
+        Number.isFinite(receipt.physicalDpi) &&
+        receipt.physicalDpi > 0 &&
+        (receipt.format === 'ppm' || receipt.format === 'png') &&
+        Number.isSafeInteger(receipt.width) &&
+        receipt.width === raster.width &&
+        receipt.width >= 1 &&
+        Number.isSafeInteger(receipt.height) &&
+        receipt.height === raster.height &&
+        receipt.height >= 1 &&
+        (receipt.annotations === 'exclude' || receipt.annotations === 'include') &&
+        Number.isFinite(receipt.maxPixels) &&
+        receipt.maxPixels > 0 &&
+        Number.isFinite(receipt.maxDimensionPx) &&
+        receipt.maxDimensionPx > 0
+    );
+}
+
+function boxesEqual(first: IScanCleanupRasterBox, second: IScanCleanupRasterBox): boolean {
+    return (
+        Math.abs(first.xPoints - second.xPoints) <= RECEIPT_BOX_EPSILON &&
+        Math.abs(first.yPoints - second.yPoints) <= RECEIPT_BOX_EPSILON &&
+        Math.abs(first.widthPoints - second.widthPoints) <= RECEIPT_BOX_EPSILON &&
+        Math.abs(first.heightPoints - second.heightPoints) <= RECEIPT_BOX_EPSILON
+    );
+}
+
+function roisEqual(first: IScanCleanupRasterRoi | undefined, second: IScanCleanupRasterRoi | undefined): boolean {
+    if (first === undefined || second === undefined) {
+        return first === undefined && second === undefined;
+    }
+    return first.x === second.x && first.y === second.y && first.width === second.width && first.height === second.height;
+}
+
+async function detectRasterFormatByMagicBytes(
+    openFile: (
+        path: string,
+        flags: 'r',
+    ) => Promise<{
+        read: (buffer: Uint8Array, offset: number, length: number, position: number) => Promise<{bytesRead: number}>;
+        close: () => Promise<void>;
+    }>,
+    filePath: string,
+): Promise<'png' | 'ppm' | null> {
+    let handle:
+        | {
+              read: (buffer: Uint8Array, offset: number, length: number, position: number) => Promise<{bytesRead: number}>;
+              close: () => Promise<void>;
+          }
+        | undefined;
+    try {
+        handle = await openFile(filePath, 'r');
+        const header = Buffer.alloc(8);
+        const {bytesRead} = await handle.read(header, 0, header.byteLength, 0);
+        if (
+            bytesRead >= 8 &&
+            header[0] === 0x89 &&
+            header[1] === 0x50 &&
+            header[2] === 0x4e &&
+            header[3] === 0x47 &&
+            header[4] === 0x0d &&
+            header[5] === 0x0a &&
+            header[6] === 0x1a &&
+            header[7] === 0x0a
+        ) {
+            return 'png';
+        }
+        if (
+            bytesRead >= 3 &&
+            header[0] === 0x50 &&
+            header[1] === 0x36 &&
+            (header[2] === 0x09 ||
+                header[2] === 0x0a ||
+                header[2] === 0x0b ||
+                header[2] === 0x0c ||
+                header[2] === 0x0d ||
+                header[2] === 0x20 ||
+                header[2] === 0x23)
+        ) {
+            return 'ppm';
+        }
+        return null;
+    } catch {
+        return null;
+    } finally {
+        await handle?.close().catch(() => undefined);
+    }
+}
+
+export function retainScanCleanupRasterWithReceipt(
+    retention: Pick<IScanCleanupRasterRetention, 'retain'>,
+    rendered: Omit<IRetainedRawRaster, 'path'> & {scratchPath: string},
+    receipt: TRetainedRasterProducerReceiptInput,
+    claimId?: string,
+): Promise<IRetainedRawRaster> {
+    const controller = retentionReceiptControllers.get(retention);
+    if (controller === undefined) {
+        return retention.retain(rendered, claimId);
+    }
+    return controller.retainWithReceipt(rendered, receipt, claimId);
+}
+
+export function claimRetainedAnalysisRasterFromRetention(
+    retention: IScanCleanupRasterRetention,
+    input: IScanCleanupClaimRetainedAnalysisRasterInput,
+    options?: IClaimRetainedAnalysisRasterOptions,
+): Promise<IScanCleanupClaimedRetainedAnalysisRaster | null> {
+    const controller = retentionReceiptControllers.get(retention);
+    if (controller === undefined) {
+        return Promise.resolve(null);
+    }
+    return controller.claimRetainedAnalysisRaster(input, options);
+}
+
+export function getRetainedRasterProducerReceipt(
+    retention: IScanCleanupRasterRetention,
+    document: IRetainedDocument,
+    pageNumber: number,
+    dpi: number,
+    view?: 'mediabox',
+): IRetainedRasterProducerReceipt | undefined {
+    return retentionReceiptControllers.get(retention)?.getReceipt(document, pageNumber, dpi, view);
+}
 
 export function scanCleanupRasterRetention(dependencies: IScanCleanupRasterDependencies): IScanCleanupRasterRetention {
     const requiredDependencies = requireScanCleanupRasterDependencies(dependencies);
@@ -49,6 +301,7 @@ export function scanCleanupRasterRetention(dependencies: IScanCleanupRasterDepen
     const documents = new Map<string, IRetainedDocument>();
     const opening = new Map<string, Promise<IRetainedDocument>>();
     const rasters = new Map<string, IRetainedRawRaster>();
+    const rasterReceipts = new Map<string, IRetainedRasterProducerReceipt>();
     const adoptedRasters = new Set<string>();
     let retainedBytes = 0;
     let root: Promise<string> | null = null;
@@ -104,6 +357,7 @@ export function scanCleanupRasterRetention(dependencies: IScanCleanupRasterDepen
         JSON.stringify([sourcePdfPath, documentRevision, sourceStatIdentity, rasterRecipeDigest ?? null]);
     const forget = (key: string, raster: IRetainedRawRaster) => {
         rasters.delete(key);
+        rasterReceipts.delete(key);
         adoptedRasters.delete(key);
         retainedBytes = Math.max(0, retainedBytes - raster.sizeBytes);
     };
@@ -742,7 +996,309 @@ export function scanCleanupRasterRetention(dependencies: IScanCleanupRasterDepen
             }
         });
     };
-    return {
+    const retainInternal = async (
+        rendered: Omit<IRetainedRawRaster, 'path'> & {scratchPath: string},
+        claimId?: string,
+        receiptInput?: TRetainedRasterProducerReceiptInput,
+    ) => {
+        if (disposed) {
+            throw new DOMException('Scan cleanup raster retention is disposed', 'AbortError');
+        }
+        const generation = documentGenerations.get(rendered.document) ?? 0;
+        const path = stableScanCleanupRasterPath(await rendered.document.dir, rendered.pageNumber, rendered.dpi, rendered.view);
+        const claimOperationKey = claimId === undefined ? undefined : beginClaimOperation(rendered.document, claimId);
+        try {
+            const raster = await enqueuePathOperation(path, async () => {
+                if (
+                    (documentGenerations.get(rendered.document) ?? 0) !== generation ||
+                    (claimId !== undefined && canceledClaims.has(claimFenceKey(rendered.document, claimId)))
+                ) {
+                    throw new DOMException('Scan cleanup raster publication was invalidated', 'AbortError');
+                }
+                await dependencies.publishRaster(rendered.scratchPath, path, {
+                    durable: false,
+                    markMutationCommitStarted: false,
+                });
+                const detectedFormat = receiptInput === undefined ? null : await detectRasterFormatByMagicBytes(fileSystem.open, path);
+                if (
+                    (documentGenerations.get(rendered.document) ?? 0) !== generation ||
+                    (claimId !== undefined && canceledClaims.has(claimFenceKey(rendered.document, claimId)))
+                ) {
+                    // The publication may have replaced a stable path that a
+                    // different owner still has indexed and pinned. Only
+                    // remove it when no current raster represents that path.
+                    if (![...rasters.values()].some((current) => current.path === path)) {
+                        await removeQuietly(path);
+                    }
+                    throw new DOMException('Scan cleanup raster publication was invalidated', 'AbortError');
+                }
+                const key = createScanCleanupRasterKey(rendered.document, rendered.pageNumber, rendered.dpi, rendered.view);
+                const previous = rasters.get(key);
+                if (previous) {
+                    forget(key, previous);
+                }
+                adoptedRasters.delete(key);
+                const nextRaster: IRetainedRawRaster = {
+                    document: rendered.document,
+                    dpi: rendered.dpi,
+                    height: rendered.height,
+                    pageNumber: rendered.pageNumber,
+                    path,
+                    sizeBytes: rendered.sizeBytes,
+                    width: rendered.width,
+                    ...(rendered.view === undefined ? {} : {view: rendered.view}),
+                };
+                rasters.set(key, nextRaster);
+                if (receiptInput !== undefined && detectedFormat !== null) {
+                    const candidateReceipt: IRetainedRasterProducerReceipt = {
+                        ...receiptInput,
+                        format: detectedFormat,
+                    };
+                    if (isValidReceiptForRaster(candidateReceipt, nextRaster)) {
+                        rasterReceipts.set(key, candidateReceipt);
+                    } else {
+                        rasterReceipts.delete(key);
+                    }
+                } else {
+                    rasterReceipts.delete(key);
+                }
+                if (claimId !== undefined) {
+                    const claims = rasterClaims.get(key) ?? new Set<string>();
+                    claims.add(claimId);
+                    rasterClaims.set(key, claims);
+                }
+                retainedBytes += nextRaster.sizeBytes;
+                return nextRaster;
+            });
+            await prune();
+            return raster;
+        } finally {
+            if (claimOperationKey !== undefined) {
+                finishClaimOperation(claimOperationKey);
+            }
+        }
+    };
+    const releaseDocument = async (document: IRetainedDocument, claimId?: string) => {
+        if (claimId !== undefined) {
+            for (const [key, claims] of rasterClaims) {
+                claims.delete(claimId);
+                if (claims.size === 0) {
+                    rasterClaims.delete(key);
+                }
+            }
+            const claimed = document.claims.get(claimId) ?? 0;
+            if (claimed === 0) {
+                const key = claimFenceKey(document, claimId);
+                if (!activeClaimOperations.has(key)) {
+                    canceledClaims.delete(key);
+                }
+                return;
+            }
+            if (claimed === 1) {
+                document.claims.delete(claimId);
+            } else {
+                document.claims.set(claimId, claimed - 1);
+            }
+            const key = claimFenceKey(document, claimId);
+            if (!activeClaimOperations.has(key)) {
+                canceledClaims.delete(key);
+            }
+        }
+        document.pinned = Math.max(0, document.pinned - 1);
+        if (document.pinned > 0) {
+            return;
+        }
+        if (document.removeWhenIdle || document.retireWhenIdle) {
+            removeDocumentWhenIdle(document);
+            return;
+        }
+        await prune();
+        pruneIdleDocuments();
+    };
+    const claimRetainedAnalysisRaster = async (
+        input: IScanCleanupClaimRetainedAnalysisRasterInput,
+        options?: IClaimRetainedAnalysisRasterOptions,
+    ): Promise<IScanCleanupClaimedRetainedAnalysisRaster | null> => {
+        input.signal.throwIfAborted();
+        if (
+            disposed ||
+            !isNonEmptyString(input.sourcePdfPath) ||
+            !isNonEmptyString(input.sourceRevision) ||
+            !isValidSourceWitness(input.sourceWitness) ||
+            !isNonEmptyString(input.rasterRecipeDigest) ||
+            !Number.isSafeInteger(input.pageNumber) ||
+            input.pageNumber < 1 ||
+            !Number.isFinite(input.physicalDpi) ||
+            input.physicalDpi <= 0 ||
+            input.pageGeometry === undefined ||
+            input.limits.scaleToFitPx !== undefined ||
+            !Number.isFinite(input.limits.maxPixels) ||
+            input.limits.maxPixels <= 0 ||
+            !Number.isFinite(input.limits.maxDimensionPx) ||
+            input.limits.maxDimensionPx <= 0 ||
+            (input.format !== 'ppm' && input.format !== 'png') ||
+            !isNonEmptyString(input.targetPath) ||
+            input.resolveExpectedBackend === undefined
+        ) {
+            return null;
+        }
+        const renderBox = input.pageGeometry.renderBox === 'mediabox' ? ('mediabox' as const) : ('cropbox' as const);
+        let expectedPlan: ReturnType<typeof resolveScanCleanupHostPageGeometry>;
+        let composed: ReturnType<typeof composeScanCleanupHostRasterRoi>;
+        try {
+            expectedPlan = resolveScanCleanupHostPageGeometry(input.pageGeometry, input.physicalDpi, renderBox);
+            composed = composeScanCleanupHostRasterRoi(expectedPlan, undefined);
+        } catch {
+            return null;
+        }
+        if (
+            composed.expectedWidthPx > input.limits.maxDimensionPx ||
+            composed.expectedHeightPx > input.limits.maxDimensionPx ||
+            composed.expectedWidthPx * composed.expectedHeightPx > input.limits.maxPixels
+        ) {
+            return null;
+        }
+        const expectedAnnotations = input.annotations ?? 'exclude';
+        const candidateViews: ReadonlyArray<'mediabox' | undefined> = renderBox === 'mediabox' ? [undefined, 'mediabox'] : [undefined];
+        let matched:
+            | {
+                  document: IRetainedDocument;
+                  generation: number;
+                  key: string;
+                  raster: IRetainedRawRaster;
+                  receipt: IRetainedRasterProducerReceipt;
+              }
+            | undefined;
+        for (const document of documents.values()) {
+            if (
+                document.removeWhenIdle ||
+                document.sourcePdfPath !== input.sourcePdfPath ||
+                document.documentRevision !== input.sourceRevision ||
+                document.rasterRecipeDigest !== input.rasterRecipeDigest
+            ) {
+                continue;
+            }
+            const generation = documentGenerations.get(document) ?? 0;
+            for (const view of candidateViews) {
+                const key = createScanCleanupRasterKey(document, input.pageNumber, input.physicalDpi, view);
+                const raster = rasters.get(key);
+                const receipt = rasterReceipts.get(key);
+                if (raster === undefined || receipt === undefined || !isValidReceiptForRaster(receipt, raster)) {
+                    continue;
+                }
+                if (
+                    !isSameFileIdentity(receipt.sourceWitness, input.sourceWitness) ||
+                    receipt.format !== input.format ||
+                    receipt.annotations !== expectedAnnotations ||
+                    receipt.grid !== expectedPlan.grid ||
+                    !boxesEqual(receipt.box, expectedPlan.box) ||
+                    !roisEqual(receipt.roi, composed.region) ||
+                    receipt.rotation !== expectedPlan.rotation ||
+                    Math.abs(receipt.userUnit - expectedPlan.userUnit) > RECEIPT_SCALAR_EPSILON ||
+                    Math.abs(receipt.physicalDpi - expectedPlan.physicalDpi) > RECEIPT_SCALAR_EPSILON ||
+                    receipt.width !== composed.expectedWidthPx ||
+                    receipt.height !== composed.expectedHeightPx ||
+                    receipt.width > input.limits.maxDimensionPx ||
+                    receipt.height > input.limits.maxDimensionPx ||
+                    receipt.width * receipt.height > input.limits.maxPixels
+                ) {
+                    continue;
+                }
+                matched = {document, generation, key, raster, receipt};
+                break;
+            }
+            if (matched !== undefined) {
+                break;
+            }
+        }
+        if (matched === undefined) {
+            return null;
+        }
+        const readWitness = options?.readSourceWitness ?? readFileIdentity;
+        const liveWitness = await readWitness(input.sourcePdfPath).catch(() => null);
+        input.signal.throwIfAborted();
+        if (liveWitness === null || !isSameFileIdentity(liveWitness, input.sourceWitness)) {
+            return null;
+        }
+        let expectedBackend: TScanCleanupRasterBackend | null;
+        try {
+            expectedBackend = await input.resolveExpectedBackend();
+        } catch (error) {
+            if (input.signal.aborted || getUnprovenNativeTerminationDetail(error) !== undefined) {
+                throw error;
+            }
+            return null;
+        }
+        input.signal.throwIfAborted();
+        if (expectedBackend === null || expectedBackend !== matched.receipt.backend) {
+            return null;
+        }
+        const linkFile = options?.link ?? link;
+        const {document, generation, key, raster, receipt} = matched;
+        const isEntryCurrent = () =>
+            !disposed &&
+            !document.removeWhenIdle &&
+            (documentGenerations.get(document) ?? 0) === generation &&
+            rasters.get(key) === raster &&
+            rasterReceipts.get(key) === receipt;
+        const expectedSourceWitness = input.sourceWitness;
+        return enqueuePathOperation(raster.path, async () => {
+            if (!isEntryCurrent() || input.signal.aborted) {
+                if (input.signal.aborted) {
+                    input.signal.throwIfAborted();
+                }
+                return null;
+            }
+            try {
+                await linkFile(raster.path, input.targetPath);
+            } catch (error) {
+                if (isErrnoException(error) && error.code === 'ENOENT' && rasters.get(key) === raster) {
+                    forget(key, raster);
+                    rasterClaims.delete(key);
+                }
+                return null;
+            }
+            const recheckedWitness = await readWitness(input.sourcePdfPath).catch(() => null);
+            const witnessStillCurrent = recheckedWitness !== null && isSameFileIdentity(recheckedWitness, expectedSourceWitness);
+            if (!witnessStillCurrent || !isEntryCurrent() || input.signal.aborted) {
+                await fileSystem.rm(input.targetPath, {force: true}).catch(() => undefined);
+                if (input.signal.aborted) {
+                    input.signal.throwIfAborted();
+                }
+                return null;
+            }
+            const claimId = `scan-cleanup-conversion-analysis:${randomUUID()}`;
+            document.pinned += 1;
+            document.claims.set(claimId, (document.claims.get(claimId) ?? 0) + 1);
+            const claims = rasterClaims.get(key) ?? new Set<string>();
+            claims.add(claimId);
+            rasterClaims.set(key, claims);
+            rasters.delete(key);
+            rasters.set(key, raster);
+            let released = false;
+            return {
+                result: {
+                    width: receipt.width,
+                    height: receipt.height,
+                    backend: receipt.backend,
+                    grid: receipt.grid,
+                    box: receipt.box,
+                    rotation: receipt.rotation,
+                    userUnit: receipt.userUnit,
+                    physicalDpi: receipt.physicalDpi,
+                    ...(receipt.roi === undefined ? {} : {roi: receipt.roi}),
+                },
+                release: async () => {
+                    if (released) {
+                        return;
+                    }
+                    released = true;
+                    await releaseDocument(document, claimId);
+                },
+            };
+        });
+    };
+    const api: IScanCleanupRasterRetention = {
         openDocument(request: Pick<IScanCleanupPreviewRequest, 'sourcePdfPath' | 'documentRevision'>, claimId?: string) {
             if (disposed) {
                 return Promise.reject(new DOMException('Scan cleanup raster retention is disposed', 'AbortError'));
@@ -827,108 +1383,11 @@ export function scanCleanupRasterRetention(dependencies: IScanCleanupRasterDepen
             }
             return retained;
         },
-        async retain(rendered: Omit<IRetainedRawRaster, 'path'> & {scratchPath: string}, claimId?: string) {
-            if (disposed) {
-                throw new DOMException('Scan cleanup raster retention is disposed', 'AbortError');
-            }
-            const generation = documentGenerations.get(rendered.document) ?? 0;
-            const path = stableScanCleanupRasterPath(await rendered.document.dir, rendered.pageNumber, rendered.dpi, rendered.view);
-            const claimOperationKey = claimId === undefined ? undefined : beginClaimOperation(rendered.document, claimId);
-            try {
-                const raster = await enqueuePathOperation(path, async () => {
-                    if (
-                        (documentGenerations.get(rendered.document) ?? 0) !== generation ||
-                        (claimId !== undefined && canceledClaims.has(claimFenceKey(rendered.document, claimId)))
-                    ) {
-                        throw new DOMException('Scan cleanup raster publication was invalidated', 'AbortError');
-                    }
-                    await dependencies.publishRaster(rendered.scratchPath, path, {
-                        durable: false,
-                        markMutationCommitStarted: false,
-                    });
-                    if (
-                        (documentGenerations.get(rendered.document) ?? 0) !== generation ||
-                        (claimId !== undefined && canceledClaims.has(claimFenceKey(rendered.document, claimId)))
-                    ) {
-                        // The publication may have replaced a stable path that a
-                        // different owner still has indexed and pinned. Only
-                        // remove it when no current raster represents that path.
-                        if (![...rasters.values()].some((current) => current.path === path)) {
-                            await removeQuietly(path);
-                        }
-                        throw new DOMException('Scan cleanup raster publication was invalidated', 'AbortError');
-                    }
-                    const key = createScanCleanupRasterKey(rendered.document, rendered.pageNumber, rendered.dpi, rendered.view);
-                    const previous = rasters.get(key);
-                    if (previous) {
-                        forget(key, previous);
-                    }
-                    adoptedRasters.delete(key);
-                    const nextRaster: IRetainedRawRaster = {
-                        document: rendered.document,
-                        dpi: rendered.dpi,
-                        height: rendered.height,
-                        pageNumber: rendered.pageNumber,
-                        path,
-                        sizeBytes: rendered.sizeBytes,
-                        width: rendered.width,
-                        ...(rendered.view === undefined ? {} : {view: rendered.view}),
-                    };
-                    rasters.set(key, nextRaster);
-                    if (claimId !== undefined) {
-                        const claims = rasterClaims.get(key) ?? new Set<string>();
-                        claims.add(claimId);
-                        rasterClaims.set(key, claims);
-                    }
-                    retainedBytes += nextRaster.sizeBytes;
-                    return nextRaster;
-                });
-                await prune();
-                return raster;
-            } finally {
-                if (claimOperationKey !== undefined) {
-                    finishClaimOperation(claimOperationKey);
-                }
-            }
+        retain(rendered: Omit<IRetainedRawRaster, 'path'> & {scratchPath: string}, claimId?: string) {
+            return retainInternal(rendered, claimId);
         },
         remove,
-        async release(document: IRetainedDocument, claimId?: string) {
-            if (claimId !== undefined) {
-                for (const [key, claims] of rasterClaims) {
-                    claims.delete(claimId);
-                    if (claims.size === 0) {
-                        rasterClaims.delete(key);
-                    }
-                }
-                const claimed = document.claims.get(claimId) ?? 0;
-                if (claimed === 0) {
-                    const key = claimFenceKey(document, claimId);
-                    if (!activeClaimOperations.has(key)) {
-                        canceledClaims.delete(key);
-                    }
-                    return;
-                }
-                if (claimed === 1) {
-                    document.claims.delete(claimId);
-                } else {
-                    document.claims.set(claimId, claimed - 1);
-                }
-                const key = claimFenceKey(document, claimId);
-                if (!activeClaimOperations.has(key)) {
-                    canceledClaims.delete(key);
-                }
-            }
-            document.pinned = Math.max(0, document.pinned - 1);
-            if (document.pinned > 0) {
-                return;
-            }
-            if (document.removeWhenIdle || document.retireWhenIdle) {
-                removeDocumentWhenIdle(document);
-                return;
-            }
-            await prune();
-            pruneIdleDocuments();
-        },
+        release: releaseDocument,
         invalidate(sourcePdfPath: string, documentRevision: string, claimId?: string) {
             const matchingDocuments = documentsFor(sourcePdfPath, documentRevision);
             const documentsToDiscard: IRetainedDocument[] = [];
@@ -1004,6 +1463,7 @@ export function scanCleanupRasterRetention(dependencies: IScanCleanupRasterDepen
             canceledClaims.clear();
             await Promise.all([...pendingStoreClosures]);
             rasters.clear();
+            rasterReceipts.clear();
             adoptedRasters.clear();
             retainedBytes = 0;
             const rootPath = await root?.catch(() => null);
@@ -1017,4 +1477,10 @@ export function scanCleanupRasterRetention(dependencies: IScanCleanupRasterDepen
             budget = null;
         },
     };
+    retentionReceiptControllers.set(api, {
+        retainWithReceipt: (rendered, receipt, claimId) => retainInternal(rendered, claimId, receipt),
+        claimRetainedAnalysisRaster,
+        getReceipt: (document, pageNumber, dpi, view) => rasterReceipts.get(createScanCleanupRasterKey(document, pageNumber, dpi, view)),
+    });
+    return api;
 }

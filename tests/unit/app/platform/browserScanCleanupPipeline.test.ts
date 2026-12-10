@@ -538,6 +538,88 @@ describe('browserScanCleanupRasterCache', () => {
         expect(cache.get(rev2Key)).toBeNull();
         expect(cache.get(otherDocKey)?.raster.ppm[0]).toBe(4);
     });
+
+    it('runs beforeClone against stored dimensions and rejects over-limit hits before cloning cached bytes', async () => {
+        const cache = createBrowserScanCleanupRasterCache(1024);
+        const key = buildScanCleanupRasterCacheKey({
+            ref: 'browser://doc/limit-check',
+            revision: 'rev-1',
+            pageSize: makeRasterCachePageSize({pageNumber: 1}),
+            dpi: 150,
+        });
+        cache.set(key, {ppm: new Uint8Array(64).fill(7), width: 200, height: 200, dpi: 150}, 'sha-1');
+        const rejection = new Error('over limit');
+        const seen: Array<{width: number; height: number; dpi: number}> = [];
+
+        expect(() =>
+            cache.get(key, (dims) => {
+                seen.push(dims);
+                throw rejection;
+            }),
+        ).toThrow(rejection);
+        expect(seen).toEqual([{width: 200, height: 200, dpi: 150}]);
+        expect(cache.stats().hits).toBe(0);
+
+        const {browserScanCleanupRasterCache} = await import('@app/platform/browser-api/browserScanCleanupRasterCache');
+        const {BrowserScanCleanupEngineError, renderPageRaster} = await import('@app/platform/browser-api/browserScanCleanupJob');
+        const pageSize = makeRasterCachePageSize({pageNumber: 1});
+        const sharedKey = buildScanCleanupRasterCacheKey({
+            ref: 'browser://documents/cached-over-limit.pdf',
+            revision: 'drt1:browser:cached-over-limit:1',
+            pageSize,
+            dpi: 150,
+        });
+        browserScanCleanupRasterCache.set(sharedKey, {ppm: new Uint8Array(64).fill(9), width: 100, height: 100, dpi: 150}, 'sha-cached');
+        const hitsBefore = browserScanCleanupRasterCache.stats().hits;
+        try {
+            await expect(
+                renderPageRaster(
+                    cast({
+                        ref: 'browser://documents/cached-over-limit.pdf',
+                        revision: 'drt1:browser:cached-over-limit:1',
+                        pageSizes: [pageSize],
+                        incompleteRasterPages: new Set(),
+                        pageOpsEngineSha256: null,
+                        rasterFacts: reduceScanCleanupRasterRows([]),
+                        annotatedPages: new Set(),
+                        pdf: {},
+                    }),
+                    pageSize,
+                    150,
+                    5_000,
+                    new AbortController().signal,
+                ),
+            ).rejects.toMatchObject({
+                name: BrowserScanCleanupEngineError.name,
+                code: 'too-large',
+            });
+            // Rejection happened inside beforeClone before cloning or counting a cache hit.
+            expect(browserScanCleanupRasterCache.stats().hits).toBe(hitsBefore);
+            // A within-limit call still clones and returns the cached raster cleanly.
+            const hit = await renderPageRaster(
+                cast({
+                    ref: 'browser://documents/cached-over-limit.pdf',
+                    revision: 'drt1:browser:cached-over-limit:1',
+                    pageSizes: [pageSize],
+                    incompleteRasterPages: new Set(),
+                    pageOpsEngineSha256: null,
+                    rasterFacts: reduceScanCleanupRasterRows([]),
+                    annotatedPages: new Set(),
+                    pdf: {},
+                }),
+                pageSize,
+                150,
+                20_000,
+                new AbortController().signal,
+            );
+            expect(hit.width).toBe(100);
+            expect(hit.height).toBe(100);
+            expect(hit.ppm[0]).toBe(9);
+            expect(browserScanCleanupRasterCache.stats().hits).toBe(hitsBefore + 1);
+        } finally {
+            browserScanCleanupRasterCache.invalidateByRef('browser://documents/cached-over-limit.pdf');
+        }
+    });
 });
 
 describe('stale OPFS Blob refresh on NotReadableError', () => {

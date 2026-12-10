@@ -74,7 +74,7 @@ export function resolveScanCleanupRasterAdmissionPolicy(
     capacity: IJobResourceVector = mainJobBroker.getSnapshot().capacity,
     options?: TScanCleanupRasterBudgetOptions,
     logicalCpus?: number,
-    admissionOptions?: {overlapSidecarProcess?: boolean},
+    admissionOptions?: {overlapSidecarProcess?: boolean; preferComputeLanes?: boolean},
 ): IScanCleanupRasterAdmissionPolicy {
     const configuredRasterMaxPixels = resolveScanCleanupRasterMaxPixels(options);
     const capacityRasterMaxPixels = Math.floor(capacity.estimatedResidentBytes / SCAN_CLEANUP_RASTER_BYTES_PER_PIXEL);
@@ -105,7 +105,11 @@ export function resolveScanCleanupRasterAdmissionPolicy(
     }
     const overlapSidecarProcess = admissionOptions?.overlapSidecarProcess === true;
     const producerProcessCap = overlapSidecarProcess ? Math.max(1, brokerProcessBudget - 1) : brokerProcessBudget;
-    const maxProducers = Math.max(1, Math.min(producerProcessCap, memoryProducerCap));
+    const rawMaxProducers = Math.max(1, Math.min(producerProcessCap, memoryProducerCap));
+    const maxProducers =
+        !overlapSidecarProcess && admissionOptions?.preferComputeLanes === true && cpuBudget >= 4
+            ? Math.min(rawMaxProducers, 2)
+            : rawMaxProducers;
     const partition = partitionScanCleanupCpuBudget(cpuBudget, maxProducers);
     return {
         rasterConcurrency: partition.producerConcurrency,

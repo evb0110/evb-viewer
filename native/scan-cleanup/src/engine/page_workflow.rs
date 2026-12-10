@@ -627,6 +627,8 @@ pub(crate) fn render_page(
             // render has no reason to run mode recommendation again. Automatic
             // pages without reusable evidence still compute it here.
             options.output_mode == OutputMode::Auto,
+            // `render_page` publishes `text_axis: None`, so skip computing it.
+            false,
             !final_render,
             &mut timings,
             is_canceled,

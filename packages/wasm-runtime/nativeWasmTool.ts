@@ -55,6 +55,15 @@ export interface ICallNativeWasmToolOptions {
  */
 export const NATIVE_WASM_ENGINE_FAULT = -2;
 
+export type TNativeWasmRequestWriter = (target: Uint8Array) => void;
+
+export interface INativeWasmRequestWriter {
+    readonly byteLength: number;
+    readonly writeInto: TNativeWasmRequestWriter;
+}
+
+export type TNativeWasmRequestInput = Uint8Array | INativeWasmRequestWriter;
+
 export type TNativeWasmCallResult =
     | {
           status: 'succeeded';
@@ -136,22 +145,40 @@ function readResult(tool: INativeWasmTool, {label, maxOutputBytes}: INativeWasmC
     };
 }
 
+interface INativeWasmRequestPayload {
+    readonly byteLength: number;
+    writeInto(target: Uint8Array): void;
+    scrubSource?: (offset: number, length: number) => void;
+}
+
+function byteRequestPayload(request: Uint8Array): INativeWasmRequestPayload {
+    return {
+        byteLength: request.byteLength,
+        writeInto(target) {
+            target.set(request);
+        },
+        scrubSource(offset, length) {
+            request.fill(0, offset, offset + length);
+        },
+    };
+}
+
 function invokeNativeWasmTool(
     tool: INativeWasmTool,
     descriptor: INativeWasmCallLimits,
-    request: Uint8Array,
+    payload: INativeWasmRequestPayload,
     options: ICallNativeWasmToolOptions | undefined,
     recovery?: INativeWasmCallRecovery,
 ): TNativeWasmCallResult {
     const {label} = descriptor;
-    const byteLength = request.byteLength;
+    const {byteLength} = payload;
     const scrub = options?.scrubRange;
     const scrubRequest = () => {
         if (scrub && scrub.length > 0) {
-            request.fill(0, scrub.offset, scrub.offset + scrub.length);
+            payload.scrubSource?.(scrub.offset, scrub.length);
         }
     };
-    if (byteLength === 0 || byteLength > descriptor.maxRequestBytes) {
+    if (!Number.isSafeInteger(byteLength) || byteLength <= 0 || byteLength > descriptor.maxRequestBytes) {
         scrubRequest();
         return failure('too-large', `${label} request exceeds the admission ceiling`);
     }
@@ -165,7 +192,7 @@ function invokeNativeWasmTool(
     let skipFree = false;
     let engineFault = false;
     try {
-        getCheckedWasmMemoryView(tool.memory, pointer, byteLength, `${label} allocation`).set(request);
+        payload.writeInto(getCheckedWasmMemoryView(tool.memory, pointer, byteLength, `${label} allocation`));
         const resultCode = tool.run(pointer, byteLength);
         runReturned = true;
         options?.afterRun?.();
@@ -222,7 +249,23 @@ export function callNativeWasmTool(
     request: Uint8Array,
     options?: ICallNativeWasmToolOptions,
 ): TNativeWasmCallResult {
-    return invokeNativeWasmTool(tool, descriptor, request, options);
+    return invokeNativeWasmTool(tool, descriptor, byteRequestPayload(request), options);
+}
+
+/**
+ * Allocates `byteLength` bytes in the tool's linear memory, invokes `writeInto`
+ * directly on the checked memory view, runs the tool and copies the result out.
+ * Shares the exact same admission, trap, scrub, and free lifecycle as
+ * `callNativeWasmTool` without allocating an intermediate JS request buffer.
+ */
+export function callNativeWasmToolWithWriter(
+    tool: INativeWasmTool,
+    descriptor: INativeWasmCallLimits,
+    byteLength: number,
+    writeInto: TNativeWasmRequestWriter,
+    options?: ICallNativeWasmToolOptions,
+): TNativeWasmCallResult {
+    return invokeNativeWasmTool(tool, descriptor, {byteLength, writeInto}, options);
 }
 
 /**
@@ -237,5 +280,5 @@ export function callNativeWasmToolWithRecovery(
     request: Uint8Array,
     recovery: INativeWasmCallRecovery,
 ): TNativeWasmCallResult {
-    return invokeNativeWasmTool(tool, descriptor, request, undefined, recovery);
+    return invokeNativeWasmTool(tool, descriptor, byteRequestPayload(request), undefined, recovery);
 }

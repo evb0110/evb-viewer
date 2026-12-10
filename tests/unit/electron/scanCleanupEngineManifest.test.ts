@@ -3,8 +3,11 @@ import {existsSync} from 'node:fs';
 import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import type {Worker} from 'node:worker_threads';
 import {afterEach, beforeEach, describe, expect, it} from 'vitest';
+import type {TNativeScanCleanupProgressV3} from '@contracts/scan-cleanup/nativeProtocolV3';
 import {WORKER_BUNDLES_BY_ID} from '@electron-worker-bundles/electronWorkerBundles.js';
+import type {IScanCleanupEngineWorkerCallMessage} from '@electron/features/scan-cleanup/engine/scanCleanupEngineProtocol';
 import {
     getScanCleanupEngineStatsForTests,
     resetScanCleanupEngineStatsForTests,
@@ -951,5 +954,402 @@ describe('scanCleanupEnginePublication and runScanCleanupEngineManifest', () => 
             },
         );
         expect(getScanCleanupEngineStatsForTests().totalWorkersSpawned).toBeGreaterThanOrEqual(2);
+    });
+
+    it('OPT-07: pools contiguous distinct primary reruns in secondary reconciliation while preserving analysis order and keeping alternates sequential', async () => {
+        const dir = await createTempDir('evb-opt07-secondary-pool-');
+        const inputPath = join(dir, 'page.ppm');
+        const alternatePath = join(dir, 'page-1-alt.ppm');
+        await writeFile(inputPath, createSyntheticSpreadPpm(160, 100));
+        await writeFile(alternatePath, Buffer.alloc(0));
+
+        const pages = [0, 1, 2, 3].map((index) => ({
+            inputPath,
+            sourcePageIndex: index,
+            pageMetadataPath: join(dir, `page-${String(index)}.json`),
+            options: {
+                dpi: 150,
+                despeckle: false,
+                cropContent: false,
+                matchPageSize: false,
+                pageAlignment: 'top-center',
+                outputMode: 'bw',
+                layout: 'auto',
+            },
+            outputs: [],
+            ...(index === 1
+                ? {
+                      alternateInputPath: alternatePath,
+                      alternateView: {
+                          primaryWidthPoints: 612,
+                          primaryHeightPoints: 792,
+                          widthPoints: 612,
+                          heightPoints: 792,
+                          options: {
+                              dpi: 150,
+                              despeckle: false,
+                              cropContent: false,
+                              matchPageSize: false,
+                              pageAlignment: 'top-center',
+                              outputMode: 'bw',
+                              layout: 'auto',
+                          },
+                      },
+                  }
+                : {}),
+        }));
+        const manifestPath = join(dir, 'analyze-secondary-pool.json');
+        await writeFile(
+            manifestPath,
+            JSON.stringify({
+                version: 3,
+                operation: 'analyze',
+                renderMode: 'preview',
+                canvasScope: 'page',
+                pages,
+            }),
+        );
+
+        const makePageMeta = (sourcePageIndex: number, tag: string) =>
+            JSON.stringify({
+                version: 3,
+                sourcePageIndex,
+                layoutClassification: 'single-uncut-page',
+                layoutConfidence: 0.95,
+                cutterXPx: null,
+                rotationDegrees: 0,
+                canvasScope: 'page',
+                excluded: false,
+                blankOutputsSkipped: 0,
+                outputCount: 1,
+                tag,
+            });
+
+        let planCallCount = 0;
+        let receivedSecondaryAnalyses: Array<{job: {index: number; view: string; rerun: boolean}; pageMetadataJson?: string}> = [];
+        let activeSecondaryAnalyze = 0;
+        let peakSecondaryConcurrent = 0;
+        let activeAtAlternateLease = 0;
+        let secondaryRun1Page0Release: (() => void) | null = null;
+        let secondaryRun1Page2Finished = false;
+        let secondaryRun1BothStarted = false;
+        let secondaryRun1EnteredCount = 0;
+        const secondaryRun1Barrier = Promise.withResolvers<void>();
+
+        const bundleDir = join(process.cwd(), 'dist-electron');
+        const customAdapter = createScanCleanupEngineHostAdapter({
+            workerFactories: {
+                single: (_workerPath, workerData) => {
+                    class FakeSingleWorker extends EventEmitter {
+                        postMessage(rawMessage: unknown): void {
+                            const msg = rawMessage as IScanCleanupEngineWorkerCallMessage;
+                            if (msg.type !== 'call') {
+                                return;
+                            }
+                            const {callId, request} = msg;
+                            const replyOk = (pageMetadataJson: string, detailsJson: string) => {
+                                this.emit('message', {
+                                    type: 'call-result',
+                                    callId,
+                                    ok: true,
+                                    result: {
+                                        variant: 'single',
+                                        moduleSha256: workerData.moduleSha256,
+                                        pageMetadataJson,
+                                        detailsJson,
+                                        outputs: [],
+                                        linearMemoryBytes: 64 * 1024,
+                                        timings: {totalMs: 1, ioReadMs: 0, wasmRunMs: 1, ioWriteMs: 0},
+                                    },
+                                });
+                            };
+                            if (request.operation === 'plan-analysis') {
+                                planCallCount += 1;
+                                const parsed = JSON.parse(request.requestJson) as {
+                                    analyses: Array<{job: {index: number; view: string; rerun: boolean}; pageMetadataJson?: string}>;
+                                };
+                                if (planCallCount === 1) {
+                                    replyOk(
+                                        '',
+                                        JSON.stringify({
+                                            kind: 'analyze',
+                                            jobs: [
+                                                {index: 0, view: 'primary', rerun: false},
+                                                {index: 1, view: 'primary', rerun: false},
+                                                {index: 2, view: 'primary', rerun: false},
+                                                {index: 3, view: 'primary', rerun: false},
+                                            ],
+                                        }),
+                                    );
+                                    return;
+                                }
+                                if (planCallCount === 2) {
+                                    replyOk(
+                                        '',
+                                        JSON.stringify({
+                                            kind: 'analyze',
+                                            jobs: [
+                                                {index: 0, view: 'primary', rerun: true},
+                                                {index: 2, view: 'primary', rerun: true},
+                                                {index: 1, view: 'alternate', rerun: true},
+                                                {index: 3, view: 'primary', rerun: true},
+                                                {index: 3, view: 'primary', rerun: true},
+                                                {index: 1, view: 'primary', rerun: true},
+                                            ],
+                                        }),
+                                    );
+                                    return;
+                                }
+                                receivedSecondaryAnalyses = parsed.analyses.slice(4);
+                                replyOk(
+                                    '',
+                                    JSON.stringify({
+                                        kind: 'finished',
+                                        pages: [0, 1, 2, 3].map((i) => makePageMeta(i, `final-${String(i)}`)),
+                                    }),
+                                );
+                                return;
+                            }
+                            if (request.operation === 'analyze-page') {
+                                const parsed = JSON.parse(request.requestJson) as {sourcePageIndex: number};
+                                if (planCallCount === 1) {
+                                    replyOk(
+                                        makePageMeta(parsed.sourcePageIndex, `primary-${String(parsed.sourcePageIndex)}`),
+                                        JSON.stringify({reconciliation: {pass: 1, index: parsed.sourcePageIndex}}),
+                                    );
+                                    return;
+                                }
+                                // Secondary pass
+                                activeSecondaryAnalyze += 1;
+                                peakSecondaryConcurrent = Math.max(peakSecondaryConcurrent, activeSecondaryAnalyze);
+                                const finish = (tag: string) => {
+                                    activeSecondaryAnalyze -= 1;
+                                    replyOk(makePageMeta(parsed.sourcePageIndex, tag), JSON.stringify({reconciliation: {pass: 2, tag}}));
+                                };
+                                // Run 1: [primary(0), primary(2)] must run concurrently; finish page 2 BEFORE page 0
+                                // to prove output order preserves original input order [0, 2].
+                                if (parsed.sourcePageIndex === 0 && !secondaryRun1BothStarted) {
+                                    secondaryRun1EnteredCount += 1;
+                                    if (secondaryRun1EnteredCount === 2) {
+                                        secondaryRun1BothStarted = true;
+                                        secondaryRun1Barrier.resolve();
+                                    }
+                                    secondaryRun1Page0Release = () => finish('sec-0');
+                                    return;
+                                }
+                                if (parsed.sourcePageIndex === 2 && !secondaryRun1Page2Finished) {
+                                    secondaryRun1EnteredCount += 1;
+                                    if (secondaryRun1EnteredCount === 2) {
+                                        secondaryRun1BothStarted = true;
+                                        secondaryRun1Barrier.resolve();
+                                    }
+                                    void secondaryRun1Barrier.promise.then(() => {
+                                        secondaryRun1Page2Finished = true;
+                                        finish('sec-2');
+                                        // Release page 0 AFTER page 2 completes.
+                                        setTimeout(() => {
+                                            secondaryRun1Page0Release?.();
+                                        }, 5);
+                                    });
+                                    return;
+                                }
+                                finish(`sec-${String(parsed.sourcePageIndex)}`);
+                            }
+                        }
+
+                        terminate(): Promise<number> {
+                            this.emit('exit', 0);
+                            return Promise.resolve(0);
+                        }
+                    }
+                    const fake = new FakeSingleWorker();
+                    queueMicrotask(() => {
+                        fake.emit('message', {
+                            type: 'ready',
+                            moduleSha256: workerData.moduleSha256,
+                            linearMemoryBytes: 64 * 1024,
+                        });
+                    });
+                    return fake as unknown as Worker;
+                },
+            },
+        });
+        await activeHostController?.shutdown();
+        activeHostController = createDesktopEngineHostController({
+            family: 'scan-cleanup',
+            hostPath: join(bundleDir, WORKER_BUNDLES_BY_ID['desktop-engine-host'].fileName),
+            fork() {
+                const child = new InProcessScanCleanupUtilityChild(customAdapter, bundleDir);
+                queueMicrotask(() => child.emit('spawn'));
+                return child;
+            },
+        });
+        setScanCleanupEngineLaneOpenerForTests((start, options) => activeHostController!.openLane(start, options));
+
+        const alternateEvents: Array<{stage: string; pageNumber?: number | undefined; alternateView?: boolean | undefined}> = [];
+        const broker = createTestBroker(4);
+        await broker.run(
+            {
+                ownerId: 'test:opt07-secondary-pool',
+                kind: 'scan-cleanup',
+                priority: 'user',
+                resources: {cpuTokens: 4, estimatedResidentBytes: 1 * GIB, nativeProcesses: 0, ioWeight: 1},
+            },
+            async (brokerRun) => {
+                await runScanCleanupEngineManifest(
+                    'ignored',
+                    manifestPath,
+                    new AbortController().signal,
+                    () => undefined,
+                    (progress: TNativeScanCleanupProgressV3) => {
+                        if (
+                            (progress.stage === 'page-input-required' || progress.stage === 'page-input-released') &&
+                            progress.alternateView === true
+                        ) {
+                            activeAtAlternateLease = Math.max(activeAtAlternateLease, activeSecondaryAnalyze);
+                            alternateEvents.push({
+                                stage: progress.stage,
+                                pageNumber: progress.pageNumber,
+                                alternateView: progress.alternateView,
+                            });
+                        }
+                    },
+                    {allowedPathRoot: dir, brokerRun, maxThreads: 4},
+                );
+            },
+        );
+
+        expect(secondaryRun1BothStarted).toBe(true);
+        expect(peakSecondaryConcurrent).toBeGreaterThanOrEqual(2);
+        // Alternate view ran sequentially with no secondary primary jobs in flight and preserved its acquire/release events.
+        expect(activeAtAlternateLease).toBe(0);
+        expect(alternateEvents).toEqual([
+            {stage: 'page-input-required', pageNumber: 2, alternateView: true},
+            {stage: 'page-input-released', pageNumber: 2, alternateView: true},
+        ]);
+        // Returned secondary analyses preserve exact original input order and preserve `{job}` for empty alternate.
+        expect(receivedSecondaryAnalyses.map((entry) => entry.job)).toEqual([
+            {index: 0, view: 'primary', rerun: true},
+            {index: 2, view: 'primary', rerun: true},
+            {index: 1, view: 'alternate', rerun: true},
+            {index: 3, view: 'primary', rerun: true},
+            {index: 3, view: 'primary', rerun: true},
+            {index: 1, view: 'primary', rerun: true},
+        ]);
+        expect(receivedSecondaryAnalyses[0]?.pageMetadataJson).toContain('"sec-0"');
+        expect(receivedSecondaryAnalyses[1]?.pageMetadataJson).toContain('"sec-2"');
+        expect(receivedSecondaryAnalyses[2]).toEqual({job: {index: 1, view: 'alternate', rerun: true}});
+        expect(receivedSecondaryAnalyses[3]?.pageMetadataJson).toContain('"sec-3"');
+        expect(receivedSecondaryAnalyses[4]?.pageMetadataJson).toContain('"sec-3"');
+        expect(receivedSecondaryAnalyses[5]?.pageMetadataJson).toContain('"sec-1"');
+    });
+
+    it('OPT-08: admits Rayon Host B on multi-page render in verified 1-in-flight memory fit band and keeps Host A when over-budget', async () => {
+        const singleWasmPath = resolveScanCleanupSingleWasmPath()!;
+        const threadsWasmPath = resolveScanCleanupThreadsWasmPath()!;
+        const realSingleSha = await sha256ScanCleanupFile(singleWasmPath);
+        const realThreadsSha = await sha256ScanCleanupFile(threadsWasmPath);
+
+        const dir = await createTempDir('evb-opt08-manifest-');
+        const inputPath = join(dir, 'page.ppm');
+        await writeFile(inputPath, createSyntheticSpreadPpm(200, 120));
+
+        const makeManifest = async (name: string) => {
+            const manifestPath = join(dir, `${name}.json`);
+            await writeFile(
+                manifestPath,
+                JSON.stringify({
+                    version: 3,
+                    operation: 'render',
+                    renderMode: 'final',
+                    canvasScope: 'page',
+                    pages: [0, 1].map((index) => ({
+                        inputPath,
+                        sourcePageIndex: index,
+                        pageMetadataPath: join(dir, `${name}-page-${String(index)}.json`),
+                        options: {
+                            dpi: 150,
+                            despeckle: false,
+                            cropContent: false,
+                            matchPageSize: false,
+                            pageAlignment: 'top-center',
+                            outputMode: 'bw',
+                            layout: 'force-single',
+                        },
+                        outputs: [
+                            {
+                                outputPath: join(dir, `${name}-out-${String(index)}.png`),
+                                metadataPath: join(dir, `${name}-out-${String(index)}.json`),
+                            },
+                        ],
+                    })),
+                }),
+            );
+            return manifestPath;
+        };
+
+        const MIB = 1024 * 1024;
+        const broker = createTestBroker(4);
+
+        // 1. Lease resident budget = 240 MiB (< 2 * ~128.4 MiB per page, so 1-in-flight band,
+        //    but >= ~128.5 MiB + 3 * 32 MiB = ~224.5 MiB -> fits Host B with 3 threads!).
+        const fitManifestPath = await makeManifest('fit-band');
+        let fitExecutedModules: readonly IScanCleanupExecutedEngineModule[] | undefined;
+        await broker.run(
+            {
+                ownerId: 'test:opt08-fit-band',
+                kind: 'scan-cleanup',
+                priority: 'user',
+                resources: {cpuTokens: 4, estimatedResidentBytes: 240 * MIB, nativeProcesses: 0, ioWeight: 1},
+            },
+            async (brokerRun) => {
+                await runScanCleanupEngineManifest(
+                    singleWasmPath,
+                    fitManifestPath,
+                    new AbortController().signal,
+                    () => undefined,
+                    () => undefined,
+                    {
+                        allowedPathRoot: dir,
+                        brokerRun,
+                        maxThreads: 4,
+                        onResult: (result) => {
+                            fitExecutedModules = result.executedEngineModules;
+                        },
+                    },
+                );
+            },
+        );
+        expect(fitExecutedModules).toEqual([{variant: 'threads', moduleSha256: realThreadsSha}]);
+
+        // 2. Lease resident budget = 150 MiB (still 1-in-flight band, but < ~128.5 MiB + 2 * 32 MiB = ~192.5 MiB -> must stay Host A!).
+        const tightManifestPath = await makeManifest('tight-band');
+        let tightExecutedModules: readonly IScanCleanupExecutedEngineModule[] | undefined;
+        await broker.run(
+            {
+                ownerId: 'test:opt08-tight-band',
+                kind: 'scan-cleanup',
+                priority: 'user',
+                resources: {cpuTokens: 4, estimatedResidentBytes: 150 * MIB, nativeProcesses: 0, ioWeight: 1},
+            },
+            async (brokerRun) => {
+                await runScanCleanupEngineManifest(
+                    singleWasmPath,
+                    tightManifestPath,
+                    new AbortController().signal,
+                    () => undefined,
+                    () => undefined,
+                    {
+                        allowedPathRoot: dir,
+                        brokerRun,
+                        maxThreads: 4,
+                        onResult: (result) => {
+                            tightExecutedModules = result.executedEngineModules;
+                        },
+                    },
+                );
+            },
+        );
+        expect(tightExecutedModules).toEqual([{variant: 'single', moduleSha256: realSingleSha}]);
     });
 });

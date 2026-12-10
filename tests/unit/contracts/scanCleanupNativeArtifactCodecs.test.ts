@@ -15,7 +15,15 @@ import type {AnalysisJob} from '@contracts/scan-cleanup/nativeWire.generated';
 import {
     decodeScanCleanupWasmAnalyzeResult,
     decodeScanCleanupWasmPlanAnalysisResult,
+    encodeScanCleanupWasmAnalyzeRequest,
+    encodeScanCleanupWasmRenderPageRequest,
+    encodeScanCleanupWasmRenderPreviewRequest,
     InvalidScanCleanupWasmResultError,
+    measureScanCleanupWasmRequestFrameBytes,
+    prepareScanCleanupWasmAnalyzeRequest,
+    prepareScanCleanupWasmRenderPageRequest,
+    prepareScanCleanupWasmRenderPreviewRequest,
+    writeScanCleanupWasmRequestFrameInto,
 } from '@contracts/scan-cleanup/browserScanCleanupWasm';
 import {describe, expect, it} from 'vitest';
 
@@ -504,5 +512,104 @@ describe('scan-cleanup analysis details', () => {
         const invalid = JSON.stringify({kind: 'finished', pages: [pageJson, '{}']});
         expect(() => decodeScanCleanupPlanAnalysisDetails(invalid)).toThrow(InvalidScanCleanupNativeArtifactError);
         expect(() => decodeScanCleanupWasmPlanAnalysisResult(buildWasmResultFrame('', invalid))).toThrow(InvalidScanCleanupWasmResultError);
+    });
+});
+
+describe('scan-cleanup WASM request frame writer', () => {
+    it('writes byte-identical frames directly into a non-zero-offset target slice across request types', () => {
+        const inputBytes = Uint8Array.of(0x50, 0x36, 0x0a, 1, 2, 3, 4, 5);
+        const analysisBytes = Uint8Array.of(9, 8, 7, 6);
+        const selectionBytes = Uint8Array.of(0xaa, 0xbb);
+        const backgroundBytes = Uint8Array.of(0xcc, 0xdd, 0xee);
+        const baseSourceBytes = Uint8Array.of(10, 20, 30);
+        const baseCleanedBytes = Uint8Array.of(40, 50, 60, 70);
+        const minimalOptions = {outputMode: 'auto', dpi: 150} as never;
+
+        const cases = [
+            {
+                encoded: encodeScanCleanupWasmRenderPreviewRequest({
+                    input: inputBytes,
+                    page: {options: minimalOptions, sourcePageIndex: 2, canvasScope: 'page'},
+                    analysisPlane: {source: 'raster', raster: analysisBytes, dpi: 150},
+                    trustedMrc: {selection: selectionBytes, selectionEncoding: 'jbig2', background: backgroundBytes},
+                    detail: {
+                        geometry: {
+                            outputHalf: 'full',
+                            sourceOffsetXPx: 0,
+                            sourceOffsetYPx: 0,
+                            sourceWidthPx: 100,
+                            sourceHeightPx: 100,
+                            baseDpi: 150,
+                            detailDpi: 300,
+                        } as never,
+                        baseMetadataJson: '{"half":"full"}',
+                        baseSource: baseSourceBytes,
+                        baseCleaned: baseCleanedBytes,
+                    },
+                    planeEncoding: 'png',
+                }),
+                prepared: prepareScanCleanupWasmRenderPreviewRequest({
+                    input: inputBytes,
+                    page: {options: minimalOptions, sourcePageIndex: 2, canvasScope: 'page'},
+                    analysisPlane: {source: 'raster', raster: analysisBytes, dpi: 150},
+                    trustedMrc: {selection: selectionBytes, selectionEncoding: 'jbig2', background: backgroundBytes},
+                    detail: {
+                        geometry: {
+                            outputHalf: 'full',
+                            sourceOffsetXPx: 0,
+                            sourceOffsetYPx: 0,
+                            sourceWidthPx: 100,
+                            sourceHeightPx: 100,
+                            baseDpi: 150,
+                            detailDpi: 300,
+                        } as never,
+                        baseMetadataJson: '{"half":"full"}',
+                        baseSource: baseSourceBytes,
+                        baseCleaned: baseCleanedBytes,
+                    },
+                    planeEncoding: 'png',
+                }),
+            },
+            {
+                encoded: encodeScanCleanupWasmRenderPageRequest({
+                    input: inputBytes,
+                    page: {options: minimalOptions, sourcePageIndex: 0, canvasScope: 'page', renderMode: 'final'},
+                    analysisPlane: {source: 'input', dpi: 300},
+                    planes: 'encoded',
+                }),
+                prepared: prepareScanCleanupWasmRenderPageRequest({
+                    input: inputBytes,
+                    page: {options: minimalOptions, sourcePageIndex: 0, canvasScope: 'page', renderMode: 'final'},
+                    analysisPlane: {source: 'input', dpi: 300},
+                    planes: 'encoded',
+                }),
+            },
+            {
+                encoded: encodeScanCleanupWasmAnalyzeRequest({
+                    input: inputBytes,
+                    page: {options: minimalOptions, sourcePageIndex: 1, canvasScope: 'page'} as never,
+                }),
+                prepared: prepareScanCleanupWasmAnalyzeRequest({
+                    input: inputBytes,
+                    page: {options: minimalOptions, sourcePageIndex: 1, canvasScope: 'page'} as never,
+                }),
+            },
+        ];
+
+        for (const {encoded, prepared} of cases) {
+            const expectedBytes = measureScanCleanupWasmRequestFrameBytes(prepared);
+            expect(expectedBytes).toBe(encoded.byteLength);
+
+            const backing = new Uint8Array(expectedBytes + 32);
+            backing.fill(0x5a);
+            const slice = backing.subarray(13, 13 + expectedBytes);
+            writeScanCleanupWasmRequestFrameInto(prepared, slice);
+
+            expect(slice).toEqual(encoded);
+            expect(backing.subarray(0, 13)).toEqual(new Uint8Array(13).fill(0x5a));
+            expect(backing.subarray(13 + expectedBytes)).toEqual(new Uint8Array(19).fill(0x5a));
+            expect(() => writeScanCleanupWasmRequestFrameInto(prepared, new Uint8Array(expectedBytes - 1))).toThrow(RangeError);
+            expect(() => writeScanCleanupWasmRequestFrameInto(prepared, new Uint8Array(expectedBytes + 1))).toThrow(RangeError);
+        }
     });
 });

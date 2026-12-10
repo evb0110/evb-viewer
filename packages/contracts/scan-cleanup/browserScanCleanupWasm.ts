@@ -323,6 +323,8 @@ export function decodeScanCleanupWasmSubPageStage(code: number): SubPageStage | 
     return SUB_PAGE_STAGES.get(code) ?? null;
 }
 const U32_MAX = 0xffff_ffff;
+const UTF8_ENCODER = new TextEncoder();
+const REQUEST_MAGIC_BYTES = UTF8_ENCODER.encode(SCAN_CLEANUP_WASM_REQUEST_MAGIC);
 
 export class InvalidScanCleanupWasmResultError extends Error {
     constructor(message: string) {
@@ -332,42 +334,92 @@ export class InvalidScanCleanupWasmResultError extends Error {
 }
 
 type TAttachment = readonly [role: number, bytes: Uint8Array | undefined];
+type TPresentAttachment = readonly [role: number, bytes: Uint8Array];
 
-function encodeFrame(
-    operation: number,
-    planes: number,
-    request: object,
-    attachments: readonly TAttachment[] = [],
-): Uint8Array<ArrayBuffer> {
-    const json = new TextEncoder().encode(JSON.stringify(request));
-    if (json.byteLength > SCAN_CLEANUP_WASM_MAX_REQUEST_JSON_BYTES) {
+/** A validated scan-cleanup WASM request frame ready to measure and write into linear memory. */
+export interface IScanCleanupWasmPreparedRequestFrame {
+    readonly operation: number;
+    readonly planes: number;
+    readonly json: Uint8Array;
+    readonly attachments: readonly TPresentAttachment[];
+}
+
+export function measureScanCleanupWasmRequestFrameBytes(frame: IScanCleanupWasmPreparedRequestFrame): number {
+    if (frame.json.byteLength > SCAN_CLEANUP_WASM_MAX_REQUEST_JSON_BYTES) {
         throw new RangeError('Scan-cleanup request JSON exceeds its admission ceiling');
     }
-    const present = attachments.filter((entry): entry is readonly [number, Uint8Array] => entry[1] !== undefined);
-    if (present.some(([, bytes]) => bytes.byteLength > U32_MAX)) {
-        throw new RangeError('Scan-cleanup attachment exceeds the 32-bit frame field');
+    let payloadBytes = frame.json.byteLength;
+    for (const [, bytes] of frame.attachments) {
+        if (bytes.byteLength > U32_MAX) {
+            throw new RangeError('Scan-cleanup attachment exceeds the 32-bit frame field');
+        }
+        payloadBytes += bytes.byteLength;
     }
-    const headerBytes = SCAN_CLEANUP_WASM_REQUEST_HEADER_BYTES + present.length * SCAN_CLEANUP_WASM_ATTACHMENT_HEADER_BYTES;
-    const frame = new Uint8Array(headerBytes + json.byteLength + present.reduce((total, [, bytes]) => total + bytes.byteLength, 0));
-    frame.set(new TextEncoder().encode(SCAN_CLEANUP_WASM_REQUEST_MAGIC), 0);
-    const view = new DataView(frame.buffer);
-    let offset = SCAN_CLEANUP_WASM_REQUEST_MAGIC.length;
+    const headerBytes = SCAN_CLEANUP_WASM_REQUEST_HEADER_BYTES + frame.attachments.length * SCAN_CLEANUP_WASM_ATTACHMENT_HEADER_BYTES;
+    const totalBytes = headerBytes + payloadBytes;
+    if (!Number.isSafeInteger(totalBytes)) {
+        throw new RangeError('Scan-cleanup request frame size overflows safe integer bounds');
+    }
+    return totalBytes;
+}
+
+export function writeScanCleanupWasmRequestFrameInto(frame: IScanCleanupWasmPreparedRequestFrame, target: Uint8Array): void {
+    const expectedBytes = measureScanCleanupWasmRequestFrameBytes(frame);
+    if (target.byteLength !== expectedBytes) {
+        throw new RangeError(
+            `Scan-cleanup request frame target length ${String(target.byteLength)} does not match expected ${String(expectedBytes)}`,
+        );
+    }
+    target.set(REQUEST_MAGIC_BYTES, 0);
+    const view = new DataView(target.buffer, target.byteOffset, target.byteLength);
+    let offset = REQUEST_MAGIC_BYTES.byteLength;
     const write = (value: number) => {
         view.setUint32(offset, value, true);
         offset += 4;
     };
-    for (const value of [SCAN_CLEANUP_WASM_REQUEST_VERSION, operation, planes, json.byteLength, present.length]) {
+    for (const value of [
+        SCAN_CLEANUP_WASM_REQUEST_VERSION,
+        frame.operation,
+        frame.planes,
+        frame.json.byteLength,
+        frame.attachments.length,
+    ]) {
         write(value);
     }
-    for (const [role, bytes] of present) {
+    for (const [role, bytes] of frame.attachments) {
         write(role);
         write(bytes.byteLength);
     }
-    for (const bytes of [json, ...present.map(([, bytes]) => bytes)]) {
-        frame.set(bytes, offset);
+    target.set(frame.json, offset);
+    offset += frame.json.byteLength;
+    for (const [, bytes] of frame.attachments) {
+        target.set(bytes, offset);
         offset += bytes.byteLength;
     }
-    return frame;
+}
+
+function prepareFrame(
+    operation: number,
+    planes: number,
+    request: object,
+    attachments: readonly TAttachment[] = [],
+): IScanCleanupWasmPreparedRequestFrame {
+    const json = UTF8_ENCODER.encode(JSON.stringify(request));
+    const present = attachments.filter((entry): entry is TPresentAttachment => entry[1] !== undefined);
+    const prepared: IScanCleanupWasmPreparedRequestFrame = {
+        operation,
+        planes,
+        json,
+        attachments: present,
+    };
+    measureScanCleanupWasmRequestFrameBytes(prepared);
+    return prepared;
+}
+
+function materializeFrame(frame: IScanCleanupWasmPreparedRequestFrame): Uint8Array<ArrayBuffer> {
+    const buffer = new Uint8Array(measureScanCleanupWasmRequestFrameBytes(frame));
+    writeScanCleanupWasmRequestFrameInto(frame, buffer);
+    return buffer;
 }
 
 function renderAttachments(request: {
@@ -384,7 +436,7 @@ function renderAttachments(request: {
         [SCAN_CLEANUP_WASM_ATTACHMENT_TRUSTED_MRC_BACKGROUND, request.trustedMrc?.background],
         [
             SCAN_CLEANUP_WASM_ATTACHMENT_DETAIL_BASE_METADATA,
-            request.detail === undefined ? undefined : new TextEncoder().encode(request.detail.baseMetadataJson),
+            request.detail === undefined ? undefined : UTF8_ENCODER.encode(request.detail.baseMetadataJson),
         ],
         [SCAN_CLEANUP_WASM_ATTACHMENT_DETAIL_BASE_SOURCE, request.detail?.baseSource],
         [SCAN_CLEANUP_WASM_ATTACHMENT_DETAIL_BASE_CLEANED, request.detail?.baseCleaned],
@@ -403,12 +455,23 @@ function renderPage(request: Omit<IScanCleanupWasmRenderPageRequest, 'planes'>):
     };
 }
 
-export function encodeScanCleanupWasmRenderPageRequest(request: IScanCleanupWasmRenderPageRequest) {
-    return encodeFrame(SCAN_CLEANUP_WASM_OP_RENDER_PAGE, REQUESTED_PLANES[request.planes], renderPage(request), renderAttachments(request));
+export function prepareScanCleanupWasmRenderPageRequest(request: IScanCleanupWasmRenderPageRequest): IScanCleanupWasmPreparedRequestFrame {
+    return prepareFrame(
+        SCAN_CLEANUP_WASM_OP_RENDER_PAGE,
+        REQUESTED_PLANES[request.planes],
+        renderPage(request),
+        renderAttachments(request),
+    );
 }
 
-export function encodeScanCleanupWasmRenderPreviewRequest(request: IScanCleanupWasmRenderPreviewRequest) {
-    return encodeFrame(
+export function encodeScanCleanupWasmRenderPageRequest(request: IScanCleanupWasmRenderPageRequest) {
+    return materializeFrame(prepareScanCleanupWasmRenderPageRequest(request));
+}
+
+export function prepareScanCleanupWasmRenderPreviewRequest(
+    request: IScanCleanupWasmRenderPreviewRequest,
+): IScanCleanupWasmPreparedRequestFrame {
+    return prepareFrame(
         SCAN_CLEANUP_WASM_OP_RENDER_PAGE,
         REQUESTED_PLANES[request.planeEncoding === 'png' ? 'encoded' : 'raw'],
         renderPage({
@@ -422,36 +485,62 @@ export function encodeScanCleanupWasmRenderPreviewRequest(request: IScanCleanupW
     );
 }
 
-export function encodeScanCleanupWasmAnalyzeRequest(request: IScanCleanupWasmAnalyzeRequest) {
-    return encodeFrame(SCAN_CLEANUP_WASM_OP_ANALYZE_PAGE, SCAN_CLEANUP_WASM_PLANES_RAW, request.page, [
+export function encodeScanCleanupWasmRenderPreviewRequest(request: IScanCleanupWasmRenderPreviewRequest) {
+    return materializeFrame(prepareScanCleanupWasmRenderPreviewRequest(request));
+}
+
+export function prepareScanCleanupWasmAnalyzeRequest(request: IScanCleanupWasmAnalyzeRequest): IScanCleanupWasmPreparedRequestFrame {
+    return prepareFrame(SCAN_CLEANUP_WASM_OP_ANALYZE_PAGE, SCAN_CLEANUP_WASM_PLANES_RAW, request.page, [
         [SCAN_CLEANUP_WASM_ATTACHMENT_INPUT, request.input],
     ]);
 }
 
-export function encodeScanCleanupWasmPlanAnalysisRequest(request: TScanCleanupWasmPlanAnalysisRequest) {
-    return encodeFrame(SCAN_CLEANUP_WASM_OP_PLAN_ANALYSIS, SCAN_CLEANUP_WASM_PLANES_RAW, request);
+export function encodeScanCleanupWasmAnalyzeRequest(request: IScanCleanupWasmAnalyzeRequest) {
+    return materializeFrame(prepareScanCleanupWasmAnalyzeRequest(request));
 }
 
-export function encodeScanCleanupWasmSampleInkRequest(request: IScanCleanupWasmSampleInkRequest) {
+export function prepareScanCleanupWasmPlanAnalysisRequest(
+    request: TScanCleanupWasmPlanAnalysisRequest,
+): IScanCleanupWasmPreparedRequestFrame {
+    return prepareFrame(SCAN_CLEANUP_WASM_OP_PLAN_ANALYSIS, SCAN_CLEANUP_WASM_PLANES_RAW, request);
+}
+
+export function encodeScanCleanupWasmPlanAnalysisRequest(request: TScanCleanupWasmPlanAnalysisRequest) {
+    return materializeFrame(prepareScanCleanupWasmPlanAnalysisRequest(request));
+}
+
+export function prepareScanCleanupWasmSampleInkRequest(request: IScanCleanupWasmSampleInkRequest): IScanCleanupWasmPreparedRequestFrame {
     const payload: WasmSampleInkRequestV3 = {
         ...request.page,
         ...(request.trustedMrc.selectionEncoding === 'jbig2' ? {trustedForegroundJbig2: true} : {}),
     };
-    return encodeFrame(SCAN_CLEANUP_WASM_OP_SAMPLE_INK, SCAN_CLEANUP_WASM_PLANES_RAW, payload, [
+    return prepareFrame(SCAN_CLEANUP_WASM_OP_SAMPLE_INK, SCAN_CLEANUP_WASM_PLANES_RAW, payload, [
         [SCAN_CLEANUP_WASM_ATTACHMENT_TRUSTED_FOREGROUND_SELECTION, request.trustedMrc.selection],
         [SCAN_CLEANUP_WASM_ATTACHMENT_TRUSTED_MRC_BACKGROUND, request.trustedMrc.background],
     ]);
 }
 
-export function encodeScanCleanupWasmReduceInkPriorRequest(request: TScanCleanupWasmReduceInkPriorRequest) {
+export function encodeScanCleanupWasmSampleInkRequest(request: IScanCleanupWasmSampleInkRequest) {
+    return materializeFrame(prepareScanCleanupWasmSampleInkRequest(request));
+}
+
+export function prepareScanCleanupWasmReduceInkPriorRequest(
+    request: TScanCleanupWasmReduceInkPriorRequest,
+): IScanCleanupWasmPreparedRequestFrame {
     if (request.samples.length > SCAN_CLEANUP_WASM_MAX_INK_PRIOR_SAMPLES) {
         throw new RangeError('Scan-cleanup ink prior sample list exceeds its admission ceiling');
     }
-    return encodeFrame(SCAN_CLEANUP_WASM_OP_REDUCE_INK_PRIOR, SCAN_CLEANUP_WASM_PLANES_RAW, request);
+    return prepareFrame(SCAN_CLEANUP_WASM_OP_REDUCE_INK_PRIOR, SCAN_CLEANUP_WASM_PLANES_RAW, request);
 }
 
-export function encodeScanCleanupWasmAnalyzeOcrLayoutRequest(request: IScanCleanupWasmAnalyzeOcrLayoutRequest) {
-    return encodeFrame(
+export function encodeScanCleanupWasmReduceInkPriorRequest(request: TScanCleanupWasmReduceInkPriorRequest) {
+    return materializeFrame(prepareScanCleanupWasmReduceInkPriorRequest(request));
+}
+
+export function prepareScanCleanupWasmAnalyzeOcrLayoutRequest(
+    request: IScanCleanupWasmAnalyzeOcrLayoutRequest,
+): IScanCleanupWasmPreparedRequestFrame {
+    return prepareFrame(
         SCAN_CLEANUP_WASM_OP_ANALYZE_OCR_LAYOUT,
         SCAN_CLEANUP_WASM_PLANES_RAW,
         request.sourcePageIndex === undefined ? {} : {sourcePageIndex: request.sourcePageIndex},
@@ -459,8 +548,14 @@ export function encodeScanCleanupWasmAnalyzeOcrLayoutRequest(request: IScanClean
     );
 }
 
-export function encodeScanCleanupWasmAnalyzeTableGridRequest(request: IScanCleanupWasmAnalyzeTableGridRequest) {
-    return encodeFrame(
+export function encodeScanCleanupWasmAnalyzeOcrLayoutRequest(request: IScanCleanupWasmAnalyzeOcrLayoutRequest) {
+    return materializeFrame(prepareScanCleanupWasmAnalyzeOcrLayoutRequest(request));
+}
+
+export function prepareScanCleanupWasmAnalyzeTableGridRequest(
+    request: IScanCleanupWasmAnalyzeTableGridRequest,
+): IScanCleanupWasmPreparedRequestFrame {
+    return prepareFrame(
         SCAN_CLEANUP_WASM_OP_ANALYZE_TABLE_GRID,
         SCAN_CLEANUP_WASM_PLANES_RAW,
         {
@@ -472,13 +567,23 @@ export function encodeScanCleanupWasmAnalyzeTableGridRequest(request: IScanClean
     );
 }
 
-export function encodeScanCleanupWasmDetectOrientationRequest(request: IScanCleanupWasmDetectOrientationRequest) {
-    return encodeFrame(
+export function encodeScanCleanupWasmAnalyzeTableGridRequest(request: IScanCleanupWasmAnalyzeTableGridRequest) {
+    return materializeFrame(prepareScanCleanupWasmAnalyzeTableGridRequest(request));
+}
+
+export function prepareScanCleanupWasmDetectOrientationRequest(
+    request: IScanCleanupWasmDetectOrientationRequest,
+): IScanCleanupWasmPreparedRequestFrame {
+    return prepareFrame(
         SCAN_CLEANUP_WASM_OP_DETECT_ORIENTATION,
         SCAN_CLEANUP_WASM_PLANES_RAW,
         request.sourcePageIndex === undefined ? {} : {sourcePageIndex: request.sourcePageIndex},
         [[SCAN_CLEANUP_WASM_ATTACHMENT_INPUT, request.input]],
     );
+}
+
+export function encodeScanCleanupWasmDetectOrientationRequest(request: IScanCleanupWasmDetectOrientationRequest) {
+    return materializeFrame(prepareScanCleanupWasmDetectOrientationRequest(request));
 }
 
 class FrameReader {

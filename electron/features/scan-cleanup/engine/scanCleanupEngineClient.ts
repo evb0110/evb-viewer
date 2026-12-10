@@ -35,6 +35,7 @@ import {
 import {
     assertScanCleanupEngineLinearMemoryWithinBound,
     decideScanCleanupEngineWorkerRecycling,
+    estimateScanCleanupEnginePageResidentBytes,
     SCAN_CLEANUP_ENGINE_HIGH_WATER_LINEAR_MEMORY_BYTES,
     SCAN_CLEANUP_ENGINE_MAX_THREADS,
     SCAN_CLEANUP_ENGINE_THREAD_RESIDENT_BYTES,
@@ -104,6 +105,14 @@ export interface IScanCleanupEngineCallOptions {
      * same broker lease (0 when stages are serialized).
      */
     reservedProducerResidentBytes?: number;
+    /**
+     * When `true` on a non-exclusive multi-page call whose manifest dispatch is
+     * memory-bounded to 1 in-flight page, admits Rayon Host B (`threads >= 2`)
+     * if and only if the attachment-derived per-page charge plus producer
+     * reserve, retained/retiring groups, and per-thread K7 charge fit within
+     * the active broker lease's resident memory budget.
+     */
+    allowThreadedInSingleFlightBand?: boolean;
 }
 
 /**
@@ -498,7 +507,12 @@ async function validateOutputPathDoesNotAliasInputs(candidatePath: string, input
     }
 }
 
-async function admitRequestBeforeDispatch(request: IScanCleanupEngineRequest, callId: number): Promise<IInputAttachmentIdentity[]> {
+interface IAdmittedRequest {
+    inputIdentities: IInputAttachmentIdentity[];
+    estimatedPageResidentBytes: number;
+}
+
+async function admitRequestBeforeDispatch(request: IScanCleanupEngineRequest, callId: number): Promise<IAdmittedRequest> {
     const attachments = request.attachments ?? [];
     let attachmentBytes = 0;
     let probedPrimaryRasterPixels = 0;
@@ -574,7 +588,13 @@ async function admitRequestBeforeDispatch(request: IScanCleanupEngineRequest, ca
         layeredFinalOutput,
         attachmentBytes,
     });
-    return inputIdentities;
+    const estimatedPageResidentBytes = estimateScanCleanupEnginePageResidentBytes({
+        pixelCount,
+        auxiliaryPixelCount: probedAuxiliaryRasterPixels,
+        layeredFinalOutput,
+        attachmentBytes,
+    });
+    return {inputIdentities, estimatedPageResidentBytes};
 }
 
 async function snapshotCallDestinationOwnership(request: IScanCleanupEngineRequest, callId: number): Promise<ICallDestinationOwnership[]> {
@@ -1669,19 +1689,296 @@ async function terminateLeaseGroups(
     brokerRun: IJobBrokerRunContext,
     groups: readonly IManagedEngineGroup[],
     failureMessage: string,
+    onUnprovenExitProof?: (proof: Promise<boolean>) => void,
 ): Promise<void> {
     if (groups.length === 0) {
         return;
     }
     const terminations = groups.map((group) => {
-        const {terminationAttempt} = endManagedGroup(group, leaseState);
+        const {terminationAttempt, exitProof} = endManagedGroup(group, leaseState);
         registerGroupExitProof(group, brokerRun);
-        return terminationAttempt;
+        return terminationAttempt.then((proven) => ({proven, exitProof}));
     });
     const results = await Promise.all(terminations);
-    if (results.some((proven) => !proven)) {
+    const unprovenProofs = results.filter((entry) => !entry.proven).map((entry) => entry.exitProof);
+    if (unprovenProofs.length > 0) {
+        onUnprovenExitProof?.(Promise.all(unprovenProofs).then(() => true));
         throw markUnprovenNativeTermination(new ScanCleanupEngineError('ENGINE_FAILED', failureMessage), UNPROVEN_TERMINATION_DETAIL);
     }
+}
+
+interface IResolvedVariantRuntime {
+    wasmRole: 'scan-cleanup' | 'scan-cleanup-threads';
+    wasmPath: string;
+    wasmSha256: string;
+}
+
+function resolveScanCleanupVariantRuntime(variant: TScanCleanupEngineVariant): IResolvedVariantRuntime {
+    const wasmRole = variant === 'threads' ? 'scan-cleanup-threads' : 'scan-cleanup';
+    const wasmPath = variant === 'threads' ? resolveScanCleanupThreadsWasmPath() : resolveScanCleanupSingleWasmPath();
+    if (wasmPath === null) {
+        throw new ScanCleanupEngineError('ENGINE_UNAVAILABLE', 'Scan-cleanup WASM engine module is unavailable');
+    }
+    const wasmSha256 = readExpectedDesktopWasmSha256(wasmRole, {
+        stagedArtifactId: isPackagedElectronRuntime(moduleDir) ? undefined : wasmRole,
+    });
+    if (variant === 'threads') {
+        const threadsControllerWorkerPath = resolveScanCleanupWorkerBundlePath('scan-cleanup-engine-threads-controller');
+        const threadWorkerPath = resolveScanCleanupWorkerBundlePath('scan-cleanup-engine-thread');
+        if (threadsControllerWorkerPath === null || threadWorkerPath === null) {
+            throw new ScanCleanupEngineError('ENGINE_UNAVAILABLE', 'Scan-cleanup threaded engine worker bundle is unavailable');
+        }
+    } else {
+        const singleWorkerPath = resolveScanCleanupWorkerBundlePath('scan-cleanup-engine');
+        if (singleWorkerPath === null) {
+            throw new ScanCleanupEngineError('ENGINE_UNAVAILABLE', 'Scan-cleanup engine worker bundle is unavailable');
+        }
+    }
+    return {wasmRole, wasmPath, wasmSha256};
+}
+
+function sumRetainedOrRetiringBytes(leaseState: ILeaseState, excludeGroup?: IManagedEngineGroup): number {
+    let total = 0;
+    const counted = new Set<IManagedEngineGroup>();
+    for (const candidate of leaseState.groups) {
+        if (candidate === excludeGroup || candidate.exited || candidate.lane.exited) {
+            continue;
+        }
+        counted.add(candidate);
+        total += candidate.retainedResidentBytes;
+    }
+    for (const candidate of leaseState.retiringGroups) {
+        if (candidate === excludeGroup || counted.has(candidate) || candidate.exited || candidate.lane.exited) {
+            continue;
+        }
+        counted.add(candidate);
+        total += candidate.retainedResidentBytes;
+    }
+    return total;
+}
+
+function selectLargestFittingSingleFlightThreads(input: {
+    maxThreads: number;
+    actualPageResidentBytes: number;
+    producerReserveBytes: number;
+    otherRetainedOrRetiringBytes: number;
+    leaseResidentBytes: number;
+}): number {
+    for (let threads = input.maxThreads; threads >= 2; threads -= 1) {
+        const totalBytes =
+            input.actualPageResidentBytes +
+            input.producerReserveBytes +
+            input.otherRetainedOrRetiringBytes +
+            threads * SCAN_CLEANUP_ENGINE_THREAD_RESIDENT_BYTES;
+        if (totalBytes <= input.leaseResidentBytes) {
+            return threads;
+        }
+    }
+    return 1;
+}
+
+async function resolveSingleFlightBandSelection(input: {
+    leaseState: ILeaseState;
+    activeLease: IJobBrokerLease;
+    brokerRun: IJobBrokerRunContext;
+    executionSignal: AbortSignal;
+    generation: number;
+    upperBoundThreads: number;
+    estimatedPageResidentBytes: number;
+    producerReserveBytes: number;
+    leaseResidentBytes: number;
+    onUnprovenExitProof: (proof: Promise<boolean>) => void;
+}): Promise<{
+    selection: {variant: TScanCleanupEngineVariant; threads: number};
+    runtime: IResolvedVariantRuntime | null;
+    wasmFileIdentity: string | null;
+    warmGroup: IManagedEngineGroup | undefined;
+}> {
+    const {
+        leaseState,
+        activeLease,
+        brokerRun,
+        executionSignal,
+        generation,
+        upperBoundThreads,
+        estimatedPageResidentBytes,
+        producerReserveBytes,
+        leaseResidentBytes,
+        onUnprovenExitProof,
+    } = input;
+
+    const assertStillRunnable = () => {
+        if (executionSignal.aborted) {
+            throw abortErrorFromSignal(executionSignal);
+        }
+        if (getActiveJobBrokerLease(brokerRun) !== activeLease) {
+            throw new ScanCleanupEngineError('ENGINE_INVALID_REQUEST', 'Scan-cleanup engine requires an active broker lease');
+        }
+        if (generation !== shutdownGeneration) {
+            throw new ScanCleanupEngineError('ENGINE_UNAVAILABLE', 'Scan-cleanup engine client shut down during startup');
+        }
+    };
+
+    const hasBusyGroup = () =>
+        [...leaseState.groups].some((candidate) => candidate.busy && !candidate.ending && !candidate.exited && !candidate.lane.exited);
+    const liveIdleGroups = () =>
+        [...leaseState.groups].filter((candidate) => !candidate.busy && !candidate.ending && !candidate.exited && !candidate.lane.exited);
+    const retiringOnlyBytes = () => {
+        let total = 0;
+        for (const candidate of leaseState.retiringGroups) {
+            if (!candidate.exited && !candidate.lane.exited) {
+                total += candidate.retainedResidentBytes;
+            }
+        }
+        return total;
+    };
+
+    const fallbackToSingle = async () => {
+        if (!hasBusyGroup()) {
+            const incompatibleThreads = [
+                ...liveIdleGroups().filter((candidate) => candidate.variant === 'threads'),
+                ...[...leaseState.retiringGroups].filter(
+                    (candidate) => candidate.variant === 'threads' && !candidate.exited && !candidate.lane.exited,
+                ),
+            ];
+            if (incompatibleThreads.length > 0) {
+                await terminateLeaseGroups(
+                    leaseState,
+                    brokerRun,
+                    incompatibleThreads,
+                    'Scan-cleanup engine incompatible threaded worker exit could not be confirmed before replacement',
+                    onUnprovenExitProof,
+                );
+                assertStillRunnable();
+            }
+        }
+        return {selection: {variant: 'single' as const, threads: 1}, runtime: null, wasmFileIdentity: null, warmGroup: undefined};
+    };
+
+    if (hasBusyGroup() || upperBoundThreads < 2) {
+        return await fallbackToSingle();
+    }
+
+    let threadsRuntime: ReturnType<typeof resolveScanCleanupVariantRuntime>;
+    try {
+        threadsRuntime = resolveScanCleanupVariantRuntime('threads');
+    } catch (error) {
+        if (error instanceof ScanCleanupEngineError && error.code === 'ENGINE_UNAVAILABLE' && !isWasmIntegrityError(error)) {
+            return await fallbackToSingle();
+        }
+        throw error;
+    }
+    const threadsWasmFileIdentity = await raceWithAbortSignal(readWasmFileIdentity(threadsRuntime.wasmPath), executionSignal);
+    if (threadsWasmFileIdentity === null) {
+        throw new WasmIntegrityError(threadsRuntime.wasmRole, 'WASM file is not a nonempty regular file');
+    }
+    assertStillRunnable();
+
+    if (hasBusyGroup()) {
+        return {selection: {variant: 'single', threads: 1}, runtime: null, wasmFileIdentity: null, warmGroup: undefined};
+    }
+
+    const targetThreads = selectLargestFittingSingleFlightThreads({
+        maxThreads: upperBoundThreads,
+        actualPageResidentBytes: estimatedPageResidentBytes,
+        producerReserveBytes,
+        otherRetainedOrRetiringBytes: retiringOnlyBytes(),
+        leaseResidentBytes,
+    });
+    if (targetThreads < 2) {
+        return await fallbackToSingle();
+    }
+
+    const matchingWarmGroup =
+        leaseState.sessionDepth > 0
+            ? liveIdleGroups().find(
+                  (candidate) =>
+                      !candidate.faulted &&
+                      !candidate.retireForMemoryPressure &&
+                      candidate.variant === 'threads' &&
+                      candidate.threads === targetThreads &&
+                      candidate.wasmPath === threadsRuntime.wasmPath &&
+                      candidate.wasmFileIdentity === threadsWasmFileIdentity &&
+                      candidate.moduleSha256 === threadsRuntime.wasmSha256,
+              )
+            : undefined;
+
+    if (matchingWarmGroup !== undefined) {
+        const threadBytes = targetThreads * SCAN_CLEANUP_ENGINE_THREAD_RESIDENT_BYTES;
+        const warmGroupCharge = Math.max(estimatedPageResidentBytes + threadBytes, matchingWarmGroup.retainedResidentBytes);
+        const otherBytesWithAll = sumRetainedOrRetiringBytes(leaseState, matchingWarmGroup);
+        if (warmGroupCharge + producerReserveBytes + otherBytesWithAll <= leaseResidentBytes) {
+            return {
+                selection: {variant: 'threads', threads: targetThreads},
+                runtime: threadsRuntime,
+                wasmFileIdentity: threadsWasmFileIdentity,
+                warmGroup: matchingWarmGroup,
+            };
+        }
+        if (warmGroupCharge + producerReserveBytes + retiringOnlyBytes() <= leaseResidentBytes) {
+            const otherIdleGroups = liveIdleGroups().filter((candidate) => candidate !== matchingWarmGroup);
+            await terminateLeaseGroups(
+                leaseState,
+                brokerRun,
+                otherIdleGroups,
+                'Scan-cleanup engine incompatible worker exit could not be confirmed before replacement',
+                onUnprovenExitProof,
+            );
+            assertStillRunnable();
+            if (
+                !hasBusyGroup() &&
+                !matchingWarmGroup.busy &&
+                !matchingWarmGroup.ending &&
+                !matchingWarmGroup.faulted &&
+                !matchingWarmGroup.retireForMemoryPressure &&
+                !matchingWarmGroup.exited &&
+                !matchingWarmGroup.lane.exited &&
+                warmGroupCharge + producerReserveBytes + sumRetainedOrRetiringBytes(leaseState, matchingWarmGroup) <= leaseResidentBytes
+            ) {
+                return {
+                    selection: {variant: 'threads', threads: targetThreads},
+                    runtime: threadsRuntime,
+                    wasmFileIdentity: threadsWasmFileIdentity,
+                    warmGroup: matchingWarmGroup,
+                };
+            }
+        }
+    }
+
+    // Retire incompatible or over-budget idle groups before launching replacement.
+    if (!hasBusyGroup()) {
+        const idleGroupsToRetire = liveIdleGroups();
+        if (idleGroupsToRetire.length > 0) {
+            await terminateLeaseGroups(
+                leaseState,
+                brokerRun,
+                idleGroupsToRetire,
+                'Scan-cleanup engine incompatible worker exit could not be confirmed before replacement',
+                onUnprovenExitProof,
+            );
+            assertStillRunnable();
+        }
+    }
+    if (hasBusyGroup()) {
+        return {selection: {variant: 'single', threads: 1}, runtime: null, wasmFileIdentity: null, warmGroup: undefined};
+    }
+
+    const freshThreads = selectLargestFittingSingleFlightThreads({
+        maxThreads: upperBoundThreads,
+        actualPageResidentBytes: estimatedPageResidentBytes,
+        producerReserveBytes,
+        otherRetainedOrRetiringBytes: sumRetainedOrRetiringBytes(leaseState),
+        leaseResidentBytes,
+    });
+    if (freshThreads >= 2) {
+        return {
+            selection: {variant: 'threads', threads: freshThreads},
+            runtime: threadsRuntime,
+            wasmFileIdentity: threadsWasmFileIdentity,
+            warmGroup: undefined,
+        };
+    }
+    return {selection: {variant: 'single', threads: 1}, runtime: null, wasmFileIdentity: null, warmGroup: undefined};
 }
 
 /**
@@ -1791,47 +2088,54 @@ export async function runScanCleanupEngineCall(
         throw new ScanCleanupEngineError('ENGINE_INVALID_REQUEST', 'Scan-cleanup engine requires an active broker lease');
     }
 
-    const selection =
-        threadsTestOptionsOverride?.forceThreads !== undefined
-            ? {
-                  variant: 'threads' as const,
-                  threads: Math.max(1, Math.min(SCAN_CLEANUP_ENGINE_MAX_THREADS, Math.floor(threadsTestOptionsOverride.forceThreads))),
-              }
-            : selectScanCleanupEngineVariant({
-                  exclusivePage: options.exclusivePage,
-                  cpuTokens: options.cpuTokens,
-              });
+    const singleFlightBandEligible =
+        threadsTestOptionsOverride?.forceThreads === undefined &&
+        options.exclusivePage !== true &&
+        options.allowThreadedInSingleFlightBand === true;
 
-    const wasmRole = selection.variant === 'threads' ? 'scan-cleanup-threads' : 'scan-cleanup';
-    const wasmPath = selection.variant === 'threads' ? resolveScanCleanupThreadsWasmPath() : resolveScanCleanupSingleWasmPath();
-    if (wasmPath === null) {
-        throw new ScanCleanupEngineError('ENGINE_UNAVAILABLE', 'Scan-cleanup WASM engine module is unavailable');
-    }
-    const wasmSha256 = readExpectedDesktopWasmSha256(wasmRole, {
-        stagedArtifactId: isPackagedElectronRuntime(moduleDir) ? undefined : wasmRole,
-    });
-    if (selection.variant === 'threads') {
-        const threadsControllerWorkerPath = resolveScanCleanupWorkerBundlePath('scan-cleanup-engine-threads-controller');
-        const threadWorkerPath = resolveScanCleanupWorkerBundlePath('scan-cleanup-engine-thread');
-        if (threadsControllerWorkerPath === null || threadWorkerPath === null) {
-            throw new ScanCleanupEngineError('ENGINE_UNAVAILABLE', 'Scan-cleanup threaded engine worker bundle is unavailable');
-        }
-    } else {
-        const singleWorkerPath = resolveScanCleanupWorkerBundlePath('scan-cleanup-engine');
-        if (singleWorkerPath === null) {
-            throw new ScanCleanupEngineError('ENGINE_UNAVAILABLE', 'Scan-cleanup engine worker bundle is unavailable');
-        }
+    let staticSelection: {variant: TScanCleanupEngineVariant; threads: number} | null = null;
+    let staticRuntime: IResolvedVariantRuntime | null = null;
+    if (!singleFlightBandEligible) {
+        staticSelection =
+            threadsTestOptionsOverride?.forceThreads !== undefined
+                ? {
+                      variant: 'threads' as const,
+                      threads: Math.max(1, Math.min(SCAN_CLEANUP_ENGINE_MAX_THREADS, Math.floor(threadsTestOptionsOverride.forceThreads))),
+                  }
+                : selectScanCleanupEngineVariant({
+                      exclusivePage: options.exclusivePage,
+                      cpuTokens: options.cpuTokens,
+                  });
+        staticRuntime = resolveScanCleanupVariantRuntime(staticSelection.variant);
     }
 
     const callId = nextCallId++;
-    const inputIdentities = await admitRequestBeforeDispatch(request, callId);
+    const {inputIdentities, estimatedPageResidentBytes} = await admitRequestBeforeDispatch(request, callId);
     if (options.signal.aborted) {
         throw abortErrorFromSignal(options.signal);
     }
 
+    const producerReserveBytes =
+        options.reservedProducerResidentBytes !== undefined && Number.isFinite(options.reservedProducerResidentBytes)
+            ? Math.max(0, options.reservedProducerResidentBytes)
+            : 0;
+    const leaseResidentBytes = activeLease.resources.estimatedResidentBytes;
+    const effectiveCpuTokens = resolveEffectiveSlotLimit(options.cpuTokens, activeLease);
+    const upperBoundThreads = singleFlightBandEligible
+        ? selectLargestFittingSingleFlightThreads({
+              maxThreads: Math.min(effectiveCpuTokens, SCAN_CLEANUP_ENGINE_MAX_THREADS),
+              actualPageResidentBytes: estimatedPageResidentBytes,
+              producerReserveBytes,
+              otherRetainedOrRetiringBytes: 0,
+              leaseResidentBytes,
+          })
+        : staticSelection!.variant === 'threads'
+          ? staticSelection!.threads
+          : 1;
+
     const leaseState = getOrCreateLeaseState(activeLease, options.brokerRun.broker);
-    const requestedSlotCost = selection.variant === 'threads' ? selection.threads : 1;
-    const heldSlotCost = await acquireLeaseSlot(leaseState, activeLease, options.cpuTokens, requestedSlotCost, options.signal);
+    const requestedSlotCost = upperBoundThreads;
+    let heldSlotCost = await acquireLeaseSlot(leaseState, activeLease, options.cpuTokens, requestedSlotCost, options.signal);
     options.onSlotAdmitted?.();
 
     let unprovenExitProof: Promise<boolean> | null = null;
@@ -1852,78 +2156,128 @@ export async function runScanCleanupEngineCall(
             if (executionSignal.aborted) {
                 throw abortErrorFromSignal(executionSignal);
             }
-            // A replaced file at the same path gets a new witness, so it misses warm groups and re-enters verification.
-            const wasmFileIdentity = await raceWithAbortSignal(readWasmFileIdentity(wasmPath), executionSignal);
-            if (wasmFileIdentity === null) {
-                throw new WasmIntegrityError(wasmRole, 'WASM file is not a nonempty regular file');
-            }
-            if (executionSignal.aborted) {
-                throw abortErrorFromSignal(executionSignal);
-            }
-            if (getActiveJobBrokerLease(options.brokerRun) !== activeLease) {
-                throw new ScanCleanupEngineError('ENGINE_INVALID_REQUEST', 'Scan-cleanup engine requires an active broker lease');
-            }
-            if (generation !== shutdownGeneration) {
-                throw new ScanCleanupEngineError('ENGINE_UNAVAILABLE', 'Scan-cleanup engine client shut down during startup');
-            }
             const spillPaths = await prepareCallIpcSpillPaths(request, callId);
-            if (executionSignal.aborted) {
-                await cleanupIpcSpillPaths(spillPaths);
-                throw abortErrorFromSignal(executionSignal);
-            }
-            if (getActiveJobBrokerLease(options.brokerRun) !== activeLease) {
-                await cleanupIpcSpillPaths(spillPaths);
-                throw new ScanCleanupEngineError('ENGINE_INVALID_REQUEST', 'Scan-cleanup engine requires an active broker lease');
-            }
-            if (generation !== shutdownGeneration) {
-                await cleanupIpcSpillPaths(spillPaths);
-                throw new ScanCleanupEngineError('ENGINE_UNAVAILABLE', 'Scan-cleanup engine client shut down during startup');
-            }
-            let group =
-                leaseState.sessionDepth > 0
-                    ? [...leaseState.groups].find(
-                          (candidate) =>
-                              !candidate.busy &&
-                              !candidate.ending &&
-                              !candidate.faulted &&
-                              !candidate.retireForMemoryPressure &&
-                              !candidate.exited &&
-                              !candidate.lane.exited &&
-                              candidate.variant === selection.variant &&
-                              candidate.threads === selection.threads &&
-                              candidate.wasmPath === wasmPath &&
-                              candidate.wasmFileIdentity === wasmFileIdentity &&
-                              candidate.moduleSha256 === wasmSha256,
-                      )
-                    : undefined;
-            if (group) {
-                group.busy = true;
-                group.slotCost = heldSlotCost;
-                registerGroupExitProof(group, options.brokerRun);
-            } else {
-                const slotLimit = resolveEffectiveSlotLimit(options.cpuTokens, activeLease);
-                while (leaseState.activeSlots > slotLimit && leaseState.retiringGroups.size > 0) {
-                    const retiringProofs = [...leaseState.retiringGroups].map((candidate) => candidate.exitProof);
-                    try {
-                        await raceWithAbortSignal(Promise.race(retiringProofs), executionSignal);
-                    } catch (error) {
-                        await cleanupIpcSpillPaths(spillPaths);
-                        throw error;
+            let selection: {variant: TScanCleanupEngineVariant; threads: number};
+            let runtime: IResolvedVariantRuntime;
+            let wasmFileIdentity: string;
+            let group: IManagedEngineGroup | undefined;
+
+            try {
+                if (executionSignal.aborted) {
+                    throw abortErrorFromSignal(executionSignal);
+                }
+                if (getActiveJobBrokerLease(options.brokerRun) !== activeLease) {
+                    throw new ScanCleanupEngineError('ENGINE_INVALID_REQUEST', 'Scan-cleanup engine requires an active broker lease');
+                }
+                if (generation !== shutdownGeneration) {
+                    throw new ScanCleanupEngineError('ENGINE_UNAVAILABLE', 'Scan-cleanup engine client shut down during startup');
+                }
+
+                if (singleFlightBandEligible) {
+                    const resolved = await resolveSingleFlightBandSelection({
+                        leaseState,
+                        activeLease,
+                        brokerRun: options.brokerRun,
+                        executionSignal,
+                        generation,
+                        upperBoundThreads,
+                        estimatedPageResidentBytes,
+                        producerReserveBytes,
+                        leaseResidentBytes,
+                        onUnprovenExitProof: recordUnprovenExitProof,
+                    });
+                    selection = resolved.selection;
+                    const finalSlotCost = selection.variant === 'threads' ? selection.threads : 1;
+                    if (finalSlotCost < heldSlotCost) {
+                        releaseLeaseSlot(leaseState, activeLease, heldSlotCost - finalSlotCost);
+                        heldSlotCost = finalSlotCost;
                     }
+                    if (resolved.runtime !== null && resolved.wasmFileIdentity !== null) {
+                        runtime = resolved.runtime;
+                        wasmFileIdentity = resolved.wasmFileIdentity;
+                        group = resolved.warmGroup;
+                    } else {
+                        runtime = resolveScanCleanupVariantRuntime(selection.variant);
+                        const identity = await raceWithAbortSignal(readWasmFileIdentity(runtime.wasmPath), executionSignal);
+                        if (identity === null) {
+                            throw new WasmIntegrityError(runtime.wasmRole, 'WASM file is not a nonempty regular file');
+                        }
+                        wasmFileIdentity = identity;
+                        if (executionSignal.aborted) {
+                            throw abortErrorFromSignal(executionSignal);
+                        }
+                        if (getActiveJobBrokerLease(options.brokerRun) !== activeLease) {
+                            throw new ScanCleanupEngineError(
+                                'ENGINE_INVALID_REQUEST',
+                                'Scan-cleanup engine requires an active broker lease',
+                            );
+                        }
+                        if (generation !== shutdownGeneration) {
+                            throw new ScanCleanupEngineError('ENGINE_UNAVAILABLE', 'Scan-cleanup engine client shut down during startup');
+                        }
+                    }
+                } else {
+                    selection = staticSelection!;
+                    runtime = staticRuntime!;
+                    // A replaced file at the same path gets a new witness, so it misses warm groups and re-enters verification.
+                    const identity = await raceWithAbortSignal(readWasmFileIdentity(runtime.wasmPath), executionSignal);
+                    if (identity === null) {
+                        throw new WasmIntegrityError(runtime.wasmRole, 'WASM file is not a nonempty regular file');
+                    }
+                    wasmFileIdentity = identity;
                     if (executionSignal.aborted) {
-                        await cleanupIpcSpillPaths(spillPaths);
                         throw abortErrorFromSignal(executionSignal);
                     }
                     if (getActiveJobBrokerLease(options.brokerRun) !== activeLease) {
-                        await cleanupIpcSpillPaths(spillPaths);
                         throw new ScanCleanupEngineError('ENGINE_INVALID_REQUEST', 'Scan-cleanup engine requires an active broker lease');
                     }
                     if (generation !== shutdownGeneration) {
-                        await cleanupIpcSpillPaths(spillPaths);
                         throw new ScanCleanupEngineError('ENGINE_UNAVAILABLE', 'Scan-cleanup engine client shut down during startup');
                     }
                 }
-                try {
+
+                const {wasmRole, wasmPath, wasmSha256} = runtime;
+                if (group === undefined && (!singleFlightBandEligible || selection.variant === 'single')) {
+                    group =
+                        leaseState.sessionDepth > 0
+                            ? [...leaseState.groups].find(
+                                  (candidate) =>
+                                      !candidate.busy &&
+                                      !candidate.ending &&
+                                      !candidate.faulted &&
+                                      !candidate.retireForMemoryPressure &&
+                                      !candidate.exited &&
+                                      !candidate.lane.exited &&
+                                      candidate.variant === selection.variant &&
+                                      candidate.threads === selection.threads &&
+                                      candidate.wasmPath === wasmPath &&
+                                      candidate.wasmFileIdentity === wasmFileIdentity &&
+                                      candidate.moduleSha256 === wasmSha256,
+                              )
+                            : undefined;
+                }
+                if (group) {
+                    group.busy = true;
+                    group.slotCost = heldSlotCost;
+                    registerGroupExitProof(group, options.brokerRun);
+                } else {
+                    const slotLimit = resolveEffectiveSlotLimit(options.cpuTokens, activeLease);
+                    while (leaseState.activeSlots > slotLimit && leaseState.retiringGroups.size > 0) {
+                        const retiringProofs = [...leaseState.retiringGroups].map((candidate) => candidate.exitProof);
+                        await raceWithAbortSignal(Promise.race(retiringProofs), executionSignal);
+                        if (executionSignal.aborted) {
+                            throw abortErrorFromSignal(executionSignal);
+                        }
+                        if (getActiveJobBrokerLease(options.brokerRun) !== activeLease) {
+                            throw new ScanCleanupEngineError(
+                                'ENGINE_INVALID_REQUEST',
+                                'Scan-cleanup engine requires an active broker lease',
+                            );
+                        }
+                        if (generation !== shutdownGeneration) {
+                            throw new ScanCleanupEngineError('ENGINE_UNAVAILABLE', 'Scan-cleanup engine client shut down during startup');
+                        }
+                    }
                     group = await openManagedEngineGroup(
                         leaseState,
                         selection,
@@ -1939,10 +2293,10 @@ export async function runScanCleanupEngineCall(
                         options.brokerRun,
                         recordUnprovenExitProof,
                     );
-                } catch (error) {
-                    await cleanupIpcSpillPaths(spillPaths);
-                    throw error;
                 }
+            } catch (error) {
+                await cleanupIpcSpillPaths(spillPaths);
+                throw error;
             }
             return dispatchCallOnGroup(
                 leaseState,

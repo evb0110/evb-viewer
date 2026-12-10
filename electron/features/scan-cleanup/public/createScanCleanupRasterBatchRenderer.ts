@@ -16,9 +16,14 @@ import {
     SCAN_CLEANUP_BATCH_MAX_RETAINED_P6_BYTES,
     normalizeScanCleanupUserUnit,
     type IPdfPageSize,
+    type IScanCleanupRasterBox,
     type IScanCleanupRasterRenderLimits,
+    type IScanCleanupRasterRoi,
     type IScanCleanupSourceWitness,
     type TScanCleanupLog,
+    type TScanCleanupQuarterRotation,
+    type TScanCleanupRasterBackend,
+    type TScanCleanupRasterGrid,
     type TScanCleanupRasterLimitPreset,
 } from '@evb/scan-cleanup/core/types';
 import type {
@@ -131,6 +136,25 @@ function validateBatchCrop(crop: IScanCleanupRasterBatchInput['crop']) {
 const HOST_BATCH_FREE_DISK_HEADROOM_BYTES = 64 * 1024 * 1024;
 const HOST_BATCH_MAX_SCRATCH_BYTES = SCAN_CLEANUP_BATCH_MAX_RETAINED_P6_BYTES;
 
+export interface IScanCleanupHostRasterBatchPageReceipt {
+    readonly outputPath: string;
+    readonly sourcePdfPath: string;
+    readonly sourceRevision?: string | undefined;
+    readonly sourceWitness?: IScanCleanupSourceWitness | undefined;
+    readonly pageNumber: number;
+    readonly backend: TScanCleanupRasterBackend;
+    readonly grid: TScanCleanupRasterGrid;
+    readonly box: IScanCleanupRasterBox;
+    readonly roi?: IScanCleanupRasterRoi | undefined;
+    readonly rotation: TScanCleanupQuarterRotation;
+    readonly userUnit: number;
+    readonly physicalDpi: number;
+    readonly width: number;
+    readonly height: number;
+    readonly annotations: 'exclude' | 'include';
+    readonly limits: IScanCleanupRasterRenderLimits;
+}
+
 export interface ICreateScanCleanupHostRasterBatchOptions {
     fileSystem?: Pick<IScanCleanupRasterBatchFileSystem, 'rm'> | undefined;
     resolvePageGeometry?: ((sourcePdfPath: string, pageNumber: number, signal?: AbortSignal) => Promise<IPdfPageSize | undefined>) | undefined;
@@ -142,6 +166,10 @@ export interface ICreateScanCleanupHostRasterBatchOptions {
     maxRetainedBatchBytes?: number | undefined;
     /** Disable batch-local `pdfRasterHost` pooling (e.g. under serialized one-process leases). */
     disableHostJobPool?: boolean | undefined;
+    defaultSourcePdfPath?: string | undefined;
+    defaultSourceRevision?: string | undefined;
+    defaultSourceWitness?: IScanCleanupSourceWitness | undefined;
+    onPageRenderedReceipt?: ((receipt: IScanCleanupHostRasterBatchPageReceipt) => void) | undefined;
 }
 
 function unscaleBatchDpi(dpi: number, userUnit: number): number {
@@ -293,14 +321,19 @@ export function createScanCleanupHostRasterBatchRenderer(options: ICreateScanCle
                 }, pageTimeoutMs);
                 pageTimer.unref();
                 const pageSignal = AbortSignal.any([input.signal, pageTimeoutAbort.signal]);
+                const matchesDefaultSource =
+                    options.defaultSourcePdfPath === undefined || input.sourcePdfPath === options.defaultSourcePdfPath;
+                const effectiveSourceRevision = input.sourceRevision ?? (matchesDefaultSource ? options.defaultSourceRevision : undefined);
+                const effectiveSourceWitness = input.sourceWitness ?? (matchesDefaultSource ? options.defaultSourceWitness : undefined);
+                const effectiveAnnotations = input.annotations ?? 'exclude';
                 let rendered;
                 try {
                     const renderHostPage = await resolveRenderHostPage();
                     rendered = await renderHostPage(
                         {
                             sourcePdfPath: input.sourcePdfPath,
-                            ...(input.sourceRevision === undefined ? {} : {sourceRevision: input.sourceRevision}),
-                            ...(input.sourceWitness === undefined ? {} : {sourceWitness: input.sourceWitness}),
+                            ...(effectiveSourceRevision === undefined ? {} : {sourceRevision: effectiveSourceRevision}),
+                            ...(effectiveSourceWitness === undefined ? {} : {sourceWitness: effectiveSourceWitness}),
                             pageNumber: target.pageNumber,
                             outputPath: target.outputPath,
                             format: targetFormat,
@@ -311,7 +344,7 @@ export function createScanCleanupHostRasterBatchRenderer(options: ICreateScanCle
                             limits: target.limits,
                             ...(input.limitPreset === undefined ? {} : {limitPreset: input.limitPreset}),
                             whiteRgb: [255, 255, 255],
-                            annotations: input.annotations ?? 'exclude',
+                            annotations: effectiveAnnotations,
                             deadlineMs: pageTimeoutMs,
                             signal: pageSignal,
                             log: input.log,
@@ -338,6 +371,24 @@ export function createScanCleanupHostRasterBatchRenderer(options: ICreateScanCle
                 ) {
                     throw new RangeError(`PPM raster ${String(rendered.width)}x${String(rendered.height)} exceeds limits`);
                 }
+                options.onPageRenderedReceipt?.({
+                    outputPath: target.outputPath,
+                    sourcePdfPath: input.sourcePdfPath,
+                    ...(effectiveSourceRevision === undefined ? {} : {sourceRevision: effectiveSourceRevision}),
+                    ...(effectiveSourceWitness === undefined ? {} : {sourceWitness: effectiveSourceWitness}),
+                    pageNumber: target.pageNumber,
+                    backend: rendered.backend,
+                    grid: rendered.grid,
+                    box: rendered.box,
+                    ...(rendered.roi === undefined ? {} : {roi: rendered.roi}),
+                    rotation: rendered.rotation,
+                    userUnit: rendered.userUnit,
+                    physicalDpi: rendered.physicalDpi,
+                    width: rendered.width,
+                    height: rendered.height,
+                    annotations: effectiveAnnotations,
+                    limits: target.limits,
+                });
                 results.push({
                     height: rendered.height,
                     pageNumber: target.pageNumber,

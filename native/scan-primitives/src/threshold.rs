@@ -115,6 +115,38 @@ pub fn threshold_global(image: &GrayImage, threshold: u8) -> BinaryImage {
     threshold_global_biased(image, threshold, 0)
 }
 
+#[inline]
+fn pack_threshold_word_32(chunk: &[u8], threshold: u8) -> u32 {
+    debug_assert_eq!(chunk.len(), 32);
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        use core::arch::wasm32::{i8x16_bitmask, u8x16_lt, u8x16_splat, v128, v128_load};
+        let v_threshold = u8x16_splat(threshold);
+        let ptr = chunk.as_ptr();
+        // SAFETY: `chunk.len() == 32` and wasm32 `v128_load` accepts unaligned
+        // byte pointers. `i8x16_bitmask` packs lane 0 into bit 0 (LSB-first),
+        // while `BinaryImage` stores pixel 0 in bit 31 (MSB-first), so
+        // `reverse_bits` preserves exact bit order for each 16-pixel half.
+        let (lo_mask, hi_mask) = unsafe {
+            let lo = v128_load(ptr.cast::<v128>());
+            let hi = v128_load(ptr.add(16).cast::<v128>());
+            (
+                i8x16_bitmask(u8x16_lt(lo, v_threshold)),
+                i8x16_bitmask(u8x16_lt(hi, v_threshold)),
+            )
+        };
+        (u32::from(lo_mask.reverse_bits()) << 16) | u32::from(hi_mask.reverse_bits())
+    }
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    {
+        let mut word = 0u32;
+        for (bit, &value) in chunk.iter().enumerate() {
+            word |= u32::from(value < threshold) << (31 - bit);
+        }
+        word
+    }
+}
+
 pub fn threshold_global_biased(image: &GrayImage, threshold: u8, bias: i16) -> BinaryImage {
     const PARALLEL_PIXELS: usize = 65_536;
     let threshold = (i16::from(threshold) + bias).clamp(0, 255) as u8;
@@ -129,11 +161,7 @@ pub fn threshold_global_biased(image: &GrayImage, threshold: u8, bias: i16) -> B
         let source_row = image.row(y);
         let mut chunks = source_row.chunks_exact(32);
         for (target, chunk) in output_row.iter_mut().zip(&mut chunks) {
-            let mut word = 0u32;
-            for (bit, &value) in chunk.iter().enumerate() {
-                word |= u32::from(value < threshold) << (31 - bit);
-            }
-            *target = word;
+            *target = pack_threshold_word_32(chunk, threshold);
         }
         let remainder = chunks.remainder();
         if !remainder.is_empty() {
@@ -561,7 +589,7 @@ pub fn threshold_local_biased(
         method,
         bias,
         true,
-        |_, _, [black]| black,
+        SingleScale,
     )
 }
 
@@ -601,7 +629,7 @@ pub fn threshold_local_biased_with_integrals(
         method,
         bias,
         true,
-        |_, _, [black]| black,
+        SingleScale,
     )
 }
 
@@ -631,7 +659,7 @@ pub fn threshold_local_biased_with_integrals_for_consensus(
         method,
         bias,
         false,
-        |_, _, [black]| black,
+        SingleScale,
     )
 }
 
@@ -660,7 +688,7 @@ pub fn threshold_local_multiscale_biased_for_consensus(
         method,
         bias,
         false,
-        |x, y, black| consensus(x, y, black, &supports_small_scale),
+        ConsensusScale(supports_small_scale),
     )
 }
 
@@ -686,7 +714,7 @@ pub fn threshold_local_multiscale_biased_with_integrals_for_consensus(
         method,
         bias,
         false,
-        |x, y, black| consensus(x, y, black, &supports_small_scale),
+        ConsensusScale(supports_small_scale),
     )
 }
 
@@ -705,7 +733,7 @@ pub fn threshold_local_biased_excluding(
         method,
         bias,
         true,
-        |_, _, [black]| black,
+        SingleScale,
     )
 }
 
@@ -731,7 +759,7 @@ pub fn threshold_local_biased_excluding_with_integrals_for_consensus(
         method,
         bias,
         false,
-        |_, _, [black]| black,
+        SingleScale,
     )
 }
 
@@ -759,7 +787,7 @@ pub fn threshold_local_multiscale_biased_excluding_for_consensus(
         method,
         bias,
         false,
-        |x, y, black| consensus(x, y, black, &supports_small_scale),
+        ConsensusScale(supports_small_scale),
     )
 }
 
@@ -786,10 +814,36 @@ pub fn threshold_local_multiscale_biased_excluding_with_integrals_for_consensus(
         method,
         bias,
         false,
-        |x, y, black| consensus(x, y, black, &supports_small_scale),
+        ConsensusScale(supports_small_scale),
     )
 }
 
+trait ScaleDecision<const N: usize>: Sync {
+    fn decide(&self, x: usize, y: usize, eval: impl FnMut(usize) -> bool) -> bool;
+}
+
+struct SingleScale;
+
+impl ScaleDecision<1> for SingleScale {
+    #[inline(always)]
+    fn decide(&self, _x: usize, _y: usize, mut eval: impl FnMut(usize) -> bool) -> bool {
+        eval(0)
+    }
+}
+
+struct ConsensusScale<F>(F);
+
+impl<F: Fn(usize, usize) -> bool + Sync> ScaleDecision<3> for ConsensusScale<F> {
+    #[inline(always)]
+    fn decide(&self, x: usize, y: usize, mut eval: impl FnMut(usize) -> bool) -> bool {
+        // Short-circuit: evaluate medium (1) first; only evaluate large (2) if
+        // medium is black; if both agree, skip `supports_small_scale` and small
+        // (0); otherwise check `supports_small_scale` before evaluating small.
+        (eval(1) && eval(2)) || ((self.0)(x, y) && eval(0))
+    }
+}
+
+#[cfg(test)]
 fn consensus(
     x: usize,
     y: usize,
@@ -813,7 +867,7 @@ fn local_threshold<const N: usize>(
     method: LocalThreshold,
     bias: i16,
     floor_local_wolf_deviation: bool,
-    decide: impl Fn(usize, usize, [bool; N]) -> bool + Sync,
+    decision: impl ScaleDecision<N>,
 ) -> BinaryImage {
     let max_halo_radius = if matches!(statistics, Statistics::Streamed) {
         radii
@@ -834,7 +888,7 @@ fn local_threshold<const N: usize>(
         method,
         bias,
         floor_local_wolf_deviation,
-        decide,
+        decision,
         rows,
     )
 }
@@ -848,7 +902,7 @@ fn local_threshold_in_strips<const N: usize>(
     method: LocalThreshold,
     bias: i16,
     floor_local_wolf_deviation: bool,
-    decide: impl Fn(usize, usize, [bool; N]) -> bool + Sync,
+    decision: impl ScaleDecision<N>,
     strip_rows: usize,
 ) -> BinaryImage {
     let width = image.width();
@@ -859,6 +913,10 @@ fn local_threshold_in_strips<const N: usize>(
     if width == 0 || height == 0 {
         return BinaryImage::new(width, height);
     }
+    // Empty exclusion masks are equivalent to `None` after dimension validation,
+    // while keeping `floor_local_wolf_deviation` and caller-provided `statistics`
+    // intact.
+    let excluded = excluded.filter(|mask| mask.count_black() > 0);
     let strip_rows = strip_rows.clamp(1, height);
     let global_min = match method {
         LocalThreshold::Wolf {
@@ -921,20 +979,26 @@ fn local_threshold_in_strips<const N: usize>(
                     if excluded.is_some_and(|excluded| excluded.get(x, y)) {
                         continue;
                     }
-                    let mut black = [false; N];
-                    for (index, black) in black.iter_mut().enumerate() {
+                    if matches!(
+                        method,
+                        LocalThreshold::Wolf {
+                            hard_ink,
+                            hard_paper,
+                            ..
+                        } if value > hard_ink && value >= hard_paper
+                    ) {
+                        continue;
+                    }
+                    let is_black = decision.decide(x, y, |index| {
                         match method {
                             LocalThreshold::Wolf { hard_ink, .. } if value <= hard_ink => {
-                                if windows.has_included_samples(index, x) {
-                                    *black = true;
-                                }
-                                continue;
+                                return windows.has_included_samples(index, x);
                             }
                             LocalThreshold::Wolf { hard_paper, .. } if value >= hard_paper => {
-                                continue;
+                                return false;
                             }
                             LocalThreshold::Wolf { .. } if low_variance[index] => {
-                                continue;
+                                return false;
                             }
                             LocalThreshold::Wolf { .. }
                                 if wolf_can_fast_reject_above_mean[index]
@@ -942,12 +1006,12 @@ fn local_threshold_in_strips<const N: usize>(
                                         index, x, value, global_min,
                                     ) =>
                             {
-                                continue;
+                                return false;
                             }
                             _ => {}
                         }
                         let Some((mean, deviation)) = windows.mean_and_deviation(index, x) else {
-                            continue;
+                            return false;
                         };
                         let threshold = match method {
                             LocalThreshold::Sauvola { k } => {
@@ -966,9 +1030,9 @@ fn local_threshold_in_strips<const N: usize>(
                                 mean - k * (1.0 - normalized) * (mean - f64::from(global_min))
                             }
                         };
-                        *black = f64::from(value) < (threshold + f64::from(bias)).clamp(0.0, 255.0);
-                    }
-                    if decide(x, y, black) {
+                        f64::from(value) < (threshold + f64::from(bias)).clamp(0.0, 255.0)
+                    });
+                    if is_black {
                         output_row[x / 32] |= 1 << (31 - x % 32);
                     }
                 }
@@ -1225,21 +1289,16 @@ impl<'a, const N: usize> StreamingWindows<'a, N> {
     }
 
     /// Exact maximum window variance across the current row.
-    /// For unmasked interior windows where `count` is constant, finds the exact
-    /// maximizing column with pure `u64` integer arithmetic (zero float divisions)
-    /// and evaluates the exact `f64` formula only once at that column.
+    /// For unmasked or fully-included interior windows where `count` is
+    /// constant, finds the exact maximizing column with pure `u64` integer
+    /// arithmetic (zero float divisions) and evaluates the exact `f64` formula
+    /// only on candidates (and on partially-excluded boundary windows).
     fn row_max_variance(&self, index: usize) -> f64 {
         let width = self.image.width();
-        let window = &self.windows[index];
-        if self.excluded.is_some() || width == 0 {
-            let mut best = 0.0f64;
-            for x in 0..width {
-                if let Some((_, v)) = self.mean_and_variance(index, x) {
-                    best = best.max(v);
-                }
-            }
-            return best;
+        if width == 0 {
+            return 0.0;
         }
+        let window = &self.windows[index];
         let radius = window.radius;
         let row_span = window.end - window.first;
         let interior_start = radius;
@@ -1268,15 +1327,46 @@ impl<'a, const N: usize> StreamingWindows<'a, N> {
         let squares = &window.prefix.squares;
         let span_x = 2 * radius + 1;
         let mut best_num = 0u64;
-        for x in interior_start..interior_end {
-            let x0 = x - radius;
-            let x1 = x0 + span_x;
-            let s = sums[x1] - sums[x0];
-            let sq = squares[x1] - squares[x0];
-            let num = sq.saturating_mul(interior_count).saturating_sub(s * s);
-            if num >= best_num {
-                best_num = num;
-                if let Some((_, v)) = self.mean_and_variance(index, x) {
+        let full_row_included = self.excluded.is_none()
+            || window.prefix.counts[width] == (width as u64).saturating_mul(row_span as u64);
+        if full_row_included {
+            let count_f = interior_count as f64;
+            for x in interior_start..interior_end {
+                let x0 = x - radius;
+                let x1 = x0 + span_x;
+                let s = sums[x1] - sums[x0];
+                let sq = squares[x1] - squares[x0];
+                let num = sq.saturating_mul(interior_count).saturating_sub(s * s);
+                if num >= best_num {
+                    best_num = num;
+                    let mean = s as f64 / count_f;
+                    let v = (sq as f64 / count_f - mean * mean).max(0.0);
+                    best = best.max(v);
+                }
+            }
+        } else {
+            let counts = &window.prefix.counts;
+            let interior_count_f = interior_count as f64;
+            for x in interior_start..interior_end {
+                let x0 = x - radius;
+                let x1 = x0 + span_x;
+                let count = counts[x1] - counts[x0];
+                if count == interior_count {
+                    let s = sums[x1] - sums[x0];
+                    let sq = squares[x1] - squares[x0];
+                    let num = sq.saturating_mul(interior_count).saturating_sub(s * s);
+                    if num >= best_num {
+                        best_num = num;
+                        let mean = s as f64 / interior_count_f;
+                        let v = (sq as f64 / interior_count_f - mean * mean).max(0.0);
+                        best = best.max(v);
+                    }
+                } else if count > 0 {
+                    let s = sums[x1] - sums[x0];
+                    let sq = squares[x1] - squares[x0];
+                    let count_f = count as f64;
+                    let mean = s as f64 / count_f;
+                    let v = (sq as f64 / count_f - mean * mean).max(0.0);
                     best = best.max(v);
                 }
             }
@@ -1289,7 +1379,7 @@ impl<'a, const N: usize> StreamingWindows<'a, N> {
         best
     }
 
-    /// Returns `true` when `value >= local_mean` AND `local_mean >= global_min`,
+    /// Returns `true` when `value > local_mean` AND `local_mean >= global_min`,
     /// which mathematically guarantees `value >= wolf_threshold` without computing
     /// variance or `sqrt`.
     #[inline(always)]
@@ -1300,15 +1390,20 @@ impl<'a, const N: usize> StreamingWindows<'a, N> {
         value: u8,
         global_min: u8,
     ) -> bool {
-        if self.excluded.is_some() || value < global_min {
+        if value < global_min {
             return false;
         }
         let window = &self.windows[index];
         let x0 = x.saturating_sub(window.radius);
         let x1 = x.saturating_add(window.radius).min(self.image.width() - 1) + 1;
+        let count = if self.excluded.is_some() {
+            window.prefix.counts[x1] - window.prefix.counts[x0]
+        } else {
+            ((x1 - x0) * (window.end - window.first)) as u64
+        };
         let sum = window.prefix.sums[x1] - window.prefix.sums[x0];
-        let count = ((x1 - x0) * (window.end - window.first)) as u64;
-        // Strict `>` avoids any 1-ULP boundary ambiguity when `value == mean`.
+        // Strict `>` avoids any 1-ULP boundary ambiguity when `value == mean`
+        // and naturally returns `false` when `count == 0` (`0 > 0`).
         u64::from(value) * count > sum && sum >= u64::from(global_min) * count
     }
 
@@ -2217,7 +2312,7 @@ mod tests {
                                                 method,
                                                 bias,
                                                 floor,
-                                                single,
+                                                SingleScale,
                                                 strip_rows,
                                             ),
                                             table_reference(
@@ -2242,8 +2337,15 @@ mod tests {
                                 for radii in [[2, 7, 19], [0, 1, usize::MAX], [8, 20, 40]] {
                                     assert_eq!(
                                         local_threshold_in_strips(
-                                            &image, mask, statistics, radii, method, bias, false,
-                                            decide, strip_rows,
+                                            &image,
+                                            mask,
+                                            statistics,
+                                            radii,
+                                            method,
+                                            bias,
+                                            false,
+                                            ConsensusScale(&supports_small_scale),
+                                            strip_rows,
                                         ),
                                         table_reference(
                                             &image, mask, table, radii, method, bias, false,
@@ -2530,5 +2632,166 @@ mod tests {
             0,
         );
         assert_eq!(actual.count_black(), 0);
+    }
+
+    #[test]
+    fn empty_exclusion_mask_matches_unmasked_and_preserves_deviation_floor_policy() {
+        let mut state = 0x05a0_e397_1122_3344;
+        // Include a low-variance paper patch where `floor_local_wolf_deviation = true`
+        // (single-window excluding) and `false` (3-scale consensus) differ.
+        let mut low_var = GrayImage::new(41, 37, 220);
+        for y in 0..low_var.height() {
+            for x in 0..low_var.width() {
+                low_var.set(x, y, 219 + ((x * 5 + y * 3) % 3) as u8);
+            }
+        }
+        let noisy = random_image(67, 53, 4, &mut state);
+        let radii = [2, 6, 15];
+        let supports_small = |x: usize, y: usize| (x * 7 + y * 13) % 19 < 8;
+        let single_ref = |_: usize, _: usize, [black]: [bool; 1]| black;
+        let consensus_ref =
+            |x: usize, y: usize, black: [bool; 3]| consensus(x, y, black, &supports_small);
+
+        for image in [&low_var, &noisy] {
+            let empty = BinaryImage::new(image.width(), image.height());
+            let masked_integrals = MaskedIntegralImages::new(image, &empty);
+            for bias in [-7, 0, 5] {
+                assert_eq!(
+                    threshold_local_biased_excluding(image, &empty, 6, WOLF, bias),
+                    table_reference(
+                        image,
+                        Some(&empty),
+                        Statistics::MaskedTable(&masked_integrals),
+                        [6],
+                        WOLF,
+                        bias,
+                        true,
+                        single_ref,
+                    ),
+                );
+                assert_eq!(
+                    threshold_local_biased_excluding(image, &empty, 6, WOLF, bias),
+                    threshold_local_biased(image, 6, WOLF, bias),
+                );
+                assert_eq!(
+                    threshold_local_multiscale_biased_excluding_for_consensus(
+                        image,
+                        &empty,
+                        radii,
+                        WOLF,
+                        bias,
+                        supports_small,
+                    ),
+                    table_reference(
+                        image,
+                        Some(&empty),
+                        Statistics::MaskedTable(&masked_integrals),
+                        radii,
+                        WOLF,
+                        bias,
+                        false,
+                        consensus_ref,
+                    ),
+                );
+                assert_eq!(
+                    threshold_local_multiscale_biased_excluding_for_consensus(
+                        image,
+                        &empty,
+                        radii,
+                        WOLF,
+                        bias,
+                        supports_small,
+                    ),
+                    threshold_local_multiscale_biased_for_consensus(
+                        image,
+                        radii,
+                        WOLF,
+                        bias,
+                        supports_small,
+                    ),
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[should_panic]
+    fn empty_exclusion_mask_still_validates_dimensions() {
+        let image = GrayImage::new(10, 10, 200);
+        let wrong_size = BinaryImage::new(10, 9);
+        let _ = threshold_local_biased_excluding(&image, &wrong_size, 3, WOLF, 0);
+    }
+
+    #[test]
+    fn partial_mask_fast_paths_and_consensus_short_circuit_are_bit_exact() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let mut state = 0x05b0_abcd_ef01_2345;
+        let image = random_image(97, 83, 3, &mut state);
+        // Large contiguous excluded picture box in the middle leaves fully-included
+        // rows above/below, partially-masked boundary windows, and fully-excluded
+        // interior windows.
+        let mut excluded = BinaryImage::new(image.width(), image.height());
+        for y in 26..58 {
+            for x in 30..68 {
+                excluded.set(x, y, true);
+            }
+        }
+        let masked_integrals = MaskedIntegralImages::new(&image, &excluded);
+        let radii = [2, 6, 14];
+        let support_fn = |x: usize, y: usize| (x * 11 + y * 5) % 17 < 6;
+        let consensus_ref =
+            |x: usize, y: usize, black: [bool; 3]| consensus(x, y, black, &support_fn);
+
+        for bias in [-12, 0, 8] {
+            let calls = AtomicUsize::new(0);
+            let actual = threshold_local_multiscale_biased_excluding_for_consensus(
+                &image,
+                &excluded,
+                radii,
+                WOLF,
+                bias,
+                |x, y| {
+                    calls.fetch_add(1, Ordering::Relaxed);
+                    support_fn(x, y)
+                },
+            );
+            let expected = table_reference(
+                &image,
+                Some(&excluded),
+                Statistics::MaskedTable(&masked_integrals),
+                radii,
+                WOLF,
+                bias,
+                false,
+                consensus_ref,
+            );
+            assert_eq!(actual, expected, "partial mask multiscale bias={bias}");
+            let unexcluded_pixels = image.width() * image.height() - excluded.count_black();
+            // Short-circuiting must skip `supports_small_scale` whenever
+            // `medium && large` is already true (and on `hard_paper` pixels).
+            assert!(
+                calls.load(Ordering::Relaxed) < unexcluded_pixels,
+                "expected short-circuit to skip supports_small_scale on some pixels"
+            );
+        }
+    }
+
+    #[test]
+    fn threshold_global_biased_preserves_msb_bit_order_across_all_32_positions() {
+        for bit in 0..32usize {
+            let mut image = GrayImage::new(65, 3, 200);
+            image.set(bit, 0, 10);
+            image.set(32 + bit, 1, 10);
+            image.set(64, 2, 10);
+            let actual = threshold_global_biased(&image, 100, 0);
+            for y in 0..3 {
+                for x in 0..65 {
+                    let expected =
+                        (y == 0 && x == bit) || (y == 1 && x == 32 + bit) || (y == 2 && x == 64);
+                    assert_eq!(actual.get(x, y), expected, "bit={bit} ({x},{y})");
+                }
+            }
+        }
     }
 }

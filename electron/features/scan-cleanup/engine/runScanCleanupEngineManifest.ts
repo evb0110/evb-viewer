@@ -1432,6 +1432,8 @@ async function executeRenderManifest(
     brokerRun: IJobBrokerRunContext,
     getPageConcurrency: () => number,
     getExclusiveCpuTokens: () => number,
+    allowThreadedInSingleFlightBand: boolean,
+    stableSingleFlightCpuTokens: number,
     reservedProducerResidentBytes: number,
     emitter: SerializedProgressEmitter,
     signal: AbortSignal,
@@ -1451,7 +1453,9 @@ async function executeRenderManifest(
         signal,
     );
 
-    const singlePageManifest = totalPages === 1;
+    const standaloneSinglePageManifest = totalPages === 1 && reservedProducerResidentBytes === 0;
+    const useSingleFlightThreadedBand =
+        !standaloneSinglePageManifest && (totalPages === 1 || allowThreadedInSingleFlightBand) && stableSingleFlightCpuTokens >= 2;
     let admittedEnginePages = 0;
     let completedPages = 0;
 
@@ -1564,8 +1568,13 @@ async function executeRenderManifest(
                 },
                 {
                     brokerRun,
-                    cpuTokens: singlePageManifest ? getExclusiveCpuTokens() : getPageConcurrency(),
-                    exclusivePage: singlePageManifest,
+                    cpuTokens: standaloneSinglePageManifest
+                        ? getExclusiveCpuTokens()
+                        : useSingleFlightThreadedBand
+                          ? stableSingleFlightCpuTokens
+                          : getPageConcurrency(),
+                    exclusivePage: standaloneSinglePageManifest,
+                    ...(useSingleFlightThreadedBand ? {allowThreadedInSingleFlightBand: true} : {}),
                     signal: laneSignal,
                     onSlotAdmitted: () => {
                         admittedEnginePages += 1;
@@ -1701,6 +1710,10 @@ async function executeAnalyzeManifest(
     const analyses: WasmPageAnalysisV3[] = [];
     let isPrimaryPass = true;
     let completedPages = 0;
+    const getPrimaryLimit = () => {
+        const limit = getPageConcurrency();
+        return manifest.stagedInputWindow != null ? Math.min(limit, manifest.stagedInputWindow) : limit;
+    };
 
     const announceLease = async (
         stage: 'page-input-required' | 'page-input-released',
@@ -1882,10 +1895,6 @@ async function executeAnalyzeManifest(
                 throw new NativeScanCleanupError('native-failure', 'Scan-cleanup analysis plan requested an alternate on the primary pass');
             }
             isPrimaryPass = false;
-            const getPrimaryLimit = () => {
-                const limit = getPageConcurrency();
-                return manifest.stagedInputWindow != null ? Math.min(limit, manifest.stagedInputWindow) : limit;
-            };
             let dispatchedPrimary = 0;
             const primaryResults = await runPoolWithDynamicLimit(jobs, getPrimaryLimit, signal, async (job, _jobIdx, laneSignal) => {
                 dispatchedPrimary += 1;
@@ -1927,12 +1936,13 @@ async function executeAnalyzeManifest(
             continue;
         }
 
-        // Secondary pass (reruns and alternate views): run sequentially under their own leases.
-        for (let jobIndex = 0; jobIndex < jobs.length; jobIndex += 1) {
-            const job = jobs[jobIndex]!;
-            if (signal.aborted) {
-                throw abortErrorFromSignal(signal);
-            }
+        // Secondary pass: pool contiguous runs of distinct primary reruns while
+        // keeping alternate views and repeated indices sequential under their own leases.
+        const runSecondaryJob = async (
+            job: AnalysisJob,
+            hasMoreWork: () => boolean,
+            laneSignal: AbortSignal,
+        ): Promise<WasmPageAnalysisV3> => {
             const page = manifest.pages[job.index]!;
             const isAlternate = job.view === 'alternate';
             const analyzed = await runOneAnalyzeJob(
@@ -1942,8 +1952,8 @@ async function executeAnalyzeManifest(
                 isAlternate || stagedWindowEnabled,
                 isAlternate,
                 singlePageManifest,
-                () => jobIndex + 1 < jobs.length,
-                signal,
+                hasMoreWork,
+                laneSignal,
             );
             if (analyzed !== null) {
                 await emitter.enqueue({
@@ -1952,14 +1962,49 @@ async function executeAnalyzeManifest(
                     totalPages,
                     pageNumber: requirePageNumber(job.index + 1),
                 });
-                analyses.push({
+                return {
                     job,
                     pageMetadataJson: analyzed.pageMetadataJson,
                     reconciliation: analyzed.reconciliation,
-                });
-            } else {
-                analyses.push({job});
+                };
             }
+            return {job};
+        };
+
+        let jobIndex = 0;
+        while (jobIndex < jobs.length) {
+            if (signal.aborted) {
+                throw abortErrorFromSignal(signal);
+            }
+            const firstJob = jobs[jobIndex]!;
+            if (firstJob.view === 'alternate') {
+                const currentIndex = jobIndex;
+                jobIndex += 1;
+                analyses.push(await runSecondaryJob(firstJob, () => currentIndex + 1 < jobs.length, signal));
+                continue;
+            }
+            const runStartIndex = jobIndex;
+            const runJobs: AnalysisJob[] = [];
+            const seenIndices = new Set<number>();
+            while (jobIndex < jobs.length) {
+                const candidate = jobs[jobIndex]!;
+                if (candidate.view === 'alternate' || seenIndices.has(candidate.index)) {
+                    break;
+                }
+                seenIndices.add(candidate.index);
+                runJobs.push(candidate);
+                jobIndex += 1;
+            }
+            if (runJobs.length === 1) {
+                analyses.push(await runSecondaryJob(runJobs[0]!, () => runStartIndex + 1 < jobs.length, signal));
+                continue;
+            }
+            let dispatchedInRun = 0;
+            const runResults = await runPoolWithDynamicLimit(runJobs, getPrimaryLimit, signal, async (job, _runIdx, laneSignal) => {
+                dispatchedInRun += 1;
+                return runSecondaryJob(job, () => runStartIndex + dispatchedInRun < jobs.length, laneSignal);
+            });
+            analyses.push(...runResults);
         }
     }
 }
@@ -2110,6 +2155,11 @@ export async function runScanCleanupEngineManifest(
                 perPageResidentBytes: peakPerPageResidentBytes,
                 reservedResidentBytes: reservedProducerResidentBytes,
             });
+            const stableSingleFlightCpuTokens = options.priority === 'background' ? Math.max(1, baseCpuTokens - 1) : baseCpuTokens;
+            const allowThreadedInSingleFlightBand =
+                baseCpuTokens >= 2 &&
+                peakPerPageResidentBytes > 0 &&
+                activeLease.resources.estimatedResidentBytes - reservedProducerResidentBytes < 2 * peakPerPageResidentBytes;
             const getPageConcurrency = () => Math.max(1, Math.min(getCpuConcurrency(), memoryBoundedMaxInFlight));
 
             throwIfPreflightAborted();
@@ -2153,6 +2203,8 @@ export async function runScanCleanupEngineManifest(
                             sessionBrokerRun,
                             getPageConcurrency,
                             getCpuConcurrency,
+                            allowThreadedInSingleFlightBand,
+                            stableSingleFlightCpuTokens,
                             reservedProducerResidentBytes,
                             emitter,
                             manifestAbort.signal,

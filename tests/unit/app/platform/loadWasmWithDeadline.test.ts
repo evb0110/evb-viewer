@@ -369,6 +369,36 @@ describe('WASM memory high-water release', () => {
         expect(instances).toHaveLength(2);
     });
 
+    it('writes directly into linear memory via invokeWithWriter and keeps high-water and trap recovery', async () => {
+        const instances = stubInstances(() =>
+            memoryGrowingExports('evb_test', (memory, pointer) => new Uint8Array(memory.buffer)[pointer] === 1),
+        );
+        const {createNativeWasmToolLoader} = await import('@app/platform/browser/nativeWasmTool');
+        const tool = createNativeWasmToolLoader({
+            path: '/wasm/evb-test.wasm',
+            prefix: 'evb_test',
+            runExport: 'run',
+            label: 'test tool',
+            maxRequestBytes: 1024,
+            maxOutputBytes: 1024,
+        });
+
+        expect(await tool.invokeWithWriter(2, (target) => target.set([0, 42]))).toEqual({
+            status: 'succeeded',
+            output: Uint8Array.of(0, 42),
+        });
+        expect(instances).toHaveLength(1);
+        expect(await tool.invokeWithWriter(2, (target) => target.set([1, 99]))).toEqual({
+            status: 'succeeded',
+            output: Uint8Array.of(1, 99),
+        });
+        expect(await tool.invokeWithWriter(2, (target) => target.set([0, 7]))).toEqual({
+            status: 'succeeded',
+            output: Uint8Array.of(0, 7),
+        });
+        expect(instances).toHaveLength(2);
+    });
+
     it('lets the page engine verify an edit on the engine that wrote it after that engine passed the mark', async () => {
         const GROW = 99;
         const instances = stubInstances(() =>

@@ -1,5 +1,11 @@
 import {describe, it, expect, afterEach, vi} from 'vitest';
-import {scanCleanupRasterRetention} from '@electron/features/scan-cleanup/scanCleanupRasterRetention';
+import {
+    claimRetainedAnalysisRasterFromRetention,
+    getRetainedRasterProducerReceipt,
+    retainScanCleanupRasterWithReceipt,
+    scanCleanupRasterRetention,
+} from '@electron/features/scan-cleanup/scanCleanupRasterRetention';
+import {readFileIdentity} from '@electron/utils/fileIdentity';
 import {SCAN_CLEANUP_RASTER_RETENTION_NAMESPACE} from '@electron/features/scan-cleanup/scanCleanupRasterRetentionContracts';
 import {createArrayBackedPdfPageSizeStore} from '@evb/scan-cleanup/core/pdfPageSizes';
 import {readFile, rm, writeFile} from 'fs/promises';
@@ -400,5 +406,200 @@ describe('scanCleanupRasterRetentionTest', () => {
     ] as const;
     it.each(scenarios)('%s', async (_name, scenario) => {
         await scenario();
+    });
+
+    it('claims matching retained analysis rasters via hard-link, detects P6 magic bytes despite .png filename, rejects mismatches, and releases claims idempotently', async () => {
+        const {dir, deps} = await retentionDependencies();
+        const sourcePdfPath = join(dir, 'receipt-source.pdf');
+        await writeFile(sourcePdfPath, '%PDF-1.7-receipt-source');
+        const witness = (await readFileIdentity(sourcePdfPath))!;
+        const recipeDigest = 'recipe-digest-v2';
+        deps.getRasterRecipeDigest = async () => recipeDigest;
+        const pageGeometry = {
+            pageNumber: 1,
+            xPoints: 0,
+            yPoints: 0,
+            widthPoints: 72,
+            heightPoints: 72,
+            rotation: 0,
+            userUnit: 1,
+        };
+        const width = 150;
+        const height = 150;
+        const ppmHeader = Buffer.from(`P6\n${String(width)} ${String(height)}\n255\n`, 'ascii');
+        const ppmPayload = Buffer.concat([ppmHeader, Buffer.alloc(width * height * 3, 0x42)]);
+
+        const retention = scanCleanupRasterRetention(deps);
+        try {
+            const doc = await retention.openDocument({sourcePdfPath, documentRevision: 'rev-1'}, 'detect-owner');
+            const scratchPath = await retention.rasterScratchPath(doc, 1, 150);
+            await writeFile(scratchPath, ppmPayload);
+            const retained = await retainScanCleanupRasterWithReceipt(
+                retention,
+                {
+                    document: doc,
+                    dpi: 150,
+                    height,
+                    pageNumber: 1,
+                    scratchPath,
+                    sizeBytes: ppmPayload.byteLength,
+                    width,
+                },
+                {
+                    sourcePdfPath,
+                    sourceRevision: 'rev-1',
+                    sourceWitness: witness,
+                    rasterRecipeDigest: recipeDigest,
+                    backend: 'exact-scan',
+                    pageNumber: 1,
+                    grid: 'cropbox',
+                    box: {xPoints: 0, yPoints: 0, widthPoints: 72, heightPoints: 72},
+                    rotation: 0,
+                    userUnit: 1,
+                    physicalDpi: 150,
+                    width,
+                    height,
+                    annotations: 'exclude',
+                    maxPixels: 1_000_000,
+                    maxDimensionPx: 4_000,
+                },
+                'detect-owner',
+            );
+            // Stable path ends in .png, but magic-byte detection records P6 PPM.
+            expect(retained.path.endsWith('.png')).toBe(true);
+            expect(getRetainedRasterProducerReceipt(retention, doc, 1, 150)?.format).toBe('ppm');
+            await retention.release(doc, 'detect-owner');
+            expect(doc.pinned).toBe(0);
+
+            const baseClaim = {
+                sourcePdfPath,
+                sourceRevision: 'rev-1',
+                sourceWitness: witness,
+                rasterRecipeDigest: recipeDigest,
+                pageNumber: 1,
+                physicalDpi: 150,
+                pageGeometry,
+                limits: {
+                    expectedWidthPx: width,
+                    expectedHeightPx: height,
+                    maxPixels: 1_000_000,
+                    maxDimensionPx: 4_000,
+                },
+                format: 'ppm' as const,
+                annotations: 'exclude' as const,
+                signal: new AbortController().signal,
+                resolveExpectedBackend: vi.fn(async () => 'exact-scan' as const),
+            };
+
+            // (a) Matching receipt hits via hard-link and preserves retained file after scratch unlink.
+            const linkedTarget = join(dir, 'conversion-scratch-analysis.ppm');
+            const claimed = await claimRetainedAnalysisRasterFromRetention(retention, {
+                ...baseClaim,
+                targetPath: linkedTarget,
+            });
+            expect(claimed).not.toBeNull();
+            expect(claimed?.result).toMatchObject({
+                backend: 'exact-scan',
+                width,
+                height,
+                physicalDpi: 150,
+                grid: 'cropbox',
+                rotation: 0,
+                userUnit: 1,
+            });
+            expect(doc.pinned).toBe(1);
+            expect(await readFile(linkedTarget)).toEqual(ppmPayload);
+            await rm(linkedTarget, {force: true});
+            expect(existsSync(linkedTarget)).toBe(false);
+            expect(existsSync(retained.path)).toBe(true);
+            expect(await readFile(retained.path)).toEqual(ppmPayload);
+            // Release is idempotent.
+            await claimed!.release();
+            await claimed!.release();
+            expect(doc.pinned).toBe(0);
+
+            // (b) Mismatched backend, witness, DPI, format, limits, and EXDEV link failure all miss cleanly.
+            const mismatchedBackend = await claimRetainedAnalysisRasterFromRetention(retention, {
+                ...baseClaim,
+                targetPath: join(dir, 'miss-backend.ppm'),
+                resolveExpectedBackend: async () => 'host' as const,
+            });
+            expect(mismatchedBackend).toBeNull();
+
+            const mismatchedWitness = await claimRetainedAnalysisRasterFromRetention(retention, {
+                ...baseClaim,
+                sourceWitness: {...witness, ino: `${witness.ino}9`},
+                targetPath: join(dir, 'miss-witness.ppm'),
+            });
+            expect(mismatchedWitness).toBeNull();
+
+            const mismatchedDpi = await claimRetainedAnalysisRasterFromRetention(retention, {
+                ...baseClaim,
+                physicalDpi: 200,
+                targetPath: join(dir, 'miss-dpi.ppm'),
+            });
+            expect(mismatchedDpi).toBeNull();
+
+            const mismatchedFormat = await claimRetainedAnalysisRasterFromRetention(retention, {
+                ...baseClaim,
+                format: 'png',
+                targetPath: join(dir, 'miss-format.png'),
+            });
+            expect(mismatchedFormat).toBeNull();
+
+            const mismatchedLimits = await claimRetainedAnalysisRasterFromRetention(retention, {
+                ...baseClaim,
+                limits: {
+                    expectedWidthPx: width,
+                    expectedHeightPx: height,
+                    maxPixels: 100,
+                    maxDimensionPx: 4_000,
+                },
+                targetPath: join(dir, 'miss-limits.ppm'),
+            });
+            expect(mismatchedLimits).toBeNull();
+
+            const exdevMiss = await claimRetainedAnalysisRasterFromRetention(
+                retention,
+                {
+                    ...baseClaim,
+                    targetPath: join(dir, 'miss-exdev.ppm'),
+                },
+                {
+                    link: async () => {
+                        throw Object.assign(new Error('cross-device link'), {code: 'EXDEV'});
+                    },
+                },
+            );
+            expect(exdevMiss).toBeNull();
+            expect(doc.pinned).toBe(0);
+
+            // (c) Plain retain without receipt clears any prior receipt and counts as a miss.
+            const reDoc = await retention.openDocument({sourcePdfPath, documentRevision: 'rev-1'}, 'preview-owner');
+            const previewScratch = await retention.rasterScratchPath(reDoc, 1, 150);
+            await writeFile(previewScratch, ppmPayload);
+            await retention.retain(
+                {
+                    document: reDoc,
+                    dpi: 150,
+                    height,
+                    pageNumber: 1,
+                    scratchPath: previewScratch,
+                    sizeBytes: ppmPayload.byteLength,
+                    width,
+                },
+                'preview-owner',
+            );
+            await retention.release(reDoc, 'preview-owner');
+            expect(getRetainedRasterProducerReceipt(retention, reDoc, 1, 150)).toBeUndefined();
+            const missingReceiptMiss = await claimRetainedAnalysisRasterFromRetention(retention, {
+                ...baseClaim,
+                targetPath: join(dir, 'miss-no-receipt.ppm'),
+            });
+            expect(missingReceiptMiss).toBeNull();
+            expect(reDoc.pinned).toBe(0);
+        } finally {
+            await retention.dispose();
+        }
     });
 });

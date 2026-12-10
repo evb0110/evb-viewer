@@ -11,6 +11,7 @@ import {
     type IScanCleanupSourceWitness,
     type TScanCleanupLog,
     type TScanCleanupProbePageGeometry,
+    type TScanCleanupRasterBackend,
     type TScanCleanupRasterLimitPreset,
     type TScanCleanupRenderPage,
     type TScanCleanupRenderPageStructured,
@@ -526,6 +527,32 @@ export async function probeScanCleanupPopplerPageGuardrail(
     return guardrail;
 }
 
+export interface IScanCleanupClaimRetainedAnalysisRasterInput {
+    sourcePdfPath: string;
+    sourceRevision?: string | undefined;
+    sourceWitness?: IScanCleanupSourceWitness | undefined;
+    rasterRecipeDigest?: string | undefined;
+    pageNumber: number;
+    physicalDpi: number;
+    pageGeometry: IPdfPageSize | undefined;
+    limits: IScanCleanupRasterRenderLimits;
+    format: 'ppm' | 'png';
+    annotations?: 'exclude' | 'include' | undefined;
+    targetPath: string;
+    signal: AbortSignal;
+    resolveExpectedBackend?: (() => Promise<TScanCleanupRasterBackend | null> | TScanCleanupRasterBackend | null) | undefined;
+}
+
+export interface IScanCleanupClaimedRetainedAnalysisRaster {
+    readonly result: IScanCleanupRasterRenderResult;
+    /** Idempotent release of the retained raster claim (never deletes the retained original or scratch alias). */
+    readonly release: () => Promise<void>;
+}
+
+export type TScanCleanupClaimRetainedAnalysisRaster = (
+    input: IScanCleanupClaimRetainedAnalysisRasterInput,
+) => Promise<IScanCleanupClaimedRetainedAnalysisRaster | null>;
+
 export async function renderScanCleanupConversionPageRasters(
     renderer: TScanCleanupRenderPage,
     input: {
@@ -539,6 +566,7 @@ export async function renderScanCleanupConversionPageRasters(
         signal: AbortSignal;
         onRecoveryPending?: Parameters<TScanCleanupRenderPage>[12];
         renderScanPage?: TScanCleanupRenderPageStructured | undefined;
+        claimRetainedAnalysisRaster?: TScanCleanupClaimRetainedAnalysisRaster | undefined;
         limitPreset?: TScanCleanupRasterLimitPreset | undefined;
         inputPath: string;
         analysisInputPath: string;
@@ -553,6 +581,7 @@ export async function renderScanCleanupConversionPageRasters(
     analysisResult?: IScanCleanupRasterRenderResult | undefined;
     analysisRenderedSeparately: boolean;
     analysisInputPath: string;
+    releaseAnalysisClaim?: (() => Promise<void>) | undefined;
 }> {
     const renderInput = {
         paths: input.paths,
@@ -587,6 +616,7 @@ export async function renderScanCleanupConversionPageRasters(
     let analysisResult: IScanCleanupRasterRenderResult | undefined;
     let analysisRenderedSeparately = false;
     let analysisInputPath = input.inputPath;
+    let releaseAnalysisClaim: (() => Promise<void>) | undefined;
     if (
         input.analysisDpi === input.planDpi &&
         dimensions.width <= input.analysisLimits.maxDimensionPx &&
@@ -597,18 +627,40 @@ export async function renderScanCleanupConversionPageRasters(
     } else {
         analysisRenderedSeparately = true;
         analysisInputPath = input.analysisInputPath;
-        analysisResult = await renderScanCleanupPageWithPoppler(renderer, {
-            ...renderInput,
-            outputPath: input.analysisInputPath,
-            format: input.format,
-            physicalDpi: input.analysisDpi,
-            limits: input.analysisLimits,
-        });
+        const claimed =
+            input.claimRetainedAnalysisRaster === undefined
+                ? null
+                : await input.claimRetainedAnalysisRaster({
+                      sourcePdfPath: input.sourcePdfPath,
+                      ...(input.sourceRevision === undefined ? {} : {sourceRevision: input.sourceRevision}),
+                      ...(input.sourceWitness === undefined ? {} : {sourceWitness: input.sourceWitness}),
+                      pageNumber: input.pageNumber,
+                      physicalDpi: input.analysisDpi,
+                      pageGeometry: input.pageGeometry,
+                      limits: input.analysisLimits,
+                      format: input.format,
+                      annotations: 'exclude',
+                      targetPath: input.analysisInputPath,
+                      signal: input.signal,
+                  });
+        if (claimed !== null) {
+            analysisResult = claimed.result;
+            releaseAnalysisClaim = claimed.release;
+        } else {
+            analysisResult = await renderScanCleanupPageWithPoppler(renderer, {
+                ...renderInput,
+                outputPath: input.analysisInputPath,
+                format: input.format,
+                physicalDpi: input.analysisDpi,
+                limits: input.analysisLimits,
+            });
+        }
     }
     return {
         primaryResult,
         analysisResult,
         analysisRenderedSeparately,
         analysisInputPath,
+        ...(releaseAnalysisClaim === undefined ? {} : {releaseAnalysisClaim}),
     };
 }

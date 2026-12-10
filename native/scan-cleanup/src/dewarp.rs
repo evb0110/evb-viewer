@@ -358,7 +358,7 @@ where
     rasterize_inverse_area_impl(source, width, height, output_to_source)
 }
 
-trait RasterPixel: Copy + Send {
+trait RasterPixel: Copy + PartialEq + Send {
     type Accumulator;
 
     fn white() -> Self;
@@ -567,27 +567,17 @@ struct QuadBounds {
 }
 
 impl QuadBounds {
+    #[inline]
     fn from_quad(quad: &[Point; 4]) -> Self {
         Self {
-            min_x: quad
-                .iter()
-                .map(|point| point.x)
-                .fold(f64::INFINITY, f64::min),
-            max_x: quad
-                .iter()
-                .map(|point| point.x)
-                .fold(f64::NEG_INFINITY, f64::max),
-            min_y: quad
-                .iter()
-                .map(|point| point.y)
-                .fold(f64::INFINITY, f64::min),
-            max_y: quad
-                .iter()
-                .map(|point| point.y)
-                .fold(f64::NEG_INFINITY, f64::max),
+            min_x: quad[0].x.min(quad[1].x).min(quad[2].x).min(quad[3].x),
+            max_x: quad[0].x.max(quad[1].x).max(quad[2].x).max(quad[3].x),
+            min_y: quad[0].y.min(quad[1].y).min(quad[2].y).min(quad[3].y),
+            max_y: quad[0].y.max(quad[1].y).max(quad[2].y).max(quad[3].y),
         }
     }
 
+    #[inline]
     fn uses_bilinear(self) -> bool {
         self.max_x - self.min_x <= 1.05 && self.max_y - self.min_y <= 1.05
     }
@@ -597,8 +587,8 @@ fn sample_quad<I: RasterImage>(source: &I, quad: &[Point; 4]) -> I::Pixel {
     let bounds = QuadBounds::from_quad(quad);
     if bounds.uses_bilinear() {
         let center = Point::new(
-            quad.iter().map(|point| point.x).sum::<f64>() * 0.25,
-            quad.iter().map(|point| point.y).sum::<f64>() * 0.25,
+            (quad[0].x + quad[1].x + quad[2].x + quad[3].x) * 0.25,
+            (quad[0].y + quad[1].y + quad[2].y + quad[3].y) * 0.25,
         );
         sample_bilinear(source, center, bounds)
     } else {
@@ -644,24 +634,120 @@ fn sample_bilinear<I: RasterImage>(source: &I, point: Point, bounds: QuadBounds)
     I::Pixel::resolve(accumulator, 1.0)
 }
 
+const MAX_CACHED_COLS: usize = 8;
+
 fn integrate_quad<I: RasterImage>(source: &I, quad: &[Point; 4], bounds: QuadBounds) -> I::Pixel {
     let min_x = bounds.min_x.floor().max(0.0) as usize;
     let max_x = bounds.max_x.ceil().min(source.width() as f64) as usize;
     let min_y = bounds.min_y.floor().max(0.0) as usize;
     let max_y = bounds.max_y.ceil().min(source.height() as f64) as usize;
+    if min_x >= max_x || min_y >= max_y {
+        return I::Pixel::white();
+    }
+
+    // Bit-exact uniform-white fast path: when every pixel inside the bbox is
+    // white, both `area > 1e-12` and the empty-area fallback return white.
+    let white = I::Pixel::white();
+    if source.get(min_x, min_y) == white {
+        let mut all_white = true;
+        'white_check: for sy in min_y..max_y {
+            for sx in min_x..max_x {
+                if source.get(sx, sy) != white {
+                    all_white = false;
+                    break 'white_check;
+                }
+            }
+        }
+        if all_white {
+            return white;
+        }
+    }
+
+    let quad_poly = ClipPolygon::from_quad(quad);
+    let nx = max_x - min_x;
     let mut weighted = I::Pixel::accumulator();
     let mut area = 0.0;
-    for sy in min_y..max_y {
-        for sx in min_x..max_x {
-            let clipped =
-                clip_to_rect(quad, sx as f64, sy as f64, (sx + 1) as f64, (sy + 1) as f64);
-            let coverage = polygon_area(clipped.as_slice());
-            if coverage > 1e-12 {
-                I::Pixel::add_weighted(&mut weighted, source.get(sx, sy), coverage);
-                area += coverage;
+    let mut scratch_a = ClipPolygon::default();
+    let mut scratch_b = ClipPolygon::default();
+
+    if nx <= MAX_CACHED_COLS {
+        // Pre-clip the X strips once per column, then iterate row-major to keep
+        // exact clip order (left, right, top, bottom) and accumulation order.
+        let mut col_strips = [ClipPolygon::default(); MAX_CACHED_COLS];
+        let mut col_y_bounds = [(f64::INFINITY, f64::NEG_INFINITY); MAX_CACHED_COLS];
+        for dx in 0..nx {
+            let sx = min_x + dx;
+            clip_x_strip(
+                &quad_poly,
+                bounds,
+                sx as f64,
+                (sx + 1) as f64,
+                &mut scratch_a,
+                &mut col_strips[dx],
+            );
+            if col_strips[dx].len >= 3 {
+                col_y_bounds[dx] = polygon_y_bounds(&col_strips[dx]);
+            }
+        }
+        for sy in min_y..max_y {
+            let top = sy as f64;
+            let bottom = (sy + 1) as f64;
+            for dx in 0..nx {
+                let col_poly = &col_strips[dx];
+                if col_poly.len < 3 {
+                    continue;
+                }
+                let (col_min_y, col_max_y) = col_y_bounds[dx];
+                let coverage = clip_y_area(
+                    col_poly,
+                    col_min_y,
+                    col_max_y,
+                    top,
+                    bottom,
+                    &mut scratch_a,
+                    &mut scratch_b,
+                );
+                if coverage > 1e-12 {
+                    I::Pixel::add_weighted(&mut weighted, source.get(min_x + dx, sy), coverage);
+                    area += coverage;
+                }
+            }
+        }
+    } else {
+        let mut col_poly = ClipPolygon::default();
+        for sy in min_y..max_y {
+            let top = sy as f64;
+            let bottom = (sy + 1) as f64;
+            for sx in min_x..max_x {
+                clip_x_strip(
+                    &quad_poly,
+                    bounds,
+                    sx as f64,
+                    (sx + 1) as f64,
+                    &mut scratch_a,
+                    &mut col_poly,
+                );
+                if col_poly.len < 3 {
+                    continue;
+                }
+                let (col_min_y, col_max_y) = polygon_y_bounds(&col_poly);
+                let coverage = clip_y_area(
+                    &col_poly,
+                    col_min_y,
+                    col_max_y,
+                    top,
+                    bottom,
+                    &mut scratch_a,
+                    &mut scratch_b,
+                );
+                if coverage > 1e-12 {
+                    I::Pixel::add_weighted(&mut weighted, source.get(sx, sy), coverage);
+                    area += coverage;
+                }
             }
         }
     }
+
     if area > 1e-12 {
         I::Pixel::resolve(weighted, area)
     } else {
@@ -678,23 +764,29 @@ struct ClipPolygon {
 }
 
 impl ClipPolygon {
+    #[inline]
     fn from_quad(quad: &[Point; 4]) -> Self {
-        let mut polygon = Self::default();
-        for &point in quad {
-            polygon.push(point);
-        }
-        polygon
+        let mut points = [Point::default(); MAX_CLIP_VERTICES];
+        points[0] = quad[0];
+        points[1] = quad[1];
+        points[2] = quad[2];
+        points[3] = quad[3];
+        Self { points, len: 4 }
     }
 
-    fn clear(&mut self) {
-        self.len = 0;
+    #[inline]
+    fn copy_from(&mut self, other: &Self) {
+        self.len = other.len;
+        self.points[..other.len].copy_from_slice(&other.points[..other.len]);
     }
 
+    #[inline]
     fn push(&mut self, point: Point) {
         self.points[self.len] = point;
         self.len += 1;
     }
 
+    #[inline]
     fn as_slice(&self) -> &[Point] {
         &self.points[..self.len]
     }
@@ -709,64 +801,155 @@ impl Default for ClipPolygon {
     }
 }
 
-fn clip_to_rect(quad: &[Point; 4], left: f64, top: f64, right: f64, bottom: f64) -> ClipPolygon {
-    let mut polygon = ClipPolygon::from_quad(quad);
-    let mut output = ClipPolygon::default();
-    for (axis, bound, keep_greater) in [
-        (0, left, true),
-        (0, right, false),
-        (1, top, true),
-        (1, bottom, false),
-    ] {
-        if polygon.len == 0 {
-            break;
-        }
-        output.clear();
-        for index in 0..polygon.len {
-            let current = polygon.points[index];
-            let previous = polygon.points[(index + polygon.len - 1) % polygon.len];
-            let current_value = if axis == 0 { current.x } else { current.y };
-            let previous_value = if axis == 0 { previous.x } else { previous.y };
-            let current_inside = if keep_greater {
-                current_value >= bound
-            } else {
-                current_value <= bound
-            };
-            let previous_inside = if keep_greater {
-                previous_value >= bound
-            } else {
-                previous_value <= bound
-            };
-            if current_inside != previous_inside {
-                let amount = (bound - previous_value) / (current_value - previous_value);
-                output.push(Point::new(
-                    previous.x + (current.x - previous.x) * amount,
-                    previous.y + (current.y - previous.y) * amount,
-                ));
-            }
-            if current_inside {
-                output.push(current);
-            }
-        }
-        std::mem::swap(&mut polygon, &mut output);
+#[inline]
+fn clip_axis_min(src: &ClipPolygon, dst: &mut ClipPolygon, axis: u8, bound: f64) {
+    dst.len = 0;
+    let len = src.len;
+    if len == 0 {
+        return;
     }
-    polygon
+    let mut previous = src.points[len - 1];
+    let mut previous_value = if axis == 0 { previous.x } else { previous.y };
+    let mut previous_inside = previous_value >= bound;
+    for index in 0..len {
+        let current = src.points[index];
+        let current_value = if axis == 0 { current.x } else { current.y };
+        let current_inside = current_value >= bound;
+        if current_inside != previous_inside {
+            let amount = (bound - previous_value) / (current_value - previous_value);
+            dst.push(Point::new(
+                previous.x + (current.x - previous.x) * amount,
+                previous.y + (current.y - previous.y) * amount,
+            ));
+        }
+        if current_inside {
+            dst.push(current);
+        }
+        previous = current;
+        previous_value = current_value;
+        previous_inside = current_inside;
+    }
 }
 
-fn polygon_area(points: &[Point]) -> f64 {
-    if points.len() < 3 {
+#[inline]
+fn clip_axis_max(src: &ClipPolygon, dst: &mut ClipPolygon, axis: u8, bound: f64) {
+    dst.len = 0;
+    let len = src.len;
+    if len == 0 {
+        return;
+    }
+    let mut previous = src.points[len - 1];
+    let mut previous_value = if axis == 0 { previous.x } else { previous.y };
+    let mut previous_inside = previous_value <= bound;
+    for index in 0..len {
+        let current = src.points[index];
+        let current_value = if axis == 0 { current.x } else { current.y };
+        let current_inside = current_value <= bound;
+        if current_inside != previous_inside {
+            let amount = (bound - previous_value) / (current_value - previous_value);
+            dst.push(Point::new(
+                previous.x + (current.x - previous.x) * amount,
+                previous.y + (current.y - previous.y) * amount,
+            ));
+        }
+        if current_inside {
+            dst.push(current);
+        }
+        previous = current;
+        previous_value = current_value;
+        previous_inside = current_inside;
+    }
+}
+
+#[inline]
+fn clip_x_strip(
+    quad_poly: &ClipPolygon,
+    bounds: QuadBounds,
+    left: f64,
+    right: f64,
+    scratch: &mut ClipPolygon,
+    out: &mut ClipPolygon,
+) {
+    let need_left = bounds.min_x < left;
+    let need_right = bounds.max_x > right;
+    match (need_left, need_right) {
+        (false, false) => out.copy_from(quad_poly),
+        (true, false) => clip_axis_min(quad_poly, out, 0, left),
+        (false, true) => clip_axis_max(quad_poly, out, 0, right),
+        (true, true) => {
+            clip_axis_min(quad_poly, scratch, 0, left);
+            if scratch.len == 0 {
+                out.len = 0;
+            } else {
+                clip_axis_max(scratch, out, 0, right);
+            }
+        }
+    }
+}
+
+#[inline]
+fn polygon_y_bounds(polygon: &ClipPolygon) -> (f64, f64) {
+    let mut min_y = f64::INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for &point in polygon.as_slice() {
+        min_y = min_y.min(point.y);
+        max_y = max_y.max(point.y);
+    }
+    (min_y, max_y)
+}
+
+#[inline]
+fn clip_y_area(
+    col_poly: &ClipPolygon,
+    col_min_y: f64,
+    col_max_y: f64,
+    top: f64,
+    bottom: f64,
+    scratch_a: &mut ClipPolygon,
+    scratch_b: &mut ClipPolygon,
+) -> f64 {
+    if col_max_y <= top || col_min_y >= bottom {
         return 0.0;
     }
-    points
-        .iter()
-        .enumerate()
-        .map(|(index, point)| {
-            let next = points[(index + 1) % points.len()];
-            point.x * next.y - next.x * point.y
-        })
-        .sum::<f64>()
-        .abs()
-        * 0.5
+    let need_top = col_min_y < top;
+    let need_bottom = col_max_y > bottom;
+    match (need_top, need_bottom) {
+        (false, false) => polygon_area(col_poly.as_slice()),
+        (true, false) => {
+            clip_axis_min(col_poly, scratch_a, 1, top);
+            polygon_area(scratch_a.as_slice())
+        }
+        (false, true) => {
+            clip_axis_max(col_poly, scratch_a, 1, bottom);
+            polygon_area(scratch_a.as_slice())
+        }
+        (true, true) => {
+            clip_axis_min(col_poly, scratch_a, 1, top);
+            if scratch_a.len < 3 {
+                return 0.0;
+            }
+            clip_axis_max(scratch_a, scratch_b, 1, bottom);
+            polygon_area(scratch_b.as_slice())
+        }
+    }
+}
+
+#[inline]
+fn polygon_area(points: &[Point]) -> f64 {
+    let len = points.len();
+    if len < 3 {
+        return 0.0;
+    }
+    let mut sum = 0.0;
+    for index in 0..len - 1 {
+        let a = points[index];
+        let b = points[index + 1];
+        sum += a.x * b.y - b.x * a.y;
+    }
+    let last = points[len - 1];
+    let first = points[0];
+    sum += last.x * first.y - first.x * last.y;
+    sum.abs() * 0.5
 }
 
 fn homography_from_four(source: [Point; 4], target: [Point; 4]) -> Option<Projective> {
@@ -1084,6 +1267,243 @@ mod tests {
             fixture.depth = depth;
             DewarpModel::from_options(&fixture)
                 .unwrap_or_else(|error| panic!("depth={depth} unexpectedly failed: {error}"));
+        }
+    }
+
+    fn clip_to_rect_reference(
+        quad: &[Point; 4],
+        left: f64,
+        top: f64,
+        right: f64,
+        bottom: f64,
+    ) -> ClipPolygon {
+        let mut polygon = ClipPolygon::from_quad(quad);
+        let mut output = ClipPolygon::default();
+        for (axis, bound, keep_greater) in [
+            (0, left, true),
+            (0, right, false),
+            (1, top, true),
+            (1, bottom, false),
+        ] {
+            if polygon.len == 0 {
+                break;
+            }
+            output.len = 0;
+            for index in 0..polygon.len {
+                let current = polygon.points[index];
+                let previous = polygon.points[(index + polygon.len - 1) % polygon.len];
+                let current_value = if axis == 0 { current.x } else { current.y };
+                let previous_value = if axis == 0 { previous.x } else { previous.y };
+                let current_inside = if keep_greater {
+                    current_value >= bound
+                } else {
+                    current_value <= bound
+                };
+                let previous_inside = if keep_greater {
+                    previous_value >= bound
+                } else {
+                    previous_value <= bound
+                };
+                if current_inside != previous_inside {
+                    let amount = (bound - previous_value) / (current_value - previous_value);
+                    output.push(Point::new(
+                        previous.x + (current.x - previous.x) * amount,
+                        previous.y + (current.y - previous.y) * amount,
+                    ));
+                }
+                if current_inside {
+                    output.push(current);
+                }
+            }
+            std::mem::swap(&mut polygon, &mut output);
+        }
+        polygon
+    }
+
+    fn integrate_quad_reference<I: RasterImage>(
+        source: &I,
+        quad: &[Point; 4],
+        bounds: QuadBounds,
+    ) -> I::Pixel {
+        let min_x = bounds.min_x.floor().max(0.0) as usize;
+        let max_x = bounds.max_x.ceil().min(source.width() as f64) as usize;
+        let min_y = bounds.min_y.floor().max(0.0) as usize;
+        let max_y = bounds.max_y.ceil().min(source.height() as f64) as usize;
+        let mut weighted = I::Pixel::accumulator();
+        let mut area = 0.0;
+        for sy in min_y..max_y {
+            for sx in min_x..max_x {
+                let clipped = clip_to_rect_reference(
+                    quad,
+                    sx as f64,
+                    sy as f64,
+                    (sx + 1) as f64,
+                    (sy + 1) as f64,
+                );
+                let coverage = polygon_area(clipped.as_slice());
+                if coverage > 1e-12 {
+                    I::Pixel::add_weighted(&mut weighted, source.get(sx, sy), coverage);
+                    area += coverage;
+                }
+            }
+        }
+        if area > 1e-12 {
+            I::Pixel::resolve(weighted, area)
+        } else {
+            I::Pixel::white()
+        }
+    }
+
+    #[test]
+    fn optimized_integrate_quad_is_bit_identical_to_reference_across_rotations_curves_and_edges() {
+        // 1. Rotated page with uniform white paper, solid dark ink block, 1-px black dot,
+        //    and high-contrast edges across angles crossing the 2.95 deg bilinear cliff.
+        let mut gray = GrayImage::new(64, 64, 255);
+        let mut rgb = RgbImage::new(64, 64, [255; 3]);
+        // Solid dark block (exercises non-white uniform bbox fast path).
+        for y in 8..22 {
+            for x in 8..22 {
+                gray.set(x, y, 24);
+                rgb.set(x, y, [24, 60, 110]);
+            }
+        }
+        // Single 1-px black dot on white paper (must preserve exact area-integrated gray).
+        gray.set(32, 32, 0);
+        rgb.set(32, 32, [0, 0, 0]);
+        // Textured/gradient region (exercises non-uniform polygon clipping).
+        for y in 38..60 {
+            for x in 10..56 {
+                let v = ((x * 29 + y * 53 + x * y) % 256) as u8;
+                gray.set(x, y, v);
+                rgb.set(x, y, [v, v.wrapping_add(73), v.wrapping_mul(5)]);
+            }
+        }
+
+        for deg in [3.0_f64, 3.2, 5.0, 15.0, 45.0] {
+            let rad = deg.to_radians();
+            let (s, c) = rad.sin_cos();
+            let rotate = move |point: Point| {
+                let dx = point.x - 32.0;
+                let dy = point.y - 32.0;
+                Some(Point::new(32.0 + dx * c - dy * s, 32.0 + dx * s + dy * c))
+            };
+            for y in 0..64 {
+                for x in 0..64 {
+                    let quad = mapped_quad_with(&rotate, x, y).unwrap();
+                    let bounds = QuadBounds::from_quad(&quad);
+                    assert_eq!(
+                        integrate_quad(&gray, &quad, bounds),
+                        integrate_quad_reference(&gray, &quad, bounds),
+                        "gray mismatch at deg={deg} ({x},{y})"
+                    );
+                    assert_eq!(
+                        integrate_quad(&rgb, &quad, bounds),
+                        integrate_quad_reference(&rgb, &quad, bounds),
+                        "rgb mismatch at deg={deg} ({x},{y})"
+                    );
+                }
+            }
+        }
+
+        // 2. Curved dewarp model over the same gray/rgb fixtures.
+        let model = DewarpModel::from_options(&curves()).unwrap();
+        let mut curved_src = GrayImage::new(180, 150, 255);
+        for y in 15..135 {
+            for x in 10..170 {
+                if (x + y) % 19 == 0 || (x > 60 && x < 90 && y > 40 && y < 70) {
+                    curved_src.set(x, y, ((x * 13 + y * 7) % 200) as u8);
+                }
+            }
+        }
+        let warp = |point: Point| model.map_unit_to_source(point.x / 80.0, point.y / 60.0);
+        for y in 0..60 {
+            for x in 0..80 {
+                let Some(quad) = mapped_quad_with(&warp, x, y) else {
+                    continue;
+                };
+                let bounds = QuadBounds::from_quad(&quad);
+                assert_eq!(
+                    integrate_quad(&curved_src, &quad, bounds),
+                    integrate_quad_reference(&curved_src, &quad, bounds),
+                    "curved mismatch at ({x},{y})"
+                );
+            }
+        }
+
+        // 3. Edge cases: out-of-bounds, partially out-of-bounds, degenerate zero-area,
+        //    sub-threshold tiny quad on dark uniform background, large downscale (>8 cols),
+        //    and self-intersecting bowtie quad.
+        let dark = GrayImage::new(32, 32, 42);
+        let edge_quads: [[Point; 4]; 8] = [
+            // Completely outside image
+            [
+                Point::new(-5.0, -5.0),
+                Point::new(-2.0, -5.0),
+                Point::new(-2.0, -2.0),
+                Point::new(-5.0, -2.0),
+            ],
+            // Bbox overlaps [0,1]x[0,1] but diagonal polygon misses image completely
+            [
+                Point::new(-1.0, 0.2),
+                Point::new(-0.8, 0.2),
+                Point::new(0.2, -0.8),
+                Point::new(0.2, -1.0),
+            ],
+            // Partially overlapping left/top border on dark background
+            [
+                Point::new(-0.5, -0.5),
+                Point::new(1.5, -0.5),
+                Point::new(1.5, 1.5),
+                Point::new(-0.5, 1.5),
+            ],
+            // Degenerate zero-area collinear quad inside dark uniform region
+            [
+                Point::new(5.0, 5.0),
+                Point::new(7.0, 7.0),
+                Point::new(9.0, 9.0),
+                Point::new(6.0, 6.0),
+            ],
+            // Tiny sub-1e-12 quad inside dark uniform region (must return white!)
+            [
+                Point::new(10.2, 10.2),
+                Point::new(10.2 + 1e-7, 10.2),
+                Point::new(10.2 + 1e-7, 10.2 + 1e-7),
+                Point::new(10.2, 10.2 + 1e-7),
+            ],
+            // Large >8-column footprint on textured image
+            [
+                Point::new(10.3, 38.4),
+                Point::new(24.7, 39.2),
+                Point::new(23.9, 51.6),
+                Point::new(9.8, 50.8),
+            ],
+            // Bowtie / self-intersecting quad on textured image
+            [
+                Point::new(12.2, 40.2),
+                Point::new(15.8, 43.8),
+                Point::new(15.8, 40.2),
+                Point::new(12.2, 43.8),
+            ],
+            // 1-px single-cell uniform dark quad
+            [
+                Point::new(10.1, 10.1),
+                Point::new(10.9, 10.1),
+                Point::new(10.9, 10.9),
+                Point::new(10.1, 10.9),
+            ],
+        ];
+        for (idx, quad) in edge_quads.iter().enumerate() {
+            let bounds = QuadBounds::from_quad(quad);
+            assert_eq!(
+                integrate_quad(&dark, quad, bounds),
+                integrate_quad_reference(&dark, quad, bounds),
+                "dark edge quad #{idx}"
+            );
+            assert_eq!(
+                integrate_quad(&gray, quad, bounds),
+                integrate_quad_reference(&gray, quad, bounds),
+                "gray edge quad #{idx}"
+            );
         }
     }
 }

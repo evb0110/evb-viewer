@@ -2499,6 +2499,46 @@ struct MaskPreparationOutput {
     rendered_manual_protected_mask: Option<BinaryImage>,
 }
 
+fn binary_black_bounds(mask: &BinaryImage) -> Option<(usize, usize, usize, usize)> {
+    let width = mask.width();
+    let height = mask.height();
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let wpl = mask.words_per_line();
+    let words = mask.words();
+    let mut min_x = width;
+    let mut min_y = height;
+    let mut max_x = 0usize;
+    let mut max_y = 0usize;
+    let mut any = false;
+    for y in 0..height {
+        let row = &words[y * wpl..(y + 1) * wpl];
+        let mut row_first = None;
+        let mut row_last = 0usize;
+        for (word_x, &word) in row.iter().enumerate() {
+            if word != 0 {
+                let first = word_x * 32 + word.leading_zeros() as usize;
+                let last = word_x * 32 + 31 - word.trailing_zeros() as usize;
+                if row_first.is_none() {
+                    row_first = Some(first);
+                }
+                row_last = last;
+            }
+        }
+        if let Some(first) = row_first {
+            if !any {
+                min_y = y;
+                any = true;
+            }
+            max_y = y;
+            min_x = min_x.min(first);
+            max_x = max_x.max(row_last);
+        }
+    }
+    any.then_some((min_x, min_y, max_x.min(width - 1), max_y))
+}
+
 fn render_auxiliary_mask(
     mask: &BinaryImage,
     normalized: &GrayImage,
@@ -2506,11 +2546,168 @@ fn render_auxiliary_mask(
     rendered_width: usize,
     rendered_height: usize,
 ) -> BinaryImage {
+    if rendered_width == 0 || rendered_height == 0 {
+        return BinaryImage::new(rendered_width, rendered_height);
+    }
+    let Some((min_mx, min_my, max_mx, max_my)) = binary_black_bounds(mask) else {
+        return BinaryImage::new(rendered_width, rendered_height);
+    };
     let (mask_scale_x, mask_scale_y) =
         auxiliary_mask_scales(mask.width(), mask.height(), normalized);
-    render_binary_mask(mask, rendered_width, rendered_height, |point| {
-        map_auxiliary_mask_point(render_plan, mask_scale_x, mask_scale_y, point)
-    })
+    if render_plan.affine_inverse().is_none() {
+        return render_binary_mask(mask, rendered_width, rendered_height, |point| {
+            map_auxiliary_mask_point(render_plan, mask_scale_x, mask_scale_y, point)
+        });
+    }
+    let leaf = render_plan.region();
+    let leaf_x = leaf.x;
+    let leaf_y = leaf.y;
+    let leaf_right = leaf.right();
+    let leaf_bottom = leaf.bottom();
+    if leaf_right <= leaf_x || leaf_bottom <= leaf_y {
+        return BinaryImage::new(rendered_width, rendered_height);
+    }
+    let max_clamped_x = (leaf_right - 1.0).max(leaf_x);
+    let max_clamped_y = (leaf_bottom - 1.0).max(leaf_y);
+    let (edge_x0, edge_x1) = if mask_scale_x == 0.0 {
+        if min_mx > 0 {
+            return BinaryImage::new(rendered_width, rendered_height);
+        }
+        (leaf_x, leaf_right)
+    } else {
+        let raw_x0 = (min_mx as f64 - 0.5 - 1e-6) / mask_scale_x;
+        let raw_x1 = (max_mx as f64 + 0.5 + 1e-6) / mask_scale_x;
+        if raw_x1 < leaf_x || raw_x0 > max_clamped_x {
+            return BinaryImage::new(rendered_width, rendered_height);
+        }
+        let src_x0 = raw_x0.max(leaf_x);
+        let src_x1 = raw_x1.min(max_clamped_x);
+        ((src_x0 - 1.0).max(leaf_x), (src_x1 + 2.0).min(leaf_right))
+    };
+    let (edge_y0, edge_y1) = if mask_scale_y == 0.0 {
+        if min_my > 0 {
+            return BinaryImage::new(rendered_width, rendered_height);
+        }
+        (leaf_y, leaf_bottom)
+    } else {
+        let raw_y0 = (min_my as f64 - 0.5 - 1e-6) / mask_scale_y;
+        let raw_y1 = (max_my as f64 + 0.5 + 1e-6) / mask_scale_y;
+        if raw_y1 < leaf_y || raw_y0 > max_clamped_y {
+            return BinaryImage::new(rendered_width, rendered_height);
+        }
+        let src_y0 = raw_y0.max(leaf_y);
+        let src_y1 = raw_y1.min(max_clamped_y);
+        ((src_y0 - 1.0).max(leaf_y), (src_y1 + 2.0).min(leaf_bottom))
+    };
+    let center_shift = if render_plan.is_enlarged() { 0.5 } else { 0.0 };
+    let corners = [
+        Point::new(edge_x0, edge_y0),
+        Point::new(edge_x1, edge_y0),
+        Point::new(edge_x0, edge_y1),
+        Point::new(edge_x1, edge_y1),
+    ];
+    let (out_x0, out_y0, out_x1, out_y1) = {
+        let mut min_ox = f64::INFINITY;
+        let mut min_oy = f64::INFINITY;
+        let mut max_ox = f64::NEG_INFINITY;
+        let mut max_oy = f64::NEG_INFINITY;
+        let mut all_valid = true;
+        for corner in corners {
+            if let Some(mapped) = render_plan.source_to_output(corner) {
+                if mapped.x.is_finite() && mapped.y.is_finite() {
+                    let ox = mapped.x - center_shift;
+                    let oy = mapped.y - center_shift;
+                    min_ox = min_ox.min(ox);
+                    min_oy = min_oy.min(oy);
+                    max_ox = max_ox.max(ox);
+                    max_oy = max_oy.max(oy);
+                } else {
+                    all_valid = false;
+                    break;
+                }
+            } else {
+                all_valid = false;
+                break;
+            }
+        }
+        if all_valid {
+            let x0 = ((min_ox.floor() - 2.0).max(0.0) as usize).min(rendered_width);
+            let y0 = ((min_oy.floor() - 2.0).max(0.0) as usize).min(rendered_height);
+            let x1 = ((max_ox.ceil() + 2.0).max(0.0) as usize).min(rendered_width);
+            let y1 = ((max_oy.ceil() + 2.0).max(0.0) as usize).min(rendered_height);
+            (x0, y0, x1, y1)
+        } else {
+            (0, 0, rendered_width, rendered_height)
+        }
+    };
+    if out_x0 >= out_x1 || out_y0 >= out_y1 {
+        return BinaryImage::new(rendered_width, rendered_height);
+    }
+
+    let min_mx_i = min_mx as isize;
+    let max_mx_i = max_mx as isize;
+    let min_my_i = min_my as isize;
+    let max_my_i = max_my as isize;
+    let first_word = out_x0 / 32;
+    let last_word = out_x1.div_ceil(32);
+    let active_words = last_word - first_word;
+    let active_rows = out_y1 - out_y0;
+
+    let fill_row = |y: usize, row_words: &mut [u32]| {
+        let py = y as f64;
+        for (local_word, target) in row_words.iter_mut().enumerate() {
+            let first_x = (first_word + local_word) * 32;
+            let bit_start = out_x0.saturating_sub(first_x);
+            let bit_end = out_x1.saturating_sub(first_x).min(32);
+            let mut word = 0u32;
+            for bit in bit_start..bit_end {
+                let Some(mapped) = map_auxiliary_mask_point(
+                    render_plan,
+                    mask_scale_x,
+                    mask_scale_y,
+                    Point::new((first_x + bit) as f64, py),
+                ) else {
+                    continue;
+                };
+                let mx = mapped.x.round() as isize;
+                let my = mapped.y.round() as isize;
+                if mx >= min_mx_i
+                    && mx <= max_mx_i
+                    && my >= min_my_i
+                    && my <= max_my_i
+                    && mask.get(mx as usize, my as usize)
+                {
+                    word |= 1 << (31 - bit);
+                }
+            }
+            *target = word;
+        }
+    };
+
+    const PARALLEL_ACTIVE_PIXELS: usize = 65_536;
+    if scan_primitives::parallel::current_num_threads() > 1
+        && active_rows.saturating_mul(out_x1 - out_x0) >= PARALLEL_ACTIVE_PIXELS
+    {
+        let mut active = vec![0u32; active_rows * active_words];
+        active
+            .par_chunks_mut(active_words)
+            .enumerate()
+            .for_each(|(row_offset, row_words)| {
+                fill_row(out_y0 + row_offset, row_words);
+            });
+        BinaryImage::from_row_words(rendered_width, rendered_height, |y, row| {
+            if y >= out_y0 && y < out_y1 {
+                let start = (y - out_y0) * active_words;
+                row[first_word..last_word].copy_from_slice(&active[start..start + active_words]);
+            }
+        })
+    } else {
+        BinaryImage::from_row_words(rendered_width, rendered_height, |y, row| {
+            if y >= out_y0 && y < out_y1 {
+                fill_row(y, &mut row[first_word..last_word]);
+            }
+        })
+    }
 }
 
 fn prepare_region_masks(input: MaskPreparationInput<'_>) -> MaskPreparationOutput {
@@ -4420,6 +4617,141 @@ mod tests;
 #[cfg(test)]
 #[path = "bilevel_enlargement_tests.rs"]
 mod bilevel_enlargement_tests;
+
+#[cfg(test)]
+mod auxiliary_mask_tests {
+    use super::*;
+
+    fn render_auxiliary_mask_reference(
+        mask: &BinaryImage,
+        normalized: &GrayImage,
+        render_plan: &ComposedRenderPlan,
+        rendered_width: usize,
+        rendered_height: usize,
+    ) -> BinaryImage {
+        let (mask_scale_x, mask_scale_y) =
+            auxiliary_mask_scales(mask.width(), mask.height(), normalized);
+        BinaryImage::from_fn_parallel(rendered_width, rendered_height, |x, y| {
+            let Some(mapped) = map_auxiliary_mask_point(
+                render_plan,
+                mask_scale_x,
+                mask_scale_y,
+                Point::new(x as f64, y as f64),
+            ) else {
+                return false;
+            };
+            let source_x = mapped.x.round() as isize;
+            let source_y = mapped.y.round() as isize;
+            source_x >= 0
+                && source_y >= 0
+                && source_x < mask.width() as isize
+                && source_y < mask.height() as isize
+                && mask.get(source_x as usize, source_y as usize)
+        })
+    }
+
+    fn patterned_mask(
+        width: usize,
+        height: usize,
+        x0: usize,
+        y0: usize,
+        x1: usize,
+        y1: usize,
+    ) -> BinaryImage {
+        let mut mask = BinaryImage::new(width, height);
+        for y in y0..y1 {
+            for x in x0..x1 {
+                if (x * 7 + y * 13) % 5 < 2 || x == x0 || x + 1 == x1 || y == y0 || y + 1 == y1 {
+                    mask.set(x, y, true);
+                }
+            }
+        }
+        mask
+    }
+
+    #[test]
+    fn render_auxiliary_mask_is_bit_identical_to_reference_across_affine_plans() {
+        let normalized = GrayImage::new(240, 200, 255);
+        let full_mask = patterned_mask(240, 200, 25, 31, 145, 162);
+        let scaled_mask = patterned_mask(120, 100, 13, 17, 79, 83);
+        let empty_mask = BinaryImage::new(120, 100);
+
+        // 1. Identity plan
+        let identity_plan = ComposedRenderPlan::new(
+            Rect::new(0.0, 0.0, 240.0, 200.0),
+            Affine::IDENTITY,
+            Affine::IDENTITY,
+            None,
+            240,
+            200,
+            Rect::new(0.0, 0.0, 240.0, 200.0),
+        );
+        assert_eq!(
+            render_auxiliary_mask(&full_mask, &normalized, &identity_plan, 240, 200),
+            render_auxiliary_mask_reference(&full_mask, &normalized, &identity_plan, 240, 200),
+        );
+
+        // 2. Empty mask
+        assert_eq!(
+            render_auxiliary_mask(&empty_mask, &normalized, &identity_plan, 240, 200),
+            render_auxiliary_mask_reference(&empty_mask, &normalized, &identity_plan, 240, 200),
+        );
+
+        // 3. Rotated (deskewed) + cropped leaf + scaled 150->300 mask
+        let leaf = Rect::new(35.0, 12.0, 180.0, 170.0);
+        let deskew_fwd = Affine::translation(-90.0, -85.0)
+            .then(Affine::rotation_radians(0.047))
+            .then(Affine::translation(90.0, 85.0));
+        let deskew_inv = deskew_fwd.inverse().unwrap();
+        let rotated_plan = ComposedRenderPlan::new(
+            leaf,
+            deskew_fwd,
+            deskew_inv,
+            None,
+            180,
+            170,
+            Rect::new(11.0, 7.0, 157.0, 149.0),
+        );
+        assert_eq!(
+            render_auxiliary_mask(&scaled_mask, &normalized, &rotated_plan, 157, 149),
+            render_auxiliary_mask_reference(&scaled_mask, &normalized, &rotated_plan, 157, 149),
+        );
+
+        // 4. Enlarged plan (2x and 3x, plus large active bbox exercising parallel path)
+        let enlarged_2x = ComposedRenderPlan::enlarged(
+            leaf,
+            deskew_fwd,
+            deskew_inv,
+            Rect::new(8.0, 5.0, 160.0, 150.0),
+            (2.0, 2.0),
+            Rect::new(0.0, 0.0, 320.0, 300.0),
+        );
+        assert_eq!(
+            render_auxiliary_mask(&scaled_mask, &normalized, &enlarged_2x, 320, 300),
+            render_auxiliary_mask_reference(&scaled_mask, &normalized, &enlarged_2x, 320, 300),
+        );
+
+        let enlarged_3x = ComposedRenderPlan::enlarged(
+            Rect::new(0.0, 0.0, 120.0, 100.0),
+            Affine::IDENTITY,
+            Affine::IDENTITY,
+            Rect::new(0.0, 0.0, 120.0, 100.0),
+            (3.0, 3.0),
+            Rect::new(0.0, 0.0, 360.0, 300.0),
+        );
+        assert_eq!(
+            render_auxiliary_mask(&scaled_mask, &normalized, &enlarged_3x, 360, 300),
+            render_auxiliary_mask_reference(&scaled_mask, &normalized, &enlarged_3x, 360, 300),
+        );
+
+        // 5. Mask with black pixels strictly outside the leaf region
+        let sibling_only = patterned_mask(240, 200, 0, 0, 30, 100);
+        assert_eq!(
+            render_auxiliary_mask(&sibling_only, &normalized, &rotated_plan, 157, 149),
+            render_auxiliary_mask_reference(&sibling_only, &normalized, &rotated_plan, 157, 149),
+        );
+    }
+}
 
 #[path = "source_gray.rs"]
 pub(super) mod source_gray;

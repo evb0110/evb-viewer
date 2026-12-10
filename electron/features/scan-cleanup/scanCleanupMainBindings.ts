@@ -24,7 +24,9 @@ const pageInputsService = createScanCleanupPageInputsService({
     detection: detectionService,
     nativeDependencies: defaultScanCleanupDetectionDependencies,
 });
-const service = createScanCleanupService();
+const service = createScanCleanupService(undefined, {
+    rasterRetention: detectionService.rasterRetention,
+});
 const settingsStore = createScanCleanupSettingsStore({
     filePath: join(app.getPath('userData'), SCAN_CLEANUP_SETTINGS_FILE_NAME),
     onSettingsChanged: broadcastGlobalPreferences,
