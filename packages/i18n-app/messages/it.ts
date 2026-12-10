@@ -899,6 +899,7 @@ export default {
         bookmarks: 'Segnalibri',
         search: 'Cerca',
         resize: 'Ridimensiona barra laterale',
+        panelLabel: 'Barra laterale del documento',
     },
     annotations: {
         externalLink: 'Collegamento a {url}',
@@ -934,6 +935,9 @@ export default {
         stroke: 'Tratto',
         textSize: 'Dimensione testo',
         moveTextBox: 'Trascina per spostare la casella di testo',
+        moveImage: 'Sposta immagine',
+        resizeImageHandle: "Ridimensiona l'immagine da {direction}",
+        rotateImage: 'Ruota immagine',
         readOnlyBorderStyle: "Lo stile del bordo di questa etichetta non può essere modificato qui; mantiene l'aspetto originale.",
         textResizeHint:
             'Trascina la maniglia per spostare la casella. Fai doppio clic sul testo per modificarlo. Gli angoli ridimensionano il testo, i lati cambiano il ritorno a capo.',

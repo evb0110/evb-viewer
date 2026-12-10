@@ -93,4 +93,41 @@ describe('useTabDragReorder', () => {
         expect(drag.shouldSuppressClick()).toBe(true);
         app.unmount();
     });
+
+    it('ignores touch pointerdown so horizontal swipes scroll the tab strip on mobile', async () => {
+        const container = document.createElement('div');
+        const firstTab = document.createElement('button');
+        firstTab.dataset.tabId = 'tab-1';
+        firstTab.setPointerCapture = vi.fn();
+        container.append(firstTab);
+        document.body.append(container);
+
+        const onReorder = vi.fn();
+        const {useTabDragReorder} = await import('@app/modules/workspace-shell/composables/useTabDragReorder');
+        let drag!: ReturnType<typeof useTabDragReorder>;
+        const appHost = document.createElement('div');
+        document.body.append(appHost);
+        const app = createApp({
+            setup() {
+                drag = useTabDragReorder(ref(container), onReorder);
+                return () => null;
+            },
+        });
+        app.mount(appHost);
+
+        drag.onPointerDown(
+            pointerEvent({
+                button: 0,
+                pointerType: 'touch',
+                clientX: 120,
+                currentTarget: firstTab,
+                pointerId: 1,
+            }),
+            0,
+        );
+
+        expect(firstTab.setPointerCapture).not.toHaveBeenCalled();
+        expect(drag.isDragging.value).toBe(false);
+        app.unmount();
+    });
 });

@@ -189,4 +189,57 @@ describe('PdfAnnotationNoteWindow size', () => {
             vi.unstubAllGlobals();
         }
     });
+
+    it('exposes region accessibility attributes and supports touch pointer dragging', async () => {
+        const note = mountNoteWindow({
+            x: 100,
+            y: 100,
+            width: 300,
+            height: 240,
+        });
+        await nextTick();
+
+        expect(note.element.getAttribute('role')).toBe('region');
+        expect(note.element.getAttribute('aria-label')).toBe('noteWindow.popUpNote');
+        expect(note.element.querySelector('textarea')?.getAttribute('aria-label')).toBe('noteWindow.writeNote');
+
+        const title = note.element.querySelector<HTMLElement>('.note-window__title')!;
+        title.dispatchEvent(
+            new PointerEvent('pointerdown', {
+                bubbles: true,
+                cancelable: true,
+                button: 0,
+                pointerId: 7,
+                pointerType: 'touch',
+                isPrimary: true,
+                clientX: 120,
+                clientY: 110,
+            }),
+        );
+        await nextTick();
+        window.dispatchEvent(
+            new PointerEvent('pointermove', {
+                bubbles: true,
+                pointerId: 7,
+                pointerType: 'touch',
+                clientX: 170,
+                clientY: 150,
+            }),
+        );
+        window.dispatchEvent(
+            new PointerEvent('pointerup', {
+                bubbles: true,
+                pointerId: 7,
+                pointerType: 'touch',
+                clientX: 170,
+                clientY: 150,
+            }),
+        );
+        await nextTick();
+
+        expect(note.state.position).toMatchObject({
+            x: 150,
+            y: 140,
+        });
+    });
 });

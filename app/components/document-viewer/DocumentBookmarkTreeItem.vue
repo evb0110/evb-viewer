@@ -465,4 +465,11 @@ function handleDrop(event: DragEvent) {
     opacity: 1;
     pointer-events: auto;
 }
+
+@media (hover: none) {
+    .pdf-bookmark-item-actions-trigger {
+        opacity: 1;
+        pointer-events: auto;
+    }
+}
 </style>

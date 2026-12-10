@@ -19,8 +19,13 @@
                 'is-sliding': isSliding,
             }"
             :style="sidebarPresentationStyle"
+            :role="isOverlayDialogActive ? 'dialog' : undefined"
+            :aria-modal="isOverlayDialogActive ? 'true' : undefined"
+            :aria-label="isOverlayDialogActive ? t('sidebar.panelLabel') : undefined"
             :aria-hidden="showSidebar ? undefined : 'true'"
             :inert="showSidebar ? undefined : true"
+            tabindex="-1"
+            @keydown="handleOverlayKeydown"
             @transitionend="handleWrapperTransitionEnd"
         >
             <div
@@ -55,7 +60,10 @@
                 @resize-by="emit('resize-by', $event)"
             />
         </div>
-        <div class="workspace-main__viewer">
+        <div
+            class="workspace-main__viewer"
+            :inert="isOverlayDialogActive ? true : undefined"
+        >
             <slot />
         </div>
     </main>
@@ -64,6 +72,7 @@
 <script setup lang="ts">
 import type {CSSProperties} from 'vue';
 import {useResizeObserver, useTimeoutFn} from '@vueuse/core';
+import {useOverlaySidebarDialog} from '@app/modules/workspace-shell/composables/useOverlaySidebarDialog';
 import {SIDEBAR_SLIDE_END_FALLBACK_MARGIN_MS} from '@app/constants/timeouts';
 import {BrowserLogger} from '@app/utils/browserLogger';
 import {SIDEBAR} from '@app/constants/pdfLayout';
@@ -71,6 +80,7 @@ import AppResizeSash from '@app/components/AppResizeSash.vue';
 
 const {t} = useTypedI18n();
 const {
+    isActive = true,
     isOverlay,
     isResizingSidebar,
     showSidebar,
@@ -78,6 +88,7 @@ const {
     sidebarMaxWidth,
     sidebarWrapperStyle = undefined,
 } = defineProps<{
+    isActive?: boolean;
     showSidebar: boolean;
     sidebarContentWidth: number;
     sidebarMaxWidth: number;
@@ -97,6 +108,13 @@ const emit = defineEmits<{
 }>();
 const workspaceMainRef = useTemplateRef<HTMLElement>('workspaceMainRef');
 const sidebarWrapperRef = useTemplateRef<HTMLElement>('sidebarWrapperRef');
+const isOverlayDialogActive = computed(() => isActive && isOverlay && showSidebar);
+const {handleOverlayKeydown} = useOverlaySidebarDialog({
+    isDialogActive: isOverlayDialogActive,
+    workspaceMainRef,
+    sidebarWrapperRef,
+    onDismiss: () => emit('dismiss'),
+});
 const sidebarPresentationStyle = computed<CSSProperties>(() => {
     const {width, ...rest} = sidebarWrapperStyle ?? {};
     return showSidebar

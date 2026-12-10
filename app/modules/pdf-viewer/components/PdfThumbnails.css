@@ -31,6 +31,12 @@
     opacity: 1;
 }
 
+@media (hover: none) {
+    .pdf-thumbnail-selection-toggle {
+        opacity: 1;
+    }
+}
+
 .pdf-thumbnail-selection-toggle:hover {
     border-color: var(--ui-primary);
     background: var(--app-sidebar-control-hover-bg);

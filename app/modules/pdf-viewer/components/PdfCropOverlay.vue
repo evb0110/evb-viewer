@@ -23,8 +23,18 @@
         <div
             v-if="!selectionRect"
             class="crop-hint"
+            @pointerdown.stop
+            @pointerup.stop
         >
-            {{ hintLabel }}
+            <span>{{ hintLabel }}</span>
+            <UButton
+                type="button"
+                variant="outline"
+                color="neutral"
+                size="xs"
+                @click.stop="cancelSelection"
+                >{{ t('common.cancel') }}</UButton
+            >
         </div>
     </div>
 </template>
@@ -42,6 +52,7 @@ import {regionRectStyle} from '@app/modules/pdf-viewer/engine/regionRectStyle';
 const {active, selectionRect, hintLabel} = defineProps<IRegionSelectionOverlayBaseProps>();
 const emit = defineEmits<IRegionSelectionOverlayEmits>();
 const overlayRef = ref<HTMLElement | null>(null);
+const {t} = useTypedI18n();
 const keyboardController = inject(pdfCropSelectionKeyboardKey, null);
 
 const {handlePointerDown, handlePointerMove, handlePointerUp, handleContextMenu, handleWheel} = useEmittedPdfRegionSelectionOverlay(
@@ -87,6 +98,7 @@ const {handleKeyboardKey} = usePdfSelectionOverlayFocus({
 .crop-overlay.is-active {
     pointer-events: auto;
     cursor: crosshair;
+    touch-action: none;
 }
 
 .crop-selection {
@@ -102,14 +114,21 @@ const {handleKeyboardKey} = usePdfSelectionOverlayFocus({
     top: var(--app-crop-hint-offset-top);
     left: 50%;
     transform: translateX(-50%);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: var(--app-space-3xl);
+    max-width: calc(100% - var(--app-space-12xl));
     padding: var(--app-crop-hint-padding);
     border-radius: var(--app-crop-hint-radius);
     border: 1px solid var(--app-crop-hint-border);
     background: var(--app-crop-hint-bg);
     color: var(--app-crop-hint-fg);
     font-size: var(--app-crop-hint-font-size);
-    line-height: 1;
-    pointer-events: none;
+    line-height: 1.25;
+    text-align: center;
+    pointer-events: auto;
     animation: crop-hint-enter 180ms ease-out;
 }
 

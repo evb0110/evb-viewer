@@ -798,6 +798,12 @@ function applyDrawStyle(style: TDrawStyle) {
     box-shadow: none;
 }
 
+@media (pointer: coarse) {
+    .annotation-style-editor {
+        --app-annotation-color-swatch-size: var(--app-space-16xl);
+    }
+}
+
 .style-width-control {
     display: flex;
     width: 100%;

@@ -26,6 +26,7 @@ import type {TPdfDocumentView} from '@app/modules/pdf-viewer/runtime/sessions/pd
 import type {TPdfViewportSession} from '@app/modules/pdf-viewer/runtime/sessions/createPdfViewportSession';
 import type {TPdfRenderingSession} from '@app/modules/pdf-viewer/runtime/sessions/createPdfRenderingSession';
 import type {IAnnotationContextMenuPayload} from '@app/modules/pdf-viewer/engine/annotationContextMenuPayload';
+import {isTouchContextMenuEvent} from '@app/utils/touchContextMenu';
 import type {
     IAnnotationCreationFailureReport,
     TAnnotationCreationFailureReason,
@@ -752,6 +753,9 @@ export const createPdfAnnotationSession = (options: ICreatePdfAnnotationSessionO
             }
         },
         handleAnnotationCommentContextMenu: (event: MouseEvent) => {
+            if (isTouchContextMenuEvent(event)) {
+                return;
+            }
             const comment = summaryFromTarget(event.target);
             event.preventDefault();
             event.stopPropagation();

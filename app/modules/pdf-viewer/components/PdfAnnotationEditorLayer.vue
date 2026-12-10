@@ -15,7 +15,7 @@
         @pointercancel="handlePointerCancel"
         @lostpointercapture="handleLostPointerCapture"
         @click.stop="handleSurfaceClick"
-        @contextmenu.prevent="handleSurfaceContextMenu"
+        @contextmenu="handleSurfaceContextMenu"
         @dblclick.stop="handleSurfaceDblClick"
         @keydown.capture="clearClickSuppression"
         @keydown="keyboardCommands.handleKeydown"
@@ -174,6 +174,7 @@ import {useAnnotationKeyboardCommands} from '@app/modules/pdf-viewer/annotations
 import type {IAnnotationMarkerRect, IShapeAnnotation, TAnnotationTool} from '@app/types/annotations';
 import {isShapeTool} from '@app/modules/pdf-viewer/engine/annotations/annotationRules';
 import {BrowserLogger} from '@app/utils/browserLogger';
+import {ensureTouchContextMenuTracking, isTouchContextMenuEvent} from '@app/utils/touchContextMenu';
 import {createRafCoalescedCallback} from '@app/utils/createRafCoalescedCallback';
 import type {IShapeDrawing} from '@app/modules/pdf-viewer/tools/annotationShapeDrawing';
 
@@ -1163,6 +1164,10 @@ function handleSurfaceClick(event: MouseEvent) {
 }
 
 function handleSurfaceContextMenu(event: MouseEvent) {
+    ensureTouchContextMenuTracking();
+    if (isTouchContextMenuEvent(event)) {
+        return;
+    }
     const id = annotationIdFromEditorEvent(event);
     if (!id) {
         return;
@@ -1174,6 +1179,7 @@ function handleSurfaceContextMenu(event: MouseEvent) {
         // properties menu at this layer.
         return;
     }
+    event.preventDefault();
     event.stopPropagation();
     surface.select([id], {additive: event.shiftKey});
     surface.openShapeContextMenu({

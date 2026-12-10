@@ -5,6 +5,7 @@ import {normalizePdfJsAnnotationId} from '@app/utils/pdfAnnotationRefs';
 import type {IPdfjsLinkService} from '@app/types/pdfjsLinkService';
 import {createPdfjsAnnotationLayer, renderPdfjsAnnotationLayer} from '@app/services/pdfjs/pdfViewerFacade';
 import {BrowserLogger} from '@app/utils/browserLogger';
+import {ensureTouchContextMenuTracking, isTouchContextMenuEvent} from '@app/utils/touchContextMenu';
 import {runCoordinatedPdfPageOperation} from '@app/modules/pdf-viewer/engine/pdf-page-render-coordinator/coordinatedPdfPageRender';
 import {getShellCapability} from '@app/utils/getShellCapability';
 import {normalizeAllowedExternalUrl} from '@contracts/externalUrl';
@@ -338,6 +339,10 @@ function bindNativeLinkInteractions(anchor: HTMLAnchorElement, onExternalActivat
         event.stopImmediatePropagation();
     });
     anchor.addEventListener('contextmenu', (event) => {
+        ensureTouchContextMenuTracking();
+        if (isTouchContextMenuEvent(event)) {
+            return;
+        }
         event.preventDefault();
     });
     anchor.draggable = false;

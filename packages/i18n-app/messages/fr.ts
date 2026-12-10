@@ -901,6 +901,7 @@ export default {
         bookmarks: 'Signets',
         search: 'Recherche',
         resize: 'Redimensionner le panneau latéral',
+        panelLabel: 'Panneau latéral du document',
     },
     annotations: {
         externalLink: 'Lien vers {url}',
@@ -937,6 +938,9 @@ export default {
         stroke: 'Contour',
         textSize: 'Taille du texte',
         moveTextBox: 'Faire glisser pour déplacer le bloc de texte',
+        moveImage: "Déplacer l'image",
+        resizeImageHandle: "Redimensionner l'image depuis {direction}",
+        rotateImage: "Faire pivoter l'image",
         readOnlyBorderStyle: "Le style de bordure de cette étiquette ne peut pas être modifié ici ; elle garde son aspect d'origine.",
         textResizeHint:
             'Faites glisser la poignée pour déplacer le bloc. Double-cliquez sur le texte pour le modifier. Les coins redimensionnent le texte et les côtés ajustent les retours à la ligne.',

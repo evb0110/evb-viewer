@@ -25,7 +25,7 @@
                 type="button"
                 class="pdf-image-placement__surface"
                 :disabled="busy"
-                :aria-label="t('annotations.imageLabel')"
+                :aria-label="t('annotations.moveImage')"
                 @mousedown.stop.prevent
                 @pointerdown.stop.prevent="handleMovePointerDown"
             />
@@ -38,7 +38,7 @@
                     :class="`pdf-image-placement__resizer--${handle}`"
                     :style="getResizeHandleStyle(handle)"
                     :disabled="busy"
-                    :aria-label="t('annotations.imageLabel')"
+                    :aria-label="getResizeHandleAriaLabel(handle)"
                     @mousedown.stop.prevent
                     @pointerdown.stop.prevent="handleResizePointerDown(handle, $event)"
                 />
@@ -47,7 +47,7 @@
                     type="button"
                     class="pdf-image-placement__rotate-handle"
                     :disabled="busy"
-                    :aria-label="t('annotations.imageLabel')"
+                    :aria-label="t('annotations.rotateImage')"
                     @mousedown.stop.prevent
                     @pointerdown.stop.prevent="handleRotatePointerDown"
                 />
@@ -146,6 +146,12 @@ const transformStyle = computed((): Record<string, string> => ({
 
 function getResizeHandleStyle(handle: TImagePlacementResizeHandle) {
     return {cursor: getImagePlacementResizeCursorStyle(handle, placement?.rotationDegrees ?? 0)};
+}
+
+function getResizeHandleAriaLabel(handle: TImagePlacementResizeHandle) {
+    return t('annotations.resizeImageHandle', {
+        direction: t(`scanCleanup.preview.resizeDirections.${handle}`),
+    });
 }
 
 const transformRef = ref<HTMLElement | null>(null);
@@ -650,6 +656,12 @@ onBeforeUnmount(() => {
     position: absolute;
     z-index: var(--app-z-pdf-image-placement);
     touch-action: none;
+}
+
+@media (pointer: coarse) {
+    .pdf-image-placement {
+        --app-pdf-image-placement-rotate-handle-size: var(--app-space-16xl);
+    }
 }
 
 .pdf-image-placement__transform {

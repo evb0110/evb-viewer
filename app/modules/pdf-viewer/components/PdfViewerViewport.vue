@@ -327,3 +327,12 @@ onMounted(() => {
 
 onBeforeUnmount(() => releaseViewportFeature?.());
 </script>
+
+<style scoped>
+.pdf-viewer-page-track :deep(.text-layer),
+.pdf-viewer-page-track :deep(.text-layer span),
+.pdf-viewer-page-track :deep(.text-layer br) {
+    user-select: text;
+    -webkit-touch-callout: default;
+}
+</style>

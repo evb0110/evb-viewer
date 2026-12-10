@@ -72,6 +72,12 @@ const {
     background: var(--app-sidebar-control-hover-bg);
 }
 
+@media (hover: none) {
+    .document-thumbnail-item {
+        --document-thumbnail-action-opacity: 1;
+    }
+}
+
 .document-thumbnail-item.is-current {
     --document-thumbnail-page-shadow: 0 0 0 2px var(--ui-text), var(--app-document-page-shadow);
 }

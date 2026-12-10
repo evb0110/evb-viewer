@@ -934,6 +934,12 @@ function openComment(comment: IAnnotationCommentSummary) {
     opacity: 1;
 }
 
+@media (hover: none) {
+    .note-item-delete {
+        opacity: 1;
+    }
+}
+
 .note-item-text {
     flex-shrink: 0;
     box-sizing: content-box;

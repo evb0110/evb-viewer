@@ -89,6 +89,7 @@
 
             <main class="start-main">
                 <template v-if="activeSection === 'recent'">
+                    <h1 class="sr-only">{{ t('emptyState.start') }}</h1>
                     <section
                         class="start-open-panel"
                         :aria-labelledby="openPanelButtonId"

@@ -48,13 +48,14 @@
             {{ title }}
         </h1>
 
-        <main
+        <component
+            :is="showHeader ? 'main' : 'div'"
             ref="body"
             class="tool-page-body"
             :class="bodyScroll ? 'app-scrollbar app-scroll-region--balanced' : 'tool-page-body--no-scroll'"
         >
             <slot />
-        </main>
+        </component>
     </section>
 </template>
 

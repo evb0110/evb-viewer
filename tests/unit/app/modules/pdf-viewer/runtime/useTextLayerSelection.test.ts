@@ -77,4 +77,29 @@ describe('useTextLayerSelection', () => {
         expect(pdf.layer.contains(pdf.sentinel)).toBe(true);
         expect(assistant.contains(pdf.sentinel)).toBe(false);
     });
+
+    it('does not activate the mouse drag sentinel during touch text selection', () => {
+        const pdf = createTextLayer('Touch selectable text');
+
+        pdf.layer.dispatchEvent(
+            new PointerEvent('pointerdown', {
+                bubbles: true,
+                pointerType: 'touch',
+            }),
+        );
+        dispatchSelection(pdf.text, pdf.text);
+
+        expect(pdf.layer.classList.contains('selecting')).toBe(false);
+        expect(pdf.layer.lastElementChild).toBe(pdf.sentinel);
+
+        pdf.layer.dispatchEvent(
+            new PointerEvent('pointerdown', {
+                bubbles: true,
+                pointerType: 'mouse',
+            }),
+        );
+        dispatchSelection(pdf.text, pdf.text);
+
+        expect(pdf.layer.classList.contains('selecting')).toBe(true);
+    });
 });

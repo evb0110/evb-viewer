@@ -2255,4 +2255,10 @@ watch(
 .content-handle:focus-visible::after {
     opacity: 1;
 }
+
+@media (hover: none) {
+    .content-handle::after {
+        opacity: 1;
+    }
+}
 </style>

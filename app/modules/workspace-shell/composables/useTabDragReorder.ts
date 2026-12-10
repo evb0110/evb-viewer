@@ -459,7 +459,7 @@ export const useTabDragReorder = (
     }
 
     function onPointerDown(e: PointerEvent, index: number) {
-        if (e.button !== 0) {
+        if (e.button !== 0 || e.pointerType === 'touch') {
             return;
         }
 

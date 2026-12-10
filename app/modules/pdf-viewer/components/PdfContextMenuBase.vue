@@ -91,6 +91,9 @@ function clearActiveItem() {
 }
 
 function handleMenuPointerMove(event: PointerEvent) {
+    if (event.pointerType === 'touch') {
+        return;
+    }
     const target = event.target;
     const item = target instanceof Element ? getMenuItems().find((element) => element.contains(target)) : undefined;
     if (!item) {

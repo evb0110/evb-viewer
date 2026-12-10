@@ -721,25 +721,10 @@ defineExpose({focusSearch});
     border-radius: var(--app-radius-xs);
     color: var(--ui-text-muted);
     cursor: pointer;
-    opacity: 0;
-}
-
-.picker-row[data-highlighted] .row-star,
-.row-star:focus-visible,
-.row-star.is-favorite {
-    opacity: 1;
 }
 
 .row-star.is-favorite {
     color: var(--ui-warning);
-}
-
-.row-star.is-favorite.on-hover {
-    opacity: 0;
-}
-
-.row-star.on-hover:focus-visible {
-    opacity: 1;
 }
 
 .row-kbd {
@@ -769,8 +754,9 @@ defineExpose({focusSearch});
         background: color-mix(in oklab, var(--ui-text) 10%, transparent);
     }
 
-    .picker-row:hover .row-star {
-        opacity: 1;
+    .picker-row:not(:hover, [data-highlighted]) .row-star:not(.is-favorite, :focus-visible),
+    .picker-row:not(:hover, [data-highlighted]) .row-star.on-hover:not(:focus-visible) {
+        opacity: 0;
     }
 }
 

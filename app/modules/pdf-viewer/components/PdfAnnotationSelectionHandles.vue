@@ -189,9 +189,36 @@ const handlesStyle = computed(() =>
         : undefined,
 );
 
+function resolveNearestHandle(fallback: TAnnotationResizeHandle, event: PointerEvent): TAnnotationResizeHandle {
+    const root = handlesRef.value;
+    if (!root || event.pointerType !== 'touch') {
+        return fallback;
+    }
+    let nearest = fallback;
+    let bestDistanceSq = Number.POSITIVE_INFINITY;
+    for (const element of root.querySelectorAll<HTMLElement>('[data-pdf-annotation-resize-handle]')) {
+        const candidate = element.dataset.pdfAnnotationResizeHandle as TAnnotationResizeHandle | undefined;
+        if (!candidate) {
+            continue;
+        }
+        const box = element.getBoundingClientRect();
+        if (box.width <= 0 && box.height <= 0) {
+            continue;
+        }
+        const dx = event.clientX - (box.left + box.width / 2);
+        const dy = event.clientY - (box.top + box.height / 2);
+        const distanceSq = dx * dx + dy * dy;
+        if (distanceSq < bestDistanceSq) {
+            bestDistanceSq = distanceSq;
+            nearest = candidate;
+        }
+    }
+    return nearest;
+}
+
 function handlePointerDown(handle: TAnnotationResizeHandle, event: PointerEvent) {
     if (entity?.kind === 'text-box' || entity?.kind === 'placed-image' || entity?.kind === 'shape') {
-        emit('resize-start', handle, event);
+        emit('resize-start', resolveNearestHandle(handle, event), event);
     }
 }
 </script>
@@ -215,5 +242,17 @@ function handlePointerDown(handle: TAnnotationResizeHandle, event: PointerEvent)
     font-size: var(--app-text-size-caption);
     white-space: nowrap;
     pointer-events: none;
+}
+
+.pdf-annotation-selection-handle {
+    touch-action: none;
+}
+
+@media (pointer: coarse) {
+    .pdf-annotation-selection-handle::after {
+        content: '';
+        position: absolute;
+        inset: calc(var(--app-space-6xl) * -1);
+    }
 }
 </style>
