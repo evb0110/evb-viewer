@@ -615,3 +615,177 @@ it('keeps mixed-width pages horizontally centered and bounded through mobile tou
         await context.close();
     }
 });
+
+it('preserves native mobile text selection helpers and overlay accessibility on touch viewports', async () => {
+    const context = await lifecycle.browser.newContext({
+        viewport: {
+            width: 412,
+            height: 915,
+        },
+        hasTouch: true,
+        isMobile: true,
+    });
+    const page = await context.newPage();
+    const problems = collectConsoleProblems(page);
+    try {
+        await page.addInitScript(() => {
+            Reflect.set(window, '__allowRendererFileOpenForAutomation', () => true);
+            window.sessionStorage.setItem('evb-viewer:browser:open-picker-mode', 'input');
+        });
+        await page.goto(lifecycle.origin, {waitUntil: 'domcontentloaded'});
+        await waitForOpenFileReady(page);
+        keepFileChooserInterceptionEnabled(page);
+
+        // Start page exposes a proper heading hierarchy (h1 -> h2) and avoids nested <main> landmarks.
+        const startA11y = await page.evaluate(() => ({
+            hasH1: document.querySelector('h1') !== null,
+            recentHeadingTag: document.querySelector('.recent-title')?.tagName ?? null,
+            nestedMains: document.querySelectorAll('main main').length,
+        }));
+        expect(startA11y).toEqual({
+            hasH1: true,
+            recentHeadingTag: 'H2',
+            nestedMains: 0,
+        });
+
+        // Switch Start section to Settings and confirm no nested <main> landmark is mounted.
+        await page.locator('.start-rail button', {hasText: 'Settings'}).click();
+        await page.locator('.settings-grid').waitFor({
+            state: 'visible',
+            timeout: 15_000,
+        });
+        expect(await page.evaluate(() => document.querySelectorAll('main main').length)).toBe(0);
+        await page.locator('.start-rail button', {hasText: 'Recent'}).click();
+
+        // Open a text PDF fixture on mobile.
+        const chooserPromise = page.waitForEvent('filechooser');
+        await page
+            .getByRole('button', {
+                name: 'Open File',
+                exact: true,
+            })
+            .first()
+            .click();
+        const chooser = await chooserPromise;
+        await chooser.setFiles(resolve(process.cwd(), 'tests/fixtures/electron/generated-text.pdf'));
+
+        await page.locator('.page_container--rendered .text-layer span').first().waitFor({
+            state: 'attached',
+            timeout: 30_000,
+        });
+        await settleActiveOpen(page);
+
+        // Touch long-press on PDF text must NOT cancel contextmenu (which hides Android
+        // selection handles and copy/share helpers) and must NOT open the desktop menu
+        // or activate the mouse-only `.selecting` sentinel.
+        const touchResult = await page.evaluate(() => {
+            const span = document.querySelector<HTMLElement>('.page_container--rendered .text-layer span');
+            if (!span) {
+                throw new Error('Missing rendered PDF text span');
+            }
+            const layer = span.closest<HTMLElement>('.text-layer')!;
+            const rect = span.getBoundingClientRect();
+            const cx = rect.left + Math.max(2, rect.width / 2);
+            const cy = rect.top + Math.max(2, rect.height / 2);
+
+            span.dispatchEvent(
+                new PointerEvent('pointerdown', {
+                    bubbles: true,
+                    cancelable: true,
+                    pointerType: 'touch',
+                    pointerId: 11,
+                    isPrimary: true,
+                    clientX: cx,
+                    clientY: cy,
+                }),
+            );
+            const range = document.createRange();
+            range.selectNodeContents(span);
+            const selection = document.getSelection();
+            selection?.removeAllRanges();
+            selection?.addRange(range);
+            document.dispatchEvent(new Event('selectionchange'));
+
+            const contextMenu = new PointerEvent('contextmenu', {
+                bubbles: true,
+                cancelable: true,
+                pointerType: 'touch',
+                pointerId: 11,
+                clientX: cx,
+                clientY: cy,
+            });
+            span.dispatchEvent(contextMenu);
+
+            return {
+                defaultPrevented: contextMenu.defaultPrevented,
+                hasSelectingClass: layer.classList.contains('selecting'),
+                selectedText: selection?.toString().trim() ?? '',
+                userSelect: getComputedStyle(span).userSelect,
+            };
+        });
+        expect(touchResult.defaultPrevented).toBe(false);
+        expect(touchResult.hasSelectingClass).toBe(false);
+        expect(touchResult.selectedText.length).toBeGreaterThan(0);
+        expect(touchResult.userSelect).toBe('text');
+        expect(await page.locator('.annotation-context-menu').count()).toBe(0);
+
+        // Desktop mouse right-click STILL opens the custom annotation context menu.
+        const mouseContextPrevented = await page.evaluate(() => {
+            const span = document.querySelector<HTMLElement>('.page_container--rendered .text-layer span')!;
+            const rect = span.getBoundingClientRect();
+            const contextMenu = new PointerEvent('contextmenu', {
+                bubbles: true,
+                cancelable: true,
+                pointerType: 'mouse',
+                button: 2,
+                clientX: rect.left + 4,
+                clientY: rect.top + 4,
+            });
+            span.dispatchEvent(contextMenu);
+            return contextMenu.defaultPrevented;
+        });
+        expect(mouseContextPrevented).toBe(true);
+        await page.locator('.annotation-context-menu').waitFor({
+            state: 'visible',
+            timeout: 10_000,
+        });
+        await page.keyboard.press('Escape');
+        await page.locator('.annotation-context-menu').waitFor({
+            state: 'hidden',
+            timeout: 10_000,
+        });
+
+        // Mobile overlay sidebar exposes dialog semantics and dismisses on Escape.
+        await page.getByRole('button', {name: 'More tools'}).click();
+        await page.getByRole('menuitem', {name: 'Toggle Sidebar'}).click();
+        const sidebarDialog = page.locator('.sidebar-wrapper[role="dialog"][aria-modal="true"]');
+        await sidebarDialog.waitFor({
+            state: 'visible',
+            timeout: 10_000,
+        });
+        await page.keyboard.press('Escape');
+        await sidebarDialog.waitFor({
+            state: 'hidden',
+            timeout: 10_000,
+        });
+
+        // Mobile crop overlay prevents scroll-hijacking (touch-action: none) and provides a tappable Cancel button.
+        await page.getByRole('button', {name: 'More tools'}).click();
+        await page.getByRole('menuitem', {name: 'Crop Pages'}).click();
+        const cropOverlay = page.locator('.crop-overlay.is-active');
+        await cropOverlay.waitFor({
+            state: 'visible',
+            timeout: 10_000,
+        });
+        expect(await cropOverlay.evaluate((element) => getComputedStyle(element).touchAction)).toBe('none');
+        await cropOverlay.getByRole('button', {name: 'Cancel'}).click();
+        await cropOverlay.waitFor({
+            state: 'hidden',
+            timeout: 10_000,
+        });
+
+        expect(problems).toEqual([]);
+    } finally {
+        await context.close();
+    }
+});

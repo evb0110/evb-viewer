@@ -342,6 +342,7 @@ export default {
         bookmarks: 'Bookmarks',
         search: 'Search',
         resize: 'Resize sidebar',
+        panelLabel: 'Document sidebar',
     },
     annotations: {
         externalLink: 'Link to {url}',
@@ -376,6 +377,9 @@ export default {
         stroke: 'Stroke',
         textSize: 'Text Size',
         moveTextBox: 'Drag to move text box',
+        moveImage: 'Move image',
+        resizeImageHandle: 'Resize image from the {direction}',
+        rotateImage: 'Rotate image',
         readOnlyBorderStyle: "This label's border style can't be edited here; it keeps its original look.",
         textResizeHint: 'Drag the grip to move. Double-click text to edit. Drag a corner to scale text, or a side to change wrapping.',
         penType: 'Pen Type',

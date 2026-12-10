@@ -4,12 +4,12 @@
         :aria-labelledby="recentFilesHeadingId"
     >
         <header class="recent-header">
-            <h3
+            <h2
                 :id="recentFilesHeadingId"
                 class="recent-title"
             >
                 {{ t('emptyState.recentFiles') }}
-            </h3>
+            </h2>
             <div class="recent-controls">
                 <AppSearchInput
                     v-model="recentSearch"

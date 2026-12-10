@@ -908,6 +908,7 @@ export default {
         bookmarks: 'Lesezeichen',
         search: 'Suche',
         resize: 'Seitenleiste anpassen',
+        panelLabel: 'Dokument-Seitenleiste',
     },
     annotations: {
         externalLink: 'Link zu {url}',
@@ -944,6 +945,9 @@ export default {
         stroke: 'Kontur',
         textSize: 'Textgröße',
         moveTextBox: 'Ziehen, um das Textfeld zu verschieben',
+        moveImage: 'Bild verschieben',
+        resizeImageHandle: 'Größe des Bildes an {direction} ändern',
+        rotateImage: 'Bild drehen',
         readOnlyBorderStyle:
             'Der Rahmenstil dieser Beschriftung kann hier nicht bearbeitet werden; sie behält ihr ursprüngliches Aussehen.',
         textResizeHint:

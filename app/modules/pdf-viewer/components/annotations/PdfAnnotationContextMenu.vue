@@ -392,4 +392,10 @@ function pasteImageFromClipboard() {
         0 0 0 1px var(--app-sidebar-bg),
         0 0 0 3px var(--ui-text);
 }
+
+@media (pointer: coarse) {
+    .annotation-context-menu-color-swatches {
+        --app-annotation-context-swatch-size: var(--app-space-16xl);
+    }
+}
 </style>

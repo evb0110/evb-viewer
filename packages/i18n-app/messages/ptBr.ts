@@ -901,6 +901,7 @@ export default {
         bookmarks: 'Marcadores',
         search: 'Pesquisa',
         resize: 'Redimensionar painel lateral',
+        panelLabel: 'Painel lateral do documento',
     },
     annotations: {
         externalLink: 'Link para {url}',
@@ -936,6 +937,9 @@ export default {
         stroke: 'Contorno',
         textSize: 'Tamanho do Texto',
         moveTextBox: 'Arraste para mover a caixa de texto',
+        moveImage: 'Mover imagem',
+        resizeImageHandle: 'Redimensionar imagem a partir de {direction}',
+        rotateImage: 'Girar imagem',
         readOnlyBorderStyle: 'O estilo da borda deste rótulo não pode ser editado aqui; ele mantém a aparência original.',
         textResizeHint:
             'Arraste a alça para mover a caixa. Clique duas vezes no texto para editar. Os cantos alteram o tamanho do texto e as laterais ajustam a quebra de linha.',

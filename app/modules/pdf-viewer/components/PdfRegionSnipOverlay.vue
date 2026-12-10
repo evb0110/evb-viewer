@@ -69,8 +69,18 @@
         <div
             v-if="active && !selectionRect"
             class="snip-hint"
+            @pointerdown.stop
+            @pointerup.stop
         >
-            {{ hintLabel }}
+            <span>{{ hintLabel }}</span>
+            <UButton
+                type="button"
+                variant="outline"
+                color="neutral"
+                size="xs"
+                @click.stop="cancelSelection"
+                >{{ t('common.cancel') }}</UButton
+            >
         </div>
     </div>
 </template>
@@ -201,17 +211,22 @@ const {handleKeyboardKey} = usePdfSelectionOverlayFocus({
 .snip-hint {
     position: sticky;
     top: var(--app-snip-hint-offset-top);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: var(--app-space-3xl);
     width: fit-content;
+    max-width: calc(100% - var(--app-space-12xl));
     margin-inline: auto;
     padding: var(--app-snip-hint-padding);
     background: var(--app-snip-hint-bg);
     color: var(--app-snip-hint-fg);
     border-radius: var(--app-snip-hint-radius);
+    text-align: center;
 }
 
 .snip-controls {
-    display: flex;
-    align-items: center;
     gap: var(--app-snip-hint-offset-top);
 }
 
@@ -228,6 +243,7 @@ const {handleKeyboardKey} = usePdfSelectionOverlayFocus({
 .snip-overlay.is-active {
     pointer-events: auto;
     cursor: crosshair;
+    touch-action: none;
 }
 
 .snip-overlay.is-clean {

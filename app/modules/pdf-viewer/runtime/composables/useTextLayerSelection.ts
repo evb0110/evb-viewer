@@ -4,7 +4,7 @@ import {useEventListener} from '@vueuse/core';
 interface ITextLayerEntry {
     textLayer: HTMLElement;
     endOfContent: HTMLElement;
-    stopMouseDown: () => void;
+    stopPointerDown: () => void;
 }
 
 const textLayers = new Map<HTMLElement, ITextLayerEntry>();
@@ -119,7 +119,13 @@ function enableGlobalSelectionListener() {
         return;
     }
 
-    const stopPointerDown = useEventListener(document, 'pointerdown', () => {
+    const stopPointerDown = useEventListener(document, 'pointerdown', (event: PointerEvent) => {
+        // Mobile browsers manage native selection handles on touch; moving the
+        // page-sized end-of-content sentinel mid-touch disrupts those handles.
+        if (event.pointerType === 'touch') {
+            isPointerDown = false;
+            return;
+        }
         isPointerDown = true;
     });
 
@@ -208,7 +214,7 @@ export function teardownTextLayer(textLayerDiv: HTMLElement) {
         textLayers.delete(textLayerDiv);
         textLayerDiv.classList.remove('selecting');
         entry.endOfContent.remove();
-        entry.stopMouseDown();
+        entry.stopPointerDown();
     }
 
     if (activeSelectionLayer === textLayerDiv) {
@@ -231,7 +237,10 @@ export function setupTextLayer(textLayerDiv: HTMLElement) {
     const endOfContent = document.createElement('div');
     endOfContent.className = 'end-of-content';
     textLayerDiv.appendChild(endOfContent);
-    const stopMouseDown = useEventListener(textLayerDiv, 'mousedown', () => {
+    const stopPointerDown = useEventListener(textLayerDiv, 'pointerdown', (event: PointerEvent) => {
+        if (event.pointerType === 'touch') {
+            return;
+        }
         // The last drag left the sentinel selectable; clear that
         // before this press places its caret over the whole page.
         endOfContent.style.userSelect = 'none';
@@ -240,7 +249,7 @@ export function setupTextLayer(textLayerDiv: HTMLElement) {
     textLayers.set(textLayerDiv, {
         textLayer: textLayerDiv,
         endOfContent,
-        stopMouseDown,
+        stopPointerDown,
     });
     enableGlobalSelectionListener();
 }

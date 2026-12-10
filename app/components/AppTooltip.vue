@@ -58,7 +58,7 @@ const {
     disableHoverableContent = undefined,
     disableClosingTrigger = undefined,
     disabled = false,
-    ignoreNonKeyboardFocus = undefined,
+    ignoreNonKeyboardFocus = true,
     usefulness = 'auto',
 } = defineProps<IAppTooltipProps>();
 

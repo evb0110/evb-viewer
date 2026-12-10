@@ -1,5 +1,6 @@
 import type {ComputedRef} from 'vue';
 import {pdfViewportScrollActivity} from '@app/modules/pdf-viewer/runtime/composables/pdf/pdfViewportScrollActivity';
+import {ensureTouchContextMenuTracking, isTouchContextMenuEvent} from '@app/utils/touchContextMenu';
 
 interface IUsePdfViewerMouseInteractionsOptions {
     isSnipActive: () => boolean;
@@ -33,6 +34,7 @@ function isCommentTarget(target: EventTarget | null) {
 }
 
 export const usePdfViewerMouseInteractions = (options: IUsePdfViewerMouseInteractionsOptions) => {
+    ensureTouchContextMenuTracking();
     const {
         isSnipActive,
         isViewerPanDragModeActive,
@@ -113,6 +115,12 @@ export const usePdfViewerMouseInteractions = (options: IUsePdfViewerMouseInterac
     }
 
     function handleViewerContextMenu(event: MouseEvent) {
+        // Touch long-press fires `contextmenu` as mobile browsers begin text
+        // selection; calling preventDefault() suppresses Android selection
+        // handles and the OS copy/share/translate helper bar.
+        if (isTouchContextMenuEvent(event)) {
+            return;
+        }
         event.preventDefault();
         if (isSnipActive() || isImagePlacementTarget(event.target)) {
             return;

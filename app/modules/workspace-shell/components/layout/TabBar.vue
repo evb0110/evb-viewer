@@ -827,6 +827,12 @@ html.app-low-graphics .tab.is-busy:not(.is-active) .tab-close::before {
     animation: none;
 }
 
+@media (pointer: coarse) {
+    .tab {
+        touch-action: pan-x;
+    }
+}
+
 @media (prefers-reduced-motion: reduce) {
     .tab.is-busy:not(.is-active) .tab-close::before {
         animation: none;

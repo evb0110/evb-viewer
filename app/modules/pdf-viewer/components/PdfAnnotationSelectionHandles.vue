@@ -216,4 +216,16 @@ function handlePointerDown(handle: TAnnotationResizeHandle, event: PointerEvent)
     white-space: nowrap;
     pointer-events: none;
 }
+
+.pdf-annotation-selection-handle {
+    touch-action: none;
+}
+
+@media (pointer: coarse) {
+    .pdf-annotation-selection-handle::after {
+        content: '';
+        position: absolute;
+        inset: calc(var(--app-space-6xl) * -1);
+    }
+}
 </style>

@@ -7,15 +7,17 @@
             'is-page-offscreen': isPageOffscreen,
         }"
         :style="windowStyle"
+        role="dialog"
+        :aria-label="title"
         :data-annotation-id="annotationId"
         :data-page-number="pageNumber"
         :data-user-placement="userPlacementSequence"
-        @mousedown="focusNote"
+        @pointerdown="focusNote"
         @focusin="focusNote"
     >
         <header
             class="note-window__title"
-            @mousedown.prevent="startDrag"
+            @pointerdown="startDrag"
         >
             <div class="note-window__title-main">
                 <strong class="note-window__summary">{{ title }}</strong>
@@ -57,6 +59,7 @@
             :value="text"
             :maxlength="PDF_NATIVE_MUTATION_LIMITS.noteTextLength"
             rows="8"
+            :aria-label="t('noteWindow.writeNote')"
             :placeholder="t('noteWindow.writeNote')"
             @keydown.esc.stop.prevent="minimizeNote"
             @input="updateText"
@@ -157,6 +160,7 @@ const dragStartY = ref(0);
 const frameStartX = ref(0);
 const frameStartY = ref(0);
 const isDragging = ref(false);
+let activeDragPointerId: number | null = null;
 // Published on the element because a drag deliberately suspends page
 // following, so a window the reader is moving breaks the anchor delta on
 // purpose. An observer that compares two moments needs to tell that apart from
@@ -368,8 +372,8 @@ function followPage() {
     clipPath.value = undefined;
 }
 
-function handlePointerMove(event: MouseEvent) {
-    if (!isDragging.value) {
+function handlePointerMove(event: PointerEvent) {
+    if (!isDragging.value || (activeDragPointerId !== null && event.pointerId !== activeDragPointerId)) {
         return;
     }
 
@@ -382,8 +386,11 @@ function handlePointerMove(event: MouseEvent) {
 
 const noteDragMove = createRafCoalescedCallback(handlePointerMove);
 
-function stopDrag(event?: MouseEvent) {
+function stopDrag(event?: PointerEvent) {
     if (!isDragging.value) {
+        return;
+    }
+    if (event && activeDragPointerId !== null && event.pointerId !== activeDragPointerId) {
         return;
     }
 
@@ -393,21 +400,29 @@ function stopDrag(event?: MouseEvent) {
         noteDragMove.flushPending();
     }
     isDragging.value = false;
+    activeDragPointerId = null;
     dragWindowTarget.value = undefined;
     followPage();
     emitPositionUpdate();
 }
 
-function startDrag(event: MouseEvent) {
+function startDrag(event: PointerEvent) {
+    if (event.button !== 0 || (event.pointerType === 'touch' && !event.isPrimary)) {
+        return;
+    }
+    if (event.target instanceof Element && event.target.closest('button')) {
+        return;
+    }
+    event.preventDefault();
     emit('focus');
     userPlacementSequence.value += 1;
     isDragging.value = true;
+    activeDragPointerId = event.pointerId;
     dragStartX.value = event.clientX;
     dragStartY.value = event.clientY;
     frameStartX.value = offsetX.value;
     frameStartY.value = offsetY.value;
 
-    isDragging.value = true;
     if (typeof window === 'undefined') {
         return;
     }
@@ -443,16 +458,20 @@ function measureObservedWindowSize(entry: ResizeObserverEntry) {
     };
 }
 
-// A release outside the window never reaches mouseup, and a window that loses
+// A release outside the window never reaches pointerup, and a window that loses
 // focus mid-drag may never see one: either ends the drag where it last was.
-useEventListener(dragWindowTarget, 'mousemove', (event: MouseEvent) => {
-    if ((event.buttons & 1) === 0) {
+useEventListener(dragWindowTarget, 'pointermove', (event: PointerEvent) => {
+    if (activeDragPointerId !== null && event.pointerId !== activeDragPointerId) {
+        return;
+    }
+    if (event.pointerType === 'mouse' && (event.buttons & 1) === 0) {
         stopDrag();
     } else {
         noteDragMove.schedule(event);
     }
 });
-useEventListener(dragWindowTarget, 'mouseup', stopDrag);
+useEventListener(dragWindowTarget, 'pointerup', stopDrag);
+useEventListener(dragWindowTarget, 'pointercancel', () => stopDrag());
 useEventListener(dragWindowTarget, 'blur', () => stopDrag());
 
 useResizeObserver(
@@ -603,6 +622,7 @@ watch(
     padding: var(--app-pdf-note-title-padding);
     cursor: move;
     user-select: none;
+    touch-action: none;
     background: var(--note-title-bg);
 }
 
@@ -685,5 +705,13 @@ watch(
     font-size: var(--app-pdf-note-status-font-size);
     color: var(--note-text-status);
     padding: var(--app-pdf-note-status-padding);
+}
+
+@media (pointer: coarse) {
+    .note-window__close,
+    .note-window__delete {
+        width: var(--app-action-size-sm);
+        height: var(--app-action-size-sm);
+    }
 }
 </style>
