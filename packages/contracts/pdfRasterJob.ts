@@ -8,6 +8,7 @@ export const PDF_RASTER_MAX_RANGE_READ_BYTES = 1024 * 1024;
 export const PDF_RASTER_MAX_OUTSTANDING_RANGE_REQUESTS = 1;
 export const PDF_RASTER_PILOT_TILE_CAP_PX = 1024;
 export const PDF_RASTER_MIN_TILE_CAP_PX = 64;
+export const PDF_RASTER_MAX_TILE_PACKED_BYTES = PDF_RASTER_PILOT_TILE_CAP_PX * PDF_RASTER_PILOT_TILE_CAP_PX * 3;
 export const PDF_RASTER_DEFAULT_MAX_DIMENSION_PX = 40_000;
 export const PDF_RASTER_DEFAULT_MAX_PIXELS = 45_000_000;
 export const PDF_RASTER_DEFAULT_MAX_AGGREGATE_READ_BYTES = 256 * 1024 * 1024;
@@ -157,6 +158,14 @@ const boundedRangeBytesSchema = v.pipe(
     v.check((value) => value.byteLength >= 1 && value.byteLength <= PDF_RASTER_MAX_RANGE_READ_BYTES, 'Range bytes exceed 1 MiB cap'),
 );
 
+const boundedTileBytesSchema = v.pipe(
+    v.custom<Uint8Array>((value) => value instanceof Uint8Array),
+    v.check(
+        (value) => value.byteLength >= 1 && value.byteLength <= PDF_RASTER_MAX_TILE_PACKED_BYTES,
+        'Tile packed payload exceeds bounded 1024x1024x3 cap',
+    ),
+);
+
 export const pdfRasterMainToRendererMessageSchema = v.variant('type', [
     v.strictObject({
         type: v.literal('open'),
@@ -207,9 +216,10 @@ export const pdfRasterMainToRendererMessageSchema = v.variant('type', [
         deadline: positiveSafeIntSchema,
     }),
     v.strictObject({
-        type: v.literal('pageAck'),
+        type: v.literal('tileAck'),
         job: nonEmptyIdSchema,
         seq: positiveSafeIntSchema,
+        tileIndex: nonNegativeSafeIntSchema,
     }),
     v.strictObject({
         type: v.literal('cancel'),
@@ -253,21 +263,21 @@ export const pdfRasterRendererToMainMessageSchema = v.variant('type', [
         length: v.pipe(positiveSafeIntSchema, v.maxValue(PDF_RASTER_MAX_RANGE_READ_BYTES)),
     }),
     v.strictObject({
-        type: v.literal('pageReady'),
+        type: v.literal('tile'),
+        job: nonEmptyIdSchema,
+        seq: positiveSafeIntSchema,
+        tileIndex: nonNegativeSafeIntSchema,
+        left: nonNegativeSafeIntSchema,
+        top: nonNegativeSafeIntSchema,
+        tileWidth: v.pipe(positiveSafeIntSchema, v.maxValue(PDF_RASTER_PILOT_TILE_CAP_PX)),
+        tileHeight: v.pipe(positiveSafeIntSchema, v.maxValue(PDF_RASTER_PILOT_TILE_CAP_PX)),
+        bytes: boundedTileBytesSchema,
+    }),
+    v.strictObject({
+        type: v.literal('pageComplete'),
         job: nonEmptyIdSchema,
         seq: positiveSafeIntSchema,
         bytes: positiveSafeIntSchema,
-        blobUrl: v.pipe(
-            v.string(),
-            v.minLength(1),
-            v.maxLength(512),
-            v.check((value) => value.startsWith('blob:'), 'Expected origin-bound blob URL'),
-        ),
-    }),
-    v.strictObject({
-        type: v.literal('pageReleased'),
-        job: nonEmptyIdSchema,
-        seq: positiveSafeIntSchema,
     }),
     v.strictObject({
         type: v.literal('failed'),
@@ -292,7 +302,13 @@ const rgbaArrayBufferSchema = v.pipe(
     ),
 );
 
-const opfsFileSchema = v.custom<File>((value) => typeof File !== 'undefined' && value instanceof File);
+const packedTileArrayBufferSchema = v.pipe(
+    v.custom<ArrayBuffer>((value) => value instanceof ArrayBuffer),
+    v.check(
+        (value) => value.byteLength >= 1 && value.byteLength <= PDF_RASTER_MAX_TILE_PACKED_BYTES,
+        'Tile packed buffer exceeds bounded 1024x1024x3 cap',
+    ),
+);
 
 export const pdfRasterRendererToSinkMessageSchema = v.variant('type', [
     v.strictObject({
@@ -314,6 +330,7 @@ export const pdfRasterRendererToSinkMessageSchema = v.variant('type', [
         tileWidth: v.pipe(positiveSafeIntSchema, v.maxValue(PDF_RASTER_PILOT_TILE_CAP_PX)),
         tileHeight: v.pipe(positiveSafeIntSchema, v.maxValue(PDF_RASTER_PILOT_TILE_CAP_PX)),
         rgbaBuffer: rgbaArrayBufferSchema,
+        returnBuffer: v.optional(packedTileArrayBufferSchema),
     }),
     v.strictObject({
         type: v.literal('finish'),
@@ -342,10 +359,16 @@ export const pdfRasterSinkToRendererMessageSchema = v.variant('type', [
         expectedTotalBytes: positiveSafeIntSchema,
     }),
     v.strictObject({
-        type: v.literal('ack'),
+        type: v.literal('packedTile'),
         job: nonEmptyIdSchema,
         seq: positiveSafeIntSchema,
         tileIndex: nonNegativeSafeIntSchema,
+        left: nonNegativeSafeIntSchema,
+        top: nonNegativeSafeIntSchema,
+        tileWidth: v.pipe(positiveSafeIntSchema, v.maxValue(PDF_RASTER_PILOT_TILE_CAP_PX)),
+        tileHeight: v.pipe(positiveSafeIntSchema, v.maxValue(PDF_RASTER_PILOT_TILE_CAP_PX)),
+        packedBuffer: packedTileArrayBufferSchema,
+        packedByteLength: v.pipe(positiveSafeIntSchema, v.maxValue(PDF_RASTER_MAX_TILE_PACKED_BYTES)),
         bytesWritten: positiveSafeIntSchema,
     }),
     v.strictObject({
@@ -353,7 +376,6 @@ export const pdfRasterSinkToRendererMessageSchema = v.variant('type', [
         job: nonEmptyIdSchema,
         seq: positiveSafeIntSchema,
         bytes: positiveSafeIntSchema,
-        file: opfsFileSchema,
     }),
     v.strictObject({
         type: v.literal('released'),

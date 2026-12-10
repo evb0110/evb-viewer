@@ -484,6 +484,7 @@ describe('W05-raster Cutover 5 (Desktop Print Raster Fallback) hidden-Electron p
 
         const bundledHarnessPath = join(workRoot, 'harness-main.mjs');
         const runNativeToolCommandPath = join(REPO_ROOT, 'electron', 'native-tools', 'runNativeToolCommand.ts');
+        const pdfRasterHostPath = join(REPO_ROOT, 'electron', 'pdf', 'pdfRasterHost.ts');
         await copyBuiltImageCombineWorkers(REPO_ROOT, workRoot);
         await esbuild.build({
             entryPoints: [HARNESS_ENTRY],
@@ -511,6 +512,29 @@ describe('W05-raster Cutover 5 (Desktop Print Raster Fallback) hidden-Electron p
                                 export async function runNativeToolCommand(command, args, options) {
                                     globalThis.__evbPrintHarnessOnNativeToolCommand?.(command, args, options);
                                     return actual.runNativeToolCommand(command, args, options);
+                                }
+                            `,
+                            resolveDir: REPO_ROOT,
+                            loader: 'js',
+                        }));
+                        build.onResolve({filter: /pdfRasterHost(\.ts)?$/}, (resolveArgs) => {
+                            if (resolveArgs.namespace === 'observe-print-raster-host') {
+                                return {path: pdfRasterHostPath};
+                            }
+                            return {path: pdfRasterHostPath, namespace: 'observe-print-raster-host'};
+                        });
+                        build.onLoad({filter: /.*/, namespace: 'observe-print-raster-host'}, () => ({
+                            contents: `
+                                import * as actual from ${JSON.stringify(pdfRasterHostPath)};
+                                export * from ${JSON.stringify(pdfRasterHostPath)};
+                                export async function openPdfRasterJob(options) {
+                                    return actual.openPdfRasterJob({
+                                        ...options,
+                                        onPageTileWritten: (info) => {
+                                            options?.onPageTileWritten?.(info);
+                                            globalThis.__evbPrintHarnessOnTileWritten?.(info);
+                                        },
+                                    });
                                 }
                             `,
                             resolveDir: REPO_ROOT,

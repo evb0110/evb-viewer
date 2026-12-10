@@ -1,13 +1,19 @@
 import type {IPdfPage} from '@app/types/pdfDocument';
-import type {TBrowserOcrRecognizeRequest} from '@contracts/browserOcrEngine';
+import type {TBrowserOcrImage, TBrowserOcrRecognizeImagePayload} from '@contracts/browserOcrEngine';
 import {limitAsync} from 'es-toolkit/promise';
 import {
     analyzeBrowserOcrLayout,
     analyzeBrowserOcrTableGridInWorker,
+    BrowserOcrCanonicalRasterLostError,
+    BrowserOcrEngineUnavailableError,
+    getBrowserOcrRecognizeLaneCount,
     preprocessBrowserOcrRaster,
+    releaseBrowserOcrCanonicalRaster,
     resolveBrowserOcrLanes,
     runBrowserOcrEngine,
+    takeBrowserOcrCanonicalRaster,
 } from '@app/platform/browser-api/browserOcrEngineClient';
+import {assembleBrowserPdfRasterPpm} from '@app/platform/browser-api/assembleBrowserPdfRasterPpm';
 import {cropPnmBytes} from '@ocr-core/ppmRaster';
 import {createBrowserOcrCheckpointStore} from '@app/platform/browser-api/browserOcrCheckpoints';
 import {ensureBrowserOcrModel, isBrowserOcrStorageFullError, readCachedOcrModel} from '@app/platform/browser-api/browserOcrModels';
@@ -58,8 +64,6 @@ import {probePdfjsPageTextAndBoxes} from '@ocr-core/paintedTextBoxes';
 import {OcrFatalJobError, OcrJobMessages, recognizeOcrPages, type IOcrPageRaster} from '@ocr-core/recognizeOcrPages';
 import {selectOcrPagesByExistingText} from '@ocr-core/selectOcrPagesByExistingText';
 import {readPdfjsPageText, type TPdfjsPageTextResult} from '@pdf-core/pdfjsPageText';
-
-type TBrowserOcrImage = TBrowserOcrRecognizeRequest['payload']['image'];
 
 export interface IBrowserOcrJobInput {
     sourceRef: TDocumentRef;
@@ -252,27 +256,6 @@ function probePageTextForOcr(page: IPdfPage, signal: AbortSignal): Promise<TPdfj
         signal,
     );
 }
-/**
- * A copy of a page raster for one engine request, which takes what it is
- * sent: the page keeps its own raster for its next pass. A copy that fails
- * closes every tile it already copied.
- */
-async function copyBrowserOcrImage(image: TBrowserOcrImage): Promise<TBrowserOcrImage> {
-    if (image instanceof Uint8Array) {
-        return image.slice();
-    }
-    const copies = await Promise.allSettled(image.tiles.map((tile) => createImageBitmap(tile)));
-    const tiles = copies.flatMap((copy) => (copy.status === 'fulfilled' ? [copy.value] : []));
-    const failure = copies.find((copy) => copy.status === 'rejected');
-    if (failure) {
-        for (const tile of tiles) {
-            tile.close();
-        }
-        throw failure.reason;
-    }
-    return {...image, tiles};
-}
-
 function releaseBrowserOcrImage(image: TBrowserOcrImage) {
     if (!(image instanceof Uint8Array)) {
         for (const tile of image.tiles) {
@@ -572,6 +555,48 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
             laneModelCodes.reduce((bytes, code) => bytes + OCR_LANGUAGE_MODEL_BYTES[code], 0),
             cleanupMode,
         );
+        // On the 1-lane path (single job lane + single recognition worker), give that worker
+        // ownership of one canonical page raster and reuse it across recognition passes on the
+        // page without cloning/re-packing full-page bitmaps/PNMs on every pass. Multi-lane
+        // scheduling and worker affinity remain completely unchanged when >1 worker lane is active.
+        const useCanonicalWorkerRaster = lanes === 1 && getBrowserOcrRecognizeLaneCount() === 1;
+        interface ICanonicalPageRaster {
+            rasterId: string;
+            pageNumber: number;
+            dpi: number;
+            mode: 'raw' | 'cleaned';
+            widthPx: number;
+            heightPx: number;
+            preprocessInverseKey: string;
+            originallyPnm: boolean;
+            localImage: TBrowserOcrImage | null;
+            inWorker: boolean;
+        }
+        let nextCanonicalRasterSeq = 0;
+        const canonicalJobPrefix = `ocr-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+        const canonicalRasters = new WeakMap<TBrowserOcrImage, ICanonicalPageRaster>();
+        const registerPageRaster = (
+            pageNumber: number,
+            dpi: number,
+            mode: 'raw' | 'cleaned',
+            raster: IOcrPageRaster<TBrowserOcrImage>,
+        ): IOcrPageRaster<TBrowserOcrImage> => {
+            if (useCanonicalWorkerRaster) {
+                canonicalRasters.set(raster.image, {
+                    rasterId: `${canonicalJobPrefix}-p${pageNumber}-r${++nextCanonicalRasterSeq}`,
+                    pageNumber,
+                    dpi,
+                    mode,
+                    widthPx: raster.width,
+                    heightPx: raster.height,
+                    preprocessInverseKey: JSON.stringify(raster.preprocessInverse ?? null),
+                    originallyPnm: raster.image instanceof Uint8Array,
+                    localImage: raster.image,
+                    inWorker: false,
+                });
+            }
+            return raster;
+        };
         // Lanes share the preprocessing workers this job's memory affords. A
         // threaded cleanup engine splits the cores among the pages in flight:
         // each lane renders, preprocesses and recognizes its page in turn.
@@ -588,7 +613,12 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
          * through the inverse transform; otherwise the rendered page is, with
          * a diagnostic.
          */
-        const renderPage = async (pageNumber: number, dpi: number, pageSignal: AbortSignal): Promise<IOcrPageRaster<TBrowserOcrImage>> => {
+        const renderPageInternal = async (
+            pageNumber: number,
+            dpi: number,
+            pageSignal: AbortSignal,
+            options?: {modeOverride?: 'raw' | 'cleaned'},
+        ): Promise<IOcrPageRaster<TBrowserOcrImage>> => {
             throwIfAborted(pageSignal);
             if (!renderPdf) {
                 throw new Error('OCR render document is unavailable');
@@ -600,8 +630,9 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
                     ...size,
                     image: (await renderBrowserOcrRaster(page, dpi, pageSignal)).image,
                 };
-                if (cleanupMode === undefined) {
-                    return rendered;
+                const effectiveCleanupMode = options?.modeOverride === 'raw' ? undefined : cleanupMode;
+                if (effectiveCleanupMode === undefined) {
+                    return registerPageRaster(pageNumber, dpi, 'raw', rendered);
                 }
                 const failed = (reason: string): IOcrDiagnostic => ({
                     code: 'OCR_PREPROCESSING_FAILED',
@@ -614,29 +645,40 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
                     cleaned = await preprocess(
                         {
                             image: rendered.image,
-                            mode: cleanupMode,
+                            mode: effectiveCleanupMode,
                             dpi,
                         },
                         pageSignal,
                     );
                 } catch (error) {
                     throwIfAborted(pageSignal);
+                    if (options?.modeOverride === 'cleaned') {
+                        throw error;
+                    }
                     // The engine stopped or ran out of time with the raster; render it again.
-                    return {
+                    return registerPageRaster(pageNumber, dpi, 'raw', {
                         ...size,
                         image: (await renderBrowserOcrRaster(page, dpi, pageSignal)).image,
                         diagnostic: failed(getErrorMessage(error)),
-                    };
+                    });
                 }
                 if (cleaned.failure !== undefined) {
-                    return {
+                    if (options?.modeOverride === 'cleaned') {
+                        releaseBrowserOcrImage(cleaned.image);
+                        throw new Error(`Canonical preprocessed OCR raster could not be reproduced: ${cleaned.failure}`);
+                    }
+                    return registerPageRaster(pageNumber, dpi, 'raw', {
                         ...size,
                         image: cleaned.image,
                         diagnostic: failed(cleaned.failure),
-                    };
+                    });
                 }
                 if (cleaned.preprocessedSize !== undefined) {
-                    return {
+                    if (options?.modeOverride === 'cleaned') {
+                        releaseBrowserOcrImage(cleaned.image);
+                        throw new Error('Canonical preprocessed OCR raster geometry diverged during recovery');
+                    }
+                    return registerPageRaster(pageNumber, dpi, 'raw', {
                         ...size,
                         image: cleaned.image,
                         diagnostic: createOcrPreprocessingGeometryDiagnostic(
@@ -644,16 +686,40 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
                             cleaned,
                             cleaned.preprocessedSize,
                         ),
-                    };
+                    });
                 }
-                return {
+                return registerPageRaster(pageNumber, dpi, 'cleaned', {
                     ...size,
                     image: cleaned.image,
                     ...(cleaned.inverseMatrix ? {preprocessInverse: ocrAffineFromMatrix(cleaned.inverseMatrix)} : {}),
-                };
+                });
             } finally {
                 page.cleanup();
             }
+        };
+        const renderPage = (pageNumber: number, dpi: number, pageSignal: AbortSignal) => renderPageInternal(pageNumber, dpi, pageSignal);
+        const refreshCanonicalRaster = async (entry: ICanonicalPageRaster, refreshSignal: AbortSignal) => {
+            // Re-render in the EXACT same coordinate space (raw vs cleaned) that pass 1 used;
+            // never silently fall back to raw for a cleaned page or clean a previously raw page.
+            const fresh = await renderPageInternal(entry.pageNumber, entry.dpi, refreshSignal, {modeOverride: entry.mode});
+            canonicalRasters.delete(fresh.image);
+            const freshInverseKey = JSON.stringify(fresh.preprocessInverse ?? null);
+            if (fresh.width !== entry.widthPx || fresh.height !== entry.heightPx || freshInverseKey !== entry.preprocessInverseKey) {
+                releaseBrowserOcrImage(fresh.image);
+                throw new Error('Canonical OCR raster geometry changed during recovery');
+            }
+            let recoveredImage: TBrowserOcrImage = fresh.image;
+            if (entry.originallyPnm && !(recoveredImage instanceof Uint8Array)) {
+                // Preserve PNM representation so downstream `cropRaster` column rereads stay eligible
+                // after recovering a raw-fallback PNM page.
+                recoveredImage = assembleBrowserPdfRasterPpm(recoveredImage);
+            }
+            if (entry.localImage !== null) {
+                releaseBrowserOcrImage(entry.localImage);
+            }
+            entry.rasterId = `${canonicalJobPrefix}-p${entry.pageNumber}-r${++nextCanonicalRasterSeq}`;
+            entry.localImage = recoveredImage;
+            entry.inWorker = false;
         };
         const durablePort =
             typeof browserDocumentStore.stores === 'function'
@@ -686,40 +752,178 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
                 signal,
                 renderPage,
                 analyzeLayout: async (pageNumber, raster, layoutSignal) => {
-                    const imageCopy = await copyBrowserOcrImage(raster.image);
-                    const layoutResult = await analyzeBrowserOcrLayout(
-                        {image: imageCopy, sourcePageIndex: Math.max(0, pageNumber - 1)},
-                        layoutSignal,
-                        pagesInFlight,
-                    );
-                    return layoutResult.analysis;
+                    const entry = useCanonicalWorkerRaster ? canonicalRasters.get(raster.image) : undefined;
+                    if (!entry) {
+                        const layoutResult = await analyzeBrowserOcrLayout(
+                            {image: raster.image, sourcePageIndex: Math.max(0, pageNumber - 1)},
+                            layoutSignal,
+                            pagesInFlight,
+                            {copyImage: true},
+                        );
+                        return layoutResult.analysis;
+                    }
+                    if (entry.inWorker) {
+                        const reclaimed = await takeBrowserOcrCanonicalRaster(entry.rasterId, layoutSignal);
+                        entry.inWorker = false;
+                        if (reclaimed !== null) {
+                            entry.localImage = reclaimed;
+                        } else {
+                            await refreshCanonicalRaster(entry, layoutSignal);
+                        }
+                    }
+                    if (entry.localImage === null) {
+                        await refreshCanonicalRaster(entry, layoutSignal);
+                    }
+                    const layoutImage = entry.localImage!;
+                    // Originally-tiled pages do not run `cropRaster`, so transfer the reclaimed
+                    // canonical PPM directly to layout analysis without copying.
+                    const keepForCrop = entry.originallyPnm;
+                    try {
+                        const layoutResult = await analyzeBrowserOcrLayout(
+                            {image: layoutImage, sourcePageIndex: Math.max(0, pageNumber - 1)},
+                            layoutSignal,
+                            pagesInFlight,
+                            {
+                                copyImage: keepForCrop,
+                                ...(keepForCrop
+                                    ? {}
+                                    : {
+                                          onImageTransferred: () => {
+                                              entry.localImage = null;
+                                          },
+                                      }),
+                            },
+                        );
+                        return layoutResult.analysis;
+                    } finally {
+                        if (!keepForCrop) {
+                            entry.localImage = null;
+                        }
+                    }
                 },
                 analyzeTableGrid: async (pageNumber, raster, tableBbox, words, tableSignal) => {
-                    const imageCopy = await copyBrowserOcrImage(raster.image);
+                    const entry = useCanonicalWorkerRaster ? canonicalRasters.get(raster.image) : undefined;
+                    let tableImage: TBrowserOcrImage = raster.image;
+                    if (entry) {
+                        if (entry.inWorker) {
+                            const reclaimed = await takeBrowserOcrCanonicalRaster(entry.rasterId, tableSignal);
+                            entry.inWorker = false;
+                            if (reclaimed !== null) {
+                                entry.localImage = reclaimed;
+                            } else {
+                                await refreshCanonicalRaster(entry, tableSignal);
+                            }
+                        }
+                        if (entry.localImage === null) {
+                            await refreshCanonicalRaster(entry, tableSignal);
+                        }
+                        tableImage = entry.localImage!;
+                    }
                     const gridResult = await analyzeBrowserOcrTableGridInWorker(
                         {
-                            image: imageCopy,
+                            image: tableImage,
                             sourcePageIndex: Math.max(0, pageNumber - 1),
                             tableBbox: [tableBbox[0], tableBbox[1], tableBbox[2], tableBbox[3]],
                             words: words.map((w) => ({bbox: [w.bbox[0], w.bbox[1], w.bbox[2], w.bbox[3]]})),
                         },
                         tableSignal,
                         pagesInFlight,
+                        {copyImage: true},
                     );
                     return gridResult.grid;
                 },
                 cropRaster: async (_pageNumber, raster, cropPx) => {
+                    const entry = useCanonicalWorkerRaster ? canonicalRasters.get(raster.image) : undefined;
+                    if (entry) {
+                        if (!entry.originallyPnm || !(entry.localImage instanceof Uint8Array)) {
+                            return null;
+                        }
+                        const cropped = cropPnmBytes(entry.localImage, cropPx);
+                        return cropped === null ? null : {image: cropped.bytes, left: cropped.left, top: cropped.top};
+                    }
                     if (!(raster.image instanceof Uint8Array)) {
                         return null;
                     }
                     const cropped = cropPnmBytes(raster.image, cropPx);
                     return cropped === null ? null : {image: cropped.bytes, left: cropped.left, top: cropped.top};
                 },
-                // The page owns its raster until it settles; each engine request takes a copy.
-                runEngine: endJobWhenStorageFull(async (request: TBrowserOcrRecognizeRequest['payload'], engineSignal: AbortSignal) =>
-                    runBrowserOcrEngine({...request, image: await copyBrowserOcrImage(request.image)}, engineSignal),
+                // Multi-lane and non-canonical requests defer image copying behind worker admission;
+                // 1-lane page rasters transfer canonical ownership once and reuse it across passes.
+                runEngine: endJobWhenStorageFull(
+                    async (
+                        request: {image: TBrowserOcrImage; passes: TBrowserOcrRecognizeImagePayload['passes']},
+                        engineSignal: AbortSignal,
+                    ) => {
+                        const entry = useCanonicalWorkerRaster ? canonicalRasters.get(request.image) : undefined;
+                        if (!entry) {
+                            return await runBrowserOcrEngine(request, engineSignal, {copyImage: true});
+                        }
+                        if (entry.inWorker) {
+                            try {
+                                return await runBrowserOcrEngine({cachedRasterId: entry.rasterId, passes: request.passes}, engineSignal);
+                            } catch (error) {
+                                const recoverableWorkerLoss =
+                                    (typeof BrowserOcrCanonicalRasterLostError === 'function' &&
+                                        error instanceof BrowserOcrCanonicalRasterLostError) ||
+                                    (!engineSignal.aborted &&
+                                        typeof BrowserOcrEngineUnavailableError === 'function' &&
+                                        error instanceof BrowserOcrEngineUnavailableError);
+                                if (!recoverableWorkerLoss) {
+                                    throw error;
+                                }
+                                entry.inWorker = false;
+                                await refreshCanonicalRaster(entry, engineSignal);
+                            }
+                        }
+                        if (entry.localImage === null) {
+                            await refreshCanonicalRaster(entry, engineSignal);
+                        }
+                        const imageToTransfer = entry.localImage!;
+                        let transferred = false;
+                        try {
+                            return await runBrowserOcrEngine(
+                                {
+                                    image: imageToTransfer,
+                                    retainRasterId: entry.rasterId,
+                                    passes: request.passes,
+                                },
+                                engineSignal,
+                                {
+                                    copyImage: false,
+                                    onImageTransferred: () => {
+                                        transferred = true;
+                                        entry.localImage = null;
+                                        entry.inWorker = true;
+                                    },
+                                },
+                            );
+                        } catch (error) {
+                            if (transferred) {
+                                entry.inWorker = false;
+                            } else if (entry.localImage === imageToTransfer) {
+                                // `runBrowserOcrEngine` with `copyImage: false` closes tiles on abort/failure.
+                                entry.localImage = null;
+                            }
+                            throw error;
+                        }
+                    },
                 ),
-                releaseRaster: (_pageNumber, raster) => releaseBrowserOcrImage(raster.image),
+                releaseRaster: (_pageNumber, raster) => {
+                    const entry = useCanonicalWorkerRaster ? canonicalRasters.get(raster.image) : undefined;
+                    if (entry) {
+                        canonicalRasters.delete(raster.image);
+                        if (entry.inWorker) {
+                            entry.inWorker = false;
+                            releaseBrowserOcrCanonicalRaster(entry.rasterId);
+                        }
+                        if (entry.localImage !== null) {
+                            releaseBrowserOcrImage(entry.localImage);
+                            entry.localImage = null;
+                        }
+                        return;
+                    }
+                    releaseBrowserOcrImage(raster.image);
+                },
                 prepareEarlyPrintModels: endJobWhenStorageFull(
                     async (codes: readonly TOcrModelCode[], earlyPrintSignal: AbortSignal = signal) => {
                         // Only switch to `model-prep` if a model actually downloads; restore

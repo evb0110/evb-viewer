@@ -289,7 +289,7 @@ export interface IOptimizePdfPlannedChunk {
 
 /**
  * Splits a contiguous planned Optimize page range into sub-chunks so the sum of
- * retained host-rendered P5/P6 files plus the next page's double-copy scratch
+ * retained host-rendered P5/P6 files plus the next page's single-write scratch
  * and session overhead never exceeds `maxScratchBytes`, always keeping at least
  * one page per chunk.
  */

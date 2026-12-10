@@ -24,6 +24,7 @@ export const BROWSER_OCR_MAX_RASTER_DIMENSION_PX = 40_000;
 export const BROWSER_OCR_ENGINE_MAX_IMAGE_BYTES = BROWSER_OCR_MAX_RASTER_PIXELS * 3 + 64;
 
 const requestIdSchema = v.pipe(v.number(), v.safeInteger(), v.minValue(0));
+const rasterIdSchema = v.pipe(v.string(), v.minLength(1), v.maxLength(128));
 const bytesSchema = v.custom<Uint8Array>((value) => value instanceof Uint8Array);
 const modelCodeSchema = v.custom<TOcrModelCode>((value) => typeof value === 'string' && Object.hasOwn(OCR_LANGUAGE_MODEL_SHA256, value));
 const enginePathSchema = v.pipe(v.string(), v.startsWith('/work/'), v.maxLength(256));
@@ -139,13 +140,41 @@ const imageSchema = v.union([
     ),
     rasterSchema,
 ]);
+export type TBrowserOcrImage = v.InferOutput<typeof imageSchema>;
+
+const recognizeWithImagePayloadSchema = v.object({
+    image: imageSchema,
+    /** On the 1-lane path, retains the assembled canonical PNM in the worker under this token for subsequent passes. */
+    retainRasterId: v.optional(rasterIdSchema),
+    passes: OCR_PASS_PLANS_SCHEMA,
+});
+
+const recognizeWithCachedRasterPayloadSchema = v.object({
+    /** Reuses the canonical PNM already retained in the 1-lane worker under this token. */
+    cachedRasterId: rasterIdSchema,
+    passes: OCR_PASS_PLANS_SCHEMA,
+});
 
 const recognizeRequestSchema = v.object({
     id: requestIdSchema,
     type: v.literal('recognize'),
+    payload: v.union([recognizeWithImagePayloadSchema, recognizeWithCachedRasterPayloadSchema]),
+});
+
+/** Transfers the 1-lane worker's retained canonical PNM back to the caller (zero-copy) and clears the slot. */
+const takeRasterRequestSchema = v.object({
+    id: requestIdSchema,
+    type: v.literal('take-raster'),
     payload: v.object({
-        image: imageSchema,
-        passes: OCR_PASS_PLANS_SCHEMA,
+        rasterId: rasterIdSchema,
+    }),
+});
+
+/** Fire-and-forget control message dropping the 1-lane worker's retained canonical PNM. */
+const releaseRasterControlSchema = v.object({
+    type: v.literal('release-raster'),
+    payload: v.object({
+        rasterId: v.optional(rasterIdSchema),
     }),
 });
 
@@ -189,6 +218,7 @@ const analyzeTableGridRequestSchema = v.object({
 
 const requestSchema = v.variant('type', [
     recognizeRequestSchema,
+    takeRasterRequestSchema,
     preprocessRequestSchema,
     analyzeLayoutRequestSchema,
     analyzeTableGridRequestSchema,
@@ -236,8 +266,22 @@ export const BROWSER_OCR_ANALYZE_TABLE_GRID_RESULT_SCHEMA = v.object({
     grid: v.nullable(OCR_TABLE_GRID_ANALYSIS_SCHEMA),
 });
 
+export const BROWSER_OCR_TAKE_RASTER_RESULT_SCHEMA = v.object({
+    image: v.nullable(
+        v.pipe(
+            bytesSchema,
+            v.check((image) => image.byteLength <= BROWSER_OCR_ENGINE_MAX_IMAGE_BYTES),
+        ),
+    ),
+});
+
+export const BROWSER_OCR_CANONICAL_RASTER_MISSING_CODE = 'OCR_CANONICAL_RASTER_MISSING';
 export type TBrowserOcrEngineRequest = v.InferOutput<typeof requestSchema>;
 export type TBrowserOcrRecognizeRequest = v.InferOutput<typeof recognizeRequestSchema>;
+export type TBrowserOcrRecognizeImagePayload = v.InferOutput<typeof recognizeWithImagePayloadSchema>;
+export type TBrowserOcrRecognizeCachedPayload = v.InferOutput<typeof recognizeWithCachedRasterPayloadSchema>;
+export type TBrowserOcrTakeRasterRequest = v.InferOutput<typeof takeRasterRequestSchema>;
+export type TBrowserOcrReleaseRasterControl = v.InferOutput<typeof releaseRasterControlSchema>;
 export type TBrowserOcrPreprocessRequest = v.InferOutput<typeof preprocessRequestSchema>;
 export type TBrowserOcrAnalyzeLayoutRequest = v.InferOutput<typeof analyzeLayoutRequestSchema>;
 export type TBrowserOcrAnalyzeTableGridRequest = v.InferOutput<typeof analyzeTableGridRequestSchema>;
@@ -245,9 +289,15 @@ export type IBrowserOcrEngineResult = v.InferOutput<typeof BROWSER_OCR_ENGINE_RE
 export type IBrowserOcrPreprocessResult = v.InferOutput<typeof BROWSER_OCR_PREPROCESS_RESULT_SCHEMA>;
 export type IBrowserOcrAnalyzeLayoutResult = v.InferOutput<typeof BROWSER_OCR_ANALYZE_LAYOUT_RESULT_SCHEMA>;
 export type IBrowserOcrAnalyzeTableGridResult = v.InferOutput<typeof BROWSER_OCR_ANALYZE_TABLE_GRID_RESULT_SCHEMA>;
+export type IBrowserOcrTakeRasterResult = v.InferOutput<typeof BROWSER_OCR_TAKE_RASTER_RESULT_SCHEMA>;
 
 export function parseBrowserOcrEngineRequest(value: unknown) {
     const parsed = v.safeParse(requestSchema, value, {abortEarly: true});
+    return parsed.success ? parsed.output : null;
+}
+
+export function parseBrowserOcrReleaseRasterControl(value: unknown) {
+    const parsed = v.safeParse(releaseRasterControlSchema, value, {abortEarly: true});
     return parsed.success ? parsed.output : null;
 }
 
@@ -259,6 +309,10 @@ export function readBrowserOcrWasmMemoryBytes(response: unknown): number | null 
 /** Reads the worker lifetime heap peak plus its retained JS model backing. */
 export function readBrowserOcrResidentBytes(response: unknown): number | null {
     return readBrowserOcrMemoryBytes(response, 'residentBytes');
+}
+
+export function readBrowserOcrRetainedRasterBytes(response: unknown): number | null {
+    return readBrowserOcrMemoryBytes(response, 'retainedRasterBytes');
 }
 
 function readBrowserOcrMemoryBytes(response: unknown, key: string): number | null {

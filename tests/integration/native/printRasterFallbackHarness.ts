@@ -2,7 +2,7 @@ import {existsSync, readdirSync} from 'node:fs';
 import {copyFile, mkdir, readdir, readFile, rm, stat, writeFile} from 'node:fs/promises';
 import {basename, dirname, join} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {app, BrowserWindow, type Session} from 'electron';
+import {app, BrowserWindow} from 'electron';
 import {PDF_RASTER_HOST_ORIGIN} from '@electron/pdf/pdfRasterHost';
 import {initializeHostResourceProfile} from '@electron/resources/hostResourceProfile';
 import {configureMainJobBroker, mainJobBroker} from '@electron/resources/jobBroker';
@@ -107,6 +107,9 @@ declare global {
     var __evbPrintHarnessOnNativeToolCommand:
         | ((command: string, args: string[], options?: {commandLabel?: string}) => void)
         | undefined;
+    var __evbPrintHarnessOnTileWritten:
+        | ((info: {jobId: string; seq: number; page: number; tileIndex: number; targetPath: string}) => void)
+        | undefined;
 }
 
 if (process.platform === 'darwin') {
@@ -179,10 +182,12 @@ async function runHarness() {
     const siblingPid = siblingWindow.webContents.getOSProcessId();
 
     const activeCaseWindows: IRecordedRasterWindow[] = [];
-    const observedDownloadSessions = new WeakSet<Session>();
+    const activeCaseObservedPageKeys = new Set<string>();
     let activeCasePdftoppmInvocations = 0;
     let activeCaseObservedDownloads = 0;
     let activeCaseMaxPriorPpmBetweenPages = 0;
+    let cancelTileObserver: ((info: {jobId: string; seq: number; page: number; tileIndex: number; targetPath: string}) => void) | null =
+        null;
     globalThis.__evbPrintHarnessOnNativeToolCommand = (command, _args, options) => {
         const binaryName = basename(command)
             .toLowerCase()
@@ -190,6 +195,17 @@ async function runHarness() {
         if (binaryName === 'pdftoppm' || options?.commandLabel === 'pdftoppm(print-raster)') {
             activeCasePdftoppmInvocations += 1;
         }
+    };
+    globalThis.__evbPrintHarnessOnTileWritten = (info) => {
+        const pageKey = `${info.jobId}:${info.seq}`;
+        if (!activeCaseObservedPageKeys.has(pageKey)) {
+            activeCaseObservedPageKeys.add(pageKey);
+            activeCaseObservedDownloads += 1;
+            const scanRoot = findExportWorkDirAncestor(info.targetPath);
+            const priorPpmCount = countPnmFilesRecursiveSync(scanRoot, info.targetPath);
+            activeCaseMaxPriorPpmBetweenPages = Math.max(activeCaseMaxPriorPpmBetweenPages, priorPpmCount);
+        }
+        cancelTileObserver?.(info);
     };
     const onWindowCreated = (_event: Electron.Event, win: BrowserWindow) => {
         win.webContents.on('did-finish-load', () => {
@@ -209,20 +225,6 @@ async function runHarness() {
                         entry.startTime = startTime;
                     })
                     .catch(() => undefined);
-
-                const rasterSession = win.webContents.session;
-                if (!observedDownloadSessions.has(rasterSession)) {
-                    observedDownloadSessions.add(rasterSession);
-                    rasterSession.on('will-download', (_dlEvent, item) => {
-                        activeCaseObservedDownloads += 1;
-                        const savePath = item.getSavePath();
-                        if (savePath) {
-                            const scanRoot = findExportWorkDirAncestor(savePath);
-                            const priorPpmCount = countPnmFilesRecursiveSync(scanRoot, savePath);
-                            activeCaseMaxPriorPpmBetweenPages = Math.max(activeCaseMaxPriorPpmBetweenPages, priorPpmCount);
-                        }
-                    });
-                }
             } catch {
                 // Window may already be destroyed.
             }
@@ -237,6 +239,7 @@ async function runHarness() {
         jpegsDir: string;
     }): Promise<IRunStats> => {
         activeCaseWindows.length = 0;
+        activeCaseObservedPageKeys.clear();
         activeCasePdftoppmInvocations = 0;
         activeCaseObservedDownloads = 0;
         activeCaseMaxPriorPpmBetweenPages = 0;
@@ -326,46 +329,29 @@ async function runHarness() {
         const exportDirsBefore = new Set(tempDirBeforeCancel.filter((name) => name.startsWith('pdfExport-')));
 
         activeCaseWindows.length = 0;
+        activeCaseObservedPageKeys.clear();
         activeCasePdftoppmInvocations = 0;
         activeCaseObservedDownloads = 0;
         activeCaseMaxPriorPpmBetweenPages = 0;
         const cancelController = new AbortController();
-        const cancelAttachedSessions = new WeakSet<Session>();
         let cancelTriggered = false;
         let cancelTriggerEvent: string | null = null;
         let cancelObservedDownloads = 0;
         let cancelRejectedName: string | null = null;
-        const cancelTriggerListener = (_event: Electron.Event, win: BrowserWindow) => {
-            win.webContents.on('did-finish-load', () => {
-                try {
-                    if (win.isDestroyed() || !win.webContents.getURL().startsWith(`${PDF_RASTER_HOST_ORIGIN}/`)) {
-                        return;
-                    }
-                    const rasterSession = win.webContents.session;
-                    if (cancelAttachedSessions.has(rasterSession)) {
-                        return;
-                    }
-                    cancelAttachedSessions.add(rasterSession);
-                    rasterSession.on('will-download', () => {
-                        cancelObservedDownloads += 1;
-                        if (!cancelTriggered) {
-                            cancelTriggered = true;
-                            cancelTriggerEvent = 'will-download';
-                            cancelController.abort(new DOMException('User canceled print raster mid-download', 'AbortError'));
-                        }
-                    });
-                } catch {
-                    // Window may already be destroyed.
-                }
-            });
+        cancelTileObserver = () => {
+            cancelObservedDownloads += 1;
+            if (!cancelTriggered) {
+                cancelTriggered = true;
+                cancelTriggerEvent = 'tile-stream';
+                cancelController.abort(new DOMException('User canceled print raster mid-stream', 'AbortError'));
+            }
         };
-        app.on('browser-window-created', cancelTriggerListener);
         try {
             await createRasterPrintHtmlPath(input.cancelCase.inputPath, input.cancelCase.title, cancelController.signal);
         } catch (error) {
             cancelRejectedName = error instanceof Error ? error.name : String(error);
         } finally {
-            app.off('browser-window-created', cancelTriggerListener);
+            cancelTileObserver = null;
         }
 
         let cancelAllExited = true;
@@ -406,6 +392,7 @@ async function runHarness() {
         );
     } finally {
         globalThis.__evbPrintHarnessOnNativeToolCommand = undefined;
+        globalThis.__evbPrintHarnessOnTileWritten = undefined;
         app.off('browser-window-created', onWindowCreated);
         if (!siblingWindow.isDestroyed()) {
             siblingWindow.destroy();

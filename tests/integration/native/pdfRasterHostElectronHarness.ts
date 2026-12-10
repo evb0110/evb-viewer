@@ -333,7 +333,7 @@ async function runHarness() {
             };
         }
 
-        // 4. Cancel during download: abort right as will-download fires.
+        // 4. Cancel during tile transfer: abort right after the first streamed tile is written to disk.
         {
             const controller = new AbortController();
             let willDownloadObserved = false;
@@ -342,11 +342,12 @@ async function runHarness() {
                 scratchRoot: input.scratchRoot,
                 broker,
                 ownerId: 'harness:cancel-download',
-                onRendererReady: ({webContents}) => {
-                    webContents.session.prependListener('will-download', () => {
+                limits: {maxTilePx: 256},
+                onPageTileWritten: () => {
+                    if (!willDownloadObserved) {
                         willDownloadObserved = true;
-                        setTimeout(() => controller.abort(new DOMException('Cancel during download', 'AbortError')), 0);
-                    });
+                        setTimeout(() => controller.abort(new DOMException('Cancel during tile transfer', 'AbortError')), 0);
+                    }
                 },
             });
             let rejectedName: string | null = null;
