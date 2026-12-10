@@ -90,6 +90,8 @@ use std::{
     },
 };
 
+#[path = "render/blankness_policy.rs"]
+mod blankness_policy;
 #[path = "render/document_analysis.rs"]
 mod document_analysis;
 #[path = "render/final_composition.rs"]
@@ -1438,30 +1440,12 @@ fn conserve_page_ink(
     (conservative, true)
 }
 
-fn leaf_interior_is_blank(gray: &GrayImage, dpi: f64) -> bool {
-    let inset_x = (gray.width() as f64 * LEAF_EDGE_BAND_FRACTION) as usize;
-    let inset_y = (gray.height() as f64 * LEAF_EDGE_BAND_FRACTION) as usize;
-    let width = gray.width().saturating_sub(inset_x.saturating_mul(2));
-    let height = gray.height().saturating_sub(inset_y.saturating_mul(2));
-    if width == 0 || height == 0 {
-        return false;
-    }
-    let interior = crop_gray(
-        gray,
-        Rect::new(inset_x as f64, inset_y as f64, width as f64, height as f64),
-    );
-    is_effectively_blank(&interior, dpi)
-}
-
-fn pale_bilevel_collapse(binary: &BinaryImage, pale_tonal_structure: bool) -> bool {
-    let area = binary.width().saturating_mul(binary.height());
-    let ink_fraction = if pale_tonal_structure {
-        PALE_TONAL_BILEVEL_COLLAPSE_INK_FRACTION
-    } else {
-        PALE_BILEVEL_COLLAPSE_INK_FRACTION
-    };
-    (binary.count_black() as f64) < area as f64 * ink_fraction
-}
+#[cfg(test)]
+use blankness_policy::leaf_interior_is_blank;
+use blankness_policy::{
+    finalize_bilevel_or_clear_specks, pale_bilevel_collapse, resolve_blankness_policy,
+    should_fallback_bilevel_collapse, BlanknessPolicyInput, BlanknessPolicyOutput,
+};
 
 /// A pale, otherwise blank spread leaf can legitimately fall back to the raw
 /// grayscale rendition after its bilevel layer collapses. The fold filter has
@@ -4221,14 +4205,6 @@ fn rotate_orthogonal(source: &GrayImage, rotation: OrthogonalRotation) -> GrayIm
             output
         }
     }
-}
-
-fn is_effectively_blank(image: &GrayImage, dpi: f64) -> bool {
-    let ink = image.data().iter().filter(|&&value| value < 224).count();
-    let dpi_floor = (24.0 * (dpi / 300.0).powi(2)).round().max(6.0) as usize;
-    let coverage_floor =
-        (image.width().saturating_mul(image.height()) as f64 * 0.00002).round() as usize;
-    ink <= dpi_floor.max(coverage_floor)
 }
 
 /// Maps a source-space output rectangle into integer-aligned analysis-plane

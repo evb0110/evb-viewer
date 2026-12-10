@@ -14,6 +14,7 @@ use std::borrow::Cow;
 use std::sync::OnceLock;
 
 pub(crate) mod cutter_safety;
+mod forced_two_page;
 use cutter_safety::{GutterProbe, GutterProfile};
 
 pub(crate) const SPLIT_ANALYSIS_DPI: f64 = 150.0;
@@ -919,7 +920,8 @@ fn detect_split_impl(
         result.decision_basis = LayoutDecisionBasis::ExplicitOverride;
         return result;
     }
-    if !matches!(mode, LayoutMode::Auto) {
+    let forced_two_page = matches!(mode, LayoutMode::TwoPage);
+    if !matches!(mode, LayoutMode::Auto | LayoutMode::TwoPage) {
         let mut result = if matches!(mode, LayoutMode::Single) {
             single(
                 gray.width(),
@@ -944,7 +946,11 @@ fn detect_split_impl(
 
     let analysis = prepare_analysis(gray, dpi, already_bounded, threshold);
     if facing_pair {
-        if let Some(result) = facing_pair_decision(gray, &analysis) {
+        if let Some(mut result) = facing_pair_decision(gray, &analysis) {
+            if forced_two_page {
+                result.confidence = 1.0;
+                result.decision_basis = LayoutDecisionBasis::ExplicitOverride;
+            }
             return result;
         }
     }
@@ -992,7 +998,7 @@ fn detect_split_impl(
     };
 
     if aspect_ratio >= 1.0 {
-        if let Some(result) = spread_decision(
+        if let Some(mut result) = spread_decision(
             gray,
             &analysis,
             &spine_gray,
@@ -1003,8 +1009,21 @@ fn detect_split_impl(
             document_prior,
             &mut diagnostics,
         ) {
+            if forced_two_page {
+                result.confidence = 1.0;
+                result.decision_basis = LayoutDecisionBasis::ExplicitOverride;
+            }
             return result;
         }
+    }
+    if forced_two_page {
+        return forced_two_page::forced_two_page_fallback(
+            gray,
+            &analysis,
+            prior_ratio,
+            physical_spine,
+            &mut diagnostics,
+        );
     }
     if let Some(result) = offcut_decision(
         gray,

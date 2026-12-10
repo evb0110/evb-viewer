@@ -3277,6 +3277,142 @@ mod tests {
             .any(|warning| warning.contains("grayscale rendition was emitted instead")));
     }
 
+
+    #[test]
+    fn blank_offwhite_leaf_with_dust_specks_stays_pure_white_bw() {
+        // Off-white scanned spread (~231 +/- 8 grain, so thousands of pixels dip
+        // below 224) with printed text on the left leaf and a blank right leaf
+        // containing two isolated dust specks must keep the right leaf pure-white
+        // B&W rather than falling back to grayscale or keeping dust specks.
+        let mut source = GrayImage::new(1_720, 1_200, 231);
+        for y in 0..source.height() {
+            for x in 0..source.width() {
+                let grain = ((x * 13 + y * 29) % 15) as i16 - 8;
+                source.set(x, y, (231 + grain).clamp(0, 255) as u8);
+            }
+        }
+        // Printed title block on the left leaf.
+        for row in 0..8 {
+            let y0 = 360 + row * 48;
+            for x in 240..620 {
+                if (x / 10) % 2 == 0 {
+                    for y in y0..y0 + 18 {
+                        source.set(x, y, 48);
+                    }
+                }
+            }
+        }
+        // Two isolated dust specks on the otherwise blank right leaf.
+        for &(cx, cy) in &[(1_280usize, 260usize), (1_390usize, 780usize)] {
+            for dy in 0..3 {
+                for dx in 0..3 {
+                    source.set(cx + dx, cy + dy, 190 + ((dx + dy) * 3) as u8);
+                }
+            }
+        }
+        let result = clean_page(
+            &source,
+            &CleanupOptions {
+                dpi: 150.0,
+                output_mode: OutputMode::Bw,
+                normalize_illumination: true,
+                despeckle: true,
+                crop_content: true,
+                match_page_size: false,
+                layout: crate::LayoutMode::TwoPage,
+                ..CleanupOptions::default()
+            },
+            0,
+        )
+        .unwrap();
+        assert_eq!(result.outputs.len(), 2);
+        let right = &result.outputs[1];
+        assert_eq!(right.metadata.output_mode, OutputMode::Bw);
+        assert!(
+            right.image.to_gray().data().iter().all(|&value| value == 255),
+            "blank leaf in B&W mode must remain pure white without gray speckles"
+        );
+        assert!(!right
+            .metadata
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("grayscale rendition was emitted instead")));
+    }
+
+    #[test]
+    fn faint_folio_on_offwhite_paper_survives_skip_blank_pages() {
+        let mut source = GrayImage::new(860, 1_200, 231);
+        // Single faint folio numeral (26 levels below 231 paper, 52 pixels).
+        for y in 1_080..1_093 {
+            for x in 428..432 {
+                source.set(x, y, 205);
+            }
+        }
+        let result = clean_page(
+            &source,
+            &CleanupOptions {
+                dpi: 150.0,
+                output_mode: OutputMode::Bw,
+                normalize_illumination: true,
+                despeckle: true,
+                crop_content: false,
+                match_page_size: false,
+                skip_blank_pages: true,
+                layout: crate::LayoutMode::Single,
+                ..CleanupOptions::default()
+            },
+            0,
+        )
+        .unwrap();
+        assert_eq!(result.outputs.len(), 1);
+        assert_eq!(result.blank_outputs_skipped, 0);
+        assert!(!result.outputs[0].effectively_blank);
+    }
+
+    #[test]
+    fn manual_content_box_preserves_small_mark_when_despeckle_is_off() {
+        let mut source = GrayImage::new(1_000, 1_000, 231);
+        for y in 498..503 {
+            for x in 499..502 {
+                source.set(x, y, 30);
+            }
+        }
+        let manual_content_boxes = crate::ManualContentBoxes {
+            full: Some(crate::NormalizedRect {
+                x: 0.0,
+                y: 0.0,
+                width: 1.0,
+                height: 1.0,
+                rotation: crate::OrthogonalRotation::None,
+            }),
+            ..Default::default()
+        };
+        let output = clean_page(
+            &source,
+            &CleanupOptions {
+                dpi: 150.0,
+                output_mode: OutputMode::Bw,
+                binarization: crate::BinarizationMode::Otsu,
+                normalize_illumination: true,
+                despeckle: false,
+                crop_content: true,
+                match_page_size: false,
+                layout: crate::LayoutMode::Single,
+                manual_content_boxes,
+                ..CleanupOptions::default()
+            },
+            0,
+        )
+        .unwrap()
+        .outputs
+        .remove(0);
+        assert!(
+            output.image.to_gray().data().iter().any(|&v| v < 128),
+            "declared manual content box must preserve small marks when despeckle is off"
+        );
+    }
+
+
     #[test]
     fn small_text_on_gray_paper_is_never_erased_as_a_blank_page() {
         let background = 152u8;

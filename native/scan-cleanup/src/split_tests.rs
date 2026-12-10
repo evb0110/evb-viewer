@@ -236,6 +236,74 @@ fn manual_override_is_authoritative() {
 }
 
 #[test]
+fn forced_two_page_locates_off_center_spread_gutter_and_splits_continuous_tone_spread() {
+    // 1) A scanned two-page text spread whose physical gutter sits slightly left
+    // of center (x = 170 on a 360px sheet) should cut at the real gutter rather
+    // than blindly slicing at 0.50 and leaving the spine crease on the left leaf.
+    let mut spread = GrayImage::new(360, 240, 236);
+    add_text_lines(&mut spread, 20, 145);
+    add_text_lines(&mut spread, 195, 340);
+    add_vertical_fold(&mut spread, 170);
+    let spread_result = detect_split(&spread, 150.0, LayoutMode::TwoPage, None);
+    assert_eq!(
+        spread_result.classification,
+        LayoutClassification::TwoPageSpread
+    );
+    assert_eq!(
+        spread_result.decision_basis,
+        LayoutDecisionBasis::ExplicitOverride
+    );
+    let cutter = spread_result
+        .cutter_x
+        .expect("forced spread must have a cutter");
+    assert!(
+        (cutter - 170.0).abs() <= 6.0,
+        "forced two-page should locate the off-center gutter near 170, got {cutter}"
+    );
+
+    // 2) A full-bleed dark photograph spread (no whitespace gutter) under
+    // LayoutMode::TwoPage must still split cleanly near the center as an
+    // ExplicitOverride rather than falling back to a single uncut page.
+    let mut photo = GrayImage::new(360, 240, 110);
+    for y in 0..240 {
+        for x in 0..360 {
+            let v = (90 + ((x * 7 + y * 11) % 60)) as u8;
+            photo.set(x, y, v);
+        }
+    }
+    let photo_result = detect_split(&photo, 150.0, LayoutMode::TwoPage, None);
+    assert_eq!(
+        photo_result.classification,
+        LayoutClassification::TwoPageSpread
+    );
+    assert_eq!(
+        photo_result.decision_basis,
+        LayoutDecisionBasis::ExplicitOverride
+    );
+    let photo_cutter = photo_result
+        .cutter_x
+        .expect("forced photo spread must split");
+    assert!(
+        (photo_cutter - 180.0).abs() <= 2.0,
+        "forced two-page without spread cues should fall back cleanly near center, got {photo_cutter}"
+    );
+
+    // 3) A 2-column raster at 300 DPI downscales to a 1-column analysis raster
+    // and must return an explicit midpoint split without panicking in gutter measurement.
+    let narrow = GrayImage::new(2, 100, 255);
+    let narrow_result = detect_split(&narrow, 300.0, LayoutMode::TwoPage, None);
+    assert_eq!(
+        narrow_result.classification,
+        LayoutClassification::TwoPageSpread
+    );
+    assert_eq!(
+        narrow_result.decision_basis,
+        LayoutDecisionBasis::ExplicitOverride
+    );
+    assert_eq!(narrow_result.cutter_x, Some(1.0));
+}
+
+#[test]
 fn a_fold_without_two_page_bodies_abstains() {
     let mut gray = GrayImage::new(360, 240, 235);
     add_vertical_fold(&mut gray, 180);

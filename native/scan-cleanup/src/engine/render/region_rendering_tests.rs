@@ -434,11 +434,14 @@ fn mask_stage_preserves_overlapping_confirmed_ownership_pixels() {
 #[test]
 fn blankness_policy_fails_closed_for_a_forced_blank_leaf() {
     let source = GrayImage::new(64, 64, 255);
+    let options = CleanupOptions::default();
     let output = resolve_blankness_policy(BlanknessPolicyInput {
         canonical_leaf_source: &source,
         canonical_routing_dpi: 300.0,
         force_clean_blank: true,
         content_present: false,
+        options: &options,
+        manual_protected_mask: None,
         rendered_picture_mask: None,
         rendered_text_mask: None,
         rendered_trusted_foreground_mask: None,
@@ -499,6 +502,7 @@ fn bilevel_stage_keeps_owned_pixels_through_fold_filtering() {
         source_content_box: None,
         fold_edge_blank_leaf: false,
         unowned_fold_edge_blank_leaf: false,
+        suppress_bilevel_collapse: false,
         effectively_blank: false,
         pale_tonal_structure: false,
         create_mixed_layers: false,
@@ -561,7 +565,7 @@ fn mixed_stage_preserves_picture_partition_and_builds_layers() {
         source_content_box: None,
         fold_edge_blank_leaf: false,
         unowned_fold_edge_blank_leaf: false,
-        effectively_blank: false,
+        suppress_bilevel_collapse: false,
         pale_tonal_structure: false,
         preserve_confirmed_photo_tones: false,
         use_soft_alpha_foreground: false,
@@ -633,7 +637,7 @@ fn mixed_stage_accepts_absent_picture_mask_as_picture_free_output() {
         source_content_box: None,
         fold_edge_blank_leaf: false,
         unowned_fold_edge_blank_leaf: false,
-        effectively_blank: false,
+        suppress_bilevel_collapse: false,
         pale_tonal_structure: false,
         preserve_confirmed_photo_tones: false,
         use_soft_alpha_foreground: false,

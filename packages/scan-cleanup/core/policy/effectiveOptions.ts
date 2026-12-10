@@ -433,7 +433,13 @@ export function resolveEffectiveScanCleanupOptions({
     const hasBinaryLayer = outputMode === 'auto' || outputMode === 'bw' || outputMode === 'mixed';
     const dewarpRequested = !lossless && experimental.autoDewarp;
     const despeckleLevel = !lossless && hasBinaryLayer ? resolveScanCleanupDespeckleLevel(options) : 'off';
-    const replayedSourceGeometry = resolveReplayedSourceCleanupGeometry(sourceCleanupGeometry, pageOverride, automaticSplit);
+    const replayAutomaticLayout = configuredLayout === 'auto' && pageOverride.manualSplit === null;
+    const effectiveAutomaticSplit = replayAutomaticLayout ? automaticSplit : undefined;
+    const effectiveAutomaticContentBoxes = replayAutomaticLayout ? automaticContentBoxes : undefined;
+    const effectiveAutomaticSkewDegrees = replayAutomaticLayout ? automaticSkewDegrees : undefined;
+    const replayedSourceGeometry = replayAutomaticLayout
+        ? resolveReplayedSourceCleanupGeometry(sourceCleanupGeometry, pageOverride, effectiveAutomaticSplit)
+        : undefined;
     return {
         dpi,
         sourceDpi,
@@ -457,15 +463,16 @@ export function resolveEffectiveScanCleanupOptions({
         // Detection is durable page evidence, not merely a canvas hint. Reuse
         // it when the user left layout automatic so preview/final rendering do
         // not repeat the same split classification. Explicit user choices and
-        // manual cutters always win.
+        // manual cutters always win and never replay automatic split cuts that
+        // native cut certification could withdraw.
         layout,
         ...(facingPairGeometry ? {facingPairGeometry: true} : {}),
         manualSplit: pageOverride.manualSplit,
-        ...(automaticSplit === undefined ? {} : {automaticSplit}),
+        ...(effectiveAutomaticSplit === undefined ? {} : {automaticSplit: effectiveAutomaticSplit}),
         ...(pageOverride.manualSkewDegrees === undefined ? {} : {manualSkewDegrees: pageOverride.manualSkewDegrees}),
         manualContentBoxes: pageOverride.manualContentBoxes ?? {},
-        ...(automaticContentBoxes === undefined ? {} : {automaticContentBoxes}),
-        ...(automaticSkewDegrees === undefined ? {} : {automaticSkewDegrees}),
+        ...(effectiveAutomaticContentBoxes === undefined ? {} : {automaticContentBoxes: effectiveAutomaticContentBoxes}),
+        ...(effectiveAutomaticSkewDegrees === undefined ? {} : {automaticSkewDegrees: effectiveAutomaticSkewDegrees}),
         ...(replayedSourceGeometry === undefined ? {} : {sourceCleanupGeometry: replayedSourceGeometry}),
         manualZones: pageOverride.manualZones ?? {
             picture: [],

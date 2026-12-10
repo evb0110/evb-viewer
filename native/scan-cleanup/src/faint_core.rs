@@ -23,19 +23,38 @@ pub(crate) fn faint_stroke_masks(
 ) -> [Option<BinaryImage>; 2] {
     let paper = grayscale_percentile(image, 0.7);
     let maximum_depth = luminance.mode_distance * 0.5;
+    // Ghost reverse-side show-through sits barely above the 12-level floor
+    // (15-21 levels below paper), whereas genuine faint pencil notes and rings
+    // reach at least ~24 levels below paper at their core. Require each
+    // preserved faint mark to clear this peak-depth floor so ghost show-through
+    // stays rejected without dropping faint pencil annotations.
+    const MINIMUM_FAINT_MARK_PEAK_DEPTH: u8 = 24;
+    let minimum_peak_depth = MINIMUM_FAINT_MARK_PEAK_DEPTH;
     let marks = BinaryImage::from_fn_parallel(image.width(), image.height(), |x, y| {
         paper.saturating_sub(image.get(x, y)) >= BLANK_EDGE_DIFFERENCE
     });
     let map = ComponentMap::from_binary(&marks);
-    let shallow = |component: &Component| {
-        (component.top..=component.bottom).all(|y| {
-            (component.left..=component.right).all(|x| {
-                map.label_at(x, y) != component.label
-                    || f64::from(paper.saturating_sub(image.get(x, y))) < maximum_depth
-            })
-        })
+    let component_depth_bounds = |component: &Component| {
+        let mut max_depth = 0u8;
+        for y in component.top..=component.bottom {
+            for x in component.left..=component.right {
+                if map.label_at(x, y) == component.label {
+                    let depth = paper.saturating_sub(image.get(x, y));
+                    max_depth = max_depth.max(depth);
+                    if f64::from(depth) >= maximum_depth {
+                        return (false, max_depth);
+                    }
+                }
+            }
+        }
+        (true, max_depth)
     };
-    let shallow: Vec<_> = map.components().iter().map(shallow).collect();
+    let bounds: Vec<_> = map
+        .components()
+        .iter()
+        .map(component_depth_bounds)
+        .collect();
+    let shallow: Vec<_> = bounds.iter().map(|&(is_shallow, _)| is_shallow).collect();
     let widths = map.maximum_values_by_component(
         &scan_primitives::distance::squared_euclidean_distance(&marks.invert()),
     );
@@ -44,9 +63,11 @@ pub(crate) fn faint_stroke_masks(
         let height = component.bottom - component.top + 1;
         let (span, minor) = (width.max(height), width.min(height));
         let belongs = |x, y| map.label_at(x, y) == component.label;
+        let (is_shallow, max_depth) = bounds[component.label as usize - 1];
         // Curvature scales with this contour's bounds, not the surrounding page.
         // Rectilinear glyphs have few corners; stroke diameter is bounded first.
-        shallow[component.label as usize - 1]
+        is_shallow
+            && max_depth >= minimum_peak_depth
             && minor.saturating_mul(8) >= span
             && (widths[component.label as usize] as usize).saturating_mul(64)
                 <= minor.saturating_mul(minor)
@@ -575,6 +596,45 @@ mod tests {
                 .as_ref()
                 .is_some_and(|mask| (64..=76).any(|y| (64..=76).any(|x| mask.get(x, y)))),
             "tiny uneven-pressure faint ring must stay preserved"
+        );
+    }
+
+    #[test]
+    fn ghost_reverse_side_show_through_is_not_preserved_as_faint_stroke() {
+        // Simulates a printed Arabic page (paper 242, dark ink 60, mode_distance ~143)
+        // with a ghost reverse-side show-through numeral/pencil mark whose deepest
+        // pixels sit only 16-21 levels below paper.
+        let mut image = GrayImage::new(200, 180, 242);
+        for row in 0..4 {
+            let y0 = 14 + row * 12;
+            for x in 20..180 {
+                if (x / 5) % 2 == 0 {
+                    for y in y0..y0 + 7 {
+                        image.set(x, y, 60);
+                    }
+                }
+            }
+        }
+        // Small curved show-through numeral (area ~60 px, max depth 20 below paper).
+        for i in 0..24 {
+            let x = 60 + i / 2;
+            let y = 110 + i;
+            image.set(x, y, 222);
+            image.set(x + 1, y, 226);
+            image.set(x, y + 1, 228);
+        }
+        let [preserved, rejected] = faint_stroke_masks(&image, luminance_evidence(&image));
+        assert!(
+            preserved
+                .as_ref()
+                .is_none_or(|mask| (105..145).all(|y| (50..90).all(|x| !mask.get(x, y)))),
+            "ghost reverse-side show-through below peak-depth floor must not be preserved"
+        );
+        assert!(
+            rejected
+                .as_ref()
+                .is_some_and(|mask| (105..145).any(|y| (50..90).any(|x| mask.get(x, y)))),
+            "ghost reverse-side show-through should land in the rejected shallow mask"
         );
     }
 }
