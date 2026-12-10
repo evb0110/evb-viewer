@@ -19,7 +19,7 @@ import {countWasmBulkMemory} from './lib/lower-wasm-bulk-memory.mjs';
 import {assertWasmBinaryAbi} from './lib/wasm-binary-abi.mjs';
 import {assertWasmCodecArchivesCurrent, computeNativeWasmBuildId} from './native-build-id.mjs';
 import {stageBrowserWasmCohorts} from './stage-browser-wasm.mjs';
-import {assertTransferredWasm} from './wasm-transfer.mjs';
+import {assertTransferredWasm, VERIFIED_WASM_RECEIPT} from './wasm-transfer.mjs';
 import {getPrebuiltWasmPublicPaths, PREBUILT_WASM_FILES, WASM_ARTIFACTS} from './wasm-artifacts.mjs';
 
 import {readWasmStageRecords, wasmStageRecordsPath} from '../packages/node-runtime/wasmStageRecords.mjs';
@@ -99,6 +99,11 @@ export function computeWasmCacheKey(root, artifact, env = process.env) {
 /** @param {string} root @param {ReturnType<typeof readWasmStageRecords>} records */
 function writeWasmStageRecords(root, records) {
     writeWasmFileAtomic(wasmStageRecordsPath(root), `${JSON.stringify(records, null, 2)}\n`);
+}
+
+/** @param {string} root */
+function clearVerifiedWasmTransferReceipt(root) {
+    rmSync(path.join(root, VERIFIED_WASM_RECEIPT), {force: true});
 }
 
 /**
@@ -426,6 +431,7 @@ async function ensureBrowserWasmArtifacts({env, restoreOnly = false, root = proj
         }
     }
     if (stale.length === 0) {
+        clearVerifiedWasmTransferReceipt(root);
         return;
     }
 
@@ -446,6 +452,7 @@ async function ensureBrowserWasmArtifacts({env, restoreOnly = false, root = proj
                   })
                 : null;
         if (sha256 && entry.buildId) {
+            clearVerifiedWasmTransferReceipt(root);
             recorded[entry.artifact.id] = {
                 buildId: entry.buildId,
                 sha256,
@@ -471,6 +478,8 @@ async function ensureBrowserWasmArtifacts({env, restoreOnly = false, root = proj
             `WASM cache miss in --restore-only mode for: ${missing}. Run \`node scripts/ensure-wasm-artifacts.mjs\` to build and populate the cache.`,
         );
     }
+
+    clearVerifiedWasmTransferReceipt(root);
 
     /** @type {Map<string, typeof toBuild>} */
     const groups = new Map();
