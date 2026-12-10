@@ -21,8 +21,9 @@ afterEach(() => {
 });
 
 describe('WorkspaceSidebarHost overlay accessibility', () => {
-    it('exposes dialog semantics, dismisses on Escape, and restores focus on close', async () => {
+    it('exposes dialog semantics, traps Tab focus, makes viewer inert, dismisses on Escape, and restores focus on close', async () => {
         const showSidebar = ref(false);
+        const isActive = ref(true);
         const dismissed = vi.fn(() => {
             showSidebar.value = false;
         });
@@ -40,6 +41,7 @@ describe('WorkspaceSidebarHost overlay accessibility', () => {
                     h(
                         WorkspaceSidebarHost,
                         {
+                            isActive: isActive.value,
                             showSidebar: showSidebar.value,
                             sidebarContentWidth: 280,
                             sidebarMaxWidth: 360,
@@ -49,7 +51,7 @@ describe('WorkspaceSidebarHost overlay accessibility', () => {
                             onDismiss: dismissed,
                         },
                         {
-                            sidebar: () => h('div', 'Sidebar content'),
+                            sidebar: () => h('button', {type: 'button', 'data-sidebar-action': ''}, 'Sidebar action'),
                             default: () => h('div', 'Viewer content'),
                         },
                     ),
@@ -80,11 +82,41 @@ describe('WorkspaceSidebarHost overlay accessibility', () => {
         await nextTick();
 
         const wrapper = host.querySelector<HTMLElement>('.sidebar-wrapper')!;
+        const viewer = host.querySelector<HTMLElement>('.workspace-main__viewer')!;
+        const closeButton = wrapper.querySelector<HTMLElement>('.sidebar-close')!;
+        const sidebarAction = wrapper.querySelector<HTMLElement>('[data-sidebar-action]')!;
+
         expect(wrapper.getAttribute('role')).toBe('dialog');
         expect(wrapper.getAttribute('aria-modal')).toBe('true');
         expect(wrapper.getAttribute('aria-label')).toBe('sidebar.panelLabel');
-        expect(wrapper.contains(document.activeElement)).toBe(true);
+        expect(viewer.hasAttribute('inert')).toBe(true);
+        expect(document.activeElement).toBe(closeButton);
 
+        // Shift+Tab from first control wraps to last control inside the modal drawer.
+        wrapper.dispatchEvent(
+            new KeyboardEvent('keydown', {
+                key: 'Tab',
+                shiftKey: true,
+                bubbles: true,
+                cancelable: true,
+            }),
+        );
+        expect(document.activeElement).toBe(sidebarAction);
+
+        // Inactive hidden workspaces must not consume window Escape.
+        isActive.value = false;
+        await nextTick();
+        window.dispatchEvent(
+            new KeyboardEvent('keydown', {
+                key: 'Escape',
+                bubbles: true,
+                cancelable: true,
+            }),
+        );
+        expect(dismissed).not.toHaveBeenCalled();
+
+        isActive.value = true;
+        await nextTick();
         window.dispatchEvent(
             new KeyboardEvent('keydown', {
                 key: 'Escape',
@@ -97,6 +129,7 @@ describe('WorkspaceSidebarHost overlay accessibility', () => {
 
         expect(dismissed).toHaveBeenCalledOnce();
         expect(wrapper.hasAttribute('role')).toBe(false);
+        expect(viewer.hasAttribute('inert')).toBe(false);
         expect(document.activeElement).toBe(opener);
     });
 });

@@ -32,16 +32,33 @@ export const usePdfSelectionOverlayFocus = (options: IPdfSelectionOverlayFocusOp
         }
     }
 
+    function getDialogTabStops(overlay: HTMLElement) {
+        const controls = Array.from(
+            overlay.querySelectorAll<HTMLElement>(
+                'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])',
+            ),
+        );
+        return [overlay, ...controls];
+    }
+
     function handleKeyboardKey(event: KeyboardEvent) {
         if (!options.isActive()) {
             return;
         }
         if (event.key === 'Tab') {
             event.preventDefault();
-            options.overlayRef.value?.focus({preventScroll: true});
+            const overlay = options.overlayRef.value;
+            if (!overlay) {
+                return;
+            }
+            const stops = getDialogTabStops(overlay);
+            const currentIndex = stops.indexOf(document.activeElement as HTMLElement);
+            const delta = event.shiftKey ? -1 : 1;
+            const nextIndex = currentIndex < 0 ? 0 : (currentIndex + delta + stops.length) % stops.length;
+            stops[nextIndex]?.focus({preventScroll: true});
             return;
         }
-        if (options.keyboardController?.handleKeyboardKey(event)) {
+        if (event.target === options.overlayRef.value && options.keyboardController?.handleKeyboardKey(event)) {
             return;
         }
         if (event.key === 'Escape') {

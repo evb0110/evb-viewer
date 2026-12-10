@@ -300,7 +300,6 @@ const {handleKeyboardKey} = usePdfSelectionOverlayFocus({
     border: 1px solid var(--app-snip-hint-border);
     font-size: var(--app-snip-hint-font-size);
     line-height: 1;
-    pointer-events: none;
     animation: snip-hint-enter 180ms ease-out;
 }
 

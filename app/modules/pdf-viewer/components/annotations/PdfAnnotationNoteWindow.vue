@@ -471,7 +471,7 @@ useEventListener(dragWindowTarget, 'pointermove', (event: PointerEvent) => {
     }
 });
 useEventListener(dragWindowTarget, 'pointerup', stopDrag);
-useEventListener(dragWindowTarget, 'pointercancel', () => stopDrag());
+useEventListener(dragWindowTarget, 'pointercancel', stopDrag);
 useEventListener(dragWindowTarget, 'blur', () => stopDrag());
 
 useResizeObserver(

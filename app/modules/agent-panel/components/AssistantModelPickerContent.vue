@@ -754,16 +754,9 @@ defineExpose({focusSearch});
         background: color-mix(in oklab, var(--ui-text) 10%, transparent);
     }
 
-    .row-star,
-    .row-star.is-favorite.on-hover {
+    .picker-row:not(:hover, [data-highlighted]) .row-star:not(.is-favorite, :focus-visible),
+    .picker-row:not(:hover, [data-highlighted]) .row-star.on-hover:not(:focus-visible) {
         opacity: 0;
-    }
-
-    .picker-row:hover .row-star,
-    .picker-row[data-highlighted] .row-star,
-    .row-star:focus-visible,
-    .row-star.is-favorite:not(.on-hover) {
-        opacity: 1;
     }
 }
 

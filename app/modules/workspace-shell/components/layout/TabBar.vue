@@ -685,7 +685,7 @@ function runContextCommand(command: TTabContextCommand) {
     color: var(--ui-text-dimmed);
     font-size: var(--app-text-size-kicker);
     position: relative;
-    touch-action: none;
+    touch-action: pan-x;
     -webkit-app-region: no-drag;
 
     @include transition-properties($ease-quick, color, background-color);
@@ -825,12 +825,6 @@ function runContextCommand(command: TTabContextCommand) {
 
 html.app-low-graphics .tab.is-busy:not(.is-active) .tab-close::before {
     animation: none;
-}
-
-@media (pointer: coarse) {
-    .tab {
-        touch-action: pan-x;
-    }
 }
 
 @media (prefers-reduced-motion: reduce) {

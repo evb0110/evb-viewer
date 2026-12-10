@@ -19,13 +19,13 @@
                 'is-sliding': isSliding,
             }"
             :style="sidebarPresentationStyle"
-            :role="isOverlay && showSidebar ? 'dialog' : undefined"
-            :aria-modal="isOverlay && showSidebar ? 'true' : undefined"
-            :aria-label="isOverlay && showSidebar ? t('sidebar.panelLabel') : undefined"
+            :role="isOverlayDialogActive ? 'dialog' : undefined"
+            :aria-modal="isOverlayDialogActive ? 'true' : undefined"
+            :aria-label="isOverlayDialogActive ? t('sidebar.panelLabel') : undefined"
             :aria-hidden="showSidebar ? undefined : 'true'"
             :inert="showSidebar ? undefined : true"
             tabindex="-1"
-            @keydown.escape="handleOverlayEscape"
+            @keydown="handleOverlayKeydown"
             @transitionend="handleWrapperTransitionEnd"
         >
             <div
@@ -60,7 +60,10 @@
                 @resize-by="emit('resize-by', $event)"
             />
         </div>
-        <div class="workspace-main__viewer">
+        <div
+            class="workspace-main__viewer"
+            :inert="isOverlayDialogActive ? true : undefined"
+        >
             <slot />
         </div>
     </main>
@@ -68,7 +71,8 @@
 
 <script setup lang="ts">
 import type {CSSProperties} from 'vue';
-import {useEventListener, useResizeObserver, useTimeoutFn} from '@vueuse/core';
+import {useResizeObserver, useTimeoutFn} from '@vueuse/core';
+import {useOverlaySidebarDialog} from '@app/modules/workspace-shell/composables/useOverlaySidebarDialog';
 import {SIDEBAR_SLIDE_END_FALLBACK_MARGIN_MS} from '@app/constants/timeouts';
 import {BrowserLogger} from '@app/utils/browserLogger';
 import {SIDEBAR} from '@app/constants/pdfLayout';
@@ -76,6 +80,7 @@ import AppResizeSash from '@app/components/AppResizeSash.vue';
 
 const {t} = useTypedI18n();
 const {
+    isActive = true,
     isOverlay,
     isResizingSidebar,
     showSidebar,
@@ -83,6 +88,7 @@ const {
     sidebarMaxWidth,
     sidebarWrapperStyle = undefined,
 } = defineProps<{
+    isActive?: boolean;
     showSidebar: boolean;
     sidebarContentWidth: number;
     sidebarMaxWidth: number;
@@ -102,68 +108,13 @@ const emit = defineEmits<{
 }>();
 const workspaceMainRef = useTemplateRef<HTMLElement>('workspaceMainRef');
 const sidebarWrapperRef = useTemplateRef<HTMLElement>('sidebarWrapperRef');
-let overlayReturnFocusElement: HTMLElement | null = null;
-
-function handleOverlayEscape(event: KeyboardEvent) {
-    if (!isOverlay || !showSidebar || event.defaultPrevented) {
-        return;
-    }
-    event.preventDefault();
-    event.stopPropagation();
-    emit('dismiss');
-}
-
-useEventListener(
-    () => (isOverlay && showSidebar && typeof window !== 'undefined' ? window : null),
-    'keydown',
-    (event: KeyboardEvent) => {
-        if (event.key !== 'Escape' || event.defaultPrevented) {
-            return;
-        }
-        const target = event.target instanceof Element ? event.target : null;
-        const nearestDialog = target?.closest('[role="dialog"], [role="alertdialog"]');
-        if (nearestDialog && nearestDialog !== sidebarWrapperRef.value) {
-            return;
-        }
-        event.preventDefault();
-        emit('dismiss');
-    },
-);
-
-watch(
-    () => isOverlay && showSidebar,
-    (open, wasOpen) => {
-        if (typeof document === 'undefined') {
-            return;
-        }
-        if (open) {
-            overlayReturnFocusElement = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-            void nextTick(() => {
-                const wrapper = sidebarWrapperRef.value;
-                if (!wrapper || wrapper.contains(document.activeElement)) {
-                    return;
-                }
-                const firstFocusable = wrapper.querySelector<HTMLElement>(
-                    'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])',
-                );
-                (firstFocusable ?? wrapper).focus({preventScroll: true});
-            });
-            return;
-        }
-        if (wasOpen) {
-            const target = overlayReturnFocusElement;
-            overlayReturnFocusElement = null;
-            if (
-                target?.isConnected &&
-                (!document.activeElement ||
-                    document.activeElement === document.body ||
-                    sidebarWrapperRef.value?.contains(document.activeElement))
-            ) {
-                target.focus({preventScroll: true});
-            }
-        }
-    },
-);
+const isOverlayDialogActive = computed(() => isActive && isOverlay && showSidebar);
+const {handleOverlayKeydown} = useOverlaySidebarDialog({
+    isDialogActive: isOverlayDialogActive,
+    workspaceMainRef,
+    sidebarWrapperRef,
+    onDismiss: () => emit('dismiss'),
+});
 const sidebarPresentationStyle = computed<CSSProperties>(() => {
     const {width, ...rest} = sidebarWrapperStyle ?? {};
     return showSidebar
