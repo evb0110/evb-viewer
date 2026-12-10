@@ -1,6 +1,6 @@
 import type {EventEmitter as TEventEmitter} from 'node:events';
 import {existsSync} from 'node:fs';
-import {copyFile, mkdir, mkdtemp, readdir, rename, rm, writeFile} from 'node:fs/promises';
+import {copyFile, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join, win32} from 'node:path';
 import {afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi} from 'vitest';
@@ -10,10 +10,11 @@ import {createPdfDerivedView} from '@electron/pdf/pdfDerivedView';
 import {
     assertExclusiveRendererPid,
     createBoundedPdfRangeReader,
+    createStagedNetpbmTileWriter,
+    estimatePdfRasterScratchBytes,
     getPdfRasterHostFlightSnapshot,
     openPdfRasterJob,
     PDF_RASTER_COMPLEXITY_EXCLUSIVE_THRESHOLD_BYTES,
-    PDF_RASTER_HOST_ORIGIN,
     PdfRasterFlightGate,
     PdfRasterHostError,
     proveExclusiveRendererExit,
@@ -23,7 +24,7 @@ import {
 } from '@electron/pdf/pdfRasterHost';
 import {JobBroker} from '@electron/resources/jobBroker';
 import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
-import {encodePnm} from '@ocr-core/ppmRaster';
+import {computePnmByteLength, createPpmRaster, encodePnm, packRgbaRowToPnm, writePpmTile} from '@ocr-core/ppmRaster';
 import {type TPdfRasterMainToRendererMessage, type TPdfRasterRendererToMainMessage} from '@contracts/pdfRasterJob';
 
 let uninstallPageOpsQpdfLane: (() => void) | null = null;
@@ -183,8 +184,6 @@ vi.mock('electron', async () => {
                     }
                     if (event.data.type === 'open') {
                         rendererApi.sendToMain({type: 'opened', job: event.data.job, numPages: 2});
-                    } else if (event.data.type === 'pageAck') {
-                        rendererApi.sendToMain({type: 'pageReleased', job: event.data.job, seq: event.data.seq});
                     } else if (event.data.type === 'close' || event.data.type === 'cancel') {
                         rendererApi.sendToMain({type: 'closed', job: event.data.job});
                     }
@@ -808,7 +807,8 @@ describe('P2-05 raster host layer policy, complexity admission, caller presets, 
     it('S2: enforces per-page conservative D21 admission and exclusive flight on omitted complexity and mixed batches', async () => {
         mockState.appReady = true;
         const fixtures = await makeMockHostFixtures();
-        const pnmBytes = encodePnm(4, 4, 3, new Uint8Array(4 * 4 * 3).fill(195));
+        const tileBytes = new Uint8Array(4 * 4 * 3).fill(195);
+        const totalPnmBytes = computePnmByteLength(4, 4, 3).totalBytes;
         const cheapKnownComplexity = {
             pagePixels: 16,
             hasTransparencyGroup: false,
@@ -828,11 +828,19 @@ describe('P2-05 raster host layer policy, complexity admission, caller presets, 
                     sharedActive: snap.sharedActive,
                     exclusiveActive: snap.exclusiveActive,
                 });
-                const blobUrl = `blob:${PDF_RASTER_HOST_ORIGIN}/mixed-${msg.seq}`;
-                mockState.downloadPayloads.set(blobUrl, {bytes: pnmBytes});
-                port.sendToMain({type: 'pageReady', job: msg.job, seq: msg.seq, bytes: pnmBytes.byteLength, blobUrl});
-            } else if (msg.type === 'pageAck') {
-                port.sendToMain({type: 'pageReleased', job: msg.job, seq: msg.seq});
+                port.sendToMain({
+                    type: 'tile',
+                    job: msg.job,
+                    seq: msg.seq,
+                    tileIndex: 0,
+                    left: 0,
+                    top: 0,
+                    tileWidth: 4,
+                    tileHeight: 4,
+                    bytes: tileBytes,
+                });
+            } else if (msg.type === 'tileAck') {
+                port.sendToMain({type: 'pageComplete', job: msg.job, seq: msg.seq, bytes: totalPnmBytes});
             } else if (msg.type === 'close' || msg.type === 'cancel') {
                 port.sendToMain({type: 'closed', job: msg.job});
             }
@@ -1254,16 +1262,25 @@ describe('P2-05 raster host layer policy, complexity admission, caller presets, 
         const fixtures = await makeMockHostFixtures();
         const broker = createTestBroker();
         const flightGate = new PdfRasterFlightGate();
-        const pnmBytes = encodePnm(4, 4, 3, new Uint8Array(4 * 4 * 3).fill(175));
+        const tileBytes = new Uint8Array(4 * 4 * 3).fill(175);
+        const totalPnmBytes = computePnmByteLength(4, 4, 3).totalBytes;
 
         mockState.onMainMessage = (msg, port) => {
             if (msg.type === 'open') {
                 port.sendToMain({type: 'opened', job: msg.job, numPages: 2});
             } else if (msg.type === 'render') {
                 if (msg.page === 1) {
-                    const blobUrl = `blob:${PDF_RASTER_HOST_ORIGIN}/s10-page1-${msg.seq}`;
-                    mockState.downloadPayloads.set(blobUrl, {bytes: pnmBytes});
-                    port.sendToMain({type: 'pageReady', job: msg.job, seq: msg.seq, bytes: pnmBytes.byteLength, blobUrl});
+                    port.sendToMain({
+                        type: 'tile',
+                        job: msg.job,
+                        seq: msg.seq,
+                        tileIndex: 0,
+                        left: 0,
+                        top: 0,
+                        tileWidth: 4,
+                        tileHeight: 4,
+                        bytes: tileBytes,
+                    });
                 } else {
                     port.sendToMain({
                         type: 'failed',
@@ -1274,8 +1291,8 @@ describe('P2-05 raster host layer policy, complexity admission, caller presets, 
                         reason: 'Aggregate PDF range reads exceeded limit',
                     });
                 }
-            } else if (msg.type === 'pageAck') {
-                port.sendToMain({type: 'pageReleased', job: msg.job, seq: msg.seq});
+            } else if (msg.type === 'tileAck') {
+                port.sendToMain({type: 'pageComplete', job: msg.job, seq: msg.seq, bytes: totalPnmBytes});
             } else if (msg.type === 'close' || msg.type === 'cancel') {
                 port.sendToMain({type: 'closed', job: msg.job});
             }
@@ -1346,5 +1363,336 @@ describe('P2-05 raster host layer policy, complexity admission, caller presets, 
         expect(closed.terminationProven).toBe(true);
         expect(closed.scratchRemoved).toBe(true);
         expect(existsSync(page1.outputPath)).toBe(false);
+    });
+});
+
+describe('single-write staged Netpbm tile stream (issue #2160)', () => {
+    it('writes multi-tile P6 and P5 files byte-identically to full-buffer Netpbm output and enforces 1x scratch admission', async () => {
+        const dir = await makeTempDir();
+        const width = 135;
+        const height = 99;
+        const tileCapPx = 64;
+        const fullRgba = new Uint8ClampedArray(width * height * 4);
+        for (let y = 0; y < height; y += 1) {
+            for (let x = 0; x < width; x += 1) {
+                const idx = (y * width + x) * 4;
+                fullRgba[idx] = (x * 7 + y * 3) & 0xff;
+                fullRgba[idx + 1] = (x * 11 + y * 5) & 0xff;
+                fullRgba[idx + 2] = (x * 13 + y * 17) & 0xff;
+                fullRgba[idx + 3] = 255;
+            }
+        }
+
+        for (const channels of [3, 1] as const) {
+            const targetPath = join(dir, `page-ch${channels}.${channels === 3 ? 'ppm' : 'pgm'}`);
+            const writer = await createStagedNetpbmTileWriter({targetPath, width, height, channels, tileCapPx});
+            let tileIndex = 0;
+            for (let top = 0; top < height; top += tileCapPx) {
+                for (let left = 0; left < width; left += tileCapPx) {
+                    const tileWidth = Math.min(tileCapPx, width - left);
+                    const tileHeight = Math.min(tileCapPx, height - top);
+                    const packed = new Uint8Array(tileWidth * tileHeight * channels);
+                    for (let row = 0; row < tileHeight; row += 1) {
+                        const srcOffset = ((top + row) * width + left) * 4;
+                        packRgbaRowToPnm(fullRgba, srcOffset, tileWidth, channels, packed, row * tileWidth * channels);
+                    }
+                    await writer.writeTile({tileIndex, left, top, tileWidth, tileHeight, bytes: packed});
+                    tileIndex += 1;
+                }
+            }
+            const finished = await writer.finish();
+            const expected = createPpmRaster(width, height, channels);
+            writePpmTile(expected, width, fullRgba, 0, 0, width, height);
+            expect(finished.bytes).toBe(expected.image.byteLength);
+
+            const actualBytes = new Uint8Array(await readFile(targetPath));
+            expect(actualBytes).toEqual(expected.image);
+            const verified = await verifyStagedNetpbmFile(targetPath, {width, height, channels});
+            expect(verified.format).toBe(channels === 3 ? 'P6' : 'P5');
+            expect(verified.expectedTotalBytes).toBe(expected.image.byteLength);
+        }
+
+        // Single-write scratch accounting charges 1x page bytes + 16 MiB session overhead + retained bytes.
+        const pageBytes = 25 * 1024 * 1024;
+        const retainedBytes = 50 * 1024 * 1024;
+        expect(estimatePdfRasterScratchBytes(pageBytes, retainedBytes)).toBe(pageBytes + 16 * 1024 * 1024 + retainedBytes);
+    });
+
+    it('rejects incomplete coverage, out-of-order tiles, short writes, and ENOSPC while deleting partial staged files', async () => {
+        const dir = await makeTempDir();
+
+        // 1. Incomplete tile coverage on finish deletes the partial file.
+        const incompletePath = join(dir, 'incomplete.ppm');
+        const incompleteWriter = await createStagedNetpbmTileWriter({
+            targetPath: incompletePath,
+            width: 100,
+            height: 100,
+            channels: 3,
+            tileCapPx: 64,
+        });
+        expect(existsSync(incompletePath)).toBe(true);
+        await expect(incompleteWriter.finish()).rejects.toMatchObject({code: 'VERIFICATION_FAILED'});
+        expect(existsSync(incompletePath)).toBe(false);
+
+        // 2. Out-of-order / mismatched tile geometry deletes the partial file.
+        const badTilePath = join(dir, 'bad-tile.ppm');
+        const badTileWriter = await createStagedNetpbmTileWriter({
+            targetPath: badTilePath,
+            width: 100,
+            height: 100,
+            channels: 3,
+            tileCapPx: 64,
+        });
+        await expect(
+            badTileWriter.writeTile({
+                tileIndex: 0,
+                left: 1,
+                top: 0,
+                tileWidth: 64,
+                tileHeight: 64,
+                bytes: new Uint8Array(64 * 64 * 3),
+            }),
+        ).rejects.toMatchObject({code: 'INVALID_MESSAGE'});
+        expect(existsSync(badTilePath)).toBe(false);
+
+        // 3. Short write (bytesWritten === 0) fails with SHORT_WRITE and cleans up the partial file.
+        const shortPath = join(dir, 'short.ppm');
+        await writeFile(shortPath, new Uint8Array(0));
+        await rm(shortPath, {force: true});
+        let shortWrites = 0;
+        let shortClosed = false;
+        const shortWriter = await createStagedNetpbmTileWriter({
+            targetPath: shortPath,
+            width: 16,
+            height: 16,
+            channels: 3,
+            tileCapPx: 64,
+            openFile: async (path) => {
+                await writeFile(path, new Uint8Array(0));
+                return {
+                    write: async (_buf, _off, len) => {
+                        shortWrites += 1;
+                        return {bytesWritten: shortWrites === 1 ? len : 0};
+                    },
+                    stat: async () => ({size: 0}),
+                    close: async () => {
+                        shortClosed = true;
+                    },
+                };
+            },
+        });
+        await expect(
+            shortWriter.writeTile({
+                tileIndex: 0,
+                left: 0,
+                top: 0,
+                tileWidth: 16,
+                tileHeight: 16,
+                bytes: new Uint8Array(16 * 16 * 3),
+            }),
+        ).rejects.toMatchObject({code: 'SHORT_WRITE'});
+        expect(shortClosed).toBe(true);
+        expect(existsSync(shortPath)).toBe(false);
+
+        // 4. ENOSPC during tile write maps to SCRATCH_BUDGET_EXCEEDED and cleans up the partial file.
+        const enospcPath = join(dir, 'enospc.ppm');
+        let enospcWrites = 0;
+        let enospcClosed = false;
+        const enospcWriter = await createStagedNetpbmTileWriter({
+            targetPath: enospcPath,
+            width: 16,
+            height: 16,
+            channels: 3,
+            tileCapPx: 64,
+            openFile: async (path) => {
+                await writeFile(path, new Uint8Array(0));
+                return {
+                    write: async (_buf, _off, len) => {
+                        enospcWrites += 1;
+                        if (enospcWrites > 1) {
+                            const err = new Error('no space left on device') as NodeJS.ErrnoException;
+                            err.code = 'ENOSPC';
+                            throw err;
+                        }
+                        return {bytesWritten: len};
+                    },
+                    stat: async () => ({size: 0}),
+                    close: async () => {
+                        enospcClosed = true;
+                    },
+                };
+            },
+        });
+        await expect(
+            enospcWriter.writeTile({
+                tileIndex: 0,
+                left: 0,
+                top: 0,
+                tileWidth: 16,
+                tileHeight: 16,
+                bytes: new Uint8Array(16 * 16 * 3),
+            }),
+        ).rejects.toMatchObject({code: 'SCRATCH_BUDGET_EXCEEDED'});
+        expect(enospcClosed).toBe(true);
+        expect(existsSync(enospcPath)).toBe(false);
+    });
+
+    it('enforces strict 1-tile ACK backpressure, cleans up partial staged file on mid-stream cancellation, and handles renderer crash', async () => {
+        mockState.appReady = true;
+        const fixtures = await makeMockHostFixtures();
+        const broker = createTestBroker();
+        const width = 100;
+        const height = 100;
+        const tileCapPx = 64;
+        const expectedTileCount = 4;
+        const totalBytes = computePnmByteLength(width, height, 3).totalBytes;
+
+        // 1. Multi-tile ACK-gated stream completes with exact P6 bytes and strictly sequential tileAcks.
+        const ackedIndices: number[] = [];
+        const sentTiles: number[] = [];
+        const tilePayloads = [
+            {tileIndex: 0, left: 0, top: 0, tileWidth: 64, tileHeight: 64, bytes: new Uint8Array(64 * 64 * 3).fill(10)},
+            {tileIndex: 1, left: 64, top: 0, tileWidth: 36, tileHeight: 64, bytes: new Uint8Array(36 * 64 * 3).fill(20)},
+            {tileIndex: 2, left: 0, top: 64, tileWidth: 64, tileHeight: 36, bytes: new Uint8Array(64 * 36 * 3).fill(30)},
+            {tileIndex: 3, left: 64, top: 64, tileWidth: 36, tileHeight: 36, bytes: new Uint8Array(36 * 36 * 3).fill(40)},
+        ];
+        mockState.onMainMessage = (msg, port) => {
+            if (msg.type === 'open') {
+                port.sendToMain({type: 'opened', job: msg.job, numPages: 1});
+            } else if (msg.type === 'render') {
+                sentTiles.push(0);
+                port.sendToMain({type: 'tile', job: msg.job, seq: msg.seq, ...tilePayloads[0]!});
+            } else if (msg.type === 'tileAck') {
+                ackedIndices.push(msg.tileIndex);
+                const nextIndex = msg.tileIndex + 1;
+                if (nextIndex < expectedTileCount) {
+                    sentTiles.push(nextIndex);
+                    port.sendToMain({type: 'tile', job: msg.job, seq: msg.seq, ...tilePayloads[nextIndex]!});
+                } else {
+                    port.sendToMain({type: 'pageComplete', job: msg.job, seq: msg.seq, bytes: totalBytes});
+                }
+            } else if (msg.type === 'close' || msg.type === 'cancel') {
+                port.sendToMain({type: 'closed', job: msg.job});
+            }
+        };
+
+        const job = await openPdfRasterJob({
+            sourcePath: fixtures.pdfPath,
+            scratchRoot: fixtures.scratchRoot,
+            assetsDir: fixtures.assetsDir,
+            pdfjsAssetsDir: fixtures.pdfjsAssetsDir,
+            broker,
+            limits: {maxTilePx: tileCapPx},
+            processOps: {
+                getAllWebContents: () => [],
+                readProcessStartTime: async () => '4000.0001',
+                isRecordedProcessRunning: async () => false,
+            },
+        });
+        const rendered = await job.renderPage({
+            page: 1,
+            box: {xPoints: 0, yPoints: 0, widthPoints: width, heightPoints: height},
+            rotation: 0,
+            userUnit: 1,
+            dpi: 72,
+        });
+        expect(sentTiles).toEqual([0, 1, 2, 3]);
+        expect(ackedIndices).toEqual([0, 1, 2, 3]);
+        expect(rendered.bytes).toBe(totalBytes);
+        expect(existsSync(rendered.outputPath)).toBe(true);
+        await job.close({keepStagedOutputs: false});
+        expect(existsSync(rendered.outputPath)).toBe(false);
+
+        // 2. Mid-stream cancellation after tile 0 removes partial staged file and completes K1 teardown.
+        const cancelController = new AbortController();
+        let observedTargetPath = '';
+        mockState.onMainMessage = (msg, port) => {
+            if (msg.type === 'open') {
+                port.sendToMain({type: 'opened', job: msg.job, numPages: 1});
+            } else if (msg.type === 'render') {
+                port.sendToMain({type: 'tile', job: msg.job, seq: msg.seq, ...tilePayloads[0]!});
+            } else if (msg.type === 'close' || msg.type === 'cancel') {
+                port.sendToMain({type: 'closed', job: msg.job});
+            }
+        };
+        const cancelJob = await openPdfRasterJob({
+            sourcePath: fixtures.pdfPath,
+            scratchRoot: fixtures.scratchRoot,
+            assetsDir: fixtures.assetsDir,
+            pdfjsAssetsDir: fixtures.pdfjsAssetsDir,
+            broker,
+            limits: {maxTilePx: tileCapPx},
+            onPageTileWritten: ({targetPath}) => {
+                observedTargetPath = targetPath;
+                cancelController.abort(new DOMException('Cancel mid-tile-stream', 'AbortError'));
+            },
+            processOps: {
+                getAllWebContents: () => [],
+                readProcessStartTime: async () => '4000.0002',
+                isRecordedProcessRunning: async () => false,
+            },
+        });
+        await expect(
+            cancelJob.renderPage({
+                page: 1,
+                box: {xPoints: 0, yPoints: 0, widthPoints: width, heightPoints: height},
+                rotation: 0,
+                userUnit: 1,
+                dpi: 72,
+                signal: cancelController.signal,
+            }),
+        ).rejects.toMatchObject({name: 'AbortError'});
+        expect(observedTargetPath).not.toBe('');
+        expect(existsSync(observedTargetPath)).toBe(false);
+        expect(cancelJob.getMetrics().terminationProven).toBe(true);
+        expect(broker.getSnapshot().active).toBe(0);
+
+        // 3. Renderer crash mid-tile-stream rejects with RENDERER_CRASHED and cleans up partial staged file.
+        let crashWebContents: {emit: (event: string, ...args: unknown[]) => boolean} | null = null;
+        let crashTargetPath = '';
+        mockState.onMainMessage = (msg, port) => {
+            if (msg.type === 'open') {
+                port.sendToMain({type: 'opened', job: msg.job, numPages: 1});
+            } else if (msg.type === 'render') {
+                port.sendToMain({type: 'tile', job: msg.job, seq: msg.seq, ...tilePayloads[0]!});
+            } else if (msg.type === 'close' || msg.type === 'cancel') {
+                port.sendToMain({type: 'closed', job: msg.job});
+            }
+        };
+        const crashJob = await openPdfRasterJob({
+            sourcePath: fixtures.pdfPath,
+            scratchRoot: fixtures.scratchRoot,
+            assetsDir: fixtures.assetsDir,
+            pdfjsAssetsDir: fixtures.pdfjsAssetsDir,
+            broker,
+            limits: {maxTilePx: tileCapPx},
+            onRendererReady: ({webContents}) => {
+                crashWebContents = webContents as unknown as {emit: (event: string, ...args: unknown[]) => boolean};
+            },
+            onPageTileWritten: ({targetPath}) => {
+                crashTargetPath = targetPath;
+                queueMicrotask(() => {
+                    crashWebContents?.emit('render-process-gone', {}, {reason: 'crashed', exitCode: 139});
+                });
+            },
+            processOps: {
+                getAllWebContents: () => [],
+                readProcessStartTime: async () => '4000.0003',
+                isRecordedProcessRunning: async () => false,
+            },
+        });
+        await expect(
+            crashJob.renderPage({
+                page: 1,
+                box: {xPoints: 0, yPoints: 0, widthPoints: width, heightPoints: height},
+                rotation: 0,
+                userUnit: 1,
+                dpi: 72,
+            }),
+        ).rejects.toMatchObject({code: 'RENDERER_CRASHED'});
+        expect(crashTargetPath).not.toBe('');
+        expect(existsSync(crashTargetPath)).toBe(false);
+        await crashJob.close({keepStagedOutputs: false});
+        expect(broker.getSnapshot().active).toBe(0);
     });
 });

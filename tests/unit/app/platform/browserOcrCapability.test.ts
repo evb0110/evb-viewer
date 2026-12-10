@@ -893,6 +893,7 @@ describe('browser OCR OPFS checkpoints and streaming finalization', () => {
         vi.doMock('@app/platform/browserDocumentStore', () => ({browserDocumentStore: repo}));
         vi.doMock('@app/platform/browser-api/browserOcrEngineClient', () => ({
             resolveBrowserOcrLanes: () => ({lanes: 1, preprocessLanes: 0}),
+            getBrowserOcrRecognizeLaneCount: () => 2,
             preprocessBrowserOcrRaster: vi.fn(),
             runBrowserOcrEngine: vi.fn(async () => ({
                 passes: [

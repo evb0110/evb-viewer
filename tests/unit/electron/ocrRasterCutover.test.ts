@@ -168,6 +168,7 @@ vi.mock('@electron/pdf/pdfRasterHost', async (importOriginal) => {
             const stagedDir = join(jobDir, 'staged');
             await mkdir(stagedDir, {recursive: true});
             let seq = 0;
+            let jobClosed = false;
             return {
                 jobId: `mock-job-${id}`,
                 revisionId: `mock-rev-${id}`,
@@ -177,6 +178,9 @@ vi.mock('@electron/pdf/pdfRasterHost', async (importOriginal) => {
                 engineIdentity: 'pdfjs-6.3.319',
                 stagedDir,
                 sourceWitness: options.expectedSourceWitness ?? {dev: '1', ino: '1', size: '1024', mtimeNs: '1'},
+                get isClosed() {
+                    return jobClosed;
+                },
                 probePage: async (request: IPdfRasterPageProbeRequest): Promise<IPdfRasterPageProbeResult> => {
                     state.probeCalls.push(request);
                     state.callOrder.push(`probePage:${request.page}`);
@@ -192,11 +196,21 @@ vi.mock('@electron/pdf/pdfRasterHost', async (importOriginal) => {
                     };
                 },
                 renderPage: async (request: IPdfRasterPageRequest) => {
+                    if (jobClosed) {
+                        throw new PdfRasterHostError('render', 'CANCELED', 'PDF raster host job is closed');
+                    }
                     hostPages.push(request.page);
                     state.renderCalls.push(request);
                     state.callOrder.push(`renderPage:${request.page}`);
                     if (state.renderImpl) {
-                        return state.renderImpl(request, stagedDir);
+                        try {
+                            return await state.renderImpl(request, stagedDir);
+                        } catch (error) {
+                            if (error instanceof PdfRasterHostError && error.stage === 'sink') {
+                                jobClosed = true;
+                            }
+                            throw error;
+                        }
                     }
                     return stageMockPage(request, stagedDir, ++seq);
                 },
@@ -248,7 +262,7 @@ vi.mock('@electron/pdf/pdfRasterHost', async (importOriginal) => {
 
 const {estimatePdfRasterScratchBytes, PDF_RASTER_DEFAULT_MAX_SCRATCH_BYTES, PdfRasterHostError} =
     await import('@electron/pdf/pdfRasterHost');
-const {planOcrPageRaster, resolveOcrPdfRasterHostPagePlan, splitOcrHostRasterBatches} =
+const {OCR_RASTER_LOOKAHEAD_MAX_BYTES, planOcrPageRaster, resolveOcrPdfRasterHostPagePlan, splitOcrHostRasterBatches} =
     await import('@electron/features/ocr/pipeline/popplerStage');
 const {runOcrJob} = await import('@electron/features/ocr/pipeline/runOcrJob');
 const {getHostResourceProfileSnapshot, initializeHostResourceProfile} = await import('@electron/resources/hostResourceProfile');
@@ -535,7 +549,7 @@ describe('P2-13 Desktop OCR D26: geometry planning & scratch splitting', () => {
     });
 
     it('dynamically splits host batches under PDF_RASTER_DEFAULT_MAX_SCRATCH_BYTES (1 GiB) while keeping at least 1 page per batch', () => {
-        const largePages = Array.from({length: 10}, (_, index) => {
+        const largePages = Array.from({length: 11}, (_, index) => {
             const pageNumber = index + 1;
             const pageSize = makePageSize(pageNumber, {
                 widthPoints: 24 * 72,
@@ -549,7 +563,7 @@ describe('P2-13 Desktop OCR D26: geometry planning & scratch splitting', () => {
         });
 
         const chunks = splitOcrHostRasterBatches(largePages, PDF_RASTER_DEFAULT_MAX_SCRATCH_BYTES);
-        expect(chunks.map((chunk) => chunk.map((page) => page.pageNumber))).toEqual([[1, 2, 3, 4, 5, 6, 7, 8, 9], [10]]);
+        expect(chunks.map((chunk) => chunk.map((page) => page.pageNumber))).toEqual([[1, 2, 3, 4, 5, 6, 7, 8, 9, 10], [11]]);
         for (const chunk of chunks) {
             let retained = 0;
             for (const page of chunk) {
@@ -886,11 +900,12 @@ describe('PW-14f desktop raster dispatch', () => {
     it.each([
         {extraByte: 0, expected: [[1, 2], pageNumbers(3, 12)]},
         {extraByte: 1, expected: [[1, 2], pageNumbers(3, 11), [12]]},
-    ])('admits ten follow-up pages at the exact scratch boundary (short by $extraByte B)', async ({extraByte, expected}) => {
+    ])('admits ten follow-up pages at the exact single-write scratch boundary (short by $extraByte B)', async ({extraByte, expected}) => {
         const all = pageNumbers(1, 12);
         // At 300 DPI, a 612 × 792 point page is RGB 2550 × 3300 plus its 17-byte P6 header.
+        // Single-write staging reserves 1x page bytes + 16 MiB session overhead + retained batch pages.
         const pageBytes = 25_245_017;
-        state.rasterBudgetBytes = 16 * 1024 * 1024 + 11 * pageBytes - extraByte;
+        state.rasterBudgetBytes = 16 * 1024 * 1024 + 10 * pageBytes - extraByte;
         expect(await runOcrJob(createJob({pages: knownPages(all)}))).toMatchObject({success: true, errors: []});
         expect(state.mergedPages).toEqual(all);
         expect(state.hostPages).toEqual(expected);
@@ -900,7 +915,7 @@ describe('PW-14f desktop raster dispatch', () => {
         vi.stubEnv('OCR_CONCURRENCY', '3');
         const all = pageNumbers(1, 12);
         const pageBytes = 25_245_017;
-        state.rasterBudgetBytes = 16 * 1024 * 1024 + 11 * pageBytes;
+        state.rasterBudgetBytes = 16 * 1024 * 1024 + 10 * pageBytes;
         const followUpQueued = Promise.withResolvers<void>();
         const job = createJob({
             pages: knownPages(all),
@@ -920,9 +935,41 @@ describe('PW-14f desktop raster dispatch', () => {
         expect(await runOcrJob(job)).toMatchObject({success: true, errors: []});
         expect(state.mergedPages).toEqual(all);
         expect(state.hostPages[0]).toEqual([1, 2]);
-        expect(state.hostPages[1]).toEqual(pageNumbers(3, 8));
+        expect(state.hostPages[1]).toEqual(pageNumbers(3, 9));
         expect(state.hostPages.slice(1).flat()).toEqual(pageNumbers(3, 12));
         expect(state.openCalls[1]?.maxScratchBytes).toBe(8 * pageBytes);
+    });
+
+    it('budgets multi-page batch lookahead independently of large free disk space', async () => {
+        const all = pageNumbers(1, 10);
+        const pages = all.map((pageNumber) => {
+            // 24" × 36" @ 200 DPI -> ~98.9 MiB per page (~103.68 MB).
+            state.pageSizes.set(
+                pageNumber,
+                makePageSize(pageNumber, {
+                    widthPoints: 24 * 72,
+                    heightPoints: 36 * 72,
+                    mediaWidthPoints: 24 * 72,
+                    mediaHeightPoints: 36 * 72,
+                }),
+            );
+            return {pageNumber: requirePageNumber(pageNumber), languages: ['eng']};
+        });
+        // Simulate huge free disk (10 GiB budget): lookahead must remain capped at OCR_RASTER_LOOKAHEAD_MAX_BYTES (512 MiB).
+        state.rasterBudgetBytes = 10 * 1024 * 1024 * 1024;
+        const result = await runOcrJob(createJob({pages, options: {renderDpi: 200}}));
+        expect(result).toMatchObject({success: true, errors: []});
+        expect(state.mergedPages).toEqual(all);
+        // First dispatch: [1, 2]. Remaining 8 pages (~98.9 MiB each) must split at 5 pages (~494 MiB + 16 MiB <= 512 MiB),
+        // never silently expanding into a single 8-page (~791 MiB) batch just because single-write scratch dropped 2x -> 1x.
+        expect(state.hostPages).toEqual([
+            [1, 2],
+            [3, 4, 5, 6, 7],
+            [8, 9, 10],
+        ]);
+        for (const call of state.openCalls) {
+            expect(call.maxScratchBytes).toBeLessThanOrEqual(OCR_RASTER_LOOKAHEAD_MAX_BYTES);
+        }
     });
 
     it('keeps the queued known-geometry run at six pages while the first run has unmeasured geometry', async () => {
@@ -1060,5 +1107,25 @@ describe('PW-14f desktop raster dispatch', () => {
         expect(state.stagedPaths).toHaveLength(2);
         expect(state.stagedPaths.every(existsSync)).toBe(true);
         expect(state.cleanupCalls).toBe(0);
+    });
+
+    it('preserves verified earlier pages and re-dispatches remaining pages after a mid-batch ENOSPC stream teardown', async () => {
+        const all = pageNumbers(1, 5);
+        let failedPage4Once = false;
+        state.renderImpl = async (request, stagedDir) => {
+            if (request.page === 4 && !failedPage4Once) {
+                failedPage4Once = true;
+                throw new PdfRasterHostError('sink', 'SCRATCH_BUDGET_EXCEEDED', 'Staged Netpbm write failed: ENOSPC');
+            }
+            return stageMockPage(request, stagedDir);
+        };
+        const result = await runOcrJob(createJob({pages: knownPages(all)}));
+        expect(result.success).toBe(true);
+        // Batch 1 renders [1, 2]. Batch 2 starts [3, 4, 5]: page 3 verifies, page 4 fails with
+        // sink ENOSPC and revokes the host, so page 3 is preserved (never deleted by a CANCELED
+        // page 5 call), and page 5 re-dispatches cleanly on a fresh host!
+        expect(state.mergedPages).toEqual([1, 2, 3, 5]);
+        expect(result.errors).toEqual(['Page 4: Staged Netpbm write failed: ENOSPC']);
+        expect(state.hostPages).toEqual([[1, 2], [3, 4], [5]]);
     });
 });

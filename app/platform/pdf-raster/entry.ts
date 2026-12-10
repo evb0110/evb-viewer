@@ -108,11 +108,11 @@ interface IPendingSinkReply {
     reject: (error: Error) => void;
 }
 
-interface IPendingPageRelease {
+interface IPendingTileAck {
     seq: number;
-    blobUrl: string;
-    file: File | null;
-    pdfPage: IPdfPage;
+    tileIndex: number;
+    resolve: () => void;
+    reject: (error: Error) => void;
 }
 
 function startPdfRasterRenderer() {
@@ -135,7 +135,8 @@ function startPdfRasterRenderer() {
     let activePageSeq: number | null = null;
     let activePageFailedSeq: number | null = null;
     let activePageController: AbortController | null = null;
-    let pendingRelease: IPendingPageRelease | null = null;
+    let pendingTileAck: IPendingTileAck | null = null;
+    let reusablePackedBuffer: ArrayBuffer | null = null;
     const pdfDefaultLayerConfigCache = new Map<
         TPdfRasterIntent,
         Promise<Awaited<NonNullable<TPdfPageRenderOptions['optionalContentConfigPromise']>>>
@@ -216,6 +217,58 @@ function startPdfRasterRenderer() {
         current?.reject(error);
     }
 
+    function rejectPendingTileAck(error: Error) {
+        const current = pendingTileAck;
+        pendingTileAck = null;
+        current?.reject(error);
+    }
+
+    function sendTileToMainAndWaitAck(
+        message: Extract<TPdfRasterRendererToMainMessage, {type: 'tile'}>,
+        signal: AbortSignal,
+    ): Promise<void> {
+        if (pendingTileAck !== null) {
+            return Promise.reject(new PdfRasterRendererError('sink', 'INVALID_STATE', 'Concurrent main tile ack wait is forbidden'));
+        }
+        return new Promise<void>((resolve, reject) => {
+            const cleanupAbort = () => {
+                signal.removeEventListener('abort', onAbort);
+            };
+            const onAbort = () => {
+                if (pendingTileAck?.resolve === wrappedResolve) {
+                    pendingTileAck = null;
+                }
+                reject(
+                    new PdfRasterRendererError(
+                        'sink',
+                        'CANCELED',
+                        signal.reason instanceof Error ? signal.reason.message : 'Tile transfer canceled',
+                    ),
+                );
+            };
+            const wrappedResolve = () => {
+                cleanupAbort();
+                resolve();
+            };
+            const wrappedReject = (error: Error) => {
+                cleanupAbort();
+                reject(error);
+            };
+            if (signal.aborted) {
+                onAbort();
+                return;
+            }
+            signal.addEventListener('abort', onAbort, {once: true});
+            pendingTileAck = {
+                seq: message.seq,
+                tileIndex: message.tileIndex,
+                resolve: wrappedResolve,
+                reject: wrappedReject,
+            };
+            postToMain(message);
+        });
+    }
+
     function ensureSinkWorker() {
         if (sinkWorker !== null) {
             return sinkWorker;
@@ -224,7 +277,7 @@ function startPdfRasterRenderer() {
         worker.addEventListener('message', (event: MessageEvent) => {
             const parsed = parsePdfRasterSinkToRendererMessage(event.data);
             if (!parsed) {
-                rejectPendingSink(new PdfRasterRendererError('sink', 'INVALID_MESSAGE', 'Invalid reply from OPFS sink worker'));
+                rejectPendingSink(new PdfRasterRendererError('sink', 'INVALID_MESSAGE', 'Invalid reply from tile packer worker'));
                 return;
             }
             if (parsed.type === 'error') {
@@ -238,10 +291,10 @@ function startPdfRasterRenderer() {
             }
         });
         worker.addEventListener('error', (event: ErrorEvent) => {
-            rejectPendingSink(new PdfRasterRendererError('sink', 'SINK_FAILED', event.message || 'OPFS sink worker crashed'));
+            rejectPendingSink(new PdfRasterRendererError('sink', 'SINK_FAILED', event.message || 'Tile packer worker crashed'));
         });
         worker.addEventListener('messageerror', () => {
-            rejectPendingSink(new PdfRasterRendererError('sink', 'SINK_FAILED', 'OPFS sink worker message deserialization failed'));
+            rejectPendingSink(new PdfRasterRendererError('sink', 'SINK_FAILED', 'Tile packer worker message deserialization failed'));
         });
         sinkWorker = worker;
         return worker;
@@ -560,7 +613,7 @@ function startPdfRasterRenderer() {
             sendFailed('probe', 'DUPLICATE_SEQ', `Duplicate or out-of-order page seq ${message.seq}`, message.seq);
             return;
         }
-        if (activePageSeq !== null || pendingRelease !== null) {
+        if (activePageSeq !== null) {
             sendFailed('probe', 'INVALID_STATE', 'Only one page operation may be active at a time', message.seq);
             return;
         }
@@ -672,7 +725,7 @@ function startPdfRasterRenderer() {
             sendFailed('render', 'DUPLICATE_SEQ', `Duplicate or out-of-order page seq ${message.seq}`, message.seq);
             return;
         }
-        if (activePageSeq !== null || pendingRelease !== null) {
+        if (activePageSeq !== null) {
             sendFailed('render', 'INVALID_STATE', 'Only one page may be active at a time', message.seq);
             return;
         }
@@ -786,10 +839,12 @@ function startPdfRasterRenderer() {
                 onTile: async (tile, _canvas, context) => {
                     pageController.signal.throwIfAborted();
                     const imageData = context.getImageData(0, 0, tile.tileWidth, tile.tileHeight);
-                    const buffer = imageData.data.buffer;
-                    // Transfer the tile RGBA buffer directly to the dedicated OPFS sink worker;
-                    // await its ack before painting the next tile (strict 1-tile backpressure).
-                    await sendToSinkAndWait(
+                    const rgbaBuffer = imageData.data.buffer;
+                    const returnBuffer = reusablePackedBuffer;
+                    reusablePackedBuffer = null;
+                    const transfer: Transferable[] = returnBuffer !== null ? [rgbaBuffer, returnBuffer] : [rgbaBuffer];
+                    // Pack RGBA rows into the single reusable bounded tile buffer off the UI thread.
+                    const packed = await sendToSinkAndWait(
                         {
                             type: 'tile',
                             job: message.job,
@@ -799,15 +854,36 @@ function startPdfRasterRenderer() {
                             top: tile.top,
                             tileWidth: tile.tileWidth,
                             tileHeight: tile.tileHeight,
-                            rgbaBuffer: buffer,
+                            rgbaBuffer,
+                            ...(returnBuffer === null ? {} : {returnBuffer}),
                         },
-                        'ack',
+                        'packedTile',
                         pageController.signal,
-                        [buffer],
+                        transfer,
                     );
+                    pageController.signal.throwIfAborted();
+                    // Stream one packed tile at a time over the job MessagePort and await main's write ACK
+                    // before painting the next tile (strict 1-tile backpressure, zero OPFS / DownloadItem copy).
+                    const packedView = new Uint8Array(packed.packedBuffer, 0, packed.packedByteLength);
+                    await sendTileToMainAndWaitAck(
+                        {
+                            type: 'tile',
+                            job: message.job,
+                            seq: message.seq,
+                            tileIndex: packed.tileIndex,
+                            left: packed.left,
+                            top: packed.top,
+                            tileWidth: packed.tileWidth,
+                            tileHeight: packed.tileHeight,
+                            bytes: packedView,
+                        },
+                        pageController.signal,
+                    );
+                    reusablePackedBuffer = packed.packedBuffer;
                 },
             });
 
+            reusablePackedBuffer = null;
             pageController.signal.throwIfAborted();
             const completed = await sendToSinkAndWait(
                 {
@@ -818,28 +894,29 @@ function startPdfRasterRenderer() {
                 'completed',
                 pageController.signal,
             );
+            sinkBegun = false;
             pageController.signal.throwIfAborted();
             if (closedOrCanceled) {
-                throw new PdfRasterRendererError('render', 'CANCELED', 'Job canceled before pageReady');
+                throw new PdfRasterRendererError('render', 'CANCELED', 'Job canceled before pageComplete');
             }
 
-            const blobUrl = URL.createObjectURL(completed.file);
-            pendingRelease = {
-                seq: message.seq,
-                blobUrl,
-                file: completed.file,
-                pdfPage,
-            };
-            pdfPage = null;
-            sinkBegun = false;
+            if (pdfPage !== null) {
+                try {
+                    pdfPage.cleanup();
+                } catch {
+                    // Best-effort cleanup.
+                }
+                pdfPage = null;
+            }
             postToMain({
-                type: 'pageReady',
+                type: 'pageComplete',
                 job: message.job,
                 seq: message.seq,
                 bytes: completed.bytes,
-                blobUrl,
             });
         } catch (error) {
+            reusablePackedBuffer = null;
+            rejectPendingTileAck(new PdfRasterRendererError('sink', 'CANCELED', 'Page render aborted'));
             if (sinkBegun && !closedOrCanceled) {
                 await sendToSinkAndWait({type: 'release', job: message.job, seq: message.seq}, 'released').catch(() => undefined);
             }
@@ -849,6 +926,7 @@ function startPdfRasterRenderer() {
                 } catch {
                     // Best-effort cleanup.
                 }
+                pdfPage = null;
             }
             if (!closedOrCanceled && activePageFailedSeq !== message.seq) {
                 const reason = pageController.signal.aborted ? pageController.signal.reason : error;
@@ -864,6 +942,14 @@ function startPdfRasterRenderer() {
             }
         } finally {
             clearTimeout(deadlineTimer);
+            reusablePackedBuffer = null;
+            if (pdfPage !== null) {
+                try {
+                    pdfPage.cleanup();
+                } catch {
+                    // Best-effort cleanup.
+                }
+            }
             if (activePageController === pageController) {
                 activePageController = null;
             }
@@ -876,74 +962,19 @@ function startPdfRasterRenderer() {
         }
     }
 
-    async function handlePageAck(message: Extract<TPdfRasterMainToRendererMessage, {type: 'pageAck'}>) {
-        const current = pendingRelease;
-        if (!current || current.seq !== message.seq) {
-            sendFailed('release', 'INVALID_STATE', `Unexpected pageAck for seq ${message.seq}`, message.seq);
-            return;
-        }
-        pendingRelease = null;
-        try {
-            URL.revokeObjectURL(current.blobUrl);
-        } catch {
-            // Best-effort revoke.
-        }
-        current.file = null;
-        try {
-            if (sinkWorker !== null) {
-                await sendToSinkAndWait({type: 'release', job: message.job, seq: message.seq}, 'released');
-            }
-        } catch (error) {
-            if (!closedOrCanceled) {
-                const typed =
-                    error instanceof PdfRasterRendererError
-                        ? error
-                        : new PdfRasterRendererError('release', 'SINK_FAILED', getErrorMessage(error));
-                sendFailed(typed.stage, typed.code, typed.message, message.seq);
-            }
-            return;
-        } finally {
-            try {
-                current.pdfPage.cleanup();
-            } catch {
-                // Best-effort page cleanup.
-            }
-        }
-        if (!closedOrCanceled) {
-            postToMain({
-                type: 'pageReleased',
-                job: message.job,
-                seq: message.seq,
-            });
-        }
-    }
-
     async function teardownJob(reason: string) {
         if (closingPromise !== null) {
             return closingPromise;
         }
         closedOrCanceled = true;
         closingPromise = (async () => {
+            reusablePackedBuffer = null;
             if (activePageController !== null) {
                 activePageController.abort(new PdfRasterRendererError('close', 'CANCELED', reason));
                 activePageController = null;
             }
             rejectPendingRange(new PdfRasterRendererError('range', 'CANCELED', reason));
-            if (pendingRelease !== null) {
-                const released = pendingRelease;
-                pendingRelease = null;
-                try {
-                    URL.revokeObjectURL(released.blobUrl);
-                } catch {
-                    // Best-effort revoke.
-                }
-                released.file = null;
-                try {
-                    released.pdfPage.cleanup();
-                } catch {
-                    // Best-effort page cleanup.
-                }
-            }
+            rejectPendingTileAck(new PdfRasterRendererError('sink', 'CANCELED', reason));
             if (sinkWorker !== null && boundJob !== null) {
                 const worker = sinkWorker;
                 rejectPendingSink(new PdfRasterRendererError('close', 'CANCELED', reason));
@@ -1036,9 +1067,15 @@ function startPdfRasterRenderer() {
             case 'render':
                 void handleRender(message);
                 break;
-            case 'pageAck':
-                void handlePageAck(message);
+            case 'tileAck': {
+                const waiting = pendingTileAck;
+                if (!waiting || waiting.seq !== message.seq || waiting.tileIndex !== message.tileIndex) {
+                    return;
+                }
+                pendingTileAck = null;
+                waiting.resolve();
                 break;
+            }
             case 'cancel':
                 void teardownJob(message.reason ?? 'Canceled by host');
                 break;

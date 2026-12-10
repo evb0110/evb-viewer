@@ -110,6 +110,7 @@ function mockOcrJobPorts(options: {
     }
     vi.doMock('@app/platform/browser-api/browserOcrEngineClient', () => ({
         resolveBrowserOcrLanes: () => ({lanes: 1, preprocessLanes: 0}),
+        getBrowserOcrRecognizeLaneCount: () => 2,
         preprocessBrowserOcrRaster: vi.fn(),
         runBrowserOcrEngine: vi.fn(options.runEngine ?? (async () => tesseractPage(['ok']))),
     }));

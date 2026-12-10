@@ -8,33 +8,9 @@ import {
 } from '@contracts/pdfRasterJob';
 import {computePnmByteLength, packRgbaRowToPnm} from '@ocr-core/ppmRaster';
 
-export interface IOpfsSyncAccessHandle {
-    write(buffer: ArrayBufferView | ArrayBuffer, options?: {at?: number}): number;
-    flush(): void;
-    close(): void;
-    truncate(newSize: number): void;
-    getSize(): number;
-}
-
-export interface IOpfsFileHandleLike {
-    createSyncAccessHandle(): Promise<IOpfsSyncAccessHandle>;
-    getFile(): Promise<File>;
-}
-
-export interface IOpfsDirectoryHandleLike {
-    getDirectoryHandle(name: string, options?: {create?: boolean}): Promise<IOpfsDirectoryHandleLike>;
-    getFileHandle(name: string, options?: {create?: boolean}): Promise<IOpfsFileHandleLike>;
-    removeEntry(name: string, options?: {recursive?: boolean}): Promise<void>;
-}
-
-interface IActivePageSpool {
+interface IActivePageStream {
     job: string;
     seq: number;
-    dirName: string;
-    fileName: string;
-    dirHandle: IOpfsDirectoryHandleLike;
-    fileHandle: IOpfsFileHandleLike;
-    syncHandle: IOpfsSyncAccessHandle | null;
     width: number;
     height: number;
     channels: TPdfRasterChannels;
@@ -46,13 +22,9 @@ interface IActivePageSpool {
     nextTileIndex: number;
     pixelsWritten: number;
     bytesWritten: number;
-    rowBuffer: Uint8Array;
-    state: 'writing' | 'awaiting-release';
-}
-
-function sanitizeOpfsSegment(value: string) {
-    const cleaned = value.replace(/[^A-Za-z0-9_-]/gu, '_').slice(0, 64);
-    return cleaned.length > 0 ? cleaned : 'job';
+    maxPackedTileBytes: number;
+    packedBuffer: ArrayBuffer | null;
+    state: 'packing';
 }
 
 function getErrorMessage(error: unknown) {
@@ -71,103 +43,42 @@ class PdfRasterSinkError extends Error {
     }
 }
 
-export function createPdfRasterSinkController(
-    postReply: (message: TPdfRasterSinkToRendererMessage) => void,
-    getOpfsRoot: () => Promise<IOpfsDirectoryHandleLike>,
-) {
-    let activeSpool: IActivePageSpool | null = null;
+/**
+ * Off-UI-thread bounded PNM tile packer for the isolated desktop PDF raster
+ * renderer. Packs one RGBA tile at a time into a single reusable bounded tile
+ * buffer (`<= tileCapPx * tileCapPx * channels`, max 3 MiB) without writing
+ * OPFS spool files or allocating any full-page buffer.
+ */
+export function createPdfRasterSinkController(postReply: (message: TPdfRasterSinkToRendererMessage, transfer?: Transferable[]) => void) {
+    let activeStream: IActivePageStream | null = null;
     let messageChain: Promise<void> = Promise.resolve();
 
-    async function cleanupActiveSpool(removeDirectory: boolean, options: {propagateFileRemovalError?: boolean} = {}) {
-        const spool = activeSpool;
-        if (!spool) {
-            return;
-        }
-        if (spool.syncHandle !== null) {
-            try {
-                spool.syncHandle.close();
-            } catch {
-                // Best-effort close before removing spool entry.
-            }
-            spool.syncHandle = null;
-        }
-        // Prove exclusive access is released before removing the OPFS spool file.
-        try {
-            const probeHandle = await spool.fileHandle.createSyncAccessHandle();
-            probeHandle.close();
-        } catch {
-            // File may already be gone or not yet created.
-        }
-        if (options.propagateFileRemovalError) {
-            try {
-                await spool.dirHandle.removeEntry(spool.fileName);
-            } catch (error) {
-                throw new PdfRasterSinkError(
-                    'release',
-                    'SINK_FAILED',
-                    `Failed to remove OPFS spool ${spool.fileName}: ${getErrorMessage(error)}`,
-                );
-            }
-        } else {
-            try {
-                await spool.dirHandle.removeEntry(spool.fileName);
-            } catch {
-                // Best-effort file deletion on error/abort unwind.
-            }
-        }
-        activeSpool = null;
-        if (removeDirectory) {
-            try {
-                const root = await getOpfsRoot();
-                await root.removeEntry(spool.dirName, {recursive: true});
-            } catch {
-                // Best-effort job directory deletion.
-            }
+    function clearActiveStream() {
+        if (activeStream !== null) {
+            activeStream.packedBuffer = null;
+            activeStream = null;
         }
     }
 
-    async function handleBegin(message: Extract<TPdfRasterRendererToSinkMessage, {type: 'begin'}>) {
-        if (activeSpool !== null) {
+    function handleBegin(message: Extract<TPdfRasterRendererToSinkMessage, {type: 'begin'}>) {
+        if (activeStream !== null) {
             throw new PdfRasterSinkError(
                 'sink',
                 'INVALID_STATE',
-                `Cannot begin page seq ${message.seq} while seq ${activeSpool.seq} is still active`,
+                `Cannot begin page seq ${message.seq} while seq ${activeStream.seq} is still active`,
             );
         }
-        const {header, headerBytes, totalBytes} = computePnmByteLength(message.width, message.height, message.channels);
+        const {headerBytes, totalBytes} = computePnmByteLength(message.width, message.height, message.channels);
         const columns = Math.ceil(message.width / message.tileCapPx);
         const rows = Math.ceil(message.height / message.tileCapPx);
         const expectedTiles = columns * rows;
-        const dirName = `evb-pdf-raster-${sanitizeOpfsSegment(message.job)}`;
-        const fileName = `page-${message.seq}.${message.channels === 1 ? 'pgm' : 'ppm'}`;
-        const root = await getOpfsRoot();
-        const dirHandle = await root.getDirectoryHandle(dirName, {create: true});
-        const fileHandle = await dirHandle.getFileHandle(fileName, {create: true});
-        const syncHandle = await fileHandle.createSyncAccessHandle();
-        try {
-            syncHandle.truncate(0);
-            const written = syncHandle.write(header, {at: 0});
-            if (written !== headerBytes) {
-                throw new PdfRasterSinkError('sink', 'SHORT_WRITE', `Short OPFS header write: wrote ${written} of ${headerBytes} bytes`);
-            }
-        } catch (error) {
-            try {
-                syncHandle.close();
-            } catch {
-                // Ignore close failure on unwind.
-            }
-            await dirHandle.removeEntry(fileName).catch(() => undefined);
-            throw error;
-        }
+        const maxTileWidth = Math.min(message.tileCapPx, message.width);
+        const maxTileHeight = Math.min(message.tileCapPx, message.height);
+        const maxPackedTileBytes = maxTileWidth * maxTileHeight * message.channels;
 
-        activeSpool = {
+        activeStream = {
             job: message.job,
             seq: message.seq,
-            dirName,
-            fileName,
-            dirHandle,
-            fileHandle,
-            syncHandle,
             width: message.width,
             height: message.height,
             channels: message.channels,
@@ -179,8 +90,9 @@ export function createPdfRasterSinkController(
             nextTileIndex: 0,
             pixelsWritten: 0,
             bytesWritten: headerBytes,
-            rowBuffer: new Uint8Array(message.tileCapPx * message.channels),
-            state: 'writing',
+            maxPackedTileBytes,
+            packedBuffer: new ArrayBuffer(maxPackedTileBytes),
+            state: 'packing',
         };
 
         postReply({
@@ -192,25 +104,25 @@ export function createPdfRasterSinkController(
         });
     }
 
-    async function handleTile(message: Extract<TPdfRasterRendererToSinkMessage, {type: 'tile'}>) {
-        const spool = activeSpool;
-        if (!spool || spool.state !== 'writing' || spool.syncHandle === null) {
-            throw new PdfRasterSinkError('sink', 'INVALID_STATE', 'Received tile with no active writable OPFS spool');
+    function handleTile(message: Extract<TPdfRasterRendererToSinkMessage, {type: 'tile'}>) {
+        const stream = activeStream;
+        if (!stream || stream.state !== 'packing') {
+            throw new PdfRasterSinkError('sink', 'INVALID_STATE', 'Received tile with no active page stream');
         }
-        if (spool.job !== message.job || spool.seq !== message.seq) {
+        if (stream.job !== message.job || stream.seq !== message.seq) {
             throw new PdfRasterSinkError('sink', 'STALE_JOB', `Tile job/seq mismatch: got ${message.job}#${message.seq}`);
         }
-        if (message.tileIndex !== spool.nextTileIndex || message.tileIndex >= spool.expectedTiles) {
+        if (message.tileIndex !== stream.nextTileIndex || message.tileIndex >= stream.expectedTiles) {
             throw new PdfRasterSinkError(
                 'sink',
                 'INVALID_MESSAGE',
-                `Unexpected tile index ${message.tileIndex}; expected ${spool.nextTileIndex} of ${spool.expectedTiles}`,
+                `Unexpected tile index ${message.tileIndex}; expected ${stream.nextTileIndex} of ${stream.expectedTiles}`,
             );
         }
-        const expectedLeft = (message.tileIndex % spool.columns) * spool.tileCapPx;
-        const expectedTop = Math.floor(message.tileIndex / spool.columns) * spool.tileCapPx;
-        const expectedTileWidth = Math.min(spool.tileCapPx, spool.width - expectedLeft);
-        const expectedTileHeight = Math.min(spool.tileCapPx, spool.height - expectedTop);
+        const expectedLeft = (message.tileIndex % stream.columns) * stream.tileCapPx;
+        const expectedTop = Math.floor(message.tileIndex / stream.columns) * stream.tileCapPx;
+        const expectedTileWidth = Math.min(stream.tileCapPx, stream.width - expectedLeft);
+        const expectedTileHeight = Math.min(stream.tileCapPx, stream.height - expectedTop);
         if (
             message.left !== expectedLeft ||
             message.top !== expectedTop ||
@@ -232,94 +144,85 @@ export function createPdfRasterSinkController(
             );
         }
 
-        const rgba = new Uint8ClampedArray(message.rgbaBuffer);
-        const rowLengthBytes = message.tileWidth * spool.channels;
-        const rowView = spool.rowBuffer.subarray(0, rowLengthBytes);
-        for (let row = 0; row < message.tileHeight; row += 1) {
-            packRgbaRowToPnm(rgba, row * message.tileWidth * 4, message.tileWidth, spool.channels, spool.rowBuffer, 0);
-            const fileOffset = spool.headerBytes + ((message.top + row) * spool.width + message.left) * spool.channels;
-            const written = spool.syncHandle.write(rowView, {at: fileOffset});
-            if (written !== rowLengthBytes) {
-                await cleanupActiveSpool(false);
-                throw new PdfRasterSinkError(
-                    'sink',
-                    'SHORT_WRITE',
-                    `Short OPFS row write at tile ${message.tileIndex} row ${row}: wrote ${written} of ${rowLengthBytes} bytes`,
-                );
-            }
-            spool.bytesWritten += written;
+        const rowLengthBytes = message.tileWidth * stream.channels;
+        const packedByteLength = rowLengthBytes * message.tileHeight;
+        let outBuffer: ArrayBuffer;
+        if (message.returnBuffer !== undefined && message.returnBuffer.byteLength >= packedByteLength) {
+            outBuffer = message.returnBuffer;
+        } else if (stream.packedBuffer !== null && stream.packedBuffer.byteLength >= packedByteLength) {
+            outBuffer = stream.packedBuffer;
+            stream.packedBuffer = null;
+        } else {
+            outBuffer = new ArrayBuffer(stream.maxPackedTileBytes);
         }
-        spool.nextTileIndex += 1;
-        spool.pixelsWritten += message.tileWidth * message.tileHeight;
 
-        postReply({
-            type: 'ack',
-            job: spool.job,
-            seq: spool.seq,
-            tileIndex: message.tileIndex,
-            bytesWritten: spool.bytesWritten,
-        });
+        const rgba = new Uint8ClampedArray(message.rgbaBuffer);
+        const packedView = new Uint8Array(outBuffer, 0, packedByteLength);
+        for (let row = 0; row < message.tileHeight; row += 1) {
+            packRgbaRowToPnm(rgba, row * message.tileWidth * 4, message.tileWidth, stream.channels, packedView, row * rowLengthBytes);
+        }
+
+        stream.nextTileIndex += 1;
+        stream.pixelsWritten += message.tileWidth * message.tileHeight;
+        stream.bytesWritten += packedByteLength;
+
+        postReply(
+            {
+                type: 'packedTile',
+                job: stream.job,
+                seq: stream.seq,
+                tileIndex: message.tileIndex,
+                left: message.left,
+                top: message.top,
+                tileWidth: message.tileWidth,
+                tileHeight: message.tileHeight,
+                packedBuffer: outBuffer,
+                packedByteLength,
+                bytesWritten: stream.bytesWritten,
+            },
+            [outBuffer],
+        );
     }
 
-    async function handleFinish(message: Extract<TPdfRasterRendererToSinkMessage, {type: 'finish'}>) {
-        const spool = activeSpool;
-        if (!spool || spool.state !== 'writing' || spool.syncHandle === null) {
-            throw new PdfRasterSinkError('sink', 'INVALID_STATE', 'Received finish with no active writable OPFS spool');
+    function handleFinish(message: Extract<TPdfRasterRendererToSinkMessage, {type: 'finish'}>) {
+        const stream = activeStream;
+        if (!stream || stream.state !== 'packing') {
+            throw new PdfRasterSinkError('sink', 'INVALID_STATE', 'Received finish with no active page stream');
         }
-        if (spool.job !== message.job || spool.seq !== message.seq) {
+        if (stream.job !== message.job || stream.seq !== message.seq) {
             throw new PdfRasterSinkError('sink', 'STALE_JOB', `Finish job/seq mismatch: got ${message.job}#${message.seq}`);
         }
-        const expectedPixels = spool.width * spool.height;
+        const expectedPixels = stream.width * stream.height;
         if (
-            spool.nextTileIndex !== spool.expectedTiles ||
-            spool.pixelsWritten !== expectedPixels ||
-            spool.bytesWritten !== spool.expectedTotalBytes
+            stream.nextTileIndex !== stream.expectedTiles ||
+            stream.pixelsWritten !== expectedPixels ||
+            stream.bytesWritten !== stream.expectedTotalBytes
         ) {
-            await cleanupActiveSpool(false);
+            clearActiveStream();
             throw new PdfRasterSinkError(
                 'sink',
                 'VERIFICATION_FAILED',
-                `Incomplete tile coverage: tiles ${spool.nextTileIndex}/${spool.expectedTiles}, pixels ${spool.pixelsWritten}/${expectedPixels}, bytes ${spool.bytesWritten}/${spool.expectedTotalBytes}`,
+                `Incomplete tile coverage: tiles ${stream.nextTileIndex}/${stream.expectedTiles}, pixels ${stream.pixelsWritten}/${expectedPixels}, bytes ${stream.bytesWritten}/${stream.expectedTotalBytes}`,
             );
         }
-        const actualSize = spool.syncHandle.getSize();
-        if (actualSize !== spool.expectedTotalBytes) {
-            await cleanupActiveSpool(false);
-            throw new PdfRasterSinkError(
-                'sink',
-                'VERIFICATION_FAILED',
-                `OPFS spool size mismatch before close: actual ${actualSize}, expected ${spool.expectedTotalBytes}`,
-            );
-        }
-        spool.syncHandle.flush();
-        spool.syncHandle.close();
-        spool.syncHandle = null;
-
-        const file = await spool.fileHandle.getFile();
-        if (file.size !== spool.expectedTotalBytes) {
-            await cleanupActiveSpool(false);
-            throw new PdfRasterSinkError(
-                'sink',
-                'VERIFICATION_FAILED',
-                `OPFS File size mismatch after close: actual ${file.size}, expected ${spool.expectedTotalBytes}`,
-            );
-        }
-        spool.state = 'awaiting-release';
+        const completedBytes = stream.expectedTotalBytes;
+        const job = stream.job;
+        const seq = stream.seq;
+        clearActiveStream();
 
         postReply({
             type: 'completed',
-            job: spool.job,
-            seq: spool.seq,
-            bytes: file.size,
-            file,
+            job,
+            seq,
+            bytes: completedBytes,
         });
     }
 
-    async function handleRelease(message: Extract<TPdfRasterRendererToSinkMessage, {type: 'release'}>) {
-        if (activeSpool !== null && (activeSpool.job !== message.job || activeSpool.seq !== message.seq)) {
+    function handleRelease(message: Extract<TPdfRasterRendererToSinkMessage, {type: 'release'}>) {
+        if (activeStream !== null && (activeStream.job !== message.job || activeStream.seq !== message.seq)) {
             throw new PdfRasterSinkError('release', 'STALE_JOB', `Release mismatch: got ${message.job}#${message.seq}`);
         }
-        await cleanupActiveSpool(false, {propagateFileRemovalError: true});
+        clearActiveStream();
         postReply({
             type: 'released',
             job: message.job,
@@ -327,15 +230,8 @@ export function createPdfRasterSinkController(
         });
     }
 
-    async function handleAbort(message: Extract<TPdfRasterRendererToSinkMessage, {type: 'abort'}>) {
-        const dirName = activeSpool?.dirName ?? `evb-pdf-raster-${sanitizeOpfsSegment(message.job)}`;
-        await cleanupActiveSpool(true);
-        try {
-            const root = await getOpfsRoot();
-            await root.removeEntry(dirName, {recursive: true});
-        } catch {
-            // Directory may not exist or already be deleted.
-        }
+    function handleAbort(message: Extract<TPdfRasterRendererToSinkMessage, {type: 'abort'}>) {
+        clearActiveStream();
         postReply({
             type: 'aborted',
             job: message.job,
@@ -343,10 +239,10 @@ export function createPdfRasterSinkController(
         });
     }
 
-    async function processMessage(raw: unknown) {
+    function processMessage(raw: unknown) {
         const parsed = parsePdfRasterRendererToSinkMessage(raw);
         if (!parsed) {
-            const jobId = activeSpool?.job ?? 'unknown';
+            const jobId = activeStream?.job ?? 'unknown';
             postReply({
                 type: 'error',
                 job: jobId,
@@ -359,29 +255,29 @@ export function createPdfRasterSinkController(
         try {
             switch (parsed.type) {
                 case 'begin':
-                    await handleBegin(parsed);
+                    handleBegin(parsed);
                     break;
                 case 'tile':
-                    await handleTile(parsed);
+                    handleTile(parsed);
                     break;
                 case 'finish':
-                    await handleFinish(parsed);
+                    handleFinish(parsed);
                     break;
                 case 'release':
-                    await handleRelease(parsed);
+                    handleRelease(parsed);
                     break;
                 case 'abort':
-                    await handleAbort(parsed);
+                    handleAbort(parsed);
                     break;
             }
         } catch (error) {
             if (
                 (parsed.type === 'tile' || parsed.type === 'finish') &&
-                activeSpool !== null &&
-                activeSpool.job === parsed.job &&
-                activeSpool.seq === parsed.seq
+                activeStream !== null &&
+                activeStream.job === parsed.job &&
+                activeStream.seq === parsed.seq
             ) {
-                await cleanupActiveSpool(false);
+                clearActiveStream();
             }
             const sinkError =
                 error instanceof PdfRasterSinkError ? error : new PdfRasterSinkError('sink', 'SINK_FAILED', getErrorMessage(error));
@@ -401,14 +297,14 @@ export function createPdfRasterSinkController(
             messageChain = messageChain.then(() => processMessage(raw));
             return messageChain;
         },
-        getActiveSpoolState() {
-            return activeSpool
+        getActiveStreamState() {
+            return activeStream
                 ? {
-                      job: activeSpool.job,
-                      seq: activeSpool.seq,
-                      state: activeSpool.state,
-                      nextTileIndex: activeSpool.nextTileIndex,
-                      bytesWritten: activeSpool.bytesWritten,
+                      job: activeStream.job,
+                      seq: activeStream.seq,
+                      state: activeStream.state,
+                      nextTileIndex: activeStream.nextTileIndex,
+                      bytesWritten: activeStream.bytesWritten,
                   }
                 : null;
         },
@@ -418,17 +314,16 @@ export function createPdfRasterSinkController(
 const isDedicatedWorkerGlobal =
     typeof self !== 'undefined' &&
     typeof (self as unknown as {window?: unknown}).window === 'undefined' &&
-    typeof self.postMessage === 'function' &&
-    typeof navigator !== 'undefined' &&
-    typeof navigator.storage?.getDirectory === 'function';
+    typeof self.postMessage === 'function';
 
 if (isDedicatedWorkerGlobal) {
-    const controller = createPdfRasterSinkController(
-        (message) => {
+    const controller = createPdfRasterSinkController((message, transfer) => {
+        if (transfer && transfer.length > 0) {
+            self.postMessage(message, {transfer});
+        } else {
             self.postMessage(message);
-        },
-        () => navigator.storage.getDirectory() as unknown as Promise<IOpfsDirectoryHandleLike>,
-    );
+        }
+    });
     self.addEventListener('message', (event: MessageEvent) => {
         void controller.handleMessage(event.data);
     });

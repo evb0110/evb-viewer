@@ -1,119 +1,12 @@
 import {describe, expect, it, vi} from 'vitest';
-import {
-    createPdfRasterSinkController,
-    type IOpfsDirectoryHandleLike,
-    type IOpfsFileHandleLike,
-    type IOpfsSyncAccessHandle,
-} from '@app/platform/pdf-raster/sink.worker';
+import {createPdfRasterSinkController} from '@app/platform/pdf-raster/sink.worker';
 import {streamBrowserPdfRasterTiles} from '@app/platform/browser-api/browserPdfRaster';
 import type {TPdfRasterSinkToRendererMessage} from '@contracts/pdfRasterJob';
-import {createPpmRaster, writePpmTile} from '@ocr-core/ppmRaster';
+import {computePnmByteLength, createPpmRaster, writePpmTile} from '@ocr-core/ppmRaster';
 import {cast} from '@tests/helpers/cast';
 
-interface IMockOpfsState {
-    files: Map<string, Uint8Array>;
-    openHandles: Set<string>;
-    removed: string[];
-    shortWriteOnCall?: number;
-    failRemoveEntry?: Error | undefined;
-}
-
-function createMockOpfsRoot(state: IMockOpfsState): IOpfsDirectoryHandleLike {
-    let writeCallCount = 0;
-    const makeDir = (prefix: string): IOpfsDirectoryHandleLike => ({
-        async getDirectoryHandle(name) {
-            return makeDir(`${prefix}${name}/`);
-        },
-        async getFileHandle(name) {
-            const key = `${prefix}${name}`;
-            if (!state.files.has(key)) {
-                state.files.set(key, new Uint8Array(0));
-            }
-            const fileHandle: IOpfsFileHandleLike = {
-                async createSyncAccessHandle(): Promise<IOpfsSyncAccessHandle> {
-                    if (state.openHandles.has(key)) {
-                        throw new Error(`NoModificationAllowedError: handle already open for ${key}`);
-                    }
-                    state.openHandles.add(key);
-                    let closed = false;
-                    return {
-                        truncate(newSize: number) {
-                            if (closed) {
-                                throw new Error('Handle closed');
-                            }
-                            const cur = state.files.get(key) ?? new Uint8Array(0);
-                            const next = new Uint8Array(newSize);
-                            next.set(cur.subarray(0, Math.min(cur.byteLength, newSize)));
-                            state.files.set(key, next);
-                        },
-                        write(buffer, options) {
-                            if (closed) {
-                                throw new Error('Handle closed');
-                            }
-                            writeCallCount += 1;
-                            const src = ArrayBuffer.isView(buffer)
-                                ? new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength)
-                                : new Uint8Array(buffer);
-                            if (state.shortWriteOnCall === writeCallCount) {
-                                return Math.max(0, src.byteLength - 1);
-                            }
-                            const at = options?.at ?? 0;
-                            const cur = state.files.get(key) ?? new Uint8Array(0);
-                            const needed = Math.max(cur.byteLength, at + src.byteLength);
-                            const next = needed > cur.byteLength ? new Uint8Array(needed) : cur;
-                            if (next !== cur) {
-                                next.set(cur);
-                            }
-                            next.set(src, at);
-                            state.files.set(key, next);
-                            return src.byteLength;
-                        },
-                        flush() {
-                            if (closed) {
-                                throw new Error('Handle closed');
-                            }
-                        },
-                        close() {
-                            closed = true;
-                            state.openHandles.delete(key);
-                        },
-                        getSize() {
-                            if (closed) {
-                                throw new Error('Handle closed');
-                            }
-                            return (state.files.get(key) ?? new Uint8Array(0)).byteLength;
-                        },
-                    };
-                },
-                async getFile() {
-                    const bytes = state.files.get(key) ?? new Uint8Array(0);
-                    return new File([new Uint8Array(bytes)], name, {type: 'application/octet-stream'});
-                },
-            };
-            return fileHandle;
-        },
-        async removeEntry(name, options) {
-            if (state.failRemoveEntry) {
-                throw state.failRemoveEntry;
-            }
-            const target = `${prefix}${name}`;
-            state.removed.push(target);
-            if (options?.recursive) {
-                for (const key of Array.from(state.files.keys())) {
-                    if (key === target || key.startsWith(`${target}/`)) {
-                        state.files.delete(key);
-                    }
-                }
-            } else {
-                state.files.delete(target);
-            }
-        },
-    });
-    return makeDir('');
-}
-
-describe('pdf-raster OPFS sink controller', () => {
-    it('streams row-major tiles into an exclusive OPFS file matching full-buffer P6 and P5 bytes identically', async () => {
+describe('pdf-raster bounded tile packer worker controller', () => {
+    it('packs row-major tiles into one reused bounded buffer matching full-buffer P6 and P5 bytes identically', async () => {
         const width = 130;
         const height = 97;
         const tileCapPx = 64;
@@ -129,18 +22,23 @@ describe('pdf-raster OPFS sink controller', () => {
         }
 
         for (const channels of [3, 1] as const) {
-            const state: IMockOpfsState = {files: new Map(), openHandles: new Set(), removed: []};
             const replies: TPdfRasterSinkToRendererMessage[] = [];
-            const controller = createPdfRasterSinkController(
-                (msg) => replies.push(msg),
-                async () => createMockOpfsRoot(state),
-            );
+            const transfers: Array<Transferable[] | undefined> = [];
+            const controller = createPdfRasterSinkController((msg, transfer) => {
+                replies.push(msg);
+                transfers.push(transfer);
+            });
 
             await controller.handleMessage({type: 'begin', job: 'job-1', seq: 1, width, height, channels, tileCapPx});
             expect(replies.at(-1)?.type).toBe('ready');
-            expect(state.openHandles.size).toBe(1);
+
+            const layout = computePnmByteLength(width, height, channels);
+            const assembled = new Uint8Array(layout.totalBytes);
+            assembled.set(layout.header, 0);
 
             let tileIndex = 0;
+            let firstPackedBuffer: ArrayBuffer | null = null;
+            let reusableBuffer: ArrayBuffer | undefined;
             for (let top = 0; top < height; top += tileCapPx) {
                 for (let left = 0; left < width; left += tileCapPx) {
                     const tileWidth = Math.min(tileCapPx, width - left);
@@ -160,11 +58,26 @@ describe('pdf-raster OPFS sink controller', () => {
                         tileWidth,
                         tileHeight,
                         rgbaBuffer: tileRgba.buffer,
+                        ...(reusableBuffer === undefined ? {} : {returnBuffer: reusableBuffer}),
                     });
-                    const ack = replies.at(-1);
-                    expect(ack?.type).toBe('ack');
-                    if (ack?.type === 'ack') {
-                        expect(ack.tileIndex).toBe(tileIndex);
+                    const packed = replies.at(-1);
+                    expect(packed?.type).toBe('packedTile');
+                    if (packed?.type === 'packedTile') {
+                        expect(packed.tileIndex).toBe(tileIndex);
+                        expect(packed.packedByteLength).toBe(tileWidth * tileHeight * channels);
+                        expect(transfers.at(-1)).toEqual([packed.packedBuffer]);
+                        firstPackedBuffer ??= packed.packedBuffer;
+                        // Reused single bounded buffer across every tile on the page.
+                        expect(packed.packedBuffer).toBe(firstPackedBuffer);
+                        expect(packed.packedBuffer.byteLength).toBeLessThanOrEqual(tileCapPx * tileCapPx * channels);
+
+                        const packedView = new Uint8Array(packed.packedBuffer, 0, packed.packedByteLength);
+                        const rowBytes = tileWidth * channels;
+                        for (let row = 0; row < tileHeight; row += 1) {
+                            const fileOffset = layout.headerBytes + ((top + row) * width + left) * channels;
+                            assembled.set(packedView.subarray(row * rowBytes, (row + 1) * rowBytes), fileOffset);
+                        }
+                        reusableBuffer = packed.packedBuffer;
                     }
                     tileIndex += 1;
                 }
@@ -172,108 +85,47 @@ describe('pdf-raster OPFS sink controller', () => {
 
             await controller.handleMessage({type: 'finish', job: 'job-1', seq: 1});
             const completed = replies.at(-1);
-            expect(completed?.type).toBe('completed');
-            expect(state.openHandles.size).toBe(0);
-            if (completed?.type === 'completed') {
-                const actualBytes = new Uint8Array(await completed.file.arrayBuffer());
-                const expected = createPpmRaster(width, height, channels);
-                writePpmTile(expected, width, fullRgba, 0, 0, width, height);
-                expect(actualBytes).toEqual(expected.image);
-            }
+            expect(completed).toEqual({type: 'completed', job: 'job-1', seq: 1, bytes: layout.totalBytes});
+            expect(controller.getActiveStreamState()).toBeNull();
 
-            await controller.handleMessage({type: 'release', job: 'job-1', seq: 1});
-            expect(replies.at(-1)?.type).toBe('released');
-            expect(state.files.size).toBe(0);
-            expect(state.openHandles.size).toBe(0);
+            const expected = createPpmRaster(width, height, channels);
+            writePpmTile(expected, width, fullRgba, 0, 0, width, height);
+            expect(assembled).toEqual(expected.image);
         }
     });
 
-    it('rejects out-of-order tiles, incomplete coverage on finish, and fatal short writes while cleaning up OPFS', async () => {
-        const state: IMockOpfsState = {files: new Map(), openHandles: new Set(), removed: []};
+    it('rejects out-of-order tiles, geometry mismatches, and incomplete coverage while clearing active state', async () => {
         const replies: TPdfRasterSinkToRendererMessage[] = [];
-        const controller = createPdfRasterSinkController(
-            (msg) => replies.push(msg),
-            async () => createMockOpfsRoot(state),
-        );
+        const controller = createPdfRasterSinkController((msg) => replies.push(msg));
 
         await controller.handleMessage({type: 'begin', job: 'job-2', seq: 1, width: 100, height: 100, channels: 3, tileCapPx: 64});
         await controller.handleMessage({type: 'finish', job: 'job-2', seq: 1});
         expect(replies.at(-1)).toMatchObject({type: 'error', code: 'VERIFICATION_FAILED'});
-        expect(state.openHandles.size).toBe(0);
-        expect(state.files.size).toBe(0);
+        expect(controller.getActiveStreamState()).toBeNull();
 
-        // Short write during row write is fatal and removes the spool.
-        const shortState: IMockOpfsState = {files: new Map(), openHandles: new Set(), removed: [], shortWriteOnCall: 2};
-        const shortReplies: TPdfRasterSinkToRendererMessage[] = [];
-        const shortController = createPdfRasterSinkController(
-            (msg) => shortReplies.push(msg),
-            async () => createMockOpfsRoot(shortState),
-        );
-        await shortController.handleMessage({type: 'begin', job: 'job-3', seq: 1, width: 16, height: 16, channels: 3, tileCapPx: 64});
-        await shortController.handleMessage({
+        // Out-of-order tile index is rejected and clears active stream.
+        await controller.handleMessage({type: 'begin', job: 'job-3', seq: 1, width: 100, height: 100, channels: 3, tileCapPx: 64});
+        await controller.handleMessage({
             type: 'tile',
             job: 'job-3',
             seq: 1,
-            tileIndex: 0,
-            left: 0,
+            tileIndex: 1,
+            left: 64,
             top: 0,
-            tileWidth: 16,
-            tileHeight: 16,
-            rgbaBuffer: new ArrayBuffer(16 * 16 * 4),
+            tileWidth: 36,
+            tileHeight: 64,
+            rgbaBuffer: new ArrayBuffer(36 * 64 * 4),
         });
-        expect(shortReplies.at(-1)).toMatchObject({type: 'error', code: 'SHORT_WRITE'});
-        expect(shortState.openHandles.size).toBe(0);
-        expect(shortState.files.size).toBe(0);
-    });
+        expect(replies.at(-1)).toMatchObject({type: 'error', code: 'INVALID_MESSAGE'});
+        expect(controller.getActiveStreamState()).toBeNull();
 
-    it('propagates removeEntry failures on ordinary release without clearing activeSpool or replying released (S9)', async () => {
-        const state: IMockOpfsState = {files: new Map(), openHandles: new Set(), removed: []};
-        const replies: TPdfRasterSinkToRendererMessage[] = [];
-        const controller = createPdfRasterSinkController(
-            (msg) => replies.push(msg),
-            async () => createMockOpfsRoot(state),
-        );
-
-        await controller.handleMessage({type: 'begin', job: 'job-s9', seq: 1, width: 8, height: 8, channels: 3, tileCapPx: 64});
-        await controller.handleMessage({
-            type: 'tile',
-            job: 'job-s9',
-            seq: 1,
-            tileIndex: 0,
-            left: 0,
-            top: 0,
-            tileWidth: 8,
-            tileHeight: 8,
-            rgbaBuffer: new ArrayBuffer(8 * 8 * 4),
-        });
-        await controller.handleMessage({type: 'finish', job: 'job-s9', seq: 1});
-        expect(replies.at(-1)?.type).toBe('completed');
-        expect(state.files.size).toBe(1);
-
-        // Simulate OPFS removeEntry failure during ordinary page release.
-        state.failRemoveEntry = new Error('OPFS removeEntry EBUSY');
-        await controller.handleMessage({type: 'release', job: 'job-s9', seq: 1});
-        expect(replies.at(-1)).toMatchObject({
-            type: 'error',
-            job: 'job-s9',
-            seq: 1,
-            stage: 'release',
-            code: 'SINK_FAILED',
-        });
-        expect(replies.some((msg) => msg.type === 'released')).toBe(false);
-        expect(controller.getActiveSpoolState()).toMatchObject({job: 'job-s9', seq: 1, state: 'awaiting-release'});
-        expect(state.files.size).toBe(1);
-
-        // Starting another page while the failed spool is still active is refused.
-        await controller.handleMessage({type: 'begin', job: 'job-s9', seq: 2, width: 8, height: 8, channels: 3, tileCapPx: 64});
+        // Starting another page while a stream is active is refused until released/aborted.
+        await controller.handleMessage({type: 'begin', job: 'job-4', seq: 1, width: 16, height: 16, channels: 3, tileCapPx: 64});
+        await controller.handleMessage({type: 'begin', job: 'job-4', seq: 2, width: 16, height: 16, channels: 3, tileCapPx: 64});
         expect(replies.at(-1)).toMatchObject({type: 'error', code: 'INVALID_STATE'});
-
-        // Once removeEntry succeeds on retry, activeSpool clears and released is emitted.
-        state.failRemoveEntry = undefined;
-        await controller.handleMessage({type: 'release', job: 'job-s9', seq: 1});
-        expect(replies.at(-1)).toMatchObject({type: 'released', job: 'job-s9', seq: 1});
-        expect(controller.getActiveSpoolState()).toBeNull();
-        expect(state.files.size).toBe(0);
+        await controller.handleMessage({type: 'release', job: 'job-4', seq: 1});
+        expect(replies.at(-1)).toEqual({type: 'released', job: 'job-4', seq: 1});
+        expect(controller.getActiveStreamState()).toBeNull();
     });
 });
 

@@ -51,6 +51,7 @@ function mockBrowserOcrJobPorts(getPage: (pageNumber: number) => Promise<IFakePa
     const ensureModel = vi.fn(async (_code: string) => undefined);
     vi.doMock('@app/platform/browser-api/browserOcrEngineClient', () => ({
         resolveBrowserOcrLanes: () => ({lanes: 1, preprocessLanes: 0}),
+        getBrowserOcrRecognizeLaneCount: () => 2,
         preprocessBrowserOcrRaster: vi.fn(),
         runBrowserOcrEngine: vi.fn(async () => TESSERACT_PAGE),
     }));
