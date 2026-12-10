@@ -1,6 +1,7 @@
 import type {IPdfPage} from '@app/types/pdfDocument';
 import type {TBrowserOcrRecognizeRequest} from '@contracts/browserOcrEngine';
 import {limitAsync} from 'es-toolkit/promise';
+import {assembleBrowserPdfRasterPpm} from '@app/platform/browser-api/assembleBrowserPdfRasterPpm';
 import {
     analyzeBrowserOcrLayout,
     analyzeBrowserOcrTableGridInWorker,
@@ -696,10 +697,14 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
                     return orientationResult.prediction;
                 },
                 rotateRaster: async (_pageNumber, raster, clockwiseDegrees) => {
-                    if (!(raster.image instanceof Uint8Array)) {
-                        return null;
+                    let pnm: Uint8Array;
+                    if (raster.image instanceof Uint8Array) {
+                        pnm = raster.image;
+                    } else {
+                        const imageCopy = await copyBrowserOcrImage(raster.image);
+                        pnm = imageCopy instanceof Uint8Array ? imageCopy : assembleBrowserPdfRasterPpm(imageCopy);
                     }
-                    const rotated = rotatePnmQuarterTurns(raster.image, clockwiseDegrees);
+                    const rotated = rotatePnmQuarterTurns(pnm, clockwiseDegrees);
                     return rotated === null ? null : {image: rotated.bytes, width: rotated.width, height: rotated.height};
                 },
                 analyzeLayout: async (pageNumber, raster, layoutSignal) => {

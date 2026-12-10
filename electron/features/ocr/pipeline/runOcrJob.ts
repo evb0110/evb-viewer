@@ -1164,7 +1164,12 @@ async function recognizeOcrJobPages(stage: {
                         }
                         return {
                             ...rotated,
-                            release: () => rm(rotatedPath, {force: true}).catch(() => undefined),
+                            release: () => {
+                                if (retainedUnprovenRasterPaths.has(rotatedPath)) {
+                                    return undefined;
+                                }
+                                return rm(rotatedPath, {force: true}).catch(() => undefined);
+                            },
                         };
                     },
                     analyzeLayout: (pageNumber, raster, layoutSignal) =>
@@ -1184,7 +1189,12 @@ async function recognizeOcrJobPages(stage: {
                         }
                         return {
                             ...cropped,
-                            release: () => rm(cropPath, {force: true}).catch(() => undefined),
+                            release: () => {
+                                if (retainedUnprovenRasterPaths.has(cropPath)) {
+                                    return undefined;
+                                }
+                                return rm(cropPath, {force: true}).catch(() => undefined);
+                            },
                         };
                     },
                     runEngine: runPageEngine,
