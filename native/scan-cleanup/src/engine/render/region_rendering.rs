@@ -1518,6 +1518,8 @@ fn process_region_output(
         canonical_routing_dpi,
         force_clean_blank,
         content_present,
+        options,
+        manual_protected_mask: rendered_manual_protected_mask.as_ref(),
         rendered_picture_mask,
         rendered_text_mask,
         rendered_trusted_foreground_mask,
@@ -3174,18 +3176,16 @@ fn process_fresh_bilevel_output(input: BilevelProcessingInput<'_>) -> BilevelPro
             create_mixed_layers,
         });
         (CleanupRaster::Gray(grayscale_fallback), layers)
-    } else if should_clear_unowned_blank_specks(
-        &binary,
-        effectively_blank,
-        suppress_bilevel_collapse,
-        options.dpi,
-    ) {
+    } else {
         (
-            CleanupRaster::Bilevel(BinaryImage::new(binary.width(), binary.height())),
+            finalize_bilevel_or_clear_specks(
+                binary,
+                effectively_blank,
+                suppress_bilevel_collapse,
+                options,
+            ),
             None,
         )
-    } else {
-        (CleanupRaster::Bilevel(binary), None)
     };
     BilevelProcessingOutput {
         image,

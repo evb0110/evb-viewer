@@ -7,6 +7,8 @@ pub(super) struct BlanknessPolicyInput<'a> {
     pub canonical_routing_dpi: f64,
     pub force_clean_blank: bool,
     pub content_present: bool,
+    pub options: &'a CleanupOptions,
+    pub manual_protected_mask: Option<&'a BinaryImage>,
     pub rendered_picture_mask: Option<BinaryImage>,
     pub rendered_text_mask: Option<BinaryImage>,
     pub rendered_trusted_foreground_mask: Option<BinaryImage>,
@@ -35,6 +37,8 @@ pub(super) fn resolve_blankness_policy(input: BlanknessPolicyInput<'_>) -> Blank
         canonical_routing_dpi,
         force_clean_blank,
         content_present,
+        options,
+        manual_protected_mask,
         rendered_picture_mask,
         rendered_text_mask,
         rendered_trusted_foreground_mask,
@@ -98,8 +102,10 @@ pub(super) fn resolve_blankness_policy(input: BlanknessPolicyInput<'_>) -> Blank
     // that are effectively blank with zero owned text/picture ink) must stay
     // crisp white B&W when binarization cleans its dust specks to zero,
     // instead of falling back to raw gray paper and speckles.
+    let manual_content_declared = manual_content_declared(options, half, manual_protected_mask);
     let suppress_bilevel_collapse = effectively_blank
-        || (!pale_tonal_structure
+        || (!manual_content_declared
+            && !pale_tonal_structure
             && (unowned_fold_edge_blank_leaf || (unowned_ink && raw_effectively_blank)));
     // Whole-page abstention guarded against the old destructive whitening.
     // Picture zones now preserve continuous tone exactly while everything
@@ -171,18 +177,52 @@ pub(super) fn should_fallback_bilevel_collapse(
     !suppress_bilevel_collapse && pale_bilevel_collapse(binary, pale_tonal_structure)
 }
 
+pub(super) fn manual_content_declared(
+    options: &CleanupOptions,
+    half: PageHalf,
+    manual_protected: Option<&BinaryImage>,
+) -> bool {
+    manual_protected.is_some()
+        || match half {
+            PageHalf::Full => options.manual_content_boxes.full.is_some(),
+            PageHalf::Left => options.manual_content_boxes.left.is_some(),
+            PageHalf::Right => options.manual_content_boxes.right.is_some(),
+        }
+}
+
 /// Clears tiny isolated dust specks that survive binarization or despeckle
 /// fallback on an unowned blank leaf with no tonal structure, keeping B&W
 /// blank pages clean white while preserving single folio numerals and notes.
-pub(super) fn should_clear_unowned_blank_specks(
+pub(super) fn finalize_bilevel_or_clear_specks(
+    binary: BinaryImage,
+    effectively_blank: bool,
+    suppress_bilevel_collapse: bool,
+    options: &CleanupOptions,
+) -> CleanupRaster {
+    if should_clear_unowned_blank_specks(
+        &binary,
+        effectively_blank,
+        suppress_bilevel_collapse,
+        options.despeckle,
+        options.dpi,
+    ) {
+        CleanupRaster::Bilevel(BinaryImage::new(binary.width(), binary.height()))
+    } else {
+        CleanupRaster::Bilevel(binary)
+    }
+}
+
+fn should_clear_unowned_blank_specks(
     binary: &BinaryImage,
     effectively_blank: bool,
     suppress_bilevel_collapse: bool,
+    despeckle_enabled: bool,
     dpi: f64,
 ) -> bool {
     let area = binary.width().saturating_mul(binary.height());
     if effectively_blank
         || !suppress_bilevel_collapse
+        || !despeckle_enabled
         || area == 0
         || binary.count_black() == 0
         || (binary.count_black() as f64) >= area as f64 * UNOWNED_BLANK_SPECK_INK_FRACTION
@@ -208,9 +248,10 @@ pub(super) fn should_clear_unowned_blank_specks(
 }
 
 /// Measures whether a raw leaf raster is effectively blank relative to its own
-/// 90th-percentile paper luminance (`paper - 31`, capped at `224`), so warm or
-/// slightly shaded scanned book paper (~220-235) is not misread as ink while
-/// genuine dark text on gray or white paper is preserved.
+/// median paper luminance (`paper_p50 - 20`, capped at `224`), so warm or
+/// slightly shaded scanned book paper (~220-235 with grain) is not misread as
+/// ink while faint folio numerals (~20-30 levels below paper) and dark text on
+/// gray or white paper are preserved.
 pub(super) fn is_effectively_blank(image: &GrayImage, dpi: f64) -> bool {
     let data = image.data();
     if data.is_empty() {
@@ -220,20 +261,20 @@ pub(super) fn is_effectively_blank(image: &GrayImage, dpi: f64) -> bool {
     for &value in data {
         histogram[usize::from(value)] += 1;
     }
-    let target = (data.len() * 9).div_ceil(10).max(1);
+    let target = data.len().div_ceil(2).max(1);
     let mut seen = 0usize;
-    let mut paper_p90 = 255u8;
+    let mut paper_p50 = 255u8;
     for (level, &count) in histogram.iter().enumerate() {
         seen += count;
         if seen >= target {
-            paper_p90 = level as u8;
+            paper_p50 = level as u8;
             break;
         }
     }
-    if paper_p90 < 128 {
+    if paper_p50 < 128 {
         return false;
     }
-    let cutoff = paper_p90.saturating_sub(31).min(224);
+    let cutoff = paper_p50.saturating_sub(20).min(224);
     let ink: usize = histogram[..usize::from(cutoff)].iter().sum();
     let dpi_floor = (24.0 * (dpi / 300.0).powi(2)).round().max(6.0) as usize;
     let coverage_floor =

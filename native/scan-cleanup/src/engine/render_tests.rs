@@ -3339,6 +3339,79 @@ mod tests {
             .any(|warning| warning.contains("grayscale rendition was emitted instead")));
     }
 
+    #[test]
+    fn faint_folio_on_offwhite_paper_survives_skip_blank_pages() {
+        let mut source = GrayImage::new(860, 1_200, 231);
+        // Single faint folio numeral (26 levels below 231 paper, 52 pixels).
+        for y in 1_080..1_093 {
+            for x in 428..432 {
+                source.set(x, y, 205);
+            }
+        }
+        let result = clean_page(
+            &source,
+            &CleanupOptions {
+                dpi: 150.0,
+                output_mode: OutputMode::Bw,
+                normalize_illumination: true,
+                despeckle: true,
+                crop_content: false,
+                match_page_size: false,
+                skip_blank_pages: true,
+                layout: crate::LayoutMode::Single,
+                ..CleanupOptions::default()
+            },
+            0,
+        )
+        .unwrap();
+        assert_eq!(result.outputs.len(), 1);
+        assert_eq!(result.blank_outputs_skipped, 0);
+        assert!(!result.outputs[0].effectively_blank);
+    }
+
+    #[test]
+    fn manual_content_box_preserves_small_mark_when_despeckle_is_off() {
+        let mut source = GrayImage::new(1_000, 1_000, 231);
+        for y in 498..503 {
+            for x in 499..502 {
+                source.set(x, y, 30);
+            }
+        }
+        let manual_content_boxes = crate::ManualContentBoxes {
+            full: Some(crate::NormalizedRect {
+                x: 0.0,
+                y: 0.0,
+                width: 1.0,
+                height: 1.0,
+                rotation: crate::OrthogonalRotation::None,
+            }),
+            ..Default::default()
+        };
+        let output = clean_page(
+            &source,
+            &CleanupOptions {
+                dpi: 150.0,
+                output_mode: OutputMode::Bw,
+                binarization: crate::BinarizationMode::Otsu,
+                normalize_illumination: true,
+                despeckle: false,
+                crop_content: true,
+                match_page_size: false,
+                layout: crate::LayoutMode::Single,
+                manual_content_boxes,
+                ..CleanupOptions::default()
+            },
+            0,
+        )
+        .unwrap()
+        .outputs
+        .remove(0);
+        assert!(
+            output.image.to_gray().data().iter().any(|&v| v < 128),
+            "declared manual content box must preserve small marks when despeckle is off"
+        );
+    }
+
 
     #[test]
     fn small_text_on_gray_paper_is_never_erased_as_a_blank_page() {

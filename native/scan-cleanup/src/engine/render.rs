@@ -1443,7 +1443,7 @@ fn conserve_page_ink(
 #[cfg(test)]
 use blankness_policy::leaf_interior_is_blank;
 use blankness_policy::{
-    pale_bilevel_collapse, resolve_blankness_policy, should_clear_unowned_blank_specks,
+    finalize_bilevel_or_clear_specks, pale_bilevel_collapse, resolve_blankness_policy,
     should_fallback_bilevel_collapse, BlanknessPolicyInput, BlanknessPolicyOutput,
 };
 

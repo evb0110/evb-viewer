@@ -14,6 +14,7 @@ use std::borrow::Cow;
 use std::sync::OnceLock;
 
 pub(crate) mod cutter_safety;
+mod forced_two_page;
 use cutter_safety::{GutterProbe, GutterProfile};
 
 pub(crate) const SPLIT_ANALYSIS_DPI: f64 = 150.0;
@@ -1016,25 +1017,13 @@ fn detect_split_impl(
         }
     }
     if forced_two_page {
-        let width_f = analysis.gray.width().max(1) as f64;
-        let decision_x = prior_ratio
-            .filter(|&(ratio, _)| (0.42..=0.58).contains(&ratio))
-            .map(|(ratio, _)| ratio * width_f)
-            .or_else(|| {
-                physical_spine
-                    .filter(|spine| {
-                        spine.score >= 0.45
-                            && spine.mean_depression >= 12.0
-                            && spine.vertical_coverage >= 0.85
-                            && (0.46..=0.54).contains(&(spine.x / width_f))
-                    })
-                    .map(|spine| spine.x)
-            })
-            .unwrap_or(width_f * 0.5);
-        diagnostics.decision_x = decision_x;
-        let mut result = spread_at(gray, &analysis, decision_x, 1.0, &diagnostics);
-        result.decision_basis = LayoutDecisionBasis::ExplicitOverride;
-        return result;
+        return forced_two_page::forced_two_page_fallback(
+            gray,
+            &analysis,
+            prior_ratio,
+            physical_spine,
+            &mut diagnostics,
+        );
     }
     if let Some(result) = offcut_decision(
         gray,

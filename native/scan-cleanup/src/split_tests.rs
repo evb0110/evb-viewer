@@ -287,6 +287,20 @@ fn forced_two_page_locates_off_center_spread_gutter_and_splits_continuous_tone_s
         (photo_cutter - 180.0).abs() <= 2.0,
         "forced two-page without spread cues should fall back cleanly near center, got {photo_cutter}"
     );
+
+    // 3) A 2-column raster at 300 DPI downscales to a 1-column analysis raster
+    // and must return an explicit midpoint split without panicking in gutter measurement.
+    let narrow = GrayImage::new(2, 100, 255);
+    let narrow_result = detect_split(&narrow, 300.0, LayoutMode::TwoPage, None);
+    assert_eq!(
+        narrow_result.classification,
+        LayoutClassification::TwoPageSpread
+    );
+    assert_eq!(
+        narrow_result.decision_basis,
+        LayoutDecisionBasis::ExplicitOverride
+    );
+    assert_eq!(narrow_result.cutter_x, Some(1.0));
 }
 
 #[test]

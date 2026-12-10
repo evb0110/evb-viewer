@@ -434,11 +434,14 @@ fn mask_stage_preserves_overlapping_confirmed_ownership_pixels() {
 #[test]
 fn blankness_policy_fails_closed_for_a_forced_blank_leaf() {
     let source = GrayImage::new(64, 64, 255);
+    let options = CleanupOptions::default();
     let output = resolve_blankness_policy(BlanknessPolicyInput {
         canonical_leaf_source: &source,
         canonical_routing_dpi: 300.0,
         force_clean_blank: true,
         content_present: false,
+        options: &options,
+        manual_protected_mask: None,
         rendered_picture_mask: None,
         rendered_text_mask: None,
         rendered_trusted_foreground_mask: None,

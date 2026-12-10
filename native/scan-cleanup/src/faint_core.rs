@@ -36,19 +36,18 @@ pub(crate) fn faint_stroke_masks(
     let map = ComponentMap::from_binary(&marks);
     let component_depth_bounds = |component: &Component| {
         let mut max_depth = 0u8;
-        let mut is_shallow = true;
         for y in component.top..=component.bottom {
             for x in component.left..=component.right {
                 if map.label_at(x, y) == component.label {
                     let depth = paper.saturating_sub(image.get(x, y));
                     max_depth = max_depth.max(depth);
                     if f64::from(depth) >= maximum_depth {
-                        is_shallow = false;
+                        return (false, max_depth);
                     }
                 }
             }
         }
-        (is_shallow, max_depth)
+        (true, max_depth)
     };
     let bounds: Vec<_> = map
         .components()
