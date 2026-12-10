@@ -189,6 +189,7 @@ export default {
         },
         pages: {
             title: 'Quellseiten',
+            resize: 'Seitenliste anpassen',
             resetAction: 'Zurücksetzen',
             count: plural({
                 one: '{count} Quellseite',

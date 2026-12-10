@@ -188,6 +188,7 @@ export default {
         },
         pages: {
             title: 'Páginas de origem',
+            resize: 'Redimensionar lista de páginas',
             resetAction: 'Redefinir',
             count: plural({
                 zero: '{count} páginas de origem',

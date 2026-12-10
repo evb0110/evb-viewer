@@ -710,7 +710,6 @@ function handleKeydown(event: KeyboardEvent) {
     min-width: 0;
     min-height: 0;
     flex-direction: column;
-    border-inline-end: var(--app-hairline-height) solid var(--ui-border);
     background: var(--ui-bg);
     container-type: inline-size;
 }

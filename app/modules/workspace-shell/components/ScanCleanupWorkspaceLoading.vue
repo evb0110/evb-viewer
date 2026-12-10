@@ -19,7 +19,10 @@
     </Teleport>
     <section
         class="scan-cleanup-loading-surface"
-        :style="{'--scan-cleanup-loading-settings-width': settingsColumnWidth}"
+        :style="{
+            '--scan-cleanup-loading-settings-width': settingsColumnWidth,
+            '--scan-cleanup-loading-page-list-width': pageListColumnWidth,
+        }"
         :aria-label="t('scanCleanup.workspaceTitle')"
         aria-busy="true"
         role="status"
@@ -59,7 +62,12 @@
 </template>
 
 <script setup lang="ts">
-import {resolveScanCleanupSettingsColumnCss, useScanCleanupSettingsWidth} from '@app/modules/scan-cleanup/public/runtime';
+import {
+    resolveScanCleanupPageListColumnCss,
+    resolveScanCleanupSettingsColumnCss,
+    useScanCleanupPageListWidth,
+    useScanCleanupSettingsWidth,
+} from '@app/modules/scan-cleanup/public/runtime';
 
 defineProps<{
     canTeleportToolbar: boolean;
@@ -68,7 +76,9 @@ defineProps<{
 
 const {t} = useTypedI18n();
 const settingsWidth = useScanCleanupSettingsWidth();
+const pageListWidth = useScanCleanupPageListWidth();
 const settingsColumnWidth = computed(() => resolveScanCleanupSettingsColumnCss(settingsWidth.value));
+const pageListColumnWidth = computed(() => resolveScanCleanupPageListColumnCss(pageListWidth.value, settingsColumnWidth.value));
 </script>
 
 <style scoped>
@@ -79,7 +89,7 @@ const settingsColumnWidth = computed(() => resolveScanCleanupSettingsColumnCss(s
     min-height: 0;
     flex: 1;
     grid-template:
-        'thumbnails preview settings' minmax(0, 1fr) / minmax(var(--app-scan-page-list-collapsed-width), var(--app-scan-page-list-width))
+        'thumbnails preview settings' minmax(0, 1fr) / calc(var(--scan-cleanup-loading-page-list-width) + var(--app-editor-sash-width))
         minmax(0, 1fr)
         calc(var(--scan-cleanup-loading-settings-width) + var(--app-editor-sash-width));
     background: var(--ui-bg);
@@ -111,7 +121,7 @@ const settingsColumnWidth = computed(() => resolveScanCleanupSettingsColumnCss(s
 
 .scan-cleanup-loading-rail.is-pages {
     grid-area: thumbnails;
-    border-inline-end: var(--app-hairline-height) solid var(--ui-border);
+    border-inline-end: var(--app-editor-sash-width) solid var(--app-editor-sash-bg);
 }
 
 /* The loaded rail's sash stands where this border is. */
@@ -227,12 +237,6 @@ const settingsColumnWidth = computed(() => resolveScanCleanupSettingsColumnCss(s
 
 /* Mirrors the workspace's narrow layouts, so the loaded workspace replaces the
    skeleton without moving a rail. */
-@container (width <= 52rem) {
-    .scan-cleanup-loading-surface {
-        grid-template-columns: 8rem minmax(0, 1fr) calc(var(--scan-cleanup-loading-settings-width) + var(--app-editor-sash-width));
-    }
-}
-
 @container (width < 40rem) {
     .scan-cleanup-loading-surface {
         grid-template:
@@ -243,6 +247,11 @@ const settingsColumnWidth = computed(() => resolveScanCleanupSettingsColumnCss(s
     .scan-cleanup-loading-rail.is-settings {
         border-block-start: var(--app-hairline-height) solid var(--ui-border);
         border-inline-start: 0;
+    }
+
+    .scan-cleanup-loading-rail.is-pages {
+        border-inline-end-width: var(--app-hairline-height);
+        border-inline-end-color: var(--ui-border);
     }
 }
 </style>

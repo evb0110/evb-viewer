@@ -188,6 +188,7 @@ export default {
         },
         pages: {
             title: "Bronpagina's",
+            resize: 'Grootte van paginalijst wijzigen',
             resetAction: 'Opnieuw instellen',
             count: plural({
                 one: '{count} bronpagina',

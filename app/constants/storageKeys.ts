@@ -7,4 +7,5 @@ export const STORAGE_KEYS = {
     ASSISTANT_SELECTION_LEGACY: 'assistant.selection',
     ASSISTANT_MODEL_FAVORITES: 'assistant.modelFavorites',
     SCAN_CLEANUP_SETTINGS_WIDTH: 'evb-viewer:scan-cleanup:settings-width',
+    SCAN_CLEANUP_PAGE_LIST_WIDTH: 'evb-viewer:scan-cleanup:page-list-width',
 } as const;

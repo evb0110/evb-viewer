@@ -37,7 +37,10 @@
     >
         <div
             class="scan-cleanup-workspace app-scrollbar"
-            :style="{'--scan-cleanup-settings-width': `${String(settingsPresentedWidth)}px`}"
+            :style="{
+                '--scan-cleanup-settings-width': `${String(settingsPresentedWidth)}px`,
+                '--scan-cleanup-page-list-width': `${String(pageListPresentedWidth)}px`,
+            }"
             :aria-busy="isRunning"
         >
             <!-- The sash stays outside the fieldset, so the rail can be resized
@@ -119,37 +122,51 @@
                 </fieldset>
             </div>
 
-            <ScanCleanupThumbnailRail
-                ref="thumbnailRail"
-                :active="workspaceActive"
-                :source="pageSource"
-                :source-pending="pageSourcePending"
-                :total-pages="previewTotalPages"
-                :selection-leader="selectionLeader"
-                :selected-pages="selectedPages"
-                :overrides="settings.pageOverrides"
-                :page-override-defaults="settings.pageOverrideDefaults"
-                :margins-mm="settings.marginsMm"
-                :classifications="authoritativeLayoutByPage"
-                :confidences="detectedLayoutConfidenceByPage"
-                :document-output-mode="settings.outputMode"
-                :preserve-original-quality="settings.preserveOriginalQuality === true"
-                :recommended-output-modes="recommendedOutputModeByPage"
-                :text-axes="detectedTextAxisByPage"
-                :review-evidence="reviewEvidenceByPage"
-                :layout-reviews="layoutReviewByPage"
-                :size-reviews="sizeReviewByPage"
-                :disabled="isRunning"
-                :can-redetect="canDetectAll && !detectionPending"
-                :processed-pages="processedPages"
-                :active-pages="activePages"
-                :detection-active="detectionPending"
-                :settled-pages="detectionSettledPages"
-                @inspect-page="inspectPage"
-                @redetect="detectAllPages"
-                @select-page="selectPage"
-                @update:excluded="updatePagesExcluded"
-            />
+            <div class="scan-cleanup-page-list-host">
+                <ScanCleanupThumbnailRail
+                    ref="thumbnailRail"
+                    :active="workspaceActive"
+                    :source="pageSource"
+                    :source-pending="pageSourcePending"
+                    :total-pages="previewTotalPages"
+                    :selection-leader="selectionLeader"
+                    :selected-pages="selectedPages"
+                    :overrides="settings.pageOverrides"
+                    :page-override-defaults="settings.pageOverrideDefaults"
+                    :margins-mm="settings.marginsMm"
+                    :classifications="authoritativeLayoutByPage"
+                    :confidences="detectedLayoutConfidenceByPage"
+                    :document-output-mode="settings.outputMode"
+                    :preserve-original-quality="settings.preserveOriginalQuality === true"
+                    :recommended-output-modes="recommendedOutputModeByPage"
+                    :text-axes="detectedTextAxisByPage"
+                    :review-evidence="reviewEvidenceByPage"
+                    :layout-reviews="layoutReviewByPage"
+                    :size-reviews="sizeReviewByPage"
+                    :disabled="isRunning"
+                    :can-redetect="canDetectAll && !detectionPending"
+                    :processed-pages="processedPages"
+                    :active-pages="activePages"
+                    :detection-active="detectionPending"
+                    :settled-pages="detectionSettledPages"
+                    @inspect-page="inspectPage"
+                    @redetect="detectAllPages"
+                    @select-page="selectPage"
+                    @update:excluded="updatePagesExcluded"
+                />
+                <AppResizeSash
+                    class="scan-cleanup-page-list-sash"
+                    edge="end"
+                    data-scan-page-list-sash
+                    :active="isResizingPageList"
+                    :label="t('scanCleanup.pages.resize')"
+                    :value-min="SCAN_CLEANUP_PAGE_LIST_WIDTH.MIN_WIDTH"
+                    :value-max="pageListMaxWidth"
+                    :value-now="pageListPresentedWidth"
+                    @resize-start="startPageListResize"
+                    @resize-by="resizePageListBy"
+                />
+            </div>
 
             <div class="scan-cleanup-preview-hero">
                 <ScanCleanupPreviewPane
@@ -244,10 +261,14 @@ import ScanCleanupSettingsPanel from '@app/modules/scan-cleanup/components/setti
 import AppResizeSash from '@app/components/AppResizeSash.vue';
 import {useResizablePanelWidth} from '@app/composables/useResizablePanelWidth';
 import {
+    resolveScanCleanupPageListContainerWidth,
+    SCAN_CLEANUP_PAGE_LIST_BOUNDS,
+    SCAN_CLEANUP_PAGE_LIST_WIDTH,
     SCAN_CLEANUP_SETTINGS_BOUNDS,
     SCAN_CLEANUP_SETTINGS_WIDTH,
+    useScanCleanupPageListWidth,
     useScanCleanupSettingsWidth,
-} from '@app/modules/scan-cleanup/composables/useScanCleanupSettingsWidth';
+} from '@app/modules/scan-cleanup/composables/useScanCleanupPanelWidths';
 import {useScanCleanupWorkspaceSession} from '@app/modules/scan-cleanup/composables/useScanCleanupWorkspaceSession';
 import {
     resolveScanCleanupPageFindingEvidence,
@@ -275,11 +296,33 @@ const {
     bounds: SCAN_CLEANUP_SETTINGS_BOUNDS,
     edge: 'start',
 });
+// The page list is docked at the window's start, like the viewer's sidebar.
+// It takes the room the settings rail leaves, so it gives way first.
+const {
+    presentedWidth: pageListPresentedWidth,
+    effectiveMaxWidth: pageListMaxWidth,
+    isDragging: isResizingPageList,
+    startDrag: startPageListResize,
+    resizeBy: resizePageListBy,
+    setContainerWidth: setPageListContainerWidth,
+} = useResizablePanelWidth({
+    width: useScanCleanupPageListWidth(),
+    bounds: SCAN_CLEANUP_PAGE_LIST_BOUNDS,
+    edge: 'end',
+});
 const workspaceSurface = useTemplateRef<HTMLElement>('workspaceSurface');
+const workspaceWidth = ref(0);
 useResizeObserver(workspaceSurface, (entries) => {
     const width = entries[0]?.contentRect.width;
     if (width !== undefined) {
+        workspaceWidth.value = width;
         setSettingsContainerWidth(width);
+    }
+});
+// A hidden tab measures zero; the panels then keep their last real bounds.
+watchEffect(() => {
+    if (workspaceWidth.value > 0) {
+        setPageListContainerWidth(resolveScanCleanupPageListContainerWidth(workspaceWidth.value, settingsPresentedWidth.value));
     }
 });
 const {
@@ -1106,23 +1149,17 @@ whenever(isRunning, () => {
     min-height: 0;
     flex: 1;
     grid-template:
-        'thumbnails preview settings' minmax(0, 1fr) / minmax(var(--app-scan-page-list-collapsed-width), var(--app-scan-page-list-width))
+        'thumbnails preview settings' minmax(0, 1fr) / calc(var(--scan-cleanup-page-list-width) + var(--app-editor-sash-width))
         minmax(0, 1fr)
         calc(var(--scan-cleanup-settings-width) + var(--app-editor-sash-width));
     overflow: hidden;
 }
 
-/* Constrained widths (split panes, narrow windows): the page list gives way
-   first so the center preview keeps a usable width while every control stays
-   reachable through its rail's own scrolling. Down to 40rem the settings stay
-   beside the preview; below it they stack under the preview, and the page
-   rail keeps the left edge throughout. */
-@container (width <= 52rem) {
-    .scan-cleanup-workspace {
-        grid-template-columns: 8rem minmax(0, 1fr) calc(var(--scan-cleanup-settings-width) + var(--app-editor-sash-width));
-    }
-}
-
+/* Constrained widths (split panes, narrow windows): the panel bounds let the
+   page list give way first so the center preview keeps a usable width while
+   every control stays reachable through its rail's own scrolling. Below 40rem
+   the settings stack under the preview, and the page rail keeps the left edge
+   at its narrowest width. */
 @container (width < 40rem) {
     .scan-cleanup-workspace {
         grid-template:
@@ -1132,12 +1169,18 @@ whenever(isRunning, () => {
         overscroll-behavior: contain;
     }
 
-    .scan-cleanup-settings-sash {
+    .scan-cleanup-settings-sash,
+    .scan-cleanup-page-list-sash {
         display: none;
     }
 
     .scan-cleanup-options-rail {
         border-block-start: var(--app-hairline-height) solid var(--ui-border);
+    }
+
+    /* The page list's edge, once its sash is gone. */
+    .scan-cleanup-page-list-host {
+        border-inline-end: var(--app-hairline-height) solid var(--ui-border);
     }
 }
 
@@ -1161,8 +1204,16 @@ whenever(isRunning, () => {
     padding: 0;
 }
 
-.scan-thumbnail-rail {
+.scan-cleanup-page-list-host {
     grid-area: thumbnails;
+    display: flex;
+    min-width: 0;
+    min-height: 0;
+}
+
+.scan-thumbnail-rail {
+    min-width: 0;
+    flex: 1;
 }
 
 .scan-cleanup-preview-hero {

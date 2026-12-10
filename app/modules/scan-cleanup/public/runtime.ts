@@ -13,6 +13,8 @@ export {
     flushScanCleanupPreferencesStore,
 } from '@app/modules/scan-cleanup/runtime/scanCleanupPreferencesStore';
 export {
+    resolveScanCleanupPageListColumnCss,
     resolveScanCleanupSettingsColumnCss,
+    useScanCleanupPageListWidth,
     useScanCleanupSettingsWidth,
-} from '@app/modules/scan-cleanup/composables/useScanCleanupSettingsWidth';
+} from '@app/modules/scan-cleanup/composables/useScanCleanupPanelWidths';
