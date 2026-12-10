@@ -185,6 +185,7 @@ describe('RendererHeavyWorkController', () => {
                 ownerId: 'conversion-1',
                 kind: 'scan-cleanup-conversion',
                 priority: 'user',
+                memoryAdmissionTimeoutMs: null,
                 resources: {cpuTokens: 1, estimatedResidentBytes: 2 * GIB, nativeProcesses: 1, ioWeight: 1},
             });
 
@@ -224,6 +225,7 @@ describe('RendererHeavyWorkController', () => {
                 ownerId: 'conversion-2',
                 kind: 'scan-cleanup-conversion',
                 priority: 'user',
+                memoryAdmissionTimeoutMs: null,
                 resources: {cpuTokens: 1, estimatedResidentBytes: 2 * GIB, nativeProcesses: 1, ioWeight: 1},
             });
             const abort3 = new AbortController();
@@ -303,6 +305,7 @@ describe('RendererHeavyWorkController', () => {
                 ownerId: 'export-1',
                 kind: 'export',
                 priority: 'user',
+                memoryAdmissionTimeoutMs: null,
                 resources: {cpuTokens: 1, estimatedResidentBytes: 2 * GIB, nativeProcesses: 1, ioWeight: 1},
             });
             expect(reclaimEvents).toEqual([
@@ -488,6 +491,7 @@ describe('RendererHeavyWorkController', () => {
                 ownerId: 'scan-cleanup:conversion',
                 kind: 'scan-cleanup-conversion',
                 priority: 'user',
+                memoryAdmissionTimeoutMs: null,
                 resources: {cpuTokens: 1, estimatedResidentBytes: 1 * GIB, nativeProcesses: 1, ioWeight: 2},
             });
 
@@ -525,6 +529,7 @@ describe('RendererHeavyWorkController', () => {
                 kind: 'pdf-open',
                 priority: 'visible',
                 admissionClass: 'interactive',
+                memoryAdmissionTimeoutMs: null,
                 resources: {cpuTokens: 1, estimatedResidentBytes: 128 * MIB, nativeProcesses: 1, ioWeight: 1},
             });
             quickOpen.release();
@@ -652,6 +657,7 @@ describe('RendererHeavyWorkController', () => {
                 ownerId: 'scan-cleanup:conversion',
                 kind: 'scan-cleanup-conversion',
                 priority: 'user',
+                memoryAdmissionTimeoutMs: null,
                 resources: {cpuTokens: 1, estimatedResidentBytes: 2 * GIB, nativeProcesses: 1, ioWeight: 1},
             });
             expect(broker.getSnapshot().queued).toBe(1);
@@ -755,6 +761,7 @@ describe('RendererHeavyWorkController', () => {
                 ownerId: 'other-work',
                 kind: 'export',
                 priority: 'user',
+                memoryAdmissionTimeoutMs: null,
                 resources: {cpuTokens: 1, estimatedResidentBytes: 1536 * MIB, nativeProcesses: 1, ioWeight: 1},
             });
 
@@ -982,6 +989,7 @@ describe('RendererHeavyWorkController', () => {
                 ownerId: 'bulk-pressure',
                 kind: 'scan-cleanup-conversion',
                 priority: 'user',
+                memoryAdmissionTimeoutMs: null,
                 resources: {cpuTokens: 1, estimatedResidentBytes: 2 * GIB, nativeProcesses: 1, ioWeight: 1},
             });
             expect(broker.getSnapshot().queued).toBe(1);
@@ -1088,6 +1096,7 @@ describe('RendererHeavyWorkController', () => {
             ownerId: 'conversion-blocker',
             kind: 'scan-cleanup-conversion',
             priority: 'user',
+            memoryAdmissionTimeoutMs: null,
             resources: {cpuTokens: 1, estimatedResidentBytes: 2 * GIB, nativeProcesses: 1, ioWeight: 1},
         });
 

@@ -801,6 +801,7 @@ describe('PDF.js admission and producer cancellation (native-seam test)', () => 
         ownerId: 'occupied-capacity',
         kind: 'test-blocker',
         priority: 'background' as const,
+        memoryAdmissionTimeoutMs: null,
         resources: {
             cpuTokens: 1,
             nativeProcesses: 0,

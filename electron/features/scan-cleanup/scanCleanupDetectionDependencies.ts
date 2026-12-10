@@ -233,6 +233,7 @@ export const defaultScanCleanupDetectionDependencies: IScanCleanupNativeDependen
                 ownerId,
                 kind: 'scan-cleanup-detect-all',
                 priority: 'user',
+                memoryAdmissionTimeoutMs: null,
                 resources: {
                     cpuTokens: rasterPolicy.cpuTokens ?? rasterPolicy.rasterConcurrency,
                     estimatedResidentBytes,

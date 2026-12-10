@@ -233,6 +233,7 @@ describe('WASM worker JobBroker admission and settlement', () => {
             kind: 'native-command',
             priority: 'user',
             admissionClass: 'leaf',
+            memoryAdmissionTimeoutMs: null,
             resources: {
                 cpuTokens: 1,
                 estimatedResidentBytes: 128 * 1024 * 1024,
@@ -295,7 +296,13 @@ describe('WASM worker JobBroker admission and settlement', () => {
         await small;
 
         worker.terminateImpl = () => Promise.reject(new Error('exit proof pending'));
-        const batch = broker.acquire({ownerId: 'bulk', kind: 'bulk', priority: 'background', resources: capacity});
+        const batch = broker.acquire({
+            ownerId: 'bulk',
+            kind: 'bulk',
+            priority: 'background',
+            memoryAdmissionTimeoutMs: null,
+            resources: capacity,
+        });
         expect(worker.terminateCalls).toBe(1);
         expect(broker.getSnapshot()).toMatchObject({
             queued: 1,
@@ -328,6 +335,7 @@ describe('WASM worker JobBroker admission and settlement', () => {
             kind: 'blocker',
             priority: 'user',
             admissionClass: 'leaf',
+            memoryAdmissionTimeoutMs: null,
             resources: {cpuTokens: 1, estimatedResidentBytes: 64 * MiB, nativeProcesses: 0, ioWeight: 1},
         });
         const next = run();
@@ -360,6 +368,7 @@ describe('WASM worker JobBroker admission and settlement', () => {
                 ownerId: 'scan-cleanup',
                 kind: 'scan-cleanup',
                 priority: 'user',
+                memoryAdmissionTimeoutMs: null,
                 resources: {
                     cpuTokens: 2,
                     estimatedResidentBytes: 512 * 1024 * 1024,
@@ -621,6 +630,7 @@ describe('WASM worker JobBroker admission and settlement', () => {
                     ownerId: 'small-parent',
                     kind: 'scan-cleanup',
                     priority: 'user',
+                    memoryAdmissionTimeoutMs: null,
                     resources: {cpuTokens: 1, estimatedResidentBytes: 512 * mib, nativeProcesses: 1, ioWeight: 1},
                 },
                 async (brokerRun) => {
@@ -1017,6 +1027,7 @@ describe.each([pageOpsDriver, qpdfDriver])('one exit lease for the $engine engin
             kind: 'native-command',
             priority: 'user',
             admissionClass: 'leaf',
+            memoryAdmissionTimeoutMs: null,
             resources: {cpuTokens: 3, estimatedResidentBytes: MiB, nativeProcesses: 0, ioWeight: 3},
         });
         const scope = openCommandCancellationScope();

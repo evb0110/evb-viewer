@@ -442,7 +442,8 @@ describe('single revision-bound opening geometry owner', () => {
             await rename(replacementPath, targetPath);
             return SAMPLE_PAGES;
         });
-        await expect(handlePdfOpeningGeometry({senderId: 41}, targetPath)).resolves.toBeNull();
+        const sender41 = createMockSender(41) as unknown as Electron.WebContents;
+        await expect(handlePdfOpeningGeometry({senderId: 41, sender: sender41}, targetPath)).resolves.toBeNull();
 
         // Failed preflight must not emit an unhandledRejection from shared preflight cleanup.
         const unhandled: unknown[] = [];
@@ -452,7 +453,7 @@ describe('single revision-bound opening geometry owner', () => {
         process.on('unhandledRejection', onUnhandled);
         try {
             mocks.readPdfNativePageGeometry.mockRejectedValueOnce(new Error('preflight timeout'));
-            await expect(handlePdfOpeningGeometry({senderId: 41}, targetPath)).rejects.toThrow('preflight timeout');
+            await expect(handlePdfOpeningGeometry({senderId: 41, sender: sender41}, targetPath)).rejects.toThrow('preflight timeout');
             await new Promise((resolve) => setImmediate(resolve));
             expect(unhandled).toEqual([]);
         } finally {
@@ -467,7 +468,7 @@ describe('single revision-bound opening geometry owner', () => {
         await utimes(inPlacePath, fixedTime, fixedTime);
         mocks.recentFiles = [{originalPath: inPlacePath, fileName: 'recent-inplace-edit.pdf', timestamp: 1, fileSize: v1Bytes.byteLength}];
         mocks.readPdfNativePageGeometry.mockResolvedValueOnce(SAMPLE_PAGES);
-        const preflight = await handlePdfOpeningGeometry({senderId: 41}, inPlacePath);
+        const preflight = await handlePdfOpeningGeometry({senderId: 41, sender: sender41}, inPlacePath);
         expect(preflight).not.toBeNull();
 
         await writeFile(inPlacePath, v2Bytes);
@@ -483,7 +484,7 @@ describe('single revision-bound opening geometry owner', () => {
             {originalPath: postAdoptPath, fileName: 'recent-inplace-after-adopt.pdf', timestamp: 1, fileSize: v1Bytes.byteLength},
         ];
         mocks.readPdfNativePageGeometry.mockResolvedValueOnce(SAMPLE_PAGES);
-        expect(await handlePdfOpeningGeometry({senderId: 41}, postAdoptPath)).not.toBeNull();
+        expect(await handlePdfOpeningGeometry({senderId: 41, sender: sender41}, postAdoptPath)).not.toBeNull();
         const postAdoptEntry = await openDocumentFromFile(postAdoptPath, {ownerWebContentsId: 41});
         expect(adoptPreflightOpeningGeometry(postAdoptEntry, postAdoptPath, 41)).toBe(true);
 

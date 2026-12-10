@@ -120,12 +120,11 @@ function allowPathsForWebContents(
         return normalizedPaths;
     }
 
-    const ownerId = getOwnerId(owner);
     if (isDestroyedOwner(owner)) {
-        removeAllowedPathsForOwner(ownerId);
         return normalizedPaths.map(() => null);
     }
 
+    const ownerId = getOwnerId(owner);
     registerOwnerCleanup(owner, ownerId);
     const allowedOpenPaths = getAllowedPaths(allowedPathsByOwner, ownerId);
     const expiresAtMs = Date.now() + OPEN_PATH_CAPABILITY_TTL_MS;
@@ -144,25 +143,52 @@ function allowPathsForWebContents(
     );
 }
 
-export function allowOpenPath(filePath: string, owner?: number | WebContents) {
-    return allowPathsForWebContents(allowedOpenPathsByOwner, owner ?? 0, [filePath])[0] ?? null;
+export function allowOpenPath(filePath: string, owner: WebContents) {
+    return allowPathsForWebContents(allowedOpenPathsByOwner, owner, [filePath])[0] ?? null;
 }
 
-export function allowOpenPaths(filePaths: readonly string[], owner?: number | WebContents) {
-    return allowPathsForWebContents(allowedOpenPathsByOwner, owner ?? 0, filePaths);
+export function allowOpenPaths(filePaths: readonly string[], owner: WebContents) {
+    return allowPathsForWebContents(allowedOpenPathsByOwner, owner, filePaths);
 }
 
-export function allowRevealPath(filePath: string, owner?: number | WebContents) {
-    return allowPathsForWebContents(allowedRevealPathsByOwner, owner ?? 0, [filePath])[0] ?? null;
+export function allowRevealPath(filePath: string, owner: WebContents) {
+    return allowPathsForWebContents(allowedRevealPathsByOwner, owner, [filePath])[0] ?? null;
 }
 
-export function allowRevealPaths(filePaths: readonly string[], owner?: number | WebContents) {
-    return allowPathsForWebContents(allowedRevealPathsByOwner, owner ?? 0, filePaths);
+export function allowRevealPaths(filePaths: readonly string[], owner: WebContents) {
+    return allowPathsForWebContents(allowedRevealPathsByOwner, owner, filePaths);
+}
+
+/**
+ * Narrow numeric-owner grant helpers strictly for non-WebContents call sites
+ * (such as unit tests or headless main-process setup). IPC-originated grants
+ * must use `allowOpenPath` / `allowOpenPaths` / `allowRevealPath` /
+ * `allowRevealPaths` with a live `WebContents` so destroyed renderers are
+ * rejected and cleaned up automatically.
+ */
+export function allowOpenPathForOwnerId(filePath: string, ownerId = 0) {
+    return allowPathsForWebContents(allowedOpenPathsByOwner, ownerId, [filePath])[0] ?? null;
+}
+
+export function allowOpenPathsForOwnerId(filePaths: readonly string[], ownerId = 0) {
+    return allowPathsForWebContents(allowedOpenPathsByOwner, ownerId, filePaths);
+}
+
+export function allowRevealPathForOwnerId(filePath: string, ownerId = 0) {
+    return allowPathsForWebContents(allowedRevealPathsByOwner, ownerId, [filePath])[0] ?? null;
+}
+
+export function allowRevealPathsForOwnerId(filePaths: readonly string[], ownerId = 0) {
+    return allowPathsForWebContents(allowedRevealPathsByOwner, ownerId, filePaths);
 }
 
 function isAllowedPath(allowedPathsByOwner: Map<number, Map<string, IOpenPathGrant>>, filePath: string, owner?: number | WebContents) {
     const normalizedPath = normalizeExistingPath(filePath);
     if (!normalizedPath || isReservedOpenPath(filePath, normalizedPath)) {
+        return false;
+    }
+
+    if (owner !== undefined && isDestroyedOwner(owner)) {
         return false;
     }
 

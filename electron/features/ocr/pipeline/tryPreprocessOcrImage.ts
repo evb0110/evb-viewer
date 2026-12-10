@@ -207,6 +207,7 @@ export async function tryPreprocessOcrImage(
                           ownerId: 'ocr:preprocess',
                           kind: 'ocr-preprocess',
                           priority: 'user',
+                          memoryAdmissionTimeoutMs: null,
                           resources: resolveOcrPreprocessResources({
                               pixelCount: resolvedPixelCount ?? 0,
                               mode,
@@ -348,6 +349,7 @@ async function runPreprocessWithBrokerLease(input: {
                 ownerId: input.brokerOwnerId ?? 'ocr:preprocess',
                 kind: 'ocr-preprocess',
                 priority: 'user',
+                memoryAdmissionTimeoutMs: null,
                 resources,
                 signal: input.signal,
             },
@@ -586,6 +588,7 @@ export async function tryAnalyzeOcrPageLayout(
                 ownerId: brokerOwnerId,
                 kind: 'ocr-preprocess',
                 priority: 'user',
+                memoryAdmissionTimeoutMs: null,
                 resources: resolveOcrPreprocessResources({
                     pixelCount: 0,
                     mode: 'polarity-only',
@@ -660,6 +663,7 @@ export async function tryAnalyzeOcrTableGrid(
                 ownerId: brokerOwnerId,
                 kind: 'ocr-preprocess',
                 priority: 'user',
+                memoryAdmissionTimeoutMs: null,
                 resources: resolveOcrPreprocessResources({
                     pixelCount: 0,
                     mode: 'polarity-only',
@@ -755,6 +759,7 @@ export async function tryDetectOcrPageOrientation(
                 ownerId: brokerOwnerId,
                 kind: 'ocr-preprocess',
                 priority: 'user',
+                memoryAdmissionTimeoutMs: null,
                 resources: resolveOcrPreprocessResources({
                     pixelCount: 0,
                     mode: 'polarity-only',

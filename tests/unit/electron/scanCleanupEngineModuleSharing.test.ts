@@ -103,6 +103,7 @@ function withBrokerRun<T>(fn: (brokerRun: IJobBrokerRunContext) => Promise<T>): 
             ownerId: 'test:scan-cleanup-module-sharing',
             kind: 'ocr-preprocess',
             priority: 'user',
+            memoryAdmissionTimeoutMs: null,
             resources: {cpuTokens: 4, estimatedResidentBytes: 512 * MIB, nativeProcesses: 0, ioWeight: 1},
         },
         fn,

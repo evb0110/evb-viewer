@@ -725,4 +725,43 @@ describe('recentFiles persistence', () => {
         expect(entryA?.fileSize).toBe(Buffer.byteLength(newerContents));
         expect(entryB?.fileSize).toBe(Buffer.byteLength('initial-b'));
     });
+
+    it('expires the in-memory recent-files cache using monotonic time even after a backward wall-clock jump', async () => {
+        const fileA = writeFixture('ttl-a.pdf', 'alpha');
+        const fileB = writeFixture('ttl-b.pdf', 'beta');
+        const storagePath = join(userDataDir, 'recentFiles.json');
+        writeFileSync(
+            storagePath,
+            JSON.stringify({
+                version: 1,
+                files: [{originalPath: fileA, fileName: 'ttl-a.pdf', timestamp: 10, fileSize: 5}],
+            }),
+        );
+
+        let monotonicNowMs = 100;
+        const performanceNowSpy = vi.spyOn(performance, 'now').mockImplementation(() => monotonicNowMs);
+        vi.useFakeTimers({toFake: ['Date']});
+        try {
+            const recentFiles = await loadRecentFilesModule();
+            expect((await recentFiles.getRecentFiles()).map((file) => file.originalPath)).toEqual([fileA]);
+
+            // External disk change should remain hidden while within CACHE_TTL_MS (5_000ms).
+            writeFileSync(
+                storagePath,
+                JSON.stringify({
+                    version: 1,
+                    files: [{originalPath: fileB, fileName: 'ttl-b.pdf', timestamp: 20, fileSize: 4}],
+                }),
+            );
+            monotonicNowMs += 2_000;
+            expect((await recentFiles.getRecentFiles()).map((file) => file.originalPath)).toEqual([fileA]);
+
+            // Jump wall-clock Date.now() backward by an hour while monotonic time passes CACHE_TTL_MS.
+            vi.setSystemTime(Date.now() - 60 * 60_000);
+            monotonicNowMs += 3_000;
+            expect((await recentFiles.getRecentFiles()).map((file) => file.originalPath)).toEqual([fileB]);
+        } finally {
+            performanceNowSpy.mockRestore();
+        }
+    });
 });

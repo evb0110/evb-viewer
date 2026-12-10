@@ -206,6 +206,7 @@ export async function runWithScanCleanupConversionPhaseBroker<T>(
         ownerId,
         kind: 'scan-cleanup',
         priority: 'user',
+        memoryAdmissionTimeoutMs: null,
         resources: effectiveConversionResources,
         perOwnerLimit: 1,
         signal,
@@ -241,6 +242,7 @@ export async function runWithScanCleanupConversionPhaseBroker<T>(
                 ownerId,
                 kind: 'scan-cleanup',
                 priority: 'user',
+                memoryAdmissionTimeoutMs: null,
                 resources: resolveScanCleanupCombineLeaseResources(broker.getSnapshot().capacity, outputPageCount, logicalCpus),
                 perOwnerLimit: 1,
                 signal: effectiveSignal,
@@ -542,6 +544,7 @@ function createHostWasmCombineCompactManifest(
                     ownerId: `scan-cleanup-combine:${input.outputPath}`,
                     kind: 'scan-cleanup-combine',
                     priority: 'user',
+                    memoryAdmissionTimeoutMs: null,
                     resources: {
                         cpuTokens: 1,
                         estimatedResidentBytes: resolvePdfImageCombineResidentBytes(mainJobBroker.getSnapshot().capacity),
@@ -597,6 +600,7 @@ function createHostWasmCombineImagesToPdf(
                     ownerId: `scan-cleanup-mrc-wrap:${input.outputPath}`,
                     kind: 'scan-cleanup-mrc-wrap',
                     priority: 'user',
+                    memoryAdmissionTimeoutMs: null,
                     resources: {
                         cpuTokens: 1,
                         estimatedResidentBytes: resolvePdfImageCombineResidentBytes(mainJobBroker.getSnapshot().capacity),

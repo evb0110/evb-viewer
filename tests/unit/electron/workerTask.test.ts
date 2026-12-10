@@ -732,6 +732,7 @@ describe('workerTask', () => {
                         ownerId: 'conformance',
                         kind: 'conformance',
                         priority: 'user',
+                        memoryAdmissionTimeoutMs: null,
                         resources: LEASE,
                     },
                     ({onTerminationProof}) => task(onTerminationProof),

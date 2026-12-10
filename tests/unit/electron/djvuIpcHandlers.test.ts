@@ -452,12 +452,12 @@ describe('registerDjvuIpcAdapter', () => {
         const directory = mkdtempSync(join(tmpdir(), 'evb-djvu-read-identity-'));
         const sibling = join(directory, 'edge.djvu');
         const requested = `${sibling}\u00a0`;
-        const {allowOpenPaths} = await import('@electron/file-access/openPathCapabilities');
+        const {allowOpenPathsForOwnerId} = await import('@electron/file-access/openPathCapabilities');
         const {handleFileRead, handleFileStat} = await import('@electron/features/documents/main/documentFileReadHandlers');
         try {
             writeFileSync(sibling, 'one page');
             writeFileSync(requested, 'two pages from the exact file');
-            allowOpenPaths([sibling, requested], 103);
+            allowOpenPathsForOwnerId([sibling, requested], 103);
             await expect(handleFileStat({senderId: 103}, requested)).resolves.toMatchObject({size: 29});
             expect(Buffer.from(await handleFileRead({senderId: 103}, requested)).toString()).toBe('two pages from the exact file');
             expect(Buffer.from(await handleFileRead({senderId: 103}, sibling)).toString()).toBe('one page');
@@ -636,6 +636,7 @@ describe('registerDjvuIpcAdapter', () => {
             ownerId: 'busy-heavy-job',
             kind: 'heavy-work',
             priority: 'user',
+            memoryAdmissionTimeoutMs: null,
             resources: capacity,
         });
         try {

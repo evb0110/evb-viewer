@@ -319,6 +319,7 @@ async function runAdmittedHostWasmTask<T>(
             ownerId: task.ownerId,
             kind: task.kind,
             priority: 'user',
+            memoryAdmissionTimeoutMs: null,
             resources: {
                 cpuTokens: 1,
                 estimatedResidentBytes: resolvePdfImageCombineResidentBytes(mainJobBroker.getSnapshot().capacity),
@@ -1084,6 +1085,7 @@ async function renderPdfToTempPages(
             ownerId: cancelGroup ?? `pdf-image-export:${format}`,
             kind: 'pdf-image-export-raster',
             priority: 'user',
+            memoryAdmissionTimeoutMs: null,
             resources: {
                 cpuTokens: 1,
                 estimatedResidentBytes: requiredResidentBytes,

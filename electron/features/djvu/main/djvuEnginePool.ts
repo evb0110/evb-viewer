@@ -103,23 +103,35 @@ export type TDjvuEngineLaneFactory = (
     options?: IOpenDesktopEngineLaneOptions,
 ) => IDesktopEngineLane;
 
-export interface IRunDjvuEngineOptions {
+interface IRunDjvuEngineBaseOptions {
     signal?: AbortSignal;
     timeoutMs?: number;
-    /** Optional bounded broker admission deadline (ms) while memory-blocked before execution begins. */
-    memoryAdmissionTimeoutMs?: number;
-    /**
-     * Owning broker run context (`broker`, `lease`, `onTerminationProof`).
-     * While `broker.isRunningLease(lease)` holds, the engine runs under that
-     * lease instead of taking a fresh `leaf` lease, and forwards worker
-     * termination proofs to `brokerRun.onTerminationProof`.
-     */
-    brokerRun?: IJobBrokerRunContext;
     /** Receives worker termination proof before a canceled/errored request rejects. */
     onTerminationProof?: TTerminationProofSink;
     /** Optional intrinsic page dimensions when already known by the caller for K7 render sizing. */
     sourcePageSize?: IDjvuPageDimensions;
 }
+
+export type TRunDjvuEngineOptions =
+    | (IRunDjvuEngineBaseOptions & {
+          /**
+           * Owning broker run context (`broker`, `lease`, `onTerminationProof`).
+           * While `broker.isRunningLease(lease)` holds, the engine runs under that
+           * lease instead of taking a fresh `leaf` lease, and forwards worker
+           * termination proofs to `brokerRun.onTerminationProof`.
+           */
+          brokerRun: IJobBrokerRunContext;
+          /** Optional fallback admission timeout if `brokerRun` is no longer active when executed. */
+          memoryAdmissionTimeoutMs?: number | null;
+      })
+    | (IRunDjvuEngineBaseOptions & {
+          brokerRun?: undefined;
+          /**
+           * Explicit broker admission deadline (ms) while memory-blocked before execution begins:
+           * positive finite ms for bounded interactive waits, or `null` for unbounded batch/background waits.
+           */
+          memoryAdmissionTimeoutMs: number | null;
+      });
 
 interface IDjvuPoolWorker {
     lane: IDesktopEngineLane;
@@ -1222,22 +1234,22 @@ export function setDjvuEngineLaneFactoryForTests(factory: TDjvuEngineLaneFactory
 
 export async function runDjvuEngine<TType extends TDjvuEngineWorkerRequest['type']>(
     payload: TDjvuEngineRequestPayloadMap[TType] & {type: TType},
-    options?: IRunDjvuEngineOptions,
+    options: TRunDjvuEngineOptions,
 ): Promise<TDjvuEngineResultMap[TType]> {
-    const signal = options?.signal;
-    const timeoutMs = options?.timeoutMs;
+    const signal = options.signal;
+    const timeoutMs = options.timeoutMs;
     const pool = getPool();
     const configuredBroker = getConfiguredMainJobBroker();
     if (configuredBroker !== null) {
         pool.ensureBrokerReclaimer(configuredBroker);
     }
-    const requiredResidentBytes = pool.resolveRequestResidentBytes(payload as TDjvuEngineRequestPayload, options?.sourcePageSize);
+    const requiredResidentBytes = pool.resolveRequestResidentBytes(payload as TDjvuEngineRequestPayload, options.sourcePageSize);
     const serializeLargeRender = payload.type === 'renderPageToFile' && requiredResidentBytes > DJVU_RENDER_SERIALIZE_THRESHOLD_BYTES;
-    const heldLease = getActiveJobBrokerLease(options?.brokerRun, configuredBroker ?? undefined);
+    const heldLease = getActiveJobBrokerLease(options.brokerRun, configuredBroker ?? undefined);
     const callerTerminationProof =
         heldLease === undefined
-            ? options?.onTerminationProof
-            : mergeTerminationProofSinks(options?.brokerRun?.onTerminationProof, options?.onTerminationProof);
+            ? options.onTerminationProof
+            : mergeTerminationProofSinks(options.brokerRun?.onTerminationProof, options.onTerminationProof);
 
     if (heldLease !== undefined || configuredBroker === null) {
         return pool.request<TType>(payload, {
@@ -1266,12 +1278,12 @@ export async function runDjvuEngine<TType extends TDjvuEngineWorkerRequest['type
                 priority: 'user',
                 admissionClass: 'leaf',
                 resources: leafResources,
-                ...(options?.memoryAdmissionTimeoutMs === undefined ? {} : {memoryAdmissionTimeoutMs: options.memoryAdmissionTimeoutMs}),
+                memoryAdmissionTimeoutMs: options.memoryAdmissionTimeoutMs === undefined ? null : options.memoryAdmissionTimeoutMs,
                 ...(signal === undefined ? {} : {signal}),
             },
             ({onTerminationProof}) => {
                 admitted = true;
-                const mergedProof = mergeTerminationProofSinks(onTerminationProof, options?.onTerminationProof);
+                const mergedProof = mergeTerminationProofSinks(onTerminationProof, options.onTerminationProof);
                 return pool.request<TType>(payload, {
                     ...(signal === undefined ? {} : {signal}),
                     ...(timeoutMs === undefined ? {} : {timeoutMs}),

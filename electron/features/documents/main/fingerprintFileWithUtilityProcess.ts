@@ -215,6 +215,7 @@ export async function fingerprintFileWithUtilityProcess(path: string, signal?: A
             kind: 'document-save-utility',
             priority: 'foreground',
             admissionClass: 'interactive',
+            memoryAdmissionTimeoutMs: null,
             resources: {
                 cpuTokens: 1,
                 estimatedResidentBytes: 256 * 1024 * 1024,

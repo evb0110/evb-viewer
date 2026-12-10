@@ -164,6 +164,7 @@ describe('DjVu image export limits', () => {
             ownerId: 'saturate-broker',
             kind: 'blocking-test-lease',
             priority: 'user',
+            memoryAdmissionTimeoutMs: null,
             resources: LEASE_CAPACITY,
         });
         try {

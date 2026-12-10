@@ -2298,6 +2298,7 @@ export async function runScanCleanupEngineManifest(
                     ownerId: `scan-cleanup-engine-manifest:${manifestPath}`,
                     kind: 'scan-cleanup-engine',
                     priority: options.priority === 'background' ? 'background' : 'user',
+                    memoryAdmissionTimeoutMs: null,
                     resources: {
                         cpuTokens,
                         estimatedResidentBytes,

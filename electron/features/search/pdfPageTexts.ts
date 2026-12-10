@@ -424,6 +424,7 @@ export function streamPdfjsPageTexts(
                         ownerId: 'pdf-text',
                         kind: 'pdf-text',
                         priority: brokerPriority,
+                        memoryAdmissionTimeoutMs: null,
                         resources: {
                             cpuTokens: 1,
                             estimatedResidentBytes: PDF_TEXT_WORKER_ESTIMATED_RESIDENT_BYTES,

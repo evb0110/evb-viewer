@@ -20,7 +20,7 @@ vi.mock('@electron/utils/createLogger', () => ({
 }));
 
 const {WindowTabTransferBroker} = await import('@electron/windowTabTransfer');
-const {allowOpenPath, requireOpenPath} = await import('@electron/file-access/openPathCapabilities');
+const {allowOpenPathForOwnerId, requireOpenPath} = await import('@electron/file-access/openPathCapabilities');
 
 const djvuDirectories: string[] = [];
 
@@ -48,7 +48,11 @@ interface IWindowTabTransferTestWindow {
     destroyed: boolean;
     sentTransfers: unknown[];
     isDestroyed: () => boolean;
-    webContents: {send: (channel: string, payload: unknown) => void};
+    webContents: {
+        id: number;
+        isDestroyed: () => boolean;
+        send: (channel: string, payload: unknown) => void;
+    };
 }
 
 function createTransferRequest(targetWindowId: number): IWindowTabTransferRequest {
@@ -74,6 +78,8 @@ function createWindow(windowId: number): IWindowTabTransferTestWindow {
         sentTransfers: [],
         isDestroyed: () => window.destroyed,
         webContents: {
+            id: windowId + 1000,
+            isDestroyed: () => window.destroyed,
             send: (_channel, payload) => {
                 window.sentTransfers.push(payload);
             },
@@ -191,13 +197,13 @@ describe('WindowTabTransferBroker', () => {
         await flushTransferTasks();
         const sentPayload = targetWindow.sentTransfers[0] as {transferId: string};
 
-        expect(prepare).toHaveBeenCalledWith('/tmp/demo-snapshot.pdf', 11, targetWindow.id);
+        expect(prepare).toHaveBeenCalledWith('/tmp/demo-snapshot.pdf', 11, targetWindow.webContents.id);
         const decision = broker.acknowledgeTransfer(targetWindow.id, {
             transferId: sentPayload.transferId,
             success: true,
         });
         await expect(transferPromise).resolves.toMatchObject({success: true});
-        expect(commit).toHaveBeenCalledWith('/tmp/demo-snapshot.pdf', 11, targetWindow.id, 7);
+        expect(commit).toHaveBeenCalledWith('/tmp/demo-snapshot.pdf', 11, targetWindow.webContents.id, 7);
         expect(revoke).not.toHaveBeenCalled();
         expect(
             broker.acknowledgeTransfer(99, {
@@ -212,7 +218,7 @@ describe('WindowTabTransferBroker', () => {
             }),
         ).toBe(true);
         await expect(decision).resolves.toBe(false);
-        expect(revoke).toHaveBeenCalledWith('/tmp/demo-snapshot.pdf', 11, targetWindow.id, 7);
+        expect(revoke).toHaveBeenCalledWith('/tmp/demo-snapshot.pdf', 11, targetWindow.webContents.id, 7);
     });
 
     it('lets the target reopen a moved DjVu the source holds', async () => {
@@ -220,13 +226,14 @@ describe('WindowTabTransferBroker', () => {
         const targetWindow = createWindow(24);
         windowsById.set(targetWindow.id, targetWindow);
         broker.markWindowReady(targetWindow.id);
-        allowOpenPath(djvuPath, 13);
+        allowOpenPathForOwnerId(djvuPath, 13);
 
         const transferPromise = broker.requestTransfer(13, createDjvuTransferRequest(targetWindow.id, djvuPath));
         await flushTransferTasks();
 
         expect(targetWindow.sentTransfers).toHaveLength(1);
-        expect(() => requireOpenPath(djvuPath, targetWindow.id)).not.toThrow();
+        expect(() => requireOpenPath(djvuPath, targetWindow.webContents.id)).not.toThrow();
+        expect(() => requireOpenPath(djvuPath, targetWindow.id)).toThrow('Path not allowed');
         const sentPayload = targetWindow.sentTransfers[0] as {transferId: string};
         const decision = broker.acknowledgeTransfer(targetWindow.id, {
             transferId: sentPayload.transferId,
@@ -238,7 +245,7 @@ describe('WindowTabTransferBroker', () => {
             success: true,
         });
         await expect(decision).resolves.toBe(true);
-        expect(() => requireOpenPath(djvuPath, targetWindow.id)).not.toThrow();
+        expect(() => requireOpenPath(djvuPath, targetWindow.webContents.id)).not.toThrow();
     });
 
     it('withdraws the target DjVu grant when the move fails, keeping the source', async () => {
@@ -246,11 +253,11 @@ describe('WindowTabTransferBroker', () => {
         const targetWindow = createWindow(25);
         windowsById.set(targetWindow.id, targetWindow);
         broker.markWindowReady(targetWindow.id);
-        allowOpenPath(djvuPath, 14);
+        allowOpenPathForOwnerId(djvuPath, 14);
 
         const transferPromise = broker.requestTransfer(14, createDjvuTransferRequest(targetWindow.id, djvuPath));
         await flushTransferTasks();
-        expect(() => requireOpenPath(djvuPath, targetWindow.id)).not.toThrow();
+        expect(() => requireOpenPath(djvuPath, targetWindow.webContents.id)).not.toThrow();
         const sentPayload = targetWindow.sentTransfers[0] as {transferId: string};
         broker.acknowledgeTransfer(targetWindow.id, {
             transferId: sentPayload.transferId,
@@ -258,7 +265,7 @@ describe('WindowTabTransferBroker', () => {
         });
 
         await expect(transferPromise).resolves.toMatchObject({success: false});
-        expect(() => requireOpenPath(djvuPath, targetWindow.id)).toThrow('Path not allowed');
+        expect(() => requireOpenPath(djvuPath, targetWindow.webContents.id)).toThrow('Path not allowed');
         expect(() => requireOpenPath(djvuPath, 14)).not.toThrow();
     });
 
@@ -273,7 +280,7 @@ describe('WindowTabTransferBroker', () => {
             error: 'DjVu file is not available to the source window.',
         });
         expect(targetWindow.sentTransfers).toHaveLength(0);
-        expect(() => requireOpenPath(djvuPath, targetWindow.id)).toThrow('Path not allowed');
+        expect(() => requireOpenPath(djvuPath, targetWindow.webContents.id)).toThrow('Path not allowed');
     });
 
     it('queues new transfers after a target window is marked not ready', async () => {

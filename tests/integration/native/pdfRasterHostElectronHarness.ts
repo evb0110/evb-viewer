@@ -518,6 +518,7 @@ async function runHarness() {
                     ownerId: 'harness:enclosing',
                     kind: 'optimize-parent',
                     priority: 'user',
+                    memoryAdmissionTimeoutMs: null,
                     resources: {
                         cpuTokens: 1,
                         estimatedResidentBytes: 512 * 1024 * 1024,

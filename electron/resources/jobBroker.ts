@@ -104,12 +104,14 @@ export interface IJobBrokerRequest {
     perOwnerLimit?: number;
     signal?: AbortSignal;
     /**
-     * Optional bounded queue-admission deadline (ms) while blocked on memory
-     * (live OS memory or static memory capacity). Rejects with
-     * `JobBrokerLowMemoryAdmissionError` instead of waiting indefinitely
-     * before execution starts. Canceled on grant, abort, or owner cancel.
+     * Queue-admission deadline (ms) while blocked on memory (live OS memory or
+     * static memory capacity). Pass a positive finite number for bounded
+     * interactive waits (rejects with `JobBrokerLowMemoryAdmissionError`
+     * instead of waiting indefinitely before execution starts), or `null` for
+     * an explicit unbounded wait (background/batch work). Canceled on grant,
+     * abort, or owner cancel.
      */
-    memoryAdmissionTimeoutMs?: number;
+    memoryAdmissionTimeoutMs: number | null;
     /**
      * A standalone parked charge of the lane this work reactivates. Static
      * fit counts only growth above the carried bytes, and live memory is
@@ -520,10 +522,10 @@ export class JobBroker {
     private enqueue(request: IJobBrokerRequest, preserveOnAbort: boolean): Promise<IJobBrokerLease> {
         validateResourceVector(request.resources);
         if (
-            request.memoryAdmissionTimeoutMs !== undefined
+            request.memoryAdmissionTimeoutMs !== null
             && (!Number.isFinite(request.memoryAdmissionTimeoutMs) || request.memoryAdmissionTimeoutMs <= 0)
         ) {
-            return Promise.reject(new TypeError('Job memory admission timeout must be a positive finite number'));
+            return Promise.reject(new TypeError('Job memory admission timeout must be a positive finite number or null'));
         }
         let resumeEntry: IParkedEntry | undefined;
         if (request.resumeParked !== undefined) {
@@ -896,6 +898,7 @@ export class JobBroker {
             kind: `parked:${source.kind}`,
             priority: source.priority,
             admissionClass: 'bulk',
+            memoryAdmissionTimeoutMs: null,
             resources: memoryOnlyResources(bytes),
             token,
             lease: undefined as unknown as IJobBrokerLease,
@@ -1192,7 +1195,7 @@ export class JobBroker {
         }
         let hasTimedItem = false;
         for (const item of this.queue) {
-            if (item.request.memoryAdmissionTimeoutMs !== undefined) {
+            if (item.request.memoryAdmissionTimeoutMs !== null) {
                 hasTimedItem = true;
                 break;
             }
@@ -1213,7 +1216,7 @@ export class JobBroker {
         for (let index = 0; index < this.queue.length; index += 1) {
             const queued = this.queue[index]!;
             const timeoutMs = queued.request.memoryAdmissionTimeoutMs;
-            if (timeoutMs === undefined) {
+            if (timeoutMs === null) {
                 continue;
             }
             const view = views[index]!;

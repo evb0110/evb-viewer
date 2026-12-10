@@ -1,3 +1,4 @@
+import {EventEmitter} from 'node:events';
 import type * as TJobBrokerModule from '@electron/resources/jobBroker';
 import {MAX_DOCUMENT_ALLOCATION_BYTES} from '@contracts/electronApiDocuments';
 import {beforeEach, describe, expect, it, vi} from 'vitest';
@@ -97,6 +98,13 @@ const {openInputPaths} = await import('@electron/features/documents/main/openInp
 const {resetOpeningPageGeometryOwnerForTests, waitForOpeningPageGeometrySettledForTests} =
     await import('@electron/features/documents/main/openingPageGeometryOwner');
 
+function createMockSender(id: number) {
+    return Object.assign(new EventEmitter(), {
+        id,
+        isDestroyed: () => false,
+    }) as never;
+}
+
 describe('openInputPaths broker admission', () => {
     beforeEach(async () => {
         vi.clearAllMocks();
@@ -152,7 +160,7 @@ describe('openInputPaths broker admission', () => {
             return pendingGeometry.promise;
         });
 
-        const result = await openInputPaths(['/tmp/large-book.pdf'], {recordRecent: false}, 7);
+        const result = await openInputPaths(['/tmp/large-book.pdf'], {recordRecent: false}, createMockSender(7));
 
         expect(result).toEqual({
             kind: 'pdf',
@@ -211,7 +219,9 @@ describe('openInputPaths broker admission', () => {
         );
         mocks.findKeptOriginal.mockRejectedValueOnce(new Error('kept original lookup failed'));
 
-        await expect(openInputPaths(['/tmp/large-book.pdf'], {recordRecent: false}, 7)).rejects.toThrow('kept original lookup failed');
+        await expect(openInputPaths(['/tmp/large-book.pdf'], {recordRecent: false}, createMockSender(7))).rejects.toThrow(
+            'kept original lookup failed',
+        );
 
         expect(capturedSignal?.aborted).toBe(true);
         expect(mocks.broker.current!.getSnapshot()).toMatchObject({
@@ -233,7 +243,7 @@ describe('openInputPaths broker admission', () => {
         mocks.getWorkingCopyBackingEntry.mockReturnValue(entry);
         mocks.readPdfNativePageGeometry.mockResolvedValueOnce([]);
 
-        const result = await openInputPaths(['/tmp/signed-repaired.pdf'], {recordRecent: false}, 7);
+        const result = await openInputPaths(['/tmp/signed-repaired.pdf'], {recordRecent: false}, createMockSender(7));
         await waitForOpeningPageGeometrySettledForTests(entry as never);
 
         expect(result).toEqual({

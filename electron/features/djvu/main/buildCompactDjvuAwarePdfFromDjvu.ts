@@ -197,6 +197,7 @@ function runCompactPageUnderSizedLease<T>(options: {
             ownerId: options.jobId,
             kind: 'djvu-compact-page',
             priority: 'user',
+            memoryAdmissionTimeoutMs: null,
             resources: {
                 cpuTokens: 1,
                 estimatedResidentBytes: options.requiredResidentBytes,
@@ -275,6 +276,7 @@ export async function buildCompactDjvuAwarePdfFromDjvu(options: ICompactDjvuPdfE
         await withDjvuNativeResourceLease({
             jobId: options.jobId,
             kind: 'structure',
+            memoryAdmissionTimeoutMs: null,
             ...(options.signal ? {signal: options.signal} : {}),
             task: (onTerminationProof) =>
                 readDjvuPageStructures(
@@ -617,6 +619,7 @@ async function readDjvuPageStructures(
             {
                 ...(signal ? {signal} : {}),
                 ...(onTerminationProof ? {onTerminationProof} : {}),
+                memoryAdmissionTimeoutMs: null,
                 timeoutMs: DJVU_COMPACT_DUMP_TIMEOUT_MS,
             },
         );

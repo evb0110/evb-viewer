@@ -56,6 +56,7 @@ async function estimatePdfSizeBytes(imagePath: string, dpi: number, signal: Abor
                     ownerId: `djvu-estimate:${imagePath}`,
                     kind: 'djvu-estimate',
                     priority: 'user',
+                    memoryAdmissionTimeoutMs: null,
                     resources: {
                         cpuTokens: 1,
                         estimatedResidentBytes: resolvePdfImageCombineResidentBytes(mainJobBroker.getSnapshot().capacity),
@@ -184,7 +185,7 @@ async function computeEstimateSizes(djvuPath: string, pageCount: number, signal:
     // Sample a page from the middle third of the document for accurate estimation.
     // First/last pages (covers, end matter) are typically much smaller than content pages.
     const samplePage = Math.max(1, Math.floor(pageCount * 0.33));
-    const samplePageSize = await getDjvuPageSizeForViewing(djvuPath, samplePage, {signal});
+    const samplePageSize = await getDjvuPageSizeForViewing(djvuPath, samplePage, {signal, memoryAdmissionTimeoutMs: null});
 
     const presets = [
         {
@@ -236,6 +237,7 @@ async function computeEstimateSizes(djvuPath: string, pageCount: number, signal:
                         activeEstimateJobIds.add(estimateJobId);
                         const result = await convertDjvuPageToImage(djvuPath, imagePath, samplePage, estimateJobId, {
                             format: 'ppm',
+                            memoryAdmissionTimeoutMs: null,
                             signal,
                             targetHeightPx: renderPlan.targetHeightPx,
                             targetWidthPx: renderPlan.targetWidthPx,

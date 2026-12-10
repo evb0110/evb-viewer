@@ -1,3 +1,4 @@
+import type {WebContents} from 'electron';
 import {randomUUID} from 'crypto';
 import {remove} from 'es-toolkit/array';
 import {clamp} from 'es-toolkit/math';
@@ -29,7 +30,11 @@ interface ITransferTargetWindow {
     id: number;
     isDestroyed: () => boolean;
     webContents: {
-        id?: number;
+        id: number;
+        isDestroyed: () => boolean;
+        on?: WebContents['on'];
+        off?: WebContents['off'];
+        removeListener?: WebContents['removeListener'];
         send: (channel: string, ...args: unknown[]) => void;
     };
 }
@@ -92,7 +97,7 @@ export class WindowTabTransferBroker {
         const targetWindow = await this.resolveTargetWindow(request);
         const targetWindowId = targetWindow?.id ?? (request.target.kind === 'window' ? request.target.windowId : -1);
 
-        if (!targetWindow || targetWindow.isDestroyed()) {
+        if (!targetWindow || targetWindow.isDestroyed() || targetWindow.webContents.isDestroyed()) {
             return {
                 transferId: '',
                 success: false,
@@ -111,7 +116,7 @@ export class WindowTabTransferBroker {
         }
 
         const pdfSnapshotPath = request.payload.kind === 'pdfSnapshot' ? request.payload.snapshotPath : undefined;
-        const targetOwnerId = targetWindow.webContents.id ?? targetWindow.id;
+        const targetOwnerId = targetWindow.webContents.id;
         let pdfSnapshotRegistrationId: number | undefined;
         if (pdfSnapshotPath && this.deps.preparePdfSnapshotTransfer) {
             const registrationId = this.deps.preparePdfSnapshotTransfer(pdfSnapshotPath, sourceOwnerId, targetOwnerId);
@@ -139,7 +144,7 @@ export class WindowTabTransferBroker {
                 };
             }
             if (!holdsOpenPath(djvuPath, targetOwnerId)) {
-                djvuTargetGrantPath = allowOpenPath(djvuPath, targetOwnerId) ?? undefined;
+                djvuTargetGrantPath = allowOpenPath(djvuPath, targetWindow.webContents as WebContents) ?? undefined;
             }
         }
 
@@ -325,7 +330,7 @@ export class WindowTabTransferBroker {
         }
 
         const targetWindow = this.deps.getWindowById(pending.targetWindowId);
-        if (!targetWindow || targetWindow.isDestroyed()) {
+        if (!targetWindow || targetWindow.isDestroyed() || targetWindow.webContents.isDestroyed()) {
             this.finishTransfer(transferId, {
                 success: false,
                 error: 'Target window is not available.',

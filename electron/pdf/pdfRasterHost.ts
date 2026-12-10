@@ -1729,6 +1729,7 @@ export async function openPdfRasterJob(options: IOpenPdfRasterJobOptions): Promi
             ownerId: options.ownerId ?? `pdf-raster:${jobId}`,
             kind: 'pdf-raster-host',
             priority: options.priority ?? 'user',
+            memoryAdmissionTimeoutMs: null,
             resources: openResources,
             ...(options.signal === undefined ? {} : {signal: options.signal}),
         });

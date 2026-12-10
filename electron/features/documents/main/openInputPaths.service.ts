@@ -1,3 +1,4 @@
+import type {WebContents} from 'electron';
 import {getAppTempDir} from '@electron/utils/appTempDir';
 import {withForegroundDocumentOpen} from '@electron/bootstrap/startupWorkProfile';
 import {usingManagedScratchScope} from '@electron/utils/managedScratchTemp';
@@ -25,7 +26,6 @@ import {normalizeExistingPath} from '@electron/utils/normalizeExistingPath';
 import {isReservedTempPath} from '@electron/utils/pathValidator';
 import {MAX_DOCUMENT_ALLOCATION_BYTES, type TOpenFileResult} from '@contracts/electronApiDocuments';
 import {requireDocumentRef} from '@contracts/documentRef';
-import type {TOpenPathOwner} from '@electron/features/documents/main/openPathOwner';
 import {registerMainOperation} from '@electron/operation-lifecycle/mainOperationLifecycle';
 import {abortErrorFromSignal} from '@electron/utils/abort';
 import {mainJobBroker, type IJobResourceVector} from '@electron/resources/jobBroker';
@@ -54,8 +54,8 @@ interface IOpenInputPathsOptions {
     recordRecent?: boolean;
 }
 
-function getOwnerWebContentsId(owner?: TOpenPathOwner) {
-    return typeof owner === 'number' ? owner : owner?.id;
+function getOwnerWebContentsId(owner: WebContents) {
+    return owner.id;
 }
 
 function throwIfAborted(signal: AbortSignal) {
@@ -64,14 +64,14 @@ function throwIfAborted(signal: AbortSignal) {
     }
 }
 
-function createOpenInputPathsAbortLifecycle(owner: TOpenPathOwner | undefined, operationPath: string, externalSignal?: AbortSignal) {
+function createOpenInputPathsAbortLifecycle(owner: WebContents, operationPath: string, externalSignal?: AbortSignal) {
     const mainOperation = registerMainOperation({
         kind: 'abortable-work',
         ownerWebContentsId: getOwnerWebContentsId(owner),
         workingCopyPath: operationPath,
     });
     const stopSenderLifetime = registerNativePdfSenderCleanup(
-        typeof owner === 'object' ? owner : undefined,
+        owner,
         mainOperation.abort,
         'Renderer navigation canceled open input paths operation',
     );
@@ -103,23 +103,19 @@ function createPdfNativeWriteResources(inputBytes: number): IJobResourceVector {
     };
 }
 
-export function openInputPaths(
-    paths: string[],
-    options: IOpenInputPathsOptions = {},
-    owner?: TOpenPathOwner,
-): Promise<TOpenFileResult | null> {
+export function openInputPaths(paths: string[], options: IOpenInputPathsOptions, owner: WebContents): Promise<TOpenFileResult | null> {
     const rawPaths = paths.filter((path) => typeof path === 'string' && path.length > 0);
     const ownerWebContentsId = getOwnerWebContentsId(owner);
     return withForegroundDocumentOpen(() => openInputPathsTracked(paths, options, owner), {
-        ...(ownerWebContentsId === undefined ? {} : {senderId: ownerWebContentsId}),
+        senderId: ownerWebContentsId,
         paths: rawPaths,
     });
 }
 
 async function openInputPathsTracked(
     paths: string[],
-    options: IOpenInputPathsOptions = {},
-    owner?: TOpenPathOwner,
+    options: IOpenInputPathsOptions,
+    owner: WebContents,
 ): Promise<TOpenFileResult | null> {
     const normalizedPaths = paths
         .filter((path) => typeof path === 'string' && path.length > 0)
@@ -163,11 +159,7 @@ async function openInputPathsTracked(
     return openCombinedInputPaths(normalizedPaths, options, owner);
 }
 
-async function openSinglePdfInputPath(
-    originalPath: string,
-    options: IOpenInputPathsOptions,
-    owner?: TOpenPathOwner,
-): Promise<TOpenFileResult> {
+async function openSinglePdfInputPath(originalPath: string, options: IOpenInputPathsOptions, owner: WebContents): Promise<TOpenFileResult> {
     const startedAt = performance.now();
     const isGenerated = isScanCleanupGeneratedOutputPath(originalPath);
     const ownerWebContentsId = getOwnerWebContentsId(owner);
@@ -188,6 +180,7 @@ async function openSinglePdfInputPath(
                 kind,
                 priority: 'foreground',
                 perOwnerLimit: 1,
+                memoryAdmissionTimeoutMs: null,
                 signal: AbortSignal.any([signal, timeoutController.signal]),
                 resources,
             });
@@ -208,6 +201,7 @@ async function openSinglePdfInputPath(
             priority: 'foreground',
             admissionClass: 'interactive',
             perOwnerLimit: 1,
+            memoryAdmissionTimeoutMs: null,
             signal: AbortSignal.any([signal, admissionTimeoutSignal]),
             resources: {
                 cpuTokens: 0,
@@ -295,7 +289,7 @@ async function openSinglePdfInputPath(
 async function openCombinedInputPaths(
     normalizedPaths: string[],
     options: IOpenInputPathsOptions,
-    owner?: TOpenPathOwner,
+    owner: WebContents,
 ): Promise<TOpenFileResult> {
     const outputPath = buildCombinedPdfOutputPath(normalizedPaths);
     const workingPath = await usingManagedScratchScope('pdfExport-scope-', getAppTempDir(), async (tempDir) => {
@@ -313,6 +307,7 @@ async function openCombinedInputPaths(
                     kind: 'pdf-combine',
                     priority: 'user',
                     perOwnerLimit: 1,
+                    memoryAdmissionTimeoutMs: null,
                     signal,
                     resources: createPdfNativeWriteResources(combinedInputBytes),
                 },
@@ -344,7 +339,7 @@ async function openCombinedInputPaths(
     };
 }
 
-function persistRecentInputsAfterOpen(paths: string[], owner?: TOpenPathOwner) {
+function persistRecentInputsAfterOpen(paths: string[], owner: WebContents) {
     void addRecentInputs(paths, owner).catch((error) => {
         logger.warn('Failed to persist opened input in Recent Files', {error: getErrorMessage(error)});
     });

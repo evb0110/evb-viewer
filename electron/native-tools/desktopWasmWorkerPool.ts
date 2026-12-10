@@ -608,6 +608,7 @@ export function createDesktopWasmWorkerPool<TTask extends IDesktopWasmTask<TResu
                     kind: engine.kind,
                     priority: 'user',
                     admissionClass: 'leaf',
+                    memoryAdmissionTimeoutMs: null,
                     resources: engine.resources(task),
                     signal: admission.signal,
                     ...(resumeParked === undefined ? {} : {resumeParked}),

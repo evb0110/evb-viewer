@@ -321,6 +321,7 @@ it('qualifies browser pixels and analysis against real Desktop serial and Rayon 
                     ownerId: `test:scan-cleanup-host-parity:${variant}`,
                     kind: 'ocr-preprocess',
                     priority: 'user',
+                    memoryAdmissionTimeoutMs: null,
                     resources: {cpuTokens: 2, estimatedResidentBytes: 512 * 1024 ** 2, nativeProcesses: 0, ioWeight: 1},
                 },
                 (brokerRun) =>
