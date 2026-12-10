@@ -91,6 +91,9 @@ pub(crate) const OP_REDUCE_INK_PRIOR: u32 = 5;
 /// Runs `PageLayoutNet` on an OCR page raster and returns semantic role grids,
 /// column gutters, and table/figure boxes for Option B post-OCR structuring.
 pub(crate) const OP_ANALYZE_OCR_LAYOUT: u32 = 6;
+/// Runs `TableGridNet` on a cropped table region of an OCR page raster and
+/// returns a validated split-and-merge cell grid with rowSpan/colSpan.
+pub(crate) const OP_ANALYZE_TABLE_GRID: u32 = 7;
 /// Maximum page ink samples admitted in one reduce-ink-prior request.
 pub(crate) const MAX_INK_PRIOR_SAMPLES: usize = 1_000_000;
 /// Planes come back as pixels.
@@ -275,6 +278,32 @@ pub(crate) struct WasmAnalyzeOcrLayoutRequestV3 {
     pub(crate) source_page_index: usize,
 }
 
+/// Maximum word boxes admitted in one table-grid analysis request.
+pub(crate) const MAX_TABLE_GRID_WORDS: usize = 16_384;
+
+fn deserialize_table_words<'de, D>(
+    deserializer: D,
+) -> Result<Vec<evb_ml::table_grid::TableWordBox>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserialize_bounded_vec::<D, evb_ml::table_grid::TableWordBox, MAX_TABLE_GRID_WORDS>(
+        deserializer,
+    )
+}
+
+/// Requests `TableGridNet` split-and-merge analysis on one normalized table region.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct WasmAnalyzeTableGridRequestV3 {
+    #[serde(default)]
+    pub(crate) source_page_index: usize,
+    /// Normalized `[x1, y1, x2, y2]` table region inside the page raster (`[0, 1]`).
+    pub(crate) table_bbox: [f32; 4],
+    #[serde(default, deserialize_with = "deserialize_table_words")]
+    pub(crate) words: Vec<evb_ml::table_grid::TableWordBox>,
+}
+
 /// An analyze request: one page of an analyze manifest's first pass, or its
 /// rerun under the document prior reconciliation chose.
 #[derive(Debug, Deserialize)]
@@ -371,6 +400,7 @@ pub enum RequestOperation {
     SampleInk = OP_SAMPLE_INK,
     ReduceInkPrior = OP_REDUCE_INK_PRIOR,
     AnalyzeOcrLayout = OP_ANALYZE_OCR_LAYOUT,
+    AnalyzeTableGrid = OP_ANALYZE_TABLE_GRID,
 }
 
 #[derive(Clone, Copy)]
@@ -782,6 +812,7 @@ fn execute_frame(frame: &RequestFrame<'_>) -> Result<Vec<u8>, Box<dyn Error>> {
         OP_SAMPLE_INK => run_sample_ink(frame),
         OP_REDUCE_INK_PRIOR => run_reduce_ink_prior(frame),
         OP_ANALYZE_OCR_LAYOUT => run_analyze_ocr_layout(frame),
+        OP_ANALYZE_TABLE_GRID => run_analyze_table_grid(frame),
         operation => Err(invalid(format!(
             "Unsupported scan-cleanup WASM operation: {operation}"
         ))
@@ -1525,6 +1556,106 @@ fn run_analyze_ocr_layout(frame: &RequestFrame<'_>) -> Result<Vec<u8>, Box<dyn E
             let idx = (y * width + x) * 3;
             [data[idx], data[idx + 1], data[idx + 2]]
         })
+    };
+    encode_result(&[], &serde_json::to_vec(&analysis)?, Vec::new())
+}
+
+fn validate_table_crop_box(
+    bbox: [f32; 4],
+    width: usize,
+    height: usize,
+) -> Result<(usize, usize, usize, usize), NativeError> {
+    if !bbox.iter().all(|v| v.is_finite())
+        || bbox[0] < 0.0
+        || bbox[1] < 0.0
+        || bbox[2] > 1.0
+        || bbox[3] > 1.0
+        || bbox[0] >= bbox[2]
+        || bbox[1] >= bbox[3]
+    {
+        return Err(invalid(
+            "Table grid analysis requires a valid normalized tableBbox",
+        ));
+    }
+    let x1 = ((bbox[0] * width as f32).floor() as isize).clamp(0, width.saturating_sub(1) as isize)
+        as usize;
+    let y1 = ((bbox[1] * height as f32).floor() as isize)
+        .clamp(0, height.saturating_sub(1) as isize) as usize;
+    let x2 = ((bbox[2] * width as f32).ceil() as isize).clamp((x1 + 1) as isize, width as isize)
+        as usize;
+    let y2 = ((bbox[3] * height as f32).ceil() as isize).clamp((y1 + 1) as isize, height as isize)
+        as usize;
+    Ok((x1, y1, x2 - x1, y2 - y1))
+}
+
+fn run_analyze_table_grid(frame: &RequestFrame<'_>) -> Result<Vec<u8>, Box<dyn Error>> {
+    frame.admit(&[ATTACHMENT_INPUT], &[PLANES_RAW])?;
+    let request: WasmAnalyzeTableGridRequestV3 = deserialize_json_slice(
+        frame.request_json,
+        "scan-cleanup WASM table grid analysis request",
+    )?;
+    for word in &request.words {
+        if !word.bbox.iter().all(|v| v.is_finite())
+            || word.bbox[0] < 0.0
+            || word.bbox[1] < 0.0
+            || word.bbox[2] > 1.0
+            || word.bbox[3] > 1.0
+            || word.bbox[0] >= word.bbox[2]
+            || word.bbox[1] >= word.bbox[3]
+        {
+            return Err(invalid("Table grid word box must be finite and within [0, 1]").into());
+        }
+    }
+    let input_bytes = frame.required(ATTACHMENT_INPUT, "input raster")?;
+    let analysis = if let Some((width, height, channels, offset)) = parse_pnm_for_ml(
+        input_bytes,
+        crate::DEFAULT_MAX_PIXELS,
+        crate::DEFAULT_MAX_DIMENSION,
+    )? {
+        let (cx, cy, cw, ch) = validate_table_crop_box(request.table_bbox, width, height)?;
+        let pixels = &input_bytes[offset..];
+        if channels == 1 {
+            evb_ml::table_grid::analyze_table_grid(
+                cw,
+                ch,
+                |x, y| {
+                    let v = pixels[(cy + y) * width + (cx + x)];
+                    [v, v, v]
+                },
+                &request.words,
+            )
+        } else {
+            evb_ml::table_grid::analyze_table_grid(
+                cw,
+                ch,
+                |x, y| {
+                    let idx = ((cy + y) * width + (cx + x)) * 3;
+                    [pixels[idx], pixels[idx + 1], pixels[idx + 2]]
+                },
+                &request.words,
+            )
+        }
+    } else {
+        let decoded = decode_raster(request.source_page_index, "Input", input_bytes, |bytes| {
+            raster::decode_image_bytes(
+                bytes,
+                crate::DEFAULT_MAX_PIXELS,
+                crate::DEFAULT_MAX_DIMENSION,
+            )
+        })?;
+        let width = decoded.rgb.width();
+        let height = decoded.rgb.height();
+        let (cx, cy, cw, ch) = validate_table_crop_box(request.table_bbox, width, height)?;
+        let data = decoded.rgb.data();
+        evb_ml::table_grid::analyze_table_grid(
+            cw,
+            ch,
+            |x, y| {
+                let idx = ((cy + y) * width + (cx + x)) * 3;
+                [data[idx], data[idx + 1], data[idx + 2]]
+            },
+            &request.words,
+        )
     };
     encode_result(&[], &serde_json::to_vec(&analysis)?, Vec::new())
 }

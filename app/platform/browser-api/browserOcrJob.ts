@@ -3,6 +3,7 @@ import type {TBrowserOcrRecognizeRequest} from '@contracts/browserOcrEngine';
 import {limitAsync} from 'es-toolkit/promise';
 import {
     analyzeBrowserOcrLayout,
+    analyzeBrowserOcrTableGridInWorker,
     preprocessBrowserOcrRaster,
     resolveBrowserOcrLanes,
     runBrowserOcrEngine,
@@ -692,6 +693,20 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
                         pagesInFlight,
                     );
                     return layoutResult.analysis;
+                },
+                analyzeTableGrid: async (pageNumber, raster, tableBbox, words, tableSignal) => {
+                    const imageCopy = await copyBrowserOcrImage(raster.image);
+                    const gridResult = await analyzeBrowserOcrTableGridInWorker(
+                        {
+                            image: imageCopy,
+                            sourcePageIndex: Math.max(0, pageNumber - 1),
+                            tableBbox: [tableBbox[0], tableBbox[1], tableBbox[2], tableBbox[3]],
+                            words: words.map((w) => ({bbox: [w.bbox[0], w.bbox[1], w.bbox[2], w.bbox[3]]})),
+                        },
+                        tableSignal,
+                        pagesInFlight,
+                    );
+                    return gridResult.grid;
                 },
                 cropRaster: async (_pageNumber, raster, cropPx) => {
                     if (!(raster.image instanceof Uint8Array)) {

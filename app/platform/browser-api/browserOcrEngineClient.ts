@@ -1,13 +1,16 @@
 import {
     BROWSER_OCR_ANALYZE_LAYOUT_RESULT_SCHEMA,
+    BROWSER_OCR_ANALYZE_TABLE_GRID_RESULT_SCHEMA,
     BROWSER_OCR_ENGINE_RESULT_SCHEMA,
     BROWSER_OCR_PREPROCESS_RESULT_SCHEMA,
     readBrowserOcrResidentBytes,
     readBrowserOcrWasmMemoryBytes,
     type IBrowserOcrAnalyzeLayoutResult,
+    type IBrowserOcrAnalyzeTableGridResult,
     type IBrowserOcrEngineResult,
     type IBrowserOcrPreprocessResult,
     type TBrowserOcrAnalyzeLayoutRequest,
+    type TBrowserOcrAnalyzeTableGridRequest,
     type TBrowserOcrEngineRequest,
     type TBrowserOcrPreprocessRequest,
     type TBrowserOcrRecognizeRequest,
@@ -318,7 +321,10 @@ function getPreprocessOwner() {
 function runWorkerRequest<TResult>(
     pool: BrowserWorkerRequestOwner<TPendingEngineRequest>,
     request:
-        Omit<TBrowserOcrRecognizeRequest, 'id'> | Omit<TBrowserOcrPreprocessRequest, 'id'> | Omit<TBrowserOcrAnalyzeLayoutRequest, 'id'>,
+        | Omit<TBrowserOcrRecognizeRequest, 'id'>
+        | Omit<TBrowserOcrPreprocessRequest, 'id'>
+        | Omit<TBrowserOcrAnalyzeLayoutRequest, 'id'>
+        | Omit<TBrowserOcrAnalyzeTableGridRequest, 'id'>,
     signal: AbortSignal,
     readResult: (data: unknown) => TResult | null,
     timeout: {ms: number; message: string},
@@ -531,6 +537,36 @@ export function analyzeBrowserOcrLayout(
             {
                 ms: PASS_TIMEOUT_MS,
                 message: 'OCR layout analysis did not finish within its time limit',
+            },
+            scanCleanupEngineAdmission(concurrency),
+        ),
+    );
+}
+
+/**
+ * Runs `TableGridNet` split-and-merge structure analysis on one table region of
+ * an OCR page raster in the dedicated scan-cleanup worker pool.
+ */
+export function analyzeBrowserOcrTableGridInWorker(
+    payload: TBrowserOcrAnalyzeTableGridRequest['payload'],
+    signal: AbortSignal,
+    concurrency?: number,
+): Promise<IBrowserOcrAnalyzeTableGridResult> {
+    return runWithScanCleanupEngineFailover(payload, (attempt) =>
+        runWorkerRequest(
+            getPreprocessOwner(),
+            {
+                type: 'analyze-table-grid',
+                payload: attempt,
+            },
+            signal,
+            (data) => {
+                const parsed = v.safeParse(BROWSER_OCR_ANALYZE_TABLE_GRID_RESULT_SCHEMA, data, {abortEarly: true});
+                return parsed.success ? parsed.output : null;
+            },
+            {
+                ms: PASS_TIMEOUT_MS,
+                message: 'OCR table grid analysis did not finish within its time limit',
             },
             scanCleanupEngineAdmission(concurrency),
         ),

@@ -1,0 +1,238 @@
+import type {IOcrStructuredLine, IOcrStructuredPageLayer, IOcrStructuredWord} from '@contracts/ocrStructuredPageLayer';
+
+export interface ITableGridDecodedCell {
+    readonly row: number;
+    readonly col: number;
+    readonly rowSpan: number;
+    readonly colSpan: number;
+    /** Normalized `[x1, y1, x2, y2]` inside the table crop `[0, 1]`. */
+    readonly bbox: readonly [number, number, number, number];
+}
+
+export interface ITableGridAnalysis {
+    readonly rows: number;
+    readonly cols: number;
+    readonly confidence: number;
+    readonly rowCuts: readonly number[];
+    readonly colCuts: readonly number[];
+    readonly cells: readonly ITableGridDecodedCell[];
+}
+
+export interface ITableRegionAssignment {
+    readonly tableId: number;
+    /** Normalized `[x1, y1, x2, y2]` table bbox on the page `[0, 1]`. */
+    readonly tableBbox: readonly [number, number, number, number];
+    readonly grid: ITableGridAnalysis;
+}
+
+const MIN_TABLE_GRID_CONFIDENCE = 0.48;
+
+function boxIntersectionArea(a: readonly [number, number, number, number], b: readonly [number, number, number, number]) {
+    const w = Math.min(a[2], b[2]) - Math.max(a[0], b[0]);
+    const h = Math.min(a[3], b[3]) - Math.max(a[1], b[1]);
+    return w > 0 && h > 0 ? w * h : 0;
+}
+
+function boxArea(b: readonly [number, number, number, number]) {
+    return Math.max(0, b[2] - b[0]) * Math.max(0, b[3] - b[1]);
+}
+
+function unionWordBoxes(words: readonly IOcrStructuredWord[]): [number, number, number, number] {
+    let x1 = Infinity;
+    let y1 = Infinity;
+    let x2 = -Infinity;
+    let y2 = -Infinity;
+    for (const w of words) {
+        x1 = Math.min(x1, w.bbox[0]);
+        y1 = Math.min(y1, w.bbox[1]);
+        x2 = Math.max(x2, w.bbox[2]);
+        y2 = Math.max(y2, w.bbox[3]);
+    }
+    return [x1, y1, x2, y2];
+}
+
+/**
+ * Assigns existing recognized OCR words inside detected table regions to their
+ * `TableGridNet` cells (`role: 'table', tableCell: {tableId, row, col, rowSpan, colSpan}`).
+ *
+ * Safety invariants:
+ * - Zero words are ever dropped: any table-region word that falls outside all
+ *   decoded cells snaps to its nearest cell by center distance.
+ * - Low-confidence grids (`confidence < MIN_TABLE_GRID_CONFIDENCE` or `< 2x2`)
+ *   leave the table blocks untouched so DOCX falls back safely to plain lines.
+ */
+export function applyTableGridsToStructuredLayer(
+    layer: IOcrStructuredPageLayer,
+    tables: readonly ITableRegionAssignment[],
+): IOcrStructuredPageLayer {
+    const validTables = tables.filter(
+        (t) => t.grid.confidence >= MIN_TABLE_GRID_CONFIDENCE && t.grid.rows >= 2 && t.grid.cols >= 2 && t.grid.cells.length > 0,
+    );
+    if (validTables.length === 0 || layer.blocks.length === 0) {
+        return layer;
+    }
+
+    const {rasterWidthPx: rw, rasterHeightPx: rh} = layer;
+    const tablePixelBoxes = validTables.map((t) => {
+        const [nx1, ny1, nx2, ny2] = t.tableBbox;
+        return [nx1 * rw, ny1 * rh, nx2 * rw, ny2 * rh] as const;
+    });
+
+    // Collect words belonging to each detected table while preserving non-table blocks in order.
+    const tableWordBuckets: Array<Array<{word: IOcrStructuredWord; lineDirection: 'ltr' | 'rtl'}>> = validTables.map(() => []);
+    const tableInsertSlot: number[] = validTables.map(() => -1);
+    const nonTableBlocks: Array<{slot: number; block: IOcrStructuredPageLayer['blocks'][number]}> = [];
+
+    layer.blocks.forEach((block, blockIndex) => {
+        const remainingLines: IOcrStructuredLine[] = [];
+        for (const line of block.lines) {
+            const keptWords: IOcrStructuredWord[] = [];
+            for (const word of line.words) {
+                const wArea = boxArea(word.bbox);
+                let assignedTable = -1;
+                let bestOverlap = 0;
+                for (let ti = 0; ti < validTables.length; ti += 1) {
+                    const ov = boxIntersectionArea(word.bbox, tablePixelBoxes[ti]!);
+                    if (wArea > 0 && ov / wArea >= 0.5 && ov > bestOverlap) {
+                        bestOverlap = ov;
+                        assignedTable = ti;
+                    }
+                }
+                if (assignedTable !== -1) {
+                    if (tableInsertSlot[assignedTable] === -1) {
+                        tableInsertSlot[assignedTable] = blockIndex;
+                    }
+                    tableWordBuckets[assignedTable]!.push({word, lineDirection: line.direction});
+                } else {
+                    keptWords.push(word);
+                }
+            }
+            if (keptWords.length > 0) {
+                remainingLines.push({
+                    ...line,
+                    bbox: unionWordBoxes(keptWords),
+                    words: keptWords,
+                });
+            }
+        }
+        if (remainingLines.length > 0) {
+            nonTableBlocks.push({
+                slot: blockIndex,
+                block: {...block, lines: remainingLines},
+            });
+        }
+    });
+
+    // Build table-cell blocks for each table that actually captured words.
+    const emittedItems: Array<{slot: number; subOrder: number; block: IOcrStructuredPageLayer['blocks'][number]}> = nonTableBlocks.map(
+        (entry, idx) => ({slot: entry.slot, subOrder: idx, block: entry.block}),
+    );
+
+    validTables.forEach((table, ti) => {
+        const bucket = tableWordBuckets[ti]!;
+        if (bucket.length === 0) {
+            return;
+        }
+        const [tx1, ty1, tx2, ty2] = tablePixelBoxes[ti]!;
+        const tw = Math.max(1, tx2 - tx1);
+        const th = Math.max(1, ty2 - ty1);
+
+        const cellWordMap = new Map<number, Array<{word: IOcrStructuredWord; lineDirection: 'ltr' | 'rtl'}>>();
+        for (const item of bucket) {
+            const cx = (0.5 * (item.word.bbox[0] + item.word.bbox[2]) - tx1) / tw;
+            const cy = (0.5 * (item.word.bbox[1] + item.word.bbox[3]) - ty1) / th;
+            let bestCellIdx = 0;
+            let bestScore = -Infinity;
+            table.grid.cells.forEach((cell, ci) => {
+                const [cx1, cy1, cx2, cy2] = cell.bbox;
+                const inside = cx >= cx1 && cx <= cx2 && cy >= cy1 && cy <= cy2;
+                const dx = cx < cx1 ? cx1 - cx : cx > cx2 ? cx - cx2 : 0;
+                const dy = cy < cy1 ? cy1 - cy : cy > cy2 ? cy - cy2 : 0;
+                const score = (inside ? 10 : 0) - Math.hypot(dx, dy);
+                if (score > bestScore) {
+                    bestScore = score;
+                    bestCellIdx = ci;
+                }
+            });
+            const list = cellWordMap.get(bestCellIdx);
+            if (list) {
+                list.push(item);
+            } else {
+                cellWordMap.set(bestCellIdx, [item]);
+            }
+        }
+
+        // Emit one block per non-empty cell in canonical (row, col) order.
+        const sortedCells = table.grid.cells
+            .map((cell, ci) => ({cell, ci}))
+            .sort((a, b) => a.cell.row - b.cell.row || a.cell.col - b.cell.col);
+
+        let sub = 0;
+        for (const {cell, ci} of sortedCells) {
+            const items = cellWordMap.get(ci);
+            if (!items || items.length === 0) {
+                continue;
+            }
+            // Group words inside the cell into visual lines by vertical overlap.
+            const sortedWords = [...items].sort((a, b) => a.word.bbox[1] - b.word.bbox[1] || a.word.bbox[0] - b.word.bbox[0]);
+            const cellLines: IOcrStructuredLine[] = [];
+            for (const entry of sortedWords) {
+                const lastLine = cellLines.at(-1);
+                const wCy = 0.5 * (entry.word.bbox[1] + entry.word.bbox[3]);
+                if (lastLine && wCy >= lastLine.bbox[1] && wCy <= lastLine.bbox[3]) {
+                    lastLine.words.push(entry.word);
+                    lastLine.bbox = unionWordBoxes(lastLine.words);
+                } else {
+                    cellLines.push({
+                        bbox: [...entry.word.bbox],
+                        direction: entry.lineDirection,
+                        words: [entry.word],
+                    });
+                }
+            }
+            // Sort words within each cell line according to line direction (LTR left-to-right, RTL right-to-left).
+            for (const line of cellLines) {
+                line.words.sort((a, b) => (line.direction === 'rtl' ? b.bbox[0] - a.bbox[0] : a.bbox[0] - b.bbox[0]));
+            }
+            emittedItems.push({
+                slot: tableInsertSlot[ti]!,
+                subOrder: 10000 + ti * 1000 + sub,
+                block: {
+                    role: 'table',
+                    tableCell: {
+                        tableId: table.tableId,
+                        row: cell.row,
+                        col: cell.col,
+                        ...(cell.rowSpan > 1 ? {rowSpan: cell.rowSpan} : {}),
+                        ...(cell.colSpan > 1 ? {colSpan: cell.colSpan} : {}),
+                    },
+                    lines: cellLines,
+                },
+            });
+            sub += 1;
+        }
+    });
+
+    emittedItems.sort((a, b) => a.slot - b.slot || a.subOrder - b.subOrder);
+    const finalBlocks = emittedItems.map((entry, bIdx) => {
+        const isLastBlock = bIdx === emittedItems.length - 1;
+        return {
+            ...entry.block,
+            lines: entry.block.lines.map((line, lIdx) => {
+                const isLastLine = isLastBlock && lIdx === entry.block.lines.length - 1;
+                return {
+                    ...line,
+                    words: line.words.map((word, wIdx) => ({
+                        ...word,
+                        spaceAfter: !(isLastLine && wIdx === line.words.length - 1),
+                    })),
+                };
+            }),
+        };
+    });
+
+    return {
+        ...layer,
+        blocks: finalBlocks,
+    };
+}

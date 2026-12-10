@@ -89,3 +89,40 @@ export function decodeOcrLayoutRoleGrid(analysis: IOcrPageLayoutAnalysis): Uint8
         return null;
     }
 }
+
+export const OCR_TABLE_WORD_BOX_SCHEMA = v.strictObject({
+    bbox: normalizedBoxSchema,
+});
+
+export const OCR_TABLE_DECODED_CELL_SCHEMA = v.strictObject({
+    row: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
+    col: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
+    rowSpan: v.pipe(v.number(), v.safeInteger(), v.minValue(1)),
+    colSpan: v.pipe(v.number(), v.safeInteger(), v.minValue(1)),
+    bbox: normalizedBoxSchema,
+});
+
+export const OCR_TABLE_GRID_ANALYSIS_SCHEMA = v.strictObject({
+    rows: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
+    cols: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
+    confidence: unitCoord,
+    rowCuts: v.array(unitCoord),
+    colCuts: v.array(unitCoord),
+    cells: v.array(OCR_TABLE_DECODED_CELL_SCHEMA),
+});
+
+export type IOcrTableWordBox = v.InferOutput<typeof OCR_TABLE_WORD_BOX_SCHEMA>;
+export type IOcrTableGridAnalysis = v.InferOutput<typeof OCR_TABLE_GRID_ANALYSIS_SCHEMA>;
+
+export function decodeOcrTableGridAnalysis(value: unknown): IOcrTableGridAnalysis | null {
+    let candidate = value;
+    if (typeof candidate === 'string') {
+        try {
+            candidate = JSON.parse(candidate) as unknown;
+        } catch {
+            return null;
+        }
+    }
+    const parsed = v.safeParse(OCR_TABLE_GRID_ANALYSIS_SCHEMA, candidate, {abortEarly: true});
+    return parsed.success ? parsed.output : null;
+}

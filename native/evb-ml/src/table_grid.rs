@@ -11,6 +11,23 @@ use crate::{
     EvbNetArchive,
 };
 use serde::{Deserialize, Serialize};
+use std::sync::OnceLock;
+
+const TABLE_GRID_MODEL_BYTES: &[u8] = include_bytes!("../models/table_grid_v1.evbnet");
+static GLOBAL_TABLE_GRID_MODEL: OnceLock<TableGridModel> = OnceLock::new();
+
+pub fn global_table_grid_model() -> &'static TableGridModel {
+    GLOBAL_TABLE_GRID_MODEL.get_or_init(|| TableGridModel::from_bytes(TABLE_GRID_MODEL_BYTES))
+}
+
+pub fn analyze_table_grid(
+    crop_w: usize,
+    crop_h: usize,
+    sample_rgb: impl FnMut(usize, usize) -> [u8; 3],
+    words: &[TableWordBox],
+) -> TableGridAnalysis {
+    global_table_grid_model().analyze(crop_w, crop_h, sample_rgb, words)
+}
 
 pub const TABLE_IN_SZ: usize = 384;
 pub const TABLE_OUT_SZ: usize = 96;
@@ -413,5 +430,84 @@ pub fn decode_split_and_merge_grid(
         row_cuts,
         col_cuts,
         cells,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn table_grid_evbnet_matches_pytorch_reference_numerically() {
+        let model = global_table_grid_model();
+        let plane = TABLE_IN_SZ * TABLE_IN_SZ;
+        let mut inp = vec![0.92f32; 3 * plane];
+        for c in 0..3 {
+            let base = c * plane;
+            for &r in &[96usize, 192, 288] {
+                for y in (r - 1)..=(r + 1) {
+                    for x in 16..(TABLE_IN_SZ - 16) {
+                        inp[base + y * TABLE_IN_SZ + x] = 0.15;
+                    }
+                }
+            }
+            for &col in &[128usize, 256] {
+                for y in 16..(TABLE_IN_SZ - 16) {
+                    for x in (col - 1)..=(col + 1) {
+                        inp[base + y * TABLE_IN_SZ + x] = 0.15;
+                    }
+                }
+            }
+        }
+        let (s2, r1, c1) = model.forward(&inp);
+        let out_plane = TABLE_OUT_SZ * TABLE_OUT_SZ;
+        let h_mean = s2[..out_plane].iter().sum::<f32>() / out_plane as f32;
+        let v_mean = s2[out_plane..].iter().sum::<f32>() / out_plane as f32;
+        let r_mean = r1.iter().sum::<f32>() / TABLE_OUT_SZ as f32;
+        let c_mean = c1.iter().sum::<f32>() / TABLE_OUT_SZ as f32;
+        let r_max = r1.iter().copied().fold(0.0f32, f32::max);
+        let c_max = c1.iter().copied().fold(0.0f32, f32::max);
+
+        assert!((h_mean - 0.08981).abs() < 0.015, "h_mean={h_mean}");
+        assert!((v_mean - 0.117342).abs() < 0.015, "v_mean={v_mean}");
+        assert!((r_mean - 0.097567).abs() < 0.015, "r_mean={r_mean}");
+        assert!((c_mean - 0.265365).abs() < 0.025, "c_mean={c_mean}");
+        assert!((r_max - 0.999278).abs() < 0.02, "r_max={r_max}");
+        assert!((c_max - 0.991966).abs() < 0.02, "c_max={c_max}");
+    }
+
+    #[test]
+    fn analyze_table_grid_decodes_ruled_grid_and_word_bridged_colspan() {
+        let w = 384usize;
+        let h = 384usize;
+        let sample = |x: usize, y: usize| -> [u8; 3] {
+            let on_h = [96, 192, 288]
+                .iter()
+                .any(|&ry| y.abs_diff(ry) <= 1 && x >= 12 && x <= w - 12);
+            let on_v = [128, 256]
+                .iter()
+                .any(|&cx| x.abs_diff(cx) <= 1 && y >= 96 && y <= h - 12);
+            if on_h || on_v {
+                [25, 25, 25]
+            } else {
+                [240, 240, 240]
+            }
+        };
+        // Word spanning across x=128 in the top header row forces colSpan >= 2.
+        let words = [TableWordBox {
+            bbox: [0.10, 0.06, 0.60, 0.18],
+        }];
+        let analysis = analyze_table_grid(w, h, sample, &words);
+        assert!(analysis.rows >= 3, "rows={}", analysis.rows);
+        assert!(analysis.cols >= 2, "cols={}", analysis.cols);
+        assert!(analysis.confidence >= 0.5, "conf={}", analysis.confidence);
+        assert!(
+            analysis
+                .cells
+                .iter()
+                .any(|cell| cell.row == 0 && cell.col_span >= 2),
+            "expected merged header cell: {:?}",
+            analysis.cells
+        );
     }
 }

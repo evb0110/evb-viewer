@@ -6,7 +6,7 @@ import {
     withOcrModelSublanguages,
 } from '@contracts/ocrLanguages';
 import type {TOcrScanCleanupMode} from '@contracts/scan-cleanup/ocrPreprocessing';
-import {OCR_PAGE_LAYOUT_ANALYSIS_SCHEMA} from '@contracts/ocrPageLayout';
+import {OCR_PAGE_LAYOUT_ANALYSIS_SCHEMA, OCR_TABLE_GRID_ANALYSIS_SCHEMA, OCR_TABLE_WORD_BOX_SCHEMA} from '@contracts/ocrPageLayout';
 import {createBrowserPdfRasterTilesSchema} from '@contracts/browserPdfRaster';
 import * as v from 'valibot';
 
@@ -170,7 +170,29 @@ const analyzeLayoutRequestSchema = v.object({
     }),
 });
 
-const requestSchema = v.variant('type', [recognizeRequestSchema, preprocessRequestSchema, analyzeLayoutRequestSchema]);
+/** Runs `TableGridNet` split-and-merge analysis on one table crop in the cleanup worker. */
+const analyzeTableGridRequestSchema = v.object({
+    id: requestIdSchema,
+    type: v.literal('analyze-table-grid'),
+    payload: v.object({
+        image: imageSchema,
+        sourcePageIndex: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
+        tableBbox: v.strictTuple([
+            v.pipe(v.number(), v.finite(), v.minValue(0), v.maxValue(1)),
+            v.pipe(v.number(), v.finite(), v.minValue(0), v.maxValue(1)),
+            v.pipe(v.number(), v.finite(), v.minValue(0), v.maxValue(1)),
+            v.pipe(v.number(), v.finite(), v.minValue(0), v.maxValue(1)),
+        ]),
+        words: v.array(OCR_TABLE_WORD_BOX_SCHEMA),
+    }),
+});
+
+const requestSchema = v.variant('type', [
+    recognizeRequestSchema,
+    preprocessRequestSchema,
+    analyzeLayoutRequestSchema,
+    analyzeTableGridRequestSchema,
+]);
 
 const passResultSchema = v.object({
     stderr: v.pipe(v.string(), v.maxLength(BROWSER_OCR_ENGINE_MAX_STDERR_CHARACTERS)),
@@ -210,13 +232,19 @@ export const BROWSER_OCR_ANALYZE_LAYOUT_RESULT_SCHEMA = v.object({
     analysis: v.nullable(OCR_PAGE_LAYOUT_ANALYSIS_SCHEMA),
 });
 
+export const BROWSER_OCR_ANALYZE_TABLE_GRID_RESULT_SCHEMA = v.object({
+    grid: v.nullable(OCR_TABLE_GRID_ANALYSIS_SCHEMA),
+});
+
 export type TBrowserOcrEngineRequest = v.InferOutput<typeof requestSchema>;
 export type TBrowserOcrRecognizeRequest = v.InferOutput<typeof recognizeRequestSchema>;
 export type TBrowserOcrPreprocessRequest = v.InferOutput<typeof preprocessRequestSchema>;
 export type TBrowserOcrAnalyzeLayoutRequest = v.InferOutput<typeof analyzeLayoutRequestSchema>;
+export type TBrowserOcrAnalyzeTableGridRequest = v.InferOutput<typeof analyzeTableGridRequestSchema>;
 export type IBrowserOcrEngineResult = v.InferOutput<typeof BROWSER_OCR_ENGINE_RESULT_SCHEMA>;
 export type IBrowserOcrPreprocessResult = v.InferOutput<typeof BROWSER_OCR_PREPROCESS_RESULT_SCHEMA>;
 export type IBrowserOcrAnalyzeLayoutResult = v.InferOutput<typeof BROWSER_OCR_ANALYZE_LAYOUT_RESULT_SCHEMA>;
+export type IBrowserOcrAnalyzeTableGridResult = v.InferOutput<typeof BROWSER_OCR_ANALYZE_TABLE_GRID_RESULT_SCHEMA>;
 
 export function parseBrowserOcrEngineRequest(value: unknown) {
     const parsed = v.safeParse(requestSchema, value, {abortEarly: true});

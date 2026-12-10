@@ -1,9 +1,10 @@
 import {expect, it, onTestFinished} from 'vitest';
-import {analyzeBrowserOcrPageLayout} from '@app/platform/browser-api/browserScanCleanupWasm';
+import {analyzeBrowserOcrPageLayout, analyzeBrowserOcrTableGrid} from '@app/platform/browser-api/browserScanCleanupWasm';
 import {BROWSER_SCAN_CLEANUP_WASM_PATH} from '@app/platform/browser/browserToolWasmPaths';
 import {decodeOcrLayoutRoleGrid, OCR_PAGE_LAYOUT_GRID_CHANNELS} from '@contracts/ocrPageLayout';
 import type {IOcrStructuredPageLayer} from '@contracts/ocrStructuredPageLayer';
 import {applyPageLayoutToStructuredLayer} from '@ocr-core/applyPageLayout';
+import {applyTableGridsToStructuredLayer} from '@ocr-core/applyTableGrid';
 import {encodePnm} from '@ocr-core/ppmRaster';
 import {loadStagedWasmFixture} from '../stagedWasmFixture';
 import {installBrowserWasmHostShim} from './browserWasmHostShim';
@@ -85,4 +86,64 @@ it('runs PageLayoutNet via evb-scan-cleanup WASM op 6 on P5/P6 rasters and struc
     expect(structured.blocks).toHaveLength(2);
     expect(structured.blocks.flatMap((b) => b.lines.flatMap((l) => l.words.map((w) => w.text))).sort()).toEqual(['LeftCol', 'RightCol']);
     expect(structured.blocks.at(-1)?.lines.at(-1)?.words.at(-1)?.spaceAfter).toBe(false);
+});
+
+it('runs TableGridNet via evb-scan-cleanup WASM op 7 and assigns spanned table cells', async () => {
+    loadStagedWasmFixture('public/wasm/evb-scan-cleanup.wasm');
+    const browser = installBrowserWasmHostShim(() => '.', [BROWSER_SCAN_CLEANUP_WASM_PATH]);
+    onTestFinished(() => browser.dispose());
+
+    const w = 400;
+    const h = 400;
+    const pixels = new Uint8Array(w * h).fill(242);
+    for (let y = 0; y < h; y += 1) {
+        for (let x = 0; x < w; x += 1) {
+            const onH = [100, 200, 300].some((ry) => Math.abs(y - ry) <= 1 && x >= 20 && x <= 380);
+            const onV = [133, 266].some((cx) => Math.abs(x - cx) <= 1 && y >= 100 && y <= 380);
+            if (onH || onV) {
+                pixels[y * w + x] = 20;
+            }
+        }
+    }
+    const pgm = encodePnm(w, h, 1, pixels);
+    const outcome = await analyzeBrowserOcrTableGrid(pgm, [0, 0, 1, 1], [{bbox: [0.1, 0.05, 0.6, 0.18]}], 0);
+    if (outcome.status !== 'succeeded') {
+        throw new Error(`${outcome.error.code}: ${outcome.error.message}`);
+    }
+    const grid = outcome.result;
+    expect(grid.rows).toBeGreaterThanOrEqual(3);
+    expect(grid.cols).toBeGreaterThanOrEqual(2);
+    expect(grid.cells.some((cell) => cell.row === 0 && cell.colSpan >= 2)).toBe(true);
+
+    const layer: IOcrStructuredPageLayer = {
+        rasterWidthPx: w,
+        rasterHeightPx: h,
+        blocks: [
+            {
+                role: 'table',
+                lines: [
+                    {
+                        bbox: [40, 20, 240, 72],
+                        direction: 'ltr',
+                        words: [{text: 'SpanTitle', bbox: [40, 20, 240, 72], direction: 'ltr', spaceAfter: true}],
+                    },
+                    {
+                        bbox: [30, 130, 360, 170],
+                        direction: 'ltr',
+                        words: [
+                            {text: 'CellA', bbox: [30, 130, 110, 170], direction: 'ltr', spaceAfter: true},
+                            {text: 'CellB', bbox: [160, 130, 240, 170], direction: 'ltr', spaceAfter: false},
+                        ],
+                    },
+                ],
+            },
+        ],
+    };
+    const assigned = applyTableGridsToStructuredLayer(layer, [{tableId: 1, tableBbox: [0, 0, 1, 1], grid}]);
+    expect(assigned.blocks.some((b) => b.tableCell?.row === 0 && (b.tableCell.colSpan ?? 1) >= 2)).toBe(true);
+    expect(assigned.blocks.flatMap((b) => b.lines.flatMap((l) => l.words.map((word) => word.text))).sort()).toEqual([
+        'CellA',
+        'CellB',
+        'SpanTitle',
+    ]);
 });
