@@ -9,7 +9,28 @@ interface IUseOverlaySidebarDialogOptions {
 }
 
 const FOCUSABLE_SELECTOR =
-    'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
+    'button:not(:disabled), [href], input:not(:disabled):not([type="hidden"]), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
+
+function isElementVisibleAndInteractive(element: HTMLElement, boundary: HTMLElement): boolean {
+    if (element.closest('[hidden], [inert]')) {
+        return false;
+    }
+    for (let current: HTMLElement | null = element; current; current = current.parentElement) {
+        if (current.style.display === 'none' || current.style.visibility === 'hidden' || current.style.visibility === 'collapse') {
+            return false;
+        }
+        if (typeof getComputedStyle === 'function') {
+            const computed = getComputedStyle(current);
+            if (computed.display === 'none' || computed.visibility === 'hidden' || computed.visibility === 'collapse') {
+                return false;
+            }
+        }
+        if (current === boundary) {
+            break;
+        }
+    }
+    return typeof element.checkVisibility !== 'function' || element.checkVisibility({checkVisibilityCSS: true});
+}
 
 /**
  * Owns modal dialog focus containment, Escape dismissal, and focus restoration
@@ -20,7 +41,12 @@ export function useOverlaySidebarDialog(options: IUseOverlaySidebarDialogOptions
 
     function getFocusStops() {
         const wrapper = options.sidebarWrapperRef.value;
-        return wrapper ? Array.from(wrapper.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)) : [];
+        if (!wrapper) {
+            return [];
+        }
+        return Array.from(wrapper.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter((element) =>
+            isElementVisibleAndInteractive(element, wrapper),
+        );
     }
 
     function isHostActiveAndVisible() {

@@ -51,7 +51,12 @@ describe('WorkspaceSidebarHost overlay accessibility', () => {
                             onDismiss: dismissed,
                         },
                         {
-                            sidebar: () => h('button', {type: 'button', 'data-sidebar-action': ''}, 'Sidebar action'),
+                            sidebar: () =>
+                                h('div', [
+                                    h('button', {type: 'button', 'data-sidebar-action': ''}, 'Sidebar action'),
+                                    h('div', {style: 'display: none'}, [h('input', {type: 'text', 'data-hidden-search': ''})]),
+                                    h('div', {inert: ''}, [h('button', {type: 'button', 'data-inert-action': ''}, 'Inert action')]),
+                                ]),
                             default: () => h('div', 'Viewer content'),
                         },
                     ),
@@ -92,7 +97,7 @@ describe('WorkspaceSidebarHost overlay accessibility', () => {
         expect(viewer.hasAttribute('inert')).toBe(true);
         expect(document.activeElement).toBe(closeButton);
 
-        // Shift+Tab from first control wraps to last control inside the modal drawer.
+        // Shift+Tab from first control skips hidden/inert controls and wraps to the last visible control.
         wrapper.dispatchEvent(
             new KeyboardEvent('keydown', {
                 key: 'Tab',
@@ -102,6 +107,17 @@ describe('WorkspaceSidebarHost overlay accessibility', () => {
             }),
         );
         expect(document.activeElement).toBe(sidebarAction);
+
+        // Tab from the last visible control wraps back to the close button instead of escaping into hidden/inert nodes.
+        wrapper.dispatchEvent(
+            new KeyboardEvent('keydown', {
+                key: 'Tab',
+                shiftKey: false,
+                bubbles: true,
+                cancelable: true,
+            }),
+        );
+        expect(document.activeElement).toBe(closeButton);
 
         // Inactive hidden workspaces must not consume window Escape.
         isActive.value = false;

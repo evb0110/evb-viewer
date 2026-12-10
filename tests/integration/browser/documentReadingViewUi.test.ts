@@ -755,7 +755,7 @@ it('preserves native mobile text selection helpers and overlay accessibility on 
             timeout: 10_000,
         });
 
-        // Mobile overlay sidebar exposes dialog semantics and dismisses on Escape.
+        // Mobile overlay sidebar exposes dialog semantics, traps Tab/Shift+Tab across visible stops only, and dismisses on Escape.
         await page.getByRole('button', {name: 'More tools'}).click();
         await page.getByRole('menuitem', {name: 'Toggle Sidebar'}).click();
         const sidebarDialog = page.locator('.sidebar-wrapper[role="dialog"][aria-modal="true"]');
@@ -763,6 +763,24 @@ it('preserves native mobile text selection helpers and overlay accessibility on 
             state: 'visible',
             timeout: 10_000,
         });
+        await expect.poll(() => page.evaluate(() => document.activeElement?.classList.contains('sidebar-close') ?? false)).toBe(true);
+        await page.keyboard.press('Shift+Tab');
+        const afterShiftTab = await page.evaluate(() => {
+            const dialog = document.querySelector<HTMLElement>('.sidebar-wrapper[role="dialog"]');
+            const active = document.activeElement as HTMLElement | null;
+            return {
+                insideDialog: Boolean(dialog && active && dialog.contains(active)),
+                isVisible: Boolean(active?.checkVisibility({checkVisibilityCSS: true})),
+                isCloseButton: active?.classList.contains('sidebar-close') ?? false,
+            };
+        });
+        expect(afterShiftTab).toEqual({
+            insideDialog: true,
+            isVisible: true,
+            isCloseButton: false,
+        });
+        await page.keyboard.press('Tab');
+        expect(await page.evaluate(() => document.activeElement?.classList.contains('sidebar-close') ?? false)).toBe(true);
         await page.keyboard.press('Escape');
         await sidebarDialog.waitFor({
             state: 'hidden',
