@@ -4,9 +4,16 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import {stageWasmArtifact} from '@scripts/build-wasm-tool.mjs';
+import {readDesktopWasmPins} from '@scripts/desktopWasmManifest.mjs';
 import type {IWasmArtifact} from '@scripts/wasm-artifacts.mjs';
-import {getPrebuiltWasmPublicPaths, PREBUILT_WASM_FILES} from '@scripts/wasm-artifacts.mjs';
-import {ensureWasmArtifacts, restoreCachedWasmArtifact, storeCachedWasmArtifact} from '@scripts/ensure-wasm-artifacts.mjs';
+import {getPrebuiltWasmPublicPaths, PREBUILT_WASM_FILES, WASM_ARTIFACTS} from '@scripts/wasm-artifacts.mjs';
+import {
+    computeWasmCacheKey,
+    ensureWasmArtifacts,
+    restoreCachedWasmArtifact,
+    storeCachedWasmArtifact,
+} from '@scripts/ensure-wasm-artifacts.mjs';
+import {VERIFIED_WASM_RECEIPT} from '@scripts/wasm-transfer.mjs';
 
 const {fakeBytes} = vi.hoisted(() => ({fakeBytes: (label: string) => `fake bytes of ${label}`}));
 
@@ -33,6 +40,7 @@ function writeFixtureFile(root: string, relativePath: string, content: string | 
 }
 
 afterEach(() => {
+    vi.unstubAllEnvs();
     vi.unstubAllGlobals();
     for (const root of tempRoots.splice(0)) {
         rmSync(root, {force: true, recursive: true});
@@ -170,6 +178,11 @@ describe('ensure-wasm-artifacts prebuilt staleness', () => {
 
         const cacheMissEnv: NodeJS.ProcessEnv = {...process.env, EVB_LOCAL_ARTIFACT_CACHE_DIR: emptyCacheDir};
         delete cacheMissEnv.EVB_CONSUME_WASM_TRANSFER;
+        const staleReceipt = JSON.stringify({
+            schemaVersion: 1,
+            files: [{path: 'public/wasm/evb-pdf-page-ops.wasm', sha256: '0'.repeat(64)}],
+        });
+        writeFixtureFile(tempWorktree, VERIFIED_WASM_RECEIPT, staleReceipt);
 
         await expect(
             ensureWasmArtifacts({
@@ -178,6 +191,7 @@ describe('ensure-wasm-artifacts prebuilt staleness', () => {
                 root: tempWorktree,
             }),
         ).rejects.toThrow(/WASM cache miss in --restore-only mode for:/u);
+        expect(existsSync(path.join(tempWorktree, VERIFIED_WASM_RECEIPT))).toBe(true);
 
         const {spawnSync} = await import('node:child_process');
         const scriptPath = path.resolve(process.cwd(), 'scripts/ensure-wasm-artifacts.mjs');
@@ -191,5 +205,76 @@ describe('ensure-wasm-artifacts prebuilt staleness', () => {
         });
         // On a worktree that already has current staged WASM files, --restore-only exits 0 cleanly without building.
         expect(result.status, result.stderr).toBe(0);
+    });
+
+    it('clears a stale verified WASM transfer receipt when local staging restores or verifies artifacts', async () => {
+        const localCacheDir = mkdtempSync(path.join(tmpdir(), 'evb-local-wasm-cache-'));
+        const tempWorktree = mkdtempSync(path.join(tmpdir(), 'evb-stale-transfer-wt-'));
+        tempRoots.push(localCacheDir, tempWorktree);
+
+        for (const rel of ['native', 'packages', 'scripts', 'public/fonts', 'public/pdf']) {
+            const target = path.join(process.cwd(), rel);
+            const dest = path.join(tempWorktree, rel);
+            mkdirSync(path.dirname(dest), {recursive: true});
+            symlinkSync(target, dest);
+        }
+        for (const file of PREBUILT_WASM_FILES) {
+            const bytes = fakeBytes(file.label);
+            writeFixtureFile(tempWorktree, path.join('.cache', 'prebuilt-wasm', file.sha256), bytes);
+            for (const publicPath of getPrebuiltWasmPublicPaths(file)) {
+                writeFixtureFile(tempWorktree, publicPath, bytes);
+            }
+        }
+
+        vi.stubEnv('EVB_CONSUME_WASM_TRANSFER', undefined);
+        const localEnv: NodeJS.ProcessEnv = {...process.env, EVB_LOCAL_ARTIFACT_CACHE_DIR: localCacheDir};
+        delete localEnv.EVB_CONSUME_WASM_TRANSFER;
+
+        const expectedSha256ById = new Map<string, string>();
+        for (const artifact of WASM_ARTIFACTS) {
+            const bytes = readFileSync(path.join(process.cwd(), artifact.publicRelativePath));
+            const sha256 = createHash('sha256').update(bytes).digest('hex');
+            expectedSha256ById.set(artifact.id, sha256);
+            storeCachedWasmArtifact({
+                artifact,
+                bytes,
+                cacheDir: localCacheDir,
+                cacheKey: computeWasmCacheKey(tempWorktree, artifact, localEnv),
+                sha256,
+            });
+        }
+
+        const staleTransferReceipt = JSON.stringify({
+            schemaVersion: 1,
+            files: [{path: 'public/wasm/evb-pdf-page-ops.wasm', sha256: '0'.repeat(64)}],
+        });
+        writeFixtureFile(tempWorktree, VERIFIED_WASM_RECEIPT, staleTransferReceipt);
+
+        // Case 1: restoring stale artifacts from the local cache invalidates the stale transfer receipt.
+        expect(readDesktopWasmPins(tempWorktree)['page-ops']).toBe('0'.repeat(64));
+        await ensureWasmArtifacts({
+            env: localEnv,
+            restoreOnly: true,
+            root: tempWorktree,
+        });
+        expect(existsSync(path.join(tempWorktree, VERIFIED_WASM_RECEIPT))).toBe(false);
+        expect(readDesktopWasmPins(tempWorktree)['page-ops']).toBe(expectedSha256ById.get('pdf-page-ops'));
+        expect(
+            createHash('sha256')
+                .update(readFileSync(path.join(tempWorktree, 'public/wasm/evb-pdf-page-ops.wasm')))
+                .digest('hex'),
+        ).toBe(expectedSha256ById.get('pdf-page-ops'));
+
+        // Case 2: a leftover transfer receipt on an already-current local checkout is also cleared.
+        writeFixtureFile(tempWorktree, VERIFIED_WASM_RECEIPT, staleTransferReceipt);
+        expect(readDesktopWasmPins(tempWorktree)['page-ops']).toBe('0'.repeat(64));
+
+        await ensureWasmArtifacts({
+            env: localEnv,
+            restoreOnly: true,
+            root: tempWorktree,
+        });
+        expect(existsSync(path.join(tempWorktree, VERIFIED_WASM_RECEIPT))).toBe(false);
+        expect(readDesktopWasmPins(tempWorktree)['page-ops']).toBe(expectedSha256ById.get('pdf-page-ops'));
     });
 });
