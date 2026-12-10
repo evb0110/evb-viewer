@@ -919,7 +919,8 @@ fn detect_split_impl(
         result.decision_basis = LayoutDecisionBasis::ExplicitOverride;
         return result;
     }
-    if !matches!(mode, LayoutMode::Auto) {
+    let forced_two_page = matches!(mode, LayoutMode::TwoPage);
+    if !matches!(mode, LayoutMode::Auto | LayoutMode::TwoPage) {
         let mut result = if matches!(mode, LayoutMode::Single) {
             single(
                 gray.width(),
@@ -944,7 +945,11 @@ fn detect_split_impl(
 
     let analysis = prepare_analysis(gray, dpi, already_bounded, threshold);
     if facing_pair {
-        if let Some(result) = facing_pair_decision(gray, &analysis) {
+        if let Some(mut result) = facing_pair_decision(gray, &analysis) {
+            if forced_two_page {
+                result.confidence = 1.0;
+                result.decision_basis = LayoutDecisionBasis::ExplicitOverride;
+            }
             return result;
         }
     }
@@ -992,7 +997,7 @@ fn detect_split_impl(
     };
 
     if aspect_ratio >= 1.0 {
-        if let Some(result) = spread_decision(
+        if let Some(mut result) = spread_decision(
             gray,
             &analysis,
             &spine_gray,
@@ -1003,8 +1008,33 @@ fn detect_split_impl(
             document_prior,
             &mut diagnostics,
         ) {
+            if forced_two_page {
+                result.confidence = 1.0;
+                result.decision_basis = LayoutDecisionBasis::ExplicitOverride;
+            }
             return result;
         }
+    }
+    if forced_two_page {
+        let width_f = analysis.gray.width().max(1) as f64;
+        let decision_x = prior_ratio
+            .filter(|&(ratio, _)| (0.42..=0.58).contains(&ratio))
+            .map(|(ratio, _)| ratio * width_f)
+            .or_else(|| {
+                physical_spine
+                    .filter(|spine| {
+                        spine.score >= 0.45
+                            && spine.mean_depression >= 12.0
+                            && spine.vertical_coverage >= 0.85
+                            && (0.46..=0.54).contains(&(spine.x / width_f))
+                    })
+                    .map(|spine| spine.x)
+            })
+            .unwrap_or(width_f * 0.5);
+        diagnostics.decision_x = decision_x;
+        let mut result = spread_at(gray, &analysis, decision_x, 1.0, &diagnostics);
+        result.decision_basis = LayoutDecisionBasis::ExplicitOverride;
+        return result;
     }
     if let Some(result) = offcut_decision(
         gray,

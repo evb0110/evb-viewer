@@ -1180,6 +1180,7 @@ struct OutputModeProcessingInput<'a> {
     fail_closed_blank: bool,
     fold_edge_blank_leaf: bool,
     unowned_fold_edge_blank_leaf: bool,
+    suppress_bilevel_collapse: bool,
     effectively_blank: bool,
     pale_tonal_structure: bool,
     create_mixed_layers: bool,
@@ -1237,6 +1238,7 @@ fn process_output_mode(input: OutputModeProcessingInput<'_>) -> OutputModeProces
         fail_closed_blank,
         fold_edge_blank_leaf,
         unowned_fold_edge_blank_leaf,
+        suppress_bilevel_collapse,
         effectively_blank,
         pale_tonal_structure,
         create_mixed_layers,
@@ -1319,6 +1321,7 @@ fn process_output_mode(input: OutputModeProcessingInput<'_>) -> OutputModeProces
                     source_content_box,
                     fold_edge_blank_leaf,
                     unowned_fold_edge_blank_leaf,
+                    suppress_bilevel_collapse,
                     effectively_blank,
                     pale_tonal_structure,
                     create_mixed_layers,
@@ -1372,7 +1375,7 @@ fn process_output_mode(input: OutputModeProcessingInput<'_>) -> OutputModeProces
                     source_content_box,
                     fold_edge_blank_leaf,
                     unowned_fold_edge_blank_leaf,
-                    effectively_blank,
+                    suppress_bilevel_collapse,
                     pale_tonal_structure,
                     preserve_confirmed_photo_tones,
                     use_soft_alpha_foreground,
@@ -1507,6 +1510,7 @@ fn process_region_output(
         fail_closed_blank,
         fold_edge_blank_leaf,
         unowned_fold_edge_blank_leaf,
+        suppress_bilevel_collapse,
         trusted_selection_applied,
         trusted_mrc_background_preserved,
     } = resolve_blankness_policy(BlanknessPolicyInput {
@@ -1562,6 +1566,7 @@ fn process_region_output(
         fail_closed_blank,
         fold_edge_blank_leaf,
         unowned_fold_edge_blank_leaf,
+        suppress_bilevel_collapse,
         effectively_blank,
         pale_tonal_structure,
         create_mixed_layers,
@@ -2684,121 +2689,6 @@ fn render_binary_mask_from_source_rect(
     })
 }
 
-struct BlanknessPolicyInput<'a> {
-    canonical_leaf_source: &'a GrayImage,
-    canonical_routing_dpi: f64,
-    force_clean_blank: bool,
-    content_present: bool,
-    rendered_picture_mask: Option<BinaryImage>,
-    rendered_text_mask: Option<BinaryImage>,
-    rendered_trusted_foreground_mask: Option<BinaryImage>,
-    preserve_confirmed_photo_tones: bool,
-    half: PageHalf,
-}
-
-struct BlanknessPolicyOutput {
-    rendered_picture_mask: Option<BinaryImage>,
-    rendered_text_mask: Option<BinaryImage>,
-    rendered_trusted_foreground_mask: Option<BinaryImage>,
-    ink_ownership_mask: Option<BinaryImage>,
-    pale_tonal_structure: bool,
-    effectively_blank: bool,
-    fail_closed_blank: bool,
-    fold_edge_blank_leaf: bool,
-    unowned_fold_edge_blank_leaf: bool,
-    trusted_selection_applied: bool,
-    trusted_mrc_background_preserved: bool,
-}
-
-fn resolve_blankness_policy(input: BlanknessPolicyInput<'_>) -> BlanknessPolicyOutput {
-    let BlanknessPolicyInput {
-        canonical_leaf_source,
-        canonical_routing_dpi,
-        force_clean_blank,
-        content_present,
-        rendered_picture_mask,
-        rendered_text_mask,
-        rendered_trusted_foreground_mask,
-        preserve_confirmed_photo_tones,
-        half,
-    } = input;
-    let ink_ownership_mask =
-        page_ink_ownership_mask(rendered_text_mask.as_ref(), rendered_picture_mask.as_ref());
-    let pale_tonal_structure =
-        !force_clean_blank && has_pale_tonal_structure(canonical_leaf_source);
-    let effectively_blank = force_clean_blank
-        || (!pale_tonal_structure
-            && !content_present
-            && is_effectively_blank(canonical_leaf_source, canonical_routing_dpi));
-    // A verso whose only survivor is the fold shadow along the leaf edge is a
-    // blank page, and publishing the streak serves nobody. The leaf has to own
-    // no text or picture ink and its inset interior must independently remain
-    // blank. A pale plate therefore survives even when an edge shadow is also
-    // present; only edge-confined unowned residue earns the white page.
-    let unowned_edge_residue = !pale_tonal_structure
-        && !effectively_blank
-        && !content_present
-        && ink_ownership_mask
-            .as_ref()
-            .is_none_or(|mask| mask.count_black() < owned_ink_minimum(mask.width(), mask.height()))
-        && leaf_interior_is_blank(canonical_leaf_source, canonical_routing_dpi);
-    // A pale reverse-side bleed-through can establish page-scale tonal
-    // structure even when the leaf itself has no authored content. Treat that
-    // combination as blank only when both ownership masks are below the same
-    // minimum and the transformed interior is independently blank. A real
-    // faint plate/text block either owns enough pixels or fails the interior
-    // blank test, while the fold rail remains safely unowned.
-    let pale_blank_leaf = pale_tonal_structure
-        && !preserve_confirmed_photo_tones
-        && half != PageHalf::Full
-        && !content_present
-        && ink_ownership_mask
-            .as_ref()
-            .is_none_or(|mask| mask.count_black() < owned_ink_minimum(mask.width(), mask.height()))
-        && rendered_picture_mask
-            .as_ref()
-            .is_none_or(|mask| mask.count_black() < owned_ink_minimum(mask.width(), mask.height()))
-        && leaf_interior_is_blank(canonical_leaf_source, canonical_routing_dpi);
-    let fail_closed_blank = force_clean_blank
-        || (!pale_tonal_structure
-            && !content_present
-            && (effectively_blank || unowned_edge_residue))
-        || pale_blank_leaf;
-    // A sparse false-positive picture mask is common on a blank verso beside
-    // a fold shadow. Strict text evidence is the blank-page veto here; normal
-    // picture ownership still pins components, while the helper's separate
-    // blank-speck branch may remove only isolated sub-glyph marks in the
-    // fold corridor.
-    let fold_edge_blank_leaf = !content_present
-        && rendered_text_mask
-            .as_ref()
-            .is_none_or(|mask| mask.count_black() < owned_ink_minimum(mask.width(), mask.height()));
-    let unowned_fold_edge_blank_leaf = fold_edge_blank_leaf
-        && rendered_picture_mask
-            .as_ref()
-            .is_none_or(|mask| mask.count_black() < owned_ink_minimum(mask.width(), mask.height()));
-    // Whole-page abstention guarded against the old destructive whitening.
-    // Picture zones now preserve continuous tone exactly while everything
-    // else is smoothly normalized toward white, so cleanup is always safe and
-    // every page keeps the white-paper contract. The flags and metadata fields
-    // remain protocol-compatible markers; fresh output never sets them.
-    let trusted_selection_applied = rendered_trusted_foreground_mask.is_some();
-    let trusted_mrc_background_preserved = false;
-    BlanknessPolicyOutput {
-        rendered_picture_mask,
-        rendered_text_mask,
-        rendered_trusted_foreground_mask,
-        ink_ownership_mask,
-        pale_tonal_structure,
-        effectively_blank,
-        fail_closed_blank,
-        fold_edge_blank_leaf,
-        unowned_fold_edge_blank_leaf,
-        trusted_selection_applied,
-        trusted_mrc_background_preserved,
-    }
-}
-
 struct BilevelProcessingInput<'a> {
     rendered_gray: GrayImage,
     rendered_source_gray: GrayImage,
@@ -2823,6 +2713,7 @@ struct BilevelProcessingInput<'a> {
     source_content_box: Option<Rect>,
     fold_edge_blank_leaf: bool,
     unowned_fold_edge_blank_leaf: bool,
+    suppress_bilevel_collapse: bool,
     effectively_blank: bool,
     pale_tonal_structure: bool,
     create_mixed_layers: bool,
@@ -3081,6 +2972,7 @@ fn process_fresh_bilevel_output(input: BilevelProcessingInput<'_>) -> BilevelPro
         source_content_box,
         fold_edge_blank_leaf,
         unowned_fold_edge_blank_leaf,
+        suppress_bilevel_collapse,
         effectively_blank,
         pale_tonal_structure,
         create_mixed_layers,
@@ -3253,9 +3145,11 @@ fn process_fresh_bilevel_output(input: BilevelProcessingInput<'_>) -> BilevelPro
     });
     let binary = fold_output.kept;
     let fold_removed_edge_bands = fold_output.removed;
-    let (image, mixed_layers) = if !effectively_blank
-        && pale_bilevel_collapse(&binary, pale_tonal_structure)
-    {
+    let (image, mixed_layers) = if should_fallback_bilevel_collapse(
+        &binary,
+        suppress_bilevel_collapse,
+        pale_tonal_structure,
+    ) {
         conservation_warnings.push(format!(
             "Black-and-white rendering left source page {} ({}) empty although the leaf carries structure; the grayscale rendition was emitted instead",
             source_page_index + 1,
@@ -3280,6 +3174,16 @@ fn process_fresh_bilevel_output(input: BilevelProcessingInput<'_>) -> BilevelPro
             create_mixed_layers,
         });
         (CleanupRaster::Gray(grayscale_fallback), layers)
+    } else if should_clear_unowned_blank_specks(
+        &binary,
+        effectively_blank,
+        suppress_bilevel_collapse,
+        options.dpi,
+    ) {
+        (
+            CleanupRaster::Bilevel(BinaryImage::new(binary.width(), binary.height())),
+            None,
+        )
     } else {
         (CleanupRaster::Bilevel(binary), None)
     };
@@ -3384,7 +3288,7 @@ struct MixedProcessingInput<'a> {
     source_content_box: Option<Rect>,
     fold_edge_blank_leaf: bool,
     unowned_fold_edge_blank_leaf: bool,
-    effectively_blank: bool,
+    suppress_bilevel_collapse: bool,
     pale_tonal_structure: bool,
     preserve_confirmed_photo_tones: bool,
     use_soft_alpha_foreground: bool,
@@ -3430,7 +3334,7 @@ fn process_mixed_without_picture(input: MixedProcessingInput<'_>) -> MixedProces
         source_content_box,
         fold_edge_blank_leaf,
         unowned_fold_edge_blank_leaf,
-        effectively_blank,
+        suppress_bilevel_collapse,
         pale_tonal_structure,
         create_mixed_layers,
         timings,
@@ -3530,9 +3434,11 @@ fn process_mixed_without_picture(input: MixedProcessingInput<'_>) -> MixedProces
         None => fold_output.kept,
     };
     let fold_removed_edge_bands = fold_output.removed;
-    let (image, mixed_layers, emitted_output_mode) = if !effectively_blank
-        && pale_bilevel_collapse(&binary, pale_tonal_structure)
-    {
+    let (image, mixed_layers, emitted_output_mode) = if should_fallback_bilevel_collapse(
+        &binary,
+        suppress_bilevel_collapse,
+        pale_tonal_structure,
+    ) {
         conservation_warnings.push(format!(
                 "Black-and-white rendering left source page {} ({}) empty although the leaf carries structure; the grayscale rendition was emitted instead",
                 source_page_index + 1,

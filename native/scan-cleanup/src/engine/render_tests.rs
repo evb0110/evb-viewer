@@ -3277,6 +3277,69 @@ mod tests {
             .any(|warning| warning.contains("grayscale rendition was emitted instead")));
     }
 
+
+    #[test]
+    fn blank_offwhite_leaf_with_dust_specks_stays_pure_white_bw() {
+        // Off-white scanned spread (~231 +/- 8 grain, so thousands of pixels dip
+        // below 224) with printed text on the left leaf and a blank right leaf
+        // containing two isolated dust specks must keep the right leaf pure-white
+        // B&W rather than falling back to grayscale or keeping dust specks.
+        let mut source = GrayImage::new(1_720, 1_200, 231);
+        for y in 0..source.height() {
+            for x in 0..source.width() {
+                let grain = ((x * 13 + y * 29) % 15) as i16 - 8;
+                source.set(x, y, (231 + grain).clamp(0, 255) as u8);
+            }
+        }
+        // Printed title block on the left leaf.
+        for row in 0..8 {
+            let y0 = 360 + row * 48;
+            for x in 240..620 {
+                if (x / 10) % 2 == 0 {
+                    for y in y0..y0 + 18 {
+                        source.set(x, y, 48);
+                    }
+                }
+            }
+        }
+        // Two isolated dust specks on the otherwise blank right leaf.
+        for &(cx, cy) in &[(1_280usize, 260usize), (1_390usize, 780usize)] {
+            for dy in 0..3 {
+                for dx in 0..3 {
+                    source.set(cx + dx, cy + dy, 190 + ((dx + dy) * 3) as u8);
+                }
+            }
+        }
+        let result = clean_page(
+            &source,
+            &CleanupOptions {
+                dpi: 150.0,
+                output_mode: OutputMode::Bw,
+                normalize_illumination: true,
+                despeckle: true,
+                crop_content: true,
+                match_page_size: false,
+                layout: crate::LayoutMode::TwoPage,
+                ..CleanupOptions::default()
+            },
+            0,
+        )
+        .unwrap();
+        assert_eq!(result.outputs.len(), 2);
+        let right = &result.outputs[1];
+        assert_eq!(right.metadata.output_mode, OutputMode::Bw);
+        assert!(
+            right.image.to_gray().data().iter().all(|&value| value == 255),
+            "blank leaf in B&W mode must remain pure white without gray speckles"
+        );
+        assert!(!right
+            .metadata
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("grayscale rendition was emitted instead")));
+    }
+
+
     #[test]
     fn small_text_on_gray_paper_is_never_erased_as_a_blank_page() {
         let background = 152u8;

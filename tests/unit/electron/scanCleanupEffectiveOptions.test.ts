@@ -130,6 +130,24 @@ describe('effective scan cleanup options', () => {
                 qualityPath: 'raster',
             }).layout,
         ).toBe('force-two-page');
+        // Explicit document-level or page-level Force two-page spreads must NOT
+        // replay cached automaticSplit / sourceCleanupGeometry from Auto detection,
+        // otherwise native cut certification treats the forced layout as an
+        // automatic cut and can withdraw it on full-bleed photo spreads.
+        const forcedEffective = resolveEffectiveScanCleanupOptions({
+            options: {...options, layoutMode: 'force-two-page'},
+            pageOverride: createScanCleanupPageOverride(),
+            dpi: 300,
+            observedLayout: 'two-page-spread',
+            automaticSplit: {xNormalized: 0.485, rotationDegrees: 0},
+            sourceCleanupGeometry: scanCleanupSourceGeometry({
+                leafBoundaries: {leftEndXNormalized: 0.48, rightStartXNormalized: 0.49, certification: 'kept'},
+            }),
+            qualityPath: 'raster',
+        });
+        expect(forcedEffective.layout).toBe('force-two-page');
+        expect(forcedEffective.automaticSplit).toBeUndefined();
+        expect(forcedEffective.sourceCleanupGeometry).toBeUndefined();
         expect(
             resolveEffectiveScanCleanupOptions({
                 options,
