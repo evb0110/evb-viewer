@@ -4,6 +4,7 @@ import type {ComputedRef, Ref} from 'vue';
 import type {TPdfZoomState, TFitMode, TPdfViewRotation, TPdfViewMode, TZoomMode} from '@contracts/shared';
 import {useResizeObserver} from '@vueuse/core';
 import type {IPageRange} from '@app/types/pdfUi';
+import {resolvePdfRasterSourceMaxPixels, type TPdfRasterDisplayProfile} from '@app/types/pdfRasterDisplayProfile';
 import {
     consumeDocumentViewportPaneRelocationScrollFence,
     DOCUMENT_WHEEL_ZOOM_GESTURE_GRACE_MS,
@@ -16,6 +17,7 @@ import {
     type IPdfPageLayoutMetrics,
     getLayoutPageScale,
     getLayoutPageTop,
+    resolveBoundedRasterDimensions,
     resolveLayoutPhysicalScrollOrigin,
     createLayoutPhysicalScrollSession,
     readScrollbarGutterThickness,
@@ -57,6 +59,7 @@ export interface IPdfViewportDemand {
     readonly nearbyPages: readonly number[];
     readonly residentPages: readonly number[];
     readonly mountedPages: readonly number[];
+    readonly maxBufferSurfacePixels: number;
     readonly currentPage: number;
     readonly destinationPage: number | null;
     readonly operational: boolean;
@@ -86,6 +89,8 @@ export interface ICreatePdfViewportSessionOptions {
     performancePolicy: IPdfRenderPerformancePolicy;
     maxBufferCanvasPixels: number;
     settledMaxCanvasPixels: number;
+    settledMaxCanvasDimension?: number | undefined;
+    rasterDisplayProfile?: ComputedRef<TPdfRasterDisplayProfile | null> | undefined;
     viewerContainer: Ref<HTMLElement | null>;
     viewportWritePort: IPdfViewportWritePort;
     zoom: ComputedRef<number>;
@@ -567,8 +572,15 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         const width = metric?.width ?? basePageWidth.value ?? 1;
         const height = metric?.height ?? basePageHeight.value ?? 1;
         const scaled = getPageRenderScale(pageNumber) * options.outputScale.value;
-        const requestedPixels = Math.max(1, Math.round(width * scaled)) * Math.max(1, Math.round(height * scaled));
-        return Math.min(requestedPixels, options.settledMaxCanvasPixels);
+        const sourceMaxPixels = resolvePdfRasterSourceMaxPixels(options.rasterDisplayProfile?.value ?? null, pageNumber);
+        const maxPixels =
+            sourceMaxPixels === null ? options.settledMaxCanvasPixels : Math.min(options.settledMaxCanvasPixels, sourceMaxPixels);
+        return resolveBoundedRasterDimensions({
+            width: width * scaled,
+            height: height * scaled,
+            maxPixels,
+            ...(options.settledMaxCanvasDimension === undefined ? {} : {maxDimension: options.settledMaxCanvasDimension}),
+        }).pixels;
     }
     const demand = shallowRef<IPdfViewportDemand>({
         revision: 0,
@@ -580,6 +592,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         nearbyPages: [],
         residentPages: [],
         mountedPages: [],
+        maxBufferSurfacePixels: 0,
         currentPage: 1,
         destinationPage: null,
         operational: false,
@@ -608,6 +621,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
             previous.currentPage === next.currentPage &&
             previous.destinationPage === next.destinationPage &&
             previous.mandatoryRaster === next.mandatoryRaster &&
+            previous.maxBufferSurfacePixels === next.maxBufferSurfacePixels &&
             areNumberArraysEqual(previous.requiredPages, next.requiredPages) &&
             areNumberArraysEqual(previous.nearbyPages, next.nearbyPages) &&
             areNumberArraysEqual(previous.residentPages, next.residentPages) &&
@@ -628,6 +642,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
                 nearbyPages: [],
                 residentPages: [],
                 mountedPages: [],
+                maxBufferSurfacePixels: 0,
                 currentPage: currentPage.value,
                 destinationPage: singlePageScroll.renderTargetPage.value,
                 operational: false,
@@ -663,6 +678,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
                 ]),
             ],
             mountedPages,
+            maxBufferSurfacePixels: plan.maxPixelsPerBufferCanvas,
             currentPage: currentPage.value,
             destinationPage: singlePageScroll.renderTargetPage.value,
             operational: true,

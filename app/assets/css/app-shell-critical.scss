@@ -178,6 +178,11 @@ body {
     opacity: var(--app-opacity-subtle);
 }
 
+html.app-low-graphics .browser-install-hint {
+    background: var(--ui-bg-elevated);
+    backdrop-filter: none;
+}
+
 .browser-install-link {
     display: inline-flex;
     align-items: center;

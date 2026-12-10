@@ -1,5 +1,17 @@
 import {describe, expect, it} from 'vitest';
-import {DJVU_PREVIEW_HEADROOM, resolveDjvuPreviewResolutionPlan} from '@app/utils/djvuPreviewResolution';
+import {DJVU_PREVIEW_MAX_OUTPUT_PIXELS} from '@contracts/djvuResourceLimits';
+import {
+    DJVU_PREVIEW_HEADROOM,
+    resolveDjvuEffectivePreviewDimensions,
+    resolveDjvuPreviewCaps,
+    resolveDjvuPreviewResolutionPlan,
+} from '@app/utils/djvuPreviewResolution';
+import {
+    PDF_SETTLED_MAX_CANVAS_DIMENSION_CONSTRAINED,
+    PDF_SETTLED_MAX_CANVAS_DIMENSION_DEFAULT,
+    PDF_SETTLED_MAX_CANVAS_PIXELS_LOW_TIER,
+    resolvePerformanceProfile,
+} from '@app/utils/performanceProfile';
 
 describe('resolveDjvuPreviewResolutionPlan', () => {
     it('subsamples low-DPI fit-width previews with quality headroom', () => {
@@ -63,6 +75,67 @@ describe('resolveDjvuPreviewResolutionPlan', () => {
         ).toEqual({
             targetPx: 150,
             subsample: 12,
+        });
+    });
+
+    it('resolves identical effective capped dimensions across consecutive high-zoom steps', () => {
+        const areaClamped300 = resolveDjvuEffectivePreviewDimensions({
+            pageSize: {width: 3_600, height: 5_100},
+            requestedWidthPx: 2_800,
+            maxOutputPixels: PDF_SETTLED_MAX_CANVAS_PIXELS_LOW_TIER,
+            maxDimension: PDF_SETTLED_MAX_CANVAS_DIMENSION_CONSTRAINED,
+        });
+        const areaClamped500 = resolveDjvuEffectivePreviewDimensions({
+            pageSize: {width: 3_600, height: 5_100},
+            requestedWidthPx: 4_800,
+            maxOutputPixels: PDF_SETTLED_MAX_CANVAS_PIXELS_LOW_TIER,
+            maxDimension: PDF_SETTLED_MAX_CANVAS_DIMENSION_CONSTRAINED,
+        });
+        expect(areaClamped300).toEqual(areaClamped500);
+        expect(areaClamped300.pixels).toBeLessThanOrEqual(PDF_SETTLED_MAX_CANVAS_PIXELS_LOW_TIER);
+        expect(areaClamped300.wasClamped).toBe(true);
+
+        const edgeClamped400 = resolveDjvuEffectivePreviewDimensions({
+            pageSize: {width: 1_500, height: 6_000},
+            requestedWidthPx: 1_200,
+            maxOutputPixels: PDF_SETTLED_MAX_CANVAS_PIXELS_LOW_TIER,
+            maxDimension: PDF_SETTLED_MAX_CANVAS_DIMENSION_CONSTRAINED,
+        });
+        const edgeClamped800 = resolveDjvuEffectivePreviewDimensions({
+            pageSize: {width: 1_500, height: 6_000},
+            requestedWidthPx: 2_400,
+            maxOutputPixels: PDF_SETTLED_MAX_CANVAS_PIXELS_LOW_TIER,
+            maxDimension: PDF_SETTLED_MAX_CANVAS_DIMENSION_CONSTRAINED,
+        });
+        expect(edgeClamped400).toEqual(edgeClamped800);
+        expect(edgeClamped400).toMatchObject({width: 1_024, height: 4_096, wasClamped: true});
+    });
+
+    it('tightens DjVu preview caps only for constrained, mobile, or verified software-GPU profiles', () => {
+        const capableCaps = resolveDjvuPreviewCaps(
+            resolvePerformanceProfile({
+                totalMemoryBytes: 32 * 1024 ** 3,
+                hardwareConcurrency: 12,
+                softwareGpu: false,
+            }),
+        );
+        expect(capableCaps).toEqual({
+            maxOutputPixels: DJVU_PREVIEW_MAX_OUTPUT_PIXELS,
+            maxDimension: PDF_SETTLED_MAX_CANVAS_DIMENSION_DEFAULT,
+            constrained: false,
+        });
+
+        const softwareCaps = resolveDjvuPreviewCaps(
+            resolvePerformanceProfile({
+                totalMemoryBytes: 32 * 1024 ** 3,
+                hardwareConcurrency: 12,
+                softwareGpu: true,
+            }),
+        );
+        expect(softwareCaps).toEqual({
+            maxOutputPixels: PDF_SETTLED_MAX_CANVAS_PIXELS_LOW_TIER,
+            maxDimension: PDF_SETTLED_MAX_CANVAS_DIMENSION_CONSTRAINED,
+            constrained: true,
         });
     });
 });

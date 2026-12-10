@@ -107,6 +107,7 @@ function createPresentationHarness() {
     const emit = vi.fn();
     const scheduleRender = vi.fn();
     let pageScale = 2;
+    let availableSurfaceBytes = 0;
     const presentation = createDocumentPageSourcePresentation({
         t: ((key: string) => (key === 'common.pageRenderFailed' ? 'Unable to render this page' : key)) as TTranslateFn,
         chassisAuthority: null,
@@ -120,6 +121,7 @@ function createPresentationHarness() {
         getOpeningTarget: () => null,
         isFenceCurrent: (candidate) => candidate === fence,
         openSurfaceRenderOwner: undefined,
+        readAvailableSurfaceBytes: () => availableSurfaceBytes,
         readContinuousScroll: () => false,
         readCurrentPage: () => 1,
         readFence: () => fence,
@@ -144,14 +146,17 @@ function createPresentationHarness() {
         scheduleRender,
     });
     const state: IDocumentPageSourceVisualState = reactive({
+        downgraded: false,
         error: null,
         failurePresentation: null,
         generation: 1,
+        grantedWidthPx: 100,
         lease: oldLease,
         priority: 'navigation',
         ready: true,
         retryCount: 0,
         unsubscribeInvalidation: null,
+        downgradedAvailableBytes: null,
         widthPx: 100,
     });
     presentation.pageStates.set(1, state);
@@ -168,6 +173,9 @@ function createPresentationHarness() {
         renderMountedPages,
         resolveReplacement,
         scheduleRender,
+        setAvailableSurfaceBytes: (value: number) => {
+            availableSurfaceBytes = value;
+        },
         setPageScale: (value: number) => {
             pageScale = value;
         },
@@ -365,5 +373,102 @@ describe('document page-source presentation lifecycle', () => {
 
         expect(harness.presentation.pageStates.get(1)).toBeUndefined();
         expect(harness.emit).not.toHaveBeenCalledWith('loadError', expect.anything());
+    });
+
+    it('reuses identical capped DjVu surfaces across consecutive high-zoom steps with zero repeated renders', async () => {
+        const harness = createPresentationHarness();
+        const cappedWidth = 250;
+        harness.source.resolveEffectiveRenderWidthPx = vi.fn((_pageNumber: number, requestedWidthPx: number) =>
+            Math.min(cappedWidth, requestedWidthPx),
+        );
+        const cappedRelease = vi.fn();
+        const cappedLease: IDocumentRenderLease = {
+            bytes: cappedWidth * cappedWidth * 4,
+            heightPx: cappedWidth,
+            release: cappedRelease,
+            surface: 'blob:capped-surface',
+            widthPx: cappedWidth,
+        };
+        const renderPage = vi.mocked(harness.source.renderPage);
+        renderPage.mockResolvedValue(cappedLease);
+        harness.presentation.beginSourceGeneration();
+
+        // First high-zoom step (3x -> 300 requested -> 250 effective cap) renders once.
+        harness.setPageScale(3);
+        await harness.presentation.renderPage(1);
+        expect(renderPage).toHaveBeenCalledTimes(1);
+        expect(renderPage).toHaveBeenLastCalledWith(
+            expect.objectContaining({
+                pageNumber: 1,
+                widthPx: cappedWidth,
+            }),
+        );
+        harness.image.dataset.pageRenderGeneration = String(harness.presentation.pageStates.get(1)?.generation);
+        await harness.presentation.handleSurfaceLoad(1, cappedLease.surface as string, createCurrentTargetEvent(harness.image));
+        expect(harness.presentation.getVisual(1)).toBe('fresh');
+
+        // Consecutive higher zoom steps (4x -> 400, 6x -> 600, 10x -> 1000) all resolve to 250 effective px
+        // and reuse the committed surface with zero additional decodes or PNG encodes.
+        for (const nextScale of [4, 6, 10]) {
+            harness.setPageScale(nextScale);
+            await harness.presentation.renderPage(1);
+        }
+        expect(renderPage).toHaveBeenCalledTimes(1);
+        expect(cappedRelease).not.toHaveBeenCalled();
+
+        harness.presentation.dispose();
+        expect(cappedRelease).toHaveBeenCalledOnce();
+    });
+
+    it('reconsiders a downgraded DjVu lease once headroom improves without looping under unchanged pressure', async () => {
+        const harness = createPresentationHarness();
+        const renderPage = vi.mocked(harness.source.renderPage);
+        const downgradedRelease = vi.fn();
+        const fullRelease = vi.fn();
+        const downgradedLease: IDocumentRenderLease = {
+            bytes: 140 * 140 * 4,
+            heightPx: 140,
+            widthPx: 140,
+            downgraded: true,
+            release: downgradedRelease,
+            surface: 'blob:downgraded-140',
+        };
+        const fullLease: IDocumentRenderLease = {
+            bytes: 300 * 300 * 4,
+            heightPx: 300,
+            widthPx: 300,
+            release: fullRelease,
+            surface: 'blob:full-300',
+        };
+        vi.spyOn(HTMLImageElement.prototype, 'decode').mockResolvedValue(undefined);
+        renderPage.mockResolvedValueOnce(downgradedLease).mockResolvedValueOnce(fullLease);
+        harness.presentation.beginSourceGeneration();
+
+        // First render at 3x (300 px) under pressure (100 KB free) commits a downgraded 140 px lease.
+        harness.setAvailableSurfaceBytes(100_000);
+        harness.setPageScale(3);
+        await harness.presentation.renderPage(1);
+        harness.image.dataset.pageRenderGeneration = String(harness.presentation.pageStates.get(1)?.generation);
+        await harness.presentation.handleSurfaceLoad(1, downgradedLease.surface as string, createCurrentTargetEvent(harness.image));
+        expect(harness.presentation.pageStates.get(1)?.downgraded).toBe(true);
+        expect(harness.presentation.pageStates.get(1)?.grantedWidthPx).toBe(140);
+
+        // Immediate pass while pressure is still unchanged must NOT loop or exhaust upgrade eligibility.
+        await harness.presentation.renderPage(1);
+        expect(renderPage).toHaveBeenCalledTimes(1);
+
+        // Once headroom frees up (500 KB free), a render pass upgrades the downgraded 140 px lease to 300 px.
+        harness.setAvailableSurfaceBytes(500_000);
+        await harness.presentation.renderPage(1);
+        expect(renderPage).toHaveBeenCalledTimes(2);
+        expect(harness.presentation.pageStates.get(1)?.downgraded).toBe(false);
+        expect(harness.presentation.pageStates.get(1)?.grantedWidthPx).toBe(300);
+        expect(downgradedRelease).toHaveBeenCalledOnce();
+
+        // Once upgraded to full 300 px, subsequent passes reuse the full bitmap.
+        await harness.presentation.renderPage(1);
+        expect(renderPage).toHaveBeenCalledTimes(2);
+        harness.presentation.dispose();
+        expect(fullRelease).toHaveBeenCalledOnce();
     });
 });

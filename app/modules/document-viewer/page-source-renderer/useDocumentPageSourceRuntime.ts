@@ -63,7 +63,7 @@ import {resolveDocumentPageSourceRenderDemand} from '@app/modules/document-viewe
 import {resolveDocumentPageSourceRenderQueue} from '@app/modules/document-viewer/page-source-renderer/resolveDocumentPageSourceRenderQueue';
 import {
     createDocumentPageSourcePresentation,
-    resolveDocumentPageSourceRenderWidthPx,
+    resolveEffectiveDocumentPageSourceRenderWidthPx,
 } from '@app/modules/document-viewer/page-source-renderer/documentPageSourcePresentation';
 import {createPageSourcePagedWheelNavigation} from '@app/modules/document-viewer/page-source-renderer/createPageSourcePagedWheelNavigation';
 import {createDocumentPageMetricPublication} from '@app/modules/document-viewer/page-source-renderer/createDocumentPageMetricPublication';
@@ -501,7 +501,25 @@ export const useDocumentPageSourceRuntime = (options: {
             currentPage: navigationTargetPage.value ?? currentPage.value,
             estimatePagePixels: (pageNumber) => {
                 const layout = pageLayouts.value[pageNumber - 1];
-                return layout ? layout.width * layout.height * pixelRatio.value ** 2 : 1;
+                if (!layout) {
+                    return 1;
+                }
+                const metric = pageMetrics.value[pageNumber - 1];
+                if (metric && source.value?.resolveEffectiveRenderWidthPx) {
+                    const effectiveWidthPx = resolveEffectiveDocumentPageSourceRenderWidthPx(
+                        source.value,
+                        pageNumber,
+                        metric,
+                        pageDisplayLayouts.value[pageNumber - 1]?.scale ?? effectiveZoom.value,
+                        pixelRatio.value,
+                    );
+                    const effectiveHeightPx = Math.max(
+                        1,
+                        Math.round((effectiveWidthPx * metric.heightPoints) / Math.max(1, metric.widthPoints)),
+                    );
+                    return effectiveWidthPx * effectiveHeightPx;
+                }
+                return layout.width * layout.height * pixelRatio.value ** 2;
             },
             maxBufferPixels: rasterBufferProfile.maxBufferCanvasPixels,
             maximumResidentPages:
@@ -659,6 +677,14 @@ export const useDocumentPageSourceRuntime = (options: {
         readSrc: () => props.value.src,
     });
     const {t} = useTypedI18n();
+    const readAvailableSurfaceBytes = () => {
+        if (typeof surfaceBudget.getSnapshot !== 'function') {
+            return 0;
+        }
+        const snapshot = surfaceBudget.getSnapshot();
+        const nonReclaimableBytes = Math.max(0, snapshot.reservedBytes - (snapshot.reclaimableBytes ?? 0));
+        return Math.max(0, snapshot.effectiveMaxBytes - nonReclaimableBytes);
+    };
     const presentation = createDocumentPageSourcePresentation({
         t,
         chassisAuthority,
@@ -668,6 +694,7 @@ export const useDocumentPageSourceRuntime = (options: {
         getOpeningTarget: getChassisOpeningShellTarget,
         isFenceCurrent: transitions.isCurrent,
         openSurfaceRenderOwner,
+        readAvailableSurfaceBytes,
         readContinuousScroll: () => props.value.continuousScroll,
         readCurrentPage: () => currentPage.value,
         readFence: transitions.readFence,
@@ -683,6 +710,23 @@ export const useDocumentPageSourceRuntime = (options: {
         renderSession,
         scheduleRender: () => scheduleRender.schedule(),
     });
+    const unsubscribeSurfaceHeadroom =
+        surfaceBudget.subscribeHeadroomChange?.(() => {
+            if (!props.value.isActive || !source.value) {
+                return;
+            }
+            const availableBytes = readAvailableSurfaceBytes();
+            for (const state of presentation.pageStates.values()) {
+                if (
+                    state.downgraded &&
+                    state.lease &&
+                    (state.downgradedAvailableBytes === null || availableBytes > state.downgradedAvailableBytes)
+                ) {
+                    scheduleRender.schedule();
+                    return;
+                }
+            }
+        }) ?? null;
     const activeRenderCounts = new Map<number, number>();
     const activeRenderPromises = new Set<Promise<void>>();
     function needsPageRender(pageNumber: number) {
@@ -691,17 +735,23 @@ export const useDocumentPageSourceRuntime = (options: {
             return false;
         }
         const metric = pageMetrics.value[pageNumber - 1];
-        return (
-            !state?.lease ||
-            !state.ready ||
-            !metric ||
-            state.widthPx !==
-                resolveDocumentPageSourceRenderWidthPx(
-                    metric,
-                    pageDisplayLayouts.value[pageNumber - 1]?.scale ?? effectiveZoom.value,
-                    pixelRatio.value,
-                )
+        if (!state?.lease || !state.ready || !metric) {
+            return true;
+        }
+        const effectiveWidthPx = resolveEffectiveDocumentPageSourceRenderWidthPx(
+            source.value,
+            pageNumber,
+            metric,
+            pageDisplayLayouts.value[pageNumber - 1]?.scale ?? effectiveZoom.value,
+            pixelRatio.value,
         );
+        if (state.widthPx !== effectiveWidthPx && state.grantedWidthPx !== effectiveWidthPx && state.lease.widthPx !== effectiveWidthPx) {
+            return true;
+        }
+        if (state.downgraded && state.lease.widthPx < effectiveWidthPx) {
+            return state.downgradedAvailableBytes === null || readAvailableSurfaceBytes() > state.downgradedAvailableBytes;
+        }
+        return false;
     }
     function trackRenderSlot(pageNumber: number, run: () => Promise<void>) {
         activeRenderCounts.set(pageNumber, (activeRenderCounts.get(pageNumber) ?? 0) + 1);
@@ -1321,6 +1371,7 @@ export const useDocumentPageSourceRuntime = (options: {
             }) ?? null;
     });
     onBeforeUnmount(() => {
+        unsubscribeSurfaceHeadroom?.();
         transitions.dispose();
         cancelInactiveLeaseRelease();
         releaseViewportFeature?.();

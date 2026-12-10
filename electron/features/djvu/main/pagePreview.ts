@@ -62,6 +62,17 @@ function normalizePreviewTargetWidth(options: IDjvuPagePreviewOptions | undefine
     return targetWidthPx;
 }
 
+function normalizePreviewTargetHeight(options: IDjvuPagePreviewOptions | undefined) {
+    const targetHeightPx = options?.targetHeightPx;
+    if (targetHeightPx === undefined) {
+        return undefined;
+    }
+    if (!Number.isFinite(targetHeightPx) || !Number.isInteger(targetHeightPx) || targetHeightPx < 1) {
+        throw new Error('Invalid DjVu preview target height value (expected a positive integer)');
+    }
+    return targetHeightPx;
+}
+
 function getMinimumPreviewSubsample(pageSize: Omit<IDjvuPageSize, 'dpi'> | null) {
     if (!pageSize || pageSize.width <= 0 || pageSize.height <= 0) {
         return 1;
@@ -77,14 +88,6 @@ interface IDjvuPreviewRenderPlan {
     subsample: number;
     targetHeightPx?: number;
     targetWidthPx?: number;
-}
-
-function clampPreviewTargetWidth(requestedTargetWidth: number, pageSize: Omit<IDjvuPageSize, 'dpi'>, subsample: number) {
-    const renderedNativeWidth = Math.max(1, Math.round(pageSize.width / subsample));
-    if (requestedTargetWidth >= renderedNativeWidth) {
-        return undefined;
-    }
-    return requestedTargetWidth;
 }
 
 interface IDjvuPagePreviewLifecycleOptions {
@@ -115,6 +118,7 @@ async function resolvePreviewRenderPlan(
 ): Promise<IDjvuPreviewRenderPlan> {
     const requestedSubsample = normalizePreviewSubsample(options) ?? 1;
     const requestedTargetWidth = normalizePreviewTargetWidth(options);
+    const requestedTargetHeight = normalizePreviewTargetHeight(options);
     const pageSize = await getDjvuPageSizeForViewing(djvuPath, pageNumber, lifecycleOptions).catch((error: unknown) => {
         if (getUnprovenNativeTerminationDetail(error) !== undefined) {
             throw error;
@@ -122,18 +126,25 @@ async function resolvePreviewRenderPlan(
         return null;
     });
     const subsample = Math.max(requestedSubsample, getMinimumPreviewSubsample(pageSize));
-    if (!pageSize || requestedTargetWidth === undefined) {
+    if (!pageSize || (requestedTargetWidth === undefined && requestedTargetHeight === undefined)) {
         return {subsample};
     }
 
-    const targetWidthPx = clampPreviewTargetWidth(requestedTargetWidth, pageSize, subsample);
-    if (targetWidthPx === undefined) {
+    const renderedNativeWidth = Math.max(1, Math.ceil(pageSize.width / subsample));
+    const renderedNativeHeight = Math.max(1, Math.ceil(pageSize.height / subsample));
+    const targetWidthPx = requestedTargetWidth === undefined ? renderedNativeWidth : Math.min(requestedTargetWidth, renderedNativeWidth);
+    const aspectHeightPx = Math.max(1, Math.round((targetWidthPx * pageSize.height) / pageSize.width));
+    const targetHeightPx =
+        requestedTargetHeight === undefined
+            ? Math.min(aspectHeightPx, renderedNativeHeight)
+            : Math.min(aspectHeightPx, requestedTargetHeight, renderedNativeHeight);
+    if (targetWidthPx >= renderedNativeWidth && targetHeightPx >= renderedNativeHeight) {
         return {subsample};
     }
 
     return {
         subsample,
-        targetHeightPx: Math.max(1, Math.round((targetWidthPx * pageSize.height) / pageSize.width)),
+        targetHeightPx,
         targetWidthPx,
     };
 }

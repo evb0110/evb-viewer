@@ -66,7 +66,7 @@ import {runDetached} from '@electron/utils/runDetached';
 import {resolveApplicationVersion} from '@electron/appVersion';
 import {createUnhandledRejectionRecovery, decideUnhandledRejection} from '@electron/unhandledRejectionRecovery';
 import {clearWorkspaceCheckpoint, flushPendingWorkspaceCheckpointSave} from '@electron/workspaceCheckpointStore';
-import {initializeHostResourceProfile} from '@electron/resources/hostResourceProfile';
+import {awaitInitialHostGpuStatus, initializeHostResourceProfile} from '@electron/resources/hostResourceProfile';
 import {configureMainJobBroker} from '@electron/resources/jobBroker';
 import {initializeElectronTranslations} from '@electron/te';
 
@@ -815,10 +815,15 @@ void runInitSequence({
     initializeResourceRuntime: async () => {
         const settings = await loadSettings();
         setMainDiagnosticsPreference(settings.clientDiagnosticsPreference);
-        const resourceProfile = initializeHostResourceProfile({
-            app,
-            performanceMode: readLaunchPerformanceMode(settings),
-        });
+        const resourceProfile =
+            (initializeHostResourceProfile({
+                app,
+                performanceMode: readLaunchPerformanceMode(settings),
+            }),
+            await awaitInitialHostGpuStatus(app)) ??
+            (() => {
+                throw new Error('Host resource profile unavailable after initialization');
+            })();
         configureMainJobBroker(resourceProfile);
         startupTrace.log(
             `Host resource profile initialized: tier=${resourceProfile.tier}, ` +

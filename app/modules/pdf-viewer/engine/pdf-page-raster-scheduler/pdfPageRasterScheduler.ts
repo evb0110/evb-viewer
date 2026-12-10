@@ -49,18 +49,38 @@ export interface IPdfRasterDemandPolicy<TInput> {
     compareWithinLane(left: IPdfRasterDemand, right: IPdfRasterDemand): number;
 }
 
+export interface IPdfRasterPrepareContext {
+    /**
+     * Bounded pixel budget granted when live committed surfaces and overlap
+     * leave less headroom than the full requested raster. Undefined when the
+     * full requested raster fits or bounded fallback is disabled.
+     */
+    readonly maxGrantedPixels?: number | undefined;
+    /** Total replacement byte grant (base + appearance copies) when bounded fallback is active. */
+    readonly replacementGrantBytes?: number | undefined;
+    /** Reads the latest replacement byte grant after any post-annotation reclaim. */
+    readonly readReplacementGrantBytes?: (() => number) | undefined;
+    /** Workspace surface headroom available before this replacement started. */
+    readonly availableBytesBeforeRender?: number | undefined;
+    /** True when the scheduler granted fewer pixels than requested due to workspace overlap. */
+    readonly budgetDowngraded?: boolean | undefined;
+}
+
 export interface IPdfRasterRenderTarget<TPrepared> {
     readonly id: string;
+    readonly acceptsBoundedGrant?: boolean | undefined;
     prepare(
         demand: IPdfRasterDemand,
         page: IPdfPage,
         signal: AbortSignal,
         captureSettlement: TPdfPageOperationSettlementCapture,
         reserveAdditionalBytes: (bytes: number) => void,
+        prepareContext?: IPdfRasterPrepareContext,
     ): Promise<TPrepared | null>;
     start(prepared: TPrepared, page: IPdfPage): IPdfRenderTask;
     commit(prepared: TPrepared, demand: IPdfRasterDemand, commitRaster: () => boolean): boolean | Promise<boolean>;
     additionalResourceBytes?(prepared: TPrepared): number;
+    grantedPixels?(prepared: TPrepared): number;
     discard(prepared: TPrepared): void;
     onRenderStall?: ((payload: IPageRenderStallPayload) => void) | undefined;
     /** A still-current demand ended without a raster: its render failed or the target declined it. */
@@ -128,6 +148,8 @@ export interface IPdfPageRasterScheduler {
     invalidate(scope: IPdfRasterInvalidation): void;
     cancelSource(sourceId: string, options?: {demoteResidents?: boolean}): Promise<void>;
     releaseSource(sourceId: string): Promise<void>;
+    availableSurfaceBytes?(): number;
+    subscribeHeadroomChange?(listener: () => void): () => void;
     snapshot(): IPdfRasterSchedulerSnapshot;
     dispose(): Promise<void>;
 }
@@ -190,7 +212,19 @@ const LANE_CONTINUATION_PRIORITY: Record<TPdfRasterLane, TPdfRenderContinuationP
     prefetch: 'prefetch',
 };
 const MAX_COMMITTING_OVERLAP = 1;
+const MIN_BOUNDED_FALLBACK_BYTES = 4 * 1024 * 1024;
 let nextSchedulerScopeId = 0;
+
+function resolveBoundedRequiredBytes(requestedBytes: number, availableBytes: number, effectiveMaxBytes: number) {
+    if (availableBytes >= requestedBytes) {
+        return null;
+    }
+    const floorBytes = Math.min(
+        requestedBytes,
+        Math.max(RGBA_BYTES_PER_PIXEL, Math.min(MIN_BOUNDED_FALLBACK_BYTES, Math.floor(effectiveMaxBytes / 4))),
+    );
+    return Math.min(requestedBytes, Math.max(availableBytes, floorBytes));
+}
 
 function createLaneCounts() {
     return {
@@ -398,6 +432,30 @@ export function createPdfPageRasterScheduler(options: ICreatePdfPageRasterSchedu
         }
     }
 
+    function reclaimSpeculativeInFlightWork(excludeWork: IRasterWork, requiredLaneOrder: number, bytesNeeded: number) {
+        if (bytesNeeded <= 0) {
+            return;
+        }
+        const candidates = [...inFlight.values()]
+            .filter(
+                (other) =>
+                    other !== excludeWork &&
+                    !other.controller.signal.aborted &&
+                    LANE_ORDER[other.demand.lane] < requiredLaneOrder &&
+                    other.reservation !== null,
+            )
+            .sort((left, right) => LANE_ORDER[left.demand.lane] - LANE_ORDER[right.demand.lane] || right.sequence - left.sequence);
+        let reclaimed = 0;
+        for (const candidate of candidates) {
+            if (reclaimed >= bytesNeeded) {
+                break;
+            }
+            const candidateBytes = candidate.reservation?.bytes ?? 0;
+            cancelWork(candidate, 'surface-budget-reclaim');
+            reclaimed += candidateBytes;
+        }
+    }
+
     async function executeWork(work: IRasterWork) {
         let committed = false;
         let requeue = false;
@@ -443,10 +501,49 @@ export function createPdfPageRasterScheduler(options: ICreatePdfPageRasterSchedu
                 return;
             }
             const category = work.demand.lane.startsWith('thumbnail') ? 'pdf-thumbnail-canvas' : 'pdf-page-canvas';
+            const isRequired = work.demand.lane === 'navigation-target' || work.demand.lane === 'viewport-visible';
+            const requestedBytes = Math.max(1, Math.ceil(work.demand.estimatedPixels)) * RGBA_BYTES_PER_PIXEL;
+            let reservedBaseBytes = requestedBytes;
+            let maxGrantedPixels: number | undefined;
+            let availableBytesBeforeRender: number | undefined;
+            let replacementGrantBytes: number | null = null;
+            if (isRequired) {
+                let snapshot = surfaceBudget.getSnapshot();
+                let nonReclaimableBytes = Math.max(0, snapshot.reservedBytes - (snapshot.reclaimableBytes ?? 0));
+                let availableBytes = Math.max(0, snapshot.effectiveMaxBytes - nonReclaimableBytes);
+                if (nonReclaimableBytes + requestedBytes > snapshot.effectiveMaxBytes) {
+                    // Reclaim speculative/background work before deciding whether a required
+                    // visible or navigation raster needs a bounded fallback grant, while
+                    // keeping live committed pixels intact until replacement commits.
+                    reclaimSpeculativeInFlightWork(
+                        work,
+                        LANE_ORDER['viewport-visible'],
+                        nonReclaimableBytes + requestedBytes - snapshot.effectiveMaxBytes,
+                    );
+                    surfaceBudget.enforceBudget();
+                    snapshot = surfaceBudget.getSnapshot();
+                    nonReclaimableBytes = Math.max(0, snapshot.reservedBytes - (snapshot.reclaimableBytes ?? 0));
+                    availableBytes = Math.max(0, snapshot.effectiveMaxBytes - nonReclaimableBytes);
+                    if (work.target.acceptsBoundedGrant === true && availableBytes < requestedBytes) {
+                        const boundedBytes = resolveBoundedRequiredBytes(requestedBytes, availableBytes, snapshot.effectiveMaxBytes);
+                        if (boundedBytes !== null && boundedBytes < requestedBytes) {
+                            reservedBaseBytes = boundedBytes;
+                            maxGrantedPixels = Math.max(1, Math.floor(boundedBytes / RGBA_BYTES_PER_PIXEL));
+                        }
+                    }
+                }
+                availableBytesBeforeRender = availableBytes;
+                if (work.target.acceptsBoundedGrant === true) {
+                    // Track the total replacement headroom (base + appearance copies)
+                    // even when the base fits initially so post-annotation appearance
+                    // copies shrink the base canvas instead of exceeding the workspace cap.
+                    replacementGrantBytes = Math.max(reservedBaseBytes, availableBytes);
+                }
+            }
             const reservationRequest: Parameters<typeof surfaceBudget.reserve>[0] = {
                 scopeId: surfaceScopeId,
                 category,
-                bytes: Math.max(1, Math.ceil(work.demand.estimatedPixels)) * RGBA_BYTES_PER_PIXEL,
+                bytes: reservedBaseBytes,
                 priority: LANE_ORDER[work.demand.lane],
                 // A raster on screen stays charged until replaced.
                 canEvict: () => residents.has(work.key) && !isPageVisiblyDemanded(work),
@@ -457,10 +554,7 @@ export function createPdfPageRasterScheduler(options: ICreatePdfPageRasterSchedu
                     }
                 },
             };
-            work.reservation =
-                work.demand.lane === 'navigation-target' || work.demand.lane === 'viewport-visible'
-                    ? surfaceBudget.reserve(reservationRequest)
-                    : surfaceBudget.tryReserve(reservationRequest);
+            work.reservation = isRequired ? surfaceBudget.reserve(reservationRequest) : surfaceBudget.tryReserve(reservationRequest);
             // A speculative raster that does not fit waits until it is needed.
             if (!work.reservation) {
                 settleUncommitted(work, {status: 'discarded', demand: work.demand});
@@ -471,16 +565,53 @@ export function createPdfPageRasterScheduler(options: ICreatePdfPageRasterSchedu
                 if (!isDemandCurrent(work)) {
                     throw new DOMException('The raster resource demand changed', 'AbortError');
                 }
-                if (!work.reservation?.resize(reservationRequest.bytes + bytes)) {
+                const additional = Math.max(0, Math.ceil(bytes));
+                const desiredTotalBytes = reservedBaseBytes + additional;
+                let nextTotalBytes = desiredTotalBytes;
+                if (replacementGrantBytes !== null) {
+                    const computeLiveAvailableBytes = () => {
+                        const currentSnapshot = surfaceBudget.getSnapshot();
+                        const otherNonReclaimableBytes = Math.max(
+                            0,
+                            currentSnapshot.reservedBytes - (currentSnapshot.reclaimableBytes ?? 0) - (work.reservation?.bytes ?? 0),
+                        );
+                        return Math.max(0, currentSnapshot.effectiveMaxBytes - otherNonReclaimableBytes);
+                    };
+                    let liveAvailableBytes = computeLiveAvailableBytes();
+                    if (desiredTotalBytes > liveAvailableBytes) {
+                        reclaimSpeculativeInFlightWork(work, LANE_ORDER['viewport-visible'], desiredTotalBytes - liveAvailableBytes);
+                        surfaceBudget.enforceBudget();
+                        liveAvailableBytes = computeLiveAvailableBytes();
+                    }
+                    replacementGrantBytes = liveAvailableBytes;
+                    if (desiredTotalBytes > replacementGrantBytes) {
+                        // On a bounded replacement, the base canvas shrinks to absorb
+                        // appearance bytes inside live headroom; only when appearance
+                        // bytes alone exceed live headroom does a mandatory floor
+                        // overage get charged explicitly.
+                        nextTotalBytes = Math.max(replacementGrantBytes, RGBA_BYTES_PER_PIXEL + additional);
+                    }
+                }
+                if (!work.reservation?.resize(nextTotalBytes)) {
                     throw new RangeError(`PDF appearance resources exceed the workspace budget for page ${String(work.demand.pageNumber)}`);
                 }
             };
+            const prepareContext: IPdfRasterPrepareContext | undefined =
+                replacementGrantBytes === null
+                    ? undefined
+                    : {
+                          ...(maxGrantedPixels === undefined ? {} : {maxGrantedPixels, budgetDowngraded: true}),
+                          replacementGrantBytes,
+                          readReplacementGrantBytes: () => replacementGrantBytes!,
+                          ...(availableBytesBeforeRender === undefined ? {} : {availableBytesBeforeRender}),
+                      };
             work.prepared = await work.target.prepare(
                 work.demand,
                 pageLease.page,
                 work.controller.signal,
                 (settlement) => captureWorkSettlement(work, settlement),
                 reserveAdditionalBytes,
+                prepareContext,
             );
             if (!work.prepared) {
                 releaseReservation(work);
@@ -493,9 +624,18 @@ export function createPdfPageRasterScheduler(options: ICreatePdfPageRasterSchedu
                 settleWork(work, 'cancelled');
                 return;
             }
-            const additionalBytes = work.target.additionalResourceBytes?.(work.prepared) ?? 0;
-            if (additionalBytes > 0) {
-                reserveAdditionalBytes(additionalBytes);
+            const actualGrantedPixels = work.target.grantedPixels?.(work.prepared);
+            const actualBaseBytes =
+                typeof actualGrantedPixels === 'number' && Number.isFinite(actualGrantedPixels) && actualGrantedPixels > 0
+                    ? Math.max(1, Math.ceil(actualGrantedPixels)) * RGBA_BYTES_PER_PIXEL
+                    : reservedBaseBytes;
+            const additionalBytes = Math.max(0, Math.ceil(work.target.additionalResourceBytes?.(work.prepared) ?? 0));
+            const reconciledTotalBytes = actualBaseBytes + additionalBytes;
+            if (reconciledTotalBytes !== work.reservation.bytes) {
+                if (!work.reservation.resize(reconciledTotalBytes) && additionalBytes > 0) {
+                    throw new RangeError(`PDF appearance resources exceed the workspace budget for page ${String(work.demand.pageNumber)}`);
+                }
+                reservedBaseBytes = actualBaseBytes;
             }
             work.stage = 'rendering';
             await runCoordinatedPdfPageRender({
@@ -896,6 +1036,16 @@ export function createPdfPageRasterScheduler(options: ICreatePdfPageRasterSchedu
         return disposal;
     }
 
+    function availableSurfaceBytes() {
+        const snapshot = surfaceBudget.getSnapshot();
+        const nonReclaimableBytes = Math.max(0, snapshot.reservedBytes - (snapshot.reclaimableBytes ?? 0));
+        return Math.max(0, snapshot.effectiveMaxBytes - nonReclaimableBytes);
+    }
+
+    function subscribeHeadroomChange(listener: () => void) {
+        return surfaceBudget.subscribeHeadroomChange?.(listener) ?? (() => undefined);
+    }
+
     return {
         documentFence: options.documentFence,
         setDemand,
@@ -903,6 +1053,8 @@ export function createPdfPageRasterScheduler(options: ICreatePdfPageRasterSchedu
         invalidate,
         cancelSource,
         releaseSource,
+        availableSurfaceBytes,
+        subscribeHeadroomChange,
         snapshot,
         dispose,
     };

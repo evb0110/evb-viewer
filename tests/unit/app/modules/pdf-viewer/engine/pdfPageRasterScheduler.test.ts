@@ -1243,4 +1243,164 @@ describe('PdfPageRasterScheduler', () => {
             await Promise.all([warm.scheduler.dispose(), active.scheduler.dispose()]);
         }
     });
+
+    it('reclaims in-flight speculative work first and bounds mandatory navigation without dropping committed pixels', async () => {
+        const budget = createWorkspaceSurfaceBudgetController(1_000);
+        const speculativePrepare = Promise.withResolvers<{pageNumber: number; pixels: number} | null>();
+        const replacementPrepare = Promise.withResolvers<{pageNumber: number; pixels: number} | null>();
+        const receivedMaxGrantedPixels: Array<{pageNumber: number; maxGrantedPixels: number | undefined}> = [];
+        const released: Array<{pageNumber: number; reason: string}> = [];
+        const scheduler = createPdfPageRasterScheduler({
+            documentFence,
+            maxConcurrency: 3,
+            surfaceBudget: budget,
+            leasePage: async (pageNumber) => ({
+                page: cast<IPdfPage>({pageNumber}),
+                release() {},
+            }),
+        });
+        const target: IPdfRasterRenderTarget<{pageNumber: number; pixels: number}> = {
+            id: 'bounded-overlap',
+            acceptsBoundedGrant: true,
+            async prepare(demand, _page, signal, _capture, _reserveAdditional, prepareContext) {
+                receivedMaxGrantedPixels.push({
+                    pageNumber: demand.pageNumber,
+                    maxGrantedPixels: prepareContext?.maxGrantedPixels,
+                });
+                if (demand.lane === 'prefetch') {
+                    return new Promise((resolve) => {
+                        signal.addEventListener('abort', () => resolve(null), {once: true});
+                        void speculativePrepare.promise.then(resolve);
+                    });
+                }
+                if (demand.pageNumber === 3) {
+                    const granted = prepareContext?.maxGrantedPixels ?? demand.estimatedPixels;
+                    await replacementPrepare.promise;
+                    return {pageNumber: demand.pageNumber, pixels: Math.min(demand.estimatedPixels, granted)};
+                }
+                return {pageNumber: demand.pageNumber, pixels: demand.estimatedPixels};
+            },
+            start: () => createTask(),
+            commit: () => true,
+            grantedPixels: (prepared) => prepared.pixels,
+            discard() {},
+            release(pageNumber, reason) {
+                released.push({pageNumber, reason});
+            },
+        };
+        const sized = (pageNumber: number, lane: TPdfRasterLane, estimatedPixels: number, generation = 1): IPdfRasterDemand => ({
+            ...createDemand(pageNumber, lane, generation),
+            estimatedPixels,
+        });
+
+        try {
+            // Two committed spread pages hold 2 * 360 = 720 bytes out of 1,000 bytes (280 bytes free).
+            scheduler.setDemand({
+                sourceId: 'viewport',
+                input: [sized(1, 'viewport-visible', 90), sized(2, 'viewport-visible', 90)],
+                policy: {expand: (input) => input, compareWithinLane: (left, right) => left.pageNumber - right.pageNumber},
+                target,
+            });
+            await vi.waitFor(() => expect(scheduler.snapshot().residentPages).toHaveLength(2));
+            expect(budget.getSnapshot().reservedBytes).toBe(720);
+
+            // Start a speculative prefetch holding 200 bytes (50 px) so total reserved is 920 bytes.
+            scheduler.setDemand({
+                sourceId: 'prefetch-source',
+                input: [sized(4, 'prefetch', 50)],
+                policy: {expand: (input) => input, compareWithinLane: () => 0},
+                target,
+            });
+            await vi.waitFor(() => expect(budget.getSnapshot().reservedBytes).toBe(920));
+
+            // Mandatory navigation to page 3 requests 100 px (400 bytes), which exceeds the 280 bytes
+            // left after reclaiming the speculative prefetch. Prefetch must be reclaimed first while
+            // committed pages 1 & 2 stay alive, and page 3 receives a bounded grant of 70 px (280 bytes).
+            const navRequest = scheduler.request({
+                sourceId: 'navigation',
+                demand: sized(3, 'navigation-target', 100, 2),
+                target,
+            });
+            await vi.waitFor(() =>
+                expect(receivedMaxGrantedPixels).toContainEqual({
+                    pageNumber: 3,
+                    maxGrantedPixels: 70,
+                }),
+            );
+            // Committed spread pages 1 & 2 were NEVER evicted (no blank replacement frame).
+            expect(released.filter((entry) => entry.pageNumber === 1 || entry.pageNumber === 2)).toEqual([]);
+            expect(budget.getSnapshot().reservedBytes).toBe(1_000);
+
+            replacementPrepare.resolve({pageNumber: 3, pixels: 70});
+            await expect(navRequest).resolves.toMatchObject({status: 'committed'});
+            expect(budget.getSnapshot().reservedBytes).toBe(1_000);
+        } finally {
+            speculativePrepare.resolve(null);
+            replacementPrepare.resolve(null);
+            await scheduler.dispose();
+        }
+    });
+
+    it('keeps base plus post-annotation appearance bytes within workspace headroom even when the base alone initially fits', async () => {
+        const budget = createWorkspaceSurfaceBudgetController(400);
+        const scheduler = createPdfPageRasterScheduler({
+            documentFence,
+            leasePage: async (pageNumber) => ({
+                page: cast<IPdfPage>({pageNumber}),
+                release() {},
+            }),
+            maxConcurrency: 2,
+            surfaceBudget: budget,
+        });
+        let observedGrantBytes: number | undefined;
+        const target: IPdfRasterRenderTarget<{pageNumber: number; pixels: number; additionalBytes: number}> = {
+            id: 'bounded-appearance',
+            acceptsBoundedGrant: true,
+            async prepare(demand, _page, _signal, _capture, reserveAdditional, prepareContext) {
+                if (demand.pageNumber === 2) {
+                    // Base alone (320 bytes) fits inside 330 bytes headroom, but adding 20 bytes
+                    // of appearance copies would exceed 400 bytes total unless base shrinks inside
+                    // the 330-byte replacement grant.
+                    reserveAdditional(20);
+                    observedGrantBytes = prepareContext?.readReplacementGrantBytes?.() ?? prepareContext?.replacementGrantBytes;
+                    const shrunkBasePixels = Math.floor(((observedGrantBytes ?? 320) - 20) / 4);
+                    return {pageNumber: 2, pixels: shrunkBasePixels, additionalBytes: 20};
+                }
+                return {pageNumber: demand.pageNumber, pixels: demand.estimatedPixels, additionalBytes: 0};
+            },
+            start: () => createTask(),
+            commit: () => true,
+            grantedPixels: (prepared) => prepared.pixels,
+            additionalResourceBytes: (prepared) => prepared.additionalBytes,
+            discard() {},
+            release() {},
+        };
+        const sized = (pageNumber: number, lane: TPdfRasterLane, estimatedPixels: number): IPdfRasterDemand => ({
+            ...createDemand(pageNumber, lane),
+            estimatedPixels,
+        });
+
+        try {
+            // Page 1 holds 70 bytes (18 px -> 72 bytes, so 328 bytes remain free out of 400).
+            scheduler.setDemand({
+                sourceId: 'viewport',
+                input: [sized(1, 'viewport-visible', 18)],
+                policy: {expand: (input) => input, compareWithinLane: () => 0},
+                target,
+            });
+            await vi.waitFor(() => expect(budget.getSnapshot().reservedBytes).toBe(72));
+
+            // Page 2 requests 80 px (320 bytes <= 328 bytes free) + 20 appearance bytes (340 > 328).
+            const result = await scheduler.request({
+                sourceId: 'navigation',
+                demand: sized(2, 'navigation-target', 80),
+                target,
+            });
+            expect(result.status).toBe('committed');
+            expect(observedGrantBytes).toBe(328);
+            expect(budget.getSnapshot().reservedBytes).toBeLessThanOrEqual(400);
+        } finally {
+            await scheduler.dispose();
+        }
+    });
 });

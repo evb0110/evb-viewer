@@ -166,7 +166,11 @@ export {
     type IWorkspaceSurfaceBudgetSnapshot,
 } from '@app/modules/document-viewer/runtime/workspaceSurfaceBudgetController';
 export {reconcileDocumentSidebarTab, type TDocumentSidebarTab} from '@app/modules/document-viewer/sidebar/documentSidebarTabs';
-export {resolveBoundedRasterDimensions} from '@app/modules/document-viewer/resolveBoundedRasterDimensions';
+export {
+    DEFAULT_MAX_RASTER_DIMENSION,
+    resolveBoundedRasterDimensions,
+    type IBoundedRasterDimensions,
+} from '@app/modules/document-viewer/resolveBoundedRasterDimensions';
 export {resolveDjvuPageSizeInPoints} from '@app/modules/document-viewer/source/resolveDjvuPageSizeInPoints';
 export {
     readArrivedViewportClientSize,

@@ -15,6 +15,8 @@ export interface IPagePreviewSourceInfo {
 export interface IPagePreviewRenderedObjectUrl {
     objectUrl: string;
     renderedPx: number;
+    renderedHeightPx?: number;
+    encodedBytes?: number;
     rasterWidthCeilingPx?: number;
     /**
      * Signals that the source has reclaimed and revoked this object URL.

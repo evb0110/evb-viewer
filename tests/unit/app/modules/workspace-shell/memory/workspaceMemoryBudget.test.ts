@@ -113,4 +113,24 @@ describe('workspace memory budget', () => {
         // Mobile stays unchanged at MOBILE_RASTER_BUDGET_MAX_BYTES (384 MiB) even if deviceMemory <= 2.
         expect(resolveWorkspaceMemoryBudget({environment: {deviceMemory: 2, mobile: true}}).maxRasterSurfaceBytes).toBe(384 * MIB);
     });
+
+    it('tightens workstation raster surface budget on verified software-GPU hosts without altering hardware hosts', () => {
+        const hardwareBudget = resolveWorkspaceMemoryBudget({
+            environment: {
+                totalMemoryBytes: 32 * GIB,
+                hardwareConcurrency: 24,
+                softwareGpu: false,
+            },
+        });
+        const softwareBudget = resolveWorkspaceMemoryBudget({
+            environment: {
+                totalMemoryBytes: 32 * GIB,
+                hardwareConcurrency: 24,
+                softwareGpu: true,
+            },
+        });
+
+        expect(hardwareBudget.maxRasterSurfaceBytes).toBe(1536 * MIB);
+        expect(softwareBudget.maxRasterSurfaceBytes).toBe(256 * MIB);
+    });
 });

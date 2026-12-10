@@ -38,6 +38,9 @@ export interface IDocumentPageSourceVisualState {
     priority: TDocumentRenderPriority;
     retryCount: number;
     widthPx: number;
+    grantedWidthPx: number | null;
+    downgraded: boolean;
+    downgradedAvailableBytes: number | null;
     unsubscribeInvalidation: (() => void) | null;
 }
 export type TDocumentPageSourceVisual = 'none' | 'skeleton' | 'fresh' | 'error';
@@ -59,6 +62,17 @@ function attachFailureReceipt(error: unknown, receipt: FailureReceipt) {
 
 export function resolveDocumentPageSourceRenderWidthPx(metrics: IDocumentPageMetrics, effectiveZoom: number, pixelRatio: number) {
     return Math.max(1, Math.round(metrics.widthPoints * effectiveZoom * pixelRatio));
+}
+
+export function resolveEffectiveDocumentPageSourceRenderWidthPx(
+    source: IDocumentPageSource | null,
+    pageNumber: number,
+    metrics: IDocumentPageMetrics,
+    effectiveZoom: number,
+    pixelRatio: number,
+) {
+    const requestedWidthPx = resolveDocumentPageSourceRenderWidthPx(metrics, effectiveZoom, pixelRatio);
+    return source?.resolveEffectiveRenderWidthPx?.(pageNumber, requestedWidthPx) ?? requestedWidthPx;
 }
 function isOwnedConnectedDocumentPageImage(image: HTMLImageElement, pageNumber: number, openingTarget: HTMLElement | null) {
     if (openingTarget) {
@@ -107,6 +121,7 @@ export function createDocumentPageSourcePresentation(options: {
     getOpeningTarget: (pageNumber: number) => HTMLElement | null;
     isFenceCurrent: (fence: IDocumentPageSourceFence) => boolean;
     openSurfaceRenderOwner: IDocumentOpenSurfaceRenderOwner | undefined;
+    readAvailableSurfaceBytes?: (() => number) | undefined;
     readContinuousScroll: () => boolean;
     readCurrentPage: () => number;
     readFence: () => IDocumentPageSourceFence;
@@ -148,6 +163,9 @@ export function createDocumentPageSourcePresentation(options: {
             priority,
             retryCount: 0,
             widthPx,
+            grantedWidthPx: null,
+            downgraded: false,
+            downgradedAvailableBytes: null,
             unsubscribeInvalidation: null,
         });
     const subscribeInvalidation = (pageNumber: number, state: IDocumentPageSourceVisualState, lease: IDocumentRenderLease) =>
@@ -443,10 +461,24 @@ export function createDocumentPageSourcePresentation(options: {
         if (!metric || !isCurrent()) {
             return;
         }
-        const widthPx = resolveDocumentPageSourceRenderWidthPx(metric, options.readPageScale(pageNumber), options.readPixelRatio());
+        const widthPx = resolveEffectiveDocumentPageSourceRenderWidthPx(
+            activeSource,
+            pageNumber,
+            metric,
+            options.readPageScale(pageNumber),
+            options.readPixelRatio(),
+        );
         const previous = pageStates.get(pageNumber);
         const activeController = renderControllers.get(pageNumber);
-        if (previous?.widthPx === widthPx && previous.lease) {
+        const availableBytesBeforeRender = options.readAvailableSurfaceBytes?.() ?? 0;
+        const canUpgradeDowngraded =
+            Boolean(previous?.downgraded && previous.lease && previous.lease.widthPx < widthPx) &&
+            (previous!.downgradedAvailableBytes === null || availableBytesBeforeRender > previous!.downgradedAvailableBytes);
+        const canReusePrevious =
+            Boolean(previous?.lease) &&
+            (previous!.widthPx === widthPx || previous!.grantedWidthPx === widthPx || previous!.lease!.widthPx === widthPx) &&
+            !canUpgradeDowngraded;
+        if (canReusePrevious && previous?.lease) {
             if (DOCUMENT_RENDER_PRIORITY_RANK[priority] > DOCUMENT_RENDER_PRIORITY_RANK[previous.priority]) {
                 previous.lease.promotePriority?.(priority);
                 previous.priority = priority;
@@ -459,7 +491,8 @@ export function createDocumentPageSourcePresentation(options: {
             }
             return;
         }
-        if (previous?.widthPx === widthPx && activeController) {
+        const isDowngradedUpgradeAttempt = canUpgradeDowngraded && previous?.widthPx === widthPx;
+        if (previous?.widthPx === widthPx && activeController && !isDowngradedUpgradeAttempt) {
             return;
         }
         activeController?.abort();
@@ -547,11 +580,23 @@ export function createDocumentPageSourcePresentation(options: {
                 }
                 const previousLease = current.lease;
                 const previousUnsubscribeInvalidation = current.unsubscribeInvalidation;
+                const leaseDowngraded = lease.downgraded === true;
+                if (previousLease && leaseDowngraded && widthPx >= previousLease.widthPx && lease.widthPx <= previousLease.widthPx) {
+                    current.widthPx = widthPx;
+                    current.downgraded = true;
+                    current.downgradedAvailableBytes = Math.max(current.downgradedAvailableBytes ?? 0, availableBytesBeforeRender);
+                    candidate?.remove();
+                    lease.release();
+                    return;
+                }
                 current.generation = renderGeneration;
                 current.error = null;
                 current.lease = lease;
                 current.priority = priority;
                 current.widthPx = widthPx;
+                current.grantedWidthPx = lease.widthPx;
+                current.downgraded = leaseDowngraded;
+                current.downgradedAvailableBytes = leaseDowngraded ? availableBytesBeforeRender : null;
                 current.unsubscribeInvalidation = subscribeInvalidation(pageNumber, current, lease);
                 if (candidate) {
                     markReady(pageNumber, current);
@@ -719,12 +764,17 @@ export function createDocumentPageSourcePresentation(options: {
             const image = getConnectedImage(pageNumber, state);
             const metric = options.readMetric(pageNumber);
             if (image?.complete && image.naturalWidth > 0) {
-                if (
-                    metric &&
-                    state.widthPx ===
-                        resolveDocumentPageSourceRenderWidthPx(metric, options.readPageScale(pageNumber), options.readPixelRatio())
-                ) {
-                    markReady(pageNumber, state);
+                if (metric) {
+                    const effectiveWidthPx = resolveEffectiveDocumentPageSourceRenderWidthPx(
+                        options.readSource(),
+                        pageNumber,
+                        metric,
+                        options.readPageScale(pageNumber),
+                        options.readPixelRatio(),
+                    );
+                    if (state.widthPx === effectiveWidthPx || state.lease.widthPx === effectiveWidthPx) {
+                        markReady(pageNumber, state);
+                    }
                 }
                 continue;
             }

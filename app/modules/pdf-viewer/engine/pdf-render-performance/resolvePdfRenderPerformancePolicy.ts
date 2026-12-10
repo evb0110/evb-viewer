@@ -23,7 +23,9 @@ const NORMAL_PDF_RENDER_PERFORMANCE_POLICY = {
     layoutPendingRadius: 30,
 } as const satisfies IPdfRenderPerformancePolicy;
 
-export function resolvePdfRenderPerformancePolicy(profile: Pick<IPerformanceProfile, 'lowCpu' | 'lowMemory'>): IPdfRenderPerformancePolicy {
-    const constrained = profile.lowCpu || profile.lowMemory;
+export function resolvePdfRenderPerformancePolicy(
+    profile: Pick<IPerformanceProfile, 'lowCpu' | 'lowMemory'> & Partial<Pick<IPerformanceProfile, 'softwareGpu'>>,
+): IPdfRenderPerformancePolicy {
+    const constrained = profile.lowCpu || profile.lowMemory || profile.softwareGpu === true;
     return constrained ? CONSTRAINED_PDF_RENDER_PERFORMANCE_POLICY : NORMAL_PDF_RENDER_PERFORMANCE_POLICY;
 }

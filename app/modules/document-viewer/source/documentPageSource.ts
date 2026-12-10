@@ -17,6 +17,8 @@ export interface IDocumentRenderLease {
     readonly heightPx: number;
     readonly bytes: number;
     readonly surface: HTMLCanvasElement | string;
+    /** True when memory pressure or runtime allocation fallback forced a smaller grant than the effective target width. */
+    readonly downgraded?: boolean;
     onInvalidated?(listener: () => void): () => void;
     promotePriority?(priority: TDocumentRenderPriority): void;
     setPriority?(priority: TDocumentRenderPriority): void;
@@ -86,6 +88,12 @@ export interface IDocumentPageSource {
      * source identity.
      */
     readonly sourceIdentity?: unknown;
+    /**
+     * Resolves the effective capped width (in device pixels) for a requested
+     * width after applying native page geometry and host/graphics caps so
+     * callers key reuse on effective size rather than uncapped zoom demand.
+     */
+    resolveEffectiveRenderWidthPx?(pageNumber: number, requestedWidthPx: number): number | null;
     getPageMetrics(pageNumber: number, signal?: AbortSignal): Promise<IDocumentPageMetrics>;
     renderPage(request: IDocumentPageRenderRequest): Promise<IDocumentRenderLease>;
     dispose(): void;

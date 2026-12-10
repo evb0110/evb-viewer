@@ -31,6 +31,7 @@ interface IWorkspaceMemoryBudgetBase {
 
 const SYSTEM_FREE_RESERVE_MIN_BYTES = 1024 * MIB;
 const SYSTEM_FREE_RESERVE_MAX_BYTES = 4096 * MIB;
+const SOFTWARE_GPU_RASTER_BUDGET_MAX_BYTES = 256 * MIB;
 
 export interface IResolveWorkspaceMemoryBudgetOptions {
     environment?: IPerformanceProfileEnvironment | undefined;
@@ -144,6 +145,10 @@ export function resolveWorkspaceMemoryBudget(options: IResolveWorkspaceMemoryBud
             ? SYSTEM_FREE_RESERVE_MIN_BYTES
             : clamp(totalMemoryBytes * 0.15, SYSTEM_FREE_RESERVE_MIN_BYTES, SYSTEM_FREE_RESERVE_MAX_BYTES));
 
+    const clampedRasterSurfaceBytes = performanceProfile.mobile
+        ? Math.min(maxRasterSurfaceBytes, MOBILE_RASTER_BUDGET_MAX_BYTES)
+        : maxRasterSurfaceBytes;
+
     return {
         deviceTier,
         pressureLevel,
@@ -151,9 +156,9 @@ export function resolveWorkspaceMemoryBudget(options: IResolveWorkspaceMemoryBud
         targetWarmViewers: maxWarmViewers,
         maxCachedPdfPagesPerViewer: performanceProfile.maxCachedPdfPages,
         maxEstimatedWorkspaceBytes: base.maxEstimatedWorkspaceBytes,
-        maxRasterSurfaceBytes: performanceProfile.mobile
-            ? Math.min(maxRasterSurfaceBytes, MOBILE_RASTER_BUDGET_MAX_BYTES)
-            : maxRasterSurfaceBytes,
+        maxRasterSurfaceBytes: performanceProfile.softwareGpu
+            ? Math.min(clampedRasterSurfaceBytes, SOFTWARE_GPU_RASTER_BUDGET_MAX_BYTES)
+            : clampedRasterSurfaceBytes,
         systemFreeReserveBytes,
         reclaimTargetBytes: pressureLevel === 'critical' ? base.reclaimTargetBytes * 2 : base.reclaimTargetBytes,
     };
