@@ -16,7 +16,7 @@ import {
     probePdfjsOcrPageBatchInWorker,
     type TExtractPdfjsPageTextPurpose,
 } from '@electron/features/search/pdfjsPageTexts';
-import {createPdfTextBatchWriter} from '@electron/features/search/pdfTextWorkerProtocol';
+import {createPdfTextBatchWriter, writePdfTextAppendedBoxesBatch} from '@electron/features/search/pdfTextWorkerProtocol';
 import {getBundledPdfjsSnapshot} from '@electron/pdf/pdfjsAssets';
 import type {IDesktopEngineLane, IDesktopEngineLaneReadyInfo} from '@electron/utils/desktopEngineHostClient';
 
@@ -474,26 +474,20 @@ parentPort.postMessage({
             });
             queueMicrotask(() => {
                 void (async () => {
-                    const writer = createPdfTextBatchWriter(wd.outputPath, wd.maxResultBytes);
-                    let nextPage: number | undefined;
                     try {
-                        await extractPdfjsAppendedPageTextBoxes({
-                            pdfPath: wd.pdfPath,
-                            pdfjsAssetRoot: wd.pdfjsAssetRoot,
-                            increment: new Uint8Array(0),
-                            pageNumbers: wd.pageNumbers,
-                            onPage(pageNumber, boxes) {
-                                if (writer.tryWriteRecord({pageNumber, boxes})) {
-                                    return true;
-                                }
-                                if (writer.getBytesWritten() > 0) {
-                                    nextPage = pageNumber;
-                                    return false;
-                                }
-                                return true;
+                        const {witness, nextPage} = await writePdfTextAppendedBoxesBatch(
+                            wd.outputPath,
+                            wd.maxResultBytes,
+                            async (onPage) => {
+                                await extractPdfjsAppendedPageTextBoxes({
+                                    pdfPath: wd.pdfPath,
+                                    pdfjsAssetRoot: wd.pdfjsAssetRoot,
+                                    increment: new Uint8Array(0),
+                                    pageNumbers: wd.pageNumbers,
+                                    onPage,
+                                });
                             },
-                        });
-                        const witness = writer.closeAndWitness();
+                        );
                         emitter.emit(
                             'message',
                             {
@@ -510,7 +504,6 @@ parentPort.postMessage({
                             {},
                         );
                     } catch (error) {
-                        writer.abortAndCleanup();
                         emitter.emit('error', error instanceof Error ? error : new Error(String(error)));
                     }
                 })();

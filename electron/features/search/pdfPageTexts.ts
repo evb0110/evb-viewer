@@ -1364,5 +1364,9 @@ export async function extractPdfjsAppendedPageTextBoxes(input: {
         }
     }
 
+    if (input.signal?.aborted) {
+        throw abortErrorFromSignal(input.signal);
+    }
+
     return boxesByPage;
 }

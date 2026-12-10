@@ -724,3 +724,38 @@ export async function readAuthorizedPdfTextAppendedBoxesBatch(
     }
     return boxesByPage;
 }
+
+/**
+ * Streams appended-page text-box records into a bounded batch file, stopping
+ * with `nextPage` once the byte cap is reached after at least one written
+ * record (or skipping only a single oversized page).
+ */
+export async function writePdfTextAppendedBoxesBatch(
+    outputPath: string,
+    maxResultBytes: number,
+    extract: (onPage: (pageNumber: number, boxes: TPdfOcrNormalizedBox[]) => boolean) => Promise<void>,
+): Promise<{witness: IPdfTextBatchWitness; nextPage?: number}> {
+    const writer = createPdfTextBatchWriter(outputPath, maxResultBytes);
+    let nextPage: number | undefined;
+    try {
+        await extract((pageNumber, boxes) => {
+            const record: TPdfTextAppendedBoxesBatchRecord = {pageNumber, boxes};
+            if (writer.tryWriteRecord(record)) {
+                return true;
+            }
+            if (writer.getBytesWritten() > 0) {
+                nextPage = pageNumber;
+                return false;
+            }
+            return true;
+        });
+        const witness = writer.closeAndWitness();
+        return {
+            witness,
+            ...(nextPage === undefined ? {} : {nextPage}),
+        };
+    } catch (writeError) {
+        writer.abortAndCleanup();
+        throw writeError;
+    }
+}

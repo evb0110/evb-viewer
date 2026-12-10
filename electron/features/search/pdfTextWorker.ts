@@ -12,7 +12,7 @@ import {
 import {
     createPdfTextBatchWriter,
     PDF_TEXT_BATCH_FRAMING_OVERHEAD_BYTES,
-    type TPdfTextAppendedBoxesBatchRecord,
+    writePdfTextAppendedBoxesBatch,
     type TPdfTextOcrProbeBatchRecord,
 } from '@electron/features/search/pdfTextWorkerProtocol';
 
@@ -127,46 +127,26 @@ async function run() {
                 typeof workerData.incrementPath === 'string' && workerData.incrementPath.length > 0 ? workerData.incrementPath : undefined;
             const maxResultBytes = positiveInteger(workerData.maxResultBytes) ?? DEFAULT_WORKER_MAX_BATCH_BYTES;
             const increment = incrementPath === undefined ? new Uint8Array(0) : await readFile(incrementPath);
-            const writer = createPdfTextBatchWriter(outputPath, maxResultBytes);
-            let nextPage: number | undefined;
-            try {
+            const {witness, nextPage} = await writePdfTextAppendedBoxesBatch(outputPath, maxResultBytes, async (onPage) => {
                 await extractPdfjsAppendedPageTextBoxes({
                     pdfPath: workerData.pdfPath,
                     pdfjsAssetRoot,
                     increment,
                     pageNumbers,
-                    onPage(pageNumber, boxes) {
-                        const record: TPdfTextAppendedBoxesBatchRecord = {
-                            pageNumber,
-                            boxes,
-                        };
-                        if (writer.tryWriteRecord(record)) {
-                            return true;
-                        }
-                        if (writer.getBytesWritten() > 0) {
-                            nextPage = pageNumber;
-                            return false;
-                        }
-                        // Single page exceeds maxResultBytes on its own; skip only this page.
-                        return true;
-                    },
+                    onPage,
                 });
-                const witness = writer.closeAndWitness();
-                port.postMessage({
-                    type: 'result',
-                    ok: true,
-                    data: {
-                        resultPath: witness.resultPath,
-                        resultBytes: witness.resultBytes,
-                        resultIdentity: witness.resultIdentity,
-                        pageCount: witness.recordCount,
-                        ...(nextPage === undefined ? {} : {nextPage}),
-                    },
-                });
-            } catch (writeError) {
-                writer.abortAndCleanup();
-                throw writeError;
-            }
+            });
+            port.postMessage({
+                type: 'result',
+                ok: true,
+                data: {
+                    resultPath: witness.resultPath,
+                    resultBytes: witness.resultBytes,
+                    resultIdentity: witness.resultIdentity,
+                    pageCount: witness.recordCount,
+                    ...(nextPage === undefined ? {} : {nextPage}),
+                },
+            });
             return;
         }
         const firstPage = optionalPage(workerData.firstPage);
