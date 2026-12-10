@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "evb-image-codecs",
+    "evb-ml",
     "evb-native-support",
     "evb-raster-io",
     "jbig2-codec",

@@ -213,7 +213,7 @@ export function createOcrCheckpointFingerprint(job: {
                 pages: job.pages,
                 options: job.options,
                 recipe: {
-                    version: 10,
+                    version: 11,
                     engine: BROWSER_OCR_ENGINE_REVISION,
                     scanCleanup: job.scanCleanup !== undefined ? job.scanCleanup : getScanCleanupEngineIdentitySync(),
                     pageOps: getNativeToolBuildIdentity('evb-pdf-page-ops'),

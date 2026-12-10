@@ -10,6 +10,7 @@ import {
     SCAN_CLEANUP_WASM_ATTACHMENT_TRUSTED_MRC_BACKGROUND,
     SCAN_CLEANUP_WASM_MAX_INK_PRIOR_SAMPLES,
     SCAN_CLEANUP_WASM_MAX_REQUEST_JSON_BYTES,
+    SCAN_CLEANUP_WASM_OP_ANALYZE_OCR_LAYOUT,
     SCAN_CLEANUP_WASM_OP_ANALYZE_PAGE,
     SCAN_CLEANUP_WASM_OP_PLAN_ANALYSIS,
     SCAN_CLEANUP_WASM_OP_REDUCE_INK_PRIOR,
@@ -55,6 +56,7 @@ import {
     type TNativeScanCleanupOutputArtifactMetadataV3,
 } from '@contracts/scan-cleanup/nativeArtifactCodecs';
 import {NATIVE_SCAN_CLEANUP_DOCUMENT_INK_PRIOR_SCHEMA} from '@contracts/scan-cleanup/nativeProtocolV3';
+import {decodeOcrPageLayoutAnalysis, type IOcrPageLayoutAnalysis} from '@contracts/ocrPageLayout';
 import type {
     AnalysisJob,
     DetailRenderGeometry,
@@ -246,6 +248,12 @@ export interface IScanCleanupWasmReduceInkPriorResult {
     documentInkPrior: ResolvedDocumentInkPrior;
 }
 
+/** Requests `PageLayoutNet` semantic layout analysis on one OCR page raster (engine op 6). */
+export interface IScanCleanupWasmAnalyzeOcrLayoutRequest {
+    input: TScanCleanupEncodedRaster;
+    sourcePageIndex?: number;
+}
+
 /** Result-frame plane codes, shared with the Desktop engine call core. */
 export const SCAN_CLEANUP_WASM_PLANE_ROLES: ReadonlyMap<number, TScanCleanupWasmPlaneRole> = new Map([
     [SCAN_CLEANUP_WASM_PLANE_ROLE_COMPOSITE, 'composite'],
@@ -416,6 +424,15 @@ export function encodeScanCleanupWasmReduceInkPriorRequest(request: TScanCleanup
         throw new RangeError('Scan-cleanup ink prior sample list exceeds its admission ceiling');
     }
     return encodeFrame(SCAN_CLEANUP_WASM_OP_REDUCE_INK_PRIOR, SCAN_CLEANUP_WASM_PLANES_RAW, request);
+}
+
+export function encodeScanCleanupWasmAnalyzeOcrLayoutRequest(request: IScanCleanupWasmAnalyzeOcrLayoutRequest) {
+    return encodeFrame(
+        SCAN_CLEANUP_WASM_OP_ANALYZE_OCR_LAYOUT,
+        SCAN_CLEANUP_WASM_PLANES_RAW,
+        request.sourcePageIndex === undefined ? {} : {sourcePageIndex: request.sourcePageIndex},
+        [[SCAN_CLEANUP_WASM_ATTACHMENT_INPUT, request.input]],
+    );
 }
 
 class FrameReader {
@@ -628,4 +645,16 @@ export function decodeScanCleanupWasmReduceInkPriorResult(output: Uint8Array): I
         (value) => v.safeParse(NATIVE_SCAN_CLEANUP_DOCUMENT_INK_PRIOR_SCHEMA, value, {abortEarly: true}).success,
     ) as ResolvedDocumentInkPrior;
     return {documentInkPrior};
+}
+
+export function decodeScanCleanupWasmAnalyzeOcrLayoutResult(output: Uint8Array): IOcrPageLayoutAnalysis {
+    const {pageMetadataJson, detailsJson, outputs} = decodeFrame(output);
+    if (pageMetadataJson !== '' || outputs.length !== 0) {
+        throw new InvalidScanCleanupWasmResultError('an OCR layout analysis carries no page or outputs');
+    }
+    const decoded = decodeOcrPageLayoutAnalysis(detailsJson);
+    if (decoded === null) {
+        throw new InvalidScanCleanupWasmResultError('invalid OCR layout analysis JSON');
+    }
+    return decoded;
 }

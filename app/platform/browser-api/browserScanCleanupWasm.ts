@@ -7,9 +7,11 @@ import {
     SCAN_CLEANUP_ENGINE_MAXIMUM_MEMORY_PAGES,
 } from '@app/platform/browser-api/scanCleanupEngineWorkerName';
 import type {INativeErrorEnvelope} from '@contracts/nativeErrors';
+import type {IOcrPageLayoutAnalysis} from '@contracts/ocrPageLayout';
 import type {TScanCleanupWasmOutcome} from '@contracts/scan-cleanup/browserScanCleanupWorker';
 import {BROWSER_SCAN_CLEANUP_THREADS_WASM_PATH, BROWSER_SCAN_CLEANUP_WASM_PATH} from '@app/platform/browser/browserToolWasmPaths';
 import {
+    decodeScanCleanupWasmAnalyzeOcrLayoutResult,
     decodeScanCleanupWasmAnalyzeResult,
     decodeScanCleanupWasmPlanAnalysisResult,
     decodeScanCleanupWasmReduceInkPriorResult,
@@ -17,6 +19,7 @@ import {
     decodeScanCleanupWasmRenderPreviewResult,
     decodeScanCleanupWasmSampleInkResult,
     decodeScanCleanupWasmSubPageStage,
+    encodeScanCleanupWasmAnalyzeOcrLayoutRequest,
     encodeScanCleanupWasmAnalyzeRequest,
     encodeScanCleanupWasmPlanAnalysisRequest,
     encodeScanCleanupWasmReduceInkPriorRequest,
@@ -229,6 +232,16 @@ export function reduceBrowserScanCleanupInkPrior(request: TScanCleanupWasmReduce
         undefined,
         observeIdentity,
     ) satisfies Promise<TBrowserScanCleanupOutcome<IScanCleanupWasmReduceInkPriorResult>>;
+}
+
+/** Runs `PageLayoutNet` semantic layout analysis on one OCR page raster (engine op 6). */
+export function analyzeBrowserOcrPageLayout(input: TScanCleanupEncodedRaster, sourcePageIndex = 0, observeIdentity?: TObserveWasmIdentity) {
+    return run(
+        () => encodeScanCleanupWasmAnalyzeOcrLayoutRequest({input, sourcePageIndex}),
+        decodeScanCleanupWasmAnalyzeOcrLayoutResult,
+        undefined,
+        observeIdentity,
+    ) satisfies Promise<TBrowserScanCleanupOutcome<IOcrPageLayoutAnalysis>>;
 }
 
 export interface IBrowserOcrScanCleanupResult extends IOcrScanCleanupGeometry {

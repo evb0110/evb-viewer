@@ -1,0 +1,417 @@
+//! Compact folded-BN INT8 `TableGridNet` runner and split-and-merge grid decoder.
+//!
+//! Predicts 2D `[h_seam, v_seam]` (`96x96`) + 1D `row_sep` (`96`) + 1D `col_sep` (`96`)
+//! on a cropped table region (`384x384` RGB), combines with optional OCR word-box
+//! seam-crossing evidence, and decodes a validated rectangular cell grid supporting
+//! `rowSpan` and `colSpan` (e.g. grouped headers and Semitic verb paradigms).
+
+use crate::{
+    conv1d_k1, conv1d_k5_relu, conv2d_1x1, conv2d_3x3_s1_relu, conv2d_3x3_s2_relu, dec_stage,
+    ds_seq, maxpool2d_2x2, resize_rgb_3ch, sigmoid, ConvParams, DecStageParams, DsBlockParams,
+    EvbNetArchive,
+};
+use serde::{Deserialize, Serialize};
+
+pub const TABLE_IN_SZ: usize = 384;
+pub const TABLE_OUT_SZ: usize = 96;
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TableWordBox {
+    /// Normalized `[x1, y1, x2, y2]` inside the table crop (`[0, 1]`).
+    pub bbox: [f32; 4],
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DecodedTableCell {
+    pub row: u32,
+    pub col: u32,
+    pub row_span: u32,
+    pub col_span: u32,
+    /// Normalized `[x1, y1, x2, y2]` inside the table crop (`[0, 1]`).
+    pub bbox: [f32; 4],
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TableGridAnalysis {
+    pub rows: u32,
+    pub cols: u32,
+    pub confidence: f32,
+    pub row_cuts: Vec<f32>,
+    pub col_cuts: Vec<f32>,
+    pub cells: Vec<DecodedTableCell>,
+}
+
+pub struct TableGridModel {
+    stem1: ConvParams,
+    stem2: ConvParams,
+    enc2: [DsBlockParams; 2],
+    enc3: [DsBlockParams; 2],
+    enc4: [DsBlockParams; 2],
+    bottleneck: [DsBlockParams; 2],
+    dec4: DecStageParams,
+    dec3: DecStageParams,
+    dec2: DecStageParams,
+    seam_head0: ConvParams,
+    seam_head1: ConvParams,
+    row0: ConvParams,
+    row1: ConvParams,
+    row2: ConvParams,
+    col0: ConvParams,
+    col1: ConvParams,
+    col2: ConvParams,
+}
+
+impl TableGridModel {
+    pub fn from_bytes(bytes: &[u8]) -> Self {
+        let mut archive = EvbNetArchive::from_bytes(bytes);
+        Self {
+            stem1: archive.take_conv("stem1"),
+            stem2: archive.take_conv("stem2"),
+            enc2: [archive.take_ds("enc2.0"), archive.take_ds("enc2.1")],
+            enc3: [archive.take_ds("enc3.0"), archive.take_ds("enc3.1")],
+            enc4: [archive.take_ds("enc4.0"), archive.take_ds("enc4.1")],
+            bottleneck: [
+                archive.take_ds("bottleneck.0"),
+                archive.take_ds("bottleneck.1"),
+            ],
+            dec4: archive.take_dec("dec4"),
+            dec3: archive.take_dec("dec3"),
+            dec2: archive.take_dec("dec2"),
+            seam_head0: archive.take_conv("seam_head.0"),
+            seam_head1: archive.take_conv("seam_head.1"),
+            row0: archive.take_conv("row_head.0"),
+            row1: archive.take_conv("row_head.1"),
+            row2: archive.take_conv("row_head.2"),
+            col0: archive.take_conv("col_head.0"),
+            col1: archive.take_conv("col_head.1"),
+            col2: archive.take_conv("col_head.2"),
+        }
+    }
+
+    /// Raw forward pass on `[3, 384, 384]` CHW float32 input.
+    /// Returns `(seam_2d [2 * 96 * 96], row_1d [96], col_1d [96])`.
+    pub fn forward(&self, input: &[f32]) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
+        let s1 = conv2d_3x3_s2_relu(input, 3, TABLE_IN_SZ, TABLE_IN_SZ, &self.stem1); // 192
+        let s2_in = conv2d_3x3_s2_relu(
+            &s1,
+            self.stem1.c_out,
+            TABLE_IN_SZ / 2,
+            TABLE_IN_SZ / 2,
+            &self.stem2,
+        ); // 96
+        drop(s1);
+        let s2 = ds_seq(&s2_in, TABLE_OUT_SZ, TABLE_OUT_SZ, &self.enc2);
+        drop(s2_in);
+
+        let c2 = self.enc2[1].pw.c_out;
+        let p2 = maxpool2d_2x2(&s2, c2, TABLE_OUT_SZ, TABLE_OUT_SZ); // 48
+        let s3 = ds_seq(&p2, TABLE_OUT_SZ / 2, TABLE_OUT_SZ / 2, &self.enc3);
+        drop(p2);
+
+        let c3 = self.enc3[1].pw.c_out;
+        let p3 = maxpool2d_2x2(&s3, c3, TABLE_OUT_SZ / 2, TABLE_OUT_SZ / 2); // 24
+        let s4 = ds_seq(&p3, TABLE_OUT_SZ / 4, TABLE_OUT_SZ / 4, &self.enc4);
+        drop(p3);
+
+        let c4 = self.enc4[1].pw.c_out;
+        let p4 = maxpool2d_2x2(&s4, c4, TABLE_OUT_SZ / 4, TABLE_OUT_SZ / 4); // 12
+        let b = ds_seq(&p4, TABLE_OUT_SZ / 8, TABLE_OUT_SZ / 8, &self.bottleneck);
+        drop(p4);
+
+        let d4 = dec_stage(&b, &s4, TABLE_OUT_SZ / 8, TABLE_OUT_SZ / 8, &self.dec4);
+        drop(b);
+        drop(s4);
+        let d3 = dec_stage(&d4, &s3, TABLE_OUT_SZ / 4, TABLE_OUT_SZ / 4, &self.dec3);
+        drop(d4);
+        drop(s3);
+        let d2 = dec_stage(&d3, &s2, TABLE_OUT_SZ / 2, TABLE_OUT_SZ / 2, &self.dec2);
+        drop(d3);
+        drop(s2);
+
+        let sm0 = conv2d_3x3_s1_relu(&d2, TABLE_OUT_SZ, TABLE_OUT_SZ, &self.seam_head0);
+        let mut seam_2d = conv2d_1x1(&sm0, TABLE_OUT_SZ, TABLE_OUT_SZ, &self.seam_head1, false);
+        drop(sm0);
+        for v in &mut seam_2d {
+            *v = sigmoid(*v);
+        }
+
+        let c_d2 = self.dec2.ds.pw.c_out;
+        let plane = TABLE_OUT_SZ * TABLE_OUT_SZ;
+        let inv = 1.0 / TABLE_OUT_SZ as f32;
+
+        // Row features: pool horizontally along X -> [c_d2, 96]
+        let mut row_feat = vec![0.0f32; c_d2 * TABLE_OUT_SZ];
+        // Col features: pool vertically along Y -> [c_d2, 96]
+        let mut col_feat = vec![0.0f32; c_d2 * TABLE_OUT_SZ];
+        for c in 0..c_d2 {
+            let p = &d2[c * plane..(c + 1) * plane];
+            let r_out = &mut row_feat[c * TABLE_OUT_SZ..(c + 1) * TABLE_OUT_SZ];
+            let c_out = &mut col_feat[c * TABLE_OUT_SZ..(c + 1) * TABLE_OUT_SZ];
+            let mut col_sums = [0.0f32; TABLE_OUT_SZ];
+            let mut col_maxs = [f32::NEG_INFINITY; TABLE_OUT_SZ];
+            for y in 0..TABLE_OUT_SZ {
+                let row = &p[y * TABLE_OUT_SZ..(y + 1) * TABLE_OUT_SZ];
+                let mut r_sum = 0.0f32;
+                let mut r_max = f32::NEG_INFINITY;
+                for x in 0..TABLE_OUT_SZ {
+                    let v = row[x];
+                    r_sum += v;
+                    if v > r_max {
+                        r_max = v;
+                    }
+                    col_sums[x] += v;
+                    if v > col_maxs[x] {
+                        col_maxs[x] = v;
+                    }
+                }
+                r_out[y] = 0.5 * (r_sum * inv) + 0.5 * r_max;
+            }
+            for x in 0..TABLE_OUT_SZ {
+                c_out[x] = 0.5 * (col_sums[x] * inv) + 0.5 * col_maxs[x];
+            }
+        }
+
+        let r0 = conv1d_k5_relu(&row_feat, TABLE_OUT_SZ, &self.row0);
+        let r1 = conv1d_k5_relu(&r0, TABLE_OUT_SZ, &self.row1);
+        let mut row_1d = conv1d_k1(&r1, TABLE_OUT_SZ, &self.row2);
+        for v in &mut row_1d {
+            *v = sigmoid(*v);
+        }
+
+        let co0 = conv1d_k5_relu(&col_feat, TABLE_OUT_SZ, &self.col0);
+        let co1 = conv1d_k5_relu(&co0, TABLE_OUT_SZ, &self.col1);
+        let mut col_1d = conv1d_k1(&co1, TABLE_OUT_SZ, &self.col2);
+        for v in &mut col_1d {
+            *v = sigmoid(*v);
+        }
+
+        (seam_2d, row_1d, col_1d)
+    }
+
+    pub fn analyze(
+        &self,
+        crop_w: usize,
+        crop_h: usize,
+        sample_rgb: impl FnMut(usize, usize) -> [u8; 3],
+        words: &[TableWordBox],
+    ) -> TableGridAnalysis {
+        let input = resize_rgb_3ch(crop_w, crop_h, TABLE_IN_SZ, TABLE_IN_SZ, sample_rgb);
+        let (seam_2d, row_1d, col_1d) = self.forward(&input);
+        decode_split_and_merge_grid(&seam_2d, &row_1d, &col_1d, words)
+    }
+}
+
+fn find_1d_cuts(
+    profile: &[f32],
+    threshold: f32,
+    min_gap: usize,
+    max_cuts: usize,
+) -> Vec<(usize, f32)> {
+    let n = profile.len();
+    let margin = 3usize.min(n / 6);
+    let mut peaks: Vec<(usize, f32)> = Vec::new();
+    for i in margin..(n.saturating_sub(margin)) {
+        let v = profile[i];
+        if v >= threshold && v >= profile[i - 1] && v >= profile[i + 1] {
+            peaks.push((i, v));
+        }
+    }
+    peaks.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let mut kept: Vec<(usize, f32)> = Vec::new();
+    for (idx, score) in peaks {
+        if kept
+            .iter()
+            .all(|&(other, _)| idx.abs_diff(other) >= min_gap)
+        {
+            kept.push((idx, score));
+            if kept.len() >= max_cuts {
+                break;
+            }
+        }
+    }
+    kept.sort_by_key(|&(idx, _)| idx);
+    kept
+}
+
+/// Split-and-merge rectangular table grid decoder:
+/// 1. Proposes row and column cuts from `row_1d` and `col_1d` peaks.
+/// 2. Builds an initial `R x C` grid.
+/// 3. Merges horizontally adjacent cells whenever the local 2D vertical seam
+///    along their shared edge is weak (`< 0.30`) OR an OCR word bridges the seam.
+/// 4. Merges vertically adjacent cells (of matching horizontal span) whenever
+///    the local 2D horizontal seam is weak (`< 0.30`) OR a word bridges it.
+pub fn decode_split_and_merge_grid(
+    seam_2d: &[f32],
+    row_1d: &[f32],
+    col_1d: &[f32],
+    words: &[TableWordBox],
+) -> TableGridAnalysis {
+    let plane = TABLE_OUT_SZ * TABLE_OUT_SZ;
+    let h_seam = &seam_2d[0..plane];
+    let v_seam = &seam_2d[plane..2 * plane];
+
+    let row_peaks = find_1d_cuts(row_1d, 0.42, 3, 60);
+    let col_peaks = find_1d_cuts(col_1d, 0.42, 4, 24);
+
+    let mut row_cuts = Vec::with_capacity(row_peaks.len() + 2);
+    row_cuts.push(0.0f32);
+    for &(idx, _) in &row_peaks {
+        row_cuts.push((idx as f32 + 0.5) / TABLE_OUT_SZ as f32);
+    }
+    row_cuts.push(1.0f32);
+
+    let mut col_cuts = Vec::with_capacity(col_peaks.len() + 2);
+    col_cuts.push(0.0f32);
+    for &(idx, _) in &col_peaks {
+        col_cuts.push((idx as f32 + 0.5) / TABLE_OUT_SZ as f32);
+    }
+    col_cuts.push(1.0f32);
+
+    let nrows = row_cuts.len() - 1;
+    let ncols = col_cuts.len() - 1;
+
+    // Average peak confidence across both axes; require at least 2x2 structure for high confidence.
+    let confidence = if nrows < 2 || ncols < 2 {
+        0.0
+    } else {
+        let r_mean = row_peaks.iter().map(|&(_, s)| s).sum::<f32>() / row_peaks.len() as f32;
+        let c_mean = col_peaks.iter().map(|&(_, s)| s).sum::<f32>() / col_peaks.len() as f32;
+        (0.5 * (r_mean + c_mean)).clamp(0.0, 1.0)
+    };
+
+    // Helper: mean 2D vertical seam strength along x = col_cuts[c] over y in [y1, y2]
+    let v_seam_strength = |c_idx: usize, y1: f32, y2: f32| -> f32 {
+        let gx = ((col_cuts[c_idx] * TABLE_OUT_SZ as f32).round() as usize).min(TABLE_OUT_SZ - 1);
+        let gy1 = ((y1 * TABLE_OUT_SZ as f32).floor() as usize).min(TABLE_OUT_SZ - 1);
+        let gy2 = ((y2 * TABLE_OUT_SZ as f32).ceil() as usize).clamp(gy1 + 1, TABLE_OUT_SZ);
+        let mut sum = 0.0f32;
+        for y in gy1..gy2 {
+            let mut m = v_seam[y * TABLE_OUT_SZ + gx];
+            if gx > 0 {
+                m = m.max(v_seam[y * TABLE_OUT_SZ + gx - 1]);
+            }
+            if gx + 1 < TABLE_OUT_SZ {
+                m = m.max(v_seam[y * TABLE_OUT_SZ + gx + 1]);
+            }
+            sum += m;
+        }
+        sum / (gy2 - gy1) as f32
+    };
+
+    let h_seam_strength = |r_idx: usize, x1: f32, x2: f32| -> f32 {
+        let gy = ((row_cuts[r_idx] * TABLE_OUT_SZ as f32).round() as usize).min(TABLE_OUT_SZ - 1);
+        let gx1 = ((x1 * TABLE_OUT_SZ as f32).floor() as usize).min(TABLE_OUT_SZ - 1);
+        let gx2 = ((x2 * TABLE_OUT_SZ as f32).ceil() as usize).clamp(gx1 + 1, TABLE_OUT_SZ);
+        let mut sum = 0.0f32;
+        for x in gx1..gx2 {
+            let mut m = h_seam[gy * TABLE_OUT_SZ + x];
+            if gy > 0 {
+                m = m.max(h_seam[(gy - 1) * TABLE_OUT_SZ + x]);
+            }
+            if gy + 1 < TABLE_OUT_SZ {
+                m = m.max(h_seam[(gy + 1) * TABLE_OUT_SZ + x]);
+            }
+            sum += m;
+        }
+        sum / (gx2 - gx1) as f32
+    };
+
+    let word_bridges_vertical = |x_cut: f32, y1: f32, y2: f32| -> bool {
+        words.iter().any(|w| {
+            let cy = 0.5 * (w.bbox[1] + w.bbox[3]);
+            let ww = w.bbox[2] - w.bbox[0];
+            cy >= y1
+                && cy <= y2
+                && ww > 0.0
+                && (x_cut - w.bbox[0]) > 0.22 * ww
+                && (w.bbox[2] - x_cut) > 0.22 * ww
+        })
+    };
+
+    let word_bridges_horizontal = |y_cut: f32, x1: f32, x2: f32| -> bool {
+        words.iter().any(|w| {
+            let cx = 0.5 * (w.bbox[0] + w.bbox[2]);
+            let wh = w.bbox[3] - w.bbox[1];
+            cx >= x1
+                && cx <= x2
+                && wh > 0.0
+                && (y_cut - w.bbox[1]) > 0.28 * wh
+                && (w.bbox[3] - y_cut) > 0.28 * wh
+        })
+    };
+
+    // Pass 1: Horizontal merges within each row (colSpan)
+    // Represent each row as a list of (c_start, col_span)
+    let mut row_spans: Vec<Vec<(usize, usize)>> = Vec::with_capacity(nrows);
+    for r in 0..nrows {
+        let y1 = row_cuts[r];
+        let y2 = row_cuts[r + 1];
+        let mut spans: Vec<(usize, usize)> = Vec::new();
+        let mut c = 0usize;
+        while c < ncols {
+            let start = c;
+            while c + 1 < ncols {
+                let x_cut = col_cuts[c + 1];
+                let seam = v_seam_strength(c + 1, y1, y2);
+                if seam < 0.28 || word_bridges_vertical(x_cut, y1, y2) {
+                    c += 1;
+                } else {
+                    break;
+                }
+            }
+            spans.push((start, c - start + 1));
+            c += 1;
+        }
+        row_spans.push(spans);
+    }
+
+    // Pass 2: Vertical merges across consecutive rows with identical (c_start, col_span)
+    let mut merged_into_prev = vec![vec![false; ncols]; nrows];
+    let mut cells: Vec<DecodedTableCell> = Vec::new();
+    for r in 0..nrows {
+        for &(c_start, col_span) in &row_spans[r] {
+            if merged_into_prev[r][c_start] {
+                continue;
+            }
+            let x1 = col_cuts[c_start];
+            let x2 = col_cuts[c_start + col_span];
+            let mut row_span = 1usize;
+            while r + row_span < nrows {
+                let next_r = r + row_span;
+                let has_exact_span = row_spans[next_r]
+                    .iter()
+                    .any(|&(nc, ncs)| nc == c_start && ncs == col_span);
+                if !has_exact_span {
+                    break;
+                }
+                let y_cut = row_cuts[next_r];
+                let seam = h_seam_strength(next_r, x1, x2);
+                if seam < 0.26 || word_bridges_horizontal(y_cut, x1, x2) {
+                    merged_into_prev[next_r][c_start] = true;
+                    row_span += 1;
+                } else {
+                    break;
+                }
+            }
+            cells.push(DecodedTableCell {
+                row: r as u32,
+                col: c_start as u32,
+                row_span: row_span as u32,
+                col_span: col_span as u32,
+                bbox: [x1, row_cuts[r], x2, row_cuts[r + row_span]],
+            });
+        }
+    }
+
+    TableGridAnalysis {
+        rows: nrows as u32,
+        cols: ncols as u32,
+        confidence,
+        row_cuts,
+        col_cuts,
+        cells,
+    }
+}

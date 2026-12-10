@@ -284,6 +284,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "evb-ml"
+version = "0.1.0"
+dependencies = [
+ "rayon",
+ "scan-primitives",
+ "serde",
+]
+
+[[package]]
 name = "evb-native-support"
 version = "0.1.0"
 dependencies = [
@@ -372,6 +381,7 @@ name = "evb-scan-cleanup"
 version = "0.1.0"
 dependencies = [
  "crc32fast",
+ "evb-ml",
  "evb-native-support",
  "evb-raster-io",
  "getrandom",

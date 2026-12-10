@@ -35,7 +35,7 @@ import {
 } from '@electron/features/ocr/main/ocrEngineHostProtocol';
 import type {IOcrPipelinePaths, TOcrJobResult, TOcrPdfPageSelection, TWorkerLog} from '@electron/features/ocr/pipeline/types';
 import {createPdfJobDecryptScope, detectSourceDpiDetails} from '@electron/pdf/sourceDpiDetection';
-import {prepareOcrPageRasterFile} from '@electron/features/ocr/pipeline/tryPreprocessOcrImage';
+import {cropOcrPnmFile, prepareOcrPageRasterFile, tryAnalyzeOcrPageLayout} from '@electron/features/ocr/pipeline/tryPreprocessOcrImage';
 import {writeSearchablePdf} from '@electron/features/ocr/pipeline/writeSearchablePdf';
 import {
     canUsePdfRasterHost,
@@ -1131,6 +1131,20 @@ async function recognizeOcrJobPages(stage: {
                     signal: jobSignal,
                     renderPage,
                     releaseRaster: (pageNumber, raster) => removeRasterFile(pageNumber, raster.image.path),
+                    analyzeLayout: (pageNumber, raster, layoutSignal) =>
+                        tryAnalyzeOcrPageLayout(raster.image.path, pageNumber, log, layoutSignal, `ocr:${job.jobId}`),
+                    cropRaster: async (pageNumber, raster, cropPx) => {
+                        const cropPath = `${raster.image.path}-col-${randomUUID()}.pnm`;
+                        const cropped = await cropOcrPnmFile(raster.image.path, cropPx, cropPath).catch(() => null);
+                        if (cropped === null) {
+                            await rm(cropPath, {force: true}).catch(() => undefined);
+                            return null;
+                        }
+                        return {
+                            ...cropped,
+                            release: () => rm(cropPath, {force: true}).catch(() => undefined),
+                        };
+                    },
                     runEngine: runPageEngine,
                     prepareEarlyPrintModels: (codes, signal) => job.prepareEarlyPrintModels(codes, signal ?? jobSignal),
                     earlyPrintModels,

@@ -1,7 +1,13 @@
 import type {IPdfPage} from '@app/types/pdfDocument';
 import type {TBrowserOcrRecognizeRequest} from '@contracts/browserOcrEngine';
 import {limitAsync} from 'es-toolkit/promise';
-import {preprocessBrowserOcrRaster, resolveBrowserOcrLanes, runBrowserOcrEngine} from '@app/platform/browser-api/browserOcrEngineClient';
+import {
+    analyzeBrowserOcrLayout,
+    preprocessBrowserOcrRaster,
+    resolveBrowserOcrLanes,
+    runBrowserOcrEngine,
+} from '@app/platform/browser-api/browserOcrEngineClient';
+import {cropPnmBytes} from '@ocr-core/ppmRaster';
 import {createBrowserOcrCheckpointStore} from '@app/platform/browser-api/browserOcrCheckpoints';
 import {ensureBrowserOcrModel, isBrowserOcrStorageFullError, readCachedOcrModel} from '@app/platform/browser-api/browserOcrModels';
 import {getBrowserOcrRasterSize, readBrowserOcrPageSourceDpi, renderBrowserOcrRaster} from '@app/platform/browser-api/browserOcrRaster';
@@ -678,6 +684,22 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
                 lanes,
                 signal,
                 renderPage,
+                analyzeLayout: async (pageNumber, raster, layoutSignal) => {
+                    const imageCopy = await copyBrowserOcrImage(raster.image);
+                    const layoutResult = await analyzeBrowserOcrLayout(
+                        {image: imageCopy, sourcePageIndex: Math.max(0, pageNumber - 1)},
+                        layoutSignal,
+                        pagesInFlight,
+                    );
+                    return layoutResult.analysis;
+                },
+                cropRaster: async (_pageNumber, raster, cropPx) => {
+                    if (!(raster.image instanceof Uint8Array)) {
+                        return null;
+                    }
+                    const cropped = cropPnmBytes(raster.image, cropPx);
+                    return cropped === null ? null : {image: cropped.bytes, left: cropped.left, top: cropped.top};
+                },
                 // The page owns its raster until it settles; each engine request takes a copy.
                 runEngine: endJobWhenStorageFull(async (request: TBrowserOcrRecognizeRequest['payload'], engineSignal: AbortSignal) =>
                     runBrowserOcrEngine({...request, image: await copyBrowserOcrImage(request.image)}, engineSignal),

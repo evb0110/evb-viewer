@@ -1017,6 +1017,7 @@ fn generated() -> String {
         ("OP_PLAN_ANALYSIS", OP_PLAN_ANALYSIS as usize),
         ("OP_SAMPLE_INK", OP_SAMPLE_INK as usize),
         ("OP_REDUCE_INK_PRIOR", OP_REDUCE_INK_PRIOR as usize),
+        ("OP_ANALYZE_OCR_LAYOUT", OP_ANALYZE_OCR_LAYOUT as usize),
         ("PLANES_RAW", PLANES_RAW as usize),
         ("PLANES_ENCODED", PLANES_ENCODED as usize),
         ("ATTACHMENT_INPUT", ATTACHMENT_INPUT as usize),
@@ -1692,6 +1693,69 @@ fn sample_ink_and_reduce_ink_prior_validate_eligibility_and_reject_malformed_req
             PLANES_ENCODED,
             &bad_render,
             &[(ATTACHMENT_INPUT, &thin_raw)],
+        ))
+        .code,
+        NativeErrorCode::InvalidRequest
+    );
+}
+
+#[test]
+fn analyze_ocr_layout_accepts_png_ppm_and_pgm_rasters() {
+    let png_input = fixture(GLYPH_FIXTURE);
+    let png_result = run(&frame(
+        OP_ANALYZE_OCR_LAYOUT,
+        PLANES_RAW,
+        &serde_json::json!({"sourcePageIndex": 0}),
+        &[(ATTACHMENT_INPUT, &png_input)],
+    ));
+    assert!(png_result.page.is_empty());
+    assert!(png_result.outputs.is_empty());
+    let parsed: evb_ml::page_layout::PageLayoutAnalysis =
+        serde_json::from_slice(&png_result.details).unwrap();
+    assert_eq!(parsed.grid_width, evb_ml::page_layout::LAYOUT_GRID_W);
+    assert_eq!(parsed.grid_height, evb_ml::page_layout::LAYOUT_GRID_H);
+    assert!(!parsed.role_grid_base64.is_empty());
+
+    // Verify zero-copy P5 (PGM) and P6 (PPM) fast paths match the same contract.
+    let mut pgm = b"P5\n200 260\n255\n".to_vec();
+    pgm.resize(pgm.len() + 200 * 260, 240);
+    let pgm_result = run(&frame(
+        OP_ANALYZE_OCR_LAYOUT,
+        PLANES_RAW,
+        &serde_json::json!({}),
+        &[(ATTACHMENT_INPUT, &pgm)],
+    ));
+    let pgm_parsed: evb_ml::page_layout::PageLayoutAnalysis =
+        serde_json::from_slice(&pgm_result.details).unwrap();
+    assert_eq!(pgm_parsed.grid_width, evb_ml::page_layout::LAYOUT_GRID_W);
+
+    let mut ppm = b"P6\n200 260\n255\n".to_vec();
+    ppm.resize(ppm.len() + 200 * 260 * 3, 240);
+    let ppm_result = run(&frame(
+        OP_ANALYZE_OCR_LAYOUT,
+        PLANES_RAW,
+        &serde_json::json!({}),
+        &[(ATTACHMENT_INPUT, &ppm)],
+    ));
+    assert_eq!(ppm_result.details, pgm_result.details);
+
+    // Reject missing input attachment and unsupported plane encoding.
+    assert_eq!(
+        error_of(&frame(
+            OP_ANALYZE_OCR_LAYOUT,
+            PLANES_RAW,
+            &serde_json::json!({}),
+            &[],
+        ))
+        .code,
+        NativeErrorCode::InvalidRequest
+    );
+    assert_eq!(
+        error_of(&frame(
+            OP_ANALYZE_OCR_LAYOUT,
+            PLANES_ENCODED,
+            &serde_json::json!({}),
+            &[(ATTACHMENT_INPUT, &pgm)],
         ))
         .code,
         NativeErrorCode::InvalidRequest

@@ -18,6 +18,7 @@ wasm-exports = []
 
 [dependencies]
 crc32fast = "1.5.2"
+evb-ml = { version = "0.1.0", path = "../evb-ml" }
 evb-raster-io = { version = "0.1.0", path = "../evb-raster-io" }
 evb-native-support = { version = "0.1.0", path = "../evb-native-support" }
 jbig2-codec = { version = "0.1.0", path = "../jbig2-codec" }

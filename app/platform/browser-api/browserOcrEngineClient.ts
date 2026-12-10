@@ -1,10 +1,13 @@
 import {
+    BROWSER_OCR_ANALYZE_LAYOUT_RESULT_SCHEMA,
     BROWSER_OCR_ENGINE_RESULT_SCHEMA,
     BROWSER_OCR_PREPROCESS_RESULT_SCHEMA,
     readBrowserOcrResidentBytes,
     readBrowserOcrWasmMemoryBytes,
+    type IBrowserOcrAnalyzeLayoutResult,
     type IBrowserOcrEngineResult,
     type IBrowserOcrPreprocessResult,
+    type TBrowserOcrAnalyzeLayoutRequest,
     type TBrowserOcrEngineRequest,
     type TBrowserOcrPreprocessRequest,
     type TBrowserOcrRecognizeRequest,
@@ -314,7 +317,8 @@ function getPreprocessOwner() {
  */
 function runWorkerRequest<TResult>(
     pool: BrowserWorkerRequestOwner<TPendingEngineRequest>,
-    request: Omit<TBrowserOcrRecognizeRequest, 'id'> | Omit<TBrowserOcrPreprocessRequest, 'id'>,
+    request:
+        Omit<TBrowserOcrRecognizeRequest, 'id'> | Omit<TBrowserOcrPreprocessRequest, 'id'> | Omit<TBrowserOcrAnalyzeLayoutRequest, 'id'>,
     signal: AbortSignal,
     readResult: (data: unknown) => TResult | null,
     timeout: {ms: number; message: string},
@@ -498,6 +502,37 @@ export function preprocessBrowserOcrRaster(
             },
             scanCleanupEngineAdmission(concurrency),
             categoryLimit,
+        ),
+    );
+}
+
+/**
+ * Runs `PageLayoutNet` semantic layout analysis on one OCR page raster in the
+ * dedicated scan-cleanup worker pool, independent of whether scan preprocessing
+ * is enabled.
+ */
+export function analyzeBrowserOcrLayout(
+    payload: TBrowserOcrAnalyzeLayoutRequest['payload'],
+    signal: AbortSignal,
+    concurrency?: number,
+): Promise<IBrowserOcrAnalyzeLayoutResult> {
+    return runWithScanCleanupEngineFailover(payload, (attempt) =>
+        runWorkerRequest(
+            getPreprocessOwner(),
+            {
+                type: 'analyze-layout',
+                payload: attempt,
+            },
+            signal,
+            (data) => {
+                const parsed = v.safeParse(BROWSER_OCR_ANALYZE_LAYOUT_RESULT_SCHEMA, data, {abortEarly: true});
+                return parsed.success ? parsed.output : null;
+            },
+            {
+                ms: PASS_TIMEOUT_MS,
+                message: 'OCR layout analysis did not finish within its time limit',
+            },
+            scanCleanupEngineAdmission(concurrency),
         ),
     );
 }
