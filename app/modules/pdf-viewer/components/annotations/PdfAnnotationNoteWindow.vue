@@ -7,7 +7,7 @@
             'is-page-offscreen': isPageOffscreen,
         }"
         :style="windowStyle"
-        role="dialog"
+        role="region"
         :aria-label="title"
         :data-annotation-id="annotationId"
         :data-page-number="pageNumber"

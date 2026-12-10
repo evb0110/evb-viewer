@@ -190,7 +190,7 @@ describe('PdfAnnotationNoteWindow size', () => {
         }
     });
 
-    it('exposes dialog accessibility attributes and supports touch pointer dragging', async () => {
+    it('exposes region accessibility attributes and supports touch pointer dragging', async () => {
         const note = mountNoteWindow({
             x: 100,
             y: 100,
@@ -199,7 +199,7 @@ describe('PdfAnnotationNoteWindow size', () => {
         });
         await nextTick();
 
-        expect(note.element.getAttribute('role')).toBe('dialog');
+        expect(note.element.getAttribute('role')).toBe('region');
         expect(note.element.getAttribute('aria-label')).toBe('noteWindow.popUpNote');
         expect(note.element.querySelector('textarea')?.getAttribute('aria-label')).toBe('noteWindow.writeNote');
 
