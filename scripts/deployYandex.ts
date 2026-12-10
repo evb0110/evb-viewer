@@ -8,14 +8,12 @@ import {parseEnv} from 'node:util';
 import {chunk, pick} from 'es-toolkit';
 import * as v from 'valibot';
 import {
-    EVB_CUSTOM_OCR_MODEL_CODES,
     EVB_OCR_MODELS_REF,
     getOcrModelDownloadUrl,
     getOcrModelSourcePath,
     OCR_LANGUAGE_MODEL_BYTES,
     OCR_LANGUAGE_MODEL_SHA256,
     OCR_MODEL_CODES,
-    TESSDATA_BEST_REF,
 } from '@contracts/ocrLanguages';
 import {getCliErrorMessage} from './lib/cli-error.mjs';
 import {getWebDeployVendorDependencies} from './check-web-deploy-source.mjs';
@@ -141,15 +139,12 @@ async function sanitizeSource(source: string) {
     await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
     const registry = path.join(source, 'packages/contracts/ocrLanguages.ts');
     let rewritten = await readFile(registry, 'utf8');
-    for (const [upstream, mirrorPrefix] of [
-        ['https://raw.githubusercontent.com/tesseract-ocr/tessdata_best/${TESSDATA_BEST_REF}/', '/ocr-models/${TESSDATA_BEST_REF}/'],
-        ['https://raw.githubusercontent.com/evb0110/evb-ocr-models/${EVB_OCR_MODELS_REF}/', '/ocr-models/${EVB_OCR_MODELS_REF}/'],
-    ] as const) {
-        if (rewritten.split(upstream).length !== 2) {
-            throw new Error(`OCR download contract changed; expected exactly one upstream URL template (${upstream}).`);
-        }
-        rewritten = rewritten.replace(upstream, mirrorPrefix);
+    const upstream = 'https://raw.githubusercontent.com/evb0110/evb-ocr-models/${EVB_OCR_MODELS_REF}/';
+    const mirrorPrefix = '/ocr-models/${EVB_OCR_MODELS_REF}/';
+    if (rewritten.split(upstream).length !== 2) {
+        throw new Error(`OCR download contract changed; expected exactly one upstream URL template (${upstream}).`);
     }
+    rewritten = rewritten.replace(upstream, mirrorPrefix);
     await writeFile(registry, rewritten);
 }
 
@@ -510,15 +505,12 @@ async function deploy() {
             });
         }
         // The staged browser build rewrites its registry to use mirror-relative URLs.
-        const modelData = OCR_MODEL_CODES.map((code) => {
-            const ref = EVB_CUSTOM_OCR_MODEL_CODES.has(code) ? EVB_OCR_MODELS_REF : TESSDATA_BEST_REF;
-            return {
-                key: `ocr-models/${ref}/${getOcrModelSourcePath(code)}.traineddata`,
-                url: getOcrModelDownloadUrl(code),
-                sha256: OCR_LANGUAGE_MODEL_SHA256[code],
-                bytes: OCR_LANGUAGE_MODEL_BYTES[code],
-            };
-        });
+        const modelData = OCR_MODEL_CODES.map((code) => ({
+            key: `ocr-models/${EVB_OCR_MODELS_REF}/${getOcrModelSourcePath(code)}.traineddata`,
+            url: getOcrModelDownloadUrl(code),
+            sha256: OCR_LANGUAGE_MODEL_SHA256[code],
+            bytes: OCR_LANGUAGE_MODEL_BYTES[code],
+        }));
         const output = path.join(source, '.vercel/output');
         assertTransferredWasmOutput(source, path.join(output, 'static'));
         const config = v.parse(

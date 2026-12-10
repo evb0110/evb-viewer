@@ -3,16 +3,22 @@ import {awaitWithAbort} from '@app/utils/asyncHelpers';
 import {canStoreBrowserOcrModels} from '@app/utils/browserOcrSupport';
 import {isStorageQuotaError} from '@app/utils/storageQuotaError';
 import type {IOcrModelDownloadProgress} from '@contracts/electronApiOcr';
-import {getOcrModelDownloadUrl, OCR_LANGUAGE_MODEL_BYTES, OCR_LANGUAGE_MODEL_SHA256, type TOcrModelCode} from '@contracts/ocrLanguages';
+import {
+    getOcrModelDownloadUrl,
+    OCR_LANGUAGE_MODEL_BYTES,
+    OCR_LANGUAGE_MODEL_SHA256,
+    OCR_MODEL_CODES,
+    type TOcrModelCode,
+} from '@contracts/ocrLanguages';
 
 export {canStoreBrowserOcrModels};
 
 /**
- * The browser's OCR models: the pinned tessdata_best files desktop uses,
- * downloaded from GitHub once per browser profile and kept in Cache Storage,
- * which the page and the engine workers both read. Bytes are checked against
- * the registry's size and SHA-256 when they arrive and again when a worker
- * loads them.
+ * The browser's OCR models: the pinned models from `evb-ocr-models` desktop
+ * uses, downloaded once per browser profile and kept in Cache Storage, which
+ * the page and the engine workers both read. Bytes are checked against the
+ * registry's size and SHA-256 when they arrive and again when a worker loads
+ * them.
  */
 
 const MODEL_CACHE_NAME = 'evb-ocr-models-v1';
@@ -65,13 +71,44 @@ export function isBrowserOcrStorageFullError(error: unknown) {
     );
 }
 
+let pruneUnpinnedModelsPromise: Promise<void> | null = null;
+
+function resolvePinnedModelUrls() {
+    const baseHref = typeof globalThis.location?.href === 'string' ? globalThis.location.href : undefined;
+    return new Set(
+        OCR_MODEL_CODES.map((code) => {
+            const url = getOcrModelDownloadUrl(code);
+            return baseHref ? new URL(url, baseHref).href : new URL(url).href;
+        }),
+    );
+}
+
+async function pruneUnpinnedModels(cache: Cache) {
+    try {
+        if (typeof cache.keys !== 'function') {
+            return;
+        }
+        const pinnedUrls = resolvePinnedModelUrls();
+        const requests = await cache.keys();
+        await Promise.all(requests.filter((request) => !pinnedUrls.has(request.url)).map((request) => cache.delete(request)));
+    } catch (error) {
+        console.warn('[browser-ocr-models] Failed to prune unpinned cached OCR models', error);
+    }
+}
+
 /** The model cache; a full store fails it as storage, not as a download to retry. */
 async function openModelCache(code: TOcrModelCode) {
+    let cache: Cache;
     try {
-        return await caches.open(MODEL_CACHE_NAME);
+        cache = await caches.open(MODEL_CACHE_NAME);
     } catch (error) {
         throw isStorageQuotaError(error) ? storageFullError(code) : error;
     }
+    if (!pruneUnpinnedModelsPromise) {
+        pruneUnpinnedModelsPromise = pruneUnpinnedModels(cache);
+    }
+    await pruneUnpinnedModelsPromise;
+    return cache;
 }
 
 function abortError(signal: AbortSignal) {

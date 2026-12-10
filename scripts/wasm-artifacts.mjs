@@ -31,7 +31,7 @@ const WASM_THREADS_TARGET = 'wasm32-wasip1-threads';
  * The pinned OCR build (BROWSER_OCR_ENGINE_REVISION in the OCR contract).
  * The browser URLs are generated from the staged binary and glue bytes.
  */
-export const TESSERACT_ENGINE_REVISION = '5.5.3-r3';
+export const TESSERACT_ENGINE_REVISION = '5.5.3-r4';
 
 /**
  * @param {import('./lib/wasm-binary-abi.mjs').TValType[]} params
@@ -270,11 +270,11 @@ const PREBUILT_WASM_BASE_URL = 'https://github.com/evb0110/evb-viewer/releases/d
  */
 export const PREBUILT_WASM_FILES = [
     {
-        bytes: 2537313,
+        bytes: 2537574,
         label: 'Tesseract OCR engine WASM',
         publicRelativePath: 'public/wasm/evb-tesseract.wasm',
         revisionedPublicRelativePath: `public/wasm/evb-tesseract-${TESSERACT_ENGINE_REVISION}.wasm`,
-        sha256: 'a4661ea18cf70b110a915b8e002937a83cea1e33051d192c7c35e5e6de9dc6b9',
+        sha256: '4db2e5d265cb7cad6fef8ba54ee1de66fbf102a399c6919eaddc01685e2a4837',
         url: `${PREBUILT_WASM_BASE_URL}/evb-tesseract-${TESSERACT_ENGINE_REVISION}.wasm`,
     },
     {

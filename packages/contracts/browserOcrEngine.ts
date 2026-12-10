@@ -18,7 +18,7 @@ import * as v from 'valibot';
 /** Where a pass reads its page and models inside the engine's file system. */
 export const BROWSER_OCR_ENGINE_IMAGE_PATH = '/work/page.ppm';
 /** The pinned engine build; it names the browser's engine files (TESSERACT_ENGINE_REVISION in scripts/wasm-artifacts.mjs). */
-export const BROWSER_OCR_ENGINE_REVISION = '5.5.3-r3';
+export const BROWSER_OCR_ENGINE_REVISION = '5.5.3-r4';
 export const BROWSER_OCR_ENGINE_OUTPUT_BASE = '/work/out';
 export const BROWSER_OCR_ENGINE_TESSDATA_PATH = '/tessdata';
 /** Tesseract's stderr bound on desktop, kept for every pass. */

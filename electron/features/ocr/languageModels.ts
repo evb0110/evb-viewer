@@ -23,19 +23,18 @@ import {resolveOcrResourcesBase} from '@electron/features/ocr/main/resolveOcrRes
 import type {IOcrModelDownloadProgress} from '@contracts/electronApiOcr';
 import {
     AVAILABLE_OCR_LANGUAGES,
+    EVB_OCR_MODELS_REF,
     getOcrModelDownloadUrl,
     isAvailableOcrLanguageCode,
     OCR_LANGUAGE_MODEL_SHA256,
     OCR_LANGUAGE_MODEL_BYTES,
     OCR_MODEL_CODES,
-    TESSDATA_BEST_REF,
     type TOcrLanguageCode,
     type TOcrModelCode,
     withOcrModelSublanguages,
 } from '@contracts/ocrLanguages';
 
 const log = createLogger('ocr-languageModels');
-export {TESSDATA_BEST_REF};
 // A download attempt fails after this long without receiving headers or body
 // bytes, however long a steady download takes in total.
 const DOWNLOAD_STALL_TIMEOUT_MS = 90_000;
@@ -564,13 +563,13 @@ async function seedBundledModels(runtimeDir: string) {
     const bundledRegistryFingerprint = createHash('sha256')
         .update(
             JSON.stringify({
-                ref: TESSDATA_BEST_REF,
+                ref: EVB_OCR_MODELS_REF,
                 bundledFiles,
             }),
         )
         .digest('hex')
         .slice(0, 16);
-    const seedMarkerPath = join(runtimeDir, `${TESSDATA_SEED_MARKER_PREFIX}${TESSDATA_BEST_REF}-${bundledRegistryFingerprint}`);
+    const seedMarkerPath = join(runtimeDir, `${TESSDATA_SEED_MARKER_PREFIX}${EVB_OCR_MODELS_REF}-${bundledRegistryFingerprint}`);
     let complete = true;
     for (const fileName of bundledFiles) {
         const languageCode = fileName.slice(0, -'.traineddata'.length);
@@ -605,7 +604,7 @@ async function seedBundledModels(runtimeDir: string) {
     await writeFile(
         pendingSeedMarkerPath,
         JSON.stringify({
-            ref: TESSDATA_BEST_REF,
+            ref: EVB_OCR_MODELS_REF,
             registryFingerprint: bundledRegistryFingerprint,
             bundledFiles,
         }),

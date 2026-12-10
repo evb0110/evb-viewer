@@ -2,7 +2,6 @@ import {describe, expect, it} from 'vitest';
 import {
     AVAILABLE_OCR_LANGUAGES,
     EARLY_PRINT_MODEL_CODES,
-    EVB_CUSTOM_OCR_MODEL_CODES,
     EVB_OCR_MODELS_REF,
     getOcrModelDownloadUrl,
     OCR_LANGUAGE_MODEL_BYTES,
@@ -10,7 +9,6 @@ import {
     OCR_MAX_LANGUAGES_PER_PAGE,
     OCR_MODEL_CODES,
     OCR_MODEL_SUBLANGUAGES,
-    TESSDATA_BEST_REF,
     type TOcrModelCode,
     validateOcrLanguageSelection,
     withOcrModelSublanguages,
@@ -29,8 +27,7 @@ describe('OCR language registry', () => {
     it('pins an exact digest and byte size for every language and auxiliary model', () => {
         const languageCodes = AVAILABLE_OCR_LANGUAGES.map(({code}) => code);
         expect(new Set(languageCodes).size).toBe(languageCodes.length);
-        // The development tessdata archive still carries spa_old alongside the early-print models.
-        const modelCodes = [...new Set<TOcrModelCode>([...languageCodes, ...EARLY_PRINT_MODEL_CODES, 'spa_old'])].sort();
+        const modelCodes = [...new Set<TOcrModelCode>([...languageCodes, ...EARLY_PRINT_MODEL_CODES])].sort();
         expect(Object.keys(OCR_LANGUAGE_MODEL_SHA256).sort()).toEqual(modelCodes);
         expect(Object.keys(OCR_LANGUAGE_MODEL_BYTES).sort()).toEqual(modelCodes);
         for (const code of modelCodes) {
@@ -94,16 +91,18 @@ describe('OCR language registry', () => {
         expect(validateOcrLanguageSelection(Array.from({length: 129}, () => 'eng'))).toMatchObject({ok: false});
     });
 
-    it('routes custom EVB models to evb-ocr-models and upstream models to tessdata_best', () => {
-        expect(EVB_CUSTOM_OCR_MODEL_CODES.has('syr')).toBe(true);
+    it('routes all models to evb-ocr-models at EVB_OCR_MODELS_REF', () => {
         expect(getOcrModelDownloadUrl('syr')).toBe(
             `https://raw.githubusercontent.com/evb0110/evb-ocr-models/${EVB_OCR_MODELS_REF}/syr.traineddata`,
         );
         expect(getOcrModelDownloadUrl('eng')).toBe(
-            `https://raw.githubusercontent.com/tesseract-ocr/tessdata_best/${TESSDATA_BEST_REF}/eng.traineddata`,
+            `https://raw.githubusercontent.com/evb0110/evb-ocr-models/${EVB_OCR_MODELS_REF}/eng.traineddata`,
         );
         expect(getOcrModelDownloadUrl('lat')).toBe(
-            `https://raw.githubusercontent.com/tesseract-ocr/tessdata_best/${TESSDATA_BEST_REF}/script/Latin.traineddata`,
+            `https://raw.githubusercontent.com/evb0110/evb-ocr-models/${EVB_OCR_MODELS_REF}/script/Latin.traineddata`,
+        );
+        expect(getOcrModelDownloadUrl('lat_dictionary')).toBe(
+            `https://raw.githubusercontent.com/evb0110/evb-ocr-models/${EVB_OCR_MODELS_REF}/lat.traineddata`,
         );
     });
 });

@@ -4,9 +4,9 @@ const RUNTIME_ASSET_BASE_URL = 'https://github.com/evb0110/evb-viewer/releases/d
 
 const RUNTIME_ARCHIVES = {
     'tesseract-tessdata': {
-        assetName: 'tesseract-tessdata-v6',
-        archiveBytes: 356609053,
-        archiveSha256: '9923b664da32e6d68dd2922a55efc404d860863ce59006e6d08bb2ef4c92324e',
+        assetName: 'tesseract-tessdata-v7',
+        archiveBytes: 211389123,
+        archiveSha256: '38bf9920b8e1fc92b4de4394c46b76cc68a37038417370211a85b71af33fb7f4',
     },
 } as const;
 
@@ -25,5 +25,5 @@ export const TESSDATA_RUNTIME_DATA_ENTRY: IRuntimeBinaryDataManifestEntry = {
 export const RUNTIME_BINARY_MANIFEST: IRuntimeBinaryManifest = {
     entries: [],
     dataEntries: [TESSDATA_RUNTIME_DATA_ENTRY],
-    manifestSha256: '858925bac6344b81a2fe2f2fe4f8a8d2c221e003b106f25ea257d4e13d94406e',
+    manifestSha256: '5f8268379169ebf4d54adc1496fc328e5b5b9a2b9a9687a7625baed51d9af8a8',
 };

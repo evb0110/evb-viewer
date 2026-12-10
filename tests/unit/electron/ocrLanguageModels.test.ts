@@ -293,7 +293,7 @@ describe('verified model download publication', () => {
         vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
             if (
                 url !==
-                `https://raw.githubusercontent.com/tesseract-ocr/tessdata_best/e12c65a915945e4c28e237a9b52bc4a8f39a0cec/${source}.traineddata`
+                `https://raw.githubusercontent.com/evb0110/evb-ocr-models/2fa989c591b7ea28b54d956878ab3a995a319912/${source}.traineddata`
             ) {
                 return new Response(null, {status: 404});
             }

@@ -148,7 +148,7 @@ const appContentSecurityPolicy = [
     "img-src 'self' data: blob:",
     "font-src 'self' data:",
     // Browser OCR downloads its pinned language models from GitHub (getOcrModelDownloadUrl).
-    `connect-src 'self' blob: https://raw.githubusercontent.com/tesseract-ocr/tessdata_best/ https://raw.githubusercontent.com/evb0110/evb-ocr-models/${isDev ? ' ws: wss:' : ''}${sentryBrowserIngestOrigin ? ` ${sentryBrowserIngestOrigin}` : ''}`,
+    `connect-src 'self' blob: https://raw.githubusercontent.com/evb0110/evb-ocr-models/${isDev ? ' ws: wss:' : ''}${sentryBrowserIngestOrigin ? ` ${sentryBrowserIngestOrigin}` : ''}`,
     "worker-src 'self' blob:",
     "frame-src 'self' blob:",
     "object-src 'none'",
