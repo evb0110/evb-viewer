@@ -1,5 +1,5 @@
 import {constants as fsConstants} from 'fs';
-import {access, copyFile, mkdtemp, open, readFile, rename, rm, stat, writeFile} from 'fs/promises';
+import {access, copyFile, link, mkdtemp, open, readFile, rename, rm, stat, writeFile} from 'fs/promises';
 import {randomUUID} from 'crypto';
 import {basename, dirname, join} from 'path';
 import type {
@@ -1105,6 +1105,131 @@ async function runStreamingScanCleanupConversion({
     }
 }
 
+const SAME_VOLUME_HARDLINK_UNSUPPORTED_CODES = new Set(['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EMLINK', 'EACCES']);
+
+export interface IScanCleanupFinalHandoffFileSystem {
+    link?: typeof link;
+    copyFile?: typeof copyFile;
+    rename?: typeof rename;
+    rm?: typeof rm;
+    stat?: typeof stat;
+}
+
+export interface IScanCleanupFinalHandoffOptions {
+    /**
+     * Allow same-volume zero-copy hard-link/rename handoff from scratch.
+     * Defaults to `false` so user-selected output paths keep destination-local
+     * copy+rename and preserve setgid/ACL/permission inheritance.
+     */
+    allowSameVolumeHandoff?: boolean;
+    fileSystem?: IScanCleanupFinalHandoffFileSystem;
+}
+
+/**
+ * Publishes the validated staged PDF to `outputPdfPath`:
+ * 1. For user-selected paths (`allowSameVolumeHandoff !== true`) or POSIX setgid
+ *    destination directories (`mode & 0o2000`), uses destination-local
+ *    `copyFile(stagedPdfPath, publishTempPath)` + atomic `rename(publishTempPath, outputPdfPath)`
+ *    so destination-directory GID/ACL/permission inheritance is preserved.
+ * 2. When `allowSameVolumeHandoff === true` (app-owned generated outputs), attempts
+ *    a same-volume zero-copy stage via `link(stagedPdfPath, publishTempPath)`
+ *    followed by atomic `rename(publishTempPath, outputPdfPath)`, keeping
+ *    `stagedPdfPath` intact in scratch if abort or destination replacement fails.
+ * 3. When the filesystem does not support hard links, tries direct atomic
+ *    `rename(stagedPdfPath, outputPdfPath)` (preserving `stagedPdfPath` on failure).
+ * 4. Falls back on `EXDEV` (cross-volume) to `copyFile(stagedPdfPath, publishTempPath)`
+ *    + `rename(publishTempPath, outputPdfPath)`.
+ */
+export async function publishValidatedScanCleanupPdf(
+    stagedPdfPath: string,
+    publishTempPath: string,
+    outputPdfPath: string,
+    signal: AbortSignal,
+    options?: IScanCleanupFinalHandoffOptions,
+): Promise<'same-volume-link' | 'same-volume-rename' | 'cross-volume-copy'> {
+    const fileSystem = options?.fileSystem;
+    const linkFn = fileSystem?.link ?? link;
+    const copyFileFn = fileSystem?.copyFile ?? copyFile;
+    const renameFn = fileSystem?.rename ?? rename;
+    const rmFn = fileSystem?.rm ?? rm;
+    const statFn = fileSystem?.stat ?? stat;
+
+    if (signal.aborted) {
+        throw signal.reason;
+    }
+
+    const cleanupPublishTemp = async () => {
+        await rmFn(publishTempPath, {force: true}).catch(() => undefined);
+    };
+
+    const crossVolumeCopyAndRename = async () => {
+        try {
+            await copyFileFn(stagedPdfPath, publishTempPath);
+            if (signal.aborted) {
+                await cleanupPublishTemp();
+                throw signal.reason;
+            }
+            await renameFn(publishTempPath, outputPdfPath);
+            return 'cross-volume-copy' as const;
+        } catch (error) {
+            await cleanupPublishTemp();
+            throw error;
+        }
+    };
+
+    if (options?.allowSameVolumeHandoff !== true) {
+        return await crossVolumeCopyAndRename();
+    }
+
+    if (process.platform !== 'win32') {
+        try {
+            const destDirStat = await statFn(dirname(outputPdfPath));
+            if ((destDirStat.mode & 0o2000) !== 0) {
+                return await crossVolumeCopyAndRename();
+            }
+        } catch {
+            return await crossVolumeCopyAndRename();
+        }
+    }
+
+    try {
+        await linkFn(stagedPdfPath, publishTempPath);
+    } catch (linkError) {
+        const code = (linkError as NodeJS.ErrnoException | null)?.code;
+        if (code === 'EXDEV') {
+            return await crossVolumeCopyAndRename();
+        }
+        if (code !== undefined && SAME_VOLUME_HARDLINK_UNSUPPORTED_CODES.has(code)) {
+            if (signal.aborted) {
+                throw signal.reason;
+            }
+            try {
+                await renameFn(stagedPdfPath, outputPdfPath);
+                return 'same-volume-rename';
+            } catch (renameError) {
+                const renameCode = (renameError as NodeJS.ErrnoException | null)?.code;
+                if (renameCode === 'EXDEV') {
+                    return await crossVolumeCopyAndRename();
+                }
+                throw renameError;
+            }
+        }
+        throw linkError;
+    }
+
+    try {
+        if (signal.aborted) {
+            await cleanupPublishTemp();
+            throw signal.reason;
+        }
+        await renameFn(publishTempPath, outputPdfPath);
+        return 'same-volume-link';
+    } catch (error) {
+        await cleanupPublishTemp();
+        throw error;
+    }
+}
+
 export async function runScanCleanupConversion(
     request: IRunScanCleanupPipelineRequest,
     paths: IScanCleanupWorkerPaths,
@@ -1567,11 +1692,9 @@ export async function runScanCleanupConversion(
                     await validateStagedPdf(paths.qpdfBinary, stagedPdfPath, opSignal, log, dependencies.runQpdf);
                 }
                 emitProgress('handoff', 0, pageCount, []);
-                await copyFile(stagedPdfPath, publishTempPath);
-                if (opSignal.aborted) {
-                    throw opSignal.reason;
-                }
-                await rename(publishTempPath, inputRequest.outputPdfPath);
+                await publishValidatedScanCleanupPdf(stagedPdfPath, publishTempPath, inputRequest.outputPdfPath, opSignal, {
+                    allowSameVolumeHandoff: paths.allowSameVolumeOutputHandoff === true,
+                });
                 if (checkpoint !== null) {
                     if (paths.deferCheckpointCleanup === true) {
                         dependencies.onCheckpointReadyForCleanup?.(checkpoint.entryDir);
@@ -2605,6 +2728,7 @@ async function executeScanCleanupBatch({
                 try {
                     await dependencies.runSidecar(paths.scanCleanupBinary, manifestPath, operationSignal, log, reportNativeProgress, {
                         allowedPathRoot: scratch,
+                        disposableScratchPublication: true,
                         maxThreads: sidecarMaxThreads,
                         ...(overlappingProducerResidentBytes > 0 ? {reservedProducerResidentBytes: overlappingProducerResidentBytes} : {}),
                         onRecoveryPending,

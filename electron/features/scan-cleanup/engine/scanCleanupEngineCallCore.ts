@@ -1,4 +1,4 @@
-import {closeSync, fstatSync, lstatSync, openSync, readSync, realpathSync, statSync, unlinkSync, writeSync} from 'node:fs';
+import {closeSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, statSync, unlinkSync, writeSync} from 'node:fs';
 import {basename, dirname, join, resolve} from 'node:path';
 import type {MessagePort} from 'node:worker_threads';
 import type {INativeWasmStandardExports} from '@contracts/admitNativeWasmTool';
@@ -135,6 +135,32 @@ function writeSpilledReportFile(
     const reportBytes = Buffer.from(JSON.stringify(payload), 'utf8');
     if (reportBytes.byteLength > SCAN_CLEANUP_ENGINE_MAX_REPORT_BYTES) {
         throw new ScanCleanupEngineError('ENGINE_INVALID_RESULT', 'Scan-cleanup engine report exceeds maximum allowed size');
+    }
+    const spillDir = dirname(reportStagePath);
+    try {
+        mkdirSync(spillDir, {mode: 0o700});
+    } catch (error) {
+        const code = (error as NodeJS.ErrnoException | null)?.code;
+        if (code === 'ENOENT') {
+            mkdirSync(dirname(spillDir), {recursive: true, mode: 0o700});
+            try {
+                mkdirSync(spillDir, {mode: 0o700});
+            } catch (nestedError) {
+                if ((nestedError as NodeJS.ErrnoException | null)?.code !== 'EEXIST') {
+                    throw nestedError;
+                }
+            }
+        } else if (code !== 'EEXIST') {
+            throw error;
+        }
+    }
+    const spillDirStat = lstatSync(spillDir);
+    if (
+        spillDirStat.isSymbolicLink() ||
+        !spillDirStat.isDirectory() ||
+        (typeof process.getuid === 'function' && spillDirStat.uid !== process.getuid())
+    ) {
+        throw new ScanCleanupEngineError('ENGINE_FAILED', `Scan-cleanup IPC spill directory is invalid: ${spillDir}`);
     }
     const fd = openSync(reportStagePath, 'wx', 0o600);
     try {

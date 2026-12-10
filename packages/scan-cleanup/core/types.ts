@@ -669,6 +669,11 @@ export type TScanCleanupRunSidecar = (
     options?: {
         priority?: 'background';
         allowedPathRoot: string;
+        /**
+         * Explicit opt-in when `allowedPathRoot` is a fresh, private,
+         * disposable run scratch directory owned as a single disposable unit.
+         */
+        disposableScratchPublication?: boolean;
         /** Broker-admitted thread cap forwarded into the native sidecar's Rayon pools. */
         maxThreads?: number;
         /** Resident memory reserved by overlapping raster producers sharing the same conversion lease. */
@@ -760,6 +765,14 @@ export interface IScanCleanupWorkerPaths {
     tempDir: string;
     /** Main-owned scratch for one conversion run. */
     scratchDir?: string;
+    /**
+     * When true, final validated PDF publication may use same-volume hard-link
+     * or rename handoff from scratch instead of destination-local copy+rename.
+     * Only opt in for app-owned generated output directories; user-selected
+     * output paths must remain false so destination permission/setgid/ACL
+     * inheritance is preserved.
+     */
+    allowSameVolumeOutputHandoff?: boolean;
     /** Optional root directory for witness-bound resumable conversion checkpoints. */
     checkpointDir?: string;
     /** Unique per-run owner identifier stored in checkpoint locks and leases for post-exit reclamation. */

@@ -1,6 +1,6 @@
 import {createHash, randomBytes, randomUUID} from 'node:crypto';
 import {constants as fsConstants} from 'node:fs';
-import {copyFile, link, lstat, mkdir, open, readdir, realpath, rename, rm, rmdir, stat, unlink, writeFile} from 'node:fs/promises';
+import {link, lstat, mkdir, open, readdir, realpath, rename, rm, rmdir, unlink, writeFile} from 'node:fs/promises';
 import {basename, join, resolve, sep} from 'node:path';
 import * as v from 'valibot';
 import {SCAN_CLEANUP_OUTPUT_HALVES, SCAN_CLEANUP_OUTPUT_MODES, SCAN_CLEANUP_PAGE_ROTATIONS} from '@contracts/scan-cleanup/domain';
@@ -59,6 +59,11 @@ const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 const SAFE_RECLAIM_TOKEN_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const NOFOLLOW_FLAG = typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0;
 const EXCLUSIVE_CREATE_FLAGS = fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY | NOFOLLOW_FLAG;
+const CHECKPOINT_STREAM_CHUNK_BYTES = 256 * 1024;
+
+function serializeCheckpointJson(value: unknown): string {
+    return JSON.stringify(value);
+}
 
 // In-process coordination maps keyed by canonical realpath.
 const inProcessDirLocks = new Map<string, Promise<void>>();
@@ -361,12 +366,53 @@ async function assertContainedRealDirectory(
     return current;
 }
 
-async function tryResolveContainedRealDirectory(rootRealPath: string, relativeSegments: readonly string[]): Promise<string | null> {
-    try {
-        return await assertContainedRealDirectory(rootRealPath, relativeSegments, false);
-    } catch {
-        return null;
+type TContainedRealDirectoryResult =
+    {status: 'ok'; realDir: string} | {status: 'missing'} | {status: 'invalid'} | {status: 'error'; error: unknown};
+
+async function resolveContainedRealDirectoryStatus(
+    rootRealPath: string,
+    relativeSegments: readonly string[],
+): Promise<TContainedRealDirectoryResult> {
+    let current = rootRealPath;
+    for (const segment of relativeSegments) {
+        if (!isSafeSegment(segment)) {
+            return {status: 'invalid'};
+        }
+        const next = join(current, segment);
+        let stats;
+        try {
+            stats = await lstat(next);
+        } catch (error) {
+            const code = (error as NodeJS.ErrnoException | null)?.code;
+            if (code === 'ENOENT' || code === 'ENOTDIR') {
+                return {status: 'missing'};
+            }
+            return {status: 'error', error};
+        }
+        if (stats.isSymbolicLink() || !stats.isDirectory()) {
+            return {status: 'invalid'};
+        }
+        let resolvedNext: string;
+        try {
+            resolvedNext = await realpath(next);
+        } catch (error) {
+            const code = (error as NodeJS.ErrnoException | null)?.code;
+            if (code === 'ENOENT' || code === 'ENOTDIR') {
+                return {status: 'missing'};
+            }
+            return {status: 'error', error};
+        }
+        if (!isWithinRealRoot(rootRealPath, resolvedNext)) {
+            return {status: 'invalid'};
+        }
+        current = resolvedNext;
     }
+    return {status: 'ok', realDir: current};
+}
+
+async function tryResolveContainedRealDirectory(rootRealPath: string, relativeSegments: readonly string[]): Promise<string | null> {
+    const resolved = await resolveContainedRealDirectoryStatus(rootRealPath, relativeSegments);
+    return resolved.status === 'ok' ? resolved.realDir : null;
 }
 
 interface IReadRegularFileSuccess {
@@ -442,75 +488,6 @@ async function readRegularFileNoFollow(
     }
 }
 
-type THashRegularFileResult =
-    {status: 'ok'; sizeBytes: number; sha256: string} | {status: 'missing'} | {status: 'invalid'} | {status: 'error'; error: unknown};
-
-async function hashRegularFileNoFollow(
-    rootRealPath: string,
-    parentRealDir: string,
-    fileName: string,
-    openFn: typeof open = open,
-): Promise<THashRegularFileResult> {
-    if (!isSafeSegment(fileName) || !isWithinRealRoot(rootRealPath, parentRealDir)) {
-        return {status: 'invalid'};
-    }
-    const filePath = join(parentRealDir, fileName);
-    let linkStats;
-    try {
-        linkStats = await lstat(filePath);
-    } catch (error) {
-        if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
-            return {status: 'missing'};
-        }
-        return {status: 'error', error};
-    }
-    if (linkStats.isSymbolicLink() || !linkStats.isFile()) {
-        return {status: 'invalid'};
-    }
-    let handle;
-    try {
-        handle = await openFn(filePath, fsConstants.O_RDONLY | NOFOLLOW_FLAG);
-    } catch (error) {
-        const code = (error as NodeJS.ErrnoException | null)?.code;
-        if (code === 'ENOENT') {
-            return {status: 'missing'};
-        }
-        if (code === 'ELOOP') {
-            return {status: 'invalid'};
-        }
-        return {status: 'error', error};
-    }
-    try {
-        const fdStats = await handle.stat();
-        if (!fdStats.isFile() || fdStats.dev !== linkStats.dev || fdStats.ino !== linkStats.ino) {
-            return {status: 'invalid'};
-        }
-        const hash = createHash('sha256');
-        let totalBytes = 0;
-        const buffer = Buffer.allocUnsafe(64 * 1024);
-        while (true) {
-            const {bytesRead} = await handle.read(buffer, 0, buffer.length, null);
-            if (bytesRead === 0) {
-                break;
-            }
-            totalBytes += bytesRead;
-            hash.update(buffer.subarray(0, bytesRead));
-        }
-        return {
-            status: 'ok',
-            sizeBytes: totalBytes,
-            sha256: hash.digest('hex'),
-        };
-    } catch (error) {
-        if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
-            return {status: 'missing'};
-        }
-        return {status: 'error', error};
-    } finally {
-        await handle.close().catch(() => undefined);
-    }
-}
-
 async function writeFullBuffer(handle: Awaited<ReturnType<typeof open>>, buffer: Buffer, length: number) {
     let offset = 0;
     while (offset < length) {
@@ -522,11 +499,17 @@ async function writeFullBuffer(handle: Awaited<ReturnType<typeof open>>, buffer:
     }
 }
 
+type TStreamCopyRegularFileResult = {status: 'ok'} | {status: 'mismatch'} | {status: 'source-error'; error: unknown};
+
 /**
  * Stream a regular non-symlink checkpoint file into a temp file beside
  * `targetPath`, optionally verifying exact byte size and SHA-256 digest in one
  * pass, then atomically rename into place. Never buffers the entire file in
  * memory, so multi-GiB batch PDFs never exceed Node's Buffer size ceiling.
+ *
+ * Distinguishes integrity/containment mismatches (`mismatch`) from non-ENOENT
+ * source read errors (`source-error`, e.g. transient `EBUSY`/`EACCES`), while
+ * throwing destination staging/rename errors directly.
  */
 async function streamCopyRegularFileNoFollowToTarget(
     rootRealPath: string,
@@ -539,9 +522,9 @@ async function streamCopyRegularFileNoFollowToTarget(
         expectedSha256: string;
     },
     openFn: typeof open = open,
-): Promise<'ok' | 'mismatch'> {
+): Promise<TStreamCopyRegularFileResult> {
     if (!isSafeSegment(fileName) || !isWithinRealRoot(rootRealPath, parentRealDir)) {
-        return 'mismatch';
+        return {status: 'mismatch'};
     }
     const sourcePath = join(parentRealDir, fileName);
     let linkStats;
@@ -549,12 +532,12 @@ async function streamCopyRegularFileNoFollowToTarget(
         linkStats = await lstat(sourcePath);
     } catch (error) {
         if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
-            return 'mismatch';
+            return {status: 'mismatch'};
         }
-        throw error;
+        return {status: 'source-error', error};
     }
     if (linkStats.isSymbolicLink() || !linkStats.isFile()) {
-        return 'mismatch';
+        return {status: 'mismatch'};
     }
     let srcHandle;
     try {
@@ -562,26 +545,45 @@ async function streamCopyRegularFileNoFollowToTarget(
     } catch (error) {
         const code = (error as NodeJS.ErrnoException | null)?.code;
         if (code === 'ENOENT' || code === 'ELOOP') {
-            return 'mismatch';
+            return {status: 'mismatch'};
         }
-        throw error;
+        return {status: 'source-error', error};
     }
     const tempPath = `${targetPath}.${randomUUID()}${CHECKPOINT_TEMP_SUFFIX}`;
     let dstHandle: Awaited<ReturnType<typeof open>> | null = null;
     try {
-        const fdStats = await srcHandle.stat();
+        let fdStats;
+        try {
+            fdStats = await srcHandle.stat();
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
+                return {status: 'mismatch'};
+            }
+            return {status: 'source-error', error};
+        }
         if (!fdStats.isFile() || fdStats.dev !== linkStats.dev || fdStats.ino !== linkStats.ino) {
-            return 'mismatch';
+            return {status: 'mismatch'};
         }
         if (verification !== undefined && fdStats.size !== verification.expectedSizeBytes) {
-            return 'mismatch';
+            return {status: 'mismatch'};
         }
-        dstHandle = await open(tempPath, 'wx');
+        dstHandle = await open(tempPath, EXCLUSIVE_CREATE_FLAGS);
         const hash = verification === undefined ? null : createHash('sha256');
-        const buffer = Buffer.allocUnsafe(64 * 1024);
+        const buffer = Buffer.allocUnsafe(CHECKPOINT_STREAM_CHUNK_BYTES);
         let totalBytes = 0;
         while (true) {
-            const {bytesRead} = await srcHandle.read(buffer, 0, buffer.length, null);
+            let bytesRead: number;
+            try {
+                ({bytesRead} = await srcHandle.read(buffer, 0, buffer.length, null));
+            } catch (error) {
+                await dstHandle.close().catch(() => undefined);
+                dstHandle = null;
+                await rm(tempPath, {force: true}).catch(() => undefined);
+                if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
+                    return {status: 'mismatch'};
+                }
+                return {status: 'source-error', error};
+            }
             if (bytesRead === 0) {
                 break;
             }
@@ -595,11 +597,11 @@ async function streamCopyRegularFileNoFollowToTarget(
             const digest = hash!.digest('hex');
             if (totalBytes !== verification.expectedSizeBytes || digest !== verification.expectedSha256) {
                 await rm(tempPath, {force: true}).catch(() => undefined);
-                return 'mismatch';
+                return {status: 'mismatch'};
             }
         }
         await renameFn(tempPath, targetPath);
-        return 'ok';
+        return {status: 'ok'};
     } catch (error) {
         if (dstHandle !== null) {
             await dstHandle.close().catch(() => undefined);
@@ -1992,10 +1994,14 @@ function validateBatchState(
     };
 }
 
-async function writeFileAtomic(targetPath: string, content: string, renameFn: typeof rename) {
+async function writeFileAtomic(targetPath: string, content: string | Buffer, renameFn: typeof rename) {
     const tempPath = `${targetPath}.${randomUUID()}${CHECKPOINT_TEMP_SUFFIX}`;
     try {
-        await writeFile(tempPath, content, 'utf8');
+        if (typeof content === 'string') {
+            await writeFile(tempPath, content, 'utf8');
+        } else {
+            await writeFile(tempPath, content);
+        }
         await renameFn(tempPath, targetPath);
     } catch (error) {
         await rm(tempPath, {force: true}).catch(() => undefined);
@@ -2003,43 +2009,61 @@ async function writeFileAtomic(targetPath: string, content: string, renameFn: ty
     }
 }
 
+/**
+ * Stream-copy a regular non-symlink artifact into a temp file beside
+ * `targetPath` while computing its exact byte size and SHA-256 in a single
+ * pass, then atomically rename into place.
+ */
 async function copyFileAtomicAndDigest(
     sourcePath: string,
     targetPath: string,
     renameFn: typeof rename,
+    openFn: typeof open = open,
 ): Promise<{
     sizeBytes: number;
     sha256: string;
 }> {
+    const linkStats = await lstat(sourcePath);
+    if (linkStats.isSymbolicLink() || !linkStats.isFile()) {
+        throw new Error(`Refusing to checkpoint non-regular or symlink source artifact: ${sourcePath}`);
+    }
+    const srcHandle = await openFn(sourcePath, fsConstants.O_RDONLY | NOFOLLOW_FLAG);
     const tempPath = `${targetPath}.${randomUUID()}${CHECKPOINT_TEMP_SUFFIX}`;
+    let dstHandle: Awaited<ReturnType<typeof open>> | null = null;
     try {
-        await copyFile(sourcePath, tempPath);
-        const handle = await open(tempPath, fsConstants.O_RDONLY | NOFOLLOW_FLAG);
-        let sizeBytes = 0;
-        let sha256: string;
-        try {
-            const hash = createHash('sha256');
-            const buffer = Buffer.allocUnsafe(64 * 1024);
-            while (true) {
-                const {bytesRead} = await handle.read(buffer, 0, buffer.length, null);
-                if (bytesRead === 0) {
-                    break;
-                }
-                sizeBytes += bytesRead;
-                hash.update(buffer.subarray(0, bytesRead));
-            }
-            sha256 = hash.digest('hex');
-        } finally {
-            await handle.close();
+        const fdStats = await srcHandle.stat();
+        if (!fdStats.isFile() || fdStats.dev !== linkStats.dev || fdStats.ino !== linkStats.ino) {
+            throw new Error(`Scan cleanup checkpoint source artifact changed during open: ${sourcePath}`);
         }
+        dstHandle = await open(tempPath, EXCLUSIVE_CREATE_FLAGS);
+        const hash = createHash('sha256');
+        const buffer = Buffer.allocUnsafe(CHECKPOINT_STREAM_CHUNK_BYTES);
+        let sizeBytes = 0;
+        while (true) {
+            const {bytesRead} = await srcHandle.read(buffer, 0, buffer.length, null);
+            if (bytesRead === 0) {
+                break;
+            }
+            sizeBytes += bytesRead;
+            hash.update(buffer.subarray(0, bytesRead));
+            await writeFullBuffer(dstHandle, buffer, bytesRead);
+        }
+        await dstHandle.close();
+        dstHandle = null;
+        const sha256 = hash.digest('hex');
         await renameFn(tempPath, targetPath);
         return {
             sizeBytes,
             sha256,
         };
     } catch (error) {
+        if (dstHandle !== null) {
+            await dstHandle.close().catch(() => undefined);
+        }
         await rm(tempPath, {force: true}).catch(() => undefined);
         throw error;
+    } finally {
+        await srcHandle.close().catch(() => undefined);
     }
 }
 
@@ -2455,7 +2479,7 @@ export async function openScanCleanupConversionCheckpoint(input: {
 
                 await removeTempFilesInDirectory(rootRealPath, entryRealPath);
                 if (!resumed) {
-                    await writeFileAtomic(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, renameFn);
+                    await writeFileAtomic(manifestPath, serializeCheckpointJson(manifest), renameFn);
                 }
             } catch (error) {
                 await unlink(leasePath).catch(() => undefined);
@@ -2517,16 +2541,27 @@ export async function openScanCleanupConversionCheckpoint(input: {
         };
     };
 
+    /**
+     * Validates page checkpoint structure, JSON metadata digests/schemas, and
+     * binary artifact presence/size without pre-reading binary raster bodies.
+     * Binary artifact SHA-256 digests are verified in a single pass while
+     * streaming each binary file into private staging.
+     */
     const verifyPageCheckpointComplete = async (
         pageNumber: number,
         record: IScanCleanupCheckpointedPageRecord,
         pageRealDir: string,
-    ): Promise<{status: 'valid'} | {status: 'invalid'} | {status: 'unreadable'; error: unknown; fileName: string}> => {
+    ): Promise<
+        | {status: 'valid'; verifiedJsonBytesByName: Map<string, Buffer>}
+        | {status: 'invalid'}
+        | {status: 'unreadable'; error: unknown; fileName: string}
+    > => {
         if (record.artifacts.length === 0) {
             return {status: 'invalid'};
         }
         const seenNames = new Set<string>();
         const jsonContentsByName = new Map<string, string>();
+        const verifiedJsonBytesByName = new Map<string, Buffer>();
         for (const artifact of record.artifacts) {
             const storedFileName = artifact.storedFileName ?? artifact.fileName;
             if (
@@ -2545,13 +2580,20 @@ export async function openScanCleanupConversionCheckpoint(input: {
                 if (read.status !== 'ok' || read.sizeBytes !== artifact.sizeBytes || read.sha256 !== artifact.sha256) {
                     return {status: 'invalid'};
                 }
+                verifiedJsonBytesByName.set(artifact.fileName, read.bytes);
                 jsonContentsByName.set(artifact.fileName, read.bytes.toString('utf8'));
             } else {
-                const digest = await hashRegularFileNoFollow(rootRealPath, pageRealDir, storedFileName, openFn);
-                if (digest.status === 'error') {
-                    return {status: 'unreadable', error: digest.error, fileName: storedFileName};
+                // Fast metadata check only; exact byte-stream SHA-256 is verified once during copy.
+                let linkStats;
+                try {
+                    linkStats = await lstat(join(pageRealDir, storedFileName));
+                } catch (error) {
+                    if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
+                        return {status: 'invalid'};
+                    }
+                    return {status: 'unreadable', error, fileName: storedFileName};
                 }
-                if (digest.status !== 'ok' || digest.sizeBytes !== artifact.sizeBytes || digest.sha256 !== artifact.sha256) {
+                if (linkStats.isSymbolicLink() || !linkStats.isFile() || linkStats.size !== artifact.sizeBytes) {
                     return {status: 'invalid'};
                 }
             }
@@ -2569,7 +2611,7 @@ export async function openScanCleanupConversionCheckpoint(input: {
             return {status: 'invalid'};
         }
         if (pageMetadata.excluded) {
-            return {status: 'valid'};
+            return {status: 'valid', verifiedJsonBytesByName};
         }
         if (pageMetadata.outputCount < 0 || pageMetadata.outputCount > 2) {
             return {status: 'invalid'};
@@ -2605,7 +2647,7 @@ export async function openScanCleanupConversionCheckpoint(input: {
                 return {status: 'invalid'};
             }
         }
-        return {status: 'valid'};
+        return {status: 'valid', verifiedJsonBytesByName};
     };
 
     return {
@@ -2686,12 +2728,18 @@ export async function openScanCleanupConversionCheckpoint(input: {
                             }
                         }
                         const relativeSegs = pageRelativeSegments(pageNumber, scopeKey);
-                        const pageRealDir = await tryResolveContainedRealDirectory(rootRealPath, [expectedEntryName, ...relativeSegs]);
-                        if (pageRealDir === null) {
+                        const pageDirResult = await resolveContainedRealDirectoryStatus(rootRealPath, [expectedEntryName, ...relativeSegs]);
+                        if (pageDirResult.status === 'error') {
+                            throw new Error(`Scan cleanup checkpoint directory is unreadable for page ${String(pageNumber)}`, {
+                                cause: pageDirResult.error,
+                            });
+                        }
+                        if (pageDirResult.status !== 'ok') {
                             delete current.completedPages[key];
                             manifestDirty = true;
                             continue;
                         }
+                        const pageRealDir = pageDirResult.realDir;
                         const verification = await verifyPageCheckpointComplete(pageNumber, record, pageRealDir);
                         if (verification.status === 'unreadable') {
                             throw new Error(
@@ -2706,10 +2754,18 @@ export async function openScanCleanupConversionCheckpoint(input: {
                             continue;
                         }
                         const restoredScratchPaths: string[] = [];
+                        let pageCorrupt = false;
+                        let unreadableSource: {error: unknown; fileName: string} | null = null;
                         try {
                             for (const artifact of record.artifacts) {
                                 const storedFileName = artifact.storedFileName ?? artifact.fileName;
                                 const destinationPath = join(scratchDir, artifact.fileName);
+                                const verifiedJsonBytes = verification.verifiedJsonBytesByName.get(artifact.fileName);
+                                if (verifiedJsonBytes !== undefined) {
+                                    await writeFileAtomic(destinationPath, verifiedJsonBytes, renameFn);
+                                    restoredScratchPaths.push(destinationPath);
+                                    continue;
+                                }
                                 const copied = await streamCopyRegularFileNoFollowToTarget(
                                     rootRealPath,
                                     pageRealDir,
@@ -2722,10 +2778,29 @@ export async function openScanCleanupConversionCheckpoint(input: {
                                     },
                                     openFn,
                                 );
-                                if (copied !== 'ok') {
-                                    throw new Error(`Checkpoint artifact failed integrity verification: ${artifact.fileName}`);
+                                if (copied.status === 'source-error') {
+                                    unreadableSource = {error: copied.error, fileName: storedFileName};
+                                    break;
+                                }
+                                if (copied.status !== 'ok') {
+                                    pageCorrupt = true;
+                                    break;
                                 }
                                 restoredScratchPaths.push(destinationPath);
+                            }
+                            if (unreadableSource !== null) {
+                                await Promise.all(restoredScratchPaths.map((path) => rm(path, {force: true}).catch(() => undefined)));
+                                throw new Error(
+                                    `Scan cleanup checkpoint artifact is unreadable for page ${String(pageNumber)}: ${unreadableSource.fileName}`,
+                                    {cause: unreadableSource.error},
+                                );
+                            }
+                            if (pageCorrupt) {
+                                await Promise.all(restoredScratchPaths.map((path) => rm(path, {force: true}).catch(() => undefined)));
+                                delete current.completedPages[key];
+                                manifestDirty = true;
+                                await safeRemoveContainedDirectoryTree(rootRealPath, pageRealDir).catch(() => undefined);
+                                continue;
                             }
                             restored.add(pageNumber);
                             onRestoredPage?.({
@@ -2736,6 +2811,9 @@ export async function openScanCleanupConversionCheckpoint(input: {
                             });
                         } catch (error) {
                             await Promise.all(restoredScratchPaths.map((path) => rm(path, {force: true}).catch(() => undefined)));
+                            if (unreadableSource !== null) {
+                                throw error;
+                            }
                             input.log(
                                 'warn',
                                 `Could not restore scan cleanup checkpoint page ${String(pageNumber)}: ${getErrorMessage(error)}`,
@@ -2744,7 +2822,7 @@ export async function openScanCleanupConversionCheckpoint(input: {
                     }
                     if (manifestDirty) {
                         current.updatedAtMs = Date.now();
-                        await writeFileAtomic(manifestPath, `${JSON.stringify(current, null, 2)}\n`, renameFn).catch(() => undefined);
+                        await writeFileAtomic(manifestPath, serializeCheckpointJson(current), renameFn).catch(() => undefined);
                     }
                     return restored;
                 },
@@ -2783,7 +2861,7 @@ export async function openScanCleanupConversionCheckpoint(input: {
                                 if (existingDest !== null && existingDest.isSymbolicLink()) {
                                     throw new Error(`Refusing to overwrite symlink in scan cleanup checkpoint: ${destinationPath}`);
                                 }
-                                const copied = await copyFileAtomicAndDigest(artifact.scratchPath, destinationPath, renameFn);
+                                const copied = await copyFileAtomicAndDigest(artifact.scratchPath, destinationPath, renameFn, openFn);
                                 newlyWrittenPaths.push(destinationPath);
                                 records.push({
                                     fileName: artifact.fileName,
@@ -2847,7 +2925,7 @@ export async function openScanCleanupConversionCheckpoint(input: {
                             };
                         }
                         current.updatedAtMs = Date.now();
-                        await writeFileAtomic(manifestPath, `${JSON.stringify(current, null, 2)}\n`, renameFn);
+                        await writeFileAtomic(manifestPath, serializeCheckpointJson(current), renameFn);
 
                         // Only unlink superseded generation artifacts AFTER the new
                         // manifest has been atomically published.
@@ -2870,17 +2948,23 @@ export async function openScanCleanupConversionCheckpoint(input: {
                     if (record === undefined || record.batchIndex !== batchIndex || record.batchSignature !== expectedBatchSignature) {
                         return null;
                     }
-                    const batchRealDir = await tryResolveContainedRealDirectory(rootRealPath, [
+                    const batchDirResult = await resolveContainedRealDirectoryStatus(rootRealPath, [
                         expectedEntryName,
                         CHECKPOINT_ARTIFACTS_DIRNAME,
                         `batch-${batchKey}`,
                     ]);
-                    if (batchRealDir === null) {
+                    if (batchDirResult.status === 'error') {
+                        throw new Error(`Scan cleanup checkpoint batch directory is unreadable for batch ${batchKey}`, {
+                            cause: batchDirResult.error,
+                        });
+                    }
+                    if (batchDirResult.status !== 'ok') {
                         delete current.completedBatches[batchKey];
                         current.updatedAtMs = Date.now();
-                        await writeFileAtomic(manifestPath, `${JSON.stringify(current, null, 2)}\n`, renameFn).catch(() => undefined);
+                        await writeFileAtomic(manifestPath, serializeCheckpointJson(current), renameFn).catch(() => undefined);
                         return null;
                     }
+                    const batchRealDir = batchDirResult.realDir;
                     const stateRead = await readRegularFileNoFollow(rootRealPath, batchRealDir, record.stateFileName, openFn);
                     if (stateRead.status === 'error') {
                         throw new Error(
@@ -2896,7 +2980,7 @@ export async function openScanCleanupConversionCheckpoint(input: {
                         delete current.completedBatches[batchKey];
                         await safeRemoveContainedDirectoryTree(rootRealPath, batchRealDir).catch(() => undefined);
                         current.updatedAtMs = Date.now();
-                        await writeFileAtomic(manifestPath, `${JSON.stringify(current, null, 2)}\n`, renameFn).catch(() => undefined);
+                        await writeFileAtomic(manifestPath, serializeCheckpointJson(current), renameFn).catch(() => undefined);
                         return null;
                     }
                     let parsedRaw: unknown;
@@ -2917,11 +3001,11 @@ export async function openScanCleanupConversionCheckpoint(input: {
                         delete current.completedBatches[batchKey];
                         await safeRemoveContainedDirectoryTree(rootRealPath, batchRealDir).catch(() => undefined);
                         current.updatedAtMs = Date.now();
-                        await writeFileAtomic(manifestPath, `${JSON.stringify(current, null, 2)}\n`, renameFn).catch(() => undefined);
+                        await writeFileAtomic(manifestPath, serializeCheckpointJson(current), renameFn).catch(() => undefined);
                         return null;
                     }
                     if (record.pdfFileName !== null && record.pdfSizeBytes !== null && record.pdfSha256 !== null) {
-                        let streamed: 'ok' | 'mismatch';
+                        let streamed: TStreamCopyRegularFileResult;
                         try {
                             streamed = await streamCopyRegularFileNoFollowToTarget(
                                 rootRealPath,
@@ -2942,12 +3026,19 @@ export async function openScanCleanupConversionCheckpoint(input: {
                                 {cause: error},
                             );
                         }
-                        if (streamed !== 'ok') {
+                        if (streamed.status === 'source-error') {
+                            await rm(targetBatchPdfPath, {force: true}).catch(() => undefined);
+                            throw new Error(
+                                `Scan cleanup checkpoint batch PDF is unreadable for batch ${batchKey}: ${record.pdfFileName}`,
+                                {cause: streamed.error},
+                            );
+                        }
+                        if (streamed.status !== 'ok') {
                             await rm(targetBatchPdfPath, {force: true}).catch(() => undefined);
                             delete current.completedBatches[batchKey];
                             await safeRemoveContainedDirectoryTree(rootRealPath, batchRealDir).catch(() => undefined);
                             current.updatedAtMs = Date.now();
-                            await writeFileAtomic(manifestPath, `${JSON.stringify(current, null, 2)}\n`, renameFn).catch(() => undefined);
+                            await writeFileAtomic(manifestPath, serializeCheckpointJson(current), renameFn).catch(() => undefined);
                             return null;
                         }
                     }
@@ -2979,7 +3070,7 @@ export async function openScanCleanupConversionCheckpoint(input: {
                             if (existingPdf !== null && existingPdf.isSymbolicLink()) {
                                 throw new Error(`Refusing to overwrite symlink in scan cleanup checkpoint: ${targetPdfPath}`);
                             }
-                            const copiedPdf = await copyFileAtomicAndDigest(batchInput.batchPdfPath, targetPdfPath, renameFn);
+                            const copiedPdf = await copyFileAtomicAndDigest(batchInput.batchPdfPath, targetPdfPath, renameFn, openFn);
                             newlyWrittenPaths.push(targetPdfPath);
                             pdfSizeBytes = copiedPdf.sizeBytes;
                             pdfSha256 = copiedPdf.sha256;
@@ -2997,16 +3088,16 @@ export async function openScanCleanupConversionCheckpoint(input: {
                             skippedNonAffine: [...batchInput.skippedNonAffine],
                         };
                         const stateFileName = `batch-${batchKey}-${generation}.json`;
-                        const stateJson = `${JSON.stringify(state, null, 2)}\n`;
+                        const stateBytes = Buffer.from(serializeCheckpointJson(state), 'utf8');
                         const statePath = join(batchRealDir, stateFileName);
                         const existingState = await lstat(statePath).catch(() => null);
                         if (existingState !== null && existingState.isSymbolicLink()) {
                             throw new Error(`Refusing to overwrite symlink in scan cleanup checkpoint: ${statePath}`);
                         }
-                        await writeFileAtomic(statePath, stateJson, renameFn);
+                        await writeFileAtomic(statePath, stateBytes, renameFn);
                         newlyWrittenPaths.push(statePath);
-                        const stateStat = await stat(statePath);
-                        const stateSha256 = sha256Utf8Hex(stateJson);
+                        const stateSizeBytes = stateBytes.byteLength;
+                        const stateSha256 = createHash('sha256').update(stateBytes).digest('hex');
 
                         // Publish the replacement manifest atomically FIRST; only after
                         // manifest rename succeeds may superseded batch generation files
@@ -3018,7 +3109,7 @@ export async function openScanCleanupConversionCheckpoint(input: {
                             batchIndex: batchInput.batchIndex,
                             batchSignature: batchInput.batchSignature,
                             stateFileName,
-                            stateSizeBytes: stateStat.size,
+                            stateSizeBytes,
                             stateSha256,
                             pdfFileName,
                             pdfSizeBytes,
@@ -3032,7 +3123,7 @@ export async function openScanCleanupConversionCheckpoint(input: {
                         }
                         delete current.documentInkPriors[`batch-${batchKey}-pages`];
                         current.updatedAtMs = Date.now();
-                        await writeFileAtomic(manifestPath, `${JSON.stringify(current, null, 2)}\n`, renameFn);
+                        await writeFileAtomic(manifestPath, serializeCheckpointJson(current), renameFn);
 
                         if (previousBatch !== undefined) {
                             const supersededBatchFiles: string[] = [];

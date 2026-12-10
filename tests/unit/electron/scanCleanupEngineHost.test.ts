@@ -1,7 +1,7 @@
 import {EventEmitter} from 'node:events';
 import {existsSync} from 'node:fs';
 import {dirname, join} from 'node:path';
-import {link, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile} from 'node:fs/promises';
+import {link, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {Worker} from 'node:worker_threads';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
@@ -16,18 +16,23 @@ import {createOcrScanCleanupOptions, readOcrScanCleanupGeometry} from '@contract
 import {WORKER_BUNDLES_BY_ID} from '@electron-worker-bundles/electronWorkerBundles.js';
 import {
     assertScanCleanupEngineLinearMemoryWithinBound,
+    decideScanCleanupEngineWorkerRecycling,
     predictScanCleanupEngineLinearMemoryBytes,
     SCAN_CLEANUP_ENGINE_HIGH_WATER_LINEAR_MEMORY_BYTES,
+    SCAN_CLEANUP_ENGINE_WARM_OUTLIER_LINEAR_MEMORY_BYTES,
 } from '@electron/features/scan-cleanup/engine/scanCleanupEngineBudget';
 import {
     getScanCleanupEngineStatsForTests,
     probeScanCleanupRasterPixelCount,
+    releaseScanCleanupEngineLeaseWorkers,
     resetScanCleanupEngineStatsForTests,
     runScanCleanupEngineCall,
     setScanCleanupEngineLaneOpenerForTests,
+    setScanCleanupEngineSystemMemoryInfoReaderForTests,
     shutdownScanCleanupEngineClient,
     withScanCleanupEngineSession,
 } from '@electron/features/scan-cleanup/engine/scanCleanupEngineClient';
+import {getAppTempDir} from '@electron/utils/appTempDir';
 import {
     createScanCleanupEngineHostAdapter,
     type IScanCleanupEngineHostAdapterWorkerFactories,
@@ -311,6 +316,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
         await shutdownScanCleanupEngineClient();
         await Promise.all(activeControllers.splice(0).map((controller) => controller.shutdown()));
         setScanCleanupEngineLaneOpenerForTests(null);
+        setScanCleanupEngineSystemMemoryInfoReaderForTests(null);
         setScanCleanupEngineWasmPathOverrideForTests(undefined);
         clearScanCleanupEngineIdentityCacheForTests();
         await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, {recursive: true, force: true})));
@@ -1470,9 +1476,11 @@ describe('scan-cleanup Wasm engine Host A', () => {
         expect(swept).toBe(1);
         expect(existsSync(orphanDir)).toBe(false);
 
-        // B2 + B3: late cancellation during unproven termination cleans spill dir on eventual exitProof;
+        // B2 + B3: late cancellation during unproven termination retains spill file until eventual exitProof,
+        // cleans up the per-call spill file on exitProof, and cleans up the lazy PID-owned spill root on shutdown;
         // abort during spilled plan-analysis report read rejects instead of accepting.
         let capturedSpillDir = '';
+        let capturedRequestJsonPath = '';
         let lateExitWorker: FakeEngineWorker | null = null;
         const callDispatched = Promise.withResolvers<void>();
         installAdapterTransport({
@@ -1482,6 +1490,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
                         const msg = message as IScanCleanupEngineWorkerCallMessage & {reportStagePath?: string};
                         if (msg.type === 'call' && typeof msg.reportStagePath === 'string') {
                             capturedSpillDir = dirname(msg.reportStagePath);
+                            capturedRequestJsonPath = msg.requestJsonPath ?? '';
                             callDispatched.resolve();
                         }
                     },
@@ -1531,15 +1540,19 @@ describe('scan-cleanup Wasm engine Host A', () => {
                     );
                     await callDispatched.promise;
                     expect(capturedSpillDir).toContain(`${SCAN_CLEANUP_IPC_PREFIX}${process.pid}-`);
+                    expect(capturedRequestJsonPath).not.toBe('');
                     abortB2.abort(new DOMException('late cancel', 'AbortError'));
                     await expect(callPromise).rejects.toSatisfy((err: unknown) => isAbortError(err));
                     expect(existsSync(capturedSpillDir)).toBe(true);
+                    expect(existsSync(capturedRequestJsonPath)).toBe(true);
                     lateExitWorker!.emit('exit', 1);
                     await Promise.all(b2Proofs);
-                    await vi.waitFor(() => expect(existsSync(capturedSpillDir)).toBe(false));
+                    await vi.waitFor(() => expect(existsSync(capturedRequestJsonPath)).toBe(false));
                 },
             ),
         ).resolves.toBeUndefined();
+        await shutdownScanCleanupEngineClient();
+        expect(existsSync(capturedSpillDir)).toBe(false);
 
         // B3: abort arriving after call-result on no-output plan-analysis rejects instead of returning.
         const abortB3 = new AbortController();
@@ -1549,25 +1562,27 @@ describe('scan-cleanup Wasm engine Host A', () => {
                     const msg = message as IScanCleanupEngineWorkerCallMessage & {reportStagePath?: string};
                     if (msg.type === 'call' && typeof msg.reportStagePath === 'string') {
                         const reportJson = JSON.stringify({pageMetadataJson: '{}', detailsJson: '{}', outputMetadataJsons: []});
-                        void writeFile(msg.reportStagePath, reportJson, 'utf8').then(() => {
-                            self.emit('message', {
-                                type: 'call-result',
-                                callId: msg.callId,
-                                ok: true,
-                                result: {
-                                    variant: 'single',
-                                    moduleSha256: expectedSha256,
-                                    pageMetadataJson: '',
-                                    detailsJson: '',
-                                    outputs: [],
-                                    linearMemoryBytes: 64 * 1024,
-                                    timings: {totalMs: 1, ioReadMs: 0, wasmRunMs: 1, ioWriteMs: 0},
-                                    reportFile: {path: msg.reportStagePath!, bytesWritten: Buffer.byteLength(reportJson, 'utf8')},
-                                },
-                            } satisfies TScanCleanupEngineWorkerReply);
-                            // Abort immediately after reply so the signal is aborted before no-output commit returns.
-                            abortB3.abort(new DOMException('aborted during report read', 'AbortError'));
-                        });
+                        void mkdir(dirname(msg.reportStagePath), {recursive: true, mode: 0o700})
+                            .then(() => writeFile(msg.reportStagePath!, reportJson, 'utf8'))
+                            .then(() => {
+                                self.emit('message', {
+                                    type: 'call-result',
+                                    callId: msg.callId,
+                                    ok: true,
+                                    result: {
+                                        variant: 'single',
+                                        moduleSha256: expectedSha256,
+                                        pageMetadataJson: '',
+                                        detailsJson: '',
+                                        outputs: [],
+                                        linearMemoryBytes: 64 * 1024,
+                                        timings: {totalMs: 1, ioReadMs: 0, wasmRunMs: 1, ioWriteMs: 0},
+                                        reportFile: {path: msg.reportStagePath!, bytesWritten: Buffer.byteLength(reportJson, 'utf8')},
+                                    },
+                                } satisfies TScanCleanupEngineWorkerReply);
+                                // Abort immediately after reply so the signal is aborted before no-output commit returns.
+                                abortB3.abort(new DOMException('aborted during report read', 'AbortError'));
+                            });
                     }
                 });
                 queueMicrotask(() => {
@@ -1632,5 +1647,580 @@ describe('scan-cleanup Wasm engine Host A', () => {
             },
         );
         expect(openedAfterShutdown).toBe(0);
+    });
+
+    it('creates the PID-owned IPC spill root lazily only when a call spills and reuses it across spilled calls', async () => {
+        const dir = await makeTempDir();
+        const inputPath = join(dir, 'inline.ppm');
+        await writeFile(inputPath, createSyntheticTextPpm(32, 32));
+        const identity = await getScanCleanupEngineIdentity();
+        expect(identity).not.toBeNull();
+        const expectedSha256 = identity!.modules.single;
+
+        const observedSpillDirs: string[] = [];
+        installAdapterTransport({
+            single: () => {
+                const fake = new FakeEngineWorker((rawMessage, self) => {
+                    const msg = rawMessage as IScanCleanupEngineWorkerCallMessage & {reportStagePath?: string};
+                    if (msg.type === 'call') {
+                        if (typeof msg.reportStagePath === 'string') {
+                            observedSpillDirs.push(dirname(msg.reportStagePath));
+                        }
+                        self.emit('message', {
+                            type: 'call-result',
+                            callId: msg.callId,
+                            ok: true,
+                            result: {
+                                variant: 'single',
+                                moduleSha256: expectedSha256,
+                                pageMetadataJson: '{"ok":true}',
+                                detailsJson: '{}',
+                                outputs: [],
+                                linearMemoryBytes: 8 * MIB,
+                                timings: {totalMs: 1, ioReadMs: 0, wasmRunMs: 1, ioWriteMs: 0},
+                            },
+                        } satisfies TScanCleanupEngineWorkerReply);
+                    }
+                });
+                queueMicrotask(() => {
+                    fake.emit('message', {
+                        type: 'ready',
+                        moduleSha256: expectedSha256,
+                        linearMemoryBytes: 8 * MIB,
+                    } satisfies TScanCleanupEngineWorkerReply);
+                });
+                return fake as unknown as Worker;
+            },
+        });
+
+        await shutdownScanCleanupEngineClient();
+        const appTempDir = getAppTempDir();
+        const listPidIpcDirs = async () =>
+            (await readdir(appTempDir).catch(() => [])).filter((name) => name.startsWith(`${SCAN_CLEANUP_IPC_PREFIX}${process.pid}-`));
+
+        const beforeDirs = await listPidIpcDirs();
+        const broker = createTestBroker();
+        await broker.run(
+            {
+                ownerId: 'test:lazy-ipc-spill',
+                kind: 'scan-cleanup',
+                priority: 'user',
+                resources: {cpuTokens: 1, estimatedResidentBytes: 128 * MIB, nativeProcesses: 0, ioWeight: 1},
+            },
+            async (brokerRun) =>
+                withScanCleanupEngineSession(brokerRun, async (sessionRun) => {
+                    // Two inline calls must create ZERO IPC spill directories on disk.
+                    for (let i = 0; i < 2; i += 1) {
+                        await runScanCleanupEngineCall(
+                            {
+                                operation: 'plan-analysis',
+                                requestJson: JSON.stringify({inline: i}),
+                                attachments: [{role: 'input', path: inputPath}],
+                            },
+                            {brokerRun: sessionRun, cpuTokens: 1, exclusivePage: false, signal: new AbortController().signal},
+                        );
+                    }
+                    expect(await listPidIpcDirs()).toEqual(beforeDirs);
+
+                    // Oversized requests lazily create ONE private 0o700 PID-owned root and reuse it.
+                    const largeJson = JSON.stringify({pad: 'a'.repeat(SCAN_CLEANUP_ENGINE_IPC_INLINE_JSON_MAX_CHARS + 64)});
+                    await runScanCleanupEngineCall(
+                        {operation: 'plan-analysis', requestJson: largeJson},
+                        {brokerRun: sessionRun, cpuTokens: 1, exclusivePage: false, signal: new AbortController().signal},
+                    );
+                    const dirsAfterFirstSpill = await listPidIpcDirs();
+                    expect(dirsAfterFirstSpill.length).toBe(beforeDirs.length + 1);
+                    const spillRoot = observedSpillDirs.at(-1)!;
+                    expect(existsSync(spillRoot)).toBe(true);
+                    if (process.platform !== 'win32') {
+                        const rootStat = await stat(spillRoot);
+                        expect(rootStat.mode & 0o777).toBe(0o700);
+                    }
+                    // Per-call spill file was unlinked on clean completion, leaving root empty.
+                    expect(await readdir(spillRoot)).toEqual([]);
+
+                    await runScanCleanupEngineCall(
+                        {operation: 'plan-analysis', requestJson: largeJson},
+                        {brokerRun: sessionRun, cpuTokens: 1, exclusivePage: false, signal: new AbortController().signal},
+                    );
+                    // Same PID-owned spill root reused across calls (no second directory created).
+                    expect(observedSpillDirs.at(-1)).toBe(spillRoot);
+                    expect(await listPidIpcDirs()).toEqual(dirsAfterFirstSpill);
+                    expect(await readdir(spillRoot)).toEqual([]);
+                }),
+        );
+
+        const spillRoot = observedSpillDirs.at(-1)!;
+        await shutdownScanCleanupEngineClient();
+        expect(existsSync(spillRoot)).toBe(false);
+    });
+
+    it('recycles grown WASM workers based on headroom, outliers, memory pressure, and phase boundaries while accounting for retained memory in the broker', async () => {
+        const grownBytes = 530 * MIB;
+        const outlierBytes = SCAN_CLEANUP_ENGINE_WARM_OUTLIER_LINEAR_MEMORY_BYTES + 128 * MIB;
+
+        // 1. Pure decision matrix across 4 GiB / 2 GiB / 16 GiB headroom, outlier, pressure, and phase boundary.
+        expect(
+            decideScanCleanupEngineWorkerRecycling({
+                linearMemoryBytes: grownBytes,
+                inSession: true,
+                faulted: false,
+                hasMoreWorkInChunk: true,
+                underMemoryPressure: false,
+                systemMemoryInfo: {totalBytes: 4 * GIB, availableBytes: 1800 * MIB, freeBytes: 1800 * MIB},
+            }),
+        ).toMatchObject({recycle: false, reason: 'keep-warm'});
+
+        expect(
+            decideScanCleanupEngineWorkerRecycling({
+                linearMemoryBytes: grownBytes,
+                inSession: true,
+                faulted: false,
+                hasMoreWorkInChunk: true,
+                underMemoryPressure: false,
+                systemMemoryInfo: {totalBytes: 4 * GIB, availableBytes: 900 * MIB, freeBytes: 900 * MIB},
+            }),
+        ).toMatchObject({recycle: true, reason: 'insufficient-headroom'});
+
+        expect(
+            decideScanCleanupEngineWorkerRecycling({
+                linearMemoryBytes: outlierBytes,
+                inSession: true,
+                faulted: false,
+                hasMoreWorkInChunk: true,
+                underMemoryPressure: false,
+                systemMemoryInfo: {totalBytes: 16 * GIB, availableBytes: 10 * GIB, freeBytes: 10 * GIB},
+            }),
+        ).toMatchObject({recycle: true, reason: 'outlier'});
+
+        expect(
+            decideScanCleanupEngineWorkerRecycling({
+                linearMemoryBytes: grownBytes,
+                inSession: true,
+                faulted: false,
+                hasMoreWorkInChunk: false,
+                underMemoryPressure: false,
+                systemMemoryInfo: {totalBytes: 16 * GIB, availableBytes: 10 * GIB, freeBytes: 10 * GIB},
+            }),
+        ).toMatchObject({recycle: true, reason: 'no-more-work'});
+
+        expect(
+            decideScanCleanupEngineWorkerRecycling({
+                linearMemoryBytes: grownBytes,
+                inSession: true,
+                faulted: false,
+                hasMoreWorkInChunk: true,
+                atPhaseBoundary: true,
+                underMemoryPressure: false,
+                systemMemoryInfo: {totalBytes: 16 * GIB, availableBytes: 10 * GIB, freeBytes: 10 * GIB},
+            }),
+        ).toMatchObject({recycle: true, reason: 'phase-boundary'});
+
+        expect(
+            decideScanCleanupEngineWorkerRecycling({
+                linearMemoryBytes: 128 * MIB,
+                inSession: true,
+                faulted: false,
+                hasMoreWorkInChunk: true,
+                underMemoryPressure: true,
+                systemMemoryInfo: {totalBytes: 16 * GIB, availableBytes: 10 * GIB, freeBytes: 10 * GIB},
+            }),
+        ).toMatchObject({recycle: true, reason: 'memory-pressure'});
+
+        expect(
+            decideScanCleanupEngineWorkerRecycling({
+                linearMemoryBytes: grownBytes,
+                inSession: true,
+                faulted: false,
+                hasMoreWorkInChunk: true,
+                underMemoryPressure: false,
+                systemMemoryInfo: null,
+            }),
+        ).toMatchObject({recycle: true, reason: 'unknown-headroom'});
+
+        // 2. End-to-end warm reuse within chunk, broker parked-memory accounting, phase-boundary retirement,
+        //    low-headroom retirement, outlier retirement, and broker memory-pressure eviction.
+        const identity = await getScanCleanupEngineIdentity();
+        expect(identity).not.toBeNull();
+        const expectedSha256 = identity!.modules.single;
+        let reportedLinearMemoryBytes = grownBytes;
+        installAdapterTransport({
+            single: () => {
+                const fake = new FakeEngineWorker((rawMessage, self) => {
+                    const msg = rawMessage as IScanCleanupEngineWorkerCallMessage;
+                    if (msg.type === 'call') {
+                        self.emit('message', {
+                            type: 'call-result',
+                            callId: msg.callId,
+                            ok: true,
+                            result: {
+                                variant: 'single',
+                                moduleSha256: expectedSha256,
+                                pageMetadataJson: '{"ok":true}',
+                                detailsJson: '{}',
+                                outputs: [],
+                                linearMemoryBytes: reportedLinearMemoryBytes,
+                                timings: {totalMs: 1, ioReadMs: 0, wasmRunMs: 1, ioWriteMs: 0},
+                            },
+                        } satisfies TScanCleanupEngineWorkerReply);
+                    }
+                });
+                queueMicrotask(() => {
+                    fake.emit('message', {
+                        type: 'ready',
+                        moduleSha256: expectedSha256,
+                        linearMemoryBytes: 16 * MIB,
+                    } satisfies TScanCleanupEngineWorkerReply);
+                });
+                return fake as unknown as Worker;
+            },
+        });
+
+        setScanCleanupEngineSystemMemoryInfoReaderForTests(() => ({
+            totalBytes: 4 * GIB,
+            availableBytes: 2 * GIB,
+            freeBytes: 2 * GIB,
+        }));
+        resetScanCleanupEngineStatsForTests();
+        const broker = new JobBroker({
+            cpuTokens: 4,
+            estimatedResidentBytes: 2 * GIB,
+            nativeProcesses: 2,
+            ioWeight: 4,
+        });
+
+        await broker.run(
+            {
+                ownerId: 'test:headroom-warm-reuse',
+                kind: 'scan-cleanup',
+                priority: 'user',
+                resources: {cpuTokens: 1, estimatedResidentBytes: 1 * GIB, nativeProcesses: 0, ioWeight: 1},
+            },
+            async (brokerRun) =>
+                withScanCleanupEngineSession(brokerRun, async (sessionRun) => {
+                    // Page 1 grows to 530 MiB with ample headroom and more pages in chunk -> stays warm & attached in broker.
+                    await runScanCleanupEngineCall(
+                        {operation: 'plan-analysis', requestJson: '{}'},
+                        {
+                            brokerRun: sessionRun,
+                            cpuTokens: 1,
+                            exclusivePage: false,
+                            signal: new AbortController().signal,
+                            hasMoreWorkInChunk: () => true,
+                        },
+                    );
+                    expect(getScanCleanupEngineStatsForTests().totalWorkersSpawned).toBe(1);
+                    expect(getScanCleanupEngineStatsForTests().liveWorkers).toBe(1);
+                    expect(broker.getSnapshot().parked.attachedBytes).toBe(grownBytes);
+
+                    // Page 2 reuses the exact warm 530 MiB worker (no respawn!).
+                    await runScanCleanupEngineCall(
+                        {operation: 'plan-analysis', requestJson: '{}'},
+                        {
+                            brokerRun: sessionRun,
+                            cpuTokens: 1,
+                            exclusivePage: false,
+                            signal: new AbortController().signal,
+                            hasMoreWorkInChunk: () => true,
+                        },
+                    );
+                    expect(getScanCleanupEngineStatsForTests().totalWorkersSpawned).toBe(1);
+                    expect(getScanCleanupEngineStatsForTests().totalWorkersRecycled).toBe(0);
+
+                    // Explicit phase boundary before PDF.js raster production retires the grown worker and frees broker accounting.
+                    await releaseScanCleanupEngineLeaseWorkers(sessionRun, {grownOnly: true});
+                    expect(getScanCleanupEngineStatsForTests().liveWorkers).toBe(0);
+                    expect(broker.getSnapshot().parked.tokens).toBe(0);
+
+                    // Tight headroom on a 4 GiB host recycles the 530 MiB worker immediately.
+                    setScanCleanupEngineSystemMemoryInfoReaderForTests(() => ({
+                        totalBytes: 4 * GIB,
+                        availableBytes: 800 * MIB,
+                        freeBytes: 800 * MIB,
+                    }));
+                    await runScanCleanupEngineCall(
+                        {operation: 'plan-analysis', requestJson: '{}'},
+                        {
+                            brokerRun: sessionRun,
+                            cpuTokens: 1,
+                            exclusivePage: false,
+                            signal: new AbortController().signal,
+                            hasMoreWorkInChunk: () => true,
+                        },
+                    );
+                    expect(getScanCleanupEngineStatsForTests().liveWorkers).toBe(0);
+                    expect(getScanCleanupEngineStatsForTests().totalWorkersRecycled).toBe(1);
+
+                    // Extreme outlier (>1 GiB) recycles immediately even with 10 GiB available.
+                    setScanCleanupEngineSystemMemoryInfoReaderForTests(() => ({
+                        totalBytes: 16 * GIB,
+                        availableBytes: 10 * GIB,
+                        freeBytes: 10 * GIB,
+                    }));
+                    reportedLinearMemoryBytes = outlierBytes;
+                    await runScanCleanupEngineCall(
+                        {operation: 'plan-analysis', requestJson: '{}'},
+                        {
+                            brokerRun: sessionRun,
+                            cpuTokens: 1,
+                            exclusivePage: false,
+                            signal: new AbortController().signal,
+                            hasMoreWorkInChunk: () => true,
+                        },
+                    );
+                    expect(getScanCleanupEngineStatsForTests().liveWorkers).toBe(0);
+                    expect(getScanCleanupEngineStatsForTests().totalWorkersRecycled).toBe(2);
+
+                    // Broker memory pressure (competing job waiting on memory) evicts idle warm workers.
+                    reportedLinearMemoryBytes = grownBytes;
+                    await runScanCleanupEngineCall(
+                        {operation: 'plan-analysis', requestJson: '{}'},
+                        {
+                            brokerRun: sessionRun,
+                            cpuTokens: 1,
+                            exclusivePage: false,
+                            signal: new AbortController().signal,
+                            hasMoreWorkInChunk: () => true,
+                        },
+                    );
+                    expect(getScanCleanupEngineStatsForTests().liveWorkers).toBe(1);
+                    const pressureAbort = new AbortController();
+                    const competing = broker
+                        .run(
+                            {
+                                ownerId: 'test:competing-memory-pressure',
+                                kind: 'competing-heavy',
+                                priority: 'user',
+                                resources: {cpuTokens: 1, estimatedResidentBytes: 1536 * MIB, nativeProcesses: 0, ioWeight: 1},
+                                signal: pressureAbort.signal,
+                            },
+                            async () => undefined,
+                        )
+                        .catch(() => undefined);
+                    await vi.waitFor(() => expect(getScanCleanupEngineStatsForTests().liveWorkers).toBe(0));
+                    pressureAbort.abort();
+                    await competing;
+                }),
+        );
+        expect(broker.getSnapshot().active).toBe(0);
+        expect(broker.getSnapshot().parked.tokens).toBe(0);
+    });
+
+    it('holds the lease slot during idle memory-pressure eviction until worker exit proof settles and joins active spill cleanup on shutdown', async () => {
+        const identity = await getScanCleanupEngineIdentity();
+        expect(identity).not.toBeNull();
+        const expectedSha256 = identity!.modules.single;
+        const broker = new JobBroker({
+            cpuTokens: 2,
+            estimatedResidentBytes: 2048 * MIB,
+            nativeProcesses: 2,
+            ioWeight: 4,
+        });
+        setScanCleanupEngineSystemMemoryInfoReaderForTests(() => ({
+            totalBytes: 16 * GIB,
+            availableBytes: 10 * GIB,
+            freeBytes: 10 * GIB,
+        }));
+        resetScanCleanupEngineStatsForTests();
+
+        const firstExitGate = Promise.withResolvers<void>();
+        const firstTerminateStarted = Promise.withResolvers<void>();
+        const secondExitGate = Promise.withResolvers<void>();
+        const secondTerminateStarted = Promise.withResolvers<void>();
+        let workerIndex = 0;
+        installAdapterTransport({
+            single: () => {
+                const idx = ++workerIndex;
+                const fake = new FakeEngineWorker(
+                    (rawMessage, self) => {
+                        const msg = rawMessage as IScanCleanupEngineWorkerCallMessage;
+                        if (msg.type !== 'call') {
+                            return;
+                        }
+                        self.emit('message', {
+                            type: 'call-result',
+                            callId: msg.callId,
+                            ok: true,
+                            result: {
+                                variant: 'single',
+                                moduleSha256: expectedSha256,
+                                pageMetadataJson: '{}',
+                                detailsJson: '{}',
+                                outputs: [],
+                                linearMemoryBytes: 530 * MIB,
+                                timings: {totalMs: 1, ioReadMs: 0, wasmRunMs: 1, ioWriteMs: 0},
+                            },
+                        } satisfies TScanCleanupEngineWorkerReply);
+                    },
+                    idx === 1
+                        ? async (self) => {
+                              firstTerminateStarted.resolve();
+                              await firstExitGate.promise;
+                              self.emit('exit', 0);
+                              return 0;
+                          }
+                        : idx === 2
+                          ? async (self) => {
+                                secondTerminateStarted.resolve();
+                                await secondExitGate.promise;
+                                self.emit('exit', 0);
+                                return 0;
+                            }
+                          : undefined,
+                );
+                queueMicrotask(() => {
+                    fake.emit('message', {
+                        type: 'ready',
+                        moduleSha256: expectedSha256,
+                        linearMemoryBytes: 64 * 1024,
+                    } satisfies TScanCleanupEngineWorkerReply);
+                });
+                return fake as unknown as Worker;
+            },
+        });
+
+        await broker.run(
+            {
+                ownerId: 'test:idle-eviction-slot-hold',
+                kind: 'scan-cleanup',
+                priority: 'user',
+                resources: {cpuTokens: 1, estimatedResidentBytes: 1024 * MIB, nativeProcesses: 0, ioWeight: 1},
+            },
+            async (brokerRun) =>
+                withScanCleanupEngineSession(brokerRun, async (sessionRun) => {
+                    await runScanCleanupEngineCall(
+                        {operation: 'plan-analysis', requestJson: '{}'},
+                        {brokerRun: sessionRun, cpuTokens: 1, exclusivePage: false, signal: new AbortController().signal},
+                    );
+                    expect(workerIndex).toBe(1);
+
+                    // Case 1: Broker memory pressure begins BEFORE next call acquires its slot.
+                    const pressureAbort = new AbortController();
+                    const competing = broker
+                        .run(
+                            {
+                                ownerId: 'test:competing-slot-hold',
+                                kind: 'competing-heavy',
+                                priority: 'user',
+                                resources: {cpuTokens: 1, estimatedResidentBytes: 1536 * MIB, nativeProcesses: 0, ioWeight: 1},
+                                signal: pressureAbort.signal,
+                            },
+                            async () => undefined,
+                        )
+                        .catch(() => undefined);
+                    await firstTerminateStarted.promise;
+                    pressureAbort.abort();
+                    await competing;
+
+                    const nextCall = runScanCleanupEngineCall(
+                        {operation: 'plan-analysis', requestJson: '{}'},
+                        {brokerRun: sessionRun, cpuTokens: 1, exclusivePage: false, signal: new AbortController().signal},
+                    );
+                    await new Promise<void>((resolve) => setImmediate(resolve));
+                    await new Promise<void>((resolve) => setImmediate(resolve));
+                    expect(workerIndex).toBe(1);
+
+                    firstExitGate.resolve();
+                    await nextCall;
+                    expect(workerIndex).toBe(2);
+
+                    // Case 2: Next call acquires its slot FIRST while worker #2 is idle, then broker
+                    // memory pressure arrives during preflight checks before replacement lane startup.
+                    const pressureAbort2 = new AbortController();
+                    let competing2: Promise<unknown> = Promise.resolve();
+                    const preflightCall = runScanCleanupEngineCall(
+                        {operation: 'plan-analysis', requestJson: '{}'},
+                        {
+                            brokerRun: sessionRun,
+                            cpuTokens: 1,
+                            exclusivePage: false,
+                            signal: new AbortController().signal,
+                            onSlotAdmitted: () => {
+                                competing2 = broker
+                                    .run(
+                                        {
+                                            ownerId: 'test:competing-preflight-eviction',
+                                            kind: 'competing-heavy',
+                                            priority: 'user',
+                                            resources: {
+                                                cpuTokens: 1,
+                                                estimatedResidentBytes: 1536 * MIB,
+                                                nativeProcesses: 0,
+                                                ioWeight: 1,
+                                            },
+                                            signal: pressureAbort2.signal,
+                                        },
+                                        async () => undefined,
+                                    )
+                                    .catch(() => undefined);
+                            },
+                        },
+                    );
+                    await secondTerminateStarted.promise;
+                    pressureAbort2.abort();
+                    await competing2;
+                    await new Promise<void>((resolve) => setImmediate(resolve));
+                    await new Promise<void>((resolve) => setImmediate(resolve));
+                    expect(workerIndex).toBe(2);
+
+                    secondExitGate.resolve();
+                    await preflightCall;
+                    expect(workerIndex).toBe(3);
+                }),
+        );
+
+        // Also verify shutdown joins active spilled call cleanup when exit is proven normally.
+        const dir = await makeTempDir();
+        const inputPath = join(dir, 'shutdown-spill.ppm');
+        await writeFile(inputPath, createSyntheticTextPpm(16, 16));
+        const callDispatched = Promise.withResolvers<void>();
+        let capturedSpillDir = '';
+        let capturedRequestPath = '';
+        installAdapterTransport({
+            single: () => {
+                const fake = new FakeEngineWorker((rawMessage) => {
+                    const msg = rawMessage as IScanCleanupEngineWorkerCallMessage & {reportStagePath?: string};
+                    if (msg.type === 'call' && typeof msg.reportStagePath === 'string') {
+                        capturedSpillDir = dirname(msg.reportStagePath);
+                        capturedRequestPath = msg.requestJsonPath ?? '';
+                        callDispatched.resolve();
+                    }
+                });
+                queueMicrotask(() => {
+                    fake.emit('message', {
+                        type: 'ready',
+                        moduleSha256: expectedSha256,
+                        linearMemoryBytes: 64 * 1024,
+                    } satisfies TScanCleanupEngineWorkerReply);
+                });
+                return fake as unknown as Worker;
+            },
+        });
+        await broker.run(
+            {
+                ownerId: 'test:shutdown-active-spill',
+                kind: 'ocr-preprocess',
+                priority: 'user',
+                resources: {cpuTokens: 1, estimatedResidentBytes: 64 * MIB, nativeProcesses: 0, ioWeight: 1},
+            },
+            async (brokerRun) => {
+                const callPromise = runScanCleanupEngineCall(
+                    {
+                        operation: 'plan-analysis',
+                        planesMode: 'raw',
+                        requestJson: JSON.stringify({pad: 's'.repeat(SCAN_CLEANUP_ENGINE_IPC_INLINE_JSON_MAX_CHARS + 16)}),
+                        attachments: [{role: 'input', path: inputPath}],
+                    },
+                    {brokerRun, cpuTokens: 1, exclusivePage: false, signal: new AbortController().signal},
+                );
+                await callDispatched.promise;
+                expect(existsSync(capturedSpillDir)).toBe(true);
+                expect(existsSync(capturedRequestPath)).toBe(true);
+                await shutdownScanCleanupEngineClient();
+                expect(existsSync(capturedRequestPath)).toBe(false);
+                expect(existsSync(capturedSpillDir)).toBe(false);
+                await expect(callPromise).rejects.toThrow();
+            },
+        );
     });
 });

@@ -22,6 +22,7 @@ import {
 import {createFileBackedScanCleanupDetectionResultStore} from '@evb/scan-cleanup/core/fileBackedResultStore';
 import {createArrayBackedPdfPageSizeStore} from '@evb/scan-cleanup/core/pdfPageSizes';
 import {
+    publishValidatedScanCleanupPdf,
     runScanCleanupConversion,
     type IRunScanCleanupPipelineDependencies,
     type IScanCleanupWorkerPaths,
@@ -2511,5 +2512,262 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
         expect(resumedA.resumed).toBe(true);
         expect([...(await resumedA.listRestorableCompletedPages([1, 2], planSignature))]).toEqual([1]);
         await resumedA.complete();
+    });
+
+    it('copies and verifies checkpoint artifacts in a single pass, writes compact JSON, and reads legacy pretty-printed checkpoints', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'evb-scan-checkpoint-single-pass-'));
+        roots.push(root);
+        const checkpointDir = join(root, 'checkpoints');
+        const scratchCommit = join(root, 'scratch-commit');
+        const scratchRestore1 = join(root, 'scratch-restore-1');
+        const scratchRestore2 = join(root, 'scratch-restore-2');
+        await Promise.all([
+            mkdir(checkpointDir, {recursive: true}),
+            mkdir(scratchCommit, {recursive: true}),
+            mkdir(scratchRestore1, {recursive: true}),
+            mkdir(scratchRestore2, {recursive: true}),
+        ]);
+        const sourcePdfPath = join(root, 'source.pdf');
+        await writeFile(sourcePdfPath, '%PDF-1.7-single-pass');
+        const sourceSha256 = createHash('sha256').update('%PDF-1.7-single-pass').digest('hex');
+        const witness = computeScanCleanupCheckpointWitness({
+            sourceSha256,
+            request: {sourcePdfPath, outputPdfPath: join(root, 'out.pdf'), options: baseOptions},
+            resolvedOptions: baseOptions,
+            pageScope: [1, 2],
+            documentPageCount: 2,
+            documentCanvas: null,
+            losslessRun: false,
+        });
+        const planSignature = computeScanCleanupRenderPlanSignature({
+            documentCanvas: null,
+            rasterFormat: 'ppm',
+            pages: [],
+        });
+
+        const pngBytesPage1 = Buffer.from('A'.repeat(300 * 1024));
+        const pngBytesPage2 = Buffer.from('B'.repeat(300 * 1024));
+        const writePageFiles = async (pageNumber: number, payload: Buffer) => {
+            const pMeta = join(scratchCommit, `clean-${pageNumber}-page.json`);
+            const oMeta = join(scratchCommit, `clean-${pageNumber}-0.json`);
+            const oPng = join(scratchCommit, `clean-${pageNumber}-0.png`);
+            await Promise.all([
+                writeFile(pMeta, JSON.stringify(pageMetadata())),
+                writeFile(oMeta, JSON.stringify(outputMetadata())),
+                writeFile(oPng, payload),
+            ]);
+            return [
+                {scratchPath: pMeta, fileName: `clean-${pageNumber}-page.json`},
+                {scratchPath: oMeta, fileName: `clean-${pageNumber}-0.json`},
+                {scratchPath: oPng, fileName: `clean-${pageNumber}-0.png`},
+            ];
+        };
+
+        const openCounts = new Map<string, number>();
+        const countingOpen: typeof open = async (targetPath, flags, mode) => {
+            const key = String(targetPath);
+            openCounts.set(key, (openCounts.get(key) ?? 0) + 1);
+            return open(targetPath, flags, mode);
+        };
+
+        const cpWrite = await openScanCleanupConversionCheckpoint({
+            checkpointDir,
+            sourcePdfPath,
+            witness,
+            documentPageCount: 2,
+            mode: 'streaming',
+            log: () => undefined,
+            fileSystem: {open: countingOpen},
+        });
+        const page1Artifacts = await writePageFiles(1, pngBytesPage1);
+        const page2Artifacts = await writePageFiles(2, pngBytesPage2);
+        openCounts.clear();
+        await cpWrite.commitCompletedPages(
+            [
+                {pageNumber: 1, artifacts: page1Artifacts},
+                {pageNumber: 2, artifacts: page2Artifacts},
+            ],
+            planSignature,
+        );
+        // Single-pass commit: each source artifact is opened exactly ONCE (no second open to hash).
+        expect(openCounts.get(join(scratchCommit, 'clean-1-0.png'))).toBe(1);
+        expect(openCounts.get(join(scratchCommit, 'clean-2-0.png'))).toBe(1);
+
+        // Compact checkpoint JSON on disk (no pretty-printed indentation newlines).
+        const manifestPath = join(cpWrite.entryDir, 'checkpoint.json');
+        const rawCompactManifest = await readFile(manifestPath, 'utf8');
+        expect(rawCompactManifest.includes('\n')).toBe(false);
+        const parsedManifest = JSON.parse(rawCompactManifest) as Record<string, unknown>;
+        await cpWrite.close();
+
+        // Single-pass restore: each stored JSON and binary artifact is opened ONCE (no double-hashing).
+        const cpRestore1 = await openScanCleanupConversionCheckpoint({
+            checkpointDir,
+            sourcePdfPath,
+            witness,
+            documentPageCount: 2,
+            mode: 'streaming',
+            log: () => undefined,
+            fileSystem: {open: countingOpen},
+        });
+        openCounts.clear();
+        const restored1 = await cpRestore1.restoreCompletedPages(scratchRestore1, [1, 2], planSignature);
+        expect([...restored1]).toEqual([1, 2]);
+        expect(await readFile(join(scratchRestore1, 'clean-1-0.png'))).toEqual(pngBytesPage1);
+        expect(await readFile(join(scratchRestore1, 'clean-2-0.png'))).toEqual(pngBytesPage2);
+        const storedPage1Png = await resolveStoredPageArtifactPath(cpRestore1.entryDir, 1, 'clean-1-0.png');
+        const storedPage1Meta = await resolveStoredPageArtifactPath(cpRestore1.entryDir, 1, 'clean-1-page.json');
+        expect(openCounts.get(storedPage1Png)).toBe(1);
+        expect(openCounts.get(storedPage1Meta)).toBe(1);
+        await cpRestore1.close();
+
+        // Backward compatibility with legacy pretty-printed checkpoint.json + same-size tamper discard on restore.
+        await writeFile(manifestPath, `${JSON.stringify(parsedManifest, null, 2)}\n`, 'utf8');
+        const storedPage2Png = await resolveStoredPageArtifactPath(cpWrite.entryDir, 2, 'clean-2-0.png');
+        const tampered = Buffer.from(pngBytesPage2);
+        tampered[128] = (tampered[128]! ^ 0xff) & 0xff;
+        await writeFile(storedPage2Png, tampered);
+
+        const cpRestore2 = await openScanCleanupConversionCheckpoint({
+            checkpointDir,
+            sourcePdfPath,
+            witness,
+            documentPageCount: 2,
+            mode: 'streaming',
+            log: () => undefined,
+        });
+        expect(cpRestore2.resumed).toBe(true);
+        const restored2 = await cpRestore2.restoreCompletedPages(scratchRestore2, [1, 2], planSignature);
+        expect([...restored2]).toEqual([1]);
+        expect(existsSync(join(scratchRestore2, 'clean-1-0.png'))).toBe(true);
+        // Corrupted page 2 must have ALL its staged scratch artifacts atomically discarded (including JSON).
+        expect(existsSync(join(scratchRestore2, 'clean-2-page.json'))).toBe(false);
+        expect(existsSync(join(scratchRestore2, 'clean-2-0.json'))).toBe(false);
+        expect(existsSync(join(scratchRestore2, 'clean-2-0.png'))).toBe(false);
+        await cpRestore2.complete();
+    });
+
+    it('uses zero-copy same-volume final PDF handoff only when opted in, preserves permission inheritance by default/setgid, falls back on EPERM and EXDEV, and preserves stagedPdfPath on failure', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'evb-scan-handoff-'));
+        roots.push(root);
+        const payload = Buffer.from('%PDF-1.7-validated-handoff-bytes');
+
+        // 0. Default (user-selected/CLI) path uses destination-local copyFile + rename to preserve GID/ACL inheritance.
+        const staged0 = join(root, 'staged-0.pdf');
+        const temp0 = join(root, '.handoff-0.tmp');
+        const out0 = join(root, 'out-0.pdf');
+        await writeFile(staged0, payload);
+        const linkSpy0 = vi.fn(async () => {
+            throw new Error('link must not run without explicit allowSameVolumeHandoff opt-in');
+        });
+        const mode0 = await publishValidatedScanCleanupPdf(staged0, temp0, out0, new AbortController().signal, {
+            fileSystem: {
+                link: linkSpy0 as unknown as typeof import('node:fs/promises').link,
+            },
+        });
+        expect(mode0).toBe('cross-volume-copy');
+        expect(linkSpy0).not.toHaveBeenCalled();
+        expect(await readFile(out0)).toEqual(payload);
+        expect(existsSync(temp0)).toBe(false);
+
+        // 0b. Even with allowSameVolumeHandoff=true, a POSIX setgid destination directory falls back to copy+rename.
+        if (process.platform !== 'win32') {
+            const stagedSetgid = join(root, 'staged-setgid.pdf');
+            const tempSetgid = join(root, '.handoff-setgid.tmp');
+            const outSetgid = join(root, 'out-setgid.pdf');
+            await writeFile(stagedSetgid, payload);
+            const linkSpySetgid = vi.fn(async () => {
+                throw new Error('link must not run for setgid destination directories');
+            });
+            const modeSetgid = await publishValidatedScanCleanupPdf(stagedSetgid, tempSetgid, outSetgid, new AbortController().signal, {
+                allowSameVolumeHandoff: true,
+                fileSystem: {
+                    link: linkSpySetgid as unknown as typeof import('node:fs/promises').link,
+                    stat: vi.fn(async () => ({mode: 0o042775})) as unknown as typeof import('node:fs/promises').stat,
+                },
+            });
+            expect(modeSetgid).toBe('cross-volume-copy');
+            expect(linkSpySetgid).not.toHaveBeenCalled();
+            expect(await readFile(outSetgid)).toEqual(payload);
+        }
+
+        // 1. Same-volume fast path uses hard-link staging + atomic rename with zero copyFile calls.
+        const staged1 = join(root, 'staged-1.pdf');
+        const temp1 = join(root, '.handoff-1.tmp');
+        const out1 = join(root, 'out-1.pdf');
+        await writeFile(staged1, payload);
+        const copySpy1 = vi.fn(async () => {
+            throw new Error('copyFile must not run on same-volume link handoff');
+        });
+        const mode1 = await publishValidatedScanCleanupPdf(staged1, temp1, out1, new AbortController().signal, {
+            allowSameVolumeHandoff: true,
+            fileSystem: {
+                copyFile: copySpy1 as unknown as typeof import('node:fs/promises').copyFile,
+            },
+        });
+        expect(mode1).toBe('same-volume-link');
+        expect(copySpy1).not.toHaveBeenCalled();
+        expect(await readFile(out1)).toEqual(payload);
+        expect(existsSync(staged1)).toBe(true);
+        expect(existsSync(temp1)).toBe(false);
+
+        // 2. When hard links are unsupported (EPERM), falls back to direct same-volume atomic rename without copying.
+        const staged2 = join(root, 'staged-2.pdf');
+        const temp2 = join(root, '.handoff-2.tmp');
+        const out2 = join(root, 'out-2.pdf');
+        await writeFile(staged2, payload);
+        const copySpy2 = vi.fn(async () => {
+            throw new Error('copyFile must not run on same-volume rename handoff');
+        });
+        const mode2 = await publishValidatedScanCleanupPdf(staged2, temp2, out2, new AbortController().signal, {
+            allowSameVolumeHandoff: true,
+            fileSystem: {
+                link: vi.fn(async () => {
+                    throw Object.assign(new Error('operation not permitted'), {code: 'EPERM'});
+                }),
+                copyFile: copySpy2 as unknown as typeof import('node:fs/promises').copyFile,
+            },
+        });
+        expect(mode2).toBe('same-volume-rename');
+        expect(copySpy2).not.toHaveBeenCalled();
+        expect(await readFile(out2)).toEqual(payload);
+
+        // 3. Cross-volume EXDEV falls back to atomic copyFile + rename and cleans up publishTempPath.
+        const staged3 = join(root, 'staged-3.pdf');
+        const temp3 = join(root, '.handoff-3.tmp');
+        const out3 = join(root, 'out-3.pdf');
+        await writeFile(staged3, payload);
+        const mode3 = await publishValidatedScanCleanupPdf(staged3, temp3, out3, new AbortController().signal, {
+            allowSameVolumeHandoff: true,
+            fileSystem: {
+                link: vi.fn(async () => {
+                    throw Object.assign(new Error('cross-device link'), {code: 'EXDEV'});
+                }),
+            },
+        });
+        expect(mode3).toBe('cross-volume-copy');
+        expect(await readFile(out3)).toEqual(payload);
+        expect(existsSync(temp3)).toBe(false);
+        expect(existsSync(staged3)).toBe(true);
+
+        // 4. Failed destination replacement preserves stagedPdfPath intact and cleans up publishTempPath.
+        const staged4 = join(root, 'staged-4.pdf');
+        const temp4 = join(root, '.handoff-4.tmp');
+        const out4 = join(root, 'out-4.pdf');
+        await writeFile(staged4, payload);
+        await writeFile(out4, 'existing-locked-destination');
+        await expect(
+            publishValidatedScanCleanupPdf(staged4, temp4, out4, new AbortController().signal, {
+                allowSameVolumeHandoff: true,
+                fileSystem: {
+                    rename: vi.fn(async () => {
+                        throw Object.assign(new Error('resource busy'), {code: 'EBUSY'});
+                    }),
+                },
+            }),
+        ).rejects.toThrow('resource busy');
+        expect(await readFile(staged4)).toEqual(payload);
+        expect(await readFile(out4, 'utf8')).toBe('existing-locked-destination');
+        expect(existsSync(temp4)).toBe(false);
     });
 });

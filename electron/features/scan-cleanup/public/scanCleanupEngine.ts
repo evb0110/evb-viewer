@@ -9,6 +9,7 @@ export {
 } from '@electron/features/scan-cleanup/engine/scanCleanupEngineClient';
 export {
     assertScanCleanupEngineLinearMemoryWithinBound,
+    decideScanCleanupEngineWorkerRecycling,
     estimateScanCleanupEnginePageResidentBytes,
     predictScanCleanupEngineLinearMemoryBytes,
     resolveScanCleanupConversionLeaseResidentBytes,
@@ -21,10 +22,15 @@ export {
     SCAN_CLEANUP_ENGINE_LINEAR_BYTES_PER_PIXEL_SINGLE_PLANE,
     SCAN_CLEANUP_ENGINE_MAX_LINEAR_MEMORY_BYTES,
     SCAN_CLEANUP_ENGINE_MAX_THREADS,
+    SCAN_CLEANUP_ENGINE_WARM_OUTLIER_LINEAR_MEMORY_BYTES,
+    SCAN_CLEANUP_ENGINE_WARM_SCRATCH_HEADROOM_BYTES,
     SCAN_CLEANUP_FINAL_LAYERED_BASE_RESIDENT_BYTES,
     SCAN_CLEANUP_FINAL_LAYERED_BYTES_PER_PIXEL,
     SCAN_CLEANUP_OCR_PREPROCESS_BASE_RESIDENT_BYTES,
     SCAN_CLEANUP_OCR_PREPROCESS_BYTES_PER_PIXEL,
+    type IScanCleanupEngineRecycleDecision,
+    type IScanCleanupEngineRecycleDecisionInput,
+    type TScanCleanupEngineRecycleReason,
 } from '@electron/features/scan-cleanup/engine/scanCleanupEngineBudget';
 export {
     getScanCleanupEngineIdentitySync,
@@ -45,6 +51,7 @@ export {
     recoverAndSweepAbandonedScanCleanupScratchDirs,
     recoverScanCleanupPublicationJournalsInDir,
     ScanCleanupEnginePublicationTransaction,
+    type IScanCleanupPublicationTransactionOptions,
     type IStagedDestinationFile,
 } from '@electron/features/scan-cleanup/engine/scanCleanupEnginePublication';
 export {

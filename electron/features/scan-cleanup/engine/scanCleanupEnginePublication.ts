@@ -1,6 +1,6 @@
 import {randomBytes} from 'node:crypto';
-import {chmod, lstat, open, readdir, realpath, rename, rm, unlink, type FileHandle} from 'node:fs/promises';
-import {join, resolve} from 'node:path';
+import {chmod, link, lstat, open, readdir, realpath, rename, rm, unlink, type FileHandle} from 'node:fs/promises';
+import {basename, dirname, join, resolve, sep} from 'node:path';
 import {
     replayScanCleanupPublicationJournal,
     SCAN_CLEANUP_PUBLICATION_JOURNAL_SUFFIX,
@@ -44,6 +44,93 @@ interface IStagedFileBackup {
 export interface IStagedDestinationFile {
     stagedPath: string;
     destinationPath: string;
+}
+
+export interface IScanCleanupPublicationTransactionOptions {
+    /**
+     * Explicit opt-in for publishing into a fresh, private, disposable scratch
+     * directory owned as a single disposable unit. Journal writes and `fsync`s
+     * are elided ONLY when the root is a verified non-symlink private scratch
+     * directory, `manifestPath` and every destination resolve strictly within
+     * it, and zero destinations pre-exist on disk.
+     */
+    disposableScratchRoot?: string;
+}
+
+function isWithinCanonicalDir(canonicalRoot: string, candidatePath: string): boolean {
+    const prefix = canonicalRoot.endsWith(sep) ? canonicalRoot : `${canonicalRoot}${sep}`;
+    return candidatePath === canonicalRoot || candidatePath.startsWith(prefix);
+}
+
+function isDisallowedJournalElisionRoot(canonicalRoot: string): boolean {
+    const segments = canonicalRoot.split(/[\\/]+/u).filter((segment) => segment.length > 0);
+    for (let index = 0; index < segments.length; index += 1) {
+        const segment = segments[index]!;
+        if (segment === 'scan-cleanup-checkpoints') {
+            return true;
+        }
+        if (segment === 'scan-cleanup' && segments[index + 1] === 'output') {
+            return true;
+        }
+    }
+    return false;
+}
+
+async function resolveVerifiedDisposableScratchRoot(rootPath: string): Promise<string | null> {
+    let stats;
+    try {
+        stats = await lstat(rootPath);
+    } catch {
+        return null;
+    }
+    if (stats.isSymbolicLink() || !stats.isDirectory()) {
+        return null;
+    }
+    if (typeof process.getuid === 'function' && stats.uid !== process.getuid()) {
+        return null;
+    }
+    if (process.platform !== 'win32' && (stats.mode & 0o002) !== 0) {
+        return null;
+    }
+    let canonicalRoot: string;
+    try {
+        canonicalRoot = await realpath(rootPath);
+    } catch {
+        return null;
+    }
+    if (isDisallowedJournalElisionRoot(canonicalRoot)) {
+        return null;
+    }
+    return canonicalRoot;
+}
+
+async function isPathContainedInCanonicalRoot(canonicalRoot: string, targetPath: string): Promise<boolean> {
+    const parentPath = dirname(targetPath);
+    let parentRealPath: string;
+    try {
+        const parentStats = await lstat(parentPath);
+        if (parentStats.isSymbolicLink() || !parentStats.isDirectory()) {
+            return false;
+        }
+        parentRealPath = await realpath(parentPath);
+    } catch {
+        return false;
+    }
+    if (!isWithinCanonicalDir(canonicalRoot, parentRealPath)) {
+        return false;
+    }
+    try {
+        const targetStats = await lstat(targetPath);
+        if (targetStats.isSymbolicLink()) {
+            return false;
+        }
+    } catch (error) {
+        if (!isNotFound(error)) {
+            return false;
+        }
+    }
+    const candidateCanonical = join(parentRealPath, basename(targetPath));
+    return isWithinCanonicalDir(canonicalRoot, candidateCanonical);
 }
 
 export type TBeforeDestinationRenameHook = (destinationPath: string, renameIndex: number) => void | Promise<void>;
@@ -215,8 +302,10 @@ export class ScanCleanupEnginePublicationTransaction {
     private readonly manifestPath: string;
     private readonly journalEntries: IPublicationJournalEntry[] = [];
     private readonly activeStagedPaths = new Set<string>();
+    private readonly publishedDestinations = new Set<string>();
     private renameCounter = 0;
     private settled = false;
+    private journalElided = false;
 
     private constructor(manifestPath: string, destinations: string[]) {
         this.manifestPath = manifestPath;
@@ -224,7 +313,15 @@ export class ScanCleanupEnginePublicationTransaction {
         this.journalPath = getScanCleanupPublicationJournalPath(manifestPath);
     }
 
-    static async begin(manifestPath: string, destinations: readonly string[]): Promise<ScanCleanupEnginePublicationTransaction> {
+    get isJournalElided(): boolean {
+        return this.journalElided;
+    }
+
+    static async begin(
+        manifestPath: string,
+        destinations: readonly string[],
+        options?: IScanCleanupPublicationTransactionOptions,
+    ): Promise<ScanCleanupEnginePublicationTransaction> {
         const transaction = new ScanCleanupEnginePublicationTransaction(manifestPath, [...destinations]);
         try {
             await lstat(transaction.journalPath);
@@ -239,6 +336,7 @@ export class ScanCleanupEnginePublicationTransaction {
         }
 
         const snapshots: IFileSnapshot[] = [];
+        let hasPreExistingTarget = false;
         const cleanupSnapshots = async () => {
             while (snapshots.length > 0) {
                 const snapshot = snapshots.pop()!;
@@ -262,6 +360,7 @@ export class ScanCleanupEnginePublicationTransaction {
                     }
                     throw new Error(`Unable to inspect output destination ${destPath}: ${formatError(error)}`);
                 }
+                hasPreExistingTarget = true;
                 if (stats.isFile()) {
                     const snapshot = await takeFileSnapshot(destPath);
                     transaction.journalEntries.push({
@@ -277,7 +376,25 @@ export class ScanCleanupEnginePublicationTransaction {
                 }
             }
 
-            await writePublicationJournal(transaction.journalPath, transaction.manifestPath, false, transaction.journalEntries);
+            let canElideJournal = false;
+            if (!hasPreExistingTarget && options?.disposableScratchRoot !== undefined) {
+                const canonicalRoot = await resolveVerifiedDisposableScratchRoot(options.disposableScratchRoot);
+                if (canonicalRoot !== null && (await isPathContainedInCanonicalRoot(canonicalRoot, transaction.manifestPath))) {
+                    canElideJournal = true;
+                    for (const destPath of transaction.destinations) {
+                        if (!(await isPathContainedInCanonicalRoot(canonicalRoot, destPath))) {
+                            canElideJournal = false;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if (canElideJournal) {
+                transaction.journalElided = true;
+            } else {
+                await writePublicationJournal(transaction.journalPath, transaction.manifestPath, false, transaction.journalEntries);
+            }
 
             while (snapshots.length > 0) {
                 const snapshot = snapshots.shift()!;
@@ -301,10 +418,12 @@ export class ScanCleanupEnginePublicationTransaction {
             if (typeof restoreError === 'string') {
                 throw new Error(`${reason}; restoring prior snapshots was incomplete: ${restoreError}`);
             }
-            try {
-                await removePublicationJournal(transaction.journalPath);
-            } catch (journalError) {
-                throw new Error(`${reason}; removing publication recovery journal was incomplete: ${formatError(journalError)}`);
+            if (!transaction.journalElided) {
+                try {
+                    await removePublicationJournal(transaction.journalPath);
+                } catch (journalError) {
+                    throw new Error(`${reason}; removing publication recovery journal was incomplete: ${formatError(journalError)}`);
+                }
             }
             throw new Error(reason);
         }
@@ -347,8 +466,45 @@ export class ScanCleanupEnginePublicationTransaction {
                     await beforeDestinationRenameHookForTests(file.destinationPath, this.renameCounter);
                 }
                 this.renameCounter += 1;
-                await rename(file.stagedPath, file.destinationPath);
-                this.activeStagedPaths.delete(file.stagedPath);
+                if (this.journalElided) {
+                    // No-clobber publication on journal-free scratch paths so a file
+                    // appearing concurrently after `begin()` can never be overwritten.
+                    try {
+                        await link(file.stagedPath, file.destinationPath);
+                        await unlink(file.stagedPath).catch(() => undefined);
+                    } catch (linkError) {
+                        const code = (linkError as NodeJS.ErrnoException | null)?.code;
+                        if (code === 'EEXIST') {
+                            throw new Error(`Destination file appeared unexpectedly during scratch publication: ${file.destinationPath}`);
+                        }
+                        if (code === 'EPERM' || code === 'ENOTSUP' || code === 'EOPNOTSUPP' || code === 'ENOSYS' || code === 'EXDEV') {
+                            let targetExists = true;
+                            try {
+                                await lstat(file.destinationPath);
+                            } catch (statError) {
+                                if (isNotFound(statError)) {
+                                    targetExists = false;
+                                } else {
+                                    throw statError;
+                                }
+                            }
+                            if (targetExists) {
+                                throw new Error(
+                                    `Destination file appeared unexpectedly during scratch publication: ${file.destinationPath}`,
+                                );
+                            }
+                            await rename(file.stagedPath, file.destinationPath);
+                        } else {
+                            throw linkError;
+                        }
+                    }
+                    this.publishedDestinations.add(file.destinationPath);
+                    this.activeStagedPaths.delete(file.stagedPath);
+                } else {
+                    await rename(file.stagedPath, file.destinationPath);
+                    this.publishedDestinations.add(file.destinationPath);
+                    this.activeStagedPaths.delete(file.stagedPath);
+                }
                 remaining.shift();
             }
         } catch (error) {
@@ -378,6 +534,9 @@ export class ScanCleanupEnginePublicationTransaction {
         }
         this.settled = true;
         await this.discardAllStagedPaths();
+        if (this.journalElided) {
+            return;
+        }
         try {
             await writePublicationJournal(this.journalPath, this.manifestPath, true, this.journalEntries);
         } catch (error) {
@@ -421,7 +580,8 @@ export class ScanCleanupEnginePublicationTransaction {
         await this.discardAllStagedPaths();
         const backedUp = new Set(this.backups.map((backup) => backup.original));
         const failures: string[] = [];
-        for (const destPath of this.destinations) {
+        const targetsToRemove = this.journalElided ? [...this.publishedDestinations] : this.destinations;
+        for (const destPath of targetsToRemove) {
             if (backedUp.has(destPath)) {
                 continue;
             }
@@ -450,7 +610,7 @@ export class ScanCleanupEnginePublicationTransaction {
         } catch (error) {
             failures.push(formatError(error));
         }
-        if (failures.length === 0) {
+        if (!this.journalElided && failures.length === 0) {
             try {
                 await removePublicationJournal(this.journalPath);
             } catch (error) {
