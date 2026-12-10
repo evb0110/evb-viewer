@@ -31,7 +31,7 @@ import {getPdfPageCount} from '@electron/pdf/pdfPageCount';
 import {createPdfPageSizeStore} from '@electron/pdf/pdfPageSizes';
 import {createPdfJobDecryptScope, detectSourceDpiDetails, verifyPdfPageOpsRasterCapabilities} from '@electron/pdf/sourceDpiDetection';
 import {getHostResourceProfileSnapshot} from '@electron/resources/hostResourceProfile';
-import {chainJobBrokerRunContext, mainJobBroker} from '@electron/resources/jobBroker';
+import {chainJobBrokerRunContext, mainJobBroker, resolveBatchLeaseCeiling} from '@electron/resources/jobBroker';
 import {hasActiveRendererHeavyWork} from '@electron/resources/rendererHeavyWork';
 import {getAppTempDir} from '@electron/utils/appTempDir';
 import {atomicReplace} from '@electron/utils/atomicReplace';
@@ -217,14 +217,17 @@ export const defaultScanCleanupDetectionDependencies: IScanCleanupNativeDependen
         }
     },
     runWithDetectionLease: (ownerId, signal, rasterPolicy: IScanCleanupRasterAdmissionPolicy, options, work) => {
-        const capacityBytes = mainJobBroker.getSnapshot().capacity.estimatedResidentBytes;
+        const capacity = mainJobBroker.getSnapshot().capacity;
+        const capacityBytes = capacity.estimatedResidentBytes;
         const slotBytes = resolveScanCleanupHostLeaseResidentBytes({
             capacityBytes,
             options,
             rasterMaxPixels: rasterPolicy.rasterMaxPixels,
         });
         const totalSlots = Math.max(1, rasterPolicy.rasterConcurrency, rasterPolicy.cpuTokens ?? rasterPolicy.rasterConcurrency);
-        const estimatedResidentBytes = Math.min(capacityBytes, totalSlots * slotBytes);
+        const batchCeiling = resolveBatchLeaseCeiling(capacity);
+        const maxBulkResidentBytes = Math.max(slotBytes, Math.min(batchCeiling.estimatedResidentBytes, capacityBytes - slotBytes));
+        const estimatedResidentBytes = Math.min(capacityBytes, Math.min(maxBulkResidentBytes, totalSlots * slotBytes));
         return mainJobBroker.run(
             {
                 ownerId,
@@ -234,7 +237,7 @@ export const defaultScanCleanupDetectionDependencies: IScanCleanupNativeDependen
                     cpuTokens: rasterPolicy.cpuTokens ?? rasterPolicy.rasterConcurrency,
                     estimatedResidentBytes,
                     nativeProcesses: rasterPolicy.nativeProcesses ?? rasterPolicy.rasterConcurrency,
-                    ioWeight: Math.min(2, rasterPolicy.ioWeight ?? 2),
+                    ioWeight: Math.min(2, rasterPolicy.ioWeight ?? 1),
                 },
                 perOwnerLimit: 1,
                 signal,

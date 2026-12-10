@@ -21,8 +21,10 @@ import {
 } from '@electron/native-tools/pdfImageCombineBudget';
 import {
     chainJobBrokerRunContext,
+    MAIN_JOB_BROKER_MAX_SINGLE_JOB_RESOURCES,
     mainJobBroker,
     mergeTerminationProofSinks,
+    resolveBatchLeaseCeiling,
     type IJobBrokerRequest,
     type IJobBrokerRunContext,
     type IJobResourceVector,
@@ -64,7 +66,6 @@ import {
 } from '@evb/scan-cleanup/core/runScanCleanupConversion';
 
 const SCAN_CLEANUP_RUN_REPORT_DIRECTORY = 'report';
-const SCAN_CLEANUP_COMBINE_PREVIEW_RESERVE = 1;
 const SCAN_CLEANUP_HOST_RASTER_MIN_CONVERSION_BYTES = 448 * 1024 * 1024;
 
 const defaultHostRenderers = createScanCleanupHostRenderers();
@@ -114,20 +115,22 @@ const DEFAULT_SCAN_CLEANUP_MRC_WRAP_TIMEOUT_MS = 10 * 60 * 1000;
 /**
  * Sizes the multi-page `evb-pdf-image-combine` phase lease within broker
  * capacity, host core budget (`logicalCpus - 1` floor 1), and the host-Wasm
- * runner's 4-worker ceiling, reserving one CPU token and one I/O unit so a
- * concurrent visible preview is never blocked behind combine.
+ * runner's 4-worker ceiling, reserving single-job headroom via
+ * `resolveBatchLeaseCeiling` so concurrent previews, OCR, saves, and opens are
+ * not blocked behind combine.
  */
 export function resolveScanCleanupCombineLeaseResources(
     capacity: IJobResourceVector,
     outputPageCount: number,
     logicalCpus: number,
 ): IJobResourceVector {
-    const ioCap = Math.max(1, Math.min(4, Math.floor(capacity.ioWeight) - SCAN_CLEANUP_COMBINE_PREVIEW_RESERVE));
+    const batchCeiling = resolveBatchLeaseCeiling(capacity);
+    const ioCap = Math.min(4, batchCeiling.ioWeight);
     return resolvePdfImageCombineLeaseResources({
         capacity,
         pageCount: outputPageCount,
         logicalCpus,
-        reserveCpuTokens: SCAN_CLEANUP_COMBINE_PREVIEW_RESERVE,
+        reserveCpuTokens: MAIN_JOB_BROKER_MAX_SINGLE_JOB_RESOURCES.cpuTokens,
         reserveResidentBytes: resolveScanCleanupPreviewRasterSlotResidentBytes(),
         ioWeight: ioCap,
     }).resources;

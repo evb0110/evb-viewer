@@ -9,7 +9,9 @@ import {
     type IJobBrokerRunContext,
     MAIN_JOB_BROKER_INTERACTIVE_RESERVE,
     MAIN_JOB_BROKER_MAX_INTERACTIVE_JOB_RESOURCES,
+    MAIN_JOB_BROKER_MAX_SINGLE_JOB_RESOURCES,
     type IJobResourceVector,
+    resolveBatchLeaseCeiling,
     resolveMainJobBrokerCapacity,
 } from '@electron/resources/jobBroker';
 import {decodeSystemMemoryInfo} from '@electron/resources/systemMemoryInfo';
@@ -105,6 +107,30 @@ describe('JobBroker', () => {
             },
         },
         {
+            host: '8 GiB, 8 cores (medium tier floor)',
+            cpus: 8,
+            ramGiB: 16,
+            tier: 'medium',
+            expected: {
+                cpuTokens: 6,
+                estimatedResidentBytes: 13.6 * GIB,
+                nativeProcesses: 4,
+                ioWeight: 5,
+            },
+        },
+        {
+            host: '36 GiB, 11 cores',
+            cpus: 11,
+            ramGiB: 36,
+            tier: 'high',
+            expected: {
+                cpuTokens: 8,
+                estimatedResidentBytes: 32 * GIB,
+                nativeProcesses: 5,
+                ioWeight: 5,
+            },
+        },
+        {
             host: '16 GiB, 64 cores',
             cpus: 64,
             ramGiB: 16,
@@ -124,6 +150,189 @@ describe('JobBroker', () => {
         expected: IJobResourceVector;
     }>)('scales the main budget on a $host host', ({cpus, ramGiB, tier, expected}) => {
         expect(resolveMainJobBrokerCapacity(createResourceProfile(cpus, ramGiB * GIB, tier))).toEqual(expected);
+    });
+
+    it('computes a batch lease ceiling that reserves one maximum single job on capable profiles', () => {
+        const capacity11c = resolveMainJobBrokerCapacity(createResourceProfile(11, 36 * GIB, 'high'));
+        expect(resolveBatchLeaseCeiling(capacity11c)).toEqual({
+            cpuTokens: 7,
+            estimatedResidentBytes: capacity11c.estimatedResidentBytes - MAIN_JOB_BROKER_MAX_SINGLE_JOB_RESOURCES.estimatedResidentBytes,
+            nativeProcesses: 4,
+            ioWeight: 1,
+        });
+        const capacity16c = resolveMainJobBrokerCapacity(createResourceProfile(16, 32 * GIB, 'high'));
+        expect(resolveBatchLeaseCeiling(capacity16c)).toEqual({
+            cpuTokens: 11,
+            estimatedResidentBytes: capacity16c.estimatedResidentBytes - MAIN_JOB_BROKER_MAX_SINGLE_JOB_RESOURCES.estimatedResidentBytes,
+            nativeProcesses: 7,
+            ioWeight: 4,
+        });
+        const capacity2c = resolveMainJobBrokerCapacity(createResourceProfile(2, 4 * GIB, 'low'));
+        expect(resolveBatchLeaseCeiling(capacity2c)).toEqual({
+            cpuTokens: 1,
+            estimatedResidentBytes: capacity2c.estimatedResidentBytes - MAIN_JOB_BROKER_MAX_SINGLE_JOB_RESOURCES.estimatedResidentBytes,
+            nativeProcesses: 1,
+            ioWeight: 1,
+        });
+    });
+
+    it('lets bounded single-job work run ahead of an aged batch waiter that is already blocked by an active batch lease', async () => {
+        let now = 0;
+        const capacity = resolveMainJobBrokerCapacity(createResourceProfile(11, 36 * GIB, 'high'));
+        const broker = new JobBroker(capacity, {
+            now: () => now,
+            maxInteractiveJobResources: MAIN_JOB_BROKER_MAX_INTERACTIVE_JOB_RESOURCES,
+            interactiveReserve: MAIN_JOB_BROKER_INTERACTIVE_RESERVE,
+        });
+        const batchResources: IJobResourceVector = {
+            cpuTokens: 7,
+            estimatedResidentBytes: 2 * GIB,
+            nativeProcesses: 4,
+            ioWeight: 1,
+        };
+        const activeBatch = await broker.acquire(
+            createRequest({
+                ownerId: 'scan-cleanup-1',
+                kind: 'scan-cleanup',
+                resources: batchResources,
+            }),
+        );
+        let queuedBatchGranted = false;
+        const queuedBatch = broker
+            .acquire(
+                createRequest({
+                    ownerId: 'scan-cleanup-2',
+                    kind: 'scan-cleanup',
+                    resources: batchResources,
+                }),
+            )
+            .then((lease) => {
+                queuedBatchGranted = true;
+                return lease;
+            });
+
+        // Age the queued batch job past one aging interval so it is protected.
+        now += 10_000;
+
+        // A bounded single-job OCR raster (ioWeight: 2) and save (ioWeight: 4) run
+        // immediately while activeBatch still blocks queuedBatch.
+        const ocrRaster = await broker.acquire(
+            createRequest({
+                ownerId: 'ocr-1',
+                kind: 'pdf-raster-host',
+                resources: {
+                    cpuTokens: 1,
+                    estimatedResidentBytes: 400 * 1024 * 1024,
+                    nativeProcesses: 1,
+                    ioWeight: 2,
+                },
+            }),
+        );
+        expect(queuedBatchGranted).toBe(false);
+        ocrRaster.release();
+
+        const saveVerify = await broker.acquire(
+            createRequest({
+                ownerId: 'save-1',
+                kind: 'document-save-utility',
+                resources: MAIN_JOB_BROKER_MAX_SINGLE_JOB_RESOURCES,
+            }),
+        );
+        expect(queuedBatchGranted).toBe(false);
+        saveVerify.release();
+
+        // Another multi-slot batch job must NOT jump ahead of the aged batch waiter.
+        let secondBatchGranted = false;
+        const secondBatch = broker
+            .acquire(
+                createRequest({
+                    ownerId: 'combine-1',
+                    kind: 'pdf-image-combine',
+                    resources: {
+                        cpuTokens: 2,
+                        estimatedResidentBytes: 1 * GIB,
+                        nativeProcesses: 1,
+                        ioWeight: 1,
+                    },
+                }),
+            )
+            .then((lease) => {
+                secondBatchGranted = true;
+                return lease;
+            });
+        await flushMicrotasks();
+        expect(secondBatchGranted).toBe(false);
+
+        // Once activeBatch finishes while a single-job lease holds a resource
+        // queuedBatch needs, protection resumes immediately so a new single-job
+        // request cannot jump ahead and starve queuedBatch.
+        const inFlightOcr = await broker.acquire(
+            createRequest({
+                ownerId: 'ocr-2',
+                kind: 'pdf-raster-host',
+                resources: {
+                    cpuTokens: 1,
+                    estimatedResidentBytes: 256 * 1024 * 1024,
+                    nativeProcesses: 1,
+                    ioWeight: 2,
+                },
+            }),
+        );
+        const queuedFullBatch = broker.acquire(
+            createRequest({
+                ownerId: 'scan-cleanup-full',
+                kind: 'scan-cleanup',
+                resources: {
+                    ...batchResources,
+                    cpuTokens: capacity.cpuTokens,
+                },
+            }),
+        );
+        let fullBatchGranted = false;
+        void queuedFullBatch.then(() => {
+            fullBatchGranted = true;
+        });
+        now += 10_000;
+        activeBatch.release();
+        // queuedBatch (7 CPU) fits beside inFlightOcr (1 CPU), then secondBatch (2 CPU) fits
+        // once queuedBatch releases; after both batch leases finish, only single-job inFlightOcr
+        // remains active, so protection around aged queuedFullBatch (8 CPU) must resume immediately.
+        const queuedBatchLease = await queuedBatch;
+        expect(queuedBatchGranted).toBe(true);
+        queuedBatchLease.release();
+        const secondBatchLease = await secondBatch;
+        expect(secondBatchGranted).toBe(true);
+        secondBatchLease.release();
+        await flushMicrotasks();
+        expect(fullBatchGranted).toBe(false);
+
+        let starvingOcrGranted = false;
+        const starvingOcr = broker
+            .acquire(
+                createRequest({
+                    ownerId: 'ocr-3',
+                    kind: 'ocr-engine-pass',
+                    resources: {
+                        cpuTokens: 1,
+                        estimatedResidentBytes: 256 * 1024 * 1024,
+                        nativeProcesses: 0,
+                        ioWeight: 0,
+                    },
+                }),
+            )
+            .then((lease) => {
+                starvingOcrGranted = true;
+                return lease;
+            });
+        await flushMicrotasks();
+        expect(starvingOcrGranted).toBe(false);
+
+        inFlightOcr.release();
+        const fullBatchLease = await queuedFullBatch;
+        expect(fullBatchGranted).toBe(true);
+        expect(starvingOcrGranted).toBe(false);
+        fullBatchLease.release();
+        (await starvingOcr).release();
     });
 
     it('admits a leaf inside a lease that holds the whole capacity, one leaf at a time', async () => {

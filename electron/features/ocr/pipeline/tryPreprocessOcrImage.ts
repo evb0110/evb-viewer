@@ -55,6 +55,25 @@ export interface IPreparedOcrPageRaster<TImage> extends IOcrPageRaster<TImage> {
 
 export const OCR_PREPROCESS_TIMEOUT_MS = 30_000;
 
+/**
+ * Clamps a requested preprocessing thread count to the broker's currently free
+ * bulk CPU tokens (floor 1), and drops to 1 thread whenever work is already
+ * queued so single-page `clean` OCR stays eligible for the broker's single-job
+ * bypass instead of stalling behind an aged batch waiter.
+ */
+function resolveAvailableOcrPreprocessThreads(broker: JobBroker, requestedThreads: number): number {
+    const normalizedRequested = Number.isFinite(requestedThreads) ? Math.max(1, Math.floor(requestedThreads)) : 1;
+    const snapshot = broker.getSnapshot();
+    if (snapshot.queued > 0) {
+        return 1;
+    }
+    const availableBulkCpuTokens = Math.min(
+        snapshot.capacity.cpuTokens - snapshot.usedBulk.cpuTokens,
+        snapshot.capacity.cpuTokens + snapshot.interactiveReserve.cpuTokens - snapshot.used.cpuTokens,
+    );
+    return Math.min(normalizedRequested, Math.max(1, Math.floor(availableBulkCpuTokens)));
+}
+
 async function isNonEmptyFile(path: string) {
     try {
         return (await stat(path)).size > 0;
@@ -159,7 +178,12 @@ export async function tryPreprocessOcrImage(
         ...(resolvedPixelCount === undefined ? {} : {memoryHint: {pixelCount: resolvedPixelCount, layeredFinalOutput: false}}),
     };
 
-    const effectiveCpuTokens = Math.min(SCAN_CLEANUP_ENGINE_MAX_THREADS, Math.max(1, grantedCpuTokens ?? 1));
+    const effectiveCpuTokens = Math.min(
+        SCAN_CLEANUP_ENGINE_MAX_THREADS,
+        brokerRun === undefined
+            ? resolveAvailableOcrPreprocessThreads(mainJobBroker, grantedCpuTokens ?? 1)
+            : Math.max(1, grantedCpuTokens ?? 1),
+    );
     const runWithActiveLease = (activeBrokerRun: IJobBrokerRunContext) =>
         runScanCleanupEngineCall(request, {
             brokerRun: activeBrokerRun,
@@ -298,10 +322,10 @@ async function runPreprocessWithBrokerLease(input: {
     }
     const broker = input.broker ?? mainJobBroker;
     const pixelCount = input.renderedSize.width * input.renderedSize.height;
-    const requestedThreads = input.cleanupThreads ?? 1;
+    const requestedThreads = resolveAvailableOcrPreprocessThreads(broker, input.cleanupThreads ?? 1);
     // D04 / OCR policy: single-lane clean jobs receive `cleanupThreads >= 2` from
     // `resolveOcrPageConcurrency` and run exclusively on the page, qualifying for
-    // Rayon Host B; multi-lane jobs receive `cleanupThreads = 1` and stay on Host A.
+    // Rayon Host B; multi-lane jobs and contended runs use 1 thread on Host A.
     const exclusivePage = input.exclusivePage ?? (input.cleanupMode === 'clean' && requestedThreads >= 2);
     const resources = resolveOcrPreprocessResources({
         pixelCount,
