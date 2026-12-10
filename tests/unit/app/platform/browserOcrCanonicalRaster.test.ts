@@ -67,7 +67,7 @@ describe('browser OCR job 1-lane canonical raster ownership & multi-lane copy de
         lanes: number;
         workerSlotCount: number;
         sourceDpi?: number;
-        preprocessImpl?: (payload: {image: unknown; mode: string; dpi: number}) => Promise<unknown>;
+        preprocessImpl?: (payload: {image: unknown; mode: string; dpi: number; detectOrientation?: boolean}) => Promise<unknown>;
         runEngineImpl?: (
             payload: Record<string, unknown>,
             signal: AbortSignal,
@@ -75,6 +75,11 @@ describe('browser OCR job 1-lane canonical raster ownership & multi-lane copy de
         ) => Promise<unknown>;
     }) {
         const renderedTiles: Array<{pageNumber: number; dpi: number; tile: ImageBitmap}> = [];
+        const preprocessCalls: Array<{mode: string; dpi: number; detectOrientation?: boolean}> = [];
+        const orientationCalls: Array<{
+            payload: Record<string, unknown>;
+            options: {copyImage?: boolean} | undefined;
+        }> = [];
         const engineCalls: Array<{
             payload: Record<string, unknown>;
             options: {copyImage?: boolean; onImageTransferred?: () => void} | undefined;
@@ -85,6 +90,33 @@ describe('browser OCR job 1-lane canonical raster ownership & multi-lane copy de
             payload: Record<string, unknown>;
             options: {copyImage?: boolean; onImageTransferred?: () => void} | undefined;
         }> = [];
+
+        const preprocessBrowserOcrRasterMock = vi.fn(
+            async (payload: {image: unknown; mode: string; dpi: number; detectOrientation?: boolean}) => {
+                preprocessCalls.push({
+                    mode: payload.mode,
+                    dpi: payload.dpi,
+                    ...(payload.detectOrientation === undefined ? {} : {detectOrientation: payload.detectOrientation}),
+                });
+                if (config.preprocessImpl) {
+                    return config.preprocessImpl(payload);
+                }
+                return {};
+            },
+        );
+        const detectBrowserOcrOrientationInWorkerMock = vi.fn(
+            async (payload: Record<string, unknown>, _signal: AbortSignal, _concurrency?: number, options?: {copyImage?: boolean}) => {
+                orientationCalls.push({payload, options});
+                return {
+                    prediction: {
+                        detectedDegrees: 0,
+                        confidence: 0.99,
+                        hasText: 0.95,
+                        probabilities: [0.99, 0.005, 0.003, 0.002],
+                    },
+                };
+            },
+        );
 
         const runBrowserOcrEngineMock = vi.fn(
             async (
@@ -130,7 +162,8 @@ describe('browser OCR job 1-lane canonical raster ownership & multi-lane copy de
             BrowserOcrEngineUnavailableError: MockBrowserOcrEngineUnavailableError,
             resolveBrowserOcrLanes: () => ({lanes: config.lanes, preprocessLanes: config.preprocessImpl ? 1 : 0}),
             getBrowserOcrRecognizeLaneCount: () => config.workerSlotCount,
-            preprocessBrowserOcrRaster: vi.fn(config.preprocessImpl ?? (async () => ({}))),
+            preprocessBrowserOcrRaster: preprocessBrowserOcrRasterMock,
+            detectBrowserOcrOrientationInWorker: detectBrowserOcrOrientationInWorkerMock,
             runBrowserOcrEngine: runBrowserOcrEngineMock,
             analyzeBrowserOcrLayout: analyzeBrowserOcrLayoutMock,
             takeBrowserOcrCanonicalRaster: takeBrowserOcrCanonicalRasterMock,
@@ -190,7 +223,7 @@ describe('browser OCR job 1-lane canonical raster ownership & multi-lane copy de
             })),
         }));
 
-        return {renderedTiles, engineCalls, releasedRasterIds, takenRasterIds, layoutCalls};
+        return {renderedTiles, preprocessCalls, orientationCalls, engineCalls, releasedRasterIds, takenRasterIds, layoutCalls};
     }
 
     it('transfers one canonical raster once on 1-lane multilingual pages, reuses it across script passes, and takes it zero-copy for layout', async () => {
@@ -396,7 +429,72 @@ describe('browser OCR job 1-lane canonical raster ownership & multi-lane copy de
         // Recovery attempted preprocessing on worker crash, refused to substitute raw pixels,
         // and never silently fused raw pixels with cleaned pass 1 metadata.
         expect(preprocessAttempt).toBe(2);
+        expect(harness.preprocessCalls[0]?.detectOrientation).toBe(true);
+        expect(harness.preprocessCalls[1]?.detectOrientation).toBeUndefined();
         expect(harness.engineCalls).toHaveLength(2);
         expect(outcome.kind).not.toBe('written');
+    });
+
+    it('uses fused orientation on first browser preprocess without extra copyImage dispatch, skips it on upsample, and falls back on raw', async () => {
+        const cleanedBytes = encodePnm(200, 200, 1, new Uint8Array(200 * 200).fill(240));
+        const rawBytes = encodePnm(200, 200, 3, new Uint8Array(200 * 200 * 3).fill(180));
+        let preprocessCall = 0;
+        let engineCall = 0;
+        const harness = installJobHarness({
+            lanes: 1,
+            workerSlotCount: 1,
+            sourceDpi: 72,
+            preprocessImpl: async () => {
+                preprocessCall += 1;
+                if (preprocessCall === 1) {
+                    return {
+                        image: cleanedBytes,
+                        width: 200,
+                        height: 200,
+                        orientation: {
+                            detectedDegrees: 0,
+                            confidence: 0.99,
+                            hasText: 0.96,
+                            probabilities: [0.99, 0.004, 0.003, 0.003],
+                        },
+                    };
+                }
+                if (preprocessCall === 2) {
+                    // Upsample re-render of page 1.
+                    return {image: cleanedBytes, width: 200, height: 200};
+                }
+                // Page 2 preprocessing fails -> falls back to raw -> must call standalone orientation!
+                return {image: rawBytes, width: 200, height: 200, failure: 'cleanup error'};
+            },
+            runEngineImpl: async () => {
+                engineCall += 1;
+                if (engineCall === 1) {
+                    // 12 tiny words trigger small-text upsample on page 1.
+                    return makeHocrResult('tiny', [10, 10, 40, 20], 12);
+                }
+                return makeHocrResult('crisp', [10, 10, 60, 42], 12);
+            },
+        });
+        const {runBrowserOcrJob} = await import('@app/platform/browser-api/browserOcrJob');
+
+        const outcome = await runBrowserOcrJob({
+            sourceRef: requireDocumentRef('browser://documents/canonical/fused-orientation.pdf'),
+            selection: [
+                {pageNumber: requirePageNumber(1), languages: ['eng']},
+                {pageNumber: requirePageNumber(2), languages: ['eng']},
+            ],
+            options: {supersessionPolicy: 'replace-all', replaceAllAcknowledged: true, preprocessingMode: 'clean'},
+            signal: new AbortController().signal,
+            emit: () => undefined,
+        });
+
+        expect(outcome.kind).toBe('written');
+        expect(harness.preprocessCalls).toHaveLength(3);
+        expect(harness.preprocessCalls[0]?.detectOrientation).toBe(true);
+        expect(harness.preprocessCalls[1]?.detectOrientation).toBeUndefined();
+        expect(harness.preprocessCalls[2]?.detectOrientation).toBe(true);
+        // Page 1 used fused orientation (0 standalone calls); page 2 raw fallback used standalone orientation (1 call).
+        expect(harness.orientationCalls).toHaveLength(1);
+        expect(harness.orientationCalls[0]!.payload.sourcePageIndex).toBe(1);
     });
 });

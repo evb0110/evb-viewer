@@ -6,8 +6,9 @@ use crate::engine::page_statistics::trusted_selection_is_incomplete;
 use crate::engine::render::{
     analyze_page_with_color_and_document_prior_cached_cancellable,
     clean_detail_page_with_color_cancellable, clean_page_with_color_and_document_prior_cached,
-    CanonicalAnalysisPlane, CleanupMetadata, CleanupResult, DetailRenderSources,
-    LayeredForegroundKind, MixedLayers,
+    may_fail_closed_blank, ocr_polarity_only_passthrough_result, CanonicalAnalysisPlane,
+    CleanupMetadata, CleanupResult, DetailRenderSources, LayeredForegroundKind, MixedLayers,
+    PageCleanupResult,
 };
 use crate::engine::render::{quantize_decimal, CleanupWarningEvent};
 use crate::engine::staged_input::invalid;
@@ -148,6 +149,8 @@ pub(crate) trait PageRasterSource {
     fn has(&self, raster: PageRaster) -> bool;
     /// The fixed analysis plane is the page input itself.
     fn analysis_is_input(&self) -> bool;
+    /// True when the input attachment carries a raw PPM P6 signature.
+    fn input_is_ppm(&self) -> bool;
     fn input_may_have_chroma(&self, options: &CleanupOptions) -> Result<bool, NativeError>;
     fn read_image(
         &self,
@@ -210,6 +213,10 @@ impl PageRasterSource for Page {
 
     fn analysis_is_input(&self) -> bool {
         self.analysis_input_path.as_ref() == Some(&self.input_path)
+    }
+
+    fn input_is_ppm(&self) -> bool {
+        raster::file_is_ppm(&self.input_path).unwrap_or(false)
     }
 
     fn input_may_have_chroma(&self, options: &CleanupOptions) -> Result<bool, NativeError> {
@@ -431,6 +438,41 @@ pub(crate) fn render_page(
     cache: &PageCache,
     is_canceled: &AtomicBool,
 ) -> Result<RenderedPage, Box<dyn Error>> {
+    render_page_with_fast_path(source, request, cache, is_canceled, true)
+}
+
+fn is_ocr_polarity_only_fast_path_eligible(
+    source: &impl PageRasterSource,
+    options: &CleanupOptions,
+    analysis_dpi: Option<f64>,
+    document_prior: Option<crate::split::DocumentPrior>,
+    detail_render_plan: Option<&DetailRenderGeometry>,
+    canvas_scope: CanvasScope,
+    final_render: bool,
+    layer_destinations: bool,
+    page_ink_consistency: Option<PageInkConsistencyContext>,
+) -> bool {
+    !final_render
+        && !layer_destinations
+        && canvas_scope == CanvasScope::Page
+        && detail_render_plan.is_none()
+        && document_prior.is_none()
+        && analysis_dpi.is_none()
+        && page_ink_consistency.is_none()
+        && !source.has(PageRaster::CanonicalAnalysis)
+        && !source.has(PageRaster::TrustedForegroundMask)
+        && !source.has(PageRaster::TrustedMrcBackground)
+        && source.input_is_ppm()
+        && options.is_pinned_ocr_polarity_only()
+}
+
+fn render_page_with_fast_path(
+    source: &impl PageRasterSource,
+    request: PageRenderRequest<'_>,
+    cache: &PageCache,
+    is_canceled: &AtomicBool,
+    allow_ocr_polarity_fast_path: bool,
+) -> Result<RenderedPage, Box<dyn Error>> {
     let PageRenderRequest {
         options,
         source_page_index,
@@ -450,6 +492,54 @@ pub(crate) fn render_page(
     let mut timings = PageStageTimings::default();
     crate::sub_page_progress::report_sub_page_stage(crate::sub_page_progress::SubPageStage::Decode);
     let decode_started = Instant::now();
+    // Strict pinned `ocr_polarity_only` P6 preview fast path: decode gray-only
+    // and return passthrough P5 directly whenever neither the dark-cover
+    // candidate gate nor any fail-closed blankness route can fire. Dark covers
+    // and potential blank/edge leaves drop the gray buffer and fall through to
+    // the full RGB decode + incumbent pipeline so chroma veto and faint-stroke
+    // behavior stay byte-identical.
+    if allow_ocr_polarity_fast_path
+        && is_ocr_polarity_only_fast_path_eligible(
+            source,
+            &options,
+            analysis_dpi,
+            document_prior,
+            detail_render_plan,
+            canvas_scope,
+            final_render,
+            layer_destinations,
+            page_ink_consistency,
+        )
+    {
+        let gray = source.read_gray(PageRaster::Input, &options)?;
+        if is_canceled.load(Ordering::Acquire) {
+            return Err(crate::engine::cancellation_error().into());
+        }
+        let scan_options = options.at_scan_resolution(gray.width(), gray.height());
+        if !crate::bw::is_dark_background_ocr_candidate(&gray)
+            && !may_fail_closed_blank(&gray, scan_options.dpi)
+        {
+            if is_canceled.load(Ordering::Acquire) {
+                return Err(crate::engine::cancellation_error().into());
+            }
+            let (width, height) = (gray.width(), gray.height());
+            let result =
+                ocr_polarity_only_passthrough_result(gray, &scan_options, source_page_index)
+                    .map_err(map_analysis_error)?;
+            return finalize_rendered_page(
+                result,
+                scan_options,
+                source_page_index,
+                canvas_scope,
+                document_prior,
+                final_render,
+                width,
+                height,
+            );
+        }
+        // Release the gray-only buffer before re-decoding full RGB on fallback.
+        drop(gray);
+    }
     // Render pages retain reusable analysis-stage artifacts, but decoded
     // source rasters are intentionally scoped to this invocation. Analyze's
     // classification path opts into decoded memoization below because its
@@ -586,7 +676,7 @@ pub(crate) fn render_page(
         )));
     }
     let create_mixed_layers = final_render && layer_destinations;
-    let mut result = if let Some(detail_plan) = detail_render_plan {
+    let result = if let Some(detail_plan) = detail_render_plan {
         let DetailSourceRasters {
             base_metadata,
             base_source,
@@ -630,6 +720,10 @@ pub(crate) fn render_page(
             // `render_page` publishes `text_axis: None`, so skip computing it.
             false,
             !final_render,
+            // Resolved B&W derives no text-tone curve; tone alpha is only read
+            // when a final render may publish it or matched document-canvas
+            // geometry may inspect a collapsed gray leaf.
+            final_render || (options.match_page_size && !options.ocr_mode),
             &mut timings,
             is_canceled,
         )
@@ -638,6 +732,29 @@ pub(crate) fn render_page(
     if is_canceled.load(Ordering::Acquire) {
         return Err(crate::engine::cancellation_error().into());
     }
+    finalize_rendered_page(
+        result,
+        options,
+        source_page_index,
+        canvas_scope,
+        document_prior,
+        final_render,
+        input_gray.width(),
+        input_gray.height(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finalize_rendered_page(
+    mut result: PageCleanupResult,
+    options: CleanupOptions,
+    source_page_index: usize,
+    canvas_scope: CanvasScope,
+    document_prior: Option<crate::split::DocumentPrior>,
+    final_render: bool,
+    input_width: usize,
+    input_height: usize,
+) -> Result<RenderedPage, Box<dyn Error>> {
     if final_render && result.classification == LayoutClassification::TwoPageSpread {
         // The matched-canvas planner must measure the same visible raster that
         // the compact manifest will publish. Mixed layers are useful for the
@@ -656,8 +773,8 @@ pub(crate) fn render_page(
     }
     if options.ocr_mode
         && (result.outputs.len() != 1
-            || result.outputs[0].image.width() != input_gray.width()
-            || result.outputs[0].image.height() != input_gray.height())
+            || result.outputs[0].image.width() != input_width
+            || result.outputs[0].image.height() != input_height)
     {
         return Err(invalid("OCR mode changed output dimensions").into());
     }
@@ -706,21 +823,21 @@ pub(crate) fn render_page(
             options.rotation,
             OrthogonalRotation::Clockwise90 | OrthogonalRotation::Clockwise270
         ) {
-            input_gray.height()
+            input_height
         } else {
-            input_gray.width()
+            input_width
         },
         rotated_height: if matches!(
             options.rotation,
             OrthogonalRotation::Clockwise90 | OrthogonalRotation::Clockwise270
         ) {
-            input_gray.width()
+            input_width
         } else {
-            input_gray.height()
+            input_height
         },
         candidate_cutter_ratio: result
             .cutter_x
-            .map(|cutter| cutter / input_gray.width().max(1) as f64),
+            .map(|cutter| cutter / input_width.max(1) as f64),
         whitespace_score: 0.0,
         reconciliation_eligible: false,
         tier1_confidence: result.layout_confidence,
@@ -1868,5 +1985,573 @@ mod moved_tests {
                 requested_dpi_thousandths: quantize_decimal(100.0, 3),
             }]
         );
+    }
+
+    struct CountingBytesSource {
+        bytes: Vec<u8>,
+        has_canonical_analysis: bool,
+        read_gray_calls: std::sync::atomic::AtomicUsize,
+        read_image_calls: std::sync::atomic::AtomicUsize,
+    }
+
+    impl CountingBytesSource {
+        fn new(bytes: Vec<u8>) -> Self {
+            Self {
+                bytes,
+                has_canonical_analysis: false,
+                read_gray_calls: std::sync::atomic::AtomicUsize::new(0),
+                read_image_calls: std::sync::atomic::AtomicUsize::new(0),
+            }
+        }
+
+        fn reset_counts(&self) {
+            self.read_gray_calls.store(0, Ordering::SeqCst);
+            self.read_image_calls.store(0, Ordering::SeqCst);
+        }
+    }
+
+    impl PageRasterSource for CountingBytesSource {
+        fn has(&self, raster: PageRaster) -> bool {
+            match raster {
+                PageRaster::Input => true,
+                PageRaster::CanonicalAnalysis => self.has_canonical_analysis,
+                PageRaster::TrustedForegroundMask | PageRaster::TrustedMrcBackground => false,
+            }
+        }
+
+        fn analysis_is_input(&self) -> bool {
+            self.has_canonical_analysis
+        }
+
+        fn input_is_ppm(&self) -> bool {
+            raster::is_ppm_signature(&self.bytes)
+        }
+
+        fn input_may_have_chroma(&self, options: &CleanupOptions) -> Result<bool, NativeError> {
+            raster::bytes_may_have_chroma(&self.bytes, options.max_pixels, options.max_dimension)
+                .map_err(|error| map_raster_error(error, Path::new("in-memory"), 0))
+        }
+
+        fn read_image(
+            &self,
+            _raster: PageRaster,
+            options: &CleanupOptions,
+        ) -> Result<raster::DecodedRaster, NativeError> {
+            self.read_image_calls.fetch_add(1, Ordering::SeqCst);
+            raster::decode_image_bytes(&self.bytes, options.max_pixels, options.max_dimension)
+                .map_err(|error| map_raster_error(error, Path::new("in-memory"), 0))
+        }
+
+        fn read_gray(
+            &self,
+            _raster: PageRaster,
+            options: &CleanupOptions,
+        ) -> Result<GrayImage, NativeError> {
+            self.read_gray_calls.fetch_add(1, Ordering::SeqCst);
+            raster::decode_gray_bytes(&self.bytes, options.max_pixels, options.max_dimension)
+                .map_err(|error| map_raster_error(error, Path::new("in-memory"), 0))
+        }
+
+        fn read_foreground_selection(
+            &self,
+            _raster: PageRaster,
+            _options: &CleanupOptions,
+        ) -> Result<GrayImage, NativeError> {
+            Err(invalid("no foreground selection in test source"))
+        }
+
+        fn read_detail_sources(
+            &self,
+            _options: &CleanupOptions,
+        ) -> Result<DetailSourceRasters, NativeError> {
+            Err(invalid("no detail sources in test source"))
+        }
+    }
+
+    struct CaptureCompositeSink {
+        kind: Option<&'static str>,
+        dimensions: Option<(usize, usize)>,
+        p5_bytes: Option<Vec<u8>>,
+    }
+
+    impl PlaneSink for CaptureCompositeSink {
+        fn publish(&mut self, plane: &OutputPlane<'_>) -> Result<(), String> {
+            if plane.role == PlaneRole::Composite {
+                match &plane.pixels {
+                    PlanePixels::Gray(image) => {
+                        self.kind = Some("gray8");
+                        self.dimensions = Some((image.width(), image.height()));
+                        self.p5_bytes = Some(raster::encode_gray_pgm(image)?);
+                    }
+                    PlanePixels::Rgb(image) => {
+                        self.kind = Some("rgb8");
+                        self.dimensions = Some((image.width(), image.height()));
+                    }
+                    PlanePixels::Bilevel(image) => {
+                        self.kind = Some("bilevel1");
+                        self.dimensions = Some((image.width(), image.height()));
+                    }
+                }
+            }
+            Ok(())
+        }
+
+        fn discard(&mut self, _role: PlaneRole) {}
+    }
+
+    fn pinned_ocr_polarity_only_options(dpi: f64) -> CleanupOptions {
+        CleanupOptions {
+            dpi,
+            source_dpi: Some(dpi),
+            requested_render_dpi: Some(dpi),
+            source_has_bilevel_layer: false,
+            binarization: crate::BinarizationMode::Auto,
+            thickness: 0,
+            normalize_illumination: false,
+            despeckle: false,
+            despeckle_level: crate::DespeckleLevel::Normal,
+            output_mode: OutputMode::Bw,
+            ocr_mode: true,
+            ocr_polarity_only: true,
+            layout: crate::LayoutMode::Single,
+            crop_content: false,
+            match_page_size: false,
+            margins_mm: Some(crate::MarginsMm {
+                left_mm: 0.0,
+                top_mm: 0.0,
+                right_mm: 0.0,
+                bottom_mm: 0.0,
+            }),
+            rotation: OrthogonalRotation::None,
+            excluded: false,
+            skip_blank_pages: false,
+            ..CleanupOptions::default()
+        }
+    }
+
+    fn make_printed_rgb_page(width: usize, height: usize, tinted: bool) -> RgbImage {
+        let paper = if tinted {
+            [248, 240, 224]
+        } else {
+            [242, 242, 242]
+        };
+        let ink = if tinted { [28, 22, 36] } else { [24, 24, 24] };
+        let mut rgb = RgbImage::new(width, height, paper);
+        for line in 0..16 {
+            let top = height / 10 + line * (height / 20);
+            for y in top..(top + 10).min(height - 20) {
+                for x in (width / 10..width * 9 / 10).step_by(9) {
+                    for dx in 0..5 {
+                        if x + dx < width {
+                            rgb.set(x + dx, y, ink);
+                        }
+                    }
+                }
+            }
+        }
+        rgb
+    }
+
+    fn make_dark_cover_with_faint_strokes(width: usize, height: usize) -> RgbImage {
+        let mut rgb = RgbImage::new(width, height, [22, 24, 28]);
+        // Bright white cover title glyphs.
+        for line in 0..6 {
+            let top = 120 + line * 64;
+            for y in top..top + 18 {
+                for x in (90..width - 90).step_by(24) {
+                    for dx in 0..12 {
+                        rgb.set(x + dx, y, [242, 240, 236]);
+                    }
+                }
+            }
+        }
+        // Subtle mid-tone faint strokes below highlight peak.
+        for y in 560..580 {
+            for x in (140..width - 140).step_by(18) {
+                for dx in 0..4 {
+                    rgb.set(x + dx, y, [92, 92, 96]);
+                }
+            }
+        }
+        rgb
+    }
+
+    #[test]
+    fn ocr_polarity_only_fast_path_matches_incumbent_across_fixtures() {
+        let normal_rgb = raster::encode_rgb_ppm(&make_printed_rgb_page(600, 800, true)).unwrap();
+        let normal_gray = raster::encode_rgb_ppm(&make_printed_rgb_page(600, 800, false)).unwrap();
+        let dark_cover =
+            raster::encode_rgb_ppm(&make_dark_cover_with_faint_strokes(600, 800)).unwrap();
+        let blank_white =
+            raster::encode_rgb_ppm(&RgbImage::new(600, 800, [255, 255, 255])).unwrap();
+        let uniform_110 =
+            raster::encode_rgb_ppm(&RgbImage::new(1200, 1600, [110, 110, 110])).unwrap();
+        let mut edge_40 = RgbImage::new(1200, 1600, [240, 240, 240]);
+        for y in 0..edge_40.height() {
+            for x in 0..40 {
+                edge_40.set(x, y, [0, 0, 0]);
+            }
+        }
+        let edge_40_ppm = raster::encode_rgb_ppm(&edge_40).unwrap();
+
+        let fixtures: [(&str, Vec<u8>, bool); 6] = [
+            ("normal-rgb", normal_rgb, true),
+            ("normal-gray", normal_gray, true),
+            ("dark-cover-faint-strokes", dark_cover, false),
+            ("blank-white", blank_white, false),
+            ("uniform-110", uniform_110, false),
+            ("edge-40-black-cols", edge_40_ppm, false),
+        ];
+
+        let options = pinned_ocr_polarity_only_options(300.0);
+        for (label, ppm_bytes, expect_fast_return) in fixtures {
+            let source = CountingBytesSource::new(ppm_bytes);
+            let make_request = || PageRenderRequest {
+                options: &options,
+                source_page_index: 0,
+                analysis_dpi: None,
+                document_prior: None,
+                detail_render_plan: None,
+                canvas_scope: CanvasScope::Page,
+                final_render: false,
+                layer_destinations: false,
+                page_ink_consistency: None,
+            };
+
+            let fast_cache = PageCache::new(
+                request_cache(),
+                crate::cache::SourceFingerprint::in_memory(0),
+            );
+            let fast = render_page_with_fast_path(
+                &source,
+                make_request(),
+                &fast_cache,
+                &AtomicBool::new(false),
+                true,
+            )
+            .unwrap_or_else(|error| panic!("fast path failed for {label}: {error}"));
+            let fast_gray_reads = source.read_gray_calls.load(Ordering::SeqCst);
+            let fast_image_reads = source.read_image_calls.load(Ordering::SeqCst);
+            assert_eq!(
+                fast_gray_reads, 1,
+                "{label} must decode gray-only first on eligible P6 request"
+            );
+            assert_eq!(
+                fast_image_reads,
+                usize::from(!expect_fast_return),
+                "{label} unexpected RGB decode count (expect_fast_return={expect_fast_return})"
+            );
+
+            source.reset_counts();
+            let incumbent_cache = PageCache::new(
+                request_cache(),
+                crate::cache::SourceFingerprint::in_memory(0),
+            );
+            let incumbent = render_page_with_fast_path(
+                &source,
+                make_request(),
+                &incumbent_cache,
+                &AtomicBool::new(false),
+                false,
+            )
+            .unwrap_or_else(|error| panic!("incumbent path failed for {label}: {error}"));
+
+            assert_eq!(fast.outputs.len(), 1, "{label} output count");
+            assert_eq!(incumbent.outputs.len(), 1, "{label} incumbent output count");
+
+            let fast_out = &fast.outputs[0];
+            let inc_out = &incumbent.outputs[0];
+            match label {
+                "normal-rgb" | "normal-gray" => {
+                    assert!(
+                        fast_out.image.bilevel().is_none(),
+                        "{label} must emit passthrough gray"
+                    );
+                    assert_eq!(fast_out.metadata.output_mode, OutputMode::Grayscale);
+                }
+                "dark-cover-faint-strokes" => {
+                    let bilevel = fast_out
+                        .image
+                        .bilevel()
+                        .expect("dark cover must emit inverted bilevel stencil");
+                    assert!(bilevel.count_black() > 0);
+                    assert_eq!(fast_out.metadata.output_mode, OutputMode::Bw);
+                }
+                "blank-white" | "uniform-110" | "edge-40-black-cols" => {
+                    let bilevel = fast_out
+                        .image
+                        .bilevel()
+                        .expect("fail-closed blank fixture must emit white bilevel raster");
+                    assert_eq!(
+                        bilevel.count_black(),
+                        0,
+                        "{label} must emit all-white fail-closed output"
+                    );
+                    assert_eq!(fast_out.metadata.output_mode, OutputMode::Bw);
+                }
+                other => panic!("unexpected fixture {other}"),
+            }
+            assert_eq!(
+                fast_out.image, inc_out.image,
+                "{label} CleanupRaster diverged"
+            );
+            assert_eq!(
+                fast_out.metadata.skew_applied, inc_out.metadata.skew_applied,
+                "{label} skewApplied diverged"
+            );
+            assert_eq!(
+                fast_out.metadata.forward_transform, inc_out.metadata.forward_transform,
+                "{label} forwardTransform diverged"
+            );
+            assert_eq!(
+                fast_out.metadata.inverse_transform, inc_out.metadata.inverse_transform,
+                "{label} inverseTransform diverged"
+            );
+            assert!(
+                fast_out.metadata.inverse_transform.is_some(),
+                "{label} must preserve explicit Some(inverseTransform)"
+            );
+            assert_eq!(
+                fast_out.metadata.output_mode, inc_out.metadata.output_mode,
+                "{label} outputMode diverged"
+            );
+            assert_eq!(
+                (
+                    fast_out.metadata.input_width,
+                    fast_out.metadata.input_height,
+                    fast_out.metadata.output_width,
+                    fast_out.metadata.output_height,
+                    fast_out.metadata.canvas_width,
+                    fast_out.metadata.canvas_height,
+                    fast_out.metadata.intrinsic_raster_width,
+                    fast_out.metadata.intrinsic_raster_height,
+                    fast_out.metadata.placement_offset_x,
+                    fast_out.metadata.placement_offset_y,
+                    fast_out.metadata.rotation,
+                    fast_out.metadata.canvas_scope,
+                ),
+                (
+                    inc_out.metadata.input_width,
+                    inc_out.metadata.input_height,
+                    inc_out.metadata.output_width,
+                    inc_out.metadata.output_height,
+                    inc_out.metadata.canvas_width,
+                    inc_out.metadata.canvas_height,
+                    inc_out.metadata.intrinsic_raster_width,
+                    inc_out.metadata.intrinsic_raster_height,
+                    inc_out.metadata.placement_offset_x,
+                    inc_out.metadata.placement_offset_y,
+                    inc_out.metadata.rotation,
+                    inc_out.metadata.canvas_scope,
+                ),
+                "{label} geometry metadata diverged"
+            );
+            // Verify JSON serialization of both page and output metadata round-trips.
+            let _ = serde_json::to_vec(&fast.metadata).expect("valid page metadata JSON");
+            let fast_out_json =
+                serde_json::to_value(&fast_out.metadata).expect("valid output metadata JSON");
+            let inc_out_json =
+                serde_json::to_value(&inc_out.metadata).expect("valid incumbent metadata JSON");
+            assert_eq!(
+                fast_out_json["inverseTransform"], inc_out_json["inverseTransform"],
+                "{label} serialized inverseTransform diverged"
+            );
+            assert_eq!(
+                fast_out_json["skewApplied"], inc_out_json["skewApplied"],
+                "{label} serialized skewApplied diverged"
+            );
+            assert_eq!(
+                fast_out_json["outputMode"], inc_out_json["outputMode"],
+                "{label} serialized outputMode diverged"
+            );
+
+            // Publish through FinishedPage and compare P5 PGM bytes + plane kind/dimensions.
+            let mut fast_finished =
+                finish_page(fast, false, None, vec![OutputPlanes::default()]).unwrap();
+            let mut inc_finished =
+                finish_page(incumbent, false, None, vec![OutputPlanes::default()]).unwrap();
+            let mut fast_sink = CaptureCompositeSink {
+                kind: None,
+                dimensions: None,
+                p5_bytes: None,
+            };
+            let mut inc_sink = CaptureCompositeSink {
+                kind: None,
+                dimensions: None,
+                p5_bytes: None,
+            };
+            fast_finished.outputs[0].publish(&mut fast_sink).unwrap();
+            inc_finished.outputs[0].publish(&mut inc_sink).unwrap();
+            assert_eq!(fast_sink.kind, inc_sink.kind, "{label} plane kind diverged");
+            assert_eq!(
+                fast_sink.dimensions, inc_sink.dimensions,
+                "{label} plane dimensions diverged"
+            );
+            assert_eq!(
+                fast_sink.p5_bytes, inc_sink.p5_bytes,
+                "{label} P5 PGM bytes diverged"
+            );
+        }
+    }
+
+    #[test]
+    fn ocr_polarity_only_fast_path_skips_png_and_ineligible_requests() {
+        let rgb = make_printed_rgb_page(200, 240, true);
+        let png_bytes = crate::io::png::encode_rgb(&rgb).unwrap();
+        let ppm_bytes = raster::encode_rgb_ppm(&rgb).unwrap();
+        let base_options = pinned_ocr_polarity_only_options(300.0);
+
+        // PNG input stays on the incumbent path.
+        let png_source = CountingBytesSource::new(png_bytes);
+        let cache = PageCache::new(
+            request_cache(),
+            crate::cache::SourceFingerprint::in_memory(0),
+        );
+        render_page(
+            &png_source,
+            PageRenderRequest {
+                options: &base_options,
+                source_page_index: 0,
+                analysis_dpi: None,
+                document_prior: None,
+                detail_render_plan: None,
+                canvas_scope: CanvasScope::Page,
+                final_render: false,
+                layer_destinations: false,
+                page_ink_consistency: None,
+            },
+            &cache,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(png_source.read_gray_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(png_source.read_image_calls.load(Ordering::SeqCst), 1);
+
+        // Ineligible options/requests bypass the fast path.
+        let mut rotated = base_options.clone();
+        rotated.rotation = OrthogonalRotation::Clockwise90;
+        let mut excluded = base_options.clone();
+        excluded.excluded = true;
+        let mut cropped = base_options.clone();
+        cropped.render_crop = Some(crate::NormalizedRect {
+            x: 0.1,
+            y: 0.1,
+            width: 0.5,
+            height: 0.5,
+            rotation: OrthogonalRotation::None,
+        });
+        for (label, options, final_render, has_canonical) in [
+            ("rotated", rotated, false, false),
+            ("excluded", excluded, false, false),
+            ("render-crop", cropped, false, false),
+            ("final-render", base_options.clone(), true, false),
+            ("canonical-analysis", base_options.clone(), false, true),
+        ] {
+            let mut source = CountingBytesSource::new(ppm_bytes.clone());
+            source.has_canonical_analysis = has_canonical;
+            let eligible = is_ocr_polarity_only_fast_path_eligible(
+                &source,
+                &options,
+                has_canonical.then_some(150.0),
+                None,
+                None,
+                CanvasScope::Page,
+                final_render,
+                false,
+                None,
+            );
+            assert!(!eligible, "{label} must not enter the L1 fast path");
+        }
+    }
+
+    #[test]
+    fn ocr_polarity_only_fast_path_preserves_validation_and_decode_errors() {
+        let valid_ppm = raster::encode_rgb_ppm(&RgbImage::new(16, 16, [200, 200, 200])).unwrap();
+        let truncated_ppm = b"P6\n16 16\n255\n\x00\x01\x02".to_vec();
+
+        let mut bad_dpi = pinned_ocr_polarity_only_options(300.0);
+        bad_dpi.dpi = 0.0;
+        let mut small_pixels = pinned_ocr_polarity_only_options(300.0);
+        small_pixels.max_pixels = 16;
+        let mut small_dim = pinned_ocr_polarity_only_options(300.0);
+        small_dim.max_dimension = 8;
+        let ok_options = pinned_ocr_polarity_only_options(300.0);
+
+        for (label, bytes, options, expected_code) in [
+            (
+                "invalid-dpi",
+                valid_ppm.clone(),
+                bad_dpi,
+                NativeErrorCode::InvalidRequest,
+            ),
+            (
+                "max-pixels",
+                valid_ppm.clone(),
+                small_pixels,
+                NativeErrorCode::TooLarge,
+            ),
+            (
+                "max-dimension",
+                valid_ppm,
+                small_dim,
+                NativeErrorCode::TooLarge,
+            ),
+            (
+                "truncated-p6",
+                truncated_ppm,
+                ok_options,
+                NativeErrorCode::InvalidRequest,
+            ),
+        ] {
+            let source = CountingBytesSource::new(bytes);
+            let make_req = || PageRenderRequest {
+                options: &options,
+                source_page_index: 0,
+                analysis_dpi: None,
+                document_prior: None,
+                detail_render_plan: None,
+                canvas_scope: CanvasScope::Page,
+                final_render: false,
+                layer_destinations: false,
+                page_ink_consistency: None,
+            };
+            let fast_err = render_page_with_fast_path(
+                &source,
+                make_req(),
+                &PageCache::new(
+                    request_cache(),
+                    crate::cache::SourceFingerprint::in_memory(0),
+                ),
+                &AtomicBool::new(false),
+                true,
+            )
+            .err()
+            .unwrap_or_else(|| panic!("{label} must error on fast path"));
+            let inc_err = render_page_with_fast_path(
+                &source,
+                make_req(),
+                &PageCache::new(
+                    request_cache(),
+                    crate::cache::SourceFingerprint::in_memory(0),
+                ),
+                &AtomicBool::new(false),
+                false,
+            )
+            .err()
+            .unwrap_or_else(|| panic!("{label} must error on incumbent path"));
+
+            let fast_code = fast_err
+                .downcast_ref::<NativeError>()
+                .map(|error| error.code);
+            let inc_code = inc_err
+                .downcast_ref::<NativeError>()
+                .map(|error| error.code);
+            assert_eq!(fast_code, Some(expected_code), "{label} fast error code");
+            assert_eq!(
+                inc_code,
+                Some(expected_code),
+                "{label} incumbent error code"
+            );
+        }
     }
 }

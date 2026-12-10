@@ -212,8 +212,13 @@ pub fn decode_gray_bytes(
     .map_err(map_decoder_error)
 }
 
-fn is_ppm_signature(bytes: &[u8]) -> bool {
+pub(crate) fn is_ppm_signature(bytes: &[u8]) -> bool {
     bytes.starts_with(b"P6")
+}
+
+#[cfg(test)]
+pub(crate) fn file_is_ppm(path: &Path) -> Result<bool, RasterReadError> {
+    open_sniffed(path).map(|(_, is_ppm)| is_ppm)
 }
 
 pub fn read_dimensions(

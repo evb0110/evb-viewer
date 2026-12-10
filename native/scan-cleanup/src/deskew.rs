@@ -1,4 +1,4 @@
-use crate::engine::prepare::build_analysis_level;
+use crate::engine::prepare::build_analysis_image_cow;
 use scan_primitives::parallel::{self, prelude::*};
 use scan_primitives::{
     morphology::{open, reconstruct_binary},
@@ -69,7 +69,7 @@ pub(crate) fn detect_skew_excluding(
     dpi: f64,
     exclude: Option<&BinaryImage>,
 ) -> DeskewResult {
-    let working = build_analysis_level(source, dpi, 150.0).image;
+    let working = build_analysis_image_cow(source, dpi, 150.0);
     let excluded = exclude.map(|mask| {
         if mask.width() == working.width() && mask.height() == working.height() {
             scan_primitives::morphology::dilate(mask, 2, 2)

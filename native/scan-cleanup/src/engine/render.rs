@@ -1409,7 +1409,7 @@ fn page_half_label(half: PageHalf) -> &'static str {
 /// Returns the raster to publish and whether the conservative rendition had to
 /// be restored.
 fn conserve_page_ink(
-    conservative: BinaryImage,
+    conservative: Option<BinaryImage>,
     cleaned: BinaryImage,
     ownership: Option<&BinaryImage>,
     source_page_index: usize,
@@ -1419,7 +1419,7 @@ fn conserve_page_ink(
     // Without an ownership mask there is no way to tell page ink from a
     // scanner rail, and a page-level ratio would be as likely to restore the
     // rail as to rescue content.
-    let Some(ownership) = ownership else {
+    let (Some(conservative), Some(ownership)) = (conservative, ownership) else {
         return (cleaned, false);
     };
     let (supported, surviving) = owned_ink_pixels(&conservative, &cleaned, ownership);
@@ -1440,8 +1440,140 @@ fn conserve_page_ink(
     (conservative, true)
 }
 
+/// Analysis DPI ceiling shared by `prepare_analysis_plane` and `may_fail_closed_blank`.
+const ANALYSIS_DPI_CEILING: f64 = 150.0;
+
 #[cfg(test)]
 use blankness_policy::leaf_interior_is_blank;
+pub(crate) use blankness_policy::may_fail_closed_blank;
+
+/// Builds the exact passthrough [`PageCleanupResult`] for a pinned
+/// `ocr_polarity_only` preview leaf that cleared both the dark-cover and
+/// blankness fallback gates.
+pub(crate) fn ocr_polarity_only_passthrough_result(
+    gray: GrayImage,
+    options: &CleanupOptions,
+    source_page_index: usize,
+) -> Result<PageCleanupResult, AnalysisError> {
+    let (width, height) = (gray.width(), gray.height());
+    let (output_width, output_height) =
+        options.validate_derived_raster_dimensions(width as f64, height as f64)?;
+    let split = crate::split::single_page(width, height);
+    let page_rect = Rect::new(0.0, 0.0, width as f64, height as f64);
+    let source_dpi = options.source_dpi();
+    let requested_render_dpi = options.requested_render_dpi();
+    let raster_scale_limited = options.dpi + f64::EPSILON < requested_render_dpi;
+    let mut warning_events = Vec::new();
+    if raster_scale_limited {
+        warning_events.push(CleanupWarningEvent::RenderDpiLimited {
+            applied_dpi_thousandths: quantize_decimal(options.dpi, 3),
+            requested_dpi_thousandths: quantize_decimal(requested_render_dpi, 3),
+        });
+    }
+    let output = CleanupResult {
+        image: CleanupRaster::Gray(gray),
+        color_image: None,
+        metadata: CleanupMetadata {
+            version: crate::protocol::manifest_v3::VERSION,
+            source_page_index,
+            half: PageHalf::Full,
+            detected_skew_degrees: 0.0,
+            skew_confidence: 1.0,
+            skew_applied: false,
+            manual_skew: false,
+            layout_classification: split.classification,
+            layout_confidence: split.confidence,
+            cutter_x: split.cutter_x,
+            split_geometry: split.pages,
+            split_seam: None,
+            source_region: page_rect,
+            content_box: None,
+            crop_rect: page_rect,
+            content_diagnostics: None,
+            applied_margins: [0.0; 4].into(),
+            soft_margins_pixels: [0; 4],
+            uniform_canvas: false,
+            canvas_policy: MatchedCanvasPolicy::Intrinsic,
+            canvas_overflow: false,
+            matched_canvas_target_width: None,
+            matched_canvas_target_height: None,
+            matched_canvas_target_width_points: None,
+            matched_canvas_target_height_points: None,
+            matched_canvas_content_width: None,
+            matched_canvas_content_height: None,
+            matched_canvas_optical_placement: false,
+            matched_canvas_optical_content_left: None,
+            matched_canvas_optical_content_right: None,
+            matched_canvas_intrinsic_overflow_left: 0,
+            matched_canvas_intrinsic_overflow_right: 0,
+            matched_canvas_intrinsic_overflow_top: 0,
+            fold_clip_left: 0,
+            fold_clip_right: 0,
+            ink_landmark_intrinsic_x: None,
+            pdf_image_placement: None,
+            source_pdf_placement: None,
+            output_mode: OutputMode::Grayscale,
+            bilevel_written: false,
+            layered_written: false,
+            layered_foreground_kind: None,
+            layered_background_dpi: None,
+            layered_foreground_dpi: None,
+            trusted_mrc_background_preserved: false,
+            trusted_selection_applied: false,
+            illumination_normalized: options.normalize_illumination,
+            text_tone_diagnostics: None,
+            faint_stroke_masks: Default::default(),
+            binarization_mode: None,
+            binarization_diagnostics: None,
+            ink_consistency_diagnostics: None,
+            despeckle_fallback: false,
+            forward_transform: Some(Affine::IDENTITY),
+            inverse_transform: Some(Affine::IDENTITY),
+            dewarp_model: None,
+            dewarp_mapping: None,
+            dewarp_confidence: None,
+            input_width: width,
+            input_height: height,
+            output_width,
+            output_height,
+            intrinsic_raster_width: Some(output_width),
+            intrinsic_raster_height: Some(output_height),
+            render_region: None,
+            canvas_width: output_width,
+            canvas_height: output_height,
+            placement_offset_x: 0,
+            placement_offset_y: 0,
+            rotation: options.rotation,
+            canvas_scope: crate::protocol::manifest_v3::CanvasScope::Page,
+            resample_passes: 1,
+            source_dpi,
+            render_dpi: options.dpi,
+            requested_render_dpi,
+            raster_scale_limited,
+            warnings: vec!["Deskew confidence 1.000 was below the 2.0 acceptance threshold".into()],
+            warning_events,
+            source_cleanup_geometry: None,
+        },
+        picture_mask: None,
+        tone_preservation_alpha: None,
+        mixed_layers: None,
+        effectively_blank: false,
+    };
+    Ok(PageCleanupResult {
+        outputs: vec![output],
+        classification: split.classification,
+        layout_confidence: split.confidence,
+        cutter_x: split.cutter_x,
+        split_seam: None,
+        reconciliation: split.reconciliation,
+        split_diagnostics: split.diagnostics,
+        blank_outputs_skipped: 0,
+        excluded: false,
+        rotation: options.rotation,
+        output_mode_recommendation: None,
+        source_cleanup_geometry: None,
+    })
+}
 use blankness_policy::{
     finalize_bilevel_or_clear_specks, pale_bilevel_collapse, resolve_blankness_policy,
     should_fallback_bilevel_collapse, BlanknessPolicyInput, BlanknessPolicyOutput,
@@ -1456,7 +1588,7 @@ use blankness_policy::{
 /// pale plate and a tight-rebind text page retain the conservative fallback.
 fn whiten_collapsed_blank_fold_margin(
     mut grayscale: GrayImage,
-    removed_fold_edge: &BinaryImage,
+    removed_fold_edge: Option<&BinaryImage>,
     half: PageHalf,
     split: &SplitResult,
     unowned_blank_leaf: bool,
@@ -1466,7 +1598,7 @@ fn whiten_collapsed_blank_fold_margin(
         .is_some_and(|cutter| split.diagnostics.fold_band.has_suppression(cutter));
     if !unowned_blank_leaf
         || !measured_gutter_band
-        || removed_fold_edge.count_black() == 0
+        || removed_fold_edge.is_none_or(|mask| mask.count_black() == 0)
         || half == PageHalf::Full
     {
         return grayscale;
@@ -1706,6 +1838,7 @@ fn classify_page_with_document_prior_impl(
             needs_text_axis: true,
             retain_detail_evidence: false,
             enlarge_bilevel: false,
+            render_bw_tone_alpha: false,
             cancellation: None,
         },
         document_prior,
@@ -1861,6 +1994,11 @@ struct PageRenderPolicy<'a> {
     /// Whether a low-DPI continuous-tone B&W leaf may threshold on an
     /// enlarged grid. A detail tile replays its base page's lattice instead.
     enlarge_bilevel: bool,
+    /// Whether resolved B&W leaves must render `tone_preservation_alpha` into
+    /// output space. B&W derives no text-tone curve; alpha is only needed when
+    /// a final render may publish it or document-canvas geometry may inspect a
+    /// collapsed gray leaf.
+    render_bw_tone_alpha: bool,
     cancellation: Option<&'a AtomicBool>,
 }
 
@@ -1873,6 +2011,7 @@ impl PageRenderPolicy<'static> {
         needs_text_axis: true,
         retain_detail_evidence: true,
         enlarge_bilevel: true,
+        render_bw_tone_alpha: true,
         cancellation: None,
     };
 
@@ -1884,6 +2023,7 @@ impl PageRenderPolicy<'static> {
         needs_text_axis: false,
         retain_detail_evidence: false,
         enlarge_bilevel: false,
+        render_bw_tone_alpha: true,
         cancellation: None,
     };
 }
@@ -1898,6 +2038,7 @@ impl<'a> PageRenderPolicy<'a> {
             needs_text_axis: self.needs_text_axis,
             retain_detail_evidence: self.retain_detail_evidence,
             enlarge_bilevel: self.enlarge_bilevel,
+            render_bw_tone_alpha: self.render_bw_tone_alpha,
             cancellation: Some(cancellation),
         }
     }
@@ -2054,6 +2195,7 @@ pub(crate) fn clean_page_with_color_and_document_prior_cached(
     recommend_output_mode: bool,
     needs_text_axis: bool,
     retain_detail_evidence: bool,
+    render_bw_tone_alpha: bool,
     timings: &mut PageStageTimings,
     is_canceled: &AtomicBool,
 ) -> Result<PageCleanupResult, AnalysisError> {
@@ -2079,6 +2221,7 @@ pub(crate) fn clean_page_with_color_and_document_prior_cached(
             needs_text_axis,
             retain_detail_evidence,
             enlarge_bilevel: true,
+            render_bw_tone_alpha,
             cancellation: Some(is_canceled),
         },
         timings,
@@ -2177,18 +2320,24 @@ fn prepare_render_planes<'a, 'b>(
     } else {
         None
     };
-    let normalization_model_exclusion = union_optional_masks(
-        analysis_picture_mask.as_ref(),
-        analysis_tonal_protection_mask.as_ref(),
-    );
+    let color_has_significant_picture = output_mode_recommendation
+        .is_some_and(|recommendation| recommendation.diagnostics.significant_picture);
+    let normalization_model_exclusion_union = match options.output_mode {
+        OutputMode::Grayscale => union_optional_masks(
+            analysis_picture_mask.as_ref(),
+            analysis_tonal_protection_mask.as_ref(),
+        ),
+        OutputMode::Color if color_has_significant_picture => union_optional_masks(
+            analysis_picture_mask.as_ref(),
+            analysis_tonal_protection_mask.as_ref(),
+        ),
+        OutputMode::Mixed | OutputMode::Color | OutputMode::Bw | OutputMode::Auto => None,
+    };
     let normalization_model_exclusion = match options.output_mode {
-        OutputMode::Grayscale => normalization_model_exclusion.as_deref(),
+        OutputMode::Grayscale => normalization_model_exclusion_union.as_deref(),
         OutputMode::Mixed => picture_mask.as_deref(),
-        OutputMode::Color
-            if output_mode_recommendation
-                .is_some_and(|recommendation| recommendation.diagnostics.significant_picture) =>
-        {
-            normalization_model_exclusion.as_deref()
+        OutputMode::Color if color_has_significant_picture => {
+            normalization_model_exclusion_union.as_deref()
         }
         // A Color page without an embedded picture is commonly a full-bleed
         // cover. Supplying any mask makes RGB normalization assume that an
@@ -2478,6 +2627,14 @@ fn prepare_page<'a>(
         && analysis_normalized.height() == full_height
         && scale_x == 1.0
         && scale_y == 1.0;
+    let all_resolved_bw = resolved_output_mode == ResolvedOutputMode::Bw
+        && leaf_resolved_output_modes
+            .iter()
+            .all(|mode| *mode == ResolvedOutputMode::Bw);
+    // Decoded color already fed document analysis (chroma blankness veto,
+    // faint/picture evidence). When the resolved page and every leaf are B&W,
+    // no downstream render path consumes rotated/normalized RGB.
+    let render_color_source = (!all_resolved_bw).then_some(color_source).flatten();
     let PreparedRenderPlanes {
         rotated_source,
         normalized,
@@ -2487,7 +2644,7 @@ fn prepare_page<'a>(
         mut picture_mask,
         trusted_foreground_mask,
     } = prepare_render_planes(PreparedRenderPlanesInput {
-        color_source,
+        color_source: render_color_source,
         analysis_normalized,
         analysis_is_full,
         analysis_picture_mask,
@@ -2926,6 +3083,7 @@ fn filter_soft_shallow_bleed_components(
         picture_mask,
         None,
         None,
+        None,
         text_mask,
         text_vicinity_mask,
         dpi,
@@ -2940,6 +3098,7 @@ fn filter_soft_shallow_bleed_components_with_shared(
     picture_mask: Option<&BinaryImage>,
     precomputed_protected_picture: Option<&BinaryImage>,
     precomputed_gradient_bounds: Option<&RawGradientBounds>,
+    paper_reference_slot: Option<&mut Option<u8>>,
     text_mask: Option<&BinaryImage>,
     text_vicinity_mask: Option<&BinaryImage>,
     dpi: f64,
@@ -2980,7 +3139,10 @@ fn filter_soft_shallow_bleed_components_with_shared(
     let (raw_sums, raw_counts) = components.gray_sums_by_component(raw);
     let mut gradient_sums = vec![0u64; components.components().len() + 1];
     let mut gradient_counts = vec![0usize; components.components().len() + 1];
-    let paper = paper_reference(raw);
+    let paper = match paper_reference_slot {
+        Some(slot) => *slot.get_or_insert_with(|| paper_reference(raw)),
+        None => paper_reference(raw),
+    };
     let shallow_floor = paper.saturating_sub(shallow_depth);
     let mut deep_pixels = vec![0usize; components.components().len() + 1];
     let mut text_overlap = vec![0usize; components.components().len() + 1];
@@ -3048,24 +3210,27 @@ fn filter_soft_shallow_bleed_components_with_shared(
             flags
         },
     );
-    let retained = components.retain(|component| {
+    let mut keep_component = vec![false; components.components().len() + 1];
+    for component in components.components() {
         let label = component.label as usize;
-        if protected[label]
+        keep_component[label] = if protected[label]
             || underline_components[label]
             || gradient_counts[label] == 0
             || raw_counts[label] == 0
         {
-            return true;
-        }
-        let mean = raw_sums[label] as f64 / raw_counts[label] as f64;
-        let crispness = gradient_sums[label] as f64 / gradient_counts[label] as f64;
-        if component.area <= area_ceiling {
-            !(crispness < crispness_floor && mean >= f64::from(paper.saturating_sub(shallow_depth)))
+            true
         } else {
-            !(crispness < LARGE_CRISPNESS_FLOOR
-                && mean >= f64::from(paper.saturating_sub(LARGE_SHALLOW_DEPTH)))
-        }
-    });
+            let mean = raw_sums[label] as f64 / raw_counts[label] as f64;
+            let crispness = gradient_sums[label] as f64 / gradient_counts[label] as f64;
+            if component.area <= area_ceiling {
+                !(crispness < crispness_floor
+                    && mean >= f64::from(paper.saturating_sub(shallow_depth)))
+            } else {
+                !(crispness < LARGE_CRISPNESS_FLOOR
+                    && mean >= f64::from(paper.saturating_sub(LARGE_SHALLOW_DEPTH)))
+            }
+        };
+    }
     // A local threshold (Wolf, Sauvola) normalizes contrast per window, so
     // heavy show-through can cross it: a bleed rule that crosses a running
     // head then merges with the glyphs into one component that the verdict
@@ -3075,10 +3240,11 @@ fn filter_soft_shallow_bleed_components_with_shared(
     // stroke relative to its own ink, so faint bleed never reaches its stencil;
     // there the same test would only erase the blurred hairlines of soft scans.
     if !local_route {
-        return retained;
+        return components.retain(|component| keep_component[component.label as usize]);
     }
-    BinaryImage::from_fn_parallel(retained.width(), retained.height(), |x, y| {
-        if !retained.get(x, y) {
+    BinaryImage::from_fn_parallel(binary.width(), binary.height(), |x, y| {
+        let label = components.label_at(x, y) as usize;
+        if !keep_component[label] {
             return false;
         }
         raw.get(x, y) < shallow_floor
@@ -3086,7 +3252,7 @@ fn filter_soft_shallow_bleed_components_with_shared(
             || protected_picture
                 .as_ref()
                 .is_some_and(|mask| mask.get(x, y))
-            || underline_components[components.label_at(x, y) as usize]
+            || underline_components[label]
     })
 }
 
@@ -3104,9 +3270,10 @@ fn restore_genuine_horizontal_rules(
     dpi: f64,
 ) -> BinaryImage {
     restore_genuine_horizontal_rules_with_protected(
-        binary,
+        binary.clone(),
         raw,
         picture_mask,
+        None,
         None,
         text_mask,
         text_vicinity_mask,
@@ -3114,11 +3281,13 @@ fn restore_genuine_horizontal_rules(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn restore_genuine_horizontal_rules_with_protected(
-    binary: &BinaryImage,
+    mut binary: BinaryImage,
     raw: &GrayImage,
     picture_mask: Option<&BinaryImage>,
     precomputed_protected_picture: Option<&BinaryImage>,
+    paper_reference_slot: Option<&mut Option<u8>>,
     text_mask: Option<&BinaryImage>,
     text_vicinity_mask: Option<&BinaryImage>,
     dpi: f64,
@@ -3139,10 +3308,13 @@ fn restore_genuine_horizontal_rules_with_protected(
     debug_assert!(text_vicinity_mask
         .is_none_or(|mask| { mask.width() == binary.width() && mask.height() == binary.height() }));
     if raw.width() == 0 || raw.height() == 0 {
-        return binary.clone();
+        return binary;
     }
 
-    let paper = paper_reference(raw);
+    let paper = match paper_reference_slot {
+        Some(slot) => *slot.get_or_insert_with(|| paper_reference(raw)),
+        None => paper_reference(raw),
+    };
     let raw_dark_floor = paper.saturating_sub(RULE_RAW_DEPTH);
     let picture_owner = precomputed_protected_picture
         .map(Cow::Borrowed)
@@ -3159,7 +3331,7 @@ fn restore_genuine_horizontal_rules_with_protected(
     let bridged = dilate(&raw_candidates, bridge_radius, 0);
     let components = ComponentMap::from_binary(&bridged);
     if components.components().is_empty() {
-        return binary.clone();
+        return binary;
     }
 
     let minimum_span = (dpi.max(1.0) * 15.0 / 25.4).round().max(24.0) as usize;
@@ -3173,6 +3345,7 @@ fn restore_genuine_horizontal_rules_with_protected(
     let maximum_text_gap = (dpi.max(1.0) * 14.0 / 25.4).round().max(8.0) as usize;
     let minimum_row_support = (minimum_span / 8).max(8);
     let mut rule_components = vec![false; components.components().len() + 1];
+    let mut any_rule = false;
     for component in components.components() {
         let label = component.label as usize;
         let width = component.right - component.left + 1;
@@ -3226,17 +3399,32 @@ fn restore_genuine_horizontal_rules_with_protected(
                     .count()
                     >= minimum_row_support
             });
-        rule_components[label] = text_row_above || raw_row_above;
+        if text_row_above || raw_row_above {
+            rule_components[label] = true;
+            any_rule = true;
+        }
+    }
+
+    if !any_rule {
+        return binary;
     }
 
     // Band acceptance came from the bridged map; the marked pixels are the
     // intersection with the unbridged raw candidates, so every new black
     // pixel is dark in `raw` at that exact coordinate.
-    let accepted_bands = components.retain(|component| rule_components[component.label as usize]);
-    let restored = BinaryImage::from_fn_parallel(raw.width(), raw.height(), |x, y| {
-        accepted_bands.get(x, y) && raw_candidates.get(x, y)
-    });
-    binary.or(&restored)
+    for component in components.components() {
+        if !rule_components[component.label as usize] {
+            continue;
+        }
+        for y in component.top..=component.bottom {
+            for x in component.left..=component.right {
+                if components.label_at(x, y) == component.label && raw_candidates.get(x, y) {
+                    binary.set(x, y, true);
+                }
+            }
+        }
+    }
+    binary
 }
 
 fn normalize_tone_to_paper(sample: u8, paper: u8) -> u8 {
@@ -4268,6 +4456,22 @@ fn crop_gray(source: &GrayImage, rect: Rect) -> GrayImage {
     output
 }
 
+fn crop_gray_cow(source: &GrayImage, rect: Rect) -> Cow<'_, GrayImage> {
+    let left = rect.x.round().clamp(0.0, source.width() as f64) as usize;
+    let top = rect.y.round().clamp(0.0, source.height() as f64) as usize;
+    let width = rect.width.round().max(1.0) as usize;
+    let height = rect.height.round().max(1.0) as usize;
+    if left == 0
+        && top == 0
+        && width == source.width()
+        && height == source.height()
+        && source.stride() == source.width()
+    {
+        return Cow::Borrowed(source);
+    }
+    Cow::Owned(crop_gray(source, rect))
+}
+
 fn crop_rgb(source: &RgbImage, rect: Rect) -> RgbImage {
     let left = rect.x.round().clamp(0.0, source.width() as f64) as usize;
     let top = rect.y.round().clamp(0.0, source.height() as f64) as usize;
@@ -4294,6 +4498,17 @@ fn crop_binary(source: &BinaryImage, rect: Rect) -> BinaryImage {
         }
     }
     output
+}
+
+fn crop_binary_cow(source: &BinaryImage, rect: Rect) -> Cow<'_, BinaryImage> {
+    let left = rect.x.round().clamp(0.0, source.width() as f64) as usize;
+    let top = rect.y.round().clamp(0.0, source.height() as f64) as usize;
+    let width = rect.width.round().max(1.0) as usize;
+    let height = rect.height.round().max(1.0) as usize;
+    if left == 0 && top == 0 && width == source.width() && height == source.height() {
+        return Cow::Borrowed(source);
+    }
+    Cow::Owned(crop_binary(source, rect))
 }
 
 /// A plane that per-domain evidence can be pasted back from.
@@ -4361,28 +4576,40 @@ fn paste_domains<'a, P: DomainPlane + 'a, T>(
 /// Picture ownership is removed on the fixed analysis grid. The classifier
 /// owns its bounded measurement sample so pixel-valued route diagnostics stay
 /// in the same sample-space unit as their thresholds.
-fn crop_canonical_routing_input(
-    source: &GrayImage,
+fn crop_canonical_routing_input<'a>(
+    source: &'a GrayImage,
     rect: Rect,
     picture_mask: Option<&BinaryImage>,
     routing_dpi: f64,
-) -> GrayImage {
+) -> Cow<'a, GrayImage> {
+    let Some(picture_mask) = picture_mask.filter(|mask| mask.count_black() > 0) else {
+        return crop_gray_cow(source, rect);
+    };
+    let routing_mask =
+        if picture_mask.width() == source.width() && picture_mask.height() == source.height() {
+            Cow::Borrowed(picture_mask)
+        } else {
+            Cow::Owned(resample_binary_mask_nearest(
+                picture_mask,
+                source.width(),
+                source.height(),
+            ))
+        };
+    let picture_crop = crop_binary_cow(&routing_mask, rect);
+    if picture_crop.count_black() == 0 {
+        return crop_gray_cow(source, rect);
+    }
     let mut sample_source = crop_gray(source, rect);
-    if let Some(picture_mask) = picture_mask {
-        let routing_mask =
-            resample_binary_mask_nearest(picture_mask, source.width(), source.height());
-        let picture_crop = crop_binary(&routing_mask, rect);
-        let radius = picture_protection_radius(routing_dpi);
-        let protected = dilate(&picture_crop, radius, radius);
-        for y in 0..sample_source.height() {
-            for x in 0..sample_source.width() {
-                if protected.get(x, y) {
-                    sample_source.set(x, y, 255);
-                }
+    let radius = picture_protection_radius(routing_dpi);
+    let protected = dilate(&picture_crop, radius, radius);
+    for y in 0..sample_source.height() {
+        for x in 0..sample_source.width() {
+            if protected.get(x, y) {
+                sample_source.set(x, y, 255);
             }
         }
     }
-    sample_source
+    Cow::Owned(sample_source)
 }
 
 /// Map detector bounds back through the analysis raster without treating its

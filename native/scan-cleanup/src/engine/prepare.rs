@@ -1,4 +1,5 @@
 use scan_primitives::GrayImage;
+use std::borrow::Cow;
 
 /// Analysis is deliberately capped independently of declared DPI. Some corpus
 /// PDFs describe source pixels as PDF points, so a nominal 150-DPI raster can
@@ -13,7 +14,7 @@ pub struct AnalysisLevel {
     pub effective_dpi: f64,
 }
 
-pub fn build_analysis_level(source: &GrayImage, source_dpi: f64, target_dpi: f64) -> AnalysisLevel {
+fn analysis_target_bounds(source: &GrayImage, source_dpi: f64, target_dpi: f64) -> (usize, usize) {
     let dpi_scale = (target_dpi / source_dpi.max(1.0)).min(1.0);
     let edge_scale = (MAX_ANALYSIS_EDGE as f64 / source.width().max(1) as f64)
         .min(MAX_ANALYSIS_EDGE as f64 / source.height().max(1) as f64)
@@ -23,6 +24,24 @@ pub fn build_analysis_level(source: &GrayImage, source_dpi: f64, target_dpi: f64
     let scale = dpi_scale.min(edge_scale).min(pixel_scale);
     let max_width = (source.width() as f64 * scale).round().max(1.0) as usize;
     let max_height = (source.height() as f64 * scale).round().max(1.0) as usize;
+    (max_width, max_height)
+}
+
+pub(crate) fn build_analysis_image_cow<'a>(
+    source: &'a GrayImage,
+    source_dpi: f64,
+    target_dpi: f64,
+) -> Cow<'a, GrayImage> {
+    let (max_width, max_height) = analysis_target_bounds(source, source_dpi, target_dpi);
+    if source.width() <= max_width && source.height() <= max_height {
+        Cow::Borrowed(source)
+    } else {
+        Cow::Owned(source.downscale_to_fit(max_width, max_height))
+    }
+}
+
+pub fn build_analysis_level(source: &GrayImage, source_dpi: f64, target_dpi: f64) -> AnalysisLevel {
+    let (max_width, max_height) = analysis_target_bounds(source, source_dpi, target_dpi);
     let image = source.downscale_to_fit(max_width, max_height);
     let scale_x = image.width() as f64 / source.width().max(1) as f64;
     let scale_y = image.height() as f64 / source.height().max(1) as f64;

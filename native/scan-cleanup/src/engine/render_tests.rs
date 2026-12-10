@@ -5912,6 +5912,7 @@ mod tests {
                 needs_text_axis: true,
                 retain_detail_evidence: true,
                 enlarge_bilevel: true,
+                render_bw_tone_alpha: true,
                 cancellation: None,
             },
             &mut timings,
@@ -7208,6 +7209,7 @@ mod tests {
                 needs_text_axis: true,
                 retain_detail_evidence: true,
                 enlarge_bilevel: true,
+                render_bw_tone_alpha: true,
                 cancellation: None,
             },
             &mut PageStageTimings::default(),
@@ -7253,6 +7255,7 @@ mod tests {
                     needs_text_axis: true,
                     retain_detail_evidence: true,
                     enlarge_bilevel: true,
+                    render_bw_tone_alpha: true,
                     cancellation: None,
                 },
                 &mut PageStageTimings::default(),
@@ -7638,7 +7641,7 @@ mod tests {
         let mut warnings = Vec::new();
 
         let (published, conserved) = conserve_page_ink(
-            conservative.clone(),
+            Some(conservative.clone()),
             cleaned,
             Some(&ownership),
             115,
@@ -7664,7 +7667,7 @@ mod tests {
         let mut warnings = Vec::new();
 
         let (published, conserved) = conserve_page_ink(
-            conservative,
+            Some(conservative),
             cleaned,
             Some(&ownership),
             2,
@@ -7692,7 +7695,7 @@ mod tests {
         let mut warnings = Vec::new();
 
         let (published, conserved) = conserve_page_ink(
-            block,
+            Some(block),
             BinaryImage::new(400, 400),
             Some(&ownership),
             2,
@@ -7725,7 +7728,7 @@ mod tests {
         let mut warnings = Vec::new();
 
         let (published, conserved) = conserve_page_ink(
-            shadow,
+            Some(shadow),
             BinaryImage::new(400, 400),
             Some(&ownership),
             2,
@@ -7750,7 +7753,7 @@ mod tests {
         let mut warnings = Vec::new();
 
         let (published, conserved) = conserve_page_ink(
-            conservative,
+            Some(conservative),
             cleaned,
             Some(&ownership),
             2,
@@ -7778,7 +7781,7 @@ mod tests {
         let mut warnings = Vec::new();
 
         let (published, conserved) = conserve_page_ink(
-            shadow,
+            Some(shadow),
             BinaryImage::new(400, 400),
             Some(&ownership),
             2,
@@ -7804,7 +7807,7 @@ mod tests {
         let mut warnings = Vec::new();
 
         let (published, conserved) = conserve_page_ink(
-            conservative,
+            Some(conservative),
             BinaryImage::new(400, 400),
             Some(&ownership),
             2,
@@ -8363,7 +8366,7 @@ mod tests {
 
         let left = whiten_collapsed_blank_fold_margin(
             GrayImage::new(100, 120, 218),
-            &removed,
+            Some(&removed),
             PageHalf::Left,
             &split,
             true,
@@ -8374,7 +8377,7 @@ mod tests {
 
         let right = whiten_collapsed_blank_fold_margin(
             GrayImage::new(100, 120, 218),
-            &removed,
+            Some(&removed),
             PageHalf::Right,
             &split,
             true,
@@ -8385,7 +8388,7 @@ mod tests {
 
         let protected = whiten_collapsed_blank_fold_margin(
             GrayImage::new(100, 120, 218),
-            &removed,
+            Some(&removed),
             PageHalf::Left,
             &split,
             false,

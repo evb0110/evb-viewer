@@ -130,6 +130,23 @@ pub(super) fn resolve_blankness_policy(input: BlanknessPolicyInput<'_>) -> Blank
     }
 }
 
+/// Conservative necessary condition for [`resolve_blankness_policy`]'s
+/// `fail_closed_blank` decision on a full, unrotated leaf with no manual
+/// content or zone overrides. Any page that could fail closed via
+/// `force_clean_blank` (150-DPI `is_blank_scan_candidate`), whole-leaf
+/// `is_effectively_blank`, or `leaf_interior_is_blank` (`unowned_edge_residue`
+/// / `pale_blank_leaf`) returns `true`. Passing `None` for RGB into
+/// `is_blank_scan_candidate` is a strict superset because chroma only vetoes
+/// blankness.
+pub(crate) fn may_fail_closed_blank(gray: &GrayImage, dpi: f64) -> bool {
+    is_effectively_blank(gray, dpi)
+        || leaf_interior_is_blank(gray, dpi)
+        || is_blank_scan_candidate(
+            &build_analysis_level(gray, dpi, ANALYSIS_DPI_CEILING).image,
+            None,
+        )
+}
+
 pub(super) fn leaf_interior_is_blank(gray: &GrayImage, dpi: f64) -> bool {
     let inset_x = (gray.width() as f64 * LEAF_EDGE_BAND_FRACTION) as usize;
     let inset_y = (gray.height() as f64 * LEAF_EDGE_BAND_FRACTION) as usize;
@@ -138,11 +155,14 @@ pub(super) fn leaf_interior_is_blank(gray: &GrayImage, dpi: f64) -> bool {
     if width == 0 || height == 0 {
         return false;
     }
-    let interior = crop_gray(
-        gray,
-        Rect::new(inset_x as f64, inset_y as f64, width as f64, height as f64),
-    );
-    is_effectively_blank(&interior, dpi)
+    let mut histogram = [0usize; 256];
+    for y in inset_y..inset_y + height {
+        for &value in &gray.row(y)[inset_x..inset_x + width] {
+            histogram[usize::from(value)] += 1;
+        }
+    }
+    let area = width.saturating_mul(height);
+    histogram_is_effectively_blank(&histogram, area, area, dpi)
 }
 
 pub(super) fn pale_bilevel_collapse(binary: &BinaryImage, pale_tonal_structure: bool) -> bool {
@@ -261,7 +281,24 @@ pub(super) fn is_effectively_blank(image: &GrayImage, dpi: f64) -> bool {
     for &value in data {
         histogram[usize::from(value)] += 1;
     }
-    let target = data.len().div_ceil(2).max(1);
+    histogram_is_effectively_blank(
+        &histogram,
+        data.len(),
+        image.width().saturating_mul(image.height()),
+        dpi,
+    )
+}
+
+fn histogram_is_effectively_blank(
+    histogram: &[usize; 256],
+    sample_count: usize,
+    area: usize,
+    dpi: f64,
+) -> bool {
+    if sample_count == 0 {
+        return true;
+    }
+    let target = sample_count.div_ceil(2).max(1);
     let mut seen = 0usize;
     let mut paper_p50 = 255u8;
     for (level, &count) in histogram.iter().enumerate() {
@@ -277,7 +314,159 @@ pub(super) fn is_effectively_blank(image: &GrayImage, dpi: f64) -> bool {
     let cutoff = paper_p50.saturating_sub(20).min(224);
     let ink: usize = histogram[..usize::from(cutoff)].iter().sum();
     let dpi_floor = (24.0 * (dpi / 300.0).powi(2)).round().max(6.0) as usize;
-    let coverage_floor =
-        (image.width().saturating_mul(image.height()) as f64 * 0.00002).round() as usize;
+    let coverage_floor = (area as f64 * 0.00002).round() as usize;
     ink <= dpi_floor.max(coverage_floor)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn printed_text_page(width: usize, height: usize) -> GrayImage {
+        let mut page = GrayImage::new(width, height, 245);
+        for line in 0..18 {
+            let top = height / 8 + line * (height / 24);
+            for y in top..(top + 10).min(height - 20) {
+                for x in (width / 8..width * 7 / 8).step_by(9) {
+                    for dx in 0..5 {
+                        if x + dx < width {
+                            page.set(x + dx, y, 25);
+                        }
+                    }
+                }
+            }
+        }
+        page
+    }
+
+    #[test]
+    fn leaf_interior_is_blank_matches_cropped_histogram_parity() {
+        let mut strided = GrayImage::with_stride(200, 300, 224, 12);
+        for y in 0..strided.height() {
+            strided.row_mut(y).fill(242);
+            for x in 0..8 {
+                strided.set(x, y, 20);
+            }
+        }
+        let mut left_edge_40 = GrayImage::new(1200, 1600, 240);
+        for y in 0..left_edge_40.height() {
+            left_edge_40.row_mut(y)[..40].fill(0);
+        }
+        let cases = [
+            ("blank-white", GrayImage::new(600, 800, 255), 300.0),
+            ("uniform-110", GrayImage::new(1200, 1600, 110), 300.0),
+            ("left-edge-40-black-cols", left_edge_40, 300.0),
+            ("strided-edge-shadow", strided, 150.0),
+            ("printed-text", printed_text_page(600, 800), 300.0),
+        ];
+        for (label, gray, dpi) in cases {
+            let inset_x = (gray.width() as f64 * LEAF_EDGE_BAND_FRACTION) as usize;
+            let inset_y = (gray.height() as f64 * LEAF_EDGE_BAND_FRACTION) as usize;
+            let width = gray.width().saturating_sub(inset_x.saturating_mul(2));
+            let height = gray.height().saturating_sub(inset_y.saturating_mul(2));
+            let cropped = crop_gray(
+                &gray,
+                Rect::new(inset_x as f64, inset_y as f64, width as f64, height as f64),
+            );
+            assert_eq!(
+                leaf_interior_is_blank(&gray, dpi),
+                is_effectively_blank(&cropped, dpi),
+                "in-place interior histogram diverged for {label}"
+            );
+        }
+    }
+
+    #[test]
+    fn fail_closed_blank_implies_may_fail_closed_blank_across_all_routes() {
+        let options = CleanupOptions::default();
+
+        // 1. Blank white leaf.
+        let blank_white = GrayImage::new(600, 800, 255);
+        // 2. Warm grainy paper blank leaf.
+        let mut warm_grain = GrayImage::new(600, 800, 228);
+        for y in 0..warm_grain.height() {
+            for x in 0..warm_grain.width() {
+                let delta = ((x * 13 + y * 29) % 7) as u8;
+                warm_grain.set(x, y, 225 + delta);
+            }
+        }
+        // 3. Verso with fold shadow along the left edge.
+        let mut fold_verso = GrayImage::new(600, 800, 248);
+        for y in 0..fold_verso.height() {
+            for x in 0..24 {
+                fold_verso.set(x, y, (30 + x * 6) as u8);
+            }
+        }
+        // 4. Sol R2 regression 1: 1200x1600 uniform-110 page.
+        let uniform_110 = GrayImage::new(1200, 1600, 110);
+        // 5. Sol R2 regression 2: 1200x1600 uniform-240 with 40 black columns at left edge.
+        let mut left_edge_40 = GrayImage::new(1200, 1600, 240);
+        for y in 0..left_edge_40.height() {
+            left_edge_40.row_mut(y)[..40].fill(0);
+        }
+        // 6. Pale reverse-side bleed-through on a spread half (`pale_blank_leaf` route).
+        let mut pale_verso = GrayImage::new(600, 800, 244);
+        for y in 0..pale_verso.height() {
+            for x in 0..16 {
+                pale_verso.set(x, y, 140);
+            }
+        }
+        // 7. Normal printed text page (must NOT fail closed or trigger may_fail_closed_blank).
+        let printed = printed_text_page(600, 800);
+
+        let cases = [
+            ("blank-white", blank_white, 300.0, PageHalf::Full, true),
+            ("warm-grain", warm_grain, 300.0, PageHalf::Full, true),
+            ("fold-verso", fold_verso, 150.0, PageHalf::Full, true),
+            ("uniform-110", uniform_110, 300.0, PageHalf::Full, true),
+            (
+                "left-edge-40-black-cols",
+                left_edge_40,
+                300.0,
+                PageHalf::Full,
+                true,
+            ),
+            ("pale-verso-half", pale_verso, 300.0, PageHalf::Left, true),
+            ("printed-text", printed, 300.0, PageHalf::Full, false),
+        ];
+
+        for (label, gray, dpi, half, expect_may_fail_closed) in cases {
+            let analysis_level = build_analysis_level(&gray, dpi, ANALYSIS_DPI_CEILING);
+            let force_clean_blank = is_blank_scan_candidate(&analysis_level.image, None);
+            let policy = resolve_blankness_policy(BlanknessPolicyInput {
+                canonical_leaf_source: &gray,
+                canonical_routing_dpi: dpi,
+                force_clean_blank,
+                content_present: !expect_may_fail_closed,
+                options: &options,
+                manual_protected_mask: None,
+                rendered_picture_mask: None,
+                rendered_text_mask: None,
+                rendered_trusted_foreground_mask: None,
+                preserve_confirmed_photo_tones: false,
+                half,
+            });
+            let may_blank = may_fail_closed_blank(&gray, dpi);
+            if policy.fail_closed_blank {
+                assert!(
+                    may_blank,
+                    "fail_closed_blank => may_fail_closed_blank violated for {label}"
+                );
+            }
+            assert_eq!(
+                may_blank, expect_may_fail_closed,
+                "unexpected may_fail_closed_blank result for {label}"
+            );
+            if label == "uniform-110" {
+                assert!(!is_effectively_blank(&gray, dpi));
+                assert!(force_clean_blank);
+                assert!(policy.fail_closed_blank);
+            }
+            if label == "left-edge-40-black-cols" {
+                assert!(!is_effectively_blank(&gray, dpi));
+                assert!(leaf_interior_is_blank(&gray, dpi));
+                assert!(policy.fail_closed_blank);
+            }
+        }
+    }
 }

@@ -13,8 +13,11 @@ import {SCAN_CLEANUP_NATIVE_PROTOCOL_VERSION} from '@contracts/scan-cleanup/nati
 import type {INativeScanCleanupSplitDiagnosticsV3} from '@contracts/scan-cleanup/nativeProtocolV3';
 import type {AnalysisJob} from '@contracts/scan-cleanup/nativeWire.generated';
 import {
+    decodeScanCleanupRenderPageOrientationDetails,
     decodeScanCleanupWasmAnalyzeResult,
     decodeScanCleanupWasmPlanAnalysisResult,
+    decodeScanCleanupWasmRenderPageResult,
+    decodeScanCleanupWasmRenderPreviewResult,
     encodeScanCleanupWasmAnalyzeRequest,
     encodeScanCleanupWasmRenderPageRequest,
     encodeScanCleanupWasmRenderPreviewRequest,
@@ -25,6 +28,11 @@ import {
     prepareScanCleanupWasmRenderPreviewRequest,
     writeScanCleanupWasmRequestFrameInto,
 } from '@contracts/scan-cleanup/browserScanCleanupWasm';
+import {
+    SCAN_CLEANUP_WASM_PLANE_ENCODING_RAW,
+    SCAN_CLEANUP_WASM_PLANE_KIND_GRAY8,
+    SCAN_CLEANUP_WASM_PLANE_ROLE_COMPOSITE,
+} from '@contracts/scan-cleanup/browserScanCleanupWasm.generated';
 import {describe, expect, it} from 'vitest';
 
 const rect = {
@@ -611,5 +619,85 @@ describe('scan-cleanup WASM request frame writer', () => {
             expect(() => writeScanCleanupWasmRequestFrameInto(prepared, new Uint8Array(expectedBytes - 1))).toThrow(RangeError);
             expect(() => writeScanCleanupWasmRequestFrameInto(prepared, new Uint8Array(expectedBytes + 1))).toThrow(RangeError);
         }
+    });
+});
+
+function buildWasmRenderResultFrame(pageJson: string, detailsJson: string, outputJson: string, width = 2, height = 1) {
+    const encoder = new TextEncoder();
+    const page = encoder.encode(pageJson);
+    const details = encoder.encode(detailsJson);
+    const output = encoder.encode(outputJson);
+    const pixels = new Uint8Array(width * height).fill(200);
+    const frame = new Uint8Array(12 + page.byteLength + details.byteLength + 8 + output.byteLength + 24 + pixels.byteLength);
+    const view = new DataView(frame.buffer);
+    let offset = 0;
+    const writeU32 = (value: number) => {
+        view.setUint32(offset, value, true);
+        offset += 4;
+    };
+    writeU32(page.byteLength);
+    writeU32(details.byteLength);
+    writeU32(1);
+    frame.set(page, offset);
+    offset += page.byteLength;
+    frame.set(details, offset);
+    offset += details.byteLength;
+    writeU32(output.byteLength);
+    writeU32(1);
+    frame.set(output, offset);
+    offset += output.byteLength;
+    writeU32(SCAN_CLEANUP_WASM_PLANE_ROLE_COMPOSITE);
+    writeU32(SCAN_CLEANUP_WASM_PLANE_KIND_GRAY8);
+    writeU32(SCAN_CLEANUP_WASM_PLANE_ENCODING_RAW);
+    writeU32(width);
+    writeU32(height);
+    writeU32(pixels.byteLength);
+    frame.set(pixels, offset);
+    return frame;
+}
+
+describe('scan-cleanup render-page fused orientation details', () => {
+    const pageJson = JSON.stringify(pageMetadata());
+    const outputJson = JSON.stringify(outputMetadata());
+    const validOrientation = {
+        detectedDegrees: 90 as const,
+        confidence: 0.99,
+        hasText: 0.92,
+        probabilities: [0.005, 0.99, 0.002, 0.003] as const,
+    };
+
+    it('decodes validated fused orientation from detailsJson on render-page and preview decoders', () => {
+        const frame = buildWasmRenderResultFrame(pageJson, JSON.stringify({orientation: validOrientation}), outputJson);
+        const pageResult = decodeScanCleanupWasmRenderPageResult(frame);
+        const previewResult = decodeScanCleanupWasmRenderPreviewResult(frame);
+
+        expect(pageResult.orientation).toEqual(validOrientation);
+        expect(previewResult.orientation).toEqual(validOrientation);
+        expect(previewResult.outputs).toHaveLength(1);
+    });
+
+    it('omits orientation when detailsJson is empty or orientation is null', () => {
+        for (const detailsJson of ['', JSON.stringify({orientation: null})]) {
+            const frame = buildWasmRenderResultFrame(pageJson, detailsJson, outputJson);
+            const result = decodeScanCleanupWasmRenderPreviewResult(frame);
+            expect(result.orientation).toBeUndefined();
+            expect(result.outputs).toHaveLength(1);
+        }
+    });
+
+    it.each([
+        ['malformed JSON', '{not-json'],
+        ['non-object JSON', '[]'],
+        ['invalid detectedDegrees', JSON.stringify({orientation: {...validOrientation, detectedDegrees: 45}})],
+        ['out-of-range confidence', JSON.stringify({orientation: {...validOrientation, confidence: 1.5}})],
+        ['negative hasText', JSON.stringify({orientation: {...validOrientation, hasText: -0.1}})],
+        ['wrong probabilities length', JSON.stringify({orientation: {...validOrientation, probabilities: [1, 0, 0]}})],
+        ['extra unknown field', JSON.stringify({orientation: {...validOrientation, extra: true}})],
+    ])('ignores invalid orientation (%s) without failing preprocessing decode', (_label, detailsJson) => {
+        expect(decodeScanCleanupRenderPageOrientationDetails(detailsJson)).toBeUndefined();
+        const frame = buildWasmRenderResultFrame(pageJson, detailsJson, outputJson);
+        const result = decodeScanCleanupWasmRenderPreviewResult(frame);
+        expect(result.orientation).toBeUndefined();
+        expect(result.outputs).toHaveLength(1);
     });
 });

@@ -77,6 +77,7 @@ pub(crate) fn analyze_page(
             needs_text_axis: true,
             retain_detail_evidence: false,
             enlarge_bilevel: false,
+            render_bw_tone_alpha: false,
             cancellation,
         },
         document_prior,
@@ -500,13 +501,12 @@ fn prepare_analysis_plane(input: AnalysisPlaneInput<'_>) -> AnalysisPlaneOutput 
     // Keep every source at the same 150-DPI analysis ceiling. Producer
     // layers are evidence for optional hints, never a mode-resolution
     // override.
-    let analysis_dpi_ceiling = 150.0;
     let AnalysisLevel {
         image,
         effective_dpi,
         scale_x: _,
         scale_y: _,
-    } = build_analysis_level(source, options.dpi, analysis_dpi_ceiling);
+    } = build_analysis_level(source, options.dpi, ANALYSIS_DPI_CEILING);
     let rotated = rotate_orthogonal(&image, options.rotation);
     let color_has_chroma = color_source.is_some_and(|rgb| {
         rgb.data()
@@ -766,10 +766,16 @@ fn prepare_leaf_evidence(input: LeafEvidenceInput<'_, '_>) -> LeafEvidence {
             base
         })
     });
-    let picture_mask = automatic_picture_mask.as_deref().map(|automatic| {
-        let mut mask = automatic.clone();
-        apply_manual_zones(&mut mask, options);
-        Arc::new(mask)
+    let has_manual_picture_or_fill_zones =
+        !options.manual_zones.picture.is_empty() || !options.manual_zones.fill.is_empty();
+    let picture_mask = automatic_picture_mask.as_ref().map(|automatic| {
+        if has_manual_picture_or_fill_zones {
+            let mut mask = (**automatic).clone();
+            apply_manual_zones(&mut mask, options);
+            Arc::new(mask)
+        } else {
+            Arc::clone(automatic)
+        }
     });
     // Keep producer evidence separate until real text-vicinity geometry is
     // available. A low-resolution MRC background can contain antialiased
@@ -1074,16 +1080,27 @@ fn finalize_picture_ownership(
         (automatic_picture_mask.is_some() || owner.count_black() > 0).then(|| Arc::new(owner))
     };
     if let Some(automatic) = automatic_picture_owner.as_deref() {
-        let empty_text = BinaryImage::new(rotated.width(), rotated.height());
+        let empty_text = (text_mask.is_none() || text_vicinity_mask.is_none())
+            .then(|| BinaryImage::new(rotated.width(), rotated.height()));
         let rectangular = rectangularize_corroborated_photos(
             rotated,
             automatic,
-            text_mask.unwrap_or(&empty_text),
-            text_vicinity_mask.unwrap_or(&empty_text),
+            text_mask.unwrap_or_else(|| {
+                empty_text
+                    .as_ref()
+                    .expect("fallback text mask exists when text_mask is None")
+            }),
+            text_vicinity_mask.unwrap_or_else(|| {
+                empty_text
+                    .as_ref()
+                    .expect("fallback text vicinity mask exists when text_vicinity_mask is None")
+            }),
             effective_dpi,
         );
         let mut final_owner = rectangular;
-        apply_manual_zones(&mut final_owner, options);
+        if !options.manual_zones.picture.is_empty() || !options.manual_zones.fill.is_empty() {
+            apply_manual_zones(&mut final_owner, options);
+        }
         // This final manual-zone result is the one semantic owner. Every
         // mode, label, normalization, and composition view below derives
         // from it; rectangularization declining to grow the component
@@ -2241,17 +2258,28 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
     // Planes with the same pixels share one allocation.
     let layout_normalized = layout_normalized.map_or_else(|| Arc::clone(&rotated), Arc::new);
     let normalized = if options.normalize_illumination && prepare_quality_raster {
-        let grayscale_exclusion = if resolved_output_mode == ResolvedOutputMode::Grayscale
-            && coherent_photo_mask.is_some()
-        {
-            photographic_picture_mask.clone()
-        } else {
-            union_optional_masks(picture_mask.as_ref(), tonal_protection_mask.as_ref())
+        let union_exclusion = match resolved_output_mode {
+            ResolvedOutputMode::Grayscale if coherent_photo_mask.is_none() => {
+                union_optional_masks(picture_mask.as_ref(), tonal_protection_mask.as_ref())
+            }
+            ResolvedOutputMode::Color if significant_picture => {
+                union_optional_masks(picture_mask.as_ref(), tonal_protection_mask.as_ref())
+            }
+            ResolvedOutputMode::Grayscale
+            | ResolvedOutputMode::Mixed
+            | ResolvedOutputMode::Color
+            | ResolvedOutputMode::Bw => None,
         };
         let model_exclusion = match resolved_output_mode {
-            ResolvedOutputMode::Grayscale => grayscale_exclusion.as_deref(),
+            ResolvedOutputMode::Grayscale => {
+                if coherent_photo_mask.is_some() {
+                    photographic_picture_mask.as_deref()
+                } else {
+                    union_exclusion.as_deref()
+                }
+            }
             ResolvedOutputMode::Mixed => photographic_picture_mask.as_deref(),
-            ResolvedOutputMode::Color if significant_picture => grayscale_exclusion.as_deref(),
+            ResolvedOutputMode::Color if significant_picture => union_exclusion.as_deref(),
             ResolvedOutputMode::Color | ResolvedOutputMode::Bw => None,
         };
         let tonal_mode = matches!(

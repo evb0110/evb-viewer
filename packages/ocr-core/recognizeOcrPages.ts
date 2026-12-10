@@ -92,8 +92,18 @@ export interface IOcrPageRaster<TImage> {
     renderedHeightPx?: number;
     /** Maps the pixels Tesseract read back to the rendered raster's, when preprocessing moved them. */
     preprocessInverse?: TOcrAffine;
+    /** Optional fused `OrientationNet` prediction computed on the published preprocessed plane. */
+    orientation?: IOcrOrientationPrediction;
     /** Why the page is recognized from its render rather than the cleaned page. */
     diagnostic?: IOcrDiagnostic;
+}
+
+export interface IOcrRenderPageOptions {
+    /**
+     * Requests fused `OrientationNet` prediction during preprocessing on the
+     * page's first render. Always `false` on upsample re-renders.
+     */
+    detectOrientation?: boolean;
 }
 
 /** One recognized page, as the text-layer writer appends it. */
@@ -124,7 +134,7 @@ export interface IRecognizeOcrPagesInput<TImage> {
      * and is released when the page settles. `runEngine` must leave the image
      * usable for the page's next request.
      */
-    renderPage: (pageNumber: number, dpi: number, signal: AbortSignal) => Promise<IOcrPageRaster<TImage>>;
+    renderPage: (pageNumber: number, dpi: number, signal: AbortSignal, options?: IOcrRenderPageOptions) => Promise<IOcrPageRaster<TImage>>;
     /** Releases a page's raster once the page has settled, recognized, failed or canceled. */
     releaseRaster?: (pageNumber: number, raster: IOcrPageRaster<TImage>) => unknown;
     /** Optional `OrientationNet` 4-way page orientation detector run before Tesseract passes. */
@@ -585,12 +595,14 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
         };
         try {
             let dpi = resolvePageDpiWithDiagnostic(pageNumber, pageDiagnostics);
-            renderedRaster = await input.renderPage(pageNumber, dpi, laneSignal);
+            const wantOrientation = input.detectOrientation !== undefined && input.rotateRaster !== undefined;
+            renderedRaster = await input.renderPage(pageNumber, dpi, laneSignal, {detectOrientation: wantOrientation});
             raster = renderedRaster;
             let detectedRotation: TQuarterTurnDegrees | null = null;
-            if (input.detectOrientation !== undefined && input.rotateRaster !== undefined) {
+            if (wantOrientation) {
                 try {
-                    const orientation = await input.detectOrientation(pageNumber, renderedRaster, laneSignal);
+                    const orientation =
+                        renderedRaster.orientation ?? (await input.detectOrientation!(pageNumber, renderedRaster, laneSignal));
                     if (
                         orientation !== null &&
                         orientation.detectedDegrees !== 0 &&
@@ -648,7 +660,7 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
                         if (liftedDpi !== null) {
                             await releaseCurrentRaster();
                             dpi = liftedDpi;
-                            renderedRaster = await input.renderPage(pageNumber, dpi, laneSignal);
+                            renderedRaster = await input.renderPage(pageNumber, dpi, laneSignal, {detectOrientation: false});
                             raster =
                                 detectedRotation !== null ? await applyDetectedRotation(renderedRaster, detectedRotation) : renderedRaster;
                             upsampled = true;

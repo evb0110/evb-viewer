@@ -191,6 +191,7 @@ const preprocessRequestSchema = v.object({
         image: imageSchema,
         mode: v.picklist(['clean', 'polarity-only'] as const satisfies readonly TOcrScanCleanupMode[]),
         dpi: v.pipe(v.number(), v.safeInteger(), v.minValue(1)),
+        detectOrientation: v.optional(v.boolean()),
     }),
 });
 
@@ -264,6 +265,7 @@ export const BROWSER_OCR_PREPROCESS_RESULT_SCHEMA = v.object({
     width: dimensionSchema,
     height: dimensionSchema,
     inverseMatrix: v.optional(v.pipe(v.array(v.pipe(v.array(finiteSchema), v.length(3))), v.length(3))),
+    orientation: v.optional(OCR_ORIENTATION_PREDICTION_SCHEMA),
     failure: v.optional(v.pipe(v.string(), v.maxLength(4096))),
     /** The cleaned page's size when it differs from the render's; the image is then the render. */
     preprocessedSize: v.optional(

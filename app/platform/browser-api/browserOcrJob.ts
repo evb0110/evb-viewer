@@ -62,7 +62,13 @@ import type {TPdfOcrNormalizedBox} from '@contracts/pdfOcrTextVisibility';
 import {canReadEarlyPrintForSelection} from '@ocr-core/multilingualFusion';
 import {resolveOcrExtractionDpi, resolveOcrPageDpi} from '@ocr-core/ocrRenderDpi';
 import {probePdfjsPageTextAndBoxes} from '@ocr-core/paintedTextBoxes';
-import {OcrFatalJobError, OcrJobMessages, recognizeOcrPages, type IOcrPageRaster} from '@ocr-core/recognizeOcrPages';
+import {
+    OcrFatalJobError,
+    OcrJobMessages,
+    recognizeOcrPages,
+    type IOcrPageRaster,
+    type IOcrRenderPageOptions,
+} from '@ocr-core/recognizeOcrPages';
 import {selectOcrPagesByExistingText} from '@ocr-core/selectOcrPagesByExistingText';
 import {readPdfjsPageText, type TPdfjsPageTextResult} from '@pdf-core/pdfjsPageText';
 
@@ -618,7 +624,7 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
             pageNumber: number,
             dpi: number,
             pageSignal: AbortSignal,
-            options?: {modeOverride?: 'raw' | 'cleaned'},
+            options?: {modeOverride?: 'raw' | 'cleaned'; detectOrientation?: boolean},
         ): Promise<IOcrPageRaster<TBrowserOcrImage>> => {
             throwIfAborted(pageSignal);
             if (!renderPdf) {
@@ -641,6 +647,7 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
                     pageNumber: requirePageNumber(pageNumber),
                     message: `OCR preprocessing failed; using raw page render: ${reason}`,
                 });
+                const detectOrientation = options?.detectOrientation === true;
                 let cleaned;
                 try {
                     cleaned = await preprocess(
@@ -648,6 +655,7 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
                             image: rendered.image,
                             mode: effectiveCleanupMode,
                             dpi,
+                            ...(detectOrientation ? {detectOrientation: true} : {}),
                         },
                         pageSignal,
                     );
@@ -693,16 +701,23 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
                     ...size,
                     image: cleaned.image,
                     ...(cleaned.inverseMatrix ? {preprocessInverse: ocrAffineFromMatrix(cleaned.inverseMatrix)} : {}),
+                    ...(detectOrientation && cleaned.orientation !== undefined ? {orientation: cleaned.orientation} : {}),
                 });
             } finally {
                 page.cleanup();
             }
         };
-        const renderPage = (pageNumber: number, dpi: number, pageSignal: AbortSignal) => renderPageInternal(pageNumber, dpi, pageSignal);
+        const renderPage = (pageNumber: number, dpi: number, pageSignal: AbortSignal, renderOptions?: IOcrRenderPageOptions) =>
+            renderPageInternal(pageNumber, dpi, pageSignal, {
+                detectOrientation: renderOptions?.detectOrientation === true,
+            });
         const refreshCanonicalRaster = async (entry: ICanonicalPageRaster, refreshSignal: AbortSignal) => {
             // Re-render in the EXACT same coordinate space (raw vs cleaned) that pass 1 used;
             // never silently fall back to raw for a cleaned page or clean a previously raw page.
-            const fresh = await renderPageInternal(entry.pageNumber, entry.dpi, refreshSignal, {modeOverride: entry.mode});
+            const fresh = await renderPageInternal(entry.pageNumber, entry.dpi, refreshSignal, {
+                modeOverride: entry.mode,
+                detectOrientation: false,
+            });
             canonicalRasters.delete(fresh.image);
             const freshInverseKey = JSON.stringify(fresh.preprocessInverse ?? null);
             if (fresh.width !== entry.widthPx || fresh.height !== entry.heightPx || freshInverseKey !== entry.preprocessInverseKey) {

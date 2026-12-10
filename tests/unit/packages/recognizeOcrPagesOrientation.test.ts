@@ -215,4 +215,123 @@ describe('recognizeOcrPages orientation detection & rotation', () => {
         expect(accepted[0]!.layer.renderedWidthPx).toBe(1000);
         expect(accepted[0]!.layer.blocks[0]!.lines[0]!.words[0]!.text).toBe('HistoricalTextLine');
     });
+
+    it('uses fused orientation on first render, skips standalone detectOrientation, and disables it on upsample re-render', async () => {
+        const accepted: IOcrRecognizedPage[] = [];
+        const renderOptionsSeen: Array<{dpi: number; detectOrientation?: boolean}> = [];
+        const detectSpy = vi.fn();
+        const rotateSpy = vi.fn(async (_pageNumber: number, _raster: unknown, clockwiseDegrees: 90 | 180 | 270) => {
+            expect(clockwiseDegrees).toBe(270);
+            return {image: 'rotated-pnm', width: 1500, height: 1000};
+        });
+        let engineCall = 0;
+
+        const result = await recognizeOcrPages<string>({
+            pages: [{pageNumber: 1, languages: ['eng']}],
+            extractionDpi: 300,
+            sourceDpiByPage: new Map([[1, 72]]),
+            options: {},
+            lanes: 1,
+            signal: new AbortController().signal,
+            renderPage: async (_pageNumber, dpi, _signal, options) => {
+                renderOptionsSeen.push({
+                    dpi,
+                    ...(options?.detectOrientation === undefined ? {} : {detectOrientation: options.detectOrientation}),
+                });
+                if (renderOptionsSeen.length === 1) {
+                    return {
+                        image: 'rendered-low-dpi',
+                        width: 1000,
+                        height: 1500,
+                        orientation: {
+                            detectedDegrees: 90,
+                            confidence: 0.99,
+                            hasText: 0.94,
+                            probabilities: [0.005, 0.99, 0.002, 0.003],
+                        },
+                    };
+                }
+                return {
+                    image: 'rendered-upsampled',
+                    width: 2000,
+                    height: 3000,
+                };
+            },
+            detectOrientation: detectSpy,
+            rotateRaster: rotateSpy,
+            runEngine: async () => {
+                engineCall += 1;
+                if (engineCall === 1) {
+                    // 12 small alphabetic words (height 10px at 72 DPI) trigger small-text upsample re-render.
+                    const words = Array.from(
+                        {length: 12},
+                        (_, i) =>
+                            `<span class="ocrx_word" title="bbox ${100 + i * 30} 200 ${125 + i * 30} 210; x_wconf 95">tinyword</span>`,
+                    ).join(' ');
+                    return {
+                        passes: [
+                            {
+                                stderr: '',
+                                outputs: [
+                                    new TextEncoder().encode(
+                                        `<!DOCTYPE html><html><body><div class="ocr_page" title="bbox 0 0 1500 1000"><div class="ocr_carea" title="bbox 100 200 500 210"><p class="ocr_par" title="bbox 100 200 500 210"><span class="ocr_line" title="bbox 100 200 500 210; baseline 0 -2">${words}</span></p></div></div></body></html>`,
+                                    ),
+                                ],
+                            },
+                        ],
+                    };
+                }
+                return {passes: [{stderr: '', outputs: [makeHocr('UpsampledText', [100, 200, 400, 260], 96)]}]};
+            },
+            prepareEarlyPrintModels: async () => undefined,
+            readModel: async () => new Uint8Array(),
+            acceptPage: async (page) => {
+                accepted.push(page);
+            },
+        });
+
+        expect(result.errors.items).toEqual([]);
+        expect(detectSpy).not.toHaveBeenCalled();
+        expect(renderOptionsSeen).toHaveLength(2);
+        expect(renderOptionsSeen[0]?.detectOrientation).toBe(true);
+        expect(renderOptionsSeen[1]?.detectOrientation).toBe(false);
+        expect(renderOptionsSeen[1]!.dpi).toBeGreaterThan(renderOptionsSeen[0]!.dpi);
+        expect(rotateSpy).toHaveBeenCalledTimes(2);
+        expect(accepted).toHaveLength(1);
+    });
+
+    it('falls back to standalone detectOrientation when renderPage returns no fused orientation', async () => {
+        const detectSpy = vi.fn(async (): Promise<IOcrOrientationPrediction> => ({
+            detectedDegrees: 0,
+            confidence: 0.99,
+            hasText: 0.95,
+            probabilities: [0.99, 0.005, 0.003, 0.002],
+        }));
+        const rotateSpy = vi.fn();
+        const renderOptionsSeen: Array<boolean | undefined> = [];
+
+        const result = await recognizeOcrPages<string>({
+            pages: [{pageNumber: 1, languages: ['eng']}],
+            extractionDpi: 300,
+            sourceDpiByPage: new Map(),
+            options: {},
+            lanes: 1,
+            signal: new AbortController().signal,
+            renderPage: async (_pageNumber, _dpi, _signal, options) => {
+                renderOptionsSeen.push(options?.detectOrientation);
+                return {image: 'raw-fallback-pnm', width: 1000, height: 1500};
+            },
+            detectOrientation: detectSpy,
+            rotateRaster: rotateSpy,
+            runEngine: async () => ({passes: [{stderr: '', outputs: [makeHocr('FallbackWord', [100, 200, 300, 240], 95)]}]}),
+            prepareEarlyPrintModels: async () => undefined,
+            readModel: async () => new Uint8Array(),
+            acceptPage: async () => undefined,
+        });
+
+        expect(result.errors.items).toEqual([]);
+        expect(renderOptionsSeen).toEqual([true]);
+        expect(detectSpy).toHaveBeenCalledTimes(1);
+        expect(rotateSpy).not.toHaveBeenCalled();
+    });
 });

@@ -633,21 +633,8 @@ pub(crate) fn render_page(
         .collect::<Vec<_>>();
     let canonical_leaf_sources = canonical_regions
         .iter()
-        .map(|region| crop_gray(&canonical_routing_source, *region))
+        .map(|region| crop_gray_cow(&canonical_routing_source, *region))
         .collect::<Vec<_>>();
-    let canonical_picture_masks = if let Some(picture_mask) = picture_mask.as_deref() {
-        let canonical_mask = resample_binary_mask_nearest(
-            picture_mask,
-            canonical_routing_source.width(),
-            canonical_routing_source.height(),
-        );
-        canonical_regions
-            .iter()
-            .map(|region| Some(crop_binary(&canonical_mask, *region)))
-            .collect::<Vec<_>>()
-    } else {
-        canonical_regions.iter().map(|_| None).collect::<Vec<_>>()
-    };
     let analysis_gray = &analysis_normalized;
     // The joint keeps the base illumination-normalized evidence meaning,
     // now on the fixed canonical plane. Leaf routes remain raw-canonical;
@@ -660,11 +647,11 @@ pub(crate) fn render_page(
             .iter()
             .all(|mode| matches!(mode, ResolvedOutputMode::Bw | ResolvedOutputMode::Mixed))
     };
-    let joint_routing_input = (split.classification == LayoutClassification::TwoPageSpread
+    let joint_spread_routing = (split.classification == LayoutClassification::TwoPageSpread
         && regions.len() == 2
         && all_bilevel_leaves)
         .then(|| {
-            crop_canonical_routing_input(
+            let joint_input = crop_canonical_routing_input(
                 analysis_gray,
                 Rect::new(
                     0.0,
@@ -674,25 +661,47 @@ pub(crate) fn render_page(
                 ),
                 picture_mask.as_deref(),
                 canonical_routing_dpi,
-            )
+            );
+            let canonical_picture_masks = if let Some(picture_mask) = picture_mask.as_deref() {
+                let canonical_mask = if picture_mask.width() == canonical_routing_source.width()
+                    && picture_mask.height() == canonical_routing_source.height()
+                {
+                    Cow::Borrowed(picture_mask)
+                } else {
+                    Cow::Owned(resample_binary_mask_nearest(
+                        picture_mask,
+                        canonical_routing_source.width(),
+                        canonical_routing_source.height(),
+                    ))
+                };
+                canonical_regions
+                    .iter()
+                    .map(|region| Some(crop_binary(&canonical_mask, *region)))
+                    .collect::<Vec<_>>()
+            } else {
+                canonical_regions.iter().map(|_| None).collect::<Vec<_>>()
+            };
+            (joint_input, canonical_picture_masks)
         });
     let resolve_spread_plans = |plan_options: &CleanupOptions| {
-        joint_routing_input.as_ref().map(|joint_routing_input| {
-            resolve_spread_binarization_plans(
-                joint_routing_input,
-                &canonical_routing_inputs[0],
-                &canonical_routing_inputs[1],
-                &canonical_leaf_sources[0],
-                &canonical_leaf_sources[1],
-                canonical_picture_masks[0].as_ref(),
-                canonical_picture_masks[1].as_ref(),
-                canonical_routing_dpi,
-                plan_options,
-                calibration,
-                document_prior.and_then(|prior| prior.stroke_width_median_px),
-                document_prior.and_then(|prior| prior.x_height_median_px),
-            )
-        })
+        joint_spread_routing
+            .as_ref()
+            .map(|(joint_routing_input, canonical_picture_masks)| {
+                resolve_spread_binarization_plans(
+                    joint_routing_input,
+                    &canonical_routing_inputs[0],
+                    &canonical_routing_inputs[1],
+                    &canonical_leaf_sources[0],
+                    &canonical_leaf_sources[1],
+                    canonical_picture_masks[0].as_ref(),
+                    canonical_picture_masks[1].as_ref(),
+                    canonical_routing_dpi,
+                    plan_options,
+                    calibration,
+                    document_prior.and_then(|prior| prior.stroke_width_median_px),
+                    document_prior.and_then(|prior| prior.x_height_median_px),
+                )
+            })
     };
     let spread_plans = resolve_spread_plans(options);
     let mut outputs = Vec::with_capacity(regions.len());
@@ -1644,8 +1653,8 @@ fn process_region_output(
     })
 }
 
-pub(crate) struct TransformPreparationInput<'a> {
-    pub analysis_working: GrayImage,
+pub(crate) struct TransformPreparationInput<'a, 'b> {
+    pub analysis_working: Cow<'b, GrayImage>,
     pub analysis_acquisition_working: Option<BinaryImage>,
     pub analysis_picture_working: Option<BinaryImage>,
     pub deskew_picture_working: Option<BinaryImage>,
@@ -1664,13 +1673,13 @@ pub(crate) struct TransformPreparationInput<'a> {
     pub timings: &'a mut PageStageTimings,
 }
 
-pub(crate) struct TransformPreparationOutput {
+pub(crate) struct TransformPreparationOutput<'b> {
     pub deskew_key: Option<StageCacheKey>,
     pub deskew: DeskewResult,
     pub local_deskew_forward: Affine,
     pub local_deskew_inverse: Affine,
     pub automatic_dewarp: Option<AutoDewarpResult>,
-    pub analysis: GrayImage,
+    pub analysis: Cow<'b, GrayImage>,
     pub acquisition_mask: Option<BinaryImage>,
     pub picture_mask: Option<BinaryImage>,
     pub manual_picture_crop_authority: Option<BinaryImage>,
@@ -1679,9 +1688,9 @@ pub(crate) struct TransformPreparationOutput {
     pub effective_dewarp: Option<DewarpOptions>,
 }
 
-fn prepare_region_transforms(
-    input: TransformPreparationInput<'_>,
-) -> Result<TransformPreparationOutput, super::AnalysisError> {
+fn prepare_region_transforms<'b>(
+    input: TransformPreparationInput<'_, 'b>,
+) -> Result<TransformPreparationOutput<'b>, super::AnalysisError> {
     let TransformPreparationInput {
         analysis_working,
         analysis_acquisition_working,
@@ -1796,12 +1805,12 @@ fn prepare_region_transforms(
         None
     };
     let deskewed_analysis = if deskew.accepted {
-        render_affine_gray(
+        Cow::Owned(render_affine_gray(
             &analysis_working,
             analysis_working.width(),
             analysis_working.height(),
             analysis_deskew_inverse,
-        )
+        ))
     } else {
         analysis_working
     };
@@ -1879,7 +1888,9 @@ fn prepare_region_transforms(
         local_deskew_forward,
         local_deskew_inverse,
         automatic_dewarp,
-        analysis: dewarped_analysis.unwrap_or(deskewed_analysis),
+        analysis: dewarped_analysis
+            .map(Cow::Owned)
+            .unwrap_or(deskewed_analysis),
         acquisition_mask: dewarp_mask(deskewed_acquisition_mask),
         picture_mask: dewarp_mask(deskewed_picture_mask),
         manual_picture_crop_authority: dewarp_mask(deskewed_manual_picture_crop_authority),
@@ -2358,6 +2369,8 @@ fn prepare_render_planes(
     crate::sub_page_progress::report_sub_page_stage(crate::sub_page_progress::SubPageStage::Render);
     let rasterization_started = Instant::now();
     let tonal_render_source = normalized;
+    // Resolved B&W discards rendered RGB on both blank and non-blank paths.
+    let color_source = color_source.filter(|_| options.output_mode != OutputMode::Bw);
     // A colour page publishes its RGB raster, and polarity-only B&W OCR only
     // inspects or emits `rendered_source_gray`; neither consumes `rendered_gray`.
     let skips_gray_twin_for_ocr_polarity =
@@ -2932,7 +2945,7 @@ struct BilevelProcessingOutput {
 
 struct CollapsedGrayscaleInput<'a> {
     fallback: GrayImage,
-    removed_edge_bands: &'a BinaryImage,
+    removed_edge_bands: Option<&'a BinaryImage>,
     acquisition_removed: Option<&'a BinaryImage>,
     half: PageHalf,
     split: &'a SplitResult,
@@ -2945,14 +2958,12 @@ struct CollapsedGrayscaleOutput {
     mixed_layers: Option<MixedLayers>,
 }
 
-fn invert_ocr_filter_source(source: &GrayImage) -> GrayImage {
-    let mut inverted = source.clone();
-    for y in 0..source.height() {
-        for (target, &value) in inverted.row_mut(y).iter_mut().zip(source.row(y)) {
-            *target = 255 - value;
+fn invert_gray_in_place(image: &mut GrayImage) {
+    for y in 0..image.height() {
+        for value in image.row_mut(y) {
+            *value = 255 - *value;
         }
     }
-    inverted
 }
 
 fn collapsed_grayscale_output(input: CollapsedGrayscaleInput<'_>) -> CollapsedGrayscaleOutput {
@@ -3058,7 +3069,7 @@ fn process_trusted_bilevel_output(input: TrustedBilevelInput<'_>) -> BilevelProc
         && pale_bilevel_collapse(trusted_foreground, pale_tonal_structure)
     {
         let fold_output = fold_edge_filtering::run(fold_edge_filtering::Input {
-            binary: trusted_foreground,
+            binary: Cow::Borrowed(trusted_foreground),
             picture_mask: rendered_picture_mask,
             text_mask: rendered_text_mask,
             text_vicinity_mask: rendered_text_vicinity_mask,
@@ -3084,7 +3095,7 @@ fn process_trusted_bilevel_output(input: TrustedBilevelInput<'_>) -> BilevelProc
             mixed_layers: layers,
         } = collapsed_grayscale_output(CollapsedGrayscaleInput {
             fallback: rendered_source_gray,
-            removed_edge_bands: &fold_removed_edge_bands,
+            removed_edge_bands: fold_removed_edge_bands.as_ref(),
             acquisition_removed: fold_output.acquisition_removed.as_ref(),
             half,
             split,
@@ -3114,7 +3125,7 @@ fn process_trusted_bilevel_output(input: TrustedBilevelInput<'_>) -> BilevelProc
             },
         );
         let trusted_foreground = fold_edge_filtering::run(fold_edge_filtering::Input {
-            binary: &trusted_foreground,
+            binary: Cow::Owned(trusted_foreground),
             picture_mask: rendered_picture_mask,
             text_mask: rendered_text_mask,
             text_vicinity_mask: rendered_text_vicinity_mask,
@@ -3151,7 +3162,7 @@ fn process_trusted_bilevel_output(input: TrustedBilevelInput<'_>) -> BilevelProc
 fn process_fresh_bilevel_output(input: BilevelProcessingInput<'_>) -> BilevelProcessingOutput {
     let BilevelProcessingInput {
         rendered_gray,
-        rendered_source_gray,
+        mut rendered_source_gray,
         canonical_routing_sample,
         options,
         spread_plan,
@@ -3184,16 +3195,6 @@ fn process_fresh_bilevel_output(input: BilevelProcessingInput<'_>) -> BilevelPro
         .ocr_mode
         .then(|| dark_background_ocr_mask(&rendered_source_gray))
         .flatten();
-    let dark_background_binary = detected_dark_background_mask
-        .clone()
-        .map(|mask| {
-            rendered_picture_mask
-                .map_or_else(|| mask.clone(), |picture_mask| mask.subtract(picture_mask))
-        })
-        .filter(|mask| mask.count_black() > 0);
-    let dark_background_detector_removed_by_picture_mask = detected_dark_background_mask.is_some()
-        && dark_background_binary.is_none()
-        && rendered_picture_mask.is_some();
     if options.ocr_polarity_only {
         // `preprocessing=off` still needs a raster Tesseract can read. This
         // is intentionally the only operation allowed in that mode: preserve
@@ -3222,19 +3223,26 @@ fn process_fresh_bilevel_output(input: BilevelProcessingInput<'_>) -> BilevelPro
             },
         };
     }
+    let dark_background_binary = detected_dark_background_mask.and_then(|mask| {
+        if let Some(picture_mask) = rendered_picture_mask {
+            let subtracted = mask.subtract(picture_mask);
+            (subtracted.count_black() > 0).then_some(subtracted)
+        } else {
+            // `dark_background_ocr_mask` returns `Some` only when nonempty.
+            Some(mask)
+        }
+    });
     let is_dark_background_ocr = dark_background_binary.is_some();
     // The shared cleanup guards are deliberately written for dark ink on a
     // light page. Feed them the polarity-correct source when the OCR detector
     // has selected a light-on-dark cover, while keeping the same guard order
     // and picture/fold/ownership filtering as every other B&W page.
-    let dark_background_filter_source = dark_background_binary
-        .as_ref()
-        .map(|_| invert_ocr_filter_source(&rendered_source_gray));
-    let filter_source = dark_background_filter_source
-        .as_ref()
-        .unwrap_or(&rendered_source_gray);
+    if is_dark_background_ocr {
+        invert_gray_in_place(&mut rendered_source_gray);
+    }
     let mut protected_picture: Option<BinaryImage> = None;
     let mut raw_gradient_bounds: Option<RawGradientBounds> = None;
+    let mut raw_paper_reference: Option<u8> = None;
     let (binary, despeckle_fallback, binarization_mode, binarization_diagnostics) =
         if let Some(binary) = dark_background_binary {
             // The dark-cover detector has already produced the polarity-correct
@@ -3262,10 +3270,11 @@ fn process_fresh_bilevel_output(input: BilevelProcessingInput<'_>) -> BilevelPro
                         picture_mask: rendered_picture_mask,
                         text_vicinity: rendered_text_vicinity_mask,
                         spread_plan,
-                        detect_dark_background: !dark_background_detector_removed_by_picture_mask,
+                        detect_dark_background: false,
                     },
                     Some(&mut protected_picture),
                     Some(&mut raw_gradient_bounds),
+                    Some(&mut raw_paper_reference),
                 );
             timings.threshold_preparation_ms += stage_timings.preparation_ms;
             timings.thresholding_ms += stage_timings.thresholding_ms;
@@ -3273,6 +3282,7 @@ fn process_fresh_bilevel_output(input: BilevelProcessingInput<'_>) -> BilevelPro
             timings.binarization_ms += binarization_started.elapsed().as_secs_f64() * 1_000.0;
             (binary, despeckle_fallback, Some(mode), Some(diagnostics))
         };
+    let filter_source = &rendered_source_gray;
     if !is_dark_background_ocr && protected_picture.is_none() {
         protected_picture =
             rendered_picture_mask.map(|mask| protected_picture_mask(mask, options.dpi));
@@ -3283,10 +3293,11 @@ fn process_fresh_bilevel_output(input: BilevelProcessingInput<'_>) -> BilevelPro
     // grain into connected marks that split otherwise valid title words.
     let binary = if !is_dark_background_ocr {
         restore_genuine_horizontal_rules_with_protected(
-            &binary,
+            binary,
             filter_source,
             rendered_picture_mask,
             protected_picture.as_ref(),
+            Some(&mut raw_paper_reference),
             rendered_text_mask,
             rendered_text_vicinity_mask,
             options.dpi,
@@ -3294,13 +3305,14 @@ fn process_fresh_bilevel_output(input: BilevelProcessingInput<'_>) -> BilevelPro
     } else {
         binary
     };
-    let conservative = binary.clone();
-    let binary = filter_soft_shallow_bleed_components_with_shared(
-        &binary,
+    let conservative = binary;
+    let cleaned = filter_soft_shallow_bleed_components_with_shared(
+        &conservative,
         filter_source,
         rendered_picture_mask,
         protected_picture.as_ref(),
         raw_gradient_bounds.as_ref(),
+        Some(&mut raw_paper_reference),
         rendered_text_mask,
         rendered_text_vicinity_mask,
         options.dpi,
@@ -3311,8 +3323,9 @@ fn process_fresh_bilevel_output(input: BilevelProcessingInput<'_>) -> BilevelPro
     );
     drop(raw_gradient_bounds);
     drop(protected_picture);
-    let binary = enforce_source_ink_support(
-        binary,
+    let conservative = ink_ownership_mask.is_some().then_some(conservative);
+    let cleaned = enforce_source_ink_support(
+        cleaned,
         filter_source,
         rendered_trusted_foreground_mask,
         options.source_has_bilevel_layer && !options.trusted_selection_incomplete,
@@ -3320,14 +3333,14 @@ fn process_fresh_bilevel_output(input: BilevelProcessingInput<'_>) -> BilevelPro
     );
     let (binary, _) = conserve_page_ink(
         conservative,
-        binary,
+        cleaned,
         ink_ownership_mask,
         source_page_index,
         half,
         &mut conservation_warnings,
     );
     let fold_output = fold_edge_filtering::run(fold_edge_filtering::Input {
-        binary: &binary,
+        binary: Cow::Owned(binary),
         picture_mask: rendered_picture_mask,
         text_mask: rendered_text_mask,
         text_vicinity_mask: rendered_text_vicinity_mask,
@@ -3356,6 +3369,9 @@ fn process_fresh_bilevel_output(input: BilevelProcessingInput<'_>) -> BilevelPro
         ));
         emitted_output_mode = OutputMode::Grayscale;
         let grayscale_fallback = if pale_tonal_structure {
+            if is_dark_background_ocr {
+                invert_gray_in_place(&mut rendered_source_gray);
+            }
             rendered_source_gray
         } else {
             rendered_gray
@@ -3365,7 +3381,7 @@ fn process_fresh_bilevel_output(input: BilevelProcessingInput<'_>) -> BilevelPro
             mixed_layers: layers,
         } = collapsed_grayscale_output(CollapsedGrayscaleInput {
             fallback: grayscale_fallback,
-            removed_edge_bands: &fold_removed_edge_bands,
+            removed_edge_bands: fold_removed_edge_bands.as_ref(),
             acquisition_removed: fold_output.acquisition_removed.as_ref(),
             half,
             split,
@@ -3547,6 +3563,7 @@ fn process_mixed_without_picture(input: MixedProcessingInput<'_>) -> MixedProces
     let global_threshold_source =
         (route == crate::BinarizationMode::Otsu).then_some(&rendered_source_gray);
     let mut raw_gradient_bounds: Option<RawGradientBounds> = None;
+    let mut raw_paper_reference: Option<u8> = None;
     let binarization_started = Instant::now();
     let (binary, diagnostics, despeckle_fallback, stage_timings) =
         binarize_normalized_with_diagnostics_shared(
@@ -3564,6 +3581,7 @@ fn process_mixed_without_picture(input: MixedProcessingInput<'_>) -> MixedProces
             },
             None,
             Some(&mut raw_gradient_bounds),
+            Some(&mut raw_paper_reference),
         );
     timings.threshold_preparation_ms += stage_timings.preparation_ms;
     timings.thresholding_ms += stage_timings.thresholding_ms;
@@ -3571,21 +3589,23 @@ fn process_mixed_without_picture(input: MixedProcessingInput<'_>) -> MixedProces
     timings.binarization_ms += binarization_started.elapsed().as_secs_f64() * 1_000.0;
     let mode = diagnostics.route;
     let binary = restore_genuine_horizontal_rules_with_protected(
-        &binary,
+        binary,
         &rendered_source_gray,
         None,
         None,
+        Some(&mut raw_paper_reference),
         rendered_text_mask.as_ref(),
         rendered_text_vicinity_mask.as_ref(),
         options.dpi,
     );
-    let conservative = binary.clone();
-    let binary = filter_soft_shallow_bleed_components_with_shared(
-        &binary,
+    let conservative = binary;
+    let cleaned = filter_soft_shallow_bleed_components_with_shared(
+        &conservative,
         &rendered_source_gray,
         None,
         None,
         raw_gradient_bounds.as_ref(),
+        Some(&mut raw_paper_reference),
         rendered_text_mask.as_ref(),
         rendered_text_vicinity_mask.as_ref(),
         options.dpi,
@@ -3595,8 +3615,9 @@ fn process_mixed_without_picture(input: MixedProcessingInput<'_>) -> MixedProces
         ),
     );
     drop(raw_gradient_bounds);
-    let binary = enforce_source_ink_support(
-        binary,
+    let conservative = ink_ownership_mask.is_some().then_some(conservative);
+    let cleaned = enforce_source_ink_support(
+        cleaned,
         &rendered_source_gray,
         rendered_trusted_foreground_mask.as_ref(),
         options.source_has_bilevel_layer && !options.trusted_selection_incomplete,
@@ -3604,14 +3625,14 @@ fn process_mixed_without_picture(input: MixedProcessingInput<'_>) -> MixedProces
     );
     let (binary, _) = conserve_page_ink(
         conservative,
-        binary,
+        cleaned,
         ink_ownership_mask.as_ref(),
         source_page_index,
         half,
         &mut conservation_warnings,
     );
     let fold_output = fold_edge_filtering::run(fold_edge_filtering::Input {
-        binary: &binary,
+        binary: Cow::Owned(binary),
         picture_mask: rendered_picture_mask.as_ref(),
         text_mask: rendered_text_mask.as_ref(),
         text_vicinity_mask: rendered_text_vicinity_mask.as_ref(),
@@ -3651,7 +3672,7 @@ fn process_mixed_without_picture(input: MixedProcessingInput<'_>) -> MixedProces
             mixed_layers,
         } = collapsed_grayscale_output(CollapsedGrayscaleInput {
             fallback,
-            removed_edge_bands: &fold_removed_edge_bands,
+            removed_edge_bands: fold_removed_edge_bands.as_ref(),
             acquisition_removed: fold_output.acquisition_removed.as_ref(),
             half,
             split,
@@ -3745,6 +3766,7 @@ fn process_mixed_output(input: MixedProcessingInput<'_>) -> MixedProcessingOutpu
         let protected_picture = protected_picture_mask(picture_mask, options.dpi);
         timings.threshold_preparation_ms += binarization_started.elapsed().as_secs_f64() * 1_000.0;
         let mut raw_gradient_bounds: Option<RawGradientBounds> = None;
+        let mut raw_paper_reference: Option<u8> = None;
         let (binary, diagnostics, despeckle_fallback, stage_timings) =
             binarize_normalized_with_diagnostics_excluding_shared(
                 &rendered_gray,
@@ -3758,6 +3780,7 @@ fn process_mixed_output(input: MixedProcessingInput<'_>) -> MixedProcessingOutpu
                 rendered_text_vicinity_mask.as_ref(),
                 spread_plan,
                 Some(&mut raw_gradient_bounds),
+                Some(&mut raw_paper_reference),
             );
         timings.threshold_preparation_ms += stage_timings.preparation_ms;
         timings.thresholding_ms += stage_timings.thresholding_ms;
@@ -3793,7 +3816,7 @@ fn process_mixed_output(input: MixedProcessingInput<'_>) -> MixedProcessingOutpu
                 options.dpi,
             ));
         }
-        let conservative = binary.clone();
+        let conservative = ink_ownership_mask.is_some().then(|| binary.clone());
         let (binary, removed_edge_bands) = suppress_scanner_edge_bands(
             &binary,
             &rendered_gray,
@@ -3802,10 +3825,11 @@ fn process_mixed_output(input: MixedProcessingInput<'_>) -> MixedProcessingOutpu
             options.dpi,
         );
         let binary = restore_genuine_horizontal_rules_with_protected(
-            &binary,
+            binary,
             &rendered_source_gray,
             Some(picture_mask),
             Some(&protected_picture),
+            Some(&mut raw_paper_reference),
             rendered_text_mask.as_ref(),
             rendered_text_vicinity_mask.as_ref(),
             options.dpi,
@@ -3816,6 +3840,7 @@ fn process_mixed_output(input: MixedProcessingInput<'_>) -> MixedProcessingOutpu
             Some(picture_mask),
             Some(&protected_picture),
             raw_gradient_bounds.as_ref(),
+            Some(&mut raw_paper_reference),
             rendered_text_mask.as_ref(),
             rendered_text_vicinity_mask.as_ref(),
             options.dpi,
@@ -3853,7 +3878,7 @@ fn process_mixed_output(input: MixedProcessingInput<'_>) -> MixedProcessingOutpu
             &mut conservation_warnings,
         );
         let fold_output = fold_edge_filtering::run(fold_edge_filtering::Input {
-            binary: &binary,
+            binary: Cow::Owned(binary),
             picture_mask: Some(picture_mask),
             text_mask: rendered_text_mask.as_ref(),
             text_vicinity_mask: rendered_text_vicinity_mask.as_ref(),
@@ -3869,16 +3894,22 @@ fn process_mixed_output(input: MixedProcessingInput<'_>) -> MixedProcessingOutpu
             canonical_dpi: calibration.effective_dpi,
         });
         let binary = fold_output.kept;
-        let fold_and_acq_removed = match fold_output.acquisition_removed.as_ref() {
-            Some(acq) => fold_output.removed.or(acq),
-            None => fold_output.removed,
+        let fold_and_acq_removed = match (
+            fold_output.removed,
+            fold_output.acquisition_removed.as_ref(),
+        ) {
+            (Some(removed), Some(acq)) => Some(removed.or(acq)),
+            (Some(removed), None) => Some(removed),
+            (None, Some(acq)) => Some(acq.clone()),
+            (None, None) => None,
         };
         let removed_edge_bands = if !conserved {
-            Some(removed_edge_bands.or(&fold_and_acq_removed))
-        } else if fold_and_acq_removed.count_black() > 0 {
-            Some(fold_and_acq_removed)
+            Some(match fold_and_acq_removed.as_ref() {
+                Some(removed) => removed_edge_bands.or(removed),
+                None => removed_edge_bands,
+            })
         } else {
-            None
+            fold_and_acq_removed.filter(|mask| mask.count_black() > 0)
         };
         let acquisition_trimmed_trusted = fold_output
             .acquisition_removed
@@ -4441,7 +4472,9 @@ fn render_leaf_output(
         normalized,
         routing_source,
         color_source,
-        tone_preservation_alpha,
+        tone_preservation_alpha: tone_preservation_alpha.filter(|_| {
+            resolved_output_mode != ResolvedOutputMode::Bw || render_policy.render_bw_tone_alpha
+        }),
         text_tone_diagnostics,
         options,
         working_width,

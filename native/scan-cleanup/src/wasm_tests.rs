@@ -1718,9 +1718,23 @@ fn analyze_ocr_layout_accepts_png_ppm_and_pgm_rasters() {
     assert_eq!(parsed.grid_height, evb_ml::page_layout::LAYOUT_GRID_H);
     assert!(!parsed.role_grid_base64.is_empty());
 
-    // Verify zero-copy P5 (PGM) and P6 (PPM) fast paths match the same contract.
+    // Verify zero-copy P5 (PGM) and P6 (PPM) fast paths match byte-for-byte
+    // on both uniform and patterned grayscale content.
     let mut pgm = b"P5\n200 260\n255\n".to_vec();
-    pgm.resize(pgm.len() + 200 * 260, 240);
+    let mut ppm = b"P6\n200 260\n255\n".to_vec();
+    for y in 0..260usize {
+        for x in 0..200usize {
+            let v = if (y % 18 < 4 && (20..180).contains(&x) && x % 9 < 6)
+                || (x == 100 && (30..230).contains(&y))
+            {
+                ((x * 7 + y * 13) % 90) as u8
+            } else {
+                238u8.saturating_sub(((x + y) % 12) as u8)
+            };
+            pgm.push(v);
+            ppm.extend_from_slice(&[v, v, v]);
+        }
+    }
     let pgm_result = run(&frame(
         OP_ANALYZE_OCR_LAYOUT,
         PLANES_RAW,
@@ -1731,8 +1745,6 @@ fn analyze_ocr_layout_accepts_png_ppm_and_pgm_rasters() {
         serde_json::from_slice(&pgm_result.details).unwrap();
     assert_eq!(pgm_parsed.grid_width, evb_ml::page_layout::LAYOUT_GRID_W);
 
-    let mut ppm = b"P6\n200 260\n255\n".to_vec();
-    ppm.resize(ppm.len() + 200 * 260 * 3, 240);
     let ppm_result = run(&frame(
         OP_ANALYZE_OCR_LAYOUT,
         PLANES_RAW,
@@ -1852,5 +1864,626 @@ fn detect_orientation_accepts_p5_p6_and_png() {
         ))
         .code,
         NativeErrorCode::InvalidRequest
+    );
+}
+
+fn fnv1a64(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
+}
+
+fn strip_timings(value: &mut serde_json::Value) {
+    if let Some(obj) = value.as_object_mut() {
+        obj.remove("timings");
+        obj.remove("stageTimings");
+        obj.remove("processingTimeMs");
+        obj.remove("totalMs");
+        obj.retain(|k, _| !k.ends_with("Ms"));
+        for child in obj.values_mut() {
+            strip_timings(child);
+        }
+    } else if let Some(arr) = value.as_array_mut() {
+        for item in arr {
+            strip_timings(item);
+        }
+    }
+}
+
+fn make_chromatic_text_page() -> Vec<u8> {
+    // 320x420 @ 300 DPI tinted chromatic paper with colorful ink and dark print.
+    let (w, h) = (320usize, 420usize);
+    let mut rgb = RgbImage::new(w, h, [242, 232, 206]);
+    for line in 0..8 {
+        let y0 = 40 + line * 42;
+        for word in 0..5 {
+            let x0 = 28 + word * 54;
+            for dy in 0..14 {
+                for dx in 0..34 {
+                    if (dx % 6 < 3) || !(3..=10).contains(&dy) {
+                        let color = if line == 0 {
+                            [185, 42, 36]
+                        } else {
+                            [32, 34, 42]
+                        };
+                        rgb.set(x0 + dx, y0 + dy, color);
+                    }
+                }
+            }
+        }
+    }
+    encode_rgb(&rgb).unwrap()
+}
+
+fn make_chromatic_veto_blank_page() -> Vec<u8> {
+    // Near-isoluminant chromatic band: luma looks very pale, chroma vetoes blankness.
+    let (w, h) = (260usize, 320usize);
+    let mut rgb = RgbImage::new(w, h, [238, 238, 238]);
+    for y in 90..210 {
+        for x in 50..210 {
+            rgb.set(x, y, [252, 238, 175]);
+        }
+    }
+    encode_rgb(&rgb).unwrap()
+}
+
+fn make_dark_cover_page() -> Vec<u8> {
+    let (w, h) = (300usize, 400usize);
+    let mut gray = GrayImage::new(w, h, 26);
+    // Bright title bars on dark cover background.
+    for row_band in [90usize, 150, 210] {
+        for glyph in 0..6 {
+            let gx = 48 + glyph * 34;
+            for dy in 0..22 {
+                for dx in 0..20 {
+                    if !(5..15).contains(&dx) || dy < 5 || (9..13).contains(&dy) {
+                        gray.set(gx + dx, row_band + dy, 226);
+                    }
+                }
+            }
+        }
+    }
+    encode_gray(&gray).unwrap()
+}
+
+fn make_deskewed_text_page() -> Vec<u8> {
+    // 400x520 @ 300 DPI page with tilted text lines (~2.5 deg) and shaded paper.
+    let (w, h) = (400usize, 520usize);
+    let mut gray = GrayImage::new(w, h, 236);
+    let angle = 2.6_f64.to_radians();
+    let (sin_a, cos_a) = angle.sin_cos();
+    let (cx, cy) = (w as f64 * 0.5, h as f64 * 0.5);
+    for line in 0..11 {
+        let base_y = 65.0 + line as f64 * 36.0;
+        for word in 0..6 {
+            let base_x = 45.0 + word as f64 * 52.0;
+            for dy in 0..10 {
+                for dx in 0..34 {
+                    if dx % 5 < 3 || !(2..=7).contains(&dy) {
+                        let px = base_x + dx as f64 - cx;
+                        let py = base_y + dy as f64 - cy;
+                        let rx = (px * cos_a - py * sin_a + cx).round() as isize;
+                        let ry = (px * sin_a + py * cos_a + cy).round() as isize;
+                        if rx >= 0 && ry >= 0 && (rx as usize) < w && (ry as usize) < h {
+                            gray.set(rx as usize, ry as usize, 28);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    encode_gray(&gray).unwrap()
+}
+
+fn make_border_overshoot_page() -> Vec<u8> {
+    // Shaded paper (210) with dark border rail + text lines.
+    let (w, h) = (320usize, 420usize);
+    let mut gray = GrayImage::new(w, h, 212);
+    // Left dark scanner rail.
+    for y in 0..h {
+        for x in 0..6 {
+            gray.set(x, y, 22);
+        }
+    }
+    for line in 0..8 {
+        let y0 = 50 + line * 40;
+        for word in 0..5 {
+            let x0 = 40 + word * 50;
+            for dy in 0..12 {
+                for dx in 0..30 {
+                    if dx % 5 < 3 || dy < 3 {
+                        gray.set(x0 + dx, y0 + dy, 24);
+                    }
+                }
+            }
+        }
+    }
+    encode_gray(&gray).unwrap()
+}
+
+fn make_blank_page() -> Vec<u8> {
+    encode_gray(&GrayImage::new(280, 360, 240)).unwrap()
+}
+
+fn make_pale_collapse_page() -> Vec<u8> {
+    // Soft continuous-tone pale plate with low contrast that triggers B&W collapse.
+    let (w, h) = (280usize, 360usize);
+    let mut gray = GrayImage::new(w, h, 238);
+    for y in 40..320 {
+        for x in 36..244 {
+            let dx = x as f64 - 140.0;
+            let dy = y as f64 - 180.0;
+            let r = (dx * dx + dy * dy).sqrt();
+            let shade = (206.0 + (r / 12.0).sin() * 14.0)
+                .round()
+                .clamp(185.0, 230.0) as u8;
+            gray.set(x, y, shade);
+        }
+    }
+    encode_gray(&gray).unwrap()
+}
+
+#[test]
+fn l7_ocr_clean_parity_scenarios() {
+    let glyph_input = fixture(GLYPH_FIXTURE);
+    let chromatic_input = make_chromatic_text_page();
+    let chromatic_veto_input = make_chromatic_veto_blank_page();
+    let dark_cover_input = make_dark_cover_page();
+    let deskewed_input = make_deskewed_text_page();
+    let overshoot_input = make_border_overshoot_page();
+    let blank_input = make_blank_page();
+    let pale_input = make_pale_collapse_page();
+
+    let mut picture_masked_dark_opts = ocr_options(false);
+    picture_masked_dark_opts["manualZones"] = serde_json::json!({
+        "picture": [{
+            "layer": "painter2",
+            "polygon": {
+                "points": [
+                    {"xNormalized": 0.0, "yNormalized": 0.0},
+                    {"xNormalized": 1.0, "yNormalized": 0.0},
+                    {"xNormalized": 1.0, "yNormalized": 1.0},
+                    {"xNormalized": 0.0, "yNormalized": 1.0}
+                ],
+                "rotationDegrees": 0
+            }
+        }],
+        "fill": []
+    });
+
+    let mut matched_preview_opts = options(serde_json::json!({
+        "dpi": 300,
+        "sourceDpi": 300,
+        "requestedRenderDpi": 300,
+        "outputMode": "bw",
+        "ocrMode": false,
+        "layout": "force-single",
+        "matchPageSize": true,
+    }));
+    let matched_canvas = serde_json::json!({
+        "widthPoints": 67.2,
+        "heightPoints": 86.4,
+        "widthPx": 280,
+        "heightPx": 360,
+    });
+    let matched_preview_req = serde_json::json!({
+        "options": matched_preview_opts,
+        "sourcePageIndex": 0,
+        "canvasScope": "document",
+        "renderMode": "preview",
+        "documentCanvas": matched_canvas,
+    });
+    matched_preview_opts["matchPageSize"] = serde_json::json!(false);
+    let final_pale_req = serde_json::json!({
+        "options": matched_preview_opts,
+        "sourcePageIndex": 0,
+        "canvasScope": "page",
+        "renderMode": "final",
+        "outputs": [output_planes("pgm")],
+    });
+
+    let cases: Vec<(&str, serde_json::Value, &[u8])> = vec![
+        (
+            "glyph-ocr",
+            preview_request(ocr_options(false)),
+            &glyph_input,
+        ),
+        (
+            "chromatic-ocr",
+            preview_request(ocr_options(false)),
+            &chromatic_input,
+        ),
+        (
+            "chromatic-veto-ocr",
+            preview_request(ocr_options(false)),
+            &chromatic_veto_input,
+        ),
+        (
+            "dark-cover-ocr",
+            preview_request(ocr_options(false)),
+            &dark_cover_input,
+        ),
+        (
+            "dark-cover-picture-masked-ocr",
+            preview_request(picture_masked_dark_opts),
+            &dark_cover_input,
+        ),
+        (
+            "deskewed-ocr",
+            preview_request(ocr_options(false)),
+            &deskewed_input,
+        ),
+        (
+            "border-overshoot-ocr",
+            preview_request(ocr_options(false)),
+            &overshoot_input,
+        ),
+        (
+            "blank-ocr",
+            preview_request(ocr_options(false)),
+            &blank_input,
+        ),
+        (
+            "pale-collapse-ocr",
+            preview_request(ocr_options(false)),
+            &pale_input,
+        ),
+        (
+            "pale-collapse-matched-preview",
+            matched_preview_req,
+            &pale_input,
+        ),
+        ("pale-collapse-final", final_pale_req, &pale_input),
+    ];
+
+    type PlaneDigest = (u32, u32, u32, u32, u32, u64);
+    struct ExpectedScenario<'a> {
+        label: &'a str,
+        page: u64,
+        meta: u64,
+        mode: &'a str,
+        skew: bool,
+        planes: &'a [PlaneDigest],
+    }
+
+    let expected: &[ExpectedScenario<'_>] = &[
+        ExpectedScenario {
+            label: "glyph-ocr",
+            page: 0x22b7_8240_0942_10e0,
+            meta: 0x79a2_4151_e4f6_a846,
+            mode: "bw",
+            skew: true,
+            planes: &[(1, 1, 0, 880, 600, 15_494_661_574_062_930_684)],
+        },
+        ExpectedScenario {
+            label: "chromatic-ocr",
+            page: 0x22b7_8240_0942_10e0,
+            meta: 0x3971_d9cd_0381_43fc,
+            mode: "bw",
+            skew: true,
+            planes: &[(1, 1, 0, 320, 420, 8_496_715_332_641_123_717)],
+        },
+        ExpectedScenario {
+            label: "chromatic-veto-ocr",
+            page: 0x22b7_8240_0942_10e0,
+            meta: 0xf3bd_63d7_ef1d_0111,
+            mode: "grayscale",
+            skew: false,
+            planes: &[(1, 1, 0, 260, 320, 4_118_371_058_630_686_245)],
+        },
+        ExpectedScenario {
+            label: "dark-cover-ocr",
+            page: 0x22b7_8240_0942_10e0,
+            meta: 0xe8b5_6e4a_3167_10ff,
+            mode: "bw",
+            skew: true,
+            planes: &[(1, 1, 0, 300, 400, 412_364_557_793_441_193)],
+        },
+        ExpectedScenario {
+            label: "dark-cover-picture-masked-ocr",
+            page: 0x22b7_8240_0942_10e0,
+            meta: 0xa4e9_8696_7acf_35db,
+            mode: "grayscale",
+            skew: false,
+            planes: &[(1, 1, 0, 300, 400, 12_726_274_869_700_080_213)],
+        },
+        ExpectedScenario {
+            label: "deskewed-ocr",
+            page: 0x22b7_8240_0942_10e0,
+            meta: 0x3b06_446b_28bc_a5fd,
+            mode: "bw",
+            skew: true,
+            planes: &[(1, 1, 0, 400, 520, 9_130_641_208_594_134_325)],
+        },
+        ExpectedScenario {
+            label: "border-overshoot-ocr",
+            page: 0x22b7_8240_0942_10e0,
+            meta: 0x6237_713b_f26e_7814,
+            mode: "bw",
+            skew: true,
+            planes: &[(1, 1, 0, 320, 420, 16_930_445_436_223_108_773)],
+        },
+        ExpectedScenario {
+            label: "blank-ocr",
+            page: 0x22b7_8240_0942_10e0,
+            meta: 0x3cca_32fa_dfe5_4c23,
+            mode: "bw",
+            skew: false,
+            planes: &[(1, 1, 0, 280, 360, 2_413_147_155_051_552_357)],
+        },
+        ExpectedScenario {
+            label: "pale-collapse-ocr",
+            page: 0x22b7_8240_0942_10e0,
+            meta: 0x751e_d507_7045_34c0,
+            mode: "grayscale",
+            skew: false,
+            planes: &[(1, 1, 0, 280, 360, 2_605_860_363_239_043_843)],
+        },
+        ExpectedScenario {
+            label: "pale-collapse-matched-preview",
+            page: 0x6024_ddd2_a2e9_6dac,
+            meta: 0x2253_df6a_9dcb_82d5,
+            mode: "grayscale",
+            skew: false,
+            planes: &[(1, 1, 0, 212, 284, 7_533_698_959_384_125_619)],
+        },
+        ExpectedScenario {
+            label: "pale-collapse-final",
+            page: 0xd8e8_8b9c_f9b8_0a7e,
+            meta: 0xc97e_b1bc_89da_2177,
+            mode: "grayscale",
+            skew: false,
+            planes: &[
+                (3, 1, 0, 221, 269, 4_517_519_238_511_393_719),
+                (4, 3, 0, 332, 404, 10_105_332_294_526_494_405),
+                (7, 1, 0, 332, 404, 15_000_025_362_420_461_524),
+            ],
+        },
+    ];
+
+    for ((label, req, input), exp) in cases.into_iter().zip(expected) {
+        assert_eq!(label, exp.label);
+        let res = run(&frame(
+            OP_RENDER_PAGE,
+            PLANES_RAW,
+            &req,
+            &[(ATTACHMENT_INPUT, input)],
+        ));
+        assert_eq!(res.outputs.len(), 1, "{label}: output count");
+        let mut page_json: serde_json::Value = serde_json::from_slice(&res.page).unwrap();
+        strip_timings(&mut page_json);
+        let page_hash = fnv1a64(&serde_json::to_vec(&page_json).unwrap());
+        let out = &res.outputs[0];
+        let mut meta_json: serde_json::Value = serde_json::from_slice(&out.metadata).unwrap();
+        strip_timings(&mut meta_json);
+        let meta_hash = fnv1a64(&serde_json::to_vec(&meta_json).unwrap());
+        let plane_summary: Vec<PlaneDigest> = out
+            .planes
+            .iter()
+            .map(|p| {
+                (
+                    p.role,
+                    p.kind,
+                    p.encoding,
+                    p.width,
+                    p.height,
+                    fnv1a64(&p.data),
+                )
+            })
+            .collect();
+        assert_eq!(meta_json["outputMode"], exp.mode, "{label}: outputMode");
+        assert_eq!(meta_json["skewApplied"], exp.skew, "{label}: skewApplied");
+        assert_eq!(page_hash, exp.page, "{label}: page metadata diverged");
+        assert_eq!(meta_hash, exp.meta, "{label}: output metadata diverged");
+        assert_eq!(
+            plane_summary.as_slice(),
+            exp.planes,
+            "{label}: rendered planes diverged"
+        );
+    }
+}
+
+fn encode_p6(rgb: &RgbImage) -> Vec<u8> {
+    let mut bytes = format!("P6\n{} {}\n255\n", rgb.width(), rgb.height()).into_bytes();
+    bytes.extend_from_slice(rgb.data());
+    bytes
+}
+
+fn make_dark_cover_with_faint_strokes_p6() -> Vec<u8> {
+    let (w, h) = (320usize, 420usize);
+    let mut rgb = RgbImage::new(w, h, [22, 22, 24]);
+    // Bright title glyphs + fainter subtitle strokes on a dark cover.
+    for row_band in [80usize, 140, 200] {
+        for glyph in 0..6 {
+            let gx = 44 + glyph * 38;
+            for dy in 0..22 {
+                for dx in 0..22 {
+                    if !(5..16).contains(&dx) || dy < 5 || (9..13).contains(&dy) {
+                        rgb.set(gx + dx, row_band + dy, [228, 228, 226]);
+                    }
+                }
+            }
+        }
+    }
+    for row_band in [270usize, 310] {
+        for glyph in 0..8 {
+            let gx = 36 + glyph * 30;
+            for dy in 0..14 {
+                for dx in 0..16 {
+                    if dx % 4 < 2 || dy < 3 {
+                        rgb.set(gx + dx, row_band + dy, [118, 118, 120]);
+                    }
+                }
+            }
+        }
+    }
+    encode_p6(&rgb)
+}
+
+fn make_normal_text_p6() -> Vec<u8> {
+    let (w, h) = (320usize, 420usize);
+    let mut rgb = RgbImage::new(w, h, [242, 238, 228]);
+    for line in 0..10 {
+        let y0 = 36 + line * 36;
+        for word in 0..5 {
+            let x0 = 28 + word * 54;
+            for dy in 0..14 {
+                for dx in 0..34 {
+                    if dx % 6 < 3 || !(3..=10).contains(&dy) {
+                        rgb.set(x0 + dx, y0 + dy, [28, 30, 34]);
+                    }
+                }
+            }
+        }
+    }
+    encode_p6(&rgb)
+}
+
+fn plane_to_pnm(plane: &DecodedPlane) -> Vec<u8> {
+    assert_eq!(plane.encoding, PLANE_ENCODING_RAW);
+    let magic = match plane.kind {
+        PLANE_KIND_GRAY8 => "P5",
+        PLANE_KIND_RGB8 => "P6",
+        other => panic!("unexpected composite plane kind: {other}"),
+    };
+    let mut pnm = format!("{magic}\n{} {}\n255\n", plane.width, plane.height).into_bytes();
+    pnm.extend_from_slice(&plane.data);
+    pnm
+}
+
+#[test]
+fn render_page_fused_orientation_matches_standalone_across_ocr_modes() {
+    let normal_p6 = make_normal_text_p6();
+    let dark_cover_p6 = make_dark_cover_with_faint_strokes_p6();
+    let glyph_png = fixture(GLYPH_FIXTURE);
+    let deskewed_png = make_deskewed_text_page();
+
+    let cases: [(&str, serde_json::Value, &[u8]); 4] = [
+        ("polarity-only-p6-normal", ocr_options(true), &normal_p6),
+        (
+            "polarity-only-p6-dark-cover",
+            ocr_options(true),
+            &dark_cover_p6,
+        ),
+        ("clean-glyph", ocr_options(false), &glyph_png),
+        ("clean-deskewed", ocr_options(false), &deskewed_png),
+    ];
+
+    for (label, opts, input) in cases {
+        // Explicit detectOrientation: false keeps detailsJson empty.
+        let mut disabled_req = preview_request(opts.clone());
+        disabled_req["detectOrientation"] = serde_json::json!(false);
+        let disabled_res = run(&frame(
+            OP_RENDER_PAGE,
+            PLANES_RAW,
+            &disabled_req,
+            &[(ATTACHMENT_INPUT, input)],
+        ));
+        assert!(
+            disabled_res.details.is_empty(),
+            "{label}: detectOrientation=false must emit empty detailsJson"
+        );
+
+        // Omitted detectOrientation also keeps detailsJson empty.
+        let omitted_res = run(&frame(
+            OP_RENDER_PAGE,
+            PLANES_RAW,
+            &preview_request(opts.clone()),
+            &[(ATTACHMENT_INPUT, input)],
+        ));
+        assert!(
+            omitted_res.details.is_empty(),
+            "{label}: omitted detectOrientation must emit empty detailsJson"
+        );
+
+        // detectOrientation: true must emit identical composite pixels and byte-identical
+        // OrientationPrediction JSON compared with standalone OP_DETECT_ORIENTATION.
+        let mut fused_req = preview_request(opts);
+        fused_req["detectOrientation"] = serde_json::json!(true);
+        let fused_res = run(&frame(
+            OP_RENDER_PAGE,
+            PLANES_RAW,
+            &fused_req,
+            &[(ATTACHMENT_INPUT, input)],
+        ));
+        assert_eq!(
+            fused_res.outputs.len(),
+            1,
+            "{label}: expected single output"
+        );
+        let composite = fused_res.outputs[0].plane(PLANE_ROLE_COMPOSITE).unwrap();
+        let baseline_composite = omitted_res.outputs[0].plane(PLANE_ROLE_COMPOSITE).unwrap();
+        assert_eq!(
+            composite.data, baseline_composite.data,
+            "{label}: fused orientation must not alter composite pixels"
+        );
+
+        let published_pnm = plane_to_pnm(composite);
+        let standalone = run(&frame(
+            OP_DETECT_ORIENTATION,
+            PLANES_RAW,
+            &serde_json::json!({"sourcePageIndex": 0}),
+            &[(ATTACHMENT_INPUT, &published_pnm)],
+        ));
+
+        let expected_details = format!(
+            "{{\"orientation\":{}}}",
+            std::str::from_utf8(&standalone.details).unwrap()
+        );
+        assert_eq!(
+            std::str::from_utf8(&fused_res.details).unwrap(),
+            expected_details,
+            "{label}: fused orientation details must match standalone byte-for-byte"
+        );
+    }
+}
+
+#[test]
+fn detect_orientation_from_bilevel_plane_matches_p5_expansion_and_handles_empty_plane() {
+    let mut binary = BinaryImage::new(240, 320);
+    for line in 0..8 {
+        let y0 = 40 + line * 30;
+        for word in 0..4 {
+            let x0 = 24 + word * 48;
+            for dy in 0..10 {
+                for dx in 0..28 {
+                    if dx % 5 < 3 || dy < 3 {
+                        binary.set(x0 + dx, y0 + dy, true);
+                    }
+                }
+            }
+        }
+    }
+    let from_bilevel = detect_orientation_from_plane(&PlanePixels::Bilevel(&binary))
+        .expect("non-empty bilevel plane produces prediction");
+    let expanded_gray = crate::bw::binary_to_gray(&binary);
+    let mut pgm = format!(
+        "P5\n{} {}\n255\n",
+        expanded_gray.width(),
+        expanded_gray.height()
+    )
+    .into_bytes();
+    for y in 0..expanded_gray.height() {
+        pgm.extend_from_slice(expanded_gray.row(y));
+    }
+    let standalone = run(&frame(
+        OP_DETECT_ORIENTATION,
+        PLANES_RAW,
+        &serde_json::json!({"sourcePageIndex": 0}),
+        &[(ATTACHMENT_INPUT, &pgm)],
+    ));
+    assert_eq!(
+        serde_json::to_vec(&from_bilevel).unwrap(),
+        standalone.details,
+        "bilevel plane sampling must match P5 0/255 expansion byte-for-byte"
+    );
+
+    let empty = GrayImage::new(0, 0, 255);
+    assert!(
+        detect_orientation_from_plane(&PlanePixels::Gray(std::borrow::Cow::Borrowed(&empty)))
+            .is_none()
     );
 }

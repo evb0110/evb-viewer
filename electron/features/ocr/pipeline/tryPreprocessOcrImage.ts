@@ -33,6 +33,7 @@ import {isWasmIntegrityError} from '@node-runtime/verifiedWasmLoader';
 import type {IOcrDiagnostic} from '@contracts/electronApiOcr';
 import {ocrAffineFromMatrix} from '@contracts/ocrStructuredPageLayer';
 import {decodeNativeScanCleanupOutputMetadataJson} from '@contracts/scan-cleanup/nativeArtifactCodecs';
+import {decodeScanCleanupRenderPageOrientationDetails} from '@contracts/scan-cleanup/browserScanCleanupWasm';
 import type {IScanCleanupPreviewAffine} from '@contracts/scan-cleanup/geometry';
 import {
     createOcrPreprocessingGeometryDiagnostic,
@@ -44,6 +45,8 @@ import {
 export interface IOcrPreprocessedImage {
     path: string;
     inverseTransform?: IScanCleanupPreviewAffine;
+    /** Optional fused `OrientationNet` prediction computed on the published composite plane. */
+    orientation?: IOcrOrientationPrediction;
     /** Which Wasm scan-cleanup host variant executed preprocessing (`'single'` or `'threads'`). */
     variant?: TScanCleanupEngineVariant;
 }
@@ -149,6 +152,7 @@ export async function tryPreprocessOcrImage(
     brokerRun?: IJobBrokerRunContext,
     exclusivePage = false,
     pixelCount?: number,
+    detectOrientation = false,
 ): Promise<IOcrPreprocessedImage> {
     const identity = await getScanCleanupEngineIdentity();
     if (identity === null) {
@@ -172,6 +176,7 @@ export async function tryPreprocessOcrImage(
             sourcePageIndex: 0,
             canvasScope: 'page',
             renderMode: 'preview',
+            ...(detectOrientation ? {detectOrientation: true} : {}),
         }),
         attachments: [{role: 'input', path: inputPath}],
         outputs: [{outputIndex: 0, role: 'composite', path: outputPath, encoding: 'pnm'}],
@@ -227,12 +232,14 @@ export async function tryPreprocessOcrImage(
             if (parsed === null) {
                 return {path: inputPath};
             }
+            const orientation = detectOrientation ? decodeScanCleanupRenderPageOrientationDetails(result.detailsJson) : undefined;
             log(
                 'debug',
                 `OCR preprocessing completed via Wasm scan-cleanup variant=${result.variant} (cpuTokens=${effectiveCpuTokens}, exclusivePage=${exclusivePage})`,
             );
             return {
                 ...parsed,
+                ...(orientation === undefined ? {} : {orientation}),
                 variant: result.variant,
             };
         }
@@ -295,6 +302,7 @@ interface IPrepareOcrPageRasterInput {
     cleanupMode: TOcrScanCleanupMode | undefined;
     cleanupThreads?: number;
     exclusivePage?: boolean;
+    detectOrientation?: boolean;
     broker?: JobBroker;
     brokerOwnerId?: string;
     log: TWorkerLog;
@@ -310,6 +318,7 @@ async function runPreprocessWithBrokerLease(input: {
     cleanupMode: TOcrScanCleanupMode;
     cleanupThreads?: number;
     exclusivePage?: boolean;
+    detectOrientation?: boolean;
     broker?: JobBroker;
     brokerOwnerId?: string;
     log: TWorkerLog;
@@ -357,6 +366,7 @@ async function runPreprocessWithBrokerLease(input: {
                         brokerRun,
                         exclusivePage,
                         pixelCount,
+                        input.detectOrientation === true,
                     );
                 } finally {
                     await releaseScanCleanupEngineLeaseWorkers(brokerRun);
@@ -407,6 +417,7 @@ export async function prepareOcrPageRaster(input: IPrepareOcrPageRasterInput): P
             cleanupMode: input.cleanupMode,
             ...(input.cleanupThreads === undefined ? {} : {cleanupThreads: input.cleanupThreads}),
             ...(input.exclusivePage === undefined ? {} : {exclusivePage: input.exclusivePage}),
+            ...(input.detectOrientation === undefined ? {} : {detectOrientation: input.detectOrientation}),
             ...(input.broker === undefined ? {} : {broker: input.broker}),
             ...(input.brokerOwnerId === undefined ? {} : {brokerOwnerId: input.brokerOwnerId}),
             log: input.log,
@@ -438,6 +449,7 @@ export async function prepareOcrPageRaster(input: IPrepareOcrPageRasterInput): P
             height: renderedSize.height,
             image: page.image,
             ...(cleaned.inverseTransform ? {preprocessInverse: ocrAffineFromMatrix(cleaned.inverseTransform.matrix)} : {}),
+            ...(cleaned.orientation === undefined ? {} : {orientation: cleaned.orientation}),
             ...(cleaned.variant ? {preprocessVariant: cleaned.variant} : {}),
         };
     } catch (error) {
@@ -484,6 +496,7 @@ export async function prepareOcrPageRasterFile(input: IPrepareOcrPageRasterInput
             cleanupMode: input.cleanupMode,
             ...(input.cleanupThreads === undefined ? {} : {cleanupThreads: input.cleanupThreads}),
             ...(input.exclusivePage === undefined ? {} : {exclusivePage: input.exclusivePage}),
+            ...(input.detectOrientation === undefined ? {} : {detectOrientation: input.detectOrientation}),
             ...(input.broker === undefined ? {} : {broker: input.broker}),
             ...(input.brokerOwnerId === undefined ? {} : {brokerOwnerId: input.brokerOwnerId}),
             log: input.log,
@@ -528,6 +541,7 @@ export async function prepareOcrPageRasterFile(input: IPrepareOcrPageRasterInput
                 ...cleanedSize,
             },
             ...(cleaned.inverseTransform ? {preprocessInverse: ocrAffineFromMatrix(cleaned.inverseTransform.matrix)} : {}),
+            ...(cleaned.orientation === undefined ? {} : {orientation: cleaned.orientation}),
             ...(cleaned.variant ? {preprocessVariant: cleaned.variant} : {}),
         };
     } catch (error) {

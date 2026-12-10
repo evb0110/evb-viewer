@@ -287,6 +287,7 @@ export function detectBrowserOcrOrientation(input: TScanCleanupEncodedRaster, so
 
 export interface IBrowserOcrScanCleanupResult extends IOcrScanCleanupGeometry {
     plane: IScanCleanupWasmPlane;
+    orientation?: IOcrOrientationPrediction;
 }
 
 /**
@@ -301,6 +302,7 @@ export async function preprocessBrowserOcrPage(
     mode: TOcrScanCleanupMode,
     dpi: number,
     planeEncoding: TScanCleanupWasmPreviewEncoding = 'raw',
+    detectOrientation = false,
 ): Promise<TBrowserScanCleanupOutcome<IBrowserOcrScanCleanupResult>> {
     const rendered = await renderBrowserScanCleanupPreview({
         input,
@@ -308,6 +310,7 @@ export async function preprocessBrowserOcrPage(
             options: createOcrScanCleanupOptions(mode, dpi),
             sourcePageIndex: 0,
             canvasScope: 'page',
+            ...(detectOrientation ? {detectOrientation: true} : {}),
         },
         planeEncoding,
     });
@@ -324,6 +327,7 @@ export async function preprocessBrowserOcrPage(
             result: {
                 plane: output.plane,
                 ...readOcrScanCleanupGeometry(output.metadata),
+                ...(detectOrientation && rendered.result.orientation !== undefined ? {orientation: rendered.result.orientation} : {}),
             },
         };
     } catch (error) {

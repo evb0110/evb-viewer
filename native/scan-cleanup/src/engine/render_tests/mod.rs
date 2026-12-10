@@ -119,7 +119,7 @@ fn filter_fold_edge_fragments(
     dpi: f64,
 ) -> BinaryImage {
     super::fold_edge_filtering::run(super::fold_edge_filtering::Input {
-        binary,
+        binary: Cow::Borrowed(binary),
         picture_mask,
         text_mask,
         text_vicinity_mask,
@@ -152,7 +152,7 @@ fn filter_fold_edge_fragments_with_removed(
     dpi: f64,
 ) -> (BinaryImage, BinaryImage) {
     let output = super::fold_edge_filtering::run(super::fold_edge_filtering::Input {
-        binary,
+        binary: Cow::Borrowed(binary),
         picture_mask,
         text_mask,
         text_vicinity_mask,
@@ -167,7 +167,12 @@ fn filter_fold_edge_fragments_with_removed(
         dpi,
         canonical_dpi: dpi,
     });
-    (output.kept, output.removed)
+    (
+        output.kept,
+        output
+            .removed
+            .unwrap_or_else(|| BinaryImage::new(binary.width(), binary.height())),
+    )
 }
 
 include!("../render_tests.rs");

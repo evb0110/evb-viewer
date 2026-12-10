@@ -818,7 +818,14 @@ outputs?: Array<OutputPlanes> | null,
  * thin producer-authored bilevel foreground. Absent keeps uncalibrated
  * rendering behavior.
  */
-inkConsistency?: WasmRenderInkConsistencyV3 | null, };
+inkConsistency?: WasmRenderInkConsistencyV3 | null, 
+/**
+ * When true on a single-output render, runs `OrientationNet` on the
+ * published composite plane and returns `{"orientation": ...}` in
+ * `detailsJson`. Orientation errors are isolated so preprocessing still
+ * succeeds with `orientation: null`.
+ */
+detectOrientation?: boolean, };
 
 /**
  * The ink sample returned for one producer MRC page, or null when ineligible,

@@ -1,7 +1,7 @@
 use super::*;
 
-pub(crate) struct Input<'a> {
-    pub analysis_normalized: &'a GrayImage,
+pub(crate) struct Input<'a, 'n> {
+    pub analysis_normalized: &'n GrayImage,
     pub analysis_scale_x: f64,
     pub analysis_scale_y: f64,
     pub analysis_acquisition_mask: Option<&'a BinaryImage>,
@@ -17,8 +17,8 @@ pub(crate) struct Input<'a> {
     pub working_height: usize,
 }
 
-pub(crate) struct Output {
-    pub analysis_working: GrayImage,
+pub(crate) struct Output<'n> {
+    pub analysis_working: Cow<'n, GrayImage>,
     pub analysis_acquisition_working: Option<BinaryImage>,
     pub analysis_picture_working: Option<BinaryImage>,
     /// Picture/tonal exclusion mask available for deskew even when cropping is
@@ -31,7 +31,7 @@ pub(crate) struct Output {
     pub local_scale_y: f64,
 }
 
-pub(crate) fn prepare(input: Input<'_>) -> Output {
+pub(crate) fn prepare<'n>(input: Input<'_, 'n>) -> Output<'n> {
     let analysis_region = scale_analysis_region(
         input.region,
         input.analysis_scale_x,
@@ -39,7 +39,7 @@ pub(crate) fn prepare(input: Input<'_>) -> Output {
         input.analysis_normalized.width(),
         input.analysis_normalized.height(),
     );
-    let analysis_working = crop_gray(input.analysis_normalized, analysis_region);
+    let analysis_working = crop_gray_cow(input.analysis_normalized, analysis_region);
     let analysis_acquisition_working = input
         .analysis_acquisition_mask
         .map(|mask| crop_binary(mask, analysis_region));

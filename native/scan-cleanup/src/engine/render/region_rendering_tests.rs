@@ -306,6 +306,57 @@ fn raster_stage_keeps_optional_color_and_alpha_planes_aligned() {
 }
 
 #[test]
+fn bw_raster_stage_skips_unused_rgb_rendering() {
+    let source = GrayImage::new(3, 2, 80);
+    let color = RgbImage::from_vec(
+        3,
+        2,
+        vec![
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18,
+        ],
+    )
+    .expect("synthetic RGB raster dimensions must be valid");
+    let options = CleanupOptions {
+        output_mode: OutputMode::Bw,
+        ..CleanupOptions::default()
+    };
+    let plan = ComposedRenderPlan::new(
+        Rect::new(0.0, 0.0, 3.0, 2.0),
+        Affine::scaling(1.0, 1.0),
+        Affine::scaling(1.0, 1.0),
+        None,
+        3,
+        2,
+        Rect::new(0.0, 0.0, 3.0, 2.0),
+    );
+    let output = prepare_render_planes(RasterPlaneInput {
+        normalized: &source,
+        routing_source: &source,
+        color_source: Some(&color),
+        tone_preservation_alpha: None,
+        text_tone_diagnostics: None,
+        options: &options,
+        working_width: 3,
+        working_height: 2,
+        render_region: None,
+        sampled_region: None,
+        output_rect: Rect::new(0.0, 0.0, 3.0, 2.0),
+        render_plan: &plan,
+        rendered_width: 3,
+        rendered_height: 2,
+        region: Rect::new(0.0, 0.0, 3.0, 2.0),
+        local_deskew_forward: Affine::scaling(1.0, 1.0),
+        local_deskew_inverse: Affine::scaling(1.0, 1.0),
+        dewarp_model: None,
+        timings: &mut PageStageTimings::default(),
+    })
+    .expect("identity bw plan should be valid");
+
+    assert!(output.rendered_color.is_none());
+    assert_eq!(output.rendered_gray, source);
+}
+
+#[test]
 fn ocr_polarity_only_bw_preserves_source_pixels_independent_of_normalized_plane() {
     let mut source = GrayImage::new(64, 48, 224);
     for y in 8..40 {
@@ -771,4 +822,96 @@ fn skip_blank_pages_keeps_a_leaf_whose_only_content_is_a_faint_folio_in_bw() {
 #[test]
 fn skip_blank_pages_keeps_a_leaf_whose_only_content_is_a_faint_folio_in_grayscale() {
     assert_skip_blank_pages_keeps_faint_folio_leaf(OutputMode::Grayscale);
+}
+
+#[test]
+fn render_source_gray_matches_two_pass_coverage_oracle() {
+    // Shaded paper (~212) with deterministic varied ink and gradients so both
+    // integer translation clipping and fractional deskew boundary rounding are exercised.
+    let (w, h) = (96usize, 80usize);
+    let mut source = GrayImage::new(w, h, 212);
+    for y in 0..h {
+        for x in 0..w {
+            let v = if (x + y * 3) % 17 == 0 {
+                24
+            } else if (x * 5 + y) % 13 == 0 {
+                140
+            } else {
+                208 + ((x + y) % 9) as u8
+            };
+            source.set(x, y, v);
+        }
+    }
+
+    let reference = |render_plan: &ComposedRenderPlan, out_w: usize, out_h: usize| -> GrayImage {
+        let mut gray = source_gray::render_affine_plane(&source, render_plan, out_w, out_h);
+        let beyond = source_gray::render_affine_plane(
+            &GrayImage::new(source.width(), source.height(), 0),
+            render_plan,
+            out_w,
+            out_h,
+        );
+        let shortfall = u16::from(255 - paper_reference(&source));
+        for (value, &outside) in gray.data_mut().iter_mut().zip(beyond.data()) {
+            *value = value.saturating_sub(((u16::from(outside) * shortfall + 127) / 255) as u8);
+        }
+        gray
+    };
+
+    let full = Rect::new(0.0, 0.0, w as f64, h as f64);
+    let subrect = Rect::new(10.0, 8.0, 70.0, 60.0);
+    let empty_region = Rect::new(200.0, 200.0, 10.0, 10.0);
+    let rot_small = Affine::translation(-(w as f64) * 0.5, -(h as f64) * 0.5)
+        .then(Affine::rotation_radians(1.7_f64.to_radians()))
+        .then(Affine::translation(w as f64 * 0.5, h as f64 * 0.5));
+    let rot_large = Affine::translation(-(w as f64) * 0.5, -(h as f64) * 0.5)
+        .then(Affine::rotation_radians((-3.9_f64).to_radians()))
+        .then(Affine::translation(w as f64 * 0.5, h as f64 * 0.5));
+
+    let cases = [
+        ("identity-full", full, Affine::IDENTITY, w, h),
+        (
+            "integer-in-bounds",
+            full,
+            Affine::translation(-12.0, -7.0),
+            64,
+            52,
+        ),
+        (
+            "integer-overshoot-all-sides",
+            subrect,
+            Affine::translation(5.0, 6.0),
+            w,
+            h,
+        ),
+        (
+            "integer-empty-region",
+            empty_region,
+            Affine::IDENTITY,
+            24,
+            20,
+        ),
+        ("fractional-deskew-small", full, rot_small, w, h),
+        ("fractional-deskew-subrect", subrect, rot_large, w, h),
+    ];
+
+    for (label, region, forward, out_w, out_h) in cases {
+        let inverse = forward.inverse().expect("invertible affine");
+        let plan = ComposedRenderPlan::new(
+            region,
+            forward,
+            inverse,
+            None,
+            out_w,
+            out_h,
+            Rect::new(0.0, 0.0, out_w as f64, out_h as f64),
+        );
+        let actual = render_source_gray(&source, &plan, out_w, out_h);
+        let expected = reference(&plan, out_w, out_h);
+        assert_eq!(
+            actual.data(),
+            expected.data(),
+            "{label}: render_source_gray diverged from two-pass coverage oracle"
+        );
+    }
 }
