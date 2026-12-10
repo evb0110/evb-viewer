@@ -157,6 +157,7 @@ async function assertDjvuExportPageRasterBudget(
     const requestedPages = pages ? new Set(pages) : null;
     const pageMetricsByNumber = new Map<number, IDjvuExportPageMetrics>();
     const windowOptions = {
+        memoryAdmissionTimeoutMs: null,
         ...(signal ? {signal} : {}),
         ...(pages ? {pageNumbers: pages} : {}),
     };
@@ -255,6 +256,7 @@ async function renderDjvuImagePages(
                                     ownerId,
                                     kind: 'djvu-image-export-page',
                                     priority: 'user',
+                                    memoryAdmissionTimeoutMs: null,
                                     resources: {
                                         cpuTokens: 1,
                                         estimatedResidentBytes: renderResidentBytes,
@@ -382,6 +384,7 @@ async function renderDjvuImagePages(
                                                     ownerId,
                                                     kind: 'djvu-image-export-page',
                                                     priority: 'user',
+                                                    memoryAdmissionTimeoutMs: null,
                                                     resources: {
                                                         cpuTokens: 1,
                                                         estimatedResidentBytes: resolvePdfImageCombineResidentBytes(
@@ -560,6 +563,7 @@ export async function exportDjvuAsMultiPageTiff(djvuPath: string, outputPath: st
                         ownerId,
                         kind: 'djvu-tiff-combine',
                         priority: 'user',
+                        memoryAdmissionTimeoutMs: null,
                         resources: {
                             cpuTokens: 1,
                             estimatedResidentBytes: resolvePdfImageCombineResidentBytes(mainJobBroker.getSnapshot().capacity),
@@ -635,6 +639,7 @@ export async function exportDjvuAsMultiPageTiff(djvuPath: string, outputPath: st
                                     ownerId,
                                     kind: 'djvu-tiff-render-page',
                                     priority: 'user',
+                                    memoryAdmissionTimeoutMs: null,
                                     resources: {
                                         cpuTokens: 1,
                                         estimatedResidentBytes: renderResidentBytes,

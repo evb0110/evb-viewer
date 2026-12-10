@@ -45,6 +45,7 @@ describe('result worker task on a real worker thread', () => {
                     ownerId: 'real-worker-frozen-exit',
                     kind: 'conformance',
                     priority: 'user',
+                    memoryAdmissionTimeoutMs: null,
                     resources: LEASE,
                 },
                 ({onTerminationProof}) =>

@@ -240,6 +240,7 @@ export async function runOpeningGeometryUnderBroker(
                 kind: 'pdf-opening-geometry',
                 priority: 'foreground',
                 perOwnerLimit: 1,
+                memoryAdmissionTimeoutMs: null,
                 signal: AbortSignal.any([signal, admissionController.signal]),
                 resources: OPENING_GEOMETRY_BROKER_RESOURCES,
             },

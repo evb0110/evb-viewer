@@ -92,7 +92,7 @@ export interface IRendererHeavyWorkControllerOptions {
     broker?: JobBroker;
     resources?: IJobResourceVector;
     parkedDjvuBytes?: number;
-    memoryAdmissionTimeoutMs?: number | undefined;
+    memoryAdmissionTimeoutMs?: number;
     sendReclaimEvent?: (sender: IRendererHeavyWorkSender, event: IRendererHeavyWorkReclaimEvent) => void;
 }
 

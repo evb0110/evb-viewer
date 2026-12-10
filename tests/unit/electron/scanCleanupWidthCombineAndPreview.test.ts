@@ -500,6 +500,7 @@ describe('O-3: phase-boundary lease transition for multi-page evb-pdf-image-comb
             ownerId: 'other-owner',
             kind: 'other-job',
             priority: 'user',
+            memoryAdmissionTimeoutMs: null,
             resources: {
                 cpuTokens: 3,
                 estimatedResidentBytes: 512 * MIB,
@@ -655,6 +656,7 @@ describe('O-10: preview PPM retention, sourceDpiCandidate reuse, and no-op qpdf 
                         ownerId: `ocr-concurrent:${cycleId}`,
                         kind: 'pdf-raster-host',
                         priority: 'user',
+                        memoryAdmissionTimeoutMs: null,
                         resources: ocrRasterResources,
                         signal: ocrAbort.signal,
                     });
@@ -673,6 +675,7 @@ describe('O-10: preview PPM retention, sourceDpiCandidate reuse, and no-op qpdf 
                         ownerId: `save-concurrent:${cycleId}`,
                         kind: 'document-save-utility',
                         priority: 'user',
+                        memoryAdmissionTimeoutMs: null,
                         resources: saveVerifyResources,
                         signal: saveAbort.signal,
                     });
@@ -744,6 +747,7 @@ describe('O-10: preview PPM retention, sourceDpiCandidate reuse, and no-op qpdf 
                         ownerId: 'scan-cleanup:1:detection',
                         kind: 'scan-cleanup-detect-all',
                         priority: 'user',
+                        memoryAdmissionTimeoutMs: null,
                         resources: {
                             cpuTokens: detectionPolicy.cpuTokens ?? detectionPolicy.rasterConcurrency,
                             estimatedResidentBytes: Math.min(detectionMaxBulkBytes, detectionSlots * detectionSlotBytes),

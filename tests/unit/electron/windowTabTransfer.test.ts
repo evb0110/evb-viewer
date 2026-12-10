@@ -20,7 +20,7 @@ vi.mock('@electron/utils/createLogger', () => ({
 }));
 
 const {WindowTabTransferBroker} = await import('@electron/windowTabTransfer');
-const {allowOpenPath, requireOpenPath} = await import('@electron/file-access/openPathCapabilities');
+const {allowOpenPathForOwnerId, requireOpenPath} = await import('@electron/file-access/openPathCapabilities');
 
 const djvuDirectories: string[] = [];
 
@@ -48,7 +48,11 @@ interface IWindowTabTransferTestWindow {
     destroyed: boolean;
     sentTransfers: unknown[];
     isDestroyed: () => boolean;
-    webContents: {send: (channel: string, payload: unknown) => void};
+    webContents: {
+        id: number;
+        isDestroyed: () => boolean;
+        send: (channel: string, payload: unknown) => void;
+    };
 }
 
 function createTransferRequest(targetWindowId: number): IWindowTabTransferRequest {
@@ -74,6 +78,8 @@ function createWindow(windowId: number): IWindowTabTransferTestWindow {
         sentTransfers: [],
         isDestroyed: () => window.destroyed,
         webContents: {
+            id: windowId,
+            isDestroyed: () => window.destroyed,
             send: (_channel, payload) => {
                 window.sentTransfers.push(payload);
             },
@@ -220,7 +226,7 @@ describe('WindowTabTransferBroker', () => {
         const targetWindow = createWindow(24);
         windowsById.set(targetWindow.id, targetWindow);
         broker.markWindowReady(targetWindow.id);
-        allowOpenPath(djvuPath, 13);
+        allowOpenPathForOwnerId(djvuPath, 13);
 
         const transferPromise = broker.requestTransfer(13, createDjvuTransferRequest(targetWindow.id, djvuPath));
         await flushTransferTasks();
@@ -246,7 +252,7 @@ describe('WindowTabTransferBroker', () => {
         const targetWindow = createWindow(25);
         windowsById.set(targetWindow.id, targetWindow);
         broker.markWindowReady(targetWindow.id);
-        allowOpenPath(djvuPath, 14);
+        allowOpenPathForOwnerId(djvuPath, 14);
 
         const transferPromise = broker.requestTransfer(14, createDjvuTransferRequest(targetWindow.id, djvuPath));
         await flushTransferTasks();

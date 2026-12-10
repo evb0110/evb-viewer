@@ -866,8 +866,21 @@ describe('updates robustness', () => {
         await flushPromises();
 
         // Rollout endpoint withdraws 1.2.0 and falls back to the running stable 1.0.0.
-        serverTag = '1.0.0';
-        await expect(updates.installDownloadedUpdate(requester)).resolves.toEqual({started: false});
+        // Exercise fractional monotonic clock deltas (which AbortSignal.timeout rejects
+        // unless ceiled to an integer) alongside a backward wall-clock jump.
+        let monotonicNow = 10_000.011958;
+        const perfSpy = vi.spyOn(performance, 'now').mockImplementation(() => {
+            monotonicNow += 0.011958;
+            return monotonicNow;
+        });
+        const wallSpy = vi.spyOn(Date, 'now').mockReturnValue(Date.now() - 3_600_000);
+        try {
+            serverTag = '1.0.0';
+            await expect(updates.installDownloadedUpdate(requester)).resolves.toEqual({started: false});
+        } finally {
+            perfSpy.mockRestore();
+            wallSpy.mockRestore();
+        }
         expect(sentCookies).toEqual([null, `evb_release_cohort=${cohortCookie}`]);
         expect(mocks.session.defaultSession.cookies.set).toHaveBeenCalledWith(
             expect.objectContaining({name: 'evb_release_cohort', value: cohortCookie}),
@@ -1138,35 +1151,41 @@ describe('updates robustness', () => {
         });
 
         const updates = await loadUpdatesModule();
+        let monotonicNowMs = 1_000;
+        const performanceNowSpy = vi.spyOn(performance, 'now').mockImplementation(() => monotonicNowMs);
         const statuses: Array<Record<string, unknown>> = [];
         updates.initializeUpdates((statusFor) => {
             statuses.push({...updates.projectUpdateStatusForWindow(statusFor, requester.senderId)});
         });
 
-        await updates.triggerManualUpdateCheck(requester);
-        await flushPromises();
-        expect(statuses.at(-1)).toMatchObject({
-            phase: 'available',
-            version: '1.1.0',
-        });
+        try {
+            await updates.triggerManualUpdateCheck(requester);
+            await flushPromises();
+            expect(statuses.at(-1)).toMatchObject({
+                phase: 'available',
+                version: '1.1.0',
+            });
 
-        offeredVersion = '1.2.0';
-        vi.setSystemTime(Date.now() + 5 * 60_000);
-        expect(updates.downloadAvailableUpdate(requester)).toEqual({started: true});
-        await vi.advanceTimersByTimeAsync(0);
+            offeredVersion = '1.2.0';
+            monotonicNowMs += 5 * 60_000;
+            expect(updates.downloadAvailableUpdate(requester)).toEqual({started: true});
+            await vi.advanceTimersByTimeAsync(0);
 
-        expect(mocks.autoUpdater.setFeedURL).toHaveBeenLastCalledWith({
-            provider: 'generic',
-            url: 'https://github.com/evb0110/evb-viewer/releases/download/v1.2.0',
-            useMultipleRangeRequest: false,
-        });
-        expect(mocks.autoUpdater.downloadUpdate).toHaveBeenCalledOnce();
-        expect(statuses.at(-1)).toMatchObject({
-            phase: 'downloaded',
-            origin: 'auto',
-            version: '1.2.0',
-            percent: 100,
-        });
+            expect(mocks.autoUpdater.setFeedURL).toHaveBeenLastCalledWith({
+                provider: 'generic',
+                url: 'https://github.com/evb0110/evb-viewer/releases/download/v1.2.0',
+                useMultipleRangeRequest: false,
+            });
+            expect(mocks.autoUpdater.downloadUpdate).toHaveBeenCalledOnce();
+            expect(statuses.at(-1)).toMatchObject({
+                phase: 'downloaded',
+                origin: 'auto',
+                version: '1.2.0',
+                percent: 100,
+            });
+        } finally {
+            performanceNowSpy.mockRestore();
+        }
     });
 
     it('keeps a stale offer stale after a transient refresh failure and reconfigures feed when refresh falls back to mirror', async () => {
@@ -1197,39 +1216,88 @@ describe('updates robustness', () => {
         });
 
         const updates = await loadUpdatesModule();
-        updates.initializeUpdates(() => {});
-        await updates.triggerManualUpdateCheck(requester);
-        await flushPromises();
+        let monotonicNowMs = 1_000;
+        const performanceNowSpy = vi.spyOn(performance, 'now').mockImplementation(() => monotonicNowMs);
+        try {
+            updates.initializeUpdates(() => {});
+            await updates.triggerManualUpdateCheck(requester);
+            await flushPromises();
 
-        // Advance past staleness window; first download attempt hits transient metadata error.
-        vi.setSystemTime(Date.now() + 5 * 60_000);
-        failMetadata = true;
-        expect(updates.downloadAvailableUpdate(requester)).toEqual({started: true});
-        await vi.advanceTimersByTimeAsync(0);
-        // The offer stays, so the failure is one the user can retry.
-        expect(updates.getUpdateStatus(requester)).toMatchObject({
-            phase: 'error',
-            reason: 'download-failed',
-        });
-        expect(mocks.autoUpdater.downloadUpdate).not.toHaveBeenCalled();
+            // Advance monotonic clock past staleness window; first download attempt hits transient metadata error.
+            monotonicNowMs += 5 * 60_000;
+            failMetadata = true;
+            expect(updates.downloadAvailableUpdate(requester)).toEqual({started: true});
+            await vi.advanceTimersByTimeAsync(0);
+            // The offer stays, so the failure is one the user can retry.
+            expect(updates.getUpdateStatus(requester)).toMatchObject({
+                phase: 'error',
+                reason: 'download-failed',
+            });
+            expect(mocks.autoUpdater.downloadUpdate).not.toHaveBeenCalled();
 
-        // Retry still re-verifies because the candidate remained stale; GitHub HEAD 404s so mirror wins.
-        failMetadata = false;
-        blockGithubHead = true;
-        expect(updates.downloadAvailableUpdate(requester)).toEqual({started: true});
-        await vi.advanceTimersByTimeAsync(0);
+            // Retry still re-verifies because the candidate remained stale; GitHub HEAD 404s so mirror wins.
+            failMetadata = false;
+            blockGithubHead = true;
+            expect(updates.downloadAvailableUpdate(requester)).toEqual({started: true});
+            await vi.advanceTimersByTimeAsync(0);
 
-        expect(mocks.autoUpdater.setFeedURL).toHaveBeenLastCalledWith({
-            provider: 'generic',
-            url: 'https://mirror.example.test/releases/v1.1.0',
-            useMultipleRangeRequest: false,
+            expect(mocks.autoUpdater.setFeedURL).toHaveBeenLastCalledWith({
+                provider: 'generic',
+                url: 'https://mirror.example.test/releases/v1.1.0',
+                useMultipleRangeRequest: false,
+            });
+            expect(mocks.autoUpdater.downloadUpdate).toHaveBeenCalledOnce();
+            expect(updates.getUpdateStatus(requester)).toMatchObject({
+                phase: 'downloaded',
+                origin: 'auto',
+                version: '1.1.0',
+            });
+        } finally {
+            performanceNowSpy.mockRestore();
+        }
+    });
+
+    it('does not let a backward wall-clock jump extend the stale-offer refresh window', async () => {
+        let offeredVersion = '1.1.0';
+        mocks.fetch.mockImplementation(async (_url: string, init?: {method?: string}) => {
+            if (init?.method === 'HEAD') {
+                return createEmptyResponse(200);
+            }
+            return createMetadataResponse(offeredVersion);
         });
-        expect(mocks.autoUpdater.downloadUpdate).toHaveBeenCalledOnce();
-        expect(updates.getUpdateStatus(requester)).toMatchObject({
-            phase: 'downloaded',
-            origin: 'auto',
-            version: '1.1.0',
+        mocks.autoUpdater.checkForUpdates.mockImplementation(async () => {
+            mocks.autoUpdater.emit('checking-for-update');
+            mocks.autoUpdater.emit('update-available', {version: offeredVersion});
         });
+        mocks.autoUpdater.downloadUpdate.mockImplementation(async () => {
+            mocks.autoUpdater.emit('update-downloaded', {version: offeredVersion});
+            return [];
+        });
+
+        const updates = await loadUpdatesModule();
+        let monotonicNowMs = 1_000;
+        const performanceNowSpy = vi.spyOn(performance, 'now').mockImplementation(() => monotonicNowMs);
+        try {
+            updates.initializeUpdates(() => {});
+            await updates.triggerManualUpdateCheck(requester);
+            await flushPromises();
+
+            // Jump wall-clock Date.now() backward by an hour while monotonic time crosses STALE_OFFER_REFRESH_MS.
+            offeredVersion = '1.3.0';
+            vi.setSystemTime(Date.now() - 60 * 60_000);
+            monotonicNowMs += 5 * 60_000;
+            expect(updates.downloadAvailableUpdate(requester)).toEqual({started: true});
+            await vi.advanceTimersByTimeAsync(0);
+
+            expect(mocks.autoUpdater.setFeedURL).toHaveBeenLastCalledWith({
+                provider: 'generic',
+                url: 'https://github.com/evb0110/evb-viewer/releases/download/v1.3.0',
+                useMultipleRangeRequest: false,
+            });
+            expect(mocks.autoUpdater.downloadUpdate).toHaveBeenCalledOnce();
+        } finally {
+            performanceNowSpy.mockRestore();
+        }
     });
     function fanout(updates: Awaited<ReturnType<typeof loadUpdatesModule>>) {
         const events: IAppUpdateStatus[][] = [];

@@ -94,7 +94,7 @@ function createTextCapabilityTask(
     normalizedPath: string,
     fingerprint: string,
     taskKey: string,
-    options?: {memoryAdmissionTimeoutMs?: number},
+    options: {memoryAdmissionTimeoutMs: number | null},
 ) {
     const abortController = new AbortController();
     const task: ITextCapabilityTask = {
@@ -174,9 +174,9 @@ async function consumeTextCapabilityTask(task: ITextCapabilityTask, signal?: Abo
  */
 export async function getCachedDjvuHasText(
     filePath: string,
-    signal?: AbortSignal,
-    onTerminationProof?: TTerminationProofSink,
-    options?: {memoryAdmissionTimeoutMs?: number},
+    signal: AbortSignal | undefined,
+    onTerminationProof: TTerminationProofSink | undefined,
+    options: {memoryAdmissionTimeoutMs: number | null},
 ) {
     if (signal?.aborted) {
         throw abortErrorFromSignal(signal);
@@ -194,7 +194,7 @@ export async function getCachedDjvuHasText(
     }
 
     const admissionSuffix =
-        options?.memoryAdmissionTimeoutMs === undefined ? '' : `\0admit:${Math.max(1, Math.floor(options.memoryAdmissionTimeoutMs))}`;
+        options.memoryAdmissionTimeoutMs === null ? '' : `\0admit:${Math.max(1, Math.floor(options.memoryAdmissionTimeoutMs))}`;
     const taskKey = `${normalizedPath}\0${fingerprint}${admissionSuffix}`;
     let task = inFlightTasksByFingerprint.get(taskKey);
     if (task?.abortController.signal.aborted) {

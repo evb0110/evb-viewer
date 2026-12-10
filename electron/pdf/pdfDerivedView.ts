@@ -470,6 +470,7 @@ export async function createPdfDerivedView(options: ICreatePdfDerivedViewOptions
             ownerId: options.ownerId ?? `pdf-derived-view:${options.kind}:${randomUUID()}`,
             kind: `pdf-derived-view-${options.kind}`,
             priority: options.priority ?? 'user',
+            memoryAdmissionTimeoutMs: null,
             resources: {
                 cpuTokens: 1,
                 estimatedResidentBytes: requiredMemoryBytes,

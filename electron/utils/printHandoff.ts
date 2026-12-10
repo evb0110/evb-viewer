@@ -447,6 +447,7 @@ async function runPrintRasterHostPass(input: {
             ownerId,
             kind: 'print-raster-host',
             priority: 'user',
+            memoryAdmissionTimeoutMs: null,
             resources: input.leaseResources,
             ...(input.signal ? {signal: input.signal} : {}),
         },

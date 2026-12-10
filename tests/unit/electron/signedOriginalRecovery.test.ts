@@ -11,7 +11,7 @@ import {
     requireOpenDocument,
     setDocumentStoreRootForTests,
 } from '@electron/file-access/documentStore';
-import {allowOpenPath, requireOpenPath} from '@electron/file-access/openPathCapabilities';
+import {allowOpenPathForOwnerId, requireOpenPath} from '@electron/file-access/openPathCapabilities';
 import {getProtectedSignedOriginal, protectSignedOriginal} from '@electron/features/documents/main/signedOriginalProtection';
 import {savePdfAs} from '@electron/features/documents/main/documentSave.service';
 import {claimWorkspaceCheckpoint, clearWorkspaceCheckpoint} from '@electron/workspaceCheckpointStore';
@@ -79,7 +79,7 @@ describe('desktop signed-original protection across restart recovery', () => {
         await writeFile(originalPath, originalBytes);
         await symlink(originalPath, originalSymlink);
 
-        allowOpenPath(originalPath, 101);
+        allowOpenPathForOwnerId(originalPath, 101);
         const entry = await openDocumentFromFile(requireOpenPath(originalPath, 101), {ownerWebContentsId: 101});
         // Simulate open-time rewrite/protection + user edit without writing a layout checkpoint for this tab.
         await protectSignedOriginal(entry, originalPath, entry.admission);

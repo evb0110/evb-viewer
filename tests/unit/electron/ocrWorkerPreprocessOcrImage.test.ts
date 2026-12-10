@@ -309,6 +309,7 @@ describe('tryPreprocessOcrImage', () => {
             ownerId: 'scan-cleanup:1:doc',
             kind: 'scan-cleanup',
             priority: 'user',
+            memoryAdmissionTimeoutMs: null,
             resources: {
                 cpuTokens: 7,
                 estimatedResidentBytes: 2 * 1024 ** 3,
@@ -349,6 +350,7 @@ describe('tryPreprocessOcrImage', () => {
             ownerId: 'scan-cleanup:1:combine',
             kind: 'scan-cleanup-combine',
             priority: 'user',
+            memoryAdmissionTimeoutMs: null,
             resources: {
                 cpuTokens: 4,
                 estimatedResidentBytes: 512 * 1024 ** 2,
@@ -361,6 +363,7 @@ describe('tryPreprocessOcrImage', () => {
             ownerId: 'scan-cleanup:2:doc',
             kind: 'scan-cleanup',
             priority: 'user',
+            memoryAdmissionTimeoutMs: null,
             resources: {
                 cpuTokens: 7,
                 estimatedResidentBytes: 2 * 1024 ** 3,

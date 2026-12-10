@@ -59,6 +59,7 @@ export async function analyzePdfConformanceFile(
                 ownerId: 'pdf-conformance',
                 kind: 'pdf-conformance',
                 priority: 'background',
+                memoryAdmissionTimeoutMs: null,
                 resources: {
                     cpuTokens: 1,
                     estimatedResidentBytes: 512 * 1024 * 1024,

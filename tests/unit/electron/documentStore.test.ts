@@ -122,7 +122,7 @@ const {explainWriteRefusal} = await import('@electron/file-access/explainWriteRe
 const checkpoints = await import('@electron/workspaceCheckpointStore');
 const {findKeptOriginal} = await import('@electron/file-access/keptOriginalNotices');
 const {cancelMainOperationsForOwner, registerMainOperation} = await import('@electron/operation-lifecycle/mainOperationLifecycle');
-const {allowOpenPath, requireOpenPath} = await import('@electron/file-access/openPathCapabilities');
+const {allowOpenPath, allowOpenPathForOwnerId, requireOpenPath} = await import('@electron/file-access/openPathCapabilities');
 const {handleFileReadRange, withContentReadLease} = await import('@electron/features/documents/main/documentFileReadHandlers');
 const {handleNativePdfMutationsApplyToWorkingCopy} = await import('@electron/features/documents/main/nativePdfMutationSaveHandlers');
 const {getAppTempDirPath} = await import('@electron/utils/appTempDir');
@@ -1698,7 +1698,8 @@ describe('pinned document revisions', () => {
         try {
             expect(await readPin(pinned, 7)).toEqual(Buffer.from(ORIGINAL));
 
-            const {allowOpenPath, requireOpenPath} = await import('@electron/file-access/openPathCapabilities');
+            const {allowOpenPathForOwnerId: allowOpenPathById, requireOpenPath} =
+                await import('@electron/file-access/openPathCapabilities');
             const {openInputPaths} = await import('@electron/features/documents/main/openInputPaths.service');
             const {resolveExistingReadableDocumentOrImagePath, resolveExistingReadablePdfPath} =
                 await import('@electron/features/documents/main/documentFilePathResolution');
@@ -1713,9 +1714,9 @@ describe('pinned document revisions', () => {
             }
 
             for (const candidate of candidates) {
-                expect(allowOpenPath(candidate, 8)).toBeNull();
+                expect(allowOpenPathById(candidate, 8)).toBeNull();
                 expect(() => requireOpenPath(candidate, 8)).toThrow('Path not allowed');
-                await expect(openInputPaths([candidate], {}, 8)).rejects.toThrow();
+                await expect(openInputPaths([candidate], {}, {id: 8, isDestroyed: () => false} as never)).rejects.toThrow();
                 await expect(resolveExistingReadablePdfPath(candidate, 8)).rejects.toThrow('reads only allowed');
                 await expect(resolveExistingReadableDocumentOrImagePath(candidate, 8)).rejects.toThrow('reads only allowed');
                 expect(isAllowedOriginalSavePath(candidate)).toBe(false);
@@ -1864,7 +1865,7 @@ describe('#1761 workspace checkpoint reload race and ghost-tab prevention', () =
         const {pdf: ownedPdf, entry} = await openPdf(176102);
         const admittedPdf = await writeTemp('admitted.pdf', ORIGINAL);
         const unadmittedPdf = await writeTemp('unadmitted.pdf', EDITED);
-        expect(allowOpenPath(admittedPdf, 176102)).toBeTruthy();
+        expect(allowOpenPathForOwnerId(admittedPdf, 176102)).toBeTruthy();
 
         const paneId = requirePaneId('pane-1');
         const admittedTabId = requireTabId('tab-admitted');

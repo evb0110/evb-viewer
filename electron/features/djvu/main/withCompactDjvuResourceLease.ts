@@ -18,6 +18,7 @@ export function withCompactDjvuResourceLease<T>(options: {
             ownerId: options.jobId,
             kind: `djvu-compact-${options.kind}`,
             priority: 'user',
+            memoryAdmissionTimeoutMs: null,
             resources: {
                 cpuTokens: 1,
                 estimatedResidentBytes: isPage

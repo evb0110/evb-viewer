@@ -66,10 +66,10 @@ describe('documents show item in folder', () => {
         const filePath = join(tempRoot, 'opened.pdf');
         writeFileSync(filePath, new Uint8Array([1]));
 
-        const {allowOpenPath} = await import('@electron/file-access/openPathCapabilities');
+        const {allowOpenPathForOwnerId} = await import('@electron/file-access/openPathCapabilities');
         const {handleShowItemInFolder} = await import('@electron/features/documents/main/documentWindowHandlers');
 
-        allowOpenPath(filePath);
+        allowOpenPathForOwnerId(filePath);
 
         await expect(handleShowItemInFolder({}, filePath)).resolves.toBe(true);
 
@@ -98,10 +98,10 @@ describe('documents show item in folder', () => {
         // Even if the temp-directory resolver would normalize to the trimmed sibling, the explicit grant wins.
         mocks.resolveAllowedReadPath.mockResolvedValueOnce(resolve(trimmedPath) as never);
 
-        const {allowRevealPath} = await import('@electron/file-access/openPathCapabilities');
+        const {allowRevealPathForOwnerId} = await import('@electron/file-access/openPathCapabilities');
         const {handleShowItemInFolder} = await import('@electron/features/documents/main/documentWindowHandlers');
 
-        allowRevealPath(spacedPath);
+        allowRevealPathForOwnerId(spacedPath);
 
         await expect(handleShowItemInFolder({}, spacedPath)).resolves.toBe(true);
         expect(mocks.showItemInFolder).toHaveBeenCalledWith(resolve(spacedPath));

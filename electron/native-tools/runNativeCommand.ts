@@ -168,6 +168,7 @@ async function runNativeCommandUnderLease(
                 kind: 'native-command',
                 priority: 'user',
                 admissionClass: 'leaf',
+                memoryAdmissionTimeoutMs: null,
                 resources: {
                     ...NATIVE_COMMAND_RESOURCES,
                     ...(isImageCombine ? {estimatedResidentBytes: resolvePdfImageCombineResidentBytes(broker.getSnapshot().capacity)} : {}),

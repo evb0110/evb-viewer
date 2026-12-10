@@ -123,7 +123,7 @@ describe('DjVu page preview helpers (DjVuLibre WASM)', () => {
             firstPage: number;
             count: number;
         }> = [];
-        for await (const window of getDjvuPageSizeWindowsForViewing('/tmp/huge.djvu', 2050)) {
+        for await (const window of getDjvuPageSizeWindowsForViewing('/tmp/huge.djvu', 2050, {memoryAdmissionTimeoutMs: null})) {
             windows.push({
                 firstPage: window.firstPage,
                 count: window.sizes.length,
@@ -147,6 +147,7 @@ describe('DjVu page preview helpers (DjVuLibre WASM)', () => {
         const selectedWindows: number[] = [];
         for await (const window of getDjvuPageSizeWindowsForViewing('/tmp/huge.djvu', 2050, {
             pageNumbers: [2050, 5, 6],
+            memoryAdmissionTimeoutMs: null,
         })) {
             selectedWindows.push(window.firstPage);
         }
@@ -160,11 +161,13 @@ describe('DjVu page preview helpers (DjVuLibre WASM)', () => {
             size: targetPath?.endsWith('.ppm') ? 256 * 1024 * 1024 : 100,
         }));
 
-        await expect(renderDjvuPagePreview('/tmp/book.djvu', 1)).rejects.toThrow('DjVu preview output exceeds safe read limit');
+        await expect(renderDjvuPagePreview('/tmp/book.djvu', 1, undefined, {memoryAdmissionTimeoutMs: null})).rejects.toThrow(
+            'DjVu preview output exceeds safe read limit',
+        );
     });
 
     it('encodes PPM preview pixels directly into a valid lossless RGB PNG without spawning native tools', async () => {
-        const preview = await renderDjvuPagePreview('/tmp/book.djvu', 1);
+        const preview = await renderDjvuPagePreview('/tmp/book.djvu', 1, undefined, {memoryAdmissionTimeoutMs: null});
 
         expect(preview.width).toBe(3);
         expect(preview.height).toBe(2);
@@ -186,7 +189,9 @@ describe('DjVu page preview helpers (DjVuLibre WASM)', () => {
             };
         });
 
-        await expect(renderDjvuPagePreview('/tmp/book.djvu', 1, undefined, {signal: controller.signal})).rejects.toThrow('Scroll canceled');
+        await expect(
+            renderDjvuPagePreview('/tmp/book.djvu', 1, undefined, {signal: controller.signal, memoryAdmissionTimeoutMs: null}),
+        ).rejects.toThrow('Scroll canceled');
         expect(mocks.open).not.toHaveBeenCalled();
     });
 

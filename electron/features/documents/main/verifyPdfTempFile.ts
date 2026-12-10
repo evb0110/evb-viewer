@@ -47,6 +47,7 @@ export async function verifyPdfTempFile(
             ownerId: options.ownerId ?? `document-save:${sourcePath}`,
             kind: 'document-save-utility',
             priority: 'user',
+            memoryAdmissionTimeoutMs: null,
             resources: {
                 cpuTokens: 1,
                 estimatedResidentBytes: 256 * 1024 * 1024,

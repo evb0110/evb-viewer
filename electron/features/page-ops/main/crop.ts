@@ -37,6 +37,7 @@ function runBrokeredCropTask(
                     : `page-ops-crop:${workingCopyPath}`,
             kind: 'page-ops-crop',
             priority: 'user',
+            memoryAdmissionTimeoutMs: null,
             resources: {
                 cpuTokens: 1,
                 estimatedResidentBytes: 256 * 1024 * 1024,

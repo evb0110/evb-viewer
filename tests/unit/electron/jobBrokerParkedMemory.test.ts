@@ -19,7 +19,7 @@ const capacity = (estimatedResidentBytes: number) => ({
     ioWeight: 2,
 });
 function request(kind: string, bytes: number, extra: Partial<IJobBrokerRequest> = {}): IJobBrokerRequest {
-    return {kind, ownerId: kind, priority: 'user', resources: working(bytes), ...extra};
+    return {kind, ownerId: kind, priority: 'user', memoryAdmissionTimeoutMs: null, resources: working(bytes), ...extra};
 }
 async function park(broker: JobBroker, bytes: number) {
     return broker.run(request('page-ops', 64), async ({lease}) => broker.stageParkedMemory(lease, bytes));

@@ -522,6 +522,7 @@ async function runHostWasmPdfCombine(
                     ownerId: `pdf-image-combine:${outputPath}`,
                     kind: 'pdf-image-combine',
                     priority: 'user',
+                    memoryAdmissionTimeoutMs: null,
                     resources,
                     ...(options.signal ? {signal: options.signal} : {}),
                 },

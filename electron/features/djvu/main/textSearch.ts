@@ -8,7 +8,7 @@ import {djvuSearchPageGeometry, djvuSearchWord, hasUsableDjvuRawBox, type IDjvuS
 import {assembleSearchablePageTextItems} from '@pdf-core';
 import {runDjvuEngine} from '@electron/features/djvu/main/djvuEnginePool';
 import {streamItems, type IPageText, type ISearchIndexedDocument} from '@electron/features/search/public';
-import {mainJobBroker, type TTerminationProofSink} from '@electron/resources/jobBroker';
+import {JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS, mainJobBroker, type TTerminationProofSink} from '@electron/resources/jobBroker';
 import {abortErrorFromSignal, isAbortError} from '@electron/utils/abort';
 import {getAppTempDir} from '@electron/utils/appTempDir';
 
@@ -18,7 +18,7 @@ const DJVU_TEXT_MAX_PAGE_CHARS = 8 * 1024 * 1024;
 const DJVU_SEARCH_MAX_WORDS_PER_MATCH = 256;
 const DJVU_PAGE_TEXT_BROKER_RESOURCES = {
     cpuTokens: 1,
-    estimatedResidentBytes: 64 * 1024 * 1024,
+    estimatedResidentBytes: 128 * 1024 * 1024,
     nativeProcesses: 0,
     ioWeight: 1,
 };
@@ -116,10 +116,11 @@ export async function readDjvuPageText(filePath: string, pageNumber: number, sig
             kind: 'djvu-page-text',
             priority: 'foreground',
             admissionClass: 'interactive',
+            memoryAdmissionTimeoutMs: JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS,
             resources: DJVU_PAGE_TEXT_BROKER_RESOURCES,
             ...(signal === undefined ? {} : {signal}),
         },
-        async () => {
+        async (brokerRun) => {
             try {
                 const raw = await runDjvuEngine(
                     {
@@ -130,6 +131,7 @@ export async function readDjvuPageText(filePath: string, pageNumber: number, sig
                     },
                     {
                         ...(signal ? {signal} : {}),
+                        brokerRun,
                         timeoutMs: DJVU_PAGE_TEXT_TIMEOUT_MS,
                     },
                 );
@@ -196,6 +198,7 @@ export async function djvuSearchDocument(djvuPath: string): Promise<ISearchIndex
                     },
                     {
                         signal: commandSignal,
+                        memoryAdmissionTimeoutMs: null,
                         timeoutMs: DJVU_PAGE_TEXT_TIMEOUT_MS,
                     },
                 );
@@ -212,6 +215,7 @@ export async function djvuSearchDocument(djvuPath: string): Promise<ISearchIndex
                         },
                         {
                             signal: commandSignal,
+                            memoryAdmissionTimeoutMs: null,
                             timeoutMs: DJVU_PAGE_TEXT_TIMEOUT_MS,
                         },
                     );
@@ -252,6 +256,7 @@ export async function addDjvuMatchGeometry(
             },
             {
                 ...(signal ? {signal} : {}),
+                memoryAdmissionTimeoutMs: null,
                 timeoutMs: DJVU_PAGE_TEXT_TIMEOUT_MS,
             },
         );
@@ -270,6 +275,7 @@ export async function addDjvuMatchGeometry(
                     },
                     {
                         ...(signal ? {signal} : {}),
+                        memoryAdmissionTimeoutMs: null,
                         timeoutMs: DJVU_PAGE_TEXT_TIMEOUT_MS,
                     },
                 );
@@ -307,9 +313,9 @@ export async function addDjvuMatchGeometry(
 
 export async function detectDjvuHasText(
     filePath: string,
-    signal?: AbortSignal,
-    onTerminationProof?: TTerminationProofSink,
-    options?: {memoryAdmissionTimeoutMs?: number},
+    signal: AbortSignal | undefined,
+    onTerminationProof: TTerminationProofSink | undefined,
+    options: {memoryAdmissionTimeoutMs: number | null},
 ) {
     return runDjvuEngine(
         {
@@ -319,7 +325,7 @@ export async function detectDjvuHasText(
         {
             ...(signal ? {signal} : {}),
             ...(onTerminationProof ? {onTerminationProof} : {}),
-            ...(options?.memoryAdmissionTimeoutMs === undefined ? {} : {memoryAdmissionTimeoutMs: options.memoryAdmissionTimeoutMs}),
+            memoryAdmissionTimeoutMs: options.memoryAdmissionTimeoutMs,
             timeoutMs: 60_000,
         },
     );

@@ -214,6 +214,7 @@ function createJobOcrEngine(job: Pick<IOcrJob, 'jobId' | 'paths' | 'runEngine' |
                 ownerId: `ocr:${job.jobId}`,
                 kind: 'ocr-engine-pass',
                 priority: 'user',
+                memoryAdmissionTimeoutMs: null,
                 resources: resolveOcrLaneResources(modelBytes, request.image, mainJobBroker.getSnapshot().capacity),
                 signal,
             },

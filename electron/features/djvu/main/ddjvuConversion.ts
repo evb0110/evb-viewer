@@ -49,20 +49,31 @@ interface IDjvuConversionResult {
     cause?: unknown;
 }
 
-export interface IDjvuImageRenderOptions {
+export interface IDjvuImageRenderBaseOptions {
     format?: TDjvuNetpbmFormat;
     mode?: TDjvuRenderMode;
     subsample?: number;
     targetWidthPx?: number;
     targetHeightPx?: number;
     signal?: AbortSignal;
-    brokerRun?: IJobBrokerRunContext;
     onTerminationProof?: TTerminationProofSink;
     sourcePageSize?: {
         width: number;
         height: number;
     };
 }
+
+export type TDjvuImageRenderOptions = IDjvuImageRenderBaseOptions &
+    (
+        | {
+              brokerRun: IJobBrokerRunContext;
+              memoryAdmissionTimeoutMs?: number | null;
+          }
+        | {
+              brokerRun?: undefined;
+              memoryAdmissionTimeoutMs: number | null;
+          }
+    );
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const DJVU_DIRECT_PDF_JPEG_QUALITY = 92;
@@ -164,7 +175,7 @@ export async function withDjvuNativeResourceLease<T>(options: {
     jobId: string;
     kind: 'metadata' | 'structure';
     signal?: AbortSignal;
-    memoryAdmissionTimeoutMs?: number;
+    memoryAdmissionTimeoutMs: number | null;
     task: (onTerminationProof: (proof: Promise<boolean>) => void) => Promise<T>;
 }) {
     return mainJobBroker.run(
@@ -179,7 +190,7 @@ export async function withDjvuNativeResourceLease<T>(options: {
                 ioWeight: 1,
             },
             ...(options.signal ? {signal: options.signal} : {}),
-            ...(options.memoryAdmissionTimeoutMs === undefined ? {} : {memoryAdmissionTimeoutMs: options.memoryAdmissionTimeoutMs}),
+            memoryAdmissionTimeoutMs: options.memoryAdmissionTimeoutMs,
         },
         ({onTerminationProof}) => options.task(onTerminationProof),
     );
@@ -190,7 +201,7 @@ export async function renderDjvuPageToImage(
     outputPath: string,
     pageNumber: number,
     jobId: string,
-    options: IDjvuImageRenderOptions = {},
+    options: TDjvuImageRenderOptions,
 ): Promise<IDjvuConversionResult> {
     const {signal, cleanup} = createJobSignal(jobId, options.signal);
     try {
@@ -218,7 +229,7 @@ export async function renderDjvuPageToImage(
             {
                 signal,
                 timeoutMs: DJVU_IMAGE_PROCESS_TIMEOUT_MS,
-                ...(options.brokerRun ? {brokerRun: options.brokerRun} : {}),
+                ...(options.brokerRun ? {brokerRun: options.brokerRun} : {memoryAdmissionTimeoutMs: options.memoryAdmissionTimeoutMs}),
                 ...(options.onTerminationProof ? {onTerminationProof: options.onTerminationProof} : {}),
                 ...(options.sourcePageSize ? {sourcePageSize: options.sourcePageSize} : {}),
             },
@@ -277,7 +288,7 @@ export async function convertDjvuToPdfFile(
                 type: 'getDocInfo',
                 djvuPath: inputPath,
             },
-            {signal},
+            {signal, memoryAdmissionTimeoutMs: null},
         );
         const totalPages = options.pageCount && options.pageCount > 0 ? options.pageCount : docInfo.pageCount;
         const selectedPages = parsePageRangeSpec(options.pages, totalPages);
@@ -295,7 +306,7 @@ export async function convertDjvuToPdfFile(
                 djvuPath: inputPath,
                 pageNumbers: selectedPages,
             },
-            {signal},
+            {signal, memoryAdmissionTimeoutMs: null},
         );
 
         const subsample = options.subsample && options.subsample > 1 ? Math.trunc(options.subsample) : 1;
@@ -358,6 +369,7 @@ export async function convertDjvuToPdfFile(
                             {
                                 signal: renderSignal,
                                 timeoutMs: DJVU_IMAGE_PROCESS_TIMEOUT_MS,
+                                memoryAdmissionTimeoutMs: null,
                                 ...(size && size.width > 0 && size.height > 0
                                     ? {
                                           sourcePageSize: {
@@ -441,6 +453,7 @@ export async function convertDjvuToPdfFile(
                                 ownerId: jobId,
                                 kind: 'djvu-direct-combine',
                                 priority: 'user',
+                                memoryAdmissionTimeoutMs: null,
                                 resources: {
                                     cpuTokens: 1,
                                     estimatedResidentBytes: resolvePdfImageCombineResidentBytes(mainJobBroker.getSnapshot().capacity),

@@ -69,8 +69,8 @@ async function resolvePdfOpeningGeometryPath(context: IDocumentsSenderIdContext,
     // normal path capability, so a path still in the main-process Recent
     // ledger is granted to this renderer owner. The normal readable-path
     // resolver accepts only managed paths and would answer with that copy.
-    if (typeof filePath === 'string' && (await getRecentFiles()).some((file) => file.originalPath === filePath)) {
-        const trustedRecentPath = allowOpenPath(filePath, context.sender ?? context.senderId);
+    if (context.sender && typeof filePath === 'string' && (await getRecentFiles()).some((file) => file.originalPath === filePath)) {
+        const trustedRecentPath = allowOpenPath(filePath, context.sender);
         if (trustedRecentPath !== null) {
             return trustedRecentPath;
         }

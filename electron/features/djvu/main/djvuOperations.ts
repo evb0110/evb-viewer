@@ -410,7 +410,7 @@ async function runCoalescedPreviewRequest<TResult>(
                 kind: 'djvu-preview',
                 priority: resolveDjvuPreviewBrokerPriority(priority),
                 perOwnerLimit: maxInFlight,
-                ...(priority >= 50 ? {memoryAdmissionTimeoutMs: JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS} : {}),
+                memoryAdmissionTimeoutMs: priority >= 50 ? JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS : null,
                 resources: {
                     cpuTokens: 1,
                     // Both the DjVu Wasm renderer and the PNG encoder run under this lease, on up to a 45 MP page.

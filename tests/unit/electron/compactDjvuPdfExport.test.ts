@@ -34,6 +34,7 @@ vi.mock('@electron/features/djvu/main/ddjvuConversion', () => ({
                 ownerId: options.jobId,
                 kind: `djvu-${options.kind}`,
                 priority: 'user',
+                memoryAdmissionTimeoutMs: null,
                 resources: {
                     cpuTokens: 1,
                     estimatedResidentBytes: 64 * 1024 * 1024,

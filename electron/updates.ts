@@ -92,7 +92,7 @@ let installInFlight = false;
 let isShuttingDown = false;
 let downloadedVersion: string | null = null;
 let pendingVersion: string | null = null;
-let lastCheckCompletedAt = 0;
+let lastCheckCompletedAt: number | null = null;
 let codeSignatureCheckPromise: Promise<boolean> | null = null;
 let codeSignatureValid: boolean | null = null;
 let listenersRegistered = false;
@@ -341,11 +341,11 @@ function remainingDeadlineMs(deadlineMs: number | undefined, fallbackMs: number)
     if (deadlineMs === undefined) {
         return fallbackMs;
     }
-    const remaining = deadlineMs - Date.now();
+    const remaining = deadlineMs - performance.now();
     if (remaining <= 0) {
         throw new DOMException('Install rollout verification timed out', 'TimeoutError');
     }
-    return remaining;
+    return Math.ceil(remaining);
 }
 
 async function hasUpdaterMetadataForVersion(version: string, deadlineMs?: number) {
@@ -408,7 +408,7 @@ function clearDownloadedCandidate(version: string) {
     }
     if (pendingVersion === version) {
         pendingVersion = null;
-        lastCheckCompletedAt = 0;
+        lastCheckCompletedAt = null;
     }
 }
 
@@ -432,7 +432,7 @@ async function maybeClearSupersededDownloadedVersion(timeoutMs?: number) {
     if (!candidateVersion) {
         return false;
     }
-    const deadlineMs = timeoutMs === undefined ? undefined : Date.now() + timeoutMs;
+    const deadlineMs = timeoutMs === undefined ? undefined : performance.now() + timeoutMs;
 
     try {
         const latestVersion = await fetchLatestReleaseMetadataVersion(
@@ -452,7 +452,7 @@ async function maybeClearSupersededDownloadedVersion(timeoutMs?: number) {
             });
             downloadedVersion = null;
             pendingVersion = currentVersion && compareVersions(latestVersion, currentVersion) > 0 ? latestVersion : null;
-            lastCheckCompletedAt = 0;
+            lastCheckCompletedAt = null;
             return true;
         }
 
@@ -466,7 +466,7 @@ async function maybeClearSupersededDownloadedVersion(timeoutMs?: number) {
                 });
                 downloadedVersion = null;
                 pendingVersion = null;
-                lastCheckCompletedAt = 0;
+                lastCheckCompletedAt = null;
                 return true;
             }
             return false;
@@ -490,7 +490,7 @@ async function maybeClearSupersededDownloadedVersion(timeoutMs?: number) {
         });
         downloadedVersion = null;
         pendingVersion = latestVersion;
-        lastCheckCompletedAt = 0;
+        lastCheckCompletedAt = null;
         return true;
     } catch (error) {
         logger.warn('Unable to verify whether downloaded update is current', {
@@ -733,7 +733,7 @@ function setAutoUpdaterListeners(autoUpdater: TAutoUpdater) {
 
     const onUpdateNotAvailable = (info: UpdateInfo) => {
         pendingVersion = null;
-        lastCheckCompletedAt = 0;
+        lastCheckCompletedAt = null;
         if (currentCheckOrigin !== 'manual') {
             setIdleStatus('auto', normalizeVersion(info.version) || getCurrentVersion());
             return;
@@ -1076,7 +1076,7 @@ async function checkForUpdates(origin: TAppUpdateCheckOrigin) {
         if (isShuttingDown) {
             return;
         }
-        lastCheckCompletedAt = pendingVersion ? Date.now() : 0;
+        lastCheckCompletedAt = pendingVersion ? performance.now() : null;
         await finishDownloadedUpdate(requesters);
     })()
         .catch((error) => {
@@ -1248,14 +1248,14 @@ export function downloadAvailableUpdate(requester: IUpdateRequester) {
                 return false;
             }
             const feedMismatch = getUpdaterReleaseFeedUrl(candidateVersion) !== configuredUpdaterFeedUrl;
-            if (feedMismatch || (lastCheckCompletedAt > 0 && Date.now() - lastCheckCompletedAt >= STALE_OFFER_REFRESH_MS)) {
+            if (feedMismatch || (lastCheckCompletedAt !== null && performance.now() - lastCheckCompletedAt >= STALE_OFFER_REFRESH_MS)) {
                 const decision = await resolveUpdaterCheckDecision();
                 if (isShuttingDown || downloadCancelled) {
                     return false;
                 }
                 if (!decision.shouldCheck) {
                     if (!pendingVersion) {
-                        lastCheckCompletedAt = 0;
+                        lastCheckCompletedAt = null;
                     }
                     if (decision.errorMessage) {
                         updateStatus(
@@ -1295,7 +1295,7 @@ export function downloadAvailableUpdate(requester: IUpdateRequester) {
                     if (isShuttingDown || downloadCancelled) {
                         return false;
                     }
-                    lastCheckCompletedAt = pendingVersion ? Date.now() : 0;
+                    lastCheckCompletedAt = pendingVersion ? performance.now() : null;
                     if (downloadedVersion) {
                         return true;
                     }
@@ -1311,7 +1311,7 @@ export function downloadAvailableUpdate(requester: IUpdateRequester) {
                         message: null,
                     });
                 } else {
-                    lastCheckCompletedAt = Date.now();
+                    lastCheckCompletedAt = performance.now();
                 }
             }
             downloadCancellationToken ??= new CancellationTokenCtor();
@@ -1555,7 +1555,7 @@ export async function skipUpdateVersion(version: string) {
     await writeSkippedVersion(normalized);
     downloadedVersion = null;
     pendingVersion = null;
-    lastCheckCompletedAt = 0;
+    lastCheckCompletedAt = null;
     updateStatus({
         phase: 'idle',
         origin: 'manual',

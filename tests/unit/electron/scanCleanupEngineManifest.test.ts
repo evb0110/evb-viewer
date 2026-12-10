@@ -378,6 +378,7 @@ describe('scanCleanupEnginePublication and runScanCleanupEngineManifest', () => 
                 ownerId: 'test:allowed-root',
                 kind: 'scan-cleanup',
                 priority: 'user',
+                memoryAdmissionTimeoutMs: null,
                 resources: {cpuTokens: 2, estimatedResidentBytes: 512 * 1024 * 1024, nativeProcesses: 0, ioWeight: 1},
             },
             async (brokerRun) => {
@@ -437,6 +438,7 @@ describe('scanCleanupEnginePublication and runScanCleanupEngineManifest', () => 
                 ownerId: 'test:abort-k1',
                 kind: 'scan-cleanup',
                 priority: 'user',
+                memoryAdmissionTimeoutMs: null,
                 resources: {cpuTokens: 2, estimatedResidentBytes: 1 * GIB, nativeProcesses: 0, ioWeight: 1},
             },
             async (brokerRun) => {
@@ -587,6 +589,7 @@ describe('scanCleanupEnginePublication and runScanCleanupEngineManifest', () => 
                 ownerId: 'test:s4-rayon-provenance',
                 kind: 'scan-cleanup',
                 priority: 'user',
+                memoryAdmissionTimeoutMs: null,
                 resources: {cpuTokens: 2, estimatedResidentBytes: 1 * GIB, nativeProcesses: 0, ioWeight: 1},
             },
             async (brokerRun) => {
@@ -734,6 +737,7 @@ describe('scanCleanupEnginePublication and runScanCleanupEngineManifest', () => 
                 ownerId: 'test:s4-r2-checkpoint-render',
                 kind: 'scan-cleanup',
                 priority: 'user',
+                memoryAdmissionTimeoutMs: null,
                 resources: {cpuTokens: 2, estimatedResidentBytes: 1 * GIB, nativeProcesses: 0, ioWeight: 1},
             },
             async (brokerRun) => {
@@ -940,6 +944,7 @@ describe('scanCleanupEnginePublication and runScanCleanupEngineManifest', () => 
                 ownerId: 'test:parallel-analyze',
                 kind: 'scan-cleanup',
                 priority: 'user',
+                memoryAdmissionTimeoutMs: null,
                 resources: {cpuTokens: 4, estimatedResidentBytes: 1024 * 1024 * 1024, nativeProcesses: 0, ioWeight: 1},
             },
             async (brokerRun) => {
@@ -1194,6 +1199,7 @@ describe('scanCleanupEnginePublication and runScanCleanupEngineManifest', () => 
                 kind: 'scan-cleanup',
                 priority: 'user',
                 resources: {cpuTokens: 4, estimatedResidentBytes: 1 * GIB, nativeProcesses: 0, ioWeight: 1},
+                memoryAdmissionTimeoutMs: null,
             },
             async (brokerRun) => {
                 await runScanCleanupEngineManifest(
@@ -1301,6 +1307,7 @@ describe('scanCleanupEnginePublication and runScanCleanupEngineManifest', () => 
                 kind: 'scan-cleanup',
                 priority: 'user',
                 resources: {cpuTokens: 4, estimatedResidentBytes: 240 * MIB, nativeProcesses: 0, ioWeight: 1},
+                memoryAdmissionTimeoutMs: null,
             },
             async (brokerRun) => {
                 await runScanCleanupEngineManifest(
@@ -1331,6 +1338,7 @@ describe('scanCleanupEnginePublication and runScanCleanupEngineManifest', () => 
                 kind: 'scan-cleanup',
                 priority: 'user',
                 resources: {cpuTokens: 4, estimatedResidentBytes: 150 * MIB, nativeProcesses: 0, ioWeight: 1},
+                memoryAdmissionTimeoutMs: null,
             },
             async (brokerRun) => {
                 await runScanCleanupEngineManifest(

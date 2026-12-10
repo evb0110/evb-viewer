@@ -346,6 +346,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
                 ownerId: 'test:d02',
                 kind: 'ocr-preprocess',
                 priority: 'user',
+                memoryAdmissionTimeoutMs: null,
                 resources: {cpuTokens: 1, estimatedResidentBytes: 64 * MIB, nativeProcesses: 0, ioWeight: 1},
             },
             async (brokerRun) => {
@@ -401,6 +402,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
                 ownerId: 'test:host-exit-cause',
                 kind: 'ocr-preprocess',
                 priority: 'user',
+                memoryAdmissionTimeoutMs: null,
                 resources: {cpuTokens: 1, estimatedResidentBytes: 64 * MIB, nativeProcesses: 0, ioWeight: 1},
             },
             async (brokerRun) => {
@@ -485,6 +487,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
                 ownerId: 'test:ipc-spill',
                 kind: 'ocr-preprocess',
                 priority: 'user',
+                memoryAdmissionTimeoutMs: null,
                 resources: {cpuTokens: 1, estimatedResidentBytes: 64 * MIB, nativeProcesses: 0, ioWeight: 1},
             },
             async (brokerRun) => {
@@ -536,6 +539,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
                 ownerId: 'test:host-displaced-cause',
                 kind: 'ocr-preprocess',
                 priority: 'user',
+                memoryAdmissionTimeoutMs: null,
                 resources: {cpuTokens: 1, estimatedResidentBytes: 64 * MIB, nativeProcesses: 0, ioWeight: 1},
             },
             async (brokerRun) => {
@@ -573,6 +577,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
                 ownerId: 'test:real-ocr',
                 kind: 'ocr-preprocess',
                 priority: 'user',
+                memoryAdmissionTimeoutMs: null,
                 resources: {cpuTokens: 1, estimatedResidentBytes: 128 * MIB, nativeProcesses: 0, ioWeight: 1},
             },
             async (brokerRun) => {
@@ -692,6 +697,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
                 ownerId: 'test:k1-abort',
                 kind: 'ocr-preprocess',
                 priority: 'user',
+                memoryAdmissionTimeoutMs: null,
                 resources: {cpuTokens: 1, estimatedResidentBytes: 512 * MIB, nativeProcesses: 0, ioWeight: 1},
             },
             async (brokerRun) => {
@@ -744,6 +750,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
                 ownerId: 'test:k1-timeout',
                 kind: 'ocr-preprocess',
                 priority: 'user',
+                memoryAdmissionTimeoutMs: null,
                 resources: {cpuTokens: 1, estimatedResidentBytes: 512 * MIB, nativeProcesses: 0, ioWeight: 1},
             },
             async (brokerRun) => {
@@ -926,6 +933,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
                     ownerId: 'test:s1-held-exit',
                     kind: 'ocr-preprocess',
                     priority: 'user',
+                    memoryAdmissionTimeoutMs: null,
                     resources: {cpuTokens: 1, estimatedResidentBytes: 64 * MIB, nativeProcesses: 0, ioWeight: 1},
                 },
                 async (brokerRun) =>
@@ -1025,6 +1033,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
                     ownerId: 'test:s1-unproven',
                     kind: 'ocr-preprocess',
                     priority: 'user',
+                    memoryAdmissionTimeoutMs: null,
                     resources: {cpuTokens: 1, estimatedResidentBytes: 64 * MIB, nativeProcesses: 0, ioWeight: 1},
                 },
                 async (brokerRun) =>
@@ -1073,6 +1082,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
                 ownerId: 'test:s4-alias',
                 kind: 'ocr-preprocess',
                 priority: 'user',
+                memoryAdmissionTimeoutMs: null,
                 resources: {cpuTokens: 1, estimatedResidentBytes: 64 * MIB, nativeProcesses: 0, ioWeight: 1},
             },
             async (brokerRun) => {
@@ -1140,6 +1150,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
                 ownerId: 'test:s4-preserve-preexisting',
                 kind: 'ocr-preprocess',
                 priority: 'user',
+                memoryAdmissionTimeoutMs: null,
                 resources: {cpuTokens: 1, estimatedResidentBytes: 64 * MIB, nativeProcesses: 0, ioWeight: 1},
             },
             async (brokerRun) => {
@@ -1268,6 +1279,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
                 ownerId: 'test:s5-headers',
                 kind: 'ocr-preprocess',
                 priority: 'user',
+                memoryAdmissionTimeoutMs: null,
                 resources: {cpuTokens: 1, estimatedResidentBytes: 128 * MIB, nativeProcesses: 0, ioWeight: 1},
             },
             async (brokerRun) => {
@@ -1371,6 +1383,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
                     ownerId: 'test:s12-rollback-new',
                     kind: 'ocr-preprocess',
                     priority: 'user',
+                    memoryAdmissionTimeoutMs: null,
                     resources: {cpuTokens: 1, estimatedResidentBytes: 128 * MIB, nativeProcesses: 0, ioWeight: 1},
                 },
                 async (brokerRun) =>
@@ -1407,6 +1420,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
                     ownerId: 'test:s12-preserve-existing',
                     kind: 'ocr-preprocess',
                     priority: 'user',
+                    memoryAdmissionTimeoutMs: null,
                     resources: {cpuTokens: 1, estimatedResidentBytes: 128 * MIB, nativeProcesses: 0, ioWeight: 1},
                 },
                 async (brokerRun) =>
@@ -1519,6 +1533,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
                     ownerId: 'test:b2-unproven-spill',
                     kind: 'ocr-preprocess',
                     priority: 'user',
+                    memoryAdmissionTimeoutMs: null,
                     resources: {cpuTokens: 1, estimatedResidentBytes: 64 * MIB, nativeProcesses: 0, ioWeight: 1},
                 },
                 async (brokerRun) => {
@@ -1600,6 +1615,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
                 ownerId: 'test:b3-plan-abort',
                 kind: 'ocr-preprocess',
                 priority: 'user',
+                memoryAdmissionTimeoutMs: null,
                 resources: {cpuTokens: 1, estimatedResidentBytes: 64 * MIB, nativeProcesses: 0, ioWeight: 1},
             },
             async (brokerRun) =>
@@ -1630,6 +1646,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
                 ownerId: 'test:b4-shutdown-race',
                 kind: 'ocr-preprocess',
                 priority: 'user',
+                memoryAdmissionTimeoutMs: null,
                 resources: {cpuTokens: 1, estimatedResidentBytes: 64 * MIB, nativeProcesses: 0, ioWeight: 1},
             },
             async (brokerRun) => {
@@ -1705,6 +1722,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
                 ownerId: 'test:lazy-ipc-spill',
                 kind: 'scan-cleanup',
                 priority: 'user',
+                memoryAdmissionTimeoutMs: null,
                 resources: {cpuTokens: 1, estimatedResidentBytes: 128 * MIB, nativeProcesses: 0, ioWeight: 1},
             },
             async (brokerRun) =>
@@ -1894,6 +1912,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
                 ownerId: 'test:headroom-warm-reuse',
                 kind: 'scan-cleanup',
                 priority: 'user',
+                memoryAdmissionTimeoutMs: null,
                 resources: {cpuTokens: 1, estimatedResidentBytes: 1 * GIB, nativeProcesses: 0, ioWeight: 1},
             },
             async (brokerRun) =>
@@ -1991,6 +2010,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
                                 ownerId: 'test:competing-memory-pressure',
                                 kind: 'competing-heavy',
                                 priority: 'user',
+                                memoryAdmissionTimeoutMs: null,
                                 resources: {cpuTokens: 1, estimatedResidentBytes: 1536 * MIB, nativeProcesses: 0, ioWeight: 1},
                                 signal: pressureAbort.signal,
                             },
@@ -2084,6 +2104,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
                 ownerId: 'test:idle-eviction-slot-hold',
                 kind: 'scan-cleanup',
                 priority: 'user',
+                memoryAdmissionTimeoutMs: null,
                 resources: {cpuTokens: 1, estimatedResidentBytes: 1024 * MIB, nativeProcesses: 0, ioWeight: 1},
             },
             async (brokerRun) =>
@@ -2102,6 +2123,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
                                 ownerId: 'test:competing-slot-hold',
                                 kind: 'competing-heavy',
                                 priority: 'user',
+                                memoryAdmissionTimeoutMs: null,
                                 resources: {cpuTokens: 1, estimatedResidentBytes: 1536 * MIB, nativeProcesses: 0, ioWeight: 1},
                                 signal: pressureAbort.signal,
                             },
@@ -2142,6 +2164,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
                                             ownerId: 'test:competing-preflight-eviction',
                                             kind: 'competing-heavy',
                                             priority: 'user',
+                                            memoryAdmissionTimeoutMs: null,
                                             resources: {
                                                 cpuTokens: 1,
                                                 estimatedResidentBytes: 1536 * MIB,
@@ -2201,6 +2224,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
                 ownerId: 'test:shutdown-active-spill',
                 kind: 'ocr-preprocess',
                 priority: 'user',
+                memoryAdmissionTimeoutMs: null,
                 resources: {cpuTokens: 1, estimatedResidentBytes: 64 * MIB, nativeProcesses: 0, ioWeight: 1},
             },
             async (brokerRun) => {

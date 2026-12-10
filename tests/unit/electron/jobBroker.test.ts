@@ -41,6 +41,7 @@ function createRequest(overrides: Partial<IJobBrokerRequest> = {}): IJobBrokerRe
         ownerId: 'renderer-1',
         kind: 'preview',
         priority: 'user',
+        memoryAdmissionTimeoutMs: null,
         resources: {
             cpuTokens: 1,
             estimatedResidentBytes: 100,
@@ -1367,6 +1368,7 @@ describe('JobBroker', () => {
             ownerId: 'pdf-conformance',
             kind: 'pdf-conformance',
             priority: 'background',
+            memoryAdmissionTimeoutMs: null,
             resources: {
                 cpuTokens: 1,
                 estimatedResidentBytes: 512 * 1024 * 1024,
@@ -1382,6 +1384,7 @@ describe('JobBroker', () => {
             kind: 'pdf-opening-geometry',
             priority: 'foreground',
             perOwnerLimit: 1,
+            memoryAdmissionTimeoutMs: null,
             resources: {
                 cpuTokens: 1,
                 estimatedResidentBytes: 256 * 1024 * 1024,
@@ -1716,6 +1719,75 @@ describe('JobBroker', () => {
             const lease = await pending;
             expect(broker.isActive(lease)).toBe(true);
             lease.release();
+        });
+
+        it('treats null as explicit unbounded wait, enforces positive finite timeouts, and rejects invalid timeout values', async () => {
+            vi.useFakeTimers();
+            let availableBytes = 200 * MIB;
+            const broker = new JobBroker(
+                {
+                    cpuTokens: 2,
+                    estimatedResidentBytes: 2 * GIB,
+                    nativeProcesses: 2,
+                    ioWeight: 4,
+                },
+                {
+                    maxInteractiveJobResources: MAIN_JOB_BROKER_MAX_INTERACTIVE_JOB_RESOURCES,
+                    interactiveReserve: MAIN_JOB_BROKER_INTERACTIVE_RESERVE,
+                    readSystemMemoryInfo: () => ({
+                        totalBytes: 4 * GIB,
+                        availableBytes,
+                        freeBytes: availableBytes,
+                    }),
+                },
+            );
+
+            for (const invalidTimeout of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+                await expect(
+                    broker.acquire(
+                        createRequest({
+                            ownerId: 'invalid-timeout-owner',
+                            kind: 'djvu-engine',
+                            memoryAdmissionTimeoutMs: invalidTimeout,
+                            resources: {cpuTokens: 1, estimatedResidentBytes: 256 * MIB, nativeProcesses: 0, ioWeight: 1},
+                        }),
+                    ),
+                ).rejects.toThrow(TypeError);
+            }
+
+            const unboundedRequest = createRequest({
+                ownerId: 'batch-owner',
+                kind: 'djvu-batch',
+                memoryAdmissionTimeoutMs: null,
+                resources: {cpuTokens: 1, estimatedResidentBytes: 256 * MIB, nativeProcesses: 0, ioWeight: 1},
+            });
+            const boundedRequest = createRequest({
+                ownerId: 'interactive-owner',
+                kind: 'djvu-interactive',
+                memoryAdmissionTimeoutMs: 5_000,
+                resources: {cpuTokens: 1, estimatedResidentBytes: 256 * MIB, nativeProcesses: 0, ioWeight: 1},
+            });
+
+            const unboundedPending = broker.acquire(unboundedRequest);
+            const boundedOutcome = broker.acquire(boundedRequest).then(
+                () => 'granted',
+                (error: unknown) => error,
+            );
+
+            await vi.advanceTimersByTimeAsync(5_000);
+            expect(isJobBrokerLowMemoryAdmissionError(await boundedOutcome)).toBe(true);
+            expect(broker.isQueued(boundedRequest)).toBe(false);
+            expect(broker.isQueued(unboundedRequest)).toBe(true);
+
+            // Unbounded (`null`) continues waiting well past the standard interactive timeout.
+            await vi.advanceTimersByTimeAsync(JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS * 2);
+            expect(broker.isQueued(unboundedRequest)).toBe(true);
+
+            availableBytes = 1_500 * MIB;
+            await vi.advanceTimersByTimeAsync(1_000);
+            const unboundedLease = await unboundedPending;
+            expect(broker.isActive(unboundedLease)).toBe(true);
+            unboundedLease.release();
         });
     });
 });

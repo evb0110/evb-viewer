@@ -739,6 +739,7 @@ async function assembleRenderedChunk(
             ownerId: `pdf-optimize:${context.requestId}`,
             kind: 'pdf-image-combine',
             priority: 'user',
+            memoryAdmissionTimeoutMs: null,
             resources,
             ...(context.signal ? {signal: context.signal} : {}),
         },

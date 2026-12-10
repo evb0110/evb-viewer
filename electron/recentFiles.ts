@@ -33,7 +33,7 @@ const BOOTSTRAP_RECENT_FILES_DIR_NAMES = ['EVB Viewer Dev', 'EVB Viewer', 'EVB-V
 
 // In-memory cache for synchronous access (needed for menu building)
 let recentFilesCache: IRecentFile[] = [];
-let cacheTimestamp = 0;
+let cacheTimestamp: number | null = null;
 let recentFilesRefreshPromise: Promise<IRecentFile[]> | null = null;
 let recentFilesMetadataRefreshPromise: Promise<boolean> | null = null;
 let recentFilesOperationQueue: Promise<unknown> = Promise.resolve();
@@ -469,14 +469,14 @@ function enqueueRecentFilesOperation<T>(operation: () => Promise<T>): Promise<T>
 /** One Recent edit: load, change, and write only when the change reports it changed something. */
 export function mutateRecentFiles(mutate: (data: TRecentFilesData) => Promise<boolean> | boolean) {
     return enqueueRecentFilesOperation(async () => {
-        cacheTimestamp = 0;
+        cacheTimestamp = null;
         const data = await loadRecentFilesData();
         const changed = await mutate(data);
         if (changed) {
             await saveRecentFilesData(data);
         }
         recentFilesCache = cloneRecentFiles(data.files);
-        cacheTimestamp = Date.now();
+        cacheTimestamp = performance.now();
         return changed;
     });
 }
@@ -493,7 +493,7 @@ function refreshRecentFilesCache(): Promise<IRecentFile[]> {
     const refreshPromise = enqueueRecentFilesOperation(async () => {
         const data = await loadRecentFilesData();
         recentFilesCache = cloneRecentFiles(data.files);
-        cacheTimestamp = Date.now();
+        cacheTimestamp = performance.now();
         if (STARTUP_TRACE_ENABLED) {
             logger.info('[startup] recentFiles:get disk load', {
                 fileCount: data.files.length,
@@ -703,12 +703,15 @@ export async function addRecentFile(filePath: string, senderWebContentsId?: numb
 }
 
 export async function getRecentFiles(): Promise<IRecentFile[]> {
-    const startedAt = Date.now();
+    const startedAt = performance.now();
     const operationsAtCallTime = recentFilesOperationQueue;
     await operationsAtCallTime;
-    if (Date.now() - cacheTimestamp < CACHE_TTL_MS) {
+    if (cacheTimestamp !== null && performance.now() - cacheTimestamp < CACHE_TTL_MS) {
         if (STARTUP_TRACE_ENABLED) {
-            logger.info('[startup] recentFiles:get cache hit', {fileCount: recentFilesCache.length, elapsedMs: Date.now() - startedAt});
+            logger.info('[startup] recentFiles:get cache hit', {
+                fileCount: recentFilesCache.length,
+                elapsedMs: performance.now() - startedAt,
+            });
         }
         return cloneRecentFiles(recentFilesCache);
     }
@@ -783,14 +786,14 @@ export function removeRecentFileIfMissing(originalPath: string) {
 export async function clearRecentFiles() {
     await enqueueRecentFilesOperation(async () => {
         // Invalidate cache before mutation
-        cacheTimestamp = 0;
+        cacheTimestamp = null;
         recentFilesCache = [];
 
         await saveRecentFilesData({
             version: 1,
             files: [],
         });
-        cacheTimestamp = Date.now();
+        cacheTimestamp = performance.now();
     });
 }
 

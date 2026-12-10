@@ -46,10 +46,11 @@ export async function getDjvuPageCount(filePath: string, options: IDjvuMetadataO
         },
         {
             ...(options.signal ? {signal: options.signal} : {}),
-            ...(options.brokerRun ? {brokerRun: options.brokerRun} : {}),
             ...(options.onTerminationProof ? {onTerminationProof: options.onTerminationProof} : {}),
+            ...(options.brokerRun
+                ? {brokerRun: options.brokerRun}
+                : {memoryAdmissionTimeoutMs: JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS}),
             timeoutMs: resolveDjvuMetadataTimeoutMs(),
-            memoryAdmissionTimeoutMs: JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS,
         },
     );
     if (!Number.isSafeInteger(info.pageCount) || info.pageCount <= 0) {

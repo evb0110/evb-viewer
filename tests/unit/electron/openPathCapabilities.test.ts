@@ -11,10 +11,18 @@ interface ITestOwner extends EventEmitter {
 }
 
 function createOwner(id: number): ITestOwner {
-    const owner: ITestOwner = Object.assign(new EventEmitter(), {
-        id,
+    const owner = Object.assign(new EventEmitter(), {
         destroyed: false,
         isDestroyed: () => owner.destroyed,
+    }) as ITestOwner;
+    Object.defineProperty(owner, 'id', {
+        enumerable: true,
+        get() {
+            if (owner.destroyed) {
+                throw new Error('Object has been destroyed');
+            }
+            return id;
+        },
     });
 
     return owner;
@@ -22,6 +30,7 @@ function createOwner(id: number): ITestOwner {
 
 function triggerDestroyed(owner: ITestOwner) {
     owner.emit('destroyed');
+    owner.destroyed = true;
 }
 
 function triggerRenderProcessGone(owner: ITestOwner) {
@@ -64,9 +73,9 @@ describe('open path capabilities', () => {
         const filePath = join(tempRoot, 'opened.pdf');
         writeFileSync(filePath, new Uint8Array([1]));
 
-        const {allowOpenPath, requireOpenPath} = await import('@electron/file-access/openPathCapabilities');
+        const {allowOpenPathForOwnerId, requireOpenPath} = await import('@electron/file-access/openPathCapabilities');
 
-        expect(allowOpenPath(filePath)).not.toBeNull();
+        expect(allowOpenPathForOwnerId(filePath)).not.toBeNull();
         expect(() => requireOpenPath(filePath)).not.toThrow();
 
         vi.setSystemTime(24 * 60 * 60 * 1000 + 1_001);
@@ -78,8 +87,8 @@ describe('open path capabilities', () => {
         const filePath = join(tempRoot, 'exact-percent-%25.pdf ');
         writeFileSync(filePath, new Uint8Array([1]));
 
-        const {allowOpenPath, requireOpenPath} = await import('@electron/file-access/openPathCapabilities');
-        expect(allowOpenPath(filePath)).toBe(filePath);
+        const {allowOpenPathForOwnerId, requireOpenPath} = await import('@electron/file-access/openPathCapabilities');
+        expect(allowOpenPathForOwnerId(filePath)).toBe(filePath);
         expect(requireOpenPath(filePath)).toBe(filePath);
     });
 
@@ -89,9 +98,10 @@ describe('open path capabilities', () => {
         writeFileSync(target, 'document');
         symlinkSync(target, requested);
         const canonical = realpathSync.native(target);
-        const {allowOpenPath, requireOpenPath, removeAllowedOpenPath} = await import('@electron/file-access/openPathCapabilities');
+        const {allowOpenPathForOwnerId, requireOpenPath, removeAllowedOpenPath} =
+            await import('@electron/file-access/openPathCapabilities');
 
-        expect(allowOpenPath(requested, 47)).toBe(requested);
+        expect(allowOpenPathForOwnerId(requested, 47)).toBe(requested);
         expect(requireOpenPath(canonical, 47)).toBe(canonical);
         expect(requireOpenPath(requested, 47)).toBe(requested);
         expect(() => requireOpenPath(requested, 48)).toThrow('Path not allowed');
@@ -157,6 +167,31 @@ describe('open path capabilities', () => {
         expect(() => requireRevealPath(filePath, owner as never)).toThrow('Path not allowed');
     });
 
+    it('returns null grants and clears existing grants when the owning WebContents is already destroyed', async () => {
+        const filePath = join(tempRoot, 'destroyed-owner.pdf');
+        const secondPath = join(tempRoot, 'destroyed-owner-2.pdf');
+        writeFileSync(filePath, new Uint8Array([1]));
+        writeFileSync(secondPath, new Uint8Array([2]));
+
+        const owner = createOwner(46);
+        const {allowOpenPath, allowOpenPaths, allowRevealPath, allowRevealPaths, requireOpenPath, requireRevealPath} =
+            await import('@electron/file-access/openPathCapabilities');
+
+        expect(allowOpenPath(filePath, owner as never)).not.toBeNull();
+        expect(allowRevealPath(filePath, owner as never)).not.toBeNull();
+
+        triggerDestroyed(owner);
+
+        expect(allowOpenPath(secondPath, owner as never)).toBeNull();
+        expect(allowOpenPaths([filePath, secondPath], owner as never)).toEqual([null, null]);
+        expect(allowRevealPath(secondPath, owner as never)).toBeNull();
+        expect(allowRevealPaths([filePath, secondPath], owner as never)).toEqual([null, null]);
+        expect(() => requireOpenPath(filePath, owner as never)).toThrow('Path not allowed');
+        expect(() => requireOpenPath(secondPath, owner as never)).toThrow('Path not allowed');
+        expect(() => requireRevealPath(filePath, owner as never)).toThrow('Path not allowed');
+        expect(() => requireRevealPath(secondPath, owner as never)).toThrow('Path not allowed');
+    });
+
     it('refuses open and reveal grants for reserved pinned-revisions files across case spellings and symlinks', async () => {
         process.env.EVB_APP_STATE_DIR = join(tempRoot, 'app-state');
         const {resetPathValidatorCachesForTests} = await import('@electron/utils/pathValidator');
@@ -180,15 +215,22 @@ describe('open path capabilities', () => {
             candidates.push(outsideLink);
         }
 
-        const {allowOpenPath, allowOpenPaths, allowRevealPath, allowRevealPaths, isOpenPathAccessible, requireOpenPath, requireRevealPath} =
-            await import('@electron/file-access/openPathCapabilities');
+        const {
+            allowOpenPathForOwnerId,
+            allowOpenPathsForOwnerId,
+            allowRevealPathForOwnerId,
+            allowRevealPathsForOwnerId,
+            isOpenPathAccessible,
+            requireOpenPath,
+            requireRevealPath,
+        } = await import('@electron/file-access/openPathCapabilities');
 
-        expect(allowOpenPath(normalFile, 9)).not.toBeNull();
+        expect(allowOpenPathForOwnerId(normalFile, 9)).not.toBeNull();
         for (const candidate of candidates) {
-            expect(allowOpenPath(candidate, 9)).toBeNull();
-            expect(allowOpenPaths([normalFile, candidate], 9)).toEqual([expect.any(String), null]);
-            expect(allowRevealPath(candidate, 9)).toBeNull();
-            expect(allowRevealPaths([normalFile, candidate], 9)).toEqual([expect.any(String), null]);
+            expect(allowOpenPathForOwnerId(candidate, 9)).toBeNull();
+            expect(allowOpenPathsForOwnerId([normalFile, candidate], 9)).toEqual([expect.any(String), null]);
+            expect(allowRevealPathForOwnerId(candidate, 9)).toBeNull();
+            expect(allowRevealPathsForOwnerId([normalFile, candidate], 9)).toEqual([expect.any(String), null]);
             expect(isOpenPathAccessible(candidate)).toBe(false);
             expect(() => requireOpenPath(candidate, 9)).toThrow('Path not allowed');
             expect(() => requireRevealPath(candidate, 9)).toThrow('Path not allowed');
@@ -279,7 +321,7 @@ describe('open path capabilities', () => {
         const appTempRoot = getAppTempDirPath();
         const {documentRevisionToken, openDocumentFromFile, pinOpenDocumentRevision, setDocumentStoreRootForTests} =
             await import('@electron/file-access/documentStore');
-        const {allowOpenPath} = await import('@electron/file-access/openPathCapabilities');
+        const {allowOpenPathForOwnerId} = await import('@electron/file-access/openPathCapabilities');
         const {pageOpsMainBindings} = await import('@electron/features/page-ops/main/pageOpsMainBindings');
         const {validateImageExportPath} = await import('@electron/features/image-export/main/export');
 
@@ -342,7 +384,7 @@ describe('open path capabilities', () => {
                     expect(isReservedTempPath(parentTraversalCandidate)).toBe(true);
                     expect(isAllowedWritePath(parentTraversalCandidate)).toBe(false);
                     await expect(resolveAllowedWritePath(parentTraversalCandidate)).resolves.toBeNull();
-                    expect(allowOpenPath(parentTraversalCandidate, 8)).toBeNull();
+                    expect(allowOpenPathForOwnerId(parentTraversalCandidate, 8)).toBeNull();
                 }
                 expect(isAllowedReadPath(`${appSubLink}${sep}..${sep}pin.pdf`)).toBe(false);
                 await expect(resolveAllowedReadPath(`${appSubLink}${sep}..${sep}pin.pdf`)).resolves.toBeNull();

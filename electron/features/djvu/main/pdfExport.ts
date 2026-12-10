@@ -121,6 +121,7 @@ async function runDjvuConversionJobWithSlot<T>(jobId: TJobId, signal: AbortSigna
         kind: 'djvu-output',
         priority: 'user',
         perOwnerLimit: 1,
+        memoryAdmissionTimeoutMs: null,
         resources: {
             cpuTokens: 0,
             estimatedResidentBytes: 0,
@@ -146,6 +147,7 @@ function runDjvuMetadataWithSlot<T>(
         jobId,
         kind: 'metadata',
         signal,
+        memoryAdmissionTimeoutMs: null,
         task: run,
     });
 }
@@ -320,6 +322,7 @@ async function getDjvuConversionPageSizes(
     try {
         return await getDjvuPageSizesForViewing(djvuPath, pageCount, {
             signal,
+            memoryAdmissionTimeoutMs: null,
             ...(onTerminationProof ? {onTerminationProof} : {}),
         });
     } catch (error) {
@@ -713,6 +716,7 @@ async function embedPdfBookmarks(
                     ownerId: jobId,
                     kind: 'djvu-bookmarks',
                     priority: 'user',
+                    memoryAdmissionTimeoutMs: null,
                     resources: {
                         cpuTokens: 1,
                         estimatedResidentBytes: 256 * 1024 * 1024,
@@ -1075,7 +1079,7 @@ async function runDjvuConvertToPdf(
                 // output holds only page images either way, so a probe that
                 // cannot rule text out keeps the notice rather than dropping it.
                 const hasSourceText = await runDjvuMetadataWithSlot(jobId, job.signal, (onTerminationProof) =>
-                    getCachedDjvuHasText(djvuPath, job.signal, onTerminationProof),
+                    getCachedDjvuHasText(djvuPath, job.signal, onTerminationProof, {memoryAdmissionTimeoutMs: null}),
                 ).catch((error: unknown) => {
                     if (getUnprovenNativeTerminationDetail(error) !== undefined) {
                         throw error;

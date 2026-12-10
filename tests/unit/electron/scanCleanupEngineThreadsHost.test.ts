@@ -438,6 +438,7 @@ describe('scan-cleanup Wasm engine Rayon Host B (P2-12)', () => {
                 ownerId: 'test:d02-threads',
                 kind: 'ocr-preprocess',
                 priority: 'user',
+                memoryAdmissionTimeoutMs: null,
                 resources: {cpuTokens: 4, estimatedResidentBytes: 256 * MIB, nativeProcesses: 0, ioWeight: 1},
             },
             async (brokerRun) => {
@@ -520,6 +521,7 @@ describe('scan-cleanup Wasm engine Rayon Host B (P2-12)', () => {
                     ownerId: 'test:k1-unproven-thread',
                     kind: 'ocr-preprocess',
                     priority: 'user',
+                    memoryAdmissionTimeoutMs: null,
                     resources: {cpuTokens: 4, estimatedResidentBytes: 512 * MIB, nativeProcesses: 0, ioWeight: 1},
                 },
                 async (brokerRun) => {
@@ -663,6 +665,7 @@ describe('scan-cleanup Wasm engine Rayon Host B (P2-12)', () => {
                 ownerId: 'test:controller-exit-held-aux',
                 kind: 'ocr-preprocess',
                 priority: 'user',
+                memoryAdmissionTimeoutMs: null,
                 resources: {cpuTokens: 2, estimatedResidentBytes: 128 * MIB, nativeProcesses: 0, ioWeight: 1},
             },
             async (brokerRun) => {
@@ -840,6 +843,7 @@ describe('scan-cleanup Wasm engine Rayon Host B (P2-12)', () => {
                 ownerId: 'test:b1-post-reply-aux-fault',
                 kind: 'ocr-preprocess',
                 priority: 'user',
+                memoryAdmissionTimeoutMs: null,
                 resources: {cpuTokens: 2, estimatedResidentBytes: 256 * MIB, nativeProcesses: 0, ioWeight: 1},
             },
             async (brokerRun) =>
@@ -1017,6 +1021,7 @@ describe('scan-cleanup Wasm engine Rayon Host B (P2-12)', () => {
                 kind: 'scan-cleanup',
                 priority: 'user',
                 resources: {cpuTokens: 4, estimatedResidentBytes: exactFourThreadBudget, nativeProcesses: 0, ioWeight: 1},
+                memoryAdmissionTimeoutMs: null,
             },
             async (brokerRun) =>
                 withScanCleanupEngineSession(brokerRun, async (sessionRun) => {
@@ -1184,6 +1189,7 @@ describe('scan-cleanup Wasm engine Rayon Host B (P2-12)', () => {
                     kind: 'scan-cleanup',
                     priority: 'user',
                     resources: {cpuTokens: 2, estimatedResidentBytes: leaseBudget, nativeProcesses: 0, ioWeight: 1},
+                    memoryAdmissionTimeoutMs: null,
                 },
                 async (brokerRun) =>
                     withScanCleanupEngineSession(brokerRun, async (sessionRun) => {

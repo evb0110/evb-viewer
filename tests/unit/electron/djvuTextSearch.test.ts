@@ -109,13 +109,15 @@ describe('DjVu text search (DjVuLibre WASM)', () => {
 
     it('detects source text and propagates errors instead of treating unreadable text as empty', async () => {
         mocks.runDjvuEngine.mockResolvedValueOnce(true);
-        await expect(detectDjvuHasText('/library/book.djvu')).resolves.toBe(true);
+        await expect(detectDjvuHasText('/library/book.djvu', undefined, undefined, {memoryAdmissionTimeoutMs: null})).resolves.toBe(true);
 
         mocks.runDjvuEngine.mockResolvedValueOnce(false);
-        await expect(detectDjvuHasText('/library/empty.djvu')).resolves.toBe(false);
+        await expect(detectDjvuHasText('/library/empty.djvu', undefined, undefined, {memoryAdmissionTimeoutMs: null})).resolves.toBe(false);
 
         mocks.runDjvuEngine.mockRejectedValueOnce(new Error('DjVuText.corrupt_chunk'));
-        await expect(detectDjvuHasText('/library/corrupt.djvu')).rejects.toThrow('DjVuText.corrupt_chunk');
+        await expect(detectDjvuHasText('/library/corrupt.djvu', undefined, undefined, {memoryAdmissionTimeoutMs: null})).rejects.toThrow(
+            'DjVuText.corrupt_chunk',
+        );
     });
 
     it('reads single-page text under mainJobBroker and preserves line breaks and Unicode', async () => {
@@ -243,7 +245,7 @@ describe('DjVu text search (DjVuLibre WASM)', () => {
             expect(page2).toBe(streamedPages.get(2));
             expect(page2).toBe('');
             expect(page3OutOfRange).toBe('');
-            expect(await detectDjvuHasText(fixturePath)).toBe(true);
+            expect(await detectDjvuHasText(fixturePath, undefined, undefined, {memoryAdmissionTimeoutMs: null})).toBe(true);
         } finally {
             docHandle.close();
         }

@@ -376,6 +376,7 @@ export function createOcrEnginePool(options: IOcrEnginePoolOptions) {
             ownerId,
             kind: 'ocr-engine-retained-heap',
             priority: 'user',
+            memoryAdmissionTimeoutMs: null,
             resources: {
                 cpuTokens: 0,
                 estimatedResidentBytes: extraBytes,
@@ -423,6 +424,7 @@ export function createOcrEnginePool(options: IOcrEnginePoolOptions) {
                 ownerId,
                 kind: 'ocr-engine-pass',
                 priority: 'user',
+                memoryAdmissionTimeoutMs: null,
                 resources: {
                     cpuTokens: Math.min(1, broker.getSnapshot().capacity.cpuTokens),
                     estimatedResidentBytes: growth,
