@@ -1,5 +1,7 @@
-import {open, readFile, rm, stat} from 'fs/promises';
+import {open, readFile, rm, stat, writeFile} from 'fs/promises';
 import {requirePageNumber} from '@contracts/pageNumbers';
+import {decodeOcrPageLayoutAnalysis, type IOcrPageLayoutAnalysis} from '@contracts/ocrPageLayout';
+import {cropPnmBytes} from '@ocr-core/ppmRaster';
 import type {IOcrPageRaster} from '@ocr-core/recognizeOcrPages';
 import type {IOcrEngineImageFile} from '@electron/features/ocr/main/ocrEngineHostProtocol';
 import {readOcrPnmRasterSize} from '@electron/features/ocr/main/ocrEngineImage';
@@ -505,4 +507,102 @@ export async function prepareOcrPageRasterFile(input: IPrepareOcrPageRasterInput
             await Promise.all(pathsToRemove.map((path) => rm(path, {force: true}))).catch(() => undefined);
         }
     }
+}
+
+const OCR_LAYOUT_TIMEOUT_MS = 15_000;
+
+/**
+ * Runs `PageLayoutNet` semantic layout analysis on a file-backed OCR page raster
+ * via the scan-cleanup WASM host (`analyze-ocr-layout`, engine op 6). Works
+ * regardless of whether scan-cleanup preprocessing is enabled and degrades cleanly
+ * to `null` on non-fatal failures so OCR never loses a page.
+ */
+export async function tryAnalyzeOcrPageLayout(
+    inputPath: string,
+    pageNumber: number,
+    log: TWorkerLog,
+    signal: AbortSignal,
+    brokerOwnerId = 'ocr:layout',
+): Promise<IOcrPageLayoutAnalysis | null> {
+    const identity = await getScanCleanupEngineIdentity();
+    if (identity === null) {
+        return null;
+    }
+    const request: IScanCleanupEngineRequest = {
+        operation: 'analyze-ocr-layout',
+        planesMode: 'raw',
+        requestJson: JSON.stringify({sourcePageIndex: Math.max(0, pageNumber - 1)}),
+        attachments: [{role: 'input', path: inputPath}],
+    };
+    try {
+        const result = await mainJobBroker.run(
+            {
+                ownerId: brokerOwnerId,
+                kind: 'ocr-preprocess',
+                priority: 'user',
+                resources: resolveOcrPreprocessResources({
+                    pixelCount: 0,
+                    mode: 'polarity-only',
+                    cleanupThreads: 1,
+                    capacity: mainJobBroker.getSnapshot().capacity,
+                }),
+                signal,
+            },
+            async (brokerRun) => {
+                try {
+                    return await runScanCleanupEngineCall(request, {
+                        brokerRun,
+                        cpuTokens: 1,
+                        exclusivePage: false,
+                        signal,
+                        timeoutMs: OCR_LAYOUT_TIMEOUT_MS,
+                    });
+                } finally {
+                    await releaseScanCleanupEngineLeaseWorkers(brokerRun);
+                }
+            },
+        );
+        return decodeOcrPageLayoutAnalysis(result.detailsJson);
+    } catch (error) {
+        if (
+            signal.aborted ||
+            isAbortError(error) ||
+            isWasmIntegrityError(error) ||
+            getUnprovenNativeTerminationDetail(error) !== undefined
+        ) {
+            throw error;
+        }
+        log('debug', 'OCR layout analysis unavailable; continuing with default Tesseract layout', {
+            pageNumber,
+            error: getErrorMessage(error),
+        });
+        return null;
+    }
+}
+
+/**
+ * Crops a file-backed PNM raster to `cropPx` and writes the crop to `outputPath`
+ * for selective Option B column re-OCR.
+ */
+export async function cropOcrPnmFile(
+    inputPath: string,
+    cropPx: readonly [number, number, number, number],
+    outputPath: string,
+): Promise<{image: IOcrEngineImageFile; left: number; top: number} | null> {
+    const raw = await readFile(inputPath);
+    const cropped = cropPnmBytes(new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength), cropPx);
+    if (cropped === null) {
+        return null;
+    }
+    await writeFile(outputPath, cropped.bytes);
+    return {
+        image: {
+            kind: 'file',
+            path: outputPath,
+            width: cropped.width,
+            height: cropped.height,
+        },
+        left: cropped.left,
+        top: cropped.top,
+    };
 }

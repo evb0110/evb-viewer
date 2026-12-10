@@ -580,7 +580,7 @@ const THREADED_TEST_TOOL = {
     threads: {
         path: '/wasm/evb-test-threads.wasm',
         count: 3,
-        maximumMemoryPages: 64,
+        maximumMemoryPages: 128,
     },
 };
 

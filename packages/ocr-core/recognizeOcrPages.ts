@@ -1,13 +1,21 @@
 import {BROWSER_OCR_ENGINE_OUTPUT_BASE, type IOcrPassPlan} from '@contracts/browserOcrEngine';
 import type {IOcrDiagnostic, IOcrSearchablePdfOptions, TOcrErrorCode} from '@contracts/electronApiOcr';
 import type {TOcrLanguageCode, TOcrModelCode} from '@contracts/ocrLanguages';
-import type {IOcrStructuredPageLayer, TOcrAffine} from '@contracts/ocrStructuredPageLayer';
+import type {IOcrPageLayoutAnalysis} from '@contracts/ocrPageLayout';
+import {encodeOcrStructuredPageLayer, type IOcrStructuredPageLayer, type TOcrAffine} from '@contracts/ocrStructuredPageLayer';
 import type {TPdfOcrNormalizedBox} from '@contracts/pdfOcrTextVisibility';
 import {requirePageNumber, type TPageNumber} from '@contracts/pageNumbers';
+import {
+    applyPageLayoutToStructuredLayer,
+    filterFigureNoiseHocrPagesWithEdits,
+    findBridgedColumnGutter,
+    offsetHocrPages,
+    replaceBridgedGutterLines,
+} from '@ocr-core/applyPageLayout';
 import {confirmsEarlyPrintLongS, hasLongSSignature, planEarlyPrintWordEdits, readEarlyPrintDictionary} from '@ocr-core/earlyPrintReading';
 import {hocrPagesToLines, hocrWordText, readHocrLines, readHocrPages, stripTrailingBidiMarks, type IHocrPage} from '@ocr-core/hocrReading';
 import {canReadEarlyPrintForSelection, fuseMultilingualHocrPages, planMultilingualScriptPasses} from '@ocr-core/multilingualFusion';
-import {buildValidatedOcrPageLayer, ocrPageLayerWords} from '@ocr-core/ocrPageLayer';
+import {buildOcrPageLayer, ocrPageLayerWords} from '@ocr-core/ocrPageLayer';
 import {resolveOcrPageDpi, resolveSmallTextUpsampleDpi} from '@ocr-core/ocrRenderDpi';
 import type {IOcrEngineRequest, IOcrEngineResult} from '@ocr-core/tesseractEngine';
 import {createTesseractPassPlan} from '@ocr-core/tesseractRecipe';
@@ -66,6 +74,15 @@ export interface IRecognizeOcrPagesInput<TImage> {
     renderPage: (pageNumber: number, dpi: number, signal: AbortSignal) => Promise<IOcrPageRaster<TImage>>;
     /** Releases a page's raster once the page has settled, recognized, failed or canceled. */
     releaseRaster?: (pageNumber: number, raster: IOcrPageRaster<TImage>) => unknown;
+    /** Optional Option B semantic layout analysis (`PageLayoutNet`) on the page raster. */
+    analyzeLayout?: (pageNumber: number, raster: IOcrPageRaster<TImage>, signal: AbortSignal) => Promise<IOcrPageLayoutAnalysis | null>;
+    /** Optional raster cropper for selective re-OCR when full-page `PSM 3` bridges a confident column gutter. */
+    cropRaster?: (
+        pageNumber: number,
+        raster: IOcrPageRaster<TImage>,
+        cropPx: readonly [number, number, number, number],
+        signal: AbortSignal,
+    ) => Promise<{image: TImage; left: number; top: number; release?: () => unknown} | null>;
     runEngine: (request: IOcrEngineRequest<TImage>, signal: AbortSignal) => Promise<IOcrEngineResult>;
     /** Installs the needed early-print models (`ita_old` first; `fra` and `lat_dictionary` only when confirmed). */
     prepareEarlyPrintModels: (codes: readonly TOcrModelCode[], signal?: AbortSignal) => Promise<void>;
@@ -522,7 +539,76 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
             if (raster.diagnostic) {
                 pageDiagnostics.push(raster.diagnostic);
             }
-            const layer = buildValidatedOcrPageLayer(pages, raster, edits, request.paintedTextBoxes);
+            let layoutAnalysis: IOcrPageLayoutAnalysis | null = null;
+            if (input.analyzeLayout !== undefined && hocrPageWords(pages).length > 0) {
+                try {
+                    layoutAnalysis = await input.analyzeLayout(pageNumber, raster, laneSignal);
+                } catch (error) {
+                    rethrowIfJobFatal(error);
+                    throwIfAborted(laneSignal);
+                    layoutAnalysis = null;
+                }
+            }
+            if (layoutAnalysis !== null) {
+                if (edits.size === 0 && input.cropRaster !== undefined) {
+                    const bridgedGutter = findBridgedColumnGutter(pages, layoutAnalysis, raster.width, raster.height);
+                    if (bridgedGutter !== null) {
+                        const padX = Math.max(8, Math.round(raster.width * 0.008));
+                        const padY = Math.max(8, Math.round(raster.height * 0.01));
+                        const gx = Math.round(bridgedGutter.x * raster.width);
+                        const y1 = Math.max(0, Math.floor(bridgedGutter.yTop * raster.height) - padY);
+                        const y2 = Math.min(raster.height, Math.ceil(bridgedGutter.yBottom * raster.height) + padY);
+                        const runColumnCrop = async (cropBox: readonly [number, number, number, number]): Promise<IHocrPage[] | null> => {
+                            const cropped = await input.cropRaster!(pageNumber, raster!, cropBox, laneSignal);
+                            if (cropped === null) {
+                                return null;
+                            }
+                            try {
+                                const cropPassPlans = plan.passes.map((pass) =>
+                                    enginePass(pass.languages, BROWSER_OCR_ENGINE_OUTPUT_BASE, dpi, options),
+                                );
+                                const cropPassPages: IHocrPage[][] = [];
+                                for (const cropPassPlan of cropPassPlans) {
+                                    throwIfAborted(laneSignal);
+                                    const cropResult = await input.runEngine({image: cropped.image, passes: [cropPassPlan]}, laneSignal);
+                                    throwIfAborted(laneSignal);
+                                    laneState.lastPassInitKey = cropPassPlan.initKey;
+                                    cropPassPages.push(readHocrPages(decodeHocr(cropResult.passes[0]!.outputs[0])));
+                                }
+                                const recognized =
+                                    cropPassPages.length === 1
+                                        ? cropPassPages[0]!
+                                        : fuseMultilingualHocrPages(
+                                              plan.passes.map((pass, index) => ({
+                                                  script: pass.script,
+                                                  languages: pass.languages,
+                                                  pages: cropPassPages[index] ?? [],
+                                              })),
+                                          );
+                                return offsetHocrPages(recognized, cropped.left, cropped.top);
+                            } finally {
+                                await cropped.release?.();
+                            }
+                        };
+                        try {
+                            const leftPages = await runColumnCrop([0, y1, Math.min(raster.width, gx + padX), y2]);
+                            const rightPages = leftPages ? await runColumnCrop([Math.max(0, gx - padX), y1, raster.width, y2]) : null;
+                            if (leftPages !== null && rightPages !== null) {
+                                pages = replaceBridgedGutterLines(pages, leftPages, rightPages, bridgedGutter, raster.width, raster.height);
+                            }
+                        } catch (error) {
+                            rethrowIfJobFatal(error);
+                            throwIfAborted(laneSignal);
+                        }
+                    }
+                }
+                const filtered = filterFigureNoiseHocrPagesWithEdits(pages, edits, layoutAnalysis, raster.width, raster.height);
+                pages = filtered.pages;
+                edits = filtered.edits;
+            }
+            const baseLayer = buildOcrPageLayer(pages, raster, edits, request.paintedTextBoxes);
+            const layer = layoutAnalysis !== null ? applyPageLayoutToStructuredLayer(baseLayer, layoutAnalysis) : baseLayer;
+            encodeOcrStructuredPageLayer(layer);
             return {pageNumber, layer, diagnostics: pageDiagnostics};
         } catch (error) {
             diagnostics.push(...pageDiagnostics);

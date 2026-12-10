@@ -200,3 +200,36 @@ export function isBilevelPnm(image: Uint8Array) {
     }
     return true;
 }
+
+/**
+ * Crops a binary PGM (`P5`) or PPM (`P6`) byte buffer to `[left, top, right, bottom]`
+ * in pixel coordinates, returning a valid Netpbm buffer or `null` when the input
+ * is not a supported binary Netpbm or the clamped crop box is empty.
+ */
+export function cropPnmBytes(
+    bytes: Uint8Array,
+    cropBox: readonly [number, number, number, number],
+): {bytes: Uint8Array<ArrayBuffer>; left: number; top: number; width: number; height: number} | null {
+    const header = parsePnmHeader(bytes);
+    if (header === null || bytes.byteLength < header.expectedTotalBytes) {
+        return null;
+    }
+    const left = Math.max(0, Math.min(header.width - 1, Math.floor(cropBox[0])));
+    const top = Math.max(0, Math.min(header.height - 1, Math.floor(cropBox[1])));
+    const right = Math.max(left, Math.min(header.width, Math.ceil(cropBox[2])));
+    const bottom = Math.max(top, Math.min(header.height, Math.ceil(cropBox[3])));
+    const width = right - left;
+    const height = bottom - top;
+    if (width < 4 || height < 4) {
+        return null;
+    }
+    const target = createPpmRaster(width, height, header.channels);
+    const srcRowStride = header.width * header.channels;
+    const dstRowStride = width * header.channels;
+    const srcBase = header.headerBytes + top * srcRowStride + left * header.channels;
+    for (let row = 0; row < height; row += 1) {
+        const srcStart = srcBase + row * srcRowStride;
+        target.image.set(bytes.subarray(srcStart, srcStart + dstRowStride), target.offset + row * dstRowStride);
+    }
+    return {bytes: target.image, left, top, width, height};
+}

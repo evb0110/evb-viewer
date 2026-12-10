@@ -88,6 +88,9 @@ pub(crate) const OP_PLAN_ANALYSIS: u32 = 3;
 pub(crate) const OP_SAMPLE_INK: u32 = 4;
 /// Reduces per-page ink samples into a document-level ink prior.
 pub(crate) const OP_REDUCE_INK_PRIOR: u32 = 5;
+/// Runs `PageLayoutNet` on an OCR page raster and returns semantic role grids,
+/// column gutters, and table/figure boxes for Option B post-OCR structuring.
+pub(crate) const OP_ANALYZE_OCR_LAYOUT: u32 = 6;
 /// Maximum page ink samples admitted in one reduce-ink-prior request.
 pub(crate) const MAX_INK_PRIOR_SAMPLES: usize = 1_000_000;
 /// Planes come back as pixels.
@@ -263,6 +266,15 @@ pub(crate) struct WasmReduceInkPriorDetailsV3 {
     pub(crate) document_ink_prior: ResolvedDocumentInkPrior,
 }
 
+/// Requests `PageLayoutNet` semantic layout analysis on one OCR page raster.
+#[derive(Debug, Default, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct WasmAnalyzeOcrLayoutRequestV3 {
+    #[serde(default)]
+    pub(crate) source_page_index: usize,
+}
+
 /// An analyze request: one page of an analyze manifest's first pass, or its
 /// rerun under the document prior reconciliation chose.
 #[derive(Debug, Deserialize)]
@@ -358,6 +370,7 @@ pub enum RequestOperation {
     PlanAnalysis = OP_PLAN_ANALYSIS,
     SampleInk = OP_SAMPLE_INK,
     ReduceInkPrior = OP_REDUCE_INK_PRIOR,
+    AnalyzeOcrLayout = OP_ANALYZE_OCR_LAYOUT,
 }
 
 #[derive(Clone, Copy)]
@@ -768,6 +781,7 @@ fn execute_frame(frame: &RequestFrame<'_>) -> Result<Vec<u8>, Box<dyn Error>> {
         OP_PLAN_ANALYSIS => run_plan_analysis(frame),
         OP_SAMPLE_INK => run_sample_ink(frame),
         OP_REDUCE_INK_PRIOR => run_reduce_ink_prior(frame),
+        OP_ANALYZE_OCR_LAYOUT => run_analyze_ocr_layout(frame),
         operation => Err(invalid(format!(
             "Unsupported scan-cleanup WASM operation: {operation}"
         ))
@@ -1397,6 +1411,122 @@ fn run_reduce_ink_prior(frame: &RequestFrame<'_>) -> Result<Vec<u8>, Box<dyn Err
         document_ink_prior: ResolvedDocumentInkPrior::from_option(prior),
     };
     encode_result(&[], &serde_json::to_vec(&details)?, Vec::new())
+}
+
+/// Parses a binary Netpbm (`P5` PGM or `P6` PPM, maxval 255) header without
+/// copying pixel bytes, returning `(width, height, channels, pixel_offset)`.
+fn parse_pnm_for_ml(
+    bytes: &[u8],
+    max_pixels: u64,
+    max_dimension: u32,
+) -> Result<Option<(usize, usize, usize, usize)>, NativeError> {
+    if bytes.len() < 4 || (bytes[0] != b'P') || (bytes[1] != b'5' && bytes[1] != b'6') {
+        return Ok(None);
+    }
+    let channels = if bytes[1] == b'5' { 1usize } else { 3usize };
+    let mut pos = 2usize;
+    let skip_ws_and_comments = |pos: &mut usize| {
+        while *pos < bytes.len() {
+            let b = bytes[*pos];
+            if b.is_ascii_whitespace() {
+                *pos += 1;
+            } else if b == b'#' {
+                while *pos < bytes.len() && bytes[*pos] != b'\n' {
+                    *pos += 1;
+                }
+            } else {
+                break;
+            }
+        }
+    };
+    let read_token = |pos: &mut usize| -> Result<u32, NativeError> {
+        skip_ws_and_comments(pos);
+        let start = *pos;
+        while *pos < bytes.len() && bytes[*pos].is_ascii_digit() {
+            *pos += 1;
+        }
+        if *pos == start {
+            return Err(invalid("Malformed Netpbm header in OCR layout raster"));
+        }
+        std::str::from_utf8(&bytes[start..*pos])
+            .ok()
+            .and_then(|s| s.parse::<u32>().ok())
+            .ok_or_else(|| invalid("Invalid integer in Netpbm OCR layout header"))
+    };
+    let width = read_token(&mut pos)?;
+    let height = read_token(&mut pos)?;
+    let maxval = read_token(&mut pos)?;
+    if width == 0 || height == 0 || maxval != 255 {
+        return Err(invalid(
+            "Unsupported Netpbm dimensions or maxval in OCR layout raster",
+        ));
+    }
+    if width > max_dimension
+        || height > max_dimension
+        || (width as u64).saturating_mul(height as u64) > max_pixels
+    {
+        return Err(NativeError::new(
+            NativeErrorCode::TooLarge,
+            format!("OCR layout raster dimensions {width}x{height} exceed native limits"),
+        ));
+    }
+    if pos >= bytes.len() || !bytes[pos].is_ascii_whitespace() {
+        return Err(invalid("Truncated Netpbm header in OCR layout raster"));
+    }
+    pos += 1;
+    let expected = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(channels))
+        .ok_or_else(|| invalid("OCR layout raster size overflow"))?;
+    if bytes.len().saturating_sub(pos) < expected {
+        return Err(invalid(
+            "Truncated Netpbm pixel payload in OCR layout raster",
+        ));
+    }
+    Ok(Some((width as usize, height as usize, channels, pos)))
+}
+
+fn run_analyze_ocr_layout(frame: &RequestFrame<'_>) -> Result<Vec<u8>, Box<dyn Error>> {
+    frame.admit(&[ATTACHMENT_INPUT], &[PLANES_RAW])?;
+    let request: WasmAnalyzeOcrLayoutRequestV3 = deserialize_json_slice(
+        frame.request_json,
+        "scan-cleanup WASM OCR layout analysis request",
+    )?;
+    let input_bytes = frame.required(ATTACHMENT_INPUT, "input raster")?;
+    let analysis = if let Some((width, height, channels, offset)) = parse_pnm_for_ml(
+        input_bytes,
+        crate::DEFAULT_MAX_PIXELS,
+        crate::DEFAULT_MAX_DIMENSION,
+    )? {
+        let pixels = &input_bytes[offset..];
+        if channels == 1 {
+            evb_ml::page_layout::analyze_page_layout(width, height, |x, y| {
+                let v = pixels[y * width + x];
+                [v, v, v]
+            })
+        } else {
+            evb_ml::page_layout::analyze_page_layout(width, height, |x, y| {
+                let idx = (y * width + x) * 3;
+                [pixels[idx], pixels[idx + 1], pixels[idx + 2]]
+            })
+        }
+    } else {
+        let decoded = decode_raster(request.source_page_index, "Input", input_bytes, |bytes| {
+            raster::decode_image_bytes(
+                bytes,
+                crate::DEFAULT_MAX_PIXELS,
+                crate::DEFAULT_MAX_DIMENSION,
+            )
+        })?;
+        let width = decoded.rgb.width();
+        let height = decoded.rgb.height();
+        let data = decoded.rgb.data();
+        evb_ml::page_layout::analyze_page_layout(width, height, |x, y| {
+            let idx = (y * width + x) * 3;
+            [data[idx], data[idx + 1], data[idx + 2]]
+        })
+    };
+    encode_result(&[], &serde_json::to_vec(&analysis)?, Vec::new())
 }
 
 fn encode_result(

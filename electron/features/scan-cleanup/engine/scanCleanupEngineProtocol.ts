@@ -13,6 +13,7 @@ import {
     SCAN_CLEANUP_WASM_ATTACHMENT_INPUT,
     SCAN_CLEANUP_WASM_ATTACHMENT_TRUSTED_FOREGROUND_SELECTION,
     SCAN_CLEANUP_WASM_ATTACHMENT_TRUSTED_MRC_BACKGROUND,
+    SCAN_CLEANUP_WASM_OP_ANALYZE_OCR_LAYOUT,
     SCAN_CLEANUP_WASM_OP_ANALYZE_PAGE,
     SCAN_CLEANUP_WASM_OP_PLAN_ANALYSIS,
     SCAN_CLEANUP_WASM_OP_REDUCE_INK_PRIOR,
@@ -23,7 +24,8 @@ import {
 } from '@contracts/scan-cleanup/browserScanCleanupWasm.generated';
 import type {SubPageStage} from '@contracts/scan-cleanup/nativeWire.generated';
 
-export type TScanCleanupEngineOperation = 'render-page' | 'analyze-page' | 'plan-analysis' | 'sample-ink' | 'reduce-ink-prior';
+export type TScanCleanupEngineOperation =
+    'render-page' | 'analyze-page' | 'plan-analysis' | 'sample-ink' | 'reduce-ink-prior' | 'analyze-ocr-layout';
 
 export type TScanCleanupEngineAttachmentRole =
     | 'input'
@@ -47,6 +49,7 @@ export const SCAN_CLEANUP_ENGINE_OPERATION_CODES: Readonly<Record<TScanCleanupEn
     'plan-analysis': SCAN_CLEANUP_WASM_OP_PLAN_ANALYSIS,
     'sample-ink': SCAN_CLEANUP_WASM_OP_SAMPLE_INK,
     'reduce-ink-prior': SCAN_CLEANUP_WASM_OP_REDUCE_INK_PRIOR,
+    'analyze-ocr-layout': SCAN_CLEANUP_WASM_OP_ANALYZE_OCR_LAYOUT,
 };
 
 export const SCAN_CLEANUP_ENGINE_PLANES_MODE_CODES: Readonly<Record<TScanCleanupWasmRequestedPlanes, number>> = {

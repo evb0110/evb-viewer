@@ -2,13 +2,15 @@
 
 import {
     parseBrowserOcrEngineRequest,
+    type IBrowserOcrAnalyzeLayoutResult,
     type IBrowserOcrPreprocessResult,
+    type TBrowserOcrAnalyzeLayoutRequest,
     type TBrowserOcrPreprocessRequest,
 } from '@contracts/browserOcrEngine';
 import {getBrowserPageOpsWorkerRequestId} from '@contracts/browserPageOpsWorker';
 import type {IScanCleanupWasmPlane} from '@contracts/scan-cleanup/browserScanCleanupWasm';
 import {assembleBrowserPdfRasterPpm} from '@app/platform/browser-api/assembleBrowserPdfRasterPpm';
-import {preprocessBrowserOcrPage} from '@app/platform/browser-api/browserScanCleanupWasm';
+import {analyzeBrowserOcrPageLayout, preprocessBrowserOcrPage} from '@app/platform/browser-api/browserScanCleanupWasm';
 import {NativeWasmThreadStartError} from '@app/platform/browser/nativeWasmThreadedTool';
 import {handlePrecompiledWasmModuleMessage} from '@app/platform/browser/loadWasmWithDeadline';
 import {SCAN_CLEANUP_THREADED_ENGINE_UNAVAILABLE} from '@app/platform/browser-api/scanCleanupEngineWorkerName';
@@ -21,7 +23,9 @@ declare const self: DedicatedWorkerGlobalScope;
 class ThreadedEngineUnavailable extends Error {
     public constructor(
         cause: Error,
-        public readonly payload: TBrowserOcrPreprocessRequest['payload'] & {image: Uint8Array},
+        public readonly payload:
+            | (TBrowserOcrPreprocessRequest['payload'] & {image: Uint8Array})
+            | (TBrowserOcrAnalyzeLayoutRequest['payload'] & {image: Uint8Array}),
     ) {
         super(cause.message, {cause});
     }
@@ -90,12 +94,31 @@ async function preprocess(payload: TBrowserOcrPreprocessRequest['payload']): Pro
     };
 }
 
+async function analyzeLayout(payload: TBrowserOcrAnalyzeLayoutRequest['payload']): Promise<IBrowserOcrAnalyzeLayoutResult> {
+    const raster = readRaster(payload.image);
+    let outcome: Awaited<ReturnType<typeof analyzeBrowserOcrPageLayout>>;
+    try {
+        outcome = await analyzeBrowserOcrPageLayout(raster, payload.sourcePageIndex);
+    } catch (error) {
+        if (error instanceof NativeWasmThreadStartError) {
+            throw new ThreadedEngineUnavailable(error, {
+                ...payload,
+                image: raster,
+            });
+        }
+        throw error;
+    }
+    return {
+        analysis: outcome.status === 'succeeded' ? outcome.result : null,
+    };
+}
+
 self.addEventListener('message', async (event: MessageEvent<unknown>) => {
     if (handlePrecompiledWasmModuleMessage(event.data)) {
         return;
     }
     const request = parseBrowserOcrEngineRequest(event.data);
-    if (request === null || request.type !== 'preprocess') {
+    if (request === null || (request.type !== 'preprocess' && request.type !== 'analyze-layout')) {
         const id = getBrowserPageOpsWorkerRequestId(event.data);
         if (id !== null) {
             self.postMessage({
@@ -107,6 +130,16 @@ self.addEventListener('message', async (event: MessageEvent<unknown>) => {
         return;
     }
     try {
+        if (request.type === 'analyze-layout') {
+            const data = await analyzeLayout(request.payload);
+            self.postMessage({
+                id: request.id,
+                ok: true,
+                type: request.type,
+                data,
+            });
+            return;
+        }
         const data = await preprocess(request.payload);
         self.postMessage(
             {

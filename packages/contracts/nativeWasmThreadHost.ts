@@ -15,11 +15,11 @@
  */
 
 /**
- * The shared memory's initial size in 64 KiB pages, 3 MiB. The engine is
+ * The shared memory's initial size in 64 KiB pages, 6 MiB. The engine is
  * linked with exactly this initial size (`--initial-memory`), so a host can
  * create its memory without reading the module; a mismatch fails instantiation.
  */
-export const NATIVE_WASM_THREADS_INITIAL_MEMORY_PAGES = 48;
+export const NATIVE_WASM_THREADS_INITIAL_MEMORY_PAGES = 96;
 
 /** The shared memory's maximum in 64 KiB pages, 4 GiB: the wasm32 limit the engine is linked for. */
 export const NATIVE_WASM_THREADS_MAXIMUM_MEMORY_PAGES = 65536;

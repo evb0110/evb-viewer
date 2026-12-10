@@ -6,6 +6,7 @@ import {
     withOcrModelSublanguages,
 } from '@contracts/ocrLanguages';
 import type {TOcrScanCleanupMode} from '@contracts/scan-cleanup/ocrPreprocessing';
+import {OCR_PAGE_LAYOUT_ANALYSIS_SCHEMA} from '@contracts/ocrPageLayout';
 import {createBrowserPdfRasterTilesSchema} from '@contracts/browserPdfRaster';
 import * as v from 'valibot';
 
@@ -159,7 +160,17 @@ const preprocessRequestSchema = v.object({
     }),
 });
 
-const requestSchema = v.variant('type', [recognizeRequestSchema, preprocessRequestSchema]);
+/** Runs `PageLayoutNet` layout analysis on an OCR page raster in the cleanup worker. */
+const analyzeLayoutRequestSchema = v.object({
+    id: requestIdSchema,
+    type: v.literal('analyze-layout'),
+    payload: v.object({
+        image: imageSchema,
+        sourcePageIndex: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
+    }),
+});
+
+const requestSchema = v.variant('type', [recognizeRequestSchema, preprocessRequestSchema, analyzeLayoutRequestSchema]);
 
 const passResultSchema = v.object({
     stderr: v.pipe(v.string(), v.maxLength(BROWSER_OCR_ENGINE_MAX_STDERR_CHARACTERS)),
@@ -195,11 +206,17 @@ export const BROWSER_OCR_PREPROCESS_RESULT_SCHEMA = v.object({
     ),
 });
 
+export const BROWSER_OCR_ANALYZE_LAYOUT_RESULT_SCHEMA = v.object({
+    analysis: v.nullable(OCR_PAGE_LAYOUT_ANALYSIS_SCHEMA),
+});
+
 export type TBrowserOcrEngineRequest = v.InferOutput<typeof requestSchema>;
 export type TBrowserOcrRecognizeRequest = v.InferOutput<typeof recognizeRequestSchema>;
 export type TBrowserOcrPreprocessRequest = v.InferOutput<typeof preprocessRequestSchema>;
+export type TBrowserOcrAnalyzeLayoutRequest = v.InferOutput<typeof analyzeLayoutRequestSchema>;
 export type IBrowserOcrEngineResult = v.InferOutput<typeof BROWSER_OCR_ENGINE_RESULT_SCHEMA>;
 export type IBrowserOcrPreprocessResult = v.InferOutput<typeof BROWSER_OCR_PREPROCESS_RESULT_SCHEMA>;
+export type IBrowserOcrAnalyzeLayoutResult = v.InferOutput<typeof BROWSER_OCR_ANALYZE_LAYOUT_RESULT_SCHEMA>;
 
 export function parseBrowserOcrEngineRequest(value: unknown) {
     const parsed = v.safeParse(requestSchema, value, {abortEarly: true});

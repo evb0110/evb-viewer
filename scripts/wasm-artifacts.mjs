@@ -76,7 +76,7 @@ function createStandardWasmToolAbi(prefix, entryPoint, extra = {}) {
     };
 }
 
-const threadedMemory = {hasMax: true, shared: true, memory64: false, initial: 48, max: 65536};
+const threadedMemory = {hasMax: true, shared: true, memory64: false, initial: 96, max: 65536};
 const scanCleanupProgress = wasmFunction(['i32', 'i32', 'i32'], []);
 
 /** @type {Record<string, IWasmAbiSpec>} */
@@ -233,7 +233,7 @@ const artifactBuilds = [
         packageName: 'evb-scan-cleanup',
         publicRelativePath: 'public/wasm/evb-scan-cleanup-threads.wasm',
         rustTarget: WASM_THREADS_TARGET,
-        // The shared memory starts at a fixed 48 pages (3 MiB), so a host can create it
+        // The shared memory starts at a fixed 96 pages (6 MiB), so a host can create it
         // without reading the module, and may grow to the 4 GiB wasm32 limit
         // (the linker otherwise caps it at its initial size). The reactor
         // startup object, which rustc leaves out of a cdylib, sets up libc and
@@ -242,7 +242,7 @@ const artifactBuilds = [
             '-C',
             'target-feature=+simd128',
             '-C',
-            'link-arg=--initial-memory=3145728',
+            'link-arg=--initial-memory=6291456',
             '-C',
             'link-arg=--max-memory=4294967296',
             '-C',
