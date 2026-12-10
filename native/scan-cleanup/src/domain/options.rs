@@ -791,6 +791,53 @@ impl Default for CleanupOptions {
 }
 
 impl CleanupOptions {
+    /// Matches the pinned `ocr_polarity_only` preview options contract where
+    /// normal pages pass their unrotated source gray plane straight through.
+    pub(crate) fn is_pinned_ocr_polarity_only(&self) -> bool {
+        self.ocr_mode
+            && self.ocr_polarity_only
+            && self.output_mode == OutputMode::Bw
+            && self.rotation == OrthogonalRotation::None
+            && matches!(self.layout, LayoutMode::Single)
+            && !self.facing_pair_geometry
+            && !self.has_split_evidence()
+            && self.render_crop.is_none()
+            && !self.crop_content
+            && !self.match_page_size
+            && !self.excluded
+            && !self.skip_blank_pages
+            && !self.source_has_bilevel_layer
+            && self.source_background_dpi.is_none()
+            && !self.trusted_selection_incomplete
+            && !self.trusted_mrc_source_available
+            && self.page_ink_consistency.is_none()
+            && self.binarization == BinarizationMode::Auto
+            && self.thickness == 0
+            && !self.normalize_illumination
+            && !self.despeckle
+            && self.prefer_soft_alpha_foreground.is_none()
+            && self.resolved_text_tone_diagnostics.is_empty()
+            && self.manual_skew_degrees.is_none()
+            && self.automatic_skew_degrees.is_empty()
+            && self.manual_content_boxes.is_empty()
+            && self.automatic_content_boxes.is_empty()
+            && self.manual_zones.picture.is_empty()
+            && self.manual_zones.fill.is_empty()
+            && self.page_alignment != PageAlignment::Ink
+            && self.placement_overrides.full.is_none()
+            && self.placement_overrides.left.is_none()
+            && self.placement_overrides.right.is_none()
+            && self.placement_anchors.is_empty()
+            && self.source_cleanup_geometry.is_none()
+            && self
+                .margins_mm
+                .is_none_or(|margins| margins.values() == [0.0; 4])
+            && self.margins_pixels.is_none()
+            && self.dewarp.is_none()
+            && !self.experimental.auto_dewarp
+            && self.placement_scale == 1.0
+    }
+
     pub fn effective_despeckle_level(&self) -> DespeckleLevel {
         if self.despeckle {
             self.despeckle_level

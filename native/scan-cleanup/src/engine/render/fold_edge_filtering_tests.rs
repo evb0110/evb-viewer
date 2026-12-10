@@ -15,7 +15,7 @@ fn leaves_non_spread_input_unchanged() {
         Rect::new(0.0, 0.0, 8.0, 8.0),
     );
     let Output { kept, removed, .. } = run(Input {
-        binary: &binary,
+        binary: Cow::Borrowed(&binary),
         picture_mask: None,
         text_mask: None,
         text_vicinity_mask: None,
@@ -31,7 +31,7 @@ fn leaves_non_spread_input_unchanged() {
         canonical_dpi: 300.0,
     });
     assert_eq!(kept, binary);
-    assert_eq!(removed.count_black(), 0);
+    assert_eq!(removed.map_or(0, |mask| mask.count_black()), 0);
 }
 
 #[test]

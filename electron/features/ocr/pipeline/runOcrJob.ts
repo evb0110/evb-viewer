@@ -25,7 +25,13 @@ import {
     planOcrRasterBatches,
 } from '@ocr-core/ocrRasterBatches';
 import {resolveOcrExtractionDpi, resolveOcrPageDpi} from '@ocr-core/ocrRenderDpi';
-import {isOcrFatalJobError, OcrFatalJobError, OcrJobMessages, recognizeOcrPages} from '@ocr-core/recognizeOcrPages';
+import {
+    isOcrFatalJobError,
+    OcrFatalJobError,
+    OcrJobMessages,
+    recognizeOcrPages,
+    type IOcrRenderPageOptions,
+} from '@ocr-core/recognizeOcrPages';
 import {resolveTesseractRequestModels, type IOcrEngineResult} from '@ocr-core/tesseractEngine';
 import {getOcrEngineLaneExitPromise} from '@electron/features/ocr/main/ocrEnginePool';
 import {
@@ -230,6 +236,10 @@ type TPublishOcrProgress = (
     processedCount: number,
     extra: Omit<IOcrJobProgress, 'currentPage' | 'processedCount' | 'totalPages'>,
 ) => void;
+
+function isTemporaryEagerScratchCode(code: IOcrHostRasterPageFailure['code']): boolean {
+    return code === 'SCRATCH_BUDGET_EXCEEDED' || code === 'STAGING_DISK_BUDGET';
+}
 
 function isOcrFatalRasterError(error: unknown): boolean {
     if (error instanceof PdfRasterHostError) {
@@ -562,15 +572,31 @@ async function recognizeOcrJobPages(stage: {
                 });
             };
 
-            const removeRasterFile = (pageNumber: number, path: string): Promise<void> | undefined => {
+            let draining = false;
+            let activeLaneSignal: AbortSignal | null = null;
+            let maybeStartEagerRasterPrefetch = () => {};
+            const removeRasterFile = (
+                pageNumber: number,
+                path: string,
+                removeOptions?: {triggerEagerPrefetch?: boolean},
+            ): Promise<void> | undefined => {
                 if (retainedUnprovenRasterPaths.has(path)) {
                     return undefined;
                 }
                 const removal = rm(path, {force: true})
                     .catch(() => undefined)
                     .then(async () => {
+                        const hadScratchWaiters = scratchReleaseWaiters.size > 0;
                         releaseRasterBytes(pageNumber);
                         await releaseHostBatchPage(pageNumber);
+                        if (
+                            removeOptions?.triggerEagerPrefetch === true &&
+                            !hadScratchWaiters &&
+                            scratchReleaseWaiters.size === 0 &&
+                            !draining
+                        ) {
+                            maybeStartEagerRasterPrefetch();
+                        }
                     })
                     .finally(() => {
                         pendingRasterRemovals.delete(removal);
@@ -654,7 +680,9 @@ async function recognizeOcrJobPages(stage: {
             const prefetchedRasters = new Map<number, IPrefetchedRaster>();
             const prefetchedFailures = new Map<number, IPrefetchedFailure>();
             const claimedRenderPages = new Set<number>();
+            const demandedRenderPages = new Set<number>();
             const reclaimedPrefetchedPages = new Set<number>();
+            const failureRecoveryPages = new Set<number>();
             let activeHostRenderCount = 0;
             const rasterBackendByPage = new Map<number, TOcrRasterBackend>();
             const takePrefetchedRaster = (pageNumber: number, requestedDpi?: number) => {
@@ -742,12 +770,21 @@ async function recognizeOcrJobPages(stage: {
                 rasterBatchByPage.get(plan.pageNumber) === chunk &&
                 !prefetchedRasters.has(plan.pageNumber) &&
                 !prefetchedFailures.has(plan.pageNumber);
-            const renderRasterBatch = (pageNumber: number, chunk: TRenderPlan[], pageSignal: AbortSignal): Promise<TRasterBatchStatus> => {
+            const renderRasterBatch = (
+                pageNumber: number,
+                chunk: TRenderPlan[],
+                pageSignal: AbortSignal,
+                mode: 'demand' | 'eager' = 'demand',
+            ): Promise<TRasterBatchStatus> => {
+                const isEager = mode === 'eager';
                 const existingRun = rasterBatchRuns.get(chunk);
                 if (existingRun !== undefined) {
                     return existingRun;
                 }
                 if (!hasRasterHost) {
+                    if (isEager) {
+                        return Promise.resolve('skipped-for-scratch');
+                    }
                     throw new OcrFatalJobError('PDF raster host is unavailable before Electron app is ready');
                 }
                 // Cut the run from the demanded page forward, within the page
@@ -755,33 +792,78 @@ async function recognizeOcrJobPages(stage: {
                 // fits the scratch left beside every live and reserved raster.
                 const startIndex = chunk.findIndex((plan) => plan.pageNumber === pageNumber);
                 if (startIndex < 0) {
-                    rasterBatchByPage.delete(pageNumber);
+                    if (!isEager) {
+                        rasterBatchByPage.delete(pageNumber);
+                    }
+                    return Promise.resolve('skipped-for-scratch');
+                }
+                if (isEager && chunk[startIndex]!.hostPlan === undefined) {
                     return Promise.resolve('skipped-for-scratch');
                 }
                 const steadyMaxPages =
                     chunk[startIndex]!.hostPlan !== undefined ? OCR_RASTER_STEADY_BATCH_MAX_PAGES : OCR_RASTER_BATCH_CHUNK_SIZE;
                 const maxPages = firstRasterDispatchPending ? OCR_RASTER_FIRST_BATCH_MAX_PAGES : steadyMaxPages;
                 const remainingLookaheadBudgetBytes = Math.max(0, lookaheadBudgetBytes - heldRasterBytes);
-                const hostBatchMaxScratchBytes = Math.min(PDF_RASTER_DEFAULT_MAX_SCRATCH_BYTES, remainingLookaheadBudgetBytes);
-                const expandedBatchMaxScratchBytes = Math.min(
+                let hostBatchMaxScratchBytes = Math.min(PDF_RASTER_DEFAULT_MAX_SCRATCH_BYTES, remainingLookaheadBudgetBytes);
+                let expandedBatchMaxScratchBytes = Math.min(
                     PDF_RASTER_DEFAULT_MAX_SCRATCH_BYTES,
                     Math.max(0, remainingLookaheadBudgetBytes - unmeasuredRasterShortfallBytes),
                 );
                 const rasterBatch: TRenderPlan[] = [];
                 let stoppedForScratch = false;
+                let maxEagerPageBytes = 0;
                 for (let index = startIndex; index < chunk.length && rasterBatch.length < maxPages; index += 1) {
                     const plan = chunk[index]!;
-                    if (index !== startIndex && !isUnclaimedChunkPage(plan, chunk)) {
+                    if (isEager) {
+                        if (
+                            plan.hostPlan === undefined ||
+                            reclaimedPrefetchedPages.has(plan.pageNumber) ||
+                            failureRecoveryPages.has(plan.pageNumber) ||
+                            demandedRenderPages.has(plan.pageNumber) ||
+                            !isUnclaimedChunkPage(plan, chunk)
+                        ) {
+                            break;
+                        }
+                    } else if (index !== startIndex && !isUnclaimedChunkPage(plan, chunk)) {
                         break;
                     }
                     const candidate = [...rasterBatch, plan];
+                    let iterHostMaxScratchBytes = hostBatchMaxScratchBytes;
+                    let iterExpandedMaxScratchBytes = expandedBatchMaxScratchBytes;
+                    if (isEager) {
+                        const candidateMaxPageBytes = Math.max(maxEagerPageBytes, plan.hostPlan!.pnmBytes);
+                        const laneReserveBytes = estimatePdfRasterScratchBytes(
+                            candidateMaxPageBytes,
+                            Math.max(0, lanes - 1) * candidateMaxPageBytes,
+                        );
+                        const effectiveEagerBudgetBytes = Math.min(
+                            lookaheadBudgetBytes,
+                            Math.max(0, scratchBudgetBytes - laneReserveBytes),
+                        );
+                        const remainingEagerBudgetBytes = Math.max(0, effectiveEagerBudgetBytes - heldRasterBytes);
+                        iterHostMaxScratchBytes = Math.min(PDF_RASTER_DEFAULT_MAX_SCRATCH_BYTES, remainingEagerBudgetBytes);
+                        iterExpandedMaxScratchBytes = Math.min(
+                            PDF_RASTER_DEFAULT_MAX_SCRATCH_BYTES,
+                            Math.max(0, remainingEagerBudgetBytes - unmeasuredRasterShortfallBytes),
+                        );
+                    }
                     const candidateMaxScratchBytes =
-                        candidate.length > OCR_RASTER_BATCH_CHUNK_SIZE ? expandedBatchMaxScratchBytes : hostBatchMaxScratchBytes;
+                        candidate.length > OCR_RASTER_BATCH_CHUNK_SIZE ? iterExpandedMaxScratchBytes : iterHostMaxScratchBytes;
                     if (estimateOcrHostBatchPeakScratchBytes(candidate) > candidateMaxScratchBytes) {
                         stoppedForScratch = true;
                         break;
                     }
+                    if (isEager) {
+                        maxEagerPageBytes = Math.max(maxEagerPageBytes, plan.hostPlan!.pnmBytes);
+                        hostBatchMaxScratchBytes = iterHostMaxScratchBytes;
+                        expandedBatchMaxScratchBytes = iterExpandedMaxScratchBytes;
+                    }
                     rasterBatch.push(plan);
+                }
+                // Eager prefetch commits only an untrimmed multi-page chunk;
+                // leave trimmed or singleton candidates untouched for demand.
+                if (isEager && (stoppedForScratch || rasterBatch.length <= 1)) {
+                    return Promise.resolve('skipped-for-scratch');
                 }
                 const runPages = new Set(rasterBatch.length > 1 ? rasterBatch.map((plan) => plan.pageNumber) : [pageNumber]);
                 const isLeftInChunk = (plan: TRenderPlan) =>
@@ -824,9 +906,26 @@ async function recognizeOcrJobPages(stage: {
                     lastPage: rasterBatch.at(-1)!.pageNumber,
                     pages: rasterBatch.length,
                     firstDispatch,
+                    eager: isEager,
                     peakScratchBytes: batchScratchBytes,
                     maxScratchBytes: runMaxScratchBytes,
                 });
+                const deferEagerScratchRefusal = (detail?: Record<string, unknown>): TRasterBatchStatus => {
+                    for (const plan of rasterBatch) {
+                        releaseRasterBytes(plan.pageNumber);
+                        failureRecoveryPages.add(plan.pageNumber);
+                    }
+                    // Map a fresh chunk reference so any lane that joined this eager run
+                    // follows the replacement chunk as a normal demand batch instead of
+                    // hitting the settled eager entry or fragmenting into single pages.
+                    mapRasterChunk([...rasterBatch]);
+                    log('debug', 'Eager OCR raster prefetch deferred after temporary scratch refusal', {
+                        firstPage: rasterBatch[0]!.pageNumber,
+                        lastPage: rasterBatch.at(-1)!.pageNumber,
+                        ...detail,
+                    });
+                    return 'skipped-for-scratch';
+                };
                 // The host call enqueues on its FIFO queue before the first await,
                 // so no later run opens ahead of this one.
                 const run = (async (): Promise<TRasterBatchStatus> => {
@@ -845,13 +944,34 @@ async function recognizeOcrJobPages(stage: {
                             log,
                             signal: pageSignal,
                         });
+                        // A scratch refusal on an unclaimed eager attempt with no
+                        // rendered pages leaves the chunk to normal demand without
+                        // turning temporary contention into published page errors.
+                        if (
+                            isEager &&
+                            hostResult.renderedPages.length === 0 &&
+                            hostResult.failedPages.length > 0 &&
+                            hostResult.failedPages.every((failedPage) => isTemporaryEagerScratchCode(failedPage.code))
+                        ) {
+                            return deferEagerScratchRefusal({code: hostResult.failedPages[0]!.code});
+                        }
                         // A long run can spend the host session's cumulative range
                         // budget where shorter runs succeed: its pages that never
                         // rendered go back to chunks of the incumbent size, each on
                         // a fresh host job once demanded. Remapped chunks never
                         // exceed that size, so this happens once per page.
                         const rangeLimitSuffix = resolveRangeLimitSuffix(rasterBatch, hostResult);
-                        const remappedPages = new Set(rangeLimitSuffix.map((plan) => plan.pageNumber));
+                        const rangeLimitPageNumbers = new Set(rangeLimitSuffix.map((plan) => plan.pageNumber));
+                        const eagerScratchDeferred = isEager
+                            ? rasterBatch.filter((plan) => {
+                                  if (rangeLimitPageNumbers.has(plan.pageNumber)) {
+                                      return false;
+                                  }
+                                  const failure = hostResult.failedPages.find((entry) => entry.pageNumber === plan.pageNumber);
+                                  return failure !== undefined && isTemporaryEagerScratchCode(failure.code);
+                              })
+                            : [];
+                        const remappedPages = new Set([...rangeLimitPageNumbers, ...eagerScratchDeferred.map((plan) => plan.pageNumber)]);
                         for (const failedPage of hostResult.failedPages) {
                             releaseRasterBytes(failedPage.pageNumber);
                             if (remappedPages.has(failedPage.pageNumber)) {
@@ -862,6 +982,20 @@ async function recognizeOcrJobPages(stage: {
                                 failure: failedPage,
                             });
                         }
+                        if (eagerScratchDeferred.length > 0) {
+                            log('debug', 'Eager OCR raster prefetch deferred scratch-refused pages after verified prefix', {
+                                firstPage: eagerScratchDeferred[0]!.pageNumber,
+                                lastPage: eagerScratchDeferred.at(-1)!.pageNumber,
+                                deferredPages: eagerScratchDeferred.length,
+                            });
+                            for (const plan of eagerScratchDeferred) {
+                                rasterBatchByPage.delete(plan.pageNumber);
+                                failureRecoveryPages.add(plan.pageNumber);
+                            }
+                            for (const remapped of planOcrRasterBatches(eagerScratchDeferred)) {
+                                mapRasterChunk(remapped);
+                            }
+                        }
                         if (rangeLimitSuffix.length > 0) {
                             log('debug', 'OCR raster batch reached the host range budget; re-planning its remaining pages', {
                                 firstPage: rangeLimitSuffix[0]!.pageNumber,
@@ -869,6 +1003,7 @@ async function recognizeOcrJobPages(stage: {
                             });
                             for (const plan of rangeLimitSuffix) {
                                 rasterBatchByPage.delete(plan.pageNumber);
+                                failureRecoveryPages.add(plan.pageNumber);
                             }
                             for (const remapped of planOcrRasterBatches(rangeLimitSuffix)) {
                                 mapRasterChunk(remapped);
@@ -883,6 +1018,7 @@ async function recognizeOcrJobPages(stage: {
                             for (const plan of unrenderedSuffix) {
                                 releaseRasterBytes(plan.pageNumber);
                                 rasterBatchByPage.delete(plan.pageNumber);
+                                failureRecoveryPages.add(plan.pageNumber);
                             }
                             for (const remapped of planOcrRasterBatches(unrenderedSuffix)) {
                                 mapRasterChunk(remapped);
@@ -912,6 +1048,16 @@ async function recognizeOcrJobPages(stage: {
                                 releaseRasterBytes(plan.pageNumber);
                             }
                         }
+                        if (
+                            isEager &&
+                            !scratchUncertain &&
+                            !pageSignal.aborted &&
+                            !isAbortError(error) &&
+                            error instanceof PdfRasterHostError &&
+                            isTemporaryEagerScratchCode(error.code)
+                        ) {
+                            return deferEagerScratchRefusal({code: error.code});
+                        }
                         throw error;
                     } finally {
                         activeHostRenderCount = Math.max(0, activeHostRenderCount - 1);
@@ -924,17 +1070,79 @@ async function recognizeOcrJobPages(stage: {
                     }
                 })();
                 rasterBatchRuns.set(rasterBatch, run);
+                if (isEager) {
+                    // Observe unjoined eager rejections immediately so no rejection escapes
+                    // unhandled and job-fatal host errors still abort the job.
+                    void run.catch((error: unknown) => {
+                        if (getUnprovenNativeTerminationDetail(error) !== undefined) {
+                            abortForUnproven(error, 'native');
+                            return;
+                        }
+                        if (isOcrFatalRasterError(error)) {
+                            if (!jobSignal.aborted) {
+                                jobAbort.abort(new OcrFatalJobError(getErrorMessage(error), {cause: error}));
+                            }
+                            return;
+                        }
+                        if (isOcrFatalJobError(error) && !jobSignal.aborted) {
+                            jobAbort.abort(error);
+                        }
+                    });
+                }
                 return run;
             };
 
-            const renderPage = async (pageNumber: number, dpi: number, pageSignal: AbortSignal) => {
+            maybeStartEagerRasterPrefetch = () => {
+                if (
+                    draining ||
+                    firstRasterDispatchPending ||
+                    activeHostRenderCount > 0 ||
+                    prefetchedRasters.size > 0 ||
+                    scratchReleaseWaiters.size > 0 ||
+                    activeLaneSignal === null ||
+                    activeLaneSignal.aborted ||
+                    jobSignal.aborted
+                ) {
+                    return;
+                }
+                const nextPage = scheduledPages.find(
+                    (page) =>
+                        !restorablePages.has(page.pageNumber) &&
+                        !demandedRenderPages.has(page.pageNumber) &&
+                        !prefetchedRasters.has(page.pageNumber),
+                );
+                if (
+                    nextPage === undefined ||
+                    reclaimedPrefetchedPages.has(nextPage.pageNumber) ||
+                    failureRecoveryPages.has(nextPage.pageNumber) ||
+                    prefetchedFailures.has(nextPage.pageNumber)
+                ) {
+                    return;
+                }
+                const chunk = rasterBatchByPage.get(nextPage.pageNumber);
+                if (chunk === undefined || chunk.length <= 1 || rasterBatchRuns.has(chunk)) {
+                    return;
+                }
+                const plannedEntry = chunk.find((entry) => entry.pageNumber === nextPage.pageNumber);
+                const plannedDpi = resolveOcrPageDpi(extractionDpi, sourceDpiByPage.get(nextPage.pageNumber));
+                if (plannedEntry === undefined || plannedEntry.hostPlan === undefined || plannedEntry.dpi !== plannedDpi) {
+                    return;
+                }
+                void renderRasterBatch(nextPage.pageNumber, chunk, activeLaneSignal, 'eager');
+            };
+
+            const renderPage = async (pageNumber: number, dpi: number, pageSignal: AbortSignal, renderOptions?: IOcrRenderPageOptions) => {
                 let renderedPath: string | undefined;
                 let heldSinglePage = false;
+                let tookPrefetchedRaster = false;
+                activeLaneSignal = pageSignal;
                 claimedRenderPages.add(pageNumber);
+                demandedRenderPages.add(pageNumber);
                 try {
                     const prefetched = takePrefetchedRaster(pageNumber, dpi);
                     if (prefetched !== undefined) {
                         renderedPath = prefetched.path;
+                        tookPrefetchedRaster = true;
                     } else {
                         const prefetchedFailure = takePrefetchedFailure(pageNumber, dpi);
                         if (prefetchedFailure !== undefined) {
@@ -962,12 +1170,17 @@ async function recognizeOcrJobPages(stage: {
                         }
                         const batchStatus = await renderRasterBatch(pageNumber, rasterBatch, pageSignal);
                         if (batchStatus === 'skipped-for-scratch') {
+                            const replacementBatch = rasterBatchByPage.get(pageNumber);
+                            if (replacementBatch !== undefined && replacementBatch !== rasterBatch) {
+                                continue;
+                            }
                             break;
                         }
                         hostBatchAttempted = true;
                         const batchPrefetched = takePrefetchedRaster(pageNumber, dpi);
                         if (batchPrefetched !== undefined) {
                             renderedPath = batchPrefetched.path;
+                            tookPrefetchedRaster = true;
                             break;
                         }
                         const batchFailure = takePrefetchedFailure(pageNumber, dpi);
@@ -1090,12 +1303,16 @@ async function recognizeOcrJobPages(stage: {
                         throw new Error(`PDF raster host did not produce a raster for page ${pageNumber}`);
                     }
                     rasterBackendByPage.set(pageNumber, 'pdf-raster-host');
+                    if (tookPrefetchedRaster && prefetchedRasters.size === 0) {
+                        maybeStartEagerRasterPrefetch();
+                    }
                     return await prepareOcrPageRasterFile({
                         renderedPath,
                         pageNumber,
                         dpi,
                         cleanupMode,
                         cleanupThreads,
+                        detectOrientation: renderOptions?.detectOrientation === true,
                         brokerOwnerId: `ocr:${job.jobId}`,
                         log,
                         signal: pageSignal,
@@ -1166,7 +1383,7 @@ async function recognizeOcrJobPages(stage: {
                     lanes,
                     signal: jobSignal,
                     renderPage,
-                    releaseRaster: (pageNumber, raster) => removeRasterFile(pageNumber, raster.image.path),
+                    releaseRaster: (pageNumber, raster) => removeRasterFile(pageNumber, raster.image.path, {triggerEagerPrefetch: true}),
                     detectOrientation: (pageNumber, raster, orientationSignal) =>
                         runNativeOcrAnalyzer(raster.image.path, () =>
                             tryDetectOcrPageOrientation(raster.image.path, pageNumber, log, orientationSignal, `ocr:${job.jobId}`),
@@ -1234,6 +1451,7 @@ async function recognizeOcrJobPages(stage: {
                     },
                 });
             } finally {
+                draining = true;
                 // A settling run can start another (a re-planned range suffix);
                 // drain until no run is in flight before removing any file.
                 for (let drainedRuns = -1; drainedRuns !== rasterBatchRuns.size;) {
@@ -1261,6 +1479,7 @@ async function recognizeOcrJobPages(stage: {
                 }
                 await Promise.all(pendingRasterRemovals);
             }
+            throwIfAborted(jobSignal);
             errors.push(...batch.errors.items);
             diagnostics.push(...batch.diagnostics.items);
             for (const pageNumber of batch.acceptedPages) {

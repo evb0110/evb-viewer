@@ -67,7 +67,7 @@ async function preprocess(payload: TBrowserOcrPreprocessRequest['payload']): Pro
     const size = payload.image instanceof Uint8Array ? readPnmSize(raster) : payload.image;
     let outcome: Awaited<ReturnType<typeof preprocessBrowserOcrPage>>;
     try {
-        outcome = await preprocessBrowserOcrPage(raster, payload.mode, payload.dpi);
+        outcome = await preprocessBrowserOcrPage(raster, payload.mode, payload.dpi, 'raw', payload.detectOrientation === true);
     } catch (error) {
         if (error instanceof NativeWasmThreadStartError) {
             throw new ThreadedEngineUnavailable(error, {
@@ -102,6 +102,7 @@ async function preprocess(payload: TBrowserOcrPreprocessRequest['payload']): Pro
         width: size.width,
         height: size.height,
         ...(outcome.result.inverseTransform ? {inverseMatrix: outcome.result.inverseTransform.matrix} : {}),
+        ...(outcome.result.orientation === undefined ? {} : {orientation: outcome.result.orientation}),
     };
 }
 

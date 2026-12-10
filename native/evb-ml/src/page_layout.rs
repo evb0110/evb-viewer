@@ -7,8 +7,8 @@
 
 use crate::{
     conv1d_k1, conv1d_k5_relu, conv2d_1x1, conv2d_3x3_s1_relu, conv2d_3x3_s2_relu, dec_stage,
-    ds_seq, letterbox_4ch, maxpool2d_2x2, sigmoid, ConvParams, DecStageParams, DsBlockParams,
-    EvbNetArchive, LetterboxSpec,
+    ds_seq, letterbox_4ch, letterbox_4ch_gray, maxpool2d_2x2, sigmoid, ConvParams, DecStageParams,
+    DsBlockParams, EvbNetArchive, LetterboxSpec,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
@@ -26,6 +26,14 @@ pub fn analyze_page_layout(
     sample_rgb: impl FnMut(usize, usize) -> [u8; 3],
 ) -> PageLayoutAnalysis {
     global_page_layout_model().analyze(src_w, src_h, sample_rgb)
+}
+
+pub fn analyze_page_layout_gray(
+    src_w: usize,
+    src_h: usize,
+    sample_gray: impl FnMut(usize, usize) -> u8,
+) -> PageLayoutAnalysis {
+    global_page_layout_model().analyze_gray(src_w, src_h, sample_gray)
 }
 
 pub const LAYOUT_IN_W: usize = 384;
@@ -201,9 +209,24 @@ impl PageLayoutModel {
         sample_rgb: impl FnMut(usize, usize) -> [u8; 3],
     ) -> PageLayoutAnalysis {
         let (input, spec) = letterbox_4ch(src_w, src_h, LAYOUT_IN_W, LAYOUT_IN_H, sample_rgb);
-        let (masks_raw, gutter_raw) = self.forward(&input);
-        let grid_f32 = unletterbox_masks(&masks_raw, spec);
-        let gutter_unlb = unletterbox_gutter(&gutter_raw, spec);
+        self.analyze_from_letterboxed(&input, spec)
+    }
+
+    pub fn analyze_gray(
+        &self,
+        src_w: usize,
+        src_h: usize,
+        sample_gray: impl FnMut(usize, usize) -> u8,
+    ) -> PageLayoutAnalysis {
+        let (input, spec) = letterbox_4ch_gray(src_w, src_h, LAYOUT_IN_W, LAYOUT_IN_H, sample_gray);
+        self.analyze_from_letterboxed(&input, spec)
+    }
+
+    fn analyze_from_letterboxed(&self, input: &[f32], spec: LetterboxSpec) -> PageLayoutAnalysis {
+        let (masks_raw, gutter_raw) = self.forward(input);
+        let x_taps = build_unletterbox_x_taps(spec);
+        let grid_f32 = unletterbox_masks_with_x_taps(&masks_raw, spec, &x_taps);
+        let gutter_unlb = unletterbox_gutter_with_x_taps(&gutter_raw, &x_taps);
 
         let column_gutters = extract_column_gutters(&grid_f32, &gutter_unlb);
         let table_boxes = extract_connected_boxes(&grid_f32, CH_TABLE, 0.45, 0.012);
@@ -225,58 +248,104 @@ impl PageLayoutModel {
     }
 }
 
-fn unletterbox_masks(masks: &[f32], spec: LetterboxSpec) -> Vec<f32> {
+#[derive(Clone, Copy)]
+struct UnletterboxTap {
+    i0: usize,
+    i1: usize,
+    w0: f32,
+    w1: f32,
+}
+
+fn build_unletterbox_x_taps(spec: LetterboxSpec) -> [UnletterboxTap; LAYOUT_GRID_W] {
+    let x0 = spec.x0 as f32 * (LAYOUT_OUT_W as f32 / LAYOUT_IN_W as f32);
+    let nw = (spec.nw as f32 * (LAYOUT_OUT_W as f32 / LAYOUT_IN_W as f32)).max(1.0);
+    std::array::from_fn(|ox| {
+        let fx = (x0 + ((ox as f32 + 0.5) / LAYOUT_GRID_W as f32) * nw - 0.5)
+            .clamp(0.0, (LAYOUT_OUT_W - 1) as f32);
+        let ix0 = fx.floor() as usize;
+        let ix1 = (ix0 + 1).min(LAYOUT_OUT_W - 1);
+        let wx1 = fx - ix0 as f32;
+        let wx0 = 1.0 - wx1;
+        UnletterboxTap {
+            i0: ix0,
+            i1: ix1,
+            w0: wx0,
+            w1: wx1,
+        }
+    })
+}
+
+fn build_unletterbox_y_taps(spec: LetterboxSpec) -> [UnletterboxTap; LAYOUT_GRID_H] {
+    let y0 = spec.y0 as f32 * (LAYOUT_OUT_H as f32 / LAYOUT_IN_H as f32);
+    let nh = (spec.nh as f32 * (LAYOUT_OUT_H as f32 / LAYOUT_IN_H as f32)).max(1.0);
+    std::array::from_fn(|oy| {
+        let fy = (y0 + ((oy as f32 + 0.5) / LAYOUT_GRID_H as f32) * nh - 0.5)
+            .clamp(0.0, (LAYOUT_OUT_H - 1) as f32);
+        let iy0 = fy.floor() as usize;
+        let iy1 = (iy0 + 1).min(LAYOUT_OUT_H - 1);
+        let wy1 = fy - iy0 as f32;
+        let wy0 = 1.0 - wy1;
+        UnletterboxTap {
+            i0: iy0,
+            i1: iy1,
+            w0: wy0,
+            w1: wy1,
+        }
+    })
+}
+
+fn unletterbox_masks_with_x_taps(
+    masks: &[f32],
+    spec: LetterboxSpec,
+    x_taps: &[UnletterboxTap; LAYOUT_GRID_W],
+) -> Vec<f32> {
     let raw_plane = LAYOUT_OUT_H * LAYOUT_OUT_W;
     let out_plane = LAYOUT_GRID_H * LAYOUT_GRID_W;
     let mut out = vec![0.0f32; LAYOUT_NUM_CHANNELS * out_plane];
-
-    let x0 = spec.x0 as f32 * (LAYOUT_OUT_W as f32 / LAYOUT_IN_W as f32);
-    let y0 = spec.y0 as f32 * (LAYOUT_OUT_H as f32 / LAYOUT_IN_H as f32);
-    let nw = (spec.nw as f32 * (LAYOUT_OUT_W as f32 / LAYOUT_IN_W as f32)).max(1.0);
-    let nh = (spec.nh as f32 * (LAYOUT_OUT_H as f32 / LAYOUT_IN_H as f32)).max(1.0);
+    let y_taps = build_unletterbox_y_taps(spec);
 
     for ch in 0..LAYOUT_NUM_CHANNELS {
         let src = &masks[ch * raw_plane..(ch + 1) * raw_plane];
         let dst = &mut out[ch * out_plane..(ch + 1) * out_plane];
-        for oy in 0..LAYOUT_GRID_H {
-            let fy = (y0 + ((oy as f32 + 0.5) / LAYOUT_GRID_H as f32) * nh - 0.5)
-                .clamp(0.0, (LAYOUT_OUT_H - 1) as f32);
-            let iy0 = fy.floor() as usize;
-            let iy1 = (iy0 + 1).min(LAYOUT_OUT_H - 1);
-            let wy1 = fy - iy0 as f32;
-            let wy0 = 1.0 - wy1;
-            for ox in 0..LAYOUT_GRID_W {
-                let fx = (x0 + ((ox as f32 + 0.5) / LAYOUT_GRID_W as f32) * nw - 0.5)
-                    .clamp(0.0, (LAYOUT_OUT_W - 1) as f32);
-                let ix0 = fx.floor() as usize;
-                let ix1 = (ix0 + 1).min(LAYOUT_OUT_W - 1);
-                let wx1 = fx - ix0 as f32;
-                let wx0 = 1.0 - wx1;
-                let v00 = src[iy0 * LAYOUT_OUT_W + ix0];
-                let v10 = src[iy0 * LAYOUT_OUT_W + ix1];
-                let v01 = src[iy1 * LAYOUT_OUT_W + ix0];
-                let v11 = src[iy1 * LAYOUT_OUT_W + ix1];
-                dst[oy * LAYOUT_GRID_W + ox] =
-                    (v00 * wx0 + v10 * wx1) * wy0 + (v01 * wx0 + v11 * wx1) * wy1;
+        for (oy, yt) in y_taps.iter().enumerate() {
+            let row0 = &src[yt.i0 * LAYOUT_OUT_W..(yt.i0 + 1) * LAYOUT_OUT_W];
+            let row1 = &src[yt.i1 * LAYOUT_OUT_W..(yt.i1 + 1) * LAYOUT_OUT_W];
+            let dst_row = &mut dst[oy * LAYOUT_GRID_W..(oy + 1) * LAYOUT_GRID_W];
+            let wy0 = yt.w0;
+            let wy1 = yt.w1;
+            for (dst_px, xt) in dst_row.iter_mut().zip(x_taps.iter()) {
+                let v00 = row0[xt.i0];
+                let v10 = row0[xt.i1];
+                let v01 = row1[xt.i0];
+                let v11 = row1[xt.i1];
+                *dst_px = (v00 * xt.w0 + v10 * xt.w1) * wy0 + (v01 * xt.w0 + v11 * xt.w1) * wy1;
             }
         }
     }
     out
 }
 
-fn unletterbox_gutter(gutter_raw: &[f32], spec: LetterboxSpec) -> Vec<f32> {
-    let x0 = spec.x0 as f32 * (LAYOUT_OUT_W as f32 / LAYOUT_IN_W as f32);
-    let nw = (spec.nw as f32 * (LAYOUT_OUT_W as f32 / LAYOUT_IN_W as f32)).max(1.0);
+fn unletterbox_gutter_with_x_taps(
+    gutter_raw: &[f32],
+    x_taps: &[UnletterboxTap; LAYOUT_GRID_W],
+) -> Vec<f32> {
     let mut out = vec![0.0f32; LAYOUT_GRID_W];
-    for (ox, slot) in out.iter_mut().enumerate().take(LAYOUT_GRID_W) {
-        let fx = (x0 + ((ox as f32 + 0.5) / LAYOUT_GRID_W as f32) * nw - 0.5)
-            .clamp(0.0, (LAYOUT_OUT_W - 1) as f32);
-        let ix0 = fx.floor() as usize;
-        let ix1 = (ix0 + 1).min(LAYOUT_OUT_W - 1);
-        let wx1 = fx - ix0 as f32;
-        *slot = gutter_raw[ix0] * (1.0 - wx1) + gutter_raw[ix1] * wx1;
+    for (slot, xt) in out.iter_mut().zip(x_taps.iter()) {
+        *slot = gutter_raw[xt.i0] * xt.w0 + gutter_raw[xt.i1] * xt.w1;
     }
     out
+}
+
+#[cfg(test)]
+fn unletterbox_masks(masks: &[f32], spec: LetterboxSpec) -> Vec<f32> {
+    let x_taps = build_unletterbox_x_taps(spec);
+    unletterbox_masks_with_x_taps(masks, spec, &x_taps)
+}
+
+#[cfg(test)]
+fn unletterbox_gutter(gutter_raw: &[f32], spec: LetterboxSpec) -> Vec<f32> {
+    let x_taps = build_unletterbox_x_taps(spec);
+    unletterbox_gutter_with_x_taps(gutter_raw, &x_taps)
 }
 
 fn extract_column_gutters(grid: &[f32], gutter_1d: &[f32]) -> Vec<ColumnGutter> {
@@ -512,5 +581,124 @@ mod tests {
         assert_eq!(analysis.grid_height, LAYOUT_GRID_H);
         // 9 * 48 * 64 = 27648 bytes -> 36864 base64 chars
         assert_eq!(analysis.role_grid_base64.len(), 36864);
+    }
+
+    fn ref_unletterbox_masks(masks: &[f32], spec: LetterboxSpec) -> Vec<f32> {
+        let raw_plane = LAYOUT_OUT_H * LAYOUT_OUT_W;
+        let out_plane = LAYOUT_GRID_H * LAYOUT_GRID_W;
+        let mut out = vec![0.0f32; LAYOUT_NUM_CHANNELS * out_plane];
+
+        let x0 = spec.x0 as f32 * (LAYOUT_OUT_W as f32 / LAYOUT_IN_W as f32);
+        let y0 = spec.y0 as f32 * (LAYOUT_OUT_H as f32 / LAYOUT_IN_H as f32);
+        let nw = (spec.nw as f32 * (LAYOUT_OUT_W as f32 / LAYOUT_IN_W as f32)).max(1.0);
+        let nh = (spec.nh as f32 * (LAYOUT_OUT_H as f32 / LAYOUT_IN_H as f32)).max(1.0);
+
+        for ch in 0..LAYOUT_NUM_CHANNELS {
+            let src = &masks[ch * raw_plane..(ch + 1) * raw_plane];
+            let dst = &mut out[ch * out_plane..(ch + 1) * out_plane];
+            for oy in 0..LAYOUT_GRID_H {
+                let fy = (y0 + ((oy as f32 + 0.5) / LAYOUT_GRID_H as f32) * nh - 0.5)
+                    .clamp(0.0, (LAYOUT_OUT_H - 1) as f32);
+                let iy0 = fy.floor() as usize;
+                let iy1 = (iy0 + 1).min(LAYOUT_OUT_H - 1);
+                let wy1 = fy - iy0 as f32;
+                let wy0 = 1.0 - wy1;
+                for ox in 0..LAYOUT_GRID_W {
+                    let fx = (x0 + ((ox as f32 + 0.5) / LAYOUT_GRID_W as f32) * nw - 0.5)
+                        .clamp(0.0, (LAYOUT_OUT_W - 1) as f32);
+                    let ix0 = fx.floor() as usize;
+                    let ix1 = (ix0 + 1).min(LAYOUT_OUT_W - 1);
+                    let wx1 = fx - ix0 as f32;
+                    let wx0 = 1.0 - wx1;
+                    let v00 = src[iy0 * LAYOUT_OUT_W + ix0];
+                    let v10 = src[iy0 * LAYOUT_OUT_W + ix1];
+                    let v01 = src[iy1 * LAYOUT_OUT_W + ix0];
+                    let v11 = src[iy1 * LAYOUT_OUT_W + ix1];
+                    dst[oy * LAYOUT_GRID_W + ox] =
+                        (v00 * wx0 + v10 * wx1) * wy0 + (v01 * wx0 + v11 * wx1) * wy1;
+                }
+            }
+        }
+        out
+    }
+
+    fn ref_unletterbox_gutter(gutter_raw: &[f32], spec: LetterboxSpec) -> Vec<f32> {
+        let x0 = spec.x0 as f32 * (LAYOUT_OUT_W as f32 / LAYOUT_IN_W as f32);
+        let nw = (spec.nw as f32 * (LAYOUT_OUT_W as f32 / LAYOUT_IN_W as f32)).max(1.0);
+        let mut out = vec![0.0f32; LAYOUT_GRID_W];
+        for (ox, slot) in out.iter_mut().enumerate().take(LAYOUT_GRID_W) {
+            let fx = (x0 + ((ox as f32 + 0.5) / LAYOUT_GRID_W as f32) * nw - 0.5)
+                .clamp(0.0, (LAYOUT_OUT_W - 1) as f32);
+            let ix0 = fx.floor() as usize;
+            let ix1 = (ix0 + 1).min(LAYOUT_OUT_W - 1);
+            let wx1 = fx - ix0 as f32;
+            *slot = gutter_raw[ix0] * (1.0 - wx1) + gutter_raw[ix1] * wx1;
+        }
+        out
+    }
+
+    #[test]
+    fn unletterbox_masks_and_gutter_match_scalar_reference_to_bits() {
+        let masks: Vec<f32> = (0..(LAYOUT_NUM_CHANNELS * LAYOUT_OUT_H * LAYOUT_OUT_W))
+            .map(|i| ((i.wrapping_mul(2654435761) >> 8) & 0xffff) as f32 / 65535.0)
+            .collect();
+        let gutter: Vec<f32> = (0..LAYOUT_OUT_W)
+            .map(|i| ((i.wrapping_mul(1103515245).wrapping_add(12345)) & 0xffff) as f32 / 65535.0)
+            .collect();
+
+        for spec in [
+            LetterboxSpec {
+                nw: 384,
+                nh: 512,
+                x0: 0,
+                y0: 0,
+            },
+            LetterboxSpec {
+                nw: 362,
+                nh: 512,
+                x0: 11,
+                y0: 0,
+            },
+            LetterboxSpec {
+                nw: 384,
+                nh: 288,
+                x0: 0,
+                y0: 112,
+            },
+            LetterboxSpec {
+                nw: 1,
+                nh: 512,
+                x0: 191,
+                y0: 0,
+            },
+            LetterboxSpec {
+                nw: 384,
+                nh: 1,
+                x0: 0,
+                y0: 255,
+            },
+        ] {
+            let want_m = ref_unletterbox_masks(&masks, spec);
+            let got_m = unletterbox_masks(&masks, spec);
+            assert_eq!(got_m.len(), want_m.len());
+            for (i, (&g, &w)) in got_m.iter().zip(want_m.iter()).enumerate() {
+                assert_eq!(
+                    g.to_bits(),
+                    w.to_bits(),
+                    "unletterbox_masks mismatch at {i} for {spec:?}"
+                );
+            }
+
+            let want_g = ref_unletterbox_gutter(&gutter, spec);
+            let got_g = unletterbox_gutter(&gutter, spec);
+            assert_eq!(got_g.len(), want_g.len());
+            for (i, (&g, &w)) in got_g.iter().zip(want_g.iter()).enumerate() {
+                assert_eq!(
+                    g.to_bits(),
+                    w.to_bits(),
+                    "unletterbox_gutter mismatch at {i} for {spec:?}"
+                );
+            }
+        }
     }
 }

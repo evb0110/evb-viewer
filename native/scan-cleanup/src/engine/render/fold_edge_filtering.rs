@@ -1,10 +1,10 @@
 //! Acquisition rails on full pages and foreign fragments at a spread's fold.
 
 use super::*;
-use crate::engine::edge_band::rail_removal;
+use crate::engine::edge_band::rail_removal_optional;
 
 pub(crate) struct Input<'a> {
-    pub binary: &'a BinaryImage,
+    pub binary: Cow<'a, BinaryImage>,
     pub picture_mask: Option<&'a BinaryImage>,
     pub text_mask: Option<&'a BinaryImage>,
     pub text_vicinity_mask: Option<&'a BinaryImage>,
@@ -22,7 +22,7 @@ pub(crate) struct Input<'a> {
 
 pub(crate) struct Output {
     pub kept: BinaryImage,
-    pub removed: BinaryImage,
+    pub removed: Option<BinaryImage>,
     pub acquisition_removed: Option<BinaryImage>,
 }
 
@@ -396,33 +396,35 @@ pub(crate) fn run(input: Input<'_>) -> Output {
         dpi,
         canonical_dpi,
     } = input;
+    let (width, height) = (binary.width(), binary.height());
     let (mut kept, removed) = if split.classification != LayoutClassification::TwoPageSpread
         || half == PageHalf::Full
-        || binary.width() == 0
-        || binary.height() == 0
+        || width == 0
+        || height == 0
     {
-        let removed = if half == PageHalf::Full && binary.width() > 0 && binary.height() > 0 {
-            map_rect_bounds(region, |point| render_plan.source_to_output(point)).map_or_else(
-                || BinaryImage::new(binary.width(), binary.height()),
-                |page| {
-                    rail_removal(
-                        binary,
-                        Some(page),
-                        [picture_mask, text_mask, text_vicinity_mask],
-                    )
-                },
-            )
+        let removed = if half == PageHalf::Full && width > 0 && height > 0 {
+            map_rect_bounds(region, |point| render_plan.source_to_output(point)).and_then(|page| {
+                rail_removal_optional(
+                    &binary,
+                    Some(page),
+                    [picture_mask, text_mask, text_vicinity_mask],
+                )
+            })
         } else {
-            BinaryImage::new(binary.width(), binary.height())
+            None
         };
-        (binary.subtract(&removed), removed)
+        match removed {
+            Some(removed) => (binary.subtract(&removed), Some(removed)),
+            None => (binary.into_owned(), None),
+        }
     } else {
-        debug_assert!(picture_mask
-            .is_none_or(|mask| (mask.width(), mask.height()) == (binary.width(), binary.height())));
-        debug_assert!(text_mask
-            .is_none_or(|mask| (mask.width(), mask.height()) == (binary.width(), binary.height())));
-        debug_assert!(text_vicinity_mask
-            .is_none_or(|mask| (mask.width(), mask.height()) == (binary.width(), binary.height())));
+        debug_assert!(
+            picture_mask.is_none_or(|mask| (mask.width(), mask.height()) == (width, height))
+        );
+        debug_assert!(text_mask.is_none_or(|mask| (mask.width(), mask.height()) == (width, height)));
+        debug_assert!(
+            text_vicinity_mask.is_none_or(|mask| (mask.width(), mask.height()) == (width, height))
+        );
 
         if let Some(fold_geometry) = prepare_fold_geometry(FoldGeometryInput {
             half,
@@ -431,7 +433,7 @@ pub(crate) fn run(input: Input<'_>) -> Output {
             source_content_box,
         }) {
             let filter_context = prepare_filter_context(FilterContextInput {
-                binary,
+                binary: &binary,
                 picture_mask,
                 text_mask,
                 text_vicinity_mask,
@@ -444,18 +446,13 @@ pub(crate) fn run(input: Input<'_>) -> Output {
             let rail_labels = classify_rail_candidates(&filter_context);
             let kept = retain_fragments(&filter_context, &rail_labels);
             let removed = binary.subtract(&kept);
-            (kept, removed)
+            (kept, Some(removed))
         } else {
-            (
-                binary.clone(),
-                BinaryImage::new(binary.width(), binary.height()),
-            )
+            (binary.into_owned(), None)
         }
     };
     let mut acquisition_removed = None;
-    if let Some(acquisition_mask) =
-        acquisition_edge_mask.filter(|_| binary.width() > 0 && binary.height() > 0)
-    {
+    if let Some(acquisition_mask) = acquisition_edge_mask.filter(|_| width > 0 && height > 0) {
         let (acq_binary_removed, acq_bg_removed) = remove_acquisition_edge_bars(
             &kept,
             acquisition_mask,

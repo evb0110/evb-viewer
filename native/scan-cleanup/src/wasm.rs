@@ -325,6 +325,20 @@ pub(crate) struct WasmRenderPageRequestV2 {
     #[serde(default)]
     #[cfg_attr(test, ts(optional = nullable))]
     pub(crate) ink_consistency: Option<WasmRenderInkConsistencyV3>,
+    /// When true on a single-output render, runs `OrientationNet` on the
+    /// published composite plane and returns `{"orientation": ...}` in
+    /// `detailsJson`. Orientation errors are isolated so preprocessing still
+    /// succeeds with `orientation: null`.
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub(crate) detect_orientation: bool,
+}
+
+/// Optional details returned by `OP_RENDER_PAGE` when `detectOrientation` is requested.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WasmRenderPageDetailsV3 {
+    orientation: Option<evb_ml::orientation::OrientationPrediction>,
 }
 
 /// Per-page document ink consistency evidence passed to a render request.
@@ -699,6 +713,11 @@ impl PageRasterSource for RequestRasters<'_> {
         matches!(self.analysis, AnalysisRaster::Input)
     }
 
+    fn input_is_ppm(&self) -> bool {
+        self.bytes(PageRaster::Input)
+            .is_ok_and(raster::is_ppm_signature)
+    }
+
     fn input_may_have_chroma(&self, options: &CleanupOptions) -> Result<bool, NativeError> {
         self.decode("Input", self.bytes(PageRaster::Input)?, |bytes| {
             raster::bytes_may_have_chroma(bytes, options.max_pixels, options.max_dimension)
@@ -1044,6 +1063,8 @@ fn page_cache(source_page_index: usize) -> PageCache {
 struct FramePlaneSink {
     encoded: bool,
     planes: Vec<FramePlane>,
+    detect_orientation: bool,
+    orientation: Option<evb_ml::orientation::OrientationPrediction>,
 }
 
 struct FramePlane {
@@ -1111,6 +1132,47 @@ fn pack_raw_bilevel(image: &BinaryImage) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+fn detect_orientation_from_plane(
+    pixels: &PlanePixels<'_>,
+) -> Option<evb_ml::orientation::OrientationPrediction> {
+    let (width, height) = match pixels {
+        PlanePixels::Gray(image) => (image.width(), image.height()),
+        PlanePixels::Rgb(image) => (image.width(), image.height()),
+        PlanePixels::Bilevel(image) => (image.width(), image.height()),
+    };
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let prediction = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match pixels {
+        PlanePixels::Gray(image) => {
+            evb_ml::orientation::detect_page_orientation(width, height, |x, y| {
+                let v = image.get(x, y);
+                [v, v, v]
+            })
+        }
+        PlanePixels::Rgb(image) => {
+            evb_ml::orientation::detect_page_orientation(width, height, |x, y| image.get(x, y))
+        }
+        PlanePixels::Bilevel(image) => {
+            evb_ml::orientation::detect_page_orientation(width, height, |x, y| {
+                let v = if image.get(x, y) { 0 } else { 255 };
+                [v, v, v]
+            })
+        }
+    }))
+    .ok()?;
+    let valid = matches!(prediction.detected_degrees, 0 | 90 | 180 | 270)
+        && prediction.confidence.is_finite()
+        && (0.0..=1.0).contains(&prediction.confidence)
+        && prediction.has_text.is_finite()
+        && (0.0..=1.0).contains(&prediction.has_text)
+        && prediction
+            .probabilities
+            .iter()
+            .all(|prob| prob.is_finite() && (0.0..=1.0).contains(prob));
+    valid.then_some(prediction)
+}
+
 impl PlaneSink for FramePlaneSink {
     fn publish(&mut self, plane: &OutputPlane<'_>) -> Result<(), String> {
         let (kind, width, height) = match &plane.pixels {
@@ -1163,10 +1225,16 @@ impl PlaneSink for FramePlaneSink {
             height,
             data,
         });
+        if self.detect_orientation && plane.role == PlaneRole::Composite {
+            self.orientation = detect_orientation_from_plane(&plane.pixels);
+        }
         Ok(())
     }
 
     fn discard(&mut self, role: PlaneRole) {
+        if role == PlaneRole::Composite {
+            self.orientation = None;
+        }
         let role = plane_role_code(role);
         self.planes.retain(|plane| plane.role != role);
     }
@@ -1193,7 +1261,10 @@ fn run_render_page(frame: &RequestFrame<'_>) -> Result<Vec<u8>, Box<dyn Error>> 
     let request: WasmRenderPageRequestV2 =
         deserialize_json_slice(frame.request_json, "scan-cleanup WASM render request")?;
     let final_render = request.render_mode == RenderMode::Final;
-    if final_render {
+    // OCR preprocessing runs single-shot per page (and may skip stage caching
+    // altogether via the L1 fast path), so bypass and clear the persistent
+    // preview cache to avoid SHA-256 hashing every OCR raster or retaining 64 MiB.
+    if final_render || request.options.ocr_mode {
         clear_preview_cache();
     }
     let input = frame.required(ATTACHMENT_INPUT, "input raster")?;
@@ -1266,11 +1337,12 @@ fn run_render_page(frame: &RequestFrame<'_>) -> Result<Vec<u8>, Box<dyn Error>> 
         None => None,
     };
     let declared = request.outputs.as_deref().unwrap_or_default();
-    let cache = if !final_render && request.detail_render_plan.is_none() {
-        preview_page_cache(preview_source_fingerprint(&request, frame))
-    } else {
-        page_cache(request.source_page_index)
-    };
+    let cache =
+        if !final_render && request.detail_render_plan.is_none() && !request.options.ocr_mode {
+            preview_page_cache(preview_source_fingerprint(&request, frame))
+        } else {
+            page_cache(request.source_page_index)
+        };
     let rendered = render_page(
         &rasters,
         PageRenderRequest {
@@ -1305,10 +1377,21 @@ fn run_render_page(frame: &RequestFrame<'_>) -> Result<Vec<u8>, Box<dyn Error>> 
         options,
         ..
     } = finish_page(rendered, final_render, request.document_canvas, planes)?;
+    let needs_canvas_placement = options.match_page_size && !options.ocr_mode;
     let mut frame_outputs = Vec::with_capacity(outputs.len());
-    let mut geometries = Vec::with_capacity(outputs.len());
-    let mut matched_in_memory = Vec::with_capacity(outputs.len());
+    let mut geometries = if needs_canvas_placement {
+        Vec::with_capacity(outputs.len())
+    } else {
+        Vec::new()
+    };
+    let mut matched_in_memory = if needs_canvas_placement {
+        Vec::with_capacity(outputs.len())
+    } else {
+        Vec::new()
+    };
     let total_outputs = u32::try_from(outputs.len()).unwrap_or(u32::MAX);
+    let detect_fused_orientation = request.detect_orientation && outputs.len() == 1;
+    let mut fused_orientation: Option<evb_ml::orientation::OrientationPrediction> = None;
     for (output_index, mut output) in outputs.into_iter().enumerate() {
         crate::sub_page_progress::report_sub_page_progress(
             crate::sub_page_progress::SubPageStage::Encode,
@@ -1318,19 +1401,26 @@ fn run_render_page(frame: &RequestFrame<'_>) -> Result<Vec<u8>, Box<dyn Error>> 
         let mut sink = FramePlaneSink {
             encoded: frame.plane_encoding == PLANES_ENCODED,
             planes: Vec::new(),
+            detect_orientation: detect_fused_orientation,
+            orientation: None,
         };
         output.publish(&mut sink)?;
+        if detect_fused_orientation {
+            fused_orientation = sink.orientation;
+        }
         frame_outputs.push(FrameOutput {
             // The same compact serialization the CLI writes to its files.
             metadata_json: serde_json::to_vec(&output.result.metadata)?,
             planes: sink.planes,
         });
-        geometries.push(output.geometry(
-            &options,
-            request.source_page_index,
-            request.document_canvas,
-        ));
-        matched_in_memory.push(output.matched_in_memory());
+        if needs_canvas_placement {
+            geometries.push(output.geometry(
+                &options,
+                request.source_page_index,
+                request.document_canvas,
+            ));
+            matched_in_memory.push(output.matched_in_memory());
+        }
         // Release each finished output's raster buffers before processing the
         // next output or framing the final response.
         drop(output);
@@ -1351,7 +1441,7 @@ fn run_render_page(frame: &RequestFrame<'_>) -> Result<Vec<u8>, Box<dyn Error>> 
             request.render_mode == RenderMode::Preview,
         );
     }
-    {
+    if needs_canvas_placement {
         let matched = geometries
             .iter()
             .zip(&matched_in_memory)
@@ -1381,7 +1471,15 @@ fn run_render_page(frame: &RequestFrame<'_>) -> Result<Vec<u8>, Box<dyn Error>> 
     }
     let page_json = serde_json::to_vec(&metadata)?;
     drop(metadata);
-    encode_result(&page_json, &[], frame_outputs)
+    let details_json = if request.detect_orientation {
+        serde_json::to_vec(&WasmRenderPageDetailsV3 {
+            orientation: fused_orientation,
+        })
+        .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    encode_result(&page_json, &details_json, frame_outputs)
 }
 
 fn run_analyze_page(frame: &RequestFrame<'_>) -> Result<Vec<u8>, Box<dyn Error>> {
@@ -1676,9 +1774,8 @@ fn run_analyze_ocr_layout(frame: &RequestFrame<'_>) -> Result<Vec<u8>, Box<dyn E
     )? {
         let pixels = &input_bytes[offset..];
         if channels == 1 {
-            evb_ml::page_layout::analyze_page_layout(width, height, |x, y| {
-                let v = pixels[y * width + x];
-                [v, v, v]
+            evb_ml::page_layout::analyze_page_layout_gray(width, height, |x, y| {
+                pixels[y * width + x]
             })
         } else {
             evb_ml::page_layout::analyze_page_layout(width, height, |x, y| {
@@ -2161,5 +2258,92 @@ mod preview_cache_tests {
         assert!(fp_after_reduce.is_none());
         assert_eq!(entries_after_reduce, 0);
         assert_eq!(bytes_after_reduce, 0);
+    }
+
+    #[test]
+    fn ocr_mode_bypasses_and_clears_preview_cache_and_orientation_details_never_go_stale() {
+        clear_preview_cache();
+        let input = synthetic_page_png(true);
+        let preview_options = render_options(serde_json::json!({
+            "outputMode": "bw",
+            "layout": "force-single",
+            "matchPageSize": false,
+        }));
+
+        let parse_details_json = |frame: &[u8]| -> String {
+            let page_len = u32::from_le_bytes(frame[0..4].try_into().unwrap()) as usize;
+            let details_len = u32::from_le_bytes(frame[4..8].try_into().unwrap()) as usize;
+            let start = RESULT_HEADER_BYTES + page_len;
+            String::from_utf8(frame[start..start + details_len].to_vec()).unwrap()
+        };
+
+        // 1. Warm preview without orientation -> empty detailsJson, cache populated.
+        let warm_no_orient = render_preview_bytes(&input, preview_options.clone());
+        assert_eq!(parse_details_json(&warm_no_orient), "");
+        let (fp_before, entries_before, _) = preview_cache_snapshot();
+        assert!(fp_before.is_some());
+        assert!(entries_before > 0);
+
+        // 2. Warm preview hit WITH detectOrientation=true -> non-empty detailsJson
+        // carrying fresh orientation while reusing the same cache slot.
+        let orient_metadata = serde_json::to_vec(&serde_json::json!({
+            "options": preview_options,
+            "sourcePageIndex": 0,
+            "canvasScope": "page",
+            "renderMode": "preview",
+            "detectOrientation": true,
+        }))
+        .unwrap();
+        let warm_with_orient = execute_request(Request {
+            operation: RequestOperation::RenderPage,
+            plane_encoding: PlaneEncoding::Encoded,
+            metadata: &orient_metadata,
+            attachments: &[(Attachment::Input, &input)],
+        })
+        .unwrap();
+        let orient_details: serde_json::Value =
+            serde_json::from_str(&parse_details_json(&warm_with_orient)).unwrap();
+        assert!(
+            orient_details.get("orientation").is_some(),
+            "warm preview hit with detectOrientation=true must emit orientation details"
+        );
+        assert_eq!(preview_cache_snapshot().0, fp_before);
+
+        // 3. Subsequent preview WITHOUT detectOrientation -> empty detailsJson again.
+        let warm_no_orient_again = render_preview_bytes(&input, preview_options);
+        assert_eq!(parse_details_json(&warm_no_orient_again), "");
+        assert_eq!(warm_no_orient_again, warm_no_orient);
+
+        // 4. OCR preview request bypasses and clears the persistent preview cache.
+        let ocr_options = render_options(serde_json::json!({
+            "outputMode": "bw",
+            "layout": "force-single",
+            "matchPageSize": false,
+            "cropContent": false,
+            "normalizeIllumination": false,
+            "ocrMode": true,
+        }));
+        let ocr_metadata = serde_json::to_vec(&serde_json::json!({
+            "options": ocr_options,
+            "sourcePageIndex": 0,
+            "canvasScope": "page",
+            "renderMode": "preview",
+            "detectOrientation": true,
+        }))
+        .unwrap();
+        let ocr_frame = execute_request(Request {
+            operation: RequestOperation::RenderPage,
+            plane_encoding: PlaneEncoding::Raw,
+            metadata: &ocr_metadata,
+            attachments: &[(Attachment::Input, &input)],
+        })
+        .unwrap();
+        let ocr_details: serde_json::Value =
+            serde_json::from_str(&parse_details_json(&ocr_frame)).unwrap();
+        assert!(ocr_details.get("orientation").is_some());
+        let (fp_after_ocr, entries_after_ocr, bytes_after_ocr) = preview_cache_snapshot();
+        assert!(fp_after_ocr.is_none());
+        assert_eq!(entries_after_ocr, 0);
+        assert_eq!(bytes_after_ocr, 0);
     }
 }

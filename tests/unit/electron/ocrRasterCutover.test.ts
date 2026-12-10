@@ -1111,6 +1111,12 @@ describe('PW-14f desktop raster dispatch', () => {
 
     it('preserves verified earlier pages and re-dispatches remaining pages after a mid-batch ENOSPC stream teardown', async () => {
         const all = pageNumbers(1, 5);
+        const pages = knownPages(all);
+        // Keep [3, 4, 5] on demand (below the eager lane-reserve threshold) so this test exercises
+        // demand-path mid-batch ENOSPC teardown; eager-path deferral is tested separately below.
+        const pageBytes = 25_245_017;
+        const threePageScratchBytes = 16 * 1024 * 1024 + 3 * pageBytes;
+        state.rasterBudgetBytes = threePageScratchBytes + estimatePdfRasterScratchBytes(pageBytes, 0) - 1;
         let failedPage4Once = false;
         state.renderImpl = async (request, stagedDir) => {
             if (request.page === 4 && !failedPage4Once) {
@@ -1119,7 +1125,7 @@ describe('PW-14f desktop raster dispatch', () => {
             }
             return stageMockPage(request, stagedDir);
         };
-        const result = await runOcrJob(createJob({pages: knownPages(all)}));
+        const result = await runOcrJob(createJob({pages}));
         expect(result.success).toBe(true);
         // Batch 1 renders [1, 2]. Batch 2 starts [3, 4, 5]: page 3 verifies, page 4 fails with
         // sink ENOSPC and revokes the host, so page 3 is preserved (never deleted by a CANCELED
@@ -1127,5 +1133,665 @@ describe('PW-14f desktop raster dispatch', () => {
         expect(state.mergedPages).toEqual([1, 2, 3, 5]);
         expect(result.errors).toEqual(['Page 4: Staged Netpbm write failed: ENOSPC']);
         expect(state.hostPages).toEqual([[1, 2], [3, 4], [5]]);
+    });
+
+    it('overlaps eager 1-batch prefetch with recognition in scheduledPages recipe order without chaining past one window', async () => {
+        const all = pageNumbers(1, 20);
+        const pages = knownPages(all);
+        for (const page of pages) {
+            if (page.pageNumber === 3 || page.pageNumber === 4 || page.pageNumber === 19 || page.pageNumber === 20) {
+                page.languages = ['rus'];
+            }
+        }
+        // Recipe order: [1, 2] (eng), [5..18] (eng), [3, 4] (rus), [19, 20] (rus).
+        const enqueuedBatches: Array<{firstPage: number; lastPage: number; eager: boolean}> = [];
+        const page2EnteredEngine = Promise.withResolvers<void>();
+        const window2Finished = Promise.withResolvers<void>();
+        const releasePage2Engine = Promise.withResolvers<void>();
+        let engineCallCount = 0;
+        let window2StartedDuringPage2 = false;
+        let closeCount = 0;
+
+        state.closeImpl = async (closeOptions, stagedDir) => {
+            closeCount += 1;
+            if (closeCount === 2) {
+                await page2EnteredEngine.promise;
+                window2Finished.resolve();
+            }
+            return {
+                terminationProven: true,
+                closeDurationMs: 1,
+                scratchRemoved: !closeOptions?.keepStagedOutputs,
+                stagedDir,
+            };
+        };
+
+        state.engineImpl = async () => {
+            engineCallCount += 1;
+            if (engineCallCount === 1) {
+                // While page 1 is recognizing, page 2 is still staged in prefetchedRasters -> no eager run yet.
+                expect(state.hostPages).toEqual([[1, 2]]);
+            }
+            if (engineCallCount === 2) {
+                // Page 2 took the last staged raster of [1, 2]; gate window 2's close on
+                // page 2 actually entering recognition to prove real overlap.
+                page2EnteredEngine.resolve();
+                await window2Finished.promise;
+                window2StartedDuringPage2 = state.hostPages.length === 2;
+                // Flush microtasks after window 2 settles to verify settlement never chains to window 3.
+                for (let turn = 0; turn < 8; turn += 1) {
+                    await new Promise<void>((resolve) => queueMicrotask(resolve));
+                }
+                expect(state.hostPages).toEqual([[1, 2], pageNumbers(5, 14)]);
+                await releasePage2Engine.promise;
+            }
+            return {passes: [{stderr: '', outputs: [FAKE_HOCR.slice()]}]};
+        };
+
+        const jobPromise = runOcrJob(
+            createJob({
+                pages,
+                log: (_level, event, detail) => {
+                    if (event === 'OCR raster batch enqueued' && detail) {
+                        enqueuedBatches.push({
+                            firstPage: Number(detail.firstPage),
+                            lastPage: Number(detail.lastPage),
+                            eager: Boolean(detail.eager),
+                        });
+                    }
+                },
+            }),
+        );
+        await window2Finished.promise;
+        releasePage2Engine.resolve();
+
+        const result = await jobPromise;
+        expect(result).toMatchObject({success: true, errors: []});
+        expect(window2StartedDuringPage2).toBe(true);
+        expect(state.hostPages).toEqual([[1, 2], pageNumbers(5, 14), pageNumbers(15, 18), [3, 4], [19, 20]]);
+        expect(enqueuedBatches).toEqual([
+            {firstPage: 1, lastPage: 2, eager: false},
+            {firstPage: 5, lastPage: 14, eager: true},
+            {firstPage: 15, lastPage: 18, eager: true},
+            {firstPage: 3, lastPage: 4, eager: true},
+            {firstPage: 19, lastPage: 20, eager: true},
+        ]);
+        expect(state.mergedPages).toEqual(all);
+        expect(state.stagedPaths.filter(existsSync)).toEqual([]);
+    });
+
+    it('handles unjoined eager rejections: routes job-fatal errors to job failure and defers transient scratch refusals to demand without unhandled rejections', async () => {
+        const unhandledRejections: unknown[] = [];
+        const onUnhandled = (reason: unknown) => {
+            unhandledRejections.push(reason);
+        };
+        process.on('unhandledRejection', onUnhandled);
+        try {
+            // (a) Unjoined job-fatal SOURCE_REPLACED aborts the job fatally while page 2 is still in engine.
+            const pages = knownPages(pageNumbers(1, 6));
+            const page2EnteredEngine = Promise.withResolvers<void>();
+            let openCount = 0;
+            let engineCallCount = 0;
+            let page2SignalAborted = false;
+            state.openImpl = async (options) => {
+                openCount += 1;
+                if (openCount === 2) {
+                    await page2EnteredEngine.promise;
+                    throw new PdfRasterHostError('open', 'SOURCE_REPLACED', 'Source PDF replaced during eager prefetch');
+                }
+                const stagedDir = join(options.scratchRoot ?? state.tempDir, `eager-fatal-${openCount}`);
+                await mkdir(stagedDir, {recursive: true});
+                return {
+                    jobId: `mock-eager-fatal-${openCount}`,
+                    revisionId: `mock-rev-${openCount}`,
+                    numPages: 6,
+                    rendererPid: 5200 + openCount,
+                    rendererStartTime: '1000.0',
+                    engineIdentity: 'pdfjs-6.3.319',
+                    stagedDir,
+                    sourceWitness: options.expectedSourceWitness ?? {dev: '1', ino: '1', size: '1024', mtimeNs: '1'},
+                    probePage: async (request) => ({seq: 1, page: request.page, view: [0, 0, 612, 792], rotate: 0, userUnit: 1}),
+                    renderPage: async (request) => stageMockPage(request, stagedDir),
+                    getMetrics: () => ({
+                        jobId: `mock-eager-fatal-${openCount}`,
+                        rendererPid: 5200 + openCount,
+                        rendererStartTime: '1000.0',
+                        engineIdentity: 'pdfjs-6.3.319',
+                        rangeRequests: 1,
+                        aggregateReadBytes: 1024,
+                        uniqueReadBytes: 1024,
+                        pagesRendered: 2,
+                        peakScratchReservedBytes: 4096,
+                        peakRendererWorkingSetKb: 1024,
+                        openDurationMs: 1,
+                        closeDurationMs: 1,
+                        terminationProven: true,
+                    }),
+                    close: async () => ({terminationProven: true, closeDurationMs: 1, scratchRemoved: false, stagedDir}),
+                    cleanupStagedOutputs: async () => {
+                        state.cleanupCalls += 1;
+                        await rm(stagedDir, {recursive: true, force: true});
+                    },
+                };
+            };
+            state.engineImpl = async (_request, signal) => {
+                engineCallCount += 1;
+                if (engineCallCount === 2) {
+                    page2EnteredEngine.resolve();
+                    // Never finish page 2 on our own: wait for the unjoined eager fatal error to abort us.
+                    await new Promise<void>((_resolve, reject) => {
+                        const onAbort = () => {
+                            page2SignalAborted = true;
+                            reject(signal.reason);
+                        };
+                        if (signal.aborted) {
+                            onAbort();
+                            return;
+                        }
+                        signal.addEventListener('abort', onAbort, {once: true});
+                    });
+                }
+                return {passes: [{stderr: '', outputs: [FAKE_HOCR.slice()]}]};
+            };
+
+            let caughtFatal: unknown;
+            try {
+                await runOcrJob(createJob({jobId: 'eager-unjoined-fatal', pages}));
+            } catch (error) {
+                caughtFatal = error;
+            }
+            for (let turn = 0; turn < 4; turn += 1) {
+                await new Promise<void>((resolve) => queueMicrotask(resolve));
+            }
+            expect(page2SignalAborted).toBe(true);
+            expect(caughtFatal).toBeInstanceOf(OcrFatalJobError);
+            expect((caughtFatal as OcrFatalJobError).cause).toMatchObject({code: 'SOURCE_REPLACED'});
+            expect(state.writeSearchablePdfCalls).toBe(0);
+            expect(state.stagedPaths.filter(existsSync)).toEqual([]);
+            expect(unhandledRejections).toEqual([]);
+
+            // (b) Transient scratch refusal unique to an unclaimed eager attempt defers pages to normal demand with zero page errors.
+            await rm(join(state.tempDir, 'ocr-checkpoints'), {recursive: true, force: true});
+            state.openCalls = [];
+            state.hostPages = [];
+            state.stagedPaths = [];
+            state.mergedPages = [];
+            state.writeSearchablePdfCalls = 0;
+            openCount = 0;
+            engineCallCount = 0;
+            const eagerDeferred = Promise.withResolvers<void>();
+            const enqueued: Array<{firstPage: number; lastPage: number; eager: boolean}> = [];
+            state.openImpl = async (options) => {
+                openCount += 1;
+                if (openCount === 2) {
+                    throw new PdfRasterHostError('open', 'STAGING_DISK_BUDGET', 'Temporary staging scratch contention');
+                }
+                const hostPages: number[] = [];
+                state.hostPages.push(hostPages);
+                const stagedDir = join(options.scratchRoot ?? state.tempDir, `eager-scratch-${openCount}`);
+                await mkdir(stagedDir, {recursive: true});
+                return {
+                    jobId: `mock-eager-scratch-${openCount}`,
+                    revisionId: `mock-rev-${openCount}`,
+                    numPages: 6,
+                    rendererPid: 5300 + openCount,
+                    rendererStartTime: '1000.0',
+                    engineIdentity: 'pdfjs-6.3.319',
+                    stagedDir,
+                    sourceWitness: options.expectedSourceWitness ?? {dev: '1', ino: '1', size: '1024', mtimeNs: '1'},
+                    probePage: async (request) => ({seq: 1, page: request.page, view: [0, 0, 612, 792], rotate: 0, userUnit: 1}),
+                    renderPage: async (request) => {
+                        hostPages.push(request.page);
+                        return stageMockPage(request, stagedDir);
+                    },
+                    getMetrics: () => ({
+                        jobId: `mock-eager-scratch-${openCount}`,
+                        rendererPid: 5300 + openCount,
+                        rendererStartTime: '1000.0',
+                        engineIdentity: 'pdfjs-6.3.319',
+                        rangeRequests: 1,
+                        aggregateReadBytes: 1024,
+                        uniqueReadBytes: 1024,
+                        pagesRendered: hostPages.length,
+                        peakScratchReservedBytes: 4096,
+                        peakRendererWorkingSetKb: 1024,
+                        openDurationMs: 1,
+                        closeDurationMs: 1,
+                        terminationProven: true,
+                    }),
+                    close: async () => ({terminationProven: true, closeDurationMs: 1, scratchRemoved: false, stagedDir}),
+                    cleanupStagedOutputs: async () => {
+                        state.cleanupCalls += 1;
+                        await rm(stagedDir, {recursive: true, force: true});
+                    },
+                };
+            };
+            state.engineImpl = async () => {
+                engineCallCount += 1;
+                if (engineCallCount === 2) {
+                    // Wait until the unclaimed eager attempt has failed and deferred before page 2 finishes.
+                    await eagerDeferred.promise;
+                }
+                return {passes: [{stderr: '', outputs: [FAKE_HOCR.slice()]}]};
+            };
+
+            const result = await runOcrJob(
+                createJob({
+                    jobId: 'eager-transient-scratch',
+                    pages,
+                    log: (_level, event, detail) => {
+                        if (event === 'OCR raster batch enqueued' && detail) {
+                            enqueued.push({
+                                firstPage: Number(detail.firstPage),
+                                lastPage: Number(detail.lastPage),
+                                eager: Boolean(detail.eager),
+                            });
+                        }
+                        if (event === 'Eager OCR raster prefetch deferred after temporary scratch refusal') {
+                            eagerDeferred.resolve();
+                        }
+                    },
+                }),
+            );
+            for (let turn = 0; turn < 4; turn += 1) {
+                await new Promise<void>((resolve) => queueMicrotask(resolve));
+            }
+            expect(result).toMatchObject({success: true, errors: []});
+            expect(state.mergedPages).toEqual(pageNumbers(1, 6));
+            expect(state.hostPages).toEqual([
+                [1, 2],
+                [3, 4, 5, 6],
+            ]);
+            expect(enqueued).toEqual([
+                {firstPage: 1, lastPage: 2, eager: false},
+                {firstPage: 3, lastPage: 6, eager: true},
+                {firstPage: 3, lastPage: 6, eager: false},
+            ]);
+            expect(state.stagedPaths.filter(existsSync)).toEqual([]);
+            expect(unhandledRejections).toEqual([]);
+        } finally {
+            process.off('unhandledRejection', onUnhandled);
+        }
+    });
+
+    it('reclaims eagerly prefetched rasters for an upsample re-render and never re-prefetches reclaimed pages ahead of demand', async () => {
+        const all = pageNumbers(1, 6);
+        const pages = all.map((pageNumber) => {
+            // 17" × 22" ledger page: ~5.55 MiB at 72 DPI, ~42.80 MiB at 200 DPI (upsample).
+            state.pageSizes.set(
+                pageNumber,
+                makePageSize(pageNumber, {
+                    widthPoints: 17 * 72,
+                    heightPoints: 22 * 72,
+                    mediaWidthPoints: 17 * 72,
+                    mediaHeightPoints: 22 * 72,
+                }),
+            );
+            return {pageNumber: requirePageNumber(pageNumber), languages: ['eng']};
+        });
+        // 70 MiB fits eager [3..6] at 72 DPI (38.2 MiB) plus 1-lane 72-DPI reserve (21.55 MiB),
+        // but a 200-DPI upsample of page 2 (58.8 MiB) must reclaim staged [3..6] (22.2 MiB) to fit.
+        state.rasterBudgetBytes = 70 * 1024 * 1024;
+        const eagerWindowStaged = Promise.withResolvers<void>();
+        const enqueued: Array<{firstPage: number; lastPage: number; eager: boolean}> = [];
+        let closeCount = 0;
+        let page2UpsampleTriggered = false;
+        const smallTextHocr = new TextEncoder().encode(
+            tesseractHocr(20, 20, [
+                {
+                    lines: [
+                        {
+                            box: [0, 0, 20, 10],
+                            words: Array.from({length: 12}, (_, index) => ({
+                                text: `wd${index}`,
+                                box: [index, 0, index + 2, 10] as [number, number, number, number],
+                            })),
+                        },
+                    ],
+                },
+            ]),
+        );
+
+        state.renderImpl = async (request, stagedDir) => {
+            const result = await stageMockPage(request, stagedDir);
+            const plan = planOcrPageRaster(state.pageSizes.get(request.page), request.dpi);
+            return {
+                ...result,
+                bytes: plan.hostPlan!.pnmBytes,
+            };
+        };
+        state.closeImpl = async (closeOptions, stagedDir) => {
+            closeCount += 1;
+            if (closeCount === 2) {
+                eagerWindowStaged.resolve();
+            }
+            return {
+                terminationProven: true,
+                closeDurationMs: 1,
+                scratchRemoved: !closeOptions?.keepStagedOutputs,
+                stagedDir,
+            };
+        };
+        let engineCallCount = 0;
+        state.engineImpl = async () => {
+            engineCallCount += 1;
+            if (engineCallCount === 2 && !page2UpsampleTriggered) {
+                // Wait until eager [3..6] is staged before requesting a 200-DPI upsample on page 2.
+                await eagerWindowStaged.promise;
+                page2UpsampleTriggered = true;
+                return {passes: [{stderr: '', outputs: [smallTextHocr.slice()]}]};
+            }
+            return {passes: [{stderr: '', outputs: [FAKE_HOCR.slice()]}]};
+        };
+
+        const result = await runOcrJob(
+            createJob({
+                pages,
+                options: {renderDpi: 72, supersessionPolicy: 'missing-only'},
+                log: (_level, event, detail) => {
+                    if (event === 'OCR raster batch enqueued' && detail) {
+                        enqueued.push({
+                            firstPage: Number(detail.firstPage),
+                            lastPage: Number(detail.lastPage),
+                            eager: Boolean(detail.eager),
+                        });
+                    }
+                },
+            }),
+        );
+
+        expect(result).toMatchObject({success: true, errors: []});
+        expect(state.mergedPages).toEqual(all);
+        // [1, 2] first dispatch, [3, 4, 5, 6] eager prefetch (reclaimed), [2] upsample at 200 DPI,
+        // then reclaimed pages [3], [4], [5], [6] each render individually on demand without re-prefetching.
+        expect(state.hostPages).toEqual([[1, 2], [3, 4, 5, 6], [2], [3], [4], [5], [6]]);
+        expect(state.renderCalls.filter((call) => call.page === 2).map((call) => call.dpi)).toEqual([72, 200]);
+        expect(enqueued).toEqual([
+            {firstPage: 1, lastPage: 2, eager: false},
+            {firstPage: 3, lastPage: 6, eager: true},
+        ]);
+        expect(state.stagedPaths.filter(existsSync)).toEqual([]);
+    });
+
+    it('blocks post-drain eager run starts via the draining guard and cleans up all staged files on abrupt teardown', async () => {
+        const all = pageNumbers(1, 14);
+        const eagerEntered = Promise.withResolvers<void>();
+        const releaseEager = Promise.withResolvers<void>();
+        let page2DoneThrown = false;
+        let engineCallCount = 0;
+
+        state.renderImpl = async (request, stagedDir) => {
+            if (request.page === 3) {
+                eagerEntered.resolve();
+                await releaseEager.promise;
+            }
+            return stageMockPage(request, stagedDir);
+        };
+        state.engineImpl = async () => {
+            engineCallCount += 1;
+            if (engineCallCount === 2) {
+                // Ensure eager window [3..12] is in flight before page 2 completes and triggers teardown.
+                await eagerEntered.promise;
+            }
+            return {passes: [{stderr: '', outputs: [FAKE_HOCR.slice()]}]};
+        };
+
+        const jobPromise = runOcrJob(
+            createJob({
+                pages: knownPages(all),
+                publish: (progress) => {
+                    // Fail onPageDone for page 2 without aborting jobSignal, forcing finally/draining
+                    // while eager [3..12] is still in flight and [13, 14] remains unstarted.
+                    if (
+                        progress.phase === 'processing' &&
+                        progress.currentPage === 2 &&
+                        progress.processedCount === 2 &&
+                        !page2DoneThrown
+                    ) {
+                        page2DoneThrown = true;
+                        queueMicrotask(() => releaseEager.resolve());
+                        throw new Error('Progress sink disconnected during teardown');
+                    }
+                },
+            }),
+        );
+
+        const result = await jobPromise;
+        expect(result.success).toBe(false);
+        expect(result.errors).toContain('Critical error: Progress sink disconnected during teardown');
+        // Eager window [3..12] drained and cleaned up; window [13, 14] never started after draining began.
+        expect(state.hostPages).toEqual([[1, 2], pageNumbers(3, 12)]);
+        expect(state.cleanupCalls).toBe(2);
+        expect(state.stagedPaths.filter(existsSync)).toEqual([]);
+        expect(state.writeSearchablePdfCalls).toBe(0);
+    });
+
+    it('skips eager prefetch without mutating chunk maps when tight scratch cannot fit an untrimmed chunk plus lane reserve', async () => {
+        const all = pageNumbers(1, 12);
+        const pageBytes = 25_245_017;
+        const singleLaneReserveBytes = estimatePdfRasterScratchBytes(pageBytes, 0);
+        const fullTenPageScratchBytes = 16 * 1024 * 1024 + 10 * pageBytes;
+
+        // Case 1: Budget fits 10 pages on demand, and even 10 pages + 10 MiB, but falls 1 byte short of
+        // 10 pages + 1-lane single-page reserve -> eager skips without mutating/fragmenting [3..12],
+        // so normal demand renders the full intact 10-page [3..12] window.
+        state.rasterBudgetBytes = fullTenPageScratchBytes + singleLaneReserveBytes - 1;
+        const enqueuedTight: Array<{firstPage: number; lastPage: number; eager: boolean}> = [];
+        const tightResult = await runOcrJob(
+            createJob({
+                jobId: 'eager-untrimmed-tight',
+                pages: knownPages(all),
+                log: (_level, event, detail) => {
+                    if (event === 'OCR raster batch enqueued' && detail) {
+                        enqueuedTight.push({
+                            firstPage: Number(detail.firstPage),
+                            lastPage: Number(detail.lastPage),
+                            eager: Boolean(detail.eager),
+                        });
+                    }
+                },
+            }),
+        );
+        expect(tightResult).toMatchObject({success: true, errors: []});
+        expect(state.mergedPages).toEqual(all);
+        expect(state.hostPages).toEqual([[1, 2], pageNumbers(3, 12)]);
+        expect(enqueuedTight).toEqual([
+            {firstPage: 1, lastPage: 2, eager: false},
+            {firstPage: 3, lastPage: 12, eager: false},
+        ]);
+
+        // Case 2: Budget fits full 10-page chunk + 1-lane reserve + held page 2 raster -> eager dispatches
+        // the full untrimmed [3..12] window cleanly.
+        await rm(join(state.tempDir, 'ocr-checkpoints'), {recursive: true, force: true});
+        state.hostPages = [];
+        state.mergedPages = [];
+        state.rasterBudgetBytes = fullTenPageScratchBytes + singleLaneReserveBytes + 4096;
+        const enqueuedRoomy: Array<{firstPage: number; lastPage: number; eager: boolean}> = [];
+        const roomyResult = await runOcrJob(
+            createJob({
+                jobId: 'eager-untrimmed-roomy',
+                pages: knownPages(all),
+                log: (_level, event, detail) => {
+                    if (event === 'OCR raster batch enqueued' && detail) {
+                        enqueuedRoomy.push({
+                            firstPage: Number(detail.firstPage),
+                            lastPage: Number(detail.lastPage),
+                            eager: Boolean(detail.eager),
+                        });
+                    }
+                },
+            }),
+        );
+        expect(roomyResult).toMatchObject({success: true, errors: []});
+        expect(state.mergedPages).toEqual(all);
+        expect(state.hostPages).toEqual([[1, 2], pageNumbers(3, 12)]);
+        expect(enqueuedRoomy).toEqual([
+            {firstPage: 1, lastPage: 2, eager: false},
+            {firstPage: 3, lastPage: 12, eager: true},
+        ]);
+    });
+
+    it('keeps verified prefix and remaps scratch-refused suffix without single-page fragmentation when demand joins an eager run', async () => {
+        // Case A: Partial eager render ([3] succeeds, [4, 5, 6] hit temporary STAGING_DISK_BUDGET)
+        // keeps page 3 staged and remaps [4, 5, 6] for a single normal demand batch with zero page errors.
+        const all = [1, 2, 3, 4, 5, 6];
+        const pages = knownPages(all);
+        let openCount = 0;
+        const eagerPrefixReady = Promise.withResolvers<void>();
+        let engineCallCount = 0;
+
+        state.openImpl = async (options) => {
+            openCount += 1;
+            const hostPages: number[] = [];
+            state.hostPages.push(hostPages);
+            const stagedDir = join(options.scratchRoot ?? state.tempDir, `eager-partial-scratch-${openCount}`);
+            await mkdir(stagedDir, {recursive: true});
+            const currentOpen = openCount;
+            return {
+                jobId: `mock-partial-${currentOpen}`,
+                revisionId: `mock-rev-${currentOpen}`,
+                numPages: 6,
+                rendererPid: 5400 + currentOpen,
+                rendererStartTime: '1000.0',
+                engineIdentity: 'pdfjs-6.3.319',
+                stagedDir,
+                sourceWitness: options.expectedSourceWitness ?? {dev: '1', ino: '1', size: '1024', mtimeNs: '1'},
+                probePage: async (request) => ({seq: 1, page: request.page, view: [0, 0, 612, 792], rotate: 0, userUnit: 1}),
+                renderPage: async (request) => {
+                    hostPages.push(request.page);
+                    if (currentOpen === 2 && request.page >= 4) {
+                        throw new PdfRasterHostError('render', 'STAGING_DISK_BUDGET', 'Transient ENOSPC on suffix');
+                    }
+                    return stageMockPage(request, stagedDir);
+                },
+                getMetrics: () => ({
+                    jobId: `mock-partial-${currentOpen}`,
+                    rendererPid: 5400 + currentOpen,
+                    rendererStartTime: '1000.0',
+                    engineIdentity: 'pdfjs-6.3.319',
+                    rangeRequests: 1,
+                    aggregateReadBytes: 1024,
+                    uniqueReadBytes: 1024,
+                    pagesRendered: hostPages.length,
+                    peakScratchReservedBytes: 4096,
+                    peakRendererWorkingSetKb: 1024,
+                    openDurationMs: 1,
+                    closeDurationMs: 1,
+                    terminationProven: true,
+                }),
+                close: async () => {
+                    if (currentOpen === 2) {
+                        eagerPrefixReady.resolve();
+                    }
+                    return {terminationProven: true, closeDurationMs: 1, scratchRemoved: false, stagedDir};
+                },
+                cleanupStagedOutputs: async () => {
+                    state.cleanupCalls += 1;
+                    await rm(stagedDir, {recursive: true, force: true});
+                },
+            };
+        };
+        state.engineImpl = async () => {
+            engineCallCount += 1;
+            if (engineCallCount === 2) {
+                await eagerPrefixReady.promise;
+            }
+            return {passes: [{stderr: '', outputs: [FAKE_HOCR.slice()]}]};
+        };
+
+        const partialResult = await runOcrJob(createJob({jobId: 'eager-partial-scratch', pages}));
+        expect(partialResult).toMatchObject({success: true, errors: []});
+        expect(state.mergedPages).toEqual(all);
+        // Host 1: [1, 2]; Host 2 (eager): [3] rendered + [4, 5, 6] scratch-refused; Host 3 (demand): [4, 5, 6] intact.
+        expect(state.hostPages).toEqual([
+            [1, 2],
+            [3, 4, 5, 6],
+            [4, 5, 6],
+        ]);
+        expect(state.stagedPaths.filter(existsSync)).toEqual([]);
+
+        // Case B: Demand joins an in-flight eager run [3..6] before that eager run hits STAGING_DISK_BUDGET;
+        // joined demand follows the replacement [3..6] chunk intact instead of fragmenting into single page 3.
+        await rm(join(state.tempDir, 'ocr-checkpoints'), {recursive: true, force: true});
+        state.openCalls = [];
+        state.hostPages = [];
+        state.stagedPaths = [];
+        state.mergedPages = [];
+        openCount = 0;
+        engineCallCount = 0;
+        const releaseEagerScratchRefusal = Promise.withResolvers<void>();
+        const eagerRunOpened = Promise.withResolvers<void>();
+
+        state.openImpl = async (options) => {
+            openCount += 1;
+            if (openCount === 2) {
+                eagerRunOpened.resolve();
+                await releaseEagerScratchRefusal.promise;
+                throw new PdfRasterHostError('open', 'STAGING_DISK_BUDGET', 'Temporary staging contention while joined');
+            }
+            const hostPages: number[] = [];
+            state.hostPages.push(hostPages);
+            const stagedDir = join(options.scratchRoot ?? state.tempDir, `eager-joined-scratch-${openCount}`);
+            await mkdir(stagedDir, {recursive: true});
+            return {
+                jobId: `mock-joined-${openCount}`,
+                revisionId: `mock-rev-${openCount}`,
+                numPages: 6,
+                rendererPid: 5500 + openCount,
+                rendererStartTime: '1000.0',
+                engineIdentity: 'pdfjs-6.3.319',
+                stagedDir,
+                sourceWitness: options.expectedSourceWitness ?? {dev: '1', ino: '1', size: '1024', mtimeNs: '1'},
+                probePage: async (request) => ({seq: 1, page: request.page, view: [0, 0, 612, 792], rotate: 0, userUnit: 1}),
+                renderPage: async (request) => {
+                    hostPages.push(request.page);
+                    return stageMockPage(request, stagedDir);
+                },
+                getMetrics: () => ({
+                    jobId: `mock-joined-${openCount}`,
+                    rendererPid: 5500 + openCount,
+                    rendererStartTime: '1000.0',
+                    engineIdentity: 'pdfjs-6.3.319',
+                    rangeRequests: 1,
+                    aggregateReadBytes: 1024,
+                    uniqueReadBytes: 1024,
+                    pagesRendered: hostPages.length,
+                    peakScratchReservedBytes: 4096,
+                    peakRendererWorkingSetKb: 1024,
+                    openDurationMs: 1,
+                    closeDurationMs: 1,
+                    terminationProven: true,
+                }),
+                close: async () => ({terminationProven: true, closeDurationMs: 1, scratchRemoved: false, stagedDir}),
+                cleanupStagedOutputs: async () => {
+                    state.cleanupCalls += 1;
+                    await rm(stagedDir, {recursive: true, force: true});
+                },
+            };
+        };
+        state.engineImpl = async () => {
+            engineCallCount += 1;
+            if (engineCallCount === 2) {
+                await eagerRunOpened.promise;
+                // Let page 2 complete and yield microtasks so demand for page 3 joins the blocked eager run.
+                void Promise.resolve()
+                    .then(() => new Promise<void>((resolve) => queueMicrotask(resolve)))
+                    .then(() => new Promise<void>((resolve) => queueMicrotask(resolve)))
+                    .then(() => new Promise<void>((resolve) => queueMicrotask(resolve)))
+                    .then(() => new Promise<void>((resolve) => queueMicrotask(resolve)))
+                    .then(() => releaseEagerScratchRefusal.resolve());
+            }
+            return {passes: [{stderr: '', outputs: [FAKE_HOCR.slice()]}]};
+        };
+
+        const joinedResult = await runOcrJob(createJob({jobId: 'eager-joined-scratch', pages: knownPages(all)}));
+        expect(joinedResult).toMatchObject({success: true, errors: []});
+        expect(state.mergedPages).toEqual(all);
+        // Demand followed the replacement [3, 4, 5, 6] batch cleanly instead of rendering [3] alone!
+        expect(state.hostPages).toEqual([
+            [1, 2],
+            [3, 4, 5, 6],
+        ]);
+        expect(state.stagedPaths.filter(existsSync)).toEqual([]);
     });
 });

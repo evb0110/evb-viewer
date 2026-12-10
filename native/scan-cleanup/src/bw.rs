@@ -851,6 +851,7 @@ fn finish_thresholded_with_line_budget(
     spread_fallback: bool,
     output_exclusion: Option<&BinaryImage>,
     raw_gradient_bounds: Option<&mut Option<RawGradientBounds>>,
+    raw_paper_reference: Option<&mut Option<u8>>,
 ) -> (BinaryImage, bool, LineStrokeBudgetInterventions) {
     // The midpoint cut still drops the faintest hairlines. Restore them
     // before despeckling, so a glyph's stems and joins stay one component.
@@ -862,6 +863,8 @@ fn finish_thresholded_with_line_budget(
     let picture_slot = picture_owner_slot.unwrap_or(&mut local_picture_owner);
     let mut local_gradient_bounds = None;
     let gradient_slot = raw_gradient_bounds.unwrap_or(&mut local_gradient_bounds);
+    let mut local_paper_reference = None;
+    let paper_slot = raw_paper_reference.unwrap_or(&mut local_paper_reference);
     let mut preview_interventions = inactive_line_stroke_budget_interventions(thresholded);
     // Shadowed bindings would stay alive to the end of the function, so each
     // dead stage is moved out or dropped before the next one allocates.
@@ -873,6 +876,7 @@ fn finish_thresholded_with_line_budget(
         calibration,
         None,
         &mut preview_interventions,
+        Some(paper_slot),
     );
     let rescued = rescue_component_scoped_faint_strokes_budgeted(
         &postprocessed,
@@ -889,6 +893,7 @@ fn finish_thresholded_with_line_budget(
         None,
         &mut preview_interventions,
         Some(gradient_slot),
+        Some(paper_slot),
     );
     drop(postprocessed);
     let preview = without_exclusion(rescued, output_exclusion);
@@ -907,6 +912,7 @@ fn finish_thresholded_with_line_budget(
         calibration,
         budget.as_ref(),
         &mut interventions,
+        Some(paper_slot),
     );
     drop(source);
     let rescued = rescue_component_scoped_faint_strokes_budgeted(
@@ -924,6 +930,7 @@ fn finish_thresholded_with_line_budget(
         budget.as_ref(),
         &mut interventions,
         Some(gradient_slot),
+        Some(paper_slot),
     );
     drop(postprocessed);
     let mut output = without_exclusion(rescued, output_exclusion);
@@ -1081,14 +1088,14 @@ fn component_count_below_area(source: &BinaryImage, minimum_area: usize) -> usiz
 
 fn cap_added_ink_to_stroke_budget(
     base: &BinaryImage,
-    candidate: &BinaryImage,
+    candidate: BinaryImage,
     source_supported_additions: Option<&BinaryImage>,
     budget: Option<&LineStrokeBudget>,
     stage: StrokeBudgetAdditionStage,
     interventions: &mut LineStrokeBudgetInterventions,
 ) -> BinaryImage {
     let Some(budget) = budget else {
-        return candidate.clone();
+        return candidate;
     };
     assert_eq!(
         (base.width(), base.height()),
@@ -1100,14 +1107,13 @@ fn cap_added_ink_to_stroke_budget(
     let adds_ink = (0..candidate.height())
         .any(|y| (0..candidate.width()).any(|x| candidate.get(x, y) && !base.get(x, y)));
     if !adds_ink {
-        return candidate.clone();
+        return candidate;
     }
-    let (stage_budget, map) = match LineStrokeBudget::from_binary(candidate, budget.dpi) {
+    let (stage_budget, map) = match LineStrokeBudget::from_binary(&candidate, budget.dpi) {
         Some((stage_budget, _, map)) => (Some(stage_budget), map),
-        None => (None, ComponentMap::from_binary(candidate)),
+        None => (None, ComponentMap::from_binary(&candidate)),
     };
     let comparison_budget = stage_budget.as_ref().unwrap_or(budget);
-    let mut output = candidate.clone();
     let mut capped_components = 0usize;
     let mut capped_pixels = 0usize;
     let component_caps = map
@@ -1163,7 +1169,7 @@ fn cap_added_ink_to_stroke_budget(
             let center_x = sum_x as f64 / component.area as f64;
             let center_y = sum_y as f64 / component.area as f64;
             let local_budget = comparison_budget.local_budget_at(center_x, center_y)?;
-            let candidate_width = component_ridge_width(candidate, &map, component.label);
+            let candidate_width = component_ridge_width(&candidate, &map, component.label);
             // The cap is an offender guard, not a normalizer. A line/component
             // already within the oracle's >1.6x tolerance is bit-for-bit untouched.
             if candidate_width <= local_budget.maximum_width_px {
@@ -1259,6 +1265,7 @@ fn cap_added_ink_to_stroke_budget(
             ))
         })
         .collect::<Vec<_>>();
+    let mut output = candidate;
     for (component, isolated_candidate, capped, removed, rescue_crosses_full_weight) in
         component_caps
     {
@@ -1288,7 +1295,7 @@ fn cap_added_ink_to_stroke_budget(
         }
     }
     if capped_components == 0 {
-        return candidate.clone();
+        return output;
     }
     output
 }
@@ -1543,13 +1550,14 @@ pub(crate) fn binarize_normalized_with_diagnostics(
     bool,
     BinarizationStageTimings,
 ) {
-    binarize_normalized_with_diagnostics_shared(input, None, None)
+    binarize_normalized_with_diagnostics_shared(input, None, None, None)
 }
 
 pub(crate) fn binarize_normalized_with_diagnostics_shared(
     input: BinarizationInput<'_>,
     protected_picture_slot: Option<&mut Option<BinaryImage>>,
     raw_gradient_bounds: Option<&mut Option<RawGradientBounds>>,
+    raw_paper_reference: Option<&mut Option<u8>>,
 ) -> (
     BinaryImage,
     BinarizationDiagnostics,
@@ -1621,6 +1629,7 @@ pub(crate) fn binarize_normalized_with_diagnostics_shared(
             should_rescue_spread_fallback(spread_plan, &diagnostics),
             None,
             raw_gradient_bounds,
+            raw_paper_reference,
         )
     };
     timings.postprocess_ms += postprocess_started.elapsed().as_secs_f64() * 1_000.0;
@@ -1659,6 +1668,7 @@ pub(crate) fn binarize_normalized_with_diagnostics_excluding(
         text_vicinity,
         spread_plan,
         None,
+        None,
     )
 }
 
@@ -1675,6 +1685,7 @@ pub(crate) fn binarize_normalized_with_diagnostics_excluding_shared(
     text_vicinity: Option<&BinaryImage>,
     spread_plan: Option<&SpreadBinarizationPlan>,
     raw_gradient_bounds: Option<&mut Option<RawGradientBounds>>,
+    raw_paper_reference: Option<&mut Option<u8>>,
 ) -> (
     BinaryImage,
     BinarizationDiagnostics,
@@ -1765,6 +1776,7 @@ pub(crate) fn binarize_normalized_with_diagnostics_excluding_shared(
             should_rescue_spread_fallback(spread_plan, &diagnostics),
             Some(&protected_picture_mask),
             raw_gradient_bounds,
+            raw_paper_reference,
         )
     };
     timings.postprocess_ms += postprocess_started.elapsed().as_secs_f64() * 1_000.0;
@@ -1831,6 +1843,7 @@ fn binarize_with_mode(
         options.binarization,
         mode,
         false,
+        None,
         None,
         None,
     );
@@ -2368,9 +2381,11 @@ fn postprocess_binary_with_diagnostics_and_raw(
         calibration,
         None,
         &mut interventions,
+        None,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn postprocess_binary_with_diagnostics_and_raw_budgeted(
     binary: &BinaryImage,
     normalized: Option<&GrayImage>,
@@ -2379,6 +2394,7 @@ fn postprocess_binary_with_diagnostics_and_raw_budgeted(
     calibration: PageCalibration,
     budget: Option<&LineStrokeBudget>,
     interventions: &mut LineStrokeBudgetInterventions,
+    raw_paper_reference: Option<&mut Option<u8>>,
 ) -> (BinaryImage, bool) {
     let level = options.effective_despeckle_level();
     let matching_raw =
@@ -2393,6 +2409,7 @@ fn postprocess_binary_with_diagnostics_and_raw_budgeted(
                 .expect("shared components exist when raw plane is present"),
             image,
             options.dpi,
+            raw_paper_reference,
         )
     });
     let (despeckled, despeckle_fallback) = if level != DespeckleLevel::Off {
@@ -2424,13 +2441,12 @@ fn postprocess_binary_with_diagnostics_and_raw_budgeted(
     let smoothed_candidate = smooth_edges_for_page(&despeckled, options.dpi);
     let smoothed = cap_added_ink_to_stroke_budget(
         &despeckled,
-        &smoothed_candidate,
+        smoothed_candidate,
         None,
         budget,
         StrokeBudgetAdditionStage::Smoothing,
         interventions,
     );
-    drop(smoothed_candidate);
     drop(despeckled);
     let output = match preserved_rules {
         Some(rules) => smoothed.or(&rules),
@@ -2907,12 +2923,10 @@ fn upper_tail_highlight(image: &GrayImage, background: u8) -> u8 {
     background
 }
 
-/// OCR pages can be scans of dark covers with bright printed type. The normal
-/// cleanup routes intentionally assume dark ink on light paper, so their local
-/// thresholds interpret the cover texture as ink and erase the type. Detect
-/// this page-level polarity only for OCR preprocessing and keep the mask
-/// global: it is a shared raster decision, not a fixture-specific crop.
-pub(crate) fn dark_background_ocr_mask(source: &GrayImage) -> Option<BinaryImage> {
+/// Stage-1 dark-cover screening gate for OCR polarity normalization. Computes
+/// the global highlight threshold on the 256x256 proxy when dark border
+/// coverage and highlight contrast both clear the dark-cover cutoffs.
+fn dark_background_ocr_threshold(source: &GrayImage) -> Option<u8> {
     let sample = source.downscale_to_fit(256, 256);
     let background = image_percentile(&sample, 0.50);
     let dark_border = dark_border_coverage(
@@ -2930,6 +2944,23 @@ pub(crate) fn dark_background_ocr_mask(source: &GrayImage) -> Option<BinaryImage
         + f64::from(highlight_delta) * OCR_DARK_BACKGROUND_THRESHOLD_FRACTION)
         .round()
         .clamp(0.0, 255.0) as u8;
+    Some(threshold)
+}
+
+/// Returns `true` when `source` passes stage 1 of [`dark_background_ocr_mask`].
+/// Any page where `dark_background_ocr_mask` returns `Some` is guaranteed to
+/// return `true` here.
+pub(crate) fn is_dark_background_ocr_candidate(source: &GrayImage) -> bool {
+    dark_background_ocr_threshold(source).is_some()
+}
+
+/// OCR pages can be scans of dark covers with bright printed type. The normal
+/// cleanup routes intentionally assume dark ink on light paper, so their local
+/// thresholds interpret the cover texture as ink and erase the type. Detect
+/// this page-level polarity only for OCR preprocessing and keep the mask
+/// global: it is a shared raster decision, not a fixture-specific crop.
+pub(crate) fn dark_background_ocr_mask(source: &GrayImage) -> Option<BinaryImage> {
+    let threshold = dark_background_ocr_threshold(source)?;
     let mask = threshold_global(source, threshold).invert();
     let mask = ComponentMap::from_binary(&mask)
         .retain(|component| component.area >= OCR_DARK_BACKGROUND_MIN_COMPONENT_AREA);
@@ -3001,6 +3032,7 @@ pub(crate) fn rescue_component_scoped_faint_strokes(
         budget.as_ref(),
         &mut interventions,
         None,
+        None,
     )
 }
 
@@ -3020,6 +3052,7 @@ fn rescue_component_scoped_faint_strokes_budgeted(
     budget: Option<&LineStrokeBudget>,
     interventions: &mut LineStrokeBudgetInterventions,
     raw_gradient_bounds: Option<&mut Option<RawGradientBounds>>,
+    raw_paper_reference: Option<&mut Option<u8>>,
 ) -> BinaryImage {
     let faint_rescue_enabled = spread_fallback
         || selected_mode == BinarizationMode::Otsu
@@ -3053,7 +3086,10 @@ fn rescue_component_scoped_faint_strokes_budgeted(
         mask.width() == damaged.width() && mask.height() == damaged.height()
     }));
 
-    let paper = paper_reference(raw);
+    let paper = match raw_paper_reference {
+        Some(slot) => *slot.get_or_insert_with(|| paper_reference(raw)),
+        None => paper_reference(raw),
+    };
     let owned_picture_owner;
     let picture_owner: Option<&BinaryImage> = if let Some(owner) = precomputed_picture_owner {
         Some(owner)
@@ -3312,7 +3348,7 @@ fn rescue_component_scoped_faint_strokes_budgeted(
     let candidate = retained.or(&rescued);
     cap_added_ink_to_stroke_budget(
         &retained,
-        &candidate,
+        candidate,
         Some(&source_supported_rescued),
         budget,
         StrokeBudgetAdditionStage::Rescue,
@@ -4104,13 +4140,17 @@ fn rule_scale_component_flags_with_map(
     components: &ComponentMap,
     raw: &GrayImage,
     dpi: f64,
+    raw_paper_reference: Option<&mut Option<u8>>,
 ) -> Vec<bool> {
     debug_assert_eq!(
         (source.width(), source.height()),
         (raw.width(), raw.height())
     );
     let mut raw_dark_pixels = vec![0usize; components.components().len() + 1];
-    let paper = paper_reference(raw);
+    let paper = match raw_paper_reference {
+        Some(slot) => *slot.get_or_insert_with(|| paper_reference(raw)),
+        None => paper_reference(raw),
+    };
     let dark_floor = paper.saturating_sub(RULE_RAW_DEPTH);
     for y in 0..source.height() {
         for x in 0..source.width() {
@@ -4709,6 +4749,7 @@ mod tests {
             }
         }
 
+        assert!(is_dark_background_ocr_candidate(&source));
         let mask = dark_background_ocr_mask(&source).expect("dark cover should be detected");
         assert!(mask.get(64, 64), "bright print must become OCR ink");
         assert!(!mask.get(8, 8), "dark cover must remain background");
@@ -4723,6 +4764,7 @@ mod tests {
             }
         }
 
+        assert!(is_dark_background_ocr_candidate(&source));
         let mask =
             dark_background_ocr_mask(&source).expect("sparse bright print should be detected");
         assert!(
@@ -4739,10 +4781,25 @@ mod tests {
             source.set(x, y, 220);
         }
 
+        // Stage 1 conservatively flags dark covers with enough bright samples;
+        // stage 2 filters isolated 1px specks out of the final mask.
+        assert!(is_dark_background_ocr_candidate(&source));
         assert!(
             dark_background_ocr_mask(&source).is_none(),
             "isolated bright specks must not suppress the normal OCR route"
         );
+    }
+
+    #[test]
+    fn is_dark_background_ocr_candidate_rejects_light_pages() {
+        let mut light_page = GrayImage::new(256, 256, 242);
+        for y in (40..200).step_by(16) {
+            for x in 32..224 {
+                light_page.set(x, y, 20);
+            }
+        }
+        assert!(!is_dark_background_ocr_candidate(&light_page));
+        assert!(dark_background_ocr_mask(&light_page).is_none());
     }
 
     fn binary_fixture(bytes: &[u8]) -> BinaryImage {
@@ -4798,7 +4855,7 @@ mod tests {
             }
             let guarded = cap_added_ink_to_stroke_budget(
                 &base,
-                &candidate,
+                candidate.clone(),
                 None,
                 Some(&budget),
                 StrokeBudgetAdditionStage::Smoothing,
@@ -5252,6 +5309,7 @@ mod tests {
                 calibration,
                 None,
                 &mut LineStrokeBudgetInterventions::default(),
+                None,
             );
             assert!(!damaged.get(38, 40));
             let (routed, diagnostics, _, _) =
@@ -5811,6 +5869,7 @@ mod tests {
             calibration,
             None,
             &mut expected_interventions,
+            None,
         );
         let expected = rescue_component_scoped_faint_strokes_budgeted(
             &expected,
@@ -5826,6 +5885,7 @@ mod tests {
             false,
             None,
             &mut expected_interventions,
+            None,
             None,
         );
 
@@ -5845,6 +5905,7 @@ mod tests {
             options.binarization,
             mode,
             false,
+            None,
             None,
             None,
         );

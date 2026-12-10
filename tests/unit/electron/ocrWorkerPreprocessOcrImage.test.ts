@@ -396,4 +396,74 @@ describe('tryPreprocessOcrImage', () => {
             combineLease.release();
         }
     });
+
+    it('requests and decodes fused orientation only when requested, and keeps preprocessing valid when orientation details are invalid', async () => {
+        const renderedPpm = Buffer.from('P6\n100 200\n255\n', 'ascii');
+        const cleanedPgm = Buffer.from('P5\n100 200\n255\n', 'ascii');
+        mocks.open.mockImplementation(async (path: string) => {
+            const source = path.endsWith('-clean.pnm') ? cleanedPgm : renderedPpm;
+            return {
+                read: async (buffer: Buffer, offset: number, length: number, position: number) => {
+                    const bytesRead = source.copy(buffer, offset, position, Math.min(source.length, position + length));
+                    return {bytesRead};
+                },
+                close: async () => undefined,
+            };
+        });
+        const orientation = {
+            detectedDegrees: 270 as const,
+            confidence: 0.98,
+            hasText: 0.91,
+            probabilities: [0.005, 0.005, 0.01, 0.98] as const,
+        };
+        mocks.runScanCleanupEngineCall.mockImplementationOnce(async (request: IScanCleanupEngineRequest) => ({
+            ...makeEngineResult(request.outputs?.[0]?.path ?? '/tmp/clean.pnm', '{}', 100, 200),
+            detailsJson: JSON.stringify({orientation}),
+        }));
+
+        const {prepareOcrPageRasterFile} = await import('@electron/features/ocr/pipeline/tryPreprocessOcrImage');
+        const withFused = await prepareOcrPageRasterFile({
+            renderedPath: '/tmp/page-fused.ppm',
+            pageNumber: 1,
+            dpi: 300,
+            cleanupMode: 'polarity-only',
+            detectOrientation: true,
+            log: mocks.log,
+            signal: new AbortController().signal,
+        });
+        const firstRequestJson = JSON.parse(mocks.runScanCleanupEngineCall.mock.calls[0]![0].requestJson) as Record<string, unknown>;
+        expect(firstRequestJson.detectOrientation).toBe(true);
+        expect(withFused.orientation).toEqual(orientation);
+
+        // Malformed orientation details must NOT degrade preprocessing to raw fallback.
+        mocks.runScanCleanupEngineCall.mockImplementationOnce(async (request: IScanCleanupEngineRequest) => ({
+            ...makeEngineResult(request.outputs?.[0]?.path ?? '/tmp/clean.pnm', '{}', 100, 200),
+            detailsJson: JSON.stringify({orientation: {detectedDegrees: 45, confidence: 2, hasText: -1, probabilities: [1]}}),
+        }));
+        const withInvalidDetails = await prepareOcrPageRasterFile({
+            renderedPath: '/tmp/page-bad-orient.ppm',
+            pageNumber: 1,
+            dpi: 300,
+            cleanupMode: 'polarity-only',
+            detectOrientation: true,
+            log: mocks.log,
+            signal: new AbortController().signal,
+        });
+        expect(withInvalidDetails.image.path).toBe('/tmp/page-bad-orient.ppm-clean.pnm');
+        expect(withInvalidDetails.orientation).toBeUndefined();
+        expect(withInvalidDetails.diagnostic).toBeUndefined();
+
+        // Upsample / re-render with detectOrientation: false must omit detectOrientation from requestJson.
+        await prepareOcrPageRasterFile({
+            renderedPath: '/tmp/page-rerender.ppm',
+            pageNumber: 1,
+            dpi: 450,
+            cleanupMode: 'polarity-only',
+            detectOrientation: false,
+            log: mocks.log,
+            signal: new AbortController().signal,
+        });
+        const thirdRequestJson = JSON.parse(mocks.runScanCleanupEngineCall.mock.calls[2]![0].requestJson) as Record<string, unknown>;
+        expect(thirdRequestJson.detectOrientation).toBeUndefined();
+    });
 });

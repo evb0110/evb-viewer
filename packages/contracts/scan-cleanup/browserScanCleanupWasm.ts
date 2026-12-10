@@ -138,10 +138,12 @@ export interface IScanCleanupWasmPageResult {
 
 export interface IScanCleanupWasmRenderPreviewResult extends IScanCleanupWasmPageResult {
     outputs: IScanCleanupWasmOutput[];
+    orientation?: IOcrOrientationPrediction;
 }
 
 export interface IScanCleanupWasmRenderPageResult extends IScanCleanupWasmPageResult {
     outputs: IScanCleanupWasmRenderedOutput[];
+    orientation?: IOcrOrientationPrediction;
 }
 
 /**
@@ -717,11 +719,39 @@ function decodeDetails(detailsJson: string, field: string, accepts: (value: unkn
     return value;
 }
 
+/**
+ * Decodes optional fused `OrientationNet` output from a `render-page`
+ * response's `detailsJson`. Empty details, `{"orientation": null}`, or any
+ * malformed orientation payload return `undefined` without failing
+ * preprocessing.
+ */
+export function decodeScanCleanupRenderPageOrientationDetails(detailsJson: string): IOcrOrientationPrediction | undefined {
+    if (detailsJson.length === 0) {
+        return undefined;
+    }
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(detailsJson);
+    } catch {
+        return undefined;
+    }
+    if (typeof parsed !== 'object' || parsed === null || !('orientation' in parsed)) {
+        return undefined;
+    }
+    const orientation = (parsed as {orientation: unknown}).orientation;
+    if (orientation === null || orientation === undefined) {
+        return undefined;
+    }
+    return decodeOcrOrientationPrediction(orientation) ?? undefined;
+}
+
 export function decodeScanCleanupWasmRenderPageResult(output: Uint8Array): IScanCleanupWasmRenderPageResult {
-    const {pageMetadataJson, outputs} = decodeFrame(output);
+    const {pageMetadataJson, detailsJson, outputs} = decodeFrame(output);
+    const orientation = decodeScanCleanupRenderPageOrientationDetails(detailsJson);
     return {
         ...decodeNativeScanCleanupPageResult(pageMetadataJson),
         outputs,
+        ...(orientation === undefined ? {} : {orientation}),
     };
 }
 
