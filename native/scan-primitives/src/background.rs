@@ -251,30 +251,106 @@ pub fn normalize_illumination_pair_with_masks(
     (normalized_luminance, normalized_color)
 }
 
-fn preservation_alpha_at(
-    alpha: &GrayImage,
-    x: usize,
-    y: usize,
-    width: usize,
-    height: usize,
+struct PreservationAlphaLookup {
+    x_samples: Vec<(usize, usize, f64)>,
+    row_nonzero: Vec<bool>,
+}
+
+impl PreservationAlphaLookup {
+    fn new(width: usize, alpha: &GrayImage) -> Option<Self> {
+        let alpha_width = alpha.width();
+        let alpha_height = alpha.height();
+        if width == 0 || alpha_width == 0 || alpha_height == 0 {
+            return None;
+        }
+        let row_nonzero: Vec<bool> = (0..alpha_height)
+            .map(|y| alpha.row(y).iter().any(|&value| value != 0))
+            .collect();
+        if !row_nonzero.iter().any(|&nonzero| nonzero) {
+            return None;
+        }
+        let max_alpha_x = alpha_width - 1;
+        let x_samples = (0..width)
+            .map(|x| {
+                let source_x = source_coordinate(x, width, alpha_width);
+                let x0 = source_x.floor().clamp(0.0, max_alpha_x as f64) as usize;
+                let x1 = (x0 + 1).min(max_alpha_x);
+                let fx = source_x - x0 as f64;
+                (x0, x1, fx)
+            })
+            .collect();
+        Some(Self {
+            x_samples,
+            row_nonzero,
+        })
+    }
+}
+
+#[inline(always)]
+fn sample_preservation_weight(
+    top_alpha_row: &[u8],
+    bottom_alpha_row: &[u8],
+    x0: usize,
+    x1: usize,
+    fx: f64,
+    inv_fy: f64,
+    fy: f64,
 ) -> f64 {
-    let source_x = source_coordinate(x, width, alpha.width());
-    let source_y = source_coordinate(y, height, alpha.height());
-    sample_bilinear(alpha, source_x, source_y) / 255.0
+    let a00 = top_alpha_row[x0];
+    let a10 = top_alpha_row[x1];
+    let a01 = bottom_alpha_row[x0];
+    let a11 = bottom_alpha_row[x1];
+    if (a00 | a10 | a01 | a11) == 0 {
+        return 0.0;
+    }
+    let top = f64::from(a00) * (1.0 - fx) + f64::from(a10) * fx;
+    let bottom = f64::from(a01) * (1.0 - fx) + f64::from(a11) * fx;
+    (top * inv_fy + bottom * fy) / 255.0
 }
 
 fn blend_preserved_luminance(source: &GrayImage, normalized: &mut GrayImage, alpha: &GrayImage) {
     let width = normalized.width();
     let height = normalized.height();
+    if width == 0 || height == 0 {
+        return;
+    }
+    let Some(lookup) = PreservationAlphaLookup::new(width, alpha) else {
+        return;
+    };
+    let alpha_height = alpha.height();
+    let max_alpha_y = alpha_height - 1;
     normalized
         .data_mut()
         .par_chunks_mut(width)
         .enumerate()
         .for_each(|(y, row)| {
-            for (x, target) in row.iter_mut().enumerate() {
-                let weight = preservation_alpha_at(alpha, x, y, width, height);
-                *target = (f64::from(*target) * (1.0 - weight)
-                    + f64::from(source.get(x, y)) * weight)
+            let source_y = source_coordinate(y, height, alpha_height);
+            let y0 = source_y.floor().clamp(0.0, max_alpha_y as f64) as usize;
+            let y1 = (y0 + 1).min(max_alpha_y);
+            if !lookup.row_nonzero[y0] && !lookup.row_nonzero[y1] {
+                return;
+            }
+            let fy = source_y - y0 as f64;
+            let inv_fy = 1.0 - fy;
+            let top_alpha_row = alpha.row(y0);
+            let bottom_alpha_row = alpha.row(y1);
+            let source_row = source.row(y);
+            for ((target, &source_value), &(x0, x1, fx)) in
+                row.iter_mut().zip(source_row).zip(&lookup.x_samples)
+            {
+                let weight = sample_preservation_weight(
+                    top_alpha_row,
+                    bottom_alpha_row,
+                    x0,
+                    x1,
+                    fx,
+                    inv_fy,
+                    fy,
+                );
+                if weight == 0.0 {
+                    continue;
+                }
+                *target = (f64::from(*target) * (1.0 - weight) + f64::from(source_value) * weight)
                     .round()
                     .clamp(0.0, 255.0) as u8;
             }
@@ -284,16 +360,48 @@ fn blend_preserved_luminance(source: &GrayImage, normalized: &mut GrayImage, alp
 fn blend_preserved_color(source: &RgbImage, normalized: &mut RgbImage, alpha: &GrayImage) {
     let width = normalized.width();
     let height = normalized.height();
+    if width == 0 || height == 0 {
+        return;
+    }
+    let Some(lookup) = PreservationAlphaLookup::new(width, alpha) else {
+        return;
+    };
+    let alpha_height = alpha.height();
+    let max_alpha_y = alpha_height - 1;
     normalized
         .data_mut()
         .par_chunks_mut(width * 3)
         .enumerate()
         .for_each(|(y, row)| {
-            for (x, target) in row.chunks_exact_mut(3).enumerate() {
-                let weight = preservation_alpha_at(alpha, x, y, width, height);
+            let source_y = source_coordinate(y, height, alpha_height);
+            let y0 = source_y.floor().clamp(0.0, max_alpha_y as f64) as usize;
+            let y1 = (y0 + 1).min(max_alpha_y);
+            if !lookup.row_nonzero[y0] && !lookup.row_nonzero[y1] {
+                return;
+            }
+            let fy = source_y - y0 as f64;
+            let inv_fy = 1.0 - fy;
+            let top_alpha_row = alpha.row(y0);
+            let bottom_alpha_row = alpha.row(y1);
+            for (x, (target, &(x0, x1, fx))) in
+                row.chunks_exact_mut(3).zip(&lookup.x_samples).enumerate()
+            {
+                let weight = sample_preservation_weight(
+                    top_alpha_row,
+                    bottom_alpha_row,
+                    x0,
+                    x1,
+                    fx,
+                    inv_fy,
+                    fy,
+                );
+                if weight == 0.0 {
+                    continue;
+                }
+                let inv_weight = 1.0 - weight;
                 let source_pixel = source.get(x, y);
                 for channel in 0..3 {
-                    target[channel] = (f64::from(target[channel]) * (1.0 - weight)
+                    target[channel] = (f64::from(target[channel]) * inv_weight
                         + f64::from(source_pixel[channel]) * weight)
                         .round()
                         .clamp(0.0, 255.0) as u8;
@@ -3198,5 +3306,116 @@ mod tests {
     #[test]
     fn background_simd_kernels_match_exact_scalar_reference() {
         assert_eq!(verify_simd_oracle(), Ok(()));
+    }
+
+    #[test]
+    fn blend_preserved_luminance_and_color_are_bit_exact_to_reference() {
+        fn ref_blend_gray(source: &GrayImage, normalized: &mut GrayImage, alpha: &GrayImage) {
+            let width = normalized.width();
+            let height = normalized.height();
+            for y in 0..height {
+                for x in 0..width {
+                    let sx = source_coordinate(x, width, alpha.width());
+                    let sy = source_coordinate(y, height, alpha.height());
+                    let weight = sample_bilinear(alpha, sx, sy) / 255.0;
+                    let value = (f64::from(normalized.get(x, y)) * (1.0 - weight)
+                        + f64::from(source.get(x, y)) * weight)
+                        .round()
+                        .clamp(0.0, 255.0) as u8;
+                    normalized.set(x, y, value);
+                }
+            }
+        }
+
+        fn ref_blend_rgb(source: &RgbImage, normalized: &mut RgbImage, alpha: &GrayImage) {
+            let width = normalized.width();
+            let height = normalized.height();
+            for y in 0..height {
+                for x in 0..width {
+                    let sx = source_coordinate(x, width, alpha.width());
+                    let sy = source_coordinate(y, height, alpha.height());
+                    let weight = sample_bilinear(alpha, sx, sy) / 255.0;
+                    let src = source.get(x, y);
+                    let dst = normalized.get(x, y);
+                    let out = [
+                        (f64::from(dst[0]) * (1.0 - weight) + f64::from(src[0]) * weight)
+                            .round()
+                            .clamp(0.0, 255.0) as u8,
+                        (f64::from(dst[1]) * (1.0 - weight) + f64::from(src[1]) * weight)
+                            .round()
+                            .clamp(0.0, 255.0) as u8,
+                        (f64::from(dst[2]) * (1.0 - weight) + f64::from(src[2]) * weight)
+                            .round()
+                            .clamp(0.0, 255.0) as u8,
+                    ];
+                    normalized.set(x, y, out);
+                }
+            }
+        }
+
+        let mut state = 0x14a0_b1e4_d987_6543_u64;
+        let mut next_u8 = || -> u8 {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 56) as u8
+        };
+
+        for ((width, height), (alpha_w, alpha_h)) in [
+            ((1, 1), (1, 1)),
+            ((23, 19), (23, 19)),
+            ((67, 53), (17, 13)),
+            ((19, 17), (31, 29)),
+        ] {
+            let mut src_gray = GrayImage::with_stride(width, height, width + 3, 0);
+            let mut base_gray = GrayImage::new(width, height, 0);
+            let mut src_rgb = RgbImage::new(width, height, [0; 3]);
+            let mut base_rgb = RgbImage::new(width, height, [0; 3]);
+            for y in 0..height {
+                for x in 0..width {
+                    src_gray.set(x, y, next_u8());
+                    base_gray.set(x, y, next_u8());
+                    src_rgb.set(x, y, [next_u8(), next_u8(), next_u8()]);
+                    base_rgb.set(x, y, [next_u8(), next_u8(), next_u8()]);
+                }
+            }
+
+            let all_zero_alpha = GrayImage::with_stride(alpha_w, alpha_h, alpha_w + 2, 0);
+            let mut sparse_alpha = GrayImage::with_stride(alpha_w, alpha_h, alpha_w + 2, 0);
+            for y in (alpha_h / 4)..(alpha_h * 3 / 4).max(1) {
+                for x in (alpha_w / 3)..(alpha_w * 2 / 3).max(1) {
+                    sparse_alpha.set(x, y, next_u8());
+                }
+            }
+            let mut full_alpha = GrayImage::new(alpha_w, alpha_h, 255);
+            if alpha_w > 1 && alpha_h > 1 {
+                full_alpha.set(0, 0, 0);
+                full_alpha.set(alpha_w - 1, alpha_h - 1, 127);
+            }
+
+            for (label, alpha) in [
+                ("all_zero", &all_zero_alpha),
+                ("sparse", &sparse_alpha),
+                ("full", &full_alpha),
+            ] {
+                let mut actual_gray = base_gray.clone();
+                let mut expected_gray = base_gray.clone();
+                blend_preserved_luminance(&src_gray, &mut actual_gray, alpha);
+                ref_blend_gray(&src_gray, &mut expected_gray, alpha);
+                assert_eq!(
+                    actual_gray, expected_gray,
+                    "gray {width}x{height} alpha {alpha_w}x{alpha_h} ({label})"
+                );
+
+                let mut actual_rgb = base_rgb.clone();
+                let mut expected_rgb = base_rgb.clone();
+                blend_preserved_color(&src_rgb, &mut actual_rgb, alpha);
+                ref_blend_rgb(&src_rgb, &mut expected_rgb, alpha);
+                assert_eq!(
+                    actual_rgb, expected_rgb,
+                    "rgb {width}x{height} alpha {alpha_w}x{alpha_h} ({label})"
+                );
+            }
+        }
     }
 }

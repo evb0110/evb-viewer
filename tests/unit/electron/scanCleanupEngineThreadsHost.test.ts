@@ -9,6 +9,7 @@ import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {createOcrScanCleanupOptions} from '@contracts/scan-cleanup/ocrPreprocessing';
 import {WORKER_BUNDLES_BY_ID} from '@electron-worker-bundles/electronWorkerBundles.js';
 import {
+    estimateScanCleanupEnginePageResidentBytes,
     resolveScanCleanupEngineLayeredRenderResources,
     resolveScanCleanupEngineOcrPreprocessResources,
     SCAN_CLEANUP_ENGINE_MAX_THREADS,
@@ -892,5 +893,350 @@ describe('scan-cleanup Wasm engine Rayon Host B (P2-12)', () => {
 
         expect(getScanCleanupEngineStatsForTests().liveWorkers).toBe(0);
         expect(broker.getSnapshot().active).toBe(0);
+    });
+
+    it('OPT-08: admits Host B with exact K7 fit predicate, steps down threads, stays on Host A when over-budget or 0-available, and retires incompatible groups', async () => {
+        const dir = await makeTempDir();
+        const inputPath = join(dir, 'opt08-input.ppm');
+        const ppmBytes = createSyntheticTextPpm(64, 64, false);
+        await writeFile(inputPath, ppmBytes);
+
+        const actualPageBytes = estimateScanCleanupEnginePageResidentBytes({
+            pixelCount: 64 * 64,
+            attachmentBytes: ppmBytes.byteLength,
+            layeredFinalOutput: false,
+        });
+
+        const launchedEvents: Array<{variant: 'single' | 'threads'; threads: number}> = [];
+        const terminatedEvents: Array<{variant: 'single' | 'threads'; threads: number}> = [];
+        const sharedMemory = new WebAssembly.Memory({initial: 2, maximum: 4, shared: true});
+        const faultPointer = 64;
+
+        installAdapterTransport({
+            workerFactories: {
+                single: (_workerPath, workerData) => {
+                    launchedEvents.push({variant: 'single', threads: 1});
+                    const fake = new FakeWorker(
+                        (message: unknown) => {
+                            const msg = message as {type?: string; callId?: number};
+                            if (msg.type === 'call' && msg.callId !== undefined) {
+                                fake.emit('message', {
+                                    type: 'call-result',
+                                    callId: msg.callId,
+                                    ok: true,
+                                    result: {
+                                        variant: 'single',
+                                        moduleSha256: workerData.moduleSha256,
+                                        pageMetadataJson: '{"variant":"single"}',
+                                        detailsJson: '{}',
+                                        outputs: [],
+                                        linearMemoryBytes: 64 * 1024,
+                                        timings: {totalMs: 1, ioReadMs: 0, wasmRunMs: 1, ioWriteMs: 0},
+                                    },
+                                });
+                            }
+                        },
+                        async (self) => {
+                            terminatedEvents.push({variant: 'single', threads: 1});
+                            self.emit('exit', 0);
+                            return 0;
+                        },
+                    );
+                    queueMicrotask(() => {
+                        fake.emit('message', {
+                            type: 'ready',
+                            moduleSha256: workerData.moduleSha256,
+                            linearMemoryBytes: 64 * 1024,
+                        });
+                    });
+                    return fake as unknown as Worker;
+                },
+                controller: (_workerPath, workerData) => {
+                    const threads = workerData.threads;
+                    launchedEvents.push({variant: 'threads', threads});
+                    const fake = new FakeWorker(
+                        (message: unknown) => {
+                            const msg = message as {type?: string; callId?: number};
+                            if (msg.type === 'call' && msg.callId !== undefined) {
+                                fake.emit('message', {
+                                    type: 'call-result',
+                                    callId: msg.callId,
+                                    ok: true,
+                                    result: {
+                                        variant: 'threads',
+                                        moduleSha256: workerData.moduleSha256,
+                                        pageMetadataJson: JSON.stringify({variant: 'threads', threads}),
+                                        detailsJson: '{}',
+                                        outputs: [],
+                                        linearMemoryBytes: 64 * 1024,
+                                        timings: {totalMs: 1, ioReadMs: 0, wasmRunMs: 1, ioWriteMs: 0},
+                                    },
+                                });
+                            }
+                        },
+                        async (self) => {
+                            terminatedEvents.push({variant: 'threads', threads});
+                            self.emit('exit', 0);
+                            return 0;
+                        },
+                    );
+                    queueMicrotask(() => {
+                        fake.emit('message', {
+                            type: 'spawn-threads',
+                            module: workerData.module,
+                            moduleSha256: workerData.moduleSha256,
+                            memory: sharedMemory,
+                            linearMemoryBytes: 64 * 1024,
+                            faultPointer,
+                            spawns: Array.from({length: threads}, (_, idx) => ({threadId: idx + 1, startArg: 100 + idx})),
+                        } satisfies TScanCleanupEngineThreadsControllerReply);
+                    });
+                    return fake as unknown as Worker;
+                },
+                thread: (_workerPath, workerData) => {
+                    const fake = new FakeWorker();
+                    queueMicrotask(() => {
+                        fake.emit('message', {
+                            type: 'started',
+                            threadId: workerData.threadId,
+                        } satisfies TScanCleanupEngineThreadWorkerReply);
+                    });
+                    return fake as unknown as Worker;
+                },
+            },
+        });
+
+        const broker = createTestBroker(4);
+        const producerReserve = 64 * MIB;
+        // Exact budget for 4 threads: actualPageBytes + producerReserve + 4 * 32 MiB.
+        const exactFourThreadBudget = actualPageBytes + producerReserve + 4 * SCAN_CLEANUP_ENGINE_THREAD_RESIDENT_BYTES;
+
+        await broker.run(
+            {
+                ownerId: 'test:opt08-exact-k7',
+                kind: 'scan-cleanup',
+                priority: 'user',
+                resources: {cpuTokens: 4, estimatedResidentBytes: exactFourThreadBudget, nativeProcesses: 0, ioWeight: 1},
+            },
+            async (brokerRun) =>
+                withScanCleanupEngineSession(brokerRun, async (sessionRun) => {
+                    const call = (reservedProducerResidentBytes: number) =>
+                        runScanCleanupEngineCall(
+                            {
+                                operation: 'render-page',
+                                planesMode: 'raw',
+                                requestJson: '{}',
+                                attachments: [{role: 'input', path: inputPath}],
+                            },
+                            {
+                                brokerRun: sessionRun,
+                                cpuTokens: 4,
+                                exclusivePage: false,
+                                allowThreadedInSingleFlightBand: true,
+                                reservedProducerResidentBytes,
+                                signal: new AbortController().signal,
+                            },
+                        );
+
+                    // 1. Exact fit admits Host B (4 threads), and a second call reuses the warm 4-thread group.
+                    const r1 = await call(producerReserve);
+                    const r2 = await call(producerReserve);
+                    expect(r1.variant).toBe('threads');
+                    expect(JSON.parse(r1.pageMetadataJson)).toEqual({variant: 'threads', threads: 4});
+                    expect(r2.variant).toBe('threads');
+                    expect(launchedEvents).toEqual([{variant: 'threads', threads: 4}]);
+
+                    // 2. Increasing producerReserve by 1 byte breaks 4 threads -> retires 4-thread group and steps down to 3 threads.
+                    const r3 = await call(producerReserve + 1);
+                    expect(r3.variant).toBe('threads');
+                    expect(JSON.parse(r3.pageMetadataJson)).toEqual({variant: 'threads', threads: 3});
+                    expect(terminatedEvents).toEqual([{variant: 'threads', threads: 4}]);
+                    expect(launchedEvents).toEqual([
+                        {variant: 'threads', threads: 4},
+                        {variant: 'threads', threads: 3},
+                    ]);
+
+                    // 3. Over-budget / 0-available-bytes (producerReserve >= leaseResidentBytes) retires 3-thread group and stays on Host A.
+                    const r4 = await call(exactFourThreadBudget);
+                    expect(r4.variant).toBe('single');
+                    expect(terminatedEvents).toEqual([
+                        {variant: 'threads', threads: 4},
+                        {variant: 'threads', threads: 3},
+                    ]);
+                    expect(launchedEvents).toEqual([
+                        {variant: 'threads', threads: 4},
+                        {variant: 'threads', threads: 3},
+                        {variant: 'single', threads: 1},
+                    ]);
+                }),
+        );
+
+        expect(getScanCleanupEngineStatsForTests().liveWorkers).toBe(0);
+        expect(broker.getSnapshot().active).toBe(0);
+    });
+
+    it('OPT-08 K1: propagates unproven N+1 thread exit proof and blocks replacement when retiring an incompatible Host B group', async () => {
+        const dir = await makeTempDir();
+        const inputPath = join(dir, 'opt08-k1-input.ppm');
+        const ppmBytes = createSyntheticTextPpm(64, 64, false);
+        await writeFile(inputPath, ppmBytes);
+
+        const actualPageBytes = estimateScanCleanupEnginePageResidentBytes({
+            pixelCount: 64 * 64,
+            attachmentBytes: ppmBytes.byteLength,
+            layeredFinalOutput: false,
+        });
+
+        const sharedMemory = new WebAssembly.Memory({initial: 2, maximum: 4, shared: true});
+        const faultPointer = 64;
+        const fakeThreads = new Map<number, FakeWorker>();
+        let singleSpawns = 0;
+
+        installAdapterTransport({
+            workerFactories: {
+                single: (_workerPath, workerData) => {
+                    singleSpawns += 1;
+                    const fake = new FakeWorker();
+                    queueMicrotask(() => {
+                        fake.emit('message', {
+                            type: 'ready',
+                            moduleSha256: workerData.moduleSha256,
+                            linearMemoryBytes: 64 * 1024,
+                        });
+                    });
+                    return fake as unknown as Worker;
+                },
+                controller: (_workerPath, workerData) => {
+                    const fake = new FakeWorker(
+                        (message: unknown) => {
+                            const msg = message as {type?: string; callId?: number};
+                            if (msg.type === 'call' && msg.callId !== undefined) {
+                                fake.emit('message', {
+                                    type: 'call-result',
+                                    callId: msg.callId,
+                                    ok: true,
+                                    result: {
+                                        variant: 'threads',
+                                        moduleSha256: workerData.moduleSha256,
+                                        pageMetadataJson: '{"ok":true}',
+                                        detailsJson: '{}',
+                                        outputs: [],
+                                        linearMemoryBytes: 64 * 1024,
+                                        timings: {totalMs: 1, ioReadMs: 0, wasmRunMs: 1, ioWriteMs: 0},
+                                    },
+                                });
+                            }
+                        },
+                        async (self) => {
+                            self.emit('exit', 0);
+                            return 0;
+                        },
+                    );
+                    queueMicrotask(() => {
+                        fake.emit('message', {
+                            type: 'spawn-threads',
+                            module: workerData.module,
+                            moduleSha256: workerData.moduleSha256,
+                            memory: sharedMemory,
+                            linearMemoryBytes: 64 * 1024,
+                            faultPointer,
+                            spawns: [
+                                {threadId: 1, startArg: 101},
+                                {threadId: 2, startArg: 102},
+                            ],
+                        } satisfies TScanCleanupEngineThreadsControllerReply);
+                    });
+                    return fake as unknown as Worker;
+                },
+                thread: (_workerPath, workerData) => {
+                    // Thread #2 refuses termination so N+1 exit proof stays unproven.
+                    const fake = new FakeWorker(
+                        () => undefined,
+                        workerData.threadId === 2
+                            ? async () => {
+                                  throw new Error('Injected thread #2 termination refusal');
+                              }
+                            : async (self) => {
+                                  self.emit('exit', 0);
+                                  return 0;
+                              },
+                    );
+                    fakeThreads.set(workerData.threadId, fake);
+                    queueMicrotask(() => {
+                        fake.emit('message', {
+                            type: 'started',
+                            threadId: workerData.threadId,
+                        } satisfies TScanCleanupEngineThreadWorkerReply);
+                    });
+                    return fake as unknown as Worker;
+                },
+            },
+        });
+
+        const broker = createTestBroker(2);
+        const leaseBudget = actualPageBytes + 2 * SCAN_CLEANUP_ENGINE_THREAD_RESIDENT_BYTES;
+        let caughtError: unknown;
+
+        try {
+            await broker.run(
+                {
+                    ownerId: 'test:opt08-k1-unproven',
+                    kind: 'scan-cleanup',
+                    priority: 'user',
+                    resources: {cpuTokens: 2, estimatedResidentBytes: leaseBudget, nativeProcesses: 0, ioWeight: 1},
+                },
+                async (brokerRun) =>
+                    withScanCleanupEngineSession(brokerRun, async (sessionRun) => {
+                        // Call 1 admits Host B (2 threads) and keeps it warm in session.
+                        const first = await runScanCleanupEngineCall(
+                            {
+                                operation: 'render-page',
+                                planesMode: 'raw',
+                                requestJson: '{}',
+                                attachments: [{role: 'input', path: inputPath}],
+                            },
+                            {
+                                brokerRun: sessionRun,
+                                cpuTokens: 2,
+                                exclusivePage: false,
+                                allowThreadedInSingleFlightBand: true,
+                                reservedProducerResidentBytes: 0,
+                                signal: new AbortController().signal,
+                            },
+                        );
+                        expect(first.variant).toBe('threads');
+
+                        // Call 2 has 0 available bytes -> must retire the warm Host B group before falling back to Host A.
+                        // Thread #2 refuses termination, so Call 2 must fail with unproven termination and spawn NO Host A replacement!
+                        await runScanCleanupEngineCall(
+                            {
+                                operation: 'render-page',
+                                planesMode: 'raw',
+                                requestJson: '{}',
+                                attachments: [{role: 'input', path: inputPath}],
+                            },
+                            {
+                                brokerRun: sessionRun,
+                                cpuTokens: 2,
+                                exclusivePage: false,
+                                allowThreadedInSingleFlightBand: true,
+                                reservedProducerResidentBytes: leaseBudget,
+                                signal: new AbortController().signal,
+                            },
+                        );
+                    }),
+            );
+        } catch (error) {
+            caughtError = error;
+        }
+
+        expect(getUnprovenNativeTerminationDetail(caughtError)).toBeDefined();
+        expect(singleSpawns).toBe(0);
+        expect(broker.getSnapshot().active).toBe(1);
+
+        // Once stuck thread #2 finally exits, the held broker lease releases cleanly.
+        fakeThreads.get(2)!.emit('exit', 1);
+        await vi.waitFor(() => expect(broker.getSnapshot().active).toBe(0));
+        expect(getScanCleanupEngineStatsForTests().liveWorkers).toBe(0);
     });
 });

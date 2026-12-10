@@ -69,9 +69,14 @@ import {registerMainOperation, type IRegisteredMainOperation} from '@electron/op
 import {onSenderLifetimeEnd} from '@electron/utils/onSenderLifetimeEnd';
 import {createScanCleanupDetectionSignature} from '@contracts/scan-cleanup/createScanCleanupDetectionSignature';
 import {createScanCleanupPlacementAnchorCalibrations} from '@evb/scan-cleanup/core/createScanCleanupPlacementAnchorCalibrations';
-import {createScanCleanupHostRasterBatchRenderer} from '@electron/features/scan-cleanup/public/createScanCleanupRasterBatchRenderer';
+import {
+    createScanCleanupHostRasterBatchRenderer,
+    type IScanCleanupHostRasterBatchPageReceipt,
+} from '@electron/features/scan-cleanup/public/createScanCleanupRasterBatchRenderer';
 import {createScanCleanupHostRenderers} from '@electron/features/scan-cleanup/scanCleanupHostRaster';
+import {retainScanCleanupRasterWithReceipt} from '@electron/features/scan-cleanup/scanCleanupRasterRetention';
 import {createScanCleanupSharedHostJobPool} from '@electron/features/scan-cleanup/scanCleanupSharedHostJobPool';
+import {readFileIdentity} from '@electron/utils/fileIdentity';
 
 const logger = createLogger('scan-cleanup-detection');
 function logScanCleanupMessage(level: 'debug' | 'error' | 'info' | 'warn', message: string) {
@@ -449,6 +454,8 @@ export function scanCleanupDetectionOwner(
                                 if (fileSystem === undefined) {
                                     throw new Error('Scan cleanup detection requires injected filesystem capabilities');
                                 }
+                                const sourceWitness = await readFileIdentity(materializedRequest.sourcePdfPath).catch(() => null);
+                                const pendingReceiptsByScratchPath = new Map<string, IScanCleanupHostRasterBatchPageReceipt>();
                                 let activeDocument: IRetainedDocument | null = null;
                                 const usesHostRaster = dependencies.renderScanPage !== undefined;
                                 const resolvePageGeometry = async (_sourcePath: string, pageNumber: number, sig?: AbortSignal) => {
@@ -485,6 +492,12 @@ export function scanCleanupDetectionOwner(
                                               fileSystem,
                                               resolvePageGeometry,
                                               legacyDpiIncludesUserUnit: true,
+                                              defaultSourcePdfPath: materializedRequest.sourcePdfPath,
+                                              defaultSourceRevision: materializedRequest.documentRevision,
+                                              ...(sourceWitness === null ? {} : {defaultSourceWitness: sourceWitness}),
+                                              onPageRenderedReceipt: (receipt) => {
+                                                  pendingReceiptsByScratchPath.set(receipt.outputPath, receipt);
+                                              },
                                               ...(allowSharedHostJobPool ? {} : {disableHostJobPool: true}),
                                               ...(sharedHostJobPool === undefined
                                                   ? {}
@@ -542,7 +555,47 @@ export function scanCleanupDetectionOwner(
                                         rawRasterRetention.claimRaster(document, pageNumber, dpi, ownerId),
                                     rasterScratchPath: rawRasterRetention.rasterScratchPath,
                                     stagedRasterPath: rawRasterRetention.stagedRasterPath,
-                                    retain: (rendered, claimId = ownerId) => rawRasterRetention.retain(rendered, claimId),
+                                    retain: (rendered, claimId = ownerId) => {
+                                        const pendingReceipt = pendingReceiptsByScratchPath.get(rendered.scratchPath);
+                                        pendingReceiptsByScratchPath.delete(rendered.scratchPath);
+                                        if (
+                                            pendingReceipt !== undefined &&
+                                            pendingReceipt.sourcePdfPath === rendered.document.sourcePdfPath &&
+                                            pendingReceipt.sourceRevision === rendered.document.documentRevision &&
+                                            pendingReceipt.sourceWitness !== undefined &&
+                                            pendingReceipt.pageNumber === rendered.pageNumber &&
+                                            pendingReceipt.width === rendered.width &&
+                                            pendingReceipt.height === rendered.height &&
+                                            rendered.document.rasterRecipeDigest !== undefined &&
+                                            rendered.document.rasterRecipeDigest.length > 0
+                                        ) {
+                                            return retainScanCleanupRasterWithReceipt(
+                                                rawRasterRetention,
+                                                rendered,
+                                                {
+                                                    sourcePdfPath: pendingReceipt.sourcePdfPath,
+                                                    sourceRevision: pendingReceipt.sourceRevision,
+                                                    sourceWitness: pendingReceipt.sourceWitness,
+                                                    rasterRecipeDigest: rendered.document.rasterRecipeDigest,
+                                                    backend: pendingReceipt.backend,
+                                                    pageNumber: pendingReceipt.pageNumber,
+                                                    grid: pendingReceipt.grid,
+                                                    box: pendingReceipt.box,
+                                                    ...(pendingReceipt.roi === undefined ? {} : {roi: pendingReceipt.roi}),
+                                                    rotation: pendingReceipt.rotation,
+                                                    userUnit: pendingReceipt.userUnit,
+                                                    physicalDpi: pendingReceipt.physicalDpi,
+                                                    width: pendingReceipt.width,
+                                                    height: pendingReceipt.height,
+                                                    annotations: pendingReceipt.annotations,
+                                                    maxPixels: pendingReceipt.limits.maxPixels,
+                                                    maxDimensionPx: pendingReceipt.limits.maxDimensionPx,
+                                                },
+                                                claimId,
+                                            );
+                                        }
+                                        return rawRasterRetention.retain(rendered, claimId);
+                                    },
                                     releaseRaster: (document, pageNumber, dpi) =>
                                         rawRasterRetention.evictRaster(document, pageNumber, dpi, ownerId),
                                     release: (document) => rawRasterRetention.release(document, ownerId),
@@ -604,6 +657,7 @@ export function scanCleanupDetectionOwner(
                                     detectionError = error;
                                     hasDetectionError = true;
                                 } finally {
+                                    pendingReceiptsByScratchPath.clear();
                                     if (sharedHostJobPool !== undefined) {
                                         try {
                                             await sharedHostJobPool.dispose('Scan cleanup detection finished');

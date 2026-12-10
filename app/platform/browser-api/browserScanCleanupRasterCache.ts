@@ -27,6 +27,12 @@ export interface IScanCleanupRasterCacheKeyInput {
     };
 }
 
+export interface ICachedScanCleanupRasterDimensions {
+    width: number;
+    height: number;
+    dpi: number;
+}
+
 export interface ICachedScanCleanupRasterHit {
     raster: IPageRaster;
     pageOpsEngineSha256: string | null;
@@ -74,12 +80,17 @@ export function createBrowserScanCleanupRasterCache(maxBytes = scanCleanupRaster
         totalBytes -= existing.ppm.byteLength;
     }
 
-    function get(key: string): ICachedScanCleanupRasterHit | null {
+    function get(key: string, beforeClone?: (dimensions: ICachedScanCleanupRasterDimensions) => void): ICachedScanCleanupRasterHit | null {
         const existing = entries.get(key);
         if (!existing) {
             misses += 1;
             return null;
         }
+        beforeClone?.({
+            width: existing.width,
+            height: existing.height,
+            dpi: existing.dpi,
+        });
         hits += 1;
         // Refresh recency in Map iteration order.
         entries.delete(key);

@@ -177,12 +177,15 @@ export async function renderPageRaster(
             'too-large',
             `Scan cleanup page raster ${String(width)}x${String(height)} exceeds the engine's limits`,
         );
-    const cached = cacheKey === null ? null : browserScanCleanupRasterCache.get(cacheKey);
+    const cached =
+        cacheKey === null
+            ? null
+            : browserScanCleanupRasterCache.get(cacheKey, ({width, height}) => {
+                  if (width > SCAN_CLEANUP_MAX_DIMENSION_PX || height > SCAN_CLEANUP_MAX_DIMENSION_PX || width * height > maxPixels) {
+                      throw tooLarge(width, height);
+                  }
+              });
     if (cached !== null) {
-        const {width, height} = cached.raster;
-        if (width > SCAN_CLEANUP_MAX_DIMENSION_PX || height > SCAN_CLEANUP_MAX_DIMENSION_PX || width * height > maxPixels) {
-            throw tooLarge(width, height);
-        }
         if (cached.pageOpsEngineSha256 !== null) {
             onEngineIdentity?.(cached.pageOpsEngineSha256);
         }

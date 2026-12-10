@@ -1137,4 +1137,53 @@ describe('O-10: preview PPM retention, sourceDpiCandidate reuse, and no-op qpdf 
             await detectionService.dispose();
         }
     });
+
+    it('OPT-09: caps desktop conversion producers at 2 on 6+ CPU hosts while preserving serialized, low-core, and overlapping-sidecar admission', () => {
+        const twoCore = createHostProfile({logicalCpus: 2, totalRamBytes: 4 * GIB});
+        const twoCorePolicy = resolveScanCleanupRasterAdmissionPolicy(
+            resolveMainJobBrokerCapacity(twoCore),
+            baseCleanupOptions,
+            twoCore.logicalCpus,
+            {overlapSidecarProcess: false, preferComputeLanes: true},
+        );
+        expect(twoCorePolicy.serializeStages).toBe(true);
+        expect(twoCorePolicy.rasterConcurrency).toBe(1);
+
+        const cases = [
+            {logicalCpus: 8, totalRamBytes: 16 * GIB, tier: 'medium' as const, expectedCpuTokens: 5, expectedProducers: 2, expectedWasm: 3},
+            {logicalCpus: 10, totalRamBytes: 16 * GIB, tier: 'high' as const, expectedCpuTokens: 6, expectedProducers: 2, expectedWasm: 4},
+            {logicalCpus: 11, totalRamBytes: 36 * GIB, tier: 'high' as const, expectedCpuTokens: 7, expectedProducers: 2, expectedWasm: 5},
+            {logicalCpus: 16, totalRamBytes: 32 * GIB, tier: 'high' as const, expectedCpuTokens: 11, expectedProducers: 2, expectedWasm: 9},
+        ];
+        for (const testCase of cases) {
+            const profile = createHostProfile({
+                logicalCpus: testCase.logicalCpus,
+                totalRamBytes: testCase.totalRamBytes,
+                tier: testCase.tier,
+                detectedTier: testCase.tier,
+            });
+            const capacity = resolveMainJobBrokerCapacity(profile);
+            const conversionPolicy = resolveScanCleanupRasterAdmissionPolicy(capacity, baseCleanupOptions, profile.logicalCpus, {
+                overlapSidecarProcess: false,
+                preferComputeLanes: true,
+            });
+            expect(conversionPolicy.serializeStages).toBe(false);
+            expect(conversionPolicy.rasterConcurrency).toBe(testCase.expectedProducers);
+            expect(conversionPolicy.sidecarThreads).toBe(testCase.expectedWasm);
+            expect(conversionPolicy.cpuTokens).toBe(testCase.expectedCpuTokens);
+            expect(conversionPolicy.nativeProcesses).toBe(testCase.expectedProducers);
+            // Preserves bulk CPU and process headroom for interactive work.
+            expect(conversionPolicy.cpuTokens! + 1).toBeLessThanOrEqual(capacity.cpuTokens);
+            expect(conversionPolicy.nativeProcesses! + 1).toBeLessThanOrEqual(capacity.nativeProcesses);
+        }
+
+        // Overlapping sidecar policy (detection) must keep its existing uncapped producer partition.
+        const mac11 = createHostProfile({logicalCpus: 11, totalRamBytes: 36 * GIB, tier: 'high', detectedTier: 'high'});
+        const mac11Capacity = resolveMainJobBrokerCapacity(mac11);
+        const overlapPolicy = resolveScanCleanupRasterAdmissionPolicy(mac11Capacity, baseCleanupOptions, mac11.logicalCpus, {
+            overlapSidecarProcess: true,
+        });
+        expect(overlapPolicy.rasterConcurrency).toBeGreaterThanOrEqual(3);
+        expect(overlapPolicy.nativeProcesses).toBe(overlapPolicy.rasterConcurrency + 1);
+    });
 });

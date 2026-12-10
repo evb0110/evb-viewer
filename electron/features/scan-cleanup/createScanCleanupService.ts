@@ -23,6 +23,7 @@ import {resolveHostImageCombineWasmPath} from '@electron/image/tryCreatePdfWithN
 import {getAppTempDir} from '@electron/utils/appTempDir';
 import {getErrorMessage} from '@electron/utils/error';
 import {createLogger} from '@electron/utils/createLogger';
+import {readFileIdentity} from '@electron/utils/fileIdentity';
 import {onSenderLifetimeEnd} from '@electron/utils/onSenderLifetimeEnd';
 import {getWorkerTaskFailureReceipt} from '@electron/utils/workerTask';
 import {SCAN_CLEANUP_PLATFORM_FEATURE} from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
@@ -53,6 +54,9 @@ import {
 } from '@evb/scan-cleanup/core/errors';
 import {createScanCleanupScratchDir} from '@evb/scan-cleanup/core/scratchCleanup';
 import {reclaimScanCleanupCheckpoint} from '@evb/scan-cleanup/core/conversionCheckpoint';
+import {registerScanCleanupRetainedAnalysisRasterClaimer} from '@evb/scan-cleanup/core/runScanCleanupConversion';
+import {claimRetainedAnalysisRasterFromRetention} from '@electron/features/scan-cleanup/scanCleanupRasterRetention';
+import type {IScanCleanupRasterRetention} from '@electron/features/scan-cleanup/scanCleanupRasterRetentionContracts';
 import {
     SCAN_CLEANUP_JOB_RETENTION_POLICY,
     classifyScanCleanupNativeError as classifyPreviewError,
@@ -648,6 +652,7 @@ function resolveScanCleanupRuntimePolicy(
 } {
     const rasterPolicy = resolvePreviewRasterAdmissionPolicy(mainJobBroker.getSnapshot().capacity, options, profile.logicalCpus, {
         overlapSidecarProcess: false,
+        preferComputeLanes: true,
     });
     return {
         ...rasterPolicy,
@@ -656,7 +661,14 @@ function resolveScanCleanupRuntimePolicy(
     };
 }
 
-export function createScanCleanupService(jobs: TScanCleanupJobRegistry = createScanCleanupJobRegistry()): IScanCleanupService {
+export interface ICreateScanCleanupServiceOptions {
+    rasterRetention?: IScanCleanupRasterRetention | undefined;
+}
+
+export function createScanCleanupService(
+    jobs: TScanCleanupJobRegistry = createScanCleanupJobRegistry(),
+    serviceOptions?: ICreateScanCleanupServiceOptions,
+): IScanCleanupService {
     const activeJobsByBrokerOwner = new Map<
         string,
         {
@@ -912,6 +924,7 @@ export function createScanCleanupService(jobs: TScanCleanupJobRegistry = createS
                                 sender.id,
                                 job.signal,
                             );
+                            const sourceWitness = await readFileIdentity(materializedSourcePdfPath).catch(() => null);
                             const fallbackMaxPixels =
                                 runtimePolicy.rasterMaxPixels ?? resolveScanCleanupPreviewRasterMaxPixels(request.options);
                             const planMetrics = await estimateScanCleanupConversionPlanMetrics({
@@ -992,47 +1005,60 @@ export function createScanCleanupService(jobs: TScanCleanupJobRegistry = createS
                                     }
                                     const checkpointDir = join(getAppTempDir(), 'scan-cleanup-checkpoints');
                                     let completedCheckpointEntryDir: string | null = null;
-                                    const summary = await runScanCleanupWorkerTask(
-                                        {
-                                            ...workerRequest,
-                                            ...(detectionResultStoreLease === null
-                                                ? {}
-                                                : {detectionResultStore: detectionResultStoreLease.resultStore}),
-                                            sourcePdfPath: materializedSourcePdfPath,
-                                        },
-                                        {
-                                            qpdfBinary: resolveDesktopQpdfPath(),
-                                            pdftoppmBinary: SCAN_CLEANUP_HOST_RASTER_SENTINEL,
-                                            scanCleanupBinary,
-                                            ...(scanCleanupThreadsBinary ? {scanCleanupThreadsBinary} : {}),
-                                            pdfImageCombineBinary,
-                                            pdfPageOpsBinary,
-                                            tempDir: getAppTempDir(),
-                                            scratchDir: scratchPath,
-                                            checkpointDir,
-                                            deferCheckpointCleanup: true,
-                                        },
-                                        conversionRuntimePolicy,
-                                        job.signal,
-                                        (nextProgress) => {
-                                            job.publish({
-                                                jobId,
-                                                status: nextProgress.stage === 'handoff' ? 'handoff' : 'running',
-                                                progress: nextProgress,
-                                                updatedAtMs: createEpochMs(),
-                                            });
-                                        },
-                                        jobId,
-                                        {
-                                            onCheckpointReady: (entryDir) => {
-                                                completedCheckpointEntryDir = entryDir;
+                                    const unregisterRetainedAnalysisClaimer =
+                                        serviceOptions?.rasterRetention === undefined
+                                            ? undefined
+                                            : registerScanCleanupRetainedAnalysisRasterClaimer(scratchPath, (claimInput) =>
+                                                  claimRetainedAnalysisRasterFromRetention(serviceOptions.rasterRetention!, claimInput),
+                                              );
+                                    let summary: TScanCleanupSummary;
+                                    try {
+                                        summary = await runScanCleanupWorkerTask(
+                                            {
+                                                ...workerRequest,
+                                                ...(detectionResultStoreLease === null
+                                                    ? {}
+                                                    : {detectionResultStore: detectionResultStoreLease.resultStore}),
+                                                sourcePdfPath: materializedSourcePdfPath,
+                                                sourceRevision: request.documentRevision,
+                                                ...(sourceWitness === null ? {} : {sourceWitness}),
                                             },
-                                            // The worker's native children run under the
-                                            // active phase lease (conversion or combine),
-                                            // so an unproven stop keeps that lease charged.
-                                            phaseBroker,
-                                        },
-                                    );
+                                            {
+                                                qpdfBinary: resolveDesktopQpdfPath(),
+                                                pdftoppmBinary: SCAN_CLEANUP_HOST_RASTER_SENTINEL,
+                                                scanCleanupBinary,
+                                                ...(scanCleanupThreadsBinary ? {scanCleanupThreadsBinary} : {}),
+                                                pdfImageCombineBinary,
+                                                pdfPageOpsBinary,
+                                                tempDir: getAppTempDir(),
+                                                scratchDir: scratchPath,
+                                                checkpointDir,
+                                                deferCheckpointCleanup: true,
+                                            },
+                                            conversionRuntimePolicy,
+                                            job.signal,
+                                            (nextProgress) => {
+                                                job.publish({
+                                                    jobId,
+                                                    status: nextProgress.stage === 'handoff' ? 'handoff' : 'running',
+                                                    progress: nextProgress,
+                                                    updatedAtMs: createEpochMs(),
+                                                });
+                                            },
+                                            jobId,
+                                            {
+                                                onCheckpointReady: (entryDir) => {
+                                                    completedCheckpointEntryDir = entryDir;
+                                                },
+                                                // The worker's native children run under the
+                                                // active phase lease (conversion or combine),
+                                                // so an unproven stop keeps that lease charged.
+                                                phaseBroker,
+                                            },
+                                        );
+                                    } finally {
+                                        unregisterRetainedAnalysisClaimer?.();
+                                    }
                                     // Resolve the cancel-vs-publish race in the same main
                                     // process that owns the job state. If cancel won while
                                     // the worker was publishing, the catch path removes the

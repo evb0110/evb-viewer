@@ -4,19 +4,219 @@ use std::{
     any::Any,
     collections::{BTreeMap, HashMap},
     mem::size_of,
-    path::PathBuf,
     sync::{Arc, Mutex},
 };
 #[cfg(test)]
-use std::{fs, path::Path, time::UNIX_EPOCH};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::UNIX_EPOCH,
+};
 
 pub(crate) const DEFAULT_CACHE_BUDGET_BYTES: usize = 256 * 1024 * 1024;
 
+const SHA256_H0: [u32; 8] = [
+    0x6a09_e667,
+    0xbb67_ae85,
+    0x3c6e_f372,
+    0xa54f_f53a,
+    0x510e_527f,
+    0x9b05_688c,
+    0x1f83_d9ab,
+    0x5be0_cd19,
+];
+
+const SHA256_K: [u32; 64] = [
+    0x428a_2f98,
+    0x7137_4491,
+    0xb5c0_fbcf,
+    0xe9b5_dba5,
+    0x3956_c25b,
+    0x59f1_11f1,
+    0x923f_82a4,
+    0xab1c_5ed5,
+    0xd807_aa98,
+    0x1283_5b01,
+    0x2431_85be,
+    0x550c_7dc3,
+    0x72be_5d74,
+    0x80de_b1fe,
+    0x9bdc_06a7,
+    0xc19b_f174,
+    0xe49b_69c1,
+    0xefbe_4786,
+    0x0fc1_9dc6,
+    0x240c_a1cc,
+    0x2de9_2c6f,
+    0x4a74_84aa,
+    0x5cb0_a9dc,
+    0x76f9_88da,
+    0x983e_5152,
+    0xa831_c66d,
+    0xb003_27c8,
+    0xbf59_7fc7,
+    0xc6e0_0bf3,
+    0xd5a7_9147,
+    0x06ca_6351,
+    0x1429_2967,
+    0x27b7_0a85,
+    0x2e1b_2138,
+    0x4d2c_6dfc,
+    0x5338_0d13,
+    0x650a_7354,
+    0x766a_0abb,
+    0x81c2_c92e,
+    0x9272_2c85,
+    0xa2bf_e8a1,
+    0xa81a_664b,
+    0xc24b_8b70,
+    0xc76c_51a3,
+    0xd192_e819,
+    0xd699_0624,
+    0xf40e_3585,
+    0x106a_a070,
+    0x19a4_c116,
+    0x1e37_6c08,
+    0x2748_774c,
+    0x34b0_bcb5,
+    0x391c_0cb3,
+    0x4ed8_aa4a,
+    0x5b9c_ca4f,
+    0x682e_6ff3,
+    0x748f_82ee,
+    0x78a5_636f,
+    0x84c8_7814,
+    0x8cc7_0208,
+    0x90be_fffa,
+    0xa450_6ceb,
+    0xbef9_a3f7,
+    0xc671_78f2,
+];
+
+/// Self-contained FIPS 180-4 SHA-256 hasher for content-addressing in-memory
+/// request rasters without adding external crate dependencies.
+pub(crate) struct Sha256 {
+    state: [u32; 8],
+    buffer: [u8; 64],
+    buffer_len: usize,
+    total_bytes: u64,
+}
+
+impl Sha256 {
+    pub(crate) fn new() -> Self {
+        Self {
+            state: SHA256_H0,
+            buffer: [0; 64],
+            buffer_len: 0,
+            total_bytes: 0,
+        }
+    }
+
+    pub(crate) fn update(&mut self, mut data: &[u8]) {
+        self.total_bytes = self.total_bytes.wrapping_add(data.len() as u64);
+        if self.buffer_len > 0 {
+            let take = (64 - self.buffer_len).min(data.len());
+            self.buffer[self.buffer_len..self.buffer_len + take].copy_from_slice(&data[..take]);
+            self.buffer_len += take;
+            data = &data[take..];
+            if self.buffer_len == 64 {
+                let block = self.buffer;
+                self.compress(&block);
+                self.buffer_len = 0;
+            }
+        }
+        while data.len() >= 64 {
+            let block: [u8; 64] = data[..64].try_into().expect("64-byte SHA-256 block");
+            self.compress(&block);
+            data = &data[64..];
+        }
+        if !data.is_empty() {
+            self.buffer[..data.len()].copy_from_slice(data);
+            self.buffer_len = data.len();
+        }
+    }
+
+    pub(crate) fn finalize(mut self) -> [u8; 32] {
+        let bit_len = self.total_bytes.wrapping_mul(8);
+        self.buffer[self.buffer_len] = 0x80;
+        self.buffer_len += 1;
+        if self.buffer_len > 56 {
+            self.buffer[self.buffer_len..64].fill(0);
+            let block = self.buffer;
+            self.compress(&block);
+            self.buffer_len = 0;
+        }
+        self.buffer[self.buffer_len..56].fill(0);
+        self.buffer[56..64].copy_from_slice(&bit_len.to_be_bytes());
+        let block = self.buffer;
+        self.compress(&block);
+
+        let mut digest = [0u8; 32];
+        for (chunk, word) in digest.chunks_exact_mut(4).zip(self.state) {
+            chunk.copy_from_slice(&word.to_be_bytes());
+        }
+        digest
+    }
+
+    fn compress(&mut self, block: &[u8; 64]) {
+        let mut w = [0u32; 64];
+        for (slot, chunk) in w[..16].iter_mut().zip(block.chunks_exact(4)) {
+            *slot = u32::from_be_bytes(chunk.try_into().expect("4-byte SHA-256 word"));
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = self.state;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let temp1 = h
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(SHA256_K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = s0.wrapping_add(maj);
+
+            h = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(temp1);
+            d = c;
+            c = b;
+            b = a;
+            a = temp1.wrapping_add(temp2);
+        }
+        for (slot, delta) in self.state.iter_mut().zip([a, b, c, d, e, f, g, h]) {
+            *slot = slot.wrapping_add(delta);
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+enum SourceIdentity {
+    #[cfg(test)]
+    File {
+        path: PathBuf,
+        file_size: u64,
+        modified_nanos: i128,
+    },
+    InMemory,
+    ContentDigest {
+        digest: [u8; 32],
+        total_bytes: u64,
+    },
+}
+
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct SourceFingerprint {
-    path: PathBuf,
-    file_size: u64,
-    modified_nanos: i128,
+    identity: SourceIdentity,
     page_index: usize,
 }
 
@@ -30,9 +230,11 @@ impl SourceFingerprint {
             Err(error) => -(error.duration().as_nanos().min(i128::MAX as u128) as i128),
         };
         Ok(Self {
-            path: path.to_path_buf(),
-            file_size: metadata.len(),
-            modified_nanos,
+            identity: SourceIdentity::File {
+                path: path.to_path_buf(),
+                file_size: metadata.len(),
+                modified_nanos,
+            },
             page_index,
         })
     }
@@ -41,9 +243,23 @@ impl SourceFingerprint {
     /// request, so the page index alone tells its entries apart.
     pub(crate) fn in_memory(page_index: usize) -> Self {
         Self {
-            path: PathBuf::new(),
-            file_size: 0,
-            modified_nanos: 0,
+            identity: SourceIdentity::InMemory,
+            page_index,
+        }
+    }
+
+    /// A content-addressed in-memory raster set whose SHA-256 digest and total
+    /// byte length uniquely identify the request inputs across warm calls.
+    pub(crate) fn from_content_digest(
+        page_index: usize,
+        content_digest: [u8; 32],
+        total_bytes: u64,
+    ) -> Self {
+        Self {
+            identity: SourceIdentity::ContentDigest {
+                digest: content_digest,
+                total_bytes,
+            },
             page_index,
         }
     }
@@ -85,8 +301,13 @@ fn nested(parent: &StageCacheKey, own: &impl Serialize) -> Vec<u8> {
 
 impl StageCacheKey {
     fn resident_bytes(&self) -> usize {
+        let path_bytes = match &self.source.identity {
+            #[cfg(test)]
+            SourceIdentity::File { path, .. } => path.as_os_str().len(),
+            SourceIdentity::InMemory | SourceIdentity::ContentDigest { .. } => 0,
+        };
         size_of::<Self>()
-            .saturating_add(self.source.path.as_os_str().len())
+            .saturating_add(path_bytes)
             .saturating_add(self.options.len())
     }
 
@@ -113,10 +334,11 @@ impl StageCacheKey {
     /// orthogonal rotation, illumination normalization, and calibration policy.
     /// Manual content, picture, and fill regions veto automatic blank-page
     /// cleanup, so they are included for every output mode. The quality raster,
-    /// layout analysis, and recommendation flags decide which artifact fields
-    /// are computed at all, so all three belong in the key. Margins, placement,
-    /// binarization, thickness, and despeckling are later-stage concerns
-    /// and intentionally do not invalidate this artifact.
+    /// layout analysis, recommendation, mixed-layer, and text-axis flags decide
+    /// which artifact fields are computed at all, so all belong in the key.
+    /// Margins, placement, binarization, thickness, and despeckling are
+    /// later-stage concerns and intentionally do not invalidate this artifact.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn analysis(
         source: &SourceFingerprint,
         options: &CleanupOptions,
@@ -124,6 +346,7 @@ impl StageCacheKey {
         recommend_output_mode: bool,
         analyze_layout: bool,
         create_mixed_layers: bool,
+        needs_text_axis: bool,
         calibration: CalibrationConfig,
     ) -> Self {
         Self {
@@ -149,6 +372,7 @@ impl StageCacheKey {
                 recommend_output_mode,
                 analyze_layout,
                 create_mixed_layers,
+                needs_text_axis,
                 calibration_key(calibration),
             )),
         }
@@ -198,6 +422,7 @@ impl StageCacheKey {
                 &(
                     rect_key(region),
                     options.dpi.to_bits(),
+                    options.ocr_polarity_only,
                     options.manual_skew_degrees.map(f64::to_bits),
                     &options.automatic_skew_degrees,
                 ),
@@ -366,6 +591,23 @@ impl ByteLru {
         self.clock
     }
 
+    pub(crate) fn clear(&mut self) {
+        self.entries.clear();
+        self.lru_order.clear();
+        self.resident_bytes = 0;
+        self.clock = 0;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn resident_bytes(&self) -> usize {
+        self.resident_bytes
+    }
+
     #[cfg(test)]
     fn contains(&self, key: &StageCacheKey) -> bool {
         self.entries.contains_key(key)
@@ -382,6 +624,12 @@ impl PageCache {
     pub(crate) fn new(shared: Arc<Mutex<ByteLru>>, source: SourceFingerprint) -> Self {
         Self { shared, source }
     }
+
+    pub(crate) fn clear(&self) {
+        if let Ok(mut shared) = self.shared.lock() {
+            shared.clear();
+        }
+    }
 }
 
 #[cfg(test)]
@@ -397,9 +645,11 @@ mod tests {
 
     fn source(page_index: usize) -> SourceFingerprint {
         SourceFingerprint {
-            path: PathBuf::from("/tmp/source.png"),
-            file_size: 123,
-            modified_nanos: 456,
+            identity: SourceIdentity::File {
+                path: PathBuf::from("/tmp/source.png"),
+                file_size: 123,
+                modified_nanos: 456,
+            },
             page_index,
         }
     }
@@ -494,6 +744,7 @@ mod tests {
                 true,
                 true,
                 true,
+                true,
                 CalibrationConfig::default(),
             );
             let split = StageCacheKey::split(options, &analysis, None);
@@ -529,6 +780,7 @@ mod tests {
             true,
             true,
             true,
+            true,
             CalibrationConfig::default(),
         );
         let unsealed = StageCacheKey::split(&options, &analysis, None);
@@ -554,6 +806,7 @@ mod tests {
             true,
             true,
             true,
+            true,
             CalibrationConfig::default(),
         );
         options.margins_mm = Some(MarginsMm {
@@ -569,6 +822,7 @@ mod tests {
                 true,
                 true,
                 true,
+                true,
                 CalibrationConfig::default()
             )
         );
@@ -579,6 +833,7 @@ mod tests {
                 &options,
                 true,
                 false,
+                true,
                 true,
                 true,
                 CalibrationConfig::default()
@@ -595,6 +850,22 @@ mod tests {
                 true,
                 false,
                 true,
+                true,
+                CalibrationConfig::default()
+            )
+        );
+        // An artifact built without text-axis detection must not be served to a
+        // caller that requires text_axis.
+        assert_ne!(
+            baseline,
+            StageCacheKey::analysis(
+                &source,
+                &options,
+                true,
+                true,
+                true,
+                true,
+                false,
                 CalibrationConfig::default()
             )
         );
@@ -604,6 +875,7 @@ mod tests {
             StageCacheKey::analysis(
                 &source,
                 &options,
+                true,
                 true,
                 true,
                 true,
@@ -620,6 +892,7 @@ mod tests {
         let baseline = StageCacheKey::analysis(
             &source,
             &baseline_options,
+            true,
             true,
             true,
             true,
@@ -644,6 +917,7 @@ mod tests {
                 true,
                 true,
                 true,
+                true,
                 CalibrationConfig::default(),
             ),
         );
@@ -655,6 +929,7 @@ mod tests {
             StageCacheKey::analysis(
                 &source,
                 &source_dpi_options,
+                true,
                 true,
                 true,
                 true,
@@ -674,6 +949,7 @@ mod tests {
                 true,
                 true,
                 true,
+                true,
                 CalibrationConfig::default(),
             ),
         );
@@ -689,6 +965,7 @@ mod tests {
                 true,
                 true,
                 true,
+                true,
                 CalibrationConfig::default(),
             ),
         );
@@ -700,6 +977,7 @@ mod tests {
             StageCacheKey::analysis(
                 &source,
                 &crop_options,
+                true,
                 true,
                 true,
                 true,
@@ -725,6 +1003,7 @@ mod tests {
                 true,
                 true,
                 true,
+                true,
                 CalibrationConfig::default(),
             ),
         );
@@ -736,6 +1015,7 @@ mod tests {
             StageCacheKey::analysis(
                 &source,
                 &alpha_options,
+                true,
                 true,
                 true,
                 true,
@@ -752,6 +1032,7 @@ mod tests {
                 true,
                 true,
                 false,
+                true,
                 CalibrationConfig::default(),
             ),
         );
@@ -776,6 +1057,7 @@ mod tests {
             StageCacheKey::analysis(
                 &source,
                 &picture_options,
+                true,
                 true,
                 true,
                 true,
@@ -851,5 +1133,142 @@ mod tests {
         assert_eq!(cold.confidence, repeat.confidence);
         assert_eq!(cold.cutter_x, repeat.cutter_x);
         assert_eq!(cold.split_seam, repeat.split_seam);
+    }
+
+    fn hex_digest(bytes: [u8; 32]) -> String {
+        let mut out = String::with_capacity(64);
+        for byte in bytes {
+            use std::fmt::Write;
+            let _ = write!(&mut out, "{byte:02x}");
+        }
+        out
+    }
+
+    #[test]
+    fn sha256_matches_nist_test_vectors() {
+        let mut empty = Sha256::new();
+        empty.update(b"");
+        assert_eq!(
+            hex_digest(empty.finalize()),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+
+        let mut abc = Sha256::new();
+        abc.update(b"abc");
+        assert_eq!(
+            hex_digest(abc.finalize()),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+
+        // 56 bytes exercises the two-block padding boundary.
+        let msg = b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
+        let mut single = Sha256::new();
+        single.update(msg);
+        let single_digest = single.finalize();
+        assert_eq!(
+            hex_digest(single_digest),
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+        );
+
+        // Chunked updates must match single-shot hashing byte for byte.
+        let mut chunked = Sha256::new();
+        for chunk in msg.chunks(7) {
+            chunked.update(chunk);
+        }
+        assert_eq!(chunked.finalize(), single_digest);
+    }
+
+    #[test]
+    fn content_digest_fingerprints_isolate_different_rasters_at_same_page_index() {
+        let mut image_a = GrayImage::new(160, 100, 245);
+        for y in 20..80 {
+            for x in 20..70 {
+                if x % 11 < 3 || y % 13 < 2 {
+                    image_a.set(x, y, 25);
+                }
+            }
+        }
+        let mut image_b = GrayImage::new(160, 100, 245);
+        for y in 20..80 {
+            for x in 90..145 {
+                if x % 9 < 3 || y % 15 < 2 {
+                    image_b.set(x, y, 25);
+                }
+            }
+        }
+
+        let mut hash_a = Sha256::new();
+        hash_a.update(image_a.data());
+        let fp_a = SourceFingerprint::from_content_digest(
+            0,
+            hash_a.finalize(),
+            image_a.data().len() as u64,
+        );
+
+        let mut hash_b = Sha256::new();
+        hash_b.update(image_b.data());
+        let fp_b = SourceFingerprint::from_content_digest(
+            0,
+            hash_b.finalize(),
+            image_b.data().len() as u64,
+        );
+
+        assert_ne!(fp_a, fp_b);
+        assert_ne!(fp_a, SourceFingerprint::in_memory(0));
+        assert_ne!(fp_a, source(0));
+
+        let shared = Arc::new(Mutex::new(ByteLru::new(8 * 1024 * 1024)));
+        let cache_a = PageCache::new(Arc::clone(&shared), fp_a);
+        let cache_b = PageCache::new(Arc::clone(&shared), fp_b);
+        let options = CleanupOptions::default();
+
+        let mut timings_a = PageStageTimings::default();
+        let result_a = analyze_page_with_document_prior_cached(
+            &image_a,
+            &options,
+            None,
+            &cache_a,
+            &mut timings_a,
+        )
+        .unwrap();
+
+        let mut timings_b = PageStageTimings::default();
+        let result_b = analyze_page_with_document_prior_cached(
+            &image_b,
+            &options,
+            None,
+            &cache_b,
+            &mut timings_b,
+        )
+        .unwrap();
+
+        assert!(timings_b.analysis_level_ms > 0.0);
+        assert!(timings_b.normalization_ms > 0.0);
+        assert_ne!(
+            serde_json::to_value(&result_a.outputs).unwrap(),
+            serde_json::to_value(&result_b.outputs).unwrap()
+        );
+    }
+
+    #[test]
+    fn page_cache_clear_drops_entries_and_resets_resident_bytes() {
+        let options = CleanupOptions::default();
+        let key_a = StageCacheKey::decoded(&source(0), false, &options);
+        let key_b = StageCacheKey::decoded(&source(1), false, &options);
+        let shared = Arc::new(Mutex::new(ByteLru::new(1024 * 1024)));
+        let cache = PageCache::new(Arc::clone(&shared), source(0));
+        {
+            let mut lru = shared.lock().unwrap();
+            lru.insert(key_a.clone(), Arc::new(1_u32), 4);
+            lru.insert(key_b.clone(), Arc::new(2_u32), 4);
+            assert_eq!(lru.len(), 2);
+            assert!(lru.resident_bytes() > 0);
+        }
+        cache.clear();
+        let mut lru = shared.lock().unwrap();
+        assert_eq!(lru.len(), 0);
+        assert_eq!(lru.resident_bytes(), 0);
+        assert!(lru.get::<u32>(&key_a).is_none());
+        assert!(lru.get::<u32>(&key_b).is_none());
     }
 }

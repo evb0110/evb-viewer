@@ -4,6 +4,14 @@ import {getUnprovenNativeTerminationDetail, markUnprovenNativeTermination} from 
 export interface IResolvedStreamingRasterHandoffBudget {
     producerConcurrency: number;
     maxChunkPages: number;
+    /**
+     * Optional eager-dispatch threshold when the consumer is idle and
+     * `serializeStages` is not enabled. Once at least `minChunkPages`
+     * contiguous pages are ready, the consumer dispatches all currently ready
+     * contiguous pages (up to `maxChunkPages`) immediately instead of waiting
+     * for a straggler to fill `maxChunkPages`. Defaults to `maxChunkPages`.
+     */
+    minChunkPages?: number;
     maxInFlightPages: number;
     maxInFlightBytes: number;
     /**
@@ -77,6 +85,10 @@ export async function runBoundedRasterProducerConsumer<TItem, TStaged>(
     let producerDone = false;
     const serializeStages = budget.serializeStages === true;
     const maxAdmittedInFlightPages = serializeStages ? Math.min(budget.maxInFlightPages, budget.maxChunkPages) : budget.maxInFlightPages;
+    const effectiveMinChunkPages =
+        serializeStages || budget.minChunkPages === undefined || !Number.isFinite(budget.minChunkPages)
+            ? budget.maxChunkPages
+            : Math.max(1, Math.min(budget.maxChunkPages, Math.floor(budget.minChunkPages)));
     let failure: unknown;
     let hasFailure = false;
     const distinctFailures: unknown[] = [];
@@ -270,7 +282,7 @@ export async function runBoundedRasterProducerConsumer<TItem, TStaged>(
         if (serializeStages && activeProducers > 0) {
             return false;
         }
-        if (readyCount >= budget.maxChunkPages) {
+        if (readyCount >= effectiveMinChunkPages) {
             return true;
         }
         const nextIndexAfterReady = nextConsumerIndex + readyCount;
