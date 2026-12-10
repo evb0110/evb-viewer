@@ -114,9 +114,10 @@ export function putDjvuImageDataOnCanvas(imageData: ImageData) {
 
 // Static conservative browser canvas bounds (Chrome 128+, Firefox, desktop Safari)
 // so admission never allocates or reads back a full-size probe canvas before decode.
-// Firefox caps each 2D canvas axis at 32,767 (`gfx.canvas.max-size`).
 export const MAX_BROWSER_DJVU_CANVAS_PIXELS = 268_435_456;
-export const MAX_BROWSER_DJVU_CANVAS_EDGE = 32_767;
+export const MAX_BROWSER_DJVU_CANVAS_EDGE = 65_535;
+// Firefox caps each 2D canvas axis at 32,767 (`gfx.canvas.max-size`).
+export const MAX_FIREFOX_DJVU_CANVAS_EDGE = 32_767;
 // iOS/iPadOS WebKit caps 2D canvas backing stores at 8,192^2 pixels (CanvasBase.cpp).
 export const MAX_IOS_WEBKIT_DJVU_CANVAS_PIXELS = 67_108_864;
 export const MAX_IOS_WEBKIT_DJVU_CANVAS_EDGE = 16_384;
@@ -126,9 +127,12 @@ const DJVU_TILE_EDGE = 4096;
 // edge samples real pixels instead of the transparent canvas border.
 const DJVU_TILE_OVERLAP = 2;
 
+function readCanvasRuntimeUserAgent(options?: {userAgent?: string}): string {
+    return options?.userAgent ?? (typeof navigator !== 'undefined' && typeof navigator.userAgent === 'string' ? navigator.userAgent : '');
+}
+
 function isIosWebKitCanvasRuntime(options?: {userAgent?: string; maxTouchPoints?: number}): boolean {
-    const userAgent =
-        options?.userAgent ?? (typeof navigator !== 'undefined' && typeof navigator.userAgent === 'string' ? navigator.userAgent : '');
+    const userAgent = readCanvasRuntimeUserAgent(options);
     if (!userAgent) {
         return false;
     }
@@ -141,13 +145,22 @@ function isIosWebKitCanvasRuntime(options?: {userAgent?: string; maxTouchPoints?
     return /Macintosh/u.test(userAgent) && maxTouchPoints > 1;
 }
 
+function isFirefoxCanvasRuntime(options?: {userAgent?: string}): boolean {
+    const userAgent = readCanvasRuntimeUserAgent(options);
+    return /Firefox\//u.test(userAgent) && !/Seamonkey\//u.test(userAgent);
+}
+
 /**
  * Whether `width x height` fits within supported browser canvas bounds without
  * allocating or reading back a probe canvas.
  */
 export function canAllocateDjvuCanvas(width: number, height: number, options?: {userAgent?: string; maxTouchPoints?: number}) {
     const iosWebKit = isIosWebKitCanvasRuntime(options);
-    const maxEdge = iosWebKit ? MAX_IOS_WEBKIT_DJVU_CANVAS_EDGE : MAX_BROWSER_DJVU_CANVAS_EDGE;
+    const maxEdge = iosWebKit
+        ? MAX_IOS_WEBKIT_DJVU_CANVAS_EDGE
+        : isFirefoxCanvasRuntime(options)
+          ? MAX_FIREFOX_DJVU_CANVAS_EDGE
+          : MAX_BROWSER_DJVU_CANVAS_EDGE;
     const maxPixels = iosWebKit ? MAX_IOS_WEBKIT_DJVU_CANVAS_PIXELS : MAX_BROWSER_DJVU_CANVAS_PIXELS;
     return (
         Number.isSafeInteger(width) &&

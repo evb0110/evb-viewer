@@ -47,8 +47,10 @@ describe('canAllocateDjvuCanvas and drawDjvuImageDataScaled', () => {
 
         expect(canAllocateDjvuCanvas(5_000, 5_000)).toBe(true);
         expect(canAllocateDjvuCanvas(16_384, 16_384)).toBe(true);
-        expect(canAllocateDjvuCanvas(32_767, 1_000)).toBe(true);
-        expect(canAllocateDjvuCanvas(32_768, 1_000)).toBe(false);
+        expect(canAllocateDjvuCanvas(33_000, 64)).toBe(true);
+        const firefoxUa = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:132.0) Gecko/20100101 Firefox/132.0';
+        expect(canAllocateDjvuCanvas(32_767, 1_000, {userAgent: firefoxUa})).toBe(true);
+        expect(canAllocateDjvuCanvas(32_768, 1_000, {userAgent: firefoxUa})).toBe(false);
         expect(canAllocateDjvuCanvas(20_000, 14_000)).toBe(false);
         expect(canAllocateDjvuCanvas(MAX_BROWSER_DJVU_CANVAS_EDGE + 1, 10)).toBe(false);
         expect(canAllocateDjvuCanvas(0, 100)).toBe(false);
