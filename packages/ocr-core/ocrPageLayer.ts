@@ -41,6 +41,8 @@ export function normalizeGreekMicroSign(word: {text: string; lang?: string | und
 export interface IOcrLayerRaster {
     width: number;
     height: number;
+    renderedWidthPx?: number;
+    renderedHeightPx?: number;
     preprocessInverse?: TOcrAffine;
 }
 
@@ -124,6 +126,9 @@ export function buildOcrPageLayer(
     const layer: IOcrStructuredPageLayer = {
         rasterWidthPx: raster.width,
         rasterHeightPx: raster.height,
+        ...(raster.renderedWidthPx !== undefined && raster.renderedHeightPx !== undefined
+            ? {renderedWidthPx: raster.renderedWidthPx, renderedHeightPx: raster.renderedHeightPx}
+            : {}),
         ...(raster.preprocessInverse ? {preprocessInverse: raster.preprocessInverse} : {}),
         blocks,
     };

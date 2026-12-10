@@ -113,9 +113,25 @@ export const OCR_STRUCTURED_PAGE_LAYER_SCHEMA = v.pipe(
     v.strictObject({
         rasterWidthPx: rasterSizeSchema,
         rasterHeightPx: rasterSizeSchema,
+        /**
+         * Dimensions of the rendered PDF page raster before any orientation turn
+         * when they differ from `(rasterWidthPx, rasterHeightPx)` (e.g. a 90°/270°
+         * quarter-turn for OCR). `preprocessInverse` maps recognition pixels into
+         * `[0, renderedWidthPx] x [0, renderedHeightPx]`.
+         */
+        renderedWidthPx: v.optional(rasterSizeSchema),
+        renderedHeightPx: v.optional(rasterSizeSchema),
         preprocessInverse: v.optional(affineSchema),
         blocks: v.pipe(v.array(blockSchema), v.maxLength(MAX_COLLECTION_ITEMS)),
     }),
+    v.check(
+        (layer) => (layer.renderedWidthPx === undefined) === (layer.renderedHeightPx === undefined),
+        'Rendered raster dimensions must be declared together',
+    ),
+    v.check(
+        (layer) => layer.renderedWidthPx === undefined || layer.preprocessInverse !== undefined,
+        'Rendered raster dimensions require a preprocessing inverse',
+    ),
     v.check(
         (layer) =>
             layer.blocks.every((block) =>

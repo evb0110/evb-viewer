@@ -7,13 +7,14 @@ import {
     SCAN_CLEANUP_ENGINE_MAXIMUM_MEMORY_PAGES,
 } from '@app/platform/browser-api/scanCleanupEngineWorkerName';
 import type {INativeErrorEnvelope} from '@contracts/nativeErrors';
-import type {IOcrPageLayoutAnalysis, IOcrTableGridAnalysis, IOcrTableWordBox} from '@contracts/ocrPageLayout';
+import type {IOcrOrientationPrediction, IOcrPageLayoutAnalysis, IOcrTableGridAnalysis, IOcrTableWordBox} from '@contracts/ocrPageLayout';
 import type {TScanCleanupWasmOutcome} from '@contracts/scan-cleanup/browserScanCleanupWorker';
 import {BROWSER_SCAN_CLEANUP_THREADS_WASM_PATH, BROWSER_SCAN_CLEANUP_WASM_PATH} from '@app/platform/browser/browserToolWasmPaths';
 import {
     decodeScanCleanupWasmAnalyzeOcrLayoutResult,
     decodeScanCleanupWasmAnalyzeResult,
     decodeScanCleanupWasmAnalyzeTableGridResult,
+    decodeScanCleanupWasmDetectOrientationResult,
     decodeScanCleanupWasmPlanAnalysisResult,
     decodeScanCleanupWasmReduceInkPriorResult,
     decodeScanCleanupWasmRenderPageResult,
@@ -23,6 +24,7 @@ import {
     encodeScanCleanupWasmAnalyzeOcrLayoutRequest,
     encodeScanCleanupWasmAnalyzeRequest,
     encodeScanCleanupWasmAnalyzeTableGridRequest,
+    encodeScanCleanupWasmDetectOrientationRequest,
     encodeScanCleanupWasmPlanAnalysisRequest,
     encodeScanCleanupWasmReduceInkPriorRequest,
     encodeScanCleanupWasmRenderPageRequest,
@@ -260,6 +262,16 @@ export function analyzeBrowserOcrTableGrid(
         undefined,
         observeIdentity,
     ) satisfies Promise<TBrowserScanCleanupOutcome<IOcrTableGridAnalysis>>;
+}
+
+/** Runs `OrientationNet` 4-way orientation detection on one OCR page raster (engine op 8). */
+export function detectBrowserOcrOrientation(input: TScanCleanupEncodedRaster, sourcePageIndex = 0, observeIdentity?: TObserveWasmIdentity) {
+    return run(
+        () => encodeScanCleanupWasmDetectOrientationRequest({input, sourcePageIndex}),
+        decodeScanCleanupWasmDetectOrientationResult,
+        undefined,
+        observeIdentity,
+    ) satisfies Promise<TBrowserScanCleanupOutcome<IOcrOrientationPrediction>>;
 }
 
 export interface IBrowserOcrScanCleanupResult extends IOcrScanCleanupGeometry {

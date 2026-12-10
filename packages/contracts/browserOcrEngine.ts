@@ -6,7 +6,12 @@ import {
     withOcrModelSublanguages,
 } from '@contracts/ocrLanguages';
 import type {TOcrScanCleanupMode} from '@contracts/scan-cleanup/ocrPreprocessing';
-import {OCR_PAGE_LAYOUT_ANALYSIS_SCHEMA, OCR_TABLE_GRID_ANALYSIS_SCHEMA, OCR_TABLE_WORD_BOX_SCHEMA} from '@contracts/ocrPageLayout';
+import {
+    OCR_ORIENTATION_PREDICTION_SCHEMA,
+    OCR_PAGE_LAYOUT_ANALYSIS_SCHEMA,
+    OCR_TABLE_GRID_ANALYSIS_SCHEMA,
+    OCR_TABLE_WORD_BOX_SCHEMA,
+} from '@contracts/ocrPageLayout';
 import {createBrowserPdfRasterTilesSchema} from '@contracts/browserPdfRaster';
 import * as v from 'valibot';
 
@@ -216,12 +221,23 @@ const analyzeTableGridRequestSchema = v.object({
     }),
 });
 
+/** Runs `OrientationNet` 4-way orientation detection on one OCR page raster. */
+const detectOrientationRequestSchema = v.object({
+    id: requestIdSchema,
+    type: v.literal('detect-orientation'),
+    payload: v.object({
+        image: imageSchema,
+        sourcePageIndex: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
+    }),
+});
+
 const requestSchema = v.variant('type', [
     recognizeRequestSchema,
     takeRasterRequestSchema,
     preprocessRequestSchema,
     analyzeLayoutRequestSchema,
     analyzeTableGridRequestSchema,
+    detectOrientationRequestSchema,
 ]);
 
 const passResultSchema = v.object({
@@ -266,6 +282,10 @@ export const BROWSER_OCR_ANALYZE_TABLE_GRID_RESULT_SCHEMA = v.object({
     grid: v.nullable(OCR_TABLE_GRID_ANALYSIS_SCHEMA),
 });
 
+export const BROWSER_OCR_DETECT_ORIENTATION_RESULT_SCHEMA = v.object({
+    prediction: v.nullable(OCR_ORIENTATION_PREDICTION_SCHEMA),
+});
+
 export const BROWSER_OCR_TAKE_RASTER_RESULT_SCHEMA = v.object({
     image: v.nullable(
         v.pipe(
@@ -285,10 +305,12 @@ export type TBrowserOcrReleaseRasterControl = v.InferOutput<typeof releaseRaster
 export type TBrowserOcrPreprocessRequest = v.InferOutput<typeof preprocessRequestSchema>;
 export type TBrowserOcrAnalyzeLayoutRequest = v.InferOutput<typeof analyzeLayoutRequestSchema>;
 export type TBrowserOcrAnalyzeTableGridRequest = v.InferOutput<typeof analyzeTableGridRequestSchema>;
+export type TBrowserOcrDetectOrientationRequest = v.InferOutput<typeof detectOrientationRequestSchema>;
 export type IBrowserOcrEngineResult = v.InferOutput<typeof BROWSER_OCR_ENGINE_RESULT_SCHEMA>;
 export type IBrowserOcrPreprocessResult = v.InferOutput<typeof BROWSER_OCR_PREPROCESS_RESULT_SCHEMA>;
 export type IBrowserOcrAnalyzeLayoutResult = v.InferOutput<typeof BROWSER_OCR_ANALYZE_LAYOUT_RESULT_SCHEMA>;
 export type IBrowserOcrAnalyzeTableGridResult = v.InferOutput<typeof BROWSER_OCR_ANALYZE_TABLE_GRID_RESULT_SCHEMA>;
+export type IBrowserOcrDetectOrientationResult = v.InferOutput<typeof BROWSER_OCR_DETECT_ORIENTATION_RESULT_SCHEMA>;
 export type IBrowserOcrTakeRasterResult = v.InferOutput<typeof BROWSER_OCR_TAKE_RASTER_RESULT_SCHEMA>;
 
 export function parseBrowserOcrEngineRequest(value: unknown) {

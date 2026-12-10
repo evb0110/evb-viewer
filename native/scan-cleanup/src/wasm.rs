@@ -94,6 +94,9 @@ pub(crate) const OP_ANALYZE_OCR_LAYOUT: u32 = 6;
 /// Runs `TableGridNet` on a cropped table region of an OCR page raster and
 /// returns a validated split-and-merge cell grid with rowSpan/colSpan.
 pub(crate) const OP_ANALYZE_TABLE_GRID: u32 = 7;
+/// Runs `OrientationNet` on an OCR page raster and returns 4-way page rotation
+/// probabilities (`0 / 90 / 180 / 270` deg CW) plus a readable-text confidence.
+pub(crate) const OP_DETECT_ORIENTATION: u32 = 8;
 /// Maximum page ink samples admitted in one reduce-ink-prior request.
 pub(crate) const MAX_INK_PRIOR_SAMPLES: usize = 1_000_000;
 /// Planes come back as pixels.
@@ -304,6 +307,15 @@ pub(crate) struct WasmAnalyzeTableGridRequestV3 {
     pub(crate) words: Vec<evb_ml::table_grid::TableWordBox>,
 }
 
+/// Requests `OrientationNet` 4-way page orientation detection on one OCR page raster.
+#[derive(Debug, Default, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct WasmDetectOrientationRequestV3 {
+    #[serde(default)]
+    pub(crate) source_page_index: usize,
+}
+
 /// An analyze request: one page of an analyze manifest's first pass, or its
 /// rerun under the document prior reconciliation chose.
 #[derive(Debug, Deserialize)]
@@ -401,6 +413,7 @@ pub enum RequestOperation {
     ReduceInkPrior = OP_REDUCE_INK_PRIOR,
     AnalyzeOcrLayout = OP_ANALYZE_OCR_LAYOUT,
     AnalyzeTableGrid = OP_ANALYZE_TABLE_GRID,
+    DetectOrientation = OP_DETECT_ORIENTATION,
 }
 
 #[derive(Clone, Copy)]
@@ -813,6 +826,7 @@ fn execute_frame(frame: &RequestFrame<'_>) -> Result<Vec<u8>, Box<dyn Error>> {
         OP_REDUCE_INK_PRIOR => run_reduce_ink_prior(frame),
         OP_ANALYZE_OCR_LAYOUT => run_analyze_ocr_layout(frame),
         OP_ANALYZE_TABLE_GRID => run_analyze_table_grid(frame),
+        OP_DETECT_ORIENTATION => run_detect_orientation(frame),
         operation => Err(invalid(format!(
             "Unsupported scan-cleanup WASM operation: {operation}"
         ))
@@ -1658,6 +1672,49 @@ fn run_analyze_table_grid(frame: &RequestFrame<'_>) -> Result<Vec<u8>, Box<dyn E
         )
     };
     encode_result(&[], &serde_json::to_vec(&analysis)?, Vec::new())
+}
+
+fn run_detect_orientation(frame: &RequestFrame<'_>) -> Result<Vec<u8>, Box<dyn Error>> {
+    frame.admit(&[ATTACHMENT_INPUT], &[PLANES_RAW])?;
+    let request: WasmDetectOrientationRequestV3 = deserialize_json_slice(
+        frame.request_json,
+        "scan-cleanup WASM orientation detection request",
+    )?;
+    let input_bytes = frame.required(ATTACHMENT_INPUT, "input raster")?;
+    let prediction = if let Some((width, height, channels, offset)) = parse_pnm_for_ml(
+        input_bytes,
+        crate::DEFAULT_MAX_PIXELS,
+        crate::DEFAULT_MAX_DIMENSION,
+    )? {
+        let pixels = &input_bytes[offset..];
+        if channels == 1 {
+            evb_ml::orientation::detect_page_orientation(width, height, |x, y| {
+                let v = pixels[y * width + x];
+                [v, v, v]
+            })
+        } else {
+            evb_ml::orientation::detect_page_orientation(width, height, |x, y| {
+                let idx = (y * width + x) * 3;
+                [pixels[idx], pixels[idx + 1], pixels[idx + 2]]
+            })
+        }
+    } else {
+        let decoded = decode_raster(request.source_page_index, "Input", input_bytes, |bytes| {
+            raster::decode_image_bytes(
+                bytes,
+                crate::DEFAULT_MAX_PIXELS,
+                crate::DEFAULT_MAX_DIMENSION,
+            )
+        })?;
+        let width = decoded.rgb.width();
+        let height = decoded.rgb.height();
+        let data = decoded.rgb.data();
+        evb_ml::orientation::detect_page_orientation(width, height, |x, y| {
+            let idx = (y * width + x) * 3;
+            [data[idx], data[idx + 1], data[idx + 2]]
+        })
+    };
+    encode_result(&[], &serde_json::to_vec(&prediction)?, Vec::new())
 }
 
 fn encode_result(

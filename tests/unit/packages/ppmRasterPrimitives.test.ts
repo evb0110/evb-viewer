@@ -1,5 +1,16 @@
 import {describe, expect, it} from 'vitest';
-import {createPpmRaster, encodePnm, isBilevelPnm, packRgbaRowToPnm, parsePnmHeader, readPnmSize, writePpmTile} from '@ocr-core/ppmRaster';
+import {
+    composeOcrAffines,
+    createPpmRaster,
+    encodePnm,
+    isBilevelPnm,
+    packRgbaRowToPnm,
+    parsePnmHeader,
+    quarterTurnInverseAffine,
+    readPnmSize,
+    rotatePnmQuarterTurns,
+    writePpmTile,
+} from '@ocr-core/ppmRaster';
 
 describe('ppmRaster shared header and row-packing primitives', () => {
     it.each([
@@ -57,5 +68,63 @@ describe('ppmRaster shared header and row-packing primitives', () => {
         {label: 'a 16-bit P5', header: 'P5\n2 1\n65535\n', pixels: [0, 0, 255, 255], bilevel: false},
     ])('classifies $label as bilevel=$bilevel', ({header, pixels, bilevel}) => {
         expect(isBilevelPnm(Uint8Array.of(...new TextEncoder().encode(header), ...pixels))).toBe(bilevel);
+    });
+
+    it.each([1 as const, 3 as const])(
+        'rotates %i-channel PNM quarter-turns and matches quarterTurnInverseAffine pixel centers',
+        (channels) => {
+            const srcW = 3;
+            const srcH = 2;
+            // Distinct pixel value per (x, y) cell so any transposition/flip is caught immediately.
+            const srcPixels = new Uint8Array(srcW * srcH * channels);
+            for (let y = 0; y < srcH; y += 1) {
+                for (let x = 0; x < srcW; x += 1) {
+                    const base = (y * srcW + x) * channels;
+                    const val = (y * 10 + x + 1) * 10;
+                    for (let c = 0; c < channels; c += 1) {
+                        srcPixels[base + c] = val + c;
+                    }
+                }
+            }
+            const srcPnm = encodePnm(srcW, srcH, channels, srcPixels);
+            for (const detectedDegrees of [90, 180, 270] as const) {
+                const correction = ((360 - detectedDegrees) % 360) as 90 | 180 | 270;
+                const rotated = rotatePnmQuarterTurns(srcPnm, correction);
+                expect(rotated).not.toBeNull();
+                const parsed = parsePnmHeader(rotated!.bytes)!;
+                expect(parsed.width).toBe(rotated!.width);
+                expect(parsed.height).toBe(rotated!.height);
+                const [a, b, c, d, e, f] = quarterTurnInverseAffine(srcW, srcH, detectedDegrees);
+                for (let dy = 0; dy < rotated!.height; dy += 1) {
+                    for (let dx = 0; dx < rotated!.width; dx += 1) {
+                        const sx = Math.floor(a * (dx + 0.5) + c * (dy + 0.5) + e);
+                        const sy = Math.floor(b * (dx + 0.5) + d * (dy + 0.5) + f);
+                        for (let ch = 0; ch < channels; ch += 1) {
+                            const got = rotated!.bytes[parsed.headerBytes + (dy * rotated!.width + dx) * channels + ch];
+                            const want = srcPixels[(sy * srcW + sx) * channels + ch];
+                            expect(got).toBe(want);
+                        }
+                    }
+                }
+                // Four consecutive 90-degree rotations return the exact original bytes.
+                if (correction === 90) {
+                    let cur = srcPnm;
+                    for (let turn = 0; turn < 4; turn += 1) {
+                        cur = rotatePnmQuarterTurns(cur, 90)!.bytes;
+                    }
+                    expect(cur).toEqual(srcPnm);
+                }
+            }
+        },
+    );
+
+    it('composes two OCR affines outer(inner(x, y)) accurately', () => {
+        const outer: [number, number, number, number, number, number] = [1, 0, 0, 1, 12, -8];
+        const inner = quarterTurnInverseAffine(100, 200, 90);
+        const combined = composeOcrAffines(outer, inner);
+        const [a, b, c, d, e, f] = combined;
+        // (10, 20) -> inner (80, 10) -> outer (92, 2)
+        expect(a * 10 + c * 20 + e).toBe(92);
+        expect(b * 10 + d * 20 + f).toBe(2);
     });
 });

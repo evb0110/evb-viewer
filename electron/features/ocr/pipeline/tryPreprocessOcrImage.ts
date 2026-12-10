@@ -1,13 +1,15 @@
 import {open, readFile, rm, stat, writeFile} from 'fs/promises';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import {
+    decodeOcrOrientationPrediction,
     decodeOcrPageLayoutAnalysis,
     decodeOcrTableGridAnalysis,
+    type IOcrOrientationPrediction,
     type IOcrPageLayoutAnalysis,
     type IOcrTableGridAnalysis,
     type IOcrTableWordBox,
 } from '@contracts/ocrPageLayout';
-import {cropPnmBytes} from '@ocr-core/ppmRaster';
+import {cropPnmBytes, rotatePnmQuarterTurns, type TQuarterTurnDegrees} from '@ocr-core/ppmRaster';
 import type {IOcrPageRaster} from '@ocr-core/recognizeOcrPages';
 import type {IOcrEngineImageFile} from '@electron/features/ocr/main/ocrEngineHostProtocol';
 import {readOcrPnmRasterSize} from '@electron/features/ocr/main/ocrEngineImage';
@@ -684,5 +686,100 @@ export async function cropOcrPnmFile(
         },
         left: cropped.left,
         top: cropped.top,
+    };
+}
+
+/**
+ * Runs `OrientationNet` 4-way orientation detection on a file-backed OCR page
+ * raster (engine op 8). Degrades cleanly to `null` on non-fatal errors so OCR
+ * proceeds upright.
+ */
+export async function tryDetectOcrPageOrientation(
+    inputPath: string,
+    pageNumber: number,
+    log: TWorkerLog,
+    signal: AbortSignal,
+    brokerOwnerId = 'ocr:orientation',
+): Promise<IOcrOrientationPrediction | null> {
+    const identity = await getScanCleanupEngineIdentity();
+    if (identity === null) {
+        return null;
+    }
+    const request: IScanCleanupEngineRequest = {
+        operation: 'detect-orientation',
+        planesMode: 'raw',
+        requestJson: JSON.stringify({sourcePageIndex: Math.max(0, pageNumber - 1)}),
+        attachments: [{role: 'input', path: inputPath}],
+    };
+    try {
+        const result = await mainJobBroker.run(
+            {
+                ownerId: brokerOwnerId,
+                kind: 'ocr-preprocess',
+                priority: 'user',
+                resources: resolveOcrPreprocessResources({
+                    pixelCount: 0,
+                    mode: 'polarity-only',
+                    cleanupThreads: 1,
+                    capacity: mainJobBroker.getSnapshot().capacity,
+                }),
+                signal,
+            },
+            async (brokerRun) => {
+                try {
+                    return await runScanCleanupEngineCall(request, {
+                        brokerRun,
+                        cpuTokens: 1,
+                        exclusivePage: false,
+                        signal,
+                        timeoutMs: OCR_LAYOUT_TIMEOUT_MS,
+                    });
+                } finally {
+                    await releaseScanCleanupEngineLeaseWorkers(brokerRun);
+                }
+            },
+        );
+        return decodeOcrOrientationPrediction(result.detailsJson);
+    } catch (error) {
+        if (
+            signal.aborted ||
+            isAbortError(error) ||
+            isWasmIntegrityError(error) ||
+            getUnprovenNativeTerminationDetail(error) !== undefined
+        ) {
+            throw error;
+        }
+        log('debug', 'OCR orientation detection unavailable; continuing with upright page raster', {
+            pageNumber,
+            error: getErrorMessage(error),
+        });
+        return null;
+    }
+}
+
+/**
+ * Rotates a file-backed binary PNM raster clockwise by `90`, `180`, or `270`
+ * degrees and writes the rotated raster to `outputPath`.
+ */
+export async function rotateOcrPnmFile(
+    inputPath: string,
+    clockwiseDegrees: TQuarterTurnDegrees,
+    outputPath: string,
+): Promise<{image: IOcrEngineImageFile; width: number; height: number} | null> {
+    const raw = await readFile(inputPath);
+    const rotated = rotatePnmQuarterTurns(new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength), clockwiseDegrees);
+    if (rotated === null) {
+        return null;
+    }
+    await writeFile(outputPath, rotated.bytes);
+    return {
+        image: {
+            kind: 'file',
+            path: outputPath,
+            width: rotated.width,
+            height: rotated.height,
+        },
+        width: rotated.width,
+        height: rotated.height,
     };
 }

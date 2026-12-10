@@ -1,11 +1,13 @@
 import type {IPdfPage} from '@app/types/pdfDocument';
 import type {TBrowserOcrImage, TBrowserOcrRecognizeImagePayload} from '@contracts/browserOcrEngine';
 import {limitAsync} from 'es-toolkit/promise';
+import {assembleBrowserPdfRasterPpm} from '@app/platform/browser-api/assembleBrowserPdfRasterPpm';
 import {
     analyzeBrowserOcrLayout,
     analyzeBrowserOcrTableGridInWorker,
     BrowserOcrCanonicalRasterLostError,
     BrowserOcrEngineUnavailableError,
+    detectBrowserOcrOrientationInWorker,
     getBrowserOcrRecognizeLaneCount,
     preprocessBrowserOcrRaster,
     releaseBrowserOcrCanonicalRaster,
@@ -13,8 +15,7 @@ import {
     runBrowserOcrEngine,
     takeBrowserOcrCanonicalRaster,
 } from '@app/platform/browser-api/browserOcrEngineClient';
-import {assembleBrowserPdfRasterPpm} from '@app/platform/browser-api/assembleBrowserPdfRasterPpm';
-import {cropPnmBytes} from '@ocr-core/ppmRaster';
+import {cropPnmBytes, rotatePnmQuarterTurns} from '@ocr-core/ppmRaster';
 import {createBrowserOcrCheckpointStore} from '@app/platform/browser-api/browserOcrCheckpoints';
 import {ensureBrowserOcrModel, isBrowserOcrStorageFullError, readCachedOcrModel} from '@app/platform/browser-api/browserOcrModels';
 import {getBrowserOcrRasterSize, readBrowserOcrPageSourceDpi, renderBrowserOcrRaster} from '@app/platform/browser-api/browserOcrRaster';
@@ -751,6 +752,34 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
                 lanes,
                 signal,
                 renderPage,
+                detectOrientation: async (pageNumber, raster, orientationSignal) => {
+                    const entry = useCanonicalWorkerRaster ? canonicalRasters.get(raster.image) : undefined;
+                    const image = entry?.localImage ?? raster.image;
+                    const orientationResult = await detectBrowserOcrOrientationInWorker(
+                        {image, sourcePageIndex: Math.max(0, pageNumber - 1)},
+                        orientationSignal,
+                        pagesInFlight,
+                        {copyImage: true},
+                    );
+                    return orientationResult.prediction;
+                },
+                rotateRaster: async (_pageNumber, raster, clockwiseDegrees) => {
+                    const entry = useCanonicalWorkerRaster ? canonicalRasters.get(raster.image) : undefined;
+                    const sourceImage = entry?.localImage ?? raster.image;
+                    let pnm: Uint8Array;
+                    if (sourceImage instanceof Uint8Array) {
+                        pnm = sourceImage;
+                    } else {
+                        const copiedTiles = await Promise.all(sourceImage.tiles.map((tile) => createImageBitmap(tile)));
+                        pnm = assembleBrowserPdfRasterPpm({
+                            width: sourceImage.width,
+                            height: sourceImage.height,
+                            tiles: copiedTiles,
+                        });
+                    }
+                    const rotated = rotatePnmQuarterTurns(pnm, clockwiseDegrees);
+                    return rotated === null ? null : {image: rotated.bytes, width: rotated.width, height: rotated.height};
+                },
                 analyzeLayout: async (pageNumber, raster, layoutSignal) => {
                     const entry = useCanonicalWorkerRaster ? canonicalRasters.get(raster.image) : undefined;
                     if (!entry) {

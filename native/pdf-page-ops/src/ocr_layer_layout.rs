@@ -1623,6 +1623,8 @@ mod tests {
         let page = OcrStructuredPageLayer {
             raster_width_px: 100.0,
             raster_height_px: 100.0,
+            rendered_width_px: None,
+            rendered_height_px: None,
             preprocess_inverse: None,
             blocks: vec![OcrStructuredBlock {
                 role: None,

@@ -4,9 +4,11 @@ import {
     parseBrowserOcrEngineRequest,
     type IBrowserOcrAnalyzeLayoutResult,
     type IBrowserOcrAnalyzeTableGridResult,
+    type IBrowserOcrDetectOrientationResult,
     type IBrowserOcrPreprocessResult,
     type TBrowserOcrAnalyzeLayoutRequest,
     type TBrowserOcrAnalyzeTableGridRequest,
+    type TBrowserOcrDetectOrientationRequest,
     type TBrowserOcrPreprocessRequest,
 } from '@contracts/browserOcrEngine';
 import {getBrowserPageOpsWorkerRequestId} from '@contracts/browserPageOpsWorker';
@@ -15,6 +17,7 @@ import {assembleBrowserPdfRasterPpm} from '@app/platform/browser-api/assembleBro
 import {
     analyzeBrowserOcrPageLayout,
     analyzeBrowserOcrTableGrid,
+    detectBrowserOcrOrientation,
     preprocessBrowserOcrPage,
 } from '@app/platform/browser-api/browserScanCleanupWasm';
 import {NativeWasmThreadStartError} from '@app/platform/browser/nativeWasmThreadedTool';
@@ -32,7 +35,8 @@ class ThreadedEngineUnavailable extends Error {
         public readonly payload:
             | (TBrowserOcrPreprocessRequest['payload'] & {image: Uint8Array})
             | (TBrowserOcrAnalyzeLayoutRequest['payload'] & {image: Uint8Array})
-            | (TBrowserOcrAnalyzeTableGridRequest['payload'] & {image: Uint8Array}),
+            | (TBrowserOcrAnalyzeTableGridRequest['payload'] & {image: Uint8Array})
+            | (TBrowserOcrDetectOrientationRequest['payload'] & {image: Uint8Array}),
     ) {
         super(cause.message, {cause});
     }
@@ -139,12 +143,37 @@ async function analyzeTableGrid(payload: TBrowserOcrAnalyzeTableGridRequest['pay
     };
 }
 
+async function detectOrientation(payload: TBrowserOcrDetectOrientationRequest['payload']): Promise<IBrowserOcrDetectOrientationResult> {
+    const raster = readRaster(payload.image);
+    let outcome: Awaited<ReturnType<typeof detectBrowserOcrOrientation>>;
+    try {
+        outcome = await detectBrowserOcrOrientation(raster, payload.sourcePageIndex);
+    } catch (error) {
+        if (error instanceof NativeWasmThreadStartError) {
+            throw new ThreadedEngineUnavailable(error, {
+                ...payload,
+                image: raster,
+            });
+        }
+        throw error;
+    }
+    return {
+        prediction: outcome.status === 'succeeded' ? outcome.result : null,
+    };
+}
+
 self.addEventListener('message', async (event: MessageEvent<unknown>) => {
     if (handlePrecompiledWasmModuleMessage(event.data)) {
         return;
     }
     const request = parseBrowserOcrEngineRequest(event.data);
-    if (request === null || (request.type !== 'preprocess' && request.type !== 'analyze-layout' && request.type !== 'analyze-table-grid')) {
+    if (
+        request === null ||
+        (request.type !== 'preprocess' &&
+            request.type !== 'analyze-layout' &&
+            request.type !== 'analyze-table-grid' &&
+            request.type !== 'detect-orientation')
+    ) {
         const id = getBrowserPageOpsWorkerRequestId(event.data);
         if (id !== null) {
             self.postMessage({
@@ -168,6 +197,16 @@ self.addEventListener('message', async (event: MessageEvent<unknown>) => {
         }
         if (request.type === 'analyze-table-grid') {
             const data = await analyzeTableGrid(request.payload);
+            self.postMessage({
+                id: request.id,
+                ok: true,
+                type: request.type,
+                data,
+            });
+            return;
+        }
+        if (request.type === 'detect-orientation') {
+            const data = await detectOrientation(request.payload);
             self.postMessage({
                 id: request.id,
                 ok: true,

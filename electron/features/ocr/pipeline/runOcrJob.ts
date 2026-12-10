@@ -38,8 +38,10 @@ import {createPdfJobDecryptScope, detectSourceDpiDetails} from '@electron/pdf/so
 import {
     cropOcrPnmFile,
     prepareOcrPageRasterFile,
+    rotateOcrPnmFile,
     tryAnalyzeOcrPageLayout,
     tryAnalyzeOcrTableGrid,
+    tryDetectOcrPageOrientation,
 } from '@electron/features/ocr/pipeline/tryPreprocessOcrImage';
 import {writeSearchablePdf} from '@electron/features/ocr/pipeline/writeSearchablePdf';
 import {
@@ -1165,6 +1167,27 @@ async function recognizeOcrJobPages(stage: {
                     signal: jobSignal,
                     renderPage,
                     releaseRaster: (pageNumber, raster) => removeRasterFile(pageNumber, raster.image.path),
+                    detectOrientation: (pageNumber, raster, orientationSignal) =>
+                        runNativeOcrAnalyzer(raster.image.path, () =>
+                            tryDetectOcrPageOrientation(raster.image.path, pageNumber, log, orientationSignal, `ocr:${job.jobId}`),
+                        ),
+                    rotateRaster: async (_pageNumber, raster, clockwiseDegrees) => {
+                        const rotatedPath = `${raster.image.path}-rot${clockwiseDegrees}-${randomUUID()}.pnm`;
+                        const rotated = await rotateOcrPnmFile(raster.image.path, clockwiseDegrees, rotatedPath).catch(() => null);
+                        if (rotated === null) {
+                            await rm(rotatedPath, {force: true}).catch(() => undefined);
+                            return null;
+                        }
+                        return {
+                            ...rotated,
+                            release: () => {
+                                if (retainedUnprovenRasterPaths.has(rotatedPath)) {
+                                    return undefined;
+                                }
+                                return rm(rotatedPath, {force: true}).catch(() => undefined);
+                            },
+                        };
+                    },
                     analyzeLayout: (pageNumber, raster, layoutSignal) =>
                         runNativeOcrAnalyzer(raster.image.path, () =>
                             tryAnalyzeOcrPageLayout(raster.image.path, pageNumber, log, layoutSignal, `ocr:${job.jobId}`),
@@ -1182,7 +1205,12 @@ async function recognizeOcrJobPages(stage: {
                         }
                         return {
                             ...cropped,
-                            release: () => rm(cropPath, {force: true}).catch(() => undefined),
+                            release: () => {
+                                if (retainedUnprovenRasterPaths.has(cropPath)) {
+                                    return undefined;
+                                }
+                                return rm(cropPath, {force: true}).catch(() => undefined);
+                            },
                         };
                     },
                     runEngine: runPageEngine,

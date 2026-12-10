@@ -64,8 +64,10 @@ function mapLayerWordToNormalizedBox(
     rasterWidthPx: number,
     rasterHeightPx: number,
     preprocessInverse: TOcrAffine | undefined,
+    renderedWidthPx = rasterWidthPx,
+    renderedHeightPx = rasterHeightPx,
 ): TPdfOcrNormalizedBox | null {
-    if (!(rasterWidthPx > 0 && rasterHeightPx > 0)) {
+    if (!(rasterWidthPx > 0 && rasterHeightPx > 0 && renderedWidthPx > 0 && renderedHeightPx > 0)) {
         return null;
     }
     const [left, top, right, bottom] = bbox;
@@ -90,7 +92,7 @@ function mapLayerWordToNormalizedBox(
         maxX = Math.max(maxX, px);
         maxY = Math.max(maxY, py);
     }
-    return clampUnitBox(minX / rasterWidthPx, minY / rasterHeightPx, maxX / rasterWidthPx, maxY / rasterHeightPx);
+    return clampUnitBox(minX / renderedWidthPx, minY / renderedHeightPx, maxX / renderedWidthPx, maxY / renderedHeightPx);
 }
 
 /**
@@ -114,6 +116,8 @@ export function filterOcrLayerPaintedWords(
                     layer.rasterWidthPx,
                     layer.rasterHeightPx,
                     layer.preprocessInverse,
+                    layer.renderedWidthPx,
+                    layer.renderedHeightPx,
                 );
                 return normalized === null || !isBoxCoveredByAny(normalized, paintedBoxes);
             });

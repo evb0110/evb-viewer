@@ -2,6 +2,7 @@ import {
     BROWSER_OCR_ANALYZE_LAYOUT_RESULT_SCHEMA,
     BROWSER_OCR_ANALYZE_TABLE_GRID_RESULT_SCHEMA,
     BROWSER_OCR_CANONICAL_RASTER_MISSING_CODE,
+    BROWSER_OCR_DETECT_ORIENTATION_RESULT_SCHEMA,
     BROWSER_OCR_ENGINE_RESULT_SCHEMA,
     BROWSER_OCR_PREPROCESS_RESULT_SCHEMA,
     BROWSER_OCR_TAKE_RASTER_RESULT_SCHEMA,
@@ -10,11 +11,13 @@ import {
     readBrowserOcrWasmMemoryBytes,
     type IBrowserOcrAnalyzeLayoutResult,
     type IBrowserOcrAnalyzeTableGridResult,
+    type IBrowserOcrDetectOrientationResult,
     type IBrowserOcrEngineResult,
     type IBrowserOcrPreprocessResult,
     type IBrowserOcrTakeRasterResult,
     type TBrowserOcrAnalyzeLayoutRequest,
     type TBrowserOcrAnalyzeTableGridRequest,
+    type TBrowserOcrDetectOrientationRequest,
     type TBrowserOcrEngineRequest,
     type TBrowserOcrImage,
     type TBrowserOcrPreprocessRequest,
@@ -472,7 +475,8 @@ function runWorkerRequest<TResult>(
         | Omit<TBrowserOcrRecognizeRequest, 'id'>
         | Omit<TBrowserOcrPreprocessRequest, 'id'>
         | Omit<TBrowserOcrAnalyzeLayoutRequest, 'id'>
-        | Omit<TBrowserOcrAnalyzeTableGridRequest, 'id'>,
+        | Omit<TBrowserOcrAnalyzeTableGridRequest, 'id'>
+        | Omit<TBrowserOcrDetectOrientationRequest, 'id'>,
     signal: AbortSignal,
     readResult: (data: unknown) => TResult | null,
     timeout: {ms: number; message: string},
@@ -958,6 +962,39 @@ export function analyzeBrowserOcrTableGridInWorker(
             {
                 ms: PASS_TIMEOUT_MS,
                 message: 'OCR table grid analysis did not finish within its time limit',
+            },
+            scanCleanupEngineAdmission(concurrency),
+            undefined,
+            {copyImage: options?.copyImage === true && attempt === payload},
+        ),
+    );
+}
+
+/**
+ * Runs `OrientationNet` 4-way page orientation detection on one OCR page raster
+ * in the dedicated scan-cleanup worker pool.
+ */
+export function detectBrowserOcrOrientationInWorker(
+    payload: TBrowserOcrDetectOrientationRequest['payload'],
+    signal: AbortSignal,
+    concurrency?: number,
+    options?: {copyImage?: boolean},
+): Promise<IBrowserOcrDetectOrientationResult> {
+    return runWithScanCleanupEngineFailover(payload, (attempt) =>
+        runWorkerRequest(
+            getPreprocessOwner(),
+            {
+                type: 'detect-orientation',
+                payload: attempt,
+            },
+            signal,
+            (data) => {
+                const parsed = v.safeParse(BROWSER_OCR_DETECT_ORIENTATION_RESULT_SCHEMA, data, {abortEarly: true});
+                return parsed.success ? parsed.output : null;
+            },
+            {
+                ms: PASS_TIMEOUT_MS,
+                message: 'OCR orientation detection did not finish within its time limit',
             },
             scanCleanupEngineAdmission(concurrency),
             undefined,
