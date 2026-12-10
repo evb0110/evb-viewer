@@ -1,5 +1,6 @@
 import type {TOcrScanCleanupMode} from '@contracts/scan-cleanup/ocrPreprocessing';
-import type {IJobResourceVector} from '@electron/resources/jobBroker';
+import type {ISystemMemoryInfo} from '@contracts/systemPlatformFeature';
+import {resolveLiveMemoryReserveBytes, type IJobResourceVector} from '@electron/resources/jobBroker';
 import {ScanCleanupEngineError} from '@electron/features/scan-cleanup/engine/scanCleanupEngineProtocol';
 
 const MIB = 1024 * 1024;
@@ -12,11 +13,149 @@ export const SCAN_CLEANUP_ENGINE_MAX_THREADS = 4;
 export const SCAN_CLEANUP_ENGINE_THREAD_RESIDENT_BYTES = 32 * MIB;
 
 /**
- * D05 high-water recycling threshold: terminate and await worker exit after a
- * call when Wasm linear memory exceeds 256 MiB (keeps 300 DPI letter warm at
- * ~145 MiB, recycles 600 DPI ~530 MiB and larger).
+ * Warm linear memory baseline (256 MiB): workers at or below this size stay
+ * warm within a session unless under memory pressure or at a phase boundary.
+ * Workers grown above this baseline may still stay warm within the current
+ * cleanup chunk when live memory headroom safely covers retained capacity +
+ * scratch + app reserve and they stay below the outlier ceiling.
  */
 export const SCAN_CLEANUP_ENGINE_HIGH_WATER_LINEAR_MEMORY_BYTES = 256 * MIB;
+
+/**
+ * Extreme outlier ceiling (1 GiB): workers whose linear memory grows past this
+ * bound (e.g., 45 MP layered final posters at ~1.3 GiB) are recycled
+ * immediately after the page completes regardless of host RAM.
+ */
+export const SCAN_CLEANUP_ENGINE_WARM_OUTLIER_LINEAR_MEMORY_BYTES = 1 * GIB;
+
+/**
+ * Scratch and next-page workspace headroom required free alongside retained
+ * warm Wasm capacity and the app live-memory reserve.
+ */
+export const SCAN_CLEANUP_ENGINE_WARM_SCRATCH_HEADROOM_BYTES = 128 * MIB;
+
+export type TScanCleanupEngineRecycleReason =
+    | 'keep-warm'
+    | 'session-closed'
+    | 'faulted'
+    | 'no-more-work'
+    | 'phase-boundary'
+    | 'outlier'
+    | 'memory-pressure'
+    | 'over-lease-budget'
+    | 'insufficient-headroom'
+    | 'unknown-headroom';
+
+export interface IScanCleanupEngineRecycleDecisionInput {
+    linearMemoryBytes: number;
+    /** Additional resident overhead for this lane beyond linear memory (e.g., Rayon thread stacks). */
+    threadResidentBytes?: number;
+    /** Sum of retained resident bytes already held by other warm lanes in the same lease. */
+    otherRetainedWarmBytes?: number;
+    /** Whether this call ran inside an open warm session (`sessionDepth > 0`). */
+    inSession: boolean;
+    /** Whether the worker group is faulted. */
+    faulted: boolean;
+    /** Whether more pages/calls remain in the current chunk that can reuse this warm lane. */
+    hasMoreWorkInChunk: boolean;
+    /** Whether a phase boundary (e.g., before PDF.js raster production resumes) is active. */
+    atPhaseBoundary?: boolean;
+    /** Whether the job broker signaled memory pressure (e.g., memory reclaimer fired). */
+    underMemoryPressure: boolean;
+    /** Whether retaining this lane exceeds the enclosing broker lease's covered memory budget. */
+    overLeaseBudget?: boolean;
+    /** Resident bytes reserved by overlapping raster producers sharing the lease (0 when serialized). */
+    reservedProducerResidentBytes?: number;
+    /** Live OS memory snapshot, or `null` when unavailable. */
+    systemMemoryInfo: ISystemMemoryInfo | null;
+    /** Optional app live-memory reserve override (defaults to `resolveLiveMemoryReserveBytes(totalBytes)`). */
+    appReserveBytes?: number;
+}
+
+export interface IScanCleanupEngineRecycleDecision {
+    recycle: boolean;
+    reason: TScanCleanupEngineRecycleReason;
+    retainedResidentBytes: number;
+}
+
+/**
+ * Phase-boundary- and headroom-aware WASM worker recycling policy.
+ *
+ * Keeps a grown WASM instance (`> 256 MiB`) warm within the current cleanup
+ * chunk only when:
+ * - the session is open, not faulted, not at a phase boundary, and not under
+ *   memory pressure;
+ * - another page/call remains in the current chunk to reuse it;
+ * - linear memory stays at or below the 1 GiB outlier ceiling;
+ * - retained memory fits the enclosing lease's covered budget; and
+ * - live OS available memory covers retained warm capacity + scratch +
+ *   overlapping producer reserve + app reserve.
+ */
+export function decideScanCleanupEngineWorkerRecycling(input: IScanCleanupEngineRecycleDecisionInput): IScanCleanupEngineRecycleDecision {
+    const linearBytes = Number.isFinite(input.linearMemoryBytes) ? Math.max(0, Math.ceil(input.linearMemoryBytes)) : 0;
+    const threadBytes =
+        input.threadResidentBytes !== undefined && Number.isFinite(input.threadResidentBytes)
+            ? Math.max(0, Math.ceil(input.threadResidentBytes))
+            : 0;
+    const retainedResidentBytes = linearBytes + threadBytes;
+
+    if (input.faulted) {
+        return {recycle: true, reason: 'faulted', retainedResidentBytes};
+    }
+    if (!input.inSession) {
+        return {recycle: true, reason: 'session-closed', retainedResidentBytes};
+    }
+    if (input.atPhaseBoundary === true) {
+        return {recycle: true, reason: 'phase-boundary', retainedResidentBytes};
+    }
+    if (input.underMemoryPressure) {
+        return {recycle: true, reason: 'memory-pressure', retainedResidentBytes};
+    }
+    if (linearBytes <= SCAN_CLEANUP_ENGINE_HIGH_WATER_LINEAR_MEMORY_BYTES) {
+        return {recycle: false, reason: 'keep-warm', retainedResidentBytes};
+    }
+    if (linearBytes > SCAN_CLEANUP_ENGINE_WARM_OUTLIER_LINEAR_MEMORY_BYTES) {
+        return {recycle: true, reason: 'outlier', retainedResidentBytes};
+    }
+    if (!input.hasMoreWorkInChunk) {
+        return {recycle: true, reason: 'no-more-work', retainedResidentBytes};
+    }
+    if (input.overLeaseBudget === true) {
+        return {recycle: true, reason: 'over-lease-budget', retainedResidentBytes};
+    }
+    const memInfo = input.systemMemoryInfo;
+    if (
+        memInfo === null ||
+        !Number.isFinite(memInfo.totalBytes) ||
+        memInfo.totalBytes <= 0 ||
+        !Number.isFinite(memInfo.availableBytes) ||
+        memInfo.availableBytes < 0
+    ) {
+        return {recycle: true, reason: 'unknown-headroom', retainedResidentBytes};
+    }
+    const appReserveBytes =
+        input.appReserveBytes !== undefined && Number.isFinite(input.appReserveBytes)
+            ? Math.max(0, Math.ceil(input.appReserveBytes))
+            : resolveLiveMemoryReserveBytes(memInfo.totalBytes);
+    const otherRetainedWarmBytes =
+        input.otherRetainedWarmBytes !== undefined && Number.isFinite(input.otherRetainedWarmBytes)
+            ? Math.max(0, Math.ceil(input.otherRetainedWarmBytes))
+            : 0;
+    const producerReserveBytes =
+        input.reservedProducerResidentBytes !== undefined && Number.isFinite(input.reservedProducerResidentBytes)
+            ? Math.max(0, Math.ceil(input.reservedProducerResidentBytes))
+            : 0;
+    const requiredAvailableBytes =
+        retainedResidentBytes +
+        otherRetainedWarmBytes +
+        SCAN_CLEANUP_ENGINE_WARM_SCRATCH_HEADROOM_BYTES +
+        producerReserveBytes +
+        appReserveBytes;
+    if (memInfo.availableBytes < requiredAvailableBytes) {
+        return {recycle: true, reason: 'insufficient-headroom', retainedResidentBytes};
+    }
+    return {recycle: false, reason: 'keep-warm', retainedResidentBytes};
+}
 
 /** D06 admission ceiling: refuse pages whose predicted linear memory exceeds 3 GiB. */
 export const SCAN_CLEANUP_ENGINE_MAX_LINEAR_MEMORY_BYTES = 3 * GIB;

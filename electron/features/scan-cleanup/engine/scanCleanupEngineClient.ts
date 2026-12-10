@@ -1,21 +1,25 @@
 import {randomBytes} from 'node:crypto';
 import {existsSync} from 'node:fs';
-import {lstat, mkdir, open, readFile, realpath, rename, rm, stat} from 'node:fs/promises';
+import {lstat, mkdir, open, readFile, realpath, rename, rm, stat, unlink} from 'node:fs/promises';
 import {basename, dirname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {isRecord} from '@contracts/runtimeGuards';
-import {createScanCleanupScratchDir, SCAN_CLEANUP_IPC_PREFIX} from '@evb/scan-cleanup/core/scratchCleanup';
+import type {ISystemMemoryInfo} from '@contracts/systemPlatformFeature';
+import {SCAN_CLEANUP_IPC_PREFIX} from '@evb/scan-cleanup/core/scratchCleanup';
 import {readRasterImageMetadataByRangeAsync} from '@pdf-core/rasterImageMetadata';
 import {WORKER_BUNDLES_BY_ID, type TWorkerBundleId} from '@electron-worker-bundles/electronWorkerBundles.js';
 import {runWithAdmittedExecutionTimeout} from '@electron/native-tools/pdfImageCombineBudget';
 import {
     getActiveJobBrokerLease,
     type IJobBrokerLease,
+    type IJobBrokerParkedMemory,
     type IJobBrokerRunContext,
+    type JobBroker,
     type TTerminationProofSink,
 } from '@electron/resources/jobBroker';
+import {readSystemMemoryInfo} from '@electron/resources/systemMemoryInfo';
 import {abortErrorFromSignal, isAbortError, raceWithAbortSignal} from '@electron/utils/abort';
-import {getAppTempDir} from '@electron/utils/appTempDir';
+import {getAppTempDir, getAppTempDirPath} from '@electron/utils/appTempDir';
 import {createLogger} from '@electron/utils/createLogger';
 import {openDesktopEngineLane, type IDesktopEngineLane, type IOpenDesktopEngineLaneOptions} from '@electron/utils/desktopEngineHostClient';
 import {type IDesktopEngineLaneStartDescriptor} from '@electron/utils/desktopEngineHostProtocol';
@@ -30,8 +34,10 @@ import {
 } from '@node-runtime/verifiedWasmLoader';
 import {
     assertScanCleanupEngineLinearMemoryWithinBound,
+    decideScanCleanupEngineWorkerRecycling,
     SCAN_CLEANUP_ENGINE_HIGH_WATER_LINEAR_MEMORY_BYTES,
     SCAN_CLEANUP_ENGINE_MAX_THREADS,
+    SCAN_CLEANUP_ENGINE_THREAD_RESIDENT_BYTES,
 } from '@electron/features/scan-cleanup/engine/scanCleanupEngineBudget';
 import {
     getScanCleanupEngineIdentity,
@@ -82,6 +88,22 @@ export interface IScanCleanupEngineCallOptions {
     signal: AbortSignal;
     timeoutMs?: number;
     onProgress?: (progress: IScanCleanupEngineProgress) => void;
+    /**
+     * Evaluated when the call completes to determine whether another page/call
+     * in the current cleanup chunk can reuse this warm worker. Defaults to
+     * `true` inside an open session.
+     */
+    hasMoreWorkInChunk?: () => boolean;
+    /**
+     * Invoked right after the call is admitted to an engine lease slot (for
+     * accurate remaining-chunk accounting when multiple JS tasks queue for one slot).
+     */
+    onSlotAdmitted?: () => void;
+    /**
+     * Resident memory reserved by overlapping raster producers sharing the
+     * same broker lease (0 when stages are serialized).
+     */
+    reservedProducerResidentBytes?: number;
 }
 
 /**
@@ -107,6 +129,11 @@ export function selectScanCleanupEngineVariant(options: {exclusivePage: boolean;
 }
 
 interface IManagedEngineGroup {
+    laneId: string;
+    broker: JobBroker;
+    activeLease: IJobBrokerLease;
+    leaseState: ILeaseState;
+    slotCost: number;
     variant: TScanCleanupEngineVariant;
     threads: number;
     lane: IDesktopEngineLane;
@@ -115,6 +142,9 @@ interface IManagedEngineGroup {
     moduleSha256: string;
     faultReason: string | null;
     faulted: boolean;
+    retireForMemoryPressure: boolean;
+    retainedResidentBytes: number;
+    parkedMemory: IJobBrokerParkedMemory | null;
     busy: boolean;
     ending: boolean;
     exited: boolean;
@@ -160,10 +190,24 @@ interface ICallDestinationOwnership {
     partialPreExisted: boolean;
 }
 
+interface ISpillRootState {
+    appTempDir: string;
+    dirPath: string;
+    createdByMain: boolean;
+    mayExistOnDisk: boolean;
+    activeCalls: number;
+    unprovenCalls: number;
+    retired: boolean;
+    pendingCallCleanups: Set<Promise<void>>;
+    removalPromise: Promise<void> | null;
+}
+
 interface ICallIpcSpillPaths {
-    spillDir: string;
+    root: ISpillRootState;
     requestJsonPath: string | null;
     reportStagePath: string;
+    cleanedUp: boolean;
+    finishLifecycle: () => void;
 }
 
 export type TScanCleanupEngineLaneOpener = (
@@ -177,14 +221,94 @@ export interface IScanCleanupEngineThreadsTestOptions {
 }
 
 let nextCallId = 1;
+let nextLaneId = 1;
 // Bumped synchronously at shutdown so a call whose startup settles late never enters execution.
 let shutdownGeneration = 0;
 let totalWorkersSpawned = 0;
 let totalWorkersRecycled = 0;
 const allLiveGroups = new Set<IManagedEngineGroup>();
 const leaseStates = new WeakMap<IJobBrokerLease, ILeaseState>();
+const brokerMemoryReclaimers = new Map<JobBroker, () => void>();
+let activeSpillRoot: ISpillRootState | null = null;
 let laneOpenerOverride: TScanCleanupEngineLaneOpener | null = null;
 let threadsTestOptionsOverride: IScanCleanupEngineThreadsTestOptions | null = null;
+let systemMemoryInfoReaderOverride: (() => ISystemMemoryInfo | null) | null = null;
+
+function readCurrentSystemMemoryInfo(): ISystemMemoryInfo | null {
+    return systemMemoryInfoReaderOverride !== null ? systemMemoryInfoReaderOverride() : readSystemMemoryInfo();
+}
+
+function releaseGroupParkedMemory(group: IManagedEngineGroup): void {
+    const parked = group.parkedMemory;
+    group.parkedMemory = null;
+    group.retainedResidentBytes = 0;
+    if (parked !== null && parked.live) {
+        parked.release();
+        group.broker.recheck();
+    }
+}
+
+function attachGroupWarmMemory(
+    group: IManagedEngineGroup,
+    broker: JobBroker,
+    activeLease: IJobBrokerLease,
+    coveredBudgetBytes: number,
+    retainedResidentBytes: number,
+): IJobBrokerParkedMemory | null {
+    if (!broker.isRunningLease(activeLease)) {
+        return null;
+    }
+    const clampedCoveredBudget = Math.max(0, Math.min(activeLease.resources.estimatedResidentBytes, Math.floor(coveredBudgetBytes)));
+    const normalizedBytes = Math.max(0, Math.ceil(retainedResidentBytes));
+    const existing = group.parkedMemory?.live ? group.parkedMemory : undefined;
+    const attached = broker.attachLaneMemory(activeLease, {
+        laneId: group.laneId,
+        coveredBudgetBytes: clampedCoveredBudget,
+        bytes: normalizedBytes,
+        ...(existing === undefined ? {} : {parked: existing}),
+    });
+    group.parkedMemory = attached;
+    group.retainedResidentBytes = normalizedBytes;
+    return attached;
+}
+
+function retireIdleManagedGroup(group: IManagedEngineGroup): void {
+    if (group.busy || group.ending) {
+        return;
+    }
+    if (group.exited || group.lane.exited) {
+        void endManagedGroup(group, group.leaseState);
+        return;
+    }
+    // Charge the retiring lane against the lease's slot budget until worker exit
+    // is proven so no replacement lane spawns ahead of termination/escalation.
+    const heldSlotCost = group.slotCost;
+    group.leaseState.activeSlots += heldSlotCost;
+    const {exitProof} = endManagedGroup(group, group.leaseState);
+    void exitProof.finally(() => {
+        releaseLeaseSlot(group.leaseState, group.activeLease, heldSlotCost);
+    });
+}
+
+function handleBrokerMemoryPressure(broker: JobBroker): void {
+    for (const group of [...allLiveGroups]) {
+        if (group.broker !== broker) {
+            continue;
+        }
+        group.retireForMemoryPressure = true;
+        retireIdleManagedGroup(group);
+    }
+}
+
+function ensureBrokerMemoryReclaimer(broker: JobBroker): void {
+    if (brokerMemoryReclaimers.has(broker)) {
+        return;
+    }
+    const unregister = broker.registerMemoryReclaimer(() => {
+        handleBrokerMemoryPressure(broker);
+    });
+    brokerMemoryReclaimers.set(broker, unregister);
+}
 
 function openScanCleanupLane(start: IDesktopEngineLaneStartDescriptor, options?: IOpenDesktopEngineLaneOptions): IDesktopEngineLane {
     if (laneOpenerOverride !== null) {
@@ -471,32 +595,172 @@ async function snapshotCallDestinationOwnership(request: IScanCleanupEngineReque
     return entries;
 }
 
+function getOrInitSpillRoot(appTempDir: string): ISpillRootState {
+    if (activeSpillRoot !== null && !activeSpillRoot.retired && activeSpillRoot.appTempDir === appTempDir) {
+        return activeSpillRoot;
+    }
+    if (activeSpillRoot !== null) {
+        const previousRoot = activeSpillRoot;
+        previousRoot.retired = true;
+        void maybeRemoveSpillRoot(previousRoot);
+    }
+    const dirPath = join(appTempDir, `${SCAN_CLEANUP_IPC_PREFIX}${process.pid}-${randomBytes(6).toString('hex')}`);
+    const nextRoot: ISpillRootState = {
+        appTempDir,
+        dirPath,
+        createdByMain: false,
+        mayExistOnDisk: false,
+        activeCalls: 0,
+        unprovenCalls: 0,
+        retired: false,
+        pendingCallCleanups: new Set(),
+        removalPromise: null,
+    };
+    activeSpillRoot = nextRoot;
+    return nextRoot;
+}
+
+async function ensureSpillRootCreated(root: ISpillRootState): Promise<void> {
+    if (root.createdByMain) {
+        return;
+    }
+    // Initialize the parent app temp namespace lazily (never on inline calls).
+    getAppTempDir();
+    try {
+        await mkdir(root.dirPath, {mode: 0o700});
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException | null)?.code !== 'EEXIST') {
+            throw error;
+        }
+        // Only tolerate EEXIST if another call inside this same process could have
+        // created our PID+nonce root; still validate symlink/type/ownership/permissions.
+        if (!root.mayExistOnDisk && root.activeCalls <= 1) {
+            throw new ScanCleanupEngineError('ENGINE_FAILED', `Scan-cleanup IPC spill root already exists unexpectedly: ${root.dirPath}`);
+        }
+    }
+    const dirStat = await lstat(root.dirPath);
+    if (
+        dirStat.isSymbolicLink() ||
+        !dirStat.isDirectory() ||
+        (typeof process.getuid === 'function' && dirStat.uid !== process.getuid()) ||
+        (process.platform !== 'win32' && (dirStat.mode & 0o002) !== 0)
+    ) {
+        throw new ScanCleanupEngineError('ENGINE_FAILED', `Scan-cleanup IPC spill root is invalid: ${root.dirPath}`);
+    }
+    root.createdByMain = true;
+    root.mayExistOnDisk = true;
+}
+
+async function maybeRemoveSpillRoot(root: ISpillRootState): Promise<void> {
+    if (root.removalPromise !== null) {
+        await root.removalPromise;
+        return;
+    }
+    if (!root.retired || root.activeCalls > 0 || root.unprovenCalls > 0) {
+        return;
+    }
+    if (!root.mayExistOnDisk) {
+        return;
+    }
+    root.createdByMain = false;
+    root.mayExistOnDisk = false;
+    root.removalPromise = rm(root.dirPath, {recursive: true, force: true}).catch(() => undefined);
+    await root.removalPromise;
+}
+
+/**
+ * Reserves per-call exclusive IPC spill filenames under a single lazy PID-owned
+ * spill root (`mode 0o700`). Inline calls touch ZERO directories or files; the
+ * spill root is created lazily only when a request or report actually spills.
+ */
 async function prepareCallIpcSpillPaths(request: IScanCleanupEngineRequest, callId: number): Promise<ICallIpcSpillPaths> {
-    const appTempDir = getAppTempDir();
-    await mkdir(appTempDir, {recursive: true});
-    const spillDir = await createScanCleanupScratchDir(appTempDir, `${SCAN_CLEANUP_IPC_PREFIX}${process.pid}-`);
+    const appTempDir = getAppTempDirPath();
+    const root = getOrInitSpillRoot(appTempDir);
+    root.activeCalls += 1;
+    let resolveLifecycle!: () => void;
+    const lifecycleDone = new Promise<void>((resolve) => {
+        resolveLifecycle = resolve;
+    });
+    let lifecycleFinished = false;
+    const finishLifecycle = () => {
+        if (lifecycleFinished) {
+            return;
+        }
+        lifecycleFinished = true;
+        root.pendingCallCleanups.delete(lifecycleDone);
+        resolveLifecycle();
+    };
+    root.pendingCallCleanups.add(lifecycleDone);
     const nonce = `${process.pid}-${callId}-${randomBytes(6).toString('hex')}`;
-    const reportStagePath = join(spillDir, `report-${nonce}.json`);
+    const reportStagePath = join(root.dirPath, `report-${nonce}.json`);
     let requestJsonPath: string | null = null;
     if (request.requestJson.length > SCAN_CLEANUP_ENGINE_IPC_INLINE_JSON_MAX_CHARS) {
-        requestJsonPath = join(spillDir, `request-${nonce}.json`);
         let handle: Awaited<ReturnType<typeof open>> | null = null;
+        let requestCreated = false;
         try {
+            await ensureSpillRootCreated(root);
+            requestJsonPath = join(root.dirPath, `request-${nonce}.json`);
             handle = await open(requestJsonPath, 'wx', 0o600);
+            requestCreated = true;
             await handle.writeFile(request.requestJson, 'utf8');
             await handle.close();
             handle = null;
         } catch (error) {
             await handle?.close().catch(() => undefined);
-            await rm(spillDir, {recursive: true, force: true}).catch(() => undefined);
+            if (requestCreated && requestJsonPath !== null) {
+                await unlink(requestJsonPath).catch(() => undefined);
+            }
+            root.activeCalls = Math.max(0, root.activeCalls - 1);
+            finishLifecycle();
+            await maybeRemoveSpillRoot(root);
             throw error;
         }
     }
-    return {spillDir, requestJsonPath, reportStagePath};
+    return {root, requestJsonPath, reportStagePath, cleanedUp: false, finishLifecycle};
 }
 
-async function cleanupIpcSpillPaths(spillPaths: ICallIpcSpillPaths): Promise<void> {
-    await rm(spillPaths.spillDir, {recursive: true, force: true}).catch(() => undefined);
+async function cleanupIpcSpillPaths(
+    spillPaths: ICallIpcSpillPaths,
+    options?: {reportSpilled?: boolean; mayHaveSpilledReport?: boolean},
+): Promise<void> {
+    if (spillPaths.cleanedUp) {
+        return;
+    }
+    spillPaths.cleanedUp = true;
+    if (options?.reportSpilled === true || options?.mayHaveSpilledReport === true) {
+        spillPaths.root.mayExistOnDisk = true;
+    }
+    if (spillPaths.requestJsonPath !== null) {
+        await unlink(spillPaths.requestJsonPath).catch(() => undefined);
+    }
+    if (options?.reportSpilled === true || options?.mayHaveSpilledReport === true) {
+        await unlink(spillPaths.reportStagePath).catch(() => undefined);
+    }
+    spillPaths.root.activeCalls = Math.max(0, spillPaths.root.activeCalls - 1);
+    spillPaths.finishLifecycle();
+    await maybeRemoveSpillRoot(spillPaths.root);
+}
+
+function deferIpcSpillCleanupUntilExitProof(spillPaths: ICallIpcSpillPaths, exitProof: Promise<boolean>): void {
+    if (spillPaths.cleanedUp) {
+        return;
+    }
+    spillPaths.cleanedUp = true;
+    spillPaths.root.mayExistOnDisk = true;
+    spillPaths.root.activeCalls = Math.max(0, spillPaths.root.activeCalls - 1);
+    spillPaths.root.unprovenCalls += 1;
+    void exitProof
+        .then(async () => {
+            if (spillPaths.requestJsonPath !== null) {
+                await unlink(spillPaths.requestJsonPath).catch(() => undefined);
+            }
+            await unlink(spillPaths.reportStagePath).catch(() => undefined);
+        })
+        .finally(async () => {
+            spillPaths.root.unprovenCalls = Math.max(0, spillPaths.root.unprovenCalls - 1);
+            spillPaths.finishLifecycle();
+            await maybeRemoveSpillRoot(spillPaths.root);
+        });
 }
 
 async function resolveWireEngineResult(
@@ -589,6 +853,7 @@ function endManagedGroup(
         group.exited = true;
         allLiveGroups.delete(group);
         leaseState?.retiringGroups.delete(group);
+        releaseGroupParkedMemory(group);
         const teardownResult = {
             terminationAttempt: Promise.resolve(true),
             exitProof: group.exitProof,
@@ -608,6 +873,7 @@ function endManagedGroup(
             if (proven) {
                 group.exited = true;
                 allLiveGroups.delete(group);
+                releaseGroupParkedMemory(group);
             }
             resolveAttempt(proven);
         };
@@ -638,15 +904,15 @@ function endManagedGroup(
 
     const teardownResult = {terminationAttempt, exitProof: group.exitProof};
     group.teardownResult = teardownResult;
-    if (leaseState) {
-        void group.exitProof.then(() => {
-            leaseState.retiringGroups.delete(group);
-        });
-    }
+    void group.exitProof.then(() => {
+        leaseState?.retiringGroups.delete(group);
+        releaseGroupParkedMemory(group);
+    });
     return teardownResult;
 }
 
-function getOrCreateLeaseState(lease: IJobBrokerLease): ILeaseState {
+function getOrCreateLeaseState(lease: IJobBrokerLease, broker: JobBroker): ILeaseState {
+    ensureBrokerMemoryReclaimer(broker);
     let state = leaseStates.get(lease);
     if (!state) {
         state = {
@@ -743,6 +1009,7 @@ async function openManagedEngineGroup(
     maximumMemoryPages: number | undefined,
     generation: number,
     activeLease: IJobBrokerLease,
+    slotCost: number,
     signal: AbortSignal,
     brokerRun: IJobBrokerRunContext,
     onUnprovenExitProof: (proof: Promise<boolean>) => void,
@@ -783,6 +1050,11 @@ async function openManagedEngineGroup(
     const lane = openScanCleanupLane(startDescriptor, {signal});
     const exitProof = lane.exitProof.then(() => true);
     const group: IManagedEngineGroup = {
+        laneId: `scan-cleanup-lane-${nextLaneId++}`,
+        broker: brokerRun.broker,
+        activeLease,
+        leaseState,
+        slotCost,
         variant: selection.variant,
         threads: selection.threads,
         lane,
@@ -791,6 +1063,9 @@ async function openManagedEngineGroup(
         moduleSha256: expectedSha256,
         faultReason: null,
         faulted: false,
+        retireForMemoryPressure: false,
+        retainedResidentBytes: 0,
+        parkedMemory: null,
         busy: true,
         ending: false,
         exited: lane.exited,
@@ -814,9 +1089,7 @@ async function openManagedEngineGroup(
         if (!group.exited && !group.lane.exited) {
             // Keep faulted groups tracked in retirement until all-workers exit proof settles.
             leaseState.retiringGroups.add(group);
-            if (!group.busy) {
-                void endManagedGroup(group, leaseState);
-            }
+            retireIdleManagedGroup(group);
         }
     };
 
@@ -839,6 +1112,7 @@ async function openManagedEngineGroup(
         allLiveGroups.delete(group);
         leaseState.groups.delete(group);
         leaseState.retiringGroups.delete(group);
+        releaseGroupParkedMemory(group);
         if (!group.ending) {
             group.faulted = true;
             group.faultReason ??= 'Scan-cleanup engine lane exited unexpectedly';
@@ -998,9 +1272,14 @@ async function dispatchCallOnGroup(
     signal: AbortSignal,
     brokerRun: IJobBrokerRunContext,
     onUnprovenExitProof: (proof: Promise<boolean>) => void,
-    onProgress?: (progress: IScanCleanupEngineProgress) => void,
+    callOptions: {
+        onProgress?: (progress: IScanCleanupEngineProgress) => void;
+        hasMoreWorkInChunk?: () => boolean;
+        reservedProducerResidentBytes?: number;
+    },
 ): Promise<IScanCleanupEngineResult> {
     const {lane} = group;
+    const {onProgress, hasMoreWorkInChunk, reservedProducerResidentBytes} = callOptions;
 
     return new Promise<IScanCleanupEngineResult>((resolveResult, rejectResult) => {
         let settled = false;
@@ -1014,9 +1293,9 @@ async function dispatchCallOnGroup(
         };
 
         const scheduleDeferredArtifactCleanup = (exitProof: Promise<boolean>) => {
+            deferIpcSpillCleanupUntilExitProof(spillPaths, exitProof);
             void exitProof.then(async () => {
                 await cleanupCallOwnedArtifacts(ownership);
-                await cleanupIpcSpillPaths(spillPaths);
             });
         };
 
@@ -1031,7 +1310,7 @@ async function dispatchCallOnGroup(
             void terminationAttempt.then(async (proven) => {
                 if (proven) {
                     await cleanupCallOwnedArtifacts(ownership);
-                    await cleanupIpcSpillPaths(spillPaths);
+                    await cleanupIpcSpillPaths(spillPaths, {mayHaveSpilledReport: true});
                 } else {
                     onUnprovenExitProof(exitProof);
                     scheduleDeferredArtifactCleanup(exitProof);
@@ -1088,12 +1367,63 @@ async function dispatchCallOnGroup(
                     return;
                 }
 
-                // D05: apply 256 MiB high-water recycling to linear memory (shared memory for Host B).
-                const exceedsHighWater = wireResult.linearMemoryBytes > SCAN_CLEANUP_ENGINE_HIGH_WATER_LINEAR_MEMORY_BYTES;
-                const mustTerminateGroup = exceedsHighWater || leaseState.sessionDepth === 0 || group.faulted;
+                // Phase-boundary- and headroom-aware WASM recycling with broker lease warm-memory accounting.
+                const threadResidentBytes = group.variant === 'threads' ? group.threads * SCAN_CLEANUP_ENGINE_THREAD_RESIDENT_BYTES : 0;
+                const retainedResidentBytes = wireResult.linearMemoryBytes + threadResidentBytes;
+                const producerReserveBytes =
+                    reservedProducerResidentBytes !== undefined && Number.isFinite(reservedProducerResidentBytes)
+                        ? Math.max(0, reservedProducerResidentBytes)
+                        : 0;
+                const coveredBudgetBytes = Math.max(0, brokerRun.lease.resources.estimatedResidentBytes - producerReserveBytes);
+                let otherRetainedWarmBytes = 0;
+                for (const candidate of leaseState.groups) {
+                    if (candidate !== group && !candidate.ending && !candidate.exited && !candidate.lane.exited) {
+                        otherRetainedWarmBytes += candidate.retainedResidentBytes;
+                    }
+                }
+                const isGrownWorker = wireResult.linearMemoryBytes > SCAN_CLEANUP_ENGINE_HIGH_WATER_LINEAR_MEMORY_BYTES;
+                const moreWorkInChunk = hasMoreWorkInChunk !== undefined ? hasMoreWorkInChunk() : true;
+                let decision = decideScanCleanupEngineWorkerRecycling({
+                    linearMemoryBytes: wireResult.linearMemoryBytes,
+                    threadResidentBytes,
+                    otherRetainedWarmBytes,
+                    inSession: leaseState.sessionDepth > 0,
+                    faulted: group.faulted,
+                    hasMoreWorkInChunk: moreWorkInChunk,
+                    underMemoryPressure: group.retireForMemoryPressure,
+                    overLeaseBudget: isGrownWorker && retainedResidentBytes + otherRetainedWarmBytes > coveredBudgetBytes,
+                    reservedProducerResidentBytes: producerReserveBytes,
+                    systemMemoryInfo: readCurrentSystemMemoryInfo(),
+                });
+
+                if (!decision.recycle) {
+                    const effectiveCoveredBudget = isGrownWorker
+                        ? coveredBudgetBytes
+                        : Math.max(coveredBudgetBytes, Math.min(brokerRun.lease.resources.estimatedResidentBytes, retainedResidentBytes));
+                    const attached = attachGroupWarmMemory(
+                        group,
+                        brokerRun.broker,
+                        brokerRun.lease,
+                        effectiveCoveredBudget,
+                        decision.retainedResidentBytes,
+                    );
+                    if (isGrownWorker && attached?.overBudget === true) {
+                        decision = {
+                            recycle: true,
+                            reason: 'over-lease-budget',
+                            retainedResidentBytes: decision.retainedResidentBytes,
+                        };
+                    }
+                } else if (group.parkedMemory?.live) {
+                    // Keep broker accounting up to date until worker exit proof settles.
+                    attachGroupWarmMemory(group, brokerRun.broker, brokerRun.lease, coveredBudgetBytes, decision.retainedResidentBytes);
+                }
+
+                const mustTerminateGroup = decision.recycle;
+                const recycledForMemoryOrPolicy = decision.recycle && decision.reason !== 'session-closed' && decision.reason !== 'faulted';
                 if (mustTerminateGroup) {
                     terminating = true;
-                    if (exceedsHighWater) {
+                    if (recycledForMemoryOrPolicy) {
                         totalWorkersRecycled += 1;
                     }
                     const {terminationAttempt, exitProof} = endManagedGroup(group, leaseState);
@@ -1110,7 +1440,7 @@ async function dispatchCallOnGroup(
                                 markUnprovenNativeTermination(
                                     new ScanCleanupEngineError(
                                         'ENGINE_FAILED',
-                                        exceedsHighWater
+                                        recycledForMemoryOrPolicy
                                             ? 'Scan-cleanup engine worker recycling termination could not be confirmed'
                                             : 'Scan-cleanup engine worker exit could not be confirmed before lease release',
                                     ),
@@ -1121,7 +1451,7 @@ async function dispatchCallOnGroup(
                         }
                         if (signal.aborted) {
                             await cleanupCallOwnedArtifacts(ownership);
-                            await cleanupIpcSpillPaths(spillPaths);
+                            await cleanupIpcSpillPaths(spillPaths, {reportSpilled: wireResult.reportFile !== undefined});
                             if (settled) {
                                 return;
                             }
@@ -1144,7 +1474,7 @@ async function dispatchCallOnGroup(
                             rejectResult(commitError instanceof Error ? commitError : new Error(getErrorMessage(commitError)));
                             return;
                         } finally {
-                            await cleanupIpcSpillPaths(spillPaths);
+                            await cleanupIpcSpillPaths(spillPaths, {reportSpilled: wireResult.reportFile !== undefined});
                         }
                         if (settled) {
                             return;
@@ -1176,7 +1506,7 @@ async function dispatchCallOnGroup(
                         if (deferArtifactCleanupOnUnproven) {
                             scheduleDeferredArtifactCleanup(exitProof);
                         } else {
-                            void exitProof.then(() => cleanupIpcSpillPaths(spillPaths));
+                            deferIpcSpillCleanupUntilExitProof(spillPaths, exitProof);
                         }
                         return markUnprovenNativeTermination(
                             new ScanCleanupEngineError(
@@ -1200,7 +1530,7 @@ async function dispatchCallOnGroup(
                             return;
                         }
                         await commitStagedOutputs(result, callId, ownership, inputIdentities, signal);
-                        await cleanupIpcSpillPaths(spillPaths);
+                        await cleanupIpcSpillPaths(spillPaths, {reportSpilled: wireResult.reportFile !== undefined});
                         const postCommitFaultError = await retireFaultedWarmGroup(false);
                         if (postCommitFaultError !== null) {
                             if (settled) {
@@ -1210,7 +1540,33 @@ async function dispatchCallOnGroup(
                             rejectResult(postCommitFaultError);
                             return;
                         }
-                        if (!group.ending && !group.faulted && !group.exited && !group.lane.exited) {
+                        if (group.retireForMemoryPressure && !group.ending && !group.exited && !group.lane.exited) {
+                            // Broker memory pressure fired while reading/publishing the result:
+                            // retire the lane before returning its slot to the pool so the next
+                            // call never spawns a replacement ahead of proven worker exit.
+                            const {terminationAttempt, exitProof} = endManagedGroup(group, leaseState);
+                            registerGroupExitProof(group, brokerRun);
+                            const proven = await terminationAttempt;
+                            if (!proven) {
+                                onUnprovenExitProof(exitProof);
+                                deferIpcSpillCleanupUntilExitProof(spillPaths, exitProof);
+                                if (settled) {
+                                    return;
+                                }
+                                settled = true;
+                                rejectResult(
+                                    markUnprovenNativeTermination(
+                                        new ScanCleanupEngineError(
+                                            'ENGINE_FAILED',
+                                            'Scan-cleanup engine memory-pressure retirement could not confirm worker exit',
+                                        ),
+                                        UNPROVEN_TERMINATION_DETAIL,
+                                    ),
+                                );
+                                return;
+                            }
+                        }
+                        if (!group.ending && !group.faulted && !group.exited && !group.lane.exited && !group.retireForMemoryPressure) {
                             group.busy = false;
                         }
                         if (settled) {
@@ -1241,7 +1597,7 @@ async function dispatchCallOnGroup(
                             }
                         }
                         await cleanupCallOwnedArtifacts(ownership);
-                        await cleanupIpcSpillPaths(spillPaths);
+                        await cleanupIpcSpillPaths(spillPaths, {reportSpilled: wireResult.reportFile !== undefined});
                         if (!group.ending && !group.faulted && !group.exited && !group.lane.exited) {
                             group.busy = false;
                         }
@@ -1343,7 +1699,7 @@ export async function withScanCleanupEngineSession<T>(
     if (activeLease === undefined) {
         throw new ScanCleanupEngineError('ENGINE_INVALID_REQUEST', 'Scan-cleanup engine session requires an active broker lease');
     }
-    const leaseState = getOrCreateLeaseState(activeLease);
+    const leaseState = getOrCreateLeaseState(activeLease, brokerRun.broker);
     leaseState.sessionDepth += 1;
     let fnResult!: T;
     let fnError: unknown;
@@ -1383,16 +1739,26 @@ export async function withScanCleanupEngineSession<T>(
 }
 
 /**
- * Terminates and awaits exit of every idle engine lane still attached to a
- * broker lease. Call in a lease's `finally` block when deterministic exit
- * before lease release is required.
+ * Terminates and awaits exit of idle engine lanes still attached to a broker
+ * lease. Call at phase boundaries (e.g. before PDF.js raster production resumes
+ * or PDF combine begins) or in a lease's `finally` block when deterministic
+ * exit before lease release is required.
  */
-export async function releaseScanCleanupEngineLeaseWorkers(brokerRun: IJobBrokerRunContext): Promise<void> {
+export async function releaseScanCleanupEngineLeaseWorkers(
+    brokerRun: IJobBrokerRunContext,
+    options?: {grownOnly?: boolean},
+): Promise<void> {
     const leaseState = leaseStates.get(brokerRun.lease);
     if (!leaseState || (leaseState.groups.size === 0 && leaseState.retiringGroups.size === 0)) {
         return;
     }
-    const idleGroups = [...leaseState.groups].filter((group) => !group.busy && !group.ending);
+    const grownOnly = options?.grownOnly === true;
+    const idleGroups = [...leaseState.groups].filter(
+        (group) =>
+            !group.busy &&
+            !group.ending &&
+            (!grownOnly || group.retainedResidentBytes > SCAN_CLEANUP_ENGINE_HIGH_WATER_LINEAR_MEMORY_BYTES),
+    );
     const groupsToJoin = [...new Set([...idleGroups, ...leaseState.retiringGroups])];
     await terminateLeaseGroups(
         leaseState,
@@ -1463,9 +1829,10 @@ export async function runScanCleanupEngineCall(
         throw abortErrorFromSignal(options.signal);
     }
 
-    const leaseState = getOrCreateLeaseState(activeLease);
+    const leaseState = getOrCreateLeaseState(activeLease, options.brokerRun.broker);
     const requestedSlotCost = selection.variant === 'threads' ? selection.threads : 1;
     const heldSlotCost = await acquireLeaseSlot(leaseState, activeLease, options.cpuTokens, requestedSlotCost, options.signal);
+    options.onSlotAdmitted?.();
 
     let unprovenExitProof: Promise<boolean> | null = null;
     const recordUnprovenExitProof = (proof: Promise<boolean>) => {
@@ -1519,6 +1886,7 @@ export async function runScanCleanupEngineCall(
                               !candidate.busy &&
                               !candidate.ending &&
                               !candidate.faulted &&
+                              !candidate.retireForMemoryPressure &&
                               !candidate.exited &&
                               !candidate.lane.exited &&
                               candidate.variant === selection.variant &&
@@ -1530,8 +1898,31 @@ export async function runScanCleanupEngineCall(
                     : undefined;
             if (group) {
                 group.busy = true;
+                group.slotCost = heldSlotCost;
                 registerGroupExitProof(group, options.brokerRun);
             } else {
+                const slotLimit = resolveEffectiveSlotLimit(options.cpuTokens, activeLease);
+                while (leaseState.activeSlots > slotLimit && leaseState.retiringGroups.size > 0) {
+                    const retiringProofs = [...leaseState.retiringGroups].map((candidate) => candidate.exitProof);
+                    try {
+                        await raceWithAbortSignal(Promise.race(retiringProofs), executionSignal);
+                    } catch (error) {
+                        await cleanupIpcSpillPaths(spillPaths);
+                        throw error;
+                    }
+                    if (executionSignal.aborted) {
+                        await cleanupIpcSpillPaths(spillPaths);
+                        throw abortErrorFromSignal(executionSignal);
+                    }
+                    if (getActiveJobBrokerLease(options.brokerRun) !== activeLease) {
+                        await cleanupIpcSpillPaths(spillPaths);
+                        throw new ScanCleanupEngineError('ENGINE_INVALID_REQUEST', 'Scan-cleanup engine requires an active broker lease');
+                    }
+                    if (generation !== shutdownGeneration) {
+                        await cleanupIpcSpillPaths(spillPaths);
+                        throw new ScanCleanupEngineError('ENGINE_UNAVAILABLE', 'Scan-cleanup engine client shut down during startup');
+                    }
+                }
                 try {
                     group = await openManagedEngineGroup(
                         leaseState,
@@ -1543,6 +1934,7 @@ export async function runScanCleanupEngineCall(
                         threadsTestOptionsOverride?.maximumMemoryPages,
                         generation,
                         activeLease,
+                        heldSlotCost,
                         executionSignal,
                         options.brokerRun,
                         recordUnprovenExitProof,
@@ -1563,7 +1955,13 @@ export async function runScanCleanupEngineCall(
                 executionSignal,
                 options.brokerRun,
                 recordUnprovenExitProof,
-                options.onProgress,
+                {
+                    ...(options.onProgress === undefined ? {} : {onProgress: options.onProgress}),
+                    ...(options.hasMoreWorkInChunk === undefined ? {} : {hasMoreWorkInChunk: options.hasMoreWorkInChunk}),
+                    ...(options.reservedProducerResidentBytes === undefined
+                        ? {}
+                        : {reservedProducerResidentBytes: options.reservedProducerResidentBytes}),
+                },
             );
         };
 
@@ -1594,12 +1992,25 @@ export async function runScanCleanupEngineCall(
 /** Terminates all live engine lanes (used on app quit / tests). */
 export async function shutdownScanCleanupEngineClient(): Promise<void> {
     shutdownGeneration += 1;
+    for (const unregister of brokerMemoryReclaimers.values()) {
+        unregister();
+    }
+    brokerMemoryReclaimers.clear();
+    const retiredSpillRoot = activeSpillRoot;
+    activeSpillRoot = null;
+    if (retiredSpillRoot !== null) {
+        retiredSpillRoot.retired = true;
+    }
     const proofs: Array<Promise<boolean>> = [];
     for (const group of [...allLiveGroups]) {
         const {exitProof} = endManagedGroup(group);
         proofs.push(exitProof);
     }
     await Promise.all(proofs);
+    if (retiredSpillRoot !== null) {
+        await Promise.all([...retiredSpillRoot.pendingCallCleanups]);
+        await maybeRemoveSpillRoot(retiredSpillRoot);
+    }
 }
 
 export function setScanCleanupEngineLaneOpenerForTests(opener: TScanCleanupEngineLaneOpener | null): void {
@@ -1608,6 +2019,10 @@ export function setScanCleanupEngineLaneOpenerForTests(opener: TScanCleanupEngin
 
 export function setScanCleanupEngineThreadsTestOptionsForTests(options: IScanCleanupEngineThreadsTestOptions | null): void {
     threadsTestOptionsOverride = options;
+}
+
+export function setScanCleanupEngineSystemMemoryInfoReaderForTests(reader: (() => ISystemMemoryInfo | null) | null): void {
+    systemMemoryInfoReaderOverride = reader;
 }
 
 export function getScanCleanupEngineStatsForTests() {

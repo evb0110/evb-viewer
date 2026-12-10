@@ -824,4 +824,77 @@ describe('scanCleanupEnginePublication and runScanCleanupEngineManifest', () => 
         });
         expect(resumedBuildIds.nativeBinarySha256s.scanCleanup).toBe(realThreadsSha);
     });
+
+    it('elides scratch fsync journals only for verified fresh private scratch targets while preserving journals for pre-existing or durable targets', async () => {
+        const scratchDir = await createTempDir('scan-cleanup-run-99999-fresh-');
+        const manifestPath = join(scratchDir, 'cleanup-manifest-0.json');
+        const journalPath = getScanCleanupPublicationJournalPath(manifestPath);
+        const freshOut = join(scratchDir, 'clean-1-0.png');
+        const freshMeta = join(scratchDir, 'clean-1-page.json');
+
+        // 1. Fresh private scratch with explicit opt-in elides the journal and still commits atomically.
+        const freshTx = await ScanCleanupEnginePublicationTransaction.begin(manifestPath, [freshOut, freshMeta], {
+            disposableScratchRoot: scratchDir,
+        });
+        expect(freshTx.isJournalElided).toBe(true);
+        expect(existsSync(journalPath)).toBe(false);
+        const sOut = await freshTx.stageJsonFile(freshOut, 'fresh-png-bytes');
+        const sMeta = await freshTx.stageJsonFile(freshMeta, '{"ok":true}');
+        await freshTx.commitPageFiles([sOut, sMeta]);
+        await freshTx.commit();
+        expect(existsSync(journalPath)).toBe(false);
+        expect(await readFile(freshOut, 'utf8')).toBe('fresh-png-bytes');
+        expect(await readFile(freshMeta, 'utf8')).toBe('{"ok":true}');
+
+        // 2. Rollback on an elided fresh scratch transaction still removes newly published destinations and staged files.
+        const rollbackManifest = join(scratchDir, 'cleanup-manifest-1.json');
+        const freshOut2 = join(scratchDir, 'clean-2-0.png');
+        const freshMeta2 = join(scratchDir, 'clean-2-page.json');
+        const rollbackTx = await ScanCleanupEnginePublicationTransaction.begin(rollbackManifest, [freshOut2, freshMeta2], {
+            disposableScratchRoot: scratchDir,
+        });
+        expect(rollbackTx.isJournalElided).toBe(true);
+        const r1 = await rollbackTx.stageJsonFile(freshOut2, 'partial-2');
+        await rollbackTx.commitPageFiles([r1]);
+        expect(existsSync(freshOut2)).toBe(true);
+        await rollbackTx.rollback();
+        expect(existsSync(freshOut2)).toBe(false);
+        expect(existsSync(freshMeta2)).toBe(false);
+
+        // 3. If ANY destination pre-exists, journal elision MUST be refused and rollback restores original bytes.
+        const overwriteManifest = join(scratchDir, 'cleanup-manifest-2.json');
+        const overwriteJournalPath = getScanCleanupPublicationJournalPath(overwriteManifest);
+        const overwriteTx = await ScanCleanupEnginePublicationTransaction.begin(overwriteManifest, [freshOut, freshMeta2], {
+            disposableScratchRoot: scratchDir,
+        });
+        expect(overwriteTx.isJournalElided).toBe(false);
+        expect(existsSync(overwriteJournalPath)).toBe(true);
+        const ow1 = await overwriteTx.stageJsonFile(freshOut, 'overwritten-bytes');
+        await overwriteTx.commitPageFiles([ow1]);
+        await overwriteTx.rollback();
+        expect(await readFile(freshOut, 'utf8')).toBe('fresh-png-bytes');
+        expect(existsSync(overwriteJournalPath)).toBe(false);
+
+        // 4. Disallowed roots (checkpoint directories and durable output directories) MUST never elide journals.
+        const checkpointRoot = join(scratchDir, 'scan-cleanup-checkpoints');
+        const durableOutputRoot = join(scratchDir, 'scan-cleanup', 'output');
+        await Promise.all([mkdir(checkpointRoot, {recursive: true}), mkdir(durableOutputRoot, {recursive: true})]);
+        const cpTx = await ScanCleanupEnginePublicationTransaction.begin(
+            join(checkpointRoot, 'manifest.json'),
+            [join(checkpointRoot, 'out.json')],
+            {disposableScratchRoot: checkpointRoot},
+        );
+        expect(cpTx.isJournalElided).toBe(false);
+        expect(existsSync(getScanCleanupPublicationJournalPath(join(checkpointRoot, 'manifest.json')))).toBe(true);
+        await cpTx.rollback();
+
+        const durableTx = await ScanCleanupEnginePublicationTransaction.begin(
+            join(durableOutputRoot, 'manifest.json'),
+            [join(durableOutputRoot, 'out.pdf')],
+            {disposableScratchRoot: durableOutputRoot},
+        );
+        expect(durableTx.isJournalElided).toBe(false);
+        expect(existsSync(getScanCleanupPublicationJournalPath(join(durableOutputRoot, 'manifest.json')))).toBe(true);
+        await durableTx.rollback();
+    });
 });

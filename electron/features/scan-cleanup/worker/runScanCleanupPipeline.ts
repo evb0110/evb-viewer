@@ -39,6 +39,7 @@ import {
     resolveScanCleanupHostRasterProducerIdentity,
 } from '@electron/features/scan-cleanup/scanCleanupHostRaster';
 import {
+    releaseScanCleanupEngineLeaseWorkers,
     resolveScanCleanupSingleWasmPath,
     resolveScanCleanupThreadsWasmPath,
     runScanCleanupEngineManifest,
@@ -215,7 +216,11 @@ export async function runWithScanCleanupConversionPhaseBroker<T>(
             const previousPhase = activeConversionPhase;
             activeConversionPhase = null;
             if (previousPhase !== null) {
-                await previousPhase.release();
+                try {
+                    await releaseScanCleanupEngineLeaseWorkers(previousPhase.brokerRun);
+                } finally {
+                    await previousPhase.release();
+                }
                 // Ask the broker directly whether the settled phase lease is
                 // still active (retained for any pending or unproven proof
                 // recorded via `onTerminationProof` or `leaseTerminationProof`).
@@ -664,6 +669,7 @@ export async function runScanCleanupPipeline(
               : undefined;
     const effectivePaths: IScanCleanupWorkerPaths = {
         ...paths,
+        allowSameVolumeOutputHandoff: paths.allowSameVolumeOutputHandoff ?? true,
         ...(resolvedThreadsWasmPath === undefined ? {} : {scanCleanupThreadsBinary: resolvedThreadsWasmPath}),
         ...(usesHostRaster
             ? {

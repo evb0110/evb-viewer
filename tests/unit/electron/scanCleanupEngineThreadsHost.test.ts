@@ -1,9 +1,9 @@
 import {createHash} from 'node:crypto';
 import {EventEmitter} from 'node:events';
 import {existsSync} from 'node:fs';
-import {mkdtemp, readdir, readFile, rm, writeFile} from 'node:fs/promises';
+import {mkdir, mkdtemp, readdir, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {dirname, join} from 'node:path';
 import {Worker} from 'node:worker_threads';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {createOcrScanCleanupOptions} from '@contracts/scan-cleanup/ocrPreprocessing';
@@ -765,25 +765,30 @@ describe('scan-cleanup Wasm engine Rayon Host B (P2-12)', () => {
                                     detailsJson: '{}',
                                     outputMetadataJsons: [],
                                 });
-                                void writeFile(msg.reportStagePath, reportJson, 'utf8').then(() => {
-                                    fake.emit('message', {
-                                        type: 'call-result',
-                                        callId: msg.callId,
-                                        ok: true,
-                                        result: {
-                                            variant: 'threads',
-                                            moduleSha256: workerData.moduleSha256,
-                                            pageMetadataJson: '',
-                                            detailsJson: '',
-                                            outputs: [],
-                                            linearMemoryBytes: 64 * 1024,
-                                            timings: {totalMs: 1, ioReadMs: 0, wasmRunMs: 1, ioWriteMs: 0},
-                                            reportFile: {path: msg.reportStagePath!, bytesWritten: Buffer.byteLength(reportJson, 'utf8')},
-                                        },
+                                void mkdir(dirname(msg.reportStagePath), {recursive: true, mode: 0o700})
+                                    .then(() => writeFile(msg.reportStagePath!, reportJson, 'utf8'))
+                                    .then(() => {
+                                        fake.emit('message', {
+                                            type: 'call-result',
+                                            callId: msg.callId,
+                                            ok: true,
+                                            result: {
+                                                variant: 'threads',
+                                                moduleSha256: workerData.moduleSha256,
+                                                pageMetadataJson: '',
+                                                detailsJson: '',
+                                                outputs: [],
+                                                linearMemoryBytes: 64 * 1024,
+                                                timings: {totalMs: 1, ioReadMs: 0, wasmRunMs: 1, ioWriteMs: 0},
+                                                reportFile: {
+                                                    path: msg.reportStagePath!,
+                                                    bytesWritten: Buffer.byteLength(reportJson, 'utf8'),
+                                                },
+                                            },
+                                        });
+                                        // Immediately after reply, auxiliary thread #1 exits unexpectedly while thread #2 is still alive.
+                                        fakeThreads.get(1)!.emit('exit', 1);
                                     });
-                                    // Immediately after reply, auxiliary thread #1 exits unexpectedly while thread #2 is still alive.
-                                    fakeThreads.get(1)!.emit('exit', 1);
-                                });
                             }
                         },
                         async () => {

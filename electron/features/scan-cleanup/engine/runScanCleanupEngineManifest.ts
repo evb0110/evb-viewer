@@ -43,6 +43,7 @@ import {
 } from '@electron/features/scan-cleanup/engine/scanCleanupEngineBudget';
 import {
     probeScanCleanupRasterPixelCount,
+    releaseScanCleanupEngineLeaseWorkers,
     runScanCleanupEngineCall,
     withScanCleanupEngineSession,
 } from '@electron/features/scan-cleanup/engine/scanCleanupEngineClient';
@@ -91,6 +92,11 @@ export interface IRunScanCleanupEngineManifestOptions {
     priority?: 'background';
     timeoutMs?: number;
     allowedPathRoot?: string;
+    /**
+     * Explicit opt-in when `allowedPathRoot` is a fresh, private, disposable
+     * run scratch directory owned as a single disposable unit.
+     */
+    disposableScratchPublication?: boolean;
     onRecoveryPending?: (recovery: Promise<boolean>) => void | Promise<void>;
     onResult?: (result: TScanCleanupSidecarResult) => void | Promise<void>;
     brokerRun?: IJobBrokerRunContext;
@@ -1421,6 +1427,7 @@ async function executeRenderManifest(
     brokerRun: IJobBrokerRunContext,
     getPageConcurrency: () => number,
     getExclusiveCpuTokens: () => number,
+    reservedProducerResidentBytes: number,
     emitter: SerializedProgressEmitter,
     signal: AbortSignal,
     onEngineResult: (result: IScanCleanupEngineResult) => void,
@@ -1440,6 +1447,7 @@ async function executeRenderManifest(
     );
 
     const singlePageManifest = totalPages === 1;
+    let admittedEnginePages = 0;
     let completedPages = 0;
 
     await runPoolWithDynamicLimit(manifest.pages, getPageConcurrency, signal, async (page, index, laneSignal) => {
@@ -1554,6 +1562,11 @@ async function executeRenderManifest(
                     cpuTokens: singlePageManifest ? getExclusiveCpuTokens() : 1,
                     exclusivePage: singlePageManifest,
                     signal: laneSignal,
+                    onSlotAdmitted: () => {
+                        admittedEnginePages += 1;
+                    },
+                    hasMoreWorkInChunk: () => admittedEnginePages < totalPages,
+                    reservedProducerResidentBytes,
                     onProgress: (subProgress) => {
                         if (!laneSignal.aborted) {
                             void emitter.enqueue({
@@ -1656,6 +1669,7 @@ async function executeAnalyzeManifest(
     brokerRun: IJobBrokerRunContext,
     getPageConcurrency: () => number,
     getExclusiveCpuTokens: () => number,
+    reservedProducerResidentBytes: number,
     emitter: SerializedProgressEmitter,
     signal: AbortSignal,
     onEngineResult: (result: IScanCleanupEngineResult) => void,
@@ -1706,6 +1720,7 @@ async function executeAnalyzeManifest(
         leaseEnabled: boolean,
         alternateView: boolean,
         useExclusivePage: boolean,
+        hasMoreWorkInChunk: () => boolean,
         laneSignal: AbortSignal,
     ): Promise<{pageMetadataJson: string; reconciliation: ReconciliationCandidate} | null> => {
         const page = manifest.pages[job.index]!;
@@ -1715,6 +1730,8 @@ async function executeAnalyzeManifest(
 
         try {
             if (leaseEnabled) {
+                // Phase boundary: retire any idle grown WASM workers before PDF.js raster production resumes.
+                await releaseScanCleanupEngineLeaseWorkers(brokerRun, {grownOnly: true});
                 await announceLease('page-input-required', job.index, alternateView);
                 leaseAcquired = true;
                 await waitForStagedPageInput(inputPath, job.index + 1, laneSignal);
@@ -1757,6 +1774,8 @@ async function executeAnalyzeManifest(
                     cpuTokens: useExclusivePage ? getExclusiveCpuTokens() : 1,
                     exclusivePage: useExclusivePage,
                     signal: laneSignal,
+                    hasMoreWorkInChunk,
+                    reservedProducerResidentBytes,
                     onProgress: (subProgress) => {
                         if (!laneSignal.aborted) {
                             void emitter.enqueue({
@@ -1862,7 +1881,9 @@ async function executeAnalyzeManifest(
                 const limit = getPageConcurrency();
                 return manifest.stagedInputWindow != null ? Math.min(limit, manifest.stagedInputWindow) : limit;
             };
+            let dispatchedPrimary = 0;
             const primaryResults = await runPoolWithDynamicLimit(jobs, getPrimaryLimit, signal, async (job, _jobIdx, laneSignal) => {
+                dispatchedPrimary += 1;
                 const page = manifest.pages[job.index]!;
                 const analyzed = await runOneAnalyzeJob(
                     job,
@@ -1871,6 +1892,7 @@ async function executeAnalyzeManifest(
                     stagedWindowEnabled,
                     false,
                     singlePageManifest,
+                    () => dispatchedPrimary < jobs.length,
                     laneSignal,
                 );
                 if (analyzed === null) {
@@ -1901,7 +1923,8 @@ async function executeAnalyzeManifest(
         }
 
         // Secondary pass (reruns and alternate views): run sequentially under their own leases.
-        for (const job of jobs) {
+        for (let jobIndex = 0; jobIndex < jobs.length; jobIndex += 1) {
+            const job = jobs[jobIndex]!;
             if (signal.aborted) {
                 throw abortErrorFromSignal(signal);
             }
@@ -1914,6 +1937,7 @@ async function executeAnalyzeManifest(
                 isAlternate || stagedWindowEnabled,
                 isAlternate,
                 singlePageManifest,
+                () => jobIndex + 1 < jobs.length,
                 signal,
             );
             if (analyzed !== null) {
@@ -2012,7 +2036,7 @@ export async function runScanCleanupEngineManifest(
         };
 
         let deferredRecoveryPromise: Promise<boolean> | null = null;
-        const scheduleDeferredRecovery = () => {
+        const scheduleDeferredRecovery = (activePublication?: ScanCleanupEnginePublicationTransaction) => {
             if (deferredRecoveryPromise !== null) {
                 return;
             }
@@ -2022,7 +2046,10 @@ export async function runScanCleanupEngineManifest(
                         return false;
                     }
                     try {
-                        if (await replayScanCleanupPublicationJournal(manifestPath)) {
+                        if (activePublication?.isJournalElided) {
+                            await activePublication.rollback();
+                            log('warn', `Rolled back journal-free staged scan-cleanup destinations from ${basename(manifestPath)}`);
+                        } else if (await replayScanCleanupPublicationJournal(manifestPath)) {
                             log('warn', `Recovered staged scan-cleanup destinations from ${basename(manifestPath)}`);
                         }
                         return true;
@@ -2083,7 +2110,15 @@ export async function runScanCleanupEngineManifest(
             throwIfPreflightAborted();
             let publication: ScanCleanupEnginePublicationTransaction;
             try {
-                publication = await ScanCleanupEnginePublicationTransaction.begin(manifestPath, destinationPaths);
+                publication = await ScanCleanupEnginePublicationTransaction.begin(
+                    manifestPath,
+                    destinationPaths,
+                    options.disposableScratchPublication === true &&
+                        options.allowedPathRoot !== undefined &&
+                        manifest.operation === 'render'
+                        ? {disposableScratchRoot: options.allowedPathRoot}
+                        : undefined,
+                );
             } catch (error) {
                 throw ioError(`Unable to prepare scan-cleanup output transaction: ${getErrorMessage(error)}`);
             }
@@ -2101,6 +2136,7 @@ export async function runScanCleanupEngineManifest(
                             sessionBrokerRun,
                             getPageConcurrency,
                             getCpuConcurrency,
+                            reservedProducerResidentBytes,
                             emitter,
                             manifestAbort.signal,
                             onEngineResult,
@@ -2112,6 +2148,7 @@ export async function runScanCleanupEngineManifest(
                             sessionBrokerRun,
                             getPageConcurrency,
                             getCpuConcurrency,
+                            reservedProducerResidentBytes,
                             emitter,
                             manifestAbort.signal,
                             onEngineResult,
@@ -2130,8 +2167,8 @@ export async function runScanCleanupEngineManifest(
             if (runFailed) {
                 const unprovenDetail = getUnprovenNativeTerminationDetail(runError);
                 if (unprovenDetail !== undefined) {
-                    // K1: retain staged files and publication journal until worker exit is confirmed.
-                    scheduleDeferredRecovery();
+                    // K1: retain staged files and publication rollback/journal until worker exit is confirmed.
+                    scheduleDeferredRecovery(publication);
                     log('warn', `Retaining scan-cleanup publication journal until engine worker exit is confirmed: ${unprovenDetail}`);
                     throw mapEngineError(runError);
                 }
