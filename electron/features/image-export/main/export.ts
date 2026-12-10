@@ -646,7 +646,7 @@ export async function promoteStagedFiles(
         }
         await Promise.all(stagedFiles.map((stagedFile) => rm(stagedFile.stagedPath, {force: true}).catch(() => undefined)));
         await rollbackStagedFilePublications(batchLedger).catch((rollbackError: unknown) => {
-            throw new AggregateError([error, rollbackError], getErrorMessage(error));
+            throw new AggregateError([error, rollbackError], getErrorMessage(error), {cause: error});
         });
         throw error;
     }

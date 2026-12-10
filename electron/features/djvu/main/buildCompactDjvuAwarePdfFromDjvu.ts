@@ -695,6 +695,7 @@ async function readDjvuPageStructures(
         await rm(outputPath, {force: true}).catch(() => undefined);
         throw new Error(
             `DjVu layer structure inspection failed; compact export stopped without flattening the document: ${getErrorMessage(error)}`,
+            {cause: error},
         );
     }
 }

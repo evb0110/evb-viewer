@@ -137,7 +137,6 @@ get_bundled_language_codes() {
 verify_tessdata_bundle_complete() {
   local tessdata_path="$1"
   local missing=0
-  local registry_code
   while IFS= read -r bundled_code; do
     [ -n "$bundled_code" ] || continue
     if [ ! -s "$tessdata_path/$bundled_code.traineddata" ]; then

@@ -67,9 +67,10 @@ export function markUnprovenNativeTermination<T>(error: T, detail: string): T {
     return error;
 }
 
-// An AggregateError or SuppressedError answers with the first mark among its
-// members, so code that cannot import this module, or resource disposal that
-// wraps an unproven-termination failure in a SuppressedError, cannot hide it.
+// An AggregateError, SuppressedError, or Error.cause chain answers with the
+// first mark among its members, so code that cannot import this module,
+// resource disposal that wraps an unproven-termination failure in a
+// SuppressedError, or `new Error(..., {cause})` wrapping cannot hide it.
 export function getUnprovenNativeTerminationDetail(error: unknown): string | undefined {
     const seen = new Set<object>();
     const stack: unknown[] = [error];
@@ -86,6 +87,9 @@ export function getUnprovenNativeTerminationDetail(error: unknown): string | und
             return detail;
         }
 
+        if (Object.hasOwn(candidate, 'cause') && (candidate as {cause?: unknown}).cause !== undefined) {
+            stack.push((candidate as {cause?: unknown}).cause);
+        }
         if (candidate instanceof AggregateError) {
             for (let index = candidate.errors.length - 1; index >= 0; index -= 1) {
                 stack.push(candidate.errors[index]);

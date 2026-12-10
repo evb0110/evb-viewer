@@ -219,7 +219,7 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
         isPreparingPrint.value = false;
     }
 
-    function beginPrintRun(intent: IPrintDialogSubmitPayload): IPrintRunOwner | null {
+    function beginPrintRun(): IPrintRunOwner | null {
         if (printScopeDisposed) {
             return null;
         }
@@ -868,7 +868,7 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
             reopenDialogOnError?: boolean;
         } = {},
     ) {
-        const printOwner = beginPrintRun(payload);
+        const printOwner = beginPrintRun();
         if (!printOwner) {
             return;
         }

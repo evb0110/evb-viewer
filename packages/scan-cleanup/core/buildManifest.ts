@@ -111,6 +111,6 @@ async function hashNativeBinaryFile(path: string, role: string, hashNativeBinary
         }
         return await sha256ScanCleanupFile(path);
     } catch (error) {
-        throw new Error(`Provenance stamp requires a readable ${role} binary at ${path}: ` + getErrorMessage(error));
+        throw new Error(`Provenance stamp requires a readable ${role} binary at ${path}: ` + getErrorMessage(error), {cause: error});
     }
 }

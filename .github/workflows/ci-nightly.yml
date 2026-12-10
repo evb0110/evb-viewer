@@ -196,6 +196,7 @@ jobs:
         if: steps.ci_wasm.outputs.downloaded != 'true'
         run: |
           echo "::warning::No green CI browser-wasm artifact found for ${GITHUB_SHA}; skipping report-only OCR subset to stay within the 2 min budget"
+          # shellcheck disable=SC2016
           printf '### Nightly OCR Quality Subset (Report-Only)\n\n- Status: **skipped** (no green CI `browser-wasm` artifact for `%s`)\n' "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Stage scan-cleanup worker bundle

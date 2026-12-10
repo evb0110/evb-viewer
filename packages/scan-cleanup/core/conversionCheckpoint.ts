@@ -856,10 +856,10 @@ async function tryReclaimLockFileSerialized(input: {
             return false;
         }
         if (reclaimLinkStats.isSymbolicLink()) {
-            throw new Error(`Scan cleanup checkpoint reclaim lock is a symbolic link: ${reclaimPath}`);
+            throw new Error(`Scan cleanup checkpoint reclaim lock is a symbolic link: ${reclaimPath}`, {cause: error});
         }
         if (!reclaimLinkStats.isFile()) {
-            throw new Error(`Scan cleanup checkpoint reclaim lock is not a regular file: ${reclaimPath}`);
+            throw new Error(`Scan cleanup checkpoint reclaim lock is not a regular file: ${reclaimPath}`, {cause: error});
         }
         const reclaimRead = await readRegularFileNoFollow(input.rootRealPath, input.rootRealPath, reclaimFileName);
         if (reclaimRead.status === 'ok') {
@@ -1024,10 +1024,10 @@ async function withCheckpointDirLock<T>(rootRealPath: string, task: () => Promis
                     continue;
                 }
                 if (lockLinkStats.isSymbolicLink()) {
-                    throw new Error(`Scan cleanup checkpoint lock is a symbolic link: ${lockPath}`);
+                    throw new Error(`Scan cleanup checkpoint lock is a symbolic link: ${lockPath}`, {cause: error});
                 }
                 if (!lockLinkStats.isFile()) {
-                    throw new Error(`Scan cleanup checkpoint lock is not a regular file: ${lockPath}`);
+                    throw new Error(`Scan cleanup checkpoint lock is not a regular file: ${lockPath}`, {cause: error});
                 }
                 await hooks?.afterLockLstat?.({
                     lockPath,
@@ -1054,7 +1054,7 @@ async function withCheckpointDirLock<T>(rootRealPath: string, task: () => Promis
                     continue;
                 }
                 if (Date.now() >= deadline) {
-                    throw new Error(`Timed out waiting for scan cleanup checkpoint lock: ${lockPath}`);
+                    throw new Error(`Timed out waiting for scan cleanup checkpoint lock: ${lockPath}`, {cause: error});
                 }
                 await delayMs(CHECKPOINT_LOCK_RETRY_MS);
             }
