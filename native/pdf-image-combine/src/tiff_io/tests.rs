@@ -509,8 +509,11 @@ fn export_displays_gray_and_rgb_frames_in_each_orientation() {
                 "orientation {orientation} {color_type:?}"
             );
             assert_eq!(decoder.colortype().unwrap(), color_type);
+            // Test fixture: tiny synthetic TIFF produced by `combine_tiff_pages`.
+            #[allow(clippy::disallowed_methods)]
+            let decoded = decoder.read_image().unwrap();
             assert_eq!(
-                decode_u8(decoder.read_image().unwrap()),
+                decode_u8(decoded),
                 expected,
                 "orientation {orientation} {color_type:?}"
             );
@@ -579,7 +582,10 @@ fn assert_next_page<R: Read + Seek>(
         Some(8),
         "exported pages are Adobe Deflate compressed"
     );
-    assert_eq!(decode_u8(decoder.read_image().unwrap()), pixels);
+    // Test fixture: tiny synthetic TIFF asserted by `assert_next_page`.
+    #[allow(clippy::disallowed_methods)]
+    let decoded = decoder.read_image().unwrap();
+    assert_eq!(decode_u8(decoded), pixels);
     assert_eq!(
         decoder
             .find_tag_unsigned::<u16>(Tag::ResolutionUnit)

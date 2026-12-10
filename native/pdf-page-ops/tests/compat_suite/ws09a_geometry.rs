@@ -321,7 +321,7 @@ fn non_quarter_turn_and_signed_rotations_match_reference_readers_and_compose_upr
     );
     let printed = Document::load(&print_out).unwrap();
     let sheet1 = printed.get_pages()[&1];
-    let ops = Content::decode(&printed.get_page_content(sheet1))
+    let ops = Content::decode_strict(&printed.get_page_content(sheet1))
         .unwrap()
         .operations;
     let cm = ops

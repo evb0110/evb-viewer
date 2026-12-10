@@ -1,1 +1,11 @@
 too-many-arguments-threshold = 9
+allow-unwrap-in-tests = true
+
+disallowed-methods = [
+    { path = "lopdf::content::Content::decode", reason = "Use content_parse::parse_content / parse_content_with_completeness / parse_content_with_inline_images so inline-image bounds are preflighted before decoding." },
+    { path = "tiff::decoder::Decoder::read_image", reason = "Validate dimensions, pixel limits, sample types, and frame/budget limits before decoding a TIFF raster." },
+    { path = "tiff::decoder::Decoder::read_image_bytes", reason = "Validate dimensions, pixel limits, sample types, and frame/budget limits before decoding a TIFF raster." },
+    { path = "tiff::decoder::Decoder::read_image_to_buffer", reason = "Validate dimensions, pixel limits, sample types, and frame/budget limits before decoding a TIFF raster." },
+    { path = "image_webp::WebPDecoder::icc_profile", reason = "Call WebPDecoder::set_memory_limit before reading an embedded WebP ICC profile." },
+    { path = "gif::DecodeOptions::new", reason = "Use evb_image_codecs::gif_codec::decode_gif so frame consistency, indexed output, and memory limits are configured before decoding." },
+]

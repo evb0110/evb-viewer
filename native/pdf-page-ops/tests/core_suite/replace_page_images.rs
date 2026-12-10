@@ -298,7 +298,7 @@ fn searchable_image_replacement_preserves_navigation_and_invisible_extractable_t
         "Searchable scan text"
     );
 
-    let content = Content::decode(&output.get_page_content(source.page)).unwrap();
+    let content = Content::decode_strict(&output.get_page_content(source.page)).unwrap();
     let mut mode = 0;
     let mut modes = Vec::new();
     let mut text_shows = 0;
@@ -403,7 +403,7 @@ fn rotated_offset_crop_maps_replacement_bbox_exactly_to_page_view() {
     );
     let bbox = numbers(form.dict.get(b"BBox").unwrap().as_array().unwrap());
     assert_eq!(bbox, vec![11.0, 17.0, 71.0, 177.0]);
-    let content = Content::decode(&output.get_page_content(source.page)).unwrap();
+    let content = Content::decode_strict(&output.get_page_content(source.page)).unwrap();
     let draw = content
         .operations
         .iter()
@@ -978,7 +978,7 @@ fn extgstate_font_hidden_text_is_preserved_as_explicit_tf_without_copying_gs() {
         let (scoped_name, scoped_ref) = output_fonts.iter().next().unwrap();
         assert_eq!(scoped_ref.as_reference().unwrap(), font);
 
-        let decoded = Content::decode(&output.get_page_content(page)).unwrap();
+        let decoded = Content::decode_strict(&output.get_page_content(page)).unwrap();
         assert!(
             decoded.operations.iter().all(|op| op.operator != "gs"),
             "{label}: output stream must not copy gs operators"

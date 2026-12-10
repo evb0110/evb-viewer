@@ -1430,7 +1430,7 @@ mod tests {
     ) -> Vec<ContentOperation> {
         let mut content = LayerContent::default();
         word_operations(word, frame, fonts, &mut content).unwrap();
-        lopdf::content::Content::decode(&content.bytes)
+        lopdf::content::Content::decode_strict(&content.bytes)
             .unwrap()
             .operations
     }

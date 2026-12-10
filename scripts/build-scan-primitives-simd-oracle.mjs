@@ -21,30 +21,84 @@ import {WASM_TARGET, WASM_TARGET_RUSTFLAGS} from './wasm-artifacts.mjs';
  * }} ICargoArtifactsModule
  */
 /** @typedef {{computeNativeWasmBuildId: (projectRoot: string, crateName: string) => string}} INativeBuildIdModule */
+/**
+ * @typedef {{
+ *   abi: import('./lib/wasm-binary-abi.mjs').IWasmAbiSpec,
+ *   builtFileName: string,
+ *   cargoArgs: string[],
+ *   crateName: string,
+ *   label: string,
+ *   receiptPath: string,
+ *   stagedPath: string,
+ * }} ISimdOracleSpec
+ */
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 export const SCAN_PRIMITIVES_SIMD_ORACLE_PATH = '.tmp/wasm-tests/scan-primitives-simd-oracle.wasm';
 export const SCAN_PRIMITIVES_SIMD_ORACLE_RECEIPT_PATH = '.tmp/wasm-tests/scan-primitives-simd-oracle.json';
+export const EVB_ML_SIMD_ORACLE_PATH = '.tmp/wasm-tests/evb-ml-simd-oracle.wasm';
+export const EVB_ML_SIMD_ORACLE_RECEIPT_PATH = '.tmp/wasm-tests/evb-ml-simd-oracle.json';
 
-const BUILT_FILE_NAME = 'scan_primitives.wasm';
 const MANIFEST_PATH = 'native/Cargo.toml';
-const CARGO_ARGS = [
-    'rustc',
-    '--locked',
-    '--manifest-path',
-    MANIFEST_PATH,
-    '-p',
-    'scan-primitives',
-    '--release',
-    '--target',
-    WASM_TARGET,
-    '--lib',
-    '--features',
-    'wasm-simd-oracle',
-    '--crate-type',
-    'cdylib',
-];
+
+/** @param {string} packageName @returns {string[]} */
+function createOracleCargoArgs(packageName) {
+    return [
+        'rustc',
+        '--locked',
+        '--manifest-path',
+        MANIFEST_PATH,
+        '-p',
+        packageName,
+        '--release',
+        '--target',
+        WASM_TARGET,
+        '--lib',
+        '--features',
+        'wasm-simd-oracle',
+        '--crate-type',
+        'cdylib',
+    ];
+}
+
+/** @type {ISimdOracleSpec} */
+const SCAN_PRIMITIVES_ORACLE_SPEC = {
+    abi: {
+        exports: {
+            memory: {kind: 'memory'},
+            evb_scan_simd_distance: {kind: 'func', params: [], results: ['i32']},
+            evb_scan_simd_morphology: {kind: 'func', params: [], results: ['i32']},
+            evb_scan_simd_background: {kind: 'func', params: [], results: ['i32']},
+        },
+        imports: [],
+        memory: {direction: 'defined', shared: false, memory64: false},
+    },
+    builtFileName: 'scan_primitives.wasm',
+    cargoArgs: createOracleCargoArgs('scan-primitives'),
+    crateName: 'scan-primitives',
+    label: 'scan-primitives SIMD oracle',
+    receiptPath: SCAN_PRIMITIVES_SIMD_ORACLE_RECEIPT_PATH,
+    stagedPath: SCAN_PRIMITIVES_SIMD_ORACLE_PATH,
+};
+
+/** @type {ISimdOracleSpec} */
+const EVB_ML_ORACLE_SPEC = {
+    abi: {
+        exports: {
+            memory: {kind: 'memory'},
+            evb_ml_simd_parity: {kind: 'func', params: [], results: ['i32']},
+        },
+        imports: [],
+        memory: {direction: 'defined', shared: false, memory64: false},
+    },
+    builtFileName: 'evb_ml.wasm',
+    cargoArgs: createOracleCargoArgs('evb-ml'),
+    crateName: 'evb-ml',
+    label: 'evb-ml SIMD oracle',
+    receiptPath: EVB_ML_SIMD_ORACLE_RECEIPT_PATH,
+    stagedPath: EVB_ML_SIMD_ORACLE_PATH,
+};
 
 /** @param {Uint8Array} bytes */
 function sha256Hex(bytes) {
@@ -72,34 +126,18 @@ function readRustcVersion(root, env) {
     }).trim();
 }
 
-/** @type {import('./lib/wasm-binary-abi.mjs').IWasmAbiSpec} */
-const SIMD_ORACLE_ABI = {
-    exports: {
-        memory: {kind: 'memory'},
-        evb_scan_simd_distance: {kind: 'func', params: [], results: ['i32']},
-        evb_scan_simd_morphology: {kind: 'func', params: [], results: ['i32']},
-        evb_scan_simd_background: {kind: 'func', params: [], results: ['i32']},
-    },
-    imports: [],
-    memory: {direction: 'defined', shared: false, memory64: false},
-};
-
-/** @param {Uint8Array<ArrayBuffer>} bytes */
-function assertSimdOracleModule(bytes) {
-    assertWasmBinaryAbi(bytes, SIMD_ORACLE_ABI, `scan-primitives SIMD oracle (${SCAN_PRIMITIVES_SIMD_ORACLE_PATH})`);
-}
-
 /**
- * Binds the staged sidecar to `scan-primitives` sources, compiler version,
+ * Binds a staged SIMD oracle sidecar to its crate sources, compiler version,
  * browser wrapper flags, Cargo configuration, and this build recipe.
+ * @param {ISimdOracleSpec} spec
  * @param {string} [root]
  * @param {NodeJS.ProcessEnv} [env]
  */
-export async function computeScanPrimitivesSimdOracleIdentity(root = projectRoot, env = process.env) {
+async function computeSimdOracleIdentity(spec, root = projectRoot, env = process.env) {
     const {computeNativeWasmBuildId} = /** @type {INativeBuildIdModule} */ (
         await import(new URL('./native-build-id.mjs', import.meta.url).href)
     );
-    const sourceBuildId = computeNativeWasmBuildId(root, 'scan-primitives');
+    const sourceBuildId = computeNativeWasmBuildId(root, spec.crateName);
     const rustc = readRustcVersion(root, env);
     const rustflags = getCargoRustflags({
         env,
@@ -109,7 +147,7 @@ export async function computeScanPrimitivesSimdOracleIdentity(root = projectRoot
     const fingerprintEnv = getCargoFingerprintEnvironment(env);
     const hash = createHash('sha256').update(
         JSON.stringify({
-            cargoArgs: CARGO_ARGS,
+            cargoArgs: spec.cargoArgs,
             environment: fingerprintEnv,
             rustc,
             rustflags,
@@ -136,7 +174,7 @@ export async function computeScanPrimitivesSimdOracleIdentity(root = projectRoot
     }
     return {
         buildId: hash.digest('hex'),
-        cargoArgs: CARGO_ARGS,
+        cargoArgs: spec.cargoArgs,
         rustc,
         rustflags,
         sourceBuildId,
@@ -145,20 +183,21 @@ export async function computeScanPrimitivesSimdOracleIdentity(root = projectRoot
 }
 
 /**
- * Reads the local stage receipt if and only if both build identity and staged
+ * Reads a local stage receipt if and only if both build identity and staged
  * WASM digest match.
+ * @param {ISimdOracleSpec} spec
  * @param {string} [root]
  * @param {{env?: NodeJS.ProcessEnv}} [options]
  */
-export async function readValidScanPrimitivesSimdOracleStage(root = projectRoot, {env = process.env} = {}) {
-    const wasmPath = path.join(root, SCAN_PRIMITIVES_SIMD_ORACLE_PATH);
-    const receiptPath = path.join(root, SCAN_PRIMITIVES_SIMD_ORACLE_RECEIPT_PATH);
+async function readValidSimdOracleStage(spec, root = projectRoot, {env = process.env} = {}) {
+    const wasmPath = path.join(root, spec.stagedPath);
+    const receiptPath = path.join(root, spec.receiptPath);
     if (!existsSync(wasmPath) || !existsSync(receiptPath)) {
         return null;
     }
     try {
         const receipt = JSON.parse(readFileSync(receiptPath, 'utf8'));
-        const identity = await computeScanPrimitivesSimdOracleIdentity(root, env);
+        const identity = await computeSimdOracleIdentity(spec, root, env);
         if (
             receipt?.schemaVersion !== 1 ||
             receipt.buildId !== identity.buildId ||
@@ -188,22 +227,21 @@ export async function readValidScanPrimitivesSimdOracleStage(root = projectRoot,
 }
 
 /**
- * Builds and atomically stages the test-only `scan-primitives` wasm32+simd128
- * oracle cdylib, reusing the existing stage when identity and digest match.
+ * Builds and atomically stages a test-only wasm32+simd128 oracle cdylib,
+ * reusing the existing stage when identity and digest match.
+ * @param {ISimdOracleSpec} spec
  * @param {{env?: NodeJS.ProcessEnv, root?: string}} [options]
  */
-export async function buildScanPrimitivesSimdOracle({env = process.env, root = projectRoot} = {}) {
-    const existing = await readValidScanPrimitivesSimdOracleStage(root, {env});
+async function buildSimdOracle(spec, {env = process.env, root = projectRoot} = {}) {
+    const existing = await readValidSimdOracleStage(spec, root, {env});
     if (existing) {
-        console.log(
-            `Reused scan-primitives SIMD oracle: ${SCAN_PRIMITIVES_SIMD_ORACLE_PATH} (${existing.bytes} bytes, sha256=${existing.sha256.slice(0, 12)})`,
-        );
+        console.log(`Reused ${spec.label}: ${spec.stagedPath} (${existing.bytes} bytes, sha256=${existing.sha256.slice(0, 12)})`);
         return existing;
     }
 
     const {discardCargoBuildFromOtherWrapperFlags, getCargoArtifactPath, resolveCargoTargetDirectory} =
         /** @type {ICargoArtifactsModule} */ (await import(new URL('./cargo-artifacts.mjs', import.meta.url).href));
-    const identity = await computeScanPrimitivesSimdOracleIdentity(root, env);
+    const identity = await computeSimdOracleIdentity(spec, root, env);
     const targetDirectory = resolveCargoTargetDirectory({
         env,
         manifestPath: MANIFEST_PATH,
@@ -221,25 +259,25 @@ export async function buildScanPrimitivesSimdOracle({env = process.env, root = p
         targetDirectory,
     });
 
-    const result = spawnSync('cargo', CARGO_ARGS, {
+    const result = spawnSync('cargo', spec.cargoArgs, {
         cwd: root,
         env: buildEnv,
         stdio: 'inherit',
     });
     if (result.status !== 0) {
-        throw new Error(`cargo ${CARGO_ARGS.join(' ')} failed with status ${result.status ?? 'unknown'}`);
+        throw new Error(`cargo ${spec.cargoArgs.join(' ')} failed with status ${result.status ?? 'unknown'}`);
     }
 
     const builtPath = getCargoArtifactPath({
-        fileName: BUILT_FILE_NAME,
+        fileName: spec.builtFileName,
         rustTarget: WASM_TARGET,
         targetDirectory,
     });
     const bytes = readFileSync(builtPath);
-    assertSimdOracleModule(bytes);
+    assertWasmBinaryAbi(bytes, spec.abi, `${spec.label} (${spec.stagedPath})`);
     const sha256 = sha256Hex(bytes);
-    const stagedPath = path.join(root, SCAN_PRIMITIVES_SIMD_ORACLE_PATH);
-    const receiptPath = path.join(root, SCAN_PRIMITIVES_SIMD_ORACLE_RECEIPT_PATH);
+    const stagedPath = path.join(root, spec.stagedPath);
+    const receiptPath = path.join(root, spec.receiptPath);
     writeFileAtomic(stagedPath, bytes);
     writeFileAtomic(
         receiptPath,
@@ -259,9 +297,7 @@ export async function buildScanPrimitivesSimdOracle({env = process.env, root = p
             2,
         )}\n`,
     );
-    console.log(
-        `Staged scan-primitives SIMD oracle: ${SCAN_PRIMITIVES_SIMD_ORACLE_PATH} (${bytes.byteLength} bytes, sha256=${sha256.slice(0, 12)})`,
-    );
+    console.log(`Staged ${spec.label}: ${spec.stagedPath} (${bytes.byteLength} bytes, sha256=${sha256.slice(0, 12)})`);
     return {
         buildId: identity.buildId,
         bytes: bytes.byteLength,
@@ -271,16 +307,45 @@ export async function buildScanPrimitivesSimdOracle({env = process.env, root = p
     };
 }
 
+/** @param {string} [root] @param {NodeJS.ProcessEnv} [env] */
+export async function computeScanPrimitivesSimdOracleIdentity(root = projectRoot, env = process.env) {
+    return computeSimdOracleIdentity(SCAN_PRIMITIVES_ORACLE_SPEC, root, env);
+}
+
+/** @param {string} [root] @param {{env?: NodeJS.ProcessEnv}} [options] */
+export async function readValidScanPrimitivesSimdOracleStage(root = projectRoot, options = {}) {
+    return readValidSimdOracleStage(SCAN_PRIMITIVES_ORACLE_SPEC, root, options);
+}
+
+/** @param {{env?: NodeJS.ProcessEnv, root?: string}} [options] */
+export async function buildScanPrimitivesSimdOracle(options = {}) {
+    return buildSimdOracle(SCAN_PRIMITIVES_ORACLE_SPEC, options);
+}
+
+/** @param {string} [root] @param {{env?: NodeJS.ProcessEnv}} [options] */
+export async function readValidEvbMlSimdOracleStage(root = projectRoot, options = {}) {
+    return readValidSimdOracleStage(EVB_ML_ORACLE_SPEC, root, options);
+}
+
+/** @param {{env?: NodeJS.ProcessEnv, root?: string}} [options] */
+export async function buildEvbMlSimdOracle(options = {}) {
+    return buildSimdOracle(EVB_ML_ORACLE_SPEC, options);
+}
+
 const isDirectRun = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isDirectRun) {
     try {
         if (process.argv.includes('--check')) {
-            const valid = await readValidScanPrimitivesSimdOracleStage(projectRoot);
-            if (!valid) {
+            const [scanValid, mlValid] = await Promise.all([
+                readValidScanPrimitivesSimdOracleStage(projectRoot),
+                readValidEvbMlSimdOracleStage(projectRoot),
+            ]);
+            if (!scanValid || !mlValid) {
                 process.exitCode = 1;
             }
         } else {
             await buildScanPrimitivesSimdOracle();
+            await buildEvbMlSimdOracle();
         }
     } catch (error) {
         console.error(getCliErrorMessage(error));

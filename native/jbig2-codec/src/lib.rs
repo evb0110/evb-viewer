@@ -8,6 +8,8 @@
 //! for PDF interoperability. No file header, end-of-page segment, end-of-file
 //! segment, or `/JBIG2Globals` stream is produced.
 
+#![cfg_attr(not(test), deny(clippy::unwrap_used))]
+
 mod arith;
 mod generic;
 mod segments;

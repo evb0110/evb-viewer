@@ -168,22 +168,28 @@ impl AtomicOutput {
             ));
             match create_exclusive_temporary_file(&temporary_path) {
                 Ok(file) => {
-                    let temporary_ownership = match file_identity(&file) {
-                        Ok(identity) => TemporaryOwnership::Owned(identity),
+                    let identity_result = file_identity(&file);
+                    match identity_result {
+                        Ok(identity) => {
+                            return Ok(Self {
+                                file: Some(file),
+                                temporary_path,
+                                temporary_ownership: TemporaryOwnership::Owned(identity),
+                                destination_path: destination.to_path_buf(),
+                                destination_state,
+                                published: false,
+                            });
+                        }
                         Err(error) => {
-                            drop(file);
+                            // Close the handle by scope before unlinking so Windows can remove the
+                            // temporary file (avoids `drop(file)` on wasm32's non-Drop `File` stub).
+                            {
+                                let _closed = file;
+                            }
                             let _ = fs::remove_file(&temporary_path);
                             return Err(error);
                         }
-                    };
-                    return Ok(Self {
-                        file: Some(file),
-                        temporary_path,
-                        temporary_ownership,
-                        destination_path: destination.to_path_buf(),
-                        destination_state,
-                        published: false,
-                    });
+                    }
                 }
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(error) => return Err(error),
@@ -230,7 +236,11 @@ impl AtomicOutput {
         let identity = match file_identity(&file) {
             Ok(identity) => identity,
             Err(error) => {
-                drop(file);
+                // Close the handle by scope before unlinking so Windows can remove the
+                // temporary file (avoids `drop(file)` on wasm32's non-Drop `File` stub).
+                {
+                    let _closed = file;
+                }
                 let _ = fs::remove_file(&self.temporary_path);
                 return Err(error);
             }
@@ -247,7 +257,7 @@ impl AtomicOutput {
         after_seed: impl FnOnce(),
         before_restat: impl FnOnce(),
     ) -> io::Result<bool> {
-        drop(self.file.take());
+        self.file = None;
         self.temporary_ownership = TemporaryOwnership::Unowned;
         match fs::remove_file(&self.temporary_path) {
             Ok(()) => {}
@@ -323,7 +333,7 @@ impl AtomicOutput {
         before_replace();
         self.assert_destination_unchanged()?;
         self.assert_temporary_unchanged(&staged_metadata)?;
-        drop(self.file.take());
+        self.file = None;
         replace_file_atomically(&self.temporary_path, &self.destination_path)?;
         self.published = true;
         sync_parent_directory(&self.destination_path);
@@ -612,7 +622,7 @@ impl Drop for AtomicOutput {
     fn drop(&mut self) {
         if !self.published {
             let should_remove = self.owns_temporary_path();
-            drop(self.file.take());
+            self.file = None;
             if should_remove {
                 let _ = fs::remove_file(&self.temporary_path);
             }

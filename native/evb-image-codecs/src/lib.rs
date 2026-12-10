@@ -1,6 +1,8 @@
 //! Shared pure-Rust and browser-WASM image codecs for PDF page operations
 //! and image-to-PDF assembly.
 
+#![cfg_attr(not(test), deny(clippy::unwrap_used))]
+
 pub mod bilevel;
 pub mod bmp;
 pub mod ccitt;

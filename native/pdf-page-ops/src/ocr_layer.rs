@@ -2572,7 +2572,7 @@ mod tests {
     #[test]
     fn restores_the_rendering_mode_and_refuses_mixed_text_objects() {
         let mut scan = PageTextScan::default();
-        let restored = Content::decode(b"q BT 3 Tr (a) Tj ET Q BT (b) Tj ET").unwrap();
+        let restored = Content::decode_strict(b"q BT 3 Tr (a) Tj ET Q BT (b) Tj ET").unwrap();
         assert_eq!(
             scan.scan_stream(&restored.operations, |_, _, _, _, _| false),
             vec![3]
@@ -2580,7 +2580,7 @@ mod tests {
         assert!(scan.painted && scan.hidden && scan.unsupported.is_none());
 
         let mut scan = PageTextScan::default();
-        let mixed = Content::decode(b"BT 3 Tr (a) Tj 0 Tr (b) Tj ET").unwrap();
+        let mixed = Content::decode_strict(b"BT 3 Tr (a) Tj 0 Tr (b) Tj ET").unwrap();
         scan.scan_stream(&mixed.operations, |_, _, _, _, _| false);
         assert_eq!(
             scan.unsupported,
@@ -2591,8 +2591,8 @@ mod tests {
     #[test]
     fn refuses_a_text_object_split_across_content_streams() {
         let mut scan = PageTextScan::default();
-        let first = Content::decode(b"BT 3 Tr (a) Tj").unwrap();
-        let second = Content::decode(b"0 Tr (b) Tj ET").unwrap();
+        let first = Content::decode_strict(b"BT 3 Tr (a) Tj").unwrap();
+        let second = Content::decode_strict(b"0 Tr (b) Tj ET").unwrap();
         scan.scan_stream(&first.operations, |_, _, _, _, _| false);
         scan.scan_stream(&second.operations, |_, _, _, _, _| false);
         assert_eq!(
@@ -2604,7 +2604,7 @@ mod tests {
     #[test]
     fn clip_only_text_is_neither_painted_nor_hidden_and_cannot_be_replaced() {
         let mut scan = PageTextScan::default();
-        let clip = Content::decode(b"BT 7 Tr (a) Tj ET").unwrap();
+        let clip = Content::decode_strict(b"BT 7 Tr (a) Tj ET").unwrap();
         assert!(scan
             .scan_stream(&clip.operations, |_, _, _, _, _| false)
             .is_empty());
@@ -2618,8 +2618,8 @@ mod tests {
     #[test]
     fn a_saved_mode_survives_the_end_of_a_content_stream() {
         let mut scan = PageTextScan::default();
-        let first = Content::decode(b"q 3 Tr BT (a) Tj ET").unwrap();
-        let second = Content::decode(b"Q BT (b) Tj ET").unwrap();
+        let first = Content::decode_strict(b"q 3 Tr BT (a) Tj ET").unwrap();
+        let second = Content::decode_strict(b"Q BT (b) Tj ET").unwrap();
         scan.scan_stream(&first.operations, |_, _, _, _, _| false);
         scan.scan_stream(&second.operations, |_, _, _, _, _| false);
         assert!(scan.hidden && scan.painted);
@@ -2628,7 +2628,7 @@ mod tests {
     #[test]
     fn reports_the_mode_a_form_inherits_where_it_is_drawn() {
         let mut scan = PageTextScan::default();
-        let content = Content::decode(b"q 3 Tr /Fm0 Do Q /Fm1 Do").unwrap();
+        let content = Content::decode_strict(b"q 3 Tr /Fm0 Do Q /Fm1 Do").unwrap();
         let mut draws = Vec::new();
         scan.scan_stream(&content.operations, |name, mode, _, _, _| {
             draws.push((name.unwrap().to_vec(), mode));
@@ -2858,7 +2858,7 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
                 let bytes = read_content_stream(&incremental, structural, id)
                     .unwrap()
                     .unwrap();
-                Content::decode(&bytes).unwrap().operations
+                Content::decode_strict(&bytes).unwrap().operations
             })
             .map(|operation| operation.operator)
             .collect()

@@ -593,6 +593,9 @@ fn visit_tiff_pdf_pages_from_reader<R: Read + Seek>(
             decoder =
                 configure_tiff_frame_limits(decoder, width, height, source_channels, is_planar)?;
             let mut decoded = DecodingResult::U8(Vec::new());
+            // SAFETY(bounds): dimensions, pixel limit, sample type, planar tile edge case,
+            // PipelineBudget reservation, and `configure_tiff_frame_limits` are all enforced above.
+            #[allow(clippy::disallowed_methods)]
             let layout = decoder.read_image_to_buffer(&mut decoded)?;
             build_tiff_pdf_page_from_layout(
                 width,
@@ -1167,7 +1170,11 @@ fn read_tiff_bilevel_frame<R: BufRead + Seek>(
     } else {
         // The decoder hands 1-bit samples over as BlackIsZero for either
         // interpretation, so a clear bit is a black pixel.
-        let DecodingResult::U8(mut samples) = decoder.read_image()? else {
+        // SAFETY(bounds): caller validated `assert_pixel_limit`, `Gray(1)` color type,
+        // and reserved `PipelineBudget` for this bilevel frame before calling.
+        #[allow(clippy::disallowed_methods)]
+        let DecodingResult::U8(mut samples) = decoder.read_image()?
+        else {
             return Err("Decoded 1-bit TIFF samples are not bytes".into());
         };
         samples.iter_mut().for_each(|byte| *byte = !*byte);

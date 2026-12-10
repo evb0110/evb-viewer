@@ -30,6 +30,7 @@ const {BROWSER_WASM_PUBLIC_PATHS, REQUIRED_WEB_WASM_ASSETS, WASM_ARTIFACTS} = (a
 
 const buildIdsPath = '.tmp/wasm-build-ids.json';
 const simdOraclePath = '.tmp/wasm-tests/scan-primitives-simd-oracle.wasm';
+const evbMlSimdOraclePath = '.tmp/wasm-tests/evb-ml-simd-oracle.wasm';
 const simdOracleFixtureBytes = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
 const commit = 'a'.repeat(40);
 const tree = 'b'.repeat(40);
@@ -38,7 +39,7 @@ const activePdf = 'c'.repeat(64);
 const producer = {repository: TRANSFER_REPOSITORY, workflow: 'ci.yml', runId: '123', attempt: '2'};
 const expected: IExpectedTransfer = {kind: 'browser', commits: [commit], tree, tag: null, runId: '123', attempt: '2'};
 const sharedWasmPaths = [...BROWSER_WASM_PUBLIC_PATHS, buildIdsPath];
-const browserPaths = [...sharedWasmPaths, simdOraclePath];
+const browserPaths = [...sharedWasmPaths, simdOraclePath, evbMlSimdOraclePath];
 const modelPaths = BUNDLED_OCR_LANGUAGE_CODES.map((code) => `resources/tesseract/tessdata/${code}.traineddata`);
 const releaseContents = {
     'dist-electron/main.js': 'main',
@@ -126,6 +127,7 @@ beforeAll(() => {
     }
     write(source, buildIdsPath, readFileSync(buildIdsPath));
     write(source, simdOraclePath, simdOracleFixtureBytes);
+    write(source, evbMlSimdOraclePath, simdOracleFixtureBytes);
     for (const relative of modelPaths) {
         mkdirSync(path.dirname(path.join(source, relative)), {recursive: true});
         copyFileSync(relative, path.join(source, relative));
@@ -154,6 +156,8 @@ describe('WASM transfer verification', () => {
         expect(() => assertTransferredWasm(root)).not.toThrow();
         expect(existsSync(path.join(root, simdOraclePath))).toBe(true);
         expect(sha256(readFileSync(path.join(root, simdOraclePath)))).toBe(sha256(simdOracleFixtureBytes));
+        expect(existsSync(path.join(root, evbMlSimdOraclePath))).toBe(true);
+        expect(sha256(readFileSync(path.join(root, evbMlSimdOraclePath)))).toBe(sha256(simdOracleFixtureBytes));
         const host = WASM_ARTIFACTS.find((artifact) => artifact.desktopRelativePath)!;
         expect(sha256(readFileSync(path.join(root, host.desktopRelativePath!)))).toBe(sha256(readFileSync(host.publicRelativePath)));
         write(root, host.publicRelativePath, 'stale');
@@ -185,6 +189,7 @@ describe('WASM transfer verification', () => {
             expect(sha256(bytes)).toBe(OCR_LANGUAGE_MODEL_SHA256[code]);
         }
         expect(existsSync(path.join(root, simdOraclePath))).toBe(false);
+        expect(existsSync(path.join(root, evbMlSimdOraclePath))).toBe(false);
         expect(existsSync(path.join(root, 'resources/tesseract/tessdata/deu.traineddata'))).toBe(false);
 
         const pollutedRelease = archive(
