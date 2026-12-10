@@ -119,9 +119,11 @@ export const useScanCleanupWorkspaceSession = (options: IUseScanCleanupWorkspace
         },
         {immediate: true},
     );
+    const documentSettingsReady = computed(() => settings.documentSettingsReady.value);
     const detection = useScanCleanupDetectionSession({
         active: options.active,
         documentRevision,
+        documentSettingsReady,
         isRunning: isScanCleanupRunning,
         lifecycleDocumentKey,
         ownerId,
@@ -177,7 +179,7 @@ export const useScanCleanupWorkspaceSession = (options: IUseScanCleanupWorkspace
         placementAnchorCalibrationError: detection.placementAnchorCalibrationError,
         detectionPending: detection.pending,
         detectionStatus: detection.terminalStatus,
-        documentSettingsReady: computed(() => settings.documentSettingsReady.value),
+        documentSettingsReady,
         documentRevision,
         ownerId,
         placementAnchorsByPage,

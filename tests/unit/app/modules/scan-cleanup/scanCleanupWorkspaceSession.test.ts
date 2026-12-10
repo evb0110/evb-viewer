@@ -462,15 +462,21 @@ describe('scan cleanup workspace session detection guidance', () => {
         expect(mounted.session.run.canRun.value).toBe(false);
         await mounted.session.run.run();
         expect(harness.value.start).not.toHaveBeenCalled();
-        await vi.waitFor(() => expect(harness.value.subscribeDetectionJob).toHaveBeenCalledOnce());
+        expect(harness.value.detectAll).not.toHaveBeenCalled();
         resolveRead(stored);
         await vi.waitFor(() => expect(mounted.session.settings.documentSettingsReady.value).toBe(true));
         const completedRun = mounted.session.run.run();
         await vi.waitFor(() => expect(mounted.session.run.waitingForDetection.value).toBe(true));
+        await vi.waitFor(() => expect(harness.value.subscribeDetectionJob).toHaveBeenCalledOnce());
+        expect(vi.mocked(harness.value.detectAll).mock.calls[0]![0].options.marginsMm).toEqual({
+            leftMm: 11,
+            topMm: 18,
+            rightMm: 13,
+            bottomMm: 14,
+        });
         harness.emitDetection(detectionState('detect-1', 'completed'));
-        await vi.waitFor(() => expect(harness.value.subscribeDetectionJob).toHaveBeenCalledTimes(2));
-        harness.emitDetection(detectionState('detect-2', 'completed'));
         await completedRun;
+        expect(harness.value.detectAll).toHaveBeenCalledOnce();
         expect(harness.value.start).toHaveBeenCalledWith(
             expect.objectContaining({
                 options: expect.objectContaining({
@@ -484,6 +490,129 @@ describe('scan cleanup workspace session detection guidance', () => {
                 }),
             }),
         );
+    });
+
+    it('waits for saved document settings before starting automatic detection and avoids restarting from page 1', async () => {
+        const desktop = vi.spyOn(platform, 'isDesktopPlatformActive').mockReturnValue(true);
+        onTestFinished(() => desktop.mockRestore());
+        const harness = capabilityHarness();
+        const stored = createDefaultScanCleanupSettingsFile();
+        const sourceSha256 = 'e'.repeat(64);
+        stored.documentOverrides[sourceSha256] = {
+            outputMode: 'auto',
+            marginsMm: {
+                leftMm: 11,
+                topMm: 12,
+                rightMm: 13,
+                bottomMm: 14,
+            },
+            lastUsedAtMs: Date.now(),
+        };
+        const read = Promise.withResolvers<typeof stored>();
+        capability.value = {
+            ...harness.value,
+            getSettings: vi.fn(() => read.promise),
+            updateSettings: vi.fn(async () => stored),
+        };
+        const mounted = mountSession('wait-for-saved-settings', {sourceSha256: () => sourceSha256});
+        onTestFinished(() => mounted.unmount());
+
+        await nextTick();
+        expect(mounted.session.settings.documentSettingsReady.value).toBe(false);
+        expect(harness.value.detectAll).not.toHaveBeenCalled();
+
+        read.resolve(stored);
+        await vi.waitFor(() => expect(mounted.session.settings.documentSettingsReady.value).toBe(true));
+        await vi.waitFor(() => expect(harness.value.subscribeDetectionJob).toHaveBeenCalledOnce());
+        expect(vi.mocked(harness.value.detectAll).mock.calls[0]![0].options.marginsMm).toEqual({
+            leftMm: 11,
+            topMm: 12,
+            rightMm: 13,
+            bottomMm: 14,
+        });
+
+        harness.emitDetection(detectionState('detect-1', 'completed'));
+        await vi.waitFor(() => expect(mounted.session.detection.terminalStatus.value).toBe('completed'));
+        await nextTick();
+        expect(harness.value.detectAll).toHaveBeenCalledOnce();
+    });
+
+    it('reuses cached detection after reopen when saved document settings load asynchronously', async () => {
+        const desktop = vi.spyOn(platform, 'isDesktopPlatformActive').mockReturnValue(true);
+        onTestFinished(() => desktop.mockRestore());
+        const harness = capabilityHarness();
+        const stored = createDefaultScanCleanupSettingsFile();
+        const sourcePath = requireDocumentRef('/docs/reopen-saved-margins.pdf');
+        const sourceSha256 = 'f'.repeat(64);
+        stored.documentOverrides[sourceSha256] = {
+            outputMode: 'auto',
+            marginsMm: {
+                leftMm: 11,
+                topMm: 12,
+                rightMm: 13,
+                bottomMm: 14,
+            },
+            lastUsedAtMs: Date.now(),
+        };
+        capability.value = {
+            ...harness.value,
+            getSettings: vi.fn(async () => structuredClone(stored)),
+            updateSettings: vi.fn(async () => structuredClone(stored)),
+        };
+        const sessionOptions = {
+            documentKey: () => sourcePath,
+            documentRevision: () => 'stable-revision',
+            sourcePath: () => sourcePath,
+            sourceSha256: () => sourceSha256,
+        };
+        const first = mountSession('reopen-saved-margins', sessionOptions);
+        await vi.waitFor(() => expect(harness.value.subscribeDetectionJob).toHaveBeenCalledOnce());
+        harness.emitDetection(detectionState('detect-1', 'completed'));
+        await vi.waitFor(() => expect(first.session.detection.terminalStatus.value).toBe('completed'));
+        first.unmount();
+
+        const reopened = mountSession('reopen-saved-margins', sessionOptions);
+        onTestFinished(() => reopened.unmount());
+        await vi.waitFor(() => expect(reopened.session.detection.terminalStatus.value).toBe('completed'));
+        expect(harness.value.detectAll).toHaveBeenCalledOnce();
+    });
+
+    it('does not restart completed xlarge detection when reactivating the workspace tab', async () => {
+        const harness = capabilityHarness();
+        capability.value = harness.value;
+        const active = ref(true);
+        const mounted = mountSession(`xlarge-reactivate-${Date.now()}`, {
+            active: () => active.value,
+            totalPages: () => 2_000,
+        });
+        onTestFinished(() => mounted.unmount());
+
+        await vi.waitFor(() => expect(harness.value.subscribeDetectionJob).toHaveBeenCalledOnce());
+        const completed = completedLargeDetectionState();
+        completed.progress = {
+            ...completed.progress,
+            completedUnits: 2_000,
+            totalUnits: 2_000,
+            percent: 100,
+        };
+        completed.resultCount = 2_000;
+        harness.emitDetection(completed);
+        await vi.waitFor(() => expect(mounted.session.detection.terminalStatus.value).toBe('completed'));
+        expect(scanCleanupDetectionSessionCache.size).toBe(0);
+
+        vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout']});
+        try {
+            active.value = false;
+            await nextTick();
+            active.value = true;
+            await nextTick();
+            await vi.runAllTimersAsync();
+        } finally {
+            vi.useRealTimers();
+        }
+
+        expect(harness.value.detectAll).toHaveBeenCalledOnce();
+        expect(mounted.session.detection.terminalStatus.value).toBe('completed');
     });
 
     it('refreshes stale xlarge evidence once and retries cleanup with the new store', async () => {
@@ -1064,9 +1193,19 @@ describe('scan cleanup workspace session detection guidance', () => {
 
     it('settles every page a coalesced snapshot reports, not one page per event', async () => {
         const harness = capabilityHarness();
+        vi.mocked(harness.value.subscribeDetectionJob).mockImplementation(async (jobId) => {
+            const queued = detectionState(jobId, 'queued', 4);
+            return {
+                ...queued,
+                progress: {
+                    ...queued.progress,
+                    stage: 'queued',
+                },
+            };
+        });
         capability.value = harness.value;
         const mounted = mountSession('coalesced-settled-pages');
-        await vi.waitFor(() => expect(harness.value.detectAll).toHaveBeenCalledOnce());
+        await vi.waitFor(() => expect(harness.value.subscribeDetectionJob).toHaveBeenCalledOnce());
         const settled = mounted.session.detection.settledPages;
 
         // The progress pump coalesces: a snapshot supersedes the pending ones it
@@ -1543,8 +1682,9 @@ describe('scan cleanup workspace session detection guidance', () => {
         vi.mocked(harness.value.getDetectionJobState).mockRejectedValue(new Error('Direct detection-state read unavailable'));
         vi.mocked(harness.value.subscribeDetectionJob).mockImplementation(async (jobId) => (retained?.jobId === jobId ? retained : null));
         capability.value = harness.value;
-        vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout', 'Date']});
         const mounted = mountSession('detection-finished-before-subscribe', {active: () => false});
+        await vi.waitFor(() => expect(mounted.session.settings.documentSettingsReady.value).toBe(true));
+        vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout', 'Date']});
         try {
             await mounted.session.detection.detectAllPages();
 
@@ -1563,8 +1703,9 @@ describe('scan cleanup workspace session detection guidance', () => {
         vi.mocked(harness.value.subscribeDetectionJob).mockResolvedValue(null);
         vi.mocked(harness.value.getDetectionJobState).mockRejectedValue(new Error('Direct detection-state read unavailable'));
         capability.value = harness.value;
-        vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout', 'Date']});
         const mounted = mountSession('detection-retired-before-subscribe', {active: () => false});
+        await vi.waitFor(() => expect(mounted.session.settings.documentSettingsReady.value).toBe(true));
+        vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout', 'Date']});
         try {
             await mounted.session.detection.detectAllPages();
 
@@ -1596,6 +1737,7 @@ describe('scan cleanup workspace session detection guidance', () => {
         capability.value = harness.value;
         const mounted = mountSession('detection-completed-during-subscribe', {active: () => false});
         onTestFinished(() => mounted.unmount());
+        await vi.waitFor(() => expect(mounted.session.settings.documentSettingsReady.value).toBe(true));
         const {detection} = mounted.session;
 
         const started = detection.detectAllPages();
@@ -1614,6 +1756,7 @@ describe('scan cleanup workspace session detection guidance', () => {
         capability.value = harness.value;
         const mounted = mountSession(`detection-closure-${status}`, {active: () => false});
         try {
+            await vi.waitFor(() => expect(mounted.session.settings.documentSettingsReady.value).toBe(true));
             const {detection} = mounted.session;
             await detection.detectAllPages();
             harness.emitDetection(detectionState('detect-1', 'completed'));
@@ -1993,13 +2136,12 @@ describe('scan cleanup workspace session detection guidance', () => {
         first.unmount();
 
         const reopened = mountSession('authoritative-reopen', options);
-        await nextTick();
+        onTestFinished(() => reopened.unmount());
+        await vi.waitFor(() => expect(reopened.session.detection.terminalStatus.value).toBe('completed'));
         expect(harness.value.detectAll).toHaveBeenCalledOnce();
-        expect(reopened.session.detection.terminalStatus.value).toBe('completed');
 
         reopened.session.settings.values.layoutMode = 'force-single';
         await vi.waitFor(() => expect(harness.value.detectAll).toHaveBeenCalledTimes(2));
-        reopened.unmount();
     });
 
     it('clears detection evidence on a path change and runs cleanup with only the new source evidence', async () => {

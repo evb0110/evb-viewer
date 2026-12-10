@@ -155,6 +155,7 @@ function selectScanCleanupDetectionByPage<T>(
 interface IUseScanCleanupDetectionSessionOptions {
     active: () => boolean;
     documentRevision: ComputedRef<string>;
+    documentSettingsReady: ComputedRef<boolean>;
     isRunning: ComputedRef<boolean>;
     lifecycleDocumentKey: ComputedRef<string | null>;
     ownerId: string;
@@ -250,7 +251,7 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
     const i18n = useTypedI18n();
     const {t} = i18n;
     const starting = ref(false);
-    const autoPending = ref(Boolean(options.active() && options.sourcePath.value));
+    const autoPending = ref(Boolean(options.active() && options.sourcePath.value && options.documentSettingsReady.value));
     // The job this session follows. Its id, canvas plan and completeness are
     // read from it; nothing else holds a copy. It belongs to the current
     // source, revision and lifecycle key: an identity change detaches it.
@@ -501,6 +502,7 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
     const canStartDetection = computed(
         () =>
             Boolean(options.sourcePath.value) &&
+            options.documentSettingsReady.value &&
             !isDetecting.value &&
             !starting.value &&
             // Automatic detection starts through this gate too, so a platform
@@ -1436,6 +1438,7 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
             !options.active() ||
             !options.sourcePath.value ||
             !canStart.value ||
+            terminalStatus.value === 'completed' ||
             restoreSession(key) ||
             (key !== null && autoDetectionCanceledDocuments.has(key))
         ) {
@@ -1504,7 +1507,7 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
                 }
             }
             if (!promoted || jobState.value === null) {
-                autoPending.value = Boolean(options.active() && sourcePath);
+                autoPending.value = Boolean(options.active() && sourcePath && options.documentSettingsReady.value);
                 scheduleAutoDetect();
             }
         },
@@ -1553,9 +1556,14 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
     // Switching back to automatic mode must have usable recommendations, so a
     // previously canceled or stranded detection is rescheduled here.
     watch(
-        [options.active, () => options.settings.outputMode === 'auto' && options.settings.preserveOriginalQuality !== true],
-        ([active, automaticMode], [wasActive, wasAutomaticMode]) => {
+        [
+            options.active,
+            options.documentSettingsReady,
+            () => options.settings.outputMode === 'auto' && options.settings.preserveOriginalQuality !== true,
+        ],
+        ([active, settingsReady, automaticMode], [wasActive, wasSettingsReady, wasAutomaticMode]) => {
             const becameActive = active && !wasActive;
+            const settingsBecameReady = settingsReady && !wasSettingsReady;
             const enteredAutomaticMode = automaticMode && !wasAutomaticMode;
             if (enteredAutomaticMode) {
                 const key = options.lifecycleDocumentKey.value;
@@ -1563,7 +1571,7 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
                     autoDetectionCanceledDocuments.delete(key);
                 }
             }
-            if (becameActive || enteredAutomaticMode) {
+            if (becameActive || settingsBecameReady || enteredAutomaticMode) {
                 scheduleAutoDetect();
             }
         },
@@ -1609,7 +1617,10 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
         }
         const key = options.lifecycleDocumentKey.value;
         if (key !== null) {
-            detectionSessionCache.delete(key);
+            const cached = detectionSessionCache.get(key);
+            if (cached && !cacheIsFresh(cached, key)) {
+                detectionSessionCache.delete(key);
+            }
         }
         if (!isDetecting.value) {
             jobState.value = null;
