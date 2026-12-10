@@ -1,4 +1,4 @@
-import {requirePageIndex} from '@contracts/pageNumbers';
+import {requirePageIndex, requirePageNumber} from '@contracts/pageNumbers';
 import type {TPageNumber} from '@contracts/pageNumbers';
 
 import {clamp} from 'es-toolkit/math';
@@ -39,6 +39,8 @@ export function createPdfViewportGeometryFromLayout(
     physicalScrollOrigin = 0,
 ): IPdfViewportGeometry {
     const paddingInline = Math.max(0, viewport.paddingInline ?? 0);
+    let cachedContentWidth: number | undefined;
+    const getContentWidth = () => (cachedContentWidth ??= getLayoutContentWidth(metrics, viewport.width, paddingInline));
     const getPageRect = (index: number): IPdfViewportRect => {
         const rowIndex = metrics.base.pageRowIndices[index] ?? 0;
         const rowStartPage = metrics.base.rowStartPages[rowIndex] ?? index + 1;
@@ -48,7 +50,7 @@ export function createPdfViewportGeometryFromLayout(
             rowWidth += getLayoutPageWidth(metrics, requirePageIndex(page - 1, metrics.base.totalPages));
         }
         rowWidth += Math.max(0, rowEndPage - rowStartPage) * metrics.gap;
-        let left = Math.max(paddingInline, (viewport.width - rowWidth) / 2);
+        let left = Math.max(paddingInline, (getContentWidth() - rowWidth) / 2);
         for (let page = rowStartPage; page < index + 1; page += 1) {
             left += getLayoutPageWidth(metrics, requirePageIndex(page - 1, metrics.base.totalPages)) + metrics.gap;
         }
@@ -94,12 +96,13 @@ export function createPdfViewportGeometryFromLayout(
     return {
         revision,
         insetTop: metrics.paddingTop,
+        insetInline: paddingInline,
         viewportWidth: viewport.width,
         viewportHeight: viewport.height,
         // Native scroll needs only indexed page/row reads. Authored anchor
         // placement asks for the exact horizontal extent when clamping it.
         get contentWidth() {
-            return getLayoutContentWidth(metrics, viewport.width, paddingInline);
+            return getContentWidth();
         },
         contentHeight: Math.max(viewport.height, getLayoutContentHeight(metrics)),
         physicalScrollOrigin: Math.max(0, physicalScrollOrigin),
@@ -113,6 +116,7 @@ export function createPdfViewportGeometryFromLayout(
 export interface IPdfViewportGeometry {
     revision: number;
     insetTop: number;
+    insetInline?: number;
     viewportWidth: number;
     viewportHeight: number;
     contentWidth: number;
@@ -195,6 +199,77 @@ export function resolveScrollForPageRect(
     };
 }
 
+/**
+ * Bounds horizontal scrolling to the rows visible at `scrollTop` (plus the
+ * anchor row when supplied), so an off-screen wider page never pulls a fitting
+ * row off-center or exposes empty track space beside narrower visible rows.
+ */
+export function resolveVisibleHorizontalScrollBounds(geometry: IPdfViewportGeometry, scrollTop: number, anchorPage?: number) {
+    const maxTrackScrollLeft = Math.max(0, geometry.contentWidth - geometry.viewportWidth);
+    if (maxTrackScrollLeft <= 0 || geometry.rows.length === 0) {
+        return {
+            minLeft: 0,
+            maxLeft: 0,
+        };
+    }
+    const margin = Math.max(0, geometry.insetInline ?? geometry.insetTop);
+    const docTop = scrollTop + geometry.physicalScrollOrigin;
+    const docBottom = docTop + geometry.viewportHeight;
+    let low = 0;
+    let high = geometry.rows.length;
+    while (low < high) {
+        const middle = low + Math.floor((high - low) / 2);
+        const row = geometry.rows[middle]!;
+        if (row.rect.top + row.rect.height < docTop) {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    let widestRowWidth = 0;
+    let widestRowLeft = 0;
+    const inspectRow = (row: IPdfViewportGeometry['rows'][number] | undefined) => {
+        if (!row) {
+            return;
+        }
+        if (row.rect.width > widestRowWidth) {
+            widestRowWidth = row.rect.width;
+            widestRowLeft = row.rect.left;
+        }
+    };
+    for (let rowIndex = low; rowIndex < geometry.rows.length; rowIndex += 1) {
+        const row = geometry.rows[rowIndex]!;
+        if (row.rect.top > docBottom) {
+            break;
+        }
+        inspectRow(row);
+    }
+    if (anchorPage !== undefined && Number.isFinite(anchorPage)) {
+        const boundedPage = requirePageNumber(clamp(Math.trunc(anchorPage), 1, Math.max(1, geometry.pageRects.length)));
+        inspectRow(getViewportGeometryRowForPage(geometry, boundedPage) ?? undefined);
+    }
+    if (widestRowWidth <= 0) {
+        return {
+            minLeft: 0,
+            maxLeft: maxTrackScrollLeft,
+        };
+    }
+    const contentViewportWidth = Math.max(0, geometry.viewportWidth - margin * 2);
+    if (widestRowWidth <= contentViewportWidth) {
+        const centeredLeft = clamp(widestRowLeft - Math.max(0, (geometry.viewportWidth - widestRowWidth) / 2), 0, maxTrackScrollLeft);
+        return {
+            minLeft: centeredLeft,
+            maxLeft: centeredLeft,
+        };
+    }
+    const minLeft = clamp(widestRowLeft - margin, 0, maxTrackScrollLeft);
+    const maxLeft = clamp(widestRowLeft + widestRowWidth + margin - geometry.viewportWidth, minLeft, maxTrackScrollLeft);
+    return {
+        minLeft,
+        maxLeft,
+    };
+}
+
 export function resolveScrollForAnchor(geometry: IPdfViewportGeometry, anchor: IPdfSemanticAnchor) {
     const rect = geometry.pageRects[clamp(anchor.page, 1, geometry.pageRects.length) - 1];
     if (!rect) {
@@ -203,7 +278,7 @@ export function resolveScrollForAnchor(geometry: IPdfViewportGeometry, anchor: I
             top: 0,
         };
     }
-    return resolveScrollForPageRect(
+    const scroll = resolveScrollForPageRect(
         {
             ...rect,
             top: rect.top - geometry.physicalScrollOrigin,
@@ -219,6 +294,11 @@ export function resolveScrollForAnchor(geometry: IPdfViewportGeometry, anchor: I
         },
         geometry.insetTop,
     );
+    const horizontalBounds = resolveVisibleHorizontalScrollBounds(geometry, scroll.top, anchor.page);
+    return {
+        left: clamp(scroll.left, horizontalBounds.minLeft, horizontalBounds.maxLeft),
+        top: scroll.top,
+    };
 }
 
 /** R1 indicator projection; the semantic center anchor remains independent. */

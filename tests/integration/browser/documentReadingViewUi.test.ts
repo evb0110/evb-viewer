@@ -362,3 +362,256 @@ it.each(['context-lost-while-hidden', 'silent-eviction-on-resume'] as const)(
         }
     },
 );
+
+it('keeps mixed-width pages horizontally centered and bounded through mobile touch pinch gestures', async () => {
+    const context = await lifecycle.browser.newContext({
+        hasTouch: true,
+        isMobile: true,
+        viewport: {
+            width: 360,
+            height: 780,
+        },
+    });
+    const page = await context.newPage();
+    const problems = collectConsoleProblems(page);
+    try {
+        await page.addInitScript(() => {
+            Reflect.set(window, '__allowRendererFileOpenForAutomation', () => true);
+            Reflect.set(window, 'showSaveFilePicker', undefined);
+            window.sessionStorage.setItem('evb-viewer:browser:open-picker-mode', 'input');
+        });
+        await page.goto(lifecycle.origin, {waitUntil: 'domcontentloaded'});
+        await waitForOpenFileReady(page);
+        keepFileChooserInterceptionEnabled(page);
+
+        const pdf = await PDFDocument.create();
+        const pageSizes: ReadonlyArray<[number, number]> = [
+            [450, 700], // page 1: narrow
+            [560, 800], // page 2: slightly wider
+            [440, 700], // page 3: narrow
+            [920, 1_100], // page 4: medium portrait above wide landscape
+            [1_312, 900], // page 5: wide landscape
+        ];
+        for (const [width, height] of pageSizes) {
+            const pdfPage = pdf.addPage([width, height]);
+            pdfPage.drawRectangle({
+                x: 24,
+                y: 24,
+                width: width - 48,
+                height: height - 48,
+                borderWidth: 4,
+            });
+        }
+        const pdfBytes = Buffer.from(await pdf.save());
+
+        const chooserPromise = page.waitForEvent('filechooser');
+        await page
+            .getByRole('button', {
+                name: 'Open File',
+                exact: true,
+            })
+            .first()
+            .click();
+        const chooser = await chooserPromise;
+        await chooser.setFiles({
+            name: 'mixed-widths-pinch.pdf',
+            mimeType: 'application/pdf',
+            buffer: pdfBytes,
+        });
+        await page.locator('.page_container--rendered canvas').first().waitFor({
+            state: 'visible',
+            timeout: 30_000,
+        });
+        await settleActiveOpen(page);
+
+        const dispatchPinch = async (steps: Array<{span: number; cx: number; cy: number}>) => {
+            await page.evaluate(async (pinchSteps) => {
+                const viewport = document.querySelector<HTMLElement>(
+                    '.workspace-host[data-workspace-active="true"] [data-document-viewer-chassis-viewport]',
+                );
+                if (!viewport) {
+                    throw new Error('Expected active viewport');
+                }
+                const rect = viewport.getBoundingClientRect();
+                const target =
+                    viewport.querySelector<HTMLElement>('.page_container[data-page="1"]') ??
+                    viewport.querySelector<HTMLElement>('.page_container') ??
+                    viewport;
+                const nextFrame = () =>
+                    new Promise<void>((resolve) => {
+                        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+                    });
+                const makeTouches = (step: {span: number; cx: number; cy: number}) => {
+                    const x = rect.left + step.cx;
+                    const y = rect.top + step.cy;
+                    const half = step.span / 2;
+                    return [
+                        new Touch({identifier: 1, target, clientX: x - half, clientY: y, pageX: x - half, pageY: y}),
+                        new Touch({identifier: 2, target, clientX: x + half, clientY: y, pageX: x + half, pageY: y}),
+                    ];
+                };
+                const startTouches = makeTouches(pinchSteps[0]!);
+                target.dispatchEvent(
+                    new TouchEvent('touchstart', {
+                        bubbles: true,
+                        cancelable: true,
+                        touches: startTouches,
+                        targetTouches: startTouches,
+                        changedTouches: startTouches,
+                    }),
+                );
+                for (let index = 1; index < pinchSteps.length; index += 1) {
+                    const moveTouches = makeTouches(pinchSteps[index]!);
+                    target.dispatchEvent(
+                        new TouchEvent('touchmove', {
+                            bubbles: true,
+                            cancelable: true,
+                            touches: moveTouches,
+                            targetTouches: moveTouches,
+                            changedTouches: moveTouches,
+                        }),
+                    );
+                    await nextFrame();
+                }
+                target.dispatchEvent(
+                    new TouchEvent('touchend', {
+                        bubbles: true,
+                        cancelable: true,
+                        touches: [],
+                        targetTouches: [],
+                        changedTouches: makeTouches(pinchSteps.at(-1)!),
+                    }),
+                );
+                await nextFrame();
+            }, steps);
+        };
+
+        const measureGeometry = async () =>
+            page.evaluate(() => {
+                const viewport = document.querySelector<HTMLElement>(
+                    '.workspace-host[data-workspace-active="true"] [data-document-viewer-chassis-viewport]',
+                );
+                if (!viewport) {
+                    throw new Error('Expected active viewport');
+                }
+                const vpRect = viewport.getBoundingClientRect();
+                const pages: Record<number, {left: number; right: number; width: number; centerX: number}> = {};
+                for (const el of viewport.querySelectorAll<HTMLElement>('.page_container[data-page]')) {
+                    const num = Number(el.dataset.page);
+                    const r = el.getBoundingClientRect();
+                    if (r.width > 0 && r.height > 0) {
+                        pages[num] = {
+                            left: r.left - vpRect.left,
+                            right: r.right - vpRect.left,
+                            width: r.width,
+                            centerX: r.left - vpRect.left + r.width / 2,
+                        };
+                    }
+                }
+                return {
+                    clientWidth: viewport.clientWidth,
+                    scrollWidth: viewport.scrollWidth,
+                    scrollLeft: viewport.scrollLeft,
+                    overflowX: getComputedStyle(viewport).overflowX,
+                    zoomText: document.querySelector('[data-testid="zoom-dropdown-trigger"]')?.textContent?.trim() ?? '',
+                    pages,
+                };
+            });
+
+        // 1) Pinch in on narrow pages 1-2 with lateral finger drift while they still fit in 360px
+        //    (off-screen page 5 already makes scrollWidth > clientWidth).
+        await dispatchPinch([
+            {span: 80, cx: 180, cy: 260},
+            {span: 110, cx: 150, cy: 260},
+            {span: 140, cx: 130, cy: 260},
+            {span: 160, cx: 120, cy: 260},
+        ]);
+        await expect
+            .poll(async () => {
+                const m = await measureGeometry();
+                return (
+                    m.scrollWidth > m.clientWidth &&
+                    m.overflowX === 'hidden' &&
+                    m.pages[1] !== undefined &&
+                    m.pages[2] !== undefined &&
+                    Math.abs(m.pages[1].centerX - m.clientWidth / 2) <= 2 &&
+                    Math.abs(m.pages[2].centerX - m.clientWidth / 2) <= 2
+                );
+            })
+            .toBe(true);
+
+        // 2) Pinch further so page 2 overflows 360px while page 1 remains narrower and off-screen page 5 is much wider.
+        await dispatchPinch([
+            {span: 100, cx: 180, cy: 280},
+            {span: 135, cx: 120, cy: 280},
+            {span: 165, cx: 80, cy: 280},
+        ]);
+        await expect
+            .poll(async () => {
+                const m = await measureGeometry();
+                return (
+                    m.pages[1] !== undefined &&
+                    m.pages[2] !== undefined &&
+                    Math.abs(m.pages[1].centerX - m.pages[2].centerX) <= 2 &&
+                    m.pages[2].left <= 22 &&
+                    m.pages[2].right >= m.clientWidth - 22
+                );
+            })
+            .toBe(true);
+
+        // 3) Scroll to pages 4 & 5 (narrow page 4 directly above wide page 5), zoom out to fit, then pinch in and out.
+        await page.evaluate(() => {
+            const viewport = document.querySelector<HTMLElement>(
+                '.workspace-host[data-workspace-active="true"] [data-document-viewer-chassis-viewport]',
+            );
+            const page5 = viewport?.querySelector<HTMLElement>('.page_container[data-page="5"]');
+            if (viewport && page5) {
+                viewport.scrollTop = Math.max(0, page5.offsetTop - 220);
+            }
+        });
+        await expect
+            .poll(async () => {
+                const m = await measureGeometry();
+                return m.pages[4] !== undefined && m.pages[5] !== undefined;
+            })
+            .toBe(true);
+        // Pinch out back to minimum (25% / fit-width).
+        await dispatchPinch([
+            {span: 240, cx: 180, cy: 300},
+            {span: 140, cx: 180, cy: 300},
+            {span: 60, cx: 180, cy: 300},
+        ]);
+        // Now pinch in on page 4 + page 5 so page 5 overflows while page 4 is narrower.
+        await dispatchPinch([
+            {span: 80, cx: 180, cy: 300},
+            {span: 115, cx: 180, cy: 300},
+            {span: 145, cx: 180, cy: 300},
+        ]);
+        await expect
+            .poll(async () => {
+                const m = await measureGeometry();
+                return (
+                    m.pages[4] !== undefined &&
+                    m.pages[5] !== undefined &&
+                    m.pages[5].width > m.clientWidth &&
+                    Math.abs(m.pages[4].centerX - m.pages[5].centerX) <= 2
+                );
+            })
+            .toBe(true);
+
+        // Pinch partway back out and verify page 4 stays centered above page 5 (never stuck on the left edge).
+        await dispatchPinch([
+            {span: 160, cx: 180, cy: 300},
+            {span: 120, cx: 180, cy: 300},
+        ]);
+        await expect
+            .poll(async () => {
+                const m = await measureGeometry();
+                return m.pages[4] !== undefined && m.pages[5] !== undefined && Math.abs(m.pages[4].centerX - m.pages[5].centerX) <= 2;
+            })
+            .toBe(true);
+        expect(problems).toEqual([]);
+    } finally {
+        await context.close();
+    }
+});

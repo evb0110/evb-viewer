@@ -18,6 +18,7 @@ export function resolveHorizontalScrollClampForActiveSpread(options: {
     getScaleForPage?: ((pageNumber: TPageNumber) => number) | undefined;
     scaledMargin: number;
     epsilon: number;
+    trackWidth?: number | undefined;
 }) {
     if (!options.container || options.fitMode !== 'width') {
         return null;
@@ -41,6 +42,7 @@ export function resolveHorizontalScrollClampForActiveSpread(options: {
             effectiveScale: options.effectiveScale,
             getScaleForPage: options.getScaleForPage,
             scaledMargin: options.scaledMargin,
+            trackWidth: options.trackWidth,
         });
     if (!renderedSpreadBounds) {
         return null;

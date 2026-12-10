@@ -136,13 +136,27 @@ function handleViewportWheel(interaction: IDocumentWheelInteraction) {
     // Physical scrolling must fence pending authored restores before the
     // browser mutates scrollTop. The inertial tail of a gesture that a newer
     // command superseded is not physical input and reaches no renderer.
-    const owner = observeDocumentViewportWheelInteraction(
-        chassisAuthority.viewportWritePort,
-        interaction,
-        chassisAuthority.viewportElement.value ?? undefined,
-    );
+    const viewport = chassisAuthority.viewportElement.value;
+    const owner = observeDocumentViewportWheelInteraction(chassisAuthority.viewportWritePort, interaction, viewport ?? undefined);
     if (owner === 'command-residue') {
         return;
+    }
+    if (interaction.intent === 'zoom' && interaction.panBy && viewport) {
+        // Horizontal overflow can be locked while a narrower page fits inside a
+        // wider document track; skip lateral pinch pan while locked so it never
+        // drifts off-center into another page's scroll range. Route the pan
+        // through the write port so its scroll event stays part of the gesture.
+        const isHorizontalLocked = typeof getComputedStyle === 'function' && getComputedStyle(viewport).overflowX === 'hidden';
+        const panX = isHorizontalLocked ? 0 : interaction.panBy.x;
+        const panY = interaction.panBy.y;
+        if (panX !== 0 || panY !== 0) {
+            chassisAuthority.viewportWritePort.apply(viewport, {
+                intent: chassisAuthority.viewportWritePort.beginIntent('touch-pinch-pan'),
+                reason: 'touch-pinch-pan',
+                ...(panX !== 0 ? {left: viewport.scrollLeft + panX} : {}),
+                ...(panY !== 0 ? {top: viewport.scrollTop + panY} : {}),
+            });
+        }
     }
     if (interaction.intent === 'zoom' && openingPageFrameAuthority.shell.value) {
         interaction.event.preventDefault();

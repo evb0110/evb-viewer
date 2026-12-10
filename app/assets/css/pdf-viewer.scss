@@ -789,15 +789,9 @@
         pointer-events: none;
     }
 
-    /*
-     * Single-page mode is driven entirely by the viewport authority.
-     * CSS scroll-snap was previously enabled here but collided with the JS
-     * snap targets — `scroll-snap-align: center` resolves to a different
-     * scrollTop than the JS `centerTarget` calculation (margin handling
-     * differs), causing the engine to override JS-set positions. The most
-     * visible symptom was that wheel-up appeared to do nothing because the
-     * snap engine pulled the position back. JS owns paging end-to-end now.
-     */
+    &:not(.pdfViewer) {
+        width: max(100%, var(--pdf-virtual-scroll-width, 0px));
+    }
 }
 
 .pdf-viewer-page-row {

@@ -57,6 +57,10 @@ export interface IDocumentWheelInteraction {
     readonly deltaPx: number;
     readonly event: IDocumentWheelSourceEvent;
     readonly intent: TDocumentWheelIntent;
+    readonly panBy?: {
+        readonly x: number;
+        readonly y: number;
+    };
 }
 
 interface IDocumentWheelZoomTarget {
