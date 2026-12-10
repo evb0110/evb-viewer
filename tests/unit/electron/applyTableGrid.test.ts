@@ -109,4 +109,91 @@ describe('applyTableGridsToStructuredLayer', () => {
         ]);
         expect(out).toBe(layer);
     });
+
+    it('preserves untouched prose baselines, trailing caption order, cell paragraphBreak, and rotated textAngle', () => {
+        const layer: IOcrStructuredPageLayer = {
+            rasterWidthPx: 1000,
+            rasterHeightPx: 1000,
+            blocks: [
+                {
+                    role: 'body',
+                    lines: [
+                        // Leading prose with explicit padded box & baseline must stay verbatim.
+                        {
+                            bbox: [100, 50, 400, 90],
+                            direction: 'ltr',
+                            baseline: {slope: 0, intercept: -6},
+                            words: [{text: 'Intro', bbox: [110, 54, 240, 82], direction: 'ltr', spaceAfter: true}],
+                        },
+                        // Table lines inside the same OCR block, with rotated header + paragraph break.
+                        {
+                            bbox: [120, 220, 880, 280],
+                            direction: 'ltr',
+                            textAngle: 90,
+                            words: [{text: 'RotHead', bbox: [140, 220, 200, 280], direction: 'ltr', spaceAfter: true}],
+                        },
+                        {
+                            bbox: [120, 420, 880, 450],
+                            direction: 'ltr',
+                            words: [
+                                {text: 'P1', bbox: [140, 420, 220, 450], direction: 'ltr', spaceAfter: true},
+                                {text: 'R1', bbox: [620, 420, 700, 450], direction: 'ltr', spaceAfter: true},
+                            ],
+                        },
+                        {
+                            bbox: [120, 460, 880, 490],
+                            direction: 'ltr',
+                            paragraphBreak: true,
+                            words: [{text: 'P2', bbox: [140, 460, 220, 490], direction: 'ltr', spaceAfter: true}],
+                        },
+                        // Trailing caption after the table inside the same OCR block must stay AFTER table cells.
+                        {
+                            bbox: [100, 840, 500, 880],
+                            direction: 'ltr',
+                            baseline: {slope: 0, intercept: -5},
+                            words: [{text: 'TableCaption', bbox: [110, 844, 340, 874], direction: 'ltr', spaceAfter: false}],
+                        },
+                    ],
+                },
+            ],
+        };
+        const out = applyTableGridsToStructuredLayer(layer, [
+            {
+                tableId: 1,
+                tableBbox: [0.1, 0.2, 0.9, 0.8],
+                grid: {
+                    rows: 2,
+                    cols: 2,
+                    confidence: 0.9,
+                    rowCuts: [0, 0.35, 1],
+                    colCuts: [0, 0.5, 1],
+                    cells: [
+                        {row: 0, col: 0, rowSpan: 1, colSpan: 1, bbox: [0, 0, 0.5, 0.35]},
+                        {row: 0, col: 1, rowSpan: 1, colSpan: 1, bbox: [0.5, 0, 1, 0.35]},
+                        {row: 1, col: 0, rowSpan: 1, colSpan: 1, bbox: [0, 0.35, 0.5, 1]},
+                        {row: 1, col: 1, rowSpan: 1, colSpan: 1, bbox: [0.5, 0.35, 1, 1]},
+                    ],
+                },
+            },
+        ]);
+
+        // Order: Intro block -> 3 populated table cells -> TableCaption block.
+        expect(out.blocks[0]?.lines[0]?.words[0]?.text).toBe('Intro');
+        expect(out.blocks[0]?.lines[0]?.bbox).toEqual([100, 50, 400, 90]);
+        expect(out.blocks[0]?.lines[0]?.baseline).toEqual({slope: 0, intercept: -6});
+
+        expect(out.blocks[1]?.tableCell).toEqual({tableId: 1, row: 0, col: 0});
+        expect(out.blocks[1]?.lines[0]?.textAngle).toBe(90);
+
+        expect(out.blocks[2]?.tableCell).toEqual({tableId: 1, row: 1, col: 0});
+        expect(out.blocks[2]?.lines.map((l) => [l.words[0]?.text, l.paragraphBreak])).toEqual([
+            ['P1', undefined],
+            ['P2', true],
+        ]);
+
+        expect(out.blocks[3]?.tableCell).toEqual({tableId: 1, row: 1, col: 1});
+
+        expect(out.blocks[4]?.lines[0]?.words[0]?.text).toBe('TableCaption');
+        expect(out.blocks[4]?.lines[0]?.bbox).toEqual([100, 840, 500, 880]);
+    });
 });
