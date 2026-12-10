@@ -4,6 +4,14 @@ const path = require('node:path');
 const PACKAGED_PDF = 'nuxt-output/public/pdf';
 const STAGED_MANIFEST = '.tmp/packaged-pdf';
 const SNAPSHOT_ID = /^[a-f0-9]{64}$/u;
+// PDF.js scripting is never enabled on desktop and pdf.sandbox.mjs is already
+// excluded, so the QuickJS sandbox evaluator is unused in packaged apps.
+const EXCLUDED_DESKTOP_PDFJS_RELATIVE_PATTERN = /^wasm\/quickjs-eval\./u;
+
+/** @param {string} relativePath */
+function isExcludedDesktopPdfjsSnapshotEntry(relativePath) {
+    return EXCLUDED_DESKTOP_PDFJS_RELATIVE_PATTERN.test(relativePath.split(path.sep).join('/'));
+}
 
 /** @param {string} publicRoot */
 function readActivePdfjsSnapshot(publicRoot) {
@@ -25,6 +33,7 @@ function activePdfjsManifest(active) {
 
 exports.readActivePdfjsSnapshot = readActivePdfjsSnapshot;
 exports.activePdfjsManifest = activePdfjsManifest;
+exports.isExcludedDesktopPdfjsSnapshotEntry = isExcludedDesktopPdfjsSnapshotEntry;
 
 /** @param {{packager: {projectDir: string, config: {files: (string | {from: string, to: string, filter: string[]})[]}}}} context */
 exports.default = function packagePdfjs({packager}) {
@@ -35,7 +44,7 @@ exports.default = function packagePdfjs({packager}) {
     const filteredFiles = packager.config.files.filter((entry) => typeof entry === 'string' || entry.to !== PACKAGED_PDF);
     packager.config.files = [
         ...filteredFiles,
-        {from: PACKAGED_PDF, to: PACKAGED_PDF, filter: [`${active}/**/*`]},
+        {from: PACKAGED_PDF, to: PACKAGED_PDF, filter: [`${active}/**/*`, `!${active}/wasm/quickjs-eval.*`]},
         {from: STAGED_MANIFEST, to: PACKAGED_PDF, filter: ['assets.json']},
     ];
 };

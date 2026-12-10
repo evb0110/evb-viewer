@@ -4,6 +4,7 @@ import {mkdtempSync, readFileSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
+import {stageBrowserWasmCohorts} from '../stage-browser-wasm.mjs';
 import {checkoutIdentity, RELEASE_SHARED_ARCHIVE, restoreWasmTransfer, TRANSFER_REPOSITORY} from '../wasm-transfer.mjs';
 
 /**
@@ -58,6 +59,7 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
             destination: root,
             expected: {kind: 'release', commits: [tagCommit], tree, tag, sourceRefs: [`refs/tags/${tag}`, 'refs/heads/main']},
         });
+        stageBrowserWasmCohorts(root);
     } finally {
         rmSync(scratch, {recursive: true, force: true});
     }

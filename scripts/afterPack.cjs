@@ -354,10 +354,9 @@ function configureWindowsNsisArchiveFilter(context) {
         return;
     }
 
-    // electron-builder 26.15.x forces differential NSIS archives back to
-    // normal compression, so win.compression: store does not prevent 7za from
-    // emitting BCJ2 streams. The bundled Nsis7z extractor silently skips
-    // those PE entries. BCJ is supported by both sides.
+    // Prevent 7za from emitting BCJ2 streams for NSIS archives: the bundled
+    // Nsis7z extractor silently skips those PE entries, while BCJ is supported
+    // by both sides.
     process.env.ELECTRON_BUILDER_7Z_FILTER = 'BCJ';
 }
 
@@ -367,12 +366,12 @@ exports.default = async function afterPack(context) {
     pruneChromiumLocales(context);
     removeNativeBuildReceipts(context);
     moveMacNativeToolResources(context);
-    const {assertPackagedDesktopWasm, readDesktopWasmManifest} = await import('./desktopWasmManifest.mjs');
-    assertPackagedDesktopWasm(
-        path.join(resourcesDirForContext(context), 'app.asar'),
-        readDesktopWasmManifest(projectRoot),
-        await import('@electron/asar'),
-    );
+    const {assertPackagedBrowserWasmAliases, assertPackagedDesktopWasm, readDesktopWasmManifest} =
+        await import('./desktopWasmManifest.mjs');
+    const asar = await import('@electron/asar');
+    const asarPath = path.join(resourcesDirForContext(context), 'app.asar');
+    assertPackagedDesktopWasm(asarPath, readDesktopWasmManifest(projectRoot), asar);
+    assertPackagedBrowserWasmAliases(asarPath, projectRoot, asar);
     await bundleWindowsMsvcRuntime(context);
 
     if (context.electronPlatformName !== 'darwin') {

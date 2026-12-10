@@ -10,7 +10,10 @@ import {encodeOcrStructuredPageLayer} from '@contracts/ocrStructuredPageLayer';
 import {selectOcrPagesForSupersession} from '@electron/features/ocr/pipeline/selectOcrPagesForSupersession';
 import {prepareOcrPageRaster} from '@electron/features/ocr/pipeline/tryPreprocessOcrImage';
 import {writeSearchablePdf} from '@electron/features/ocr/pipeline/writeSearchablePdf';
-import {probePdfjsOcrPageBatchInWorker} from '@electron/features/search/pdfjsPageTexts';
+import {
+    extractPdfjsAppendedPageTextBoxes as extractPdfjsAppendedPageTextBoxesInWorker,
+    probePdfjsOcrPageBatchInWorker,
+} from '@electron/features/search/pdfjsPageTexts';
 import * as search from '@electron/features/search/public';
 import {getBundledPdfjsSnapshot} from '@electron/pdf/pdfjsAssets';
 import {shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
@@ -68,6 +71,15 @@ beforeAll(async () => {
         }
         return results;
     });
+    vi.spyOn(search, 'extractPdfjsAppendedPageTextBoxes').mockImplementation(async ({pdfPath, increment, pageNumbers, signal}) =>
+        extractPdfjsAppendedPageTextBoxesInWorker({
+            pdfPath,
+            pdfjsAssetRoot: getBundledPdfjsSnapshot().assetRoot,
+            increment,
+            pageNumbers,
+            ...(signal === undefined ? {} : {signal}),
+        }),
+    );
 });
 
 afterAll(async () => {

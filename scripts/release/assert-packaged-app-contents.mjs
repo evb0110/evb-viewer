@@ -8,8 +8,8 @@ import {
     isForbiddenPublicArtifactPath,
     shouldScanPublicArtifactContent,
 } from '../check-build-artifacts-hygiene.mjs';
-import {assertPackagedDesktopWasm, readDesktopWasmManifest} from '../desktopWasmManifest.mjs';
-import {activePdfjsManifest, readActivePdfjsSnapshot} from '../package-pdfjs.cjs';
+import {assertPackagedBrowserWasmAliases, assertPackagedDesktopWasm, readDesktopWasmManifest} from '../desktopWasmManifest.mjs';
+import {activePdfjsManifest, isExcludedDesktopPdfjsSnapshotEntry, readActivePdfjsSnapshot} from '../package-pdfjs.cjs';
 import {WASM_ARTIFACTS} from '../wasm-artifacts.mjs';
 
 /** @typedef {{fileName: string}} IWorkerBundle */
@@ -66,6 +66,7 @@ export const FORBIDDEN_PREFIXES = [
     '/resources/poppler',
     '/scan-cleanup',
     '/resources/scan-cleanup',
+    '/nuxt-output/public/wasm/by-content',
 ];
 
 export const EXPECTED_UNPACKED_DIST_ELECTRON = [...WORKER_BUNDLES.map((bundle) => bundle.fileName), 'package.json'].sort();
@@ -287,7 +288,10 @@ export function collectPdfjsSnapshotEntryViolations(entries, activePdf, snapshot
     const entrySet = new Set(entries);
     const manifestEntry = `${PACKAGED_PDFJS_ROOT}/assets.json`;
     const snapshotEntry = `${PACKAGED_PDFJS_ROOT}/${activePdf}`;
-    const requiredRelatives = new Set([...REQUIRED_PDFJS_SNAPSHOT_ENTRIES, ...snapshotFiles.map((file) => file.split(path.sep).join('/'))]);
+    const requiredRelatives = new Set([
+        ...REQUIRED_PDFJS_SNAPSHOT_ENTRIES,
+        ...snapshotFiles.map((file) => file.split(path.sep).join('/')).filter((relative) => !isExcludedDesktopPdfjsSnapshotEntry(relative)),
+    ]);
     for (const relative of requiredRelatives) {
         const required = `${snapshotEntry}/${relative}`;
         if (!entrySet.has(required)) {
@@ -295,6 +299,10 @@ export function collectPdfjsSnapshotEntryViolations(entries, activePdf, snapshot
         }
     }
     for (const entry of entries) {
+        if (entry.startsWith(`${snapshotEntry}/`) && isExcludedDesktopPdfjsSnapshotEntry(entry.slice(`${snapshotEntry}/`.length))) {
+            problems.push(`Excluded desktop PDF.js entry should not ship: ${entry}`);
+            continue;
+        }
         if (
             entry.startsWith(`${PACKAGED_PDFJS_ROOT}/`) &&
             entry !== manifestEntry &&
@@ -325,6 +333,7 @@ export async function main() {
     const snapshotFiles = readdirSync(path.join(publicRoot, 'pdf', activePdf), {recursive: true, encoding: 'utf8'});
     for (const asarPath of archives) {
         assertPackagedDesktopWasm(asarPath, wasmManifest, asar);
+        assertPackagedBrowserWasmAliases(asarPath, process.cwd(), asar);
         const entries = normalizeAsarEntries(asar.listPackage(asarPath, {isPack: false}));
         const contentProblems = [];
         for (const entry of entries) {

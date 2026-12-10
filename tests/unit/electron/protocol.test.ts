@@ -97,21 +97,43 @@ describe('app protocol', () => {
     });
 
     it.each([
-        ['/assets/app.js', 'text/javascript; charset=utf-8'],
-        [`/wasm/by-content/${'a'.repeat(64)}/evb-qpdf.wasm`, 'application/wasm'],
-    ])('serves %s through net.fetch with the required MIME type', async (assetPath, mimeType) => {
-        const file = resolve(`/app/dist${assetPath}`);
+        ['/assets/app.js', '/assets/app.js', 'text/javascript; charset=utf-8'],
+        [`/wasm/by-content/${'a'.repeat(64)}/evb-qpdf.wasm`, '/wasm/evb-qpdf.wasm', 'application/wasm'],
+        [`/wasm/by-content/${'b'.repeat(64)}/evb-djvulibre.mjs`, '/wasm/evb-djvulibre.mjs', 'text/javascript; charset=utf-8'],
+    ])('serves %s through net.fetch from %s with the required MIME type', async (requestPath, stagedPath, mimeType) => {
+        const file = resolve(`/app/dist${stagedPath}`);
         useStaticFiles([file]);
         const {setupAppProtocolHandler} = await import('@electron/protocol');
 
         setupAppProtocolHandler();
         const handler = mocks.handle.mock.calls[0]?.[1] as (request: Request) => Promise<Response>;
-        const response = await handler(new Request(`evb-viewer://app${assetPath}`));
+        const response = await handler(new Request(`evb-viewer://app${requestPath}`));
 
         expect(mocks.handle).toHaveBeenCalledWith('evb-viewer', expect.any(Function));
         expect(mocks.fetch).toHaveBeenCalledWith(pathToFileURL(file).href);
         expect(response.status).toBe(200);
         expect(response.headers.get('content-type')).toBe(mimeType);
+    });
+
+    it('unconditionally aliases /wasm/by-content/<64hex>/<evb-*.wasm|mjs> even if by-content exists and rejects invalid shapes', async () => {
+        const canonical = resolve('/app/dist/wasm/evb-qpdf.wasm');
+        const duplicate = resolve(`/app/dist/wasm/by-content/${'c'.repeat(64)}/evb-qpdf.wasm`);
+        useStaticFiles([canonical, duplicate]);
+        const {setupAppProtocolHandler} = await import('@electron/protocol');
+
+        setupAppProtocolHandler();
+        const handler = mocks.handle.mock.calls[0]?.[1] as (request: Request) => Promise<Response>;
+
+        const response = await handler(new Request(`evb-viewer://app/wasm/by-content/${'c'.repeat(64)}/evb-qpdf.wasm`));
+        expect(response.status).toBe(200);
+        expect(mocks.fetch).toHaveBeenCalledWith(pathToFileURL(canonical).href);
+
+        await expect(handler(new Request('evb-viewer://app/wasm/by-content/not-a-hash/evb-qpdf.wasm'))).resolves.toMatchObject({
+            status: 404,
+        });
+        await expect(handler(new Request(`evb-viewer://app/wasm/by-content/${'c'.repeat(64)}/other.wasm`))).resolves.toMatchObject({
+            status: 404,
+        });
     });
 
     it('serves a directory request from its index.html with inline production CSP', async () => {

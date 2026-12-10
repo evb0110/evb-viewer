@@ -175,6 +175,17 @@ async function readStaticEntryKind(entryPath: string): Promise<TStaticEntryKindR
     }
 }
 
+const BY_CONTENT_WASM_PATH_PATTERN = /^wasm\/by-content\/[a-f0-9]{64}\/(evb-[a-z0-9-]+\.(?:wasm|mjs))$/u;
+
+function rewritePackagedAliasPath(normalizedPosixPath: string): string {
+    // Desktop excludes duplicate content-addressed browser WASM cohorts from
+    // app.asar and serves those URLs unconditionally from the identical
+    // canonical files under wasm/. Running the rewrite unconditionally keeps
+    // unpackaged CI E2E on the exact same resolution path as packaged builds.
+    const match = BY_CONTENT_WASM_PATH_PATTERN.exec(normalizedPosixPath);
+    return match ? `wasm/${match[1]!}` : normalizedPosixPath;
+}
+
 async function resolveUncachedStaticFilePath(url: URL): Promise<IStaticPathResolutionResult> {
     if (url.hostname !== APP_PROTOCOL_HOST) {
         return {resolvedPath: null, cacheable: true};
@@ -187,7 +198,9 @@ async function resolveUncachedStaticFilePath(url: URL): Promise<IStaticPathResol
         return {resolvedPath: null, cacheable: true};
     }
     const normalizedPath = normalize(decodedPathname.replace(/^\/+/u, ''));
-    const candidatePath = join(config.renderer.staticRoot, normalizedPath);
+    const normalizedPosixPath = normalizedPath.replaceAll('\\', '/');
+    const aliasedPath = rewritePackagedAliasPath(normalizedPosixPath);
+    const candidatePath = join(config.renderer.staticRoot, aliasedPath);
     const relativePath = relative(config.renderer.staticRoot, candidatePath);
     if (relativePath.startsWith('..') || relativePath === '..' || isAbsolute(relativePath)) {
         return {resolvedPath: null, cacheable: true};

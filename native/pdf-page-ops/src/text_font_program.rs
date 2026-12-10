@@ -141,6 +141,72 @@ pub(crate) struct SimpleFont {
     pub(crate) advances: [f64; 256],
 }
 
+/// Rounded advance widths (in 1/1000 em) for WinAnsi byte codes 0x00..=0xFF
+/// from the pinned Liberation Sans metric-compatible Helvetica faces.
+/// `UNMAPPED_ADVANCE` marks control/undefined WinAnsi codes.
+/// Verified against all four TTFs in `public/pdf/standard_fonts/` by tests.
+const UNMAPPED_ADVANCE: u16 = u16::MAX;
+
+#[rustfmt::skip]
+const HELVETICA_REGULAR_ADVANCES: [u16; 256] = [
+    UNMAPPED_ADVANCE, UNMAPPED_ADVANCE, UNMAPPED_ADVANCE, UNMAPPED_ADVANCE,
+    UNMAPPED_ADVANCE, UNMAPPED_ADVANCE, UNMAPPED_ADVANCE, UNMAPPED_ADVANCE,
+    UNMAPPED_ADVANCE, UNMAPPED_ADVANCE, UNMAPPED_ADVANCE, UNMAPPED_ADVANCE,
+    UNMAPPED_ADVANCE, UNMAPPED_ADVANCE, UNMAPPED_ADVANCE, UNMAPPED_ADVANCE,
+    UNMAPPED_ADVANCE, UNMAPPED_ADVANCE, UNMAPPED_ADVANCE, UNMAPPED_ADVANCE,
+    UNMAPPED_ADVANCE, UNMAPPED_ADVANCE, UNMAPPED_ADVANCE, UNMAPPED_ADVANCE,
+    UNMAPPED_ADVANCE, UNMAPPED_ADVANCE, UNMAPPED_ADVANCE, UNMAPPED_ADVANCE,
+    UNMAPPED_ADVANCE, UNMAPPED_ADVANCE, UNMAPPED_ADVANCE, UNMAPPED_ADVANCE,
+    278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278,
+    556, 556, 556, 556, 556, 556, 556, 556, 556, 556, 278, 278, 584, 584, 584, 556,
+    1015, 667, 667, 722, 722, 667, 611, 778, 722, 278, 500, 667, 556, 833, 722, 778,
+    667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 278, 278, 278, 469, 556,
+    333, 556, 556, 500, 556, 556, 278, 556, 556, 222, 222, 500, 222, 833, 556, 556,
+    556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500, 334, 260, 334, 584, UNMAPPED_ADVANCE,
+    556, UNMAPPED_ADVANCE, 222, 556, 333, 1000, 556, 556, 333, 1000, 667, 333, 1000, UNMAPPED_ADVANCE, 611, UNMAPPED_ADVANCE,
+    UNMAPPED_ADVANCE, 222, 222, 333, 333, 350, 556, 1000, 333, 1000, 500, 333, 944, UNMAPPED_ADVANCE, 500, 667,
+    UNMAPPED_ADVANCE, 333, 556, 556, 556, 556, 260, 556, 333, 737, 370, 556, 584, UNMAPPED_ADVANCE, 737, 552,
+    400, 549, 333, 333, 333, 576, 537, 278, 333, 333, 365, 556, 834, 834, 834, 611,
+    667, 667, 667, 667, 667, 667, 1000, 722, 667, 667, 667, 667, 278, 278, 278, 278,
+    722, 722, 778, 778, 778, 778, 778, 584, 778, 722, 722, 722, 722, 667, 667, 611,
+    556, 556, 556, 556, 556, 556, 889, 500, 556, 556, 556, 556, 278, 278, 278, 278,
+    556, 556, 556, 556, 556, 556, 556, 549, 611, 556, 556, 556, 556, 500, 556, 500,
+];
+
+#[rustfmt::skip]
+const HELVETICA_BOLD_ADVANCES: [u16; 256] = [
+    UNMAPPED_ADVANCE, UNMAPPED_ADVANCE, UNMAPPED_ADVANCE, UNMAPPED_ADVANCE,
+    UNMAPPED_ADVANCE, UNMAPPED_ADVANCE, UNMAPPED_ADVANCE, UNMAPPED_ADVANCE,
+    UNMAPPED_ADVANCE, UNMAPPED_ADVANCE, UNMAPPED_ADVANCE, UNMAPPED_ADVANCE,
+    UNMAPPED_ADVANCE, UNMAPPED_ADVANCE, UNMAPPED_ADVANCE, UNMAPPED_ADVANCE,
+    UNMAPPED_ADVANCE, UNMAPPED_ADVANCE, UNMAPPED_ADVANCE, UNMAPPED_ADVANCE,
+    UNMAPPED_ADVANCE, UNMAPPED_ADVANCE, UNMAPPED_ADVANCE, UNMAPPED_ADVANCE,
+    UNMAPPED_ADVANCE, UNMAPPED_ADVANCE, UNMAPPED_ADVANCE, UNMAPPED_ADVANCE,
+    UNMAPPED_ADVANCE, UNMAPPED_ADVANCE, UNMAPPED_ADVANCE, UNMAPPED_ADVANCE,
+    278, 333, 474, 556, 556, 889, 722, 238, 333, 333, 389, 584, 278, 333, 278, 278,
+    556, 556, 556, 556, 556, 556, 556, 556, 556, 556, 333, 333, 584, 584, 584, 611,
+    975, 722, 722, 722, 722, 667, 611, 778, 722, 278, 556, 722, 611, 833, 722, 778,
+    667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 333, 278, 333, 584, 556,
+    333, 556, 611, 556, 611, 556, 333, 611, 611, 278, 278, 556, 278, 889, 611, 611,
+    611, 611, 389, 556, 333, 611, 556, 778, 556, 556, 500, 389, 280, 389, 584, UNMAPPED_ADVANCE,
+    556, UNMAPPED_ADVANCE, 278, 556, 500, 1000, 556, 556, 333, 1000, 667, 333, 1000, UNMAPPED_ADVANCE, 611, UNMAPPED_ADVANCE,
+    UNMAPPED_ADVANCE, 278, 278, 500, 500, 350, 556, 1000, 333, 1000, 556, 333, 944, UNMAPPED_ADVANCE, 500, 667,
+    UNMAPPED_ADVANCE, 333, 556, 556, 556, 556, 280, 556, 333, 737, 370, 556, 584, UNMAPPED_ADVANCE, 737, 552,
+    400, 549, 333, 333, 333, 576, 556, 278, 333, 333, 365, 556, 834, 834, 834, 611,
+    722, 722, 722, 722, 722, 722, 1000, 722, 667, 667, 667, 667, 278, 278, 278, 278,
+    722, 722, 778, 778, 778, 778, 778, 584, 778, 722, 722, 722, 722, 667, 667, 611,
+    556, 556, 556, 556, 556, 556, 889, 556, 556, 556, 556, 556, 278, 278, 278, 278,
+    611, 611, 611, 611, 611, 611, 611, 549, 611, 611, 611, 611, 611, 556, 611, 556,
+];
+
+fn helvetica_substitute_advances(base: &[u8]) -> Option<&'static [u16; 256]> {
+    match base {
+        b"Helvetica" | b"Helvetica-Oblique" => Some(&HELVETICA_REGULAR_ADVANCES),
+        b"Helvetica-Bold" | b"Helvetica-BoldOblique" => Some(&HELVETICA_BOLD_ADVANCES),
+        _ => None,
+    }
+}
+
 /// Retain a simple source font only when every painted character encodes cleanly
 /// into one byte and its advance can be measured. Otherwise both wrapping and
 /// painting use the portable Unicode font.
@@ -174,22 +240,7 @@ pub(crate) fn simple_font_metrics(
         .and_then(Object::as_name)
         .ok()
         .unwrap_or_default();
-    let program: Option<&[u8]> = match base {
-        b"Helvetica" => Some(include_bytes!(
-            "../../../public/pdf/standard_fonts/LiberationSans-Regular.ttf"
-        )),
-        b"Helvetica-Bold" => Some(include_bytes!(
-            "../../../public/pdf/standard_fonts/LiberationSans-Bold.ttf"
-        )),
-        b"Helvetica-Oblique" => Some(include_bytes!(
-            "../../../public/pdf/standard_fonts/LiberationSans-Italic.ttf"
-        )),
-        b"Helvetica-BoldOblique" => Some(include_bytes!(
-            "../../../public/pdf/standard_fonts/LiberationSans-BoldItalic.ttf"
-        )),
-        _ => None,
-    };
-    let substitute_face = program.and_then(|bytes| FontRef::from_index(bytes, 0).ok());
+    let substitute_advances = helvetica_substitute_advances(base);
     let widths = dictionary
         .get(b"Widths")
         .ok()
@@ -229,15 +280,12 @@ pub(crate) fn simple_font_metrics(
         } else if crate::text_layer::COURIER_FONTS.contains(&base) {
             600.0
         } else {
-            let face = substitute_face.as_ref()?;
-            f64::from(
-                face.glyph_metrics(Size::unscaled(), LocationRef::default())
-                    .advance_width(face.charmap().map(c)?)?,
-            ) * 1000.0
-                / f64::from(
-                    face.metrics(Size::unscaled(), LocationRef::default())
-                        .units_per_em,
-                )
+            let table = substitute_advances?;
+            let advance = table[usize::from(code)];
+            if advance == UNMAPPED_ADVANCE {
+                return None;
+            }
+            f64::from(advance)
         };
         if !value.is_finite() || value < 0.0 {
             return None;
@@ -252,4 +300,68 @@ pub(crate) fn simple_font_metrics(
         encoding: simple_encoding,
         advances,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn helvetica_advance_tables_match_pinned_liberation_sans_ttfs() {
+        let faces: [(&[u8], &[u8]); 4] = [
+            (
+                b"Helvetica",
+                include_bytes!("../../../public/pdf/standard_fonts/LiberationSans-Regular.ttf"),
+            ),
+            (
+                b"Helvetica-Bold",
+                include_bytes!("../../../public/pdf/standard_fonts/LiberationSans-Bold.ttf"),
+            ),
+            (
+                b"Helvetica-Oblique",
+                include_bytes!("../../../public/pdf/standard_fonts/LiberationSans-Italic.ttf"),
+            ),
+            (
+                b"Helvetica-BoldOblique",
+                include_bytes!("../../../public/pdf/standard_fonts/LiberationSans-BoldItalic.ttf"),
+            ),
+        ];
+        let win_ansi = lopdf::Encoding::SimpleEncoding(b"WinAnsiEncoding");
+
+        for (base_name, bytes) in faces {
+            let table = helvetica_substitute_advances(base_name)
+                .expect("Helvetica face must resolve to a table");
+            let face =
+                FontRef::from_index(bytes, 0).expect("pinned Liberation Sans TTF must parse");
+            let metrics = face.metrics(Size::unscaled(), LocationRef::default());
+            let glyph_metrics = face.glyph_metrics(Size::unscaled(), LocationRef::default());
+            let charmap = face.charmap();
+
+            for code in 0u8..=255u8 {
+                let decoded = (code >= 0x20)
+                    .then(|| win_ansi.bytes_to_string(&[code]).ok())
+                    .flatten()
+                    .and_then(|s| {
+                        let mut chars = s.chars();
+                        let ch = chars.next()?;
+                        (chars.next().is_none()
+                            && SimpleFontEncoding::WinAnsi.encode_char(ch) == Some(code))
+                        .then_some(ch)
+                    });
+                let expected = decoded
+                    .and_then(|ch| charmap.map(ch))
+                    .and_then(|gid| glyph_metrics.advance_width(gid))
+                    .map(|w| {
+                        (f64::from(w) * 1000.0 / f64::from(metrics.units_per_em)).round() as u16
+                    })
+                    .unwrap_or(UNMAPPED_ADVANCE);
+                assert_eq!(
+                    table[usize::from(code)],
+                    expected,
+                    "mismatch for {} code 0x{code:02X} ({decoded:?})",
+                    String::from_utf8_lossy(base_name),
+                );
+            }
+        }
+    }
 }

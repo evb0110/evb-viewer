@@ -18,3 +18,15 @@
  }
  // sometimes, destination may not contain path separator in the end (path to folder), but the src does. So let's ensure paths have path separators in the end
  function ensureEndSlash(s) {
+--- a/scheme.json
++++ b/scheme.json
+@@ -978,7 +978,8 @@
+             "UDRO",
+             "UDRW",
+             "UDZO",
+-            "ULFO"
++            "ULFO",
++            "ULMO"
+           ],
+           "type": "string"
+         },

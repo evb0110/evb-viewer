@@ -4,7 +4,11 @@ import {createRequire} from 'node:module';
 import {tmpdir} from 'node:os';
 import {dirname, join, win32} from 'node:path';
 import {expect, it, vi} from 'vitest';
-import {assertPackagedDesktopWasm, readDesktopWasmManifest} from '../../../scripts/desktopWasmManifest.mjs';
+import {
+    assertPackagedBrowserWasmAliases,
+    assertPackagedDesktopWasm,
+    readDesktopWasmManifest,
+} from '../../../scripts/desktopWasmManifest.mjs';
 
 // The shared test setup loads the WASM manifest before this file installs its path mock.
 vi.hoisted(() => vi.resetModules());
@@ -109,6 +113,48 @@ it('looks up all eight roles by exact staged path and validates each copy', asyn
         }
     } finally {
         vi.unstubAllEnvs();
+        await rm(root, {recursive: true, force: true});
+    }
+});
+
+it('requires the browser WASM alias map and verifies every desktop-served canonical entry', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'desktop-wasm-aliases-'));
+    const asarPath = 'app.asar';
+    const qpdfBytes = Buffer.from('qpdf-wasm');
+    const qpdfSha = createHash('sha256').update(qpdfBytes).digest('hex');
+    const extractFile = vi.fn((_archive: string, name: string) => {
+        if (name === win32.normalize('nuxt-output/public/wasm/evb-qpdf.wasm')) {
+            return qpdfBytes;
+        }
+        throw new Error(`Missing ASAR entry ${name}`);
+    });
+    try {
+        expect(() => assertPackagedBrowserWasmAliases(asarPath, root, {extractFile})).toThrow(/ENOENT/u);
+        expect(extractFile).not.toHaveBeenCalled();
+
+        const mapFile = join(root, 'app/platform/browser/browserWasmAssets.generated.json');
+        await mkdir(dirname(mapFile), {recursive: true});
+        await writeFile(
+            mapFile,
+            JSON.stringify({
+                'evb-qpdf.wasm': {path: `/wasm/by-content/${'a'.repeat(64)}/evb-qpdf.wasm`, sha256: qpdfSha},
+                'evb-pdf-image-combine-host.wasm': {
+                    path: `/wasm/by-content/${'b'.repeat(64)}/evb-pdf-image-combine-host.wasm`,
+                    sha256: 'c'.repeat(64),
+                },
+            }),
+        );
+        assertPackagedBrowserWasmAliases(asarPath, root, {extractFile});
+        expect(extractFile).toHaveBeenCalledTimes(1);
+
+        await writeFile(
+            mapFile,
+            JSON.stringify({
+                'evb-qpdf.wasm': {path: `/wasm/by-content/${'a'.repeat(64)}/evb-qpdf.wasm`, sha256: '0'.repeat(64)},
+            }),
+        );
+        expect(() => assertPackagedBrowserWasmAliases(asarPath, root, {extractFile})).toThrow(/Desktop WASM SHA-256 mismatch/u);
+    } finally {
         await rm(root, {recursive: true, force: true});
     }
 });

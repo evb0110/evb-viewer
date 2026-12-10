@@ -118,3 +118,31 @@ export function assertPackagedDesktopWasm(asarPath, manifest, {extractFile, stat
         assertDigest(extractFile(asarPath, entry), expected, `${asarPath}/${entry}`);
     }
 }
+
+const DESKTOP_EXCLUDED_PUBLIC_WASM_NAMES = new Set(['evb-pdf-image-combine-host.wasm']);
+
+/**
+ * Verifies every desktop-served entry in app/platform/browser/browserWasmAssets.generated.json
+ * resolves to a packaged canonical file under nuxt-output/public/wasm/ with matching SHA-256,
+ * guaranteeing electron/protocol.ts's /wasm/by-content/<cohort>/<name> alias stays lossless.
+ * @param {string} asarPath
+ * @param {string} projectRoot
+ * @param {Pick<typeof import('@electron/asar'), 'extractFile'>} asar
+ */
+export function assertPackagedBrowserWasmAliases(asarPath, projectRoot, {extractFile}) {
+    /** @type {Record<string, {path: string, sha256: string}>} */
+    const map = JSON.parse(readFileSync(join(projectRoot, 'app/platform/browser/browserWasmAssets.generated.json'), 'utf8'));
+    for (const [name, meta] of Object.entries(map)) {
+        if (DESKTOP_EXCLUDED_PUBLIC_WASM_NAMES.has(name)) {
+            continue;
+        }
+        const entry = normalize(`nuxt-output/public/wasm/${name}`);
+        let bytes;
+        try {
+            bytes = extractFile(asarPath, entry);
+        } catch (error) {
+            throw new Error(`Missing canonical packaged WASM for by-content alias (${meta.path}): ${entry}`, {cause: error});
+        }
+        assertDigest(bytes, meta.sha256, `${asarPath}/${entry}`);
+    }
+}

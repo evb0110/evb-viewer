@@ -1,8 +1,10 @@
+import {readFile} from 'node:fs/promises';
 import {parentPort, workerData} from 'worker_threads';
 import {isRecord} from '@contracts/runtimeGuards';
 import {getErrorMessage} from '@electron/utils/error';
 import {createWorkerTaskErrorFrame} from '@electron/utils/workerTask';
 import {
+    extractPdfjsAppendedPageTextBoxes,
     extractPdfjsPageTexts,
     probePdfjsOcrPageBatchInWorker,
     type TExtractPdfjsPageTextPurpose,
@@ -10,6 +12,7 @@ import {
 import {
     createPdfTextBatchWriter,
     PDF_TEXT_BATCH_FRAMING_OVERHEAD_BYTES,
+    type TPdfTextAppendedBoxesBatchRecord,
     type TPdfTextOcrProbeBatchRecord,
 } from '@electron/features/search/pdfTextWorkerProtocol';
 
@@ -107,6 +110,57 @@ async function run() {
                         resultIdentity: witness.resultIdentity,
                         entryCount: data.entries.length,
                         warningCount: data.warnings.length,
+                    },
+                });
+            } catch (writeError) {
+                writer.abortAndCleanup();
+                throw writeError;
+            }
+            return;
+        }
+        if (workerData.op === 'extract-appended-text-boxes') {
+            const pageNumbers = optionalPageNumbers(workerData.pageNumbers);
+            if (!pageNumbers || pageNumbers.length === 0) {
+                throw new Error('Invalid appended text-box worker payload');
+            }
+            const incrementPath =
+                typeof workerData.incrementPath === 'string' && workerData.incrementPath.length > 0 ? workerData.incrementPath : undefined;
+            const maxResultBytes = positiveInteger(workerData.maxResultBytes) ?? DEFAULT_WORKER_MAX_BATCH_BYTES;
+            const increment = incrementPath === undefined ? new Uint8Array(0) : await readFile(incrementPath);
+            const writer = createPdfTextBatchWriter(outputPath, maxResultBytes);
+            let nextPage: number | undefined;
+            try {
+                await extractPdfjsAppendedPageTextBoxes({
+                    pdfPath: workerData.pdfPath,
+                    pdfjsAssetRoot,
+                    increment,
+                    pageNumbers,
+                    onPage(pageNumber, boxes) {
+                        const record: TPdfTextAppendedBoxesBatchRecord = {
+                            pageNumber,
+                            boxes,
+                        };
+                        if (writer.tryWriteRecord(record)) {
+                            return true;
+                        }
+                        if (writer.getBytesWritten() > 0) {
+                            nextPage = pageNumber;
+                            return false;
+                        }
+                        // Single page exceeds maxResultBytes on its own; skip only this page.
+                        return true;
+                    },
+                });
+                const witness = writer.closeAndWitness();
+                port.postMessage({
+                    type: 'result',
+                    ok: true,
+                    data: {
+                        resultPath: witness.resultPath,
+                        resultBytes: witness.resultBytes,
+                        resultIdentity: witness.resultIdentity,
+                        pageCount: witness.recordCount,
+                        ...(nextPage === undefined ? {} : {nextPage}),
                     },
                 });
             } catch (writeError) {

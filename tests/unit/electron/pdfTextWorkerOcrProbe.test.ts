@@ -4,8 +4,14 @@ import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {Worker} from 'node:worker_threads';
 import {afterEach, describe, expect, it} from 'vitest';
-import {probePdfjsOcrPageBatches, setPdfTextLaneFactoryForTests, streamPdfjsPageTexts} from '@electron/features/search/pdfPageTexts';
 import {
+    extractPdfjsAppendedPageTextBoxes as extractPdfjsAppendedPageTextBoxesHosted,
+    probePdfjsOcrPageBatches,
+    setPdfTextLaneFactoryForTests,
+    streamPdfjsPageTexts,
+} from '@electron/features/search/pdfPageTexts';
+import {
+    extractPdfjsAppendedPageTextBoxes,
     extractPdfjsPageTexts,
     probePdfjsOcrPageBatchInWorker,
     type TExtractPdfjsPageTextPurpose,
@@ -416,6 +422,124 @@ parentPort.postMessage({
                     text: 'הַקְדְשָה\nוְהַטְהֶרֶה',
                 },
             ]);
+        }
+    });
+
+    it('extractPdfjsAppendedPageTextBoxes resumes across byte-capped batches and skips only an oversized single page', async () => {
+        const foreignRtlPath = resolve('tests/fixtures/browser/search/foreign-rtl.pdf');
+        const expected = await extractPdfjsAppendedPageTextBoxes({
+            pdfPath: foreignRtlPath,
+            pdfjsAssetRoot: getBundledPdfjsSnapshot().assetRoot,
+            increment: new Uint8Array(0),
+            pageNumbers: [1, 2],
+        });
+        const page1Size = 4 + Buffer.byteLength(JSON.stringify({pageNumber: 1, boxes: expected.get(1)}), 'utf8');
+        const page2Size = 4 + Buffer.byteLength(JSON.stringify({pageNumber: 2, boxes: expected.get(2)}), 'utf8');
+        expect(page1Size).toBeGreaterThan(20);
+        expect(page2Size).toBeGreaterThan(20);
+
+        const batchCalls: number[][] = [];
+        setPdfTextLaneFactoryForTests((start) => {
+            const emitter = new EventEmitter();
+            const exitDeferred = Promise.withResolvers<number>();
+            let exited = false;
+            const wd = start.workerData as {
+                pdfPath: string;
+                pdfjsAssetRoot: string;
+                outputPath: string;
+                maxResultBytes: number;
+                pageNumbers: number[];
+            };
+            batchCalls.push([...wd.pageNumbers]);
+            const lane: IDesktopEngineLane = Object.assign(emitter, {
+                id: 1,
+                family: 'search' as const,
+                kind: 'pdf-text' as const,
+                ready: Promise.resolve({}),
+                failure: undefined,
+                get exited() {
+                    return exited;
+                },
+                exitProof: exitDeferred.promise,
+                postMessage() {},
+                cancel() {},
+                terminate() {
+                    if (!exited) {
+                        exited = true;
+                        exitDeferred.resolve(0);
+                        emitter.emit('exit', 0);
+                    }
+                    return exitDeferred.promise;
+                },
+            });
+            queueMicrotask(() => {
+                void (async () => {
+                    const writer = createPdfTextBatchWriter(wd.outputPath, wd.maxResultBytes);
+                    let nextPage: number | undefined;
+                    try {
+                        await extractPdfjsAppendedPageTextBoxes({
+                            pdfPath: wd.pdfPath,
+                            pdfjsAssetRoot: wd.pdfjsAssetRoot,
+                            increment: new Uint8Array(0),
+                            pageNumbers: wd.pageNumbers,
+                            onPage(pageNumber, boxes) {
+                                if (writer.tryWriteRecord({pageNumber, boxes})) {
+                                    return true;
+                                }
+                                if (writer.getBytesWritten() > 0) {
+                                    nextPage = pageNumber;
+                                    return false;
+                                }
+                                return true;
+                            },
+                        });
+                        const witness = writer.closeAndWitness();
+                        emitter.emit(
+                            'message',
+                            {
+                                type: 'result',
+                                ok: true,
+                                data: {
+                                    resultPath: witness.resultPath,
+                                    resultBytes: witness.resultBytes,
+                                    resultIdentity: witness.resultIdentity,
+                                    pageCount: witness.recordCount,
+                                    ...(nextPage === undefined ? {} : {nextPage}),
+                                },
+                            },
+                            {},
+                        );
+                    } catch (error) {
+                        writer.abortAndCleanup();
+                        emitter.emit('error', error instanceof Error ? error : new Error(String(error)));
+                    }
+                })();
+            });
+            return lane;
+        });
+
+        // Cap fits either page individually, but not both together -> resumes from page 2.
+        const resumed = await extractPdfjsAppendedPageTextBoxesHosted({
+            pdfPath: foreignRtlPath,
+            increment: new Uint8Array(0),
+            pageNumbers: [1, 2],
+            maxResultBytes: Math.max(page1Size, page2Size),
+        });
+        expect(batchCalls).toEqual([[1, 2], [2]]);
+        expect(resumed).toEqual(expected);
+
+        // Cap smaller than the larger page skips only that page when the other still fits.
+        if (page1Size !== page2Size) {
+            const smallerPage = page1Size < page2Size ? 1 : 2;
+            const largerPage = smallerPage === 1 ? 2 : 1;
+            const partial = await extractPdfjsAppendedPageTextBoxesHosted({
+                pdfPath: foreignRtlPath,
+                increment: new Uint8Array(0),
+                pageNumbers: [1, 2],
+                maxResultBytes: Math.min(page1Size, page2Size),
+            });
+            expect(partial.get(smallerPage)).toEqual(expected.get(smallerPage));
+            expect(partial.has(largerPage)).toBe(false);
         }
     });
 });

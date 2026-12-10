@@ -72,7 +72,7 @@ export function setMainDiagnosticsPreference(value: unknown) {
     const client = loadedGetClient?.();
     if (client) {
         client.getOptions().enabled = isReportingEnabled();
-        setMainFailureCaptureState(preference, null, {managedBySdk: true});
+        setMainFailureCaptureState(preference, null);
         return;
     }
     if (isReportingEnabled() && sdkLoad === null) {
@@ -82,7 +82,7 @@ export function setMainDiagnosticsPreference(value: unknown) {
         };
         void sdkLoad.then(clearLoad, clearLoad);
     }
-    setMainFailureCaptureState(preference, isReportingEnabled() ? sdkLoad : null, {managedBySdk: true});
+    setMainFailureCaptureState(preference, isReportingEnabled() ? sdkLoad : null);
 }
 
 export function getMainDiagnosticsPreference() {
